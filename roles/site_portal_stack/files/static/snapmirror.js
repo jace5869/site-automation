@@ -1,6 +1,4 @@
-/* 1.157.0: Operations > SnapMirror - every relationship of the live ONTAP reads, table first with a slim map strip (mockup A), built with ops-kit.js
-   (its header says how). This file is only: the fetch (/portal/api/ops/snapmirror, again every 45 s), the tile and column
-   configs, the page's filters (system, type, mirror state, seen side, search) and the map's node/edge mapping. Read-only. */
+/* Operations > SnapMirror: live ONTAP reads and saved report database runs, rendered with ops-kit.js. */
 (function () {
   "use strict";
   var root = document.getElementById("snapmirror"), K = window.OpsKit;
@@ -74,13 +72,25 @@
   var Q_FIELDS = ["src", "dst", "src_cluster", "dst_cluster", "src_svm", "dst_svm", "src_site", "dst_site", "state", "status", "policy", "sched", "why", "kind", "type", wordOf];
   function rows() { return K.search(S.doc.rows.filter(function (r) { return matchSys(r) && matchF(r) && matchCol(r); }), S.q, Q_FIELDS); }
 
+  var days = [], runs = [], day = "", generation = 0, pending = false;
+  var emptyHistory = "History: no saved runs yet - NetApp - refresh volume list saves one every 30 min";
+  function el(id) { return document.getElementById("sm-" + id); }
+  function navButton(id, label) {
+    return '<button type="button" class="ok-btn" id="sm-' + id + '">' + label + '</button>';
+  }
   // ---------- shell ----------
   function shell() {
     root.innerHTML =
       '<div class="sm-hd"><h1>SnapMirror relationships</h1><span class="sm-scope" id="sm-scope"></span>' +
       '<span class="ok-live" id="sm-live" title="Read from ONTAP live - the VI & NetApp dashboard\'s reads; the page asks again every ' + REFRESH + ' s"><b></b><span id="sm-live-t">reading…</span></span>' +
       '<button type="button" class="ok-btn" id="sm-mot" aria-pressed="true" title="Moving dashes and stripes show transfers; off with the system\'s reduced-motion setting">▶ Motion on</button></div>' +
-      '<div class="ok-tiles" id="sm-tiles" role="group" aria-label="Summary - click a tile to filter"></div>' +
+      '<div class="ok-card sm-timebar" aria-label="SnapMirror history"><div class="sm-time-controls">' +
+      navButton("prev-run", "◀ Run") + navButton("prev-day", "−1 day") +
+      '<input class="ok-btn" id="sm-date" aria-label="Saved run date" type="date"><select class="ok-btn" id="sm-run-time" aria-label="Saved run time"></select>' +
+      navButton("next-run", "Run ▶") + navButton("next-day", "+1 day") + navButton("now", "● Now") +
+      '</div><div class="sm-days" id="sm-days" role="group" aria-label="Saved days"></div></div>' +
+      '<div id="sm-history-banner" role="status" hidden><span></span><a id="sm-back" title="Return to the live ONTAP reads">Back to now</a></div>' +
+      '<div id="sm-content" hidden><div class="ok-tiles" id="sm-tiles" role="group" aria-label="Summary - click a tile to filter"></div>' +
       '<div class="ok-card" id="sm-mapcard"><div class="ok-card-hd"><h2>Clusters and sites</h2><span class="ok-hint">source → destination lines · count and worst state in the legend under the map · hover a legend row, a table row or a line to match them · click one to pin its list · click a cluster to focus its transfers (again: all)</span>' +
       '<span class="ok-legend"><span><i class="ok-sw ok"></i>healthy</span><span><i class="ok-sw warn"></i>warning</span><span><i class="ok-sw crit"></i>failed</span><span><i class="ok-sw unk"></i>not read</span><span><i class="ok-sw flow"></i>transferring</span></span></div>' +
       '<div class="ok-mapbox"><svg class="ok-map" id="sm-map" role="img" aria-label="Clusters with SnapMirror lines"></svg><div class="ok-flow-legend" id="sm-leg" role="group" aria-label="Lines: count and worst state"></div><div class="ok-pop" id="sm-pop" hidden></div></div>' +
@@ -95,7 +105,16 @@
       '<span class="ok-count" id="sm-count"></span></div>' +
       '<p class="sm-narrow-note">Narrow screen: Type, Transfer time and Policy are hidden (Columns brings one back).</p>' +
       '<div class="ok-tw"><table class="ok-t" id="sm-t"></table></div><div class="ok-foot" id="sm-foot"></div></div>' +
-      '<details class="sm-reads" id="sm-reads"><summary></summary><ul></ul></details>';
+      '<details class="sm-reads" id="sm-reads"><summary></summary><ul></ul></details></div>';
+    el("prev-run").onclick = function () { stepRun(-1); };
+    el("next-run").onclick = function () { stepRun(1); };
+    el("prev-day").onclick = function () { pick({day: adjacent(-1)}); };
+    el("next-day").onclick = function () { pick({day: adjacent(1)}); };
+    el("date").onchange = function () { pick({day: this.value}); };
+    el("days").onclick = function (e) { if (e.target.dataset.day) { pick({day: e.target.dataset.day}); } };
+    el("run-time").onchange = function () { pick({id: this.value}); };
+    el("now").onclick = function () { pick({}); };
+    el("back").onclick = function (e) { e.preventDefault(); pick({}); };
     var q = document.getElementById("sm-q");
     q.value = S.q;
     q.addEventListener("input", function (e) { S.q = e.target.value; renderTable(); renderScope(); });
@@ -129,11 +148,11 @@
       if (!withV) { capSum = null; }                 // no shown row has a size: "?", never 0 B
     }
     K.tiles(document.getElementById("sm-tiles"), [
-      {key: "all", tone: "blue", label: "Relationships", value: n, sub: (unk ? unk + " unknown" : "every type") + (S.doc.counts.clusters_not_read ? " \u00B7 " + S.doc.counts.clusters_not_read + " cluster(s) not read" : ""), foot: "click: show all", title: "Every relationship the live ONTAP reads know" + (S.doc.not_read.length ? " - not read: " + S.doc.not_read.join(", ") : "")},
+      {key: "all", tone: "blue", label: "Relationships", value: n, sub: (unk ? unk + " unknown" : "every type") + (S.doc.counts.clusters_not_read ? " \u00B7 " + S.doc.counts.clusters_not_read + " cluster(s) not read" : ""), foot: "click: show all", title: (historical() ? "Every relationship in the saved run" : "Every relationship the live ONTAP reads know") + (S.doc.not_read.length ? " - not read: " + S.doc.not_read.join(", ") : "")},
       {key: "cap", tone: "violet", static: true, label: "Replicated capacity", value: capSum == null ? "?" : (withoutV ? "\u2265 " : "") + fmt.bytes(capSum),
        sub: capSum == null ? "no size read" : (withoutV ? withoutV + " without size \u00B7 " : "") + (basis === "total_bytes" ? "total bytes transferred" : "sum of last transfer sizes"),
        foot: basis === "total_bytes" ? "ONTAP total bytes" : basis === "last_size" ? "total bytes not read" : "older ONTAP", title: (cap.label || "") + (withoutV ? " - " + withoutV + " shown relationship(s) have no size" : "")},
-      {key: "xfer", tone: "teal", label: "Transferring now", value: xfer, sub: "live · refresh " + REFRESH + " s", foot: "click to filter", title: "Relationships with a transfer running"},
+      {key: "xfer", tone: "teal", label: historical() ? "Transferring at run" : "Transferring now", value: xfer, sub: historical() ? "at saved read" : "live · refresh " + REFRESH + " s", foot: "click to filter", title: "Relationships with a transfer running"},
       {key: "ok", tone: "ok", label: "Healthy", value: ok, sub: (n ? Math.round(ok / n * 100) + "%" : "-") + " of relationships", foot: "click to filter", title: "Healthy, idle, inside the lag limits"},
       {key: "crit", tone: "red", label: "Failed / unhealthy", value: crit, sub: "broken off, unhealthy", foot: "click to filter", title: "Critical relationships"},
       {key: "lag", tone: "amber", label: "Lagging", value: lag, sub: "≥" + L.warn_h + "h · crit " + L.crit_h + "h", foot: "click to filter", title: "Behind their schedule or the lag limits"}
@@ -166,7 +185,7 @@
     var L = lims(), foot = ["<span>Lag limits: warn " + L.warn_h + " h · crit " + L.crit_h + " h · or over twice the schedule</span><span class=\"wrap\">Limits from " + esc(L.source || "the dashboard's setting") + "</span>"];
     if (S.doc.counts.source_only) { foot.push("<span>" + S.doc.counts.source_only + " seen from the source only</span>"); }
     if (S.doc.counts.both) { foot.push("<span>" + S.doc.counts.both + " reported by both sides</span>"); }
-    S.doc.not_read.forEach(function (c) { var rd = S.doc.reads.filter(function (x) { return x.cluster === c; })[0] || {}; foot.push('<span class="ok-lagv warning">cluster ' + esc(c) + " not read (last live read " + (rd.at ? esc(fmt.time(rd.at, S.doc.zone)) : "never") + ")</span>"); });
+    S.doc.not_read.forEach(function (c) { var rd = S.doc.reads.filter(function (x) { return x.cluster === c; })[0] || {}; foot.push('<span class="ok-lagv warning">cluster ' + esc(c) + " not read " + (historical() ? "in this run" : "(last live read " + (rd.at ? esc(fmt.time(rd.at, S.doc.zone)) : "never") + ")") + "</span>"); });
     S.doc.reads.filter(function (x) { return x.retained; }).forEach(function (x) { foot.push('<span class="ok-lagv warning">cluster ' + esc(x.cluster) + " read failed: last snapshot shown, read " + esc(fmt.time(x.at, S.doc.zone)) + " (" + esc(fmt.ago(x.age_s)) + ")</span>"); });
     if (S.doc.counts.incomplete) { foot.push('<span class="ok-lagv warning">list incomplete: ' + S.doc.rows.length + "+ relationships</span>"); }
     if (S.doc.capped) { foot.push('<span class="ok-lagv critical">List cut at ' + S.doc.max_rows + " relationships</span>"); }
@@ -201,11 +220,20 @@
   }
   function renderScope() {
     var tot = S.doc.rows.length, vis = rows().length, live = S.doc.reads.filter(function (x) { return x.source === "live" && x.state === "ok"; }).length;
-    document.getElementById("sm-scope").textContent = (S.doc.source === "live" ? "Live from ONTAP (" + live + " clusters read)" : "No ONTAP cluster read") +
+    document.getElementById("sm-scope").textContent = (historical() ? "Saved ONTAP run" : S.doc.source === "live" ? "Live from ONTAP (" + live + " clusters read)" : "No ONTAP cluster read") +
       " · " + tot + " relationships · showing " + vis + (S.sys !== "all" ? " · system " + S.sys : "");
   }
   function renderReads() {
-    K.live(document.getElementById("sm-live"), {reads: S.doc.reads, left: S.left, zone: S.doc.zone});
+    var pill = el("live");
+    if (historical()) {
+      var stamp = localTime(S.doc.at);
+      pill.className = "ok-live sm-history-pill";
+      pill.title = "Saved run in " + S.doc.zone + " · auto-refresh paused";
+      el("live-t").textContent = "⏱ HISTORY · " + stamp.day.slice(5) + " " + stamp.time;
+    } else {
+      pill.title = "Live ONTAP reads · refresh every " + REFRESH + " s";
+      K.live(pill, {reads: S.doc.reads, left: S.left, zone: S.doc.zone});
+    }
     var d = document.getElementById("sm-reads"), errs = S.doc.errors || [];
     d.querySelector("summary").textContent = "Sources: " + S.doc.reads.length + " read" + (errs.length ? " · " + errs.length + " note(s)" : "") + " · details";
     d.querySelector("ul").innerHTML = S.doc.reads.map(function (x) {
@@ -215,25 +243,152 @@
   }
   function render() { fillSelects(); renderTiles(); renderMap(); renderTable(); renderScope(); renderReads(); }
 
-  // ---------- load + refresh ----------
-  function load() {
-    return fetch(SRC, {credentials: "same-origin", cache: "no-store"}).then(function (r) { if (!r.ok) { throw new Error("HTTP " + r.status); } return r.json(); }).then(function (doc) {
-      if (!doc || !Array.isArray(doc.rows)) { throw new Error("odd answer"); }
-      var first = !S.doc;
-      S.doc = doc; S.left = REFRESH;
-      if (first) { root.classList.add("ok-root"); shell(); }
-      render();
-    }).catch(function (e) {
-      var why = e && e.message ? e.message : "no answer", w = document.getElementById("sm-wait"), t = document.getElementById("sm-live-t");
-      if (w) { w.className = "note bad"; w.textContent = "SA-OPS-05: the SnapMirror page could not read " + SRC + " (" + why + "). Cause: the portal did not answer or you are not allowed. See docs/SITE_PORTAL.md#sa-ops-05"; }
-      if (t) { t.textContent = "NOT READ · " + why + " · retry in " + S.left + " s"; document.getElementById("sm-live").className = "ok-live bad"; }
-    });
+  function historical() { return S.doc && S.doc.source === "history"; }
+  function localTime(iso, zone) {
+    var parts = {};
+    new Intl.DateTimeFormat("en-GB", {timeZone: zone || S.doc.zone, weekday: "short", year: "numeric", month: "2-digit",
+      day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).formatToParts(new Date(iso)).forEach(function (p) { parts[p.type] = p.value; });
+    return {day: parts.year + "-" + parts.month + "-" + parts.day, time: parts.hour + ":" + parts.minute, weekday: parts.weekday};
+  }
+  function adjacent(dir) {
+    var matches = days.filter(function (d) { return d.runs && (dir < 0 ? d.day < day : d.day > day); });
+    return matches.length ? matches[dir < 0 ? matches.length - 1 : 0].day : "";
+  }
+  function position() {
+    return historical() ? runs.findIndex(function (r) { return String(r.run_id) === String(S.doc.run_id); }) : runs.length;
+  }
+  function stepRun(dir) {
+    var r = runs[position() + dir];
+    if (r) { pick({id: r.run_id}); }
+    else { pick({day: adjacent(dir), first: dir > 0}); }
+  }
+  function control(id, title, reason) {
+    var node = el(id);
+    node.disabled = !!reason;
+    node.title = reason || title;
+  }
+  function controls() {
+    var have = days.some(function (d) { return d.runs > 0; }), pos = position();
+    var off = pending ? "Reading saved runs" : !have ? "No saved runs available" : "";
+    control("prev-run", "Show the previous saved run", off || (!runs[pos - 1] && !adjacent(-1) && "At the oldest saved run"));
+    control("next-run", "Show the next saved run", off || (!historical() && "At the live view") || (!runs[pos + 1] && !adjacent(1) && "At the newest saved run"));
+    control("prev-day", "Show the previous day with saved runs", off || (!adjacent(-1) && "No earlier day has saved runs"));
+    control("next-day", "Show the next day with saved runs", off || (!adjacent(1) && "No later day has saved runs"));
+    control("date", "Pick a date with saved runs", off);
+    el("date").value = day;
+    if (days.length) { el("date").min = days[0].day; el("date").max = days[days.length - 1].day; }
+    control("run-time", "Pick a saved run time", pending ? off : !runs.length && "No saved runs on this day");
+    el("run-time").innerHTML = (historical() ? "" : '<option value="" selected disabled>Time</option>') + runs.map(function (r) {
+      return '<option value="' + esc(r.run_id) + '">' + esc(localTime(r.read_at).time) + '</option>';
+    }).join("");
+    if (historical()) { el("run-time").value = S.doc.run_id; }
+    control("now", "Return to live and resume auto-refresh", !pending && !historical() && !new URL(location.href).searchParams.has("at") && "Already showing live reads");
+    var strip = el("days");
+    strip.innerHTML = (days.length ? '<span>14 days</span>' : "") + days.map(function (d) {
+      var st = Object.prototype.hasOwnProperty.call(K.RANK, d.worst) ? d.worst : "unknown";
+      var title = d.day + (d.runs ? " · " + d.runs + " saved runs · worst " + st : " · no saved runs");
+      return '<button type="button" class="sm-day ' + st + (!d.runs ? " empty" : "") + '" data-day="' + esc(d.day) +
+        '" title="' + esc(title) + '" aria-label="' + esc(title) + '" aria-pressed="' + (d.day === day) + '"' +
+        (!d.runs ? " disabled" : "") + '>' + esc(d.day.slice(-2)) + '</button>';
+    }).join("");
+    if (indexRead && !have && !pending) { strip.insertAdjacentHTML("beforeend", '<span class="sm-no-runs">' + emptyHistory + '</span>'); }
+    var url = new URL(location.href);
+    url.searchParams.delete("at");
+    el("back").href = url.href;
+  }
+  function banner(text, back) {
+    var b = el("history-banner");
+    b.querySelector("span").textContent = text;
+    b.hidden = !text;
+    el("back").hidden = !back;
+  }
+  function showDocument(doc) {
+    if (!doc || !Array.isArray(doc.rows)) { throw new Error("Unrecognized SnapMirror data"); }
+    S.doc = doc;
+    S.left = REFRESH;
+    el("content").hidden = false;
+    render();
+  }
+  async function get(suffix) {
+    var response = await fetch(SRC + suffix, {credentials: "same-origin", cache: "no-store"});
+    var data = await response.json();
+    if (!response.ok || data.error) { throw new Error(data.error || "HTTP " + response.status); }
+    return data;
+  }
+  function dayRuns(date) { return get("/runs?day=" + encodeURIComponent(date)).then(function (data) { return data.runs; }); }
+  function setUrl(id) {
+    var url = new URL(location.href);
+    if (id == null) { url.searchParams.delete("at"); } else { url.searchParams.set("at", id); }
+    if (url.href !== location.href) { window.history.pushState(null, "", url); }
+  }
+  var indexRead = 0;
+  async function pick(choice) {
+    var seq = ++generation, doc, selected, list, target = choice.id, live = target == null && choice.day == null;
+    pending = true;
+    controls();
+    try {
+      if (live) {
+        doc = await get("");
+        if (seq !== generation) { return; }
+        runs = []; day = "";
+        showDocument(doc); setUrl(null); banner("", false);
+      }
+      if (!indexRead || (live && Date.now() - indexRead >= 60000)) {
+        var index = await get("/days");
+        if (seq !== generation) { return; }
+        days = index.days;
+        indexRead = Date.now();
+      }
+      if (live) {
+        var populated = days.filter(function (d) { return d.runs; });
+        selected = populated.length ? populated[populated.length - 1].day : "";
+      } else if (choice.day != null) {
+        selected = choice.day;
+        if (!days.some(function (d) { return d.day === selected && d.runs; })) { throw new Error("No saved runs on this day"); }
+      } else {
+        doc = await get("/run?at=" + encodeURIComponent(target));
+        if (seq !== generation) { return; }
+        selected = localTime(doc.at, doc.zone).day;
+      }
+      list = selected ? await dayRuns(selected) : [];
+      if (seq !== generation) { return; }
+      if (choice.day != null) {
+        if (!list.length) { throw new Error("No saved runs on this day"); }
+        target = list[choice.first ? 0 : list.length - 1].run_id;
+        doc = await get("/run?at=" + encodeURIComponent(target));
+        if (seq !== generation) { return; }
+      }
+      runs = list; day = selected;
+      if (!live) {
+        showDocument(doc); setUrl(target);
+        var stamp = localTime(doc.at), age = Math.max(0, (Date.now() - Date.parse(doc.at)) / 1000);
+        banner("⏱ HISTORY · as of " + stamp.weekday + " " + stamp.day + " " + stamp.time + " (" + fmt.ago(age) +
+          ") · run " + (position() + 1) + " of " + runs.length + " that day · not live, auto-refresh paused", true);
+      }
+    } catch (e) {
+      if (seq !== generation) { return; }
+      var atLink = new URL(location.href).searchParams.has("at");
+      if (!S.doc) {
+        el("live").className = "ok-live bad";
+        el("live-t").textContent = live ? "NOT READ" : "RUN UNAVAILABLE";
+      }
+      banner((live && !doc ? "SA-OPS-05: unable to read live SnapMirror data · " : "") + e.message, atLink || historical());
+    } finally {
+      if (seq === generation) { pending = false; controls(); }
+    }
+  }
+  function fromUrl() {
+    var at = new URL(location.href).searchParams.get("at");
+    pick(at === null ? {} : {id: at});
   }
   function tick() {
+    if (pending || historical() || new URL(location.href).searchParams.has("at")) { return; }
     S.left -= 1;
-    if (S.left <= 0) { S.left = REFRESH; load(); return; }
-    if (S.doc) { K.liveTick(document.getElementById("sm-live"), S.left); }
+    if (S.left <= 0) { S.left = REFRESH; pick({}); return; }
+    if (S.doc) { K.liveTick(el("live"), S.left); }
   }
-  load().then(function () { if (!TEST) { setInterval(tick, 1000); } });
+  root.classList.add("ok-root"); shell(); fromUrl();
+  window.addEventListener("popstate", fromUrl);
+  if (!TEST) { setInterval(tick, 1000); }
   window.__smState = S;
 })();

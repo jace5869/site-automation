@@ -19,10 +19,12 @@ Verifies:
 Placeholder data only (SITEA, SITEB, corp.example.mil, 192.0.2.x, 198.51.100.x).
 """
 import copy
+import datetime
 import io
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -431,6 +433,110 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
             if line.lower().startswith("location:"):
                 loc = line.split(":", 1)[1].strip()
         return code, loc, resp_body.decode("utf-8", "replace")
+
+    def test_snapmirror_history_routes_and_db(self):
+        path = "/api/ops/snapmirror/"
+        code, _, body = self._req("GET", path + "days")
+        self.assertEqual(code, 200)
+        days = json.loads(body)["days"]
+        self.assertEqual(len(days), 14)
+        self.assertFalse(any(d["runs"] for d in days))
+        db_file = os.path.join(self.tmp, "history.sqlite")
+        self.nal.db = sp.netapp_live.Database(lambda: sqlite3.connect(db_file), mark="?")
+        self.cfg.tz, _ = sp.site_time.zone("Europe/Berlin")
+        self.cfg.tz_name = "Europe/Berlin"
+        handler = sp.make_handler(self.cfg, self.portal, STATIC, wall=self.wall, nal=self.nal)
+
+        def get(suffix):
+            code, _, body = self._req("GET", path + suffix, handler=handler)
+            return code, json.loads(body)
+
+        self.assertFalse(any(d["runs"] for d in get("days")[1]["days"]))   # login present, tables not created yet
+        today = datetime.datetime.now(self.cfg.tz).date()
+        start = datetime.datetime.combine(today, datetime.time.min, self.cfg.tz).astimezone(datetime.timezone.utc)
+        counts = {"broken": 0, "lagging": 0, "unknown": 0, "all": 1}
+        connection = sqlite3.connect(db_file)
+        with connection:
+            connection.executescript("CREATE TABLE ontap_live_run(run_id INTEGER, read_at TEXT, clusters TEXT, not_read TEXT, opts TEXT);"
+                                     "CREATE TABLE ontap_live_part(run_id INTEGER, part TEXT, body TEXT);")
+            for rid, delta, state in ((1, -60, "ok"), (2, 0, "critical"), (3, 0, "unknown"), (4, 60, "ok")):
+                at = (start + datetime.timedelta(seconds=delta)).strftime("%Y-%m-%d %H:%M:%S")
+                connection.execute("INSERT INTO ontap_live_run VALUES (?, ?, '[]', '[]', '{}')", (rid, at))
+                row = {"src": "SITEA://svm/vol", "dst": "SITEB://svm/vol", "st": state, "dc": "SITEB"}
+                body = {"counts": dict(counts, broken=int(state == "critical"), unknown=int(state == "unknown")), "rows": [row]}
+                connection.execute("INSERT INTO ontap_live_part VALUES (?, ?, ?)", (rid, "nodes" if rid == 4 else "snapmirror", json.dumps(body)))
+        connection.close()
+        self.assertEqual(get("days")[1]["days"][-2:], [
+            {"day": (today - datetime.timedelta(days=1)).isoformat(), "runs": 1, "worst": "ok"},
+            {"day": today.isoformat(), "runs": 2, "worst": "critical"}])
+        self.assertEqual([r["run_id"] for r in get("runs?day=" + today.isoformat())[1]["runs"]], [2, 3])
+        self.assertEqual(get("run?at=2")[1]["source"], "history")
+        self.assertEqual(get("run?at=2")[1]["counts"]["critical"], 1)
+        for suffix, code in (("run?at=0", 400), ("run?at=invalid", 400), ("run?at=9999999999999999999", 400),
+                             ("run?at=4", 404), ("run?at=987", 404)):
+            status, out = get(suffix)
+            self.assertEqual(status, code)
+            self.assertIn("SA-PORTAL-50", out["error"])
+        self.assertEqual(get("runs?day=2026-02-31")[0], 400)
+        for endpoint in ("days", "runs?day=" + today.isoformat(), "run?at=2"):
+            self.assertIn(self._req("GET", path + endpoint, cn=None, handler=handler)[0], (401, 403))
+            self.cfg.operations = False
+            self.assertEqual(get(endpoint)[0], 404)
+            self.cfg.operations = True
+
+    def test_snapmirror_overview_preserves_its_row_limit(self):
+        full = {"counts": {"all": 51}, "rows": [{"dst": "svm:vol%d" % i} for i in range(51)]}
+        overview = sp.netapp_live.model({"opts": {}}, [], [], [("snapmirror", json.dumps(full))])["parts"]["snapmirror"]
+        self.assertEqual((len(overview["rows"]), overview["rows"][-1]["dst"], overview["counts"]["all"]), (50, "svm:vol49", 51))
+
+    def test_snapmirror_history_uses_health_collection_outcomes(self):
+        run = {"run_id": 11, "read_at": sp.snapmirror_page._iso(NOW), "opts": {},
+               "clusters": [{"name": "SITEA", "address": "192.0.2.1"},
+                            {"name": "SITEB", "address": "192.0.2.2", "error": "inventory failed"}],
+               "not_read": ["192.0.2.2: inventory failed"],
+               "part": {"rows": [], "errors": ["192.0.2.1: health connection failed"],
+                        "reads": [{"cluster": "SITEA", "address": "192.0.2.1", "error": "health connection failed"},
+                                  {"cluster": "SITEB", "address": "192.0.2.2", "error": ""}]}}
+        doc = sp.snapmirror_page.build_saved_doc(run)
+        self.assertEqual(doc["not_read"], ["SITEA"])
+        self.assertEqual(doc["counts"]["clusters_not_read"], 1)
+        self.assertEqual([(r["cluster"], r["state"]) for r in doc["reads"]], [("SITEA", "error"), ("SITEB", "ok")])
+        self.assertEqual(doc["errors"], ["192.0.2.1: health connection failed"])
+        run["part"]["reads"] = []
+        self.assertEqual(sp.snapmirror_page.build_saved_doc(run)["reads"], [])
+        del run["part"]["reads"]
+        run["part"]["rows"] = [{"src": "a:v", "dst": "b:v", "dc": "SITEB", "st": "ok"}]
+        for alias in ("SITEA", "192.0.2.1"):
+            run["part"]["errors"] = [alias + ": health collection failed"]
+            legacy = sp.snapmirror_page.build_saved_doc(run)
+            self.assertEqual(legacy["not_read"], ["SITEA"])
+            self.assertEqual(legacy["reads"][0]["why"], "health collection failed")
+
+    def test_snapmirror_saved_and_live_relationship(self):
+        from ontap_live_filters import _sm_row
+        sm = sp.snapmirror_page
+        cluster = "SITEB-01"
+        rec = {"source": {"path": "svm:primary", "cluster": {"name": "SITEA-01"}},
+               "destination": {"path": "svm:backup"}, "healthy": True, "state": "snapmirrored", "lag_time": "PT3H",
+               "transfer": {"bytes_transferred": 2048}, "transfer_schedule": {"name": "hourly"}, "policy": {"type": "vault"}}
+        saved_row = _sm_row(rec, False, {"_name": cluster}, {"hourly": 3600}, 24 * 3600, 72 * 3600)
+        settings = {"site_pattern": "^(SITE[A-Z])"}
+        at = sm._iso(NOW)
+        saved = sm.build_saved_doc({"run_id": 91, "read_at": at, "clusters": [{"name": cluster}],
+                                    "opts": {"lag_warn_hours": 24, "lag_crit_hours": 72}, "not_read": [],
+                                    "part": {"rows": [saved_row], "counts": {"all": 2}}}, settings)
+        live_row = {"src": "svm:primary", "dst": "svm:backup", "src_cluster": "SITEA-01", "state": "snapmirrored",
+                    "healthy": True, "lag_s": 10800, "sched": "hourly", "ptype": "vault", "prog": 2048}
+        view = {"sources": {cluster: {"kind": "ontap", "state": "ok", "at": NOW, "snap": {
+            "cluster": cluster, "snapmirror": [live_row], "schedules": {"hourly": 3600}}}}}
+        live = sm.build_doc(view, settings, NOW)
+        for key in ("st", "word", "kind", "lag", "age_s", "read_at", "edge", "src_site", "dst_site", "last_size"):
+            self.assertEqual(saved["rows"][0][key], live["rows"][0][key], key)
+        self.assertEqual((saved["source"], saved["at"], saved["run_id"]), ("history", at, 91))
+        self.assertEqual(saved["edges"], live["edges"])
+        self.assertEqual(saved["capacity"], live["capacity"])
+        self.assertTrue(saved["incomplete"])
+        self.assertIn("1 of 2", saved["errors"][0])
 
     def test_ancc_retired_and_operations_menu_exact(self):
         self.assertFalse(hasattr(sp, "_ancc_nav"))

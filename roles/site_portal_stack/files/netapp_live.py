@@ -46,6 +46,16 @@ def missing_table(e):
     return "no such table" in t or "(mysql error 1146)" in t
 
 
+def _utc_midnight(day, zone):
+    midnight = datetime.datetime.combine(day, datetime.time.min, tzinfo=zone)
+    return midnight.astimezone(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def empty_days(today, days=14):
+    return [{"day": (today - datetime.timedelta(days=i)).isoformat(), "runs": 0, "worst": "unknown"}
+            for i in reversed(range(days))]
+
+
 class Database(object):
     """read() -> the model of the newest run, {"empty": why} when there is none, or an exception (said by the caller)."""
 
@@ -55,6 +65,64 @@ class Database(object):
     def _q(self, cur, sql, args=()):
         cur.execute(sql.replace("%s", self.mark), tuple(args))
         return cur.fetchall()
+
+    def _snapmirror(self, columns, where, args):
+        conn = self.connect()
+        try:
+            cur = conn.cursor()
+            if self.mark == "%s":
+                conn.rollback()
+                cur.execute("START TRANSACTION READ ONLY")
+            sql = ("SELECT " + columns + " FROM ontap_live_run r JOIN ontap_live_part p ON p.run_id = r.run_id "
+                   "WHERE p.part = 'snapmirror' AND " + where + " ORDER BY r.read_at, r.run_id")
+            return self._q(cur, sql, args)
+        except Exception as exc:
+            if missing_table(exc):
+                return []
+            raise
+        finally:
+            try:
+                conn.rollback()
+            finally:
+                conn.close()
+
+    def snapmirror_days(self, today, zone, days=14):
+        summaries = empty_days(today, days)
+        by_day = {s["day"]: s for s in summaries}
+        start = today - datetime.timedelta(days=days - 1)
+        records = self._snapmirror("r.read_at, JSON_EXTRACT(p.body, '$.counts'), JSON_EXTRACT(p.body, '$.errors[0]'), "
+                                   "CASE WHEN JSON_EXTRACT(p.body, '$.reads') IS NULL THEN r.not_read END",
+                                   "r.read_at >= %s AND r.read_at < %s",
+                                   (_utc_midnight(start, zone), _utc_midnight(today + datetime.timedelta(days=1), zone)))
+        for at, counts_json, error, not_read in records:
+            utc = datetime.datetime.strptime(_iso(at), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+            summary = by_day[utc.astimezone(zone).date().isoformat()]
+            c = _json(counts_json, {})
+            if c.get("broken"):
+                worst = "critical"
+            elif c.get("lagging"):
+                worst = "warning"
+            elif c.get("unknown") or c.get("incomplete") or error or _json(not_read, []) or not c.get("all"):
+                worst = "unknown"
+            else:
+                worst = "ok"
+            if not summary["runs"] or RANK[worst] < RANK[summary["worst"]]:
+                summary["worst"] = worst
+            summary["runs"] += 1
+        return summaries
+
+    def snapmirror_runs(self, day, zone):
+        records = self._snapmirror("r.run_id, r.read_at", "r.read_at >= %s AND r.read_at < %s",
+                                   (_utc_midnight(day, zone), _utc_midnight(day + datetime.timedelta(days=1), zone)))
+        return [{"run_id": int(rid), "read_at": _iso(at)} for rid, at in records]
+
+    def snapmirror_run(self, rid):
+        records = self._snapmirror("r.read_at, r.clusters, r.not_read, r.opts, p.body", "r.run_id = %s", (rid,))
+        if records:
+            at, clusters, not_read, opts, body = records[0]
+            return {"run_id": rid, "read_at": _iso(at), "clusters": _json(clusters, []), "not_read": _json(not_read, []),
+                    "opts": _json(opts, {}), "part": json.loads(body)}
+        return None
 
     def has_data(self):
         """Whether there is a run to show (the bar's NetApp tab): False on no table, an exception on a fault."""
@@ -163,7 +231,11 @@ def model(run, vrows, arows, prow):
     parts = {}
     for name, body in prow:
         if name in PARTS:
-            parts[name] = _json(body, {})
+            part = _json(body, {})
+            if name == "snapmirror" and isinstance(part.get("rows"), list):
+                # The overview shows the first 50 (problems first) and counts every relationship.
+                part["rows"] = part["rows"][:50]
+            parts[name] = part
     return add_sites({"run": run, "volumes": vols, "aggrs": aggrs, "parts": parts, "left_out": {"roots": roots, "small": small}})
 
 

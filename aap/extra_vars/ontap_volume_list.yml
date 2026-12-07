@@ -119,8 +119,11 @@
 ## at a 15-minute schedule
 # ontap_live_db_keep_days: 14
 
-## delete the list's runs older than this many hours (the newest is always kept)
+## keep full runs this many hours (0 = never prune runs; the newest is always kept)
 # ontap_live_db_keep_hours: 48
+
+## keep the SnapMirror part of older runs this many days (0 = off)
+# ontap_live_db_snapmirror_days: 14
 
 ## also read SnapMirror, the nodes and HA, the disks and the error events (GET only, the health
 ## report's queries) for the page

@@ -559,6 +559,10 @@ GET only on NetApp; the page only reads the database.
 2. *Site portal - deploy* with the read-only `report_reader` login (as for the AD page). Run it once.
 3. The **NetApp** tab shows once the refresh has written a run.
 
+On **Operations → SnapMirror**, pick a date and run time to see the relationships recorded by that refresh. The day
+squares show the worst saved state for each day. The page pauses live updates until you choose **Now**. The report
+database previously kept full runs for 48 hours by default, so the longer history builds up as refreshes run.
+
 | Setting | Default | What it does |
 |---|---|---|
 | `ontap_live_db` | `true` | keep each refresh in the report database (with the credential) |
@@ -569,7 +573,8 @@ GET only on NetApp; the page only reads the database.
 | `ontap_live_growth_days` / `ontap_live_growth_min_hours` | `7` / `6` | the growth: the slope of the points of these days, once they span these hours (3 points at least) |
 | `ontap_live_days_warn` / `_crit` | `30` / `7` | a volume or LUN full within these days: amber / red (an aggregate's status on the page is its used % only, `ontap_aggr_warn_pct` / `_crit_pct`) |
 | `ontap_live_list_days` | `90` | the runway's short view: every VMware datastore, plus the ones over `ontap_volume_warn_pct` or full within these days ("Show all" for the rest; every volume and LUN however small - `ontap_volume_min_gb` is the health report's) |
-| `ontap_live_db_keep_days` / `_keep_hours` | `14` / `48` | delete older points / runs |
+| `ontap_live_db_keep_days` / `_keep_hours` | `14` / `48` | keep growth points for this many days and full runs for this many hours |
+| `ontap_live_db_snapmirror_days` | `14` | keep saved SnapMirror lists for Operations → SnapMirror history. Set to `0` to keep them only for the full-run window. |
 | `ontap_live_site_pattern` | (empty) | the site filter: a regular expression, its first group the site, on the cluster's name then the SVM's; empty = `^([A-Za-z]{4}[0-9]{2})` |
 | `portal_netapp` / `portal_netapp_old_minutes` | `true` / `60` | the portal's page on or off; a run older than this is said old |
 

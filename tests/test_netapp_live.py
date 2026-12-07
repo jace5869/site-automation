@@ -19,6 +19,7 @@ import types
 import unittest
 import urllib.error
 import urllib.request
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -262,6 +263,9 @@ class Payload(unittest.TestCase):
         p = lf.ontap_live_payload({"list": lst, "choices": [], "found": found, "collected": col, "health": True, "perf": True, "opts": fx.OPTS})
         for part in ("snapmirror", "nodes", "disks", "ems", "perf"):
             self.assertIn("%s: no answer on port 443" % fx.C2, p["parts"][part]["errors"])
+        reads = {c["cluster"]: c for c in p["parts"]["snapmirror"]["reads"]}
+        self.assertEqual(reads["cluster2"], {"cluster": "cluster2", "address": fx.C2, "error": "no answer on port 443"})
+        self.assertFalse(reads["cluster1"]["error"])
         # its name from the list (1.128.0, Neon P2) - the address when the list did not read it either
         self.assertEqual([c["st"] for c in p["parts"]["clusters"]["rows"] if c["name"] == "cluster2"], ["critical"])
         col = fx.collected()
@@ -430,12 +434,36 @@ class Writer(unittest.TestCase):
         db = fill()
         now = fx.at(0)
         rid = db.db.execute("SELECT MAX(run_id) FROM ontap_live_run").fetchone()[0]
-        out = ldb.prune(db, now, rid, 1, 10)
+        out = ldb.prune(db, now, rid, 1, 10, snapmirror_days=0)
         self.assertEqual(out["runs"], 4)                                                     # 48, 36, 24 and 12 h ago
         self.assertEqual(db.db.execute("SELECT COUNT(*) FROM ontap_live_volume WHERE run_id NOT IN (SELECT run_id FROM ontap_live_run)").fetchone()[0], 0)
         self.assertEqual(db.db.execute("SELECT COUNT(*) FROM ontap_live_point WHERE at_s < ?", (ldb.epoch(now) - 86400,)).fetchone()[0], 0)
         self.assertEqual(ldb.prune(db, now + datetime.timedelta(days=30), rid, 0, 1)["runs"], 3)    # the newest is always kept
         self.assertEqual(db.db.execute("SELECT COUNT(*) FROM ontap_live_run").fetchone()[0], 1)
+
+    def test_prune_snapmirror_windows_in_chunks(self):
+        now = fx.at(0)
+        db = fill(hours=(337, 336, 300, 240, 120, 49, 48, 0), now=now)
+        # One run in the history window has no SnapMirror list.
+        db.db.execute("DELETE FROM ontap_live_part WHERE run_id = 4 AND part = 'snapmirror'")
+
+        def ids(table):
+            return {r[0] for r in db.db.execute("SELECT DISTINCT run_id FROM " + table)}
+
+        with patch.object(ldb, "CHUNK", 2):
+            self.assertEqual(ldb.prune(db, now, 8, 0, 48)["runs"], 2)
+        self.assertEqual(ids("ontap_live_run"), {2, 3, 5, 6, 7, 8})
+        self.assertEqual(ids("ontap_live_volume"), {7, 8})
+        self.assertEqual(ids("ontap_live_aggr"), {7, 8})
+        parts = set(db.db.execute("SELECT run_id, part FROM ontap_live_part"))
+        self.assertEqual({pair for pair in parts if pair[0] < 7}, {(i, "snapmirror") for i in (2, 3, 5, 6)})
+        self.assertIn((7, "nodes"), parts)
+        self.assertIn((8, "snapmirror"), parts)
+        self.assertEqual(ldb.prune(db, now, 8, 0, 48)["runs"], 0)
+        self.assertEqual(ldb.prune(db, now + datetime.timedelta(days=15), 8, 0, 48)["runs"], 5)
+        for table in ("ontap_live_run", "ontap_live_volume", "ontap_live_aggr", "ontap_live_part"):
+            self.assertEqual(ids(table), {8})
+        self.assertIn((8, "nodes"), set(db.db.execute("SELECT run_id, part FROM ontap_live_part")))
 
     def test_the_statements_in_the_doc_are_the_modules(self):
         doc = open(os.path.join(ROOT, "docs", "REPORT_DATABASE.md")).read()

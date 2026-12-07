@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """1.157.0: Operations > SnapMirror page - the filter's relationship rows (CLI + REST shapes, the schedule lag check,
 fields not read stay unknown, the source side merged), the portal's model and routes. Placeholders only."""
+import datetime
 import io
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -138,12 +140,21 @@ class FilterTests(unittest.TestCase):
         r = L._snapmirror([a2], OPTS)["rows"][0]
         self.assertEqual((r["seen"], r["kind"], r["src_cluster"], r["dst_cluster"]), ("source", "Synchronous", "cluster-a01", "cluster-y"))
 
-    def test_rows_capped_for_the_report_db_and_truncation_said(self):
-        """gate item 5: the report database part keeps ROWS_MAX rows (no uncapped list - the page reads live); a collection the
-        reader left pages of is said as incomplete, never silently whole"""
+    def test_source_listings_with_the_same_path_on_distinct_destinations(self):
+        src = {"path": "svm:primary", "cluster": {"name": "SITEA-01"}}
+
+        def dest(name):
+            return {"source": src, "destination": {"path": "svm:backup", "cluster": {"name": name}}}
+
+        p = L._snapmirror([cluster(snapmirror=[dest("SITEB-01")],
+                                   snapmirror_src=[dest("SITEB-01"), dest("SITEB-02"), dest("SITEB-03")])], OPTS)
+        self.assertEqual([(r["dst_cluster"], r["seen"]) for r in p["rows"]],
+                         [("SITEB-01", "destination"), ("SITEB-02", "source"), ("SITEB-03", "source")])
+
+    def test_saved_part_keeps_every_relationship_and_reports_incomplete_reads(self):
         recs = [cli_rec(destination_path="svm_dr:vol_%04d" % i) for i in range(L.ROWS_MAX + 7)]
         p = L._snapmirror([cluster(snapmirror_cli=recs)], OPTS)
-        self.assertEqual(len(p["rows"]), L.ROWS_MAX)
+        self.assertEqual(len(p["rows"]), len(recs))
         self.assertNotIn("all", p)
         self.assertEqual((p["counts"]["all"], p["counts"]["incomplete"]), (L.ROWS_MAX + 7, False))
         c = cluster(snapmirror_cli=recs[:3])
@@ -535,12 +546,12 @@ class LiveCollectorTests(unittest.TestCase):
         self.assertIsNone(W.schedule_seconds({"name": "odd"}))
 
 
-def make_portal(tmp, operations="1", view=None, site_pattern=None):
+def make_portal(tmp, operations="1", view=None, site_pattern=None, db=None, timers=False):
     act_path = os.path.join(tmp, "actions.json")
     with open(act_path, "w", encoding="utf-8") as fh:
         json.dump({"actions": {}}, fh)
     env = {"PORTAL_DATA": tmp, "PORTAL_REPORTS": tmp, "PORTAL_ACTIONS": act_path, "PORTAL_AAP_URL": "https://aap.corp.example.mil", "PORTAL_AAP_TOKEN": "tok",
-           "PORTAL_PATH": "/portal/", "PORTAL_WALL": "1", "PORTAL_OPERATIONS": operations, "PORTAL_NETAPP": "1", "PORTAL_WALL_TEST": "1",
+           "PORTAL_PATH": "/portal/", "PORTAL_WALL": "1", "PORTAL_OPERATIONS": operations, "PORTAL_NETAPP": "1", "PORTAL_WALL_TEST": "0" if timers else "1",
            "PORTAL_WALL_OPTS": json.dumps({"site_pattern": site_pattern or r"cluster-([a-z])"}),
            "PORTAL_ADMINS": json.dumps([ADMIN_CN]), "PORTAL_READERS": json.dumps([ADMIN_CN, VIEWER_CN])}
     cfg = sp.Config(env)
@@ -554,6 +565,7 @@ def make_portal(tmp, operations="1", view=None, site_pattern=None):
     class _FakeNal(object):
         def __init__(self_inner):
             self_inner.lock = threading.Condition()
+            self_inner.db = db
             self_inner.reading = False
             self_inner.model = None
             self_inner.stale = ""
@@ -637,12 +649,12 @@ class RouteTests(unittest.TestCase):
 class ChromeTests(unittest.TestCase):
     """the real page at 1280 and 800, light and dark: rows, tiles, map lines, hover, no side scroll, no bad wrapping, no action"""
 
-    def _serve(self, view=None, site_pattern=None):
+    def _serve(self, view=None, site_pattern=None, db=None, timers=False):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import urllib.request
         tmp = tempfile.mkdtemp(prefix="sm-chrome-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, tmp, True)
-        cfg, portal, h_cls = make_portal(tmp, view=view, site_pattern=site_pattern)
+        cfg, portal, h_cls = make_portal(tmp, view=view, site_pattern=site_pattern, db=db, timers=timers)
         srv = sp.PortalServer(("127.0.0.1", 0), h_cls)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         inner = "http://127.0.0.1:%d" % srv.server_address[1]
@@ -756,6 +768,7 @@ class ChromeTests(unittest.TestCase):
       out.mapText = Math.min.apply(null, Array.prototype.map.call(svg.querySelectorAll('text'), function (t) { return parseFloat(getComputedStyle(t).fontSize) * (sb.width / (svg.viewBox.baseVal.width || sb.width)); }));
       var acts = Array.prototype.filter.call(root.querySelectorAll('a, button'), function (el) {
         var t = (el.textContent + ' ' + (el.getAttribute('href') || '')).toLowerCase();
+        if (el.matches('#sm-prev-run, #sm-next-run')) { return false; }
         return /expand|launch|\brun\b|share|actions[/]/.test(t);
       });
       out.actions = acts.length;
@@ -909,6 +922,100 @@ class ChromeTests(unittest.TestCase):
         self.assertGreater(r["shown"], 0, r)
         self.assertEqual(r["bad"], 0, r)
 
+    def test_history_navigation_and_refresh(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        tmp = tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "history.sqlite")
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        previous = today - datetime.timedelta(days=2)
+        site_pattern = r"ntap-(site[a-z])"
+        saved = SM.build_doc(view=field_fixture(), opts={"site_pattern": site_pattern}, now=NOW)
+        clusters = [{"name": r["cluster"], "error": r["why"]} for r in saved["reads"]]
+        rows = [dict(r, dc=r["reported_by"][0]) for r in saved["rows"]]
+        conn = sqlite3.connect(path)
+        with conn:
+            conn.execute("CREATE TABLE ontap_live_run (run_id INTEGER PRIMARY KEY, read_at TEXT, clusters TEXT, not_read TEXT, opts TEXT)")
+            conn.execute("CREATE TABLE ontap_live_part (run_id INTEGER, part TEXT, body TEXT)")
+            for rid, day, hour in ((1, previous, 4), (2, today, 0), (3, today, 1)):
+                subset = rows if rid == 2 else rows[:rid]
+                part = {"rows": subset, "errors": [], "counts": {"all": len(subset), "broken": 1}}
+                conn.execute("INSERT INTO ontap_live_run VALUES (?, ?, ?, '[]', '{}')",
+                             (rid, "%s %02d:00:00" % (day, hour), json.dumps(clusters)))
+                conn.execute("INSERT INTO ontap_live_part VALUES (?, 'snapmirror', ?)", (rid, json.dumps(part)))
+        conn.close()
+        db = sp.netapp_live.Database(lambda: sqlite3.connect(path), mark="?")
+        base, tmpdir = self._serve(db=db, site_pattern=site_pattern, timers=True)
+        page = base + "/portal/ops/snapmirror"
+        shots = os.environ.get("SM_HISTORY_SHOTS") or tmpdir
+        os.makedirs(shots, exist_ok=True)
+        cdp = rf.CdpClient(browser)
+        self.addCleanup(cdp.close)
+        # Drive one-second intervals explicitly, so the test covers a full refresh period in each mode.
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", source="""
+            const intervals = new Map(), original = window.setInterval, clear = window.clearInterval;
+            let seq = -1;
+            window.setInterval = (fn, delay, ...args) => {
+              if (delay !== 1000) return original(fn, delay, ...args);
+              intervals.set(--seq, () => fn(...args)); return seq;
+            };
+            window.clearInterval = id => { if (!intervals.delete(id)) clear(id); };
+            window.advanceRefresh = () => { for (let i=0; i<46; i++) intervals.forEach(fn => fn()); };
+            const fetchPage = window.fetch;
+            window.liveRequests = 0;
+            window.fetch = (...args) => {
+              if (new URL(args[0], location.href).pathname.endsWith('/api/ops/snapmirror')) window.liveRequests++;
+              return fetchPage(...args);
+            };
+        """)
+
+        def selected(rid):
+            expr = ("window.__smState?.doc?.run_id == %d && new URL(location).searchParams.get('at') === '%d' "
+                    "&& document.querySelector('#sm-run-time').value === '%d'" % (rid, rid, rid))
+            self.assertTrue(cdp.wait_js(expr), rid)
+
+        def click(selector):
+            self.assertTrue(cdp.wait_js("document.querySelector(%s)?.matches(':not(:disabled)')" % json.dumps(selector)), selector)
+            cdp.js("document.querySelector(%s).click()" % json.dumps(selector))
+
+        for scheme in ("light", "dark"):
+            cdp.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+            for w in (1280, 800):
+                with self.subTest(scheme=scheme, width=w):
+                    cdp.set_viewport(w, 800)
+                    cdp.go(page + "?at=2")
+                    selected(2)
+                    self.assertIn("HISTORY", cdp.js("document.querySelector('#sm-live').textContent"))
+                    banner = cdp.js("document.querySelector('#sm-history-banner').innerText")
+                    self.assertIn("run 1 of 2", banner)
+                    self.assertIn("auto-refresh paused", banner)
+                    out = json.loads(cdp.js(self.CHECK_JS))
+                    self.assertEqual(out["bad"], [])
+                    self.assertLessEqual(out["pageScroll"], w)
+                    self.assertEqual((out["rows"], out["tiles"], out["lines"]), (FIELD_ROWS, 6, 12))
+                    self.assertEqual(cdp.js("document.querySelectorAll('#sm-days button').length"), 14)
+                    self.assertTrue(cdp.js("Array.from(document.querySelectorAll('#sm-days button')).every(b => b.title)"))
+                    cdp.screenshot(os.path.join(shots, "history-%s-%d.png" % (scheme, w)))
+                    self.assertEqual(cdp.js("var before = liveRequests; advanceRefresh(); liveRequests - before"), 0)
+                    click("#sm-next-run")
+                    selected(3)
+                    click("#sm-prev-run")
+                    selected(2)
+                    click('#sm-days button[data-day="%s"]' % previous)
+                    selected(1)
+                    self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 1)
+                    self.assertTrue(cdp.js("document.querySelector('#sm-prev-run').disabled"))
+                    click("#sm-now" if w == 1280 else "#sm-back")
+                    self.assertTrue(cdp.wait_js("window.__smState?.doc?.source === 'live' && !new URL(location).searchParams.has('at')"))
+                    self.assertTrue(cdp.wait_js("!document.querySelector('#sm-prev-run').disabled"))
+                    self.assertTrue(cdp.js("before = liveRequests; advanceRefresh(); liveRequests > before"))
+        cdp.go(page + "?at=missing")
+        self.assertTrue(cdp.wait_js("document.querySelector('#sm-history-banner')?.innerText.includes('SA-PORTAL-50')"))
+        click("#sm-back")
+        self.assertTrue(cdp.wait_js("window.__smState?.doc?.source === 'live'"))
+
     def test_page_1280_800_light_dark(self):
         browser = rf.find_browser()
         if not browser:
@@ -938,6 +1045,8 @@ class ChromeTests(unittest.TestCase):
                 self.assertLessEqual(out["pageScroll"], w + 1, "%s %d: side scroll" % (scheme, w))
                 self.assertTrue(out["live"].startswith("LIVE"), out["live"])
                 self.assertIn("next 45 s", out["live"])
+                self.assertTrue(cdp.wait_js("document.querySelector('#sm-days')?.innerText.includes('History: no saved runs yet')"))
+                self.assertTrue(cdp.js("Array.from(document.querySelectorAll('.sm-timebar button, .sm-timebar input, .sm-timebar select')).every(e => e.disabled && e.title)"))
                 low = out["text"].lower()
                 for want in ("source only", "relationships", "replicated capacity", "total bytes transferred", "svm-dr", "consistency group", "transferring now", "lagging", "warn",
                              "cluster-c01 not read", "reported by both", "portal_wall_snapmirror_lag"):

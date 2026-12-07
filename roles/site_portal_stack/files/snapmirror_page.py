@@ -1,9 +1,7 @@
-"""1.157.0: Operations > SnapMirror (/portal/ops/snapmirror, /portal/api/ops/snapmirror): every SnapMirror relationship the
-portal's live ONTAP reads know (wall_live.OntapSource: the destination side, the best-effort source side
-snapmirror_src and the cluster schedules), like ONTAP's "Volume Relationships" view - read-only, for information. LIVE
-ONLY: the read the VI & NetApp dashboard uses; a cluster whose poll failed shows its retained last snapshot stale-marked, a
-cluster never read is said so and counted as not read (never as healthy). ONE health judge (judge) for this page and the
-dashboard's live rows. Standard library only; no action here (no Expand, no Run)."""
+"""SnapMirror relationships for Operations. The live view shares ONTAP reads with the VI & NetApp dashboard.
+It includes destination and best-effort source records, cluster schedules and retained snapshots marked stale.
+Saved views read the refresh job's archived SnapMirror part using its read time and lag limits. Both views
+use the same table, cluster map, capacity calculation and counts."""
 import datetime
 import re
 import time
@@ -148,7 +146,7 @@ def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", **_ig
     """-> the page's JSON: rows (every relationship of the live reads, problems first), clusters (name, site), edges
     (source cluster -> destination cluster: count, worst state, transferring), counts, capacity (sum + which field),
     reads (each cluster's time, age, state), errors (a cluster not read, a list not read whole), limits, refresh_s.
-    LIVE ONLY: a cluster whose poll failed keeps showing its RETAINED last snapshot, every row stale-marked with that read's
+    A cluster whose live poll failed keeps showing its retained last snapshot, every row stale-marked with that read's
     time and age (never dropped, never replaced); a cluster with no snapshot at all is "not read (last live read … or never)"
     and counted as such, never as healthy."""
     now = time.time() if now is None else float(now)
@@ -204,15 +202,89 @@ def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", **_ig
                 r["retained"] = retained
                 r["read_at"] = _iso(at)
                 r["age_s"] = round(age, 1) if age is not None else None
-                k = (norm_path(r["src"]), norm_path(r["dst"]), r["dst_cluster"].casefold())     # one relationship = source path, destination path AND destination cluster
-                if k in seen:
-                    win = _merge(seen[k], r)
-                    if win is not seen[k]:
-                        rows[rows.index(seen[k])] = win
-                        seen[k] = win
-                    continue
-                seen[k] = r
-                rows.append(r)
+                _add_row(rows, seen, r)
+    source = "live" if live_ok else ("retained" if any(r["retained"] for r in reads) else "none")
+    return _document(rows, reads, errors, not_read, incomplete, source, now, zone, base, site_pat, warn_h, crit_h, LIMITS_SOURCE)
+
+
+def _add_row(rows, seen, row):
+    key = (norm_path(row["src"]), norm_path(row["dst"]), row["dst_cluster"].casefold())
+    if key in seen:
+        index = seen[key]
+        rows[index] = _merge(rows[index], row)
+    else:
+        seen[key] = len(rows)
+        rows.append(row)
+
+
+def _saved_clusters(run, part, stored):
+    if "reads" in part:
+        return {r.get("cluster") or r["address"]: r.get("error") or "" for r in part["reads"]
+                if r.get("cluster") or r.get("address")}
+
+    # Legacy snapshots recorded inventory and health separately. Match the health collector's
+    # address-prefixed connection errors and name-prefixed endpoint errors to their clusters.
+    clusters, aliases = {}, {}
+    for c in run["clusters"]:
+        name = c.get("name") or c.get("address")
+        if name:
+            clusters[name] = str(c.get("error") or "")
+            aliases[name.casefold()] = name
+            if c.get("address"):
+                aliases[c["address"].casefold()] = name
+    for message in part.get("errors") or []:
+        prefix, _, why = message.partition(": ")
+        name = aliases.get(prefix.casefold())
+        if name and why:
+            clusters[name] = why
+    for row in stored:
+        if isinstance(row, dict) and row.get("dc"):
+            # A row from this reader confirms a health read even if the inventory query failed.
+            clusters[row["dc"]] = ""
+    return clusters
+
+
+def build_saved_doc(run, opts=None, zone="UTC", base="/portal/"):
+    """Read the fields recorded by ontap_live_filters._snapmirror, including runs saved before detailed rows existed."""
+    at = run["read_at"]
+    now = datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+    part, settings = run["part"], run["opts"]
+    warn_h = float(settings.get("lag_warn_hours", WARN_H))
+    crit_h = float(settings.get("lag_crit_hours", 48.0))
+    counts = part.get("counts") or {}
+    stored = part.get("rows") or []
+    clusters = _saved_clusters(run, part, stored)
+    errors = list(dict.fromkeys(([] if "reads" in part else run["not_read"]) + (part.get("errors") or [])))
+    incomplete = bool(counts.get("incomplete") or errors or any(clusters.values()))
+    if counts.get("all", 0) > len(stored):
+        errors.append("Saved run contains %d of %d relationships." % (len(stored), counts["all"]))
+        incomplete = True
+    rows, seen = [], {}
+    for m in stored:
+        if not isinstance(m, dict) or not (m.get("src") or m.get("dst")):
+            continue
+        cluster = str(m.get("dc") or "")
+        source_side = m.get("seen") == "source"
+        fields = dict(m, lag_s=m.get("lag"), last_dur_s=m.get("last_dur"))
+        r = _row_live(fields, cluster, {m.get("sched"): m.get("per")}, warn_h * 3600, crit_h * 3600, src_side=source_side)
+        # Preserve the writer's judgement (older parts did not store 'healthy') and distinguish size from in-flight progress.
+        r.update(st=m.get("st") or r["st"], word=m.get("word") or r["word"], last_size=_f(m.get("last_size")),
+                 stale=False, retained=False, read_at=at, age_s=0)
+        r["from"] = "history"
+        if "src_cluster" in m:
+            r["src_cluster"] = m["src_cluster"] or ""
+        _add_row(rows, seen, r)
+    reads = [{"source": "history", "name": "ONTAP " + name, "cluster": name, "state": "error" if why else "ok",
+              "fresh": "stale" if why else "ok", "retained": False, "at": "" if why else at,
+              "age_s": None if why else 0, "why": why} for name, why in sorted(clusters.items())]
+    doc = _document(rows, reads, errors, [c for c in clusters if clusters[c]], int(incomplete), "history", now, zone, base,
+                    (opts or {}).get("site_pattern") or settings.get("site_pattern"), warn_h, crit_h,
+                    "ontap_snapmirror_lag_warn_hours / ontap_snapmirror_lag_crit_hours at the saved run")
+    doc.update(at=at, run_id=run["run_id"])
+    return doc
+
+
+def _document(rows, reads, errors, not_read, incomplete, source, now, zone, base, site_pat, warn_h, crit_h, limits_source):
     capped = len(rows) > MAX_ROWS
     if capped:
         errors.append("more than %d relationships: the page shows the first %d (problems first)" % (MAX_ROWS, MAX_ROWS))
@@ -228,9 +300,8 @@ def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", **_ig
     for r in rows:
         add_cluster(r["src_cluster"])
         add_cluster(r["dst_cluster"])
-    for key, src in ontap:
-        snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
-        add_cluster(str(snap.get("cluster") or src.get("name") or key))
+    for read in reads:
+        add_cluster(read["cluster"])
     edges = {}
     for i, r in enumerate(rows):
         r["id"] = "sm%d" % i
@@ -257,7 +328,7 @@ def build_doc(view=None, opts=None, now=None, zone="UTC", base="/portal/", **_ig
               "both": sum(1 for r in rows if r.get("both")), "clusters_not_read": len(set(not_read)), "clusters_retained": len(retained_cl), "incomplete": incomplete}
     return {"rows": rows, "clusters": sorted(clusters.values(), key=lambda c: (c["site"], c["name"])), "edges": sorted(edges.values(), key=lambda e: e["id"]),
             "counts": counts, "capacity": capacity(rows), "reads": reads, "errors": errors, "not_read": sorted(set(not_read)), "capped": capped, "max_rows": MAX_ROWS,
-            "source": "live" if live_ok else ("retained" if retained_cl else "none"), "incomplete": bool(incomplete), "limits": {"warn_h": warn_h, "crit_h": crit_h, "source": LIMITS_SOURCE}, "refresh_s": REFRESH_S,
+            "source": source, "incomplete": bool(incomplete), "limits": {"warn_h": warn_h, "crit_h": crit_h, "source": limits_source}, "refresh_s": REFRESH_S,
             "now": _iso(now), "zone": zone, "links": {"ops": base + "ops"}}
 
 

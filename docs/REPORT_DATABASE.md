@@ -1374,7 +1374,7 @@ aggregates, and the health parts.
 |---|---|
 | What a run writes | one row in `ontap_live_run` (when, the job, its template, the clusters and what could not be read, the expand template and its question, the page's settings), a row per LUN and per volume in `ontap_live_volume` (sizes, how full and from which source - `datastore`, `LUN` or `volume` - thick or thin, the datastore, whether the expand job offers it and its survey choice, or why not; the growth, the days until full and the status, worked out by the writer), a row per aggregate in `ontap_live_aggr` (with the days until `ontap_expand_aggr_max_pct`, kept but not shown on the page; its status from its used % only), a point per LUN, volume and aggregate in `ontap_live_point` (a history of its own per measurement source and UUID: vCenter lost or a LUN made again starts a new one), and one JSON document per health part in `ontap_live_part` (`snapmirror`, `nodes`, `disks`, `ems`, `clusters`, `perf`) |
 | Schema version | 1 (`schema_version` component `ontap_live`) |
-| How much | 500 LUNs and volumes every 15 minutes: about 48,000 points a day; runs are kept `ontap_live_db_keep_hours` (48), points `ontap_live_db_keep_days` (14) |
+| How much | 500 LUNs and volumes every 15 minutes: about 48,000 points a day; full runs are kept for 48 hours, SnapMirror parts and growth points for 14 days by default |
 | When the database is down | one warning in the job output; the survey is written as before, the job stays green. The portal shows the run before |
 | A dry run (Check) | logs in and looks at the tables, writes nothing |
 | Who reads it | the portal, as `report_reader` (SELECT only) |
@@ -1508,7 +1508,8 @@ INSERT INTO schema_version (component, version, applied_at) VALUES ('ontap_live'
 |---|---|---|
 | `ontap_live_db` | `true` | Keep each run here when the template has the credential |
 | `ontap_live_db_create` | `true` | Make the tables on the first run |
-| `ontap_live_db_keep_days` / `_keep_hours` | `14` / `48` | Delete older points / runs (the newest run is always kept) |
+| `ontap_live_db_keep_days` / `_keep_hours` | `14` / `48` | Keep growth points for this many days and full runs for this many hours (the newest run is always kept) |
+| `ontap_live_db_snapmirror_days` | `14` | Keep the run header and SnapMirror part for this many days. After the full-run window, delete volumes, aggregates and other parts. A run without SnapMirror expires with the full-run window. Set to `0` to disable extended retention. |
 
 ## The heat grid's points (1.65.0)
 

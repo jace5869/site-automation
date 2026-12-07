@@ -7,7 +7,7 @@ health parts when they were read (SnapMirror, nodes, disks, error events, the bu
 the newest run with a read-only login. One call a run (roles/ontap_report/tasks/live_db.yml): makes the tables when they are
 not there (ontap_live_db_create), writes this run in one transaction, works out each volume's and aggregate's growth from
 the points of the last ontap_live_growth_days, deletes points older than ontap_live_db_keep_days and runs older than
-ontap_live_db_keep_hours. Never fails the job: a database that is down, a login refused or a grant missing is one warning.
+ontap_live_db_keep_hours, preserving the SnapMirror part through ontap_live_db_snapmirror_days. Never fails the job: a database that is down, a login refused or a grant missing is one warning.
 Needs PyMySQL in the execution environment."""
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
@@ -20,7 +20,7 @@ description:
     aggregate (ontap_live_point) and its health parts (ontap_live_part) in one transaction - not in check mode.
   - Each volume's and aggregate's growth (GB a day) is the least-squares slope of its used space over the points of the last
     growth_days, written with the days until full (and, for an aggregate, until the expand job's limit).
-  - Deletes points older than keep_days and runs older than keep_hours (the newest run is always kept).
+  - Deletes points older than keep_days. Keeps full runs for keep_hours and their SnapMirror parts for snapmirror_days. The newest run is always kept.
   - The tables are made on the first run (create); with create false and no tables, nothing is written and error says so.
 options:
   host: {description: The database server., type: str, required: true}
@@ -41,7 +41,8 @@ options:
   expand_question: {description: The variable of its Volume question (ontap_expand_question)., type: str, default: ''}
   opts: {description: "The page's settings: volume_warn_pct, volume_crit_pct, aggr_warn_pct, aggr_crit_pct, aggr_max_pct, days_warn, days_crit, min_points, min_hours, growth_days, min_gb, lag_warn_hours, lat_warn_ms, lat_crit_ms, ems_hours, health, perf.", type: dict, default: {}}
   keep_days: {description: Delete points older than this many days (0 = never)., type: int, default: 14}
-  keep_hours: {description: Delete runs older than this many hours (the newest is kept)., type: int, default: 48}
+  keep_hours: {description: Keep full runs this many hours (0 = never prune runs)., type: int, default: 48}
+  snapmirror_days: {description: Keep the SnapMirror part of older runs for this many days (0 = off)., type: int, default: 14}
 author: site automation
 '''
 
@@ -337,23 +338,32 @@ def rate_all(conn, now, rid, opts=None):
     return rated
 
 
-def prune(conn, now, rid, keep_days, keep_hours):
-    """Points older than keep_days; runs older than keep_hours with their rows (never this run) -> {points, runs}."""
+def prune(conn, now, rid, keep_days, keep_hours, snapmirror_days=14):
+    """Keep recent runs whole, then only saved SnapMirror parts and their run headers."""
     cur = conn.cursor()
     out = {"points": 0, "runs": 0}
     if keep_days > 0:
         out["points"] = int(cur.execute("DELETE FROM ontap_live_point WHERE at_s < %s", (epoch(now) - keep_days * 86400,)) or 0)
     if keep_hours > 0:
         cut = now - datetime.timedelta(hours=keep_hours)
-        cur.execute("SELECT run_id FROM ontap_live_run WHERE read_at < %s AND run_id <> %s", (cut, rid))
-        old = [int(x[0]) for x in cur.fetchall()]
+        history_cut = now - datetime.timedelta(days=max(0, snapmirror_days))
+        cur.execute("SELECT r.run_id, CASE WHEN r.read_at >= %s AND p.run_id IS NOT NULL THEN 1 ELSE 0 END "
+                    "FROM ontap_live_run r LEFT JOIN ontap_live_part p ON p.run_id = r.run_id AND p.part = 'snapmirror' "
+                    "WHERE r.read_at < %s AND r.run_id <> %s", (history_cut, cut, rid))
+        old = cur.fetchall()
         for i in range(0, len(old), CHUNK):
-            ids = old[i:i + CHUNK]
+            batch = old[i:i + CHUNK]
+            ids = [row[0] for row in batch]
             marks = ", ".join(["%s"] * len(ids))
-            for t in ("ontap_live_volume", "ontap_live_aggr", "ontap_live_part"):
-                cur.execute("DELETE FROM %s WHERE run_id IN (%s)" % (t, marks), ids)
-            cur.execute("DELETE FROM ontap_live_run WHERE run_id IN (%s)" % marks, ids)
-        out["runs"] = len(old)
+            for table in ("ontap_live_volume", "ontap_live_aggr"):
+                cur.execute("DELETE FROM %s WHERE run_id IN (%s)" % (table, marks), ids)
+            cur.execute("DELETE FROM ontap_live_part WHERE part <> 'snapmirror' AND run_id IN (%s)" % marks, ids)
+            expired = [run_id for run_id, keep in batch if not keep]
+            if expired:
+                marks = ", ".join(["%s"] * len(expired))
+                cur.execute("DELETE FROM ontap_live_part WHERE run_id IN (%s)" % marks, expired)
+                cur.execute("DELETE FROM ontap_live_run WHERE run_id IN (%s)" % marks, expired)
+                out["runs"] += len(expired)
     return out
 
 
@@ -381,6 +391,7 @@ def main():
                            run=dict(type="dict", required=True), expand_template=dict(type="str", default=""),
                            expand_question=dict(type="str", default=""), opts=dict(type="dict", default={}),
                            keep_days=dict(type="int", default=14), keep_hours=dict(type="int", default=48),
+                           snapmirror_days=dict(type="int", default=14),
                            read_timeout=dict(type="int", default=READ_TIMEOUT)),
         supports_check_mode=True)
     p = module.params
@@ -415,7 +426,7 @@ def main():
                                                                               p["expand_template"], p["expand_question"], p["opts"])
         res["run_id"] = rid
         res["rated"] = rate_all(conn, now, rid, p["opts"])
-        res["pruned"] = prune(conn, now, rid, p["keep_days"], p["keep_hours"])
+        res["pruned"] = prune(conn, now, rid, p["keep_days"], p["keep_hours"], p["snapmirror_days"])
         conn.commit()
         res["ok"], res["changed"] = True, True
     except Exception as e:      # noqa: BLE001 - unreachable, refused, a grant missing: one line, the job goes on

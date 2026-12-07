@@ -62,6 +62,7 @@
     opts: "{{ _ol_live_opts }}"
     keep_days: "{{ ontap_live_db_keep_days | int }}"
     keep_hours: "{{ ontap_live_db_keep_hours | int }}"
+    snapmirror_days: "{{ ontap_live_db_snapmirror_days | int }}"
   register: _ol_live_db
   failed_when: false                     # never the job's result: the module says why (a warning)
 

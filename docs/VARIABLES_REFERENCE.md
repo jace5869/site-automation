@@ -1581,7 +1581,8 @@ File: `roles/ontap_report/defaults/main.yml`
 | `ontap_live_db_create` | `true` | make its tables (ontap_live_*) on the first run; false = an admin makes them (docs/REPORT_DATABASE.md) |
 | `ontap_live_db_timeout` | `10` | seconds to wait for the report database's connection |
 | `ontap_live_db_keep_days` | `14` | delete the growth points older than this many days (0 = never); about 100 points a volume a day at a 15-minute schedule |
-| `ontap_live_db_keep_hours` | `48` | delete the list's runs older than this many hours (the newest is always kept) |
+| `ontap_live_db_keep_hours` | `48` | keep full runs this many hours (0 = never prune runs; the newest is always kept) |
+| `ontap_live_db_snapmirror_days` | `14` | keep the SnapMirror part of older runs this many days (0 = off) |
 | `ontap_live_health` | `true` | also read SnapMirror, the nodes and HA, the disks and the error events (GET only, the health report's queries) for the page |
 | `ontap_live_perf` | `true` | also read each volume's and LUN's latency, IOPS and throughput (ONTAP's latest sample; 2 GETs a cluster) for the page |
 | `ontap_live_perf_top` | `10` | the page lists the busiest this many by latency and this many by IOPS |

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.159.5 — 2026-12-07
+
+- **Operations → SnapMirror** can show a saved run. Select a day or step between runs to inspect its relationships, map, capacity and lag at the time of collection. A shared `?at=` link opens the same run. **Back to now** resumes live refresh.
+- The refresh job now saves every collected relationship. Earlier snapshots kept up to 50. SnapMirror parts have their own retention window, so volume and aggregate retention stays at its configured duration.
+- Tests cover pruning across both windows, saved-run reads and access checks, live and saved row parity, and browser navigation at 800 and 1280 pixels in both themes.
+- **To set up:** keep **NetApp - refresh volume list** on its 30-minute schedule and run **Site portal - deploy**. Optionally set `ontap_live_db_snapmirror_days` (default 14, zero disables extended retention). The longer history fills from this update onward. Previous releases kept only 48 hours by default.
+
 ## 1.159.4 — 2026-12-07
 - **AAP health check - a slow hosts page is WARN, not FAIL, when one host answers in time:** `hosts/?page_size=100` slower than `aap_health_api_slow_s` (or not 200) while `hosts/?page_size=1` answers 200 in time means the API works and only the 100-host page the UI's Hosts tab asks for is slow or fails (a job reads its inventory another way). The row says so first. It stays FAIL when even one host fails.
 - Tests: `tests/test_aap_health.py` (the 503 page with a fast single host: WARN; a failing single host: FAIL).

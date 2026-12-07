@@ -8613,6 +8613,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
     history = NetmapHistoryLive(cfg) if live else None
     adl = AdLive(cfg, portal.log, getattr(portal, "aap", None)) if cfg.ad else None      # 1.101.2: the live AD page
     nal = nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.netapp else None)   # NetApp DB reader
+    sm_db = getattr(nal, "db", None)
+    if sm_db is None and getattr(cfg, "report_db", None):
+        sm_db = netapp_live.Database(AdDb(cfg).connect)
     if nal is not None:
         nal.tab_soon()
     wall = wall if cfg.wall else None
@@ -8715,13 +8718,37 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
         )
 
     def _build_snapmirror_doc(who_cn):
-        """1.157.0: the SnapMirror page's JSON from the live wall view ONLY (the reads the VI & NetApp dashboard uses)"""
+        """1.157.0: the current SnapMirror relationships from the same live reads as the VI & NetApp dashboard"""
         view = None
         if wall and getattr(wall, "collector", None) is not None:
             with wall.lock:
                 view = wall.collector.view()
         return snapmirror_page.build_doc(view=view, opts=dict(getattr(cfg, "wall_opts", None) or {}), now=time.time(),
                                          zone=getattr(cfg, "tz_name", "") or "UTC", base=cfg.path)
+
+    def _snapmirror_history(path, query):
+        tz = cfg.tz or datetime.timezone.utc
+        zone = cfg.tz_name if cfg.tz else "UTC"
+        today = datetime.datetime.now(tz).date()
+        if path.endswith("/days"):
+            days = sm_db.snapmirror_days(today, tz) if sm_db else netapp_live.empty_days(today)
+            return 200, {"zone": zone, "days": days}
+        if path.endswith("/runs"):
+            raw = query.get("day", [""])[0]
+            try:
+                day = datetime.date.fromisoformat(raw)
+                if day.isoformat() != raw or day.year < 1000 or day.year > 9998:
+                    raise ValueError
+            except ValueError:
+                return 400, {"error": "Choose a saved date in YYYY-MM-DD format."}
+            return 200, {"runs": sm_db.snapmirror_runs(day, tz) if sm_db else []}
+        raw = query.get("at", [""])[0]
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", raw) or int(raw) > (2**63 - 1):
+            return 400, {"error": "SA-PORTAL-50: Invalid SnapMirror run ID. Choose a saved run or return to Now."}
+        run = sm_db.snapmirror_run(int(raw)) if sm_db else None
+        if not run:
+            return 404, {"error": "SA-PORTAL-50: No saved SnapMirror run with that ID. Choose a saved run or return to Now."}
+        return 200, snapmirror_page.build_saved_doc(run, getattr(cfg, "wall_opts", {}), zone, cfg.path)
 
     def _picker_apply_network(res, os_filter=""):
         if not isinstance(res, dict) or not res.get("items") or wall_model is None:
@@ -9242,14 +9269,22 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     return self._send(404, message_page(cfg, "Operations off", "The Operations tab is off here (portal_operations: false).", cn), "text/html; charset=utf-8")
                 dst = "ops" if (wall or nal) else "ad" if adl else "sitemap" if getattr(cfg, "site_map", False) else "netmap" if live else "ops"
                 return self._send(302, b"", "text/plain", [("Location", cfg.path + dst + (("?" + u.query) if u.query else ""))])
-            if path in ("/ops/snapmirror", "/api/ops/snapmirror"):          # 1.157.0: Operations > SnapMirror (read-only)
-                is_api = path == "/api/ops/snapmirror"
+            if path in ("/ops/snapmirror", "/api/ops/snapmirror", "/api/ops/snapmirror/days",
+                        "/api/ops/snapmirror/runs", "/api/ops/snapmirror/run"):
+                is_api = path.startswith("/api/")
                 if not getattr(cfg, "operations", True):
                     msg = "Operations SnapMirror page is off here (portal_operations: false)."
                     return self._send(404, {"error": msg}) if is_api else self._send(404, message_page(cfg, "Operations off", msg, cn), "text/html; charset=utf-8")
                 if snapmirror_page is None:
                     msg = "SA-OPS-05: SnapMirror page unavailable. Cause: snapmirror_page.py missing. See docs/SITE_PORTAL.md#sa-ops-05"
                     return self._send(503, {"error": msg}) if is_api else self._send(503, message_page(cfg, "SnapMirror", msg, cn, kind="bad"), "text/html; charset=utf-8")
+                if path.startswith("/api/ops/snapmirror/"):
+                    try:
+                        code, out = _snapmirror_history(path, urllib.parse.parse_qs(u.query))
+                    except Exception as exc:
+                        _safe_add(portal.log, {"event": "snapmirror_history", "why": str(exc)[:300]})
+                        code, out = 503, {"error": "SA-PORTAL-50: Could not read SnapMirror history. Check the report database connection."}
+                    return self._send(code, out)
                 portal.refresh_soon()
                 if wall:
                     wall.viewed()

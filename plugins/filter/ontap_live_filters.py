@@ -222,6 +222,17 @@ def _sm_src_row(r, cli, c):
             "seen": "source"}
 
 
+def _snapmirror_read(cluster):
+    error = cluster.get("error") or ""
+    if not error:
+        answers = [(cluster.get("data") or {}).get(k) for k in ("snapmirror_cli", "snapmirror")]
+        if not cluster.get("reachable", True):
+            error = "cluster not reached"
+        elif not any(answer is not None and not answer.get("error") for answer in answers):
+            error = "; ".join(_err(cluster, ("snapmirror_cli", "snapmirror"))) or "SnapMirror list not read"
+    return {"cluster": cluster["_name"], "address": cluster.get("address") or "", "error": error}
+
+
 def _snapmirror(up, o):
     lw, lc = float(o.get("lag_warn_hours", 24)) * 3600, float(o.get("lag_crit_hours", 48)) * 3600
     rows, errs, n, src_rows, truncated = [], [], 0, [], False
@@ -240,13 +251,21 @@ def _snapmirror(up, o):
         scli = _recs(c, "snapmirror_src_cli")
         for r in scli or _recs(c, "snapmirror_src"):
             src_rows.append(_sm_src_row(r, bool(scli), c))
-    seen = set((_norm_path(x["src"]), _norm_path(x["dst"])) for x in rows)
+    destinations = {}
+    seen = set()
+    for x in rows:
+        paths = (_norm_path(x["src"]), _norm_path(x["dst"]))
+        dest = x["dst_cluster"].casefold()
+        destinations.setdefault(paths, set()).add(dest)
+        seen.add((paths, dest))
     src_only = 0
     for x in src_rows:
-        k = (_norm_path(x["src"]), _norm_path(x["dst"]))
-        if k in seen:
+        paths = (_norm_path(x["src"]), _norm_path(x["dst"]))
+        dest = x["dst_cluster"].casefold()
+        # A CLI source listing may omit the destination cluster. Match it only if the destination is unambiguous.
+        if (paths, dest) in seen or (not dest and len(destinations.get(paths, ())) == 1):
             continue
-        seen.add(k)
+        seen.add((paths, dest))
         rows.append(x)
         src_only += 1
     rank = {"critical": 0, "warning": 1, "unknown": 2}
@@ -257,7 +276,7 @@ def _snapmirror(up, o):
     if truncated:
         errs.append("SnapMirror list incomplete: %d+ relationships (a cluster's answer had more pages than were read)" % len(rows))
     counts["incomplete"] = truncated
-    return {"rows": rows[:ROWS_MAX], "counts": counts, "errors": errs}     # the report database keeps the capped rows only (the page reads live)
+    return {"rows": rows, "counts": counts, "errors": errs}     # saved runs power the SnapMirror history table and map
 
 
 def _nodes(up, o):
@@ -492,7 +511,13 @@ def ontap_live_payload(r):
             down = [str(col.get("msg") or "the health parts were not read")]
         if r.get("health"):
             nodes, disks = _nodes(up, o), _disks(up, o)
-            parts["snapmirror"] = _snapmirror(up, o)
+            sm = _snapmirror(up, o)
+            sm["reads"] = [_snapmirror_read(c) for c in cs]
+            if not cs:
+                sm["reads"] = [{"cluster": c["name"] or c["address"], "address": c["address"], "error": down[0]} for c in clusters]
+            if any(read["error"] for read in sm["reads"]):
+                sm["counts"]["incomplete"] = True
+            parts["snapmirror"] = sm
             parts["nodes"] = nodes
             parts["disks"] = disks
             parts["ems"] = _ems(up, o, now)
