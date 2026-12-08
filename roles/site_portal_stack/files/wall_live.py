@@ -55,7 +55,7 @@ HOST_PATHS = ("name", "parent", "runtime.connectionState", "runtime.powerState",
 CLUSTER_PATHS = ("name", "host", "configuration.dasConfig.enabled", "configuration.drsConfig.enabled")
 DS_PATHS = ("name", "summary.capacity", "summary.freeSpace", "summary.accessible", "summary.type", "summary.multipleHostAccess",
             "info", "host", "vm")
-VM_PATHS = ("name", "storage.perDatastoreUsage", "runtime.host", "runtime.powerState", "runtime.connectionState", "runtime.bootTime",
+VM_PATHS = ("name", "runtime.host", "runtime.powerState", "runtime.connectionState", "runtime.bootTime",
             "runtime.dasVmProtection.dasProtected", "runtime.vmFailoverInProgress",
             "summary.config.numCpu", "summary.quickStats.overallCpuUsage", "summary.runtime.maxCpuUsage",
             "summary.quickStats.guestMemoryUsage", "summary.config.memorySizeMB", "guestHeartbeatStatus",
@@ -421,6 +421,8 @@ class VcenterSource(object):
                 "guest.guestFullName", "config.guestFullName",
                 "guest.guestId", "config.guestId", "config.annotation",
             )),)
+        objects = ('<objectSet>%s<skip>true</skip><selectSet xsi:type="TraversalSpec"><name>view</name><type>ContainerView</type>'
+                   '<path>view</path><skip>false</skip></selectSet></objectSet>' % _mor("obj", "ContainerView", self.view))
         max_retries = sum(len(paths) for _, paths in base_specs)
         tried = 0
         while True:
@@ -429,8 +431,7 @@ class VcenterSource(object):
             if not specs:
                 raise SoapFault("InvalidProperty", "no supported inventory properties left")
             props = "".join("<propSet><type>%s</type>%s</propSet>" % (t, "".join("<pathSet>%s</pathSet>" % p for p in paths)) for t, paths in specs)
-            spec = ('<specSet>%s<objectSet>%s<skip>true</skip><selectSet xsi:type="TraversalSpec"><name>view</name><type>ContainerView</type>'
-                    '<path>view</path><skip>false</skip></selectSet></objectSet></specSet>' % (props, _mor("obj", "ContainerView", self.view)))
+            spec = "<specSet>%s%s</specSet>" % (props, objects)
             try:
                 objs = self._properties(spec)
                 break
@@ -470,6 +471,16 @@ class VcenterSource(object):
                 raise
             except Exception:  # pylint: disable=broad-except
                 # 1.141.0: task lookup is optional - a pruned task never drops the inventory already read
+                pass
+        vm_rows = {i: v for typ, i, v in objs if typ == "VirtualMachine"}
+        if vm_rows:
+            usage_path = "storage.perDatastoreUsage"
+            usage_spec = "<specSet><propSet><type>VirtualMachine</type><pathSet>%s</pathSet></propSet>%s</specSet>" % (usage_path, objects)
+            try:
+                for typ, i, props in self._properties(usage_spec):
+                    if typ == "VirtualMachine" and i in vm_rows and usage_path in props:
+                        vm_rows[i][usage_path] = props[usage_path]
+            except Exception:  # pylint: disable=broad-except - optional read, preserve completed inventory
                 pass
         return objs
 
@@ -585,6 +596,7 @@ def shape(objs, fleet=False):
             ok = state == "connected"
             h_vm_refs = [r for r in v.get("vm") or [] if isinstance(r, tuple) and tuple(r) not in excluded_vms]
             row = {"name": v.get("name", i), "cluster": nm(par) if isinstance(par, tuple) and par[0] == "ClusterComputeResource" else "",
+                   "cluster_ref": par[1] if isinstance(par, tuple) and par[0] == "ClusterComputeResource" else "",
                    "version": str(v.get("config.product.fullName") or ""),
                    "overall": v.get("overallStatus"),
                    # 1.131.1 (Codex #11): the triggered alarms by name (None: its name not read) and color - the model
@@ -605,7 +617,7 @@ def shape(objs, fleet=False):
                    "datacenter": next((dc_of_ds[tuple(r)] for r in v.get("datastore") or [] if isinstance(r, tuple) and tuple(r) in dc_of_ds), "")}
             hosts.append(row)
         elif t == "ClusterComputeResource":
-            cl = {"name": v.get("name", i), "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple))}
+            cl = {"ref": i, "name": v.get("name", i), "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple))}
             if "configuration.dasConfig.enabled" in v:
                 cl["ha"] = _bool(v.get("configuration.dasConfig.enabled"))
             if "configuration.drsConfig.enabled" in v:
@@ -640,7 +652,7 @@ def shape(objs, fleet=False):
             on = v.get("runtime.powerState") == "poweredOn"
             managed = (v.get("config.managedBy.extensionKey"), v.get("config.managedBy.type"))
             usage = v.get("storage.perDatastoreUsage")
-            vms.append({"id": i, "committed_by_ds": usage if isinstance(usage, dict) else {},
+            vms.append({"id": i,
                         "template": _bool(v.get("config.template")),
                         "vcls": managed in (("VirtualCenter", "vcls-entity"), ("com.vmware.vim.eam", "cluster-agent")),
                         "tools": v.get("guest.toolsRunningStatus"), "tools_version": v.get("guest.toolsVersionStatus2"),
@@ -653,6 +665,8 @@ def shape(objs, fleet=False):
                         "cpu_pct": _pct(v.get("summary.quickStats.overallCpuUsage"), v.get("summary.runtime.maxCpuUsage")) if on else None,
                         "mem_pct": _pct(v.get("summary.quickStats.guestMemoryUsage"), v.get("summary.config.memorySizeMB")) if on else None,
                         "heartbeat": v.get("guestHeartbeatStatus") or None})     # not read: unknown
+            if isinstance(usage, dict):
+                vms[-1]["committed_by_ds"] = usage
             if fleet:
                 guest_os = v.get("guest.guestFullName") or v.get("config.guestFullName") or ""
                 guest_id = v.get("guest.guestId") or v.get("config.guestId") or ""
@@ -908,7 +922,8 @@ class OntapSource(object):
                                                   "name": v.get("name") or "", "svm": _g(v, "svm.name", "") or "", "state": txt(v.get("state")),
                                                   "junction": _g(v, "nas.path", "") or "",
                                                   "size": _int(_g(v, "space.size"), None), "used": _int(_g(v, "space.used"), None),
-                                                  "aggr": ((v.get("aggregates") or [{}])[0] or {}).get("name", "") if v.get("aggregates") else "",
+                                                  "aggr": vol_aggr.get((_g(v, "svm.name", "") or "", v.get("name") or ""), ""),
+                                                  "aggrs": [a["name"] for a in v.get("aggregates") or () if a and a.get("name")],
                                                   "autosize": (_g(v, "autosize.mode", "off") or "off") != "off",
                                                   "snap_reserve": _int(_g(v, "space.snapshot.reserve_size"), None),
                                                   "snap_used": _int(_g(v, "space.snapshot.used"), None)}),

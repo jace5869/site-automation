@@ -204,7 +204,7 @@ class Vcenter(unittest.TestCase):
         self.assertEqual(h["esx01.corp.example.mil"]["datastores"], ["ds-sita-07", "ds-sita-08"])
         self.assertEqual(h["esx02.corp.example.mil"]["state"], "notResponding")
         self.assertIsNone(h["esx02.corp.example.mil"]["cpu_pct"])                     # a host not answering: no load shown
-        self.assertEqual(snap["clusters"], [{"name": "SITA01-CL01", "hosts": ["esx01.corp.example.mil", "esx02.corp.example.mil"]}])
+        self.assertEqual(snap["clusters"], [{"ref": "domain-c1", "name": "SITA01-CL01", "hosts": ["esx01.corp.example.mil", "esx02.corp.example.mil"]}])
         d = dict((x["name"], x) for x in snap["datastores"])
         self.assertEqual((d["ds-sita-07"]["capacity"], d["ds-sita-07"]["free"], d["ds-sita-07"]["accessible"], d["ds-sita-07"]["vms"]),
                          (1000, 70, True, 1))
@@ -221,8 +221,8 @@ class Vcenter(unittest.TestCase):
         for _ in range(4):
             s.poll()
         self.assertEqual((vim.logins, s.logins), (1, 1))
-        self.assertEqual(vim.methods.count("RetrievePropertiesEx"), 4)
-        self.assertEqual(vim.methods.count("ContinueRetrievePropertiesEx"), 4)        # the second page, by its token
+        self.assertEqual(vim.methods.count("RetrievePropertiesEx"), 8)                # inventory and optional VM usage
+        self.assertEqual(vim.methods.count("ContinueRetrievePropertiesEx"), 8)        # the second page, by its token
         self.assertEqual(vim.methods.count("CreateContainerView"), 1)
         vim.drop_next = True
         s.poll()

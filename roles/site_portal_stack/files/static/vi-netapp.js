@@ -1741,7 +1741,8 @@
         el("tbody", "", items.map(function (ds) {
           var a = aggregates.get(ds.aggr_id), pk = "ds:" + ds.id;
           return el("tr", "", [
-            el("td", "", [el("strong", "", ds.name), sub2(ds.type), grpAlso(dsGroupOf[ds.id], pk), grpPick(pk, ds.name)]),
+            el("td", "", [el("strong", "", ds.name), sub2(ds.type),
+              ds.accessible === false ? chip(ds.sev, "Inaccessible") : null, grpAlso(dsGroupOf[ds.id], pk), grpPick(pk, ds.name)]),
             el("td", "", [meterBox(ds.used_pct, ds.warn, ds.crit, ds.sev), sub2(ds.free_text + " free / " + ds.size_text)]),
             el("td", "", [ds.days_text, sub2(ds.growth_text)]), el("td", "", ds.vm_count),
             el("td", "", a ? aggregateButton(a) : (ds.aggr_id ? ds.aggr_name + " · capacity not read" : "Not verified"))
@@ -1749,16 +1750,14 @@
         }))
       ]);
     }
-    var visibleStores = new Set((ST.showAllStores ? dss : dss.slice(0, 3)).map(function (ds) { return ds.id; }));
     var storeRows = dsGroups ? dsGroups.map(function (g) {
       return grpBand("vi-dsf", g, ["datastore", "datastores"], DS_WORDS, function () {
-        var visible = g.items.filter(function (ds) { return visibleStores.has(ds.id); });
-        return visible.length ? [storeTable(visible)] : [];
+        return [storeTable(g.items)];
       });
     }) : [storeTable(ST.showAllStores ? dss : dss.slice(0, 3))];
     var dsForecastPanel = el("section", "vn-panel", [
       el("div", "vn-panel-hd", el("h2", "", "Datastores")),
-      el("div", "vn-panel-bd", dss.length ? storeRows.concat(dss.length > 3 ? [
+      el("div", "vn-panel-bd", dss.length ? storeRows.concat(!dsGroups && dss.length > 3 ? [
         el("button", "vn-disc-btn", ST.showAllStores ? "▾ Show top 3" : "▸ Remaining " + (dss.length - 3) + " datastores",
           {type: "button", "aria-expanded": String(ST.showAllStores), "data-act": "toggle-stores"})
       ] : []) : [sub2("No datastores read.")])
@@ -1890,17 +1889,21 @@
   }
 
   function aggregateBody(a) {
-    var stores = new Map((ST.data.datastores || []).filter(function (d) { return d.aggr_id === a.id; })
+    var stores = new Map((ST.data.datastores || [])
       .map(function (d) { return [d.id, d]; }));
     var volumeIds = new Set(a.volume_ids || []);
     var volumes = (ST.data.netapp.volumes || []).filter(function (v) { return volumeIds.has(v.id); });
     var unmapped = [];
     copyLines = ["Aggregate " + a.cluster + ":" + a.name];
+    var unavailable = "datastores/VMs: not read (vCenter mapping unavailable)";
+    var totals = a.mapping_available ? a.ds_count + " datastores, " + (a.vm_count_partial ? "at least " : "") +
+      a.vm_count + " VMs" + (a.vm_unread_count ? ", " + a.vm_unread_count + " not read in detail" : " affected") : unavailable;
+    copyLines.push(totals);
     var tree = volumes.map(function (v, i) {
       copyLines.push("  Volume " + v.svm + ":" + v.name);
       var children = (v.ds_ids || []).map(function (id) { return stores.get(id); })
         .filter(function (d) { return d && d.vol_id === v.id; });
-      if (!children.length) { unmapped.push(v.name); copyLines.push("    Not mapped"); }
+      if (!children.length && a.mapping_available) { unmapped.push(v.name); copyLines.push("    Not mapped"); }
       return el("details", "vn-dependency", [
         el("summary", "", v.name + " · " + (v.pct == null ? "Not read" : v.pct + "% used")),
         sub2("Size " + v.size_text + " · Growth " + v.growth_text + " · Snapshot reserve " +
@@ -1911,8 +1914,10 @@
             return (y.committed ?? -1) - (x.committed ?? -1) || x.name.localeCompare(y.name);
           });
           ranked.forEach(function (vm) { copyLines.push("      VM " + [vm.name, vm.host, vm.power, diskUsed(vm.committed)].join(" · ")); });
+          (d.unread_vm_ids || []).forEach(function (id) { copyLines.push("      VM " + id + " · not read in detail"); });
           return el("details", "vn-store", [
-            el("summary", "", d.name + " · " + d.vm_count + " VMs"),
+            el("summary", "", d.name + " · " + d.vm_count + " VMs" +
+              (d.unread_vm_ids?.length ? ", " + d.unread_vm_ids.length + " not read in detail" : "")),
             sub2("Biggest VMs by disk used"), vmTable(ranked.slice(0, 3)),
             ranked.length > 3 ? el("details", "vn-more", [
               el("summary", "", "Show " + (ranked.length - 3) + " more"), vmTable(ranked.slice(3))
@@ -1929,7 +1934,7 @@
       el("div", "vn-row", [el("a", "vn-btn sm", "NetApp - expand", {href: expandHref()}),
         el("button", "vn-btn sm", "Copy list", {type: "button", "data-copy-aggr": "1"}),
         el("span", "vn-sub2", "", {role: "status", "data-copy-status": "1"})]),
-      el("h3", "", "Storage dependencies"), sub2(volumes.length + " volumes, " + a.ds_count + " datastores, " + (a.vm_count_partial ? "at least " : "") + a.vm_count + " VMs affected"),
+      el("h3", "", "Storage dependencies"), sub2(volumes.length + " volumes, " + totals),
       ...tree, unmapped.length ? el("p", "", [el("strong", "", "Not mapped"), sub2(unmapped.join(", "))]) : null
     ];
   }
@@ -2399,7 +2404,7 @@
       activeAggrs[sel.id] = true;
       var agObj = aggrs.find(function (a) { return a.id === sel.id; });
       vols.forEach(function (v) {
-        if (v.aggr_id === sel.id || (agObj && v.aggr === agObj.name && v.cluster === agObj.cluster)) {
+        if ((v.aggr_ids || []).includes(sel.id) || v.aggr_id === sel.id || (agObj && v.aggr === agObj.name && v.cluster === agObj.cluster)) {
           activeVols[v.id] = true;
           markVolDatastores(v);
         }
@@ -2412,7 +2417,7 @@
       var vObj = vols.find(function (v) { return v.id === sel.id; });
       if (vObj) {
         activeVols[vObj.id] = true;
-        if (vObj.aggr_id) activeAggrs[vObj.aggr_id] = true;
+        (vObj.aggr_ids || [vObj.aggr_id]).forEach(function (id) { if (id) activeAggrs[id] = true; });
         markVolDatastores(vObj);
         dss.forEach(function (ds) { if (ds.vol_id === vObj.id) activeDs[ds.id] = true; });
       }
@@ -2424,6 +2429,8 @@
         activeDs[dObj.id] = true;
         if (dObj.vol_id) activeVols[dObj.vol_id] = true;
         if (dObj.aggr_id) activeAggrs[dObj.aggr_id] = true;
+        var volume = vols.find(function (v) { return v.id === dObj.vol_id; });
+        (volume?.aggr_ids || []).forEach(function (id) { activeAggrs[id] = true; });
       }
     }
 
@@ -2432,7 +2439,11 @@
     var uniqVms = new Map();
     var maxVms = 0, maxP1 = 0, incomplete = false;
     linkedDsList.forEach(function (ds) {
-      var identified = 0;
+      var identified = (ds.unread_vm_ids || []).length;
+      (ds.unread_vm_ids || []).forEach(function (id) {
+        var key = JSON.stringify([ds.vc, id]);
+        if (!uniqVms.has(key)) uniqVms.set(key, false);
+      });
       (ds.vms || []).forEach(function (v) {
         if (!v.id) return;
         identified++;
@@ -2445,7 +2456,8 @@
     });
     var prefix = incomplete ? "at least " : "";
     var totVms = prefix + Math.max(uniqVms.size, maxVms);
-    var totP1 = prefix + Math.max(Array.from(uniqVms.values()).filter(Boolean).length, maxP1);
+    var partialP1 = incomplete || linkedDsList.some(function (ds) { return ds.unread_vm_ids?.length; });
+    var totP1 = (partialP1 ? "at least " : "") + Math.max(Array.from(uniqVms.values()).filter(Boolean).length, maxP1);
     var adHit = [];
     var svcs = [];
     linkedDsList.forEach(function (ds) {

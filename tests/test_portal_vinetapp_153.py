@@ -647,7 +647,7 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
             '<item><datastore>ds-1</datastore><committed>0</committed></item>'
             '<item><datastore>ds-2</datastore><committed>640</committed></item>'
             '<item><datastore>ds-3</datastore></item></val>'))
-        self.assertIn("storage.perDatastoreUsage", wall_live.VM_PATHS)
+        self.assertNotIn("storage.perDatastoreUsage", wall_live.VM_PATHS)
         self.assertIn("configuration.drsConfig.enabled", wall_live.CLUSTER_PATHS)
         snap = wall_live.shape([
             ("VirtualMachine", "vm-1", {"storage.perDatastoreUsage": usage}),
@@ -706,6 +706,85 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
         self.assertEqual((ag["ds_count"], ag["vm_count"]), (2, 5))
         self.assertEqual({v["committed"] for d in stores for v in d["vms"] if v["id"] == "vm-42"}, {0, 5 * GB})
         self.assertTrue(all(v["committed"] is None for d in stores for v in d["vms"] if not v["id"]))
+
+    def test_optional_vm_usage_request(self):
+        src = wall_live.VcenterSource("vc.corp.example.mil", "reader", "placeholder")
+        src.view = "view-1"
+        path = "storage.perDatastoreUsage"
+        for extra in (TimeoutError(), [("VirtualMachine", "vm-1", {path: {"ds-1": 0}})]):
+            src._properties = Mock(side_effect=[[("VirtualMachine", "vm-1", {"name": "app01"})], extra])
+            vm = wall_live.shape(src._retrieve())["vms"][0]
+            main, optional = [call.args[0] for call in src._properties.call_args_list]
+            self.assertNotIn(path, main)
+            self.assertEqual(optional.count("<pathSet>"), 1)
+            self.assertIn(path, optional)
+            self.assertEqual(vm["name"], "app01")
+            if isinstance(extra, Exception):
+                self.assertNotIn("committed_by_ds", vm)
+            else:
+                self.assertEqual(vm["committed_by_ds"], {"ds-1": 0})
+
+    def test_same_cluster_name_in_two_datacenters(self):
+        view, _, _ = make_rich_fixture()
+        src = view["sources"]["vc:vc01.sitea.corp.example.mil"]
+        snap = src["snap"]
+        snap["hosts"] = snap["hosts"][:2]
+        snap["clusters"] = []
+        for dc, host in zip(("DC1", "DC2"), snap["hosts"]):
+            host.update(cluster="CL01", datacenter=dc)
+            snap["clusters"].append({"name": "CL01", "hosts": [host["name"]]})
+        rows = [c for c in ops_model.build_ops_model(view, now=NOW)["vmware"]["clusters"] if c["vc"] == src["name"]]
+        self.assertEqual(len({c["id"] for c in rows}), 2)
+        self.assertEqual([(c["hosts_total"], c["n_plus_one"]) for c in rows], [(1, False), (1, False)])
+
+    def test_stale_capacity_verdict_and_mapping(self):
+        view, _, nal = make_rich_fixture()
+        src = view["sources"]["vc:vc01.sitea.corp.example.mil"]
+        for h in src["snap"]["hosts"][:2]:
+            h.update(cpu_capacity=100, cpu_used_mhz=35, mem_capacity=100 * GB, mem_used_mb=30 * 1024)
+        nal["aggrs"].append(dict(nal["aggrs"][0], a="db-only"))
+        for state, age, current in (("ok", 1, True), ("error", 1, False), ("ok", 86400, False)):
+            src.update(state=state, at=NOW - age)
+            doc = ops_model.build_ops_model(view, nal_shown=nal, now=NOW)
+            c = next(c for c in doc["vmware"]["clusters"] if c["name"] == "SITEA-CL01")
+            self.assertIs(c["n_plus_one"], True if current else None)
+            ag = {a["name"]: a for a in doc["netapp"]["aggregates"]}
+            self.assertIs(ag["aggr1_ssd_a01"]["mapping_available"], current)
+            self.assertFalse(ag["db-only"]["mapping_available"])
+
+    def test_flexgroup_and_unread_vm_membership(self):
+        view, _, _ = make_rich_fixture()
+        na = view["sources"]["ontap:na-sitea-01"]["snap"]
+        src = wall_live.OntapSource("192.0.2.1", "reader", "placeholder")
+        names = [a["name"] for a in na["aggrs"][:2]]
+        src._read = Mock(return_value=({"name": na["cluster"]}, [], {"volumes": [
+            {"name": "vol_prod_sql01", "aggregates": [{"name": n} for n in names]}]}, {}))
+        volume = src.poll()["volumes"][0]
+        self.assertEqual(volume["aggrs"], names)
+        next(v for v in na["volumes"] if v["name"] == volume["name"])["aggrs"] = volume["aggrs"]
+        snap = view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]
+        ds = snap["datastores"][0]
+        ds["vm_ids"] = ["vm-101"]
+        snap["datastores"] = [ds, dict(ds, name="ds_other", vm_ids=["vm-102"])]
+        doc = ops_model.build_ops_model(view, now=NOW)
+        vol = next(v for v in doc["netapp"]["volumes"] if v["name"] == volume["name"])
+        for ag in [a for a in doc["netapp"]["aggregates"] if a["name"] in names]:
+            self.assertIn(vol["id"], ag["volume_ids"])
+            self.assertEqual((ag["ds_count"], ag["vm_count"], ag["vm_unread_count"]), (2, 2, 2))
+            self.assertFalse(ag["vm_count_partial"])
+        self.assertEqual({i for d in doc["datastores"] for i in d["unread_vm_ids"]}, {"vm-101", "vm-102"})
+
+    def test_db_snapmirror_cluster_keys(self):
+        _, _, nal = make_rich_fixture()
+        src, dst = nal["volumes"][:2]
+        rel = {"src": src["svm"] + ":" + src["v"], "dst": dst["svm"] + ":" + dst["v"]}
+        for owners in ({"src_cluster": src["c"], "dst_cluster": dst["c"], "sc": "other", "dc": "other"},
+                       {"sc": src["c"], "dc": dst["c"]}):
+            nal["parts"]["snapmirror"] = {"rows": [dict(rel, **owners)]}
+            na = ops_model.build_ops_model({}, nal_shown=nal, now=NOW)["netapp"]
+            roles = {v["name"]: v["mirror_role"] for v in na["volumes"]}
+            self.assertEqual((roles[src["v"]], roles[dst["v"]]), ("source", "destination"))
+            self.assertEqual(na["snapmirror"][0]["cluster"], dst["c"])
 
     def test_db_only_snapmirror_without_health_or_lag(self):
         _, _, nal = make_rich_fixture()
@@ -1147,15 +1226,20 @@ class ViNetAppChromeTests(unittest.TestCase):
             "PORTAL_NETAPP": "1", "PORTAL_AD": "1", "PORTAL_SITE_MAP": "1", "PORTAL_WALL_FEEDBACK": "1",
             "PORTAL_ADMINS": json.dumps([ADMIN_CN]), "PORTAL_READERS": json.dumps([ADMIN_CN, VIEWER_CN]),
         }
+        env["PORTAL_OPS_GROUPS"] = json.dumps({"Local stores": ["local"]})
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
         now = time.time()
         view, fleet, nal_shown = make_rich_fixture(now=now, include_perf=True)
         snap = view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]
+        snap["datastores"].append(dict(snap["datastores"][2], name="ds_local_unread", accessible=False, capacity=None, free=None))
         snap["datastores"][0]["ref"] = "datastore-1"
-        for vm in snap["vms"]:
+        for i, vm in enumerate(snap["vms"]):
+            vm["id"] = "vm-%d" % i
             if vm["name"] == "sitea-sql01":
                 vm["committed_by_ds"] = {"datastore-1": 80 * GB}
+        ds = snap["datastores"][0]
+        ds["vm_ids"] = [vm["id"] for vm in snap["vms"] if vm["name"] in ds["vm_names"]] + ["vm-101", "vm-102"]
         nal_shown["parts"]["ems"]["errors"] = ["read failed"]
 
         class _Col(object):
@@ -1246,6 +1330,12 @@ class ViNetAppChromeTests(unittest.TestCase):
             if tab == "vmware":
                 self.assertIn("sitea-sql01", cdp.js("document.querySelector('dialog .vn-store tbody tr').innerText"))
                 self.assertIn("80 GiB", cdp.js("document.querySelector('dialog .vn-store tbody tr').innerText"))
+                cdp.js("Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:async t=>window.copied=t}});"
+                       "document.querySelector('[data-copy-aggr]').click()")
+                copied = cdp.js("window.copied")
+                for vid in ("vm-101", "vm-102"):
+                    self.assertIn("VM " + vid + " · not read in detail", copied)
+                self.assertIn("7 VMs, 2 not read in detail", copied)
                 cdp.js("window.moreVMs=document.querySelector('dialog .vn-more'); moreVMs.open=true")
                 cdp.js("document.getElementById('vn-now-btn').click()")
                 self.assertTrue(cdp.wait_js("document.querySelector('.vn-toast')?.textContent.includes('Refreshed VI')"))
@@ -1278,6 +1368,15 @@ class ViNetAppChromeTests(unittest.TestCase):
         # 2. Switch to VMware tab via click, check hash & remembered tab + panels
         cdp.js("document.querySelector('button[data-tab=\"vmware\"]').click()")
         self.assertTrue(cdp.wait_js("location.hash === '#vmware' && document.getElementById('vi-netapp').innerText.includes('ESXi Build Drift')", timeout=10))
+        group = "[data-vn-key='vi:dsf'] [aria-label='Local stores group']"
+        toggle = "document.querySelector(%s).click()" % json.dumps(group + " [data-act=grp-toggle]")
+        self.assertTrue(cdp.wait_js("!!document.querySelector(%s)" % json.dumps(group)))
+        cdp.js(toggle)
+        cdp.js(toggle)
+        self.assertIn("ds_sitea_local", cdp.js("document.querySelector(%s).innerText" % json.dumps(group)))
+        row = "document.querySelector(%s)" % json.dumps(group + " tr[data-vn-key$=ds_local_unread]")
+        self.assertEqual(cdp.js(row + ".querySelector('.crit').textContent"), "Inaccessible")
+        self.assertIn("Unknown", cdp.js(row + ".innerText"))
         vm_txt = cdp.js("document.getElementById('vi-netapp').innerText")
         self.assertIn("SITEA-CL01", vm_txt)
         self.assertIn("HA: Disabled", vm_txt)

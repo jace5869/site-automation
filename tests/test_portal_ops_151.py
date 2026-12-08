@@ -175,7 +175,7 @@ class OpsModelTests(unittest.TestCase):
         self.assertEqual(len(hosts), 4)
         self.assertEqual(len({h["id"] for h in hosts}), 4)
 
-    def test_same_named_clusters_merge_only_within_one_vcenter(self):
+    def test_same_named_clusters_stay_distinct_across_datacenters_and_vcenters(self):
         snap = {
             "clusters": [{"name": "Cluster A", "datacenter": "DC A", "ha": False},
                          {"name": "Cluster A", "datacenter": "DC B", "ha": True}],
@@ -189,10 +189,11 @@ class OpsModelTests(unittest.TestCase):
         ids = set()
         for vc in doc["vcenters"]:
             self.assertEqual([(c["name"], [h["name"] for h in c["hosts"]]) for c in vc["clusters"]], [
-                ("Cluster A", ["esx01.corp.example.mil", "esx02.corp.example.mil"]),
+                ("Cluster A", ["esx01.corp.example.mil"]),
+                ("Cluster A", ["esx02.corp.example.mil"]),
             ])
             ids.update(c["id"] for c in vc["clusters"])
-        self.assertEqual(len(ids), 2)
+        self.assertEqual(len(ids), 4)
 
     def test_model_vcenters_gauges_priorities_maint_ad_and_lineage(self):
         doc = ops_model.build_ops_model(

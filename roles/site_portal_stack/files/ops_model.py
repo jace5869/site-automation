@@ -183,6 +183,8 @@ def _dedup_ds_vm_totals(ds_list):
     max_vms = 0
     max_p1 = 0
     for d in ds_list or ():
+        for vid in d.get("unread_vm_ids") or ():
+            uniq.setdefault((d.get("vc") or "", vid), False)
         for v in d.get("vms") or ():
             vid = v.get("id") or v.get("name")
             if not vid:
@@ -812,6 +814,7 @@ def build_ops_model(
         key=lambda x: str(x[1].get("name") or x[0]),
     )
 
+    mapping_available = bool(vc_srcs) and ops_match is not None
     for src_key, src in vc_srcs:
         vc_name = str(src.get("name") or src_key)
         vc_id = quote(vc_name.casefold(), safe="")
@@ -829,6 +832,7 @@ def build_ops_model(
         })
         snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
         up = state == "ok" and bool(snap)
+        mapping_available = mapping_available and up and fresh != "stale"
         cert_days, cert_state, cert_note = _vc_cert_info(snap, cert_warn, cert_crit)
         svc_health, svc_state, svc_note = _vc_svc_info(snap, up, why)
         site_lbl = str(snap.get("site") or "").strip()
@@ -929,22 +933,30 @@ def build_ops_model(
             ds_backing_map = {}
 
         # Cluster metadata
+        raw_hosts = [h for h in snap.get("hosts") or () if isinstance(h, dict) and h.get("name")]
+        host_dcs = {h["name"]: h.get("datacenter") for h in raw_hosts}
         cl_meta = {}
-        for c_item in (snap.get("clusters") or ()):
+        member_keys = {}
+        for c_item in snap.get("clusters") or ():
             if isinstance(c_item, dict) and c_item.get("name"):
-                cl_meta[str(c_item["name"])] = c_item
+                members = c_item.get("hosts") or ()
+                dc = c_item.get("datacenter") or next((host_dcs[n] for n in members if host_dcs.get(n)), "")
+                cl_key = (dc or c_item.get("ref") or "", str(c_item["name"]))
+                cl_meta[cl_key] = c_item
+                for n in members:
+                    member_keys[(n, cl_key[1])] = cl_key
 
-        # Build host rows grouped by cluster
+        # Cluster keys are local to this vCenter.
         clusters_map = {}
         capacity_hosts = {}
-        for h in (snap.get("hosts") or ()):
-            if not isinstance(h, dict) or not h.get("name"):
-                continue
+        for h in raw_hosts:
             hname = str(h["name"])
             hshort = _short(hname)
             hid = "%s:%s" % (vc_id, quote(hname.casefold(), safe=""))
             cl_name = str(h.get("cluster") or "(standalone)")
-            capacity_hosts.setdefault(cl_name, []).append(h)
+            cl_key = ((h["datacenter"], cl_name) if h.get("datacenter") else
+                      member_keys.get((hname, cl_name), (h.get("cluster_ref") or "", cl_name)))
+            capacity_hosts.setdefault(cl_key, []).append(h)
             raw_state = str(h.get("state") or "")
             maint = h.get("maint") is True
             down = (not maint) and (raw_state in DOWN_STATES)
@@ -1154,7 +1166,7 @@ def build_ops_model(
                 "stale_label": vc_stale_lbl,
             }
             all_hosts_flat.append(host_obj)
-            clusters_map.setdefault(cl_name, []).append(host_obj)
+            clusters_map.setdefault(cl_key, []).append(host_obj)
             for ha in host_alarms:
                 vmware_host_alarms.append({
                     "host": hname, "short": hshort, "vc": vc_name, "cluster": cl_name, "site": h_site,
@@ -1298,17 +1310,14 @@ def build_ops_model(
                         })
 
         clusters_out = []
-        cl_seen = set()
-        for cl_name in sorted(set(clusters_map.keys()) | set(cl_meta.keys())):
-            if not cl_name:
-                continue
-            cl_seen.add(cl_name)
-            cl_hosts = sorted(clusters_map.get(cl_name, []), key=lambda x: x["name"].lower())
-            cm = cl_meta.get(cl_name) or {}
+        for cl_key in sorted(clusters_map.keys() | cl_meta.keys()):
+            dc, cl_name = cl_key
+            cl_hosts = sorted(clusters_map.get(cl_key, []), key=lambda x: x["name"].lower())
+            cm = cl_meta.get(cl_key) or {}
             is_vsan = bool(cm.get("vsan")) or any("vsan" in str(d.get("type") or "").lower() for d in raw_dss if any(h["name"] in (d.get("hosts") or ()) for h in cl_hosts))
             raw_ha = cm.get("ha") if "ha" in cm else None
             ha_label = "Enabled" if raw_ha is True else ("Disabled" if raw_ha is False else "Not read")
-            cl_id = "%s:%s" % (vc_id, _slug(cl_name, "cl"))
+            cl_id = ":".join(quote(part, safe="") for part in (vc_name.casefold(), dc, cl_name))
             if cl_hosts:
                 clusters_out.append({
                     "id": cl_id,
@@ -1339,7 +1348,7 @@ def build_ops_model(
                 "site": cl_site,
                 "vsan": is_vsan,
                 "drs": cm.get("drs"),
-                "n_plus_one": _n_plus_one(capacity_hosts.get(cl_name, []), cm.get("hosts"), cpu_crit, mem_crit) if cm else None,
+                "n_plus_one": _n_plus_one(capacity_hosts.get(cl_key, []), cm.get("hosts"), cpu_crit, mem_crit) if cm and vc_current_ok else None,
                 "ha": raw_ha,
                 "ha_label": ha_label,
                 "hosts_total": len(cl_hosts) or len(cm.get("hosts") or ()),
@@ -1463,8 +1472,10 @@ def build_ops_model(
             ds_vms = []
             raw_vm_ids = list(d.get("vm_ids") or ())
             raw_vm_names = list(d.get("vm_names") or ())
+            unread_ids = []
             if raw_vm_ids:
                 non_excl_ids = [i for i in raw_vm_ids if i not in excluded_vm_ids]
+                unread_ids = [i for i in non_excl_ids if i not in vm_by_id]
                 members = (vm_by_id.get(i) for i in non_excl_ids)
                 ds_vm_count = len(non_excl_ids)
             elif raw_vm_names:
@@ -1554,6 +1565,7 @@ def build_ops_model(
                 "proof": str(backing.get("proof") or backing.get("reason") or "Not verified"),
                 "services": ds_services,
                 "ad_dcs": ds_ad_dcs,
+                "unread_vm_ids": unread_ids,
                 "vm_count": max(len(ds_vms), ds_vm_count),
                 "p1_count": sum(1 for v in ds_vms if v["pri"] == "P1"),
                 "vms": ds_vms,
@@ -1907,6 +1919,7 @@ def build_ops_model(
                 vols_out.append({
                     "id": vid, "name": vname, "svm": svm, "node": cl, "cluster": cl, "site": v_site,
                     "aggr": ag_n, "aggr_id": _chain_id(cl, ag_n) if ag_n else "",
+                    "aggr_ids": [_chain_id(cl, name) for name in v.get("aggrs") or ([ag_n] if ag_n else [])],
                     "proto": proto,
                     "luns": lun_names, "lun_count": lun_count, "lun_label": lun_label,
                     "lun_sev": lun_sev, "lun_state": lun_state, "lun_states": lun_states,
@@ -2103,8 +2116,8 @@ def build_ops_model(
                 if not isinstance(s, dict):
                     continue
                 for side, owner, role in (("src", "sc", "source"), ("dst", "dc", "destination")):
-                    mirror_roles.setdefault((s.get(owner), s.get(side)), set()).add(role)
-                sm_cl = str(s.get("dc") or "")
+                    mirror_roles.setdefault((s.get(side + "_cluster") or s.get(owner), s.get(side)), set()).add(role)
+                sm_cl = str(s.get("dst_cluster") or s.get("dc") or "")
                 sm_dst = str(s.get("dst") or "")
                 if (sm_cl.lower(), sm_dst.lower()) in seen_sm:
                     continue
@@ -2327,22 +2340,31 @@ def build_ops_model(
     }
 
     volumes_by_aggr = {}
+    aggrs_by_volume = {}
     stores_by_aggr = {}
     for volume in vols_out:
         endpoint = volume["svm"] + ":" + volume["name"]
         volume["mirror_role"] = " / ".join(sorted(mirror_roles.get((volume["cluster"], endpoint), ()))) or None
-        volumes_by_aggr.setdefault(volume["aggr_id"], []).append(volume["id"])
+        aids = volume.get("aggr_ids") or [volume["aggr_id"]]
+        aggrs_by_volume[volume["id"]] = aids
+        for aid in aids:
+            volumes_by_aggr.setdefault(aid, []).append(volume["id"])
     for store in datastores_out:
-        if store["vol_id"] and store["aggr_id"]:
-            stores_by_aggr.setdefault(store["aggr_id"], []).append(store)
+        if store["vol_id"]:
+            for aid in aggrs_by_volume.get(store["vol_id"], [store["aggr_id"]]):
+                stores_by_aggr.setdefault(aid, []).append(store)
     for aggregate in aggrs_out:
         stores = stores_by_aggr.get(aggregate["id"], [])
         aggregate["volume_ids"] = volumes_by_aggr.get(aggregate["id"], [])
+        aggregate["mapping_available"] = (mapping_available and not aggregate["stale"]
+                                          and (aggregate["cluster"], aggregate["name"]) in seen_aggrs)
         aggregate["ds_count"] = len(stores)
-        identified = {(d["vc"], v["id"]) for d in stores for v in d["vms"] if v["id"]}
+        unread = {(d["vc"], vid) for d in stores for vid in d["unread_vm_ids"]}
+        identified = {(d["vc"], v["id"]) for d in stores for v in d["vms"] if v["id"]} | unread
+        aggregate["vm_unread_count"] = len(unread)
         aggregate["vm_count"] = max(len(identified), max((d["vm_count"] for d in stores), default=0))
         aggregate["vm_count_partial"] = len(stores) > 1 and any(
-            sum(bool(v["id"]) for v in d["vms"]) < d["vm_count"] for d in stores)
+            len(d["unread_vm_ids"]) + sum(bool(v["id"]) for v in d["vms"]) < d["vm_count"] for d in stores)
 
     aggrs_out.sort(key=lambda a: -(a["pct"] if a["pct"] is not None else -1))
     vols_out.sort(key=lambda v: (0 if v["ds_id"] else 1, -(v["pct"] if v["pct"] is not None else -1), v["name"].lower()))
