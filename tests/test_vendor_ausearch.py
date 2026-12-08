@@ -19,7 +19,7 @@ def _ausearch_calls(text):
         code = line.split(" #", 1)[0]
         if "argv:" in code or code.lstrip().startswith("#") or "'hint'" in code or "hint:" in code:
             continue                         # a hint is a command for a person at a terminal (stdin a tty), not run here
-        if re.search(r"(^|[\s\"'|;(&])ausearch\s+-", code):
+        if re.search(r"(^|[\s\"'|;(&])ausearch\s+-", code) or re.search(r"^\s*-\s*\[\s*ausearch\s*,", code):
             calls.append(code)
     return calls
 
@@ -44,6 +44,7 @@ class VendoredAusearch(unittest.TestCase):
     def test_the_old_form_is_caught(self):
         self.assertEqual(1, len(_ausearch_calls('      - "ausearch -m FANOTIFY -ts {{ x | quote }} -i 2>&1 | tail -n 5"')))
         self.assertEqual(1, len(_ausearch_calls("        argv: [ausearch, -m, FANOTIFY, -ts, \"{{ x }}\", -i]")))
+        self.assertEqual(1, len(_ausearch_calls("  loop:\n    - [ausearch, --message, FANOTIFY, --start, today]")))
 
 
 if __name__ == "__main__":

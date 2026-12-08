@@ -38,7 +38,7 @@
        return '<span class="ok-xs transferring" title="A transfer is running">transferring</span><div class="ok-pbar" title="running - size so far ' + esc(r.prog != null ? fmt.bytes(r.prog) : "not read") + '"><i></i></div>' +
          '<span class="ok-sub ok-num">' + (r.prog != null ? esc(fmt.bytes(r.prog)) + " so far" : "size not read") + '</span>';
      }},
-    {key: "last", label: "Last transfer", kind: "name", width: "10%", prio: 1, lim: "time · size", sort: function (r) { return r.transferring ? Infinity : (r.last ? Date.parse(r.last) : null); },
+    {key: "last", label: "Last transfer", kind: "name", width: "10%", prio: 1, lim: "time · size", sort: function (r) { return r.transferring && !r.last ? Infinity : (r.last ? Date.parse(r.last) : null); },
      cell: function (r) {
        if (r.transferring && !r.last) {
          var age = r.lag == null ? "last done: not read" : "last done ~" + fmt.ago(r.lag);
