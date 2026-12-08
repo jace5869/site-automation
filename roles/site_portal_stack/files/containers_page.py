@@ -45,8 +45,7 @@ def read(connect, mark="%s"):
                 row = dict(json.loads(payload), owner=owner)
                 if kind == "container":
                     row.pop("log_preview", None)
-                    if "health_exit_code" not in row:
-                        row.pop("last_health", None)
+                    row.pop("last_health", None)
                 h[kind + "s"].append(row)
         for h in hosts.values():
             h["containers"].sort(key=lambda c: (c.get("health") != "unhealthy", c.get("state") != "restarting", c["name"]))

@@ -41,8 +41,7 @@ def save(cur, hosts, job, opts, days):
                     if kind == "container":
                         row = row.copy()
                         row.pop("log_preview", None)
-                        if "health_exit_code" not in row:
-                            row.pop("last_health", None)  # Legacy output could contain multiple lines.
+                        row.pop("last_health", None)  # 1.162.0: no health output text is stored
                         # Worst case MySQL string escaping doubles the ASCII JSON size.
                         room = packet - overhead - len(cur.mogrify(placeholders, args + ("",)).encode("utf-8"))
                         row = bounded_summary(row, min(16384, room // 2))

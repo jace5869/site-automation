@@ -32,13 +32,25 @@ def sample(owner, limit=500):
         return site_podman.collect("2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", limit, 10)
 
 
-class EnvValueWithNewline(unittest.TestCase):
-    def test_a_token_ending_in_a_newline_is_still_redacted_in_health_output(self):
-        # 1.162.0 gate4: the env value "abcdef-token\n" against the first line of the health output
+class EnvValueEdges(unittest.TestCase):
+    # 1.162.0 gate4/gate5: env values with newlines or spaces, overlapping matches
+    def test_no_health_output_text_is_kept(self):
         raw = {"Name": "/web", "Config": {"Env": ["API_TOKEN=abcdef-token-123\n"]},
                "State": {"Status": "running", "Health": {"Status": "unhealthy",
                                                          "Log": [{"ExitCode": 1, "Output": "auth abcdef-token-123\nsecond"}]}}}
-        self.assertNotIn("abcdef-token-123", site_podman.summary(raw)["last_health"])
+        row = site_podman.summary(raw)
+        self.assertNotIn("last_health", row)
+        self.assertEqual(row["health_exit_code"], 1)
+        self.assertNotIn("abcdef", json.dumps(row))
+
+    def test_log_scrub_edges(self):
+        for env, text, secret in [("abcdef-token-123\n", "auth abcdef-token-123\nsecond", "abcdef-token-123"),
+                                  (" abcde", "x abcde y", "abcde"), ("abcde\n", "x abcde\ny", "abcde"),
+                                  ("abc\r\ndef", "x abc\r\ndef y", "abc\r\ndef"),
+                                  ("-sample-", "-sample-sample-", "sample")]:
+            out = site_podman.scrub(text, site_podman.env_values({"Config": {"Env": ["V=" + env]}}))
+            self.assertNotIn(secret, out, (env, out))
+            self.assertIn("[redacted]", out)
 
 
 class Containers(unittest.TestCase):
@@ -47,7 +59,7 @@ class Containers(unittest.TestCase):
         row = snapshot["containers"][0]
         self.assertNotIn("sentinel-secret", json.dumps(snapshot))
         self.assertEqual(row["env_names"], ["TOKEN"])
-        self.assertEqual(row["last_health"], "check failed [redacted] password: [redacted]")
+        self.assertNotIn("last_health", row)
         self.assertEqual(row["health_exit_code"], 1)
         self.assertNotIn("log_preview", row)
         self.assertEqual(row["cpu"], "3.4%")
@@ -55,21 +67,12 @@ class Containers(unittest.TestCase):
         self.assertEqual([e["Status"] for e in snapshot["events"]], ["start"])
         self.assertIn("Event limit reached", snapshot["errors"])
 
-    def test_health_output_keeps_context(self):
-        raw = {"Config":{"Env":["PORT=8080", "API_TOKEN=sensitive"]},
-               "State":{"Health":{"Log":[{"Output":"older"}, {"Output":
-                   " HTTP 503 on 8080 token=sensitive password=hidden " + "x "*300}]}}}
-        output = site_podman.summary(raw)["last_health"]
-        self.assertEqual(len(output), 120)
-        self.assertTrue(output.startswith("HTTP 503 on 8080 token=[redacted] password=[redacted] "))
-
     def test_multiline_health(self):
-        for output, expected in [('password: |\n  sample-password', 'password: [redacted]'),
-                                 ('{"api_key":\r\n "sample-key"}', '{"api_key":'),
-                                 ('\nsecond line', '')]:
+        for output in ['password: |\n  sample-password', '{"api_key":\r\n "sample-key"}', '\nsecond line']:
             logs = [{"ExitCode": 1, "Output": "older"}, {"ExitCode": 0, "Output": output}]
             row = site_podman.summary({"State": {"Health": {"Log": logs}}})
-            self.assertEqual((row["health_exit_code"], row["last_health"]), (0, expected))
+            self.assertEqual(row["health_exit_code"], 0)
+            self.assertNotIn("sample", json.dumps(row))
 
     def test_scrub_free_text_only(self):
         cid = "a" * 64
@@ -82,7 +85,7 @@ class Containers(unittest.TestCase):
                        "eyJhidden.ab.cd", "A"*32, "unusual-value"]:
             raw["State"]["Health"] = {"Log":[{"Output":sample}]}
             row = site_podman.summary(raw)
-            for value in (row["last_health"], site_podman.scrub(sample, site_podman.env_values(raw))):
+            for value in (site_podman.scrub(sample, site_podman.env_values(raw)),):
                 self.assertIn("[redacted]", value)
                 self.assertNotIn("hidden", value)
             self.assertEqual([row[k] for k in ("name","id","image","state")], ["web1",cid,"app:stable","running"])
@@ -101,7 +104,8 @@ class Containers(unittest.TestCase):
                              ('log {"api_key": "abc"}', "abc"),
                              ("'token':'xyz'", "xyz"), ("password: xyz", "xyz")]:
             row = site_podman.summary({"State": {"Health": {"Log": [{"Output": line}]}}})
-            for output in (row["last_health"], site_podman.scrub(line)):
+            self.assertNotIn(secret, json.dumps(row))
+            for output in (site_podman.scrub(line),):
                 self.assertNotIn(secret, output)
                 self.assertIn("[redacted]", output)
 
@@ -255,10 +259,10 @@ class Containers(unittest.TestCase):
             self.assertEqual(cur.execute("select count(*) from podman_container where run_id=1").fetchone()[0], 0)
             payload = cur.execute("select payload from podman_container where owner='root'").fetchone()[0]
             self.assertNotIn("log_preview", json.loads(payload))
-            self.assertEqual(json.loads(payload)["last_health"], '{"api_key":')
+            self.assertNotIn("last_health", json.loads(payload))
             self.assertNotIn("private detail", payload)
             ansible = cur.execute("select payload from podman_container where owner='ansible'").fetchone()[0]
-            self.assertEqual(json.loads(ansible)["last_health"], "check failed [redacted] password: [redacted]")
+            self.assertNotIn("last_health", json.loads(ansible))
             self.assertNotIn("private detail", ansible)
             legacy = dict(json.loads(payload), log_preview=["legacy preview"], last_health="old\nprivate detail")
             del legacy["health_exit_code"]

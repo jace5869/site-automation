@@ -34,12 +34,11 @@ _ALLOWED_LABEL = re.compile(r"(?:io\.(?:podman|containers)\.|org\.opencontainers
 
 
 def env_values(raw):
-    """the env values to redact, longest first - also each line of a multi-line value (a value ending in a newline
-    still matches a line of output split on newlines)"""
+    """the env values to redact, longest first - also the trimmed value and each line of a multi-line value"""
     found = set()
     for entry in (raw.get("Config") or {}).get("Env") or []:
         v = entry.partition("=")[2]
-        found.update(x for x in [v] + v.splitlines() if len(x.strip()) >= 6)
+        found.update(x for x in [v, v.strip()] + v.splitlines() if len(x) >= 6)
     return sorted(found, key=len, reverse=True)
 
 
@@ -52,7 +51,7 @@ def scrub(value, values=()):
         start = value.find(secret)
         while start >= 0:
             spans.append((start, start + len(secret)))
-            start = value.find(secret, start + len(secret))
+            start = value.find(secret, start + 1)
     parts, end = [], 0
     for start, stop in sorted(spans):
         if start >= end:
@@ -88,13 +87,8 @@ def summary(raw):
                unit=labels.get("PODMAN_SYSTEMD_UNIT") or labels.get("io.containers.systemd.unit"))
     last = logs[-1] if logs else {}
     code = last.get("ExitCode")
+    # 1.162.0 cut: the exit code only - no health check output text is kept
     out["health_exit_code"] = code if type(code) is int else None
-    output = last.get("Output")
-    if isinstance(output, str):
-        first = output.splitlines()[:1]
-        out["last_health"] = scrub(first[0], values).strip()[:120] if first else ""
-    else:
-        out["last_health"] = None
     out.update(id=raw.get("Id") or raw.get("ID"), env_names=[entry.partition("=")[0] for entry in cfg.get("Env") or []])
     return bounded_summary(out)
 

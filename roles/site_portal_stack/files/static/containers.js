@@ -137,7 +137,7 @@
     if (j.action === "inspect" && j.output) {
       try {
         const c = typeof j.output === "string" ? JSON.parse(j.output) : j.output;
-        output = details({...inspectFields(c),"State":c.state,"Health":c.health,"Health exit code":c.health_exit_code,"Last health check":c.last_health,
+        output = details({...inspectFields(c),"State":c.state,"Health":c.health,"Health exit code":c.health_exit_code,
           "Restarts":c.restarts,"Started":c.started});
       } catch { /* Older jobs can return plain text. */ }
     }
@@ -183,7 +183,7 @@
     }
     let content = "";
     if (pane === "Overview") {
-      content = details({"State":c.state,"Health":c.health,"Health exit code":c.health_exit_code,"Last health check":c.last_health,
+      content = details({"State":c.state,"Health":c.health,"Health exit code":c.health_exit_code,
         "Uptime":c.state === "running" ? age(c.started,true) : "—","Restarts":c.restarts,"CPU":c.cpu,"Memory":c.memory}) +
         '<h3>Container actions</h3>' + actions +
         '<p>Logs: run Logs to read them</p>' + details({...inspectFields(c),"fapolicyd / SELinux denials":"not read"});
