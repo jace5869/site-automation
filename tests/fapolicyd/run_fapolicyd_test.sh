@@ -149,8 +149,8 @@ rc=$?
 [ "$rc" = 0 ] && ok "the field case: the job runs" || bad "field case: rc $rc" 30
 check "  ... the report counts the audit log's denial, never 'No denials'" \
       '[(s["label"], s["value"]) for s in r["summary"]][:2] == [("Denials", 1), ("Hosts with denials", 1)] and "No denials" not in [x["title"] for x in r["sections"]]'
-check "  ... and says ACT's read did not see it (SA-FAPO-01)" \
-      'any(x["title"] == "Denials ACT\x27s read did not see" and x["lines"] == ["fa05.example.mil: 1 denial(s) in the audit log that ACT\x27s read did not see"] for x in r["sections"])'
+check "  ... and ACT 0.6.29's own read (ausearch --input-logs) saw it too: no 'ACT's read did not see' (1.160.1)" \
+      '"Denials ACT\x27s read did not see" not in [x["title"] for x in r["sections"]]'
 
 if [ "$fails" -gt 0 ]; then echo "FAILED: $fails"; exit 1; fi
 echo "all fapolicyd denials scenarios passed"
