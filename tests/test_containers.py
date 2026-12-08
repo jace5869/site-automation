@@ -32,6 +32,15 @@ def sample(owner, limit=500):
         return site_podman.collect("2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", limit, 10)
 
 
+class EnvValueWithNewline(unittest.TestCase):
+    def test_a_token_ending_in_a_newline_is_still_redacted_in_health_output(self):
+        # 1.162.0 gate4: the env value "abcdef-token\n" against the first line of the health output
+        raw = {"Name": "/web", "Config": {"Env": ["API_TOKEN=abcdef-token-123\n"]},
+               "State": {"Status": "running", "Health": {"Status": "unhealthy",
+                                                         "Log": [{"ExitCode": 1, "Output": "auth abcdef-token-123\nsecond"}]}}}
+        self.assertNotIn("abcdef-token-123", site_podman.summary(raw)["last_health"])
+
+
 class Containers(unittest.TestCase):
     def test_owner_projection(self):
         snapshot = sample("ansible", 1)

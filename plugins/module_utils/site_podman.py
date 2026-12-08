@@ -34,8 +34,13 @@ _ALLOWED_LABEL = re.compile(r"(?:io\.(?:podman|containers)\.|org\.opencontainers
 
 
 def env_values(raw):
-    return sorted({v for entry in (raw.get("Config") or {}).get("Env") or []
-                   for _, _, v in [entry.partition("=")] if len(v) >= 6}, key=len, reverse=True)
+    """the env values to redact, longest first - also each line of a multi-line value (a value ending in a newline
+    still matches a line of output split on newlines)"""
+    found = set()
+    for entry in (raw.get("Config") or {}).get("Env") or []:
+        v = entry.partition("=")[2]
+        found.update(x for x in [v] + v.splitlines() if len(x.strip()) >= 6)
+    return sorted(found, key=len, reverse=True)
 
 
 def scrub(value, values=()):
