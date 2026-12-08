@@ -155,6 +155,28 @@ def _unread_clusters_label(count):
     return "1 cluster not read" if n == 1 else "%d clusters not read" % n
 
 
+def _n_plus_one(hosts, members, cpu_crit, mem_crit):
+    """Test the loss of the largest active capacity independently for CPU and RAM."""
+    if set(members or ()) - {h["name"] for h in hosts}:
+        return None
+    if any(h.get("state") not in ("connected", "notResponding", "disconnected") for h in hosts):
+        return None
+    if any(h.get("state") == "connected" and h.get("maint") is None for h in hosts):
+        return None
+    active = [h for h in hosts if not h.get("maint") and h.get("state") == "connected"]
+    if len(active) < 2:
+        return False if hosts else None
+    for capacity, usage, scale, limit in (("cpu_capacity", "cpu_used_mhz", 1, cpu_crit),
+                                         ("mem_capacity", "mem_used_mb", 1048576, mem_crit)):
+        if any(not isinstance(h.get(capacity), (float, int)) or h[capacity] <= 0 or
+               not isinstance(h.get(usage), (float, int)) or h[usage] < 0 for h in active):
+            return None
+        remaining = sum(h[capacity] for h in active) - max(h[capacity] for h in active)
+        if sum(h[usage] for h in active) * scale * 100 >= remaining * limit:
+            return False
+    return True
+
+
 def _dedup_ds_vm_totals(ds_list):
     """Deduplicate affected VMs and P1 counts across a list of matched datastores."""
     uniq = {}
@@ -914,6 +936,7 @@ def build_ops_model(
 
         # Build host rows grouped by cluster
         clusters_map = {}
+        capacity_hosts = {}
         for h in (snap.get("hosts") or ()):
             if not isinstance(h, dict) or not h.get("name"):
                 continue
@@ -921,6 +944,7 @@ def build_ops_model(
             hshort = _short(hname)
             hid = "%s:%s" % (vc_id, quote(hname.casefold(), safe=""))
             cl_name = str(h.get("cluster") or "(standalone)")
+            capacity_hosts.setdefault(cl_name, []).append(h)
             raw_state = str(h.get("state") or "")
             maint = h.get("maint") is True
             down = (not maint) and (raw_state in DOWN_STATES)
@@ -1084,6 +1108,8 @@ def build_ops_model(
             h_ver = str(h.get("version") or "ESXi")
             h_ds_names = sorted(str(dn) for dn in (h.get("datastores") or ()) if dn)
             h_site = _site_of_name(hname, site_pat, site_lbl)
+            build_number = re.search(r"\bbuild[- ]+(\d+)\b", h_ver, re.IGNORECASE)
+            boot = _iso_epoch(h.get("boot_time")) if raw_state == "connected" else None
             host_obj = {
                 "id": hid,
                 "name": hname,
@@ -1095,6 +1121,8 @@ def build_ops_model(
                 "site": h_site,
                 "ip": ip_str,
                 "version": h_ver,
+                "build_number": build_number.group(1) if build_number else None,
+                "uptime": _fmt_dur(at - boot) if boot and isinstance(at, (int, float)) and at >= boot else None,
                 "build": h_ver,
                 "build_drift": False,
                 "raw_state": raw_state,
@@ -1310,6 +1338,8 @@ def build_ops_model(
                 "vc": vc_name,
                 "site": cl_site,
                 "vsan": is_vsan,
+                "drs": cm.get("drs"),
+                "n_plus_one": _n_plus_one(capacity_hosts.get(cl_name, []), cm.get("hosts"), cpu_crit, mem_crit) if cm else None,
                 "ha": raw_ha,
                 "ha_label": ha_label,
                 "hosts_total": len(cl_hosts) or len(cm.get("hosts") or ()),
@@ -1357,6 +1387,9 @@ def build_ops_model(
             "state": state,
             "fresh": fresh,
             "why": why,
+            "version": snap.get("version"), "build": snap.get("build"),
+            "age_text": _fmt_dur(age_s) + " ago" if age_s is not None else "Not read",
+            "alarms_read": isinstance(snap.get("vc_alarms"), list),
             "cert_days": cert_days,
             "cert_state": cert_state,
             "cert_note": cert_note,
@@ -1458,6 +1491,7 @@ def build_ops_model(
                     sizing_parts.append("%s GB" % max(1, int(round(float(v["mem_mb"]) / 1024.0))))
                 ha_str = "HA failover" if v.get("failover") else ("HA protected" if v.get("das_protected") else "Unprotected")
                 ds_vms.append({
+                    "committed": (v.get("committed_by_ds") or {}).get(d.get("ref")),
                     "id": v.get("id"),
                     "name": vname,
                     "short": vshort,
@@ -1689,6 +1723,7 @@ def build_ops_model(
         if db_stale else ""
     )
 
+    mirror_roles = {}
     if ontap_srcs:
         na_source = "live"
         for src_key, src in ontap_srcs:
@@ -1781,7 +1816,7 @@ def build_ops_model(
                 ag_site = str(db_ag.get("site") or "") or cl_site or _site_of_name(aname, site_pat, "")
                 ag_id = _chain_id(cl, aname)
                 aggrs_out.append({
-                    "id": ag_id,
+                    "id": ag_id, "age_text": _fmt_dur(age_s) + " ago" if age_s is not None else "Not read",
                     "name": aname, "node": str(a.get("node") or cl), "cluster": cl, "site": ag_site,
                     "pct": pct, "cap_text": ("%s / %s" % (_fmt_tb(used), _fmt_tb(sz))) if pct is not None else "Unknown",
                     "free_text": _fmt_tb(free_b) if free_b is not None else "Unknown",
@@ -1894,6 +1929,16 @@ def build_ops_model(
                     "stale": fresh == "stale", "stale_label": na_stale_lbl,
                 })
 
+            for source_side, rels in ((False, snap.get("snapmirror")), (True, snap.get("snapmirror_src"))):
+                for rel in rels or ():
+                    if not isinstance(rel, dict):
+                        continue
+                    for endpoint, role in (("src", "source"), ("dst", "destination")):
+                        owner = rel.get(endpoint + "_cluster")
+                        if not owner and role == ("source" if source_side else "destination"):
+                            owner = cl
+                        if owner and rel.get(endpoint):
+                            mirror_roles.setdefault((owner, rel[endpoint]), set()).add(role)
             for sm in (snap.get("snapmirror") or ()):
                 if not isinstance(sm, dict):
                     continue
@@ -1974,7 +2019,7 @@ def build_ops_model(
             rep_sev = st_map_rep.get(str(a.get("st") or "").lower(), "")
             asev = "unknown" if pct is None else (_worst_sev(pct_sev, rep_sev) if rep_sev else pct_sev)
             aggrs_out.append({
-                "id": _chain_id(cl, aname),
+                "id": _chain_id(cl, aname), "age_text": _fmt_dur(db_age_s) + " ago" if db_age_s is not None else "Not read",
                 "name": aname, "node": str(a.get("node") or cl), "cluster": cl,
                 "site": str(a.get("site") or "") or _site_of_name(cl, site_pat, ""),
                 "pct": pct, "cap_text": ("%s free" % _fmt_tb(a.get("free"))) if (pct is not None and isinstance(a.get("free"), (int, float))) else "Unknown",
@@ -2057,6 +2102,8 @@ def build_ops_model(
             for s in (nal_parts["snapmirror"].get("rows") or ()):
                 if not isinstance(s, dict):
                     continue
+                for side, owner, role in (("src", "sc", "source"), ("dst", "dc", "destination")):
+                    mirror_roles.setdefault((s.get(owner), s.get(side)), set()).add(role)
                 sm_cl = str(s.get("dc") or "")
                 sm_dst = str(s.get("dst") or "")
                 if (sm_cl.lower(), sm_dst.lower()) in seen_sm:
@@ -2278,6 +2325,24 @@ def build_ops_model(
         "unread_label": _unread_clusters_label(len(perf_errors)),
         "sev": _source_known_sev(perf_rows_out, perf_errors, perf_avail),
     }
+
+    volumes_by_aggr = {}
+    stores_by_aggr = {}
+    for volume in vols_out:
+        endpoint = volume["svm"] + ":" + volume["name"]
+        volume["mirror_role"] = " / ".join(sorted(mirror_roles.get((volume["cluster"], endpoint), ()))) or None
+        volumes_by_aggr.setdefault(volume["aggr_id"], []).append(volume["id"])
+    for store in datastores_out:
+        if store["vol_id"] and store["aggr_id"]:
+            stores_by_aggr.setdefault(store["aggr_id"], []).append(store)
+    for aggregate in aggrs_out:
+        stores = stores_by_aggr.get(aggregate["id"], [])
+        aggregate["volume_ids"] = volumes_by_aggr.get(aggregate["id"], [])
+        aggregate["ds_count"] = len(stores)
+        identified = {(d["vc"], v["id"]) for d in stores for v in d["vms"] if v["id"]}
+        aggregate["vm_count"] = max(len(identified), max((d["vm_count"] for d in stores), default=0))
+        aggregate["vm_count_partial"] = len(stores) > 1 and any(
+            sum(bool(v["id"]) for v in d["vms"]) < d["vm_count"] for d in stores)
 
     aggrs_out.sort(key=lambda a: -(a["pct"] if a["pct"] is not None else -1))
     vols_out.sort(key=lambda v: (0 if v["ds_id"] else 1, -(v["pct"] if v["pct"] is not None else -1), v["name"].lower()))

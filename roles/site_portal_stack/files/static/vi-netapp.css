@@ -1135,3 +1135,39 @@ html.vn-tv-mode body[data-page="ops"] main { max-width: none; padding: 10px 16px
 @media (max-width: 680px) {
   .vn-metro { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vn-wb-grid { grid-template-columns: minmax(0, 1fr); }}
+
+.vn-aggr-dialog {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: 420px;
+  max-width: 100%;
+  height: 100%;
+  max-height: 100%;
+  padding: 1.25rem;
+  overflow-wrap: anywhere;
+  color: var(--vn-ink);
+  background: var(--vn-card);
+  border: 0;
+  border-inline-start: 1px solid var(--vn-edge);
+}
+.vn-aggr-dialog::backdrop { background: rgb(10 20 40 / 35%); }
+.vn-aggr-body { display: grid; gap: .75rem; min-width: 0; }
+.vn-aggr-body > * { min-width: 0; margin-block: 0; }
+.vn-aggr-dialog > header { margin-bottom: .75rem; }
+.vn-dependency, .vn-store { padding: .6rem; border: 1px solid var(--vn-edge); border-radius: .4rem; }
+.vn-store { background: var(--vn-subrow); margin-top: .5rem; }
+.vn-aggr-row, .vn-dependency summary, .vn-more summary { cursor: pointer; }
+.vn-dependency summary, .vn-more summary { color: var(--vn-accent); font-weight: 600; padding-block: .3rem; }
+.vn-aggr-row:hover td, .vn-aggr-row:focus-within td { background: var(--vn-hover); }
+.vn-meter-max { stroke: var(--vn-ink); stroke-width: 1.5; stroke-dasharray: 2 2; }
+@media (max-width: 800px) {
+  .vn-aggr-dialog { width: 100%; }
+}
+
+.vn-vi-health .vn-grid3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+.vn-aggr-dialog, .vn-dependency, .vn-store { box-sizing: border-box; }
+.vn-aggr-dialog .vn-tbl, .vn-vi-health .vn-cl-card { overflow-wrap: anywhere; }
+.vn-aggr-dialog > header h2 { min-width: 0; }
+.vn-btn[data-aggr] { white-space: normal; overflow-wrap: anywhere; }

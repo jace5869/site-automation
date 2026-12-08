@@ -76,9 +76,9 @@
     fbOpen: null,
     fbSent: {},
     openHosts: {},
-    openHostsInit: false,
     openDs: {},
     showAllVols: false,
+    showAllStores: false,
     perfMode: "lat",
     wbSel: null,
     dataAtHm: "",
@@ -191,6 +191,7 @@
       a = nextAttrs[i];
       name = a.name;
       val = a.value;
+      if (cur.tagName === "DETAILS" && name === "open") continue;
       if (name === "class" && cur.classList.contains("vn-soft")) {
         var merged = val ? (val + " vn-soft") : "vn-soft";
         if (cur.getAttribute("class") !== merged) cur.setAttribute("class", merged);
@@ -456,7 +457,7 @@
   }
 
   /* SVG Limit Bar (100% CSP-safe, zero inline CSS; unknown stays grey "Unknown", never 0% / green) */
-  function meterBox(pct, warn, crit, sev, legendRight) {
+  function meterBox(pct, warn, crit, sev, legendRight, expandMax) {
     var has = typeof pct === "number" && isFinite(pct);
     var p = has ? Math.max(0, Math.min(100, pct)) : 0;
     var w = Math.max(0, Math.min(100, warn));
@@ -470,6 +471,7 @@
       svgEl("line", {x1: w.toFixed(1), y1: "0", x2: w.toFixed(1), y2: "12", class: "vn-meter-mw"}),
       svgEl("line", {x1: c.toFixed(1), y1: "0", x2: c.toFixed(1), y2: "12", class: "vn-meter-mc"})
     );
+    if (expandMax != null) kids.push(svgEl("line", {x1: expandMax, x2: expandMax, y1: 0, y2: 12, class: "vn-meter-max"}));
     var pctTxt = has ? p.toFixed(1) + "%" : "Unknown";
     var limTxt = legendRight || ("lim " + Math.round(warn) + "/" + Math.round(crit) + "%");
     return el("div", "vn-meter-wrap" + (has ? "" : " is-unknown"), [
@@ -699,6 +701,7 @@
       var actEl = target.closest("[data-act]");
       if (actEl) {
         var act = actEl.getAttribute("data-act");
+        if (act === "aggr") { openAggregate(actEl.dataset.aggr, actEl.closest("tr")?.querySelector("button") || actEl); return; }
         if (act === "retry-fetch") { fetchData(true); return; }
         if (act === "goto-tab") {
           var t = actEl.getAttribute("data-goto-tab");
@@ -778,6 +781,11 @@
           if (dsk) { ST.openDs[dsk] = !ST.openDs[dsk]; renderContent(false); }
           return;
         }
+        if (act === "toggle-stores") {
+          ST.showAllStores = !ST.showAllStores;
+          renderContent(false);
+          return;
+        }
         if (act === "toggle-all-vols") {
           ST.showAllVols = !ST.showAllVols;
           renderContent(false);
@@ -793,6 +801,7 @@
       if (target.closest(".vn-fb-wrap") || target.closest("input") || target.closest("button") || target.closest("a")) return;
       var tile = target.closest(".vn-tile[data-goto-tab]");
       if (tile) {
+        if (tile.dataset.hotAggr) { openAggregate(tile.dataset.hotAggr, tile.querySelector("[data-act=aggr]")); return; }
         var tt = tile.getAttribute("data-goto-tab");
         if (tt && tt !== ST.tab) switchTab(tt);
       }
@@ -1388,8 +1397,8 @@
         el("div", "vn-tile-big", t.big, {"data-vn-flash": "1"}),
         el("div", "vn-tile-sub", t.sub),
         fbControl(t.id, "tile", t.lbl, false),
-        el("div", "vn-tile-foot", [el("span", "", t.foot)])
-      ], {"data-tile-id": t.id, "data-goto-tab": t.tab, "data-vn-key": "tile:" + t.id});
+        el("div", "vn-tile-foot", [t.id === "t-na" && topAg ? aggregateButton(topAg, "Inspect hottest aggregate ›") : el("span", "", t.foot)])
+      ], {"data-tile-id": t.id, "data-goto-tab": t.tab, "data-hot-aggr": t.id === "t-na" && topAg ? topAg.id : null, "data-vn-key": "tile:" + t.id});
     }), {"data-vn-key": "ov:metro"});
 
     /* Combined v2 + v3 Alert Workspace */
@@ -1497,6 +1506,7 @@
     if (hot) {
       var hasAd = hot.ad_dcs && hot.ad_dcs.length > 0;
       wbKids.push(el("div", "vn-wb-summary" + (hasAd ? " has-ad" : ""), [
+        hot.aggr_id ? aggregateButton({id: hot.aggr_id}, "Inspect aggregate ›") : null,
         el("div", "", [
           el("strong", "", "Hottest Blast Radius: "),
           el("span", "vn-mono", (hot.aggr_name || "Aggregate") + " → " + (hot.vol_name || "Volume") + " → " + hot.ds_name),
@@ -1545,12 +1555,19 @@
     var hostAlarms = (vmw.host_alarms || []).filter(function (a) { return matchesFilter(a); });
     var orphans = (vmw.orphaned_vms || []).filter(function (v) { return matchesFilter(v); });
 
-    if (!ST.openHostsInit && hosts.length) {
-      ST.openHostsInit = true;
-      hosts.forEach(function (h, i) {
-        if (i === 0 || h.state === "down" || h.state === "warn") ST.openHosts[h.id] = true;
-      });
-    }
+    var centers = (d.vcenters || []).filter(function (vc) { return matchesFilter(vc); });
+    var vcPanel = el("section", "vn-panel", [
+      el("div", "vn-panel-hd", el("h2", "", "vCenters")),
+      el("div", "vn-panel-bd vn-grid3", centers.length ? centers.map(function (vc) {
+        return el("article", "vn-cl-card", [
+          el("div", "vn-between", [el("strong", "vn-mono", vc.name),
+            chip(vc.up ? "ok" : "unknown", vc.up ? "Reachable" : (vc.state === "error" ? "Unreachable" : "Not read"), {title: vc.why})]),
+          sub2("Version " + (vc.version || "not read") + " · Build " + (vc.build || "not read")),
+          chip(vc.cert_state, "Cert " + (vc.cert_days == null ? "not read" : vc.cert_days + "d"), {title: vc.cert_note}),
+          sub2("Alarms " + (vc.alarms_read ? vc.alarms.length : "not read") + " · Read " + vc.age_text)
+        ], {"data-vn-key": "vc:" + vc.id});
+      }) : [sub2("No vCenters read.")])
+    ], {"data-vn-key": "vi:vcenters"});
 
     /* 1. Clusters with HA State */
     var clCards = clusters.length ? clusters.map(function (c) {
@@ -1564,6 +1581,10 @@
           chip(c.hosts_down > 0 ? "crit" : "ok", c.hosts_online + "/" + c.hosts_total + " hosts up"),
           c.hosts_down > 0 ? chip("crit", c.hosts_down + " down") : null,
           c.hosts_maint > 0 ? chip("maint", c.hosts_maint + " maint") : null,
+          chip(c.drs == null ? "unknown" : "info", "DRS: " + (c.drs == null ? "Not read" : c.drs ? "Enabled" : "Disabled")),
+          chip(c.n_plus_one == null ? "unknown" : c.n_plus_one ? "ok" : "warn",
+            "N+1 spare: " + (c.n_plus_one == null ? "Not read" : c.n_plus_one ? "Sufficient" : "Insufficient"),
+            {title: "Can the remaining hosts carry the current load below the CPU and memory critical limits?"}),
           c.vsan ? chip("info", "vSAN") : null
         ]),
         el("div", "vn-sub2", [
@@ -1597,27 +1618,22 @@
         h.state === "warn" ? chip("warn", "Warn") :
         h.state === "ok" ? chip("ok", "Connected") : chip("unknown", "Not read");
       var dsNames = h.datastores || [];
+      function loadBar(metric) {
+        var limits = (h.limits || vmw.limits)[metric];
+        var value = h.state === "down" ? null : h[metric];
+        return meterBox(value, limits[0], limits[1], value >= limits[1] ? "crit" : value >= limits[0] ? "warn" : "ok");
+      }
       hierRows.push(el("tr", "r-" + (h.state || "ok"), [
-        el("td", "", [stChip, h.unmanaged ? sub2("Unmgd: " + h.unmanaged.left_text) : null]),
-        el("td", "", [
-          el("strong", "vn-mono", h.name),
-          h.build_drift ? el("span", "", [" ", chip("warn", "Drift")]) : null,
-          grpAlso(viGroupOf[h.id], "host:" + h.id), GRP.select ? el("div", "", [grpPick("host:" + h.id, h.short || h.name)]) : null,
-          sub2([h.cluster, h.ip, h.build].filter(Boolean).join(" · "))
-        ]),
-        el("td", "num", [
-          el("span", "", h.state === "down" ? "DOWN" : ((h.cpu != null ? Math.round(h.cpu) + "%" : "—") + " / " + (h.mem != null ? Math.round(h.mem) + "%" : "—")), {"data-vn-flash": "1"}),
-          sub2(h.alarms && h.alarms.length ? (h.alarms.length + " alarm(s)") : "0 alarms")
-        ]),
-        el("td", "", [
-          el("button", "vn-disc-btn", (isOpen ? "▾ " : "▸ ") + dsNames.length + " DS · " + h.vm_count + " VMs", {
-            type: "button",
-            "aria-expanded": isOpen ? "true" : "false",
-            "data-act": "toggle-host",
-            "data-host-id": h.id,
-            title: isOpen ? "Collapse host datastores" : "Expand host datastores"
-          })
-        ])
+        el("td", "", [el("strong", "vn-mono", h.name), sub2([h.cluster, h.ip].filter(Boolean).join(" · ")), stChip,
+          h.unmanaged ? sub2("Unmgd: " + h.unmanaged.left_text) : null,
+          grpAlso(viGroupOf[h.id], "host:" + h.id), grpPick("host:" + h.id, h.name)]),
+        el("td", "", loadBar("cpu")), el("td", "", loadBar("mem")),
+        el("td", "", [el("button", "vn-disc-btn", (isOpen ? "▾ " : "▸ ") + h.vm_count + " VMs", {
+          type: "button", "aria-expanded": String(isOpen), "data-act": "toggle-host", "data-host-id": h.id,
+          title: "Show mounted datastores and workloads"}), sub2("Uptime " + (h.uptime || "not read"))]),
+        el("td", "", [h.build_number || (h.build === "ESXi" ? "Not read" : h.build), h.build_drift ? chip("warn", "Drift") :
+          (h.build === vmw.build_baseline ? chip("ok", "Majority") : null)]),
+        el("td", "", "Not read"), el("td", "", String((h.alarms || []).length))
       ], {"data-vn-key": "hrow:" + h.id}));
       if (isOpen) {
         var dsSubRows = [];
@@ -1676,12 +1692,12 @@
               el("tbody", "", dsSubRows)
             ])
           : el("span", "vn-muted", "No datastores mounted on this host.");
-        hierRows.push(el("tr", "vn-sub-row", [el("td", "", [subTbl], {colSpan: "4"})], {"data-vn-key": "hsub:" + h.id}));
+        hierRows.push(el("tr", "vn-sub-row", [el("td", "", [subTbl], {colSpan: "7"})], {"data-vn-key": "hsub:" + h.id}));
       }
     }
     if (viGroups) {
       viGroups.forEach(function (g) {
-        hierRows.push(grpBandRow("vi-hosts", g, ["host", "hosts"], HOST_WORDS, 4));
+        hierRows.push(grpBandRow("vi-hosts", g, ["host", "hosts"], HOST_WORDS, 7));
         if (grpIsOpen(g)) g.items.forEach(pushHostRows);
       });
     } else {
@@ -1690,7 +1706,7 @@
 
     var hierPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
-        el("h2", "", 'ESXi Hosts → Datastores → VMs (with live ONTAP "Backed by")'),
+        el("h2", "", 'ESXi Hosts'),
         el("div", "vn-panel-meta", [
           makeExpandLink("vi"),
           chip("", "Click ▸ to expand"),
@@ -1701,10 +1717,8 @@
         hosts.length
           ? el("table", "vn-tbl", [
               el("thead", "", el("tr", "", [
-                el("th", "vn-w-18", "State"),
-                el("th", "vn-w-40", "ESXi Host"),
-                el("th", "vn-w-18 num", "CPU / Mem"),
-                el("th", "vn-w-24", "Datastores / VMs")
+                el("th", "vn-w-24", "Host / state"), el("th", "", "CPU"), el("th", "", "Memory"),
+                el("th", "", "VMs / uptime"), el("th", "", "Build"), el("th", "", "Cert days"), el("th", "", "Alarms")
               ])),
               el("tbody", "", hierRows)
             ])
@@ -1720,24 +1734,34 @@
       grpPrepare(viGroups ? viGroups.concat(dsGroups) : dsGroups);
       dsGroups.forEach(function (g) { g.items.forEach(function (x) { dsGroupOf[x.id] = g; }); });
     }
-    function dsItem(ds) {
-      var pk = "ds:" + ds.id;
-      return el("div", "vn-cap-item" + (GRP.picked[pk] ? " ok-picked" : ""), [
-        el("div", "vn-between", [
-          el("span", "", [el("strong", "vn-mono", ds.name), el("span", "vn-muted", " (" + ds.type + ")"), grpAlso(dsGroupOf[ds.id], pk)]),
-          el("span", "vn-row", [chip(ds.sev, (ds.days_text || "—") + (ds.growth_text && ds.growth_text !== "—" ? " · " + ds.growth_text : "")), grpPick(pk, ds.name)])
-        ]),
-        meterBox(ds.used_pct, ds.warn || 85, ds.crit || 95, ds.sev, ds.free_text + " free of " + ds.size_text + " · lim " + Math.round(ds.warn || 85) + "/" + Math.round(ds.crit || 95) + "%")
-      ], {"data-vn-key": "vi-dsf:" + ds.id});
+    var aggregates = new Map((d.netapp.aggregates || []).map(function (a) { return [a.id, a]; }));
+    function storeTable(items) {
+      return el("table", "vn-tbl", [
+        el("thead", "", el("tr", "", ["Datastore", "Used", "Days to full", "VMs", "Aggregate"].map(function (t) { return el("th", "", t); }))),
+        el("tbody", "", items.map(function (ds) {
+          var a = aggregates.get(ds.aggr_id), pk = "ds:" + ds.id;
+          return el("tr", "", [
+            el("td", "", [el("strong", "", ds.name), sub2(ds.type), grpAlso(dsGroupOf[ds.id], pk), grpPick(pk, ds.name)]),
+            el("td", "", [meterBox(ds.used_pct, ds.warn, ds.crit, ds.sev), sub2(ds.free_text + " free / " + ds.size_text)]),
+            el("td", "", [ds.days_text, sub2(ds.growth_text)]), el("td", "", ds.vm_count),
+            el("td", "", a ? aggregateButton(a) : (ds.aggr_id ? ds.aggr_name + " · capacity not read" : "Not verified"))
+          ], {"data-vn-key": "vi-dsf:" + ds.id});
+        }))
+      ]);
     }
-    var dsForecastPanel = el("div", "vn-panel", [
-      el("div", "vn-panel-hd", [
-        el("h2", "", "Datastores Days-to-Full Forecast"),
-        el("div", "vn-panel-meta", [chip("", "Limits: " + Math.round(vmw.ds_warn || 85) + "% warn / " + Math.round(vmw.ds_crit || 95) + "% crit")])
-      ]),
-      el("div", "vn-panel-bd", dss.length ? (dsGroups ? dsGroups.map(function (g) {
-        return grpBand("vi-dsf", g, ["datastore", "datastores"], DS_WORDS, function (gg) { return gg.items.map(dsItem); });
-      }) : dss.map(dsItem)) : [el("p", "vn-muted", "No datastores read.")], {"data-vn-key": "vi:dsf-bd:" + (dsGroups ? "g" : "n")})
+    var visibleStores = new Set((ST.showAllStores ? dss : dss.slice(0, 3)).map(function (ds) { return ds.id; }));
+    var storeRows = dsGroups ? dsGroups.map(function (g) {
+      return grpBand("vi-dsf", g, ["datastore", "datastores"], DS_WORDS, function () {
+        var visible = g.items.filter(function (ds) { return visibleStores.has(ds.id); });
+        return visible.length ? [storeTable(visible)] : [];
+      });
+    }) : [storeTable(ST.showAllStores ? dss : dss.slice(0, 3))];
+    var dsForecastPanel = el("section", "vn-panel", [
+      el("div", "vn-panel-hd", el("h2", "", "Datastores")),
+      el("div", "vn-panel-bd", dss.length ? storeRows.concat(dss.length > 3 ? [
+        el("button", "vn-disc-btn", ST.showAllStores ? "▾ Show top 3" : "▸ Remaining " + (dss.length - 3) + " datastores",
+          {type: "button", "aria-expanded": String(ST.showAllStores), "data-act": "toggle-stores"})
+      ] : []) : [sub2("No datastores read.")])
     ], {"data-vn-key": "vi:dsf"});
 
     var buildBaseTxt = vmw.build_baseline ? ("Majority: " + vmw.build_baseline + " (" + vmw.build_majority_count + "/" + vmw.build_total_with_ver + ")") : "No build baseline read";
@@ -1822,16 +1846,132 @@
     ], {"data-vn-key": "vi:orphans"});
 
     return el("div", "vn-stack", [
-      clPanel,
+      el("div", "vn-grid2 vn-vi-health", [vcPanel, clPanel]),
       grpBar(),
       hierPanel,
       grpSelBar(),
-      el("div", "vn-grid2", [dsForecastPanel, driftPanel], {"data-vn-key": "vi:g1"}),
-      el("div", "vn-grid2", [alarmsPanel, orphanPanel], {"data-vn-key": "vi:g2"})
+      driftPanel,
+      el("div", "vn-grid2", [alarmsPanel, orphanPanel], {"data-vn-key": "vi:g2"}), dsForecastPanel
     ], {"data-vn-key": "tab:vmware"});
   }
 
   /* ---------------- TAB 3: NETAPP ---------------- */
+  var aggregateDialog, aggregateOpener, copyLines = [];
+
+  function aggregateButton(a, label) {
+    return el("button", "vn-btn sm", label || (a.cluster + ":" + a.name + " " +
+      (a.pct == null ? "not read" : Math.round(a.pct) + "%") + " ›"),
+      {type: "button", "data-act": "aggr", "data-aggr": a.id, title: "Inspect aggregate storage dependencies"});
+  }
+
+  function openAggregate(id, opener) {
+    aggregateOpener = opener;
+    history.replaceState(history.state, "", "#aggr=" + encodeURIComponent(id));
+    syncAggregate();
+  }
+
+  function closeAggregate() {
+    history.replaceState({opsTab: ST.tab}, "", "#" + ST.tab);
+    syncAggregate();
+  }
+
+  function diskUsed(bytes) {
+    return bytes == null ? "Not read" : (bytes / 1073741824).toLocaleString(undefined, {maximumFractionDigits: 2}) + " GiB";
+  }
+
+  function vmTable(vms) {
+    return el("table", "vn-tbl", [
+      el("thead", "", el("tr", "", ["VM", "Host", "Power", "Disk used"].map(function (t) { return el("th", "", t); }))),
+      el("tbody", "", vms.map(function (v) {
+        return el("tr", "", [v.name, v.host, v.power, diskUsed(v.committed)].map(function (t) { return el("td", "", t); }),
+          {"data-vn-key": "vm:" + (v.id || v.name)});
+      }))
+    ]);
+  }
+
+  function aggregateBody(a) {
+    var stores = new Map((ST.data.datastores || []).filter(function (d) { return d.aggr_id === a.id; })
+      .map(function (d) { return [d.id, d]; }));
+    var volumeIds = new Set(a.volume_ids || []);
+    var volumes = (ST.data.netapp.volumes || []).filter(function (v) { return volumeIds.has(v.id); });
+    var unmapped = [];
+    copyLines = ["Aggregate " + a.cluster + ":" + a.name];
+    var tree = volumes.map(function (v, i) {
+      copyLines.push("  Volume " + v.svm + ":" + v.name);
+      var children = (v.ds_ids || []).map(function (id) { return stores.get(id); })
+        .filter(function (d) { return d && d.vol_id === v.id; });
+      if (!children.length) { unmapped.push(v.name); copyLines.push("    Not mapped"); }
+      return el("details", "vn-dependency", [
+        el("summary", "", v.name + " · " + (v.pct == null ? "Not read" : v.pct + "% used")),
+        sub2("Size " + v.size_text + " · Growth " + v.growth_text + " · Snapshot reserve " +
+          diskUsed(v.snap_reserve) + " · SnapMirror " + (v.mirror_role || "not read")),
+        ...children.map(function (d, j) {
+          copyLines.push("    Datastore " + d.vc + " / " + d.name);
+          var ranked = (d.vms || []).slice().sort(function (x, y) {
+            return (y.committed ?? -1) - (x.committed ?? -1) || x.name.localeCompare(y.name);
+          });
+          ranked.forEach(function (vm) { copyLines.push("      VM " + [vm.name, vm.host, vm.power, diskUsed(vm.committed)].join(" · ")); });
+          return el("details", "vn-store", [
+            el("summary", "", d.name + " · " + d.vm_count + " VMs"),
+            sub2("Biggest VMs by disk used"), vmTable(ranked.slice(0, 3)),
+            ranked.length > 3 ? el("details", "vn-more", [
+              el("summary", "", "Show " + (ranked.length - 3) + " more"), vmTable(ranked.slice(3))
+            ]) : null
+          ], {open: i === 0 && j === 0, "data-vn-key": "store:" + d.id});
+        })
+      ], {open: i === 0, "data-vn-key": "volume:" + v.id});
+    });
+    return [
+      el("div", "vn-row", [chip(a.sev, a.sev), sub2(a.stale_label || ("Read " + (a.age_text || "not read")))]),
+      meterBox(a.pct, a.warn, a.crit, a.sev, "Warn " + a.warn + "% · Crit " + a.crit + "% · Expand max " +
+        a.expand_max_pct + "%", a.expand_max_pct),
+      el("p", "", "Size " + a.size_text + " · Free " + a.free_text + " · Days to full " + a.days_text),
+      el("div", "vn-row", [el("a", "vn-btn sm", "NetApp - expand", {href: expandHref()}),
+        el("button", "vn-btn sm", "Copy list", {type: "button", "data-copy-aggr": "1"}),
+        el("span", "vn-sub2", "", {role: "status", "data-copy-status": "1"})]),
+      el("h3", "", "Storage dependencies"), sub2(volumes.length + " volumes, " + a.ds_count + " datastores, " + (a.vm_count_partial ? "at least " : "") + a.vm_count + " VMs affected"),
+      ...tree, unmapped.length ? el("p", "", [el("strong", "", "Not mapped"), sub2(unmapped.join(", "))]) : null
+    ];
+  }
+
+  function syncAggregate() {
+    var id = "";
+    if (location.hash.startsWith("#aggr=")) {
+      try { id = decodeURIComponent(location.hash.slice(6)); } catch (e) {}
+    }
+    if (!id) {
+      if (aggregateDialog && aggregateDialog.open) {
+        aggregateDialog.close();
+        (aggregateOpener && aggregateOpener.isConnected ? aggregateOpener : UI.tabBtns[ST.tab]).focus();
+        aggregateOpener = null;
+      }
+      return;
+    }
+    if (!aggregateDialog) {
+      aggregateDialog = el("dialog", "vn-aggr-dialog", null, {"aria-labelledby": "vn-aggr-title"});
+      ROOT.appendChild(aggregateDialog);
+      aggregateDialog.addEventListener("cancel", function (e) { e.preventDefault(); closeAggregate(); });
+      aggregateDialog.addEventListener("click", function (e) {
+        if (e.target.closest("[data-close-aggr]") || (e.target === aggregateDialog &&
+            e.clientX < aggregateDialog.getBoundingClientRect().left)) closeAggregate();
+        else if (e.target.closest("[data-copy-aggr]")) {
+          var status = aggregateDialog.querySelector("[data-copy-status]");
+          if (!navigator.clipboard) { status.textContent = "Clipboard unavailable"; return; }
+          navigator.clipboard.writeText(copyLines.join("\n")).then(function () { status.textContent = "Dependency list copied"; },
+            function () { status.textContent = "Clipboard unavailable"; });
+        }
+      });
+    }
+    var a = (ST.data.netapp.aggregates || []).find(function (x) { return x.id === id; });
+    var header = el("header", "vn-between", [
+      el("h2", "", a ? a.cluster + ":" + a.name : "Aggregate unavailable", {id: "vn-aggr-title"}),
+      el("button", "vn-btn sm", "Close", {type: "button", "data-close-aggr": "1", autofocus: true})
+    ]);
+    patchChildrenByKey(aggregateDialog, el("div", "", [header, el("section", "vn-aggr-body",
+      a ? aggregateBody(a) : "This aggregate is missing from the current inventory.", {"data-vn-key": "inspect:" + id})]), false);
+    if (!aggregateDialog.open) aggregateDialog.showModal();
+  }
+
   function unreadBadge(errors, unreadLabel) {
     var n = Array.isArray(errors) ? errors.length : 0;
     if (!n) return null;
@@ -1882,8 +2022,8 @@
                 var aWarn = a.warn != null ? a.warn : (na.aggr_warn || 85);
                 var aCrit = a.crit != null ? a.crit : (na.aggr_crit || na.aggr_max_pct || 97);
                 var aMax = a.expand_max_pct != null ? a.expand_max_pct : (na.aggr_max_pct || 97);
-                return el("tr", "r-" + (a.sev || "unknown"), [
-                  el("td", "", [el("strong", "vn-mono", a.name), sub2(a.node + " · " + a.cluster), a.stale_label ? sub2(a.stale_label) : null]),
+                return el("tr", "vn-aggr-row r-" + (a.sev || "unknown"), [
+                  el("td", "", [aggregateButton(a, a.name + " ›"), sub2(a.node + " · " + a.cluster), a.stale_label ? sub2(a.stale_label) : null]),
                   el("td", "", meterBox(a.pct, aWarn, aCrit, a.sev, "lim " + Math.round(aWarn) + "/" + Math.round(aCrit) + "%")),
                   el("td", "num", [a.free_text, sub2("of " + a.size_text)]),
                   el("td", "num vn-hide-800", a.growth_text || "—"),
@@ -1892,7 +2032,7 @@
                     a.expand_blocked ? sub2("Past " + Math.round(aMax) + "% expand limit")
                       : (a.d97 != null ? sub2(Math.round(a.d97) + "d to " + Math.round(aMax) + "%") : null)
                   ])
-                ], {"data-vn-key": "aggr:" + a.id});
+                ], {"data-vn-key": "aggr:" + a.id, "data-act": "aggr", "data-aggr": a.id});
               }))
             ])
           : el("p", "vn-muted", "No NetApp aggregates read.")
@@ -2440,7 +2580,7 @@
 
     var highlight = !!(isLiveRefresh && ST.hasRendered);
     patchChildrenByKey(UI.bodyHost, el("div", "", bodyItems), highlight);
-    if (ST.data) ST.hasRendered = true;
+    if (ST.data) { ST.hasRendered = true; syncAggregate(); }
   }
 
   function hmNow() {
@@ -2509,6 +2649,7 @@
   window.addEventListener("hashchange", function () {
     var ht = hashTab();
     if (ht && ht !== ST.tab) switchTab(ht, false);
+    else if (ST.data) syncAggregate();
   });
 
   mountShell();

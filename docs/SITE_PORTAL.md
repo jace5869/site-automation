@@ -2521,6 +2521,13 @@ The alert list on **Operations → VI & NetApp** (`#overview`) is read-only in t
 - **Failed ONTAP poll:** during a NetApp read outage the board shows the last live values, marked stale with their read time and age (so a 99% full aggregate stays a `P1` beside the `ONTAP unreachable` alert); the report database fills in only objects the live read never saw.
 - **Expected alarms:** vCenter and host alarms whose name (as read from vCenter; a name that could not be read never matches) matches `portal_ops_alarm_info` (same patterns as `vm_health_alarm_info`, default `When ESXi Certificate Mode is set to custom*`) show as info **`expected`**: never `P1`/`P2`, never a host hardware light, never a tile colour.
 
+### VMware hosts and aggregate dependencies (1.161.0)
+
+The VMware tab starts with vCenters, clusters and ESXi hosts. N+1 checks whether the active hosts can lose one host and stay below both critical load limits.
+Open an aggregate from a VMware datastore chip, a NetApp aggregate row or the Overview hottest aggregate tile. The drawer lists its volumes, verified datastores and VMs ranked by committed disk space on each datastore.
+Use **Copy list** for the full dependency list or **NetApp - expand** to open the existing expansion template. The drawer survives refresh and its `#aggr=` link reopens it.
+Press **Esc**, select **Close**, or click outside the drawer to return.
+
 ### Operations — groups on VI & NetApp (1.159.0)
 
 Hosts (Overview gauges, VMware hosts table) and datastores (Days-to-Full forecast) fold into **group bands**. The header shows the group's worst state (critical > warning > not read > ok; planned maintenance stays grey and never raises a group), its counts and where it came from. A folded group that turns critical goes red with a pulsing **NEW critical** (no motion with reduced motion).

@@ -52,10 +52,10 @@ HOST_PATHS = ("name", "parent", "runtime.connectionState", "runtime.powerState",
               "config.product.fullName",
               "summary.quickStats.overallCpuUsage", "summary.quickStats.overallMemoryUsage", "summary.hardware.cpuMhz",
               "summary.hardware.numCpuCores", "summary.hardware.memorySize", "vm", "datastore", "overallStatus", "triggeredAlarmState")
-CLUSTER_PATHS = ("name", "host", "configuration.dasConfig.enabled")
+CLUSTER_PATHS = ("name", "host", "configuration.dasConfig.enabled", "configuration.drsConfig.enabled")
 DS_PATHS = ("name", "summary.capacity", "summary.freeSpace", "summary.accessible", "summary.type", "summary.multipleHostAccess",
             "info", "host", "vm")
-VM_PATHS = ("name", "runtime.host", "runtime.powerState", "runtime.connectionState", "runtime.bootTime",
+VM_PATHS = ("name", "storage.perDatastoreUsage", "runtime.host", "runtime.powerState", "runtime.connectionState", "runtime.bootTime",
             "runtime.dasVmProtection.dasProtected", "runtime.vmFailoverInProgress",
             "summary.config.numCpu", "summary.quickStats.overallCpuUsage", "summary.runtime.maxCpuUsage",
             "summary.quickStats.guestMemoryUsage", "summary.config.memorySizeMB", "guestHeartbeatStatus",
@@ -187,6 +187,14 @@ def _val(el):
     """a propSet <val> -> a Python value: text, a (type, id) reference, or a list of either (ArrayOf...)"""
     xt = el.get(XSI_TYPE) or ""
     xt_base = xt.rsplit(":", 1)[-1]
+    if xt_base == "ArrayOfVirtualMachineUsageOnDatastore":
+        usage = {}
+        for item in el:
+            ref = item.findtext("v:datastore", "", NS)
+            committed = _int(item.findtext("v:committed", "", NS), None)
+            if ref and committed is not None and committed >= 0:
+                usage[ref] = committed
+        return usage
     if xt_base == "ArrayOfAlarmState":
         # 1.131.1: each triggered alarm with its own color (the host's hardware light comes from its hardware alarms)
         return [("Alarm", alarm.text.strip(), state.findtext("v:overallStatus", "", NS)) for state in el
@@ -318,6 +326,7 @@ class VcenterSource(object):
         if True:                                                   # 1.131.1 (Codex #2): every login - a repointed name is another vCenter
             rc = self._send("RetrieveServiceContent", _mor("_this", "ServiceInstance", "ServiceInstance"))
             rv = rc.find("v:returnval", NS)
+            self.about = {k: rv.findtext("v:about/v:" + k, "", NS) for k in ("version", "build")}
             self.instance_uuid = rv.findtext("v:about/v:instanceUuid", "", NS).strip().casefold()
             self.sc = dict((k, rv.findtext("v:" + k, "", NS).strip()) for k in ("propertyCollector", "viewManager", "sessionManager", "rootFolder"))
         with self.gate.lock:                                       # one login at a time for this account, none while it is bad
@@ -491,6 +500,11 @@ class VcenterSource(object):
             r = self._send("ContinueRetrievePropertiesEx", '%s<token>%s</token>' % (pc, _xesc(tok)))
         return objs
 
+    def _snapshot(self, objs):
+        result = shape(objs, getattr(self, "fleet", False))
+        result.update(getattr(self, "about", {}))
+        return result
+
     def poll(self):
         with self.lock:
             self.login_sent = self.login_ok = False
@@ -507,14 +521,14 @@ class VcenterSource(object):
             except SoapFault as e:
                 err = e
             else:
-                return shape(objs, getattr(self, "fleet", False))
+                return self._snapshot(objs)
             if err.kind == "NoPermission":                         # the account lost its rights: stop, as a refused login
                 self._drop()
                 raise AuthError("the account may not read the inventory (NoPermission) - check its role")
             if err.kind == "ManagedObjectNotFound" and not fresh:
                 try:                                           # the view is gone: made again - with the session, if it is still there
                     self._make_view()
-                    return shape(self._retrieve(), getattr(self, "fleet", False))
+                    return self._snapshot(self._retrieve())
                 except SoapFault as e2:
                     err = e2
                 if err.kind == "NoPermission":
@@ -528,7 +542,7 @@ class VcenterSource(object):
                 raise AuthError("vCenter dropped the new session at once (a proxy or a broken role?) - held one window")
             self._login()                                      # the session is gone (vCenter restarted, timed out): one login
             try:
-                return shape(self._retrieve(), getattr(self, "fleet", False))
+                return self._snapshot(self._retrieve())
             except SoapFault as e3:
                 if e3.kind in ("NotAuthenticated", "NoPermission") or self._gone(e3):
                     self._drop()
@@ -581,6 +595,9 @@ def shape(objs, fleet=False):
                    "standby": v.get("runtime.standbyMode") or "", "quarantine": _bool(v.get("runtime.inQuarantineMode")),
                    "boot_time": v.get("runtime.bootTime") or "", "das_state": v.get("runtime.dasHostState.state") or "",
                    "tasks": [tasks[ref[1]] for ref in v.get("recentTask") or [] if isinstance(ref, tuple) and ref[0] == "Task" and ref[1] in tasks],
+                   "cpu_capacity": mhz * cores, "mem_capacity": mem,
+                   "cpu_used_mhz": _int(v.get("summary.quickStats.overallCpuUsage"), None),
+                   "mem_used_mb": _int(v.get("summary.quickStats.overallMemoryUsage"), None),
                    "cpu_pct": _pct(v.get("summary.quickStats.overallCpuUsage"), mhz * cores) if ok else None,
                    "mem_pct": _pct(v.get("summary.quickStats.overallMemoryUsage"), mem / 1048576.0) if ok else None,
                    "vms": sorted(nm(r) for r in h_vm_refs),
@@ -591,6 +608,8 @@ def shape(objs, fleet=False):
             cl = {"name": v.get("name", i), "hosts": sorted(nm(r) for r in v.get("host") or [] if isinstance(r, tuple))}
             if "configuration.dasConfig.enabled" in v:
                 cl["ha"] = _bool(v.get("configuration.dasConfig.enabled"))
+            if "configuration.drsConfig.enabled" in v:
+                cl["drs"] = _bool(v["configuration.drsConfig.enabled"])
             clusters.append(cl)
         elif t == "Datastore":
             info = v.get("info") if isinstance(v.get("info"), dict) else {}
@@ -608,7 +627,7 @@ def shape(objs, fleet=False):
                 if es and es not in vmfs_ext:
                     vmfs_ext.append(es)
             ds_vm_refs = [r for r in v.get("vm") or [] if isinstance(r, tuple) and tuple(r) not in excluded_vms]
-            dss.append({"name": v.get("name", i), "datacenter": dc_of_ds.get(("Datastore", i), ""),
+            dss.append({"ref": i, "name": v.get("name", i), "datacenter": dc_of_ds.get(("Datastore", i), ""),
                         "type": v.get("summary.type") or "", "capacity": _int(v.get("summary.capacity"), None),
                         "shared": _bool(v.get("summary.multipleHostAccess")),
                         "free": _int(v.get("summary.freeSpace"), None), "accessible": _bool(v.get("summary.accessible")),
@@ -620,7 +639,9 @@ def shape(objs, fleet=False):
         elif t == "VirtualMachine":
             on = v.get("runtime.powerState") == "poweredOn"
             managed = (v.get("config.managedBy.extensionKey"), v.get("config.managedBy.type"))
-            vms.append({"id": i, "template": _bool(v.get("config.template")),
+            usage = v.get("storage.perDatastoreUsage")
+            vms.append({"id": i, "committed_by_ds": usage if isinstance(usage, dict) else {},
+                        "template": _bool(v.get("config.template")),
                         "vcls": managed in (("VirtualCenter", "vcls-entity"), ("com.vmware.vim.eam", "cluster-agent")),
                         "tools": v.get("guest.toolsRunningStatus"), "tools_version": v.get("guest.toolsVersionStatus2"),
                         "name": v.get("name", i), "host": nm(v.get("runtime.host")), "power": v.get("runtime.powerState") or "",

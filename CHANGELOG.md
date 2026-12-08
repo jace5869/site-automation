@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.161.0 — 2026-12-08
+
+- The VMware tab shows vCenter health, cluster DRS and N+1 spare capacity, and host load before datastore capacity. Open an aggregate from Overview, VMware or NetApp to inspect its verified storage dependencies and largest VMs.
+- **To set up:** Site portal - deploy.
+
 ## 1.160.1 — 2026-12-08
 
 - **ACT 0.6.29** vendored: its fapolicyd read uses `ausearch --input-logs`, so with pipelining on ACT now sees the denials and analyses them (before it read an empty pipe, found nothing and never ran). New test: every `ausearch` the jobs run has `--input-logs`.

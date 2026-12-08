@@ -13,7 +13,7 @@ Verifies:
       top-10 latency/IOPS when perf exists (and hidden when absent)
     * What breaks: aggregate -> volume -> datastore -> VMs/services chain with AD DC impact
 - Read-only enforcement (portal_ops_actions stays false; no maintenance/unmanage launch buttons)
-- Excluded panels (DRS/N+1, VM snapshots, powered-off age, vCenter-wide alarms, host TLS expiry, LIF home port) NOT shown
+- Excluded panels (VM snapshots, powered-off age, vCenter-wide alarms, host TLS expiry, LIF home port) NOT shown
 - Headless Chrome interactive verification (tabs, hash, remembered tab, search, Pin, Share to Teams, feedback, TV mode, zero JS errors)
 
 Placeholder data only (SITEA, SITEB, corp.example.mil, 192.0.2.x, 198.51.100.x).
@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import urllib.error
 import urllib.request
+from xml.etree import ElementTree
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,6 +50,7 @@ sys.path[:0] = [
 
 import ops_match  # noqa: E402
 import ops_model  # noqa: E402
+import wall_live
 import site_portal as sp  # noqa: E402
 import render_field_148 as rf  # noqa: E402
 
@@ -638,6 +640,73 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
         row = next(d for d in doc["datastores"] if d["name"] == ds["name"])
         self.assertEqual({v["id"] for v in row["vms"]}, {"vm-17", "vm-18"})
 
+    def test_collector_shapes_storage_and_failover_fields(self):
+        usage = wall_live._val(ElementTree.fromstring(
+            '<val xmlns="urn:vim25" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+            'xsi:type="ArrayOfVirtualMachineUsageOnDatastore">'
+            '<item><datastore>ds-1</datastore><committed>0</committed></item>'
+            '<item><datastore>ds-2</datastore><committed>640</committed></item>'
+            '<item><datastore>ds-3</datastore></item></val>'))
+        self.assertIn("storage.perDatastoreUsage", wall_live.VM_PATHS)
+        self.assertIn("configuration.drsConfig.enabled", wall_live.CLUSTER_PATHS)
+        snap = wall_live.shape([
+            ("VirtualMachine", "vm-1", {"storage.perDatastoreUsage": usage}),
+            ("Datastore", "ds-1", {}),
+            ("ClusterComputeResource", "cl-1", {"configuration.drsConfig.enabled": "false"}),
+            ("HostSystem", "host-1", {"summary.hardware.cpuMhz": "2200", "summary.hardware.numCpuCores": "4",
+                                      "summary.quickStats.overallCpuUsage": "1000", "summary.hardware.memorySize": str(8 * GB),
+                                      "summary.quickStats.overallMemoryUsage": "512"})])
+        self.assertEqual(snap["vms"][0]["committed_by_ds"], {"ds-1": 0, "ds-2": 640})
+        self.assertEqual(snap["datastores"][0]["ref"], "ds-1")
+        self.assertIs(snap["clusters"][0]["drs"], False)
+        host = snap["hosts"][0]
+        self.assertEqual((host["cpu_capacity"], host["cpu_used_mhz"], host["mem_capacity"], host["mem_used_mb"]),
+                         (8800, 1000, 8 * GB, 512))
+
+    def test_host_spare_and_aggregate_dependencies(self):
+        view, _, _ = make_rich_fixture()
+        src = view["sources"]["vc:vc01.sitea.corp.example.mil"]
+        snap = src["snap"]
+        snap.update(version="8.0.3", build="12345")
+        snap["clusters"][0]["drs"] = False
+        for h in snap["hosts"][:2]:
+            h.update(cpu_capacity=100, cpu_used_mhz=35, mem_capacity=100 * GB,
+                     mem_used_mb=30 * 1024, boot_time=src["at"] - 86400)
+        na = view["sources"]["ontap:na-sitea-01"]["snap"]
+        na["snapmirror"][0]["src_cluster"] = na["cluster"]
+        ds = snap["datastores"][0]
+        ds["ref"] = "datastore-1"
+        vm = snap["vms"][0]
+        vm.update(id="vm-42", committed_by_ds={"datastore-1": 0, "datastore-2": 5 * GB})
+        snap["datastores"].append(dict(ds, ref="datastore-2", name="ds_sitea_other"))
+        doc = ops_model.build_ops_model(view, now=NOW)
+        vc = next(v for v in doc["vcenters"] if v["name"] == src["name"])
+        self.assertEqual((vc["version"], vc["build"]), ("8.0.3", "12345"))
+        self.assertEqual(vc["clusters"][0]["hosts"][0]["uptime"], "1d")
+        self.assertEqual(vc["clusters"][0]["hosts"][0]["build_number"], "23305546")
+        cl = next(c for c in doc["vmware"]["clusters"] if c["name"] == snap["clusters"][0]["name"])
+        self.assertIs(cl["drs"], False)
+        self.assertIs(cl["n_plus_one"], True)
+        hosts = snap["hosts"][:2]
+        hosts[0]["cpu_capacity"] *= 2
+        hosts[0]["cpu_used_mhz"] = 57
+        self.assertIs(ops_model._n_plus_one(hosts, [], 92, 95), False)  # 92% after the bigger host fails
+        hosts[0]["cpu_used_mhz"] = 35
+        hosts[0]["mem_used_mb"] = 65 * 1024
+        self.assertIs(ops_model._n_plus_one(hosts, [], 92, 95), False)
+        hosts[0]["mem_capacity"] = None
+        self.assertIsNone(ops_model._n_plus_one(hosts, [], 92, 95))
+        ag = next(a for a in doc["netapp"]["aggregates"] if a["name"] == "aggr1_ssd_a01")
+        volumes = {v["name"]: v for v in doc["netapp"]["volumes"] if v["id"] in ag["volume_ids"]}
+        self.assertEqual(set(volumes), {"vol_prod_sql01", "vol_file_shares"})
+        self.assertEqual(volumes["vol_prod_sql01"]["mirror_role"], "source")
+        self.assertEqual(volumes["vol_file_shares"]["ds_ids"], [])
+        stores = [d for d in doc["datastores"] if d["aggr_id"] == ag["id"]]
+        self.assertEqual({d["id"] for d in stores}, set(volumes["vol_prod_sql01"]["ds_ids"]))
+        self.assertEqual((ag["ds_count"], ag["vm_count"]), (2, 5))
+        self.assertEqual({v["committed"] for d in stores for v in d["vms"] if v["id"] == "vm-42"}, {0, 5 * GB})
+        self.assertTrue(all(v["committed"] is None for d in stores for v in d["vms"] if not v["id"]))
+
     def test_db_only_snapmirror_without_health_or_lag(self):
         _, _, nal = make_rich_fixture()
         nal["parts"]["snapmirror"] = {"rows": [{"dst": "svm:dst", "word": "Healthy", "st": "ok"}]}
@@ -810,7 +879,7 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
         # Excluded panels requiring new collectors must NOT appear in vi-netapp.js
         with open(os.path.join(STATIC, "vi-netapp.js"), encoding="utf-8") as fh:
             js = fh.read()
-        for forbidden in ("N+1", "DRS:", "VM Snapshots", "Powered-Off-Long", "vCenter Triggered Alarms", "LIFs Not on Home Port", "Cert Expiry", "Enter Maintenance", "openMaintModal"):
+        for forbidden in ("VM Snapshots", "Powered-Off-Long", "vCenter Triggered Alarms", "LIFs Not on Home Port", "Cert Expiry", "Enter Maintenance", "openMaintModal"):
             self.assertNotIn(forbidden, js, "Excluded item found in vi-netapp.js: " + forbidden)
         self.assertNotIn("innerHTML", js)
 
@@ -1082,6 +1151,11 @@ class ViNetAppChromeTests(unittest.TestCase):
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
         now = time.time()
         view, fleet, nal_shown = make_rich_fixture(now=now, include_perf=True)
+        snap = view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]
+        snap["datastores"][0]["ref"] = "datastore-1"
+        for vm in snap["vms"]:
+            if vm["name"] == "sitea-sql01":
+                vm["committed_by_ds"] = {"datastore-1": 80 * GB}
         nal_shown["parts"]["ems"]["errors"] = ["read failed"]
 
         class _Col(object):
@@ -1162,6 +1236,45 @@ class ViNetAppChromeTests(unittest.TestCase):
         self.assertIn("Read-only", ov_txt)
         self.assertEqual(cdp.js("document.querySelectorAll('#vi-netapp .vn-host-card svg').length > 0"), True)
 
+        # Aggregate drawer has three entry points, restores focus, and patches expanded details in place.
+        for tab, selector in (("overview", ".vn-tile[data-hot-aggr]"), ("netapp", ".vn-aggr-row"),
+                              ("vmware", "[data-vn-key='vi:dsf'] button[data-aggr]")):
+            cdp.js("document.querySelector('[data-tab=%s]').click()" % tab)
+            cdp.js("document.querySelector(%s).click()" % json.dumps(selector))
+            self.assertTrue(cdp.wait_js("location.hash.startsWith('#aggr=') && document.querySelector('dialog[open] [data-close-aggr]') === document.activeElement"))
+            self.assertIn("Storage dependencies", cdp.js("document.querySelector('dialog[open]').innerText"))
+            if tab == "vmware":
+                self.assertIn("sitea-sql01", cdp.js("document.querySelector('dialog .vn-store tbody tr').innerText"))
+                self.assertIn("80 GiB", cdp.js("document.querySelector('dialog .vn-store tbody tr').innerText"))
+                cdp.js("window.moreVMs=document.querySelector('dialog .vn-more'); moreVMs.open=true")
+                cdp.js("document.getElementById('vn-now-btn').click()")
+                self.assertTrue(cdp.wait_js("document.querySelector('.vn-toast')?.textContent.includes('Refreshed VI')"))
+                self.assertTrue(cdp.js("moreVMs.isConnected && moreVMs.open && document.querySelector('dialog').open"))
+                cdp.call("Page.reload", ignoreCache=True)
+                self.assertTrue(cdp.wait_js("!!document.querySelector('dialog[open] .vn-dependency')"))
+                for width in (1280, 800):
+                    cdp.set_viewport(width, 900)
+                    for theme in ("light", "dark"):
+                        cdp.js("document.documentElement.dataset.theme=" + json.dumps(theme))
+                        self.assertTrue(cdp.js("Array.from(document.querySelectorAll('#vi-netapp table, #vi-netapp td, .vn-panel, dialog, html')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"))
+                        self.assertAlmostEqual(cdp.js("document.querySelector('dialog[open]').getBoundingClientRect().width"),
+                                               420 if width == 1280 else 800, delta=1)
+                        shots = os.environ.get("VI_NETAPP_SHOTS")
+                        if shots:
+                            os.makedirs(shots, exist_ok=True)
+                            cdp.screenshot(os.path.join(shots, "aggregate-%d-%s.png" % (width, theme)))
+                        cdp.js("document.querySelector('[data-close-aggr]').click()")
+                        self.assertTrue(cdp.js("Array.from(document.querySelectorAll('#vn-body table, #vn-body td, .vn-panel, html')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"))
+                        if shots:
+                            cdp.screenshot(os.path.join(shots, "vmware-%d-%s.png" % (width, theme)))
+                        cdp.js("document.querySelector(%s).click()" % json.dumps(selector))
+                cdp.set_viewport(1280, 900)
+            cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+            cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+            self.assertTrue(cdp.wait_js("!document.querySelector('dialog[open]') && location.hash === '#%s'" % tab))
+            if tab != "vmware":
+                self.assertTrue(cdp.js("document.activeElement.matches('button[data-aggr]')"))
+
         # 2. Switch to VMware tab via click, check hash & remembered tab + panels
         cdp.js("document.querySelector('button[data-tab=\"vmware\"]').click()")
         self.assertTrue(cdp.wait_js("location.hash === '#vmware' && document.getElementById('vi-netapp').innerText.includes('ESXi Build Drift')", timeout=10))
@@ -1169,7 +1282,8 @@ class ViNetAppChromeTests(unittest.TestCase):
         self.assertIn("SITEA-CL01", vm_txt)
         self.assertIn("HA: Disabled", vm_txt)
         self.assertIn("sitea-legacy-db01", vm_txt)
-        self.assertIn("vol_prod_sql01", vm_txt)
+        cdp.js("document.querySelector('[data-act=toggle-host]').click()")
+        self.assertIn("vol_prod_sql01", cdp.js("document.querySelector('#vn-body').innerText"))
 
         # A1: Plain expand link on VMware tab (no prefill, no Expand... button)
         self.assertIn("Expand: run NetApp - expand volume", vm_txt)
