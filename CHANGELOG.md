@@ -4,7 +4,7 @@
 
 - **VI & NetApp, VMware tab:** vCenters first (version/build, cert, alarms), then clusters (HA, DRS, N+1 spare - can one host fail?), then the ESXi hosts (state, CPU/memory against the limits, VMs, uptime, build), then one compact datastore panel with each datastore's aggregate as a chip.
 - **Aggregate flyout:** click an aggregate (NetApp rows, a datastore's chip, the Overview tile): used % against warn/crit/expand-max, days to full, its volumes, the datastores on each and their VMs, "N volumes, M datastores, K VMs affected", volumes with no datastore, **NetApp - expand** and **Copy list**. Esc closes it; it stays open through the refresh; the link (`#aggr=`) reopens it. Without a fresh vCenter and ONTAP read it says "not read", never 0.
-- Known limits: VM disk used per datastore and the ESXi host certificate expiry are not read (shown as "not read"). Clusters are told apart by their vCenter reference; the card names the datacenter.
+- Known limits: VM disk used per datastore and the ESXi host certificate expiry are not read (shown as "not read"). Clusters are told apart by their vCenter reference; the card names the datacenter. When ONTAP's network-interface read fails but its volumes were read, NFS datastores on the aggregate show as "Not mapped" for that cycle.
 - **To set up:** Site portal - deploy.
 
 ## 1.160.1 — 2026-12-08

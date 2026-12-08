@@ -2355,13 +2355,11 @@ def build_ops_model(
         if store["vol_id"]:
             for aid in aggrs_by_volume.get(store["vol_id"], [store["aggr_id"]]):
                 stores_by_aggr.setdefault(aid, []).append(store)
-    lif_clusters = {str(l_.get("cluster") or "") for l_ in (on_lifs or ()) if isinstance(l_, dict)}
     for aggregate in aggrs_out:
         stores = stores_by_aggr.get(aggregate["id"], [])
         aggregate["volume_ids"] = volumes_by_aggr.get(aggregate["id"], [])
         aggregate["mapping_available"] = (mapping_available and not aggregate["stale"]
-                                          and (aggregate["cluster"], aggregate["name"]) in seen_aggrs
-                                          and (bool(stores) or aggregate["cluster"] in lif_clusters))   # none found: only sure when the NFS interfaces were read
+                                          and (aggregate["cluster"], aggregate["name"]) in seen_aggrs)
         aggregate["ds_count"] = len(stores)
         unread = {(d["vc"], vid) for d in stores for vid in d["unread_vm_ids"]}
         identified = {(d["vc"], v["id"]) for d in stores for v in d["vms"] if v["id"]} | unread
