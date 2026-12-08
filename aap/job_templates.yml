@@ -3419,7 +3419,7 @@ job_templates:
     ask_variables: true
     ask_inventory: false
     ee: all
-    variables_file: ''
+    variables_file: aap/extra_vars/podman_inventory.yml
     area: Linux
     skip_areas: [Reports, Linux]
     allow_simultaneous: false
@@ -3436,7 +3436,7 @@ job_templates:
     ask_variables: true
     ask_inventory: false
     ee: all
-    variables_file: ''
+    variables_file: aap/extra_vars/podman_container_action.yml
     area: Linux
     ask_job_type: true
     portal_actions: [podman_action]

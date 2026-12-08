@@ -105,6 +105,13 @@
     "area": "NetApp"
   },
   {
+    "slug": "containers",
+    "file": "CONTAINERS.md",
+    "title": "Containers",
+    "lead": "Set up Podman fleet inventory and run container actions from the portal.",
+    "area": "Portal"
+  },
+  {
     "slug": "site-portal",
     "file": "SITE_PORTAL.md",
     "title": "Site portal",

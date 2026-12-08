@@ -94,6 +94,8 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | Patch hosts | `playbooks/patch_hosts.yml` | [patch_hosts.yml](patch_hosts.yml) |
 | PKI - DoD bundle check | `playbooks/pki_bundle_check.yml` | [pki_bundle_check.yml](pki_bundle_check.yml) |
 | POA&M status | `playbooks/poam_status.yml` | [poam_status.yml](poam_status.yml) |
+| Podman - container action | `playbooks/podman_container_action.yml` | [podman_container_action.yml](podman_container_action.yml) |
+| Podman - fleet inventory | `playbooks/podman_inventory.yml` | [podman_inventory.yml](podman_inventory.yml) |
 | Report website - copy | `playbooks/report_web_copy.yml` | [report_web_copy.yml](report_web_copy.yml) |
 | Security - Java4Shell check (Keycloak) | `playbooks/java4shell.yml` | [java4shell.yml](java4shell.yml) |
 | Service - restart | `playbooks/service_restart.yml` | [service_restart.yml](service_restart.yml) |

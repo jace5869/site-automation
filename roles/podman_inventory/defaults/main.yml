@@ -5,11 +5,17 @@ podman_inventory_users: [ansible]
 podman_inventory_keep_days: 7
 # Expected AAP schedule, used to display the next read.
 podman_inventory_interval_minutes: 5
-# Storage planning limits per host (GiB), shown beside the measured usage.
+# Image storage planning limit per host (GiB), shown beside measured usage.
 podman_inventory_image_limit_gib: 50
+# Volume storage planning limit per host (GiB), shown beside measured usage.
 podman_inventory_volume_limit_gib: 50
-# Maximum catch-up interval and returned events per owner per collection.
+# Maximum event catch-up interval per owner (hours).
 podman_inventory_event_hours: 24
+# Maximum events returned per owner per collection.
 podman_inventory_event_limit: 500
 # Seconds allowed for each Podman read.
 podman_inventory_timeout: 30
+# Container name or ID selected in the action survey.
+podman_container: ""
+# Number of log lines requested by the action survey (1–1000).
+podman_lines: 100

@@ -1694,11 +1694,13 @@ File: `roles/podman_inventory/defaults/main.yml`
 | `podman_inventory_users` | `[ansible]` | Root is always read. Include these owners and owners of active Podman/conmon processes. |
 | `podman_inventory_keep_days` | `7` | Retain completed inventory snapshots and their events for this many days. |
 | `podman_inventory_interval_minutes` | `5` | Expected AAP schedule, used to display the next read. |
-| `podman_inventory_image_limit_gib` | `50` | Storage planning limits per host (GiB), shown beside the measured usage. |
-| `podman_inventory_volume_limit_gib` | `50` |  |
-| `podman_inventory_event_hours` | `24` | Maximum catch-up interval and returned events per owner per collection. |
-| `podman_inventory_event_limit` | `500` |  |
+| `podman_inventory_image_limit_gib` | `50` | Image storage planning limit per host (GiB), shown beside measured usage. |
+| `podman_inventory_volume_limit_gib` | `50` | Volume storage planning limit per host (GiB), shown beside measured usage. |
+| `podman_inventory_event_hours` | `24` | Maximum event catch-up interval per owner (hours). |
+| `podman_inventory_event_limit` | `500` | Maximum events returned per owner per collection. |
 | `podman_inventory_timeout` | `30` | Seconds allowed for each Podman read. |
+| `podman_container` | (empty) | Container name or ID selected in the action survey. |
+| `podman_lines` | `100` | Number of log lines requested by the action survey (1–1000). |
 
 ## portal_request
 

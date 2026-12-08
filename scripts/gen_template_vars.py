@@ -406,6 +406,12 @@ net_perf_targets: [{name: Gateway, host: GATEWAY-ADDRESS}, {name: DC01, host: DC
 ## Read-only; the job stays green. Its limits are disk_report_warn_pct / disk_report_crit_pct (85, 90; in the
 ## check_disk part below), not check_disk_warn_pct / check_disk_crit_pct (the health check's)
 """),
+    "podman_inventory.yml": ("Podman - fleet inventory", "Machine, Report database", "", """\
+## Set the Limit to the Linux fleet. Each run stores a Podman inventory snapshot in the report database.
+"""),
+    "podman_container_action.yml": ("Podman - container action", "Machine", "", """\
+## The survey selects one inventory host, owner, container and action. Check mode previews the action.
+"""),
     "linux_sw_inventory.yml": ("Linux - software inventory",
                                "Machine (optional: Windows file share)", "", """\
 ## Read-only on the hosts; run it nightly (02:00) with a Limit. Exports: shield text files per host, CSV and JSON

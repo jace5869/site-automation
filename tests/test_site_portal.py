@@ -4372,7 +4372,7 @@ class Look(unittest.TestCase):
         acts, problems = rules.check_actions(doc["actions"])
         self.assertEqual(problems, [])
         self.assertEqual(sorted(acts), sorted(["stig_recheck", "ckl_import", "act_triage", "disk_cleanup", "service_restart", "fapolicyd_allow",
-                                               "disk_space_request", "open_ticket", "stig_recheck_update", "stig_fix_rule", "stigman_create_asset"]))
+                                               "disk_space_request", "open_ticket", "stig_recheck_update", "stig_fix_rule", "stigman_create_asset", "podman_action"]))
         for n, a in acts.items():
             self.assertTrue(a["summary"] and len(a["summary"]) <= 160, n)
             self.assertTrue(a["area"], n)
@@ -4397,7 +4397,7 @@ class Look(unittest.TestCase):
         Aap.ready, Aap.resolve, Aap.last_info = "", lambda self, a: {}, lambda self, tids, builtins: {}
         cfg = sp.Config({"PORTAL_THEME": "ops"})
         t = sp.home_page(cfg, Fake(), "DOE.JANE.Q.1234567890")
-        self.assertEqual(len(re.findall(r'<article class="card tcard', t)), 11)                          # exactly the file's actions
+        self.assertEqual(len(re.findall(r'<article class="card tcard', t)), len(acts))
         for a in acts.values():
             self.assertIn(html.escape(a["title"]), t)
         self.assertEqual(t.count('<span class="badge">Approval</span>'), len([a for a in acts.values() if a["approval"] and a["aap"]["type"] == "workflow"]))

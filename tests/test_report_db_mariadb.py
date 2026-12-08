@@ -239,6 +239,7 @@ REPORT_DB_CODE = (
     + ["roles/%s/library/%s" % rf for rf in (
         ("ad_report", "site_ad_db.py"), ("ad_report", "site_ad_repl_db.py"), ("netmap_report", "site_netmap_db.py"),
         ("ontap_report", "site_ontap_capacity_db.py"), ("ontap_report", "site_ontap_live_db.py"),
+        ("podman_inventory", "site_podman_db.py"),
         ("servicenow_insights", "site_insights_db.py"), ("stigman_ckl_import", "site_stig_scorecard_db.py"),
         ("vmware_vm", "site_vm_heat_db.py"), ("vmware_vm", "site_vm_watch_email_db.py"),
         ("solarwinds_snapshot", "site_swis_snapshot.py"), ("site_portal_stack", "site_portal_db_check.py"))]
