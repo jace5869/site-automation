@@ -796,7 +796,7 @@ story += section("10. Current status and limits", [callout("note", "Where things
     "of this guide were run end to end against a simulated model endpoint; their first run against "
     "GenAI.mil is Phase 1 of the rollout.",
 ])])
-story.append(H2("What changed in 0.6.22 to 0.6.28"))
+story.append(H2("What changed in 0.6.22 to 0.6.29"))
 story += bullets([
     "**0.6.22:** the model's answer is streamed (`ACT_STREAM`; ESC cancels at once; a gateway that cannot "
     "stream falls back by itself); `ACT_TEMPERATURE=auto` (Gemini 3 and the reasoning models get their "
@@ -813,6 +813,8 @@ story += bullets([
     "**0.6.28:** interactive `delegate` worker sub-agents (`--worker-model`, `ACT_WORKER_MODEL`, "
     "`:delegate`, `delegations` in the result file); `act_triage` passes `act_worker_model`. "
     "Site-automation jobs start ACT with `ACT_DELEGATE=0` unless `site_act_env` says otherwise.",
+    "**0.6.29:** `fapolicyd_denials.yml` reads the audit log with `ausearch --input-logs`: with pipelining on, "
+    "ausearch read its stdin (a pipe), found no denials, and ACT never ran on them.",
 ])
 story += bullets([
     "**Templates, not yet tested:** the Windows Ansible play, the Event-Driven Ansible rulebook, and the "

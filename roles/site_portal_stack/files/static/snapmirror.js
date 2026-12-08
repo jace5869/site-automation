@@ -38,8 +38,14 @@
        return '<span class="ok-xs transferring" title="A transfer is running">transferring</span><div class="ok-pbar" title="running - size so far ' + esc(r.prog != null ? fmt.bytes(r.prog) : "not read") + '"><i></i></div>' +
          '<span class="ok-sub ok-num">' + (r.prog != null ? esc(fmt.bytes(r.prog)) + " so far" : "size not read") + '</span>';
      }},
-    {key: "last", label: "Last transfer", kind: "name", width: "10%", prio: 1, lim: "time · size", sort: function (r) { return r.last || null; },
-     cell: function (r) { return {main: fmt.time(r.last, S.doc.zone), sub: (r.last_size != null ? fmt.bytes(r.last_size) : "size ?") + (r.last_type ? " · " + r.last_type : ""), title: r.last || "never"}; }},
+    {key: "last", label: "Last transfer", kind: "name", width: "10%", prio: 1, lim: "time · size", sort: function (r) { return r.transferring ? Infinity : (r.last ? Date.parse(r.last) : null); },
+     cell: function (r) {
+       if (r.transferring && !r.last) {
+         var age = r.lag == null ? "last done: not read" : "last done ~" + fmt.ago(r.lag);
+         var title = "Last completion estimated from lag (age of the newest transferred snapshot)";
+         return {main: "running now", sub: age, title: title, subTitle: title};
+       }
+       return {main: fmt.time(r.last, S.doc.zone), sub: (r.last_size != null ? fmt.bytes(r.last_size) : "size ?") + (r.last_type ? " · " + r.last_type : ""), title: r.last || "never"}; }},
     {key: "time", label: "Transfer time", kind: "name", width: "7%", prio: 2, sort: function (r) { return r.last_dur; },
      cell: function (r) { return {main: fmt.dur(r.last_dur), sub: "total " + fmt.dur(r.total_secs), title: "last transfer took " + fmt.dur(r.last_dur), subTitle: "total transfer time " + fmt.dur(r.total_secs) + (r.total_bytes != null ? " · " + fmt.bytes(r.total_bytes) : "")}; }},
     {key: "lag", label: "Lag", kind: "html", width: "9%", prio: 1, sort: function (r) { return r.lag; },

@@ -970,6 +970,30 @@ class DenialsReadTest(unittest.TestCase):
         self.assertEqual(ff.host_result("h1", hv)["count"], 2)
         self.assertIn("/ (run from memory: /usr/bin/crun)", [k[0] for k in ff._groups(hv)])
 
+    def test_missed_denials_share_one_table(self):
+        from server_view_filters import fapolicyd_server_view
+        from site_filters import report_tidy
+
+        names = ["app03", "app01", "app02"]
+        hosts = [{"_fa_rpm": {"rc": 0}, "_fa_count": count,
+                  "_fa_denials_site": {"rc": 0, "stdout": CRUN_NOPATH + RUNC_NOPATH}} for count in (1, 1, 0)]
+        servers = fapolicyd_server_view(hosts, names)
+        for web, links in ((False, {}), (True, {}), (True, servers["host_ids"])):
+            with self.subTest(web=web, links=links):
+                report = ff.fapolicyd_denials_report(hosts, names, web=web, host_ids=links)
+                if links:
+                    report["sections"].insert(0, servers)
+                section, = [s for s in report_tidy(report, notes=web)["sections"] if s["title"] == "Denials ACT's read did not see"]
+                self.assertEqual(section["status"], "warning")
+                self.assertIn("SA-FAPO-01", section["note"] if web else section["text"])
+                self.assertEqual(section["columns"], ["Host", "Denials ACT did not see"])
+                self.assertEqual(section["rows"], [["app02", 2], ["app01", 1], ["app03", 1], ["Total", 4]])
+                self.assertFalse(section.get("lines") or section.get("grouped_items"))
+                if links:
+                    self.assertEqual(section["cell_links"]["urls"], [links[h] for h in ("app02", "app01", "app03")] + [""])
+                else:
+                    self.assertNotIn("cell_links", section)
+
 
 class WorkflowTest(unittest.TestCase):
     def test_plan_per_host_and_held(self):

@@ -241,7 +241,7 @@ tests. Nobody has run them against your gateway yet; treat the first run as the 
 
 ### Step 1: check which ACT the project carries
 
-`vendor/act/VERSION` must say `0.6.19` or newer. This release carries **0.6.28**. It sends the key
+`vendor/act/VERSION` must say `0.6.19` or newer. This release carries **0.6.29**. It sends the key
 only to an `https://` provider URL (an `http://` URL is refused unless
 `site_act_env: {ACT_ALLOW_HTTP: "1"}`), and more dangerous commands always need a person (see
 [APPROVED_COMMANDS.md](APPROVED_COMMANDS.md)). New in 0.6.22 and 0.6.23, all automatic:
@@ -567,8 +567,8 @@ The old one is kept as a new file that is checked against the original before th
 backup name that is taken gets a number, and a file there is never written over. When `/opt/act` or `/opt/act/old` is a link, the
 job changes nothing there and says so. With `site_act_old_bin: report` it only says `would update ... (report only)`.
 
-The line says `updated /opt/act/act 0.6.25 -> 0.6.28, the old one kept at /opt/act/old/act.<...>.` In Check it says
-`would update /opt/act/act 0.6.25 -> 0.6.28` and changes nothing. The update does not need a link to be made, and a host with
+The line says `updated /opt/act/act 0.6.25 -> 0.6.29, the old one kept at /opt/act/old/act.<...>.` In Check it says
+`would update /opt/act/act 0.6.25 -> 0.6.29` and changes nothing. The update does not need a link to be made, and a host with
 `python3` older than 3.6 is updated too. The jobs that run ACT on a host install it the same way (the file replaced when it differs).
 
 - **link** keeps the old one in `/opt/act/old` (0700, root) as `act.<UTC time>.<sha256, first 8>`. Then it links

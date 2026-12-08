@@ -18,7 +18,7 @@
   vars:
     act_triage_fail_in_role: false   # fail in post_tasks, after the Teams report
     fapolicyd_since: today          # ausearch -ts keyword: recent (10 min), today, yesterday, this-week, boot
-    fapolicyd_max_lines: 400        # most recent lines of `ausearch -i` output kept as evidence
+    fapolicyd_max_lines: 400        # most recent lines of `ausearch --input-logs -i` output kept as evidence
     fapolicyd_max_paths: 10         # distinct denied files examined in detail
     _nl: "\n"                       # a real newline for templates (portable across ansible-core versions)
     # role settings for this job: evidence mode, never any allow patterns
@@ -31,7 +31,7 @@
       - "grep -Ev '^[[:space:]]*(#|$)' /etc/fapolicyd/fapolicyd.conf"
       - "fapolicyd-cli --list"
       - "ls -l /etc/fapolicyd/rules.d/ /etc/fapolicyd/trust.d/ 2>&1"
-      - "ausearch -m FANOTIFY -ts {{ fapolicyd_since | quote }} -i 2>&1 | tail -n {{ fapolicyd_max_lines | int }}"
+      - "ausearch --input-logs -m FANOTIFY -ts {{ fapolicyd_since | quote }} -i < /dev/null 2>&1 | tail -n {{ fapolicyd_max_lines | int }}"
     act_triage_evidence_text: "{{ _fa_file_evidence | default('') }}"
     act_triage_extra_instructions: "{{ lookup('ansible.builtin.template', 'templates/fapolicyd_prompt.j2') }}"
 
@@ -63,7 +63,7 @@
 
     - name: fapolicyd | denials since {{ fapolicyd_since }}
       ansible.builtin.command:
-        argv: [ausearch, -m, FANOTIFY, -ts, "{{ fapolicyd_since }}", -i]
+        argv: [ausearch, --input-logs, -m, FANOTIFY, -ts, "{{ fapolicyd_since }}", -i]
       register: _fa_denials
       changed_when: false
       failed_when: _fa_denials.rc not in [0, 1]     # 1 = "<no matches>": nothing was denied

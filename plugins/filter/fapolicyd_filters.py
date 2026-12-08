@@ -434,7 +434,7 @@ def _block_items(hostvars_list, names):
     return _items(rows)
 
 
-def fapolicyd_denials_report(hostvars_list, names, since="today", title="", web=True, top=None, run_time=""):
+def fapolicyd_denials_report(hostvars_list, names, since="today", title="", web=True, top=None, run_time="", host_ids=None):
     """[hostvars of each host], [their names], the ausearch -ts keyword, the title -> roles/site_email's _report. web: the
     website's page (everything); not web: the email (the tiles, the top of the table, the hosts with a problem).
     run_time: when the job ran (a host's own ausearch end time wins) - the "No denials" line names the window."""
@@ -537,13 +537,15 @@ def fapolicyd_denials_report(hostvars_list, names, since="today", title="", web=
                      "lines": ["not read: %s - fapolicyd and auditd running, but the audit log's denials did not come back "
                                "(ausearch failed or did not run): look at the host's job output" % ", ".join(sorted(blind))]})
     missed = [h for h in read if h.get("act_missed")]
-    if missed:                                     # 1.158.0
-        secs.append({"title": "Denials ACT's read did not see", "status": "warning",
-                     "text": "The job read the audit log itself (ausearch --input-logs). ACT's own read runs ausearch without it: with "
-                             "pipelining its stdin is a pipe, it reads that instead of the audit log and finds nothing (SA-FAPO-01). ACT's "
-                             "analysis did not cover these denials - the counts above are the audit log's.",
-                     "lines": ["%s: %d denial(s) in the audit log that ACT's read did not see" % (h["host"], h["act_missed"])
-                               for h in sorted(missed, key=lambda h: h["host"])]})
+    if missed:
+        rows = [[h["host"], h["act_missed"]] for h in sorted(missed, key=lambda h: (-h["act_missed"], h["host"]))]
+        section = {"title": "Denials ACT's read did not see", "status": "warning",
+                   "text": "The job read these denials from the audit log. With pipelining, ACT can read an empty pipe and miss them (SA-FAPO-01).",
+                   "columns": ["Host", "Denials ACT did not see"], "kinds": ["wrap", "num"],
+                   "rows": rows + [["Total", sum(count for _, count in rows)]]}
+        if host_ids:
+            section["cell_links"] = {"column": 0, "title": "Go to host", "urls": [host_ids.get(host, "") for host, _ in rows] + [""]}
+        secs.append(section)
     if missing:
         secs.append({"title": "fapolicyd not installed", "lines": ["%d host(s), not looked at: %s" % (len(missing), ", ".join(sorted(missing)))]})
     if unread:

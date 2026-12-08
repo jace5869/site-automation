@@ -98,7 +98,8 @@
         _fad_web: >-
           {{ ansible_play_hosts_all | map('extract', hostvars) | list
              | fapolicyd_denials_report(ansible_play_hosts_all, fapolicyd_since, site_report_title | default(''), true,
-                                       run_time=now(fmt='%Y-%m-%d %H:%M:%S')) }}
+                                       run_time=now(fmt='%Y-%m-%d %H:%M:%S'),
+                                       host_ids=(_fad_sv.host_ids if report_servers_view | default(true) | bool else {})) }}
         _fad_sv: >-
           {{ ansible_play_hosts_all | map('extract', hostvars) | list
              | fapolicyd_server_view(ansible_play_hosts_all, {'since': fapolicyd_since, 'zone': report_time_zone | default('')}) }}

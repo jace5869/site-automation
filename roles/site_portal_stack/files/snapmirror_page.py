@@ -335,6 +335,9 @@ def _document(rows, reads, errors, not_read, incomplete, source, now, zone, base
         # a running transfer shows (bar, moving line) also on a lagging or unhealthy row - the word keeps the worse state
         st_l = str(r.get("status") or "").lower()
         r["transferring"] = r["word"] == "Transferring" or "transferring" in st_l or st_l in ("finalizing", "preparing")
+        if r["transferring"] and not r["last"]:
+            # Without an end time the bytes belong to the running transfer, including in older saved runs.
+            r["last_size"] = None
         ek = (r["src_cluster"] or "?", r["dst_cluster"] or "?")
         e = edges.setdefault(ek, {"src": ek[0], "dst": ek[1], "n": 0, "worst": "ok", "transferring": 0, "critical": 0, "warning": 0, "unknown": 0})
         e["n"] += 1

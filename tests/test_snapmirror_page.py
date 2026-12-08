@@ -196,7 +196,7 @@ def live_fixture(now=NOW):
          "src_cluster": "", "dst_cluster": "cluster-b01", "policy": "MirrorAllSnapshots", "ptype": "async", "status": "idle", "prog": None, "last": iso(now - 2900),
          "last_dur_s": 360, "sched": "hourly", "total_bytes": 4 * 10 ** 12, "total_secs": 312 * 3600, "last_type": "update"},
         {"src": "svm01:vol_ds02", "dst": "svm01_dr:vol_ds02_dr", "state": "snapmirrored", "healthy": True, "lag_s": 72 * 60, "why": "", "src_svm": "svm01", "dst_svm": "svm01_dr",
-         "src_cluster": "", "dst_cluster": "cluster-b01", "policy": "MirrorAllSnapshots", "ptype": "async", "status": "transferring", "prog": 4 * 10 ** 9, "last": iso(now - 4300),
+         "src_cluster": "", "dst_cluster": "cluster-b01", "policy": "MirrorAllSnapshots", "ptype": "async", "status": "transferring", "prog": 4 * 10 ** 9, "last": "",
          "last_dur_s": 300, "sched": "hourly", "total_bytes": 3 * 10 ** 12, "total_secs": 280 * 3600, "last_type": "update"},
         {"src": "svm02:vol_sql01", "dst": "svm02_dr:vol_sql01_dr", "state": "snapmirrored", "healthy": True, "lag_s": 30 * 3600, "why": "", "src_svm": "svm02", "dst_svm": "svm02_dr",
          "src_cluster": "", "dst_cluster": "cluster-b01", "policy": "MirrorAllSnapshots", "ptype": "async", "status": "idle", "prog": None, "last": iso(now - 30 * 3600),
@@ -1145,6 +1145,12 @@ class ChromeTests(unittest.TestCase):
                     cdp.js("var i=document.getElementById('sm-q'); i.value='vol_far'; i.dispatchEvent(new Event('input'))")
                     self.assertEqual(cdp.js("document.querySelectorAll('#sm-t tbody[data-edge]').length"), 1)
                     cdp.js("var i=document.getElementById('sm-q'); i.value=''; i.dispatchEvent(new Event('input'))")
+                    # A running transfer sorts newest and shows its progress only under Status.
+                    cdp.js("document.querySelector('#sm-t th[data-k=last]').click(); document.querySelector('#sm-t th[data-k=last]').click()")
+                    cell = "#sm-t tbody[data-edge] td.ok-c-last"
+                    self.assertEqual(cdp.js("document.querySelector('%s .ok-name').textContent" % cell), "running now")
+                    self.assertEqual(cdp.js("document.querySelector('%s .ok-sub').textContent" % cell), "last done ~1h 12m ago")
+                    self.assertIn("from lag", cdp.js("document.querySelector('%s .ok-sub').title" % cell))
                     # the sort: by lag descending
                     cdp.js("document.querySelector('#sm-t th[data-k=\"lag\"]').click(); document.querySelector('#sm-t th[data-k=\"lag\"]').click()")
                     self.assertIn("vol_app01", cdp.js("document.querySelector('#sm-t tbody[data-edge] .ok-c-src').textContent"))
@@ -1159,6 +1165,17 @@ class ChromeTests(unittest.TestCase):
 
 
 class LaggingTransfer(unittest.TestCase):
+    def test_running_progress_is_not_a_completed_transfer_size(self):
+        doc = SM.build_doc(view=live_fixture(), opts=OPTS, now=NOW)
+        row = next(r for r in doc["rows"] if r["src_vol"] == "vol_ds02")
+        # Older archives can carry the progress in both size fields.
+        run = {"read_at": iso(NOW), "run_id": 1, "opts": {}, "not_read": [], "clusters": [],
+               "part": {"rows": [dict(row, dc="cluster-b01", last_size=row["prog"])]}}
+        saved = SM.build_saved_doc(run)
+        for r in (row, saved["rows"][0]):
+            self.assertTrue(r["transferring"])
+            self.assertEqual((r["last"], r["last_size"], r["prog"], r["lag"]), ("", None, 4 * 10 ** 9, 72 * 60))
+
     def test_a_lagging_row_that_transfers_shows_its_transfer(self):
         v = live_fixture()
         d0 = SM.build_doc(view=v, opts=OPTS, now=NOW)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.160.1 — 2026-12-08
+
+- **ACT 0.6.29** vendored: its fapolicyd read uses `ausearch --input-logs`, so with pipelining on ACT now sees the denials and analyses them (before it read an empty pipe, found nothing and never ran). New test: every `ausearch` the jobs run has `--input-logs`.
+- The fapolicyd report groups denials ACT missed (SA-FAPO-01) in one table in email and on the web. It shows the total and lists the hosts with the most missed denials first.
+- SnapMirror live and saved views show **running now** when a transfer has no end time. The last completion age is estimated from lag when available. Current bytes appear under **Status**.
+- **To set up:** run **Site portal - deploy** (SnapMirror page). ACT on the hosts updates itself on the next ACT job (the jobs carry 0.6.29). The fapolicyd report needs no setup.
+
 ## 1.160.0 — 2026-12-08
 
 - The portal’s **Docs** page lets signed-in users browse and search the offline documentation, jump to sections and download matching PDFs. The guides use the Atlas print layout.
