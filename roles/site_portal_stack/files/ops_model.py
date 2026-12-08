@@ -1345,6 +1345,7 @@ def build_ops_model(
                 "id": cl_id,
                 "name": cl_name,
                 "vc": vc_name,
+                "ref": str(cm.get("ref") or ""),
                 "datacenter": str(cm.get("datacenter") or next((h.get("datacenter") for h in capacity_hosts.get(cl_key, []) if h.get("datacenter")), "") or ""),
                 "site": cl_site,
                 "vsan": is_vsan,
@@ -2360,7 +2361,7 @@ def build_ops_model(
         aggregate["volume_ids"] = volumes_by_aggr.get(aggregate["id"], [])
         aggregate["mapping_available"] = (mapping_available and not aggregate["stale"]
                                           and (aggregate["cluster"], aggregate["name"]) in seen_aggrs
-                                          and aggregate["cluster"] in lif_clusters)   # NFS match needs the cluster's interfaces
+                                          and (bool(stores) or aggregate["cluster"] in lif_clusters))   # none found: only sure when the NFS interfaces were read
         aggregate["ds_count"] = len(stores)
         unread = {(d["vc"], vid) for d in stores for vid in d["unread_vm_ids"]}
         identified = {(d["vc"], v["id"]) for d in stores for v in d["vms"] if v["id"]} | unread

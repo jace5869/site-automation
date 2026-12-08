@@ -1570,6 +1570,8 @@
     ], {"data-vn-key": "vi:vcenters"});
 
     /* 1. Clusters with HA State */
+    var clLabelCount = {};
+    clusters.forEach(function (c) { var k = c.vc + "|" + (c.datacenter || "") + "|" + c.name; clLabelCount[k] = (clLabelCount[k] || 0) + 1; });
     var clCards = clusters.length ? clusters.map(function (c) {
       var haCls = c.ha === true ? "ok" : (c.ha === false ? "crit" : "unknown");
       return el("article", "vn-cl-card " + (c.sev || "unknown"), [
@@ -1590,6 +1592,7 @@
         el("div", "vn-sub2", [
           c.vc,
           c.datacenter || null,
+          clLabelCount[c.vc + "|" + (c.datacenter || "") + "|" + c.name] > 1 ? "ref " + (c.ref || c.id) : null,
           c.cpu_avg != null ? ("Avg CPU " + c.cpu_avg + "%") : null,
           c.mem_avg != null ? ("Avg Mem " + c.mem_avg + "%") : null
         ].filter(Boolean).join(" · "))
