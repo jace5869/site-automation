@@ -6,7 +6,7 @@
   const escape = value => String(value ?? "not read").replace(/[&<>"']/g, ch =>
     ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[ch]);
   const button = (label, attr, value, disabled = false, approval = false) => '<button type="button" data-' + attr + '="' +
-    escape(value) + '"' + (disabled ? ' disabled title="Requires permission to run this action"' : '') + '>' + escape(label) + (approval ? ' <span class="pc-approval">Approval</span>' : '') + '</button>';
+    escape(value) + '"' + (disabled ? ' disabled' : '') + '>' + escape(label) + (approval ? ' <span class="pc-approval">Approval</span>' : '') + '</button>';
   const badge = s => '<span class="pc-chip" data-state="' + escape(s) + '">' + escape(s) + '</span>';
   const empty = text => '<p class="pc-note">' + escape(text) + '</p>';
   const table = (heads, rows) => '<table><thead><tr>' + heads.map(h => '<th>' + h + '</th>').join("") +
@@ -87,7 +87,7 @@
       h.name.toLowerCase().includes(el("search").value.toLowerCase()))));
     if (!hosts.some(h => h.name === selected) && !dlg.open) selected = hosts[0]?.name || "";
     el("fleet").innerHTML = hosts.length ? table(["Host / health","Containers","Resource usage","Collection"], hosts.map(h =>
-      [button(h.name + " ›","host",h.name) + '<small>' + badge(h.health) + '</small>',counts(h),
+      [button(h.name + " ›","host",h.name) + '<small>' + badge(h.health) + (h.partial ? badge('partial') : '') + '</small>',counts(h),
        '<small>CPU · ' + escape(h.cpu) + '</small>' + bar("CPU",parseFloat(h.cpu),100) +
        '<small>Memory · ' + escape(h.memory) + '</small>' + bar("Memory",parseFloat(h.memory),h.memory_bytes / 1073741824) +
        usage("Images",h.image_bytes,settings.images) + usage("Volumes",h.volume_bytes,settings.volumes),
@@ -111,8 +111,13 @@
   }
   const actionKey = a => a === "Ask ACT" ? "act_triage" : ["restart","stop","remove-unused-images"].includes(a) ? "podman_approved" : "podman_action";
   const templates = {act_triage:"ACT - triage finding",podman_action:"Podman - container action",podman_approved:"Podman - approved action"};
+  function available(action, state) {
+    if (action === "start") return ["exited","stopped","created"].includes(state);
+    if (["stop","restart"].includes(action)) return ["running","paused","restarting"].includes(state);
+    return true;
+  }
   const actionButton = (a, label) => button(label || a[0].toUpperCase() + a.slice(1), "action", a,
-    !doc.allowed.includes(actionKey(a)), actionKey(a) === "podman_approved");
+    !doc.allowed.includes(actionKey(a)) || !available(a, current()[1]?.state), actionKey(a) === "podman_approved");
   const lines = items => items.length ? items.map(s => '<div>' + escape(s) + '</div>').join("") : "none";
   function field(name, value) {
     if (value == null || value === "not read") return "not read";
@@ -162,10 +167,24 @@
   function fly() {
     const [h,c] = current();
     el("title").textContent = c?.name || "Container unavailable";
-    if (!c) { el("fly").innerHTML = empty("Container absent from the latest read."); return; }
+    if (!c) {
+      const message = empty("Container absent from the latest read.");
+      if (el("lines") && document.activeElement === el("lines")) {
+        el("status").innerHTML = message;
+        el("fly").querySelectorAll("[data-action]").forEach(b => { b.disabled = true; });
+      } else el("fly").innerHTML = message;
+      return;
+    }
     const tabs = ["Overview","Logs","Inspect","Events"];
     const actions = '<nav>' + ["start","restart","stop","logs","inspect","Ask ACT"]
       .filter(a => a !== pane.toLowerCase()).map(a => actionButton(a)).join("") + '</nav>';
+    const jobStatus = status(focusKey, ["Logs","Inspect"].includes(pane) ? pane.toLowerCase() : null);
+    if (pane === "Logs" && el("lines") && document.activeElement === el("lines")) {
+      el("actions").innerHTML = actions;
+      el("status").innerHTML = jobStatus;
+      el("fly").querySelector('[data-action="logs"]').disabled = !doc.allowed.includes("podman_action");
+      return;
+    }
     let content = "";
     if (pane === "Overview") {
       content = details({"State":c.state,"Health":c.health,"Last health check":c.last_health?.trim().slice(0,300),
@@ -185,7 +204,7 @@
     } else content = details(inspectFields(c)) + actionButton("inspect");
     el("fly").innerHTML = '<p>' + escape(h.name) + ' / ' + escape(c.owner) + '</p><nav>' +
       tabs.map(t => button((pane === t ? "● " : "") + t,"pane",t)).join("") + '</nav>' + content +
-      (pane === "Overview" ? "" : actions) + status(focusKey, ["Logs","Inspect"].includes(pane) ? pane.toLowerCase() : null);
+      '<div id="pc-actions">' + (pane === "Overview" ? "" : actions) + '</div><div id="pc-status">' + jobStatus + "</div>";
   }
   function reopen() {
     if (!location.hash.startsWith("#container=")) { if (dlg.open) dlg.close(); return; }
@@ -209,7 +228,7 @@
   async function launch(action, owner) {
     const [h,c] = current(), id = actionKey(action), storage = action === "remove-unused-images";
     const user = storage ? owner : c.owner, k = storage ? key(h.name,{owner:user,id:""}) : focusKey;
-    if (!doc.allowed.includes(id)) return;
+    if (!doc.allowed.includes(id) || !available(action,c?.state)) return;
     const vars = id === "act_triage" ? {target:h.name, report_job:String(doc.job), finding_id:"container:" + user + ":" + c.id} :
       {target:h.name, podman_user:user, podman_container:storage ? "owner-storage" : c.id, podman_action:action};
     if (id === "podman_action") {

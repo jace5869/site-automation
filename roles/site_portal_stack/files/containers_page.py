@@ -46,6 +46,7 @@ def read(connect, mark="%s"):
         for h in hosts.values():
             h["containers"].sort(key=lambda c: (c.get("health") != "unhealthy", c.get("state") != "restarting", c["name"]))
             errors = [e for row in h["owners"] for e in row.get("errors") or []]
+            h["partial"] = any("rootless owners not discovered" in e for e in errors)
             states = {c.get("state") for c in h["containers"]}
             health = {c.get("health") for c in h["containers"]}
             if "unhealthy" in health:

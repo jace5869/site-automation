@@ -99,6 +99,9 @@ class Browser(unittest.TestCase):
             self.assertTrue(all(int(n) <= 1440 for n in re.findall(r"(\d+) min ago", visible)))
 
         check_text()
+        self.assertTrue(cdp.js("""document.querySelector('[data-action="start"]').disabled &&
+                               !document.querySelector('[data-action="stop"]').disabled &&
+                               !document.querySelector('[data-action="restart"]').disabled"""))
         self.assertIn("/srv/data -> /data (ro)", cdp.js("document.querySelector('dialog').innerText"))
         self.assertIn("Server started", cdp.js("document.querySelector('dialog pre').innerText"))
         cdp.js("""document.querySelector('[data-pane="Events"]').click()""")
@@ -108,15 +111,21 @@ class Browser(unittest.TestCase):
         cdp.js("""window.fixtureFetch = window.fetch;
                   window.confirm = text => { window.fixtureQuestion = text; return true };
                   window.fetch = async (url, opts) => {
+                    if (url.endsWith("/api/jobs/123")) return {ok:true, json:async () => ({status:"successful",artifacts:{podman_result:"poll finished"}})};
                     if (!opts?.body) return window.fixtureFetch(url, opts);
                     window.fixtureAction = JSON.parse(opts.body).vars;
-                    return {json:async () => ({error:"Fixture action recorded"})};
+                    return {json:async () => ({job_id:123})};
                   };
                   Array.from(document.querySelectorAll('dialog button'))
                     .find(b => b.textContent === 'View last 100').click()""")
         self.assertTrue(cdp.wait_js("window.fixtureAction?.podman_action === 'logs'"))
         self.assertEqual(cdp.js("window.fixtureAction.podman_lines"), "100")
         self.assertIn("Runs AAP job 'Podman - container action' on app01 as ansible", cdp.js("window.fixtureQuestion"))
+        cdp.js("""window.edited = document.getElementById("pc-lines"); edited.focus(); edited.value = "243";
+                  edited.dispatchEvent(new Event("input",{bubbles:true}));
+                  document.querySelector(".pc-filters").dispatchEvent(new Event("input"))""")
+        self.assertTrue(cdp.wait_js("document.querySelector('dialog').innerText.includes('poll finished')"))
+        self.assertTrue(cdp.js("document.activeElement === edited && edited.value === '243'"))
         cdp.call("Page.reload", ignoreCache=True)
         self.assertTrue(cdp.wait_js("document.querySelector('dialog[open]')?.innerText.includes('View last 100')"))
         check = "Array.from(document.querySelectorAll('html,#containers,dialog,table,td,.pc-panel')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"

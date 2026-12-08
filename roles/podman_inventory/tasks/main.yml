@@ -27,16 +27,29 @@
       register: _pi_active
       failed_when: false
 
+    - name: Check owner accounts before switching identity
+      ansible.builtin.command:
+        argv: [getent, passwd, "{{ item }}"]
+      loop: "{{ ['root'] + podman_inventory_users + (_pi_active.owners | default([])) }}"
+      when:
+        - not _pi_active.unreachable | default(false)
+        - item is string and item is regex('[a-z_][a-z0-9_-]{0,31}', match_type='fullmatch')
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      register: _pi_accounts
+
     - name: Read local Podman storage as its owner
       site_podman_inventory:
         owner: "{{ item }}"
         since: "{{ (_pi_previous.reads | default({})).get(inventory_hostname, {}).get(item, '') }}"
+        cursor_failed: "{{ _pi_previous.reads is not defined }}"
         hours: "{{ podman_inventory_event_hours }}"
         limit: "{{ podman_inventory_event_limit }}"
         timeout: "{{ podman_inventory_timeout }}"
       become: true
       become_user: "{{ item }}"
-      loop: "{{ (['root'] + podman_inventory_users + (_pi_active.owners | default([]))) | unique }}"
+      loop: "{{ _pi_accounts.results | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 0) | map(attribute='item') | unique(case_sensitive=true) | list }}"
       when: not _pi_active.unreachable | default(false)
       ignore_errors: true
       register: _pi_read
@@ -50,11 +63,21 @@
           {%- if _pi_active.unreachable | default(false) -%}
           {%- set _ = owners.update({'root': {'errors': ['SA-PODINV-01: host unreachable; check SSH and inventory.']}}) -%}
           {%- else -%}
+          {%- for account in _pi_accounts.results | default([]) if account.rc | default(1) != 0 -%}
+          {%- set _ = owners.update({account.item | string: {'errors': ['SA-PODINV-06: owner skipped: invalid name - check the owner account.']}}) -%}
+          {%- endfor -%}
           {%- for result in _pi_read.results | default([]) -%}
           {%- set _ = owners.update({result.item: result.snapshot | default({'errors': ['SA-PODINV-02: owner not read; check become and runtime directory.']})}) -%}
           {%- endfor -%}
+          {%- if _pi_active.owners is not defined -%}
+          {%- set _ = owners['root'].errors.append('SA-PODINV-07: rootless owners not discovered - check process access.') -%}
+          {%- endif -%}
           {%- endif -%}
           {{ owners }}
+
+    - name: Report host checks before storing the snapshot
+      ansible.builtin.debug:
+        msg: "{{ _pi_snapshot | dict2items | map(attribute='value.errors') | flatten | list or ['Host checks completed.'] }}"
 
     - name: Store fleet rows together on the controller
       site_podman_db:
@@ -77,8 +100,9 @@
       no_log: true
 
     - name: Report database result
-      ansible.builtin.debug:
-        msg: "{{ _pi_store.msg | default('Inventory read completed.') }}"
+      ansible.builtin.assert:
+        that: _pi_store.findings is defined or (ansible_check_mode and _pi_store.msg is not defined)
+        fail_msg: "{{ _pi_store.msg | default('SA-PODINV-03: snapshot write failed - check the report database.') }}"
       run_once: true
 
     - name: Make the container evidence available to ACT by job reference

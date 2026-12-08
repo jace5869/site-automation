@@ -23,11 +23,37 @@ def records(output):
     return rows
 
 
-_SECRET_NAME = r"(?:password|passwd|secret|token|credential|api[_-]?key|private[_-]?key|access[_-]?key)"
-_SECRET_FIELD = re.compile(r"(?i)(\b[\w.-]*" + _SECRET_NAME + r"""[\w.-]*\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s;,]+)""")
+_SENSITIVE = r"(?:pass|pwd|secret|token|key|auth|credential|cookie|session|private)"
+_KEY = r"[\w.-]*" + _SENSITIVE + r"[\w.-]*"
+_FIELD = re.compile(r"(?i)(?:\b" + _KEY + r"[ \t]*[=:]|--" + _KEY + r"(?:[=:]|[ \t]+))[ \t]*"
+                    r"""("[^"\n]*"|'[^'\n]*'|[^\s;,]+)""")
+_AUTH = re.compile(r"(?i)\b(?:Bearer|Basic)[ \t]+([^\s;,]+)")
+_URL = re.compile(r"://([^/@\s]+:[^/@\s]*)@")
+_TOKEN = re.compile(r"(eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2}|[A-Za-z0-9+/]{32,}={0,2})")
+_ALLOWED_LABEL = re.compile(r"(?:io\.(?:podman|containers)\.|org\.opencontainers\.image\.|com\.docker\.compose\.)")
 
 
-_AUTH_HEADER = re.compile(r"(?i)(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]+")
+def env_values(raw):
+    return sorted({v for entry in (raw.get("Config") or {}).get("Env") or []
+                   for _, _, v in [entry.partition("=")] if len(v) >= 6}, key=len, reverse=True)
+
+
+def scrub(value, values=()):
+    if not isinstance(value, str):
+        return value
+    # Match the original text so overlapping rules cannot expose part of an env value.
+    spans = [m.span(1) for pattern in (_URL, _AUTH, _FIELD, _TOKEN) for m in pattern.finditer(value)]
+    for secret in values:
+        start = value.find(secret)
+        while start >= 0:
+            spans.append((start, start + len(secret)))
+            start = value.find(secret, start + len(secret))
+    parts, end = [], 0
+    for start, stop in sorted(spans):
+        if start >= end:
+            parts.extend((value[end:start], "[redacted]"))
+        end = max(end, stop)
+    return "".join(parts) + value[end:]
 
 
 def summary(raw, preview=None):
@@ -35,41 +61,53 @@ def summary(raw, preview=None):
     state = raw.get("State") or {}
     health = state.get("Health") or state.get("Healthcheck") or {}
     logs = health.get("Log") or []
-    labels = cfg.get("Labels") or {}
-    env = [item.partition("=") for item in cfg.get("Env") or []]
-    # Commands and health output sometimes repeat an environment value.
-    secrets = sorted({v for name, _, v in env if v and re.search(_SECRET_NAME, name, re.I)}, key=len, reverse=True)
-
-    all_values = sorted({v for _, _, v in env if v}, key=len, reverse=True)
-
-    def scrub(value, sensitive=secrets):
-        if isinstance(value, str):
-            value = _AUTH_HEADER.sub(r"\1[redacted]", value)
-            value = _SECRET_FIELD.sub(r"\1[redacted]", value)
-            for secret in sensitive:
-                value = value.replace(secret, "[redacted]")
-        elif isinstance(value, list):
-            return [scrub(x, sensitive) for x in value]
-        elif isinstance(value, dict):
-            return {scrub(k, sensitive): scrub(v, sensitive) for k, v in value.items()}
-        return value
-
-    out = scrub(dict(name=str(raw.get("Name", "")).lstrip("/"), image=raw.get("ImageName"),
-                     digest=raw.get("ImageDigest") or raw.get("Image"), state=state.get("Status"),
-                     health=health.get("Status"),
-                     started=state.get("StartedAt"), restarts=raw.get("RestartCount"),
-                     ports=(raw.get("NetworkSettings") or {}).get("Ports"), command=([raw["Path"]] + (raw.get("Args") or []) if raw.get("Path") else cfg.get("Cmd")),
-                     mounts=[{k: x.get(k) for k in ("Type", "Source", "Destination", "RW")}
-                             for x in raw.get("Mounts") or []], labels=labels,
-                     unit=labels.get("PODMAN_SYSTEMD_UNIT") or labels.get("io.containers.systemd.unit")), all_values)
-    output = None if health.get("Log") is None else ""
-    if logs:
-        output = logs[-1].get("Output")
-    out["last_health"] = scrub(output).strip()[:300] if isinstance(output, str) else None
+    values = env_values(raw)
+    labels = {k: (scrub(v, values) if (k == "PODMAN_SYSTEMD_UNIT" or _ALLOWED_LABEL.match(k))
+                  and not re.search(_SENSITIVE, k, re.I) else "[redacted]")
+              for k, v in (cfg.get("Labels") or {}).items()}
+    args = [raw["Path"]] + (raw.get("Args") or []) if raw.get("Path") else cfg.get("Cmd")
+    command = []
+    hide_next = False
+    for arg in args or []:
+        assignment = re.match(r"(?i)^(-*" + _KEY + r"[=:])", arg)
+        if hide_next:
+            command.append("[redacted]")
+        elif assignment:
+            command.append(assignment[1] + "[redacted]")
+        else:
+            command.append(scrub(arg, values))
+        hide_next = bool(re.fullmatch("--" + _KEY, arg, re.I))
+    out = dict(name=str(raw.get("Name", "")).lstrip("/"), image=raw.get("ImageName"),
+               digest=raw.get("ImageDigest") or raw.get("Image"), state=state.get("Status"), health=health.get("Status"),
+               started=state.get("StartedAt"), restarts=raw.get("RestartCount"), ports=(raw.get("NetworkSettings") or {}).get("Ports"),
+               command=command if args is not None else None,
+               mounts=[{k: scrub(x.get(k), values) for k in ("Type", "Source", "Destination", "RW")}
+                       for x in raw.get("Mounts") or []], labels=labels,
+               unit=labels.get("PODMAN_SYSTEMD_UNIT") or labels.get("io.containers.systemd.unit"))
+    output = logs[-1].get("Output") if logs else (None if health.get("Log") is None else "")
+    out["last_health"] = scrub(output, values).strip()[:300] if isinstance(output, str) else None
     if preview is not None:
-        out["log_preview"] = [scrub(line)[:500] for line in preview.splitlines()[-3:]]
-    out.update(id=raw.get("Id") or raw.get("ID"), env_names=[key for key, _, _ in env])
-    return out
+        out["log_preview"] = scrub(preview, values).splitlines()[-3:]
+        out["log_preview"] = [line[:500] for line in out["log_preview"]]
+    out.update(id=raw.get("Id") or raw.get("ID"), env_names=[entry.partition("=")[0] for entry in cfg.get("Env") or []])
+    return bounded_summary(out)
+
+
+def bounded_summary(row, limit=16384):
+    """Keep valid, structured JSON even for one oversized inspect field."""
+    if len(json.dumps(row)) <= limit:
+        return row
+    row = dict(row)
+    marker = "... truncated"
+    # Drop the largest detail first so a huge mount list does not erase small labels.
+    details = ("labels", "mounts", "command")
+    for fields in (details, sorted(set(row).difference(details, {"id"}))):
+        for field in sorted(fields, key=lambda k: len(json.dumps(row.get(k))), reverse=True):
+            if len(json.dumps(row.get(field))) > len(json.dumps(marker)):
+                row[field] = marker
+                if len(json.dumps(row)) <= limit:
+                    return row
+    return row
 
 
 def runtime(owner):
@@ -138,7 +176,11 @@ def collect(since, until, limit, timeout, run=call, read_events=event_records):
     for i in range(0, len(ids), 64):
         batch = [x for x in ids[i:i+64] if isinstance(x, str) and re.fullmatch("[0-9a-f]{12,64}", x)]
         if batch:
-            for raw in read("inspect", ["container", "inspect"] + batch):
+            try:
+                inspected = records(run(["container", "inspect"] + batch + ["--format", "json"], timeout))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                inspected = [row for cid in batch for row in read("inspect", ["container", "inspect", cid])]
+            for raw in inspected:
                 cid = raw.get("Id") or raw.get("ID")
                 preview = None
                 if cid in batch:

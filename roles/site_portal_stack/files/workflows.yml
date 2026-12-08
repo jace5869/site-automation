@@ -332,9 +332,11 @@ workflows:
 
   - number: 54
     name: Podman - approved action
+    inventory: default
     description: Review the owner, host and operation before changing container storage or service state
     prompts: {variables: true, limit: true}
     nodes:
+      - {id: preview, template: Podman - container action, job_type: check, success: [approve]}
       - id: approve
         approval: {name: "Approve the requested Podman operation", timeout: 3600, description: Review the launch variables before approving.}
         success: [apply]

@@ -24,6 +24,9 @@ elif args == ["images"]:
     rows = [{"id": cid, "names": ["app:latest"], "size": 20}]
 elif args == ["volume", "ls"]:
     rows = [{"Name": "data", "Driver": "local"}]
+elif args == ["stop", cid]:
+    print(cid)
+    sys.exit(0)
 elif args[0] == "events":
     for action in ("create", "start"):
         print(json.dumps({"Type": "container", "ID": cid, "Status": action, "Time": "2026-01-01T10:00:00Z"}))
@@ -32,7 +35,7 @@ elif args == ["logs", "--tail", "3", cid]:
     print("ready\nchecking\ncheck failed sentinel-secret")
     sys.exit(0)
 elif args == ["logs", "--tail", "100", cid]:
-    print("sample log line")
+    print("sample log line Authorization: Bearer sentinel-secret")
     sys.exit(0)
 else:
     sys.exit("Unexpected fake Podman command")
