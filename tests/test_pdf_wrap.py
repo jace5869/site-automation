@@ -86,6 +86,28 @@ class PdfWrap(unittest.TestCase):
         self.assertEqual("".join(lines), token)
         self.assertTrue(all(line.endswith(("_", ".", "/", "-")) for line in lines[:-1]))
 
+    @unittest.skipUnless(actpdf, "run with the PDF builder environment for ReportLab checks")
+    def test_oversized_code_token(self):
+        from build_ops_guide import wrap_code, code
+
+        digest = "0123456789abcdef" * 8
+        for token in (digest, digest * 3):
+            block = code(wrap_code("sha512sum: " + token + " end"))
+            parts = block._cellvalues[0][0]
+            lines = [(line.strip(), part.style.fontSize) for part in parts for line in part.lines]
+            self.assertEqual(lines[0][0], "sha512sum:")
+            self.assertEqual(lines[-1][0], "end")
+            middle = lines[1:-1]
+            self.assertTrue(all(size < actpdf.ST["code"].fontSize for _, size in middle))
+            self.assertTrue(all(actpdf.pdfmetrics.stringWidth(line, "Mono", size) <= actpdf.CONTENT_W - 18
+                                for line, size in middle))
+            if token == digest:
+                self.assertEqual([line for line, _ in middle], [digest])
+            else:
+                self.assertGreater(len(middle), 1)
+                self.assertTrue(all(line.endswith("\\") for line, _ in middle[:-1]))
+                self.assertEqual("".join(line.rstrip("\\") for line, _ in middle), token)
+
     def test_detects_an_identifier_cut(self):
         def line(text, y):
             element = ElementTree.Element("line", xMin="40", yMin=str(y))

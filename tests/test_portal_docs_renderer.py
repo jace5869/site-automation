@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Exercise the documentation reader against its shipped Markdown and PDF catalog."""
+import re
 import sys
 import unittest
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "roles/site_portal_stack/files"))
@@ -11,7 +13,7 @@ from portal_docs import Catalog, Renderer, breakable
 
 class DocsRendererTests(unittest.TestCase):
     def setUp(self):
-        self.renderer = Renderer("/ops/", {"SETUP.md": "setup"}, {"Reference.pdf"})
+        self.renderer = Renderer("/ops/", {"SETUP.md": "setup"})
 
     def render(self, markdown):
         return self.renderer.blocks(markdown.splitlines())
@@ -24,9 +26,9 @@ class DocsRendererTests(unittest.TestCase):
         self.assertNotIn("<script", html)
         self.assertNotIn("JaVaScRiPt", html)
         self.assertNotIn("data:text", html)
-        for link in ("/ops/docs/setup#before", "/ops/docs/pdf/Reference.pdf",
-                     "https://example.org/a?x=1&amp;y=2", "#local"):
+        for link in ("/ops/docs/setup#before", "https://example.org/a?x=1&amp;y=2", "#local"):
             self.assertIn('href="%s"' % link, html)
+        self.assertIn("<code>../guides/Reference.pdf</code>", html.replace("<wbr>", ""))
         self.assertNotIn("href", self.renderer.inline(r"[bad](https:\\example.org/x)"))
 
     def test_block_structure_and_ids(self):
@@ -68,6 +70,29 @@ class DocsCatalogTests(unittest.TestCase):
             self.assertNotIn("\n", entry["lead"])
             if "pdf" in entry:
                 self.assertTrue(self.catalog.pdf_path(entry["pdf"]).is_file())
+
+    def test_fenced_inventory_preserves_tabs(self):
+        slug = self.catalog.by_file["LINUX_SW_INVENTORY.md"]
+        source = (ROOT / "docs/LINUX_SW_INVENTORY.md").read_text()
+        row = next(line for line in source.splitlines() if line.startswith("bash\t"))
+        html, _ = self.catalog.read(slug)
+        self.assertIn(row, html)
+
+    def test_all_article_links_are_served(self):
+        served = {"/portal/docs/" + slug for slug in self.catalog.entries}
+        served.update("/portal/docs/pdf/" + name for name in self.catalog.pdf_names
+                      if self.catalog.pdf_path(name))
+        for slug in self.catalog.entries:
+            html, _ = self.catalog.read(slug)
+            for href in re.findall(r'<a href="([^"]*)"', html):
+                url = urlsplit(urljoin("/portal/docs/" + slug, href))
+                if not url.scheme and not url.netloc:
+                    self.assertIn(url.path, served, (slug, href))
+
+    def test_unindexed_path_is_code(self):
+        html = self.catalog._renderer().inline("[inventory role](../roles/sw_inventory)")
+        self.assertIn("<code>../roles/sw_inventory</code>", html.replace("<wbr>", ""))
+        self.assertNotIn("href", html)
 
     def test_pdf_allowlist(self):
         name = next(iter(self.catalog.pdf_names))

@@ -36,10 +36,9 @@ def cells(line):
 
 
 class Renderer:
-    def __init__(self, base, by_file, pdf_names):
+    def __init__(self, base, by_file):
         self.base = base.rstrip("/") + "/docs/"
         self.by_file = by_file
-        self.pdf_names = pdf_names
         self.headings = []
         self.ids = set()
         self.sections = [{"id": "", "heading": "", "lines": []}]
@@ -53,12 +52,11 @@ class Renderer:
             return None
         if url.scheme and url.scheme.lower() not in ("https", "http", "mailto"):
             return None
-        if not (url.scheme or url.netloc or url.path.startswith("/")):
+        if url.path and not (url.scheme or url.netloc or url.path.startswith("/")):
             path = posixpath.normpath(posixpath.join("docs", url.path))
             if path.startswith("docs/") and path[5:] in self.by_file:
                 return urlunsplit(("", "", self.base + self.by_file[path[5:]], url.query, url.fragment))
-            if path.startswith("guides/") and path[7:] in self.pdf_names:
-                return self.base + "pdf/" + path[7:]
+            return ""  # An unserved repository path is still useful as text.
         return target
 
     def inline(self, text, table=False):
@@ -73,8 +71,15 @@ class Renderer:
             elif token.startswith("["):
                 label, target = token[1:-1].rsplit("](", 1)
                 href = self.href(target)
-                label = self.inline(label, table)
-                out.append('<a href="%s">%s</a>' % (escape(href, quote=True), label) if href else label)
+                rendered_label = self.inline(label, table)
+                if href == "":
+                    path = "<code>%s</code>" % breakable(target)
+                    out.append(path if plain(label) == target
+                               else "%s (%s)" % (rendered_label, path))
+                elif href:
+                    out.append('<a href="%s">%s</a>' % (escape(href, quote=True), rendered_label))
+                else:
+                    out.append(rendered_label)
             else:
                 bold = token.startswith("**")
                 tag, width = ("strong", 2) if bold else ("em", 1)
@@ -224,10 +229,10 @@ class Catalog:
             self.search.append({"slug": slug, "title": entry["title"], "sections": sections})
 
     def _renderer(self):
-        return Renderer(self.base, self.by_file, self.pdf_names)
+        return Renderer(self.base, self.by_file)
 
     def _lines(self, entry):
-        return (self.docs_dir / entry["file"]).read_text(encoding="utf-8").expandtabs(4).splitlines()
+        return (self.docs_dir / entry["file"]).read_text(encoding="utf-8").splitlines()
 
     @lru_cache(maxsize=12)
     def read(self, slug):

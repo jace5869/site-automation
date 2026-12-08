@@ -45,7 +45,7 @@ body[data-page="docs"] main {max-width:1450px;padding-top:28px}
 .docs-text,.docs-text table,.docs-text th,.docs-text td,.docs-text code {overflow-wrap:normal;word-break:normal;hyphens:manual}
 .docs-text code,.docs-text pre {font:13px/1.6 var(--mono);background:var(--code)}
 .docs-text code {white-space:normal}
-.docs-text pre {border:1px solid var(--edge);border-radius:var(--r);max-width:100%;padding:12px;overflow:auto;white-space:pre}
+.docs-text pre {border:1px solid var(--edge);border-radius:var(--r);max-width:100%;padding:12px;overflow:auto;white-space:pre;tab-size:4}
 .docs-text pre code {white-space:inherit}
 .docs-text table {width:100%;margin:1em 0;border-collapse:collapse;font-size:14px}
 .docs-text th,.docs-text td {text-align:left;padding:7px 8px;white-space:normal;vertical-align:top;border-bottom:1px solid var(--edge)}

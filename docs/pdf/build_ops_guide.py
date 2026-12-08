@@ -383,7 +383,8 @@ def _wrap_code_line(line, width, subsequent_indent=""):
             # textwrap leaves oversized tokens intact. Only divide them at delimiters.
             cut = max(part.rfind(char, 0, width) for char in "/_.-") + 1
             if not cut:
-                raise ValueError(f"No legal code break within {width} columns: {part}")
+                # The PDF code panel sizes isolated long tokens to its actual width.
+                break
             yield part[:cut]
             part = subsequent_indent + part[cut:]
         yield part
@@ -403,7 +404,7 @@ def wrap_code(text):
             body = list(_wrap_code_line(line[c.end(1):], 98 - col - len(mark))) or [""]
             out += [line[:col] + mark + body[0]] + [" " * col + mark + b for b in body[1:]]
             continue
-        out += _wrap_code_line(line, 98, subsequent_indent=" " * (indent + 2))
+        out += _wrap_code_line(line, 98, subsequent_indent=" " * min(indent + 2, 96))
     return "\n".join(out)
 
 

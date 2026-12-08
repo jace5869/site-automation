@@ -230,14 +230,32 @@ def numbered(items):
 
 
 def code(text, label=None):
-    """A code/output block in a light panel. Lines must stay <= ~100 chars."""
+    """Draw a code panel, fitting oversized lines in smaller monospace type."""
     lines = text.strip("\n").splitlines()
-    assert max(len(l) for l in lines) <= 100, "code line too long: " + max(lines, key=len)
     cell = []
     if label:
         cell.append(Paragraph('<font color="#5B6770" size="7.6">%s</font>' % escape(label), ST["cell"]))
         cell.append(Spacer(1, 4))
-    cell.append(Preformatted("\n".join(lines), ST["code"]))
+    normal = ST["code"]
+    available = CONTENT_W - 18  # left and right panel padding
+    small = normal.clone("small-code", fontSize=6)
+    columns = int(available / pdfmetrics.stringWidth("0", small.fontName, small.fontSize))
+    regular = []
+    for line in lines:
+        if len(line) <= 98 or pdfmetrics.stringWidth(line, normal.fontName, normal.fontSize) <= available:
+            regular.append(line)
+            continue
+        if regular:
+            cell.append(Preformatted("\n".join(regular), normal))
+            regular = []
+        chunks = []
+        while len(line) > columns:
+            chunks.append(line[:columns - 1] + "\\")
+            line = line[columns - 1:]
+        chunks.append(line)
+        cell.append(Preformatted("\n".join(chunks), small))
+    if regular:
+        cell.append(Preformatted("\n".join(regular), normal))
     t = Table([[cell]], colWidths=[CONTENT_W], spaceAfter=8)
     t.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), CODEBG),
