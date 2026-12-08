@@ -1589,10 +1589,11 @@
         ]),
         el("div", "vn-sub2", [
           c.vc,
+          c.datacenter || null,
           c.cpu_avg != null ? ("Avg CPU " + c.cpu_avg + "%") : null,
           c.mem_avg != null ? ("Avg Mem " + c.mem_avg + "%") : null
         ].filter(Boolean).join(" · "))
-      ], {"data-vn-key": "cl:" + c.vc + ":" + c.name});
+      ], {"data-vn-key": "cl:" + (c.id || (c.vc + ":" + (c.datacenter || "") + ":" + c.name))});
     }) : [el("p", "vn-muted", "No VMware clusters read.", {"data-vn-key": "cl:none"})];
     var clPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
@@ -1918,7 +1919,7 @@
           return el("details", "vn-store", [
             el("summary", "", d.name + " · " + d.vm_count + " VMs" +
               (d.unread_vm_ids?.length ? ", " + d.unread_vm_ids.length + " not read in detail" : "")),
-            sub2("Biggest VMs by disk used"), vmTable(ranked.slice(0, 3)),
+            sub2(ranked.some(function (vm) { return vm.committed != null; }) ? "Biggest VMs by disk used" : "VMs (disk used per VM not read)"), vmTable(ranked.slice(0, 3)),
             ranked.length > 3 ? el("details", "vn-more", [
               el("summary", "", "Show " + (ranked.length - 3) + " more"), vmTable(ranked.slice(3))
             ]) : null

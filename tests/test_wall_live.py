@@ -221,8 +221,8 @@ class Vcenter(unittest.TestCase):
         for _ in range(4):
             s.poll()
         self.assertEqual((vim.logins, s.logins), (1, 1))
-        self.assertEqual(vim.methods.count("RetrievePropertiesEx"), 8)                # inventory and optional VM usage
-        self.assertEqual(vim.methods.count("ContinueRetrievePropertiesEx"), 8)        # the second page, by its token
+        self.assertEqual(vim.methods.count("RetrievePropertiesEx"), 4)
+        self.assertEqual(vim.methods.count("ContinueRetrievePropertiesEx"), 4)        # the second page, by its token
         self.assertEqual(vim.methods.count("CreateContainerView"), 1)
         vim.drop_next = True
         s.poll()

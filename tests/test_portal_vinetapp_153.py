@@ -707,22 +707,16 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
         self.assertEqual({v["committed"] for d in stores for v in d["vms"] if v["id"] == "vm-42"}, {0, 5 * GB})
         self.assertTrue(all(v["committed"] is None for d in stores for v in d["vms"] if not v["id"]))
 
-    def test_optional_vm_usage_request(self):
+    def test_no_vm_usage_request(self):
+        # 1.161.0 gate: VM disk use per datastore is not read (one request only; a second one could stall the live read)
         src = wall_live.VcenterSource("vc.corp.example.mil", "reader", "placeholder")
         src.view = "view-1"
-        path = "storage.perDatastoreUsage"
-        for extra in (TimeoutError(), [("VirtualMachine", "vm-1", {path: {"ds-1": 0}})]):
-            src._properties = Mock(side_effect=[[("VirtualMachine", "vm-1", {"name": "app01"})], extra])
-            vm = wall_live.shape(src._retrieve())["vms"][0]
-            main, optional = [call.args[0] for call in src._properties.call_args_list]
-            self.assertNotIn(path, main)
-            self.assertEqual(optional.count("<pathSet>"), 1)
-            self.assertIn(path, optional)
-            self.assertEqual(vm["name"], "app01")
-            if isinstance(extra, Exception):
-                self.assertNotIn("committed_by_ds", vm)
-            else:
-                self.assertEqual(vm["committed_by_ds"], {"ds-1": 0})
+        src._properties = Mock(side_effect=[[("VirtualMachine", "vm-1", {"name": "app01"})]])
+        vm = wall_live.shape(src._retrieve())["vms"][0]
+        self.assertEqual(src._properties.call_count, 1)
+        self.assertNotIn("storage.perDatastoreUsage", src._properties.call_args_list[0].args[0])
+        self.assertEqual(vm["name"], "app01")
+        self.assertNotIn("committed_by_ds", vm)
 
     def test_same_cluster_name_in_two_datacenters(self):
         view, _, _ = make_rich_fixture()

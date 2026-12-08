@@ -472,16 +472,6 @@ class VcenterSource(object):
             except Exception:  # pylint: disable=broad-except
                 # 1.141.0: task lookup is optional - a pruned task never drops the inventory already read
                 pass
-        vm_rows = {i: v for typ, i, v in objs if typ == "VirtualMachine"}
-        if vm_rows:
-            usage_path = "storage.perDatastoreUsage"
-            usage_spec = "<specSet><propSet><type>VirtualMachine</type><pathSet>%s</pathSet></propSet>%s</specSet>" % (usage_path, objects)
-            try:
-                for typ, i, props in self._properties(usage_spec):
-                    if typ == "VirtualMachine" and i in vm_rows and usage_path in props:
-                        vm_rows[i][usage_path] = props[usage_path]
-            except Exception:  # pylint: disable=broad-except - optional read, preserve completed inventory
-                pass
         return objs
 
     def _properties(self, spec):

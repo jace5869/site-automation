@@ -941,7 +941,7 @@ def build_ops_model(
             if isinstance(c_item, dict) and c_item.get("name"):
                 members = c_item.get("hosts") or ()
                 dc = c_item.get("datacenter") or next((host_dcs[n] for n in members if host_dcs.get(n)), "")
-                cl_key = (dc or c_item.get("ref") or "", str(c_item["name"]))
+                cl_key = (c_item.get("ref") or dc or "", str(c_item["name"]))   # the cluster's own reference first: names repeat
                 cl_meta[cl_key] = c_item
                 for n in members:
                     member_keys[(n, cl_key[1])] = cl_key
@@ -954,8 +954,8 @@ def build_ops_model(
             hshort = _short(hname)
             hid = "%s:%s" % (vc_id, quote(hname.casefold(), safe=""))
             cl_name = str(h.get("cluster") or "(standalone)")
-            cl_key = ((h["datacenter"], cl_name) if h.get("datacenter") else
-                      member_keys.get((hname, cl_name), (h.get("cluster_ref") or "", cl_name)))
+            cl_key = ((h["cluster_ref"], cl_name) if h.get("cluster_ref") else
+                      member_keys.get((hname, cl_name), (h.get("datacenter") or "", cl_name)))
             capacity_hosts.setdefault(cl_key, []).append(h)
             raw_state = str(h.get("state") or "")
             maint = h.get("maint") is True
@@ -1345,6 +1345,7 @@ def build_ops_model(
                 "id": cl_id,
                 "name": cl_name,
                 "vc": vc_name,
+                "datacenter": str(cm.get("datacenter") or next((h.get("datacenter") for h in capacity_hosts.get(cl_key, []) if h.get("datacenter")), "") or ""),
                 "site": cl_site,
                 "vsan": is_vsan,
                 "drs": cm.get("drs"),
@@ -2353,11 +2354,13 @@ def build_ops_model(
         if store["vol_id"]:
             for aid in aggrs_by_volume.get(store["vol_id"], [store["aggr_id"]]):
                 stores_by_aggr.setdefault(aid, []).append(store)
+    lif_clusters = {str(l_.get("cluster") or "") for l_ in (on_lifs or ()) if isinstance(l_, dict)}
     for aggregate in aggrs_out:
         stores = stores_by_aggr.get(aggregate["id"], [])
         aggregate["volume_ids"] = volumes_by_aggr.get(aggregate["id"], [])
         aggregate["mapping_available"] = (mapping_available and not aggregate["stale"]
-                                          and (aggregate["cluster"], aggregate["name"]) in seen_aggrs)
+                                          and (aggregate["cluster"], aggregate["name"]) in seen_aggrs
+                                          and aggregate["cluster"] in lif_clusters)   # NFS match needs the cluster's interfaces
         aggregate["ds_count"] = len(stores)
         unread = {(d["vc"], vid) for d in stores for vid in d["unread_vm_ids"]}
         identified = {(d["vc"], v["id"]) for d in stores for v in d["vms"] if v["id"]} | unread
