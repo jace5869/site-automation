@@ -3452,18 +3452,15 @@ job_templates:
       - question_name: Container
         variable: podman_container
         type: text
-        required: false
+        required: true
       - question_name: Action
         variable: podman_action
         type: multiplechoice
         required: true
         choices:
           - start
-          - stop
-          - restart
           - logs
           - inspect
-          - remove-unused-images
         default: logs
       - question_name: Log lines
         variable: podman_lines
@@ -3473,10 +3470,10 @@ job_templates:
         min: 1
         max: 4
     description:
-      does: Starts, stops, restarts or inspects a container, reads logs or removes dangling images for one owner.
+      does: Starts a stopped, exited or created container, reads logs or inspects a container.
       targets: One named inventory host and local Podman owner.
       produces: Job status and podman_result for the portal.
-      supports: Run constraint=Check previews. Writes local Podman state. Stop, restart and image cleanup require portal approval.
+      supports: Run constraint=Check previews. Only start changes local Podman state.
   - name: VMware - host maintenance mode
     playbook: playbooks/vmware_host_maintenance.yml
     credentials: [vmware]
@@ -4524,16 +4521,6 @@ job_templates:
       supports: 'Run constraint=Reads only (no hosts); writes AAP surveys of the two templates (removes with incident_docs_survey_state:
         absent); Check = dry run'
 workflows:
-  - name: Podman - approved action
-    playbooks:
-      - playbooks/podman_container_action.yml
-    area: Linux
-    description:
-      does: Waits for approval before stopping or restarting a container or removing dangling images.
-      targets: One inventory host and Podman owner.
-      produces: Approval record and container action job.
-      supports: Run constraint=No action until approved. Changes local container state or dangling images.
-    made_by: AAP - set up portal actions
   - name: Auditd tuning, with an approval
     playbooks:
       - playbooks/auditd_tuning.yml

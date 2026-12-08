@@ -243,8 +243,6 @@ class Sync(object):
         want = {"name": w["name"], "description": setup_description(self.p.get("describe"), "workflow", w), "organization": refs["org"],
                 "ask_variables_on_launch": bool(prompts.get("variables")), "ask_limit_on_launch": bool(prompts.get("limit")),
                 "extra_vars": json.dumps(w.get("extra_vars") or {}, sort_keys=True) if w.get("extra_vars") else ""}
-        if w.get("inventory") and refs.get("inventories"):
-            want["inventory"] = refs["inventories"].get(w["inventory"]) or refs["inventories"]["default"]
         nodes = w.get("nodes") or []
         for n in nodes:
             if n.get("template") and n["template"] not in tpl_ids:

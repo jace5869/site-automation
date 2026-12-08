@@ -68,8 +68,24 @@ class Containers(unittest.TestCase):
                 self.assertIn("[redacted]", value)
                 self.assertNotIn("hidden", value)
             self.assertEqual([row[k] for k in ("name","id","image","state")], ["web1",cid,"app:stable","running"])
-            self.assertEqual(row["command"], ["serve","--session-key","[redacted]","--auth=[redacted]"])
+            self.assertEqual(row["command"], ["serve","+3 args"])
             self.assertEqual(row["labels"], {"password":"[redacted]","io.podman.note":"result [redacted]","PODMAN_SYSTEMD_UNIT":"web.service"})
+
+    def test_command_projection(self):
+        for exe, flag in [("redis-server", "--requirepass"), ("redis-cli", "-a")]:
+            for raw in [{"Config": {"Cmd": [exe, flag, "x"]}},
+                        {"Config": {"Entrypoint": ["/usr/bin/" + exe], "Cmd": [flag, "x"]}},
+                        {"Path": "/usr/bin/" + exe, "Args": [flag, "x"]}]:
+                self.assertEqual(site_podman.summary(raw)["command"], [exe, "+2 args"])
+
+    def test_structured_secrets_in_health_and_logs(self):
+        for line, secret in [('log {"password":"sample-password"}', "sample-password"),
+                             ('log {"api_key": "abc"}', "abc"),
+                             ("'token':'xyz'", "xyz"), ("password: xyz", "xyz")]:
+            row = site_podman.summary({"State": {"Health": {"Log": [{"Output": line}]}}}, line)
+            for output in (row["last_health"], row["log_preview"][0]):
+                self.assertNotIn(secret, output)
+                self.assertIn("[redacted]", output)
 
     def test_inspect_retry(self):
         good, gone = "a"*64, "b"*64
@@ -101,13 +117,11 @@ class Containers(unittest.TestCase):
         class Exited(Exception):
             pass
 
-        for action, args in [("start", ["start", "web"]), ("stop", ["stop", "web"]),
-                             ("restart", ["restart", "web"]), ("logs", ["logs", "--tail", "1000", "web"]),
-                             ("remove-unused-images", ["image", "prune", "--force"])]:
+        for action, args in [("start", ["start", "web"]), ("logs", ["logs", "--tail", "1000", "web"])]:
             module = Mock(check_mode=False, params=dict(action=action, owner="ansible", container="web", lines=1000))
             module.exit_json.side_effect = Exited
             with patch.object(site_podman_action, "AnsibleModule", return_value=module), \
-                    patch.object(site_podman_action, "call", return_value='[{"Config":{"Env":["X=hidden-value"]}}]'), \
+                    patch.object(site_podman_action, "call", return_value='[{"State":{"Status":"exited"},"Config":{"Env":["X=hidden-value"]}}]'), \
                     patch.object(site_podman_action, "runtime") as runtime, \
                     patch.object(subprocess, "run", return_value=Mock(stdout=b"hidden-value" if action == "logs" else b"output")) as run:
                 with self.assertRaises(Exited):
@@ -123,6 +137,15 @@ class Containers(unittest.TestCase):
                 site_podman_action.main()
             module.exit_json.assert_called_with(changed=False, output="already running")
             run.assert_not_called()
+
+        module.fail_json.side_effect = Exited
+        for state in ("paused", "restarting", None):
+            with patch.object(site_podman_action, "AnsibleModule", return_value=module), patch.object(site_podman_action, "runtime"), \
+                    patch.object(site_podman_action, "call", return_value=json.dumps([{"State":{"Status":state}}])), patch.object(subprocess, "run") as run:
+                with self.assertRaises(Exited):
+                    site_podman_action.main()
+                run.assert_not_called()
+                self.assertIn("SA-PODINV-05", module.fail_json.call_args.kwargs["msg"])
 
     def test_database_commit_failure(self):
         module = Mock(check_mode=False, params=dict(cursors=False, hosts={}, job=1, settings={}, days=7,
@@ -239,44 +262,16 @@ class Containers(unittest.TestCase):
                                "podman_container": "a" * 64}}
             with patch.object(self.portal, "refresh"), patch.object(self.portal.aap, "call") as call:
                 self.assertEqual(req(self, "POST", "/api/actions/podman_action", body=launch)[0], 403)
-                launch["vars"]["podman_action"] = "stop"
+                launch["vars"]["podman_action"] = "unknown"
                 self.assertEqual(req(self, "POST", "/api/actions/podman_action", cn=ADMIN_CN, body=launch)[0], 403)
                 call.assert_not_called()
 
-    def test_launch_permissions_and_approval(self):
+    def test_launch_permissions(self):
         actions, errors = rules.check_actions(yaml.safe_load((FILES / "actions.yml").read_text())["actions"])
         self.assertFalse(errors)
         cfg = Mock(ad_groups=None)
         cfg.admin_allowed.return_value = False
-        for key in ("podman_action", "podman_approved"):
-            self.assertFalse(sp.template_allowed(cfg, "viewer", actions[key], entry=({}, "")))
-        portal = Mock(actions=actions)
-        for act in ("stop","restart","remove-unused-images"):
-            result = sp.Portal.launch(portal, "admin", "", "podman_action", {"podman_action": act})
-            self.assertEqual(result[0], 403)
-        portal.aap.call.assert_not_called()
-        workflow = next(w for w in yaml.safe_load((FILES / "workflows.yml").read_text())["workflows"]
-                        if w["name"] == actions["podman_approved"]["aap"]["name"])
-        preview, gate, apply = workflow["nodes"]
-        self.assertEqual(preview["job_type"], "check")
-        self.assertEqual(preview["success"], [gate["id"]])
-        self.assertIn("approval", gate)
-        self.assertEqual(gate["success"], [apply["id"]])
-        self.assertEqual(apply["template"], actions["podman_action"]["aap"]["name"])
-
-        from ansible.module_utils.site_aap_workflows import Sync
-        from threading import Lock
-        builder = Mock(p={})
-        builder.reconcile.return_value = (19, "create")
-        Sync.workflow(builder, workflow, {apply["template"]:11}, {"org":1,"inventories":{"default":42}})
-        created = builder.reconcile.call_args.args[3]
-        action = dict(actions["podman_approved"], tid=19, template_inventory=42)
-        portal.state.return_value = (19, "")
-        portal.aap.call.side_effect = [(200, created), (201, {"id":20})]
-        portal.launch_guard.return_value = None
-        portal.log.add.return_value = {"at":"now"}
-        portal.pend_lock = Lock()
-        self.assertEqual(sp.Portal._start(portal, "admin", "", "podman_approved", action, {"target":"app01"})[0], 201)
+        self.assertFalse(sp.template_allowed(cfg, "viewer", actions["podman_action"], entry=({}, "")))
 
 
 if __name__ == "__main__":

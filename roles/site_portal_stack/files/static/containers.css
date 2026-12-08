@@ -35,6 +35,5 @@
 #containers .pc-bar {position:relative;display:block;max-width:16rem;height:.45rem;margin:.15rem 0 .35rem}
 #containers .pc-bar meter {display:block;width:100%;height:100%;accent-color:var(--accent)}
 #containers .pc-limit::after {content:"";position:absolute;left:80%;top:-1px;bottom:-1px;border-left:2px solid var(--ink)}
-#containers .pc-approval {font-size:.72em;border:1px solid currentColor;border-radius:1em;padding:.1em .45em;color:var(--warning)}
 #containers button[data-action=start]:enabled {background:var(--accent);color:var(--bg)}
 #containers pre {padding:.7rem;background:var(--bg);border:1px solid var(--edge)}

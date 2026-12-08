@@ -197,9 +197,9 @@ SURVEYS = {
     "Podman - container action": [
         {"question_name": label, "variable": key, "type": "text", "required": required}
         for label, key, required in [("Host", "target", True), ("Owner", "podman_user", True),
-                                     ("Container", "podman_container", False)]]
+                                     ("Container", "podman_container", True)]]
     + [{"question_name": "Action", "variable": "podman_action", "type": "multiplechoice", "required": True,
-        "choices": ["start", "stop", "restart", "logs", "inspect", "remove-unused-images"], "default": "logs"},
+        "choices": ["start", "logs", "inspect"], "default": "logs"},
        {"question_name": "Log lines", "variable": "podman_lines", "type": "text", "required": False,
         "default": "100", "min": 1, "max": 4}],
     "SolarWinds - unmanage / re-manage hosts": host_action_survey("sw_node", ("unmanage", "remanage"),

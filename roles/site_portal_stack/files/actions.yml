@@ -58,19 +58,6 @@ actions:
     limit_from: target
     approval: false
 
-  podman_approved:
-    title: Podman container action with approval
-    summary: Stop, restart or remove dangling images after approval.
-    area: Linux
-    aap: {type: workflow, name: "Podman - approved action"}
-    vars:
-      target: {kind: inventory_host, label: Host}
-      podman_user: {kind: text, label: Owner, max: 128, pattern: "[A-Za-z_][A-Za-z0-9_.-]*[$]?"}
-      podman_container: {kind: text, label: Container or owner storage, max: 128, pattern: "[A-Za-z0-9][A-Za-z0-9_.-]*"}
-      podman_action: {kind: choice, label: Action, values: [stop, restart, remove-unused-images], default: stop}
-    limit_from: target
-    approval: true
-
   act_triage:
     title: Ask ACT about a finding
     summary: ACT reads one finding and drafts what to do next. It runs nothing on the host.

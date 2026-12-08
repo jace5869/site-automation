@@ -3475,9 +3475,9 @@ def _template_allowed(cfg, cn, action, permission="run", key=None, entry=None):
     row, error = entry if entry is not None else access_entry(cfg, action, key)
     if not cn:
         return False
-    if permission == "run" and (action.get("name") in ("podman_action", "podman_approved") or
+    if permission == "run" and (action.get("name") == "podman_action" or
                                 action.get("playbook") == "playbooks/podman_container_action.yml" or
-                                (action.get("aap") or {}).get("name") in ("Podman - container action", "Podman - approved action")):
+                                (action.get("aap") or {}).get("name") == "Podman - container action"):
         if not cfg.admin_allowed(cn):
             return False
     if permission == "approve":
@@ -3970,7 +3970,7 @@ class Portal(object):
         if ((name == "podman_action" or a.get("playbook") == "playbooks/podman_container_action.yml" or
              a["aap"] == {"type": "job", "name": "Podman - container action"}) and
                 (not isinstance(sent, dict) or sent.get("podman_action") not in ("logs", "inspect", "start"))):
-            return 403, {"error": "Select Podman - approved action for this operation."}
+            return 403, {"error": "Choose start, logs or inspect."}
         if a["aap"] == {"type": "job", "name": self.cfg.placement_template}:
             reason = "Change the placement from its waiting workflow approval."
             self.log.add({"event": "placement_refused", "user": cn, "ip": ip, "action": name, "why": reason})
@@ -9351,7 +9351,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                         doc = {"hosts": [], "message": "Run Podman - fleet inventory to populate the database."}
                     else:
                         return self._send(503, {"error": "SA-PODINV-03: check the report database reader credential."})
-                doc["allowed"] = [name for name in ("podman_action", "podman_approved", "act_triage")
+                doc["allowed"] = [name for name in ("podman_action", "act_triage")
                                   if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]
                 doc["templates"] = {name: portal.actions[name]["aap"]["name"] for name in doc["allowed"]}
                 return self._send(200, doc, cache="no-store")

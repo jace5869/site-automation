@@ -25,8 +25,8 @@ def records(output):
 
 _SENSITIVE = r"(?:pass|pwd|secret|token|key|auth|credential|cookie|session|private)"
 _KEY = r"[\w.-]*" + _SENSITIVE + r"[\w.-]*"
-_FIELD = re.compile(r"(?i)(?:\b" + _KEY + r"[ \t]*[=:]|--" + _KEY + r"(?:[=:]|[ \t]+))[ \t]*"
-                    r"""("[^"\n]*"|'[^'\n]*'|[^\s;,]+)""")
+_FIELD = re.compile(r"(?i)(?:\b" + _KEY + r"""["']?[ \t]*[=:]|--""" + _KEY + r"(?:[=:]|[ \t]+))[ \t]*"
+                    r"""("(?:\\.|[^"\\\n])*"|'(?:''|\\.|[^'\\\n])*'|[^\s;,]+)""")
 _AUTH = re.compile(r"(?i)\b(?:Bearer|Basic)[ \t]+([^\s;,]+)")
 _URL = re.compile(r"://([^/@\s]+:[^/@\s]*)@")
 _TOKEN = re.compile(r"(eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2}|[A-Za-z0-9+/]{32,}={0,2})")
@@ -65,18 +65,15 @@ def summary(raw, preview=None):
     labels = {k: (scrub(v, values) if (k == "PODMAN_SYSTEMD_UNIT" or _ALLOWED_LABEL.match(k))
                   and not re.search(_SENSITIVE, k, re.I) else "[redacted]")
               for k, v in (cfg.get("Labels") or {}).items()}
-    args = [raw["Path"]] + (raw.get("Args") or []) if raw.get("Path") else cfg.get("Cmd")
-    command = []
-    hide_next = False
-    for arg in args or []:
-        assignment = re.match(r"(?i)^(-*" + _KEY + r"[=:])", arg)
-        if hide_next:
-            command.append("[redacted]")
-        elif assignment:
-            command.append(assignment[1] + "[redacted]")
-        else:
-            command.append(scrub(arg, values))
-        hide_next = bool(re.fullmatch("--" + _KEY, arg, re.I))
+    args = cfg.get("Cmd")
+    if raw.get("Path"):
+        args = [raw["Path"]] + (raw.get("Args") or [])
+    elif cfg.get("Entrypoint"):
+        entrypoint = cfg["Entrypoint"]
+        args = entrypoint + (args or []) if isinstance(entrypoint, list) and isinstance(args or [], list) else None
+    if not isinstance(args, list):
+        args = None
+    command = [scrub(os.path.basename(args[0]), values), "+%d args" % (len(args) - 1)] if args else []
     out = dict(name=str(raw.get("Name", "")).lstrip("/"), image=raw.get("ImageName"),
                digest=raw.get("ImageDigest") or raw.get("Image"), state=state.get("Status"), health=health.get("Status"),
                started=state.get("StartedAt"), restarts=raw.get("RestartCount"), ports=(raw.get("NetworkSettings") or {}).get("Ports"),

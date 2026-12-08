@@ -13,4 +13,3 @@ podman_inventory_event_hours: 24
 podman_inventory_event_limit: 500
 # Seconds allowed for each Podman read.
 podman_inventory_timeout: 30
-podman_approval_workflow: Podman - approved action

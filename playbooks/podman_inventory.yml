@@ -4,6 +4,11 @@
 - name: Podman - fleet inventory
   hosts: "{{ target | default('all') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
+  pre_tasks:
+    - name: Reject reserved Podman variables before collecting any results
+      ansible.builtin.assert:
+        that: query('ansible.builtin.varnames', '^_pi_') | length == 0
+        fail_msg: "SA-PODINV-09: remove reserved _pi_ variables before launch."
   ignore_unreachable: true
   roles:
     - podman_inventory

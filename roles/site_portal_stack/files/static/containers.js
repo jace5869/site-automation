@@ -5,8 +5,8 @@
   const base = root.dataset.base;
   const escape = value => String(value ?? "not read").replace(/[&<>"']/g, ch =>
     ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[ch]);
-  const button = (label, attr, value, disabled = false, approval = false) => '<button type="button" data-' + attr + '="' +
-    escape(value) + '"' + (disabled ? ' disabled' : '') + '>' + escape(label) + (approval ? ' <span class="pc-approval">Approval</span>' : '') + '</button>';
+  const button = (label, attr, value, disabled = false) => '<button type="button" data-' + attr + '="' +
+    escape(value) + '"' + (disabled ? ' disabled' : '') + '>' + escape(label) + '</button>';
   const badge = s => '<span class="pc-chip" data-state="' + escape(s) + '">' + escape(s) + '</span>';
   const empty = text => '<p class="pc-note">' + escape(text) + '</p>';
   const table = (heads, rows) => '<table><thead><tr>' + heads.map(h => '<th>' + h + '</th>').join("") +
@@ -103,21 +103,17 @@
     else list = table(["Volume","Owner","Driver","Mount"],ownerRows.map(v => [escape(v.name),escape(v.owner),escape(v.driver),escape(v.mount)]));
     const errors = h.owners.flatMap(o => (o.errors || []).map(e => empty(o.owner + " · " + e))).join("");
     el("host-detail").innerHTML = '<small>Selected host</small><h2>' + escape(h.name) + '</h2>' + errors +
-      '<nav>' + ["Containers","Images","Volumes"].map(t => button((t === tab ? "● " : "") + t,"tab",t)).join("") + '</nav>' + list +
-      (tab === "Images" ? h.owners.filter(o => !el("user").value || o.owner === el("user").value).map(o =>
-        button("Remove unused images · " + o.owner,"prune",o.owner,!doc.allowed.includes("podman_approved"),true) +
-        status(key(h.name,{owner:o.owner,id:""}))).join("") : "");
+      '<nav>' + ["Containers","Images","Volumes"].map(t => button((t === tab ? "● " : "") + t,"tab",t)).join("") + '</nav>' + list;
     if (dlg.open) fly();
   }
-  const actionKey = a => a === "Ask ACT" ? "act_triage" : ["restart","stop","remove-unused-images"].includes(a) ? "podman_approved" : "podman_action";
-  const templates = {act_triage:"ACT - triage finding",podman_action:"Podman - container action",podman_approved:"Podman - approved action"};
+  const actionKey = a => a === "Ask ACT" ? "act_triage" : "podman_action";
+  const templates = {act_triage:"ACT - triage finding",podman_action:"Podman - container action"};
   function available(action, state) {
     if (action === "start") return ["exited","stopped","created"].includes(state);
-    if (["stop","restart"].includes(action)) return ["running","paused","restarting"].includes(state);
     return true;
   }
   const actionButton = (a, label) => button(label || a[0].toUpperCase() + a.slice(1), "action", a,
-    !doc.allowed.includes(actionKey(a)) || !available(a, current()[1]?.state), actionKey(a) === "podman_approved");
+    !doc.allowed.includes(actionKey(a)) || !available(a, current()[1]?.state));
   const lines = items => items.length ? items.map(s => '<div>' + escape(s) + '</div>').join("") : "none";
   function field(name, value) {
     if (value == null || value === "not read") return "not read";
@@ -176,7 +172,7 @@
       return;
     }
     const tabs = ["Overview","Logs","Inspect","Events"];
-    const actions = '<nav>' + ["start","restart","stop","logs","inspect","Ask ACT"]
+    const actions = '<nav>' + ["start","logs","inspect","Ask ACT"]
       .filter(a => a !== pane.toLowerCase()).map(a => actionButton(a)).join("") + '</nav>';
     const jobStatus = status(focusKey, ["Logs","Inspect"].includes(pane) ? pane.toLowerCase() : null);
     if (pane === "Logs" && el("lines") && document.activeElement === el("lines")) {
@@ -225,18 +221,18 @@
     opener?.focus();
     focusKey = "";
   });
-  async function launch(action, owner) {
-    const [h,c] = current(), id = actionKey(action), storage = action === "remove-unused-images";
-    const user = storage ? owner : c.owner, k = storage ? key(h.name,{owner:user,id:""}) : focusKey;
+  async function launch(action) {
+    const [h,c] = current(), id = actionKey(action);
+    const user = c.owner, k = focusKey;
     if (!doc.allowed.includes(id) || !available(action,c?.state)) return;
     const vars = id === "act_triage" ? {target:h.name, report_job:String(doc.job), finding_id:"container:" + user + ":" + c.id} :
-      {target:h.name, podman_user:user, podman_container:storage ? "owner-storage" : c.id, podman_action:action};
+      {target:h.name, podman_user:user, podman_container:c.id, podman_action:action};
     if (id === "podman_action") {
       vars.podman_lines = el("lines")?.value || "100";
       if (!/^(?:[1-9][0-9]{0,2}|1000)$/.test(vars.podman_lines)) { el("lines")?.reportValidity(); return; }
     }
     const question = "Runs AAP job '" + (doc.templates?.[id] || templates[id]) + "' on " + h.name + " as " + user +
-      "\n" + action + (storage ? "" : " · " + c.name);
+      "\n" + action + " · " + c.name;
     if (!window.confirm(question)) return;
     const request = async confirmation => {
       const res = await fetch(base + "api/actions/" + id,{method:"POST",headers:{"Content-Type":"application/json",
@@ -290,7 +286,6 @@
       } else if (d.action === "inspect") { pane = "Inspect"; fly(); }
       launch(d.action);
     }
-    if (d.prune) launch("remove-unused-images",d.prune);
   });
   dlg.addEventListener("input", e => {
     if (e.target.id === "pc-lines") logLines.set(focusKey,e.target.value);

@@ -38,7 +38,7 @@ class Browser(unittest.TestCase):
             for j, (container, owner, state, health) in enumerate(layout):
                 cid = "%064x" % (i*10+j)
                 row = dict(reports[owner]["containers"][0], id=cid, name=container, owner=owner, state=state,
-                           health=health, started="2026-01-01T10:00:00Z", restarts=j, command=["serve","--http"],
+                           health=health, started="2026-01-01T10:00:00Z", restarts=j, command=["serve","+1 args"],
                            last_health="GET /ready returned HTTP 503" if health == "unhealthy" else "OK" if health else None,
                            mounts=[dict(Source="/srv/data", Destination="/data", RW=False)], ports={},
                            labels={"service":container}, log_preview=["Server started", "Listening on 8080", "GET /ready"])
@@ -47,7 +47,7 @@ class Browser(unittest.TestCase):
                                           dict(Type="container", Time="2026-01-02T09:00:00Z", Status="create", Name=container)]
             hosts.append(host)
         doc = dict(read_at=hosts[-1]["read_at"], job=42, settings=dict(interval=5, images=50, volumes=25),
-                   allowed=["podman_action", "podman_approved", "act_triage"], hosts=hosts)
+                   allowed=["podman_action", "act_triage"], hosts=hosts)
         body, head = containers_page.page("/portal/", {})
         cfg = sp.Config({"PORTAL_PATH": "/portal/"})
         html = sp.shell(cfg, "Containers", body, "Reader", token="fixture-token", page="containers", head=head).encode()
@@ -99,9 +99,7 @@ class Browser(unittest.TestCase):
             self.assertTrue(all(int(n) <= 1440 for n in re.findall(r"(\d+) min ago", visible)))
 
         check_text()
-        self.assertTrue(cdp.js("""document.querySelector('[data-action="start"]').disabled &&
-                               !document.querySelector('[data-action="stop"]').disabled &&
-                               !document.querySelector('[data-action="restart"]').disabled"""))
+        self.assertTrue(cdp.js("""document.querySelector('[data-action="start"]').disabled"""))
         self.assertIn("/srv/data -> /data (ro)", cdp.js("document.querySelector('dialog').innerText"))
         self.assertIn("Server started", cdp.js("document.querySelector('dialog pre').innerText"))
         cdp.js("""document.querySelector('[data-pane="Events"]').click()""")
