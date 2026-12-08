@@ -108,6 +108,21 @@ class PdfWrap(unittest.TestCase):
                 self.assertTrue(all(line.endswith("\\") for line, _ in middle[:-1]))
                 self.assertEqual("".join(line.rstrip("\\") for line, _ in middle), token)
 
+    def test_wrapped_inline_comment_stays_a_comment(self):
+        from build_ops_guide import wrap_code, code
+
+        digest = "0123456789abcdef" * 8
+        for token in (digest, digest * 3):
+            block = code(wrap_code("enabled: true  # SHA-512: " + token))
+            lines = [line for part in block._cellvalues[0][0] for line in part.lines]
+            self.assertTrue(lines[0].startswith("enabled: true"))
+            # every line after the one holding "#" is itself a comment: copied YAML stays valid
+            seen = False
+            for line in lines:
+                if seen:
+                    self.assertTrue(line.lstrip().startswith("#"), line)
+                seen = seen or "#" in line
+
     def test_detects_an_identifier_cut(self):
         def line(text, y):
             element = ElementTree.Element("line", xMin="40", yMin=str(y))

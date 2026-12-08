@@ -27,7 +27,7 @@ sys.path[:0] = [os.path.join(REPO, "plugins", "filter"), os.path.join(REPO, "plu
 WIDTHS = (360, 640, 700, 800, 900, 1000, 1001, 1100, 1280)
 LOOKS = ("ops", "atlas", "brief")
 THEMES = ("light", "dark")
-TABS = ["Actions", "Jobs", "Reports", "Approvals", "Operations"]
+TABS = ["Actions", "Jobs", "Reports", "Approvals", "Docs", "Operations"]
 USER = "WILLIAMS-JOHNSON.ALEXANDRA.Q.1234567890"                      # test data: a long certificate name (39 characters)
 LONG_USER = "WILLIAMS-JOHNSON-" * 7 + "ALEXANDRA.Q.1234567890"           # 141 + ...: the longest the portal takes is 200
 LONG_USER = LONG_USER + "9" * (150 - len(LONG_USER))
@@ -191,7 +191,7 @@ class Bar(unittest.TestCase):
             for r in self.frames(w):
                 f = "%s at %d px" % (r["frame"], w)
                 self.assertEqual(r["bad"], [], f)
-                self.assertEqual([t["text"] for t in r["tabs"]], TABS if not r["frame"].endswith("-four") else TABS[:4], f)
+                self.assertEqual([t["text"] for t in r["tabs"]], TABS if not r["frame"].endswith("-four") else [t for t in TABS if t != "Operations"], f)
                 self.assertTrue(all(t["shown"] for t in r["tabs"]), f)
                 self.assertEqual(r["counts"], ["12", "3"], f)
                 self.assertEqual(r["labels"], ["Auto", "Light", "Dark"], f)
