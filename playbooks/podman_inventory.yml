@@ -1,0 +1,9 @@
+---
+- import_playbook: site_exclude.yml
+
+- name: Podman - fleet inventory
+  hosts: "{{ target | default('all') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  gather_facts: false
+  ignore_unreachable: true
+  roles:
+    - podman_inventory

@@ -329,3 +329,13 @@ workflows:
           description: "Open the check's output: Approve makes that one line (a trust entry or a rule) on that host. It changes a security control."
         success: [approved]
       - {id: approved, template: "fapolicyd - allow this: approved"}
+
+  - number: 54
+    name: Podman - approved action
+    description: Review the owner, host and operation before changing container storage or service state
+    prompts: {variables: true, limit: true}
+    nodes:
+      - id: approve
+        approval: {name: "Approve the requested Podman operation", timeout: 3600, description: Review the launch variables before approving.}
+        success: [apply]
+      - {id: apply, template: Podman - container action}

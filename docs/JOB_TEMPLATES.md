@@ -221,6 +221,8 @@ read only or acting ([HORIZON.md](HORIZON.md#step-3-the-job-templates)).
 | NetApp ONTAP - capacity trends | `playbooks/ontap_capacity_trends.yml` | Report | [NETAPP.md](NETAPP.md#capacity-trends) |
 | NetApp - refresh volume list | `playbooks/ontap_volume_list.yml` | Watch (every 30 minutes) | [NETAPP.md](NETAPP.md#expand-a-volume) |
 | SolarWinds - unmanage / re-manage hosts | `playbooks/solarwinds_node_manage.yml` | On demand (dry run by default) | [OPS_ACTIONS.md](OPS_ACTIONS.md) |
+| Podman - fleet inventory | `playbooks/podman_inventory.yml` | Every five minutes | [CONTAINERS.md](CONTAINERS.md) |
+| Podman - container action | `playbooks/podman_container_action.yml` | On demand | [CONTAINERS.md](CONTAINERS.md) |
 | VMware - host maintenance mode | `playbooks/vmware_host_maintenance.yml` | On demand (dry run by default) | [OPS_ACTIONS.md](OPS_ACTIONS.md) |
 | NetApp - expand a volume | `playbooks/ontap_volume_expand.yml` | On demand (the survey's list; Check = the plan) | [NETAPP.md](NETAPP.md#expand-a-volume) |
 | Cisco UCS inventory | `playbooks/ucs_inventory_report.yml` | Report | [UCS.md](UCS.md#set-it-up) |

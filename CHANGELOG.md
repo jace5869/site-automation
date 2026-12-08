@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.162.0 — 2026-12-08
+
+- Operations > Containers shows scheduled rootful and rootless Podman inventory. Open a container for health, events, job-backed logs and ACT triage.
+- **To set up:** run AAP - set up job templates, AAP - set up portal actions and Site portal - deploy. Attach the report database writer and schedule Podman - fleet inventory every five minutes. See [Containers](docs/CONTAINERS.md).
+
 ## 1.161.0 — 2026-12-08
 
 - **VI & NetApp, VMware tab:** vCenters first (version/build, cert, alarms), then clusters (HA, DRS, N+1 spare - can one host fail?), then the ESXi hosts (state, CPU/memory against the limits, VMs, uptime, build), then one compact datastore panel with each datastore's aggregate as a chip.

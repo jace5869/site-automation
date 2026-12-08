@@ -44,18 +44,45 @@ actions:
         default: import
     approval: true
 
+  podman_action:
+    title: Podman container action
+    summary: Start a container or read its logs or inspect summary.
+    area: Linux
+    aap: {type: job, name: "Podman - container action"}
+    vars:
+      target: {kind: inventory_host, label: Host}
+      podman_user: {kind: text, label: Owner, max: 128, pattern: "[A-Za-z_][A-Za-z0-9_.-]*[$]?"}
+      podman_container: {kind: text, label: Container, max: 128, pattern: "[A-Za-z0-9][A-Za-z0-9_.-]*"}
+      podman_action: {kind: choice, label: Action, values: [logs, inspect, start], default: logs}
+      podman_lines: {kind: text, label: Log lines, max: 4, pattern: "([1-9][0-9]{0,2}|1000)", default: "100"}
+    limit_from: target
+    approval: false
+
+  podman_approved:
+    title: Podman container action with approval
+    summary: Stop, restart or remove dangling images after approval.
+    area: Linux
+    aap: {type: workflow, name: "Podman - approved action"}
+    vars:
+      target: {kind: inventory_host, label: Host}
+      podman_user: {kind: text, label: Owner, max: 128, pattern: "[A-Za-z_][A-Za-z0-9_.-]*[$]?"}
+      podman_container: {kind: text, label: Container or owner storage, max: 128, pattern: "[A-Za-z0-9][A-Za-z0-9_.-]*"}
+      podman_action: {kind: choice, label: Action, values: [stop, restart, remove-unused-images], default: stop}
+    limit_from: target
+    approval: true
+
   act_triage:
     title: Ask ACT about a finding
     summary: ACT reads one finding and drafts what to do next. It runs nothing on the host.
     area: ACT
     aap: {type: workflow, name: "ACT - triage finding"}             # workflow 44
-    kinds: [fapolicyd, fapolicyd_deny, eventlog]
+    kinds: [fapolicyd, fapolicyd_deny, eventlog, container]
     button: Ask ACT
     fixes: false
     vars:
       target: {kind: inventory_host, label: Host}
       report_job: {kind: text, label: AAP job of the report, max: 12, pattern: "[0-9]{1,12}"}
-      finding_id: {kind: text, label: Finding, max: 200, pattern: "(fapolicyd|fapolicyd_deny|eventlog):[A-Za-z0-9_.:/@-]{1,180}"}
+      finding_id: {kind: text, label: Finding, max: 200, pattern: "(fapolicyd|fapolicyd_deny|eventlog|container):[A-Za-z0-9_.:/@-]{1,180}"}
     limit_from: target
     approval: false
 

@@ -1,0 +1,39 @@
+---
+- name: Validate the requested identity and operation
+  ansible.builtin.assert:
+    that:
+      - podman_user is match('^[a-zA-Z_][a-zA-Z0-9_.-]*[$]?$')
+      - podman_action in ['start', 'stop', 'restart', 'logs', 'inspect', 'remove-unused-images']
+      - podman_action == 'remove-unused-images' or podman_container | default('') is match('^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$')
+      - podman_lines | default(100) | int >= 1
+      - podman_lines | default(100) | int <= 1000
+    fail_msg: "SA-PODINV-04: check owner, container, action and lines (1–1000)."
+
+- name: Run the selected local command as the container owner
+  site_podman_action:
+    owner: "{{ podman_user }}"
+    action: "{{ podman_action }}"
+    container: "{{ podman_container | default('') }}"
+    lines: "{{ podman_lines | default(100) }}"
+  become: true
+  become_user: "{{ podman_user }}"
+  register: _pa_result
+  failed_when: false
+  no_log: true
+
+- name: Report a failed local operation
+  ansible.builtin.assert:
+    that: _pa_result.output is defined
+    fail_msg: "{{ _pa_result.msg | default('SA-PODINV-05: check the owner and container state.') }}"
+
+- name: Show the check mode preview
+  ansible.builtin.debug:
+    msg: "{{ _pa_result.output }}"
+  when: ansible_check_mode
+
+- name: Return output to the portal job
+  ansible.builtin.set_stats:
+    data:
+      podman_result: "{{ _pa_result.output }}"
+    per_host: false
+  no_log: true

@@ -205,7 +205,7 @@ class ActionsFile(unittest.TestCase):
         doc = yaml.safe_load(open(os.path.join(REPO, "roles", "site_portal_stack", "files", "actions.yml")))
         acts, p = spf.check_actions(doc["actions"])
         self.assertEqual(p, [])
-        self.assertEqual(acts["act_triage"]["kinds"], ["fapolicyd", "fapolicyd_deny", "eventlog"])
+        self.assertEqual(acts["act_triage"]["kinds"], ["fapolicyd", "fapolicyd_deny", "eventlog", "container"])
         self.assertEqual((acts["act_triage"]["fixes"], acts["stig_recheck"]["fixes"]), (False, False), "they only read")
         for name, a in acts.items():               # an action that takes a finding takes its reference, and the host is the Limit
             if a["kinds"]:

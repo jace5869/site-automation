@@ -157,7 +157,7 @@ def add_section_link(section, label, url):
 
 # ---- ACT - triage finding (workflow 44) ------------------------------------------------------------------------------
 MARK_BEGIN, MARK_END = "BEGIN_ACT_ANALYSIS", "END_ACT_ANALYSIS"
-KIND_OS = {"fapolicyd": "linux", "fapolicyd_deny": "linux", "eventlog": "windows"}
+KIND_OS = {"container": "linux", "fapolicyd": "linux", "fapolicyd_deny": "linux", "eventlog": "windows"}
 SEV_STATUS = {"critical": "critical", "warning": "warning", "low": "low"}
 
 

@@ -3411,6 +3411,72 @@ job_templates:
       targets: Named hosts and hosts of an optional vCenter cluster.
       produces: Audit line, per-host report and ops_action job artifact.
       supports: Run constraint=Dry run by default. Writes SolarWinds node windows.
+  - name: Podman - fleet inventory
+    playbook: playbooks/podman_inventory.yml
+    credentials: [machine, report_db]
+    optional_credentials: []
+    ask_limit: true
+    ask_variables: true
+    ask_inventory: false
+    ee: all
+    variables_file: ''
+    area: Linux
+    skip_areas: [Reports, Linux]
+    allow_simultaneous: false
+    description:
+      does: Reads containers, storage, stats and bounded events from each Podman owner.
+      targets: Selected Linux inventory hosts over SSH with privilege escalation.
+      produces: Retained report database rows and site_findings for ACT.
+      supports: Run constraint=Read-only on hosts. Writes and expires fleet inventory rows in the report database.
+  - name: Podman - container action
+    playbook: playbooks/podman_container_action.yml
+    credentials: [machine]
+    optional_credentials: []
+    ask_limit: true
+    ask_variables: true
+    ask_inventory: false
+    ee: all
+    variables_file: ''
+    area: Linux
+    ask_job_type: true
+    portal_actions: [podman_action]
+    survey:
+      - question_name: Host
+        variable: target
+        type: text
+        required: true
+      - question_name: Owner
+        variable: podman_user
+        type: text
+        required: true
+      - question_name: Container
+        variable: podman_container
+        type: text
+        required: false
+      - question_name: Action
+        variable: podman_action
+        type: multiplechoice
+        required: true
+        choices:
+          - start
+          - stop
+          - restart
+          - logs
+          - inspect
+          - remove-unused-images
+        default: logs
+      - question_name: Log lines
+        variable: podman_lines
+        type: text
+        required: false
+        default: '100'
+        min: 1
+        max: 4
+    description:
+      does: Starts, stops, restarts or inspects a container, reads logs or removes dangling images for one owner.
+      targets: One named inventory host and local Podman owner.
+      produces: Job status and podman_result for the portal.
+      supports: Run constraint=Check previews. Writes local Podman state. Stop, restart and image cleanup require portal approval.
   - name: VMware - host maintenance mode
     playbook: playbooks/vmware_host_maintenance.yml
     credentials: [vmware]
@@ -4458,6 +4524,16 @@ job_templates:
       supports: 'Run constraint=Reads only (no hosts); writes AAP surveys of the two templates (removes with incident_docs_survey_state:
         absent); Check = dry run'
 workflows:
+  - name: Podman - approved action
+    playbooks:
+      - playbooks/podman_container_action.yml
+    area: Linux
+    description:
+      does: Waits for approval before stopping or restarting a container or removing dangling images.
+      targets: One inventory host and Podman owner.
+      produces: Approval record and container action job.
+      supports: Run constraint=No action until approved. Changes local container state or dangling images.
+    made_by: AAP - set up portal actions
   - name: Auditd tuning, with an approval
     playbooks:
       - playbooks/auditd_tuning.yml

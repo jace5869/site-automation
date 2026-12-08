@@ -83,6 +83,8 @@ OPTIONAL = re.compile(r"optional|\bwith\b|\bonly\b", re.I)
 # The launch prompts a template's own guide gives in its words, not in a SETUP_AAP.md table (Codex): Prompt on launch for
 # Variables (a schedule or a first try gives them), or none for Limit (it runs on the controller)
 LAUNCH_DOCS = {
+    "Podman - fleet inventory": {"ask_variables": True, "allow_simultaneous": False},
+    "Podman - container action": {"ask_variables": True, "ask_job_type": True},
     "Active Directory health report": {"ask_variables": True},        # docs/ACTIVE_DIRECTORY.md, Set it up
     "NetApp ONTAP health report": {"ask_variables": True},            # docs/NETAPP.md, Set it up (one cluster first)
     "ServiceNow - weekly activity report": {"ask_variables": True},   # docs/SERVICENOW_WAR.md, Step 2
@@ -192,6 +194,14 @@ VMWARE_FIX_DOMAIN_QUESTION = {
 
 
 SURVEYS = {
+    "Podman - container action": [
+        {"question_name": label, "variable": key, "type": "text", "required": required}
+        for label, key, required in [("Host", "target", True), ("Owner", "podman_user", True),
+                                     ("Container", "podman_container", False)]]
+    + [{"question_name": "Action", "variable": "podman_action", "type": "multiplechoice", "required": True,
+        "choices": ["start", "stop", "restart", "logs", "inspect", "remove-unused-images"], "default": "logs"},
+       {"question_name": "Log lines", "variable": "podman_lines", "type": "text", "required": False,
+        "default": "100", "min": 1, "max": 4}],
     "SolarWinds - unmanage / re-manage hosts": host_action_survey("sw_node", ("unmanage", "remanage"),
                                                                   ("1h", "4h", "8h", "until_remanage")),
     "VMware - host maintenance mode": host_action_survey("vmware_host_maint", ("enter", "exit")),
@@ -304,7 +314,8 @@ SURVEYS["ServiceNow clone - snapshot DEV"] = [
     dict(_SNCLONE_RUN_ID_SURVEY[0])]
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')
-CREDS = {"STIG Manager - update": ["stigman_api_writer"],
+CREDS = {"Podman - fleet inventory": ["machine", "report_db"], "Podman - container action": ["machine"],
+         "STIG Manager - update": ["stigman_api_writer"],
          # 1.123.0: the expand changes volumes - its own credential kind, never the reports' read-only one by mistake
          "NetApp - expand a volume": ["ontap_write"]}
 

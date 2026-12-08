@@ -1,0 +1,90 @@
+---
+- name: Collect and store one fleet read
+  module_defaults:
+    site_podman_db:
+      host: "{{ lookup('env', 'REPORT_DB_HOST') }}"
+      port: "{{ lookup('env', 'REPORT_DB_PORT') | default(3309, true) }}"
+      database: "{{ lookup('env', 'REPORT_DB_NAME') | default('site_reports', true) }}"
+      user: "{{ lookup('env', 'REPORT_DB_USER') }}"
+      password: "{{ lookup('env', 'REPORT_DB_PASSWORD') }}"
+      tls: "{{ lookup('env', 'REPORT_DB_TLS') | default(false, true) }}"
+      ca_file: "{{ lookup('env', 'REPORT_DB_CA_FILE') }}"
+  block:
+    - name: Read last event times on the controller
+      site_podman_db:
+        cursors: true
+      delegate_to: localhost
+      become: false
+      run_once: true
+      failed_when: false
+      register: _pi_previous
+
+    - name: Look for active Podman owners
+      site_podman_inventory:
+        discover: true
+      become: true
+      ignore_errors: true
+      register: _pi_active
+      failed_when: false
+
+    - name: Read local Podman storage as its owner
+      site_podman_inventory:
+        owner: "{{ item }}"
+        since: "{{ (_pi_previous.reads | default({})).get(inventory_hostname, {}).get(item, '') }}"
+        hours: "{{ podman_inventory_event_hours }}"
+        limit: "{{ podman_inventory_event_limit }}"
+        timeout: "{{ podman_inventory_timeout }}"
+      become: true
+      become_user: "{{ item }}"
+      loop: "{{ (['root'] + podman_inventory_users + (_pi_active.owners | default([]))) | unique }}"
+      when: not _pi_active.unreachable | default(false)
+      ignore_errors: true
+      register: _pi_read
+      failed_when: false
+      no_log: true
+
+    - name: Keep host and owner failures visible
+      ansible.builtin.set_fact:
+        _pi_snapshot: >-
+          {%- set owners = {} -%}
+          {%- if _pi_active.unreachable | default(false) -%}
+          {%- set _ = owners.update({'root': {'errors': ['SA-PODINV-01: host unreachable; check SSH and inventory.']}}) -%}
+          {%- else -%}
+          {%- for result in _pi_read.results | default([]) -%}
+          {%- set _ = owners.update({result.item: result.snapshot | default({'errors': ['SA-PODINV-02: owner not read; check become and runtime directory.']})}) -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {{ owners }}
+
+    - name: Store fleet rows together on the controller
+      site_podman_db:
+        hosts: >-
+          {%- set fleet = {} -%}
+          {%- for host in ansible_play_hosts_all -%}
+          {%- set _ = fleet.update({host: hostvars[host]._pi_snapshot | default({'root': {'errors': ['SA-PODINV-01: host not read.']}})}) -%}
+          {%- endfor -%}
+          {{ fleet }}
+        job: "{{ awx_job_id | default(tower_job_id | default(0)) }}"
+        days: "{{ podman_inventory_keep_days }}"
+        settings: >-
+          {{ {'interval': podman_inventory_interval_minutes | int, 'images': podman_inventory_image_limit_gib | float,
+              'volumes': podman_inventory_volume_limit_gib | float} }}
+      delegate_to: localhost
+      become: false
+      run_once: true
+      register: _pi_store
+      failed_when: false
+      no_log: true
+
+    - name: Report database result
+      ansible.builtin.debug:
+        msg: "{{ _pi_store.msg | default('Inventory read completed.') }}"
+      run_once: true
+
+    - name: Make the container evidence available to ACT by job reference
+      ansible.builtin.set_stats:
+        data:
+          site_findings: "{{ _pi_store.findings }}"
+      when: _pi_store.findings is defined
+      run_once: true
+      no_log: true

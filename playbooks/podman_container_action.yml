@@ -1,0 +1,18 @@
+---
+- import_playbook: site_exclude.yml
+
+- name: Podman - container action
+  hosts: "all{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  gather_facts: false
+  tasks:
+    - name: Require an exact inventory host
+      ansible.builtin.assert:
+        that: target | default('') in ansible_play_hosts_all
+        fail_msg: "SA-PODINV-04: choose one inventory host included in the Limit."
+      run_once: true
+
+    - name: Operate on the selected owner and host
+      ansible.builtin.include_role:
+        name: podman_inventory
+        tasks_from: action.yml
+      when: inventory_hostname == target

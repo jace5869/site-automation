@@ -18,17 +18,17 @@
     portal_request_spec:
       target: {kind: inventory_host}
       report_job: {kind: text, max: 12, pattern: "[0-9]{1,12}"}
-      finding_id: {kind: text, max: 200, pattern: "(fapolicyd|fapolicyd_deny|eventlog):[A-Za-z0-9_.:/@-]{1,180}"}
+      finding_id: {kind: text, max: 200, pattern: "(fapolicyd|fapolicyd_deny|eventlog|container):[A-Za-z0-9_.:/@-]{1,180}"}
 
 - name: Triage | which kind of finding, and is it this template's
   ansible.builtin.set_fact:
     _pt_kind: "{{ finding_id | portal_finding_kind }}"
-    _pt_mine: "{{ {'fapolicyd': 'linux', 'fapolicyd_deny': 'linux', 'eventlog': 'windows'}.get(finding_id | portal_finding_kind, '') == portal_triage_os }}"
+    _pt_mine: "{{ {'container': 'linux', 'fapolicyd': 'linux', 'fapolicyd_deny': 'linux', 'eventlog': 'windows'}.get(finding_id | portal_finding_kind, '') == portal_triage_os }}"
 
 - name: Triage | not this template's finding - the {{ 'Windows' if portal_triage_os == 'linux' else 'Linux' }} template looks at it
   ansible.builtin.debug:
     msg: >-
-      {{ finding_id }} is a{{ 'n event-log' if _pt_kind == 'eventlog' else ' fapolicyd' }} finding: the
+      {{ finding_id }} is a {{ _pt_kind }} finding: the
       {{ 'Windows' if _pt_kind == 'eventlog' else 'Linux' }} template of workflow 44 looks at it. Nothing to do here.
   when: not _pt_mine | bool
 
@@ -38,6 +38,12 @@
 
 # 1.67.0 part C: read back by reference with roles/finding_ref (the report job's site_findings artifact): it is this
 # host's, and one of the kinds this workflow looks at - else the job stops here, having read nothing on the host
+- name: Triage | require the container inventory as the evidence source
+  ansible.builtin.set_fact:
+    finding_ref_report_playbooks: [podman_inventory.yml]
+    finding_ref_report_playbooks_extra: []
+  when: _pt_kind == 'container'
+
 - name: Triage | the finding, from the job that reported it
   ansible.builtin.include_role:
     name: finding_ref
@@ -49,7 +55,7 @@
     ansible_connection: local
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
     finding_ref_host: "{{ inventory_hostname }}"
-    finding_ref_kinds: [fapolicyd, fapolicyd_deny, eventlog]
+    finding_ref_kinds: "{{ ['container'] if _pt_kind == 'container' else ['fapolicyd', 'fapolicyd_deny', 'eventlog'] }}"
 
 - name: Triage | the finding as ACT reads it (the check's own look command, when the report kept one)
   ansible.builtin.set_fact:
@@ -63,6 +69,12 @@
 
 - name: Triage | read more on the host (read only)
   ansible.builtin.include_tasks: "evidence_{{ portal_triage_os }}.yml"
+  when: _pt_kind != 'container'
+
+- name: Triage | use the inventory job's saved container evidence
+  ansible.builtin.set_fact:
+    portal_triage_outputs: "{{ [{'cmd': 'Podman inventory summary', 'rc': 0, 'out': finding.data | to_nice_json}] }}"
+  when: _pt_kind == 'container'
 
 - name: Triage | ACT, the report, the artifact (on the AAP side)
   ansible.builtin.include_tasks:

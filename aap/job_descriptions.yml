@@ -7,6 +7,16 @@
 # are found by name only.
 ---
 templates:
+  "Podman - fleet inventory":
+    does: "Reads containers, storage, stats and bounded events from each Podman owner."
+    targets: "Selected Linux inventory hosts over SSH with privilege escalation."
+    produces: "Retained report database rows and site_findings for ACT."
+    supports: "Run constraint=Read-only on hosts. Writes and expires fleet inventory rows in the report database."
+  "Podman - container action":
+    does: "Starts, stops, restarts or inspects a container, reads logs or removes dangling images for one owner."
+    targets: "One named inventory host and local Podman owner."
+    produces: "Job status and podman_result for the portal."
+    supports: "Run constraint=Check previews. Writes local Podman state. Stop, restart and image cleanup require portal approval."
   "VMware - host maintenance mode":
     does: "Enters or exits ESXi maintenance mode one host at a time."
     targets: "Named hosts and hosts of an optional vCenter cluster."
@@ -1059,6 +1069,12 @@ vendored:
     supports: "Run constraint=No fix (ACT runs nothing there); writes ACT's script on hosts with denials, the report, the Teams card"
 
 workflows:
+  - name: "Podman - approved action"
+    playbooks: [playbooks/podman_container_action.yml]
+    does: "Waits for approval before stopping or restarting a container or removing dangling images."
+    targets: "One inventory host and Podman owner."
+    produces: "Approval record and container action job."
+    supports: "Run constraint=No action until approved. Changes local container state or dangling images."
   - name: "Auditd tuning, with an approval"
     source: "docs/WORKFLOWS_AND_SCHEDULES.md 52. Auditd tuning, with an approval"
     playbooks: [playbooks/auditd_tuning.yml, playbooks/workflow_gate.yml, playbooks/auditd_tuning.yml]

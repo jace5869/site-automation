@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Local fake Podman CLI used by the fleet playbook and module tests."""
+import json
+import os
+import sys
+
+args = sys.argv[1:]
+assert args.pop(0) == "--remote=false"
+owner = os.environ.get("TEST_OWNER", "ansible")
+cid = "f" * 64 if owner == "root" else "a" * 64
+name = "web-" + owner
+args = [x for x in args if x not in ("--format", "json")]
+if args == ["ps", "-a"]:
+    rows = [{"Id": cid}]
+elif args == ["container", "inspect", cid]:
+    rows = [{"Id": cid, "Name": name, "ImageName": "app:latest", "Config": {"Env": ["TOKEN=sentinel-secret"],
+             "Cmd": ["serve"], "Labels": {}}, "State": {"Status": "running", "Health": {"Status": "unhealthy",
+             "Log": [{"Output": "check failed sentinel-secret"}]}}}]
+elif args == ["stats", "--no-stream"]:
+    rows = [{"name": name, "cpu_percent": "3.4%", "mem_usage": "1GiB / 4GiB"}]
+elif args == ["system", "df"]:
+    rows = [{"Type": "Images", "RawSize": 100}, {"Type": "Local Volumes", "RawSize": 50}]
+elif args == ["images"]:
+    rows = [{"id": cid, "names": ["app:latest"], "size": 20}]
+elif args == ["volume", "ls"]:
+    rows = [{"Name": "data", "Driver": "local"}]
+elif args[0] == "events":
+    for action in ("create", "start"):
+        print(json.dumps({"Type": "container", "ID": cid, "Status": action, "Time": "2026-01-01T10:00:00Z"}))
+    sys.exit(0)
+elif args == ["logs", "--tail", "3", cid]:
+    print("ready\nchecking\ncheck failed sentinel-secret")
+    sys.exit(0)
+elif args == ["logs", "--tail", "100", cid]:
+    print("sample log line")
+    sys.exit(0)
+else:
+    sys.exit("Unexpected fake Podman command")
+print(json.dumps(rows))

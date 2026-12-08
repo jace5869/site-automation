@@ -1657,7 +1657,7 @@ class Aap(object):
         lines = described(r.get("description"))          # 1.79.11: "** Does: ..." - the card says what it does
         desc = lines.get("Does") or " ".join(str(r.get("description") or "").split())
         action = {
-            "name": name, "title": title, "description": "", "summary": desc[:rules.SUMMARY_MAX], "area": area, "area_from": area_from,
+            "name": name, "playbook": r.get("playbook"), "title": title, "description": "", "summary": desc[:rules.SUMMARY_MAX], "area": area, "area_from": area_from,
             "described": lines, "icon_override": icon_label(labels, cfg.label_icon),
             "kinds": [], "button": "", "when": {}, "fixes": True, "aap": {"type": typ, "name": tname}, "vars": vars_,
             "limit_from": rules.LIMIT_VAR if limit else "", "limit_inv": limit_inv, "limit_invs": limit_invs, "limit_inv_steps": limit_inv_steps,
@@ -3475,6 +3475,11 @@ def _template_allowed(cfg, cn, action, permission="run", key=None, entry=None):
     row, error = entry if entry is not None else access_entry(cfg, action, key)
     if not cn:
         return False
+    if permission == "run" and (action.get("name") in ("podman_action", "podman_approved") or
+                                action.get("playbook") == "playbooks/podman_container_action.yml" or
+                                (action.get("aap") or {}).get("name") in ("Podman - container action", "Podman - approved action")):
+        if not cfg.admin_allowed(cn):
+            return False
     if permission == "approve":
         default = cfg.has_approver(cn) or template_grant_allows(cfg, cn, action, "approve", key)
         field = "approve_groups"
@@ -3959,6 +3964,13 @@ class Portal(object):
         if not a:
             self.log.add({"event": "refused", "user": cn, "ip": ip, "action": str(name)[:64], "why": "not a listed action"})
             return 404, {"error": "There is no action %s here." % str(name)[:64]}
+        if (isinstance(sent, dict) and str(sent.get("finding_id", "")).startswith("container:")
+                and not self.cfg.admin_allowed(cn)):
+            return 403, {"error": "A portal administrator must launch container triage."}
+        if ((name == "podman_action" or a.get("playbook") == "playbooks/podman_container_action.yml" or
+             a["aap"] == {"type": "job", "name": "Podman - container action"}) and
+                (not isinstance(sent, dict) or sent.get("podman_action") not in ("logs", "inspect", "start"))):
+            return 403, {"error": "Select Podman - approved action for this operation."}
         if a["aap"] == {"type": "job", "name": self.cfg.placement_template}:
             reason = "Change the placement from its waiting workflow approval."
             self.log.add({"event": "placement_refused", "user": cn, "ip": ip, "action": name, "why": reason})
@@ -5484,7 +5496,7 @@ def _ops_nav(cfg, page):
     has_nmap = bool(getattr(cfg, "netmap", False) and not getattr(cfg, "netmap_why", ""))
     network_cue = "" if getattr(cfg, "wall_network_views", False) else NETWORK_COMING_LATER
     show_nmap_disabled = bool(network_cue and (getattr(cfg, "netmap", False) or show_smap or getattr(cfg, "wall", False)))
-    cur_any = page in ("ops", "ad", "sitemap", "netmap", "snapmirror")
+    cur_any = page in ("containers", "ops", "ad", "sitemap", "netmap", "snapmirror")
     items = []
     default_href = ""
     if show_vinetapp:
@@ -5494,6 +5506,8 @@ def _ops_nav(cfg, page):
         if snapmirror_page is not None:        # 1.157.0: the SnapMirror relationships page (same sources, read-only)
             items.append('<a href="%sops/snapmirror" role="menuitem" data-ops-view="snapmirror"%s>SnapMirror</a>'
                          % (cfg.path, ' aria-current="page"' if page == "snapmirror" else ""))
+    items.append('<a href="%scontainers" role="menuitem"%s>Containers</a>'
+                 % (cfg.path, ' aria-current="page"' if page == "containers" else ""))
     if show_ad:
         default_href = default_href or "ad"
         items.append('<a href="%sad" role="menuitem" data-ops-view="ad"%s>Active Directory</a>'
@@ -5508,9 +5522,7 @@ def _ops_nav(cfg, page):
         default_href = default_href or "netmap"
         items.append('<a href="%snetmap" role="menuitem" data-ops-view="netmap"%s>Network map</a>'
                      % (cfg.path, ' aria-current="page"' if page == "netmap" else ""))
-    if not items:
-        return ""
-    default_href = default_href or "ops"
+    default_href = default_href or "containers"
     trig = '<a href="%s%s"%s>Operations</a>' % (cfg.path, default_href, ' data-parent-cur="1"' if cur_any else "")
     btn = '<button type="button" class="nav-dd-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Operations views">&#9662;</button>'
     return '<div class="nav-dd%s" data-nav-dd="ops">%s%s<div class="nav-dd-menu" role="menu" hidden>%s</div></div>' % (
@@ -8256,7 +8268,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
 
 # ---- Shared live collector assets (ANCC wall views retired in 1.153.0; collectors stay for VI & NetApp, Site map, AD) -----
 WALL_STATIC = ("wall-land.js", "wall-share.js", "wall-cards.js")
-OPS_STATIC = ("ops-common.css", "vi-netapp.js", "vi-netapp.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css")   # 1.157.0: + ops-kit + SnapMirror page
+OPS_STATIC = ("containers.css", "containers.js", "ops-common.css", "vi-netapp.js", "vi-netapp.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css")   # 1.157.0: + ops-kit + SnapMirror page
 FLEET_STATIC = ()
 HEALTH_STATIC = ()
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
@@ -8893,6 +8905,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                 return True
             if path in ("/access", "/my-access", "/api/access") and getattr(cfg, "my_access", False):
                 return True                              # 1.138.0: any authenticated user may inspect their own access (read-only)
+            if path in ("/containers", "/api/containers"):
+                return cfg.admin_allowed(cn)
             if path in ("/admin", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback") or path.startswith("/api/admin/"):
                 return cfg.admin_allowed(cn)
             if not cfg.template_member(cn):
@@ -9316,6 +9330,31 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     return self._send(404, message_page(cfg, "Operations off", "The Operations tab is off here (portal_operations: false).", cn), "text/html; charset=utf-8")
                 dst = "ops" if (wall or nal) else "ad" if adl else "sitemap" if getattr(cfg, "site_map", False) else "netmap" if live else "ops"
                 return self._send(302, b"", "text/plain", [("Location", cfg.path + dst + (("?" + u.query) if u.query else ""))])
+            if path in ("/containers", "/api/containers"):
+                import containers_page
+                if not getattr(cfg, "operations", True):
+                    return self._send(404, {"error": "Operations is disabled."})
+                if path == "/containers":
+                    body, head = containers_page.page(cfg.path, statics)
+                    return self._send(200, shell(cfg, "Containers", body, cn, token=portal.token(cn),
+                                                 page="containers", head=head), "text/html; charset=utf-8")
+                try:
+                    query = urllib.parse.parse_qs(u.query)
+                    if "events" in query:
+                        if not cfg.report_db:
+                            return self._send(503, {"error": "Attach the report database reader."})
+                        return self._send(*containers_page.events(AdDb(cfg).connect, query.get("host", [""])[0],
+                                                                  query.get("owner", [""])[0], query["events"][0]))
+                    doc = containers_page.read(AdDb(cfg).connect) if cfg.report_db else {"hosts": [], "message": "Attach the report database reader."}
+                except Exception as exc:
+                    if netapp_live.missing_table(exc):
+                        doc = {"hosts": [], "message": "Run Podman - fleet inventory to populate the database."}
+                    else:
+                        return self._send(503, {"error": "SA-PODINV-03: check the report database reader credential."})
+                doc["allowed"] = [name for name in ("podman_action", "podman_approved", "act_triage")
+                                  if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]
+                doc["templates"] = {name: portal.actions[name]["aap"]["name"] for name in doc["allowed"]}
+                return self._send(200, doc, cache="no-store")
             if path in ("/ops/snapmirror", "/api/ops/snapmirror", "/api/ops/snapmirror/days",
                         "/api/ops/snapmirror/runs", "/api/ops/snapmirror/run"):
                 is_api = path.startswith("/api/")

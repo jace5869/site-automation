@@ -1,0 +1,173 @@
+"""Owner-local Podman reads. Project inspect output before crossing the SSH boundary."""
+from collections import deque
+import json
+import os
+import re
+import selectors
+import subprocess
+import time
+
+
+def records(output):
+    if not output.strip():
+        return []
+    try:
+        values = json.loads(output)
+    except ValueError:
+        values = [json.loads(line) for line in output.splitlines() if line.strip()]
+    if values is None:
+        return []
+    rows = values if isinstance(values, list) else [values]
+    if not all(isinstance(row, dict) for row in rows):
+        raise ValueError("expected Podman JSON objects")
+    return rows
+
+
+_SECRET_NAME = r"(?:password|passwd|secret|token|credential|api[_-]?key|private[_-]?key|access[_-]?key)"
+_SECRET_FIELD = re.compile(r"(?i)(\b[\w.-]*" + _SECRET_NAME + r"""[\w.-]*\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s;,]+)""")
+
+
+_AUTH_HEADER = re.compile(r"(?i)(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]+")
+
+
+def summary(raw, preview=None):
+    cfg = raw.get("Config") or {}
+    state = raw.get("State") or {}
+    health = state.get("Health") or state.get("Healthcheck") or {}
+    logs = health.get("Log") or []
+    labels = cfg.get("Labels") or {}
+    env = [item.partition("=") for item in cfg.get("Env") or []]
+    # Commands and health output sometimes repeat an environment value.
+    secrets = sorted({v for name, _, v in env if v and re.search(_SECRET_NAME, name, re.I)}, key=len, reverse=True)
+
+    all_values = sorted({v for _, _, v in env if v}, key=len, reverse=True)
+
+    def scrub(value, sensitive=secrets):
+        if isinstance(value, str):
+            value = _AUTH_HEADER.sub(r"\1[redacted]", value)
+            value = _SECRET_FIELD.sub(r"\1[redacted]", value)
+            for secret in sensitive:
+                value = value.replace(secret, "[redacted]")
+        elif isinstance(value, list):
+            return [scrub(x, sensitive) for x in value]
+        elif isinstance(value, dict):
+            return {scrub(k, sensitive): scrub(v, sensitive) for k, v in value.items()}
+        return value
+
+    out = scrub(dict(name=str(raw.get("Name", "")).lstrip("/"), image=raw.get("ImageName"),
+                     digest=raw.get("ImageDigest") or raw.get("Image"), state=state.get("Status"),
+                     health=health.get("Status"),
+                     started=state.get("StartedAt"), restarts=raw.get("RestartCount"),
+                     ports=(raw.get("NetworkSettings") or {}).get("Ports"), command=([raw["Path"]] + (raw.get("Args") or []) if raw.get("Path") else cfg.get("Cmd")),
+                     mounts=[{k: x.get(k) for k in ("Type", "Source", "Destination", "RW")}
+                             for x in raw.get("Mounts") or []], labels=labels,
+                     unit=labels.get("PODMAN_SYSTEMD_UNIT") or labels.get("io.containers.systemd.unit")), all_values)
+    output = None if health.get("Log") is None else ""
+    if logs:
+        output = logs[-1].get("Output")
+    out["last_health"] = scrub(output).strip()[:300] if isinstance(output, str) else None
+    if preview is not None:
+        out["log_preview"] = [scrub(line)[:500] for line in preview.splitlines()[-3:]]
+    out.update(id=raw.get("Id") or raw.get("ID"), env_names=[key for key, _, _ in env])
+    return out
+
+
+def runtime(owner):
+    # Inventory connection variables can override become_user. Refuse the wrong storage.
+    actual = subprocess.check_output(["id", "-un"]).decode().strip()
+    if actual != owner:
+        raise OSError("effective owner differs from requested owner")
+    if os.geteuid():
+        path = "/run/user/%d" % os.geteuid()
+        if not os.path.isdir(path):
+            raise OSError("owner runtime directory missing")
+        os.environ["XDG_RUNTIME_DIR"] = path
+
+
+def call(args, timeout):
+    return subprocess.run(["podman", "--remote=false"] + args, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT if args[0] == "logs" else subprocess.PIPE, timeout=timeout, check=True).stdout.decode("utf-8", "replace")
+
+
+def event_records(args, timeout, limit):
+    """Podman emits JSON lines. Bound time, line size and the number kept in memory."""
+    latest = deque(maxlen=limit + 1)
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(["podman", "--remote=false"] + args, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc, selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        tail = b""
+        try:
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0 or not selector.select(left):
+                    raise subprocess.TimeoutExpired("podman events", timeout)
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                lines = (tail + chunk).split(b"\n")
+                tail = lines.pop()
+                if len(tail) > 1024 * 1024:
+                    raise ValueError("oversized event")
+                for line in lines:
+                    if line.strip():
+                        latest.append(json.loads(line))
+                if not chunk:
+                    if tail.strip():
+                        latest.append(json.loads(tail))
+                    break
+            if proc.wait(timeout=max(0, deadline - time.monotonic())):
+                raise subprocess.CalledProcessError(proc.returncode, "podman events")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    return list(latest)
+
+
+def collect(since, until, limit, timeout, run=call, read_events=event_records):
+    errors = []
+
+    def read(label, args):
+        try:
+            return records(run(args + ["--format", "json"], timeout))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            errors.append("SA-PODINV-02 %s (%s)" % (label, type(exc).__name__))
+            return []
+
+    ps = read("ps", ["ps", "-a"])
+    ids = [r.get("Id") or r.get("ID") or r.get("id") for r in ps]
+    containers = []
+    for i in range(0, len(ids), 64):
+        batch = [x for x in ids[i:i+64] if isinstance(x, str) and re.fullmatch("[0-9a-f]{12,64}", x)]
+        if batch:
+            for raw in read("inspect", ["container", "inspect"] + batch):
+                cid = raw.get("Id") or raw.get("ID")
+                preview = None
+                if cid in batch:
+                    try:
+                        preview = run(["logs", "--tail", "3", cid], timeout)
+                    except (OSError, subprocess.SubprocessError):
+                        pass  # The preview is optional, including for unsupported log drivers.
+                containers.append(summary(raw, preview))
+    if len(containers) != len(ps):
+        errors.append("SA-PODINV-02: some listed containers could not be inspected")
+    stats = read("stats", ["stats", "--no-stream"])
+    stats_by_name = {s.get("Name") or s.get("name"): s for s in stats}
+    for row in containers:
+        s = stats_by_name.get(row["name"], {})
+        row.update(cpu=s.get("CPU") or s.get("CPUPerc") or s.get("cpu_percent") or s.get("CPUPercent"),
+                   memory=s.get("MemUsage") or s.get("mem_usage"))
+    df = [{k.lower(): v for k, v in r.items()} for r in read("system df", ["system", "df"])]
+    images = [dict(id=r.get("Id") or r.get("ID") or r.get("id"), names=r.get("Names") or r.get("names") or r.get("RepoTags"), size=r.get("size", r.get("Size")))
+              for r in read("images", ["images"])]
+    volumes = [dict(name=r.get("Name"), driver=r.get("Driver"), mount=r.get("Mountpoint"))
+               for r in read("volumes", ["volume", "ls"])]
+    try:
+        events = read_events(["events", "--since", since, "--until", until, "--format", "json"], timeout, limit)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        events = []
+        errors.append("SA-PODINV-02 events (%s)" % type(exc).__name__)
+    if len(events) > limit:
+        errors.append("Event limit reached")
+    return dict(containers=containers, images=images, volumes=volumes, errors=errors,
+                disk=[{k: r.get(k.lower()) for k in ("Type", "Size", "RawSize")} for r in df],
+                events=[{k: r.get(k, r.get(k.lower())) for k in ("ID", "Name", "Status", "Type", "Time", "HealthStatus", "ContainerExitCode")}
+                        for r in events[-limit:]], event_until=until if not any("02 events" in e for e in errors) else "")
