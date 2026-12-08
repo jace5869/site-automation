@@ -9,17 +9,18 @@ from reportlab.graphics.shapes import Drawing, Line, Polygon, Rect, String
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import letter
+from reportlab.lib.rl_accel import sameFrag
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Flowable, Frame, KeepTogether,
-                                NextPageTemplate, PageBreak, PageTemplate, Paragraph,
-                                Preformatted, Spacer, Table, TableStyle)
+                                NextPageTemplate, PageBreak, PageTemplate, Paragraph as ReportParagraph,
+                                Preformatted, Spacer, Table as ReportTable, TableStyle)
 from reportlab.platypus.tableofcontents import TableOfContents
 
 VERSION = "0.6.28"
-SA_VERSION = "1.159.4"
+SA_VERSION = "1.160.0"
 # the month the PDF is built (SA_PDF_DATE="November 2026" to set it); it was fixed to October 2026 until 1.50.0
 DATE = __import__("os").environ.get("SA_PDF_DATE") or __import__("datetime").date.today().strftime("%B %Y")
 
@@ -37,9 +38,9 @@ pdfmetrics.registerFontFamily("Sans", normal="Sans", bold="Sans-Bold", italic="S
 pdfmetrics.registerFontFamily("Mono", normal="Mono", bold="Mono-Bold", italic="Mono", boldItalic="Mono-Bold")
 
 # ---------------------------------------------------------------------------- palette
-NAVY = colors.HexColor("#1B3A5C")
-TEAL = colors.HexColor("#0E7C86")
-TEAL_L = colors.HexColor("#E3F2F3")
+NAVY = colors.HexColor("#20212C")
+TEAL = colors.HexColor("#6246A8")
+TEAL_L = colors.HexColor("#F2EFF8")
 AMBER = colors.HexColor("#A86A0B")
 AMBER_L = colors.HexColor("#FDF3E1")
 RED = colors.HexColor("#A93226")
@@ -51,7 +52,7 @@ MUTED = colors.HexColor("#5B6770")
 LINE = colors.HexColor("#D3DAE1")
 PANEL = colors.HexColor("#F4F6F8")
 CODEBG = colors.HexColor("#F6F8FA")
-CODEINK = colors.HexColor("#8A2B1F")
+CODEINK = colors.HexColor("#513B83")
 
 PAGE_W, PAGE_H = letter
 MARGIN = 0.75 * inch
@@ -59,8 +60,24 @@ CONTENT_W = PAGE_W - 2 * MARGIN
 
 # ---------------------------------------------------------------------------- styles
 def style(name, **kw):
-    base = dict(fontName="Sans", fontSize=10, leading=14.2, textColor=INK, spaceAfter=6)
+    base = dict(fontName="Sans", splitLongWords=0, uriWasteReduce=0, fontSize=10.5, leading=15, textColor=INK, spaceAfter=6)
     base.update(kw)
+    if name in ("b", "p", "ask", "bluf"):
+        # The landscape briefs put three columns across a letter page.
+        faces = (("Brief", ""), ("Brief-Bold", "Bold"),
+                 ("Brief-Italic", "Italic"), ("Brief-BoldItalic", "BoldItalic"))
+        files = [(face, FD + "NotoSans-Condensed" + suffix + ".ttf") for face, suffix in faces]
+        if all(os.path.isfile(path) for _, path in files):
+            if "Brief" not in pdfmetrics.getRegisteredFontNames():
+                for face, path in files:
+                    pdfmetrics.registerFont(TTFont(face, path))
+                pdfmetrics.registerFontFamily("Brief", normal="Brief", bold="Brief-Bold",
+                                             italic="Brief-Italic", boldItalic="Brief-BoldItalic")
+            base.update(fontName="Brief")
+        else:
+            # Custom font directories can contain only the original seven faces.
+            base.update(horizontalScale=0.8)
+        base.update(fontSize=10.5, leading=12.8)
     return ParagraphStyle(name, **base)
 
 
@@ -79,15 +96,98 @@ ST = {
     "bullet": style("bullet", leftIndent=14, bulletIndent=3, spaceAfter=3),
     "cell": style("cell", fontSize=8.8, leading=11.8, spaceAfter=0),
     "cellb": style("cellb", fontName="Sans-Bold", fontSize=8.8, leading=11.8, spaceAfter=0),
-    "head": style("head", fontName="Sans-Bold", fontSize=8.8, leading=11.8, textColor=colors.white,
+    "head": style("head", fontName="Sans-Bold", fontSize=8.8, leading=11.8, textColor=INK,
                   spaceAfter=0),
     "code": style("code", fontName="Mono", fontSize=7.9, leading=10.4, textColor=INK, spaceAfter=0),
-    "callout": style("callout", fontSize=9.6, leading=13.6, spaceAfter=0),
+    "callout": style("callout", fontSize=10.5, leading=14.6, spaceAfter=0),
     "caption": style("caption", fontName="Sans-Italic", fontSize=8.4, leading=11, textColor=MUTED,
                      alignment=TA_CENTER, spaceBefore=2, spaceAfter=10),
     "toc1": style("toc1", fontSize=10.5, leading=17),
     "toc2": style("toc2", fontSize=9.4, leading=13.5, leftIndent=16, textColor=MUTED),
 }
+
+
+def break_opportunities(token):
+    """Mark permissible breaks without changing any visible character."""
+    return re.sub(r"(?<=[_./-])(?=\S)", "\u200b", token)
+
+
+def _fit_fragment(frag, width):
+    """Keep normal runs intact. Only measure break positions when a word cannot fit."""
+    start = 0
+    for match in re.finditer(r"\S+", frag.text):
+        word = match.group()
+        def measure(text):
+            return pdfmetrics.stringWidth(text, frag.fontName, frag.fontSize)
+
+        if measure(word) <= width:
+            continue
+        if start < match.start():
+            yield frag.clone(text=frag.text[start:match.start()])
+        line = ""
+        for part in break_opportunities(word).split("\u200b"):
+            if line and measure(line + part) > width:
+                yield frag.clone(text=line, fontSize=min(1, width / measure(line)) * frag.fontSize)
+                yield frag.clone(text="", lineBreak=True)
+                line = ""
+            line += part
+        # A literal with no legal breakpoint (e.g. a digest) must still fit its cell.
+        yield frag.clone(text=line, fontSize=min(1, width / measure(line)) * frag.fontSize)
+        start = match.end()
+    if not start:
+        yield frag
+    elif start < len(frag.text):
+        yield frag.clone(text=frag.text[start:])
+
+
+class Paragraph(ReportParagraph):
+    """Resolve discretionary breaks against the actual frame or table column width."""
+
+    def wrap(self, availWidth, availHeight):
+        scale = getattr(self.style, "horizontalScale", 1)
+        width, height = super().wrap(availWidth / scale, availHeight)
+        return width * scale, height
+
+    def draw(self):
+        scale = getattr(self.style, "horizontalScale", 1)
+        if scale == 1:
+            return super().draw()
+        self.canv.saveState()
+        self.canv.scale(scale, 1)
+        super().draw()
+        self.canv.restoreState()
+
+    def breakLines(self, width):
+        # Platypus may rewrap the same paragraph at different widths or on a later TOC pass.
+        # Continuations supplied by split() already contain measured fragments.
+        if self.frags and hasattr(self.frags[0], "text") and not hasattr(self, "_source_frags"):
+            # Entity references inside a URL arrive in separate parser fragments.
+            # Rejoin identical styles before measuring the complete visible token.
+            self._source_frags = []
+            for frag in self.frags:
+                previous = self._source_frags[-1] if self._source_frags else None
+                if previous and previous.text and frag.text and sameFrag(previous, frag):
+                    previous.text += frag.text
+                else:
+                    self._source_frags.append(frag.clone())
+        if hasattr(self, "_source_frags"):
+            available = min(width) if isinstance(width, (list, tuple)) else width
+            if available > 0:
+                self.frags = [piece for frag in self._source_frags for piece in _fit_fragment(frag, available)]
+        return super().breakLines(width)
+
+
+class Table(ReportTable):
+    """Share header contrast with the guide-specific tables that use repeatRows."""
+    def _addCommand(self, cmd):
+        if self.repeatRows and cmd[:3] == ("BACKGROUND", (0, 0), (-1, 0)):
+            cmd = (*cmd[:3], PANEL)
+            for cell in self._cellvalues[0]:
+                if isinstance(cell, ReportParagraph):
+                    for frag in cell.frags:
+                        if getattr(frag, "textColor", None) == colors.white:
+                            frag.textColor = INK
+        super()._addCommand(cmd)
 
 
 def md(text, mono_size=None):
@@ -105,7 +205,7 @@ def md(text, mono_size=None):
     size = mono_size or 8.9
 
     def restore(m):
-        return '<font name="Mono" size="%s" color="#8A2B1F">%s</font>' % (size, escape(spans[int(m.group(1))]))
+        return '<font name="Mono" size="%s" color="#513B83">%s</font>' % (size, escape(spans[int(m.group(1))]))
 
     text = re.sub(r"\x00(\d+)\x00", restore, text)
     # Noto Sans has no arrow glyph (it would render blank): show menu paths as breadcrumbs.
@@ -177,7 +277,7 @@ def table(header, rows, widths, zebra=True, bold_first=False):
                      for i, c in enumerate(r)])
     t = Table(data, colWidths=w, repeatRows=1)
     cmds = [
-        ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+        ("BACKGROUND", (0, 0), (-1, 0), PANEL),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LINEBELOW", (0, 0), (-1, -1), 0.4, LINE),
         ("BOX", (0, 0), (-1, -1), 0.5, LINE),
@@ -236,6 +336,8 @@ def figure(drawing, caption):
 class GuideDoc(BaseDocTemplate):
     """Letter-size document: a cover page template and a content page template with a header
     line, footer and page numbers. Headings (h1/h2) feed the outline and the TOC."""
+    version_text = "ACT %s" % VERSION
+    cover_note = ""
     cover_title = "ACT Automated Triage"
     cover_lines = ("Health checks, AI diagnosis and approved fixes", "with Ansible Automation Platform")
     cover_meta = "Overview, setup guide and examples"
@@ -247,52 +349,68 @@ class GuideDoc(BaseDocTemplate):
                          topMargin=0.85 * inch, bottomMargin=0.8 * inch,
                          title=self.pdf_title,
                          author="ACT", subject="ACT %s with Ansible Automation Platform" % VERSION)
+        # Mixed-font paragraphs can draw spaces wider than their line-break measurement.
+        # Keep the standard six-point frame inset on the right.
         frame = Frame(MARGIN, 0.8 * inch, CONTENT_W, PAGE_H - 1.65 * inch, id="f", leftPadding=0,
-                      rightPadding=0, topPadding=0, bottomPadding=0)
+                      rightPadding=6, topPadding=0, bottomPadding=0)
         cover_frame = Frame(MARGIN, 0.8 * inch, CONTENT_W, PAGE_H - 1.6 * inch, id="c", leftPadding=0,
                             rightPadding=0)
-        self.addPageTemplates([PageTemplate("cover", [cover_frame], onPage=self.cover_bg),
-                               PageTemplate("content", [frame], onPage=self.chrome)])
+        self.addPageTemplates([PageTemplate("cover", [cover_frame], onPage=GuideDoc.cover_bg),
+                               PageTemplate("content", [frame], onPage=GuideDoc.chrome)])
         self._h1_count = 0
+
+    def _allSatisfied(self):
+        # The TOC already needs multiple passes. Reuse its stable pagination.
+        previous = getattr(self, "page_total", 0)
+        self.page_total = self.page
+        return super()._allSatisfied() and previous == self.page_total
 
     @staticmethod
     def cover_bg(c, doc):
-        self = doc
         c.saveState()
-        c.setFillColor(NAVY)
-        c.rect(0, PAGE_H - 4.1 * inch, PAGE_W, 4.1 * inch, stroke=0, fill=1)
+        x = MARGIN
+        if getattr(doc, "logo", None):
+            x += doc.logo(c, MARGIN, PAGE_H - 90, 34) + 12
         c.setFillColor(TEAL)
-        c.rect(0, PAGE_H - 4.1 * inch - 6, PAGE_W, 6, stroke=0, fill=1)
-        c.setFillColor(colors.white)
-        c.setFont("Sans-Bold", 30)
-        c.drawString(MARGIN, PAGE_H - 1.75 * inch, self.cover_title)
-        c.setFont("Sans", 14)
-        for i, line in enumerate(self.cover_lines):
-            c.drawString(MARGIN, PAGE_H - (2.2 + 0.27 * i) * inch, line)
-        c.setFont("Sans", 10)
-        c.setFillColor(colors.HexColor("#BFD3E6"))
-        c.drawString(MARGIN, PAGE_H - 3.2 * inch,
-                     "%s   |   ACT %s   |   %s" % (self.cover_meta, VERSION, DATE))
+        c.setFont("Sans-Bold", 9)
+        c.drawString(x, PAGE_H - 70, getattr(doc, "eyebrow", "SITE AUTOMATION"))
+        y = PAGE_H - 86
+        for text, name, size, leading in ((doc.cover_title, "Sans-Bold", 29, 34),
+                                           (" ".join(doc.cover_lines), "Sans", 13, 19)):
+            para = Paragraph(escape(text), style("cover", fontName=name, fontSize=size, leading=leading))
+            _, height = para.wrap(PAGE_W - MARGIN - x, PAGE_H)
+            y -= height
+            para.drawOn(c, x, y)
+            y -= 10
+        c.setStrokeColor(LINE)
+        c.line(MARGIN, 55, PAGE_W - MARGIN, 55)
+        c.setFont("Sans", 9)
         c.setFillColor(MUTED)
-        c.setFont("Sans", 8)
-        c.drawString(MARGIN, 0.55 * inch, "ACT-Linux and ACT-Windows %s. Example outputs in this guide are "
-                                          "illustrative; host names are placeholders." % VERSION)
+        c.drawString(MARGIN, 39, doc.version_text + "   ·   Issued " + DATE)
+        if doc.cover_note:
+            size = 7.5 * min(1, CONTENT_W / pdfmetrics.stringWidth(doc.cover_note, "Sans", 7.5))
+            c.setFont("Sans", size)
+            c.drawString(MARGIN, 24, doc.cover_note)
         c.restoreState()
 
     @staticmethod
     def chrome(c, doc):
-        self = doc
         c.saveState()
-        c.setStrokeColor(LINE)
-        c.setLineWidth(0.6)
-        c.line(MARGIN, PAGE_H - 0.6 * inch, PAGE_W - MARGIN, PAGE_H - 0.6 * inch)
-        c.setFont("Sans", 7.8)
+        y = PAGE_H - 38
+        x = MARGIN
+        if getattr(doc, "logo", None):
+            x += doc.logo(c, x, y - 4, 17) + 7
         c.setFillColor(MUTED)
-        c.drawString(MARGIN, PAGE_H - 0.52 * inch, self.header_title)
-        c.drawRightString(PAGE_W - MARGIN, PAGE_H - 0.52 * inch, "ACT %s" % VERSION)
-        c.line(MARGIN, 0.6 * inch, PAGE_W - MARGIN, 0.6 * inch)
-        c.drawRightString(PAGE_W - MARGIN, 0.44 * inch, "Page %d" % doc.page)
-        c.drawString(MARGIN, 0.44 * inch, DATE)
+        c.setFont("Sans", 8)
+        title = re.sub(r"^Site Automation\s*-\s*", "", doc.header_title)
+        c.drawString(x, y, "Site Automation   ·   " + title)
+        c.setStrokeColor(LINE)
+        c.setLineWidth(0.55)
+        for rule in (y - 7, 42):
+            c.line(MARGIN, rule, PAGE_W - MARGIN, rule)
+        c.drawString(MARGIN, 30, doc.cover_title + "   ·   " + doc.version_text)
+        c.setFillColor(TEAL)
+        c.drawRightString(PAGE_W - MARGIN, 30, "%d / %d" % (doc.page, getattr(doc, "page_total", doc.page)))
         c.restoreState()
 
     def afterFlowable(self, flowable):

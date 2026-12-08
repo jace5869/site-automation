@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.160.0 — 2026-12-08
+
+- The portal’s **Docs** page lets signed-in users browse and search the offline documentation, jump to sections and download matching PDFs. The guides use the Atlas print layout.
+- The SnapMirror history message now describes the refresh job’s configured schedule.
+- **To set up:** Site portal - deploy.
+
 ## 1.159.5 — 2026-12-07
 
 - **Operations → SnapMirror** can show a saved run. Select a day or step between runs to inspect its relationships, map, capacity and lag at the time of collection. A shared `?at=` link opens the same run. **Back to now** resumes live refresh.

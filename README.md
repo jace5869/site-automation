@@ -145,7 +145,7 @@ ready-made workflows and schedules in [docs/WORKFLOWS_AND_SCHEDULES.md](docs/WOR
 | **VM outage watch** | `playbooks/vm_outage_watch.yml` | Watches hosts, datastores, HA and hung VMs every 5–15 minutes; reports and tickets only on problems, with optional outage timeline review ([docs/VM_OUTAGE_WATCH.md](docs/VM_OUTAGE_WATCH.md)) |
 | **VM - ask a question** | `playbooks/vm_ask.yml` | Plain-English read-only vCenter queries checked against a whitelist; refuses any change request ([docs/VM_ASK.md](docs/VM_ASK.md)) |
 | **VMware ask** (the web page) | `playbooks/vmware_ask_deploy.yml` | Self-service `/ask/` web page behind STIG Manager's nginx (card login, read-only vCenter cache, audit log) ([docs/VMWARE_ASK.md](docs/VMWARE_ASK.md)) |
-| **Site portal** (the web page) | `playbooks/site_portal_deploy.yml` | Web portal at `/portal/` with reports, approved AAP actions, live job view, ANCC wall with the Ops board service-by-area matrix, VI & NetApp Operations, and other infrastructure views ([docs/SITE_PORTAL.md](docs/SITE_PORTAL.md)) |
+| **Site portal** (the web page) | `playbooks/site_portal_deploy.yml` | Web portal at `/portal/` with searchable offline Docs and PDF guides, reports, approved AAP actions, live job view, ANCC wall with the Ops board service-by-area matrix, VI & NetApp Operations, and other infrastructure views ([docs/SITE_PORTAL.md](docs/SITE_PORTAL.md)) |
 | **VMware pick lists** | `playbooks/vm_pick_refresh.yml`, `vm_snapshot_delete_picked.yml`, `vm_reboot_picked.yml` | Refreshed survey lists for snapshot deletes, VM restarts, and VMware certificate request and directory install targets ([docs/VMWARE.md](docs/VMWARE.md), "Pick lists") |
 
 ### Horizon 8 (VDI)

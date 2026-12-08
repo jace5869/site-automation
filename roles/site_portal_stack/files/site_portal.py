@@ -30,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import datetime
 import fnmatch
+import gzip
 import hashlib
 import hmac
 import html
@@ -54,6 +55,8 @@ APP = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP)
 import site_portal_filters as rules  # noqa: E402  the actions' loader and rules (the deploy checks with the same)
 import portal_access  # noqa: E402
+import docs_view  # noqa: E402
+import portal_docs  # noqa: E402
 import portal_admin  # noqa: E402
 import portal_grants  # noqa: E402
 import site_aap  # noqa: E402  AAP's API (the same client as the jobs' modules)
@@ -5522,6 +5525,8 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", bar_
     nav_parts = ['<a href="%s%s"%s>%s</a>' % (cfg.path, href, ' aria-current="page"' if page in keys else "", esc(text))
                  for keys, href, text in ((("home", "action"), "", "Actions"), (("jobs", "job"), "jobs", "Jobs"), (("reports",), "reports/", "Reports"),
                                           (("approvals",), "approvals", "Approvals"))]
+    if user:
+        nav_parts.append('<a href="%sdocs"%s>Docs</a>' % (cfg.path, ' aria-current="page"' if page == "docs" else ""))
     nav_parts.append(_ops_nav(cfg, page))
     if not getattr(cfg, "operations", True) and getattr(cfg, "netapp", False) and getattr(cfg, "netapp_tab", False):
         nav_parts.append('<a href="%snetapp"%s>NetApp</a>' % (cfg.path, ' aria-current="page"' if page == "netapp" else ""))
@@ -8613,6 +8618,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
     history = NetmapHistoryLive(cfg) if live else None
     adl = AdLive(cfg, portal.log, getattr(portal, "aap", None)) if cfg.ad else None      # 1.101.2: the live AD page
     nal = nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.netapp else None)   # NetApp DB reader
+    app_dir = os.path.dirname(os.path.abspath(static_dir))
+    docs_dir = os.path.join(app_dir, "docs")
+    library = None
+    if os.path.isfile(os.path.join(docs_dir, "portal_docs_index.yml")):
+        try:
+            library = portal_docs.Catalog(docs_dir, os.path.join(app_dir, "guides"), cfg.path)
+        except (OSError, ValueError, KeyError) as exc:
+            _safe_add(portal.log, {"event": "docs_unavailable", "why": str(exc)[:300]})
+    docs_search = json.dumps(library.search, ensure_ascii=False, separators=(",", ":")).encode() if library else b"[]"
+    docs_search_gzip = gzip.compress(docs_search, compresslevel=6, mtime=0)
     sm_db = getattr(nal, "db", None)
     if sm_db is None and getattr(cfg, "report_db", None):
         sm_db = netapp_live.Database(AdDb(cfg).connect)
@@ -8791,7 +8806,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
               + (SITEMAP_STATIC if getattr(cfg, "site_map", False) else ())
               + (ACCESS_STATIC if getattr(cfg, "my_access", False) else ())
               + (ZTA_STATIC if getattr(cfg, "zero_trust", False) else ())
-              + LOOKS_STATIC + ("admin.css", "admin.js")):
+              + LOOKS_STATIC + ("admin.css", "admin.js", "docs.css", "docs.js")):
         try:
             with open(os.path.join(static_dir, n), "rb") as fh:
                 statics[n] = hashlib.sha1(fh.read()).hexdigest()[:10]
@@ -8874,6 +8889,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
             if path.startswith("/static/") and self.command in ("GET", "HEAD"):
                 return True                              # 1.159.0: the pages' own CSS / JS (no data) - else an admin-only or
                                                          # template-only person got their allowed pages unstyled, without script
+            if (path == "/docs" or path.startswith("/docs/")) and self.command in ("GET", "HEAD"):
+                return True
             if path in ("/access", "/my-access", "/api/access") and getattr(cfg, "my_access", False):
                 return True                              # 1.138.0: any authenticated user may inspect their own access (read-only)
             if path in ("/admin", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback") or path.startswith("/api/admin/"):
@@ -9048,6 +9065,36 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
             cn = cn or self._who(api)
             if not cn:
                 return None
+            if path == "/docs" or path.startswith("/docs/"):
+                if library is None:
+                    return self._send(503, "Documentation unavailable. Run Site portal - deploy.", "text/plain")
+                if path == "/docs/search.json":
+                    encodings = self.headers.get("Accept-Encoding", "").lower().split(",")
+                    if "gzip" in (item.strip() for item in encodings):
+                        return self._send(200, docs_search_gzip, "application/json",
+                                          [("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding")])
+                    return self._send(200, docs_search, "application/json", [("Vary", "Accept-Encoding")])
+                if path.startswith("/docs/pdf/"):
+                    pdf = library.pdf_path(path[len("/docs/pdf/"):])
+                    if pdf is None:
+                        return self._send(404, "Guide not found.", "text/plain")
+                    try:
+                        content = pdf.read_bytes()
+                    except OSError:
+                        return self._send(404, "Guide unavailable.", "text/plain")
+                    return self._send(200, content, "application/pdf",
+                                      [("Content-Disposition", 'attachment; filename="%s"' % pdf.name)])
+                slug = path[len("/docs/"):] or "start-here"
+                entry = library.entries.get(slug)
+                if entry is None:
+                    return self._send(404, "Document not found.", "text/plain")
+                try:
+                    article, headings = library.read(slug)
+                except OSError:
+                    return self._send(503, "Document unavailable. Run Site portal - deploy.", "text/plain")
+                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.160.0")
+                return self._send(200, shell(cfg, entry["title"], body, cn, token=portal.token(cn), page="docs",
+                                             head=docs_view.page_head(cfg.path)), "text/html; charset=utf-8")
             if path == "/admin":
                 if not self._admin_allowed(cn):
                     return

@@ -1,0 +1,518 @@
+[
+  {
+    "slug": "start-here",
+    "file": "START_HERE.md",
+    "title": "Start here",
+    "lead": "Meet the runbooks and follow a check from inventory to report.",
+    "area": "Getting started"
+  },
+  {
+    "slug": "how-it-fits-together",
+    "file": "HOW_IT_FITS_TOGETHER.md",
+    "title": "How it all fits together",
+    "lead": "Follow inventory, credentials, variables and surveys through a job.",
+    "area": "Getting started",
+    "pdf": "Site-Automation-How-It-Fits-Together.pdf"
+  },
+  {
+    "slug": "airgap-portal-quickstart",
+    "file": "AIRGAP_PORTAL_QUICKSTART.md",
+    "title": "Air-gap portal quick start",
+    "lead": "Bring the report database and site portal online in an isolated environment.",
+    "area": "Getting started",
+    "pdf": "Site-Automation-Airgap-Portal-Quickstart.pdf"
+  },
+  {
+    "slug": "airgap-readiness",
+    "file": "AIRGAP_READINESS.md",
+    "title": "Air-gap readiness",
+    "lead": "Load the offline kit and check what a new site still needs.",
+    "area": "Getting started",
+    "pdf": "Site-Automation-New-Site-Checklist.pdf"
+  },
+  {
+    "slug": "runbooks",
+    "file": "RUNBOOKS.md",
+    "title": "Runbooks",
+    "lead": "Find what each check measures and what to do with its results.",
+    "area": "Getting started",
+    "pdf": "Site-Automation-Ops-Runbooks-Guide.pdf"
+  },
+  {
+    "slug": "dry-runs",
+    "file": "DRY_RUNS.md",
+    "title": "Dry runs",
+    "lead": "Preview the work a job would carry out before allowing changes.",
+    "area": "Getting started"
+  },
+  {
+    "slug": "service-watch-demo",
+    "file": "SERVICE_WATCH_DEMO.md",
+    "title": "Service watch",
+    "lead": "Walk through a service outage, its diagnosis and recovery.",
+    "area": "Getting started",
+    "pdf": "Service-Watch-Demo-AAP-ACT.pdf"
+  },
+  {
+    "slug": "vmware",
+    "file": "VMWARE.md",
+    "title": "VMware jobs",
+    "lead": "Set up vCenter checks, reports and ESXi certificate collection.",
+    "area": "VMware",
+    "pdf": "Site-Automation-ESXi-Cert-SSH-Guide.pdf"
+  },
+  {
+    "slug": "vmware-ask",
+    "file": "VMWARE_ASK.md",
+    "title": "VMware Ask web page",
+    "lead": "Explore VMware inventory and ask questions from the web page.",
+    "area": "VMware"
+  },
+  {
+    "slug": "vm-ask",
+    "file": "VM_ASK.md",
+    "title": "Ask a question about a VM",
+    "lead": "Use an AAP survey to investigate an individual virtual machine.",
+    "area": "VMware"
+  },
+  {
+    "slug": "vm-deploy-guide",
+    "file": "VM_DEPLOY_GUIDE.md",
+    "title": "VM deployment",
+    "lead": "Configure the deployment job, complete its survey and verify the new VM.",
+    "area": "VMware",
+    "pdf": "Site-Automation-VM-Deploy-Guide.pdf"
+  },
+  {
+    "slug": "vm-outage-watch",
+    "file": "VM_OUTAGE_WATCH.md",
+    "title": "VM outage watch",
+    "lead": "Monitor guest availability and review outage history.",
+    "area": "VMware"
+  },
+  {
+    "slug": "horizon",
+    "file": "HORIZON.md",
+    "title": "VMware Horizon",
+    "lead": "Collect Horizon 8 desktop and infrastructure health information.",
+    "area": "VMware"
+  },
+  {
+    "slug": "netapp",
+    "file": "NETAPP.md",
+    "title": "NetApp ONTAP health",
+    "lead": "Read storage health checks, SnapMirror relationships and cluster reports.",
+    "area": "NetApp"
+  },
+  {
+    "slug": "site-portal",
+    "file": "SITE_PORTAL.md",
+    "title": "Site portal",
+    "lead": "Deploy the portal and navigate its pages, access controls and operations views.",
+    "area": "Portal"
+  },
+  {
+    "slug": "ops-actions",
+    "file": "OPS_ACTIONS.md",
+    "title": "Operations host actions",
+    "lead": "Run approved operations on a host from the portal.",
+    "area": "Portal"
+  },
+  {
+    "slug": "web-reports",
+    "file": "WEB_REPORTS.md",
+    "title": "Report website",
+    "lead": "Configure the report host, its pages and published reports.",
+    "area": "Portal"
+  },
+  {
+    "slug": "network-map",
+    "file": "NETWORK_MAP.md",
+    "title": "Network map",
+    "lead": "Build the SolarWinds network map and inspect its sites and links.",
+    "area": "Portal"
+  },
+  {
+    "slug": "portal-zero-trust",
+    "file": "PORTAL_ZERO_TRUST.md",
+    "title": "Zero Trust Tracker",
+    "lead": "Track Zero Trust activities and review their status in the portal.",
+    "area": "Portal"
+  },
+  {
+    "slug": "active-directory",
+    "file": "ACTIVE_DIRECTORY.md",
+    "title": "Active Directory health",
+    "lead": "Check directory health and investigate account and replication issues.",
+    "area": "Reports"
+  },
+  {
+    "slug": "availability",
+    "file": "AVAILABILITY.md",
+    "title": "Availability checks",
+    "lead": "Configure availability checks and interpret the results.",
+    "area": "Reports"
+  },
+  {
+    "slug": "cert-inventory",
+    "file": "CERT_INVENTORY.md",
+    "title": "Certificate inventory",
+    "lead": "Collect certificate details and inspect expiration dates across the site.",
+    "area": "Reports"
+  },
+  {
+    "slug": "disk-space",
+    "file": "DISK_SPACE.md",
+    "title": "Disk space",
+    "lead": "Review disk usage and configure the temporary-file cleanup.",
+    "area": "Reports"
+  },
+  {
+    "slug": "email-reports",
+    "file": "EMAIL_REPORTS.md",
+    "title": "Emailed reports",
+    "lead": "Set up delivery of job reports by email.",
+    "area": "Reports"
+  },
+  {
+    "slug": "idm-inventory",
+    "file": "IDM_INVENTORY.md",
+    "title": "IdM inventory",
+    "lead": "Build the Linux host inventory from Identity Management.",
+    "area": "Reports"
+  },
+  {
+    "slug": "incident-docs",
+    "file": "INCIDENT_DOCS.md",
+    "title": "Incident documents",
+    "lead": "Generate outage after-action reports and operating procedures in Word.",
+    "area": "Reports"
+  },
+  {
+    "slug": "linux-sw-inventory",
+    "file": "LINUX_SW_INVENTORY.md",
+    "title": "Linux software inventory",
+    "lead": "Collect installed software information from Linux hosts.",
+    "area": "Reports"
+  },
+  {
+    "slug": "log-analysis",
+    "file": "LOG_ANALYSIS.md",
+    "title": "Log analysis",
+    "lead": "Select a group of hosts and investigate patterns in their logs.",
+    "area": "Reports"
+  },
+  {
+    "slug": "mariadb",
+    "file": "MARIADB.md",
+    "title": "MariaDB and MySQL",
+    "lead": "Check database health on hosts and in Podman containers.",
+    "area": "Reports"
+  },
+  {
+    "slug": "network-certs",
+    "file": "NETWORK_CERTS.md",
+    "title": "Network device certificates",
+    "lead": "Collect certificate information from network devices.",
+    "area": "Reports"
+  },
+  {
+    "slug": "network-perf",
+    "file": "NETWORK_PERF.md",
+    "title": "Network performance",
+    "lead": "Review latency and connectivity between hosts and their dependencies.",
+    "area": "Reports"
+  },
+  {
+    "slug": "report-database",
+    "file": "REPORT_DATABASE.md",
+    "title": "Report database",
+    "lead": "Store report history and use it to inspect trends over time.",
+    "area": "Reports"
+  },
+  {
+    "slug": "report-rules",
+    "file": "REPORT_RULES.md",
+    "title": "Report layout and behaviour",
+    "lead": "Look up the shared layout and interaction rules for reports.",
+    "area": "Reports"
+  },
+  {
+    "slug": "report-share",
+    "file": "REPORT_SHARE.md",
+    "title": "Report file share",
+    "lead": "Set up an SMB share, publish reports and verify access.",
+    "area": "Reports",
+    "pdf": "Site-Automation-Report-Share-Guide.pdf"
+  },
+  {
+    "slug": "solarwinds-reports",
+    "file": "SOLARWINDS_REPORTS.md",
+    "title": "SolarWinds reports",
+    "lead": "Add SolarWinds data to health checks, troubleshooting and VMware alarms.",
+    "area": "Reports"
+  },
+  {
+    "slug": "ucs",
+    "file": "UCS.md",
+    "title": "Cisco UCS inventory",
+    "lead": "Inventory fabric interconnects, chassis, servers and service profiles.",
+    "area": "Reports"
+  },
+  {
+    "slug": "windows",
+    "file": "WINDOWS.md",
+    "title": "Windows servers",
+    "lead": "Set up Windows checks and review the resulting reports.",
+    "area": "Reports"
+  },
+  {
+    "slug": "approved-commands",
+    "file": "APPROVED_COMMANDS.md",
+    "title": "Approved ACT commands",
+    "lead": "Review commands ACT may run and how to add an approved command.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "cert-install",
+    "file": "CERT_INSTALL.md",
+    "title": "Certificate installation",
+    "lead": "Install an issued certificate through an approved request.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "ckl-import",
+    "file": "CKL_IMPORT.md",
+    "title": "Checklist import",
+    "lead": "Use workflow 40 to import checklists into STIG Manager.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "evaluate-stig-update",
+    "file": "EVALUATE_STIG_UPDATE.md",
+    "title": "Evaluate-STIG updates",
+    "lead": "Update the Evaluate-STIG tools used by the assessment jobs.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "java4shell",
+    "file": "JAVA4SHELL.md",
+    "title": "Java4Shell and Keycloak",
+    "lead": "Check Keycloak exposure and follow the documented mitigation.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "secrets",
+    "file": "SECRETS.md",
+    "title": "Secrets",
+    "lead": "Find where credentials are stored and how jobs consume them.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "stigman-health",
+    "file": "STIGMAN_HEALTH.md",
+    "title": "STIG Manager health",
+    "lead": "Check STIG Manager availability and service health.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "stig-answer-keys",
+    "file": "STIG_ANSWER_KEYS.md",
+    "title": "STIG answer keys",
+    "lead": "Prepare answer keys, test them and cross-check findings across hosts.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "stig-drift",
+    "file": "STIG_DRIFT.md",
+    "title": "STIG drift",
+    "lead": "Compare scan results with the checklist and earlier scans.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "stig-jobs",
+    "file": "STIG_JOBS.md",
+    "title": "STIG jobs",
+    "lead": "Choose the assessment job that fits your workflow.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "tenable",
+    "file": "TENABLE.md",
+    "title": "Tenable.sc scans",
+    "lead": "Launch a scan using the scanner in the host’s datacenter.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "trust-stores",
+    "file": "TRUST_STORES.md",
+    "title": "Trust stores",
+    "lead": "Identify systems that still trust a dropped or compromised CA.",
+    "area": "Security/STIG"
+  },
+  {
+    "slug": "cert-renewal-catalog",
+    "file": "CERT_RENEWAL_CATALOG.md",
+    "title": "Certificate renewal catalog",
+    "lead": "Request certificate renewal through the PKI catalog item.",
+    "area": "ServiceNow"
+  },
+  {
+    "slug": "servicenow-clone",
+    "file": "SERVICENOW_CLONE.md",
+    "title": "ServiceNow clone-down",
+    "lead": "Copy the production database into the development environment.",
+    "area": "ServiceNow"
+  },
+  {
+    "slug": "servicenow-clone-access",
+    "file": "SERVICENOW_CLONE_ACCESS.md",
+    "title": "Clone service account access",
+    "lead": "Set up the Linux and MariaDB permissions for the clone service account.",
+    "area": "ServiceNow",
+    "pdf": "Site-Automation-ServiceNow-Clone-Access-Guide.pdf"
+  },
+  {
+    "slug": "servicenow-insights",
+    "file": "SERVICENOW_INSIGHTS.md",
+    "title": "Ticket insights",
+    "lead": "Collect ServiceNow ticket information and explore its history.",
+    "area": "ServiceNow"
+  },
+  {
+    "slug": "servicenow-setup",
+    "file": "SERVICENOW_SETUP.md",
+    "title": "ServiceNow setup",
+    "lead": "Connect the integration, test it and verify its results.",
+    "area": "ServiceNow"
+  },
+  {
+    "slug": "servicenow-war",
+    "file": "SERVICENOW_WAR.md",
+    "title": "Weekly activity report",
+    "lead": "Produce the weekly activity report from ServiceNow.",
+    "area": "ServiceNow"
+  },
+  {
+    "slug": "aap-backup",
+    "file": "AAP_BACKUP.md",
+    "title": "AAP backup",
+    "lead": "Back up the controller and prepare an air-gap carry-over.",
+    "area": "AAP"
+  },
+  {
+    "slug": "aap-backup-restore-runbook",
+    "file": "AAP_BACKUP_RESTORE_RUNBOOK.md",
+    "title": "AAP air-gap restore",
+    "lead": "Restore an AAP 2.7 backup on the receiving side.",
+    "area": "AAP",
+    "pdf": "Site-Automation-AAP-Backup-Restore-Guide.pdf"
+  },
+  {
+    "slug": "aap-health-check",
+    "file": "AAP_HEALTH_CHECK.md",
+    "title": "AAP health check",
+    "lead": "Check controller availability and investigate unhealthy components.",
+    "area": "AAP"
+  },
+  {
+    "slug": "aap-keycloak",
+    "file": "AAP_KEYCLOAK.md",
+    "title": "AAP with Keycloak",
+    "lead": "Set up CAC login through Keycloak and STIG Manager’s nginx.",
+    "area": "AAP",
+    "pdf": "Site-Automation-AAP-Keycloak-Guide.pdf"
+  },
+  {
+    "slug": "adding-act",
+    "file": "ADDING_ACT.md",
+    "title": "Adding ACT",
+    "lead": "Connect ACT to AAP and introduce approved automated triage step by step.",
+    "area": "AAP",
+    "pdf": "ACT-Automated-Triage-Guide.pdf",
+    "related_pdfs": [
+      "ACT-AAP-2.7-Runbook.pdf",
+      "ACT-5Ws-Leadership-Brief.pdf",
+      "ACT-5Ws-Standalone-Brief.pdf"
+    ]
+  },
+  {
+    "slug": "enclaves",
+    "file": "ENCLAVES.md",
+    "title": "Another enclave’s AAP",
+    "lead": "Set up an additional enclave with its own automation controller.",
+    "area": "AAP"
+  },
+  {
+    "slug": "execution-environment",
+    "file": "EXECUTION_ENVIRONMENT.md",
+    "title": "Execution environment",
+    "lead": "Build and load the execution environment used by the jobs.",
+    "area": "AAP",
+    "pdf": "Site-Automation-EE-Guide.pdf"
+  },
+  {
+    "slug": "job-templates",
+    "file": "JOB_TEMPLATES.md",
+    "title": "Job templates",
+    "lead": "Find each template and its corresponding setup guide.",
+    "area": "AAP"
+  },
+  {
+    "slug": "setup-aap",
+    "file": "SETUP_AAP.md",
+    "title": "Set up the runbooks in AAP",
+    "lead": "Configure the controller and launch the runbooks step by step.",
+    "area": "AAP"
+  },
+  {
+    "slug": "template-audit",
+    "file": "TEMPLATE_AUDIT.md",
+    "title": "Template variables audit",
+    "lead": "Compare template variables with the expected settings.",
+    "area": "AAP"
+  },
+  {
+    "slug": "using-your-aap-inventory",
+    "file": "USING_YOUR_AAP_INVENTORY.md",
+    "title": "Existing AAP inventory",
+    "lead": "Connect the runbooks to the inventory already on your controller.",
+    "area": "AAP"
+  },
+  {
+    "slug": "workflows-and-schedules",
+    "file": "WORKFLOWS_AND_SCHEDULES.md",
+    "title": "Workflows and schedules",
+    "lead": "Configure workflows, approvals and recurring job runs.",
+    "area": "AAP"
+  },
+  {
+    "slug": "variables",
+    "file": "VARIABLES.md",
+    "title": "Settings and precedence",
+    "lead": "Find where to define a setting and how competing values are resolved.",
+    "area": "Reference"
+  },
+  {
+    "slug": "variables-reference",
+    "file": "VARIABLES_REFERENCE.md",
+    "title": "Settings reference",
+    "lead": "Look up each supported setting and its default value.",
+    "area": "Reference",
+    "pdf": "Site-Automation-Settings-Reference.pdf"
+  },
+  {
+    "slug": "mail-relay",
+    "file": "MAIL_RELAY.md",
+    "title": "Mail relay whitelist",
+    "lead": "Add or remove an approved relay address.",
+    "area": "Reference"
+  },
+  {
+    "slug": "network-config",
+    "file": "NETWORK_CONFIG.md",
+    "title": "Network device configurations",
+    "lead": "Back up and load network device configurations.",
+    "area": "Reference"
+  }
+]

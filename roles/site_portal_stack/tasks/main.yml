@@ -678,6 +678,8 @@
     - {path: "{{ _portal_quadlet_dir }}", mode: "0755"}
     - {path: "{{ portal_config_dir }}", mode: "0750"}
     - {path: "{{ portal_config_dir }}/app", mode: "0755"}
+    - {path: "{{ portal_config_dir }}/app/docs", mode: "0755"}
+    - {path: "{{ portal_config_dir }}/app/guides", mode: "0755"}
     - {path: "{{ portal_config_dir }}/app/static", mode: "0755"}
     - {path: "{{ portal_config_dir }}/app/static/fonts", mode: "0755"}       # 1.135.0: the looks' fonts
     - {path: "{{ portal_config_dir }}/trust.d", mode: "0750"}
@@ -712,6 +714,11 @@
       - {src: wall_fleet.py, dest: wall_fleet.py}
     _base_files:
     - {src: portal_access.py, dest: portal_access.py}
+    - {src: docs_view.py, dest: docs_view.py}
+    - {src: portal_docs.py, dest: portal_docs.py}
+    - {src: static/docs.css, dest: static/docs.css}
+    - {src: static/docs.js, dest: static/docs.js}
+    - {src: "{{ role_path }}/../../docs/portal_docs_index.yml", dest: docs/portal_docs_index.yml}
     - {src: portal_admin.py, dest: portal_admin.py}
     - {src: portal_grants.py, dest: portal_grants.py}
     - {src: static/admin.css, dest: static/admin.css}
@@ -796,6 +803,18 @@
   loop_control:
     label: "{{ item.dest }}"
   register: _portal_app_files
+
+- name: Files | offline documentation and downloadable guides
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ portal_config_dir }}/app/{{ item | dirname | basename }}/{{ item | basename }}"
+    mode: "0644"
+  with_fileglob:
+    - "{{ role_path }}/../../docs/*.md"
+    - "{{ role_path }}/../../guides/*.pdf"
+  loop_control:
+    label: "{{ item | basename }}"
+  register: _portal_docs_files
 
 # 1.135.0: the looks' fonts - woff2 files (latin) and each family's SIL Open Font License, served by the portal itself (offline, no CDN)
 - name: Files | the looks' fonts (SIL Open Font License, the licence beside each family)
@@ -1661,7 +1680,7 @@
     _changed: "{{ _portal_units.results | selectattr('changed') | map(attribute='item') | list }}"
   when: >-
     _portal_pre.results[0].stdout in ['active', 'activating', 'reloading']
-    and ('site-portal-app.container' in _changed or _portal_app_files is changed or _portal_settings_file is changed
+    and ('site-portal-app.container' in _changed or _portal_app_files is changed or _portal_docs_files is changed or _portal_settings_file is changed
          or _portal_actions_file is changed or _portal_logo_file is changed or _portal_secret_set is changed or _portal_trust is changed
          or _portal_health_ca is changed or (_portal_swis_ca_mon | default({})) is changed or _portal_swis_set is changed or _portal_swis_gone is changed
          or _portal_rdb_set is changed or _portal_rdb_gone is changed

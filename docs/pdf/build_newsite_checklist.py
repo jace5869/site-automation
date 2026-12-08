@@ -198,7 +198,7 @@ def build():
     y = min(y5l, y5r) - 6
 
     # Recovery quick reference box
-    ref_h = 48
+    ref_h = 56
     c.saveState()
     c.setFillColor(REF_BG)
     c.setStrokeColor(RULE)
@@ -217,7 +217,8 @@ def build():
     c.setFillColor(INK)
     c.drawString(m + 8, y - 28, "Manual Way A Rollback (in-place cp preserves bind-mount inode — never mv):")
     c.setFont("Mono", 6.8)
-    c.drawString(m + 8, y - 39, "sudo cp /var/backups/site-portal/<run_id>/nginx.conf.bak <nginx_conf> && sudo rm -f <inc_dir>/site-portal.inc && sudo podman exec <nginx> nginx -t && sudo podman exec <nginx> nginx -s reload")
+    c.drawString(m + 8, y - 39, "sudo cp /var/backups/site-portal/<run_id>/nginx.conf.bak <nginx_conf> && sudo rm -f <inc_dir>/")
+    c.drawString(m + 8, y - 48, "site-portal.inc && sudo podman exec <nginx> nginx -t && sudo podman exec <nginx> nginx -s reload")
     c.restoreState()
 
     # Sign-off footer anchored at bottom

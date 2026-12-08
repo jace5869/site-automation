@@ -73,7 +73,7 @@
   function rows() { return K.search(S.doc.rows.filter(function (r) { return matchSys(r) && matchF(r) && matchCol(r); }), S.q, Q_FIELDS); }
 
   var days = [], runs = [], day = "", generation = 0, pending = false;
-  var emptyHistory = "History: no saved runs yet - NetApp - refresh volume list saves one every 30 min";
+  var emptyHistory = "History: no saved runs yet - NetApp - refresh volume list saves one each run (its schedule)";
   function el(id) { return document.getElementById("sm-" + id); }
   function navButton(id, label) {
     return '<button type="button" class="ok-btn" id="sm-' + id + '">' + label + '</button>';

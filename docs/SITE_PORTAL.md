@@ -18,6 +18,16 @@ server of its own, the portal can bring its own nginx instead (*Its own nginx*, 
 |---|---|---|
 | Site portal - deploy | `playbooks/site_portal_deploy.yml` | Machine, Red Hat Ansible Automation Platform (the portal's own account, with a token) (Container registry login (hosts): optional) |
 
+## Docs page
+
+Open **Docs** in the top navigation at `/portal/docs`. Every signed-in portal user can browse the
+library by area or search for a title, section heading or phrase. Press **Enter** to open the
+first search result. **On this page** jumps to a section of the current document. Copy the
+document or section URL to share it with another portal user.
+
+**Download PDF** saves the matching guide when one is available. **Site portal - deploy** copies
+the Markdown files and PDFs from the project to the server so the library works offline.
+
 ## What it may do
 
 The portal starts only what the actions file lists, only with values its rules allow:

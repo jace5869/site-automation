@@ -375,6 +375,20 @@ FIGURES = {"mental_model": fig_mental_model, "wf_daily": fig_wf_daily, "wf_weekl
 
 
 # ---------------------------------------------------------------------------- markdown subset
+def _wrap_code_line(line, width, subsequent_indent=""):
+    lines = textwrap.wrap(line, width, subsequent_indent=subsequent_indent,
+                          break_on_hyphens=False, break_long_words=False)
+    for part in lines:
+        while len(part) > width:
+            # textwrap leaves oversized tokens intact. Only divide them at delimiters.
+            cut = max(part.rfind(char, 0, width) for char in "/_.-") + 1
+            if not cut:
+                raise ValueError(f"No legal code break within {width} columns: {part}")
+            yield part[:cut]
+            part = subsequent_indent + part[cut:]
+        yield part
+
+
 def wrap_code(text):
     out = []
     for line in text.splitlines():
@@ -386,10 +400,10 @@ def wrap_code(text):
         c = re.search(r"(?:^|\s)(#+\s?)", line)
         if c and not line[:c.start(1)].count('"') % 2 and not line[:c.start(1)].count("'") % 2 and c.start(1) <= 78:
             col, mark = c.start(1), c.group(1)
-            body = textwrap.wrap(line[c.end(1):], 98 - col - len(mark), break_on_hyphens=False) or [""]
+            body = list(_wrap_code_line(line[c.end(1):], 98 - col - len(mark))) or [""]
             out += [line[:col] + mark + body[0]] + [" " * col + mark + b for b in body[1:]]
             continue
-        out += textwrap.wrap(line, 98, subsequent_indent=" " * (indent + 2), break_on_hyphens=False)
+        out += _wrap_code_line(line, 98, subsequent_indent=" " * (indent + 2))
     return "\n".join(out)
 
 
