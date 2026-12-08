@@ -97,6 +97,13 @@ def judge(state, healthy, lag_s, status, per_s, warn_s, crit_s):
     return "ok", "Healthy"
 
 
+def _running_no_end(m, word):
+    """live REST row: a transfer running with no end time - its bytes are the running transfer's progress, not a last
+    size (1.160.1). Saved rows keep the size they were saved with."""
+    st_l = str(m.get("status") or "").lower()
+    return not m.get("last") and (word == "Transferring" or "transferring" in st_l or st_l in ("finalizing", "preparing"))
+
+
 def _row_live(m, cluster, scheds, warn_s, crit_s, src_side=False):
     """a wall_live OntapSource snapshot row (snap["snapmirror"] or snap["snapmirror_src"]) -> the page's row"""
     src, dst = str(m.get("src") or ""), str(m.get("dst") or "")
@@ -119,7 +126,7 @@ def _row_live(m, cluster, scheds, warn_s, crit_s, src_side=False):
         "dst_cluster": str(m.get("dst_cluster") or "") or pc_d or ("" if src_side else cluster), "dst_svm": str(m.get("dst_svm") or "") or pd, "dst_vol": pvd,
         "state": str(m.get("state") or ""), "status": str(m.get("status") or ""), "prog": _f(m.get("prog")),
         "lag": _f(m.get("lag_s")), "per": _f(per), "sched": sched, "policy": str(m.get("policy") or ""), "ptype": ptype,
-        "last": str(m.get("last") or ""), "last_size": _f(m.get("prog")) if not src_side else None, "last_dur": _f(m.get("last_dur_s")),
+        "last": str(m.get("last") or ""), "last_size": _f(m.get("prog")) if not (src_side or _running_no_end(m, word)) else None, "last_dur": _f(m.get("last_dur_s")),
         "total_bytes": _f(m.get("total_bytes")), "total_secs": _f(m.get("total_secs")), "last_type": str(m.get("last_type") or ""),
         "why": why[:300], "seen": "source" if src_side else "destination", "from": "live", "reported_by": [cluster],
     }
@@ -335,10 +342,6 @@ def _document(rows, reads, errors, not_read, incomplete, source, now, zone, base
         # a running transfer shows (bar, moving line) also on a lagging or unhealthy row - the word keeps the worse state
         st_l = str(r.get("status") or "").lower()
         r["transferring"] = r["word"] == "Transferring" or "transferring" in st_l or st_l in ("finalizing", "preparing")
-        if r["transferring"] and not r["last"] and r.get("last_size") is not None and r.get("last_size") == r.get("prog"):
-            # no end time and the size is the running transfer's progress (REST bytes_transferred), also in older saved
-            # runs: not a last size. A CLI row's own last-transfer size (differs from the progress) stays.
-            r["last_size"] = None
         ek = (r["src_cluster"] or "?", r["dst_cluster"] or "?")
         e = edges.setdefault(ek, {"src": ek[0], "dst": ek[1], "n": 0, "worst": "ok", "transferring": 0, "critical": 0, "warning": 0, "unknown": 0})
         e["n"] += 1

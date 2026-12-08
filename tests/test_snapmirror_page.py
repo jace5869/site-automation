@@ -1172,9 +1172,12 @@ class LaggingTransfer(unittest.TestCase):
         run = {"read_at": iso(NOW), "run_id": 1, "opts": {}, "not_read": [], "clusters": [],
                "part": {"rows": [dict(row, dc="cluster-b01", last_size=row["prog"])]}}
         saved = SM.build_saved_doc(run)
-        for r in (row, saved["rows"][0]):
-            self.assertTrue(r["transferring"])
-            self.assertEqual((r["last"], r["last_size"], r["prog"], r["lag"]), ("", None, 4 * 10 ** 9, 72 * 60))
+        self.assertTrue(row["transferring"])
+        self.assertEqual((row["last"], row["last_size"], row["prog"], row["lag"]), ("", None, 4 * 10 ** 9, 72 * 60))
+        # a saved row keeps the size it was saved with: a CLI row's real last size can equal the progress (gate 1.160.1)
+        r = saved["rows"][0]
+        self.assertTrue(r["transferring"])
+        self.assertEqual((r["last"], r["last_size"]), ("", 4 * 10 ** 9))
 
     def test_a_lagging_row_that_transfers_shows_its_transfer(self):
         v = live_fixture()
