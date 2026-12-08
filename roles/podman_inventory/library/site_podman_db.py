@@ -39,6 +39,10 @@ def save(cur, hosts, job, opts, days):
                         cid = row.get("ID") if row.get("Type") == "container" else None
                         args += (cid if isinstance(cid, str) and re.fullmatch(r"[a-f0-9]{12,64}", cid) else None,)
                     if kind == "container":
+                        row = row.copy()
+                        row.pop("log_preview", None)
+                        if "health_exit_code" not in row:
+                            row.pop("last_health", None)  # Legacy output could contain multiple lines.
                         # Worst case MySQL string escaping doubles the ASCII JSON size.
                         room = packet - overhead - len(cur.mogrify(placeholders, args + ("",)).encode("utf-8"))
                         row = bounded_summary(row, min(16384, room // 2))
@@ -61,7 +65,7 @@ def save(cur, hosts, job, opts, days):
                         findings[host].append(dict(id="container:%s:%s" % (owner, row["id"]), kind="container",
                                                    host=host, title="%s/%s" % (owner, row["name"]),
                                                    severity="warning" if row.get("health") == "unhealthy" else "info",
-                                                   data={k: v for k, v in row.items() if k != "log_preview"}))
+                                                   data=row))
                 if batch:
                     cur.executemany(sql, batch)
     cutoff = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - datetime.timedelta(days=max(1, days))

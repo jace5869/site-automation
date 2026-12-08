@@ -56,7 +56,7 @@ def scrub(value, values=()):
     return "".join(parts) + value[end:]
 
 
-def summary(raw, preview=None):
+def summary(raw):
     cfg = raw.get("Config") or {}
     state = raw.get("State") or {}
     health = state.get("Health") or state.get("Healthcheck") or {}
@@ -81,11 +81,15 @@ def summary(raw, preview=None):
                mounts=[{k: scrub(x.get(k), values) for k in ("Type", "Source", "Destination", "RW")}
                        for x in raw.get("Mounts") or []], labels=labels,
                unit=labels.get("PODMAN_SYSTEMD_UNIT") or labels.get("io.containers.systemd.unit"))
-    output = logs[-1].get("Output") if logs else (None if health.get("Log") is None else "")
-    out["last_health"] = scrub(output, values).strip()[:300] if isinstance(output, str) else None
-    if preview is not None:
-        out["log_preview"] = scrub(preview, values).splitlines()[-3:]
-        out["log_preview"] = [line[:500] for line in out["log_preview"]]
+    last = logs[-1] if logs else {}
+    code = last.get("ExitCode")
+    out["health_exit_code"] = code if type(code) is int else None
+    output = last.get("Output")
+    if isinstance(output, str):
+        first = output.splitlines()[:1]
+        out["last_health"] = scrub(first[0], values).strip()[:120] if first else ""
+    else:
+        out["last_health"] = None
     out.update(id=raw.get("Id") or raw.get("ID"), env_names=[entry.partition("=")[0] for entry in cfg.get("Env") or []])
     return bounded_summary(out)
 
@@ -177,15 +181,7 @@ def collect(since, until, limit, timeout, run=call, read_events=event_records):
                 inspected = records(run(["container", "inspect"] + batch + ["--format", "json"], timeout))
             except (OSError, ValueError, subprocess.SubprocessError):
                 inspected = [row for cid in batch for row in read("inspect", ["container", "inspect", cid])]
-            for raw in inspected:
-                cid = raw.get("Id") or raw.get("ID")
-                preview = None
-                if cid in batch:
-                    try:
-                        preview = run(["logs", "--tail", "3", cid], timeout)
-                    except (OSError, subprocess.SubprocessError):
-                        pass  # The preview is optional, including for unsupported log drivers.
-                containers.append(summary(raw, preview))
+            containers.extend(summary(raw) for raw in inspected)
     if len(containers) != len(ps):
         errors.append("SA-PODINV-02: some listed containers could not be inspected")
     stats = read("stats", ["stats", "--no-stream"])

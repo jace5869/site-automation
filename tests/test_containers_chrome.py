@@ -41,7 +41,7 @@ class Browser(unittest.TestCase):
                            health=health, started="2026-01-01T10:00:00Z", restarts=j, command=["serve","+1 args"],
                            last_health="GET /ready returned HTTP 503" if health == "unhealthy" else "OK" if health else None,
                            mounts=[dict(Source="/srv/data", Destination="/data", RW=False)], ports={},
-                           labels={"service":container}, log_preview=["Server started", "Listening on 8080", "GET /ready"])
+                           labels={"service":container})
                 host["containers"].append(row)
                 events[name,owner,cid] = [dict(Type="container", Time="2026-01-02T09:05:00Z", Status="start", Name=container),
                                           dict(Type="container", Time="2026-01-02T09:00:00Z", Status="create", Name=container)]
@@ -101,7 +101,7 @@ class Browser(unittest.TestCase):
         check_text()
         self.assertTrue(cdp.js("""document.querySelector('[data-action="start"]').disabled"""))
         self.assertIn("/srv/data -> /data (ro)", cdp.js("document.querySelector('dialog').innerText"))
-        self.assertIn("Server started", cdp.js("document.querySelector('dialog pre').innerText"))
+        self.assertIn("Logs: run Logs to read them", cdp.js("document.querySelector('dialog').innerText"))
         cdp.js("""document.querySelector('[data-pane="Events"]').click()""")
         self.assertTrue(cdp.wait_js("document.querySelector('dialog tbody')?.innerText.includes('web-ansible')"))
         self.assertIn("start", cdp.js("document.querySelector('dialog tbody tr').innerText"))
@@ -114,8 +114,7 @@ class Browser(unittest.TestCase):
                     window.fixtureAction = JSON.parse(opts.body).vars;
                     return {json:async () => ({job_id:123})};
                   };
-                  Array.from(document.querySelectorAll('dialog button'))
-                    .find(b => b.textContent === 'View last 100').click()""")
+                  document.querySelector('dialog [data-action=logs]').click()""")
         self.assertTrue(cdp.wait_js("window.fixtureAction?.podman_action === 'logs'"))
         self.assertEqual(cdp.js("window.fixtureAction.podman_lines"), "100")
         self.assertIn("Runs AAP job 'Podman - container action' on app01 as ansible", cdp.js("window.fixtureQuestion"))
@@ -125,7 +124,7 @@ class Browser(unittest.TestCase):
         self.assertTrue(cdp.wait_js("document.querySelector('dialog').innerText.includes('poll finished')"))
         self.assertTrue(cdp.js("document.activeElement === edited && edited.value === '243'"))
         cdp.call("Page.reload", ignoreCache=True)
-        self.assertTrue(cdp.wait_js("document.querySelector('dialog[open]')?.innerText.includes('View last 100')"))
+        self.assertTrue(cdp.wait_js("document.querySelector('dialog[open]')?.innerText.includes('Logs: run Logs to read them')"))
         check = "Array.from(document.querySelectorAll('html,#containers,dialog,table,td,.pc-panel')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"
         for width in (1280,800):
             cdp.set_viewport(width, 900)

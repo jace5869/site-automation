@@ -3,6 +3,7 @@
 ## 1.162.0 — 2026-12-08
 
 - Operations > Containers shows scheduled rootful and rootless Podman inventory. Open a container for health, events, job-backed logs and ACT triage. Stop, restart and image cleanup come in a later release (they need an approval AAP itself verifies).
+- Known limit: Logs scrubs common secrets best-effort. Restrict the Logs action and AAP job read access to people allowed to see the application’s logs.
 - **To set up:** run AAP - set up job templates, AAP - set up portal actions and Site portal - deploy. Attach the report database writer and schedule Podman - fleet inventory every five minutes. See [Containers](docs/CONTAINERS.md).
 
 ## 1.161.0 — 2026-12-08

@@ -137,7 +137,7 @@
     if (j.action === "inspect" && j.output) {
       try {
         const c = typeof j.output === "string" ? JSON.parse(j.output) : j.output;
-        output = details({...inspectFields(c),"State":c.state,"Health":c.health,"Last health check":c.last_health,
+        output = details({...inspectFields(c),"State":c.state,"Health":c.health,"Health exit code":c.health_exit_code,"Last health check":c.last_health,
           "Restarts":c.restarts,"Started":c.started});
       } catch { /* Older jobs can return plain text. */ }
     }
@@ -183,11 +183,10 @@
     }
     let content = "";
     if (pane === "Overview") {
-      content = details({"State":c.state,"Health":c.health,"Last health check":c.last_health?.trim().slice(0,300),
+      content = details({"State":c.state,"Health":c.health,"Health exit code":c.health_exit_code,"Last health check":c.last_health,
         "Uptime":c.state === "running" ? age(c.started,true) : "—","Restarts":c.restarts,"CPU":c.cpu,"Memory":c.memory}) +
         '<h3>Container actions</h3>' + actions +
-        '<h3>Last 3 log lines</h3><pre>' + escape(Array.isArray(c.log_preview) ? c.log_preview.slice(-3).join("\n") || "none" : "not read") +
-        '</pre>' + actionButton("logs","View last 100") + details({...inspectFields(c),"fapolicyd / SELinux denials":"not read"});
+        '<p>Logs: run Logs to read them</p>' + details({...inspectFields(c),"fapolicyd / SELinux denials":"not read"});
     } else if (pane === "Events") {
       loadEvents(h,c);
       const history = historyReads.get(focusKey);

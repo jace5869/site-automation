@@ -38,8 +38,9 @@ class Containers(unittest.TestCase):
         row = snapshot["containers"][0]
         self.assertNotIn("sentinel-secret", json.dumps(snapshot))
         self.assertEqual(row["env_names"], ["TOKEN"])
-        self.assertEqual(row["last_health"], "check failed [redacted]")
-        self.assertEqual(row["log_preview"], ["ready", "checking", "check failed [redacted]"])
+        self.assertEqual(row["last_health"], "check failed [redacted] password: [redacted]")
+        self.assertEqual(row["health_exit_code"], 1)
+        self.assertNotIn("log_preview", row)
         self.assertEqual(row["cpu"], "3.4%")
         self.assertEqual(snapshot["images"][0]["names"], ["app:latest"])
         self.assertEqual([e["Status"] for e in snapshot["events"]], ["start"])
@@ -50,8 +51,16 @@ class Containers(unittest.TestCase):
                "State":{"Health":{"Log":[{"Output":"older"}, {"Output":
                    " HTTP 503 on 8080 token=sensitive password=hidden " + "x "*300}]}}}
         output = site_podman.summary(raw)["last_health"]
-        self.assertEqual(len(output), 300)
+        self.assertEqual(len(output), 120)
         self.assertTrue(output.startswith("HTTP 503 on 8080 token=[redacted] password=[redacted] "))
+
+    def test_multiline_health(self):
+        for output, expected in [('password: |\n  sample-password', 'password: [redacted]'),
+                                 ('{"api_key":\r\n "sample-key"}', '{"api_key":'),
+                                 ('\nsecond line', '')]:
+            logs = [{"ExitCode": 1, "Output": "older"}, {"ExitCode": 0, "Output": output}]
+            row = site_podman.summary({"State": {"Health": {"Log": logs}}})
+            self.assertEqual((row["health_exit_code"], row["last_health"]), (0, expected))
 
     def test_scrub_free_text_only(self):
         cid = "a" * 64
@@ -63,8 +72,8 @@ class Containers(unittest.TestCase):
                        "Authorization: Basic hidden", "Authorization: Bearer hidden", "https://user:hidden@example.org",
                        "eyJhidden.ab.cd", "A"*32, "unusual-value"]:
             raw["State"]["Health"] = {"Log":[{"Output":sample}]}
-            row = site_podman.summary(raw, sample)
-            for value in (row["last_health"], row["log_preview"][0]):
+            row = site_podman.summary(raw)
+            for value in (row["last_health"], site_podman.scrub(sample, site_podman.env_values(raw))):
                 self.assertIn("[redacted]", value)
                 self.assertNotIn("hidden", value)
             self.assertEqual([row[k] for k in ("name","id","image","state")], ["web1",cid,"app:stable","running"])
@@ -82,14 +91,15 @@ class Containers(unittest.TestCase):
         for line, secret in [('log {"password":"sample-password"}', "sample-password"),
                              ('log {"api_key": "abc"}', "abc"),
                              ("'token':'xyz'", "xyz"), ("password: xyz", "xyz")]:
-            row = site_podman.summary({"State": {"Health": {"Log": [{"Output": line}]}}}, line)
-            for output in (row["last_health"], row["log_preview"][0]):
+            row = site_podman.summary({"State": {"Health": {"Log": [{"Output": line}]}}})
+            for output in (row["last_health"], site_podman.scrub(line)):
                 self.assertNotIn(secret, output)
                 self.assertIn("[redacted]", output)
 
     def test_inspect_retry(self):
         good, gone = "a"*64, "b"*64
         def run(args, timeout):
+            self.assertNotEqual(args[0], "logs")
             if args[0] == "ps":
                 return json.dumps([{"Id":cid} for cid in (good,gone)])
             if gone in args:
@@ -223,6 +233,8 @@ class Containers(unittest.TestCase):
             reports = {"app01": {user: sample(user) for user in ("root", "ansible")},
                        "app02": {"root": {"errors": ["SA-PODINV-01"]}}}
             reports["app01"]["root"]["containers"][0]["labels"] = {"label": "'" * 20000}
+            container = reports["app01"]["root"]["containers"][0]
+            container["log_preview"] = ["legacy preview"]
             events = reports["app01"]["root"]["events"]
             events.extend(events[:])
             findings = site_podman_db.save(Cursor(), reports, 23, dict(interval=5, images=50, volumes=25), 7)
@@ -232,10 +244,22 @@ class Containers(unittest.TestCase):
             self.assertEqual(findings["app01"][0]["host"], "app01")
             self.assertNotIn("sentinel-secret", json.dumps(findings))
             self.assertEqual(cur.execute("select count(*) from podman_container where run_id=1").fetchone()[0], 0)
+            payload = cur.execute("select payload from podman_container where owner='root'").fetchone()[0]
+            self.assertNotIn("log_preview", json.loads(payload))
+            self.assertEqual(json.loads(payload)["last_health"], '{"api_key":')
+            self.assertNotIn("private detail", payload)
+            ansible = cur.execute("select payload from podman_container where owner='ansible'").fetchone()[0]
+            self.assertEqual(json.loads(ansible)["last_health"], "check failed [redacted] password: [redacted]")
+            self.assertNotIn("private detail", ansible)
+            legacy = dict(json.loads(payload), log_preview=["legacy preview"], last_health="old\nprivate detail")
+            del legacy["health_exit_code"]
+            cur.execute("update podman_container set payload=? where owner='root'", (json.dumps(legacy),))
             conn.commit()
             conn.close()
             doc = containers_page.read(lambda: sqlite3.connect(path), "?")
             self.assertEqual([h["health"] for h in doc["hosts"]], ["unhealthy", "not read"])
+            self.assertNotIn("legacy preview", json.dumps(doc))
+            self.assertNotIn("private detail", json.dumps(doc))
             host = doc["hosts"][0]
             self.assertEqual((host["image_bytes"],host["cpu"],host["memory"]), (200,"6.8%","2.00 GiB"))
             self.assertEqual([len(host[k]) for k in ("owners","containers","images","volumes")], [2,2,2,2])

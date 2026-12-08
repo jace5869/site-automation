@@ -9,7 +9,7 @@
 
 The writer creates InnoDB tables podman_run, podman_owner, podman_container, podman_image, podman_volume and podman_event. Grant the writer CREATE, ALTER, REFERENCES, SELECT, UPDATE, INSERT and DELETE and the reader SELECT. Child rows expire with their run. Default retention is seven days. The Events tab reads up to 500 retained events for the exact host, owner and container ID. The fleet table represents the latest completed snapshot. Use a single schedule covering the whole fleet.
 
-The collector reads root, ansible by default, other configured owners and active Podman owners. Rootless jobs use the owner's local runtime directory. Command lines show only the executable basename and argument count. Environment names are kept in the inspect summary. Inventory keeps the last three application log lines for the Overview preview. View last 100 reads fresh logs through AAP. A grey host or owner may be unreachable. Disk limits are planning limits in GiB. Set podman_inventory_users, podman_inventory_keep_days, podman_inventory_interval_minutes and the image and volume limits in inventory. Match the displayed interval to the AAP schedule.
+The collector reads root, ansible by default, other configured owners and active Podman owners. Rootless jobs use the owner's local runtime directory. Command lines show only the executable basename and argument count. Environment names are kept in the inspect summary. Inventory skips application logs. It stores the latest health check’s exit code and up to 120 characters of its scrubbed first line. A grey host or owner may be unreachable. Disk limits are planning limits in GiB. Set podman_inventory_users, podman_inventory_keep_days, podman_inventory_interval_minutes and the image and volume limits in inventory. Match the displayed interval to the AAP schedule.
 
 ## Actions
 
@@ -22,7 +22,7 @@ The collector reads root, ansible by default, other configured owners and active
 
 Stop, restart and image cleanup come in a later release (they need an approval AAP itself verifies).
 
-Logs require the Podman action permission. Redaction of live logs and previews is best-effort. Applications can print secrets the patterns do not recognize.
+Logs shows the container's log lines (scrubbed for common secret forms, best-effort). They are in that AAP job's output like any job's output: give the Logs action and the AAP job read access only to people allowed to see the application's logs.
 
 Check mode previews the requested command. Each launch has a job link. Logs and inspect return the podman_result job artifact. ACT retrieves the finding from the inventory job in AAP. Keep reporting jobs long enough for triage.
 

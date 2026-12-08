@@ -13,9 +13,11 @@ args = [x for x in args if x not in ("--format", "json")]
 if args == ["ps", "-a"]:
     rows = [{"Id": cid}]
 elif args == ["container", "inspect", cid]:
+    health_output = ('{"api_key":\n  "private detail"}' if owner == "root" else
+                     "check failed sentinel-secret password: |\n  private detail")
     rows = [{"Id": cid, "Name": name, "ImageName": "app:latest", "Config": {"Env": ["TOKEN=sentinel-secret"],
              "Cmd": ["serve"], "Labels": {}}, "State": {"Status": "running", "Health": {"Status": "unhealthy",
-             "Log": [{"Output": "check failed sentinel-secret"}]}}}]
+             "Log": [{"ExitCode": 1, "Output": health_output}]}}}]
 elif args == ["stats", "--no-stream"]:
     rows = [{"name": name, "cpu_percent": "3.4%", "mem_usage": "1GiB / 4GiB"}]
 elif args == ["system", "df"]:
@@ -27,9 +29,6 @@ elif args == ["volume", "ls"]:
 elif args[0] == "events":
     for action in ("create", "start"):
         print(json.dumps({"Type": "container", "ID": cid, "Status": action, "Time": "2026-01-01T10:00:00Z"}))
-    sys.exit(0)
-elif args == ["logs", "--tail", "3", cid]:
-    print("ready\nchecking\ncheck failed sentinel-secret")
     sys.exit(0)
 elif args == ["logs", "--tail", "100", cid]:
     print("sample log line Authorization: Bearer sentinel-secret")

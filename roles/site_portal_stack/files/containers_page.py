@@ -42,7 +42,12 @@ def read(connect, mark="%s"):
             cur.execute("SELECT host,owner,payload FROM podman_" + kind + " WHERE run_id=" + mark, (run[0],))
             for host, owner, payload in cur.fetchall():
                 h = hosts.setdefault(host, dict(name=host, owners=[], containers=[], images=[], volumes=[]))
-                h[kind + "s"].append(dict(json.loads(payload), owner=owner))
+                row = dict(json.loads(payload), owner=owner)
+                if kind == "container":
+                    row.pop("log_preview", None)
+                    if "health_exit_code" not in row:
+                        row.pop("last_health", None)
+                h[kind + "s"].append(row)
         for h in hosts.values():
             h["containers"].sort(key=lambda c: (c.get("health") != "unhealthy", c.get("state") != "restarting", c["name"]))
             errors = [e for row in h["owners"] for e in row.get("errors") or []]
