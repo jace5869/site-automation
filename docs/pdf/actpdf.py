@@ -249,15 +249,9 @@ def code(text, label=None):
             cell.append(Preformatted("\n".join(regular), normal))
             regular = []
         chunks = []
-        hash_at = line.find(" #")                    # an inline comment: its continuation lines stay comments
-        hash_at = len(line) if hash_at < 0 else hash_at
-        start = 0
         while len(line) > columns:
             chunks.append(line[:columns - 1] + "\\")
-            start += columns - 1
             line = line[columns - 1:]
-            if start > hash_at and not line.startswith("#"):
-                line = "# " + line
         chunks.append(line)
         cell.append(Preformatted("\n".join(chunks), small))
     if regular:

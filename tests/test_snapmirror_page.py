@@ -1157,5 +1157,34 @@ class ChromeTests(unittest.TestCase):
             subprocess.run(["magick", "montage"] + shots + ["-tile", "2x2", "-geometry", "640x400+6+6", "-background", "#888", "-quality", "80", montage.replace(".png", ".jpg")], check=False, timeout=120)
 
 
+
+class LaggingTransfer(unittest.TestCase):
+    def test_a_lagging_row_that_transfers_shows_its_transfer(self):
+        v = live_fixture()
+        d0 = SM.build_doc(view=v, opts=OPTS, now=NOW)
+        row = [r for r in d0["rows"] if r["dst_vol"] == "vol_sql01_dr"][0]
+        self.assertEqual((row["word"], row["transferring"]), ("Lagging", False))
+        for r in _fixture_rows(v):
+            if r["dst"] == "svm02_dr:vol_sql01_dr":
+                r["status"], r["prog"] = "transferring", 10 ** 9
+        d = SM.build_doc(view=v, opts=OPTS, now=NOW)
+        row = [r for r in d["rows"] if r["dst_vol"] == "vol_sql01_dr"][0]
+        self.assertEqual((row["word"], row["transferring"]), ("Lagging", True))       # still amber, and its bar shows
+        self.assertGreaterEqual(d["counts"]["transferring"], 2)
+
+
+def _fixture_rows(v):
+    """the SnapMirror relationship dicts inside a live fixture, wherever the view keeps them"""
+    out, stack = [], [v]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            if "dst" in x and "status" in x and "lag_s" in x:
+                out.append(x)
+            stack.extend(x.values())
+        elif isinstance(x, list):
+            stack.extend(x)
+    return out
+
 if __name__ == "__main__":
     unittest.main()

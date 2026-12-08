@@ -332,7 +332,9 @@ def _document(rows, reads, errors, not_read, incomplete, source, now, zone, base
         r["src_site"] = clusters.get(r["src_cluster"], {}).get("site", "") if r["src_cluster"] else ""
         r["dst_site"] = clusters.get(r["dst_cluster"], {}).get("site", "") if r["dst_cluster"] else ""
         r["lag_text"] = dur_text(r["lag"])
-        r["transferring"] = r["word"] == "Transferring"
+        # a running transfer shows (bar, moving line) also on a lagging or unhealthy row - the word keeps the worse state
+        st_l = str(r.get("status") or "").lower()
+        r["transferring"] = r["word"] == "Transferring" or "transferring" in st_l or st_l in ("finalizing", "preparing")
         ek = (r["src_cluster"] or "?", r["dst_cluster"] or "?")
         e = edges.setdefault(ek, {"src": ek[0], "dst": ek[1], "n": 0, "worst": "ok", "transferring": 0, "critical": 0, "warning": 0, "unknown": 0})
         e["n"] += 1

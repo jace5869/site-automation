@@ -4,6 +4,8 @@
 
 - The portal’s **Docs** page lets signed-in users browse and search the offline documentation, jump to sections and download matching PDFs. The guides use the Atlas print layout.
 - The SnapMirror history message now describes the refresh job’s configured schedule.
+- Fix: SnapMirror page - a relationship that is lagging (or unhealthy) while a transfer runs now shows its moving bar and line; before, only rows that were otherwise healthy did.
+- **Known limit:** a code line in a guide too long even for small type is split with a trailing `\`; join the pieces before you copy it (none in today's guides).
 - **To set up:** Site portal - deploy.
 
 ## 1.159.5 — 2026-12-07
