@@ -939,8 +939,8 @@ class Delegate(unittest.TestCase):
             del os.environ["ACT_DELEGATE"]
 
     def test_the_vendored_act_is_0628_with_its_switch(self):
-        with open(os.path.join(REPO, "vendor", "act", "VERSION")) as fh:
-            self.assertEqual(fh.read().strip(), "0.6.28")
+        with open(os.path.join(REPO, "vendor", "act", "VERSION")) as fh:       # 0.6.28 or later (1.160.1: 0.6.29)
+            self.assertGreaterEqual(tuple(int(x) for x in fh.read().strip().split(".")), (0, 6, 28))
         with open(os.path.join(REPO, "vendor", "act", "act")) as fh:
             self.assertIn('DELEGATE = _env_flag("ACT_DELEGATE", True)', fh.read())
 
