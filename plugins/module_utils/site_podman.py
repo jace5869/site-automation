@@ -30,7 +30,7 @@ _FIELD = re.compile(r"(?i)(?:\b" + _KEY + r"""["']?[ \t]*[=:]|--""" + _KEY + r"(
 _AUTH = re.compile(r"(?i)\b(?:Bearer|Basic)[ \t]+([^\s;,]+)")
 _URL = re.compile(r"://([^/@\s]+:[^/@\s]*)@")
 # two separate rules, both applied: a JWT-like run and a long base64 run can overlap (1.162.2 gate)
-_JWT = re.compile(r"(eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2})")
+_JWT = re.compile(r"(?=(eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2}))")  # every start, overlaps too
 _TOKEN = re.compile(r"([A-Za-z0-9+/]{32,}={0,2})")
 _ALLOWED_LABEL = re.compile(r"(?:io\.(?:podman|containers)\.|org\.opencontainers\.image\.|com\.docker\.compose\.)")
 
