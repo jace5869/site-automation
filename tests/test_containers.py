@@ -54,6 +54,36 @@ class EnvValueEdges(unittest.TestCase):
             self.assertIn("[redacted]", out)
 
 
+class ScrubPathsAndTokens(unittest.TestCase):
+    # 1.162.2 gate: paths readable segment by segment, tokens still redacted in free text and in paths
+    def test_cases(self):
+        token = "rQmZ/awVpsJthLnGxCbfDeOkUzvyAaWnQPsHiFjB"
+        hexid = "a1" * 32
+        for value, path, hidden, shown in [
+                ("log " + token, False, token, None),
+                ("eyJhbGciOi.eyJzdWIi.sig", False, "eyJhbGciOi", None),
+                ("/srv/password=sample-value", True, "sample-value", "/srv/password="),
+                ("/var/lib/containers/storage/volumes/pgdata/_data", True, None, "/var/lib/containers/storage/volumes/pgdata/_data"),
+                ("/home/ansible/.local/share/containers/storage/volumes/x/_data", True, None, "/home/ansible/.local/share/containers"),
+                ("/var/lib/containers/storage/volumes/" + hexid + "/_data", True, None, hexid),
+                ("/srv/" + "A" * 40, True, "A" * 40, "/srv/")]:
+            out = site_podman.scrub(value, (), path=path)
+            if hidden:
+                self.assertNotIn(hidden, out, value)
+                self.assertIn("[redacted]", out, value)
+            else:
+                self.assertNotIn("[redacted]", out, value)
+            if shown:
+                self.assertIn(shown, out, value)
+
+    def test_mounts_use_path_rules(self):
+        raw = {"Mounts": [{"Type": "volume", "Source": "/var/lib/containers/storage/volumes/pgdata/_data",
+                           "Destination": "/run/secrets/password=sample-value", "RW": True}]}
+        mount = site_podman.summary(raw)["mounts"][0]
+        self.assertEqual(mount["Source"], "/var/lib/containers/storage/volumes/pgdata/_data")
+        self.assertNotIn("sample-value", mount["Destination"])
+
+
 class Containers(unittest.TestCase):
     def test_owner_projection(self):
         snapshot = sample("ansible", 1)
@@ -73,7 +103,7 @@ class Containers(unittest.TestCase):
         for path in ("/var/lib/containers/storage/volumes/pgdata/_data",
                      "/home/ansible/.local/share/containers/storage/volumes/x/_data",
                      "registry.corp.example.mil/site-ee-all:2"):
-            self.assertEqual(site_podman.scrub(path), path)
+            self.assertEqual(site_podman.scrub(path, path=True), path)
             raw = {"Config": {"Env": ["KEY=secret-value"]},
                    "Mounts": [{"Source": path, "Destination": "/data/secret-value"}]}
             mount = site_podman.summary(raw)["mounts"][0]

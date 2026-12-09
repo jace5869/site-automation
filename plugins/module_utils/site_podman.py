@@ -29,8 +29,7 @@ _FIELD = re.compile(r"(?i)(?:\b" + _KEY + r"""["']?[ \t]*[=:]|--""" + _KEY + r"(
                     r"""("(?:\\.|[^"\\\n])*"|'(?:''|\\.|[^'\\\n])*'|[^\s;,]+)""")
 _AUTH = re.compile(r"(?i)\b(?:Bearer|Basic)[ \t]+([^\s;,]+)")
 _URL = re.compile(r"://([^/@\s]+:[^/@\s]*)@")
-_JWT = re.compile(r"(eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2})")
-_TOKEN = re.compile(r"[A-Za-z0-9+/]{32,}={0,2}")
+_TOKEN = re.compile(r"(eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2}|[A-Za-z0-9+/]{32,}={0,2})")
 _ALLOWED_LABEL = re.compile(r"(?:io\.(?:podman|containers)\.|org\.opencontainers\.image\.|com\.docker\.compose\.)")
 
 
@@ -47,16 +46,15 @@ def scrub(value, values=(), *, path=False):
     if not isinstance(value, str):
         return value
     # Match the original text so overlapping rules cannot expose part of an env value.
+    # A path (1.162.2) gets the same rules one segment at a time, so "/var/lib/containers/storage" is not one long
+    # token; Podman's own 64-character hex IDs in a path stay readable.
+    pieces = [(m.start(), m.group()) for m in re.finditer(r"[^/]+", value)] if path else [(0, value)]
     spans = []
-    if not path:
-        spans = [m.span(1) for pattern in (_URL, _AUTH, _FIELD, _JWT) for m in pattern.finditer(value)]
-        for match in _TOKEN.finditer(value):
-            token = match.group()
-            # Slashes also occur in ordinary paths. Keep matching base64 punctuation
-            # or mixed-case tokens with digits when a slash is present.
-            if ("/" not in token or "+" in token or "=" in token or
-                    (re.search("[A-Z]", token) and re.search("[a-z]", token) and re.search("[0-9]", token))):
-                spans.append(match.span())
+    for offset, text in pieces:
+        found = [m.span(1) for pattern in (_URL, _AUTH, _FIELD) for m in pattern.finditer(text)]
+        if not (path and re.fullmatch(r"[0-9a-f]{64}", text)):
+            found += [m.span(1) for m in _TOKEN.finditer(text)]
+        spans += [(offset + a, offset + b) for a, b in found]
     for secret in values:
         start = value.find(secret)
         while start >= 0:
