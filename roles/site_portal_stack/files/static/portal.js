@@ -2366,9 +2366,9 @@ function keyboard() {
       try { x = new URL(u || location.href, location.href); } catch (e) { return location.origin + location.pathname; }
       const KEYS = ["via", "site", "system", "q", "at", "show", "state", "host", "tab", "range", "user", "owner", "view", "run"];
       const keep = new URLSearchParams();
-      KEYS.forEach((k) => x.searchParams.getAll(k).forEach((v) => { if (v.length <= 200 && !/^eyJ/.test(v)) keep.append(k, v); }));
+      KEYS.forEach((k) => x.searchParams.getAll(k).forEach((v) => { if (v.length <= 1000 && !/^eyJ/.test(v)) keep.append(k, v); }));
       const qs = keep.toString();
-      const hash = /(^#|[&;?])\s*[\w.-]*(token|code|session|sid|auth|secret|passw\w*|key|sig\w*|ticket|nonce|jwt)[\w.-]*\s*=/i.test(x.hash) || /eyJ/.test(x.hash) ? "" : x.hash;
+      const hash = /(^#|[&;?])\s*[\w.-]*(token|code|session|sid|auth|secret|passw\w*|key|sig\w*|ticket|nonce|jwt|saml)[\w.-]*\s*=/i.test(x.hash) || /eyJ|=[^&;]{40,}/.test(x.hash) ? "" : x.hash;
       return x.origin + x.pathname + (qs ? "?" + qs : "") + hash;
     },
     openTeamsShareModal(spec) {

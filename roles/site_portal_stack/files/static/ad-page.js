@@ -922,7 +922,9 @@
   let dcFilterSev = "all", dcQuery = "", dcAllExpanded = false;
   const dcSel = new Set();
   let dcLastSelId = null;
-  function dcToServer(a, m, d, why) {
+  function dcToServer(a, m, d, whyIn) {
+    // 1.162.4 gate: the Teams card never carries d.worst (raw LDAP / dcdiag text) - only the stale-DSA and SolarWinds notes
+    const why = String(whyIn || "").split("; ").filter(x => x && x !== d.worst).join("; ");
     const sev = staleJob(a) ? "unknown" : d.now;
     const stLab = staleJob(a) ? "Not current" : (d.worst === "not polled" ? "Not reached" : (WORD[d.now] || d.now));
     const problems = [];   // 1.162.4 gate: the Teams card gives the status word only - d.worst and problem_texts are raw LDAP / dcdiag text
@@ -931,7 +933,7 @@
       whatToDo: "Run repadmin /showrepl " + d.dc + " and check DC services."
     }));
     return {host: nameOf(m, d), ip: "", sev: d.worst === "not polled" ? "unknown" : sev, statusLabel: stLab,
-      worst: why || d.worst || (sev === "ok" ? "All checks passed" : stLab), summary: why || d.worst || stLab,
+      worst: why || (sev === "ok" ? "All checks passed" : stLab), summary: why || stLab,   // 1.162.4 gate: never d.worst (raw text)
       findings, totalFindings: findings.length, cappedCount: 0};
   }
   function adCopyCtx(a, m) {
