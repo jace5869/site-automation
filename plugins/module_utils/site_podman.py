@@ -29,7 +29,9 @@ _FIELD = re.compile(r"(?i)(?:\b" + _KEY + r"""["']?[ \t]*[=:]|--""" + _KEY + r"(
                     r"""("(?:\\.|[^"\\\n])*"|'(?:''|\\.|[^'\\\n])*'|[^\s;,]+)""")
 _AUTH = re.compile(r"(?i)\b(?:Bearer|Basic)[ \t]+([^\s;,]+)")
 _URL = re.compile(r"://([^/@\s]+:[^/@\s]*)@")
-_TOKEN = re.compile(r"(eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2}|[A-Za-z0-9+/]{32,}={0,2})")
+# two separate rules, both applied: a JWT-like run and a long base64 run can overlap (1.162.2 gate)
+_JWT = re.compile(r"(eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2})")
+_TOKEN = re.compile(r"([A-Za-z0-9+/]{32,}={0,2})")
 _ALLOWED_LABEL = re.compile(r"(?:io\.(?:podman|containers)\.|org\.opencontainers\.image\.|com\.docker\.compose\.)")
 
 
@@ -51,7 +53,7 @@ def scrub(value, values=(), *, path=False):
     pieces = [(m.start(), m.group()) for m in re.finditer(r"[^/]+", value)] if path else [(0, value)]
     spans = []
     for offset, text in pieces:
-        found = [m.span(1) for pattern in (_URL, _AUTH, _FIELD) for m in pattern.finditer(text)]
+        found = [m.span(1) for pattern in (_URL, _AUTH, _FIELD, _JWT) for m in pattern.finditer(text)]
         if not (path and re.fullmatch(r"[0-9a-f]{64}", text)):
             found += [m.span(1) for m in _TOKEN.finditer(text)]
         spans += [(offset + a, offset + b) for a, b in found]

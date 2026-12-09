@@ -62,6 +62,7 @@ class ScrubPathsAndTokens(unittest.TestCase):
         for value, path, hidden, shown in [
                 ("log " + token, False, token, None),
                 ("eyJhbGciOi.eyJzdWIi.sig", False, "eyJhbGciOi", None),
+                ("eyJabcde/fghijklmnopqrstuvwxyzABCD12", False, "fghijklmnop", None),
                 ("/srv/password=sample-value", True, "sample-value", "/srv/password="),
                 ("/var/lib/containers/storage/volumes/pgdata/_data", True, None, "/var/lib/containers/storage/volumes/pgdata/_data"),
                 ("/home/ansible/.local/share/containers/storage/volumes/x/_data", True, None, "/home/ansible/.local/share/containers"),
