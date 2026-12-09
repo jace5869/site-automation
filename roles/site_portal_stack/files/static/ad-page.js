@@ -925,7 +925,7 @@
   function dcToServer(a, m, d, why) {
     const sev = staleJob(a) ? "unknown" : d.now;
     const stLab = staleJob(a) ? "Not current" : (d.worst === "not polled" ? "Not reached" : (WORD[d.now] || d.now));
-    const problems = [...new Set([d.worst, (d.problem_texts || []).length ? (d.problem_texts.length + " problem" + (d.problem_texts.length === 1 ? "" : "s") + " - details on the AD page") : "", why].filter(Boolean))];   // 1.162.4 gate: no raw LDAP / dcdiag text in a card
+    const problems = [];   // 1.162.4 gate: the Teams card gives the status word only - d.worst and problem_texts are raw LDAP / dcdiag text
     const findings = sev === "ok" ? [] : (problems.length ? problems : [stLab]).map(p => ({
       sev, sevLabel: stLab, title: p, evidence: d.site ? "AD site " + d.site : "",
       whatToDo: "Run repadmin /showrepl " + d.dc + " and check DC services."

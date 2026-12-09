@@ -2359,17 +2359,16 @@ function keyboard() {
       button.dataset.teamsSummary = JSON.stringify({area, title, url, summaryLines: lines.filter(Boolean)});
       return button;
     },
-    // 1.162.4 gate: a shared link keeps the page's own filters (via, site, system, q...) but never a credential: a query
-    // key named like one (access_token, code, key, secret, password, session, signature, ticket...) or a value that looks
-    // like a token (eyJ..., 40+ base64 characters) is dropped, and so is a fragment that carries "token=" or "code="
+    // 1.162.4 gate: a shared link = the page's address + only the portal's own filter keys (a fixed list) + a fragment that
+    // is not "name=value" with a credential-like name. Nothing else from the address reaches Teams.
     shareUrl(u) {
       let x;
       try { x = new URL(u || location.href, location.href); } catch (e) { return location.origin + location.pathname; }
-      const bad = /(^|[_-])(access[_-]?token|id[_-]?token|refresh[_-]?token|token|code|session|sid|api[_-]?key|key|secret|password|passwd|pass|auth|authorization|sig|signature|jwt|ticket|nonce|saml\w*)$/i;
-      const looks = /^eyJ|^[A-Za-z0-9+/_-]{40,}={0,2}$/;
+      const KEYS = ["via", "site", "system", "q", "at", "show", "state", "host", "tab", "range", "user", "owner", "view", "run"];
       const keep = new URLSearchParams();
-      for (const [k, v] of x.searchParams) { if (!bad.test(k) && !looks.test(v) && v.length <= 300) keep.append(k, v); }
-      const qs = keep.toString(), hash = /(token|code|secret|password|session)=|eyJ/i.test(x.hash) ? "" : x.hash;
+      KEYS.forEach((k) => x.searchParams.getAll(k).forEach((v) => { if (v.length <= 200 && !/^eyJ/.test(v)) keep.append(k, v); }));
+      const qs = keep.toString();
+      const hash = /(^#|[&;?])\s*[\w.-]*(token|code|session|sid|auth|secret|passw\w*|key|sig\w*|ticket|nonce|jwt)[\w.-]*\s*=/i.test(x.hash) || /eyJ/.test(x.hash) ? "" : x.hash;
       return x.origin + x.pathname + (qs ? "?" + qs : "") + hash;
     },
     openTeamsShareModal(spec) {
@@ -2679,8 +2678,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const link = summary.querySelector("a[href]");
       if (!link) continue;
       const description = summary.querySelector(".rs") || link.parentElement.querySelector("div");
-      // 1.162.4 gate: the subject up to its first ": " or " - " (a failed run's subject carries the raw error after it)
-      const cut = (t) => String(t || "").split(/:\s|\s[-\u2013\u2014]\s/)[0].trim().slice(0, 120);
+      // 1.162.4 gate: the subject up to its first ": " (a failed run's subject carries the raw error after it)
+      const cut = (t) => String(t || "").split(/:\s/)[0].trim().slice(0, 120);
       link.after(window.SAPortalCopy.summaryButton("Reports", cut(link.textContent),
         description ? [cut(description.textContent)] : [], link.href));
     }

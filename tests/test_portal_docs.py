@@ -96,7 +96,10 @@ class DocsBrowserTests(unittest.TestCase):
                             for given, want in (("/x?code=abc&show=all#auth01", "/x?show=all#auth01"),
                                                 ("/x?via=step3&site=SITEA&system=c1&api_key=k", "/x?via=step3&site=SITEA&system=c1"),
                                                 ("/x?q=eyJhbGciOi.eyJzdWIi.sig#access_token=zz", "/x"),
-                                                ("/x?state=unhealthy#host=auth01", "/x?state=unhealthy#host=auth01")):
+                                                ("/x?state=unhealthy#host=auth01", "/x?state=unhealthy#host=auth01"),
+                                                ("/x?session_id=SAMPLE#auth=SAMPLE", "/x"),
+                                                ("/x?q=vmware-virtual-infrastructure-health-report&other=1",
+                                                 "/x?q=vmware-virtual-infrastructure-health-report")):
                                 self.assertEqual(chrome.js("window.SAPortalCopy.shareUrl(%s)" % json.dumps(given)), host + want)
                             chrome.go(host + "/portal/docs/how-it-fits-together")
                             self.assertTrue(chrome.wait_js("!!document.querySelector('.doc-download')"))
