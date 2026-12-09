@@ -1691,7 +1691,7 @@ File: `roles/podman_inventory/defaults/main.yml`
 
 | Setting | Default | What it does |
 |---|---|---|
-| `podman_inventory_users` | `[ansible]` | Root is always read. Include these owners and owners of active Podman/conmon processes. |
+| `podman_inventory_users` | `[]` | Root is always read. Running rootless Podman users are discovered automatically. List extra users only if needed. |
 | `podman_inventory_keep_days` | `7` | Retain completed inventory snapshots and their events for this many days. |
 | `podman_inventory_interval_minutes` | `5` | Expected AAP schedule, used to display the next read. |
 | `podman_inventory_image_limit_gib` | `50` | Image storage planning limit per host (GiB), shown beside measured usage. |

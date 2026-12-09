@@ -29,7 +29,8 @@ _FIELD = re.compile(r"(?i)(?:\b" + _KEY + r"""["']?[ \t]*[=:]|--""" + _KEY + r"(
                     r"""("(?:\\.|[^"\\\n])*"|'(?:''|\\.|[^'\\\n])*'|[^\s;,]+)""")
 _AUTH = re.compile(r"(?i)\b(?:Bearer|Basic)[ \t]+([^\s;,]+)")
 _URL = re.compile(r"://([^/@\s]+:[^/@\s]*)@")
-_TOKEN = re.compile(r"(eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2}|[A-Za-z0-9+/]{32,}={0,2})")
+_JWT = re.compile(r"(eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2})")
+_TOKEN = re.compile(r"[A-Za-z0-9+/]{32,}={0,2}")
 _ALLOWED_LABEL = re.compile(r"(?:io\.(?:podman|containers)\.|org\.opencontainers\.image\.|com\.docker\.compose\.)")
 
 
@@ -42,11 +43,20 @@ def env_values(raw):
     return sorted(found, key=len, reverse=True)
 
 
-def scrub(value, values=()):
+def scrub(value, values=(), *, path=False):
     if not isinstance(value, str):
         return value
     # Match the original text so overlapping rules cannot expose part of an env value.
-    spans = [m.span(1) for pattern in (_URL, _AUTH, _FIELD, _TOKEN) for m in pattern.finditer(value)]
+    spans = []
+    if not path:
+        spans = [m.span(1) for pattern in (_URL, _AUTH, _FIELD, _JWT) for m in pattern.finditer(value)]
+        for match in _TOKEN.finditer(value):
+            token = match.group()
+            # Slashes also occur in ordinary paths. Keep matching base64 punctuation
+            # or mixed-case tokens with digits when a slash is present.
+            if ("/" not in token or "+" in token or "=" in token or
+                    (re.search("[A-Z]", token) and re.search("[a-z]", token) and re.search("[0-9]", token))):
+                spans.append(match.span())
     for secret in values:
         start = value.find(secret)
         while start >= 0:
@@ -82,7 +92,7 @@ def summary(raw):
                digest=raw.get("ImageDigest") or raw.get("Image"), state=state.get("Status"), health=health.get("Status"),
                started=state.get("StartedAt"), restarts=raw.get("RestartCount"), ports=(raw.get("NetworkSettings") or {}).get("Ports"),
                command=command if args is not None else None,
-               mounts=[{k: scrub(x.get(k), values) for k in ("Type", "Source", "Destination", "RW")}
+               mounts=[{k: scrub(x.get(k), values, path=k in ("Source", "Destination")) for k in ("Type", "Source", "Destination", "RW")}
                        for x in raw.get("Mounts") or []], labels=labels,
                unit=labels.get("PODMAN_SYSTEMD_UNIT") or labels.get("io.containers.systemd.unit"))
     last = logs[-1] if logs else {}
@@ -173,6 +183,7 @@ def collect(since, until, limit, timeout, run=call, read_events=event_records):
     ps = read("ps", ["ps", "-a"])
     ids = [r.get("Id") or r.get("ID") or r.get("id") for r in ps]
     containers = []
+    owner_values = set()
     for i in range(0, len(ids), 64):
         batch = [x for x in ids[i:i+64] if isinstance(x, str) and re.fullmatch("[0-9a-f]{12,64}", x)]
         if batch:
@@ -180,28 +191,31 @@ def collect(since, until, limit, timeout, run=call, read_events=event_records):
                 inspected = records(run(["container", "inspect"] + batch + ["--format", "json"], timeout))
             except (OSError, ValueError, subprocess.SubprocessError):
                 inspected = [row for cid in batch for row in read("inspect", ["container", "inspect", cid])]
-            containers.extend(summary(raw) for raw in inspected)
+            for raw in inspected:
+                owner_values.update(env_values(raw))
+                containers.append(summary(raw))
     if len(containers) != len(ps):
         errors.append("SA-PODINV-02: some listed containers could not be inspected")
     stats = read("stats", ["stats", "--no-stream"])
     stats_by_name = {s.get("Name") or s.get("name"): s for s in stats}
     for row in containers:
         s = stats_by_name.get(row["name"], {})
-        row.update(cpu=s.get("CPU") or s.get("CPUPerc") or s.get("cpu_percent") or s.get("CPUPercent"),
+        row.update(cpu=next((s[k] for k in ("CPU", "CPUPerc", "cpu_percent", "CPUPercent")
+                             if s.get(k) not in (None, "")), None),
                    memory=s.get("MemUsage") or s.get("mem_usage"))
     df = [{k.lower(): v for k, v in r.items()} for r in read("system df", ["system", "df"])]
     images = [dict(id=r.get("Id") or r.get("ID") or r.get("id"), names=r.get("Names") or r.get("names") or r.get("RepoTags"), size=r.get("size", r.get("Size")))
               for r in read("images", ["images"])]
-    volumes = [dict(name=r.get("Name"), driver=r.get("Driver"), mount=r.get("Mountpoint"))
+    volumes = [dict(name=scrub(r.get("Name"), owner_values, path=True), driver=r.get("Driver"),
+                    mount=scrub(r.get("Mountpoint"), owner_values, path=True))
                for r in read("volumes", ["volume", "ls"])]
     try:
         events = read_events(["events", "--since", since, "--until", until, "--format", "json"], timeout, limit)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         events = []
         errors.append("SA-PODINV-02 events (%s)" % type(exc).__name__)
-    if len(events) > limit:
-        errors.append("Event limit reached")
-    return dict(containers=containers, images=images, volumes=volumes, errors=errors,
+    notes = ["Event limit reached"] if len(events) > limit else []
+    return dict(containers=containers, images=images, volumes=volumes, errors=errors, notes=notes,
                 disk=[{k: r.get(k.lower()) for k in ("Type", "Size", "RawSize")} for r in df],
                 events=[{k: r.get(k, r.get(k.lower())) for k in ("ID", "Name", "Status", "Type", "Time", "HealthStatus", "ContainerExitCode")}
                         for r in events[-limit:]], event_until=until if not any("02 events" in e for e in errors) else "")

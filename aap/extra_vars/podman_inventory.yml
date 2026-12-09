@@ -17,8 +17,9 @@
 ## Set the Limit to the Linux fleet. Each run stores a Podman inventory snapshot in the report database.
 
 # ---- podman_inventory ----------------------------------------------------------------------------
-## Root is always read. Include these owners and owners of active Podman/conmon processes.
-# podman_inventory_users: [ansible]
+## Root is always read. Running rootless Podman users are discovered automatically. List extra users
+## only if needed.
+# podman_inventory_users: []
 
 ## Retain completed inventory snapshots and their events for this many days.
 # podman_inventory_keep_days: 7

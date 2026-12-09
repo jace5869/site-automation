@@ -12,7 +12,9 @@
 #containers label {text-transform:capitalize}
 #containers table {width:100%;table-layout:fixed;border-collapse:collapse;font-size:.9rem}
 #containers th,#containers td {text-align:left;padding:.55rem;border-bottom:1px solid var(--edge);overflow-wrap:anywhere;white-space:normal}
-#containers button {cursor:pointer;color:var(--accent);background:var(--card);border:1px solid var(--edge);border-radius:4px;padding:.45rem .65rem;font:inherit;white-space:normal;overflow-wrap:anywhere;max-width:100%}
+#containers .pc-muted {color:var(--muted)}
+#containers button {box-sizing:border-box;min-width:0;width:auto;cursor:pointer;color:var(--accent);background:var(--card);border:1px solid var(--edge);border-radius:4px;padding:.45rem .65rem;font:inherit;white-space:normal;overflow-wrap:anywhere;max-width:100%}
+#containers td button {display:block;text-align:start}
 #containers button:hover {border-color:var(--accent)}
 #containers button:disabled {color:var(--muted);cursor:default}
 #containers nav {display:flex;flex-wrap:wrap;gap:.45rem;margin:.75rem 0}

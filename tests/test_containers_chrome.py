@@ -21,12 +21,12 @@ class Browser(unittest.TestCase):
         reports = {owner: sample(owner) for owner in ("root", "ansible")}
         hosts, events = [], {}
         layouts = [
-            [("web-ansible","ansible","running","unhealthy"), ("proxy","root","running","healthy")],
+            [("very-long-container-name-for-the-site-portal-application","ansible","running","unhealthy"), ("proxy","root","running","healthy")],
             [("worker","ansible","restarting",None), ("queue","ansible","running","healthy")],
             [("archive","root","exited",None), ("metrics","root","running","healthy")],
         ]
         for i, layout in enumerate(layouts, 1):
-            name = "app%02d" % i
+            name = "server-long-name-01.cluster1.example.mil" if i == 1 else "app%02d" % i
             owners = sorted({row[1] for row in layout})
             host = dict(name=name, owners=[dict(owner=o, errors=[]) for o in owners], containers=[],
                         health=["unhealthy","restarting","stopped or inactive"][i-1],
@@ -35,9 +35,12 @@ class Browser(unittest.TestCase):
                         image_bytes=12*i*1024**3, volume_bytes=7*i*1024**3)
             for k in ("images","volumes"):
                 host[k] = [dict(r, owner=o) for o in owners for r in reports[o][k]]
+            image = "registry.corp.example.mil/site/ee-all:2"
+            host["images"][0]["names"] = [image]
+            host["volumes"][0]["name"] = "very-long-persistent-volume-name-for-the-site-portal-application"
             for j, (container, owner, state, health) in enumerate(layout):
                 cid = "%064x" % (i*10+j)
-                row = dict(reports[owner]["containers"][0], id=cid, name=container, owner=owner, state=state,
+                row = dict(reports[owner]["containers"][0], id=cid, name=container, image=image, owner=owner, state=state,
                            health=health, started="2026-01-01T10:00:00Z", restarts=j, command=["serve","+1 args"],
                            last_health="GET /ready returned HTTP 503" if health == "unhealthy" else "OK" if health else None,
                            mounts=[dict(Source="/srv/data", Destination="/data", RW=False)], ports={},
@@ -91,7 +94,7 @@ class Browser(unittest.TestCase):
         cdp.js("document.querySelector('[data-open]').click()")
         self.assertTrue(cdp.wait_js("location.hash.startsWith('#container=') && document.querySelector('dialog').open"))
         cdp.call("Page.reload", ignoreCache=True)
-        self.assertTrue(cdp.wait_js("document.querySelector('dialog[open]')?.innerText.includes('web-ansible')"))
+        self.assertTrue(cdp.wait_js("document.querySelector('dialog[open]')?.innerText.includes('very-long-container-name-for-the-site-portal-application')"))
         def check_text():
             visible = cdp.js("document.body.innerText")
             self.assertNotIn("[]", visible)
@@ -103,7 +106,7 @@ class Browser(unittest.TestCase):
         self.assertIn("/srv/data -> /data (ro)", cdp.js("document.querySelector('dialog').innerText"))
         self.assertIn("Logs: run Logs to read them", cdp.js("document.querySelector('dialog').innerText"))
         cdp.js("""document.querySelector('[data-pane="Events"]').click()""")
-        self.assertTrue(cdp.wait_js("document.querySelector('dialog tbody')?.innerText.includes('web-ansible')"))
+        self.assertTrue(cdp.wait_js("document.querySelector('dialog tbody')?.innerText.includes('very-long-container-name-for-the-site-portal-application')"))
         self.assertIn("start", cdp.js("document.querySelector('dialog tbody tr').innerText"))
         cdp.js("""document.querySelector('[data-pane="Overview"]').click()""")
         cdp.js("""window.fixtureFetch = window.fetch;
@@ -117,7 +120,7 @@ class Browser(unittest.TestCase):
                   document.querySelector('dialog [data-action=logs]').click()""")
         self.assertTrue(cdp.wait_js("window.fixtureAction?.podman_action === 'logs'"))
         self.assertEqual(cdp.js("window.fixtureAction.podman_lines"), "100")
-        self.assertIn("Runs AAP job 'Podman - container action' on app01 as ansible", cdp.js("window.fixtureQuestion"))
+        self.assertIn("Runs AAP job 'Podman - container action' on server-long-name-01.cluster1.example.mil as ansible", cdp.js("window.fixtureQuestion"))
         cdp.js("""window.edited = document.getElementById("pc-lines"); edited.focus(); edited.value = "243";
                   edited.dispatchEvent(new Event("input",{bubbles:true}));
                   document.querySelector(".pc-filters").dispatchEvent(new Event("input"))""")
@@ -126,23 +129,38 @@ class Browser(unittest.TestCase):
         cdp.call("Page.reload", ignoreCache=True)
         self.assertTrue(cdp.wait_js("document.querySelector('dialog[open]')?.innerText.includes('Logs: run Logs to read them')"))
         check = "Array.from(document.querySelectorAll('html,#containers,dialog,table,td,.pc-panel')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"
+        def check_layout():
+            self.assertTrue(cdp.js(check))
+            self.assertEqual(cdp.js("""Array.from(document.querySelectorAll('#containers td button')).filter(b => {
+                const cell = b.closest('td'), next = cell.nextElementSibling;
+                const box = b.getBoundingClientRect();
+                if (box.right > cell.getBoundingClientRect().right + 1) return true;
+                if (!next) return false;
+                const range = document.createRange();
+                range.selectNodeContents(next);
+                return [...range.getClientRects()].some(r => box.right > r.left && box.left < r.right &&
+                    box.top < r.bottom && box.bottom > r.top);
+            }).map(b => b.textContent)"""), [])
+
         for width in (1280,800):
             cdp.set_viewport(width, 900)
             for theme in ("light","dark"):
                 for skin in ("atlas","contour-lite","metro-atlas","metro-calm","metro-wall","metro","atlas-clean","atlas-night","strata"):
                     cdp.js("Object.assign(document.documentElement.dataset," + json.dumps(dict(theme=theme,skin=skin)) + ")")
-                    self.assertTrue(cdp.js(check), (width,theme,skin))
+                    check_layout()
                 cdp.js("document.documentElement.dataset.skin='metro-atlas'")
                 shots = os.environ.get("CONTAINERS_SHOTS")
                 if shots:
-                    out = Path(shots) if shots not in ("1","true") else Path.home() / "relpub/build-16200/shots"
+                    out = Path(shots) if shots not in ("1","true") else Path.home() / "relpub/build-16220/shots"
                     out.mkdir(parents=True, exist_ok=True)
                     cdp.screenshot(str(out / ("container-%d-%s.png" % (width,theme))))
                 cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
                 cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
                 self.assertTrue(cdp.wait_js("!document.querySelector('dialog').open && !location.hash"))
                 check_text()
-                self.assertTrue(cdp.js(check))
+                for tab in ("Images", "Volumes", "Containers"):
+                    cdp.js("document.querySelector('[data-tab=" + tab + "]').click()")
+                    check_layout()
                 if shots:
                     cdp.screenshot(str(out / ("fleet-%d-%s.png" % (width,theme))))
                 cdp.js("document.querySelector('[data-open]').click()")

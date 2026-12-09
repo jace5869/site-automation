@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real Podman CLI projections, DB writer-to-reader contract and portal authorization."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -65,7 +66,20 @@ class Containers(unittest.TestCase):
         self.assertEqual(row["cpu"], "3.4%")
         self.assertEqual(snapshot["images"][0]["names"], ["app:latest"])
         self.assertEqual([e["Status"] for e in snapshot["events"]], ["start"])
-        self.assertIn("Event limit reached", snapshot["errors"])
+        self.assertEqual(snapshot["notes"], ["Event limit reached"])
+        self.assertEqual(snapshot["errors"], [])
+
+    def test_paths_and_tokens(self):
+        for path in ("/var/lib/containers/storage/volumes/pgdata/_data",
+                     "/home/ansible/.local/share/containers/storage/volumes/x/_data",
+                     "registry.corp.example.mil/site-ee-all:2"):
+            self.assertEqual(site_podman.scrub(path), path)
+            raw = {"Config": {"Env": ["KEY=secret-value"]},
+                   "Mounts": [{"Source": path, "Destination": "/data/secret-value"}]}
+            mount = site_podman.summary(raw)["mounts"][0]
+            self.assertEqual((mount["Source"], mount["Destination"]), (path, "/data/[redacted]"))
+        for token in ("Ab3+/Xyz" * 5, "eyJheader.eyJbody.signature"):
+            self.assertEqual(site_podman.scrub(token), "[redacted]")
 
     def test_multiline_health(self):
         for output in ['password: |\n  sample-password', '{"api_key":\r\n "sample-key"}', '\nsecond line']:
@@ -245,6 +259,8 @@ class Containers(unittest.TestCase):
 
             reports = {"app01": {user: sample(user) for user in ("root", "ansible")},
                        "app02": {"root": {"errors": ["SA-PODINV-01"]}}}
+            reports["app01"]["ansible"]["errors"] = ["Event limit reached"]  # older snapshot
+            reports["app01"]["root"]["notes"] = ["Event limit reached"]
             reports["app01"]["root"]["containers"][0]["labels"] = {"label": "'" * 20000}
             container = reports["app01"]["root"]["containers"][0]
             container["log_preview"] = ["legacy preview"]
@@ -274,9 +290,26 @@ class Containers(unittest.TestCase):
             self.assertNotIn("legacy preview", json.dumps(doc))
             self.assertNotIn("private detail", json.dumps(doc))
             host = doc["hosts"][0]
+            self.assertEqual(next(o for o in host["owners"] if o["owner"] == "root")["notes"], ["Event limit reached"])
+            self.assertFalse(host["partial"])
             self.assertEqual((host["image_bytes"],host["cpu"],host["memory"]), (200,"6.8%","2.00 GiB"))
             self.assertEqual([len(host[k]) for k in ("owners","containers","images","volumes")], [2,2,2,2])
             self.assertIsNone(doc["hosts"][1]["volume_bytes"])
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("update podman_container set payload=? where owner='ansible'",
+                           (json.dumps(dict(json.loads(ansible), cpu=None, memory=None, health="healthy")),))
+                db.execute("update podman_container set payload=? where owner='root'",
+                           (json.dumps(dict(legacy, health="healthy")),))
+                db.execute("update podman_owner set payload=? where host='app01' and owner='ansible'",
+                           (json.dumps({"errors": ["stats failed"], "notes": ["Event limit reached"]}),))
+            partial = next(h for h in containers_page.read(lambda: sqlite3.connect(path), "?")["hosts"]
+                           if h["name"] == "app01")
+            self.assertEqual((partial["cpu"], partial["memory"], partial["image_bytes"], partial["volume_bytes"]),
+                             ("3.4%", "1.00 GiB", 100, 50))
+            self.assertEqual(partial["health"], "healthy")
+            self.assertTrue(partial["partial"])
+            self.assertIn("ansible · stats failed", partial["partial_reason"])
+            self.assertIn("CPU missing", partial["partial_reason"])
             _, data = containers_page.events(lambda: sqlite3.connect(path), "app01", "ansible", "a" * 64, "?")
             self.assertEqual([r["Status"] for r in data["events"]], ["start", "create"])
             _, data = containers_page.events(lambda: sqlite3.connect(path), "app01", "root", "a" * 64, "?")

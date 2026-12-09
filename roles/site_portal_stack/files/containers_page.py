@@ -4,7 +4,7 @@ import re
 
 
 def size(value):
-    m = re.fullmatch(r"\s*([\d.]+)\s*([kmgt]?i?b)?\s*", str(value), re.I)
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(b|[kmgt]i?b)?\s*", str(value), re.I)
     if not m:
         return None
     unit = (m[2] or "b").lower()
@@ -43,21 +43,32 @@ def read(connect, mark="%s"):
             for host, owner, payload in cur.fetchall():
                 h = hosts.setdefault(host, dict(name=host, owners=[], containers=[], images=[], volumes=[]))
                 row = dict(json.loads(payload), owner=owner)
+                if kind == "owner" and "Event limit reached" in (row.get("errors") or []):
+                    # Older snapshots stored this collection limit as an error.
+                    row["notes"] = (row.get("notes") or []) + ["Event limit reached"]
+                    row["errors"] = [e for e in row["errors"] if e != "Event limit reached"]
                 if kind == "container":
                     row.pop("log_preview", None)
                     row.pop("last_health", None)
                 h[kind + "s"].append(row)
         for h in hosts.values():
             h["containers"].sort(key=lambda c: (c.get("health") != "unhealthy", c.get("state") != "restarting", c["name"]))
-            errors = [e for row in h["owners"] for e in row.get("errors") or []]
-            h["partial"] = any("rootless owners not discovered" in e for e in errors)
+            # A notes-only skipped account has no Podman storage to include.
+            owners = [o for o in h["owners"] if o.get("disk") is not None or o.get("read_at") or o.get("errors") or not o.get("notes")]
+            reasons = [o["owner"] + " · " + e for o in owners for e in o.get("errors") or []]
+            # An empty successful container list is a measured zero.
+            listed = any(
+                o.get("read_at") and not any("SA-PODINV-02 ps (" in e or "could not be inspected" in e
+                                             for e in o.get("errors") or [])
+                for o in owners
+            )
             states = {c.get("state") for c in h["containers"]}
             health = {c.get("health") for c in h["containers"]}
             if "unhealthy" in health:
                 h["health"] = "unhealthy"
             elif "restarting" in states:
                 h["health"] = "restarting"
-            elif errors:
+            elif not states and not listed:
                 h["health"] = "not read"
             elif states - {"running"}:
                 h["health"] = "stopped or inactive"
@@ -68,16 +79,34 @@ def read(connect, mark="%s"):
             h["read_at"] = max((o["read_at"] for o in h["owners"] if o.get("read_at")), default=None)
             h["memory_bytes"] = next((o["memory_bytes"] for o in h["owners"] if o.get("memory_bytes")), None)
             running = [c for c in h["containers"] if c.get("state") == "running"]
-            cpu = [str(c.get("cpu")).strip("% ") for c in running]
-            memory = [size(str(c.get("memory")).split("/")[0].strip()) for c in running]
-            if not errors and all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", v) for v in cpu):
-                h["cpu"] = "%.1f%%" % sum(map(float, cpu))
-            if not errors and None not in memory:
-                h["memory"] = "%.2f GiB" % (sum(memory) / 1024**3)
+            for field in ("cpu", "memory"):
+                values = []
+                for c in running:
+                    raw = str(c.get(field))
+                    if field == "cpu":
+                        raw = raw.strip("% ")
+                        value = float(raw) if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw) else None
+                    else:
+                        value = size(raw.split("/")[0])
+                    if value is not None:
+                        values.append(value)
+                if len(values) < len(running):
+                    reasons.append(field.upper() + " missing for %d running containers" % (len(running) - len(values)))
+                if values or (not running and (listed or states)):
+                    total = sum(values)
+                    h[field] = "%.1f%%" % total if field == "cpu" else "%.2f GiB" % (total / 1024**3)
             for label, typ in (("image_bytes", "images"), ("volume_bytes", "local volumes")):
-                measures = [size(r.get("RawSize") if r.get("RawSize") is not None else r.get("Size"))
-                            for o in h["owners"] for r in o.get("disk") or [] if str(r.get("Type")).lower() == typ]
-                h[label] = sum(measures) if len(measures) == len(h["owners"]) and None not in measures else None
+                measures = []
+                for o in owners:
+                    row = next((r for r in o.get("disk") or [] if str(r.get("Type")).lower() == typ), {})
+                    value = size(row.get("RawSize") if row.get("RawSize") is not None else row.get("Size"))
+                    if value is None:
+                        reasons.append(o["owner"] + " · " + typ + " not read")
+                    else:
+                        measures.append(value)
+                h[label] = sum(measures) if measures else None
+            h["partial"] = bool(reasons)
+            h["partial_reason"] = "\n".join(reasons)
         ordered = sorted(hosts.values(), key=lambda h: (["unhealthy", "restarting", "not read", "stopped or inactive", "healthy", "running", "empty"].index(h["health"]), h["name"]))
         return dict(hosts=ordered, job=run[2], settings=json.loads(run[3]),
                     read_at=str(run[1]).replace(" ", "T") + "Z")

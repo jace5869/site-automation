@@ -55,7 +55,7 @@ export PATH="$work/bin:$PATH" TEST_BECOME="$work/become" TEST_SNAPSHOT="$work/sn
 export ANSIBLE_SSH_CONTROL_PATH_DIR="$work/control"
 export ANSIBLE_LOCAL_TEMP="$work/local" ANSIBLE_REMOTE_TEMP="$work/remote" ANSIBLE_PIPELINING=true
 ansible-playbook -i "$work/hosts" playbooks/podman_inventory.yml -e "ansible_become_exe=$work/bin/sudo" \
-    -e '{"podman_inventory_users":["ansible","missing","invalid.name","x;id"]}'
+    -e '{"podman_inventory_users":["ansible","missing","lookupfailed","invalid.name","x;id"]}'
 python3 - "$TEST_SNAPSHOT" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
@@ -66,7 +66,10 @@ for owner in ("root", "ansible"):
     assert rows["containers"][0]["name"] == "web-" + owner, rows
     assert rows["containers"][0]["env_names"] == ["TOKEN"]
 assert "SA-PODINV-01" in str(doc["app02"])
-for bad in ("missing","invalid.name","x;id"):
+assert "owner lookup failed" in str(doc["app01"]["lookupfailed"]["errors"])
+assert not doc["app01"]["missing"]["errors"]
+assert "owner account does not exist" in str(doc["app01"]["missing"]["notes"])
+for bad in ("invalid.name","x;id"):
     assert "owner skipped: invalid name" in str(doc["app01"][bad])
 PY
 cat > "$work/actions/site_podman_inventory.py" <<'STUB'

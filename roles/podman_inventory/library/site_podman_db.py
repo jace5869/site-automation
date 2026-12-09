@@ -22,7 +22,7 @@ def save(cur, hosts, job, opts, days):
         for owner, snapshot in owners.items():
             for kind in KINDS:
                 if kind == "owner":
-                    rows = [{k: snapshot.get(k) for k in ("errors", "disk", "memory_bytes", "event_until", "read_at")}]
+                    rows = [{k: snapshot.get(k) for k in ("errors", "notes", "disk", "memory_bytes", "event_until", "read_at")}]
                 else:
                     rows = snapshot.get(kind + "s", [])
                 event = kind == "event"

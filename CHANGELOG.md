@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.162.2 — 2026-12-09
+
+- The Containers page keeps readable CPU, memory, image and volume totals and explains partial reads. Event limits and absent optional users appear as notes. Root and active rootless users are read automatically.
+- Mount paths stay readable and long names wrap inside their cells.
+- **To set up:** Run **Site portal - deploy**. Mount paths show in full from the next inventory run. If you set `podman_inventory_users` in the template Variables as a workaround, you can remove it.
+
 ## 1.162.1 — 2026-12-09
 
 - **Podman - fleet inventory** no longer fails with SA-PODINV-03 "Auto-increment value in UPDATE conflicts with internally generated values (MySQL error 1869)" when one read has the same event twice. Each event is still stored once.

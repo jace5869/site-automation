@@ -7,7 +7,7 @@
     ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[ch]);
   const button = (label, attr, value, disabled = false) => '<button type="button" data-' + attr + '="' +
     escape(value) + '"' + (disabled ? ' disabled' : '') + '>' + escape(label) + '</button>';
-  const badge = s => '<span class="pc-chip" data-state="' + escape(s) + '">' + escape(s) + '</span>';
+  const badge = (s, title) => '<span class="pc-chip" data-state="' + escape(s) + '"' + (title ? ' title="' + escape(title) + '"' : '') + '>' + escape(s) + '</span>';
   const empty = text => '<p class="pc-note">' + escape(text) + '</p>';
   const table = (heads, rows) => '<table><thead><tr>' + heads.map(h => '<th>' + h + '</th>').join("") +
     '</tr></thead><tbody>' + rows.map(row => '<tr>' + row.map(cell => '<td>' + cell + '</td>').join("") + '</tr>').join("") + '</tbody></table>';
@@ -87,7 +87,7 @@
       h.name.toLowerCase().includes(el("search").value.toLowerCase()))));
     if (!hosts.some(h => h.name === selected) && !dlg.open) selected = hosts[0]?.name || "";
     el("fleet").innerHTML = hosts.length ? table(["Host / health","Containers","Resource usage","Collection"], hosts.map(h =>
-      [button(h.name + " ›","host",h.name) + '<small>' + badge(h.health) + (h.partial ? badge('partial') : '') + '</small>',counts(h),
+      [button(h.name + " ›","host",h.name) + '<small>' + badge(h.health) + (h.partial ? badge('partial', h.partial_reason) : '') + '</small>',counts(h),
        '<small>CPU · ' + escape(h.cpu) + '</small>' + bar("CPU",parseFloat(h.cpu),100) +
        '<small>Memory · ' + escape(h.memory) + '</small>' + bar("Memory",parseFloat(h.memory),h.memory_bytes / 1073741824) +
        usage("Images",h.image_bytes,settings.images) + usage("Volumes",h.volume_bytes,settings.volumes),
@@ -102,7 +102,8 @@
     else if (tab === "Images") list = table(["Image","Owner","Size"],ownerRows.map(i => [escape((Array.isArray(i.names) ? i.names.join(", ") : i.names) || i.id),escape(i.owner),escape(i.size)]));
     else list = table(["Volume","Owner","Driver","Mount"],ownerRows.map(v => [escape(v.name),escape(v.owner),escape(v.driver),escape(v.mount)]));
     const errors = h.owners.flatMap(o => (o.errors || []).map(e => empty(o.owner + " · " + e))).join("");
-    el("host-detail").innerHTML = '<small>Selected host</small><h2>' + escape(h.name) + '</h2>' + errors +
+    const notes = h.owners.flatMap(o => (o.notes || []).map(n => '<p class="pc-muted">' + escape(o.owner + " · " + n) + '</p>')).join("");
+    el("host-detail").innerHTML = '<small>Selected host</small><h2>' + escape(h.name) + '</h2>' + errors + notes +
       '<nav>' + ["Containers","Images","Volumes"].map(t => button((t === tab ? "● " : "") + t,"tab",t)).join("") + '</nav>' + list;
     if (dlg.open) fly();
   }
@@ -120,7 +121,7 @@
     if (name === "Command") return '<code>' + escape((Array.isArray(value) ? value.join(" ") : value).replace(/[\r\n]+/g," ").trim() || "none") + '</code>';
     if (name === "Mounts" && Array.isArray(value)) return lines(value.map(m =>
       (m.Source ?? "not read") + " -> " + (m.Destination ?? "not read") + (m.RW == null ? "" : m.RW ? " (rw)" : " (ro)")));
-    if (name === "Environment names" && Array.isArray(value)) return value.map(badge).join(" ") || "none";
+    if (name === "Environment names" && Array.isArray(value)) return value.map(v => badge(v)).join(" ") || "none";
     if (name === "Labels" && typeof value === "object") return lines(Object.entries(value).map(([k,v]) => k + "=" + v));
     if (name === "Ports" && typeof value === "object") return lines(Object.entries(value).flatMap(([port,bindings]) =>
       bindings?.length ? bindings.map(b => (b.HostIp || "*") + ":" + b.HostPort + " -> " + port) : [port]));

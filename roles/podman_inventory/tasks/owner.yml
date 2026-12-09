@@ -30,5 +30,8 @@
 - name: Record this owner's read or reason for skipping
   ansible.builtin.set_fact:
     _pi_snapshot: >-
-      {{ _pi_snapshot | combine({item | string: {'errors': ['SA-PODINV-06: owner skipped: invalid name - check the owner account.']}
+      {{ _pi_snapshot | combine({item | string:
+         {'errors': [], 'notes': ['SA-PODINV-06: owner account does not exist.']} if _pi_account.rc | default(-1) == 2 else
+         {'errors': ['SA-PODINV-06: owner lookup failed - check getent passwd.']} if _pi_read is skipped and _pi_account.rc is defined else
+         {'errors': ['SA-PODINV-06: owner skipped: invalid name - check the owner account.']}
          if _pi_read is skipped else _pi_read.snapshot | default({'errors': ['SA-PODINV-02: owner not read; check become and runtime directory.']})}) }}
