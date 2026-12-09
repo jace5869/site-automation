@@ -3,7 +3,7 @@
 # MariaDB): the writer module site_podman_db with report_writer and the grants of docs/REPORT_DATABASE.md. Run 1 has the
 # same event twice in one batch (MySQL 8 refused "ON DUPLICATE KEY UPDATE event_id=event_id" there with error 1869), run 2
 # repeats run 1's events plus a new one. Checks: both runs written, each event stored once, run 2's new event added.
-# The container's name and port come from variables; only that container is removed, by its name. Skipped (exit 0) when
+# The container's name and port come from variables; only the container this run started is removed, by its ID. Skipped (exit 0) when
 # there is no podman or docker, no image or no PyMySQL.
 #   bash tests/podman/run_podman_db_test.sh   (ANSIBLE_PLAYBOOK=..., PODMAN_DB_TEST_NAME=..., PODMAN_DB_TEST_PORT=18690)
 set -u
@@ -23,16 +23,16 @@ case "$rt" in *podman) rtc=("$rt" --cgroup-manager=cgroupfs) ;; *) rtc=("$rt") ;
 work="$(mktemp -d)"
 root="Test-Only-root-$$"
 wpw="Test-Only-writer-$$"
-cleanup() { "${rtc[@]}" rm -f -v "$name" >/dev/null 2>&1; rm -rf "${work:?}"; }
+cid=""
+cleanup() { [ -n "$cid" ] && "${rtc[@]}" rm -f -v "$cid" >/dev/null 2>&1; rm -rf "${work:?}"; }
 trap cleanup EXIT
 fails=0
 ok() { echo "ok   - $1"; }
 bad() { echo "FAIL - $1"; fails=$((fails + 1)); }
 
-"${rtc[@]}" rm -f -v "$name" >/dev/null 2>&1
-"${rtc[@]}" run -d --name "$name" -e "MYSQL_ROOT_PASSWORD=$root" -e "MARIADB_ROOT_PASSWORD=$root" -e MYSQL_DATABASE=site_reports \
-    -e MARIADB_DATABASE=site_reports -p "127.0.0.1:$dbport:3306" "$image" "${srv_opts[@]}" >/dev/null \
-    || { echo "ABORT - the database did not start"; exit 1; }
+cid=$("${rtc[@]}" run -d --name "$name" -e "MYSQL_ROOT_PASSWORD=$root" -e "MARIADB_ROOT_PASSWORD=$root" -e MYSQL_DATABASE=site_reports \
+    -e MARIADB_DATABASE=site_reports -p "127.0.0.1:$dbport:3306" "$image" "${srv_opts[@]}") \
+    || { echo "ABORT - the database did not start (a container named $name already there? PODMAN_DB_TEST_NAME=...)"; exit 1; }
 # the writer's grant is read from docs/REPORT_DATABASE.md, so the doc and this test cannot drift apart
 grant=$(command grep -m1 -o 'GRANT SELECT, INSERT, UPDATE, DELETE, CREATE[A-Z ,]*' "$repo/docs/REPORT_DATABASE.md")
 "$py" - "$dbport" "$root" "$wpw" "$grant" <<'EOPY' || { echo "ABORT - database not ready"; "${rtc[@]}" logs "$name" 2>&1 | tail -5; exit 1; }
