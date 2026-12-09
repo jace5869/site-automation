@@ -574,6 +574,17 @@
 
   /* Build Persistent Shell Once (delegated listeners keep every DOM node alive across refreshes) */
   var UI = {};
+  function share(title, lines) {
+    var button = window.SAPortalCopy.summaryButton("VI & NetApp", title, lines);
+    button.dataset.vnKey = "share:" + title;
+    return button;
+  }
+  function hostShare(h) {
+    return share(h.name, [h.cluster, hostState(h), h.vm_count + " VMs"]);
+  }
+  function storeShare(ds) {
+    return share(ds.name, [ds.free_text + " free / " + ds.size_text, ds.vm_count + " VMs", ds.days_text]);
+  }
   function mountShell() {
     ROOT.replaceChildren();
     var titleEl = el("h1", "", ONLY_TAB === "netapp" ? "NetApp Storage" : "VI & NetApp Operations");
@@ -894,6 +905,14 @@
           : el("span", "vn-tab-cnt", siteDss.length + " chains", {"data-vn-key": "tab-cnt:wb"})
       ]]
     };
+    var tab = tabSpecs[ST.tab], tabName = tab[0].replace(/^\S+\s*/, "");
+    var summary = tab[1].filter(Boolean).map(function (node) { return node.textContent; });
+    if (!d) summary = [ST.err || "Waiting for telemetry"];
+    else if (!summary.length) summary = ["0 P1 and P2 alerts"];
+    var grp = ROOT.querySelector(".vn-title-grp");
+    var nextShare = share(tabName, summary.concat(ST.site !== "ALL" ? [ST.site] : []));
+    var prevShare = grp.querySelector(".share-teams");
+    if (prevShare) patchNode(prevShare, nextShare, false); else grp.append(nextShare);
     TABS.forEach(function (t) {
       var b = UI.tabBtns[t];
       if (!b) return;
@@ -981,7 +1000,8 @@
               a.title,
               a.ad_impact ? el("span", "", [" ", chip("ad", "AD IMPACT")]) : null
             ]),
-            el("div", "vn-aw-meta", metaTxt)
+            el("div", "vn-aw-meta", metaTxt),
+            a.pri === "P1" || a.pri === "P2" ? share(a.title, [a.pri, metaTxt, a.age || "Active"]) : null
           ]),
           el("div", "vn-aw-statecol", [el("span", "vn-muted", a.age || "Active")]),
           el("button", "vn-btn sm vn-aw-drbtn", jumpLabel, {
@@ -1442,7 +1462,7 @@
           sparkBox(h.mem_24h, lim.mem[0], "vn-spark-line-mem", "MEM", h.mem_window)
         ]),
         flagKids.length ? el("div", "vn-row", flagKids) : null,
-        el("div", "vn-host-foot", [
+        el("div", "vn-host-foot", [hostShare(h),
           el("span", "vn-muted", (h.datastores || []).length + " datastore" + ((h.datastores || []).length === 1 ? "" : "s") + (h.alarms && h.alarms.length ? " · " + h.alarms.length + " alarm(s)" : "")),
           el("button", "vn-btn sm", "Details →", {
             type: "button",
@@ -1634,7 +1654,7 @@
         el("td", "", loadBar("cpu")), el("td", "", loadBar("mem")),
         el("td", "", [el("button", "vn-disc-btn", (isOpen ? "▾ " : "▸ ") + h.vm_count + " VMs", {
           type: "button", "aria-expanded": String(isOpen), "data-act": "toggle-host", "data-host-id": h.id,
-          title: "Show mounted datastores and workloads"}), sub2("Uptime " + (h.uptime || "not read"))]),
+          title: "Show mounted datastores and workloads"}), sub2("Uptime " + (h.uptime || "not read")), hostShare(h)]),
         el("td", "", [h.build_number || (h.build === "ESXi" ? "Not read" : h.build), h.build_drift ? chip("warn", "Drift") :
           (h.build === vmw.build_baseline ? chip("ok", "Majority") : null)]),
         el("td", "", "Not read"), el("td", "", String((h.alarms || []).length))
@@ -1663,7 +1683,7 @@
               sub2(ds.days_text || "—")
             ]),
             el("td", "", [el("strong", "vn-mono", ds.name), sub2(ds.free_text + " free / " + ds.size_text)]),
-            el("td", "", [bkNode]),
+            el("td", "", [bkNode, storeShare(ds)]),
             el("td", "", [el("div", "vn-row", [
               el("button", "vn-disc-btn", (dsOpen ? "▾ " : "▸ ") + ds.vm_count + " VMs", {
                 type: "button", "aria-expanded": dsOpen ? "true" : "false",
@@ -1745,7 +1765,7 @@
         el("tbody", "", items.map(function (ds) {
           var a = aggregates.get(ds.aggr_id), pk = "ds:" + ds.id;
           return el("tr", "", [
-            el("td", "", [el("strong", "", ds.name), sub2(ds.type),
+            el("td", "", [el("strong", "", ds.name), sub2(ds.type), storeShare(ds),
               ds.accessible === false ? chip(ds.sev, "Inaccessible") : null, grpAlso(dsGroupOf[ds.id], pk), grpPick(pk, ds.name)]),
             el("td", "", [meterBox(ds.used_pct, ds.warn, ds.crit, ds.sev), sub2(ds.free_text + " free / " + ds.size_text)]),
             el("td", "", [ds.days_text, sub2(ds.growth_text)]), el("td", "", ds.vm_count),
@@ -1934,8 +1954,10 @@
       el("div", "vn-row", [chip(a.sev, a.sev), sub2(a.stale_label || ("Read " + (a.age_text || "not read")))]),
       meterBox(a.pct, a.warn, a.crit, a.sev, "Warn " + a.warn + "% · Crit " + a.crit + "% · Expand max " +
         a.expand_max_pct + "%", a.expand_max_pct),
+      share(a.cluster + ":" + a.name, [a.sev, a.free_text + " free / " + a.size_text, totals]),
       el("p", "", "Size " + a.size_text + " · Free " + a.free_text + " · Days to full " + a.days_text),
       el("div", "vn-row", [el("a", "vn-btn sm", "NetApp - expand", {href: expandHref()}),
+        share("Affected list · " + a.name, copyLines),
         el("button", "vn-btn sm", "Copy list", {type: "button", "data-copy-aggr": "1"}),
         el("span", "vn-sub2", "", {role: "status", "data-copy-status": "1"})]),
       el("h3", "", "Storage dependencies"), sub2(volumes.length + " volumes, " + totals),

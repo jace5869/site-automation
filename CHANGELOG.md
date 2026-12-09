@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.162.4 — 2026-12-10
+
+- Restored **Share to Teams** on VI & NetApp and added share cards for SnapMirror relationships, container inventory, action results, jobs, pending approvals, report index entries and open documentation. Container cards include state, health and event times and statuses. The Logs pane and Zero Trust tracker have no share control.
+- **To set up:** run **Site portal - deploy**, then reload portal pages with Ctrl+F5.
+
 ## 1.162.3 — 2026-12-10
 
 - Operations > VI & NetApp reads every vCenter in `vmware_vcenters` also when it is one text ("vc01, vc02", spaces or new lines), as the VMware jobs take it. Before, the portal read such a text letter by letter.

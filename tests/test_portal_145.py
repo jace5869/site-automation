@@ -97,6 +97,21 @@ class Cdp145(RH.Cdp):
             time.sleep(0.05)
         raise AssertionError("Timed out waiting for JS: " + expr)
 
+def open_share(test, cdp, selector, title):
+    button = "document.querySelector(%s)" % json.dumps(selector)
+    test.assertTrue(cdp.wait_js(button + "?.getBoundingClientRect().width > 0"), selector)
+    test.assertEqual(cdp.js(button + ".textContent.trim()"), "Share to Teams")
+    cdp.js(button + ".click()")
+    dialog = "document.querySelector('#sa-teams-modal[open]')"
+    test.assertEqual(cdp.js(dialog + ".querySelector('h2').textContent"), "Share to Teams · " + title)
+    test.assertTrue(cdp.js(dialog + ".querySelector('img').src.startsWith('data:image/png;')"))
+    test.assertTrue(cdp.js("document.documentElement.scrollWidth <= innerWidth + 1 && " +
+                           dialog + ".scrollWidth <= " + dialog + ".clientWidth + 1"))
+    plain = cdp.js(dialog + ".querySelector('pre').textContent")
+    cdp.js(dialog + ".querySelector('.sa-teams-close').click()")
+    return plain
+
+
 TEMPLATES = ROOT / "roles" / "site_email" / "templates"
 PORTAL_FILES = ROOT / "roles" / "site_portal_stack" / "files"
 PORTAL_STATIC = PORTAL_FILES / "static"
@@ -393,6 +408,7 @@ class ChromeE2E145(unittest.TestCase):
         body1 = r1.read().decode("utf-8")
         etag1 = r1.getheader("ETag")
         self.assertEqual(r1.status, 200)
+        self.assertEqual(r1.getheader("Content-Security-Policy"), sp.REPORT_CSP)
         self.assertIn('data-skin="metro-atlas"', body1)
         self.assertIn('data-portal-url="/portal/"', body1)
         self.assertIn('id="sa-portal-fonts"', body1)
@@ -429,6 +445,16 @@ class ChromeE2E145(unittest.TestCase):
                  origin=base,
                  permission={"name": "clipboard-write"},
                  setting="granted")
+
+        cdp.go(base + "/portal/reports/")
+        for width in (1280, 800):
+            cdp.call("Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False)
+            for theme in ("light", "dark"):
+                cdp.js("document.documentElement.dataset.theme=" + json.dumps(theme))
+                plain = open_share(self, cdp, "details.rr .share-teams", "Linux health")
+                self.assertIn("1 warning", plain)
+                self.assertIn(base + "/portal/reports/linux/latest.html", plain)
+        cdp.call("Emulation.clearDeviceMetricsOverride")
 
         # 1. Unified look (atlas vs metro) across ANCC wall, Operations, and Report website
         def open_with_look(path, look, theme="light"):

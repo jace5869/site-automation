@@ -899,6 +899,12 @@ class ZtaImportBrowser1570(unittest.TestCase):
         sheets.append(("Technology Owners", ["Technology", "Service Owner"], [["Tool A", "Owner A"]]))
         return zt.write_xlsx(sheets)
 
+    def test_tracker_has_no_share_controls(self):
+        for path in ("zta", "zero-trust"):
+            self.c.go(self.url.rsplit("/", 1)[0] + "/" + path)
+            self.c.wait_js("!!document.querySelector('.zta-menu-wrap > button')")
+            self.assertFalse(self.c.js("!!document.querySelector('.share-teams, #sa-teams-modal')"))
+
     def test_pick_a_file_reaches_the_preview_with_apply_on(self):
         st = self.pick(self.field_book())
         self.assertEqual((st["banner"], st["rows"], st["apply"], st["skip"], st["errs"]), ("ok", 4, True, False, []), st)

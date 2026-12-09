@@ -1314,6 +1314,11 @@ class ViNetAppChromeTests(unittest.TestCase):
         self.assertIn("Read-only", ov_txt)
         self.assertEqual(cdp.js("document.querySelectorAll('#vi-netapp .vn-host-card svg').length > 0"), True)
 
+        from test_portal_145 import open_share
+        alert = ".vn-aw-row:has(.share-teams)"
+        open_share(self, cdp, alert + " .share-teams", cdp.js("document.querySelector(%s).firstChild.textContent" %
+                                                              json.dumps(alert + " h3")))
+
         # Aggregate drawer has three entry points, restores focus, and patches expanded details in place.
         for tab, selector in (("overview", ".vn-tile[data-hot-aggr]"), ("netapp", ".vn-aggr-row"),
                               ("vmware", "[data-vn-key='vi:dsf'] button[data-aggr]")):
@@ -1340,9 +1345,14 @@ class ViNetAppChromeTests(unittest.TestCase):
                     cdp.set_viewport(width, 900)
                     for theme in ("light", "dark"):
                         cdp.js("document.documentElement.dataset.theme=" + json.dumps(theme))
-                        self.assertTrue(cdp.js("Array.from(document.querySelectorAll('#vi-netapp table, #vi-netapp td, .vn-panel, dialog, html')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"))
+                        bad = cdp.js("Array.from(document.querySelectorAll('#vi-netapp table, #vi-netapp td, .vn-panel, dialog, html')).filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>n.tagName+'.'+n.className+' '+n.scrollWidth+'/'+n.clientWidth+' '+(n.textContent||'').slice(0,80)).join(' | ')")
+                        self.assertFalse(bad, "%d %s: %s" % (width, theme, bad))
                         self.assertAlmostEqual(cdp.js("document.querySelector('dialog[open]').getBoundingClientRect().width"),
                                                420 if width == 1280 else 800, delta=1)
+                        aggr = cdp.js("document.querySelector('#vn-aggr-title').textContent")
+                        open_share(self, cdp, ".vn-aggr-body > .share-teams", aggr)
+                        affected = open_share(self, cdp, ".vn-aggr-body .vn-row .share-teams", "Affected list · " + aggr.split(":")[-1])
+                        self.assertIn("sitea-sql01", affected)
                         shots = os.environ.get("VI_NETAPP_SHOTS")
                         if shots:
                             os.makedirs(shots, exist_ok=True)
@@ -1378,6 +1388,11 @@ class ViNetAppChromeTests(unittest.TestCase):
         cdp.js("document.querySelector('[data-act=toggle-host]').click()")
         self.assertIn("vol_prod_sql01", cdp.js("document.querySelector('#vn-body').innerText"))
 
+        for kind in ("hrow", "dsrow"):
+            row = "tr[data-vn-key^='" + kind + ":']"
+            name = cdp.js("document.querySelector(%s).textContent" % json.dumps(row + " strong.vn-mono"))
+            open_share(self, cdp, row + " .share-teams", name)
+
         # A1: Plain expand link on VMware tab (no prefill, no Expand... button)
         self.assertIn("Expand: run NetApp - expand volume", vm_txt)
         self.assertFalse(cdp.js("!!document.querySelector('a[data-expand-ds]')"))
@@ -1407,7 +1422,7 @@ class ViNetAppChromeTests(unittest.TestCase):
         self.assertIn("ds_sitea_prod01", wb_txt)
         self.assertIn("AD IMPACT", wb_txt)
 
-        # 6. Global search, Pin, Feedback POST, NO Teams Share (A7), TV mode
+        # 6. Global search, Pin, Feedback POST, Share to Teams, TV mode
         cdp.js("const i=document.getElementById('vn-global-q'); i.value='esx03'; i.dispatchEvent(new Event('input'));")
         self.assertTrue(cdp.wait_js("!document.getElementById('vn-search-banner').classList.contains('vn-hidden')", timeout=5))
         cdp.js("document.querySelector('button[data-tab=\"overview\"]').click()")
@@ -1423,9 +1438,7 @@ class ViNetAppChromeTests(unittest.TestCase):
         with open(fb_log, encoding="utf-8") as fh:
             fb_rows = [json.loads(ln) for ln in fh if ln.strip()]
         self.assertTrue(any(r.get("rating") == "useful" for r in fb_rows), fb_rows)
-        # A7: Teams Share completely removed from VI & NetApp dashboard
-        self.assertFalse(cdp.js("!!document.getElementById('vn-teams-modal')"))
-        self.assertFalse(cdp.js("Array.from(document.querySelectorAll('#vi-netapp button')).some(b => /share|teams/i.test(b.textContent))"))
+        open_share(self, cdp, ".vn-title-grp .share-teams", "Overview")
         cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('TV Mode')).click()")
         self.assertTrue(cdp.js("document.documentElement.classList.contains('vn-tv-mode')"))
         cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Exit TV')).click()")

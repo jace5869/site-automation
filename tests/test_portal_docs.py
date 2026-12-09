@@ -81,6 +81,10 @@ class DocsBrowserTests(unittest.TestCase):
                             (json.dumps(skin), json.dumps(theme))))
                         chrome.js("document.fonts.ready.then(() => new Promise(resolve => "
                                   "requestAnimationFrame(() => requestAnimationFrame(resolve))))")
+                        from test_portal_145 import open_share
+                        title = chrome.js("document.querySelector('.docs-reader h2').textContent")
+                        plain = open_share(self, chrome, ".docs-reader header .share-teams", title)
+                        self.assertEqual(plain.splitlines(), [title, chrome.js("location.href")])
                         self.check_table_widths(chrome)
                         if width == 800:
                             self.assertTrue(chrome.js("""(() => {

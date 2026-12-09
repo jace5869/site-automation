@@ -75,12 +75,19 @@
     }
     return [...totals].map(([s,n]) => '<small>' + n + ' ' + escape(s) + '</small>').join("");
   }
+  function fleetShare(lines) {
+    const header = root.querySelector("header");
+    const button = window.SAPortalCopy.summaryButton("Containers", "Fleet inventory", lines, location.pathname);
+    const previous = header.querySelector(".share-teams");
+    if (previous) previous.replaceWith(button); else header.append(button);
+  }
   function draw() {
     const all = containers(), settings = doc.settings || {};
-    root.querySelector(".pc-tiles").innerHTML = [["Hosts",doc.hosts.length],["Containers",all.length],
-      ["Unhealthy",all.filter(c => c.health === "unhealthy").length],["Restarting",all.filter(c => c.state === "restarting").length]]
-      .map(([k,v]) => '<div><small>' + k + '</small><strong>' + v + '</strong></div>').join("");
+    const totals = [["Hosts",doc.hosts.length],["Containers",all.length],
+      ["Unhealthy",all.filter(c => c.health === "unhealthy").length],["Restarting",all.filter(c => c.state === "restarting").length]];
     el("fresh").textContent = doc.message || ('Read ' + age(doc.read_at) + ' · Next scheduled read ' + nextRead(doc.read_at) + ' (Berlin)');
+    fleetShare(totals.map(([k,v]) => k + ": " + v).concat(el("fresh").textContent));
+    root.querySelector(".pc-tiles").innerHTML = totals.map(([k,v]) => '<div><small>' + k + '</small><strong>' + v + '</strong></div>').join("");
     const filtered = el("user").value || el("state").value || el("search").value;
     const hosts = doc.hosts.filter(h => (!el("host").value || h.name === el("host").value) &&
       (!filtered || h.containers.some(c => matches(h,c)) || (!el("user").value && !el("state").value &&
@@ -105,6 +112,9 @@
     const notes = h.owners.flatMap(o => (o.notes || []).map(n => '<p class="pc-muted">' + escape(o.owner + " · " + n) + '</p>')).join("");
     el("host-detail").innerHTML = '<small>Selected host</small><h2>' + escape(h.name) + '</h2>' + errors + notes +
       '<nav>' + ["Containers","Images","Volumes"].map(t => button((t === tab ? "● " : "") + t,"tab",t)).join("") + '</nav>' + list;
+    el("host-detail").querySelector("h2").after(window.SAPortalCopy.summaryButton("Containers", h.name,
+      ["Health: " + h.health, h.containers.length + " containers", "Read " + (h.read_at || "time unknown")],
+      location.pathname));
     if (dlg.open) fly();
   }
   const actionKey = a => a === "Ask ACT" ? "act_triage" : "podman_action";
@@ -161,6 +171,12 @@
     } catch (e) { history.message = e.message; }
     if (dlg.open && focusKey === k && pane === "Events") fly();
   }
+  function containerShareLines(host, container, events) {
+    const lines = [host + " / " + container.owner, "State: " + (container.state || "not read"),
+      "Health: " + (container.health || "not read")];
+    if (events) lines.push(events.length + " retained events", ...events.map(e => [e.Time, e.Status].join(" · ")));
+    return lines;
+  }
   function fly() {
     const [h,c] = current();
     el("title").textContent = c?.name || "Container unavailable";
@@ -201,6 +217,11 @@
     el("fly").innerHTML = '<p>' + escape(h.name) + ' / ' + escape(c.owner) + '</p><nav>' +
       tabs.map(t => button((pane === t ? "● " : "") + t,"pane",t)).join("") + '</nav>' + content +
       '<div id="pc-actions">' + (pane === "Overview" ? "" : actions) + '</div><div id="pc-status">' + jobStatus + "</div>";
+    if (pane !== "Logs") {
+      const events = pane === "Events" ? historyReads.get(focusKey)?.events : null;
+      el("fly").prepend(window.SAPortalCopy.summaryButton("Containers", c.name, containerShareLines(h.name, c, events),
+        location.pathname + "#container=" + encodeURIComponent(focusKey)));
+    }
   }
   function reopen() {
     if (!location.hash.startsWith("#container=")) { if (dlg.open) dlg.close(); return; }
@@ -302,7 +323,11 @@
       const signature = JSON.stringify(data);
       if (signature !== previous) { doc = data; previous = signature; filterOptions(); draw(); reopen(); }
       else if (doc.read_at && !dlg.open) draw();
-    } catch (e) { previous = ""; el("fresh").textContent = "Inventory refresh failed · " + e.message; }
+    } catch (e) {
+      previous = "";
+      el("fresh").textContent = "Inventory refresh failed · " + e.message;
+      fleetShare(["Inventory refresh failed"]);
+    }
     setTimeout(refresh,45000);
   }
   refresh();

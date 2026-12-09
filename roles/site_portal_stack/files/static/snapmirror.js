@@ -187,6 +187,11 @@
       empty: S.doc.rows.length ? "No relationships match these filters." : "No SnapMirror relationships were read.",
       onHover: function (edge, id) { if (cross) { cross.fromTable(edge, id); } }
     });
+    el("t").querySelectorAll("tbody[data-id]").forEach(function (body, i) {
+      var r = list[i], title = nameOf(r, "src").title + " → " + nameOf(r, "dst").title;
+      body.querySelector(".ok-c-src").append(window.SAPortalCopy.summaryButton("SnapMirror", title,
+        [wordOf(r), r.state, r.why, r.read_at].filter(Boolean)));
+    });
     document.getElementById("sm-count").textContent = list.length + " of " + S.doc.rows.length + " relationships";
     var L = lims(), foot = ["<span>Lag limits: warn " + L.warn_h + " h · crit " + L.crit_h + " h · or over twice the schedule</span><span class=\"wrap\">Limits from " + esc(L.source || "the dashboard's setting") + "</span>"];
     if (S.doc.counts.source_only) { foot.push("<span>" + S.doc.counts.source_only + " seen from the source only</span>"); }
@@ -228,6 +233,13 @@
     var tot = S.doc.rows.length, vis = rows().length, live = S.doc.reads.filter(function (x) { return x.source === "live" && x.state === "ok"; }).length;
     document.getElementById("sm-scope").textContent = (historical() ? "Saved ONTAP run" : S.doc.source === "live" ? "Live from ONTAP (" + live + " clusters read)" : "No ONTAP cluster read") +
       " · " + tot + " relationships · showing " + vis + (S.sys !== "all" ? " · system " + S.sys : "");
+    shareSummary([el("scope").textContent, mapSummary(), historical() ? localTime(S.doc.at).time : ""]);
+  }
+  function shareSummary(lines) {
+    var header = root.querySelector(".sm-hd");
+    var share = window.SAPortalCopy.summaryButton("Operations", "SnapMirror relationships", lines);
+    var previous = header.querySelector(".share-teams");
+    if (previous) previous.replaceWith(share); else header.append(share);
   }
   var liveFailed = false;
   function livePill() {
@@ -396,6 +408,7 @@
       if (seq !== generation) { return; }
       var atLink = new URL(location.href).searchParams.has("at");
       if (live && !doc && S.doc && !historical()) { liveFailed = true; livePill(); }
+      if (!doc) shareSummary([historical() ? "Saved run" : "Latest read unavailable", el("scope").textContent]);
       if (!S.doc) {
         el("live").className = "ok-live bad";
         el("live-t").textContent = live ? "NOT READ" : "RUN UNAVAILABLE";
