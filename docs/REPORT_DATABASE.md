@@ -199,7 +199,7 @@ The commands under each step are what the script does, for doing it by hand.
 
    ```sql
    CREATE USER 'report_writer'@'%' IDENTIFIED BY 'A-WRITER-PASSWORD';
-   GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, CREATE VIEW, SHOW VIEW
+   GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW
      ON site_reports.* TO 'report_writer'@'%';
    CREATE USER 'report_reader'@'%' IDENTIFIED BY 'A-READER-PASSWORD';
    GRANT SELECT, SHOW VIEW ON site_reports.* TO 'report_reader'@'%';

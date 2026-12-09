@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.162.1 — 2026-12-09
+
+- **Podman - fleet inventory** no longer fails with SA-PODINV-03 "Auto-increment value in UPDATE conflicts with internally generated values (MySQL error 1869)" when one read has the same event twice. Each event is still stored once.
+- The report writer's grant now includes **REFERENCES** (the Podman tables link to their run): `tools/report-db-setup.sh` adds it (run it again on an existing database), and docs/REPORT_DATABASE.md shows it.
+- New test: the writer against a real MySQL 8.4 / 8.0 and MariaDB 10.6 / 11 (`tests/podman/run_podman_db_test.sh`).
+- **To set up:** nothing if you already granted REFERENCES by hand; else run `tools/report-db-setup.sh` again on the report DB server (or `GRANT REFERENCES ON site_reports.* TO 'report_writer'@'<its host>';`). Then run Podman - fleet inventory.
+
 ## 1.162.0 — 2026-12-08
 
 - Operations > Containers shows scheduled rootful and rootless Podman inventory. Open a container for health, events, job-backed logs and ACT triage. Stop, restart and image cleanup come in a later release (they need an approval AAP itself verifies).

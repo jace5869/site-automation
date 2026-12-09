@@ -29,7 +29,7 @@ def save(cur, hosts, job, opts, days):
                 columns = "run_id,host,owner," + ("container_id," if event else "") + "payload"
                 placeholders = "(%s,%s,%s," + ("%s," if event else "") + "%s)"
                 prefix = "INSERT INTO podman_" + kind + " (" + columns + ") VALUES "
-                suffix = " ON DUPLICATE KEY UPDATE event_id=event_id" if event else ""
+                suffix = " ON DUPLICATE KEY UPDATE run_id=run_id" if event else ""
                 sql = prefix + placeholders + suffix
                 overhead = len(prefix + suffix) + 2
                 batch, size = [], overhead

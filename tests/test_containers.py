@@ -235,7 +235,7 @@ class Containers(unittest.TestCase):
                 def executemany(self, sql, batch):
                     assert sum(len(self.mogrify(sql, args)) for args in batch) < 16000
                     for args in batch:
-                        self.execute(sql.replace(" ON DUPLICATE KEY UPDATE event_id=event_id",
+                        self.execute(sql.replace(" ON DUPLICATE KEY UPDATE run_id=run_id",
                                                  " ON CONFLICT(host,owner,payload) DO NOTHING"), args)
 
                 def execute(self, sql, args=()):
