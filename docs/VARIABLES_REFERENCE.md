@@ -1705,6 +1705,8 @@ File: `roles/podman_inventory/defaults/main.yml`
 | `podman_inventory_perf_archive_dir` | `/var/log/pcp/pmlogger` | Local pmlogger archive parent (contains the host directory). |
 | `podman_inventory_perf_disk_mbps` | `200` | Disk throughput limit shown on the host chart (decimal MB/s). |
 | `podman_inventory_perf_network_mbps` | `125` | Network throughput limit shown on the host chart (decimal MB/s). |
+| `pcp_enable_confirm` | `"No"` | Linux - PCP enable: "Yes" to install and start PCP (pmcd + pmlogger) on the hosts; anything else ends each host unchanged. |
+| `pcp_enable_podman` | `"Yes"` | Linux - PCP enable: "Yes" also adds the Podman agent (per-container charts) where Podman is installed. |
 
 ## portal_request
 

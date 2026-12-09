@@ -60,8 +60,10 @@
                 state: started
       rescue:
         - name: Report PCP setup failure
+          vars:
+            _nl: "\n"
           ansible.builtin.fail:
             msg: >-
               SA-PCP-01: {{ ansible_failed_task.name }} failed - check configured repositories, PMDA and service status.
               See docs/CONTAINERS.md#sa-pcp-01.
-              Cause: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('task failed'), true) | trim | split('\n') | last }}
+              Cause: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('task failed'), true) | trim | split(_nl) | last }}
