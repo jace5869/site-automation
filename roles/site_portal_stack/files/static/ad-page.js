@@ -924,7 +924,8 @@
   let dcLastSelId = null;
   function dcToServer(a, m, d, whyIn) {
     // 1.162.4 gate: the Teams card never carries d.worst (raw LDAP / dcdiag text) - only the stale-DSA and SolarWinds notes
-    const why = String(whyIn || "").split("; ").filter(x => x && x !== d.worst).join("; ");
+    const why = d.stale_dsa ? "Two NTDS objects for " + String(d.dc || "").toUpperCase() + " - stale DSA, metadata cleanup"
+      : (/^SolarWinds: /.test(String(whyIn || "")) ? String(whyIn) : "");
     const sev = staleJob(a) ? "unknown" : d.now;
     const stLab = staleJob(a) ? "Not current" : (d.worst === "not polled" ? "Not reached" : (WORD[d.now] || d.now));
     const problems = [];   // 1.162.4 gate: the Teams card gives the status word only - d.worst and problem_texts are raw LDAP / dcdiag text
