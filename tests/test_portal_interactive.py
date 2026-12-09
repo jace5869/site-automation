@@ -203,7 +203,9 @@ class Interactive(unittest.TestCase):
         self.assertEqual(self.c.js("document.querySelector('#approvals tr.locked .dwhy').textContent"),
                          "You are not on the list of people who may approve this workflow (portal_approvers, portal_approve_groups).")   # 1.122.2: the groups too
         self.assertEqual(self.c.js("document.querySelector('#approvals tr.locked .dwhy code').textContent"), "portal_approvers")
-        self.assertEqual(self.c.js("document.querySelectorAll('#approvals button').length"), 0)
+        # 1.162.4: only Share to Teams may stay - no decide buttons
+        self.assertEqual(self.c.js("[...document.querySelectorAll('#approvals button')].filter(b => !b.closest('.share-teams,.copy-split')).length"), 0)
+        self.assertGreater(self.c.js("document.querySelectorAll('#approvals tr.locked .share-teams').length"), 0)
 
     # ---- without scripts: the pages are what they were
     def test_7_without_scripts_the_pages_work(self):
