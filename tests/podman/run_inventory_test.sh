@@ -12,9 +12,10 @@ cat > "$work/bin/pmrep" <<'STUB'
 #!/usr/bin/env python3
 import time
 t = int(time.time()) // 60 * 60 - 120
-print("Time,hinv.ncpu,mem.physmem,mem.util.available,kernel.all.cpu.user")
+states = ("user", "nice", "sys", "idle", "wait.total", "irq.hard", "irq.soft", "steal")
+print("Time,hinv.ncpu,mem.physmem,mem.util.available," + ",".join("kernel.all.cpu." + s for s in states))
 for i in range(12):
-    print("%d,4,8388608,2097152,%d" % (t + 10*i, i*4000))
+    print("%d,4,8388608,2097152,%d,0,0,%d,0,0,0,0" % (t + 10*i, i*4000, i*36000))
 STUB
 chmod +x "$work/bin/pmrep"
 ln -s "$root/tests/podman/podman" "$work/bin/podman"

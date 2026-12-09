@@ -50,4 +50,5 @@
 #containers .pc-key {display:inline-block;width:.6em;height:.6em;background:var(--accent);margin-right:.25em}
 #containers .pc-key-1 {background:var(--ok)}
 #containers .pc-key-2 {background:var(--warning)}
+#containers .pc-key-3 {background:var(--ink)}
 #containers .pc-axis {display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap}

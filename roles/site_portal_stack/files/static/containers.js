@@ -77,7 +77,7 @@
   }
   let span = "1h";
   const historyCache = new Map();
-  const colors = ["var(--accent)", "var(--ok)", "var(--warning)"];
+  const colors = ["var(--accent)", "var(--ok)", "var(--warning)", "var(--ink)"];
   const stampText = stamp => new Date(stamp * 1000).toLocaleString("en-GB", {timeZone:"Europe/Berlin"});
   const latest = rows => rows?.length ? rows[rows.length-1][1] : null;
   const number = n => Number(n.toFixed(2)).toLocaleString("en-GB");
@@ -131,8 +131,9 @@
   function missingPCP(h) {
     const note = h.pcp?.note;
     if (note !== "PCP not on this host") return empty(note || "Waiting for a PCP archive read.");
-    return empty(note + " - run 'Linux - PCP enable'") + (doc.allowed?.includes("pcp_enable") ?
-      '<a class="btn" href="'+base+'actions/pcp_enable?target='+encodeURIComponent(h.name)+'">Open survey ›</a>' : '');
+    return empty(note) + (doc.pcp_template_url ?
+      '<a class="btn" target="_blank" rel="noopener" href="'+escape(doc.pcp_template_url)+
+      '">Open &#39;Linux - PCP enable&#39; in AAP (opens AAP)</a>' : empty("Linux - PCP enable template unavailable in AAP."));
   }
   function historyFor(h, range, instance) {
     const k = JSON.stringify([h.name,range,instance]);
@@ -151,7 +152,7 @@
     if (!h.pcp || (h.pcp.note && !h.sparks)) return missingPCP(h);
     const nav = c ? '' : '<nav aria-label="Performance range">'+["1h","24h","7d"].map(r=>
       button((span===r?'● ':'')+r,'range',r)).join('')+'</nav>';
-    const data = historyFor(h,c?'1h':span,c?.name || '');
+    const data = historyFor(h,c?'1h':span,c?.id || '');
     if (!data.series) return nav+empty(data.message);
     const s = data.series;
     const duration = c ? 3600 : { "1h":3600, "24h":86400, "7d":604800 }[span];
@@ -164,7 +165,7 @@
     const filesystems = Object.entries(mounts?.filesystems || {}).map(([mount,fs])=>{
       const used = 100*fs.used_kib/fs.capacity_kib;
       const stale = Date.now()/1000 - mounts.time > 120*(doc.settings?.interval || 5);
-      const detail = escape(mount) + ' · ' + number(used) + '% used · ' + number(fs.used_kib/1048576) + ' / ' +
+      const detail = escape(fs.mount || mount) + ' · ' + number(used) + '% used · ' + number(fs.used_kib/1048576) + ' / ' +
         number(fs.capacity_kib/1048576) + ' GiB';
       return '<div class="pc-chart pc-fs'+(stale?' pc-stale':'')+'"><b>'+detail+'</b><small>Warn 80% · Critical 90%</small>'+
         '<svg viewBox="0 0 100 8" preserveAspectRatio="none" role="img"><title>'+detail+' · '+stampText(mounts.time)+
@@ -174,7 +175,7 @@
     }).join('');
     const cards = c ? graph('Container CPU · 1 h',[['CPU','cpu']],c.cpu_quota_percent || 100*latest(h.sparks?.cores),'%')+
       graph('Container memory · 1 h',[['Used','mem_usage']],latest(s.mem_limit),'MiB') :
-      graph('CPU utilization',[['User','user'],['System','sys'],['I/O wait','wait']],100,'%')+
+      graph('CPU utilization',[['Total','cpu_total'],['User','user'],['System','sys'],['I/O wait','wait']],100,'%')+
       graph('Memory',[['Used','used'],['Cached','cached'],['Available','available']],latest(s.physmem),'GiB')+
       graph('Load average',[['1 minute','load']],latest(s.cores),'cores')+
       graph('Disk I/O',[['Read','read_bytes'],['Write','write_bytes']],doc.settings.disk_mbps,'MB/s')+

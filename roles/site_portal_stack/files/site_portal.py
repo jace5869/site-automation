@@ -1591,6 +1591,8 @@ class Aap(object):
     def _read_labelled(self, typ, kind, r, have, tname, labels):
         """_read_template's part for a template that carries the label."""
         cfg = self.cfg
+        if typ == "job" and (tname == "Linux - PCP enable" or r.get("playbook") == "playbooks/linux_pcp_enable.yml"):
+            return TemplateRead(skipped="Open this template in AAP.")
         if typ == "job" and (tname == cfg.placement_template or r.get("playbook") == "playbooks/vm_deploy_placement.yml"):
             return TemplateRead(skipped="Choose the placement on the waiting workflow's plan.")
         if (typ, tname) in have:
@@ -4671,6 +4673,20 @@ class Portal(object):
             q = urllib.parse.urlencode([("finding_id", fid), ("report_job", vals["report_job"]), ("target", vals["target"])])
             view["next"] = {"action": nxt, "label": a.get("button") or a["title"], "title": a["title"],
                             "url": "%sactions/%s?%s" % (self.cfg.path, nxt, q)}
+
+    def pcp_template_link(self):
+        base = (self.cfg.aap_ui or "").rstrip("/")
+        if not base:
+            return ""
+        name = "Linux - PCP enable"
+        code, data = self.aap.call("GET", "job_templates/?name=" + urllib.parse.quote(name))
+        rows = data.get("results", []) if code == 200 else []
+        ids = [row["id"] for row in rows if row.get("name") == name]
+        modern = self.aap.api.base == "api/controller/v2/"
+        if len(ids) == 1:
+            path = "/execution/templates/job-template/%d/details" if modern else "/#/templates/job_template/%d/details"
+            return base + path % ids[0]
+        return ""
 
     def ui_link(self, kind, jid):
         base = (self.cfg.aap_ui or "").rstrip("/")
@@ -9357,7 +9373,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                         doc = {"hosts": [], "message": "Run Podman - fleet inventory to populate the database."}
                     else:
                         return self._send(503, {"error": "SA-PODINV-03: check the report database reader credential."})
-                doc["allowed"] = [name for name in ("podman_action", "act_triage", "pcp_enable")
+                if any((host.get("pcp") or {}).get("note") == "PCP not on this host" for host in doc["hosts"]):
+                    doc["pcp_template_url"] = portal.pcp_template_link()
+                doc["allowed"] = [name for name in ("podman_action", "act_triage")
                                   if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]
                 doc["templates"] = {name: portal.actions[name]["aap"]["name"] for name in doc["allowed"]}
                 return self._send(200, doc, cache="no-store")

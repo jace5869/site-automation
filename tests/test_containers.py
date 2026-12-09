@@ -372,10 +372,26 @@ class Containers(unittest.TestCase):
             launch = {"vars": {"podman_action": "start", "target": "app01", "podman_user": "ansible",
                                "podman_container": "a" * 64}}
             with patch.object(self.portal, "refresh"), patch.object(self.portal.aap, "call") as call:
+                self.assertNotIn("pcp_enable", self.portal.actions)
+                self.assertEqual(req(self, "POST", "/api/actions/pcp_enable", cn=ADMIN_CN, body={})[0], 404)
+                for name, playbook in (("Linux - PCP enable", ""), ("Renamed template", "playbooks/linux_pcp_enable.yml")):
+                    row = {"id": 123, "playbook": playbook}
+                    result = self.portal.aap._read_labelled("job", "job_templates", row, {}, name, [])
+                    self.assertIn("AAP", result.skipped)
                 self.assertEqual(req(self, "POST", "/api/actions/podman_action", body=launch)[0], 403)
                 launch["vars"]["podman_action"] = "unknown"
                 self.assertEqual(req(self, "POST", "/api/actions/podman_action", cn=ADMIN_CN, body=launch)[0], 403)
                 call.assert_not_called()
+
+    def test_pcp_link_opens_template_details(self):
+        portal = Mock()
+        portal.cfg.aap_ui = "https://controller.corp.example.mil"
+        portal.aap.call.return_value = (200, {"results": [{"id": 123, "name": "Linux - PCP enable"}]})
+        for api, path in (("api/controller/v2/", "/execution/templates/job-template/123/details"),
+                          ("api/v2/", "/#/templates/job_template/123/details")):
+            portal.aap.api.base = api
+            self.assertEqual(sp.Portal.pcp_template_link(portal), portal.cfg.aap_ui + path)
+            portal.aap.call.assert_called_with("GET", "job_templates/?name=Linux%20-%20PCP%20enable")
 
     def test_launch_permissions(self):
         actions, errors = rules.check_actions(yaml.safe_load((FILES / "actions.yml").read_text())["actions"])

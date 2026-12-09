@@ -32,6 +32,8 @@ RANGES = {"1h": (3600, 60), "24h": (86400, 300), "7d": (604800, 1800)}
 def performance(connect, host, span, instance="", mark="%s"):
     if not host or span not in RANGES:
         return 400, {"error": "Select a host and range (1h, 24h or 7d)."}
+    if instance and not re.fullmatch(r"[a-f0-9]{12,64}", instance):
+        return 400, {"error": "Select a container ID."}
     duration, step = RANGES[span]
     conn = connect()
     try:
@@ -44,7 +46,7 @@ def performance(connect, host, span, instance="", mark="%s"):
             cur.execute(("SELECT " + bucket + " AS bucket, metric, AVG(value), MAX(minute) FROM podman_perf "
                          "WHERE host=%s AND instance=%s AND minute>%s AND minute<=%s "
                          "GROUP BY bucket,metric ORDER BY bucket").replace("%s", mark),
-                        (host, instance, end - duration, end))
+                        (host, "id:" + instance if instance else "", end - duration, end))
             for stamp, metric, value, sample in cur.fetchall():
                 series.setdefault(metric, []).append([int(stamp), float(value)])
                 last_sample[metric] = sample

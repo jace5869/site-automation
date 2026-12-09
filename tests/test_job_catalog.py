@@ -128,7 +128,7 @@ class Catalog(unittest.TestCase):
         self.assertFalse(by["Network device certificate renewal"]["ask_limit"])
         self.assertTrue(by["AAP - move templates to another inventory"].get("ask_job_type"))   # "Check first"
         self.assertEqual([e["name"] for e in self.catalog() if e.get("portal_actions")],
-                         ["Disk - space request", "Site portal - open ticket", "Linux - PCP enable", "Podman - container action"])
+                         ["Disk - space request", "Site portal - open ticket", "Podman - container action"])
 
     def test_areas_and_portal(self):
         by = dict((e["name"], e) for e in self.catalog())

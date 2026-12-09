@@ -12,7 +12,7 @@ import site_podman_perf as perf
 
 class Performance(unittest.TestCase):
     def test_archive(self):
-        csv = """Time,hinv.ncpu,kernel.all.cpu.user,mem.physmem,mem.util.available,kernel.all.load[1 minute],network.interface.in.bytes[eno1],network.interface.in.bytes[lo],filesys.used[/],filesys.capacity[/],podman.container.stats.cpu[web]
+        csv = """Time,hinv.ncpu,kernel.all.cpu.user,mem.physmem,mem.util.available,kernel.all.load[1 minute],network.interface.in.bytes[eno1],network.interface.in.bytes[lo],filesys.used[/],filesys.capacity[/],podman.container.stats.cpu[aaaaaaaaaaaa]
 60,2,100,4194304,1048576,2,1000,3,20,100,0
 70,2,1100,4194304,1048576,NaN,201000,7,30,100,1000000000
 80,2,0,4194304,1048576,4,301000,12,10,100,0
@@ -20,14 +20,54 @@ class Performance(unittest.TestCase):
 """
         points, fs = perf.parse(csv, {"eno1"}, 60, 120, 1e-9)
         rows = {(m, i): v for t, m, i, v in points if t == 60}
-        self.assertEqual(fs, {"time": 80, "filesystems": {"/": {"used_kib": 10, "capacity_kib": 100}}})
-        self.assertEqual(rows["user", ""], 5)
+        self.assertEqual(fs, {"time": 80, "filesystems": {"/": {"mount": "/", "used_kib": 10, "capacity_kib": 100}}})
+        self.assertNotIn(("user", ""), rows)
         self.assertEqual(rows["used", ""], 3)
         self.assertEqual(rows["load", ""], 3)
         self.assertEqual(rows["in.bytes", ""], .015)
-        self.assertEqual(rows["cpu", "web"], 10)
+        self.assertEqual(rows["cpu", "id:aaaaaaaaaaaa"], 10)
         self.assertNotIn(("cpu_total", ""), rows)
         self.assertFalse(any(t >= 120 for t, *_ in points))
+
+    def test_cpu_state_deltas_and_hotplug(self):
+        states = ("user", "nice", "sys", "idle", "wait.total", "irq.hard", "irq.soft", "steal")
+        header = "Time,hinv.ncpu," + ",".join(perf.CPU + state for state in states)
+        csv = "\n".join([header, "50,4,0,0,0,0,0,0,0,0", "60,2,30000,0,0,0,0,0,0,0",
+                         "120,2,30000,120000,0,0,0,0,0,0", "130,2,30000,120000,0,10000,5000,2000,2000,1000"])
+        points, _ = perf.parse(csv, set(), 60, 180)
+        rows = {(t, m): v for t, m, _, v in points}
+        self.assertNotIn((60, "cpu_total"), rows)
+        self.assertNotIn((60, "user"), rows)
+        self.assertEqual(rows[120, "cpu_total"], 75)  # mean of 100% nice and 50% non-idle
+        self.assertEqual(rows[120, "wait"], 12.5)
+        self.assertTrue(all(perf.CPU + state in perf.METRICS for state in states))
+
+    def test_missing_mount_labels(self):
+        for missing in ("N/A", "", "?"):
+            csv = ("Time,filesys.capacity[a],filesys.full[a],filesys.mountdir[a],"
+                   "filesys.capacity[b],filesys.full[b],filesys.mountdir[b],"
+                   "filesys.capacity[c],filesys.full[c],filesys.mountdir[c]\n"
+                   f"60,100,95,{missing},100,20,{missing},200,50,/srv")
+            _, mounts = perf.parse(csv, set(), 60, 120)
+            rows = mounts["filesystems"]
+            self.assertEqual([(k, v["mount"], v["used_kib"]) for k, v in rows.items()],
+                             [("a", "a", 95), ("b", "b", 20), ("c", "/srv", 100)])
+
+    def test_recreated_container(self):
+        old, new = "a" * 64, "b" * 64
+        csv = (f"Time,podman.container.stats.mem_usage[{old}],podman.container.name[{old}],"
+               f"podman.container.stats.mem_usage[{new}],podman.container.name[{new}]\n"
+               "60,104857600,web,N/A,N/A\n70,N/A,N/A,1048576,web")
+        points, _ = perf.parse(csv, set(), 60, 120)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "reports"
+            connect = lambda: sqlite3.connect(path)
+            with connect() as db:
+                db.execute("CREATE TABLE podman_perf(host,minute,metric,instance,value)")
+                db.executemany("INSERT INTO podman_perf VALUES ('app01',?,?,?,?)", points)
+            for cid, value in ((old, 100), (new, 1)):
+                status, result = containers_page.performance(connect, "app01", "1h", cid, "?")
+                self.assertEqual((status, result["series"]["mem_usage"]), (200, [[60, value]]))
 
     def test_backfill_and_cursor(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -60,7 +100,7 @@ class Performance(unittest.TestCase):
             db.execute("CREATE TABLE podman_perf(host,minute,metric,instance,value)")
             db.executemany("INSERT INTO podman_perf VALUES ('app01',?,'cpu','',?)",
                            [(t,t/60) for t in (0,60,120,300,1800,3600)])
-            db.execute("INSERT INTO podman_perf VALUES ('app01',3600,'cpu','web',99)")
+            db.execute("INSERT INTO podman_perf VALUES ('app01',3600,'cpu','id:aaaaaaaaaaaa',99)")
             db.commit()
             db.close()
             for span, length in (("1h",5), ("24h",4), ("7d",3)):
@@ -68,7 +108,7 @@ class Performance(unittest.TestCase):
                 self.assertEqual((status,len(result["series"]["cpu"])), (200,length))
                 if span == "7d":
                     self.assertEqual(result["series"]["cpu"][0], [0,2])
-            self.assertEqual(containers_page.performance(connect,"app01","1h","web","?")[1]["series"]["cpu"], [[3600,99]])
+            self.assertEqual(containers_page.performance(connect,"app01","1h","aaaaaaaaaaaa","?")[1]["series"]["cpu"], [[3600,99]])
             self.assertEqual(containers_page.performance(connect,"app01","12h",mark="?")[0],400)
 
 

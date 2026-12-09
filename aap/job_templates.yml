@@ -3422,7 +3422,6 @@ job_templates:
     variables_file: aap/extra_vars/linux_pcp_enable.yml
     area: Linux
     ask_job_type: true
-    portal_actions: [pcp_enable]
     survey:
       - question_name: Install and turn on PCP on the chosen hosts?
         variable: pcp_enable_confirm

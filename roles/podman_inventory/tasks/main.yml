@@ -40,9 +40,6 @@
       site_podman_perf:
         cursor: "{{ (_pi_previous.perf | default({})).get(inventory_hostname, 0) }}"
         hours: "{{ podman_inventory_perf_backfill_hours }}"
-        names: >-
-          {{ dict((_pi_snapshot.root.containers | default([]) | map(attribute='id')) |
-                  zip(_pi_snapshot.root.containers | default([]) | map(attribute='name'))) }}
         archive_dir: "{{ podman_inventory_perf_archive_dir }}"
       become: true
       no_log: true
