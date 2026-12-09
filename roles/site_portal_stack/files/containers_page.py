@@ -46,7 +46,7 @@ def performance(connect, host, span, instance="", mark="%s"):
             cur.execute(("SELECT " + bucket + " AS bucket, metric, AVG(value), MAX(minute) FROM podman_perf "
                          "WHERE host=%s AND instance=%s AND minute>%s AND minute<=%s "
                          "GROUP BY bucket,metric ORDER BY bucket").replace("%s", mark),
-                        (host, "id:" + instance if instance else "", end - duration, end))
+                        (host, "id:" + str(instance)[:12] if instance else "", end - duration, end))   # short ID, as stored
             for stamp, metric, value, sample in cur.fetchall():
                 series.setdefault(metric, []).append([int(stamp), float(value)])
                 last_sample[metric] = sample

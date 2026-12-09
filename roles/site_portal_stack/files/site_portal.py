@@ -3519,6 +3519,17 @@ def approve_refusal(cfg, cn):
     return APPROVE_REFUSAL + (" " + cfg.ad_read_status(cn) if cfg.ad_groups else "")
 
 
+# 1.163.0 gate: "Linux - PCP enable" installs packages - never started from the portal (the Containers page links to it
+# in AAP), whatever a site's portal_actions or a found template's label says
+PCP_REFUSAL = "Not started: run 'Linux - PCP enable' in AAP (it installs packages; the portal only links to it)."
+
+
+def pcp_template(action):
+    aap = (action or {}).get("aap") or {}
+    return (str(aap.get("name") or "").strip().lower() == "linux - pcp enable"
+            or str((action or {}).get("playbook") or aap.get("playbook") or "").endswith("linux_pcp_enable.yml"))
+
+
 class Portal(object):
     """What the pages ask for."""
 
@@ -3966,6 +3977,9 @@ class Portal(object):
         if not a:
             self.log.add({"event": "refused", "user": cn, "ip": ip, "action": str(name)[:64], "why": "not a listed action"})
             return 404, {"error": "There is no action %s here." % str(name)[:64]}
+        if pcp_template(a):
+            self.log.add({"event": "refused", "user": cn, "ip": ip, "action": str(name)[:64], "why": "Linux - PCP enable runs in AAP only"})
+            return 403, {"error": PCP_REFUSAL}
         if (isinstance(sent, dict) and str(sent.get("finding_id", "")).startswith("container:")
                 and not self.cfg.admin_allowed(cn)):
             return 403, {"error": "A portal administrator must launch container triage."}
@@ -4076,6 +4090,11 @@ class Portal(object):
             self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "access.json cannot be read"})
             return 503, {"error": "Not started: the portal's access settings (access.json) cannot be read. An admin can recover "
                                   "them on the Admin page (import a backup)."}
+        # 1.163.0 gate: "Linux - PCP enable" installs packages - never started from the portal (the page links to it in AAP),
+        # whatever a site's portal_actions says
+        if pcp_template(action):
+            self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Linux - PCP enable runs in AAP only"})
+            return 403, {"error": PCP_REFUSAL}
         entry = access_entry(self.cfg, action, key)
         # Neon 1340 #1: a discovered action's too on the placement path (live=True), which makes no same_template read; a
         # normal discovered launch checks the name in same_template and in its second read

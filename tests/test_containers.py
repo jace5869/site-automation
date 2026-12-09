@@ -360,7 +360,11 @@ class Containers(unittest.TestCase):
         from test_portal_vinetapp_153 import ViNetAppModelAndRoutesTests, VIEWER_CN, ADMIN_CN
         with tempfile.TemporaryDirectory() as tmp:
             actions = Path(tmp) / "actions.json"
-            actions.write_text(json.dumps(yaml.safe_load((FILES / "actions.yml").read_text())))
+            acts = yaml.safe_load((FILES / "actions.yml").read_text())
+            # 1.163.0 gate: a site's own portal_actions naming the PCP template is refused at launch too
+            acts["actions"]["site_pcp"] = {"title": "PCP enable", "summary": "x", "area": "Linux",
+                                           "aap": {"type": "job", "name": "Linux - PCP enable"}, "vars": {}}
+            actions.write_text(json.dumps(acts))
             cfg = sp.Config(dict(PORTAL_DATA=tmp, PORTAL_REPORTS=tmp, PORTAL_ACTIONS=str(actions),
                                  PORTAL_READERS=json.dumps([VIEWER_CN, ADMIN_CN]), PORTAL_ADMINS=json.dumps([ADMIN_CN])))
             self.portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
@@ -374,6 +378,9 @@ class Containers(unittest.TestCase):
             with patch.object(self.portal, "refresh"), patch.object(self.portal.aap, "call") as call:
                 self.assertNotIn("pcp_enable", self.portal.actions)
                 self.assertEqual(req(self, "POST", "/api/actions/pcp_enable", cn=ADMIN_CN, body={})[0], 404)
+                if "site_pcp" in self.portal.actions:
+                    for who in (VIEWER_CN, ADMIN_CN):
+                        self.assertIn(req(self, "POST", "/api/actions/site_pcp", cn=who, body={"vars": {}})[0], (403, 404))
                 for name, playbook in (("Linux - PCP enable", ""), ("Renamed template", "playbooks/linux_pcp_enable.yml")):
                     row = {"id": 123, "playbook": playbook}
                     result = self.portal.aap._read_labelled("job", "job_templates", row, {}, name, [])

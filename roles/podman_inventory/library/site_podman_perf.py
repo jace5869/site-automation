@@ -98,7 +98,7 @@ def parse(output, interfaces, since, until, cpu_seconds=None):
                 if not re.fullmatch(r"[a-f0-9]{12,64}", inst):
                     continue
                 # Namespace IDs apart from legacy rows keyed by display name.
-                instance = "id:" + inst
+                instance = "id:" + inst[:12]          # 1.163.0 gate: the short ID on both sides (the PMDA may give 12 or 64)
                 if metric.endswith(".cpu") and cpu_seconds:
                     r = rate(k)
                     if r is not None:
