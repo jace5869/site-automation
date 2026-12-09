@@ -17,10 +17,10 @@ CPU = "kernel.all.cpu."
 NET = "network.interface."
 DISK = "disk.all."
 POD = "podman.container.stats."
-METRICS = ([CPU + s for s in ("user", "sys", "wait")] +
+METRICS = ([CPU + s for s in ("user", "sys", "wait.total")] +  # "wait" itself is a parent node in the PCP namespace
            ["hinv.ncpu", "kernel.all.load", "mem.physmem", "mem.util.available", "mem.util.cached",
             DISK + "read_bytes", DISK + "write_bytes", NET + "in.bytes", NET + "out.bytes",
-            "filesys.capacity", "filesys.used", "filesys.mountdir", "podman.container.name",
+            "filesys.capacity", "filesys.used", "filesys.full", "filesys.mountdir", "podman.container.name",
             POD + "cpu", POD + "mem_usage", POD + "mem_limit"])
 MISSING = "PCP not on this host"
 
@@ -79,7 +79,7 @@ def parse(output, interfaces, since, until, cpu_seconds=None, names=None):
                 cores = values.get(("hinv.ncpu", ""))
                 r = rate(k)
                 if cores and r is not None:
-                    point[metric[len(CPU):], ""] = r / (10 * cores)  # msec/sec -> % of host
+                    point[metric[len(CPU):].split(".")[0], ""] = r / (10 * cores)  # msec/sec -> % of host
             elif metric.startswith("mem."):
                 point[metric.split(".")[-1], ""] = value / 1048576  # KiB -> GiB
             elif metric == "kernel.all.load" and inst in ("1 minute", "1"):
@@ -90,10 +90,12 @@ def parse(output, interfaces, since, until, cpu_seconds=None, names=None):
                     point[metric[len(DISK):], ""] = r * 1024 / 1e6  # PCP disk *_bytes uses KiB
             elif metric.startswith(NET) and inst in interfaces:
                 nets[metric[len(NET):]].append(rate(k))
-            elif metric == "filesys.used":
+            elif metric in ("filesys.used", "filesys.full"):
+                # the default pmlogger config logs filesys.full (percent) and capacity, not filesys.used
                 cap = values.get(("filesys.capacity", inst))
-                if cap:
-                    fs[raw.get(("filesys.mountdir", inst)) or inst] = {"used_kib": value, "capacity_kib": cap}
+                if cap and (metric == "filesys.used" or ("filesys.used", inst) not in values):
+                    used = value if metric == "filesys.used" else cap * min(value, 100) / 100
+                    fs[raw.get(("filesys.mountdir", inst)) or inst] = {"used_kib": used, "capacity_kib": cap}
             elif metric.startswith(POD):
                 name = raw.get(("podman.container.name", inst), "").lstrip("/")
                 if name in ("", "?", "N/A"):
@@ -157,7 +159,7 @@ def collect(module):
     def boundary(ts):
         return "@" + datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     cmd = [pmrep, "-a", ",".join(str(p.with_suffix("")) for p in archives), "-o", "csv",
-           "--raw", "--ignore-unknown", "--delimiter", ",", "--timefmt", "%s", "-t", "10sec", "-S", boundary(since - 60),
+           "--raw", "--ignore-unknown", "--delimiter", ",", "-f", "%s", "-t", "10sec", "-S", boundary(since - 60),
            "-T", boundary(until - 1)] + METRICS
     rc, out, _ = module.run_command(cmd, environ_update={"TZ": "UTC", "LC_ALL": "C"})
     if rc:
