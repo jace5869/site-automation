@@ -95,6 +95,12 @@ def summary(raw):
                mounts=[{k: scrub(x.get(k), values, path=k in ("Source", "Destination")) for k in ("Type", "Source", "Destination", "RW")}
                        for x in raw.get("Mounts") or []], labels=labels,
                unit=labels.get("PODMAN_SYSTEMD_UNIT") or labels.get("io.containers.systemd.unit"))
+    limits = raw.get("HostConfig") or {}
+    quota, period = limits.get("CpuQuota"), limits.get("CpuPeriod")
+    if isinstance(quota, int) and quota > 0 and isinstance(period, int) and period > 0:
+        out["cpu_quota_percent"] = 100 * quota / period
+    elif isinstance(limits.get("NanoCpus"), int) and limits["NanoCpus"] > 0:
+        out["cpu_quota_percent"] = limits["NanoCpus"] / 1e7
     last = logs[-1] if logs else {}
     code = last.get("ExitCode")
     # 1.162.0 cut: the exit code only - no health check output text is kept

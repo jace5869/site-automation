@@ -41,3 +41,15 @@
 
 ## Seconds allowed for each Podman read.
 # podman_inventory_timeout: 30
+
+## Maximum hours of PCP history read on first collection or after a gap.
+# podman_inventory_perf_backfill_hours: 24
+
+## Local pmlogger archive parent (contains the host directory).
+# podman_inventory_perf_archive_dir: /var/log/pcp/pmlogger
+
+## Disk throughput limit shown on the host chart (decimal MB/s).
+# podman_inventory_perf_disk_mbps: 200
+
+## Network throughput limit shown on the host chart (decimal MB/s).
+# podman_inventory_perf_network_mbps: 125

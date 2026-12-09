@@ -44,6 +44,18 @@ actions:
         default: import
     approval: true
 
+  pcp_enable:
+    title: Linux - PCP enable
+    summary: Install the local performance collector and archive logger.
+    area: Linux
+    aap: {type: job, name: "Linux - PCP enable"}
+    vars:
+      pcp_enable_confirm: {kind: choice, label: "Install and turn on PCP on the chosen hosts?", values: ["No", "Yes"], default: "No"}
+      target: {kind: inventory_host, label: Host}
+      pcp_enable_podman: {kind: choice, label: "Install the Podman PMDA where available?", values: ["Yes", "No"], default: "Yes"}
+    limit_from: target
+    approval: false
+
   podman_action:
     title: Podman container action
     summary: Start a container or read its logs or inspect summary.

@@ -22,7 +22,7 @@ def save(cur, hosts, job, opts, days):
         for owner, snapshot in owners.items():
             for kind in KINDS:
                 if kind == "owner":
-                    rows = [{k: snapshot.get(k) for k in ("errors", "notes", "disk", "memory_bytes", "event_until", "read_at")}]
+                    rows = [{k: snapshot.get(k) for k in ("errors", "notes", "disk", "memory_bytes", "event_until", "read_at", "pcp")}]
                 else:
                     rows = snapshot.get(kind + "s", [])
                 event = kind == "event"
@@ -75,7 +75,7 @@ def save(cur, hosts, job, opts, days):
 def main():
     m = AnsibleModule(argument_spec=dict(db.ARGS, hosts=dict(type="dict", default={}), job=dict(type="int", default=0),
                                          settings=dict(type="dict", default={}), days=dict(type="int", default=7),
-                                         cursors=dict(type="bool", default=False)), supports_check_mode=True)
+                                         performance=dict(type="dict", default={}), cursors=dict(type="bool", default=False)), supports_check_mode=True)
     conn = None
     try:
         conn, _ = db.connect(m.params)
@@ -86,7 +86,12 @@ def main():
             cursors = {}
             for host, owner, ts in cur.fetchall():
                 cursors.setdefault(host, {})[owner] = ts
-            m.exit_json(changed=False, reads=cursors)
+            cur.execute("SHOW TABLES LIKE 'podman_perf'")
+            perf = {}
+            if cur.fetchone():
+                cur.execute("SELECT host,MAX(minute) FROM podman_perf GROUP BY host")
+                perf = dict(cur.fetchall())
+            m.exit_json(changed=False, reads=cursors, perf=perf)
         if m.check_mode:
             m.exit_json(changed=False)
         cur.execute("CREATE TABLE IF NOT EXISTS podman_run (id BIGINT PRIMARY KEY AUTO_INCREMENT, read_at DATETIME NOT NULL, "
@@ -105,6 +110,30 @@ def main():
             cur.execute("DELETE newer FROM podman_event newer JOIN podman_event older ON newer.host=older.host "
                         "AND newer.owner=older.owner AND BINARY newer.payload=BINARY older.payload AND newer.event_id>older.event_id")
             cur.execute("ALTER TABLE podman_event ADD " + unique_event.replace(", UNIQUE", ", ADD UNIQUE"))
+        cur.execute("CREATE TABLE IF NOT EXISTS podman_perf (host VARCHAR(255) NOT NULL, minute BIGINT NOT NULL, "
+                    "metric VARCHAR(32) NOT NULL, instance VARCHAR(255) NOT NULL, value DOUBLE NOT NULL, "
+                    "PRIMARY KEY(host,minute,metric,instance), INDEX(minute)) " + db.TABLE_OPTS)
+        cur.execute("CREATE TABLE IF NOT EXISTS podman_perf_status (host VARCHAR(255) PRIMARY KEY, read_at BIGINT NOT NULL, "
+                    "mount_at BIGINT NOT NULL, mounts LONGTEXT NOT NULL) " + db.TABLE_OPTS)
+        if m.params["performance"]:
+            cur.execute("SELECT @@max_allowed_packet")
+            cur.max_stmt_length = min(cur.max_stmt_length, int(cur.fetchone()[0]) - 1)
+        for host, result in m.params["performance"].items():
+            owner = m.params["hosts"].get(host, {}).get("root")
+            if owner is not None:
+                owner["pcp"] = {"note": result.get("note", "")}
+            if not result.get("note"):
+                mounts = result.get("mounts") or {}
+                cur.execute("INSERT INTO podman_perf_status(host,read_at,mount_at,mounts) VALUES (%s,UNIX_TIMESTAMP(),%s,%s) "
+                            "ON DUPLICATE KEY UPDATE read_at=UNIX_TIMESTAMP(), mounts=IF(VALUES(mount_at)>mount_at, "
+                            "VALUES(mounts),mounts), mount_at=GREATEST(mount_at,VALUES(mount_at))",
+                            (host, mounts.get("time", 0), json.dumps(mounts.get("filesystems", {}))))
+            points = [(host, *point) for point in result.get("points", [])]
+            if points:
+                cur.executemany("INSERT INTO podman_perf (host,minute,metric,instance,value) VALUES (%s,%s,%s,%s,%s) "
+                                "ON DUPLICATE KEY UPDATE value=VALUES(value)", points)
+        cur.execute("DELETE FROM podman_perf WHERE minute < UNIX_TIMESTAMP() - %s", (86400 * max(1, m.params["days"]),))
+        cur.execute("DELETE FROM podman_perf_status WHERE read_at < UNIX_TIMESTAMP() - %s", (86400 * max(1, m.params["days"]),))
         findings = save(cur, m.params["hosts"], m.params["job"], m.params["settings"], m.params["days"])
         conn.commit()
         m.exit_json(changed=True, findings=findings)

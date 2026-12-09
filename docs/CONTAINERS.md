@@ -26,6 +26,16 @@ Logs shows the container's log lines (scrubbed for common secret forms, best-eff
 
 Check mode previews the requested command. Each launch has a job link. Logs and inspect return the podman_result job artifact. ACT retrieves the finding from the inventory job in AAP. Keep reporting jobs long enough for triage.
 
+## Performance (PCP)
+
+The five-minute **Podman - fleet inventory** job reads each reachable host’s local pmlogger archives as root. The first read and catch-up after a gap cover up to `podman_inventory_perf_backfill_hours` (24 by default). Minute averages share the inventory retention period. Repeating a read updates the same minute.
+
+Open **Operations > Containers**, choose a host and select **Performance**. The last hour shows minute points. The 24-hour and seven-day views average five and thirty minutes respectively. Hover over a chart to see its sample time in Berlin and its value. CPU percentages use the host core count. Memory used is total minus available. Cached memory can overlap available memory. Network totals cover physical interfaces. Disk and network charts use the site's configured limits in MB/s. Filesystems show the latest usage per mount with marks at 80% and 90%.
+
+The fleet shows one hour of host CPU and memory. A rootful container’s Overview shows its own history when the archive includes the Podman PMDA metrics. Rootless performance is unavailable. The chart shows the sample time separately from the AAP read time so an old archive stays visible as stale.
+
+To start collecting, open **Linux - PCP enable**, select the hosts and confirm installation. Choose whether to install the Podman PMDA on hosts with Podman. Check previews the work. Run uses the configured package repositories and enables pmcd and pmlogger. Allow an archive sampling interval and the next inventory read. If host charts work but container charts are empty, check that the host's pmlogger configuration records the Podman metrics.
+
 ## Troubleshooting
 
 | Code | Fix |
@@ -39,3 +49,7 @@ Check mode previews the requested command. Each launch has a job link. Logs and 
 | SA-PODINV-07 | The host read is partial. Check process access for rootless owner discovery. |
 | SA-PODINV-08 | Events gap. Repair cursor database access. A failed cursor read collects the last 15 minutes. |
 | SA-PODINV-09 | Remove reserved variables beginning with `_pi_` from launch or inventory variables. |
+
+### SA-PCP-01
+
+The job names the setup task that failed. Check whether the configured host repositories provide `pcp` and the optional `pcp-pmda-podman`, whether the machine credential can become root, and the journals for pmcd and pmlogger. Correct the reported cause and rerun **Linux - PCP enable**.

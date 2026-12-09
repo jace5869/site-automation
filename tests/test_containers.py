@@ -217,7 +217,7 @@ class Containers(unittest.TestCase):
                 self.assertIn("SA-PODINV-05", module.fail_json.call_args.kwargs["msg"])
 
     def test_database_commit_failure(self):
-        module = Mock(check_mode=False, params=dict(cursors=False, hosts={}, job=1, settings={}, days=7,
+        module = Mock(check_mode=False, params=dict(cursors=False, hosts={}, performance={}, job=1, settings={}, days=7,
                                                     host="db", password="", tls=False))
         module.fail_json.side_effect = SystemExit
         conn = Mock()
@@ -267,6 +267,12 @@ class Containers(unittest.TestCase):
             for kind in site_podman_db.KINDS:
                 columns = "event_id integer primary key, container_id text, " if kind == "event" else ""
                 cur.execute("create table podman_" + kind + "(" + columns + "run_id references podman_run(id) on delete cascade, host, owner, payload)")
+            cur.execute("create table podman_perf_status(host,read_at,mount_at,mounts)")
+            cur.execute("insert into podman_perf_status values ('app01',3670,3660,?)",
+                        (json.dumps({"/":{"used_kib":45,"capacity_kib":100}}),))
+            cur.execute("create table podman_perf(host,minute,metric,instance,value)")
+            cur.executemany("insert into podman_perf values ('app01',?,'cpu_total','',?)",
+                            [(0, 3), (3600, 7), (3660, 8)])
             cur.execute("create unique index event_identity on podman_event(host,owner,payload)")
             cur.execute("insert into podman_run values (1,'2000-01-01',0,'{}')")
             cur.execute("insert into podman_container values (1,'old','root','{}')")
@@ -291,6 +297,7 @@ class Containers(unittest.TestCase):
 
             reports = {"app01": {user: sample(user) for user in ("root", "ansible")},
                        "app02": {"root": {"errors": ["SA-PODINV-01"]}}}
+            reports["app01"]["root"]["pcp"] = {"note": ""}
             reports["app01"]["ansible"]["errors"] = ["Event limit reached"]  # older snapshot
             reports["app01"]["root"]["notes"] = ["Event limit reached"]
             reports["app01"]["root"]["containers"][0]["labels"] = {"label": "'" * 20000}
@@ -298,7 +305,7 @@ class Containers(unittest.TestCase):
             container["log_preview"] = ["legacy preview"]
             events = reports["app01"]["root"]["events"]
             events.extend(events[:])
-            findings = site_podman_db.save(Cursor(), reports, 23, dict(interval=5, images=50, volumes=25), 7)
+            findings = site_podman_db.save(Cursor(), reports, 23, dict(interval=5, images=50, volumes=25, disk_mbps=200), 7)
             self.assertIn("... truncated", json.dumps(findings))
             self.assertEqual(cur.execute("select count(*) from podman_event where owner='root'").fetchone()[0], 2)
             self.assertEqual(len(findings["app01"]), 2)
@@ -323,6 +330,8 @@ class Containers(unittest.TestCase):
             self.assertNotIn("private detail", json.dumps(doc))
             host = doc["hosts"][0]
             self.assertEqual(next(o for o in host["owners"] if o["owner"] == "root")["notes"], ["Event limit reached"])
+            self.assertEqual(host["sparks"]["cpu_total"], [[3600, 7], [3660, 8]])
+            self.assertEqual(host["pcp"]["mounts"]["filesystems"]["/"]["used_kib"], 45)
             self.assertFalse(host["partial"])
             self.assertEqual((host["image_bytes"],host["cpu"],host["memory"]), (200,"6.8%","2.00 GiB"))
             self.assertEqual([len(host[k]) for k in ("owners","containers","images","volumes")], [2,2,2,2])

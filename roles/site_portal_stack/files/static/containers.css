@@ -39,3 +39,15 @@
 #containers .pc-limit::after {content:"";position:absolute;left:80%;top:-1px;bottom:-1px;border-left:2px solid var(--ink)}
 #containers button[data-action=start]:enabled {background:var(--accent);color:var(--bg)}
 #containers pre {padding:.7rem;background:var(--bg);border:1px solid var(--edge)}
+#containers .pc-charts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:.8rem}
+#containers .pc-chart {min-width:0;padding:.65rem;border:1px solid var(--edge);border-radius:4px;overflow-wrap:anywhere}
+#containers .pc-chart small {display:block;color:var(--muted)}
+#containers .pc-chart svg {display:block;width:100%;height:5rem;margin:.5rem 0;background:var(--bg)}
+#containers .pc-spark svg {height:2rem}
+#containers .pc-threshold {stroke:var(--muted);stroke-dasharray:3 3;fill:none}
+#containers .pc-stale {filter:grayscale(1);color:var(--muted)}
+#containers .pc-fs svg {height:.7rem}
+#containers .pc-key {display:inline-block;width:.6em;height:.6em;background:var(--accent);margin-right:.25em}
+#containers .pc-key-1 {background:var(--ok)}
+#containers .pc-key-2 {background:var(--warning)}
+#containers .pc-axis {display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap}

@@ -6,6 +6,17 @@ cd "$root"
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 mkdir -p "$work/actions" "$work/bin"
+mkdir -p "$work/archive/localhost"
+touch "$work/archive/localhost/sample.index"
+cat > "$work/bin/pmrep" <<'STUB'
+#!/usr/bin/env python3
+import time
+t = int(time.time()) // 60 * 60 - 120
+print("Time,hinv.ncpu,mem.physmem,mem.util.available,kernel.all.cpu.user")
+for i in range(12):
+    print("%d,4,8388608,2097152,%d" % (t + 10*i, i*4000))
+STUB
+chmod +x "$work/bin/pmrep"
 ln -s "$root/tests/podman/podman" "$work/bin/podman"
 cat > "$work/bin/sudo" <<'STUB'
 #!/usr/bin/env bash
@@ -43,12 +54,15 @@ class ActionModule(ActionBase):
             return {"failed": True} if os.getenv("FAIL_CURSOR") else {"reads": {}}
         with open(os.environ["TEST_SNAPSHOT"], "w") as f:
             json.dump(args["hosts"], f)
+        with open(os.environ["TEST_SNAPSHOT"] + ".perf", "w") as f:
+            json.dump(args["performance"], f)
         return {"failed": True, "msg": "SA-PODINV-03: INSERT denied"} if os.getenv("FAIL_STORE") else {"findings": {}}
 STUB
 printf '#!/bin/sh\nexit 255\n' > "$work/bin/ssh"
 chmod +x "$work/bin/ssh"
 cat > "$work/hosts" <<INV
-app01 ansible_connection=local ansible_python_interpreter=$(command -v python3)
+app03 ansible_connection=local podman_inventory_perf_archive_dir=$work/empty ansible_python_interpreter=$(command -v python3)
+app01 ansible_connection=local podman_inventory_perf_archive_dir=$work/archive ansible_python_interpreter=$(command -v python3)
 app02 ansible_connection=ssh ansible_ssh_executable=$work/bin/ssh
 INV
 export PATH="$work/bin:$PATH" TEST_BECOME="$work/become" TEST_SNAPSHOT="$work/snapshot" ANSIBLE_ACTION_PLUGINS="$work/actions:$root/plugins/action"
@@ -59,6 +73,10 @@ ansible-playbook -i "$work/hosts" playbooks/podman_inventory.yml -e "ansible_bec
 python3 - "$TEST_SNAPSHOT" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
+perf = json.load(open(sys.argv[1] + ".perf"))
+assert perf["app03"]["note"] == "PCP not on this host", perf["app03"]
+assert any(p[1:] == ["used", "", 6.0] for p in perf["app01"]["points"]), perf["app01"]
+assert any(p[1:] == ["user", "", 10.0] for p in perf["app01"]["points"])
 assert "sentinel-secret" not in str(doc)
 for owner in ("root", "ansible"):
     rows = doc["app01"][owner]
@@ -104,4 +122,9 @@ done
 grep -F 'sample log line' "$work/logs" >/dev/null
 grep -F env_names "$work/inspect" >/dev/null
 if grep -F 'sentinel-secret' "$work/inspect" "$work/logs"; then exit 1; fi
-echo 'PASS: root and rootless scopes, unreachable host, secret redaction, owner validation, check-mode logs preview and logs/inspect job artifacts'
+ansible-playbook -i "$work/hosts" playbooks/linux_pcp_enable.yml -l app01 --check \
+    -e "ansible_become_exe=$work/bin/sudo pcp_enable_confirm=Yes" >"$work/pcp-check"
+grep -F 'Would install pcp, enable pmcd and pmlogger' "$work/pcp-check" >/dev/null
+ansible-playbook -i "$work/hosts" playbooks/linux_pcp_enable.yml -l app01 >"$work/pcp-no"
+if grep -F 'TASK [Install PCP' "$work/pcp-no"; then exit 1; fi
+echo 'PASS: PCP archive, absent PCP, setup confirmation and preview, root and rootless scopes, unreachable host, secret redaction, owner validation, check-mode logs preview and logs/inspect job artifacts'

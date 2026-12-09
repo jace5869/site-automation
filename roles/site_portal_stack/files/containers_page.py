@@ -26,6 +26,33 @@ def events(connect, host, owner, cid, mark="%s"):
         conn.close()
 
 
+RANGES = {"1h": (3600, 60), "24h": (86400, 300), "7d": (604800, 1800)}
+
+
+def performance(connect, host, span, instance="", mark="%s"):
+    if not host or span not in RANGES:
+        return 400, {"error": "Select a host and range (1h, 24h or 7d)."}
+    duration, step = RANGES[span]
+    conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT MAX(minute) FROM podman_perf WHERE host=" + mark, (host,))
+        end = cur.fetchone()[0]
+        series, last_sample = {}, {}
+        if end is not None:
+            bucket = "minute - MOD(minute, %d)" % step
+            cur.execute(("SELECT " + bucket + " AS bucket, metric, AVG(value), MAX(minute) FROM podman_perf "
+                         "WHERE host=%s AND instance=%s AND minute>%s AND minute<=%s "
+                         "GROUP BY bucket,metric ORDER BY bucket").replace("%s", mark),
+                        (host, instance, end - duration, end))
+            for stamp, metric, value, sample in cur.fetchall():
+                series.setdefault(metric, []).append([int(stamp), float(value)])
+                last_sample[metric] = sample
+        return 200, dict(series=series, last_sample=last_sample, end=end, step=step)
+    finally:
+        conn.close()
+
+
 def read(connect, mark="%s"):
     conn = connect()
     try:
@@ -51,6 +78,21 @@ def read(connect, mark="%s"):
                     row.pop("log_preview", None)
                     row.pop("last_health", None)
                 h[kind + "s"].append(row)
+        for h in hosts.values():
+            h["pcp"] = next((o.get("pcp") for o in h["owners"] if o["owner"] == "root"), None)
+        settings = json.loads(run[3])
+        if "disk_mbps" in settings:
+            cur.execute("SELECT host,read_at,mount_at,mounts FROM podman_perf_status")
+            for host, read_at, mount_at, mounts in cur.fetchall():
+                if host in hosts and hosts[host]["pcp"] is not None:
+                    hosts[host]["pcp"].update(read_at=read_at, mounts={"time": mount_at, "filesystems": json.loads(mounts)})
+            cur.execute("SELECT p.host,p.minute,p.metric,p.value FROM podman_perf p "
+                        "JOIN (SELECT host,MAX(minute) AS last_min FROM podman_perf GROUP BY host) latest "
+                        "ON p.host=latest.host AND p.minute>latest.last_min-3600 "
+                        "WHERE p.instance='' AND p.metric IN ('cpu_total','used','physmem','cores') ORDER BY p.minute")
+            for host, minute, metric, value in cur.fetchall():
+                if host in hosts:
+                    hosts[host].setdefault("sparks", {}).setdefault(metric, []).append([minute, value])
         for h in hosts.values():
             h["containers"].sort(key=lambda c: (c.get("health") != "unhealthy", c.get("state") != "restarting", c["name"]))
             # A notes-only skipped account has no Podman storage to include.
@@ -108,7 +150,7 @@ def read(connect, mark="%s"):
             h["partial"] = bool(reasons)
             h["partial_reason"] = "\n".join(reasons)
         ordered = sorted(hosts.values(), key=lambda h: (["unhealthy", "restarting", "not read", "stopped or inactive", "healthy", "running", "empty"].index(h["health"]), h["name"]))
-        return dict(hosts=ordered, job=run[2], settings=json.loads(run[3]),
+        return dict(hosts=ordered, job=run[2], settings=settings,
                     read_at=str(run[1]).replace(" ", "T") + "Z")
     finally:
         conn.close()

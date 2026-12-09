@@ -7,6 +7,11 @@
 # are found by name only.
 ---
 templates:
+  "Linux - PCP enable":
+    does: "Installs PCP from configured repositories, starts pmcd and pmlogger and optionally registers the Podman agent."
+    targets: "Selected Linux inventory hosts over SSH with privilege escalation."
+    produces: "Local PCP archives for Operations > Containers."
+    supports: "Run constraint=Check previews. Run changes packages and services after survey confirmation."
   "Podman - fleet inventory":
     does: "Reads containers, storage, stats and bounded events from each Podman owner."
     targets: "Selected Linux inventory hosts over SSH with privilege escalation."

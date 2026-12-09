@@ -3411,6 +3411,44 @@ job_templates:
       targets: Named hosts and hosts of an optional vCenter cluster.
       produces: Audit line, per-host report and ops_action job artifact.
       supports: Run constraint=Dry run by default. Writes SolarWinds node windows.
+  - name: Linux - PCP enable
+    playbook: playbooks/linux_pcp_enable.yml
+    credentials: [machine]
+    optional_credentials: []
+    ask_limit: true
+    ask_variables: true
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/linux_pcp_enable.yml
+    area: Linux
+    ask_job_type: true
+    portal_actions: [pcp_enable]
+    survey:
+      - question_name: Install and turn on PCP on the chosen hosts?
+        variable: pcp_enable_confirm
+        type: multiplechoice
+        required: true
+        choices:
+          - 'No'
+          - 'Yes'
+        default: 'No'
+      - question_name: Install the Podman PMDA where Podman is installed?
+        variable: pcp_enable_podman
+        type: multiplechoice
+        required: true
+        choices:
+          - 'No'
+          - 'Yes'
+        default: 'Yes'
+      - question_name: Target hosts
+        variable: target
+        type: text
+        required: true
+    description:
+      does: Installs PCP from configured repositories, starts pmcd and pmlogger and optionally registers the Podman agent.
+      targets: Selected Linux inventory hosts over SSH with privilege escalation.
+      produces: Local PCP archives for Operations > Containers.
+      supports: Run constraint=Check previews. Run changes packages and services after survey confirmation.
   - name: Podman - fleet inventory
     playbook: playbooks/podman_inventory.yml
     credentials: [machine, report_db]

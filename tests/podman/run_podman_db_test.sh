@@ -74,12 +74,18 @@ cat > "$work/play.yml" <<'EOYML'
           app01:
             root: "{{ owner | combine({'events': ([ev_a, ev_b, ev_a] if run | int == 1 else [ev_a, ev_b, ev_c])}) }}"
         job: "{{ run }}"
+        performance:
+          app01:
+            points:
+              - ["{{ minute | int }}", cpu_total, "", 25.0]
+              - ["{{ minute | int }}", cpu_total, "", 26.0]
         settings: {interval: 5}
         days: 7
 EOYML
+minute=$(( $(date +%s) / 60 * 60 ))
 for run in 1 2; do
     out=$(cd "$work" && ANSIBLE_LIBRARY="$repo/roles/podman_inventory/library" ANSIBLE_MODULE_UTILS="$repo/plugins/module_utils" \
-          ANSIBLE_STDOUT_CALLBACK=default "$ap" -i inv.yml play.yml -e "run=$run dbport=$dbport wpw=$wpw" 2>&1)
+          ANSIBLE_STDOUT_CALLBACK=default "$ap" -i inv.yml play.yml -e "minute=$minute run=$run dbport=$dbport wpw=$wpw" 2>&1)
     if echo "$out" | command grep -q 'failed=0'; then ok "run $run written"
     else bad "run $run: $(echo "$out" | command grep -o 'SA-PODINV-[^"]*' | head -1)"; fi
 done
@@ -88,11 +94,12 @@ import sys, pymysql
 c = pymysql.connect(host="127.0.0.1", port=int(sys.argv[1]), user="root", password=sys.argv[2], database="site_reports", ssl_disabled=True)
 cur = c.cursor()
 out = []
-for sql in ("SELECT COUNT(*) FROM podman_run", "SELECT COUNT(*) FROM podman_event", "SELECT COUNT(*) FROM podman_container"):
+for sql in ("SELECT COUNT(*) FROM podman_run", "SELECT COUNT(*) FROM podman_event", "SELECT COUNT(*) FROM podman_container",
+            "SELECT COUNT(*) FROM podman_perf WHERE value=26"):
     cur.execute(sql)
     out.append(str(cur.fetchone()[0]))
 print(" ".join(out))
 EOPY
 )
-[ "$counts" = "2 3 2" ] && ok "2 runs, 3 events stored once each, a container row per run" || bad "runs/events/containers: $counts (want 2 3 2)"
+[ "$counts" = "2 3 2 1" ] && ok "2 runs, 3 events stored once each, a container row per run, one repeated PCP minute" || bad "runs/events/containers: $counts (want 2 3 2 1)"
 [ "$fails" -eq 0 ] && echo "PASS: podman inventory writer on $image" || { echo "FAILED: $fails"; exit 1; }

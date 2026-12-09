@@ -9340,6 +9340,12 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                                                  page="containers", head=head), "text/html; charset=utf-8")
                 try:
                     query = urllib.parse.parse_qs(u.query)
+                    if "range" in query:
+                        if not cfg.report_db:
+                            return self._send(503, {"error": "Attach the report database reader."})
+                        return self._send(*containers_page.performance(AdDb(cfg).connect, query.get("host", [""])[0],
+                                                                      query["range"][0], query.get("instance", [""])[0]),
+                                          cache="no-store")
                     if "events" in query:
                         if not cfg.report_db:
                             return self._send(503, {"error": "Attach the report database reader."})
@@ -9351,7 +9357,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                         doc = {"hosts": [], "message": "Run Podman - fleet inventory to populate the database."}
                     else:
                         return self._send(503, {"error": "SA-PODINV-03: check the report database reader credential."})
-                doc["allowed"] = [name for name in ("podman_action", "act_triage")
+                doc["allowed"] = [name for name in ("podman_action", "act_triage", "pcp_enable")
                                   if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]
                 doc["templates"] = {name: portal.actions[name]["aap"]["name"] for name in doc["allowed"]}
                 return self._send(200, doc, cache="no-store")

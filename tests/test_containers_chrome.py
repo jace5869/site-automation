@@ -33,6 +33,8 @@ class Browser(unittest.TestCase):
                         cpu="%.1f%%" % (8.4*i), memory="%d GiB" % i, memory_bytes=16*1024**3,
                         read_at="2026-01-02T10:0%d:00Z" % i,
                         image_bytes=12*i*1024**3, volume_bytes=7*i*1024**3)
+            host["pcp"] = {"mounts":{"time":120,"filesystems":{"/":{"used_kib":81,"capacity_kib":100}}}}
+            host["sparks"] = {m:[[60,1],[120,2]] for m in ("cpu_total","used","physmem","cores")}
             for k in ("images","volumes"):
                 host[k] = [dict(r, owner=o) for o in owners for r in reports[o][k]]
             image = "registry.corp.example.mil/site/ee-all:2"
@@ -66,7 +68,11 @@ class Browser(unittest.TestCase):
                     data, kind = html, "text/html"
                 elif path == "/portal/api/containers":
                     query = parse_qs(urlsplit(self.path).query)
-                    if "events" in query:
+                    if "range" in query:
+                        metrics = ("cpu","mem_usage","mem_limit") if query.get("instance") else (
+                            "user","sys","wait","used","cached","available","physmem","cores","load","read_bytes","write_bytes","in.bytes","out.bytes")
+                        data = json.dumps(dict(series={m:[[60,1],[120,2]] for m in metrics}, step=60)).encode()
+                    elif "events" in query:
                         key = tuple(query[k][0] for k in ("host","owner","events"))
                         data = json.dumps({"events":events[key]}).encode()
                     else:
@@ -128,7 +134,7 @@ class Browser(unittest.TestCase):
         self.assertTrue(cdp.js("document.activeElement === edited && edited.value === '243'"))
         cdp.call("Page.reload", ignoreCache=True)
         self.assertTrue(cdp.wait_js("document.querySelector('dialog[open]')?.innerText.includes('Logs: run Logs to read them')"))
-        check = "Array.from(document.querySelectorAll('html,#containers,dialog,table,td,.pc-panel')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"
+        check = "Array.from(document.querySelectorAll('html,#containers,dialog,table,td,.pc-panel,.pc-charts,.pc-chart')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"
         def check_layout():
             self.assertTrue(cdp.js(check))
             self.assertEqual(cdp.js("""Array.from(document.querySelectorAll('#containers td button')).filter(b => {
@@ -158,9 +164,21 @@ class Browser(unittest.TestCase):
                 cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
                 self.assertTrue(cdp.wait_js("!document.querySelector('dialog').open && !location.hash"))
                 check_text()
-                for tab in ("Images", "Volumes", "Containers"):
+                for tab in ("Images", "Volumes", "Performance", "Containers"):
                     cdp.js("document.querySelector('[data-tab=" + tab + "]').click()")
+                    if tab == "Performance":
+                        for span in ("24h","7d","1h"):
+                            cdp.js("document.querySelector('[data-range=\""+span+"\"]').click()")
+                            self.assertTrue(cdp.wait_js("!!document.querySelector('#pc-host-detail .pc-chart svg')"))
+                            check_layout()
+                        for skin in ("atlas","contour-lite","metro-atlas","metro-calm","metro-wall","metro","atlas-clean","atlas-night","strata"):
+                            cdp.js("document.documentElement.dataset.skin="+json.dumps(skin))
+                            check_layout()
                     check_layout()
+                self.assertTrue(cdp.js("!!document.querySelector('#pc-fleet .pc-spark svg')"))
+                cdp.js("document.querySelectorAll('[data-open]')[1].click()")
+                self.assertTrue(cdp.wait_js("!!document.querySelector('dialog .pc-spark svg')"))
+                cdp.js("document.querySelector('dialog [data-close]').click()")
                 if shots:
                     cdp.screenshot(str(out / ("fleet-%d-%s.png" % (width,theme))))
                 cdp.js("document.querySelector('[data-open]').click()")

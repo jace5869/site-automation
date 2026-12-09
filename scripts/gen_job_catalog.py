@@ -83,6 +83,7 @@ OPTIONAL = re.compile(r"optional|\bwith\b|\bonly\b", re.I)
 # The launch prompts a template's own guide gives in its words, not in a SETUP_AAP.md table (Codex): Prompt on launch for
 # Variables (a schedule or a first try gives them), or none for Limit (it runs on the controller)
 LAUNCH_DOCS = {
+    "Linux - PCP enable": {"ask_variables": True, "ask_job_type": True},
     "Podman - fleet inventory": {"ask_variables": True, "allow_simultaneous": False},
     "Podman - container action": {"ask_variables": True, "ask_job_type": True},
     "Active Directory health report": {"ask_variables": True},        # docs/ACTIVE_DIRECTORY.md, Set it up
@@ -194,6 +195,12 @@ VMWARE_FIX_DOMAIN_QUESTION = {
 
 
 SURVEYS = {
+    "Linux - PCP enable": [
+        {"question_name": label, "variable": key, "type": "multiplechoice", "required": True,
+         "choices": ["No", "Yes"], "default": default}
+        for label, key, default in [("Install and turn on PCP on the chosen hosts?", "pcp_enable_confirm", "No"),
+                                    ("Install the Podman PMDA where Podman is installed?", "pcp_enable_podman", "Yes")]]
+    + [{"question_name": "Target hosts", "variable": "target", "type": "text", "required": True}],
     "Podman - container action": [
         {"question_name": label, "variable": key, "type": "text", "required": required}
         for label, key, required in [("Host", "target", True), ("Owner", "podman_user", True),

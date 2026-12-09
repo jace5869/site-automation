@@ -1,0 +1,67 @@
+---
+- import_playbook: site_exclude.yml
+
+- name: Linux - PCP enable
+  hosts: "{{ target | default('all') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: End this host unless installation was confirmed
+      ansible.builtin.meta: end_host
+      when: pcp_enable_confirm | default('No') != 'Yes'
+
+    - name: Configure local performance archives
+      block:
+        - name: Check for Podman
+          ansible.builtin.stat:
+            path: /usr/bin/podman
+          register: _pcp_podman
+
+        - name: Select optional agent
+          ansible.builtin.set_fact:
+            _pcp_agent: "{{ _pcp_podman.stat.exists and pcp_enable_podman | default('Yes') == 'Yes' }}"
+
+        - name: Show the check-mode plan
+          ansible.builtin.debug:
+            msg: "Would install pcp, enable pmcd and pmlogger{{ ', and install the Podman PMDA' if _pcp_agent else '' }}."
+          when: ansible_check_mode
+
+        - name: Apply the confirmed configuration
+          when: not ansible_check_mode
+          block:
+            - name: Install PCP from the configured repositories
+              ansible.builtin.package:
+                name: "{{ ['pcp', 'pcp-pmda-podman'] if _pcp_agent else ['pcp'] }}"
+                state: present
+
+            - name: Enable the local collector
+              ansible.builtin.systemd_service:
+                name: pmcd
+                enabled: true
+                state: started
+
+            - name: Check whether the Podman agent is registered
+              ansible.builtin.command: pminfo podman.container
+              changed_when: false
+              failed_when: false
+              register: _pcp_registered
+              when: _pcp_agent
+
+            - name: Register the Podman PMDA
+              ansible.builtin.command:
+                cmd: ./Install
+                chdir: /var/lib/pcp/pmdas/podman
+              when: _pcp_agent and _pcp_registered.rc != 0
+
+            - name: Enable the archive logger
+              ansible.builtin.systemd_service:
+                name: pmlogger
+                enabled: true
+                state: started
+      rescue:
+        - name: Report PCP setup failure
+          ansible.builtin.fail:
+            msg: >-
+              SA-PCP-01: {{ ansible_failed_task.name }} failed - check configured repositories, PMDA and service status.
+              See docs/CONTAINERS.md#sa-pcp-01.
+              Cause: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('task failed'), true) | trim | split('\n') | last }}

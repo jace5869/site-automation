@@ -1701,6 +1701,10 @@ File: `roles/podman_inventory/defaults/main.yml`
 | `podman_inventory_timeout` | `30` | Seconds allowed for each Podman read. |
 | `podman_container` | (empty) | Container name or ID selected in the action survey. |
 | `podman_lines` | `100` | Number of log lines requested by the action survey (1–1000). |
+| `podman_inventory_perf_backfill_hours` | `24` | Maximum hours of PCP history read on first collection or after a gap. |
+| `podman_inventory_perf_archive_dir` | `/var/log/pcp/pmlogger` | Local pmlogger archive parent (contains the host directory). |
+| `podman_inventory_perf_disk_mbps` | `200` | Disk throughput limit shown on the host chart (decimal MB/s). |
+| `podman_inventory_perf_network_mbps` | `125` | Network throughput limit shown on the host chart (decimal MB/s). |
 
 ## portal_request
 

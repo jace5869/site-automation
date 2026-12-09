@@ -36,6 +36,25 @@
       loop: "{{ (['root'] + podman_inventory_users + (_pi_active.owners | default([]))) | unique(case_sensitive=true) }}"
       when: not _pi_active.unreachable | default(false)
 
+    - name: Read local PCP archives once per reachable host
+      site_podman_perf:
+        cursor: "{{ (_pi_previous.perf | default({})).get(inventory_hostname, 0) }}"
+        hours: "{{ podman_inventory_perf_backfill_hours }}"
+        names: >-
+          {{ dict((_pi_snapshot.root.containers | default([]) | map(attribute='id')) |
+                  zip(_pi_snapshot.root.containers | default([]) | map(attribute='name'))) }}
+        archive_dir: "{{ podman_inventory_perf_archive_dir }}"
+      become: true
+      no_log: true
+      register: _pi_perf
+      failed_when: false
+      when: not _pi_active.unreachable | default(false)
+
+    - name: Report the archive note for this host
+      ansible.builtin.debug:
+        msg: "{{ _pi_perf.note }}"
+      when: _pi_perf.note is defined
+
     - name: Record incomplete owner discovery
       ansible.builtin.set_fact:
         _pi_snapshot: "{{ _pi_snapshot | combine({'root': {'errors': _pi_snapshot.root.errors + ['SA-PODINV-07: rootless owners not discovered - check process access.']}}, recursive=true) }}"
@@ -53,11 +72,20 @@
           {%- set _ = fleet.update({host: hostvars[host]._pi_snapshot | default({'root': {'errors': ['SA-PODINV-01: host not read.']}})}) -%}
           {%- endfor -%}
           {{ fleet }}
+        performance: >-
+          {%- set fleet = {} -%}
+          {%- for host in ansible_play_hosts_all -%}
+          {%- set p = hostvars[host]._pi_perf | default({}) -%}
+          {%- set _ = fleet.update({host: {'points': p.points | default([]), 'mounts': p.mounts | default({}),
+            'note': p.note | default('' if p.points is defined else 'PCP archive not read')}}) -%}
+          {%- endfor -%}
+          {{ fleet }}
         job: "{{ awx_job_id | default(tower_job_id | default(0)) }}"
         days: "{{ podman_inventory_keep_days }}"
         settings: >-
           {{ {'interval': podman_inventory_interval_minutes | int, 'images': podman_inventory_image_limit_gib | float,
-              'volumes': podman_inventory_volume_limit_gib | float} }}
+              'volumes': podman_inventory_volume_limit_gib | float,
+              'disk_mbps': podman_inventory_perf_disk_mbps | float, 'network_mbps': podman_inventory_perf_network_mbps | float} }}
       delegate_to: localhost
       become: false
       run_once: true

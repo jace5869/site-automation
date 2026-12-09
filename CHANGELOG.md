@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.163.0
+
+- Operations > Containers adds archived PCP charts for each host and one-hour CPU and memory histories for the fleet and rootful containers.
+- **To set up:** run **AAP - set up job templates**, **AAP - set up portal actions** and **Site portal - deploy**. Run **Linux - PCP enable** on the hosts that need archiving, then run **Podman - fleet inventory** on its five-minute schedule. See [Containers](docs/CONTAINERS.md#performance-pcp).
+
 ## 1.162.3 — 2026-12-10
 
 - Operations > VI & NetApp reads every vCenter in `vmware_vcenters` also when it is one text ("vc01, vc02", spaces or new lines), as the VMware jobs take it. Before, the portal read such a text letter by letter.
