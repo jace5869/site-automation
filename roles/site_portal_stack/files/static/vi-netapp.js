@@ -907,7 +907,7 @@
     };
     var tab = tabSpecs[ST.tab], tabName = tab[0].replace(/^\S+\s*/, "");
     var summary = tab[1].filter(Boolean).map(function (node) { return node.textContent; });
-    if (!d) summary = [ST.err || "Waiting for telemetry"];
+    if (!d) summary = [ST.err ? "Telemetry not read - see the page" : "Waiting for telemetry"];   /* 1.162.4 gate: never the raw error */
     else if (!summary.length) summary = ["0 P1 and P2 alerts"];
     var grp = ROOT.querySelector(".vn-title-grp");
     var nextShare = share(tabName, summary.concat(ST.site !== "ALL" ? [ST.site] : []));

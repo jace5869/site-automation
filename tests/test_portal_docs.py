@@ -93,8 +93,11 @@ class DocsBrowserTests(unittest.TestCase):
                             self.assertNotIn("SECRETVALUE123", plain)
                             self.assertNotIn("access_token", plain)
                             self.assertIn("/portal/docs/how-it-fits-together?q=pods#sec", plain)
-                            self.assertEqual(chrome.js("window.SAPortalCopy.shareUrl('/x?code=abc&show=all#auth=zz')"),
-                                             host + "/x?show=all")
+                            for given, want in (("/x?code=abc&show=all#auth01", "/x?show=all#auth01"),
+                                                ("/x?via=step3&site=SITEA&system=c1&api_key=k", "/x?via=step3&site=SITEA&system=c1"),
+                                                ("/x?q=eyJhbGciOi.eyJzdWIi.sig#access_token=zz", "/x"),
+                                                ("/x?state=unhealthy#host=auth01", "/x?state=unhealthy#host=auth01")):
+                                self.assertEqual(chrome.js("window.SAPortalCopy.shareUrl(%s)" % json.dumps(given)), host + want)
                             chrome.go(host + "/portal/docs/how-it-fits-together")
                             self.assertTrue(chrome.wait_js("!!document.querySelector('.doc-download')"))
                         self.check_table_widths(chrome)

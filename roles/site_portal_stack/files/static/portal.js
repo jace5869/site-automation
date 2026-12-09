@@ -2359,14 +2359,17 @@ function keyboard() {
       button.dataset.teamsSummary = JSON.stringify({area, title, url, summaryLines: lines.filter(Boolean)});
       return button;
     },
-    // 1.162.4 gate: a shared link is the page's address only - origin, path, the page's own navigation keys (at, show, q)
-    // and the #fragment; anything else in the query (an access_token=..., a code) never reaches Teams
+    // 1.162.4 gate: a shared link keeps the page's own filters (via, site, system, q...) but never a credential: a query
+    // key named like one (access_token, code, key, secret, password, session, signature, ticket...) or a value that looks
+    // like a token (eyJ..., 40+ base64 characters) is dropped, and so is a fragment that carries "token=" or "code="
     shareUrl(u) {
       let x;
       try { x = new URL(u || location.href, location.href); } catch (e) { return location.origin + location.pathname; }
+      const bad = /(^|[_-])(access[_-]?token|id[_-]?token|refresh[_-]?token|token|code|session|sid|api[_-]?key|key|secret|password|passwd|pass|auth|authorization|sig|signature|jwt|ticket|nonce|saml\w*)$/i;
+      const looks = /^eyJ|^[A-Za-z0-9+/_-]{40,}={0,2}$/;
       const keep = new URLSearchParams();
-      ["at", "show", "q"].forEach((k) => { const v = x.searchParams.get(k); if (v && v.length <= 200) keep.set(k, v); });
-      const qs = keep.toString(), hash = /token|key|secret|pass|auth|code|session|sig/i.test(x.hash) ? "" : x.hash;
+      for (const [k, v] of x.searchParams) { if (!bad.test(k) && !looks.test(v) && v.length <= 300) keep.append(k, v); }
+      const qs = keep.toString(), hash = /(token|code|secret|password|session)=|eyJ/i.test(x.hash) ? "" : x.hash;
       return x.origin + x.pathname + (qs ? "?" + qs : "") + hash;
     },
     openTeamsShareModal(spec) {
@@ -2676,8 +2679,10 @@ document.addEventListener("DOMContentLoaded", () => {
       const link = summary.querySelector("a[href]");
       if (!link) continue;
       const description = summary.querySelector(".rs") || link.parentElement.querySelector("div");
-      link.after(window.SAPortalCopy.summaryButton("Reports", link.textContent,
-        description ? [description.textContent] : [], link.href));
+      // 1.162.4 gate: the subject up to its first ": " or " - " (a failed run's subject carries the raw error after it)
+      const cut = (t) => String(t || "").split(/:\s|\s[-\u2013\u2014]\s/)[0].trim().slice(0, 120);
+      link.after(window.SAPortalCopy.summaryButton("Reports", cut(link.textContent),
+        description ? [cut(description.textContent)] : [], link.href));
     }
     return;
   }

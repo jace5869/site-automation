@@ -925,7 +925,7 @@
   function dcToServer(a, m, d, why) {
     const sev = staleJob(a) ? "unknown" : d.now;
     const stLab = staleJob(a) ? "Not current" : (d.worst === "not polled" ? "Not reached" : (WORD[d.now] || d.now));
-    const problems = [...new Set([d.worst, ...(d.problem_texts || []), why].filter(Boolean))];
+    const problems = [...new Set([d.worst, (d.problem_texts || []).length ? (d.problem_texts.length + " problem" + (d.problem_texts.length === 1 ? "" : "s") + " - details on the AD page") : "", why].filter(Boolean))];   // 1.162.4 gate: no raw LDAP / dcdiag text in a card
     const findings = sev === "ok" ? [] : (problems.length ? problems : [stLab]).map(p => ({
       sev, sevLabel: stLab, title: p, evidence: d.site ? "AD site " + d.site : "",
       whatToDo: "Run repadmin /showrepl " + d.dc + " and check DC services."
@@ -936,7 +936,7 @@
   }
   function adCopyCtx(a, m) {
     const dt = (m.run && (m.run.at_shown || m.run.read_at)) || "";
-    return {site: (m.run && m.run.domain) || "", report: "Active Directory health", dateTime: dt, url: typeof location !== "undefined" ? location.href : ""};
+    return {site: (m.run && m.run.domain) || "", report: "Active Directory health", dateTime: dt, url: typeof location === "undefined" ? "" : (window.SAPortalCopy && window.SAPortalCopy.shareUrl ? window.SAPortalCopy.shareUrl(location.href) : location.origin + location.pathname)};   // 1.162.4 gate: no token from the address
   }
   function dcTable(a, m) {
     const sws = swOf(a.sw), n = m.times.length;
