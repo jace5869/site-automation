@@ -4104,6 +4104,9 @@ class Portal(object):
             kind = "workflow_job_templates" if key.startswith("wf_") else "job_templates"
             code, data = self.aap.call("GET", "%s/%s/" % (kind, key.split("_", 1)[1]))
             live = data.get("name") if code == 200 and isinstance(data, dict) else None
+            if code == 200 and isinstance(data, dict) and str(data.get("playbook") or "").endswith("linux_pcp_enable.yml"):
+                self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Linux - PCP enable runs in AAP only"})
+                return 403, {"error": PCP_REFUSAL}      # 1.163.0 gate: also renamed, by its playbook
             want = {str((action.get("aap") or {}).get("name") or "")} | ({entry[0]["template"]} if entry[0] else set())
             if live is None or any(w != live for w in want if w):
                 self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "the template's name in AAP is not the action's or its grant's"})

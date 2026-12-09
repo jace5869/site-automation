@@ -3,7 +3,9 @@
 ## 1.163.0
 
 - Operations > Containers adds archived PCP charts for each host and one-hour CPU and memory histories for the fleet and rootful containers.
-- **To set up:** run **AAP - set up job templates**, **AAP - set up portal actions** and **Site portal - deploy**. The Containers page opens **Linux - PCP enable** in AAP. Run it there on the hosts that need archiving, then run **Podman - fleet inventory** on its five-minute schedule. See [Containers](docs/CONTAINERS.md#performance-pcp).
+- **Linux - PCP enable** (new job, survey asks first) installs PCP from the hosts' own repositories and turns on pmlogger (and the Podman PMDA when chosen). It runs in AAP only: the portal links to it and refuses to start it.
+- Known limit: per-container charts need the Podman PMDA on the host (rootful containers only). A portal action an admin writes for a renamed copy of this template is not recognised.
+- **To set up:** run **AAP - set up job templates** and **Site portal - deploy**. The Containers page opens **Linux - PCP enable** in AAP. Run it there on the hosts that need archiving, then run **Podman - fleet inventory** on its five-minute schedule. See [Containers](docs/CONTAINERS.md#performance-pcp).
 
 ## 1.162.3 — 2026-12-10
 
