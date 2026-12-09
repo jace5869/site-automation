@@ -415,12 +415,20 @@
 
 # 1.130.0: the ops-center wall - its live collector reads with the site's existing vCenter / ONTAP accounts (auto: when this
 # deploy has their credentials); the thresholds are checked here, the service checks them again
+# 1.162.3: portal_wall_vcenters (vmware_vcenters) as a list, or one text with commas, spaces or new lines between names - as
+# the VMware jobs take it; before, a text was read letter by letter
+- name: Settings | the wall's vCenter list
+  ansible.builtin.set_fact:
+    _portal_wall_vc_list: >-
+      {{ (portal_wall_vcenters | default([], true) | replace(',', ' ')).split() if portal_wall_vcenters | default([], true) is string
+         else (portal_wall_vcenters | default([], true) | list) }}
+
 - name: Settings | the ops-center wall (portal_wall_*)
   ansible.builtin.set_fact:
     _portal_wall_vc: >-
       {{ portal_wall | bool and ((portal_wall_vcenter | string | lower in ['true', 'yes', 'on', '1'])
          or (portal_wall_vcenter | string | lower == 'auto' and portal_wall_vcenter_username | length > 0 and portal_wall_vcenter_password | length > 0
-             and ((portal_wall_vcenter_host | length > 0) or (portal_wall_vcenters | default([], true) | length > 0)))) }}
+             and ((portal_wall_vcenter_host | length > 0) or (_portal_wall_vc_list | length > 0)))) }}
     _portal_wall_ontap: >-
       {{ portal_wall | bool and ((portal_wall_ontap | string | lower in ['true', 'yes', 'on', '1'])
          or (portal_wall_ontap | string | lower == 'auto' and portal_wall_ontap_username | length > 0 and portal_wall_ontap_password | length > 0
@@ -484,7 +492,7 @@
       - portal_wall_feedback_groups | reject('string') | list | length == 0      # 1.133.0: false / null entries too
       - portal_wall_feedback_readers | reject('string') | list | length == 0
       - not (_portal_wall_vc | bool) or (portal_wall_vcenter_username | length > 0 and portal_wall_vcenter_password | length > 0)
-      - not (_portal_wall_vc | bool) or (portal_wall_vcenter_host | length > 0 or portal_wall_vcenters | default([], true) | length > 0)
+      - not (_portal_wall_vc | bool) or (portal_wall_vcenter_host | length > 0 or _portal_wall_vc_list | length > 0)
       - not (_portal_wall_ontap | bool) or (portal_wall_ontap_username | length > 0 and portal_wall_ontap_password | length > 0 and portal_wall_ontap_clusters | length > 0)
       # 1.138.0: Network & AD health wall + Site map threshold checks
       - portal_wall_health_seconds | int >= 30 and portal_wall_health_seconds | int <= 3600
@@ -1084,7 +1092,7 @@
         enabled: "{{ _portal_wall_vc | bool }}"
         value: >-
           {{ {'user': portal_wall_vcenter_username, 'password': portal_wall_vcenter_password,
-              'hosts': ([portal_wall_vcenter_host] if portal_wall_vcenter_host | length > 0 else []) + (portal_wall_vcenters | default([], true) | list),
+              'hosts': ([portal_wall_vcenter_host] if portal_wall_vcenter_host | length > 0 else []) + (_portal_wall_vc_list),
               'verify': portal_wall_vcenter_validate_certs | bool} | to_json }}
       - name: site-portal-ontap
         enabled: "{{ _portal_wall_ontap | bool }}"
@@ -1904,7 +1912,7 @@
     # 1.131.0: the wall's on/off and why, and how many network-map places the Map uses (no secret: only whether one is set)
     _wall_line: >-
       {{ {'wall': portal_wall | bool, 'vc_on': _portal_wall_vc | bool, 'vc_mode': portal_wall_vcenter | string,
-          'vc_host': portal_wall_vcenter_host | default(''), 'vcenters': portal_wall_vcenters | default([], true),
+          'vc_host': portal_wall_vcenter_host | default(''), 'vcenters': _portal_wall_vc_list,
           'vc_user': portal_wall_vcenter_username | default(''), 'vc_pass': portal_wall_vcenter_password | default('') | length > 0,
           'ontap_on': _portal_wall_ontap | bool, 'ontap_mode': portal_wall_ontap | string,
           'clusters': portal_wall_ontap_clusters | default([], true), 'ontap_user': portal_wall_ontap_username | default(''),

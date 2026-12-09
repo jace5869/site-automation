@@ -1596,6 +1596,8 @@ class Collector(object):
 
 def _hosts(v):
     out = []
+    if isinstance(v, str):                                     # 1.162.3: "vc01, vc02" - one text with commas or spaces
+        v = v.replace(",", " ").split()
     for h in v if isinstance(v, list) else [v] if v else []:
         h = str(h or "").strip()
         if h and h.lower() not in [x.lower() for x in out]:

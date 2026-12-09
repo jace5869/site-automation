@@ -523,6 +523,9 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual([s.key for s in out], ["vcenter:vc01.corp.example.mil", "vcenter:vc02.corp.example.mil:8443", "ontap:192.0.2.10"])
         self.assertEqual(out[1].port, 8443)
         self.assertEqual(W.sources_from_config({"vcenter": {"user": "u", "hosts": ["vc01"]}}), [])      # no password: none
+        # 1.162.3: one text with commas / spaces (as the VMware jobs take vmware_vcenters) - names, never letters
+        out = W.sources_from_config({"vcenter": {"user": "u", "password": "p", "hosts": "vc01.corp.example.mil, vc02.corp.example.mil\nvc03"}})
+        self.assertEqual([s.key for s in out], ["vcenter:vc01.corp.example.mil", "vcenter:vc02.corp.example.mil", "vcenter:vc03"])
 
 
 

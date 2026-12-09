@@ -620,7 +620,7 @@
 ## names, or name:port) are read with that account. auto | true | false
 # portal_wall_vcenter: auto
 
-## more vCenters read with the same account (names, or name:port)
+## more vCenters read with the same account (a list, or one text "vc01, vc02"; names or name:port)
 # portal_wall_vcenters: "{{ vmware_vcenters | default([], true) }}"
 
 ## vCenter's certificate checked (the CAs: portal_trust_host_cas)

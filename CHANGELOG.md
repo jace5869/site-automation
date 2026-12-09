@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.162.3 — 2026-12-10
+
+- Operations > VI & NetApp reads every vCenter in `vmware_vcenters` also when it is one text ("vc01, vc02", spaces or new lines), as the VMware jobs take it. Before, the portal read such a text letter by letter.
+- **To set up:** run **Site portal - deploy** with `vmware_vcenters` (or `portal_wall_vcenters`) in its Variables or inventory. The deploy's last task lists the vCenters the page reads.
+
 ## 1.162.2 — 2026-12-09
 
 - The Containers page keeps readable CPU, memory, image and volume totals and explains partial reads. Event limits and absent optional users appear as notes. Root and active rootless users are read automatically.

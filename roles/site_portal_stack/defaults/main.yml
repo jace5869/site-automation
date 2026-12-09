@@ -306,7 +306,7 @@ portal_wall_auth_retry_minutes: 15                  # kept for the settings chec
 # vCenter: auto = on when this deploy has the "VMware vCenter" credential (the same account the VMware jobs use; read-only calls only).
 # The credential's vCenter and these (vmware_vcenters: names, or name:port) are read with that account.
 portal_wall_vcenter: auto                           # auto | true | false
-portal_wall_vcenters: "{{ vmware_vcenters | default([], true) }}"   # more vCenters read with the same account (names, or name:port)
+portal_wall_vcenters: "{{ vmware_vcenters | default([], true) }}"   # more vCenters read with the same account (a list, or one text "vc01, vc02"; names or name:port)
 portal_wall_vcenter_validate_certs: "{{ vmware_validate_certs | default(true) }}"   # vCenter's certificate checked (the CAs: portal_trust_host_cas)
 # ONTAP live: auto enables Storage when the deploy has the "NetApp ONTAP" credential and ontap_clusters is set (GET only).
 portal_wall_ontap: auto                             # auto | true | false

@@ -2497,7 +2497,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_seconds` | `60` | the collector reads vCenter (and ONTAP) every this many seconds (30 to 3600), whether or not anyone looks |
 | `portal_wall_auth_retry_minutes` | `15` | kept for the settings check (5 to 1440); 1.130.0: any unclear or refused login answer STOPS every wall login until the next Site portal - deploy |
 | `portal_wall_vcenter` | `auto` | vCenter: auto = on when this deploy has the "VMware vCenter" credential (the same account the VMware jobs use; read-only calls only). The credential's vCenter and these (vmware_vcenters: names, or name:port) are read with that account. auto \| true \| false |
-| `portal_wall_vcenters` | `"{{ vmware_vcenters \| default([], true) }}"` | more vCenters read with the same account (names, or name:port) |
+| `portal_wall_vcenters` | `"{{ vmware_vcenters \| default([], true) }}"` | more vCenters read with the same account (a list, or one text "vc01, vc02"; names or name:port) |
 | `portal_wall_vcenter_validate_certs` | `"{{ vmware_validate_certs \| default(true) }}"` | vCenter's certificate checked (the CAs: portal_trust_host_cas) |
 | `portal_wall_ontap` | `auto` | ONTAP live: auto enables Storage when the deploy has the "NetApp ONTAP" credential and ontap_clusters is set (GET only). auto \| true \| false |
 | `portal_wall_ontap_clusters` | `"{{ ontap_clusters \| default([], true) }}"` | the clusters read live (management names or addresses) |
