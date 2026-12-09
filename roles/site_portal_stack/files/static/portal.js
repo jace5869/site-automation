@@ -299,6 +299,13 @@ function jobsPage() {
   // budget as before. Nothing is asked while the page is hidden; coming back asks at once, but never sooner than the wait in force.
   let pane = $("jd"), wait = 3000, timer = 0, busy = false, last = 0;
   if (!pane) return;
+  function shareJob() {
+    const foot = pane.querySelector(".pane-btns");
+    if (foot) foot.prepend(window.SAPortalCopy.summaryButton("Jobs", pane.querySelector("h2").textContent,
+      ["Job " + pane.dataset.job, pane.dataset.status, pane.querySelector(".res.one .chip")?.textContent], BASE + "jobs/" + pane.dataset.job +
+      (pane.dataset.via ? "?via=" + pane.dataset.via : "")));
+  }
+  shareJob();
   ringIn(pane);
   // 1.92.0: the job page's Approve / Deny (the server drew them for an approver who may decide): the same question and call as Approvals
   const decideBox = () => {
@@ -392,6 +399,7 @@ function jobsPage() {
             for (const d of fresh.querySelectorAll("details[data-output-fold]")) d.open = open.has(d.dataset.outputFold);
           }
           pane.replaceWith(fresh); pane = $("jd");
+          shareJob();
           ringIn(pane, was);
           decideBox();
         }
@@ -786,6 +794,13 @@ function homeLive(apply) {
   const grid = $("agrid");
   if (!grid || !window.DOMParser) return;
   let timer = 0, wait = 15000, busy = false;
+  function shareLastRun(run) {
+    if (!run.dataset.st) return;
+    const card = run.closest(".tcard");
+    run.append(window.SAPortalCopy.summaryButton("Actions", card.querySelector("h3").textContent,
+      [run.textContent.trim()], card.querySelector("[data-details]").href));
+  }
+  grid.querySelectorAll(".meta.lastrun").forEach(shareLastRun);
   const live = () => Array.from(grid.querySelectorAll(".meta.lastrun")).some((m) => LIVE.indexOf(m.dataset.st) >= 0);
   async function tick() {
     clearTimeout(timer);
@@ -800,7 +815,11 @@ function homeLive(apply) {
         if (!old) continue;
         const card = doc.querySelector('li[data-name="' + CSS.escape(li.dataset.name) + '"]');
         const fresh = card && card.querySelector(".meta.lastrun");
-        if (fresh) old.replaceWith(document.importNode(fresh, true));
+        if (fresh) {
+          const run = document.importNode(fresh, true);
+          old.replaceWith(run);
+          shareLastRun(run);
+        }
         else if (LIVE.indexOf(old.dataset.st) >= 0) {
           // 1.79.6 (Codex): the action is gone from the page or off now - its old run is not shown as running any more; a reload shows it as it is
           const m = el("div", "meta lastrun", "Last run: reload the page to see it");
@@ -1266,6 +1285,8 @@ function approvalsPage() {
       const what = el("td");
       what.append(el("b", "", a.title), el("div", "sub", a.name));
       if (a.description) what.append(el("div", "sub", a.description));
+      what.append(window.SAPortalCopy.summaryButton("Approvals", a.title, [a.workflow + " (job " + a.workflow_job + ")",
+        "Requested by " + (a.requested_by || a.launched_in || "unknown"), "Waiting since " + when(a.created_text)], wf.href));
       const who = el("td", "nw");
       who.append(el("div", "mono", a.requested_by || a.launched_in || "not through the portal"), el("div", "sub", a.requested_by ? (a.launched_in || "") : ""));
       const run = el("td");
@@ -2324,12 +2345,39 @@ function keyboard() {
     createSplitControl(opts) {
       return copyHelp.createShareControl(opts);
     },
+    summaryButton(area, title, lines, url) {
+      const button = copyHelp.createShareControl({
+        cls: "sm", onShare: (btn, finish) => {
+          // VI reconciles existing buttons in place when fresh telemetry arrives.
+          const spec = JSON.parse(btn.dataset.teamsSummary);
+          spec.url = copyHelp.shareUrl(spec.url || location.href);
+          spec.plain = [spec.title, ...spec.summaryLines, spec.url].filter(Boolean).join("\n");
+          copyHelp.openTeamsShareModal(spec);
+          finish();
+        }
+      });
+      button.dataset.teamsSummary = JSON.stringify({area, title, url, summaryLines: lines.filter(Boolean)});
+      return button;
+    },
+    // 1.162.4 gate: a shared link = the page's address + only the portal's own filter keys (a fixed list) + a fragment that
+    // is not "name=value" with a credential-like name. Nothing else from the address reaches Teams.
+    shareUrl(u) {
+      let x;
+      try { x = new URL(u || location.href, location.href); } catch (e) { return location.origin + location.pathname; }
+      const KEYS = ["via", "site", "system", "q", "at", "show", "state", "host", "tab", "range", "user", "owner", "view", "run"];
+      const keep = new URLSearchParams();
+      KEYS.forEach((k) => x.searchParams.getAll(k).forEach((v) => { if (!/^eyJ/.test(v)) keep.append(k, v); }));
+      const qs = keep.toString();
+      const hash = /(^#|[&;?])\s*[\w.-]*(token|code|session|sid|auth|secret|passw\w*|key|sig\w*|ticket|nonce|jwt|saml)[\w.-]*\s*=/i.test(x.hash) || /eyJ|=[^&;]{40,}/.test(x.hash) ? "" : x.hash;
+      return x.origin + x.pathname + (qs ? "?" + qs : "") + hash;
+    },
     openTeamsShareModal(spec) {
       spec = spec || {};
       const servers = Array.isArray(spec.servers) ? spec.servers : [];
       const ctx = spec.ctx || {};
       let fmt = { plain: spec.plain || "", html: spec.html || "" };
       if (!fmt.plain && servers.length) fmt = copyHelp.formatAllShown(servers, ctx);
+      if (spec.url) spec.url = copyHelp.shareUrl(spec.url);
       if (!fmt.plain) fmt.plain = [spec.title || "Operations status", spec.subtitle || "", spec.url || ""].filter(Boolean).join("\n");
       if (!fmt.html) fmt.html = "<p><strong>" + escHtml(spec.title || "Operations status") + "</strong></p><pre>" + escHtml(fmt.plain) + "</pre>";
       let dataUrl = spec.dataUrl || "";
@@ -2342,7 +2390,7 @@ function keyboard() {
         const cv = document.createElement("canvas");
         const g = cv.getContext("2d");
         const lines = Array.isArray(spec.summaryLines) && spec.summaryLines.length ? spec.summaryLines : fmt.plain.split(/\r?\n/).slice(0, 12);
-        const W = 720, H = Math.min(4000, Math.max(220, 118 + lines.length * 24));
+        const W = 720, H = Math.min(4000, Math.max(220, 118 + Math.min(lines.length, 12) * 24));
         cv.width = W * 2; cv.height = H * 2; g.scale(2, 2);
         const grad = g.createLinearGradient(0, 0, W, H); grad.addColorStop(0, "#14283e"); grad.addColorStop(1, "#1b3950");
         g.fillStyle = grad; g.fillRect(0, 0, W, H);
@@ -2368,25 +2416,24 @@ function keyboard() {
       const filename = spec.filename || (String(spec.area || "ops").toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-teams-card.png");
       let ov = document.getElementById("sa-teams-modal");
       if (!ov) {
-        ov = document.createElement("div");
+        ov = document.createElement("dialog");
         ov.id = "sa-teams-modal";
         ov.className = "ancc-modal-ov";
         ov.setAttribute("role", "dialog");
         ov.setAttribute("aria-modal", "true");
         ov.setAttribute("aria-label", "Share to Teams");
-        ov.addEventListener("click", (ev) => { if (ev.target === ov) ov.hidden = true; });
-        document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !ov.hidden) ov.hidden = true; });
+        ov.addEventListener("click", (ev) => { if (ev.target === ov) ov.close(); });
         document.body.appendChild(ov);
       }
-      ov.hidden = false;
+      if (!ov.open) ov.showModal();
       ov.textContent = "";
       const box = el("div", "ancc-modal");
       const head = el("div", "ancc-modal-h");
       const h2 = document.createElement("h2");
       h2.textContent = "Share to Teams \u00b7 " + (spec.title || "Operations");
-      const closeBtn = el("button", "btn sm", "Close");
+      const closeBtn = el("button", "btn sm sa-teams-close", "Close");
       closeBtn.type = "button";
-      closeBtn.addEventListener("click", () => { ov.hidden = true; });
+      closeBtn.addEventListener("click", () => ov.close());
       head.append(h2, closeBtn);
       const sub = el("p", "sub", [spec.area, spec.subtitle].filter(Boolean).join(" \u00b7 "));
       const bar = copyHelp.createFeedbackBar();
@@ -2626,11 +2673,27 @@ function escapeHtml(s) {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  if ($("portal-report-index")) {
+    for (const summary of document.querySelectorAll("details.rr > summary, details.r > summary")) {
+      const link = summary.querySelector("a[href]");
+      if (!link) continue;
+      const description = summary.querySelector(".rs") || link.parentElement.querySelector("div");
+      // 1.162.4 gate: the subject up to its first ": " (a failed run's subject carries the raw error after it)
+      const cut = (t) => String(t || "").split(/:\s/)[0].trim().slice(0, 120);
+      link.after(window.SAPortalCopy.summaryButton("Reports", cut(link.textContent),
+        description ? [cut(description.textContent)] : [], link.href));
+    }
+    return;
+  }
   const p = document.body.dataset.page;
   document.documentElement.classList.add("js-on");
   portalNavDropdowns();
   if (p === "home") homePage();
   if (p === "action") { actionPage(); hostPickers(); pickList(); manyPage(); }
+  if (p === "docs") {
+    const heading = document.querySelector(".docs-reader header h2");
+    if (heading) heading.after(window.SAPortalCopy.summaryButton("Docs", heading.textContent, []));
+  }
   if (p === "jobs") jobsPage();
   if (p === "approvals") approvalsPage();
   liveBadges();

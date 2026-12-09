@@ -81,6 +81,28 @@ class DocsBrowserTests(unittest.TestCase):
                             (json.dumps(skin), json.dumps(theme))))
                         chrome.js("document.fonts.ready.then(() => new Promise(resolve => "
                                   "requestAnimationFrame(() => requestAnimationFrame(resolve))))")
+                        from test_portal_145 import open_share
+                        title = chrome.js("document.querySelector('.docs-reader h2').textContent")
+                        plain = open_share(self, chrome, ".docs-reader header .share-teams", title)
+                        self.assertEqual(plain.splitlines(), [title, chrome.js("location.href")])
+                        # 1.162.4 gate: a token in the address never reaches the card (only at/show/q and the fragment stay)
+                        if width == 1280 and theme == "light" and skin == "atlas":
+                            chrome.go(host + "/portal/docs/how-it-fits-together?access_token=SECRETVALUE123&q=pods#sec")
+                            self.assertTrue(chrome.wait_js("!!document.querySelector('.docs-reader header .share-teams')"))
+                            plain = open_share(self, chrome, ".docs-reader header .share-teams", title)
+                            self.assertNotIn("SECRETVALUE123", plain)
+                            self.assertNotIn("access_token", plain)
+                            self.assertIn("/portal/docs/how-it-fits-together?q=pods#sec", plain)
+                            for given, want in (("/x?code=abc&show=all#auth01", "/x?show=all#auth01"),
+                                                ("/x?via=step3&site=SITEA&system=c1&api_key=k", "/x?via=step3&site=SITEA&system=c1"),
+                                                ("/x?q=eyJhbGciOi.eyJzdWIi.sig#access_token=zz", "/x"),
+                                                ("/x?state=unhealthy#host=auth01", "/x?state=unhealthy#host=auth01"),
+                                                ("/x?session_id=SAMPLE#auth=SAMPLE", "/x"),
+                                                ("/x?q=vmware-virtual-infrastructure-health-report&other=1",
+                                                 "/x?q=vmware-virtual-infrastructure-health-report")):
+                                self.assertEqual(chrome.js("window.SAPortalCopy.shareUrl(%s)" % json.dumps(given)), host + want)
+                            chrome.go(host + "/portal/docs/how-it-fits-together")
+                            self.assertTrue(chrome.wait_js("!!document.querySelector('.doc-download')"))
                         self.check_table_widths(chrome)
                         if width == 800:
                             self.assertTrue(chrome.js("""(() => {

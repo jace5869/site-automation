@@ -711,7 +711,14 @@ html.moves main{transition:padding-right .3s cubic-bezier(.3,.7,.2,1)}
 .share-teams:hover:enabled{background:var(--accent-soft);border-color:var(--accent);color:var(--ink)}
 .share-teams:disabled{opacity:.55;cursor:default}
 .share-teams:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.share-teams.sm{padding:3px 8px;font-size:12px;gap:4px}
+.share-teams.sm{box-sizing:border-box;max-width:100%;white-space:normal;padding:3px 8px;font-size:12px;gap:4px}
+/* 1.162.4: the one Share to Teams dialog on every page (also in static/teams-share.css for pages without this file); in a
+   table cell the button wraps (no side scroll at 800 px) */
+#sa-teams-modal .ancc-modal{box-sizing:border-box;overflow-wrap:anywhere;background:var(--card-solid,var(--card,Canvas))}
+#sa-teams-modal::backdrop{background:rgba(10,16,28,.65)}
+#sa-teams-modal{box-sizing:border-box;margin:auto;padding:0;border:0;width:min(880px,calc(100% - 32px));max-height:90vh;background:transparent;color:inherit}
+#sa-teams-modal:not([open]){display:none}
+td .share-teams{box-sizing:border-box;max-width:100%;white-space:normal;text-align:left}
 .share-teams.pri{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .share-teams.pri:hover:enabled{filter:brightness(1.06);background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .share-teams .cnt{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:17px;padding:0 5px;border-radius:4px;font:700 11px/1 var(--mono);background:rgba(255,255,255,.22);color:inherit}

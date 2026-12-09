@@ -96,7 +96,7 @@ def _cdp_click(cdp, selector):
     cdp.call("Input.dispatchMouseEvent", type="mouseReleased", x=box["x"], y=box["y"], button="left", clickCount=1)
 
 
-def _start_proxy_with_report():
+def _share_fixture():
     from jinja2 import Environment, FileSystemLoader
     import site_filters
 
@@ -238,7 +238,23 @@ def _start_proxy_with_report():
         }],
     }), encoding="utf-8")
 
+    h.portal.catalog = lambda cn: [dict(name="inventory", title="Inventory check", wf=False, line="Read inventory",
+        last={"status":"successful"}, labels=[], dialog=False, off="", icon="job", changes_servers=False, approval=False)]
+    h.cfg.zero_trust = True
+    h.portal.visible = lambda cn, jid, via=None: jid == 42
+    h.portal.job_list = lambda *args: []
+    h.portal.job = lambda *args: (200, {"name":"Inventory", "type":"workflow_job", "status":"successful"})
+    h.portal.job_progress = lambda *args: {"done":True}
+    h.portal.approvals = lambda *args, **kwargs: (200, {"approvals":[{
+        "id":4, "title":"Review inventory", "workflow":"Inventory", "workflow_job":42, "requested_by":"Reader",
+        "name":"Review", "created_text":"06:00 CET", "values":{"answer":"private-answer"}
+    }]})
     h.cfg.wall_network_views = True
+    return tmp_dir, h
+
+
+def _start_proxy_with_report():
+    tmp_dir, h = _share_fixture()
     inner_srv, inner_port = h.start()
 
     class Proxy(http.server.BaseHTTPRequestHandler):
@@ -290,6 +306,35 @@ def _start_proxy_with_report():
     px_port = psrv.server_address[1]
     threading.Thread(target=psrv.serve_forever, daemon=True).start()
     return tmp_dir, inner_srv, psrv, px_port
+
+
+class HostedShareTests(unittest.TestCase):
+    def test_published_report_assets_and_policy(self):
+        from test_snapmirror_page import request
+        from urllib.parse import urljoin
+
+        tmp, harness = _share_fixture()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        for page in ("latest", "servers"):
+            path = "/reports/linux/" + page + ".html"
+            code, body = request(harness.portal, harness.handler_cls, "GET", path, t144.CN)
+            self.assertEqual(code, 200)
+            self.assertIn("share-teams", body)
+            src = re.search(r'<script src="([^"]*site-report\.[0-9a-f]+\.js)"', body)[1]
+            code, js = request(harness.portal, harness.handler_cls, "GET", urljoin(path, src), t144.CN)
+            self.assertEqual(code, 200)
+            self.assertIn("btn.hidden=false", js.replace(" ", ""))
+        for path, marker in (("/", 'data-st="successful"'), ("/jobs/42", 'data-job="42"'),
+                             ("/approvals", 'id="approvals"')):
+            code, body = request(harness.portal, harness.handler_cls, "GET", path, t144.CN)
+            self.assertEqual(code, 200, path)
+            self.assertIn(marker, body)
+        self.assertIn("script-src 'self'", sp.REPORT_CSP)
+        for path in ("/zta", "/zero-trust"):
+            code, body = request(harness.portal, harness.handler_cls, "GET", path, t144.CN)
+            self.assertEqual(code, 200)
+            self.assertIn('id="zta-app"', body)
+            self.assertNotIn("Share to Teams", body)
 
 
 class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
@@ -499,12 +544,14 @@ class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
                 cdp.wait_js("!!document.querySelector('#s1 .share-teams')")
             rep_audit = cdp.js("""(() => {
               const shareLabels = [...document.querySelectorAll('.share-teams .t')].map(x => x.textContent.trim());
+              const visible = [...document.querySelectorAll('.share-teams')].some(b => b.getBoundingClientRect().width > 0);
               const badSelectors = document.querySelectorAll('.copy-toggle, .copy-menu, .copy-opt, .copy-split').length;
               const allBtns = [...document.querySelectorAll('button')].map(b => b.textContent.trim());
               const forbidden = allBtns.filter(t => ['Copy text', 'Copy picture', 'Copy both', 'Copy all shown', 'Copy selected', 'Save PNG'].includes(t));
               const codeBtns = [...document.querySelectorAll('.code .copy')].map(b => ({txt: b.textContent.trim(), hidden: b.hidden}));
-              return {rep: location.pathname, shareLabels, badSelectors, forbidden, codeBtns, rowCount: document.querySelectorAll('td.srv-copy-td .share-teams').length};
+              return {rep: location.pathname, visible, shareLabels, badSelectors, forbidden, codeBtns, rowCount: document.querySelectorAll('td.srv-copy-td .share-teams').length};
             })()""")
+            self.assertTrue(rep_audit["visible"], rep_audit)
             self.assertEqual(rep_audit["badSelectors"], 0, rep_audit)
             self.assertEqual(rep_audit["forbidden"], [], rep_audit)
             self.assertTrue(rep_audit["shareLabels"] and all(x == "Share to Teams" for x in rep_audit["shareLabels"]), rep_audit)
@@ -600,12 +647,20 @@ class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
         self.assertIn("srv01.corp.example.mil", row_clip[0].get("plain", ""), row_clip)
         self.assertEqual(cdp.js("window.__saJsErrors"), [])
 
-        # (2) Operations VI & NetApp page (1.157.0: Teams Share removed from dashboard; loads with zero JS errors)
-        cdp.go(base + "/portal/ops?freeze=1")
-        cdp.wait_js("document.querySelectorAll('#vi-netapp .vn-tile').length === 6")
-        self.assertIsNone(cdp.js("document.getElementById('vn-teams-modal')"))
-        self.assertFalse(cdp.js("Array.from(document.querySelectorAll('#vi-netapp button')).some(b => b.textContent.includes('Share'))"))
-        self.assertEqual(cdp.js("window.__saJsErrors"), [])
+        for width in (1280, 800):
+            cdp.call("Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False)
+            for theme in ("light", "dark"):
+                for path, selector, title in (
+                        ("ops?freeze=1#overview", ".vn-title-grp .share-teams", "Overview"),
+                        ("", ".lastrun .share-teams", "Inventory check"),
+                        ("jobs/42", ".pane-btns .share-teams", "Inventory"),
+                        ("approvals", "#approvals .share-teams", "Review inventory")):
+                    cdp.go(base + "/portal/" + path)
+                    cdp.js("document.documentElement.dataset.theme=" + json.dumps(theme))
+                    plain = t145.open_share(self, cdp, selector, title)
+                    self.assertNotIn("private-answer", plain)
+                    self.assertEqual(cdp.js("window.__saJsErrors"), [])
+
 
 
 class DocAndErrorCodeConsistencyTests(unittest.TestCase):

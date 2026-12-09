@@ -9096,7 +9096,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                 except OSError:
                     return self._send(404, b"", "text/plain")
             if path in ("/static/portal.js", "/static/portal.css", "/static/portal-theme.js", "/static/stigman-go.js", "/static/stigman-open.js",
-                        "/static/portal-looks.css"):
+                        "/static/portal-looks.css", "/static/teams-share.css"):
                 name = path.rsplit("/", 1)[1]
                 with open(os.path.join(static_dir, name), "rb") as fh:
                     return self._static(fh.read(), TYPES[os.path.splitext(name)[1]])
@@ -9144,7 +9144,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     article, headings = library.read(slug)
                 except OSError:
                     return self._send(503, "Document unavailable. Run Site portal - deploy.", "text/plain")
-                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.162.3")
+                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.163.0")
                 return self._send(200, shell(cfg, entry["title"], body, cn, token=portal.token(cn), page="docs",
                                              head=docs_view.page_head(cfg.path)), "text/html; charset=utf-8")
             if path == "/admin":
@@ -9682,7 +9682,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
             except OSError:
                 return self._send(404, b"Not found", "text/plain")
             portal_skin = cfg.skin if ctype.startswith("text/html") else ""
-            tag = (('"%x-%x-%s"' % (int(st.st_mtime_ns), st.st_size, portal_skin))
+            report_index = full == os.path.join(root, "index.html")
+            tag = (('"%x-%x-%s%s"' % (int(st.st_mtime_ns), st.st_size, portal_skin, "-share" if report_index else ""))
                    if portal_skin else ('"%x-%x"' % (int(st.st_mtime_ns), st.st_size)))
             meta = [("ETag", tag), ("Last-Modified", self.date_time_string(int(st.st_mtime)))]
             if self._unchanged(tag):
@@ -9708,6 +9709,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     font_link = '<link id="sa-portal-fonts" rel="stylesheet" href="%sstatic/portal-looks.css">' % esc_portal
                     if re.search(r"</head>", text, re.I):
                         text = re.sub(r"</head>", font_link + "\n</head>", text, count=1, flags=re.I)
+                if report_index:
+                    assets = ('<link rel="stylesheet" href="%sstatic/teams-share.css">'
+                              '<script id="portal-report-index" defer src="%sstatic/portal.js"></script>' % (esc_portal, esc_portal))
+                    text = re.sub(r"</head>", assets + "</head>", text, count=1, flags=re.I)
                 data = text.encode("utf-8")
             # 1.79.8: a run's hosted file (its page's <page>-files/ folder: an answer file, a Word document) is saved, never
             # shown in the browser - its address opened by itself too

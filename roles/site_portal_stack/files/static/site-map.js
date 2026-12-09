@@ -27,6 +27,10 @@
   var DRAG = {on: false, x0: 0, y0: 0, cx0: 0, cy0: 0};
   var MAP_W = 920, MAP_H = 540;
 
+  // 1.162.4 gate: a shared link never carries a token from the address
+  function smUrl() {
+    return window.SAPortalCopy && window.SAPortalCopy.shareUrl ? window.SAPortalCopy.shareUrl(location.href) : location.origin + location.pathname;
+  }
   function h(tag, cls, kids, attrs) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -734,7 +738,7 @@
       teams = "[SITE " + statusWord(it.status, it.last_down) + "] " + it.name + " · " + it.up + "/" + it.nodes + " up (" + it.down + " down" + (it.last_down ? ", " + it.last_down + " last down" : "") + ")" +
         (it.placed ? (" · " + it.lat.toFixed(3) + ", " + it.lon.toFixed(3)) : " · unplaced") +
         (issueLines.length ? ("\n" + issueLines.join("\n")) : "") +
-        "\nSite map: " + location.href;
+        "\nSite map: " + smUrl();
     } else {
       addKV("Sites", it.a + " ↔ " + it.b);
       addKV("Reason", it.why || "Operational");
@@ -770,10 +774,10 @@
             worst: it.why || "OK",
             summary: teams, findings: [], totalFindings: 0, cappedCount: 0
           };
-          var cx = {site: it.name || "Site map", report: "Site map", url: location.href};
+          var cx = {site: it.name || "Site map", report: "Site map", url: smUrl()};
           var pic = pcSm.drawOneServerCard(srv, cx);
           return pcSm.shareToTeams({
-            plain: teams, html: "<p><b>" + esc(teams.split("\n")[0]) + "</b></p><p><a href=\"" + esc(location.href) + "\">" + esc(location.href) + "</a></p>",
+            plain: teams, html: "<p><b>" + esc(teams.split("\n")[0]) + "</b></p><p><a href=\"" + esc(smUrl()) + "\">" + esc(smUrl()) + "</a></p>",
             canvas: pic.canvas, dataUrl: pic.dataUrl, width: 700, alt: "Site map Teams card", filename: "site-map-card.png",
             button: btn, focusEl: btn, bar: smBar, onDone: finish
           });

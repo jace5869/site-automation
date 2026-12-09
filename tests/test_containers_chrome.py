@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 import threading
@@ -14,6 +15,17 @@ from render_field_148 import CdpClient, find_browser
 
 
 class Browser(unittest.TestCase):
+    def test_share_fields(self):
+        script = (FILES / "static/containers.js").read_text()
+        start = script.index("  function containerShareLines(")
+        end = script.index("\n  }", start) + len("\n  }")
+        output = subprocess.check_output(["node", "-e", script[start:end] + """
+          const c = {owner:"root",state:"running",health:"healthy",env:["PASSWORD=secret"],log_preview:["log text"]};
+          const ev = {Time:"06:00",Status:"start",Detail:"log text",HealthStatus:"secret"};
+          console.log(JSON.stringify(containerShareLines("app01", c, [ev])));"""], text=True)
+        self.assertEqual(json.loads(output), ["app01 / root", "State: running", "Health: healthy",
+                                             "1 retained events", "06:00 · start"])
+
     def test_flyout(self):
         browser = find_browser()
         if not browser:
@@ -78,7 +90,7 @@ class Browser(unittest.TestCase):
                     else:
                         data = json.dumps(doc).encode()
                 elif path.startswith("/portal/static/") and path.rsplit("/", 1)[-1] in (
-                        "portal.css", "portal-looks.css", "containers.css", "containers.js", "ops-kit.js"):
+                        "portal.js", "portal.css", "teams-share.css", "portal-looks.css", "containers.css", "containers.js", "ops-kit.js"):
                     data = (FILES / "static" / Path(path).name).read_bytes()
                     kind = "text/css" if path.endswith(".css") else "application/javascript"
                 else:
@@ -97,6 +109,9 @@ class Browser(unittest.TestCase):
         self.addCleanup(cdp.close)
         cdp.go("http://127.0.0.1:%s/portal/containers" % server.server_port)
         self.assertTrue(cdp.wait_js("!!document.querySelector('[data-open]')"))
+        from test_portal_145 import open_share
+        open_share(self, cdp, "#containers > header .share-teams", "Fleet inventory")
+        open_share(self, cdp, "#pc-host-detail .share-teams", hosts[0]["name"])
         cdp.js("document.querySelector('[data-open]').click()")
         self.assertTrue(cdp.wait_js("location.hash.startsWith('#container=') && document.querySelector('dialog').open"))
         cdp.call("Page.reload", ignoreCache=True)
@@ -113,6 +128,9 @@ class Browser(unittest.TestCase):
         self.assertIn("Logs: run Logs to read them", cdp.js("document.querySelector('dialog').innerText"))
         cdp.js("""document.querySelector('[data-pane="Events"]').click()""")
         self.assertTrue(cdp.wait_js("document.querySelector('dialog tbody')?.innerText.includes('very-long-container-name-for-the-site-portal-application')"))
+        plain = open_share(self, cdp, "#pc-fly .share-teams", layouts[0][0][0])
+        self.assertIn("2026-01-02T09:05:00Z · start", plain)
+        self.assertIn("Health: unhealthy", plain)
         self.assertIn("start", cdp.js("document.querySelector('dialog tbody tr').innerText"))
         cdp.js("""document.querySelector('[data-pane="Overview"]').click()""")
         cdp.js("""window.fixtureFetch = window.fetch;
@@ -125,6 +143,7 @@ class Browser(unittest.TestCase):
                   };
                   document.querySelector('dialog [data-action=logs]').click()""")
         self.assertTrue(cdp.wait_js("window.fixtureAction?.podman_action === 'logs'"))
+        self.assertFalse(cdp.js("!!document.querySelector('#pc-fly .share-teams')"))
         self.assertEqual(cdp.js("window.fixtureAction.podman_lines"), "100")
         self.assertIn("Runs AAP job 'Podman - container action' on server-long-name-01.cluster1.example.mil as ansible", cdp.js("window.fixtureQuestion"))
         cdp.js("""window.edited = document.getElementById("pc-lines"); edited.focus(); edited.value = "243";
@@ -155,6 +174,7 @@ class Browser(unittest.TestCase):
                     cdp.js("Object.assign(document.documentElement.dataset," + json.dumps(dict(theme=theme,skin=skin)) + ")")
                     check_layout()
                 cdp.js("document.documentElement.dataset.skin='metro-atlas'")
+                open_share(self, cdp, "#pc-fly .share-teams", layouts[0][0][0])
                 shots = os.environ.get("CONTAINERS_SHOTS")
                 if shots:
                     out = Path(shots) if shots not in ("1","true") else Path.home() / "relpub/build-16220/shots"

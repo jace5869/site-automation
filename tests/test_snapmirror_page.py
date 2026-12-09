@@ -781,7 +781,7 @@ class ChromeTests(unittest.TestCase):
       var acts = Array.prototype.filter.call(root.querySelectorAll('a, button'), function (el) {
         var t = (el.textContent + ' ' + (el.getAttribute('href') || '')).toLowerCase();
         if (el.matches('#sm-prev-run, #sm-next-run')) { return false; }
-        return /expand|launch|\brun\b|share|actions[/]/.test(t);
+        return /expand|launch|\brun\b|actions[/]/.test(t);
       });
       out.actions = acts.length;
       out.hiddenType = document.querySelector('#sm-t th.ok-c-type').offsetParent === null;
@@ -1068,6 +1068,11 @@ class ChromeTests(unittest.TestCase):
                 cdp.set_viewport(w, 800)
                 cdp.go(base + "/portal/ops/snapmirror")
                 self.assertTrue(cdp.wait_js("document.querySelectorAll('#sm-t tbody[data-edge]').length === %d" % N_ROWS + "", timeout=20), "%s %d: rows" % (scheme, w))
+                from test_portal_145 import open_share
+                open_share(self, cdp, ".sm-hd .share-teams", "SnapMirror relationships")
+                row = "#sm-t tbody[data-id]"
+                endpoints = cdp.js("[...document.querySelector(%s).querySelectorAll('.ok-c-src .ok-name, .ok-c-dst .ok-name')].map(e=>e.title)" % json.dumps(row))
+                open_share(self, cdp, row + " .share-teams", " → ".join(endpoints))
                 raw = cdp.js(self.CHECK_JS)
                 self.assertIsNotNone(raw, cdp.console_errors[-3:])
                 out = json.loads(raw)

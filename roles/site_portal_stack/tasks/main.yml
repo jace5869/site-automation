@@ -734,6 +734,7 @@
     - {src: site_portal.py, dest: site_portal.py}
     - {src: start.sh, dest: start.sh}
     - {src: static/portal.js, dest: static/portal.js}
+    - {src: static/teams-share.css, dest: static/teams-share.css}
     - {src: static/portal.css, dest: static/portal.css}
     - {src: static/portal-theme.js, dest: static/portal-theme.js}       # 1.75.2: the colours chosen last time
     - {src: static/stigman-go.js, dest: static/stigman-go.js}           # 1.68.1: a scorecard link's go page
