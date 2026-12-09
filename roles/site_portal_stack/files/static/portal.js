@@ -2350,7 +2350,7 @@ function keyboard() {
         cls: "sm", onShare: (btn, finish) => {
           // VI reconciles existing buttons in place when fresh telemetry arrives.
           const spec = JSON.parse(btn.dataset.teamsSummary);
-          spec.url = new URL(spec.url || location.href, location.href).href;
+          spec.url = copyHelp.shareUrl(spec.url || location.href);
           spec.plain = [spec.title, ...spec.summaryLines, spec.url].filter(Boolean).join("\n");
           copyHelp.openTeamsShareModal(spec);
           finish();
@@ -2359,12 +2359,23 @@ function keyboard() {
       button.dataset.teamsSummary = JSON.stringify({area, title, url, summaryLines: lines.filter(Boolean)});
       return button;
     },
+    // 1.162.4 gate: a shared link is the page's address only - origin, path, the page's own navigation keys (at, show, q)
+    // and the #fragment; anything else in the query (an access_token=..., a code) never reaches Teams
+    shareUrl(u) {
+      let x;
+      try { x = new URL(u || location.href, location.href); } catch (e) { return location.origin + location.pathname; }
+      const keep = new URLSearchParams();
+      ["at", "show", "q"].forEach((k) => { const v = x.searchParams.get(k); if (v && v.length <= 200) keep.set(k, v); });
+      const qs = keep.toString(), hash = /token|key|secret|pass|auth|code|session|sig/i.test(x.hash) ? "" : x.hash;
+      return x.origin + x.pathname + (qs ? "?" + qs : "") + hash;
+    },
     openTeamsShareModal(spec) {
       spec = spec || {};
       const servers = Array.isArray(spec.servers) ? spec.servers : [];
       const ctx = spec.ctx || {};
       let fmt = { plain: spec.plain || "", html: spec.html || "" };
       if (!fmt.plain && servers.length) fmt = copyHelp.formatAllShown(servers, ctx);
+      if (spec.url) spec.url = copyHelp.shareUrl(spec.url);
       if (!fmt.plain) fmt.plain = [spec.title || "Operations status", spec.subtitle || "", spec.url || ""].filter(Boolean).join("\n");
       if (!fmt.html) fmt.html = "<p><strong>" + escHtml(spec.title || "Operations status") + "</strong></p><pre>" + escHtml(fmt.plain) + "</pre>";
       let dataUrl = spec.dataUrl || "";

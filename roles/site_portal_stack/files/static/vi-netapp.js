@@ -1001,7 +1001,7 @@
               a.ad_impact ? el("span", "", [" ", chip("ad", "AD IMPACT")]) : null
             ]),
             el("div", "vn-aw-meta", metaTxt),
-            a.pri === "P1" || a.pri === "P2" ? share(a.title, [a.pri, metaTxt, a.age || "Active"]) : null
+            a.pri === "P1" || a.pri === "P2" ? share(a.title, [a.pri, a.asset, a.age || "Active"]) /* 1.162.4 gate: never a.desc (an EMS message may hold a token) */ : null
           ]),
           el("div", "vn-aw-statecol", [el("span", "vn-muted", a.age || "Active")]),
           el("button", "vn-btn sm vn-aw-drbtn", jumpLabel, {

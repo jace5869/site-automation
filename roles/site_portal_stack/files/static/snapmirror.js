@@ -190,7 +190,7 @@
     el("t").querySelectorAll("tbody[data-id]").forEach(function (body, i) {
       var r = list[i], title = nameOf(r, "src").title + " → " + nameOf(r, "dst").title;
       body.querySelector(".ok-c-src").append(window.SAPortalCopy.summaryButton("SnapMirror", title,
-        [wordOf(r), r.state, r.why, r.read_at].filter(Boolean)));
+        [wordOf(r), r.state, r.read_at].filter(Boolean)));   // 1.162.4 gate: never r.why (a raw transfer error)
     });
     document.getElementById("sm-count").textContent = list.length + " of " + S.doc.rows.length + " relationships";
     var L = lims(), foot = ["<span>Lag limits: warn " + L.warn_h + " h · crit " + L.crit_h + " h · or over twice the schedule</span><span class=\"wrap\">Limits from " + esc(L.source || "the dashboard's setting") + "</span>"];
