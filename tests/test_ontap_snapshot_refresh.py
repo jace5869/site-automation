@@ -39,7 +39,12 @@ class SnapshotCluster(FakeClient):
         }
 
     def get(self, url):
-        data = self.metadata.get(urlsplit(url).path)
+        parts = urlsplit(url)
+        if parts.path == "/api/storage/volumes/*/snapshots" and "svm.name" not in parse_qs(parts.query) and "svm.uuid" not in parse_qs(parts.query):
+            # 1.164.0 field: a real ONTAP refuses the bulk snapshot read without an SVM
+            return 400, json.dumps({"error": {"message": '"svm.name" or "svm.uuid" is a required field for bulk requests.',
+                                              "code": "262197", "target": "svm.name"}})
+        data = self.metadata.get(parts.path)
         return (200, json.dumps(data)) if data is not None else super().get(url)
 
 

@@ -229,6 +229,33 @@ def run_query(client, q):
     return out
 
 
+def per_svm(client, q, volumes):
+    """1.164.0: ONTAP refuses /api/storage/volumes/*/snapshots without svm.name ("required field for bulk requests"):
+    one query per SVM of the volume list, merged. Any SVM's error is the whole read's error (a partial list never
+    replaces the surveys)."""
+    svms = sorted({((r.get("svm") or {}).get("name") or "") for r in volumes.get("records") or [] if isinstance(r, dict)} - {""})
+    # a partial volume list still reads the SVMs it named; its error stays, so the read counts as incomplete
+    out = {"records": [], "error": "", "reduced": "", "truncated": False, "at": time.time()}
+    for svm in svms:
+        one = run_query(client, dict(q, query=dict(q.get("query") or {}, **{"svm.name": svm})))
+        out["records"].extend(one["records"])
+        out["truncated"] = out["truncated"] or one["truncated"]
+        if "clock" in one and "clock" not in out:
+            out["clock"] = one["clock"]
+        if one.get("fields") is not None:
+            out["fields"] = one["fields"]
+        if one["reduced"] and not out["reduced"]:
+            out["reduced"] = one["reduced"]
+        if one["error"]:
+            out["error"] = "SVM %s: %s" % (svm, one["error"])
+            break
+    if volumes.get("error") and not out["error"]:
+        out["error"] = "volume list for the snapshot read: " + volumes["error"]
+    if "clock" not in out:
+        out["clock"] = None
+    return out
+
+
 def collect(client, queries):
     """Every query of one cluster -> {reachable, error, data}; each query's result has the seconds it took."""
     res = {"address": client.address, "reachable": True, "error": "", "data": {}}
@@ -246,7 +273,10 @@ def collect(client, queries):
                 basic = [f for f in fields if f not in ("snaplock", "snaplock_expiry_time", "expiry_time")]
                 q = dict(q, fields=fields, field_sets=[[f for f in fields if f != "size"], basic,
                                                        [f for f in basic if f != "size"]])
-            res["data"][q["key"]] = run_query(client, q)
+            if q["key"] == "snapshots":
+                res["data"][q["key"]] = per_svm(client, q, res["data"].get("snapshot_volumes") or {})
+            else:
+                res["data"][q["key"]] = run_query(client, q)
             res["data"][q["key"]]["seconds"] = round(time.time() - started, 1)
             answered, slow = True, 0
         except Unreachable as e:
