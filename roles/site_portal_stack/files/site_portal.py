@@ -1367,7 +1367,8 @@ class Aap(object):
         code, info = self.call("GET", "%s/%d/launch/" % (kind, tid))
         if code != 200:
             return "its launch settings could not be read: %s" % site_aap.error_text(info)
-        want = (["netapp_snapshot_picks"] if snapshot_inventory.action_id(a) else sorted(list(a["vars"]) + ["portal_requested_by"]))
+        snapshot = snapshot_inventory.action_id(a)
+        want = snapshot_inventory.launch_variables(snapshot) if snapshot else sorted(list(a["vars"]) + ["portal_requested_by"])
         if not info.get("ask_variables_on_launch"):
             if not info.get("survey_enabled"):
                 return "it does not take extra variables: tick Prompt on launch for Variables (or a survey with %s)" % ", ".join(want)
@@ -4311,6 +4312,10 @@ class Portal(object):
             if guard[0] == 409 and "confirmation" not in guard[1] and not a.get("discovered"):
                 self.aap.ids.pop(name, None)    # Codex r4 #6: the id is looked up again on the next try (a renamed template's new one)
             return guard
+        snapshot = snapshot_inventory.action_id(a)
+        if snapshot == "netapp_snapshot_delete":
+            picks_json = json.dumps(values["netapp_snapshot_picks"], sort_keys=True, separators=(",", ":"))
+            body["extra_vars"] = dict(values, netapp_snapshot_confirm=hashlib.sha256(picks_json.encode()).hexdigest())
         code, data = self.aap.call("POST", "%s/%d/launch/" % (kind, tid), body)
         if code not in (200, 201):
             self.log.add({"event": "launch_failed", "user": cn, "ip": ip, "action": name, "values": shown_values,
@@ -4318,11 +4323,28 @@ class Portal(object):
             return 502, {"error": "AAP did not start it (HTTP %s): %s." % (code, rules.launch_failure_reason(code))}
         jid = int(data.get("workflow_job") or data.get("job") or data.get("id"))
         ignored = data.get("ignored_fields") or {}
-        if snapshot_inventory.action_id(a) and ("extra_vars" in ignored or "netapp_snapshot_picks" in ignored):
+        problem = ""
+        if snapshot and ("extra_vars" in ignored or any(k in ignored for k in snapshot_inventory.launch_variables(snapshot))):
+            problem = "AAP ignored the snapshot launch fields."
+        elif snapshot == "netapp_snapshot_delete":
+            job = data
+            if "extra_vars" not in job:
+                status, job = self.aap.call("GET", "jobs/%d/" % jid)
+                if status != 200:
+                    job = {}
+            actual = job.get("extra_vars") if isinstance(job, dict) else None
+            if isinstance(actual, str):
+                try:
+                    actual = json.loads(actual)
+                except ValueError:
+                    actual = None
+            if not isinstance(actual, dict) or any(actual.get(k) != v for k, v in body["extra_vars"].items()):
+                problem = "AAP did not confirm the submitted snapshot picks and digest."
+        if problem:
             ccode, _ = self.aap.call("POST", "jobs/%d/cancel/" % jid, {})
             self.log.add({"event": "launch_failed", "user": cn, "ip": ip, "action": name, "job_id": jid,
-                          "why": "AAP ignored the snapshot picks", "cancel_http": ccode})
-            return 409, {"error": "SA-SNAP-02: AAP ignored the snapshot picks. Check the template's launch settings.", "job_id": jid}
+                          "why": problem, "cancel_http": ccode})
+            return 409, {"error": "SA-SNAP-02: %s Check the template's launch settings." % problem, "job_id": jid}
         if job_type == "check" and "job_type" in ignored:
             # the template stopped asking the Job type between the form and the launch: AAP runs it for real - cancelled at once
             # (the expand playbook stops on its own before any change too: ontap_expand_require_check)

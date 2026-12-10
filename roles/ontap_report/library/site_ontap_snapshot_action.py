@@ -154,11 +154,13 @@ def estimate(client, volume_path, picks, observations):
     return value
 
 
-def oldest_first(client, path, group, rows):
-    if len(group) == 1:
-        return group
+def oldest_first(clients, picks, rows):
+    if len(picks) == 1:
+        return picks
     dated = []
-    for pick in group:
+    for pick in picks:
+        client = clients[pick["cluster"]]
+        path = "/api/storage/volumes/" + pick["volume_uuid"].lower()
         try:
             rec = client.call("GET", path + "/snapshots/" + pick["uuid"], {"fields": "create_time"})
             created = timestamp(rec.get("create_time"))
@@ -175,7 +177,7 @@ def run(action, picks, clients, floor, check=False):
     groups = defaultdict(list)
     for pick in picks:
         groups[(pick["cluster"], pick["volume_uuid"].lower())].append(pick)
-    snapshot_fields = {}
+    snapshot_fields, pending, measurements = {}, [], []
     for (cluster, vol), group in groups.items():
         client = clients[cluster]
         path = "/api/storage/volumes/" + vol
@@ -194,15 +196,21 @@ def run(action, picks, clients, floor, check=False):
         except READ_ERRORS as exc:
             rows.extend(dict(pick, status="failed", reason=str(exc)) for pick in group)
             continue
-        before = None if check else available(client, path)
-        for pick in oldest_first(client, path, group, rows):
-            try:
-                status, reason = delete_one(client, path, pick, age_floor(floor), check, snapshot_fields[cluster], observations)
-            except READ_ERRORS as exc:
-                status, reason = "failed", "SA-SNAP-03: " + str(exc)
-            rows.append(dict(pick, status=status, reason=reason))
+        volume["before_bytes"] = None if check else available(client, path)
+        measurements.append((volume, client, path))
+        pending.extend(group)
+    for pick in oldest_first(clients, pending, rows):
+        cluster = pick["cluster"]
+        path = "/api/storage/volumes/" + pick["volume_uuid"].lower()
+        try:
+            status, reason = delete_one(clients[cluster], path, pick, age_floor(floor), check, snapshot_fields[cluster], observations)
+        except READ_ERRORS as exc:
+            status, reason = "failed", "SA-SNAP-03: " + str(exc)
+        rows.append(dict(pick, status=status, reason=reason))
+    for volume, client, path in measurements:
+        before = volume["before_bytes"]
         after = None if check else available(client, path)
-        volume.update(before_bytes=before, after_bytes=after,
+        volume.update(after_bytes=after,
                       freed_bytes=max(0, after - before) if after is not None and before is not None else None)
     stats = {"action": action, "time": observations[-1].isoformat() if observations else None, "rows": rows,
              "volumes": volumes, "error": "; ".join(errors), "reclaimable_bytes": None, "freed_bytes": None}

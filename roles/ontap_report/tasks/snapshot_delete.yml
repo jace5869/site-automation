@@ -3,7 +3,7 @@
   site_ontap_snapshot_action:
     action: delete
     picks: "{{ netapp_snapshot_picks | default([]) }}"
-    clusters: "{{ query('ontap_snapshot_clusters') }}"
+    clusters: "{{ (ontap_clusters | replace(',', ' ')).split() if ontap_clusters is string else ontap_clusters }}"
     min_age_days: "{{ netapp_snapshot_min_age_days }}"
     max_picks: "{{ netapp_snapshot_max_picks }}"
     validate_certs: "{{ ontap_validate_certs | bool }}"

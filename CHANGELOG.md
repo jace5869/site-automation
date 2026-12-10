@@ -3,7 +3,8 @@
 ## 1.164.0
 
 - **Operations > NetApp snapshots** lists snapshots oldest first, shows retention and ownership, and totals a selection by volume. **Exact total** measures a selection with shared blocks. Delete uses the template's normal Run permission and checks each snapshot again on ONTAP.
-- **To set up:** list the HTTPS management hosts in the shared inventory group `ontap_snapshot_clusters`. Run **AAP - set up job templates**, **Site portal - deploy**, then **NetApp - refresh volume list** with the report database writer. The refresh populates the page and the AAP pick lists. See [NetApp snapshots](docs/NETAPP_SNAPSHOTS.md).
+- On ONTAP 9.14, ONTAP refuses deletion if wall time passes the SnapLock expiry before the ComplianceClock. A partial snapshot read leaves the refresh successful with a warning and keeps the previous survey choices.
+- **To set up:** set `ontap_clusters` in shared inventory to the HTTPS management addresses (list or comma-separated text). No cluster inventory group is needed. For manual delete surveys, set `portal_setup_portal_user` there to the portal token owner. Run **AAP - set up job templates**, **Site portal - deploy**, then **NetApp - refresh volume list** with the report database writer. The refresh populates the page and the AAP pick lists. See [NetApp snapshots](docs/NETAPP_SNAPSHOTS.md).
 
 ## 1.163.1 — 2026-12-10
 

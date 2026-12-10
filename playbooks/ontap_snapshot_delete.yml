@@ -6,6 +6,19 @@
   vars:
     # Only launch extra vars may override this empty selection.
     netapp_snapshot_picks: []
+    netapp_snapshot_confirm: null
+  pre_tasks:
+    - name: NetApp | verify the confirmed snapshot selection before deletion
+      ansible.builtin.assert:
+        that:
+          - >-
+            (netapp_snapshot_confirm is none and awx_job_launch_type | default('') == 'manual'
+             and portal_setup_portal_user | default('', true) | trim | length > 0
+             and awx_user_name | default('', true) | trim | length > 0
+             and awx_user_name | trim | lower != portal_setup_portal_user | trim | lower)
+            or (netapp_snapshot_confirm is string and netapp_snapshot_confirm ==
+                (netapp_snapshot_picks | to_json(sort_keys=True, ensure_ascii=True, separators=[',', ':']) | hash('sha256')))
+        fail_msg: "SA-SNAP-03: Verify the confirmed picks, or launch the survey as a person with portal_setup_portal_user set in inventory."
   tasks:
     - name: NetApp - delete snapshots
       ansible.builtin.include_role:

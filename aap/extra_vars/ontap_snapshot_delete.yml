@@ -15,6 +15,10 @@
 # ==================================================================================================
 ---
 # ---- ontap_report --------------------------------------------------------------------------------
+## The clusters' management addresses (names or IPs), e.g. [cluster1.yoursite.mil,
+## cluster2.yoursite.mil]. The credential's account must exist on each of them.
+# ontap_clusters: []
+
 ## Check the clusters' HTTPS certificates. ONTAP's own certificate is often self-signed: then put
 ## its CA in ontap_ca_path (a file in the project, e.g. "{{ playbook_dir }}/files/ca/ontap-ca.pem"),
 ## or set false.
@@ -50,3 +54,9 @@
 ## NetApp - delete snapshots / snapshot reclaim estimate: the picked snapshots (the survey's pick
 ## list, or the portal's request).
 # netapp_snapshot_picks: []
+
+# ---- aap_portal_setup ----------------------------------------------------------------------------
+## The portal's AAP account for Execute and Approve. Check and Run warn for each
+## portal_publish_templates match whose inventory it cannot read. Give it Read on that inventory in
+## AAP. Empty skips account checks and grants.
+# portal_setup_portal_user: ""

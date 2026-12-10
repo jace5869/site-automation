@@ -17,8 +17,11 @@ COLUMNS = PICK + ("svm", "volume", "created", "size_bytes", "owners", "label", "
 
 
 def playbook_action(playbook):
+    path = posixpath.normpath(str(playbook or ""))
+    if posixpath.basename(path) == ACTIONS["netapp_snapshot_delete"][1]:
+        return "netapp_snapshot_delete"
     for key, (_, filename) in ACTIONS.items():
-        if posixpath.normpath(str(playbook or "")) == "playbooks/" + filename:
+        if path == "playbooks/" + filename:
             return key
     return ""
 
@@ -28,6 +31,12 @@ def action_id(action):
     if key in ACTIONS:
         return key
     return playbook_action(action.get("playbook"))
+
+
+def launch_variables(action):
+    if action == "netapp_snapshot_delete":
+        return ["netapp_snapshot_picks", "netapp_snapshot_confirm"]
+    return ["netapp_snapshot_picks"]
 
 
 def launch_problem(aap, path, template):
@@ -48,8 +57,9 @@ def launch_problem(aap, path, template):
                 return "The template's saved variables could not be read."
     if saved is not None and not isinstance(saved, dict):
         return "The template's saved variables could not be read."
-    if (saved or {}).get("netapp_snapshot_picks"):
-        return "Clear the saved snapshot picks from the template variables."
+    required = launch_variables(playbook_action(template.get("playbook")))
+    if any((saved or {}).get(key) for key in required):
+        return "Clear saved snapshot launch fields from the template variables."
     questions = []
     if template.get("survey_enabled"):
         code, spec = aap.call("GET", path + "survey_spec/")
@@ -57,11 +67,11 @@ def launch_problem(aap, path, template):
             return "The snapshot survey could not be read."
         if any(not isinstance(q, dict) for q in spec["spec"]):
             return "The snapshot survey could not be read."
-        questions = [q for q in spec["spec"] if q.get("variable") == "netapp_snapshot_picks"]
+        questions = [q for q in spec["spec"] if q.get("variable") in required]
         if any(q.get("default") for q in questions):
-            return "Clear the saved default picks from the snapshot survey."
-    if not template.get("ask_variables_on_launch") and not questions:
-        return "The template must accept snapshot picks through its survey or Prompt on launch for Variables."
+            return "Clear the defaults for snapshot launch fields in the survey."
+    if not template.get("ask_variables_on_launch") and not set(required) <= {q["variable"] for q in questions}:
+        return "The template must accept all snapshot launch fields. Run AAP - set up job templates."
     return ""
 
 

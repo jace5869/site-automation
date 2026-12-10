@@ -111,6 +111,21 @@ class Snapshots(unittest.TestCase):
         calls = [(m, p.rsplit("/", 1)[-1]) for m, p, q in self.api.calls if "/snapshots/" in p]
         self.assertEqual(calls[-4:], [("GET", VOL), ("DELETE", VOL), ("GET", IDENT), ("DELETE", IDENT)])
 
+    def test_global_order_interleaves_volumes_and_clusters(self):
+        older = dict(PICK, uuid=VOL, name="daily.0")
+        other = dict(PICK, cluster="cluster2", volume_uuid=IDENT)
+        second = ONTAP()
+        second.volume["uuid"] = IDENT
+        second.docs[IDENT]["create_time"] = "2026-03-01T10:00:00Z"
+        self.api.docs[VOL] = dict(older, owners=[], create_time="2026-01-01T10:00:00Z")
+        calls = []
+        self.api.calls = second.calls = calls
+        result = job.run("delete", [PICK, older, other], {"cluster1": self.api, "cluster2": second}, 30)
+        self.assertEqual([path for method, path, _ in calls if method == "DELETE"],
+                         ["/api/storage/volumes/%s/snapshots/%s" % (p["volume_uuid"], p["uuid"])
+                          for p in (older, other, PICK)])
+        self.assertEqual([v["freed_bytes"] for v in result["volumes"]], [60, 30])
+
     def test_destination_volume(self):
         self.api.volume["type"] = "dp"
         row = self.run_job()["rows"][0]

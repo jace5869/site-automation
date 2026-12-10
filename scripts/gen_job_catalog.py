@@ -327,6 +327,10 @@ for snapshot_template in ("NetApp - delete snapshots", "NetApp - snapshot reclai
         {"question_name": "Which snapshots?", "variable": "netapp_snapshot_picks", "type": "multiselect",
          "choices": ["(run NetApp - refresh volume list first)"], "required": True}]
 
+SURVEYS["NetApp - delete snapshots"].append({
+    "question_name": "Portal confirmation (leave blank for a manual survey run)",
+    "variable": "netapp_snapshot_confirm", "type": "text", "required": False, "min": 64, "max": 64})
+
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')
 CREDS = {"Podman - fleet inventory": ["machine", "report_db"], "Podman - container action": ["machine"],

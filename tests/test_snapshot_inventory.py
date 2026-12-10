@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the snapshots page, read-only database model, and the real portal launch entry point offline."""
 from contextlib import closing
+import hashlib
 import json
 import sqlite3
 import tempfile
@@ -68,14 +69,19 @@ class Snapshots(unittest.TestCase):
         picks = {"netapp_snapshot_picks": [self.picks["edge"]]}
         with patch.object(sp, "template_allowed", return_value=False):
             self.assertEqual(self.portal.launch(VIEWER_CN, "", self.name, picks)[0], 403)
+        choices = [json.dumps(self.picks["edge"], separators=(",", ":"), sort_keys=True)]
+        expected = {"netapp_snapshot_picks": choices,
+                    "netapp_snapshot_confirm": hashlib.sha256(json.dumps(choices).encode()).hexdigest()}
         self.portal.aap.call.side_effect = [(200, {"name": inv.ACTIONS[self.name][0], "playbook": "playbooks/ontap_snapshot_delete.yml",
-                                                   "ask_variables_on_launch": True, "extra_vars": ""}),
-                                            (201, {"job": 43})]
+                                                   "ask_variables_on_launch": False, "survey_enabled": True, "extra_vars": ""}),
+                                            (200, {"spec": [{"variable": k} for k in expected]}),
+                                            (201, {"job": 43, "extra_vars": json.dumps(expected)})]
         code, result = self.portal.launch(VIEWER_CN, "", self.name, picks)
         self.assertEqual((code, result.get("job_id")), (201, 43), result)
         args = self.portal.aap.call.call_args.args
         self.assertEqual(args[:2], ("POST", "job_templates/42/launch/"))
-        self.assertEqual(args[2], {"extra_vars": {"netapp_snapshot_picks": [json.dumps(self.picks["edge"], separators=(",", ":"), sort_keys=True)]}})
+        self.assertEqual(args[2], {"extra_vars": expected})
+
 
     def test_estimate_action_cannot_launch_delete_by_title(self):
         estimate = "netapp_snapshot_estimate"
@@ -106,6 +112,8 @@ class Snapshots(unittest.TestCase):
                 ({"ask_variables_on_launch": False, "survey_enabled": False}, None),
                 ({"ask_variables_on_launch": True, "extra_vars": json.dumps(saved)}, None),
                 ({"survey_enabled": True}, [{"variable": "something_else"}]),
+                ({"survey_enabled": True}, [{"variable": "netapp_snapshot_picks"}]),
+                ({"ask_variables_on_launch": True, "extra_vars": {"netapp_snapshot_confirm": "stale"}}, None),
                 ({"survey_enabled": True}, [{"variable": "netapp_snapshot_picks", "default": saved["netapp_snapshot_picks"]}])):
             with self.subTest(settings=settings, survey=survey):
                 self.portal.aap.ids[self.name] = (42, "")
@@ -124,12 +132,21 @@ class Snapshots(unittest.TestCase):
     def test_ignored_extra_vars_reported_as_failed_launch(self):
         self.portal.aap.call.side_effect = [
             (200, {"name": inv.ACTIONS[self.name][0], "playbook": "playbooks/ontap_snapshot_delete.yml", "extra_vars": "", "survey_enabled": True}),
-            (200, {"spec": [{"variable": "netapp_snapshot_picks", "default": ""}]}),
+            (200, {"spec": [{"variable": "netapp_snapshot_picks", "default": ""}, {"variable": "netapp_snapshot_confirm"}]}),
             (201, {"job": 43, "ignored_fields": {"extra_vars": {}}}),
             (202, {})]
         code, result = self.portal.launch(VIEWER_CN, "", self.name, {"netapp_snapshot_picks": [self.picks["older"]]})
         self.assertEqual(code, 409, result)
         self.assertIn("ignored", result["error"])
+        self.assertEqual(self.portal.aap.call.call_args.args[:2], ("POST", "jobs/43/cancel/"))
+
+    def test_job_with_substituted_picks_is_cancelled(self):
+        self.portal.aap.call.side_effect = [
+            (200, {"name": inv.ACTIONS[self.name][0], "playbook": "ontap_snapshot_delete.yml",
+                   "extra_vars": "", "ask_variables_on_launch": True}),
+            (201, {"job": 43}), (200, {"extra_vars": {"netapp_snapshot_picks": [self.picks["older"]]}}), (202, {})]
+        code, result = self.portal.launch(VIEWER_CN, "", self.name, {"netapp_snapshot_picks": [self.picks["edge"]]})
+        self.assertEqual((code, result["job_id"]), (409, 43))
         self.assertEqual(self.portal.aap.call.call_args.args[:2], ("POST", "jobs/43/cancel/"))
 
     def test_workflow_refused_for_nested_delete_or_unread_steps(self):
@@ -142,7 +159,7 @@ class Snapshots(unittest.TestCase):
         for nodes in [([node("job", 42)], ""), ([], "page unavailable")]:
             self.portal.aap.call.reset_mock()
             self.portal.aap.call.side_effect = [(200, {"name": "Site workflow"}),
-                                                (200, {"name": "Renamed", "playbook": "./playbooks/../playbooks/ontap_snapshot_delete.yml"})]
+                                                (200, {"name": "Renamed", "playbook": "parent/project/module/playbooks/ontap_snapshot_delete.yml"})]
             self.portal.aap._paged = Mock(side_effect=[([node("workflow_job", 12)], ""), nodes])
             code, result = self.portal.launch(VIEWER_CN, "", "site_workflow", {})
             self.assertEqual(code, 403, result)

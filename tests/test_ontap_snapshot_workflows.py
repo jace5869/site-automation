@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """Exercise the inventory boundary and snapshot survey tasks without a controller."""
+import hashlib
+import json
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import yaml
-from ansible import constants as C
-from ansible.inventory.manager import InventoryManager
-from ansible.vars.hostvars import HostVars
-from ansible.parsing.dataloader import DataLoader
-from ansible.vars.manager import VariableManager
+from ansible.plugins.filter.core import get_hash, to_json
 from jinja2.nativetypes import NativeEnvironment
 
 from test_aap_survey import m as survey
@@ -19,44 +17,37 @@ ROOT = Path(__file__).resolve().parents[1]
 TASKS = ROOT / "roles/ontap_report/tasks"
 sys.path.insert(0, str(ROOT / "plugins/filter"))
 from ontap_expand_filters import ontap_expand_list_doc
-sys.path.insert(0, str(ROOT / "roles/ontap_report/lookup_plugins"))
-from ontap_snapshot_clusters import LookupModule
-
 refresh = yaml.safe_load((TASKS / "expand_list.yml").read_text())
 write_snapshots = next(t for t in refresh if "write the snapshot choices" in t["name"])
 jinja = NativeEnvironment()
 
 
 class ClusterInventory(unittest.TestCase):
-    def test_action_and_refresh_use_inventory_despite_extra_vars(self):
-        loader = DataLoader()
-        inventory = InventoryManager(loader=loader, sources=[], parse=False)
-        inventory.add_group("ontap_snapshot_clusters")
-        inventory.add_host("cluster1", group="ontap_snapshot_clusters")
-        manager = VariableManager(loader=loader, inventory=inventory)
-        HostVars(inventory, manager, loader)
-        manager._extra_vars = {"ontap_clusters": ["cluster2"], "groups": {"ontap_snapshot_clusters": ["cluster2"]}}
-        lookup = LookupModule(loader=loader)
-        with patch.object(C, "DEFAULT_HASH_BEHAVIOUR", "merge"):
-            variables = manager.get_vars()
-            def query(name):
-                self.assertEqual(name, "ontap_snapshot_clusters")
-                return lookup.run([], variables)
-            for filename in ("snapshot_delete.yml", "snapshot_estimate.yml"):
-                task = yaml.safe_load((TASKS / filename).read_text())[0]["site_ontap_snapshot_action"]
-                self.assertEqual(jinja.from_string(task["clusters"]).render(query=query), ["cluster1"])
-            clusters = jinja.from_string(refresh[0]["site_ontap_volume"]["clusters"])
-            # the read-only volume refresh reads ontap_clusters as before 1.164.0 (gate 2: the group must not narrow it)
-            self.assertEqual(clusters.render(variables, query=query), ["cluster2"])
+    def test_snapshot_actions_use_refresh_cluster_list_or_text(self):
+        for filename in ("snapshot_delete.yml", "snapshot_estimate.yml"):
+            settings = yaml.safe_load((TASKS / filename).read_text())[0]["site_ontap_snapshot_action"]
+            clusters = jinja.from_string(settings["clusters"])
+            for configured in (["cluster1", "cluster2"], "cluster1, cluster2"):
+                self.assertEqual(clusters.render(ontap_clusters=configured), ["cluster1", "cluster2"])
 
-            empty = InventoryManager(loader=loader, sources=[], parse=False)
-            manager = VariableManager(loader=loader, inventory=empty)
-            HostVars(empty, manager, loader)
-            manager._extra_vars = {"groups": {"ontap_snapshot_clusters": ["cluster2"]}}
-            variables = manager.get_vars()
-            self.assertEqual(variables["groups"]["ontap_snapshot_clusters"], ["cluster2"])
-            self.assertEqual(query("ontap_snapshot_clusters"), [])
-            self.assertEqual(clusters.render(query=query, ontap_clusters="legacy1,legacy2"), ["legacy1", "legacy2"])
+    def test_playbook_confirmation_precedes_the_role(self):
+        play, = yaml.safe_load((ROOT / "playbooks/ontap_snapshot_delete.yml").read_text())
+        rule, = play["pre_tasks"][0]["ansible.builtin.assert"]["that"]
+        env = NativeEnvironment()
+        env.filters.update(hash=get_hash, to_json=to_json)
+        accepts = env.compile_expression(rule)
+        picks = ['{"name":"daily.1"}', '{"name":"daily.2"}']
+        digest = hashlib.sha256(json.dumps(picks, separators=(",", ":")).encode()).hexdigest()
+        context = dict(netapp_snapshot_picks=picks, awx_user_name="portal", portal_setup_portal_user="portal",
+                       awx_job_launch_type="manual")
+        self.assertTrue(accepts(**context, netapp_snapshot_confirm=digest))
+        self.assertFalse(accepts(**dict(context, netapp_snapshot_picks=picks[::-1]), netapp_snapshot_confirm=digest))
+        self.assertFalse(accepts(**context, netapp_snapshot_confirm=play["vars"]["netapp_snapshot_confirm"]))
+        context["awx_user_name"] = "operator"
+        self.assertTrue(accepts(**context, netapp_snapshot_confirm=None))
+        self.assertFalse(accepts(**context, netapp_snapshot_confirm="wrong"))
+        self.assertFalse(accepts(**dict(context, portal_setup_portal_user=""), netapp_snapshot_confirm=None))
+        self.assertFalse(accepts(**dict(context, awx_job_launch_type="workflow"), netapp_snapshot_confirm=None))
 
 
 class SurveyRefresh(unittest.TestCase):

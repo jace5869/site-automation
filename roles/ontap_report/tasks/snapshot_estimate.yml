@@ -3,10 +3,7 @@
   site_ontap_snapshot_action:
     action: estimate
     picks: "{{ netapp_snapshot_picks | default([]) }}"
-    # read-only: the inventory group when there is one, else the clusters the refresh reads
-    clusters: >-
-      {{ query('ontap_snapshot_clusters') or
-         ((ontap_clusters | replace(',', ' ')).split() if ontap_clusters is string else ontap_clusters) }}
+    clusters: "{{ (ontap_clusters | replace(',', ' ')).split() if ontap_clusters is string else ontap_clusters }}"
     min_age_days: "{{ netapp_snapshot_min_age_days }}"
     max_picks: "{{ netapp_snapshot_max_picks }}"
     validate_certs: "{{ ontap_validate_certs | bool }}"

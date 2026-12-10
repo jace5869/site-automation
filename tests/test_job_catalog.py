@@ -139,6 +139,13 @@ class Catalog(unittest.TestCase):
             survey = entry["survey"][0]
             self.assertEqual((survey["variable"], survey["type"]), ("netapp_snapshot_picks", "multiselect"))
 
+            if action == "delete":
+                confirm = entry["survey"][1]
+                self.assertEqual((confirm["variable"], confirm["required"], confirm["min"], confirm["max"]),
+                                 ("netapp_snapshot_confirm", False, 64, 64))
+            else:
+                self.assertEqual(len(entry["survey"]), 1)
+
     def test_areas_and_portal(self):
         by = dict((e["name"], e) for e in self.catalog())
         self.assertEqual(by["STIG drift report"]["area"], "STIG")

@@ -3577,6 +3577,12 @@ job_templates:
         choices:
           - (run NetApp - refresh volume list first)
         required: true
+      - question_name: Portal confirmation (leave blank for a manual survey run)
+        variable: netapp_snapshot_confirm
+        type: text
+        required: false
+        min: 64
+        max: 64
     description:
       does: Rechecks the creation time and protection of each selected snapshot, deletes eligible snapshots and waits for
         ONTAP.
