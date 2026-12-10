@@ -252,7 +252,9 @@ def _snapmirror_body(part, conn, cur):
 
     # JSON defaults to ASCII. Each escaped character is one byte on the wire.
     def size(encoded):
-        return len(conn.escape_string(encoded))
+        # field 1.164.0: not every driver's connection has escape_string (it stopped every save since 1.159.5). MySQL
+        # escapes \0 \n \r \\ ' " and ^Z with one extra byte each; the JSON is ASCII, one byte a character.
+        return len(encoded.encode("utf-8")) + sum(encoded.count(c) for c in "\0\n\r\\'\"\x1a")
 
     def encode(value):
         return json.dumps(value, separators=(",", ":"), default=str)

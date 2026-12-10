@@ -61,7 +61,7 @@ class Lite(object):
             for c in ldb.CREATE:
                 self.db.execute(sqlite_schema(c))
 
-    escape_string = staticmethod(escape_string)
+    # field 1.164.0: the EE driver's connection has no escape_string - the fake has none either
 
     def cursor(self):
         db = self.db
