@@ -1,11 +1,12 @@
 # Changelog
 
-## 1.164.0
+## 1.164.0 — 2026-12-10
 
 - **Operations > NetApp snapshots** lists snapshots oldest first, shows retention and ownership, and totals a selection by volume. **Exact total** measures a selection with shared blocks. Delete uses the template's normal Run permission and checks each snapshot again on ONTAP.
 - On ONTAP 9.14, ONTAP refuses deletion if wall time passes the SnapLock expiry before the ComplianceClock. A partial snapshot read leaves the refresh successful with a warning and keeps the previous survey choices.
 - **Fixed (since 1.159.5): NetApp - refresh volume list saved nothing to the report database** in execution environments whose MySQL driver has no `escape_string` ("Not kept in the report database: 'Connection' object has no attribute 'escape_string'"). The NetApp and SnapMirror pages kept showing the last run before it. The job stayed green; the note was in the task "NetApp | the report database".
 - Snapshot read, from the first field runs: one query per SVM (ONTAP refuses the all-volumes read), ONTAP's left-out empty fields (no `owners` = no owners), and SnapMirror retention rules read one by one, each unclear rule still protecting its label.
+- Known limit: the **Size** column is ONTAP's REST snapshot size, which can be larger than what deleting that snapshot frees. **Exact total** uses ONTAP's own reclaimable-space figure.
 - Known limit: an AAP admin editing the delete template mid-launch could swap the picks of that one job; the portal cancels it, and the live 30-day and protection checks still apply to every pick.
 - **To set up:** set `ontap_clusters` in shared inventory to the HTTPS management addresses (list or comma-separated text). No cluster inventory group is needed. For manual delete surveys, set `portal_setup_portal_user` there to the portal token owner. Run **AAP - set up job templates**, **Site portal - deploy**, then **NetApp - refresh volume list** with the report database writer. The refresh populates the page and the AAP pick lists. See [NetApp snapshots](docs/NETAPP_SNAPSHOTS.md).
 
