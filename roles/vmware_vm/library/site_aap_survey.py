@@ -36,7 +36,7 @@ options:
       question: the variable name, choices: [text], multiselect: true, note: text, empty_choice: text, add_question: text, replace_text: false, required: true}].
       note goes at the end of the question's description, in brackets, replacing the note an earlier run put there.
       add_question: the question label when adding an absent question or migrating a text question.
-      required controls whether an added or migrated question must be answered."
+      required controls whether an added or migrated question must be answered. optional skips a missing template."
     type: list
     elements: dict
     required: true
@@ -154,7 +154,9 @@ def set_choices(spec, question, choices, multiselect=True, note="", empty_choice
         changes.append("%d choice(s)" % len(out))
     if "default" in q:
         keep = [d for d in _list(q["default"]) if d in out and d != empty_choice]
-        if q["type"] == "multiplechoice":
+        if question == "netapp_snapshot_picks":
+            keep = []  # Each snapshot job needs an explicit selection.
+        elif q["type"] == "multiplechoice":
             keep = keep[:1]
         new_default = _like(q["default"], keep)
         if new_default != q["default"]:
@@ -170,7 +172,7 @@ def set_choices(spec, question, choices, multiselect=True, note="", empty_choice
     return spec, "", changes
 
 
-def find(api, target, kind):
+def find(api, target, kind, optional=False):
     """(the template's record, its kind, why not)."""
     name = str(target).strip()
     kinds = [kind] if kind else ["job", "workflow"]
@@ -190,6 +192,8 @@ def find(api, target, kind):
         found += [(h, k) for h in hits]
     what = " or ".join(KINDS[k][1] for k in kinds)
     if not found:
+        if optional:
+            return None, kind, ""
         return None, kind, "no %s %s that the AAP user can see: check the name, or give the user the Admin role on it" % (what, name)
     if len(found) > 1:
         both = ", ".join("%s %s" % (KINDS[k][1], h.get("id")) for h, k in found)
@@ -210,10 +214,13 @@ def one(api, t, check_mode):
     if not r["template"] or not r["question"]:
         r["error"] = "a template and a question (its variable name) are needed"
         return r
-    rec, kind, why = find(api, r["template"], r["kind"])
+    rec, kind, why = find(api, r["template"], r["kind"], t.get("optional") is True)
     r["kind"] = kind or r["kind"]
     if why:
         r["error"] = why
+        return r
+    if rec is None:
+        r.update(ok=True, skipped=True)
         return r
     r["id"], r["template"] = rec.get("id"), rec.get("name") or r["template"]
     path = "%s/%s/survey_spec/" % (KINDS[kind][0], r["id"])

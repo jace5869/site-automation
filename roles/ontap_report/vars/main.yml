@@ -284,17 +284,24 @@ _ontap_cap_queries:
     fallback_query: {}
     max: 5000
 
-# Snapshot inventory. Read every page. Older releases can refuse size or SnapLock fields.
-# Keep the accepted projection so a row read without protection fields can only be viewed.
+# Snapshot protection queries need their full projections and every page.
 _ontap_snapshot_queries:
+  - key: snapshot_cluster
+    path: /api/cluster
+    fields: [version]
+  - key: snapshot_volumes
+    path: /api/storage/volumes
+    fields: [uuid, name, svm.name, type]
+    max: 0
+  - key: snapshot_relationships
+    path: /api/snapmirror/relationships
+    fields: [destination.path]
+    max: 0
+  - key: snapshot_policies
+    path: /api/snapmirror/policies
+    fields: [type, retention]
+    max: 0
   - key: snapshots
     path: /api/storage/volumes/*/snapshots
     max: 0
-    fields: [volume.name, volume.uuid, svm.name, uuid, name, create_time, size, owners, snapmirror_label, expiry_time, snaplock]
-    field_sets:
-      - [volume.name, volume.uuid, svm.name, uuid, name, create_time, owners, snapmirror_label, expiry_time, snaplock]
-      - [volume.name, volume.uuid, svm.name, uuid, name, create_time, size, owners, snapmirror_label, expiry_time]
-      - [volume.name, volume.uuid, svm.name, uuid, name, create_time, owners, snapmirror_label, expiry_time]
-      - [volume.name, volume.uuid, svm.name, uuid, name, create_time, size, owners, snapmirror_label]
-      - [volume.name, volume.uuid, svm.name, uuid, name, create_time, owners, snapmirror_label]
-      - [volume.name, volume.uuid, svm.name, uuid, name, create_time]
+    fields: [volume.name, volume.uuid, svm.name, uuid, name, create_time, size, owners, snapmirror_label, expiry_time]

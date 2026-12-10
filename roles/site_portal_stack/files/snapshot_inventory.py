@@ -1,6 +1,7 @@
 """Last-read ONTAP snapshots and the selections that this portal can submit to AAP."""
 import datetime
 import json
+import posixpath
 from urllib.parse import urlencode
 
 from netapp_live import Database, _iso, missing_table
@@ -15,12 +16,86 @@ PICK = ("cluster", "volume_uuid", "uuid", "name")
 COLUMNS = PICK + ("svm", "volume", "created", "size_bytes", "owners", "label", "protected_reason")
 
 
-def action_id(action):
-    aap = action.get("aap") or {}
-    playbook = str(action.get("playbook") or aap.get("playbook") or "").split("/")[-1]
-    for key, (title, filename) in ACTIONS.items():
-        if key == action.get("name") or title == aap.get("name") or playbook == filename:
+def playbook_action(playbook):
+    for key, (_, filename) in ACTIONS.items():
+        if posixpath.normpath(str(playbook or "")) == "playbooks/" + filename:
             return key
+    return ""
+
+
+def action_id(action):
+    key = action.get("name")
+    if key in ACTIONS:
+        return key
+    return playbook_action(action.get("playbook"))
+
+
+def launch_problem(aap, path, template):
+    """If AAP drops the answers, neither the template nor its survey may supply saved picks."""
+    if "extra_vars" not in template:
+        return "The template's saved variables could not be read."
+    saved = template["extra_vars"]
+    if isinstance(saved, str):
+        try:
+            saved = json.loads(saved.strip() or "{}")
+        except ValueError:
+            try:
+                import yaml
+                saved = yaml.safe_load(saved)
+            except (ImportError, ValueError, RecursionError):
+                return "The template's saved variables could not be read."
+            except yaml.YAMLError:
+                return "The template's saved variables could not be read."
+    if saved is not None and not isinstance(saved, dict):
+        return "The template's saved variables could not be read."
+    if (saved or {}).get("netapp_snapshot_picks"):
+        return "Clear the saved snapshot picks from the template variables."
+    questions = []
+    if template.get("survey_enabled"):
+        code, spec = aap.call("GET", path + "survey_spec/")
+        if code != 200 or not isinstance(spec, dict) or not isinstance(spec.get("spec"), list):
+            return "The snapshot survey could not be read."
+        if any(not isinstance(q, dict) for q in spec["spec"]):
+            return "The snapshot survey could not be read."
+        questions = [q for q in spec["spec"] if q.get("variable") == "netapp_snapshot_picks"]
+        if any(q.get("default") for q in questions):
+            return "Clear the saved default picks from the snapshot survey."
+    if not template.get("ask_variables_on_launch") and not questions:
+        return "The template must accept snapshot picks through its survey or Prompt on launch for Variables."
+    return ""
+
+
+def workflow_problem(aap, tid):
+    """Inspect live job playbooks, including the jobs reached through nested workflows."""
+    todo, seen, jobs = [tid], set(), set()
+    while todo:
+        current = todo.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        nodes, why = aap._paged("workflow_job_templates/%d/workflow_nodes/?order_by=id&page_size=200" % current)
+        if why:
+            return "The workflow's steps could not be read."
+        for node in nodes:
+            fields = node.get("summary_fields") if isinstance(node, dict) else None
+            summary = fields.get("unified_job_template") if isinstance(fields, dict) else None
+            if not isinstance(summary, dict):
+                return "The workflow contains an unidentified step."
+            kind = summary.get("unified_job_type")
+            if kind in {"workflow_approval", "inventory_update", "project_update", "system_job"}:
+                continue
+            child = node.get("unified_job_template") or summary.get("id")
+            if type(child) is not int or kind not in {"job", "workflow_job"}:
+                return "The workflow contains an unidentified step."
+            if kind == "workflow_job":
+                todo.append(child)
+            elif child not in jobs:
+                jobs.add(child)
+                code, job = aap.call("GET", "job_templates/%d/" % child)
+                if code != 200 or not isinstance(job, dict) or not job.get("playbook"):
+                    return "A workflow step's playbook could not be read."
+                if playbook_action(job["playbook"]) == "netapp_snapshot_delete":
+                    return "This workflow contains a snapshot delete job. Select snapshots on the NetApp snapshots page."
     return ""
 
 
@@ -36,13 +111,14 @@ def build(top, part, records, floor=30, limit=50):
     minimum = max(30, floor, int(part.get("min_age_days", 30)))
     cap = min(50, max(1, limit), max(1, int(part.get("max_picks", 50))))
     at = as_utc(part.get("read_at") or top[1]) if top else None
-    reference = min(at, datetime.datetime.now(datetime.timezone.utc)) if at else None
+    clocks = {read.get("address"): as_utc(read.get("clock")) for read in part.get("reads", []) if not read.get("error")}
     rows = []
     for record in records:
         row = dict(zip(COLUMNS, record))
+        reference = clocks.get(row["cluster"])
         created = as_utc(row["created"])
         age = (reference - created).days if reference and created else None
-        reason = row["protected_reason"] or ""
+        reason = row["protected_reason"] or ("" if reference else "ONTAP clock or cluster read unavailable")
         try:
             owners = json.loads(row.pop("owners"))
         except (ValueError, TypeError):
@@ -53,7 +129,8 @@ def build(top, part, records, floor=30, limit=50):
             reason = reason or "Replication snapshot"
         if any(templating(row[k]) for k in PICK):
             reason = reason or "Snapshot identity contains template delimiters"
-        eligible = bool(all(row[k] for k in PICK) and age is not None and age >= minimum and not reason)
+        eligible = bool(all(row[k] for k in PICK) and created and reference and
+                        reference - created >= datetime.timedelta(days=minimum, hours=1) and not reason)
         row.update(created=created.isoformat() if created else "", age_days=age, eligible=eligible,
                    protected_reason=reason, deleted_job=None)
         rows.append(row)

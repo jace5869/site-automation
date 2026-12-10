@@ -3,6 +3,9 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  vars:
+    # Only launch extra vars may override this empty selection.
+    netapp_snapshot_picks: []
   tasks:
     - name: NetApp - delete snapshots
       ansible.builtin.include_role:

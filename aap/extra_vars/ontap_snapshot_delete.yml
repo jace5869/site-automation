@@ -15,10 +15,6 @@
 # ==================================================================================================
 ---
 # ---- ontap_report --------------------------------------------------------------------------------
-## The clusters' management addresses (names or IPs), e.g. [cluster1.yoursite.mil,
-## cluster2.yoursite.mil]. The credential's account must exist on each of them.
-# ontap_clusters: []
-
 ## Check the clusters' HTTPS certificates. ONTAP's own certificate is often self-signed: then put
 ## its CA in ontap_ca_path (a file in the project, e.g. "{{ playbook_dir }}/files/ca/ontap-ca.pem"),
 ## or set false.

@@ -45,6 +45,15 @@ class SetChoices(unittest.TestCase):
         self.assertEqual(ch, ["note"])
         self.assertEqual(m.set_choices(again, "vm_snapshot_picks", ["b", "c d"], note="of 2026-10-20 10:30 UTC: 2")[2], [])
 
+    def test_ontap_picks_have_no_saved_default_even_if_still_eligible(self):
+        variable = "netapp_snapshot_picks"
+        for default in ("snapshot", ["snapshot"]):
+            spec = {"spec": [q(variable, choices=["snapshot"], default=default)]}
+            updated, error, changes = m.set_choices(spec, variable, ["snapshot"])
+            self.assertFalse(error)
+            self.assertFalse(updated["spec"][0]["default"])
+            self.assertIn("default cleared", changes)
+
     def test_text_choices_and_defaults(self):
         spec = {"spec": [q(choices="old one\nold two", default="old two\nold one")]}
         new, _, changes = m.set_choices(spec, "vm_snapshot_picks", ["old one", "new"])

@@ -1351,6 +1351,10 @@ class Aap(object):
                     "is not there" if not rows else "is there %d times" % len(rows)))
                 continue
             tid = int(rows[0]["id"])
+            actual = snapshot_inventory.playbook_action(rows[0].get("playbook")) if kind == "job_templates" else ""
+            if actual != snapshot_inventory.action_id(a):
+                out[name] = (tid, "SA-SNAP-02: The snapshot action and template playbook do not match.")
+                continue
             out[name] = (tid, self._takes(kind, tid, a))
         with self.lock:
             # 1.79.6: merged - a look-up of one action (state(): one that was off) kept every other action's id; it replaced them all,
@@ -4115,11 +4119,11 @@ class Portal(object):
                 return record.get("form")
         return None
 
-    def launch_guard(self, cn, ip, action, key, body, confirmation, live=False):
+    def launch_guard(self, cn, ip, action, key, body, confirmation):
         with access_pinned(self.cfg):            # Neon r4 #3: one read of the grants for the whole check
-            return self._launch_guard(cn, ip, action, key, body, confirmation, live)
+            return self._launch_guard(cn, ip, action, key, body, confirmation)
 
-    def _launch_guard(self, cn, ip, action, key, body, confirmation, live=False):
+    def _launch_guard(self, cn, ip, action, key, body, confirmation):
         saved = access_saved(self.cfg)
         if saved is None:
             # 1.134.0 (Neon r3 #3): access.json cannot be read and was not read whole since the portal started - what it
@@ -4133,29 +4137,34 @@ class Portal(object):
             self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Linux - PCP enable runs in AAP only"})
             return 403, {"error": PCP_REFUSAL}
         entry = access_entry(self.cfg, action, key)
-        # Neon 1340 #1: a discovered action's too on the placement path (live=True), which makes no same_template read; a
-        # normal discovered launch checks the name in same_template and in its second read
-        if (live or not action.get("discovered")) and isinstance(key, str) and re.fullmatch(r"(jt|wf)_[0-9]+", key):
-            # Codex r3 #8, #9: one live name check for every launch: a built-in here, a discovered one in same_template (the
-            # same read it makes) - AAP must still name the template as the action does and as a saved grant on it does
+        # Resolve the current playbook even for discovered templates whose earlier signature check passed.
+        snapshot = snapshot_inventory.action_id(action)
+        if isinstance(key, str) and re.fullmatch(r"(jt|wf)_[0-9]+", key):
             kind = "workflow_job_templates" if key.startswith("wf_") else "job_templates"
             code, data = self.aap.call("GET", "%s/%s/" % (kind, key.split("_", 1)[1]))
-            live = data.get("name") if code == 200 and isinstance(data, dict) else None
+            live_name = data.get("name") if code == 200 and isinstance(data, dict) else None
             if code == 200 and isinstance(data, dict) and str(data.get("playbook") or "").endswith("linux_pcp_enable.yml"):
                 self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Linux - PCP enable runs in AAP only"})
                 return 403, {"error": PCP_REFUSAL}      # 1.163.0 gate: also renamed, by its playbook
-            live_snapshot = snapshot_inventory.action_id(data) if code == 200 and isinstance(data, dict) else ""
-            if code == 200 and snapshot_inventory.action_id(action) != live_snapshot:
+            live_snapshot = snapshot_inventory.playbook_action(data.get("playbook")) if live_name and kind == "job_templates" else ""
+            if code == 200 and snapshot != live_snapshot:
                 return 403, {"error": "SA-SNAP-02: Select snapshots on the NetApp snapshots page."}
             want = {str((action.get("aap") or {}).get("name") or "")} | ({entry[0]["template"]} if entry[0] else set())
-            if live is None or any(w != live for w in want if w):
+            if live_name is None or any(w != live_name for w in want if w):
                 self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "the template's name in AAP is not the action's or its grant's"})
                 return 409, {"error": "Not started: this template changed in AAP since the page was drawn or its access was saved - open it again, or ask an admin."}
         if not template_allowed(self.cfg, cn, action, "run", key, entry):
             self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "cannot run this template"})
             return 403, {"error": run_refusal(self.cfg, cn)}
         # Other launch paths (including a site-defined helper) also pass through this guard.
-        if snapshot_inventory.action_id(action):
+        if key.startswith("wf_"):
+            problem = snapshot_inventory.workflow_problem(self.aap, int(key[3:]))
+            if problem:
+                return 403, {"error": "SA-SNAP-02: " + problem}
+        if snapshot:
+            problem = snapshot_inventory.launch_problem(self.aap, "job_templates/%d/" % int(key[3:]), data)
+            if problem:
+                return 409, {"error": "SA-SNAP-02: " + problem}
             _, problem = self.snapshot_selection(body.get("extra_vars"))
             if problem:
                 return 403, {"error": problem}
@@ -4309,6 +4318,11 @@ class Portal(object):
             return 502, {"error": "AAP did not start it (HTTP %s): %s." % (code, rules.launch_failure_reason(code))}
         jid = int(data.get("workflow_job") or data.get("job") or data.get("id"))
         ignored = data.get("ignored_fields") or {}
+        if snapshot_inventory.action_id(a) and ("extra_vars" in ignored or "netapp_snapshot_picks" in ignored):
+            ccode, _ = self.aap.call("POST", "jobs/%d/cancel/" % jid, {})
+            self.log.add({"event": "launch_failed", "user": cn, "ip": ip, "action": name, "job_id": jid,
+                          "why": "AAP ignored the snapshot picks", "cancel_http": ccode})
+            return 409, {"error": "SA-SNAP-02: AAP ignored the snapshot picks. Check the template's launch settings.", "job_id": jid}
         if job_type == "check" and "job_type" in ignored:
             # the template stopped asking the Job type between the form and the launch: AAP runs it for real - cancelled at once
             # (the expand playbook stops on its own before any change too: ontap_expand_require_check)
@@ -5147,6 +5161,8 @@ class Portal(object):
         if len(matches) != 1:
             return None, None, "%s: AAP must have one visible job template with this name." % setting
         template = matches[0]
+        if snapshot_inventory.playbook_action(template.get("playbook")):
+            return None, None, "Select snapshots on the NetApp snapshots page."
         key = "jt_%d" % template["id"]
         path = "job_templates/%d/" % template["id"]
         if template.get("ask_variables_on_launch") is False:
@@ -5173,7 +5189,7 @@ class Portal(object):
             # re-gate 1590 #2: only the approve rights on THIS workflow count (an unrelated template group never skips it)
             grant_only = not self._legacy_approver(cn, ap or {})
             if isinstance(helper.get("who"), list) or saved is None or row.get("run_groups") or row.get("confirm_again") or grant_only:
-                guard = self.launch_guard(cn, ip, helper, key, body, confirmation, live=True)
+                guard = self.launch_guard(cn, ip, helper, key, body, confirmation)
                 if guard:
                     return guard, None, ""
         code, data = self.aap.call("POST", path + "launch/", body)
@@ -5282,7 +5298,7 @@ class Portal(object):
         helper = (next((a for a in helpers if isinstance(a.get("who"), list)), None)
                   or next(iter(helpers), None)
                   or {"title": name, "aap": {"type": "job", "name": name}})
-        guard = self.launch_guard(cn, ip, helper, key, launch_body, body.get("confirmation") if isinstance(body.get("confirmation"), str) else None, live=True)
+        guard = self.launch_guard(cn, ip, helper, key, launch_body, body.get("confirmation") if isinstance(body.get("confirmation"), str) else None)
         if guard:
             self.give_back(cn, t_now)
             return guard

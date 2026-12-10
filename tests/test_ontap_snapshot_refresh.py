@@ -2,6 +2,8 @@
 """Snapshot GET projections, survey choices, per-cluster errors and database retention."""
 import datetime
 import json
+from urllib.parse import urlsplit, parse_qs
+from urllib.request import HTTPRedirectHandler
 from pathlib import Path
 from unittest.mock import Mock
 import unittest
@@ -13,7 +15,7 @@ from ontap_snapshot_filters import ontap_snapshot_inventory
 
 
 ROOT = Path(__file__).resolve().parents[1]
-QUERY = yaml.safe_load((ROOT / "roles/ontap_report/vars/main.yml").read_text())["_ontap_snapshot_queries"][0]
+QUERIES = yaml.safe_load((ROOT / "roles/ontap_report/vars/main.yml").read_text())["_ontap_snapshot_queries"]
 VOLUME = {"name": "vol1", "uuid": "00000000-0000-0000-0000-000000000001"}
 
 
@@ -24,10 +26,27 @@ def snap(n, **overrides):
     return dict(record, **overrides)
 
 
+class SnapshotCluster(FakeClient):
+    def __init__(self, records, version=15, relationships=(), policies=(), volume_type="rw",
+                 clock="Thu, 10 Dec 2026 10:00:00 GMT", **kwargs):
+        super().__init__(records, **kwargs)
+        self.response_date = clock
+        self.metadata = {
+            "/api/cluster": {"version": {"generation": 9, "major": version}},
+            "/api/storage/volumes": {"records": [dict(VOLUME, type=volume_type, svm={"name": "svm1"})]},
+            "/api/snapmirror/relationships": {"records": list(relationships)},
+            "/api/snapmirror/policies": {"records": list(policies)},
+        }
+
+    def get(self, url):
+        data = self.metadata.get(urlsplit(url).path)
+        return (200, json.dumps(data)) if data is not None else super().get(url)
+
+
 def inventory(records, **kwargs):
-    client = FakeClient(records, **kwargs)
+    client = SnapshotCluster(records, **kwargs)
     client.address = "cluster1"
-    result = oc.collect(client, [QUERY])
+    result = oc.collect(client, QUERIES)
     result2 = {"address": "cluster2", "error": "connection refused", "data": {}}
     clusters = [{"address": "cluster1", "name": "SITEA"}, {"address": "cluster2"}]
     return client, ontap_snapshot_inventory({"clusters": [result, result2]}, clusters, 10, 100)
@@ -56,7 +75,7 @@ class RefreshTest(unittest.TestCase):
     def test_partial_cluster_answer_is_visible_with_its_read_rows(self):
         client = Mock(address="cluster1")
         client.get.return_value = (200, json.dumps({"records": [snap(1)], "errors": [{"message": "node unavailable"}]}))
-        collection = oc.collect(client, [QUERY])
+        collection = oc.collect(client, QUERIES)
         report = ontap_snapshot_inventory({"clusters": [collection]}, [{"address": "cluster1"}])
         self.assertIn("node unavailable", report["part"]["reads"][0]["error"])
         self.assertEqual(len(report["rows"]), 1)
@@ -68,14 +87,61 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual(inv["choices"], [])
 
     def test_choices_use_age_at_collection_with_configured_floor(self):
-        collected = oc.collect(FakeClient([
-            snap(1, create_time="2020-06-01T12:00:00Z"),
-            snap(2, create_time="2020-06-01T12:00:00.001Z")
-        ]), [QUERY])
-        report = {"read_at": "2020-07-16T12:00:00Z", "clusters": [collected]}
+        collected = oc.collect(SnapshotCluster([
+            snap(1, create_time="2020-06-01T11:00:00Z"),
+            snap(2, create_time="2020-06-01T11:00:00.001Z")
+        ], clock="Thu, 16 Jul 2020 12:00:00 GMT"), QUERIES)
+        report = {"read_at": "2026-07-16T12:00:00Z", "clusters": [collected]}
         inv = ontap_snapshot_inventory(report, [{"address": collected["address"]}], 45, 50)
         self.assertEqual([json.loads(s)["name"] for s in inv["choices"]], ["daily1"])
         self.assertEqual(inv["part"]["min_age_days"], 45)
+
+    def test_clock_missing_prevents_choices_and_reports_incomplete_read(self):
+        _, inv = inventory([snap(1)], clock=None)
+        self.assertEqual(inv["choices"], [])
+        self.assertIn("clock", inv["part"]["reads"][0]["error"])
+
+    def test_vault_policy_and_relationship_protection(self):
+        for kwargs in ({"volume_type": "dp"}, {"relationships": [{"destination": {"path": "svm1:vol1"}}]},
+                       {"relationships": [{"destination": {"path": "cluster1://svm1/vol1"}}]},
+                       {"relationships": [{"destination": {"path": "cluster1:svm1:vol1"}}]},
+                       {"relationships": [{"destination": {"path": "svm1:/cg/db"}}]},
+                       {"policies": [{"type": "async", "retention": [{"label": "monthly", "count": 12}]}]}):
+            with self.subTest(kwargs=kwargs):
+                _, inv = inventory([snap(1, snapmirror_label="monthly")], **kwargs)
+                self.assertEqual(inv["rows"][0]["protected_reason"], "vault/mirror destination")
+                self.assertEqual(inv["choices"], [])
+                self.assertEqual(inv["part"]["reads"][0]["error"], "")
+
+    def test_partial_vault_policy_read_fails_closed(self):
+        client = SnapshotCluster([snap(1)])
+        client.metadata["/api/snapmirror/policies"]["errors"] = [{"message": "node down"}]
+        result = oc.collect(client, QUERIES)
+        report = ontap_snapshot_inventory({"clusters": [result]}, [{"address": client.address}])
+        self.assertEqual(report["choices"], [])
+        self.assertIn("node down", report["part"]["errors"][0])
+
+    def test_snaplock_version_and_compliance_clock(self):
+        for version, field in ((14, "snaplock_expiry_time"), (15, "snaplock")):
+            with self.subTest(version=version):
+                lock = {"snaplock": {"expired": False, "expiry_time": "2020-05-01T00:00:00Z"}} if version == 15 else {
+                    "snaplock_expiry_time": "2099-12-01T00:00:00Z"}
+                client, inv = inventory([snap(1), snap(2, **lock)], version=version)
+                fields = parse_qs(urlsplit(client.urls[0]).query)["fields"][0].split(",")
+                self.assertEqual(set(fields) & {"snaplock", "snaplock_expiry_time"}, {field})
+                self.assertEqual([json.loads(s)["name"] for s in inv["choices"]], ["daily1"])
+                self.assertIn("SnapLock", inv["rows"][1]["protected_reason"])
+
+    def test_compliance_clock_may_expire_before_cluster_clock(self):
+        _, inv = inventory([snap(1, snaplock={"expired": True, "expiry_time": "2099-12-01T00:00:00Z"})])
+        self.assertEqual(len(inv["choices"]), 1)
+
+    def test_collector_installs_redirect_refusal(self):
+        client = oc.Client("cluster1", "reader", "pw", None, 1)
+        handlers = [h for h in client.opener.handlers if isinstance(h, HTTPRedirectHandler)]
+        self.assertEqual(len(handlers), 1)
+        with self.assertRaises(oc.Failed):
+            handlers[0].redirect_request(None, None, 307, "", {}, "https://cluster2/api/cluster")
 
     def test_snapshot_rows_in_same_run_and_pruned_with_volume_rows(self):
         db = Lite()

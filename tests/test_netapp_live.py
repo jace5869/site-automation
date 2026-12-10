@@ -795,6 +795,14 @@ class Expand(unittest.TestCase):
         self.assertNotIn('href="/portal/netapp"', sp.shell(cfg, "x", "", CN))
 
 
+def expand_controller(post):
+    def call(method, path, body=None):
+        if method == "GET" and path == "job_templates/58/":
+            return 200, {"name": EXPAND, "playbook": "playbooks/ontap_volume_expand.yml"}
+        return post(method, path, body)
+    return call
+
+
 class RunDialog(unittest.TestCase):
     """The portal's Run dialog: Job type for a template that asks it at launch, Check preselected by the address; launched with it."""
 
@@ -838,7 +846,7 @@ class RunDialog(unittest.TestCase):
         self.assertIn('id="go" disabled', h)
         sent = []
         p.same_template = lambda a_: ""
-        p.aap.call = lambda m, path, body=None: (sent.append(body) or (201, {"job": 77}))
+        p.aap.call = expand_controller(lambda m, path, body: (sent.append(body) or (201, {"job": 77})))
         code, out = p.launch(CN, "192.0.2.5", "jt_58", {"ontap_expand_volume": texts[0]}, "s1", "check")
         self.assertEqual(code, 409)
         self.assertIn("can no longer be asked for Check", out["error"])
@@ -852,7 +860,7 @@ class RunDialog(unittest.TestCase):
         p = self.portal(expand_action(texts))
         sent = []
         p.same_template = lambda a: ""
-        p.aap.call = lambda m, path, body=None: (sent.append((m, path, body)) or (201, {"job": 77, "id": 77}))
+        p.aap.call = expand_controller(lambda m, path, body: (sent.append((m, path, body)) or (201, {"job": 77, "id": 77})))
         code, out = p.launch(CN, "192.0.2.5", "jt_58", {"ontap_expand_volume": texts[0]}, "s1", "check")
         self.assertEqual(code, 201, out)
         self.assertEqual(sent[-1][2]["job_type"], "check")
@@ -878,7 +886,7 @@ class ExpandGuards(unittest.TestCase):
         self.sent = []
         self.answer = (201, {"job": 77, "id": 77})
         self.p.same_template = lambda a_: ""
-        self.p.aap.call = lambda m, path, body=None: (self.sent.append((m, path, body)) or self.answer)
+        self.p.aap.call = expand_controller(lambda m, path, body: (self.sent.append((m, path, body)) or self.answer))
 
     def launch(self, choice, jt="check", **kw):
         return self.p.launch(CN, "192.0.2.5", "jt_58", dict({"ontap_expand_volume": choice}, **kw), "s1", jt, expand="ontap_expand_volume")

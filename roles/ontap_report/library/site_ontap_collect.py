@@ -49,6 +49,9 @@ clusters:
             data: {nodes: {records: [{name: node1, state: up}], error: "", reduced: false, truncated: false}}}]
 '''
 
+from email.utils import parsedate_to_datetime
+from http.client import HTTPException
+
 import base64
 import json
 import os
@@ -59,7 +62,9 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.six.moves.urllib.error import HTTPError, URLError
 from ansible.module_utils.six.moves.urllib.parse import urlencode, urljoin, urlsplit
 from ansible.module_utils.six.moves.urllib.request import Request, build_opener, HTTPSHandler
-from ansible.module_utils.site_ontap import Unreachable, error_text, explain, kind_of, ssl_context   # noqa: F401 - shared with site_ontap_volume (1.123.0)
+from ansible.module_utils.site_ontap import Failed, NoRedirect, Unreachable, error_text, explain, kind_of, ssl_context   # noqa: F401 - shared with site_ontap_volume (1.123.0)
+
+from ansible.module_utils.site_ontap_snapshots import snaplock_field
 
 
 def underscore_keys(v):
@@ -87,7 +92,8 @@ class Client(object):
     def __init__(self, address, user, password, context, timeout, opener=None, retries=1):
         self.address, self.timeout, self.retries = address, timeout, retries
         self.auth = "Basic " + base64.b64encode(("%s:%s" % (user, password)).encode("utf-8")).decode("ascii")
-        self.opener = opener or build_opener(HTTPSHandler(context=context))
+        self.opener = opener or build_opener(HTTPSHandler(context=context), NoRedirect())
+        self.response_date = None
 
     def get(self, url):
         """(status, body). Raises Unreachable when the cluster does not answer at all."""
@@ -99,10 +105,13 @@ class Client(object):
         while True:
             try:
                 r = self.opener.open(req, timeout=self.timeout)
+                self.response_date = getattr(r, "headers", {}).get("Date")
                 return r.getcode(), r.read().decode("utf-8", "replace")
+            except Failed as exc:  # NoRedirect refused the response before the opener sent a second request.
+                raise Unreachable(str(exc))
             except HTTPError as e:
                 return e.code, e.read().decode("utf-8", "replace")
-            except (URLError, ssl.SSLError, OSError) as e:
+            except (URLError, ssl.SSLError, OSError, HTTPException) as e:
                 kind = kind_of(e)
                 if kind == "timeout" and tries < self.retries:
                     tries += 1
@@ -117,6 +126,8 @@ def attempts(q):
     fields = list(q.get("fields") or [])
     query = dict(q.get("query") or {})
     out = [(fields, query)]
+    if q["key"].startswith("snapshot_"):
+        return out
     if q.get("field_sets"):
         # Each explicit projection identifies exactly which protection fields the cluster accepted.
         return out + [(list(f), query) for f in q["field_sets"]]
@@ -135,6 +146,8 @@ def run_query(client, q):
     was refused (HTTP 400) and a later one answered - some columns may be empty."""
     cap = int(q.get("max", 10000))
     page = min(cap, 1000) if cap > 0 else 1000
+    if q["key"] == "snapshot_cluster":
+        page = None  # /api/cluster is a singleton
     out = {"records": [], "error": "", "reduced": "", "truncated": False, "at": time.time()}
     ways = attempts(q)
     n = 0
@@ -169,12 +182,27 @@ def run_query(client, q):
         except ValueError:
             out["error"] = "not JSON: " + (body or "")[:200]
             break
-        if q["key"] == "snapshots":
+        snapshot_collection = q["key"] == "snapshots" or (q["key"].startswith("snapshot_") and q["key"] != "snapshot_cluster")
+        if snapshot_collection:
             if not isinstance(data, dict) or not isinstance(data.get("records"), list):
                 out["error"] = "ONTAP did not return a snapshot collection"
                 break
             if data.get("errors") or data.get("error"):
                 out["error"] = "ONTAP returned a partial snapshot collection: " + str(data.get("errors") or data["error"])[:300]
+            links = data.get("_links", {})
+            if not isinstance(links, dict) or ("next" in links and not (
+                    isinstance(links["next"], dict) and isinstance(links["next"].get("href"), str) and links["next"]["href"])):
+                out["error"] = "ONTAP returned an incomplete snapshot page link"
+                break
+            if data.get("num_records", len(data["records"])) != len(data["records"]):
+                out["error"] = "ONTAP returned an incomplete snapshot page"
+                break
+        if q["key"] == "snapshots" and "clock" not in out:
+            try:
+                clock = parsedate_to_datetime(client.response_date)
+                out["clock"] = clock.isoformat() if clock.tzinfo else None
+            except (TypeError, AttributeError, ValueError, IndexError, OverflowError):
+                out["clock"] = None
         if not isinstance(data, dict):
             break
         recs = data["records"] if "records" in data else [data]
@@ -208,6 +236,16 @@ def collect(client, queries):
     for q in queries:
         started = time.time()
         try:
+            if q["key"] == "snapshots":
+                cluster = res["data"].get("snapshot_cluster", {}).get("records") or [{}]
+                fields = list(q["fields"])
+                try:
+                    fields.append(snaplock_field(cluster[0]))
+                except ValueError:
+                    pass  # return view-only rows when the cluster version is unknown
+                basic = [f for f in fields if f not in ("snaplock", "snaplock_expiry_time", "expiry_time")]
+                q = dict(q, fields=fields, field_sets=[[f for f in fields if f != "size"], basic,
+                                                       [f for f in basic if f != "size"]])
             res["data"][q["key"]] = run_query(client, q)
             res["data"][q["key"]]["seconds"] = round(time.time() - started, 1)
             answered, slow = True, 0

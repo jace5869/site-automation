@@ -4,12 +4,16 @@ import json
 import os
 import re
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from http.client import HTTPException
+from urllib.parse import urlsplit
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.site_ontap import Client, Failed, Unreachable, ssl_context
-from ansible.module_utils.site_ontap_snapshots import age_days, age_floor, protected_reason
+from ansible.module_utils.site_ontap_snapshots import (
+    VAULT_QUERIES, age_eligible, age_floor, protected_reason, snaplock_field, timestamp, vault_index, vault_reason,
+)
 
 DOCUMENTATION = r'''
 module: site_ontap_snapshot_action
@@ -35,7 +39,7 @@ snapshot_result: {type: dict, description: Timestamped results and per-volume by
 '''
 
 UUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
-FIELDS = "name,uuid,create_time,owners,snapmirror_label,expiry_time,snaplock"
+FIELDS = "name,uuid,create_time,owners,snapmirror_label,expiry_time"
 READ_ERRORS = (Failed, Unreachable, HTTPException, ValueError, TypeError, KeyError, AttributeError)
 
 
@@ -49,6 +53,10 @@ def selection(raw, clusters, limit):
             raise ValueError("SA-SNAP-03: select snapshots from the refreshed list.")
         if not all(isinstance(s, str) and s for s in pick.values()) or pick["cluster"] not in clusters:
             raise ValueError("SA-SNAP-03: snapshot identity or management address is unknown.")
+        address = pick["cluster"]
+        url = urlsplit(address if "://" in address else "https://" + address)
+        if url.scheme != "https" or not url.hostname or url.username is not None or url.path.strip("/") or url.query or url.fragment:
+            raise ValueError("SA-SNAP-03: use an HTTPS cluster management address.")
         if not all(UUID.fullmatch(pick[key]) for key in ("volume_uuid", "uuid")):
             raise ValueError("SA-SNAP-03: invalid ONTAP UUID.")
         identity = (pick["cluster"], pick["volume_uuid"].lower(), pick["uuid"].lower())
@@ -67,22 +75,41 @@ def available(client, path):
         return None
 
 
-def delete_one(client, volume_path, pick, floor, check, now):
+def live_snapshot(client, path, fields, observations):
+    record, date = client.call("GET", path, {"fields": fields}, with_date=True)
+    try:
+        now = parsedate_to_datetime(date)
+        if now.tzinfo is None:
+            raise ValueError()
+        now = now.astimezone(timezone.utc)
+    except (ValueError, TypeError, IndexError, OverflowError):
+        raise Failed("ONTAP clock could not be read")
+    observations.append(now)
+    return record, now
+
+
+def delete_one(client, volume_path, pick, floor, check, fields, observations):
+    # A previous DELETE may have waited for a job. Refresh protection for this pick.
+    protection = vault_index(*(client.records(api, keys) for api, keys in VAULT_QUERIES.values()))
+    volume = client.call("GET", volume_path, {"fields": "type,name,svm.name,uuid"})
+    if str(volume.get("uuid")).lower() != pick["volume_uuid"].lower():
+        raise Failed("ONTAP did not confirm the selected volume")
     path = volume_path + "/snapshots/" + pick["uuid"]
     try:
-        rec = client.call("GET", path, {"fields": FIELDS})
+        rec, now = live_snapshot(client, path, fields, observations)
     except Failed as exc:
         if exc.code == 404:
             return "skipped", "Snapshot not found"
         raise
     if rec.get("name") != pick["name"] or str(rec.get("uuid", "")).lower() != pick["uuid"].lower():
         return "skipped", "Snapshot name or UUID changed"
-    reason = protected_reason(rec, now)
-    days = age_days(rec.get("create_time"), now)
+    reason = vault_reason(protection, volume, rec) or protected_reason(rec, now)
     if reason:
         return "skipped", reason
-    if days is None or days < floor:
-        return "skipped", "Creation time unknown" if days is None else "Younger than %d days" % floor
+    if not timestamp(rec.get("create_time")):
+        return "skipped", "Creation time unknown"
+    if not age_eligible(rec["create_time"], floor, now):
+        return "skipped", "Younger than %d days plus one hour" % floor
     if check:
         return "planned", ""
     answer = client.call("DELETE", path)
@@ -92,10 +119,10 @@ def delete_one(client, volume_path, pick, floor, check, now):
     return ("failed", reason) if reason else ("deleted", "")
 
 
-def estimate(client, volume_path, picks):
+def estimate(client, volume_path, picks, observations):
     names = [pick["name"] for pick in picks]
     for pick in picks:
-        record = client.call("GET", volume_path + "/snapshots/" + pick["uuid"], {"fields": "name,uuid"})
+        record, _ = live_snapshot(client, volume_path + "/snapshots/" + pick["uuid"], "name,uuid", observations)
         if record.get("name") != pick["name"] or str(record.get("uuid", "")).lower() != pick["uuid"].lower():
             raise Failed("Snapshot name or UUID changed; refresh the inventory")
     expression = "|".join(names)
@@ -119,14 +146,36 @@ def estimate(client, volume_path, picks):
         raise Failed("exact total needs ONTAP 9.10.1")
     if type(value) is not int or value < 0:
         raise Failed("ONTAP returned an invalid reclaim estimate")
+    records = data.get("records")
+    wanted = {pick["uuid"].lower() for pick in picks}
+    if not isinstance(records, list) or len(records) != len(wanted) or {
+            str(rec.get("uuid", "")).lower() for rec in records if isinstance(rec, dict)} != wanted:
+        raise Failed("ONTAP returned different snapshots for the estimate. Refresh the selection.")
     return value
 
 
-def run(action, picks, clients, floor, check=False, now=None):
-    rows, volumes, errors = [], [], []
+def oldest_first(client, path, group, rows):
+    if len(group) == 1:
+        return group
+    dated = []
+    for pick in group:
+        try:
+            rec = client.call("GET", path + "/snapshots/" + pick["uuid"], {"fields": "create_time"})
+            created = timestamp(rec.get("create_time"))
+            if not created:
+                raise Failed("Creation time unknown")
+            dated.append((created, pick))
+        except READ_ERRORS as exc:
+            rows.append(dict(pick, status="skipped", reason=str(exc)))
+    return [pick for _, pick in sorted(dated, key=lambda item: item[0])]
+
+
+def run(action, picks, clients, floor, check=False):
+    rows, volumes, errors, observations = [], [], [], []
     groups = defaultdict(list)
     for pick in picks:
         groups[(pick["cluster"], pick["volume_uuid"].lower())].append(pick)
+    snapshot_fields = {}
     for (cluster, vol), group in groups.items():
         client = clients[cluster]
         path = "/api/storage/volumes/" + vol
@@ -134,25 +183,29 @@ def run(action, picks, clients, floor, check=False, now=None):
         volumes.append(volume)
         if action == "estimate":
             try:
-                volume["reclaimable_bytes"] = estimate(client, path, group)
+                volume["reclaimable_bytes"] = estimate(client, path, group, observations)
             except READ_ERRORS as exc:
                 errors.append("SA-SNAP-04: %s/%s: %s" % (cluster, vol, exc))
             continue
+        try:
+            if cluster not in snapshot_fields:
+                version = client.call("GET", "/api/cluster", {"fields": "version"})
+                snapshot_fields[cluster] = FIELDS + "," + snaplock_field(version)
+        except READ_ERRORS as exc:
+            rows.extend(dict(pick, status="failed", reason=str(exc)) for pick in group)
+            continue
         before = None if check else available(client, path)
-        for pick in group:
+        for pick in oldest_first(client, path, group, rows):
             try:
-                status, reason = delete_one(client, path, pick, age_floor(floor), check, now or datetime.now(timezone.utc))
+                status, reason = delete_one(client, path, pick, age_floor(floor), check, snapshot_fields[cluster], observations)
             except READ_ERRORS as exc:
                 status, reason = "failed", "SA-SNAP-03: " + str(exc)
             rows.append(dict(pick, status=status, reason=reason))
         after = None if check else available(client, path)
         volume.update(before_bytes=before, after_bytes=after,
                       freed_bytes=max(0, after - before) if after is not None and before is not None else None)
-    stats = {"action": action, "time": (now or datetime.now(timezone.utc)).isoformat(), "rows": rows,
+    stats = {"action": action, "time": observations[-1].isoformat() if observations else None, "rows": rows,
              "volumes": volumes, "error": "; ".join(errors), "reclaimable_bytes": None, "freed_bytes": None}
-    if action == "delete":
-        stats["counts"] = {status: sum(r["status"] == status for r in rows)
-                           for status in ("deleted", "skipped", "failed", "planned")}
     if action == "delete":
         stats["counts"] = dict.fromkeys(("deleted", "skipped", "failed", "planned"), 0)
         for row in rows:

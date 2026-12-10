@@ -283,7 +283,7 @@ def ontap_expand_list_doc(r):
     ents = r.get("entries") or []
     on_ds = [i for i, f in enumerate(found) if f and f.get("datastore")]
     bad_survey = list(r.get("problems") or []) + [s.get("error") for s in r.get("surveys") or [] if not s.get("ok")]
-    status = "critical" if not read or bad_survey else ("warning" if len(read) < len(cl) or r.get("vc_error") else "ok")
+    status = "critical" if not read or bad_survey else ("warning" if len(read) < len(cl) or r.get("vc_error") or r.get("snapshot_problems") else "ok")
     summary = [{"label": "Clusters read", "value": "%d of %d" % (len(read), len(cl)), "status": "ok" if len(read) == len(cl) else "critical",
                 "note": ", ".join(c.get("name") or c.get("address") for c in read)},
                {"label": "Choices", "value": len(r.get("choices") or []), "status": "info", "note": "the survey's Volume list"},
@@ -294,6 +294,7 @@ def ontap_expand_list_doc(r):
                {"label": "Excluded", "value": len(r.get("excluded") or []), "status": "info", "note": "each with its reason"}]
     sections = []
     probs = ["%s: %s" % (c.get("address"), c.get("error")) for c in cl if c.get("error")] + ["Survey NOT updated: %s" % x for x in bad_survey]
+    probs.extend("Snapshot surveys: %s" % problem for problem in r.get("snapshot_problems") or [])
     if r.get("vc_error"):
         probs.append("vCenter: %s - the datastore names are left out of the list" % r["vc_error"])
     if probs:

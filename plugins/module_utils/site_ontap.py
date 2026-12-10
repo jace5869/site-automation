@@ -152,7 +152,9 @@ class Client(object):
         self.auth = "Basic " + base64.b64encode(("%s:%s" % (user, password)).encode("utf-8")).decode("ascii")
         self.opener = opener or build_opener(HTTPSHandler(context=context), NoRedirect())
 
-    def call(self, method, path, query=None, body=None):
+    def call(self, method, path, query=None, body=None, with_date=False):
+        if not path.startswith("/api/"):
+            raise Failed("ONTAP returned an invalid API path")
         url = (self.address if "://" in self.address else "https://" + self.address).rstrip("/") + path
         if query:
             url += "?" + urlencode(query, safe="*,.:=")
@@ -181,16 +183,11 @@ class Client(object):
                 if method == "DELETE" and code == 202 and not (
                         isinstance(result, dict) and isinstance(result.get("job"), dict) and result["job"].get("uuid")):
                     raise Failed("ONTAP accepted the deletion but did not return a job UUID to verify")
-                return result
+                if not isinstance(result, dict):
+                    raise Failed("ONTAP returned an unexpected JSON response")
+                return (result, r.headers.get("Date")) if with_date else result
             except ValueError:
                 raise Failed("not JSON: " + (text or "")[:200])
-            if not isinstance(answer, dict):
-                raise Failed("ONTAP returned an unexpected JSON response")
-            if method == "DELETE" and code == 202:
-                job = answer.get("job")
-                if not isinstance(job, dict) or not job.get("uuid"):
-                    raise Failed("ONTAP accepted the deletion without a job UUID; refresh to check the outcome")
-            return answer
 
     def records(self, path, fields, **query):
         out, q, pages = [], dict(query, fields=fields, max_records="1000"), 0
@@ -199,15 +196,24 @@ class Client(object):
             if data.get("errors") or data.get("error"):    # a partial answer (some nodes did not answer): never taken as the whole list
                 e = (data.get("errors") or [data.get("error")])[0] or {}
                 raise Failed("ONTAP answered %s only in part: %s" % (path, e.get("message") or e))
-            out.extend(data.get("records") or [])
+            batch = data.get("records")
+            if not isinstance(batch, list) or not all(isinstance(rec, dict) for rec in batch):
+                raise Failed("ONTAP returned an incomplete record list for " + path)
+            if data.get("num_records", len(batch)) != len(batch):
+                raise Failed("ONTAP returned an incomplete record list for " + path)
+            out.extend(batch)
             nxt = ((data.get("_links") or {}).get("next") or {}).get("href")
+            if "next" in (data.get("_links") or {}) and not nxt:
+                raise Failed("ONTAP returned an invalid next link for " + path)
             pages += 1
             if not nxt:                             # an empty page with a next link is followed too (a timed collection)
                 return out
             if pages >= 1000:
                 raise Failed("%s has more than 1000 pages: not read whole" % path)
             p, _, qs = nxt.partition("?")
-            data = self.call("GET", p, dict(parse_qsl(qs, keep_blank_values=True)))
+            if p and p != path:
+                raise Failed("ONTAP returned a next link outside " + path)
+            data = self.call("GET", path, dict(parse_qsl(qs, keep_blank_values=True)))
 
     def wait(self, answer, seconds):
         """A change answered 202 with a job: wait for it -> '' (done) or why not"""

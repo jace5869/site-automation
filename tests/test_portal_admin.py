@@ -69,7 +69,7 @@ class Controller:
         elif path == "workflow_job_templates/":
             ids = [] if "approval_role" in url else [2]
             ids = [i for i in ids if i not in self.gone]
-        elif path == "workflow_job_template_nodes/":
+        elif path in ("workflow_job_template_nodes/", "workflow_job_templates/2/workflow_nodes/"):
             nodes = self.nodes if self.nodes is not None else [{"workflow_job_template": 2, "summary_fields": {
                 "unified_job_template": {"unified_job_type": "workflow_approval"}}}]
             results = nodes + self.odd_nodes
