@@ -60,7 +60,8 @@ def ontap_snapshot_inventory(collected, clusters, min_days=30, max_picks=50):
                 continue
             if key in seen:
                 continue
-            if record.get("errors") or record.get("error") or not isinstance(record.get("owners"), list):
+            # ONTAP leaves out a field with no value: no "owners" = no owners (the field was asked for: checked above)
+            if record.get("errors") or record.get("error") or not isinstance(record.get("owners", []), list):
                 error = error or "Incomplete protection details for snapshot " + record["name"]
             seen.add(key)
             try:

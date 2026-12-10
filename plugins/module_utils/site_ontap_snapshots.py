@@ -62,8 +62,9 @@ def vault_index(relationships, policies):
             name = ""
         destinations.add((svm.casefold(), name.casefold()))
     for rec in policies:
-        if rec.get("errors") or rec.get("error") or not rec.get("type"):
-            raise ValueError("SnapMirror policy type not read")
+        if rec.get("errors") or rec.get("error"):
+            raise ValueError("SnapMirror policy not read")
+        # a policy without "type" (ONTAP leaves out empty fields): its retention labels still protect - fail safe
         for rule in rec.get("retention") or []:
             # field 1.164.0: one odd rule must not stop the whole read. Fail safe per rule: a label whose count is not
             # a clear 0 is kept (its snapshots are protected); a rule without a label cannot match a labelled snapshot.
@@ -104,7 +105,9 @@ def protected_reason(record, now):
     name = str(record.get("name") or "").lower()
     if name.startswith(("snapmirror.", "vserverdr.")):
         return "SnapMirror or SVM disaster recovery snapshot"
-    owners = record.get("owners")
+    # ONTAP leaves out a field with no value: no "owners" in an answer that asked for it = no owners (field 1.164.0).
+    # Every caller asks for owners (the refresh checks ONTAP accepted the field; the delete's GET names it).
+    owners = record.get("owners", [])
     if not isinstance(owners, list):
         return "Snapshot owners not read"
     if owners:

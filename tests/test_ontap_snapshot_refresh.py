@@ -129,6 +129,17 @@ class RefreshTest(unittest.TestCase):
                 self.assertEqual(inv["part"]["reads"][0]["error"], "")
                 self.assertEqual(inv["rows"][0]["protected_reason"] == "vault/mirror destination", protected)
 
+    def test_missing_owners_field_reads_as_no_owners(self):
+        # field 1.164.0: "SA-SNAP-01: Incomplete protection details for snapshot monthly..." - ONTAP omits empty owners
+        record = snap(1, snapmirror_label="other")
+        del record["owners"]
+        _, inv = inventory([record])
+        self.assertEqual(inv["part"]["reads"][0]["error"], "")
+        self.assertEqual(inv["rows"][0]["protected_reason"], "")
+        _, bad = inventory([snap(1, owners="busy")])
+        self.assertIn("Incomplete protection details", bad["part"]["reads"][0]["error"])
+        self.assertNotEqual(bad["rows"][0]["protected_reason"], "")
+
     def test_partial_vault_policy_read_fails_closed(self):
         client = SnapshotCluster([snap(1)])
         client.metadata["/api/snapmirror/policies"]["errors"] = [{"message": "node down"}]

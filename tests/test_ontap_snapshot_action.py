@@ -98,6 +98,18 @@ class Snapshots(unittest.TestCase):
                 job.main()
         self.assertEqual(captured["clusters"], ["cluster2"])
 
+    def test_missing_owners_field_means_no_owners_but_a_bad_value_never_deletes(self):
+        # field 1.164.0: ONTAP leaves "owners" out when a snapshot has none
+        self.api.docs[IDENT]["create_time"] = (NOW - datetime.timedelta(days=60)).isoformat()
+        del self.api.docs[IDENT]["owners"]
+        self.assertEqual(self.run_job(check=True)["rows"][0]["status"], "planned")
+        for bad in ("busy", {"x": 1}, None):
+            with self.subTest(bad=bad):
+                self.api.docs[IDENT]["owners"] = bad
+                self.assertEqual(self.run_job(check=True)["rows"][0]["status"], "skipped")
+        self.api.docs[IDENT]["owners"] = ["snapmirror_dependent"]
+        self.assertEqual(self.run_job(check=True)["rows"][0]["status"], "skipped")
+
     def test_floor(self):
         for floor, days, expected in ((10, 29, "skipped"), (10, 30, "skipped"), (10, 31, "planned"),
                                       (45, 45, "skipped"), (45, 46, "planned")):
