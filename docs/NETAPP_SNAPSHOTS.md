@@ -17,6 +17,8 @@ Across distinct volumes the plan sums the recorded sizes. For multiple picks on 
 
 Choose **Delete selected** and confirm the selection. The portal checks every pick against its latest saved inventory. The portal sends a SHA-256 digest of the confirmed picks. The playbook checks it before contacting ONTAP. For a direct AAP survey run, leave the portal confirmation field blank. Only an identified manual launcher other than the configured portal account may omit the digest. The job deletes oldest first across all selected volumes and clusters. It reads each UUID again and checks the name, creation time, owners and retention against the live response’s HTTP Date. An unreadable date prevents deletion. **Check** in AAP previews the plan. A complete refresh updates the eligible choices on each installed snapshot template. A partial snapshot read leaves the refresh job successful with a warning and preserves the previous survey choices. On ONTAP 9.14, wall time can pass a SnapLock expiry before the ComplianceClock does. The copy may appear eligible during that interval, but ONTAP refuses the DELETE. Each completed job reports the result per snapshot and the change in available space per volume. Confirmed deletions show **deleted - job N** until the next refresh.
 
+Known limit: an AAP administrator who edits the delete template while a portal request is launching (survey off, other saved picks with their digest) could make that one job run the saved picks instead; the portal cancels a job whose picks differ, and every pick is still checked live on ONTAP (30 days or older, not protected) before any delete.
+
 ## Troubleshooting
 
 | Code | What to check |

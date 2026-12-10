@@ -78,6 +78,26 @@ class Snapshots(unittest.TestCase):
     def run_job(self, picks=None, floor=30, check=False, action="delete"):
         return job.run(action, picks or [PICK], {"cluster1": self.api}, floor, check)
 
+    def test_cluster_names_are_trimmed_like_the_refresh(self):
+        # gate 3: ontap_clusters [" cluster2"] - the refresh offers picks for "cluster2"; delete/estimate must accept them
+        from unittest.mock import patch
+        captured = {}
+        class M(object):
+            check_mode = True
+            def __init__(self, **kw):
+                self.params = dict(action="estimate", picks=[], clusters=[" cluster2 ", ""], min_age_days=30, max_picks=50,
+                                   validate_certs=True, ca_path="", timeout=30, tls_legacy=False)
+            def warn(self, msg): pass
+            def fail_json(self, **kw): raise SystemExit(kw)
+            def exit_json(self, **kw): raise SystemExit(kw)
+        def selection(picks, clusters, cap):
+            captured["clusters"] = clusters
+            raise ValueError("stop")
+        with patch.object(job, "AnsibleModule", M), patch.object(job, "selection", selection):
+            with self.assertRaises(SystemExit):
+                job.main()
+        self.assertEqual(captured["clusters"], ["cluster2"])
+
     def test_floor(self):
         for floor, days, expected in ((10, 29, "skipped"), (10, 30, "skipped"), (10, 31, "planned"),
                                       (45, 45, "skipped"), (45, 46, "planned")):

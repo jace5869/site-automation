@@ -235,7 +235,9 @@ def main():
     if p["min_age_days"] < 30:
         m.warn("netapp_snapshot_min_age_days below 30 is treated as 30 days")
     try:
-        picks = selection(p["picks"], p["clusters"], p["max_picks"])
+        # gate 3: the same trimmed names the refresh offered picks for (" cluster2" in ontap_clusters)
+        clusters = [c.strip() for c in p["clusters"] if c and c.strip()]
+        picks = selection(p["picks"], clusters, p["max_picks"])
         user, password = os.environ.get("ONTAP_USERNAME"), os.environ.get("ONTAP_PASSWORD")
         if not user or not password:
             raise ValueError("SA-SNAP-03: attach the NetApp ONTAP credential")
