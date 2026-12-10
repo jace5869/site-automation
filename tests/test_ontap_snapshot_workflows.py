@@ -46,7 +46,8 @@ class ClusterInventory(unittest.TestCase):
                 task = yaml.safe_load((TASKS / filename).read_text())[0]["site_ontap_snapshot_action"]
                 self.assertEqual(jinja.from_string(task["clusters"]).render(query=query), ["cluster1"])
             clusters = jinja.from_string(refresh[0]["site_ontap_volume"]["clusters"])
-            self.assertEqual(clusters.render(variables, query=query), ["cluster1"])
+            # the read-only volume refresh reads ontap_clusters as before 1.164.0 (gate 2: the group must not narrow it)
+            self.assertEqual(clusters.render(variables, query=query), ["cluster2"])
 
             empty = InventoryManager(loader=loader, sources=[], parse=False)
             manager = VariableManager(loader=loader, inventory=empty)
