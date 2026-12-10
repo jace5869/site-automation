@@ -97,7 +97,8 @@
 
 - name: NetApp | keep the volume survey result
   ansible.builtin.set_fact:
-    _ol_expand_survey: "{{ _vm_survey_set | default({}) }}"
+    # suite 1.164.0: not written (a cluster not read: the include was skipped) must stay "not written" - never an empty "ok"
+    _ol_expand_survey: "{{ _vm_survey_set if _vm_survey_set is defined else {'skipped': true} }}"
 
 - name: NetApp | write the snapshot choices into the surveys
   ansible.builtin.include_role:
