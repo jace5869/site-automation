@@ -438,6 +438,8 @@ net_perf_targets: [{name: Gateway, host: GATEWAY-ADDRESS}, {name: DC01, host: DC
 # vmware_host_maint_cluster: cluster1
 # vmware_host_maint_reason: Planned maintenance
 """),
+    "ontap_snapshot_delete.yml": ("NetApp - delete snapshots", "NetApp ONTAP (write)", "", ""),
+    "ontap_snapshot_estimate.yml": ("NetApp - snapshot reclaim estimate", "NetApp ONTAP (read)", "", ""),
     "ontap_volume_expand.yml": ("NetApp - expand a volume",
                                 "NetApp ONTAP (a role that may modify volumes and LUNs) (optional: VMware vCenter, ServiceNow API)", "", """\
 ## One volume per run, picked from the survey's list ("NetApp - refresh volume list" writes it); no approval

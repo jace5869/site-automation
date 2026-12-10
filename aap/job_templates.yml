@@ -3345,12 +3345,10 @@ job_templates:
     area: NetApp
     skip_areas: [VMware, NetApp]
     description:
-      does: Writes the NetApp volumes that may be grown (one per LUN, with their VMware datastore) as the expand job's survey
-        list; run on a schedule.
+      does: Refreshes the expandable volume list and the snapshot inventory for the portal and AAP surveys.
       targets: ONTAP clusters via REST API, GET only (NetApp ONTAP credential); vCenter read only, optional; AAP's API (AAP
         credential). AAP side, no Limit.
-      produces: The Volume list in the survey of ontap_expand_templates, the excluded volumes with their reason; a report
-        on the website; artifact.
+      produces: Volume and snapshot survey choices, the live database inventory when configured, a volume report and an artifact.
       supports: Run constraint=Reads only (no hosts); writes AAP (that template's survey) and the report website when set;
         Check = dry run
   - name: SolarWinds - unmanage / re-manage hosts
@@ -3558,6 +3556,58 @@ job_templates:
       targets: Named hosts and hosts of an optional vCenter cluster.
       produces: Audit line, per-host report and ops_action job artifact.
       supports: Run constraint=Dry run by default. Writes host maintenance state through vCenter.
+  - name: NetApp - delete snapshots
+    playbook: playbooks/ontap_snapshot_delete.yml
+    credentials: [ontap_write]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/ontap_snapshot_delete.yml
+    area: NetApp
+    skip_areas: [VMware, NetApp]
+    ask_job_type: true
+    allow_simultaneous: false
+    portal_actions: [netapp_snapshot_delete]
+    survey:
+      - question_name: Which snapshots?
+        variable: netapp_snapshot_picks
+        type: multiselect
+        choices:
+          - (run NetApp - refresh volume list first)
+        required: true
+    description:
+      does: Rechecks the creation time and protection of each selected snapshot, deletes eligible snapshots and waits for
+        ONTAP.
+      targets: Configured ONTAP clusters via REST from the AAP controller. No Limit.
+      produces: Per-snapshot results and the measured change in available volume space.
+      supports: Run constraint=Changes ONTAP by deleting eligible snapshots at least 30 days old. Check previews every pick.
+  - name: NetApp - snapshot reclaim estimate
+    playbook: playbooks/ontap_snapshot_estimate.yml
+    credentials: [ontap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/ontap_snapshot_estimate.yml
+    area: NetApp
+    skip_areas: [VMware, NetApp]
+    ask_job_type: true
+    portal_actions: [netapp_snapshot_estimate]
+    survey:
+      - question_name: Which snapshots?
+        variable: netapp_snapshot_picks
+        type: multiselect
+        choices:
+          - (run NetApp - refresh volume list first)
+        required: true
+    description:
+      does: Reads the blocks reclaimable by the selected snapshots together on each volume.
+      targets: Configured ONTAP clusters via REST from the AAP controller. No Limit.
+      produces: A timestamped combined byte count or the reason the estimate could not be read.
+      supports: Run constraint=Reads only. Exact estimates require ONTAP 9.10.1 or later and advanced read privilege.
   - name: NetApp - expand a volume
     playbook: playbooks/ontap_volume_expand.yml
     credentials: [ontap_write]

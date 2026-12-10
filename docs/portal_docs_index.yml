@@ -105,6 +105,13 @@
     "area": "NetApp"
   },
   {
+    "slug": "netapp-snapshots",
+    "file": "NETAPP_SNAPSHOTS.md",
+    "title": "NetApp snapshots",
+    "lead": "Review snapshot retention, plan storage recovery and check deletion results.",
+    "area": "NetApp"
+  },
+  {
     "slug": "containers",
     "file": "CONTAINERS.md",
     "title": "Containers",

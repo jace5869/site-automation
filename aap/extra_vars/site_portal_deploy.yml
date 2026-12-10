@@ -930,6 +930,22 @@ portal_public_url: https://stigman.example.mil/portal/
 ## more, e.g. [my_report.yml] (a report of your own that keeps site_findings)
 # finding_ref_report_playbooks_extra: []
 
+# ---- ontap_report --------------------------------------------------------------------------------
+## The clusters' management addresses (names or IPs), e.g. [cluster1.yoursite.mil,
+## cluster2.yoursite.mil]. The credential's account must exist on each of them.
+# ontap_clusters: []
+
+## Check the clusters' HTTPS certificates. ONTAP's own certificate is often self-signed: then put
+## its CA in ontap_ca_path (a file in the project, e.g. "{{ playbook_dir }}/files/ca/ontap-ca.pem"),
+## or set false.
+# ontap_validate_certs: true
+
+## Snapshot retention in days. Values below the mandatory 30-day floor are treated as 30.
+# netapp_snapshot_min_age_days: 30
+
+## Maximum snapshots selected per job. Set between 1 and 50.
+# netapp_snapshot_max_picks: 50
+
 # ---- netmap_report -------------------------------------------------------------------------------
 ## SolarWinds' address, e.g. orion.yoursite.mil (https:// and the SWIS port 17774 are added; an
 ## Orion older than 2023.1: https://orion.yoursite.mil:17778). The credential's SolarWinds URL, when
@@ -1014,16 +1030,6 @@ portal_public_url: https://stigman.example.mil/portal/
 
 ## nodes read at most (more: the first ones, said in the report)
 # netmap_max_nodes: 5000
-
-# ---- ontap_report --------------------------------------------------------------------------------
-## The clusters' management addresses (names or IPs), e.g. [cluster1.yoursite.mil,
-## cluster2.yoursite.mil]. The credential's account must exist on each of them.
-# ontap_clusters: []
-
-## Check the clusters' HTTPS certificates. ONTAP's own certificate is often self-signed: then put
-## its CA in ontap_ca_path (a file in the project, e.g. "{{ playbook_dir }}/files/ca/ontap-ca.pem"),
-## or set false.
-# ontap_validate_certs: true
 
 # ---- vmware_vm -----------------------------------------------------------------------------------
 ## Check vCenter's certificate. false only if the execution environment does not trust your CA yet.

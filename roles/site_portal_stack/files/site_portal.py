@@ -62,6 +62,7 @@ import portal_grants  # noqa: E402
 import site_aap  # noqa: E402  AAP's API (the same client as the jobs' modules)
 import ad_replication  # noqa: E402
 import netmap_history  # noqa: E402
+import snapshot_inventory  # noqa: E402  the snapshot inventory and AAP survey guard
 import netapp_live  # noqa: E402  the NetApp page's reader (the refresh volume list job's runs in the report database)
 import site_time  # noqa: E402  the reports' times in report_time_zone (the same as the report pages)
 import site_festive  # noqa: E402  1.115.0: the Christmas theme (the same decor and files as the report website's)
@@ -800,6 +801,8 @@ class Config(object):
         # the NetApp page (/portal/netapp): NetApp - refresh volume list's runs from the report database; its tab only once there is one
         self.netapp = flag(g("PORTAL_NETAPP", "1"))
         self.netapp_old_minutes = max(15, min(10080, int(g("PORTAL_NETAPP_OLD_MINUTES", "60"))))
+        self.snapshot_floor = max(30, int(g("PORTAL_SNAPSHOT_MIN_AGE_DAYS", "30")))
+        self.snapshot_cap = min(50, max(1, int(g("PORTAL_SNAPSHOT_MAX_PICKS", "50"))))
         self.netapp_tab = False                  # set by NetappLive when the database has a run (the bar's tab)
         # 1.130.0: the ops-center wall (/portal/wall): its tab's name (outage_ops_center), the enclave it serves, its thresholds
         # (PORTAL_WALL_OPTS: wall_model.DEFAULTS' keys) and the live collector's logins - the site's existing "VMware vCenter" and
@@ -1360,7 +1363,7 @@ class Aap(object):
         code, info = self.call("GET", "%s/%d/launch/" % (kind, tid))
         if code != 200:
             return "its launch settings could not be read: %s" % site_aap.error_text(info)
-        want = sorted(list(a["vars"]) + ["portal_requested_by"])
+        want = (["netapp_snapshot_picks"] if snapshot_inventory.action_id(a) else sorted(list(a["vars"]) + ["portal_requested_by"]))
         if not info.get("ask_variables_on_launch"):
             if not info.get("survey_enabled"):
                 return "it does not take extra variables: tick Prompt on launch for Variables (or a survey with %s)" % ", ".join(want)
@@ -3970,8 +3973,35 @@ class Portal(object):
         expand = (lambda items: self.aap.expand(items, inv, os_)) if inv or self.cfg.inventory else None
         return rules.check_values(a, sent, known if inv or self.cfg.inventory else None, expand)
 
+    def snapshot_inventory(self):
+        if not self.cfg.report_db:
+            doc = snapshot_inventory.build(None, {}, [], self.cfg.snapshot_floor, self.cfg.snapshot_cap)
+            doc["message"] = "SA-SNAP-01: Attach the report database reader to Site portal - deploy."
+            return doc
+        return snapshot_inventory.Inventory(AdDb(self.cfg).connect).read(self.cfg.snapshot_floor, self.cfg.snapshot_cap)
+
+    def snapshot_selection(self, sent):
+        if not self.cfg.operations:
+            return {}, "Operations is disabled."
+        try:
+            doc = self.snapshot_inventory()
+        except Exception as exc:
+            _safe_add(self.log, {"event": "snapshot_inventory_error", "why": str(exc)[:300]})
+            return {}, "SA-SNAP-01: The latest snapshot inventory could not be read."
+        try:
+            return snapshot_inventory.validate(doc, sent), ""
+        except (ValueError, RecursionError) as exc:
+            return {}, "SA-SNAP-02: " + str(exc)
+
     def launch(self, cn, ip, name, sent, sig=None, job_type=None, expand=None, confirmation=None):
         """-> (HTTP code, answer). sig: the fingerprint of the template the form was drawn from (a found template): a different one is not started."""
+        # Refuse stale or crafted picks before discovery, inventory resolution or any AAP request.
+        snapshot_values = None
+        if name in snapshot_inventory.ACTIONS or snapshot_inventory.action_id(self.actions.get(name) or {}):
+            snapshot_values, problem = self.snapshot_selection(sent)
+            if problem:
+                self.log.add({"event": "refused", "user": cn, "ip": ip, "action": name, "why": problem})
+                return 403, {"error": problem}
         self.refresh()
         a = self.actions.get(name)
         if not a:
@@ -4022,7 +4052,14 @@ class Portal(object):
         if why:
             self.log.add({"event": "refused", "user": cn, "ip": ip, "action": name, "why": why})
             return 503, {"error": "Not started: %s." % why}
-        values, problems = self.check(name, sent, a)
+        if snapshot_inventory.action_id(a):
+            values, problem = (snapshot_values, "") if snapshot_values is not None else self.snapshot_selection(sent)
+            if problem:
+                self.log.add({"event": "refused", "user": cn, "ip": ip, "action": name, "why": problem})
+                return 403, {"error": problem}
+            problems = {}
+        else:
+            values, problems = self.check(name, sent, a)
         if problems:
             self.log.add({"event": "refused", "user": cn, "ip": ip, "action": name, "why": "values", "problems": problems})
             return 400, {"error": "Not started: " + "; ".join(("%s %s" % (a["vars"][k]["label"], v)) if k in a["vars"] else v
@@ -4107,6 +4144,9 @@ class Portal(object):
             if code == 200 and isinstance(data, dict) and str(data.get("playbook") or "").endswith("linux_pcp_enable.yml"):
                 self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Linux - PCP enable runs in AAP only"})
                 return 403, {"error": PCP_REFUSAL}      # 1.163.0 gate: also renamed, by its playbook
+            live_snapshot = snapshot_inventory.action_id(data) if code == 200 and isinstance(data, dict) else ""
+            if code == 200 and snapshot_inventory.action_id(action) != live_snapshot:
+                return 403, {"error": "SA-SNAP-02: Select snapshots on the NetApp snapshots page."}
             want = {str((action.get("aap") or {}).get("name") or "")} | ({entry[0]["template"]} if entry[0] else set())
             if live is None or any(w != live for w in want if w):
                 self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "the template's name in AAP is not the action's or its grant's"})
@@ -4114,6 +4154,11 @@ class Portal(object):
         if not template_allowed(self.cfg, cn, action, "run", key, entry):
             self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "cannot run this template"})
             return 403, {"error": run_refusal(self.cfg, cn)}
+        # Other launch paths (including a site-defined helper) also pass through this guard.
+        if snapshot_inventory.action_id(action):
+            _, problem = self.snapshot_selection(body.get("extra_vars"))
+            if problem:
+                return 403, {"error": problem}
         if entry[0].get("confirm_again") or (saved.get(key) or {}).get("confirm_again"):
             # (a saved "ask once more" holds also while its grant does not apply just now)
             return self.confirm_launch(cn, [key, action.get("sig"), body], confirmation, action["title"])
@@ -4221,6 +4266,8 @@ class Portal(object):
                 body["extra_vars"]["portal_requested_by"] = cn
         else:
             body = {"extra_vars": dict(values, portal_requested_by=cn)}
+        if snapshot_inventory.action_id(a):
+            body = {"extra_vars": values}
         if a["limit_from"]:
             lim = values[a["limit_from"]]
             if a["vars"][a["limit_from"]]["kind"] == "hosts":      # the hosts counted once, here - never a group name, never a second expansion
@@ -5534,7 +5581,7 @@ def _ops_nav(cfg, page):
     has_nmap = bool(getattr(cfg, "netmap", False) and not getattr(cfg, "netmap_why", ""))
     network_cue = "" if getattr(cfg, "wall_network_views", False) else NETWORK_COMING_LATER
     show_nmap_disabled = bool(network_cue and (getattr(cfg, "netmap", False) or show_smap or getattr(cfg, "wall", False)))
-    cur_any = page in ("containers", "ops", "ad", "sitemap", "netmap", "snapmirror")
+    cur_any = page in ("containers", "ops", "ad", "sitemap", "netmap", "snapmirror", "snapshots")
     items = []
     default_href = ""
     if show_vinetapp:
@@ -5544,6 +5591,8 @@ def _ops_nav(cfg, page):
         if snapmirror_page is not None:        # 1.157.0: the SnapMirror relationships page (same sources, read-only)
             items.append('<a href="%sops/snapmirror" role="menuitem" data-ops-view="snapmirror"%s>SnapMirror</a>'
                          % (cfg.path, ' aria-current="page"' if page == "snapmirror" else ""))
+        items.append('<a href="%sops/snapshots" role="menuitem" data-ops-view="snapshots"%s>NetApp snapshots</a>'
+                     % (cfg.path, ' aria-current="page"' if page == "snapshots" else ""))
     items.append('<a href="%scontainers" role="menuitem"%s>Containers</a>'
                  % (cfg.path, ' aria-current="page"' if page == "containers" else ""))
     if show_ad:
@@ -5973,6 +6022,9 @@ def action_page(cfg, portal, cn, name, query, embed=False):
     a = portal.actions.get(name)
     if a is None:                                   # taken off just now (a refresh of the cards)
         return message_page(cfg, "Not here", "There is no action %s here." % name, cn)
+    if snapshot_inventory.action_id(a):
+        link = '<a class="btn" href="%sops/snapshots">Choose snapshots</a>' % esc(cfg.path)
+        return link if embed else shell(cfg, a["title"], link, cn, page="actions")
     jt_html, jt_ok = job_type_html(a, query)
     xq = query.get(NETAPP_EXPAND)
     xq = (xq[-1] if isinstance(xq, list) and xq else xq) or ""
@@ -8306,7 +8358,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
 
 # ---- Shared live collector assets (ANCC wall views retired in 1.153.0; collectors stay for VI & NetApp, Site map, AD) -----
 WALL_STATIC = ("wall-land.js", "wall-share.js", "wall-cards.js")
-OPS_STATIC = ("containers.css", "containers.js", "ops-common.css", "vi-netapp.js", "vi-netapp.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css")   # 1.157.0: + ops-kit + SnapMirror page
+OPS_STATIC = ("containers.css", "containers.js", "ops-common.css", "vi-netapp.js", "vi-netapp.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css", "snapshots.js", "snapshots.css")   # 1.157.0: + ops-kit + SnapMirror page
 FLEET_STATIC = ()
 HEALTH_STATIC = ()
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
@@ -8949,6 +9001,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                 return cfg.admin_allowed(cn)
             if not cfg.template_member(cn):
                 return False
+            if path in ("/ops/snapshots", "/api/ops/snapshots"):
+                return any(k in portal.actions and template_allowed(cfg, cn, portal.actions[k])
+                           for k in snapshot_inventory.ACTIONS)
             m = re.match(r"^/(?:api/)?actions/([A-Za-z0-9_]{1,64})(?:/details)?$", path)
             if m:
                 a = portal.actions.get(m.group(1))
@@ -9144,7 +9199,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     article, headings = library.read(slug)
                 except OSError:
                     return self._send(503, "Document unavailable. Run Site portal - deploy.", "text/plain")
-                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.163.1")
+                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.164.0")
                 return self._send(200, shell(cfg, entry["title"], body, cn, token=portal.token(cn), page="docs",
                                              head=docs_view.page_head(cfg.path)), "text/html; charset=utf-8")
             if path == "/admin":
@@ -9400,6 +9455,28 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                 doc["allowed"] = [name for name in ("podman_action", "act_triage")
                                   if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]
                 doc["templates"] = {name: portal.actions[name]["aap"]["name"] for name in doc["allowed"]}
+                return self._send(200, doc, cache="no-store")
+            if path in ("/ops/snapshots", "/api/ops/snapshots"):
+                if not cfg.operations:
+                    return self._send(404, {"error": "Operations is disabled."})
+                if path == "/ops/snapshots":
+                    import snapshots_page
+                    return self._send(200, shell(cfg, "NetApp snapshots", snapshots_page.page_body(cfg.path, statics), cn,
+                                                 token=portal.token(cn), page="snapshots", head=snapshots_page.page_head(cfg.path, statics)),
+                                      "text/html; charset=utf-8")
+                try:
+                    doc = portal.snapshot_inventory()
+                except Exception as exc:
+                    _safe_add(portal.log, {"event": "snapshot_inventory_error", "why": str(exc)[:300]})
+                    return self._send(503, {"error": "SA-SNAP-01: Check the report database reader and refresh job."})
+                portal.refresh_soon()
+                doc["zone"] = cfg.tz_name if cfg.tz else "UTC"
+                doc["allowed"] = [k for k in snapshot_inventory.ACTIONS if k in portal.actions and template_allowed(cfg, cn, portal.actions[k])]
+                delete = "netapp_snapshot_delete"
+                if doc["rows"] and delete in portal.actions:
+                    tid, _ = portal.state(delete)
+                    if tid:
+                        snapshot_inventory.mark_deletions(doc, portal.aap, tid)
                 return self._send(200, doc, cache="no-store")
             if path in ("/ops/snapmirror", "/api/ops/snapmirror", "/api/ops/snapmirror/days",
                         "/api/ops/snapmirror/runs", "/api/ops/snapmirror/run"):

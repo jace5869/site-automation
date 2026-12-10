@@ -69,7 +69,7 @@ from ansible.module_utils import site_ontap_live as L
 
 SCHEMA_VERSION = 1
 COMPONENT = "ontap_live"
-TABLES = ("ontap_live_run", "ontap_live_volume", "ontap_live_aggr", "ontap_live_point", "ontap_live_part")
+TABLES = ("ontap_live_run", "ontap_live_volume", "ontap_live_aggr", "ontap_live_point", "ontap_live_part", "ontap_live_snapshot")
 CREATE = (
     "CREATE TABLE IF NOT EXISTS ontap_live_run (run_id BIGINT NOT NULL AUTO_INCREMENT, read_at DATETIME NOT NULL, "
     "job BIGINT NOT NULL DEFAULT 0, template_id BIGINT NOT NULL DEFAULT 0, clusters TEXT NULL, not_read TEXT NULL, "
@@ -92,7 +92,14 @@ CREATE = (
     "at_s BIGINT NOT NULL, read_at DATETIME NOT NULL, size_b BIGINT NOT NULL DEFAULT 0, used_b BIGINT NOT NULL DEFAULT 0, "
     "PRIMARY KEY (address, kind, obj, at_s), KEY ontap_live_point_at (at_s)) " + db.TABLE_OPTS,
     "CREATE TABLE IF NOT EXISTS ontap_live_part (run_id BIGINT NOT NULL, part VARCHAR(16) NOT NULL, body MEDIUMTEXT NOT NULL, "
-    "PRIMARY KEY (run_id, part)) " + db.TABLE_OPTS)
+    "PRIMARY KEY (run_id, part)) " + db.TABLE_OPTS,
+    "CREATE TABLE IF NOT EXISTS ontap_live_snapshot (run_id BIGINT NOT NULL, cluster VARCHAR(255) NOT NULL, "
+    "svm VARCHAR(255) NOT NULL, volume VARCHAR(255) NOT NULL, volume_uuid CHAR(36) NOT NULL, name VARCHAR(255) NOT NULL, "
+    "uuid CHAR(36) NOT NULL, created DATETIME(6) NULL, size_bytes BIGINT UNSIGNED NULL, owners JSON NOT NULL, "
+    "label VARCHAR(255) NOT NULL, protected_reason TEXT NOT NULL, "
+    "PRIMARY KEY (run_id, cluster, volume_uuid, uuid)) " + db.TABLE_OPTS)
+INSERT_SNAPSHOT = ("INSERT INTO ontap_live_snapshot (run_id, cluster, svm, volume, volume_uuid, name, uuid, created, size_bytes, owners, label, protected_reason) "
+                   "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)")
 INSERT_RUN = ("INSERT INTO ontap_live_run (read_at, job, template_id, clusters, not_read, expand_template, expand_question, opts, volumes, offered) "
               "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)")
 INSERT_VOL = ("INSERT INTO ontap_live_volume (run_id, row_key, address, cluster, svm, volume, lun, luns, size_b, used_b, aggr, aggr_free_b, "
@@ -110,7 +117,7 @@ SUMS = ("SELECT kind, address, obj, COUNT(*), MIN(at_s), MAX(at_s), SUM(x), SUM(
         "(SELECT kind, address, obj, at_s, (at_s - %s) * 1.0E0 / 86400 AS x, used_b * 1.0E0 / 1073741824 AS y FROM ontap_live_point "
         "WHERE at_s >= %s AND at_s <= %s) pts GROUP BY kind, address, obj")
 CHUNK = 500
-PARTS = ("snapmirror", "nodes", "disks", "ems", "clusters", "perf")
+PARTS = ("snapshots", "snapmirror", "nodes", "disks", "ems", "clusters", "perf")
 
 
 def pretty(sql):
@@ -326,6 +333,15 @@ def write(conn, now, job, template_id, run, expand_template="", expand_question=
         pts.append((a["address"].lower()[:191], "aggr", str(a["name"])[:255], at, now, int(a.get("size") or 0), int(a.get("used") or 0)))
     for i in range(0, len(pts), CHUNK):
         cur.executemany(INSERT_POINT, pts[i:i + CHUNK])
+    snapshots = r.get("snapshots") or []
+    for i in range(0, len(snapshots), CHUNK):
+        batch = []
+        for snap in snapshots[i:i + CHUNK]:
+            # The filter normalized creation times to UTC. Store UTC without a timezone suffix in MySQL.
+            created = datetime.datetime.fromisoformat(snap["created"]).replace(tzinfo=None) if snap.get("created") else None
+            batch.append((rid, snap["cluster"], snap["svm"], snap["volume"], snap["volume_uuid"], snap["name"], snap["uuid"],
+                          created, snap["size_bytes"], json.dumps(snap["owners"]), snap["label"], snap["protected_reason"]))
+        cur.executemany(INSERT_SNAPSHOT, batch)
     parts = []
     for name in PARTS:
         p = (r.get("parts") or {}).get(name)
@@ -415,7 +431,7 @@ def prune(conn, now, rid, keep_days, keep_hours, snapmirror_days=14):
             batch = old[i:i + CHUNK]
             ids = [row[0] for row in batch]
             marks = ", ".join(["%s"] * len(ids))
-            for table in ("ontap_live_volume", "ontap_live_aggr"):
+            for table in ("ontap_live_volume", "ontap_live_aggr", "ontap_live_snapshot"):
                 cur.execute("DELETE FROM %s WHERE run_id IN (%s)" % (table, marks), ids)
             cur.execute("DELETE FROM ontap_live_part WHERE part NOT IN ('snapmirror', 'sm_summary') AND run_id IN (%s)" % marks, ids)
             expired = [run_id for run_id, keep in batch if not keep]

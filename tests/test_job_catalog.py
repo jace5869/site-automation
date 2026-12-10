@@ -128,7 +128,16 @@ class Catalog(unittest.TestCase):
         self.assertFalse(by["Network device certificate renewal"]["ask_limit"])
         self.assertTrue(by["AAP - move templates to another inventory"].get("ask_job_type"))   # "Check first"
         self.assertEqual([e["name"] for e in self.catalog() if e.get("portal_actions")],
-                         ["Disk - space request", "Site portal - open ticket", "Podman - container action"])
+                         ["Disk - space request", "Site portal - open ticket", "Podman - container action",
+                          "NetApp - delete snapshots", "NetApp - snapshot reclaim estimate"])
+        for template, action, credential in (("NetApp - delete snapshots", "delete", "ontap_write"),
+                                             ("NetApp - snapshot reclaim estimate", "estimate", "ontap")):
+            entry = by[template]
+            self.assertEqual(entry["credentials"], [credential])
+            self.assertEqual(entry["portal_actions"], ["netapp_snapshot_" + action])
+            self.assertFalse(entry["ask_variables"])
+            survey = entry["survey"][0]
+            self.assertEqual((survey["variable"], survey["type"]), ("netapp_snapshot_picks", "multiselect"))
 
     def test_areas_and_portal(self):
         by = dict((e["name"], e) for e in self.catalog())

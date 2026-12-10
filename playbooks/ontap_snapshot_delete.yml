@@ -1,0 +1,10 @@
+---
+- name: NetApp - delete snapshots
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: NetApp - delete snapshots
+      ansible.builtin.include_role:
+        name: ontap_report
+        tasks_from: snapshot_delete.yml

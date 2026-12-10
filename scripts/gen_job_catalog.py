@@ -109,6 +109,8 @@ LAUNCH_DOCS = {
     "VMware - ESXi certificate install over SSH - approved": {"ask_limit": False},
     # docs/NETAPP.md, Expand a volume: Check = the plan only; one run at a time (Codex 1.128.0: two could both grow into one
     # aggregate's room - Concurrent jobs off, and the run asks AAP too)
+    "NetApp - delete snapshots": {"ask_job_type": True, "allow_simultaneous": False},
+    "NetApp - snapshot reclaim estimate": {"ask_job_type": True},
     "NetApp - expand a volume": {"ask_job_type": True, "allow_simultaneous": False},
     # 1.132.0: docs/LINUX_SW_INVENTORY.md - nightly with a Limit; one run at a time (two would write the same files and runs)
     "Linux - software inventory": {"ask_limit": True, "ask_job_type": True, "allow_simultaneous": False},
@@ -319,12 +321,19 @@ SURVEYS["ServiceNow clone - snapshot DEV"] = [
      "variable": "snclone_snapshot_kind", "type": "multiplechoice", "choices": ["pre", "post"], "default": "pre",
      "required": True},
     dict(_SNCLONE_RUN_ID_SURVEY[0])]
+# Setup adds the question once. The volume refresh owns its choices on subsequent runs.
+for snapshot_template in ("NetApp - delete snapshots", "NetApp - snapshot reclaim estimate"):
+    SURVEYS[snapshot_template] = [
+        {"question_name": "Which snapshots?", "variable": "netapp_snapshot_picks", "type": "multiselect",
+         "choices": ["(run NetApp - refresh volume list first)"], "required": True}]
+
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')
 CREDS = {"Podman - fleet inventory": ["machine", "report_db"], "Podman - container action": ["machine"],
          "STIG Manager - update": ["stigman_api_writer"],
          # 1.123.0: the expand changes volumes - its own credential kind, never the reports' read-only one by mistake
-         "NetApp - expand a volume": ["ontap_write"]}
+         "NetApp - expand a volume": ["ontap_write"], "NetApp - delete snapshots": ["ontap_write"],
+         "NetApp - snapshot reclaim estimate": ["ontap"]}
 
 
 def doc_rows():

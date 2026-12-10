@@ -71,6 +71,7 @@ DOCS = [  # (file, chapter title)
     ("docs/MARIADB.md", "The MariaDB and MySQL check, step by step"),
     ("docs/ACTIVE_DIRECTORY.md", "Active Directory health report and account lockout"),
     ("docs/HORIZON.md", "Horizon 8 (VDI): reports, broken desktops, user help, image push"),
+    ("docs/NETAPP_SNAPSHOTS.md", "NetApp snapshots"),
 ]
 CRED_TYPES = ["servicenow_api.yml", "servicenow_node_stats_login.yml", "mariadb_monitor.yml", "keystore_password.yml",
               "stigman_api.yml", "act_model_key.yml", "act_genai_beta_key.yml",

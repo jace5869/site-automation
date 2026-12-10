@@ -806,10 +806,20 @@ templates:
     produces: "The trends report emailed with an Excel workbook of the points, and on the report website with a trend line per row, when set."
     supports: "Run constraint=Reads only (no hosts); writes the report database (with its credential, ontap_capacity_db), report email and website when set"
   "NetApp - refresh volume list":
-    does: "Writes the NetApp volumes that may be grown (one per LUN, with their VMware datastore) as the expand job's survey list; run on a schedule."
+    does: "Refreshes the expandable volume list and the snapshot inventory for the portal and AAP surveys."
     targets: "ONTAP clusters via REST API, GET only (NetApp ONTAP credential); vCenter read only, optional; AAP's API (AAP credential). AAP side, no Limit."
-    produces: "The Volume list in the survey of ontap_expand_templates, the excluded volumes with their reason; a report on the website; artifact."
+    produces: "Volume and snapshot survey choices, the live database inventory when configured, a volume report and an artifact."
     supports: "Run constraint=Reads only (no hosts); writes AAP (that template's survey) and the report website when set; Check = dry run"
+  "NetApp - delete snapshots":
+    does: "Rechecks the creation time and protection of each selected snapshot, deletes eligible snapshots and waits for ONTAP."
+    targets: "Configured ONTAP clusters via REST from the AAP controller. No Limit."
+    produces: "Per-snapshot results and the measured change in available volume space."
+    supports: "Run constraint=Changes ONTAP by deleting eligible snapshots at least 30 days old. Check previews every pick."
+  "NetApp - snapshot reclaim estimate":
+    does: "Reads the blocks reclaimable by the selected snapshots together on each volume."
+    targets: "Configured ONTAP clusters via REST from the AAP controller. No Limit."
+    produces: "A timestamped combined byte count or the reason the estimate could not be read."
+    supports: "Run constraint=Reads only. Exact estimates require ONTAP 9.10.1 or later and advanced read privilege."
   "NetApp - expand a volume":
     does: "Grows the NetApp LUN or NFS volume picked (10 %, 1-512 GB, or typed), its volume only as needed, and the VMware datastore on it; no approval."
     targets: "One ONTAP volume via REST API (NetApp ONTAP credential with write); vCenter via its API (optional); ServiceNow (optional). No Limit."

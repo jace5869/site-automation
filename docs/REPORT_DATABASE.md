@@ -1372,14 +1372,14 @@ aggregates, and the health parts.
 
 | | |
 |---|---|
-| What a run writes | one row in `ontap_live_run` (when, the job, its template, the clusters and what could not be read, the expand template and its question, the page's settings), a row per LUN and per volume in `ontap_live_volume` (sizes, how full and from which source - `datastore`, `LUN` or `volume` - thick or thin, the datastore, whether the expand job offers it and its survey choice, or why not; the growth, the days until full and the status, worked out by the writer), a row per aggregate in `ontap_live_aggr` (with the days until `ontap_expand_aggr_max_pct`, kept but not shown on the page; its status from its used % only), a point per LUN, volume and aggregate in `ontap_live_point` (a history of its own per measurement source and UUID: vCenter lost or a LUN made again starts a new one), and one JSON document per health part in `ontap_live_part` (`snapmirror`, `nodes`, `disks`, `ems`, `clusters`, `perf`) |
+| What a run writes | one row in `ontap_live_run` (when, the job, its template, the clusters and what could not be read, the expand template and its question, the page's settings), a row per LUN and per volume in `ontap_live_volume` (sizes, how full and from which source - `datastore`, `LUN` or `volume` - thick or thin, the datastore, whether the expand job offers it and its survey choice, or why not; the growth, the days until full and the status, worked out by the writer), a row per aggregate in `ontap_live_aggr` (with the days until `ontap_expand_aggr_max_pct`, kept but not shown on the page; its status from its used % only), a point per LUN, volume and aggregate in `ontap_live_point` (a history of its own per measurement source and UUID: vCenter lost or a LUN made again starts a new one), a row per snapshot in `ontap_live_snapshot` (identity, creation, size, owners and protection), and one JSON document per part in `ontap_live_part` (`snapshots`, `snapmirror`, `nodes`, `disks`, `ems`, `clusters`, `perf`) |
 | Schema version | 1 (`schema_version` component `ontap_live`) |
 | How much | 500 LUNs and volumes every 15 minutes: about 48,000 points a day; full runs are kept for 48 hours, SnapMirror parts and growth points for 14 days by default |
 | When the database is down | one warning in the job output; the survey is written as before, the job stays green. The portal shows the run before |
 | A dry run (Check) | logs in and looks at the tables, writes nothing |
 | Who reads it | the portal, as `report_reader` (SELECT only) |
 | Turning it off | `ontap_live_db: false`, or take the credential off the template |
-| Removing it | `DROP TABLE ontap_live_part, ontap_live_point, ontap_live_aggr, ontap_live_volume, ontap_live_run;` and `DELETE FROM schema_version WHERE component = 'ontap_live';` |
+| Removing it | `DROP TABLE ontap_live_snapshot, ontap_live_part, ontap_live_point, ontap_live_aggr, ontap_live_volume, ontap_live_run;` and `DELETE FROM schema_version WHERE component = 'ontap_live';` |
 
 **By hand.** If the writer may not create tables, set `ontap_live_db_create: false` and make them once as root, in
 `site_reports`. The writer then needs SELECT, INSERT, UPDATE and DELETE.
@@ -1396,7 +1396,7 @@ ALTER TABLE ontap_live_volume ADD COLUMN pt_obj CHAR(40) NOT NULL DEFAULT '';
 
 With `ontap_live_db_create: false` on a pre-1.157.0 database whose `used_b` / `full_used_b` columns are still `NOT NULL`, run: `ALTER TABLE ontap_live_volume MODIFY COLUMN used_b BIGINT NULL; ALTER TABLE ontap_live_volume MODIFY COLUMN full_used_b BIGINT NULL; ALTER TABLE ontap_live_aggr MODIFY COLUMN used_b BIGINT NULL;`
 
-Or drop the five tables and the `schema_version` row (*Removing it* above): the next run makes them again.
+Or drop the NetApp live tables and the `schema_version` row (*Removing it* above): the next run makes them again.
 
 <!-- the statements: site_ontap_live_db.ddl(), word for word (tests/test_netapp_live.py checks it) -->
 ```sql
@@ -1496,6 +1496,24 @@ CREATE TABLE IF NOT EXISTS ontap_live_part (
   part VARCHAR(16) NOT NULL,
   body MEDIUMTEXT NOT NULL,
   PRIMARY KEY (run_id, part)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+```
+
+```sql
+CREATE TABLE IF NOT EXISTS ontap_live_snapshot (
+  run_id BIGINT NOT NULL,
+  cluster VARCHAR(255) NOT NULL,
+  svm VARCHAR(255) NOT NULL,
+  volume VARCHAR(255) NOT NULL,
+  volume_uuid CHAR(36) NOT NULL,
+  name VARCHAR(255) NOT NULL,
+  uuid CHAR(36) NOT NULL,
+  created DATETIME(6) NULL,
+  size_bytes BIGINT UNSIGNED NULL,
+  owners JSON NOT NULL,
+  label VARCHAR(255) NOT NULL,
+  protected_reason TEXT NOT NULL,
+  PRIMARY KEY (run_id, cluster, volume_uuid, uuid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```
 

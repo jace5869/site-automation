@@ -26,7 +26,7 @@ description:
 options:
   clusters: {description: Cluster management addresses (names or IPs)., type: list, elements: str, required: true}
   queries:
-    description: "Queries: key (name of the result), path (/api/...), fields (list), query (dict of filters), max (most records to read), fallback_fields and fallback_query (the last try, for older ONTAP)."
+    description: "Queries: key (name of the result), path (/api/...), fields (list), query (dict of filters), max (most records to read, 0 for all pages), fallback_fields and fallback_query (the last try, for older ONTAP), or explicit field_sets for older projections."
     type: list
     elements: dict
     required: true
@@ -57,7 +57,7 @@ import time
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.six.moves.urllib.error import HTTPError, URLError
-from ansible.module_utils.six.moves.urllib.parse import urlencode
+from ansible.module_utils.six.moves.urllib.parse import urlencode, urljoin, urlsplit
 from ansible.module_utils.six.moves.urllib.request import Request, build_opener, HTTPSHandler
 from ansible.module_utils.site_ontap import Unreachable, error_text, explain, kind_of, ssl_context   # noqa: F401 - shared with site_ontap_volume (1.123.0)
 
@@ -117,6 +117,9 @@ def attempts(q):
     fields = list(q.get("fields") or [])
     query = dict(q.get("query") or {})
     out = [(fields, query)]
+    if q.get("field_sets"):
+        # Each explicit projection identifies exactly which protection fields the cluster accepted.
+        return out + [(list(f), query) for f in q["field_sets"]]
     if fields:
         out.append((fields, dict(query, ignore_unknown_fields="true")))
         last = dict(q["fallback_query"]) if q.get("fallback_query") is not None else query
@@ -130,14 +133,26 @@ def attempts(q):
 def run_query(client, q):
     """One query (pages followed) -> {records, error, reduced, truncated, at}. reduced: the first way
     was refused (HTTP 400) and a later one answered - some columns may be empty."""
-    cap = int(q.get("max") or 10000)
-    page = min(cap, 1000)
+    cap = int(q.get("max", 10000))
+    page = min(cap, 1000) if cap > 0 else 1000
     out = {"records": [], "error": "", "reduced": "", "truncated": False, "at": time.time()}
     ways = attempts(q)
     n = 0
     url = build_url(client.address, q["path"], ways[0][0], ways[0][1], page)
+    origin = urlsplit(url)
+    visited = set()
     while url:
-        code, body = client.get(url)
+        if url in visited:
+            out["error"] = "ONTAP repeated a page link"
+            break
+        visited.add(url)
+        try:
+            code, body = client.get(url)
+        except Unreachable as e:
+            if not out["records"]:
+                raise
+            out["error"] = explain(str(e), e.kind, client.address, getattr(client, "timeout", "?"))
+            break
         if code == 400 and not out["records"] and n + 1 < len(ways):
             out["reduced"] = out["reduced"] or error_text(code, body)
             n += 1
@@ -154,6 +169,12 @@ def run_query(client, q):
         except ValueError:
             out["error"] = "not JSON: " + (body or "")[:200]
             break
+        if q["key"] == "snapshots":
+            if not isinstance(data, dict) or not isinstance(data.get("records"), list):
+                out["error"] = "ONTAP did not return a snapshot collection"
+                break
+            if data.get("errors") or data.get("error"):
+                out["error"] = "ONTAP returned a partial snapshot collection: " + str(data.get("errors") or data["error"])[:300]
         if not isinstance(data, dict):
             break
         recs = data["records"] if "records" in data else [data]
@@ -161,11 +182,18 @@ def run_query(client, q):
             recs = underscore_keys(recs)
         out["records"].extend(recs)
         nxt = ((data.get("_links") or {}).get("next") or {}).get("href")
-        if len(out["records"]) >= cap:
+        if cap > 0 and len(out["records"]) >= cap:
             out["truncated"] = bool(nxt) or len(out["records"]) > cap
             out["records"] = out["records"][:cap]
             break
-        url = nxt if recs else None          # ONTAP may send a next link with nothing after it
+        url = urljoin(url, nxt) if nxt else None
+        if url:
+            target = urlsplit(url)
+            if (target.scheme, target.netloc.lower()) != (origin.scheme, origin.netloc.lower()) or not target.path.startswith("/api/"):
+                out["error"] = "ONTAP returned a page link outside this cluster's API"
+                break
+    if q.get("field_sets"):
+        out["fields"] = ways[n][0]
     if out["reduced"] and not out["error"]:
         out["reduced"] = "reduced detail - ONTAP refused a field (%s)" % out["reduced"]
     elif out["error"]:

@@ -16,6 +16,32 @@
   register: _ol_list
   check_mode: false                     # it only reads
 
+- name: NetApp | warn about the snapshot retention floor
+  ansible.builtin.debug:
+    msg: "WARNING: netapp_snapshot_min_age_days below 30 is treated as 30 days."
+  when: (netapp_snapshot_min_age_days | int) < 30
+
+- name: NetApp | snapshot inventory for the surveys and portal (GET only)
+  site_ontap_collect:
+    clusters: "{{ _ol_list.clusters | map(attribute='address') | list }}"
+    queries: "{{ _ontap_snapshot_queries }}"
+    validate_certs: "{{ ontap_validate_certs | bool }}"
+    ca_path: "{{ ontap_ca_path | default(omit, true) }}"
+    timeout: "{{ ontap_timeout | int }}"
+    tls_legacy: "{{ ontap_tls_legacy | bool }}"
+  register: _ol_snapshot_read
+  check_mode: false
+  failed_when: false
+
+- name: NetApp | snapshot rows and eligible survey choices
+  ansible.builtin.set_fact:
+    _ol_snapshots: "{{ _ol_snapshot_read | ontap_snapshot_inventory(_ol_list.clusters, netapp_snapshot_min_age_days, netapp_snapshot_max_picks) }}"
+
+- name: NetApp | snapshot read warnings
+  ansible.builtin.debug:
+    msg: "{{ _ol_snapshots.part.errors }}"
+  when: _ol_snapshots.part.errors | length > 0
+
 - name: NetApp | the datastores on them (vCenter, read only)
   ansible.builtin.include_role:
     name: vmware_vm
@@ -91,11 +117,35 @@
     - ontap_live_db | bool
     - lookup('ansible.builtin.env', 'REPORT_DB_HOST') | trim | length > 0
 
+- name: NetApp | keep the volume survey result
+  ansible.builtin.set_fact:
+    _ol_expand_survey: "{{ _vm_survey_set | default({}) }}"
+
+- name: NetApp | write the snapshot choices into the surveys
+  ansible.builtin.include_role:
+    name: vmware_vm
+    tasks_from: aap_survey.yml
+  vars:
+    _vm_survey_targets: >-
+      {%- set out = [] -%}
+      {%- for template in ['NetApp - delete snapshots', 'NetApp - snapshot reclaim estimate'] -%}
+      {%- set _ = out.append({'template': template, 'kind': 'job', 'question': 'netapp_snapshot_picks',
+          'multiselect': true, 'add_question': 'Which snapshots?', 'choices': _ol_snapshots.choices,
+          'note': 'Eligible snapshots from the refresh at ' ~ _ol_when,
+          'empty_choice': '(no eligible snapshots in the last read)'}) -%}
+      {%- endfor -%}
+      {{ out }}
+
 - name: NetApp | every cluster was read and every survey written
   ansible.builtin.assert:
     that:
       - _ol_list.clusters | selectattr('error') | list | length == 0
+      - _ol_expand_survey.problems | default([]) | length == 0
+      - _ol_expand_survey.results | default([]) | rejectattr('ok') | list | length == 0
       - _vm_survey_set.problems | default([]) | length == 0
       - _vm_survey_set.results | default([]) | rejectattr('ok') | list | length == 0
-    fail_msg: "{{ _ol_doc.title }} - {{ (_ol_doc.sections | selectattr('title', 'equalto', 'Problems') | first | default({'lines': []})).lines | join('; ') }}"
+    fail_msg: >-
+      {{ _ol_doc.title }} - {{ (_ol_doc.sections | selectattr('title', 'equalto', 'Problems') | first | default({'lines': []})).lines | join('; ') }}
+      {{ _vm_survey_set.problems | default([]) | join('; ') }}
+      {{ _vm_survey_set.results | default([]) | rejectattr('ok') | map(attribute='error') | join('; ') }}
     quiet: true

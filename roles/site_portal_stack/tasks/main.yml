@@ -21,6 +21,11 @@
   ansible.builtin.meta: end_host
   when: (portal_check_only | bool) or (_portal_hard_stop | default(false) | bool)
 
+- name: Preflight | warn about the snapshot retention floor
+  ansible.builtin.debug:
+    msg: "WARNING: netapp_snapshot_min_age_days below 30 is treated as 30 days."
+  when: (netapp_snapshot_min_age_days | default(30) | int) < 30
+
 - name: Preflight | check renamed access lists
   ansible.builtin.assert:
     that: item.old not in vars or lookup('ansible.builtin.vars', item.new) == lookup('ansible.builtin.vars', item.old)
@@ -803,6 +808,10 @@
     - {src: containers_page.py, dest: containers_page.py}
     - {src: static/containers.js, dest: static/containers.js}
     - {src: static/containers.css, dest: static/containers.css}
+    - {src: snapshot_inventory.py, dest: snapshot_inventory.py}
+    - {src: snapshots_page.py, dest: snapshots_page.py}
+    - {src: static/snapshots.js, dest: static/snapshots.js}
+    - {src: static/snapshots.css, dest: static/snapshots.css}
     - {src: snapmirror_page.py, dest: snapmirror_page.py}
     - {src: static/ops-kit.js, dest: static/ops-kit.js}
     - {src: static/ops-kit.css, dest: static/ops-kit.css}
@@ -1459,6 +1468,8 @@
         page: "{{ netmap_page_size | default(1000) | int }}"
       # the NetApp page (its runs from the report database; the tab only once there is one)
       PORTAL_NETAPP: "{{ '1' if portal_netapp | bool else '0' }}"
+      PORTAL_SNAPSHOT_MIN_AGE_DAYS: "{{ [30, netapp_snapshot_min_age_days | default(30) | int] | max | string }}"
+      PORTAL_SNAPSHOT_MAX_PICKS: "{{ netapp_snapshot_max_picks | default(50) | int | string }}"
       PORTAL_NETAPP_OLD_MINUTES: "{{ portal_netapp_old_minutes | string }}"
       # 1.85.0: the live Network map (its login: the secret site-portal-swis)
       PORTAL_NETMAP: "{{ '1' if _portal_netmap | bool else '0' }}"

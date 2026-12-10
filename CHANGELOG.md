@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.164.0
+
+- **Operations > NetApp snapshots** lists snapshots oldest first, shows retention and ownership, and totals a selection by volume. **Exact total** measures a selection with shared blocks. Delete uses the template's normal Run permission and checks each snapshot again on ONTAP.
+- **To set up:** run **AAP - set up job templates**, **Site portal - deploy**, then **NetApp - refresh volume list** with the report database writer. The refresh populates the page and the AAP pick lists. See [NetApp snapshots](docs/NETAPP_SNAPSHOTS.md).
+
 ## 1.163.1 — 2026-12-10
 
 - **Linux - PCP enable** also installs `pcp-system-tools`: it holds `pmrep`, which the Performance charts read with. Before, hosts set up by the job showed no charts. The SA-PCP-01 help names the package and the "Cannot download" mirror cause.

@@ -108,7 +108,8 @@ def set_choices(spec, question, choices, multiselect=True, note="", empty_choice
                       % (question, kind or "?")), []
     out, seen = [], set()
     for c in choices or []:
-        c = " ".join(str(c).split())             # one line: a choice is one line of the list
+        # Snapshot selections contain compact JSON. Preserve whitespace inside the quoted name.
+        c = str(c).strip() if question == "netapp_snapshot_picks" else " ".join(str(c).split())
         if c and c not in seen:
             seen.add(c)
             out.append(c)

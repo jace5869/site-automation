@@ -1,0 +1,16 @@
+---
+- name: NetApp - snapshot reclaim estimate
+  site_ontap_snapshot_action:
+    action: estimate
+    picks: "{{ netapp_snapshot_picks | default([]) }}"
+    clusters: "{{ (ontap_clusters | replace(',', ' ')).split() if ontap_clusters is string else ontap_clusters }}"
+    min_age_days: "{{ netapp_snapshot_min_age_days }}"
+    max_picks: "{{ netapp_snapshot_max_picks }}"
+    validate_certs: "{{ ontap_validate_certs | bool }}"
+    ca_path: "{{ ontap_ca_path }}"
+    timeout: "{{ ontap_timeout | int }}"
+    tls_legacy: "{{ ontap_tls_legacy | bool }}"
+  register: _snapshot_action
+
+- name: NetApp | snapshot job result
+  ansible.builtin.include_tasks: snapshot_result.yml

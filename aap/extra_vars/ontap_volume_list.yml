@@ -165,6 +165,16 @@
 ## filter shows when it finds 2 sites or more.
 # ontap_live_site_pattern: ""
 
+## Snapshot retention in days. Values below the mandatory 30-day floor are treated as 30.
+# netapp_snapshot_min_age_days: 30
+
+## Maximum snapshots selected per job. Set between 1 and 50.
+# netapp_snapshot_max_picks: 50
+
+## NetApp - delete snapshots / snapshot reclaim estimate: the picked snapshots (the survey's pick
+## list, or the portal's request).
+# netapp_snapshot_picks: []
+
 # ---- vmware_vm -----------------------------------------------------------------------------------
 ## Check vCenter's certificate. false only if the execution environment does not trust your CA yet.
 # vmware_validate_certs: true

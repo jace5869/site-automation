@@ -1,0 +1,10 @@
+---
+- name: NetApp - snapshot reclaim estimate
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: NetApp - snapshot reclaim estimate
+      ansible.builtin.include_role:
+        name: ontap_report
+        tasks_from: snapshot_estimate.yml

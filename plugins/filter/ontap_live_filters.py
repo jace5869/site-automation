@@ -559,7 +559,11 @@ def ontap_live_payload(r):
             parts["perf"] = _perf(up, o, ds_of)
         for p in parts.values():
             p["errors"] = down + p["errors"]
-    return {"clusters": clusters, "volumes": vols, "aggrs": aggrs, "parts": parts, "not_read": not_read}
+    snapshots = r.get("snapshots") or {}
+    if "part" in snapshots:
+        parts["snapshots"] = snapshots["part"]
+    return {"clusters": clusters, "volumes": vols, "aggrs": aggrs, "snapshots": snapshots.get("rows", []),
+            "parts": parts, "not_read": not_read}
 
 
 class FilterModule(object):

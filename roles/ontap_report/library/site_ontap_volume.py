@@ -52,18 +52,12 @@ plan: {description: "plan, grow: site_ontap_expand.plan's answer + volume_uuid, 
 steps: {description: "grow: [{step, exactly, ok, result}] in order.", type: list, returned: always}
 '''
 
-import base64
-import json
 from http.client import HTTPException
 import os
-import ssl
 import time
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.six.moves.urllib.error import HTTPError, URLError
-from ansible.module_utils.six.moves.urllib.parse import parse_qsl, urlencode
-from ansible.module_utils.six.moves.urllib.request import HTTPRedirectHandler, Request, build_opener, HTTPSHandler
-from ansible.module_utils.site_ontap import Unreachable, error_text, explain, kind_of, ssl_context
+from ansible.module_utils.site_ontap import Client, Failed, Unreachable, explain, ssl_context
 from ansible.module_utils import site_ontap_expand as X
 
 VOL_FIELDS = ("uuid,name,svm.name,aggregates.name,state,type,style,is_svm_root,space.size,space.used,space.available,"
@@ -72,90 +66,6 @@ AGGR_FIELDS = "uuid,name,space.block_storage.size,space.block_storage.used"
 LIST_AGGR_FIELDS = AGGR_FIELDS + ",node.name"     # the list's aggregates also name their node (the portal's NetApp page)
 # space.used: the blocks written (drops only after UNMAP); space.guarantee.requested: space-reserved (thick) or thin
 LUN_FIELDS = "uuid,name,svm.name,location.volume.name,location.volume.uuid,space.size,space.used,space.guarantee.requested,serial_number"
-
-
-class Failed(Exception):
-    """ONTAP answered, but not with what was asked: said as it is"""
-
-
-class NoRedirect(HTTPRedirectHandler):
-    """A cluster that answers with a redirect is not followed: the account would go to another address."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise Failed("the cluster answered with a redirect (HTTP %s to %s): give its management address itself in ontap_clusters"
-                     % (code, str(newurl).split("?")[0][:120]))
-
-
-class Client(object):
-    """One cluster. GET for reading; PATCH only from grow()."""
-
-    def __init__(self, address, user, password, context, timeout, opener=None):
-        self.address, self.timeout = address, timeout
-        self.auth = "Basic " + base64.b64encode(("%s:%s" % (user, password)).encode("utf-8")).decode("ascii")
-        self.opener = opener or build_opener(HTTPSHandler(context=context), NoRedirect())
-
-    def call(self, method, path, query=None, body=None):
-        url = (self.address if "://" in self.address else "https://" + self.address).rstrip("/") + path
-        if query:
-            url += "?" + urlencode(query, safe="*|,.:=")
-        data = json.dumps(body).encode("utf-8") if body is not None else None
-        req = Request(url, data=data, headers={"Authorization": self.auth, "Accept": "application/json", "Content-Type": "application/json"})
-        req.get_method = lambda: method
-        tries = 0
-        while True:
-            try:
-                r = self.opener.open(req, timeout=self.timeout)
-                code, text = r.getcode(), r.read().decode("utf-8", "replace")
-            except HTTPError as e:
-                code, text = e.code, e.read().decode("utf-8", "replace")
-            except (URLError, ssl.SSLError, OSError, HTTPException) as e:
-                kind = kind_of(e)
-                if kind == "timeout" and method == "GET" and tries < 1:      # a change is never sent twice
-                    tries += 1
-                    continue
-                raise Unreachable(str(getattr(e, "reason", e)) or e.__class__.__name__, kind)
-            if code == 401:
-                raise Unreachable("the ONTAP account was refused (HTTP 401): check the NetApp ONTAP credential", "auth")
-            if code >= 300:
-                raise Failed(error_text(code, text) + (" - the account's ONTAP role may not allow this" if code == 403 else ""))
-            try:
-                return json.loads(text or "{}")
-            except ValueError:
-                raise Failed("not JSON: " + (text or "")[:200])
-
-    def records(self, path, fields, **query):
-        out, q, pages = [], dict(query, fields=fields, max_records="1000"), 0
-        data = self.call("GET", path, q)
-        while True:
-            if data.get("errors") or data.get("error"):    # a partial answer (some nodes did not answer): never taken as the whole list
-                e = (data.get("errors") or [data.get("error")])[0] or {}
-                raise Failed("ONTAP answered %s only in part: %s" % (path, e.get("message") or e))
-            out.extend(data.get("records") or [])
-            nxt = ((data.get("_links") or {}).get("next") or {}).get("href")
-            pages += 1
-            if not nxt:                             # an empty page with a next link is followed too (a timed collection)
-                return out
-            if pages >= 1000:
-                raise Failed("%s has more than 1000 pages: not read whole" % path)
-            p, _, qs = nxt.partition("?")
-            data = self.call("GET", p, dict(parse_qsl(qs, keep_blank_values=True)))
-
-    def wait(self, answer, seconds):
-        """A change answered 202 with a job: wait for it -> '' (done) or why not"""
-        job = (answer or {}).get("job") or {}
-        if not job.get("uuid"):
-            return ""
-        end = time.time() + seconds
-        while True:
-            j = self.call("GET", "/api/cluster/jobs/" + job["uuid"], {"fields": "state,message,code"})
-            st = j.get("state")
-            if st == "success":
-                return ""
-            if st in ("failure", "error"):
-                return "ONTAP's job failed: %s" % (j.get("message") or j.get("code") or st)
-            if time.time() > end:
-                return "ONTAP's job %s did not finish within %d s (it may still finish: read the volume again)" % (job["uuid"], seconds)
-            time.sleep(1)
 
 
 def gb_of(rec, *path):

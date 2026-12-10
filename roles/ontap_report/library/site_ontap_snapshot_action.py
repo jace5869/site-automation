@@ -1,0 +1,190 @@
+#!/usr/bin/python
+"""Estimate or delete the selected ONTAP snapshots on configured clusters."""
+import json
+import os
+import re
+from collections import defaultdict
+from datetime import datetime, timezone
+from http.client import HTTPException
+
+from ansible.module_utils.basic import AnsibleModule
+from ansible.module_utils.site_ontap import Client, Failed, Unreachable, ssl_context
+from ansible.module_utils.site_ontap_snapshots import age_days, age_floor, protected_reason
+
+DOCUMENTATION = r'''
+module: site_ontap_snapshot_action
+short_description: Recheck and delete ONTAP snapshots or read their combined reclaimable space
+description:
+  - Reads snapshots by UUID before deletion and waits for ONTAP jobs. Check mode reads and plans only.
+  - Estimate asks ONTAP once per selected volume for the combined reclaimable space.
+options:
+  action: {type: str, required: true, choices: [delete, estimate], description: Operation.}
+  picks: {type: list, elements: raw, required: true, description: Snapshot identity objects or JSON multiselect choices.}
+  clusters: {type: list, elements: str, required: true, description: Allowed management addresses.}
+  min_age_days: {type: int, default: 30, description: Minimum age in days with a fixed floor of 30.}
+  max_picks: {type: int, default: 50, description: Maximum selection size up to 50.}
+  validate_certs: {type: bool, default: true, description: Verify the management certificate.}
+  ca_path: {type: str, default: '', description: CA bundle.}
+  timeout: {type: int, default: 30, description: Timeout per request in seconds.}
+  tls_legacy: {type: bool, default: false, description: Allow legacy TLS settings.}
+author: site automation
+'''
+
+RETURN = r'''
+snapshot_result: {type: dict, description: Timestamped results and per-volume byte counts., returned: always}
+'''
+
+UUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+FIELDS = "name,uuid,create_time,owners,snapmirror_label,expiry_time,snaplock"
+READ_ERRORS = (Failed, Unreachable, HTTPException, ValueError, TypeError, KeyError, AttributeError)
+
+
+def selection(raw, clusters, limit):
+    if not 1 <= limit <= 50 or not 1 <= len(raw) <= limit:
+        raise ValueError("SA-SNAP-03: select between 1 and %s snapshots (maximum 50)." % limit)
+    picks, seen = [], set()
+    for entry in raw:
+        pick = json.loads(entry) if isinstance(entry, str) else entry
+        if not isinstance(pick, dict) or set(pick) != {"cluster", "volume_uuid", "uuid", "name"}:
+            raise ValueError("SA-SNAP-03: select snapshots from the refreshed list.")
+        if not all(isinstance(s, str) and s for s in pick.values()) or pick["cluster"] not in clusters:
+            raise ValueError("SA-SNAP-03: snapshot identity or management address is unknown.")
+        if not all(UUID.fullmatch(pick[key]) for key in ("volume_uuid", "uuid")):
+            raise ValueError("SA-SNAP-03: invalid ONTAP UUID.")
+        identity = (pick["cluster"], pick["volume_uuid"].lower(), pick["uuid"].lower())
+        if identity in seen:
+            raise ValueError("SA-SNAP-03: duplicate snapshot selection.")
+        seen.add(identity)
+        picks.append(pick)
+    return picks
+
+
+def available(client, path):
+    try:
+        space = client.call("GET", path, {"fields": "space.available"}).get("space", {})
+        return int(space["available"])
+    except READ_ERRORS:
+        return None
+
+
+def delete_one(client, volume_path, pick, floor, check, now):
+    path = volume_path + "/snapshots/" + pick["uuid"]
+    try:
+        rec = client.call("GET", path, {"fields": FIELDS})
+    except Failed as exc:
+        if exc.code == 404:
+            return "skipped", "Snapshot not found"
+        raise
+    if rec.get("name") != pick["name"] or str(rec.get("uuid", "")).lower() != pick["uuid"].lower():
+        return "skipped", "Snapshot name or UUID changed"
+    reason = protected_reason(rec, now)
+    days = age_days(rec.get("create_time"), now)
+    if reason:
+        return "skipped", reason
+    if days is None or days < floor:
+        return "skipped", "Creation time unknown" if days is None else "Younger than %d days" % floor
+    if check:
+        return "planned", ""
+    answer = client.call("DELETE", path)
+    if answer.get("error") or ("job" in answer and not (answer["job"] or {}).get("uuid")):
+        raise Failed("ONTAP did not confirm the deletion or return a job UUID")
+    reason = client.wait(answer, 300)
+    return ("failed", reason) if reason else ("deleted", "")
+
+
+def estimate(client, volume_path, picks):
+    names = [pick["name"] for pick in picks]
+    for pick in picks:
+        record = client.call("GET", volume_path + "/snapshots/" + pick["uuid"], {"fields": "name,uuid"})
+        if record.get("name") != pick["name"] or str(record.get("uuid", "")).lower() != pick["uuid"].lower():
+            raise Failed("Snapshot name or UUID changed; refresh the inventory")
+    expression = "|".join(names)
+    # ONTAP interprets operators inside its name filter. Check the filter against actual UUIDs
+    # before requesting bytes if any of the names could change the set of records it selects.
+    if any(not re.fullmatch(r"[a-zA-Z0-9_.:-]+", name) or ".." in name for name in names):
+        records = client.records(volume_path + "/snapshots", "uuid,name", name=expression)
+        identifiers = {(str(rec.get("uuid", "")).lower(), rec.get("name")) for rec in records}
+        if identifiers != {(pick["uuid"].lower(), pick["name"]) for pick in picks}:
+            raise Failed("ONTAP's name filter does not identify exactly the selected snapshots")
+    try:
+        data = client.call("GET", volume_path + "/snapshots", {"name": expression, "fields": "reclaimable_space"})
+    except Failed as exc:
+        if exc.code == 400 and "reclaimable_space" in str(exc):
+            raise Failed("exact total needs ONTAP 9.10.1")
+        raise
+    if data.get("errors") or data.get("error") or (data.get("_links") or {}).get("next"):
+        raise Failed("ONTAP returned an incomplete reclaim estimate")
+    value = data.get("reclaimable_space")
+    if value is None:
+        raise Failed("exact total needs ONTAP 9.10.1")
+    if type(value) is not int or value < 0:
+        raise Failed("ONTAP returned an invalid reclaim estimate")
+    return value
+
+
+def run(action, picks, clients, floor, check=False, now=None):
+    rows, volumes, errors = [], [], []
+    groups = defaultdict(list)
+    for pick in picks:
+        groups[(pick["cluster"], pick["volume_uuid"].lower())].append(pick)
+    for (cluster, vol), group in groups.items():
+        client = clients[cluster]
+        path = "/api/storage/volumes/" + vol
+        volume = {"cluster": cluster, "volume_uuid": vol}
+        volumes.append(volume)
+        if action == "estimate":
+            try:
+                volume["reclaimable_bytes"] = estimate(client, path, group)
+            except READ_ERRORS as exc:
+                errors.append("SA-SNAP-04: %s/%s: %s" % (cluster, vol, exc))
+            continue
+        before = None if check else available(client, path)
+        for pick in group:
+            try:
+                status, reason = delete_one(client, path, pick, age_floor(floor), check, now or datetime.now(timezone.utc))
+            except READ_ERRORS as exc:
+                status, reason = "failed", "SA-SNAP-03: " + str(exc)
+            rows.append(dict(pick, status=status, reason=reason))
+        after = None if check else available(client, path)
+        volume.update(before_bytes=before, after_bytes=after,
+                      freed_bytes=max(0, after - before) if after is not None and before is not None else None)
+    stats = {"action": action, "time": (now or datetime.now(timezone.utc)).isoformat(), "rows": rows,
+             "volumes": volumes, "error": "; ".join(errors), "reclaimable_bytes": None, "freed_bytes": None}
+    if action == "delete":
+        stats["counts"] = {status: sum(r["status"] == status for r in rows)
+                           for status in ("deleted", "skipped", "failed", "planned")}
+    if action == "delete":
+        stats["counts"] = dict.fromkeys(("deleted", "skipped", "failed", "planned"), 0)
+        for row in rows:
+            stats["counts"][row["status"]] += 1
+    key = "reclaimable_bytes" if action == "estimate" else "freed_bytes"
+    if all(v.get(key) is not None for v in volumes):
+        stats[key] = sum(v[key] for v in volumes)
+    return stats
+
+
+def main():
+    m = AnsibleModule(argument_spec=dict(
+        action=dict(type="str", required=True, choices=["delete", "estimate"]),
+        picks=dict(type="list", elements="raw", required=True), clusters=dict(type="list", elements="str", required=True),
+        min_age_days=dict(type="int", default=30), max_picks=dict(type="int", default=50),
+        validate_certs=dict(type="bool", default=True), ca_path=dict(type="str", default=""),
+        timeout=dict(type="int", default=30), tls_legacy=dict(type="bool", default=False)), supports_check_mode=True)
+    p = m.params
+    if p["min_age_days"] < 30:
+        m.warn("netapp_snapshot_min_age_days below 30 is treated as 30 days")
+    try:
+        picks = selection(p["picks"], p["clusters"], p["max_picks"])
+        user, password = os.environ.get("ONTAP_USERNAME"), os.environ.get("ONTAP_PASSWORD")
+        if not user or not password:
+            raise ValueError("SA-SNAP-03: attach the NetApp ONTAP credential")
+        context = ssl_context(p["validate_certs"], p["ca_path"], p["tls_legacy"])
+        clients = {c: Client(c, user, password, context, p["timeout"]) for c in {s["cluster"] for s in picks}}
+        result = run(p["action"], picks, clients, p["min_age_days"], m.check_mode)
+    except (ValueError, OSError) as exc:
+        m.fail_json(msg=str(exc))
+    m.exit_json(changed=any(r["status"] == "deleted" for r in result["rows"]), snapshot_result=result)
+
+
+if __name__ == "__main__":
+    main()

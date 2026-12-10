@@ -1594,6 +1594,9 @@ File: `roles/ontap_report/defaults/main.yml`
 | `ontap_live_days_crit` | `7` | ... within this many days: red |
 | `ontap_live_list_days` | `90` | the page lists every VMware datastore and the volumes over ontap_volume_warn_pct or full within this many days first (the rest behind "Show all") |
 | `ontap_live_site_pattern` | (empty) | The page's site filter (1.127.2): a regular expression whose first group is the site, tried on the cluster's name, then the SVM's; "" = a 4-letter, 2-digit prefix (^([A-Za-z]{4}[0-9]{2})). The filter shows when it finds 2 sites or more. |
+| `netapp_snapshot_min_age_days` | `30` | Snapshot retention in days. Values below the mandatory 30-day floor are treated as 30. |
+| `netapp_snapshot_max_picks` | `50` | Maximum snapshots selected per job. Set between 1 and 50. |
+| `netapp_snapshot_picks` | `[]` | NetApp - delete snapshots / snapshot reclaim estimate: the picked snapshots (the survey's pick list, or the portal's request). |
 
 ## patch
 

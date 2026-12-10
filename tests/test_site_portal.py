@@ -4372,7 +4372,8 @@ class Look(unittest.TestCase):
         acts, problems = rules.check_actions(doc["actions"])
         self.assertEqual(problems, [])
         self.assertEqual(sorted(acts), sorted(["stig_recheck", "ckl_import", "act_triage", "disk_cleanup", "service_restart", "fapolicyd_allow",
-                                               "disk_space_request", "open_ticket", "stig_recheck_update", "stig_fix_rule", "stigman_create_asset", "podman_action"]))
+                                               "disk_space_request", "open_ticket", "stig_recheck_update", "stig_fix_rule", "stigman_create_asset", "podman_action",
+                                           "netapp_snapshot_delete", "netapp_snapshot_estimate"]))   # 1.164.0
         for n, a in acts.items():
             self.assertTrue(a["summary"] and len(a["summary"]) <= 160, n)
             self.assertTrue(a["area"], n)

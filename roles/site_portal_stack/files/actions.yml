@@ -44,6 +44,20 @@ actions:
         default: import
     approval: true
 
+  netapp_snapshot_delete:
+    title: NetApp - delete snapshots
+    summary: Choose eligible snapshots from the last NetApp inventory and delete them after a live protection check.
+    area: NetApp
+    aap: {type: job, name: "NetApp - delete snapshots"}
+    approval: false
+
+  netapp_snapshot_estimate:
+    title: NetApp - snapshot reclaim estimate
+    summary: Read the reclaimable space for selected snapshots on each volume.
+    area: NetApp
+    aap: {type: job, name: "NetApp - snapshot reclaim estimate"}
+    approval: false
+
   podman_action:
     title: Podman container action
     summary: Start a container or read its logs or inspect summary.

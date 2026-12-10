@@ -1,0 +1,17 @@
+---
+- name: NetApp | publish the snapshot result
+  ansible.builtin.set_stats:
+    data:
+      snapshot_result: "{{ _snapshot_action.snapshot_result }}"
+
+- name: NetApp | snapshot summary
+  ansible.builtin.debug:
+    var: _snapshot_action.snapshot_result
+
+- name: NetApp | report any unsuccessful operations
+  ansible.builtin.assert:
+    that:
+      - not _snapshot_action.snapshot_result.error
+      - _snapshot_action.snapshot_result.rows | selectattr('status', 'equalto', 'failed') | list | length == 0
+    fail_msg: "{{ _snapshot_action.snapshot_result.error | default('SA-SNAP-03 - see the per-snapshot results', true) }}"
+    quiet: true

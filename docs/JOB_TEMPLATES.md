@@ -225,6 +225,8 @@ read only or acting ([HORIZON.md](HORIZON.md#step-3-the-job-templates)).
 | Podman - fleet inventory | `playbooks/podman_inventory.yml` | Every five minutes | [CONTAINERS.md](CONTAINERS.md) |
 | Podman - container action | `playbooks/podman_container_action.yml` | On demand (start, logs, inspect) | [CONTAINERS.md](CONTAINERS.md) |
 | VMware - host maintenance mode | `playbooks/vmware_host_maintenance.yml` | On demand (dry run by default) | [OPS_ACTIONS.md](OPS_ACTIONS.md) |
+| NetApp - delete snapshots | `playbooks/ontap_snapshot_delete.yml` | On demand (Check previews selected snapshots) | [NETAPP_SNAPSHOTS.md](NETAPP_SNAPSHOTS.md) |
+| NetApp - snapshot reclaim estimate | `playbooks/ontap_snapshot_estimate.yml` | On demand (read only) | [NETAPP_SNAPSHOTS.md](NETAPP_SNAPSHOTS.md) |
 | NetApp - expand a volume | `playbooks/ontap_volume_expand.yml` | On demand (the survey's list; Check = the plan) | [NETAPP.md](NETAPP.md#expand-a-volume) |
 | Cisco UCS inventory | `playbooks/ucs_inventory_report.yml` | Report | [UCS.md](UCS.md#set-it-up) |
 | Network map | `playbooks/netmap_report.yml` | Report | [NETWORK_MAP.md](NETWORK_MAP.md#set-it-up) |
