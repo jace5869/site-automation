@@ -52,4 +52,4 @@ To start collecting, open **Linux - PCP enable** in AAP, select the hosts and co
 
 ### SA-PCP-01
 
-The job names the setup task that failed. Check whether the configured host repositories provide `pcp` and the optional `pcp-pmda-podman`, whether the machine credential can become root, and the journals for pmcd and pmlogger. Correct the reported cause and rerun **Linux - PCP enable**.
+The job names the setup task that failed. Check whether the configured host repositories provide `pcp`, `pcp-system-tools` (holds `pmrep`, which the charts read with) and the optional `pcp-pmda-podman`. "Cannot download, all mirrors were already tried" or a timeout while `dnf` lists the package means the mirror lists it without serving the file (Satellite: AppStream download policy "On Demand" on a closed network; set it to Immediate, sync, publish). Check also whether the machine credential can become root, and the journals for pmcd and pmlogger. Correct the reported cause and rerun **Linux - PCP enable**.

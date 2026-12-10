@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.163.1 — 2026-12-10
+
+- **Linux - PCP enable** also installs `pcp-system-tools`: it holds `pmrep`, which the Performance charts read with. Before, hosts set up by the job showed no charts. The SA-PCP-01 help names the package and the "Cannot download" mirror cause.
+- **To set up:** run **Linux - PCP enable** again on hosts it already set up (or `dnf install pcp-system-tools` there). Nothing else.
+
 ## 1.163.0 — 2026-12-10
 
 - Operations > Containers adds archived PCP charts for each host and one-hour CPU and memory histories for the fleet and rootful containers.

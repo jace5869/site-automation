@@ -112,5 +112,14 @@ class Performance(unittest.TestCase):
             self.assertEqual(containers_page.performance(connect,"app01","12h",mark="?")[0],400)
 
 
+    def test_enable_job_installs_the_reader_tools(self):
+        # 1.163.1: pmrep and pminfo come from pcp-system-tools, not pcp - without it the charts stay empty
+        root = Path(__file__).resolve().parents[1]
+        job = (root / "playbooks" / "linux_pcp_enable.yml").read_text()
+        reader = (root / "roles" / "podman_inventory" / "library" / "site_podman_perf.py").read_text()
+        self.assertIn('get_bin_path("pmrep")', reader)
+        line = next(l for l in job.splitlines() if l.strip().startswith("name:") and "if _pcp_agent else" in l)
+        self.assertEqual(line.count("'pcp-system-tools'"), 2, line)
+
 if __name__ == "__main__":
     unittest.main()

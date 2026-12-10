@@ -23,7 +23,7 @@
 
         - name: Show the check-mode plan
           ansible.builtin.debug:
-            msg: "Would install pcp, enable pmcd and pmlogger{{ ', and install the Podman PMDA' if _pcp_agent else '' }}."
+            msg: "Would install pcp and pcp-system-tools, enable pmcd and pmlogger{{ ', and install the Podman PMDA' if _pcp_agent else '' }}."
           when: ansible_check_mode
 
         - name: Apply the confirmed configuration
@@ -31,7 +31,7 @@
           block:
             - name: Install PCP from the configured repositories
               ansible.builtin.package:
-                name: "{{ ['pcp', 'pcp-pmda-podman'] if _pcp_agent else ['pcp'] }}"
+                name: "{{ ['pcp', 'pcp-system-tools', 'pcp-pmda-podman'] if _pcp_agent else ['pcp', 'pcp-system-tools'] }}"
                 state: present
 
             - name: Enable the local collector
