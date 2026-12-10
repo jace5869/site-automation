@@ -3936,13 +3936,14 @@ class Portal(object):
         kind = "workflow_job_templates" if a["aap"]["type"] == "workflow" else "job_templates"
         code, row = self.aap.call("GET", "%s/%d/" % (kind, tid))
         iid = row.get("inventory") if code == 200 and isinstance(row, dict) else None
+        raw = iid                                  # field 1.164.1: what AAP itself says, for the live re-read at launch
         if kind == "workflow_job_templates" and code == 200 and isinstance(row, dict) and iid is None:
             iid = self.aap._inventory_id()         # a built-in workflow keeps its inventory on its steps: portal_inventory, as in 1.129.0
         if type(iid) is not int or iid <= 0:
             return a, "could not check this template's inventory in AAP - try again"
         os_ = action_os(row.get("playbook") if kind == "job_templates" else "", a["aap"]["name"], self.cfg.windows_playbooks)
         inv_name = ((row.get("summary_fields") or {}).get("inventory") or {}).get("name") or "ID %d" % iid
-        return dict(a, tid=tid, limit_inv=iid, limit_inv_name=inv_name, template_inventory=iid, os=os_), ""
+        return dict(a, tid=tid, limit_inv=iid, limit_inv_name=inv_name, template_inventory=raw, os=os_), ""
 
     def check(self, name, sent, a=None):
         a, why = self._action_inventory(name, a or self.actions[name])

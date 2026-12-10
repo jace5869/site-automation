@@ -210,6 +210,30 @@ class Live(unittest.TestCase):
                 _, problems = self.portal.check("disk_space_request", dict(sent, target=host), a)
                 self.assertEqual("target" not in problems, allowed, host)
 
+    def test_builtin_workflow_without_own_inventory_launches(self):
+        """Field 1.164.1: Ask ACT (workflow 44, inventory only on its steps) always said 'this job changed in AAP'."""
+        a = self.portal.actions["act_triage"]
+        tid = 44
+        sent = dict(target="prod-only", report_job="907", finding_id="container:svc:abc123")
+
+        def route(method, path, body=None):
+            if path == "workflow_job_templates/%d/" % tid:
+                return 200, {"id": tid, "name": "ACT - triage finding", "inventory": None}
+            raise AssertionError(path)
+
+        class Reached(Exception):
+            pass
+
+        with patch.object(self.portal, "state", return_value=(tid, "")), patch.object(self.portal.aap, "call", side_effect=route), \
+                patch.object(self.portal.aap, "_inventory_id", return_value=INV), \
+                patch.object(self.portal, "launch_guard", side_effect=Reached):
+            bound, why = self.portal._action_inventory("act_triage", a)
+            self.assertEqual(why, "")
+            self.assertEqual(bound["limit_inv"], INV)                # the Limit is still checked in the portal's inventory
+            self.assertIsNone(bound["template_inventory"])           # but compared with what AAP says: none
+            with self.assertRaises(Reached):                         # past the live check, at the launch guard
+                self.portal._start("admin", "192.0.2.10", "act_triage", bound, sent)
+
     def test_inventory_move_during_live_check_refuses_launch(self):
         a = self.act("Windows - schedule a restart")
         template = next(t for t in fake_aap.STATE["templates"]["job_templates"] if t["id"] == a["tid"])
