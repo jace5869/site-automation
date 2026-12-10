@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.163.0
+## 1.163.0 — 2026-12-10
 
 - Operations > Containers adds archived PCP charts for each host and one-hour CPU and memory histories for the fleet and rootful containers.
 - **Linux - PCP enable** (new job, survey asks first) installs PCP from the hosts' own repositories and turns on pmlogger (and the Podman PMDA when chosen). It runs in AAP only: the portal links to it and refuses to start it.
