@@ -64,11 +64,19 @@ def vault_index(relationships, policies):
     for rec in policies:
         if rec.get("errors") or rec.get("error") or not rec.get("type"):
             raise ValueError("SnapMirror policy type not read")
-        for rule in rec.get("retention", []):
-            if not rule.get("label") or type(rule.get("count")) is not int:
-                raise ValueError("SnapMirror retention rule not read")
-            if rule["count"] > 0:
-                labels.add(rule["label"])
+        for rule in rec.get("retention") or []:
+            # field 1.164.0: one odd rule must not stop the whole read. Fail safe per rule: a label whose count is not
+            # a clear 0 is kept (its snapshots are protected); a rule without a label cannot match a labelled snapshot.
+            label = rule.get("label") if isinstance(rule, dict) else None
+            if not isinstance(label, str) or not label.strip():
+                continue
+            count = rule.get("count")
+            try:
+                kept = int(count) > 0 if not isinstance(count, bool) else True
+            except (TypeError, ValueError):
+                kept = True
+            if kept:
+                labels.add(label)
     return destinations, labels
 
 

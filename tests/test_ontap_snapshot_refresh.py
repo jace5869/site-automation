@@ -118,6 +118,17 @@ class RefreshTest(unittest.TestCase):
                 self.assertEqual(inv["choices"], [])
                 self.assertEqual(inv["part"]["reads"][0]["error"], "")
 
+    def test_odd_retention_rules_protect_per_rule_and_never_stop_the_read(self):
+        # field 1.164.0: "SA-SNAP-01: SnapMirror retention rule not read" stopped the whole page
+        odd = [{"type": "async", "retention": [{"label": "monthly", "count": "12"}, {"label": "weekly"},
+                                              {"count": 3}, {"label": "daily", "count": 0}, {"label": "hourly", "count": "x"}]},
+               {"type": "sync"}]
+        for label, protected in (("monthly", True), ("weekly", True), ("hourly", True), ("daily", False), ("other", False)):
+            with self.subTest(label=label):
+                _, inv = inventory([snap(1, snapmirror_label=label)], policies=odd)
+                self.assertEqual(inv["part"]["reads"][0]["error"], "")
+                self.assertEqual(inv["rows"][0]["protected_reason"] == "vault/mirror destination", protected)
+
     def test_partial_vault_policy_read_fails_closed(self):
         client = SnapshotCluster([snap(1)])
         client.metadata["/api/snapmirror/policies"]["errors"] = [{"message": "node down"}]
