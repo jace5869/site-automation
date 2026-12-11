@@ -38,7 +38,8 @@ class Snapshots(unittest.TestCase):
             for name, created, owners in [("older", "2024-12-01", "[]"), ("edge", "2025-01-31 23:00:00", "[]"),
                                           ("young", "2025-01-31 23:00:01", "[]"), ("owned", "2024-11-01", '["vault"]')]:
                 con.execute("INSERT INTO ontap_live_snapshot VALUES (2," + ",".join("?" for _ in inv.COLUMNS) + ")",
-                            ("cluster1", "vol-uuid", name, name, "svm1", "vol1", created, None, owners, "", ""))
+                            ("cluster1", "vol-uuid", name, name, "svm1", "vol1", created, None, owners, "", "",
+                             "cli" if name == "older" else "rest"))
         self.db = inv.Inventory(lambda: sqlite3.connect(path), "?")
         self.portal.snapshot_inventory = self.db.read
         self.doc = self.db.read()
@@ -49,6 +50,16 @@ class Snapshots(unittest.TestCase):
         self.assertEqual([r["eligible"] for r in self.db.read(10)["rows"]], [False, True, True, False])
         self.assertEqual([r["eligible"] for r in self.db.read(45)["rows"]], [False, True, False, False])
         self.assertIsNone(self.doc["rows"][0]["size_bytes"])
+
+    def test_size_source_and_pre_migration_inventory(self):
+        rows = {r["name"]: r for r in self.doc["rows"]}
+        self.assertEqual(rows["older"]["size_source"], "cli")
+        self.assertEqual(rows["edge"]["size_source"], "rest")
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("ALTER TABLE ontap_live_snapshot DROP COLUMN size_source")
+        legacy = self.db.read()["rows"]
+        self.assertEqual(len(legacy), len(rows))
+        self.assertTrue(all(r["size_source"] == "rest" for r in legacy))
 
     def test_only_ontap_clock_sets_portal_eligibility(self):
         record = ("cluster1", "v", "s", "snapshot", "svm", "vol", "2025-02-01T00:00:00Z", 1, "[]", "", "")

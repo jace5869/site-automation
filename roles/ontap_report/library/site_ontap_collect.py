@@ -49,12 +49,14 @@ clusters:
             data: {nodes: {records: [{name: node1, state: up}], error: "", reduced: false, truncated: false}}}]
 '''
 
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 
 import base64
 import json
 import os
+import re
 import ssl
 import time
 
@@ -229,6 +231,46 @@ def run_query(client, q):
     return out
 
 
+def cli_size_bytes(value):
+    """CLI display units use powers of 1024. Keep zero distinct from an unread size."""
+    if type(value) is int:
+        return value if 0 <= value < 2**64 else None
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(B|[KMGTPE]I?B)", value.strip(), re.I)
+    if not match:
+        return None
+    power = "BKMGTPE".index(match.group(2)[0].upper())
+    size = Decimal(match.group(1)) * 1024**power
+    return int(size) if size < 2**64 else None
+
+
+def attach_cli_sizes(client, svm, records):
+    """The CLI read is optional. Only join records from a successful read of this SVM."""
+    for row in records:
+        if isinstance(row, dict):
+            row["cli_size"] = None
+    try:
+        result = run_query(client, {"key": "snapshot_cli_sizes", "path": "/api/private/cli/volume/snapshot",
+                                    "query": {"vserver": svm}, "fields": ["size"], "max": 0})
+    except Exception as exc:
+        return str(exc) or type(exc).__name__
+    if result["error"]:
+        return result["error"]
+    sizes = {}
+    for row in result["records"]:
+        if (isinstance(row, dict) and row.get("vserver") == svm and
+                isinstance(row.get("volume"), str) and isinstance(row.get("snapshot"), str)):
+            sizes[row["volume"], row["snapshot"]] = cli_size_bytes(row.get("size"))
+    for row in records:
+        if isinstance(row, dict):
+            volume, owner = row.get("volume"), row.get("svm")
+            if (isinstance(owner, dict) and owner.get("name") == svm and isinstance(volume, dict) and
+                    isinstance(volume.get("name"), str) and isinstance(row.get("name"), str)):
+                row["cli_size"] = sizes.get((volume["name"], row["name"]))
+    return ""
+
+
 def per_svm(client, q, volumes):
     """1.164.0: ONTAP refuses /api/storage/volumes/*/snapshots without svm.name ("required field for bulk requests"):
     one query per SVM of the volume list, merged. Any SVM's error is the whole read's error (a partial list never
@@ -238,6 +280,10 @@ def per_svm(client, q, volumes):
     out = {"records": [], "error": "", "reduced": "", "truncated": False, "at": time.time()}
     for svm in svms:
         one = run_query(client, dict(q, query=dict(q.get("query") or {}, **{"svm.name": svm})))
+        if one["records"]:
+            size_error = attach_cli_sizes(client, svm, one["records"])
+            if size_error:
+                out.setdefault("size_note", "SVM %s: %s" % (svm, size_error))
         out["records"].extend(one["records"])
         out["truncated"] = out["truncated"] or one["truncated"]
         if "clock" in one and "clock" not in out:

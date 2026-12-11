@@ -17,6 +17,7 @@ from ontap_snapshot_filters import ontap_snapshot_inventory
 ROOT = Path(__file__).resolve().parents[1]
 QUERIES = yaml.safe_load((ROOT / "roles/ontap_report/vars/main.yml").read_text())["_ontap_snapshot_queries"]
 VOLUME = {"name": "vol1", "uuid": "00000000-0000-0000-0000-000000000001"}
+CLI_SNAPSHOTS = "/api/private/cli/volume/snapshot"
 
 
 def snap(n, **overrides):
@@ -32,6 +33,7 @@ class SnapshotCluster(FakeClient):
         super().__init__(records, **kwargs)
         self.response_date = clock
         self.metadata = {
+            CLI_SNAPSHOTS: {"records": []},
             "/api/cluster": {"version": {"generation": 9, "major": version}},
             "/api/storage/volumes": {"records": [dict(VOLUME, type=volume_type, svm={"name": "svm1"})]},
             "/api/snapmirror/relationships": {"records": list(relationships)},
@@ -58,6 +60,55 @@ def inventory(records, **kwargs):
 
 
 class RefreshTest(unittest.TestCase):
+    def test_cli_size_units(self):
+        for value, expected in ((0, 0), (12, 12), ("0B", 0), ("160KB", 163840),
+                                ("1.23GB", 1320702443), (" 1.5 MiB ", 1572864),
+                                ("-", None), ("12", None), ("5XB", None), (True, None),
+                                (None, None), (-1, None), ("999EB", None)):
+            with self.subTest(value=value):
+                self.assertEqual(oc.cli_size_bytes(value), expected)
+
+    def test_cli_sizes_join_by_svm_volume_and_name_across_pages(self):
+        client = Mock(address="cluster1", response_date="Thu, 10 Dec 2026 10:00:00 GMT")
+        volumes = {"records": [{"svm": {"name": s}} for s in ("svm1", "svm2")]}
+
+        def get(url):
+            parts = urlsplit(url)
+            query = parse_qs(parts.query)
+            if parts.path == QUERIES[-1]["path"]:
+                owner = {"name": query["svm.name"][0]}
+                return 200, json.dumps({"records": [snap(1, svm=owner), snap(2, svm=owner),
+                    snap(3, svm=owner, name="daily1", volume=dict(VOLUME, name="vol2"))]})
+            self.assertEqual(parts.path, CLI_SNAPSHOTS)
+            svm = query["vserver"][0]
+            row = dict(vserver=svm, volume="vol1", snapshot="daily1", size=0 if svm == "svm1" else "160KB")
+            if "page" in query:
+                return 200, json.dumps({"records": [dict(row, size="1GB", volume="vol2")]})
+            self.assertEqual(query["fields"], ["size"])
+            return 200, json.dumps({"records": [row, dict(row, size=999, vserver="another")],
+                                    "_links": {"next": {"href": CLI_SNAPSHOTS + "?page=2&vserver=" + svm}}})
+
+        client.get.side_effect = get
+        result = oc.per_svm(client, QUERIES[-1], volumes)
+        self.assertEqual([r["cli_size"] for r in result["records"]], [0, None, 2**30, 163840, None, 2**30])
+        self.assertFalse(result.get("size_note"))
+
+    def test_cli_failure_keeps_rest_rows_clock_and_survey(self):
+        for status in (401, 403, 500):
+            with self.subTest(status=status):
+                client = SnapshotCluster([snap(1, size=8192)])
+                rest = client.get
+                client.get = lambda url: (status, "{}") if urlsplit(url).path == CLI_SNAPSHOTS else rest(url)
+                result = oc.collect(client, QUERIES)
+                table = result["data"]["snapshots"]
+                self.assertIn(str(status), table["size_note"])
+                self.assertEqual(table["error"], "")
+                self.assertIsNone(table["records"][0]["cli_size"])
+                self.assertTrue(result["reachable"])
+                inv = ontap_snapshot_inventory({"clusters": [result]}, [{"address": client.address}])
+                self.assertEqual(inv["rows"][0]["size_bytes"], 8192)
+                self.assertEqual(len(inv["choices"]), 1)
+
     def test_paged_older_ontap_null_size_and_pick_list(self):
         client, inv = inventory([snap(1), snap(2, owners=["vault"]), snap(3, name="snapmirror.daily"),
                                  snap(4, snaplock={"expiry_time": "2200-01-02T00:00:00Z"}),
@@ -173,17 +224,21 @@ class RefreshTest(unittest.TestCase):
     def test_snapshot_rows_in_same_run_and_pruned_with_volume_rows(self):
         db = Lite()
         now = datetime.datetime(2026, 12, 10)
-        _, inv = inventory([snap(1), snap(2, size=8192, owners=["clone"])])
+        client = SnapshotCluster([snap(1, size=99999), snap(2, size=8192, owners=["clone"])])
+        client.metadata[CLI_SNAPSHOTS]["records"] = [dict(vserver="svm1", volume="vol1", snapshot="daily1", size=0)]
+        result = oc.collect(client, QUERIES)
+        inv = ontap_snapshot_inventory({"clusters": [result]}, [{"address": client.address}])
         payload = lf.ontap_live_payload({"snapshots": inv})
         old, *_, parts = ldb.write(db, now - datetime.timedelta(days=3), 10, 1, payload)
         self.assertIn("snapshots", parts)
         new, *_ = ldb.write(db, now, 11, 1, payload)
         ldb.prune(db, now, new, 14, 48)
-        rows = list(db.db.execute("SELECT run_id,cluster,volume,svm,size_bytes,created,owners FROM ontap_live_snapshot ORDER BY uuid"))
+        rows = list(db.db.execute("SELECT run_id,cluster,volume,svm,size_bytes,created,owners,size_source FROM ontap_live_snapshot ORDER BY uuid"))
         self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0][:5], (new, "cluster1", "vol1", "svm1", None))
+        self.assertEqual(rows[0][:5], (new, client.address, "vol1", "svm1", 0))
         self.assertTrue(rows[0][5].startswith("2020-06-02 01:04:05"))
         self.assertEqual((rows[1][4], json.loads(rows[1][6])), (8192, ["clone"]))
+        self.assertEqual([r[7] for r in rows], ["cli", "rest"])
         self.assertNotEqual(new, old)
         saved, = db.db.execute("SELECT body FROM ontap_live_part WHERE run_id=? AND part='snapshots'", (new,)).fetchone()
         self.assertEqual(json.loads(saved), inv["part"])

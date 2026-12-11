@@ -1390,6 +1390,7 @@ adds it, e.g.:
 
 ```sql
 ALTER TABLE ontap_live_volume ADD COLUMN pt_obj CHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE ontap_live_snapshot ADD COLUMN size_source VARCHAR(4) NOT NULL DEFAULT 'rest';
 ```
 
 ### SA-ONTAPDB-01
@@ -1513,6 +1514,7 @@ CREATE TABLE IF NOT EXISTS ontap_live_snapshot (
   owners JSON NOT NULL,
   label VARCHAR(255) NOT NULL,
   protected_reason TEXT NOT NULL,
+  size_source VARCHAR(4) NOT NULL DEFAULT 'rest',
   PRIMARY KEY (run_id, cluster, volume_uuid, uuid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```

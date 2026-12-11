@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.164.1
+
+- **Operations > NetApp snapshots** shows each snapshot’s own block usage from `volume snapshot show` in **Size freed**. When only the REST size is available, a **max** chip identifies it and the plan labels the total **up to**.
+- Click an age bar to filter the inventory and see the total for that band. **Add to plan** selects the oldest eligible snapshots that fit in the request. The bands follow the configured minimum age.
+- **Ask ACT** and other built-in workflows without their own inventory can launch when the portal uses its inventory to validate the limit.
+- **To set up:** grant the refresh reader CLI passthrough access to `volume snapshot show`. Run **NetApp - refresh volume list** with the report database writer and **Site portal - deploy**. If table creation is disabled, add the `size_source` column first. See [Report database](docs/REPORT_DATABASE.md).
+
 ## 1.164.0 — 2026-12-10
 
 - **Operations > NetApp snapshots** lists snapshots oldest first, shows retention and ownership, and totals a selection by volume. **Exact total** measures a selection with shared blocks. Delete uses the template's normal Run permission and checks each snapshot again on ONTAP.

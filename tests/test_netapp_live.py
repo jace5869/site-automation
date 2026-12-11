@@ -399,7 +399,7 @@ class Writer(unittest.TestCase):
                     self.rows = [(t,) for t in ldb.TABLES]
                 elif "information_schema.columns" in sql:
                     table = args[0]
-                    self.rows = [(n,) for n, _d in ldb.columns([c for c in ldb.CREATE if (" %s (" % table) in c][0])[1] if n != "pt_obj"]
+                    self.rows = [(n,) for n, _d in ldb.columns([c for c in ldb.CREATE if (" %s (" % table) in c][0])[1] if n not in ("pt_obj", "size_source")]
                 elif "FROM schema_version" in sql:
                     self.rows = [(1,)]
                 else:
@@ -415,7 +415,9 @@ class Writer(unittest.TestCase):
             def commit(self):
                 pass
         self.assertEqual(ldb.schema(Conn(), True), (True, False))
-        self.assertEqual([q for q, _a in sent if q.startswith("ALTER")], ["ALTER TABLE ontap_live_volume ADD COLUMN pt_obj CHAR(40) NOT NULL DEFAULT ''"])
+        alters = ["ALTER TABLE ontap_live_volume ADD COLUMN pt_obj CHAR(40) NOT NULL DEFAULT ''",
+                  "ALTER TABLE ontap_live_snapshot ADD COLUMN size_source VARCHAR(4) NOT NULL DEFAULT 'rest'"]
+        self.assertEqual([q for q, _a in sent if q.startswith("ALTER")], alters)
         with self.assertRaises(RuntimeError) as e:
             ldb.schema(Conn(), False)
         self.assertIn("ontap_live_volume lacks pt_obj", str(e.exception))
@@ -431,7 +433,7 @@ class Writer(unittest.TestCase):
         Cur.execute = execute
         self.assertEqual(ldb.schema(Conn(), True), (True, True))
         self.assertTrue([q for q, _a in sent if q.startswith("CREATE TABLE IF NOT EXISTS ontap_live_part")])
-        self.assertEqual([q for q, _a in sent if q.startswith("ALTER")], ["ALTER TABLE ontap_live_volume ADD COLUMN pt_obj CHAR(40) NOT NULL DEFAULT ''"])
+        self.assertEqual([q for q, _a in sent if q.startswith("ALTER")], alters)
 
     def test_day_summary_uses_successful_fallback_and_marks_missing_sources(self):
         c = {"_name": "SITEA", "data": {"snapmirror_cli": {"error": "denied"}, "snapmirror_src_cli": {"error": "denied"},

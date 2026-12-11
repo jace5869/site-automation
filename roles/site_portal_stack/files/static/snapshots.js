@@ -20,13 +20,15 @@
   const unknownSize = "not read (ONTAP 9.9+)";
   let doc = {rows: [], reads: [], allowed: [], min_age_days: 30, max_picks: 50};
   let exact = null, busy = false, usable = false, bulk = [], shareLines = [];
+  let bands = [], band = null;
   const picked = new Set(), confirmedDeletes = new Map();
   const clusterNames = new Map();
   const clusterLabel = address => clusterNames.get(address) || address;
   const selected = () => doc.rows.filter(r => picked.has(key(r)));
   const can = action => usable && doc.allowed.includes(action);
-  const selectable = r => r.eligible && Number.isFinite(r.age_days) && r.age_days >= Math.max(30, doc.min_age_days)
-    && !r.protected_reason && !r.deleted_job && (can(remove) || can(estimate));
+  const deletable = r => r.eligible && Number.isFinite(r.age_days) && r.age_days >= Math.max(30, doc.min_age_days)
+    && !r.protected_reason && !r.deleted_job;
+  const selectable = r => deletable(r) && (can(remove) || can(estimate));
 
   function byVolume(rows) {
     const groups = new Map();
@@ -38,38 +40,55 @@
     return [...groups.values()];
   }
 
-  function total(rows) {
+  function total(rows, sumOnly = false) {
     if (rows.some(r => r.size_bytes == null)) return unknownSize;
-    const bytes = rows.reduce((v, r) => v + r.size_bytes, 0);
-    return (byVolume(rows).some(g => g.length > 1) ? "at least " : "") + K.fmt.bytes(bytes);
+    const size = K.fmt.bytes(rows.reduce((v, r) => v + r.size_bytes, 0));
+    if (rows.some(r => r.size_source !== "cli")) return "up to " + size + " (some sizes are maximums)";
+    return (!sumOnly && byVolume(rows).some(g => g.length > 1) ? "at least " : "") + size;
+  }
+
+  function ageBands(minimum) {
+    const ends = [7, minimum - 1, ...[90, 365].filter(n => n >= minimum), Infinity];
+    return ends.map((end, i) => {
+      const start = i ? ends[i - 1] + 1 : 0;
+      const label = (end === Infinity ? ">" + (start - 1) : start + "–" + end) + " d";
+      return {start, end, label};
+    });
+  }
+
+  function inBand(row, index) {
+    return Number.isFinite(row.age_days) && row.age_days >= bands[index].start && row.age_days <= bands[index].end;
   }
 
   function overview() {
-    const rows = doc.rows, old = rows.filter(r => r.age_days >= 30);
+    const rows = doc.rows, old = rows.filter(r => r.age_days >= doc.min_age_days);
     const readCount = doc.reads.filter(r => !r.error).length;
     const safeOld = old.filter(r => r.eligible && !r.deleted_job);
     const metrics = [
       {label: "Snapshots total", value: fmt(rows.length), sub: fmt(byVolume(rows).length) + " volumes", tone: "blue"},
-      {label: "30 days or older", value: fmt(old.length), sub: fmt(safeOld.length) + " eligible · " + total(safeOld), tone: "amber"},
+      {label: doc.min_age_days + " days or older", value: fmt(old.length), sub: fmt(safeOld.length) + " eligible · " + total(safeOld), tone: "amber"},
       {label: "Protected", value: fmt(rows.filter(r => r.protected_reason).length), sub: "Ownership or retention", tone: "violet"},
       {label: "Clusters read", value: readCount + " / " + doc.reads.length,
         sub: fmt(doc.reads.length - readCount) + " unavailable", tone: "teal"}
     ];
     K.tiles(el("tiles"), metrics.map((m, i) => ({...m, key: String(i), static: true})));
-    const bounds = [7, 29, 90, 365, Infinity], labels = ["0–7 d", "8–29 d", "30–90 d", "91–365 d", ">365 d"];
-    const counts = bounds.map((end, i) => rows.filter(r => r.age_days != null && r.age_days <= end &&
-      (!i || r.age_days > bounds[i-1])).length);
+    bands = ageBands(doc.min_age_days);
+    const counts = bands.map((_, i) => rows.filter(r => inBand(r, i)).length);
     const max = Math.max(1, ...counts);
     const bars = counts.map((n, i) => {
-      const x = 25 + i * 87, h = 68 * n / max;
-      return '<g><title>' + labels[i] + ' · ' + fmt(n) + '</title><rect class="' + (i < 2 ? "young" : "old") +
+      const x = 25 + i * 87, h = 68 * n / max, label = bands[i].label;
+      return '<g data-band="' + i + '" tabindex="0" role="button" aria-pressed="' + (i === band) +
+        '" aria-label="Show ' + label + ', ' + fmt(n) + ' snapshots"><title>' + label + ' · ' + fmt(n) +
+        '</title><rect class="sn-hit" x="' + (x-8) + '" y="15" width="70" height="107" fill="transparent"/>' +
+        '<rect class="' + (bands[i].start < doc.min_age_days ? "young" : "old") +
         '" x="' + x + '" y="' + (98-h) + '" width="54" height="' + h + '" rx="3"/><text class="count" x="' +
-        (x+27) + '" y="' + (92-h) + '">' + fmt(n) + '</text><text class="axis" x="' + (x+27) + '" y="116">' + labels[i] + '</text></g>';
+        (x+27) + '" y="' + (92-h) + '">' + fmt(n) + '</text><text class="axis" x="' + (x+27) + '" y="116">' + label + '</text></g>';
     });
-    el("chart").innerHTML = '<svg role="img" aria-label="Snapshot counts by age in days. ' +
-      labels.map((l,i) => l + ' ' + fmt(counts[i])).join(", ") +
-      '" viewBox="0 0 450 124" text-anchor="middle"><path class="gridline" d="M12 55h426 M12 98h426"/>' +
-      '<path class="limit" d="M181 18v82"/><text class="axis" x="181" y="13">30-day limit</text>' + bars.join("") + '</svg>';
+    el("chart").innerHTML = '<svg role="group" aria-label="Snapshot counts by age in days" ' +
+      'viewBox="0 0 450 124" text-anchor="middle"><path class="gridline" d="M12 55h426 M12 98h426"/>' +
+      '<path class="limit" d="M181 18v82"/><text class="axis" x="181" y="13">' + doc.min_age_days + '-day limit</text>' +
+      bars.join("") + '</svg>';
+    el("floor").textContent = doc.min_age_days + " days or older";
     const lastRead = (Date.now() - Date.parse(doc.read_at)) / 1000;
     const ago = Number.isFinite(lastRead) ? " · " + K.fmt.ago(Math.max(0,lastRead)) : "";
     el("reads").innerHTML = doc.reads.map(r => '<div class="sn-read"><strong>' + esc(clusterLabel(r.address || r.cluster)) +
@@ -90,13 +109,37 @@
     K.select(field, [...new Set(values.filter(Boolean))].sort().map(v => ({value:v,label:name(v)})), field.value || "all", label);
   }
 
+  function bandSummary(rows, room) {
+    const box = el("band");
+    if (band === null) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    box.hidden = false;
+    const eligible = rows.filter(deletable);
+    let summary = '<span>' + bands[band].label + ' · ' + fmt(rows.length) + ' snapshots';
+    if (bands[band].start < doc.min_age_days) {
+      summary += ' · ' + total(rows, true) + '</span>' +
+        K.chip("unknown", "🔒 under " + doc.min_age_days + " days - kept, none can be deleted");
+    } else {
+      summary += ' · ' + fmt(eligible.length) + ' can be deleted · ' + fmt(rows.filter(r => r.protected_reason).length) +
+        ' protected</span><strong>' + total(eligible) + '</strong><button type="button" id="sn-band-add" class="ok-btn"' +
+        (busy || !bulk.length ? ' disabled' : '') + '>Add ' + fmt(bulk.length) + ' to plan</button>';
+    }
+    summary += '<button type="button" id="sn-band-clear" class="ok-btn">× Show all</button>';
+    if (eligible.length > room) summary += '<small>A request holds ' + doc.max_picks + ': the oldest are added.</small>';
+    box.innerHTML = summary;
+  }
+
   function inventory() {
     const query = el("volume").value.trim().toLowerCase();
     const rows = doc.rows.filter(r => (el("cluster").value === "all" || r.cluster === el("cluster").value) &&
       (el("svm").value === "all" || r.svm === el("svm").value) && (r.volume || "").toLowerCase().includes(query) &&
-      (!el("old").checked || r.age_days >= 30));
+      (!el("old").checked || r.age_days >= doc.min_age_days) && (band === null || inBand(r, band)));
     const remaining = Math.max(0, doc.max_picks - picked.size);
     bulk = rows.filter(r => selectable(r) && !picked.has(key(r))).slice(0, remaining);
+    bandSummary(rows, remaining);
     el("all").hidden = !bulk.length;
     el("all").disabled = busy;
     el("all").textContent = "Select " + fmt(bulk.length) + " eligible";
@@ -127,12 +170,13 @@
       return divider + '<tr' + (isPicked ? ' class="sn-picked"' : '') + '><td>' + check + '</td><td>' + esc(clusterLabel(r.cluster)) +
         '</td><td><strong>' + esc(r.volume) + '</strong><small>' + esc(r.svm) + '</small></td><td><span class="sn-name">' +
         esc(r.name) + '</span>' + chips.join(" ") + '</td><td>' + (r.size_bytes == null ? unknownSize : K.fmt.bytes(r.size_bytes)) +
+        (r.size_source !== "cli" && r.size_bytes != null ? ' <span class="ok-pill sn-max" title="ONTAP REST size: the most a delete could free; the CLI size could not be read">max</span>' : '') +
         '</td><td><strong>' + (r.age_days == null ? "Unknown age" : fmt(r.age_days) + " d") + '</strong><small>' +
         esc(stamp(r.created)) + '</small></td></tr>';
     }).join("");
     el("register").innerHTML = '<table class="ok-t" aria-label="Snapshot inventory"><colgroup><col class="sn-check">' +
       '<col class="sn-cluster"><col class="sn-volume"><col><col class="sn-size"><col class="sn-age"></colgroup>' +
-      '<thead><tr><th aria-label="Selection"></th><th>Cluster</th><th>Volume / SVM</th><th>Snapshot</th><th>Size</th>' +
+      '<thead><tr><th aria-label="Selection"></th><th>Cluster</th><th>Volume / SVM</th><th>Snapshot</th><th title="This snapshot\'s own blocks (ONTAP volume snapshot show Size)">Size freed</th>' +
       '<th>Age / created</th></tr></thead><tbody>' + body + '</tbody></table>';
   }
 
@@ -178,6 +222,7 @@
         picked.clear();
         exact = null;
       }
+      if (next.min_age_days !== doc.min_age_days) band = null;
       doc = next;
       for (const row of doc.rows) {
         const job = confirmedDeletes.get(key(row));
@@ -285,11 +330,39 @@
     draw();
     [...el("register").querySelectorAll("[data-pick]")].find(b => b.dataset.pick === input.dataset.pick)?.focus({preventScroll:true});
   });
-  el("all").addEventListener("click", () => {
+  function addBulk() {
     if (busy) return;
     for (const row of bulk) picked.add(key(row));
     resetResult();
     draw();
+  }
+  el("all").addEventListener("click", addBulk);
+  function setBand(index) {
+    band = index;
+    el("chart").querySelectorAll("[data-band]").forEach(bar => bar.setAttribute("aria-pressed", Number(bar.dataset.band) === band));
+    inventory();
+  }
+  function toggleBar(event) {
+    const bar = event.target.closest("[data-band]");
+    if (!bar) return;
+    event.preventDefault();
+    const index = Number(bar.dataset.band);
+    setBand(band === index ? null : index);
+  }
+  el("chart").addEventListener("click", toggleBar);
+  el("chart").addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") toggleBar(event);
+  });
+  el("band").addEventListener("click", event => {
+    if (event.target.id === "sn-band-add") {
+      addBulk();
+      (el("band-add")?.disabled ? el("band-clear") : el("band-add"))?.focus();
+    }
+    if (event.target.id === "sn-band-clear") {
+      const previous = band;
+      setBand(null);
+      el("chart").querySelector('[data-band="' + previous + '"]').focus();
+    }
   });
   el("selection").addEventListener("click", e => {
     const button = e.target.closest("[data-action]");

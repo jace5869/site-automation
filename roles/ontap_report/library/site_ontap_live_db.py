@@ -96,10 +96,10 @@ CREATE = (
     "CREATE TABLE IF NOT EXISTS ontap_live_snapshot (run_id BIGINT NOT NULL, cluster VARCHAR(255) NOT NULL, "
     "svm VARCHAR(255) NOT NULL, volume VARCHAR(255) NOT NULL, volume_uuid CHAR(36) NOT NULL, name VARCHAR(255) NOT NULL, "
     "uuid CHAR(36) NOT NULL, created DATETIME(6) NULL, size_bytes BIGINT UNSIGNED NULL, owners JSON NOT NULL, "
-    "label VARCHAR(255) NOT NULL, protected_reason TEXT NOT NULL, "
+    "label VARCHAR(255) NOT NULL, protected_reason TEXT NOT NULL, size_source VARCHAR(4) NOT NULL DEFAULT 'rest', "
     "PRIMARY KEY (run_id, cluster, volume_uuid, uuid)) " + db.TABLE_OPTS)
-INSERT_SNAPSHOT = ("INSERT INTO ontap_live_snapshot (run_id, cluster, svm, volume, volume_uuid, name, uuid, created, size_bytes, owners, label, protected_reason) "
-                   "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)")
+INSERT_SNAPSHOT = ("INSERT INTO ontap_live_snapshot (run_id, cluster, svm, volume, volume_uuid, name, uuid, created, size_bytes, owners, label, protected_reason, size_source) "
+                   "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)")
 INSERT_RUN = ("INSERT INTO ontap_live_run (read_at, job, template_id, clusters, not_read, expand_template, expand_question, opts, volumes, offered) "
               "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)")
 INSERT_VOL = ("INSERT INTO ontap_live_volume (run_id, row_key, address, cluster, svm, volume, lun, luns, size_b, used_b, aggr, aggr_free_b, "
@@ -342,7 +342,8 @@ def write(conn, now, job, template_id, run, expand_template="", expand_question=
             # The filter normalized creation times to UTC. Store UTC without a timezone suffix in MySQL.
             created = datetime.datetime.fromisoformat(snap["created"]).replace(tzinfo=None) if snap.get("created") else None
             batch.append((rid, snap["cluster"], snap["svm"], snap["volume"], snap["volume_uuid"], snap["name"], snap["uuid"],
-                          created, snap["size_bytes"], json.dumps(snap["owners"]), snap["label"], snap["protected_reason"]))
+                          created, snap["size_bytes"], json.dumps(snap["owners"]), snap["label"], snap["protected_reason"],
+                          snap.get("size_source", "rest")))
         cur.executemany(INSERT_SNAPSHOT, batch)
     parts = []
     for name in PARTS:

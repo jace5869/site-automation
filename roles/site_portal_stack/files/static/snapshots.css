@@ -60,3 +60,13 @@
   #snapshots .sn-insights { grid-template-columns: minmax(0, 1fr); }
   #sn-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+#snapshots .sn-hint { color: var(--muted); font-size: 12px; padding: 0 14px; }
+#sn-chart [data-band] { cursor: pointer; }
+#sn-chart [data-band]:hover .sn-hit, #sn-chart [data-band]:focus-visible .sn-hit { stroke: var(--accent); }
+#sn-chart [aria-pressed=true] .young, #sn-chart [aria-pressed=true] .old { stroke: var(--ok-warn-bar); stroke-width: 3; }
+#sn-chart [aria-pressed=true]:has(rect[height="0"]) .sn-hit { stroke: var(--ok-warn-bar); }
+#sn-chart [aria-pressed=true] .axis { font-weight: bold; }
+#sn-band:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+  margin: 0 12px 12px; padding: 10px; border: 1px solid var(--edge); border-left: 3px solid var(--accent); }
+#sn-band small { flex-basis: 100%; }
+#sn-register .sn-max { cursor: help; font-size: 10px; }

@@ -77,10 +77,14 @@ def ontap_snapshot_inventory(collected, clusters, min_days=30, max_picks=50):
                 reason = reason or "Creation time not read"
                 error = error or "Creation time not read"
             pick = dict(cluster=address, volume_uuid=key[1], uuid=key[2], name=record["name"])
-            size = record.get("size")
-            size = int(size) if str(size).isdigit() else None
+            size = record.get("cli_size")
+            source = "cli" if size is not None else "rest"
+            if source == "rest":
+                size = record.get("size")
+                size = int(size) if str(size).isdigit() else None
             rows.append(dict(pick, svm=(record.get("svm") or {}).get("name") or "", volume=volume.get("name") or "",
                              created=created_at.astimezone(datetime.timezone.utc).isoformat() if created_at else None, size_bytes=size,
+                             size_source=source,
                              owners=record.get("owners") or [], label=record.get("snapmirror_label") or "",
                              protected_reason=reason or ""))
             count += 1

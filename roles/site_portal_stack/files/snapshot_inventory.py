@@ -13,7 +13,7 @@ ACTIONS = {
     "netapp_snapshot_estimate": ("NetApp - snapshot reclaim estimate", "ontap_snapshot_estimate.yml"),
 }
 PICK = ("cluster", "volume_uuid", "uuid", "name")
-COLUMNS = PICK + ("svm", "volume", "created", "size_bytes", "owners", "label", "protected_reason")
+COLUMNS = PICK + ("svm", "volume", "created", "size_bytes", "owners", "label", "protected_reason", "size_source")
 
 
 def playbook_action(playbook):
@@ -125,6 +125,7 @@ def build(top, part, records, floor=30, limit=50):
     rows = []
     for record in records:
         row = dict(zip(COLUMNS, record))
+        row.setdefault("size_source", "rest")
         reference = clocks.get(row["cluster"])
         created = as_utc(row["created"])
         age = (reference - created).days if reference and created else None
@@ -163,7 +164,15 @@ class Inventory(Database):
                 rid = top[0][0]
                 meta = self._q(cur, "SELECT body FROM ontap_live_part WHERE run_id=%s AND part='snapshots'", [rid])
                 if meta:
-                    records = self._q(cur, "SELECT " + ", ".join(COLUMNS) + " FROM ontap_live_snapshot WHERE run_id=%s", [rid])
+                    query = "SELECT {} FROM ontap_live_snapshot WHERE run_id=%s"
+                    try:
+                        records = self._q(cur, query.format(", ".join(COLUMNS)), [rid])
+                    except Exception as exc:
+                        # During an upgrade the reader may reach the previous run before the writer migrates it.
+                        error = str(exc).lower()
+                        if "size_source" not in error or not ("unknown column" in error or "no such column" in error):
+                            raise
+                        records = self._q(cur, query.format(", ".join(COLUMNS[:-1])), [rid])
                     return build(top[0], json.loads(meta[0][0]), records, floor, limit)
             return build(None, {}, [], floor, limit)
         except Exception as exc:
