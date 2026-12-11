@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.166.0
+## 1.166.0 — 2026-12-11
 
 - **Selected standalone report jobs stay green on findings** (Linux/Windows STIG drift reports, Linux/Windows/VMware trust store reports, POA&M status, Active Directory health report, Horizon FSLogix profiles, AAP template variables audit, and post-approval ACT recheck): findings appear in the report, email, and website as before, while the job only fails when it could not do its work (no host reached, credential refused, tool missing, or read error).
 - **Collection and read errors fail the job** when opted in, even when findings are green: `site_fail_on_unread` and `:check-error` in `site_findings`, unread DCs or total reader failure in Active Directory health, template/API read errors in AAP template variables audit, unread SMB shares in Horizon FSLogix profiles, and unreadable stores or vCenters in VMware trust store report.
