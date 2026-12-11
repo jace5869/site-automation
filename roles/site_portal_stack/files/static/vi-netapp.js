@@ -579,6 +579,20 @@
     button.dataset.vnKey = "share:" + title;
     return button;
   }
+  /* 1.165.1 field: the Build column showed only the bare build number with a "Majority" chip - show the ESXi version, the build
+     under it, and say in plain words whether it matches most hosts */
+  function esxiVersion(full) {
+    var m = /ESXi\s+(\d+(?:\.\d+)*(?:\s*U\d+\w*)?)/i.exec(String(full || ""));
+    return m ? "ESXi " + m[1] : null;
+  }
+  function buildCell(h, vmw) {
+    var ver = esxiVersion(h.build), num = h.build_number;
+    if (!ver && !num) return [el("span", "", "Not read")];
+    var most = vmw.build_baseline ? (vmw.build_majority_count + " of " + vmw.build_total_with_ver + " hosts") : "";
+    return [el("span", "", ver || h.build), num ? sub2("build " + num) : null,
+      h.build_drift ? chip("warn", "Differs from most") :
+        (vmw.build_baseline && h.build === vmw.build_baseline ? el("span", "vn-build-same", "Same as most", {title: "Same build as " + most}) : null)];
+  }
   function hostShare(h) {
     return share(h.name, [h.cluster, hostState(h), h.vm_count + " VMs"]);
   }
@@ -1370,7 +1384,7 @@
         foot: p1Foot
       },
       {
-        id: "t-vi", cls: "t-blue", lbl: "VI FLEET", tab: "vmware",
+        id: "t-vi", cls: "t-blue", lbl: "VI HOSTS", tab: "vmware",
         big: hostsOnline + "/" + hosts.length + " UP",
         sub: hostsDown + " down · " + hostsMaint + " grey maint · " + (sum.clusters || 0) + " clusters",
         foot: "Open VMware →"
@@ -1424,7 +1438,7 @@
     /* Combined v2 + v3 Alert Workspace */
     var alertPanel = buildAlertWorkspace(filteredAlerts);
 
-    /* ESXi Fleet Gauges & Sparklines (Read-Only); 1.159.0: folded into group bands */
+    /* ESXi host load (Read-Only); 1.159.0: folded into group bands */
     var hostGroups = grpOf(hosts, "host");
     var hostGroupOf = {};
     if (hostGroups) {
@@ -1485,7 +1499,7 @@
     var sparkWinHdr = (d.vmware && d.vmware.spark_window) ? (" (" + d.vmware.spark_window + ")") : "";
     var hostsPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
-        el("h2", "", "ESXi Fleet Gauges & Sparklines" + sparkWinHdr),
+        el("h2", "", "ESXi host load" + sparkWinHdr),
         el("div", "vn-panel-meta", [
           chip("", "CPU " + Math.round(vmwLim.cpu[0]) + "/" + Math.round(vmwLim.cpu[1]) + "% · Mem " + Math.round(vmwLim.mem[0]) + "/" + Math.round(vmwLim.mem[1]) + "%"),
           hostGroups ? chip("", hostGroups.length + " group" + (hostGroups.length === 1 ? "" : "s") + " · " + hosts.length + " hosts") : null,
@@ -1650,13 +1664,12 @@
       hierRows.push(el("tr", "r-" + (h.state || "ok"), [
         el("td", "", [el("strong", "vn-mono", h.name), sub2([h.cluster, h.ip].filter(Boolean).join(" · ")), stChip,
           h.unmanaged ? sub2("Unmgd: " + h.unmanaged.left_text) : null,
-          grpAlso(viGroupOf[h.id], "host:" + h.id), grpPick("host:" + h.id, h.name)]),
+          grpAlso(viGroupOf[h.id], "host:" + h.id), grpPick("host:" + h.id, h.name), hostShare(h)]),
         el("td", "", loadBar("cpu")), el("td", "", loadBar("mem")),
         el("td", "", [el("button", "vn-disc-btn", (isOpen ? "▾ " : "▸ ") + h.vm_count + " VMs", {
           type: "button", "aria-expanded": String(isOpen), "data-act": "toggle-host", "data-host-id": h.id,
-          title: "Show mounted datastores and workloads"}), sub2("Uptime " + (h.uptime || "not read")), hostShare(h)]),
-        el("td", "", [h.build_number || (h.build === "ESXi" ? "Not read" : h.build), h.build_drift ? chip("warn", "Drift") :
-          (h.build === vmw.build_baseline ? chip("ok", "Majority") : null)]),
+          title: "Show mounted datastores and workloads"}), sub2("Uptime " + (h.uptime || "not read"))]),
+        el("td", "", buildCell(h, vmw)),
         el("td", "", "Not read"), el("td", "", String((h.alarms || []).length))
       ], {"data-vn-key": "hrow:" + h.id}));
       if (isOpen) {
@@ -1805,7 +1818,7 @@
                 return el("tr", h.build_drift ? "r-warn" : "", [
                   el("td", "", [el("strong", "vn-mono", h.short), sub2(h.cluster)]),
                   el("td", "vn-mono", h.build || "—"),
-                  el("td", "", chip(h.build_drift ? "warn" : (vmw.build_baseline ? "ok" : "unknown"), h.build_drift ? "DRIFT" : (vmw.build_baseline ? "Majority" : "Not read")))
+                  el("td", "", chip(h.build_drift ? "warn" : (vmw.build_baseline ? "ok" : "unknown"), h.build_drift ? "Differs from most" : (vmw.build_baseline ? "Same as most" : "Not read")))
                 ], {"data-vn-key": "drift:" + h.id});
               }))
             ])

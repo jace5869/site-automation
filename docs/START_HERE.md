@@ -98,7 +98,7 @@ Three more words you will see:
    [CRITICAL] disk: /var is 96% full (critical at 95%), 1.2 GiB free of 40.0 GiB
          look: timeout 60 du -xh --max-depth=2 /var 2>/dev/null | sort -h | tail -15
    ```
-4. The job prints a summary per host and for the whole fleet. It then **fails the hosts that
+4. The job prints a summary per host and for all hosts together. It then **fails the hosts that
    have findings**. The red status is on purpose: it is how a workflow knows it should open
    tickets (or ask ACT, or ask for approval).
 5. In the *Daily health* workflow, the *ServiceNow tickets* step runs next. It opens a ticket

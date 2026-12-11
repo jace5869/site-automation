@@ -9249,7 +9249,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     article, headings = library.read(slug)
                 except OSError:
                     return self._send(503, "Document unavailable. Run Site portal - deploy.", "text/plain")
-                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.165.0")
+                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.165.1")
                 return self._send(200, shell(cfg, entry["title"], body, cn, token=portal.token(cn), page="docs",
                                              head=docs_view.page_head(cfg.path)), "text/html; charset=utf-8")
             if path == "/admin":
@@ -9497,7 +9497,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     doc = containers_page.read(AdDb(cfg).connect) if cfg.report_db else {"hosts": [], "message": "Attach the report database reader."}
                 except Exception as exc:
                     if netapp_live.missing_table(exc):
-                        doc = {"hosts": [], "message": "Run Podman - fleet inventory to populate the database."}
+                        doc = {"hosts": [], "message": "Run Podman - container inventory to populate the database."}
                     else:
                         return self._send(503, {"error": "SA-PODINV-03: check the report database reader credential."})
                 if any((host.get("pcp") or {}).get("note") == "PCP not on this host" for host in doc["hosts"]):

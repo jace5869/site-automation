@@ -741,7 +741,7 @@
 ## forks). The jobs that ask ACT about evidence on the AAP side (log analysis, the VMware alarms,
 ## the WAR ...) ask this many questions at a time (0 = up to 4 at a time). Every host in a job uses
 ## the same key, and GenAI.mil's default quota is 60 requests and 200,000 tokens a minute per key: a
-## fleet run with many hosts at once gets HTTP 429 (too many requests).
+## run on many hosts at once gets HTTP 429 (too many requests).
 # site_act_concurrency: 3
 
 ## 1.136.0: hosts of one job with the same findings, at level explain: ACT reads the first of them,

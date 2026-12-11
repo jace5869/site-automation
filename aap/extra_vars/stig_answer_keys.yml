@@ -708,7 +708,7 @@ check_stig_stigman_api: https://STIGMAN-SERVER/api
 ## forks). The jobs that ask ACT about evidence on the AAP side (log analysis, the VMware alarms,
 ## the WAR ...) ask this many questions at a time (0 = up to 4 at a time). Every host in a job uses
 ## the same key, and GenAI.mil's default quota is 60 requests and 200,000 tokens a minute per key: a
-## fleet run with many hosts at once gets HTTP 429 (too many requests).
+## run on many hosts at once gets HTTP 429 (too many requests).
 # site_act_concurrency: 3
 
 ## A question ACT failed, in a job that asks on the AAP side, is asked again this many times. In the

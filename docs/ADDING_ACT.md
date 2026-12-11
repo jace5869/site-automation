@@ -589,7 +589,7 @@ web01: user jdoe's saved model is gemini-4-argon: `act` uses it when typed; the 
 `site_act_fix_user_model: true` rewrites that one key to the jobs' model. A backup goes beside the file, and its mode
 and owner are kept.
 
-**Across the fleet at once:** the job *ACT - find and replace old copies* (`playbooks/act_old_copies.yml`) does the
+**On all hosts at once:** the job *ACT - find and replace old copies* (`playbooks/act_old_copies.yml`) does the
 same look on its own, with one report. Run it as Check first.
 
 **Your own install playbook.** If it copies ACT to `/usr/local/bin/act`, make it link instead:

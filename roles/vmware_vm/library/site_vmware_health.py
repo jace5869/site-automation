@@ -84,6 +84,7 @@ notes:
   returned: success
 '''
 
+import math
 import datetime
 import os
 import queue
@@ -167,18 +168,39 @@ def drs_facts(cfg, summary, recommendations, faults):
             "score": int(score) if score is not None else None}
 
 
-def bad_sensors(health_runtime):
-    """The hardware sensors and hardware status elements that are red or yellow (unknown and green
-    left out): [{name, state, type}]. 'VMware Rollup Health State' is left out when another one
-    says why."""
-    out = []
-    if health_runtime is None:
-        return out
+def _temperature(s):
+    try:
+        value = float(s.currentReading) * 10.0 ** int(s.unitModifier)
+        if not math.isfinite(value):
+            return {}
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return {}
+    unit = str(getattr(s, "baseUnits", "") or "").strip()
+    scale = unit.lower().replace("degrees", "").strip(" °")
+    if scale in ("c", "celsius"):
+        unit, celsius = "C", value
+    elif scale in ("f", "fahrenheit"):
+        unit, celsius = "F", (value - 32) * 5 / 9
+    elif scale in ("k", "kelvin"):
+        unit, celsius = "K", value - 273.15
+    else:
+        return {"reading": ("%g %s" % (value, unit)).strip()}
+    return {"reading": "%g %s" % (value, unit), "celsius": celsius}
+
+
+def sensor_facts(health_runtime):
+    """Return red/yellow faults and the hottest measured temperature, including healthy sensors."""
+    out, hottest = [], None
     shi = getattr(health_runtime, "systemHealthInfo", None)
-    for s in (getattr(shi, "numericSensorInfo", None) or []) if shi is not None else []:
+    for s in getattr(shi, "numericSensorInfo", None) or []:
         st = str(getattr(getattr(s, "healthState", None), "key", "") or "").lower()
+        item = {"name": " ".join(str(s.name or "").split()), "state": st, "type": _s(getattr(s, "sensorType", ""))}
+        if item["type"].lower() == "temperature":
+            item.update(_temperature(s))
+            if "celsius" in item and (hottest is None or item["celsius"] > hottest["celsius"]):
+                hottest = item
         if st in ("red", "yellow"):
-            out.append({"name": " ".join(str(s.name or "").split()), "state": st, "type": _s(getattr(s, "sensorType", ""))})
+            out.append(item)
     hw = getattr(health_runtime, "hardwareStatusInfo", None)
     if hw is not None:
         for kind, items in (("memory", hw.memoryStatusInfo), ("cpu", hw.cpuStatusInfo), ("storage", hw.storageStatusInfo)):
@@ -187,6 +209,8 @@ def bad_sensors(health_runtime):
                 if st in ("red", "yellow"):
                     out.append({"name": " ".join(str(e.name or "").split()), "state": st, "type": kind})
     named = [x for x in out if "rollup" not in x["name"].lower()]
+    if named and not any(x["state"] == "red" for x in named):
+        named.extend(x for x in out if "rollup" in x["name"].lower() and x["state"] == "red")
     out = named or out
     seen, uniq = set(), []
     for x in out:
@@ -194,7 +218,14 @@ def bad_sensors(health_runtime):
         if k not in seen:
             seen.add(k)
             uniq.append(x)
-    return uniq
+    return uniq, hottest
+
+
+def bad_sensors(health_runtime):
+    return sensor_facts(health_runtime)[0]
+
+
+SENSOR_PATH = "runtime.healthSystemRuntime"
 
 
 def _props(content, root, objtype, paths):
@@ -206,7 +237,16 @@ def _props(content, root, objtype, paths):
                 obj=view, skip=True,
                 selectSet=[vmodl.query.PropertyCollector.TraversalSpec(name="v", path="view", skip=False, type=vim.view.ContainerView)])],
             propSet=[vmodl.query.PropertyCollector.PropertySpec(type=objtype, pathSet=paths)])
-        return {o.obj._moId: (o.obj, {p.name: p.val for p in o.propSet}) for o in content.propertyCollector.RetrieveContents([spec]) or []}
+        result = {}
+        for o in content.propertyCollector.RetrieveContents([spec]) or []:
+            props = {p.name: p.val for p in o.propSet}
+            for missing in getattr(o, "missingSet", None) or []:
+                if missing.path == SENSOR_PATH:
+                    fault = missing.fault
+                    props["sensor_error"] = (getattr(fault, "localizedMessage", "") or getattr(fault, "msg", "")
+                                             or type(getattr(fault, "fault", fault)).__name__)
+            result[o.obj._moId] = (o.obj, props)
+        return result
     finally:
         view.Destroy()
 
@@ -385,11 +425,23 @@ def _read(si, content, p, now, host):
              "runtime.inMaintenanceMode", "runtime.standbyMode", "runtime.dasHostState", "runtime.bootTime",
              "summary.quickStats", "summary.hardware", "summary.rebootRequired", "summary.config.product"]
     if p["sensors"]:
-        paths.append("runtime.healthSystemRuntime")
-    try:
-        hosts = _props(content, root, vim.HostSystem, paths)
-    except vmodl.query.InvalidProperty:         # a server without one of these: read without the optional ones
-        hosts = _props(content, root, vim.HostSystem, [x for x in paths if x not in ("runtime.standbyMode", "runtime.dasHostState")])
+        paths.append(SENSOR_PATH)
+    optional = {"runtime.standbyMode", "runtime.dasHostState", SENSOR_PATH}
+    while True:
+        try:
+            hosts = _props(content, root, vim.HostSystem, paths)
+            break
+        except vmodl.query.InvalidProperty as exc:
+            name = getattr(exc, "name", "")
+            rejected = {x for x in paths if x in optional and name in (x, x.split(".")[-1])}
+            if not rejected:
+                rejected = optional.intersection(paths)
+            if not rejected:
+                raise
+            if SENSOR_PATH in rejected:
+                res["notes"].append("hardware sensors not read on %s: vCenter rejected the optional host properties (%s)"
+                                    % (host, name or "InvalidProperty"))
+            paths = [x for x in paths if x not in rejected]
     retreat = _retreat(content)
 
     def in_dc(dc):
@@ -510,6 +562,9 @@ def _read(si, content, p, now, host):
                       clock_note="clock not read (no answer in %s s)" % _g(limit) if got[0] == "late" else "")
         got = downs.get(m, ("ok", ("", "")))
         since, why = got[1] if got[0] == "ok" else ("", "")
+        if p["sensors"] and pr.get("sensor_error"):
+            res["notes"].append("hardware sensors not read on %s: %s" % (pr.get("name") or m, pr["sensor_error"]))
+        faults, hottest = sensor_facts(pr.get(SENSOR_PATH) if p["sensors"] and live else None)
         res["hosts"].append({
             "name": pr.get("name", ""), "moid": m, "cluster": cl, "standalone": not isinstance(parent, vim.ClusterComputeResource),
             "datacenter": dc, "connection": conn, "power": _s(pr.get("runtime.powerState")),
@@ -521,7 +576,7 @@ def _read(si, content, p, now, host):
             "reboot_required": bool(pr.get("summary.rebootRequired")),
             "version": _s(getattr(prod, "version", "")) if prod is not None else "", "build": _s(getattr(prod, "build", "")) if prod is not None else "",
             "vendor": _s(getattr(hw, "vendor", "")) if hw is not None else "", "model": _s(getattr(hw, "model", "")) if hw is not None else "",
-            "sensors_bad": bad_sensors(pr.get("runtime.healthSystemRuntime")) if p["sensors"] and live else [],
+            "sensors_bad": faults, "hottest_sensor": hottest,
             "down_since": since, "down_event": why,
             "down_note": "down time not read (no answer in %s s)" % _g(limit) if got[0] == "late" else "",
             "config_issues": _issues(pr.get("configIssue")), "alarms": own_alarms})

@@ -209,7 +209,7 @@ class Report(unittest.TestCase):
             {"address": "c9.example.mil", "reachable": False, "error": "timed out", "data": {}}]}, {})
         self.assertEqual(r["report"]["status"], "critical")
         self.assertEqual(r["clusters"], [{"cluster": "c9.example.mil", "reachable": False, "error": "timed out"}])
-        first = r["report"]["sections"][0]
+        first = next(s for s in r["report"]["sections"] if s["title"] == "Clusters")
         self.assertEqual(first["rows"][0][2], "UNREACHABLE")                       # the address is the cluster's cell (1.12.0)
         self.assertEqual(first["rows"][0][-1], "timed out")
         self.assertEqual(r["critical"], 1)
@@ -226,6 +226,148 @@ class Report(unittest.TestCase):
         data = {"cluster": {"records": [{"name": "c1"}]}, "volumes": {"records": [vol(*v) for v in volumes]},
                 "alerts": {"records": list(alerts)}, "ems": {"records": list(ems)}}
         return {"read_at": "2026-10-07T12:00:00Z", "clusters": [{"address": "c1.example.mil", "reachable": True, "data": data}]}
+
+    def test_controller_and_shelf_temperatures(self):
+        col = self.one([("full", 100, 99)])
+        data = col["clusters"][0]["data"]
+        data["nodes"] = {"records": [{"name": "n1", "state": "up"}]}
+        probe = {"node": {"name": "n1"}, "type": "thermal", "value_units": "C", "threshold_state": "normal",
+                 "warning_high_threshold": 65, "critical_high_threshold": 75}
+        data["sensors"] = {"records": [dict(probe, name="inlet", value=40), dict(probe, name="CPU", value=62),
+                                       dict(probe, name="DIMM", value=71, threshold_state="high_warning"),
+                                       {"name": "fan", "node": {"name": "n1"}, "threshold_state": "low_critical",
+                                        "value": 20, "value_units": "rpm"}]}
+        data["shelves"] = {"records": [{"name": "S1", "state": "ok", "temperature_sensors": [
+            {"id": 1, "temperature": 69, "state": "ok", "threshold": {"high": {"warning": 70, "critical": 80}}}]}]}
+        r = of.ontap_report(col)
+        need = r["report"]["sections"][0]
+        self.assertEqual(need["title"], "Needs attention")
+        self.assertEqual(need["columns"], ["Severity", "Object", "Problem", "What to do", "Where"])
+        self.assertEqual(need["rows"][0][:2], ["CRITICAL", "node n1 sensor fan"])
+        self.assertEqual([x[0] for x in need["rows"]], sorted(x[0] for x in need["rows"]))
+        faults = {x[1]: x[2] for x in need["rows"] if x[0] == "WARNING"}
+        self.assertEqual(faults["node n1 sensor DIMM"], "DIMM 71 C (warning above 65, critical above 75)")
+        self.assertIn("node n1 sensor CPU", faults)
+        self.assertIn("shelf S1 sensor 1", faults)
+        self.assertNotIn("node n1 sensor inlet", faults)
+        hardware = next(s for s in r["report"]["sections"] if s["title"].startswith("Hardware:"))
+        self.assertEqual([row[6] for row in hardware["rows"]], ["71 C, warn 65, crit 75", "69 C max, warn 70, crit 80"])
+        tile = next(x for x in r["report"]["summary"] if x["label"] == "Hottest sensor")
+        self.assertEqual((tile["value"], tile["status"]), ("71 C, warn 65, crit 75", "warning"))
+        self.assertFalse(any(p["object"] == "node n1 sensor CPU" for p in of.ontap_report(col, {"temp_margin_c": 1})["problems"]))
+
+    def test_temperature_margin_boundaries_and_cli_states(self):
+        for state, severity in (("failed", "critical"), ("crit-low", "critical"), ("warn-low", "warning"), ("normal", "ok")):
+            sensor = of._sensor({"state": state, "units": "rpm", "value": "1400"}, 5)
+            self.assertEqual(sensor["status"], severity)
+            self.assertIsNone(sensor["value"])
+        shelf = {"state": "ok", "threshold": {"high": {"critical": 80}}}
+        for reading, severity in ((74.9, "ok"), (75, "warning"), (80, "critical")):
+            self.assertEqual(of._sensor(dict(shelf, temperature=reading), 5, shelf=True)["status"], severity)
+        low = of._sensor({"state": "normal", "units": "C", "value": 4, "warn_low": 0}, 5)
+        self.assertEqual((low["status"], low["cell"]), ("warning", "4 C, warn low 0"))
+
+    def sensor_queries(self):
+        import yaml
+        with open(os.path.join(HERE, "../roles/ontap_report/vars/main.yml")) as f:
+            return [q for q in yaml.safe_load(f)["_ontap_queries"] if q["key"] in ("sensors", "sensors_cli")]
+
+    def test_sensor_regate_same_word_and_fahrenheit_margin(self):
+        both = of._sensor({"name": "PSU1", "threshold_state": "error", "discrete_state": "error"}, 5)
+        self.assertEqual(both["status"], "critical")
+        near = of._sensor({"name": "Ctl Temp", "threshold_state": "normal", "units": "degrees_fahrenheit", "value": 143,
+                           "warning_high_threshold": 152}, 5)
+        self.assertEqual(near["status"], "warning")
+
+    def test_sensor_discrete_failure(self):
+        for query, field in zip(self.sensor_queries(), ("discrete_state", "discrete-state")):
+            with self.subTest(field=field):
+                self.assertIn(field, query["fields"])
+                col = self.one([])
+                col["clusters"][0]["data"][query["key"]] = {"records": [
+                    {"name": state, "node": "n1", "state": "normal", field: state} for state in ("failed", "fault", "bad")]}
+                result = of.ontap_report(col)
+                self.assertEqual(result["critical"], 3)
+                rows = result["report"]["sections"][0]["rows"]
+                self.assertEqual({row[1] for row in rows if row[0] == "CRITICAL"},
+                                 {"node n1 sensor " + state for state in ("failed", "fault", "bad")})
+
+    def test_sensor_cli_fault_and_unknown_note(self):
+        col = self.one([])
+        states = {"fault": "critical", "bad": "critical", "failed": "critical", "high-critical": "critical",
+                  "warn-hi": "warning", "normal": "ok", "ok": "ok", "retry": "unknown", "valid": "unknown"}
+        records = [dict(name="probe-" + state, node="n1", state=state) for state in states]
+        col["clusters"][0]["data"]["sensors_cli"] = {"records": records}
+        self.assertEqual([of._sensor(r, 5)["status"] for r in records], list(states.values()))
+        hw = next(s for s in of.ontap_report(col)["report"]["sections"] if s["title"].startswith("Hardware:"))
+        for state in ("retry", "valid"):
+            self.assertTrue(any("probe-" + state in line and "n1" in line for line in hw["lines"]))
+
+    def test_sensor_cli_legacy_fields(self):
+        from urllib.parse import parse_qs, urlsplit
+        probe = {"name": "CPU", "value": 67, "units": "C", "state": "normal", "warn-hi": 70, "crit-hi": 80}
+        client = FakeClient([probe], bad=("warn-high", "crit-high"), ignore_ok=False)
+        result = oc.run_query(client, self.sensor_queries()[1])
+        fields = parse_qs(urlsplit(client.urls[-1]).query)["fields"][0].split(",")
+        self.assertTrue({"warn-hi", "crit-hi", "warn-low", "crit-low", "discrete-state"}.issubset(fields))
+        sensor = of._sensor(result["records"][0], 5)
+        self.assertEqual((sensor["status"], sensor["cell"]), ("warning", "67 C, warn 70, crit 80"))
+
+    def test_sensor_temperature_units(self):
+        for unit, reading, limit in (("degrees F", 145.4, 150.8), ("K", 336.15, 339.15)):
+            with self.subTest(unit=unit):
+                probe = of._sensor(dict(units=unit, value=reading, warn_high=limit, state="normal"), 5)
+                self.assertEqual(probe["status"], "warning")
+                self.assertAlmostEqual(probe["value"], 63)
+                self.assertIn("63 C", probe["cell"])
+                self.assertIn(unit, probe["cell"])
+                self.assertIn("warn 66", probe["cell"])
+                hotter = of._sensor(dict(units="C", value=64), 5)
+                self.assertEqual(of._hottest([probe, hotter]), hotter)
+
+    def test_sensor_truncated_error_body(self):
+        from http.client import IncompleteRead
+        from urllib.error import HTTPError
+        from unittest.mock import Mock
+        for error in (IncompleteRead(b"", 100), OSError("read failed")):
+            body = Mock()
+            body.read.side_effect = error
+            opener = Mock()
+            opener.open.side_effect = [HTTPError("https://c", 503, "busy", {}, body),
+                                       Mock(getcode=lambda: 200, read=lambda: b'{"records": [{"state": "ok"}]}')]
+            cluster = oc.collect(oc.Client("https://c", "u", "p", None, 1, opener), self.sensor_queries())
+            self.assertIn("503", cluster["data"]["sensors"]["error"])
+            self.assertEqual(cluster["data"]["sensors_cli"]["records"], [{"state": "ok"}])
+
+    def test_sensor_endpoint_fallback(self):
+        from urllib.parse import urlsplit
+        queries = self.sensor_queries()
+        paths = ["/api/cluster/sensors", "/api/private/cli/system/node/environment/sensors"]
+        self.assertEqual([q["path"] for q in queries], paths)
+        cli = {"node": "n1", "name": "CPU", "value": "71", "units": "C", "state": "crit-high", "crit-high": "75"}
+        for native_code, cli_code, expected in [(200, 200, [paths[0]]), (404, 200, paths), (404, 403, paths)]:
+            calls = []
+
+            class Client:
+                address = "https://c1"
+
+                def get(self, url):
+                    path = urlsplit(url).path
+                    calls.append(path)
+                    return (native_code, '{"records": []}') if path == paths[0] else (cli_code, json.dumps({"records": [cli]}))
+
+            cluster = oc.collect(Client(), queries)
+            self.assertTrue(cluster["reachable"])
+            self.assertEqual(calls, expected)
+            cluster["data"]["ntp"] = {"records": [{"server": "ntp1"}]}
+            r = of.ontap_report({"clusters": [cluster]})
+            hw = next(s for s in r["report"]["sections"] if s["title"].startswith("Hardware:"))
+            if native_code == 404 and cli_code == 200:
+                self.assertEqual(r["report"]["sections"][0]["rows"][0][:3],
+                                 ["CRITICAL", "node n1 sensor CPU", "CPU 71 C (critical above 75)"])
+            else:
+                self.assertEqual(r["report"]["sections"][0]["text"], "Nothing needs attention.")
+            self.assertEqual(bool(hw.get("lines")), cli_code == 403)
 
     def test_small_volumes_not_flagged_for_used_pct(self):
         col = self.one([("vol0_small", 10, 97), ("vol_49", 49, 92), ("vol_big", 500, 95), ("vol_50", 50, 88), ("vol_off", 5, 10, "offline"),
@@ -252,8 +394,8 @@ class Report(unittest.TestCase):
         self.assertTrue(titles[-1].startswith("Error events"), titles[-1])
         self.assertLess(titles.index("System health"), titles.index("Health alerts"))
         self.assertGreater(titles.index("Health alerts"), titles.index("Certificates expiring"))
-        self.assertTrue(titles[2].startswith("Volumes "), titles[:4])                      # after Clusters and Nodes
-        self.assertEqual(titles[:2], ["Clusters", "Nodes"])
+        self.assertTrue(titles[3].startswith("Volumes "), titles[:4])                      # after Clusters and Nodes
+        self.assertEqual(titles[:3], ["Needs attention", "Clusters", "Nodes"])
         # 1.23.0: an event's time with an offset is shown in UTC
         ev = dict(ems, time="2026-10-07T07:00:00-04:00")
         sec = [x for x in of.ontap_report(self.one([("v", 100, 10)], [], [ev]))["report"]["sections"] if x["title"].startswith("Error events")][0]

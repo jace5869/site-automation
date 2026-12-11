@@ -43,6 +43,14 @@ class Browser(unittest.TestCase):
           assert.equal((filtered.match(/data-open=/g)||[]).length,1);
           assert.equal(component({name:"generic-worker-4"}),"generic");
           assert.equal(component({name:"worker",labels:{"io.containers.quadlet.project":"monitor"}}),"monitor");
+          const c = {...h.containers[0], owner:"reader"};
+          historyCache.set(JSON.stringify([h.name,"1h",c.id]), {
+            source:"inventory",step:300,end:600,series:{cpu:[[600,10]],mem_usage:[[600,100]],mem_limit:[[600,1024]]}
+          });
+          const charts = performance(h,c);
+          assert.equal((charts.match(/<svg /g)||[]).length,2);
+          for (const word of ["Container CPU","Container memory","Limit 50 %","Limit 1,024 MiB",
+                              "From the container inventory, every 5 min"]) assert.ok(charts.includes(word),word);
           setOpen(h.name,false);
           assert.ok(!hostSection(h,false).includes("data-open="));
         """
@@ -128,7 +136,10 @@ class Browser(unittest.TestCase):
                     if "range" in query:
                         metrics = ("cpu","mem_usage","mem_limit") if query.get("instance") else (
                             "user","sys","wait","used","cached","available","physmem","cores","load","read_bytes","write_bytes","in.bytes","out.bytes")
-                        data = json.dumps(dict(series={m:[[60,1],[120,2]] for m in metrics}, step=60)).encode()
+                        step = 300 if query.get("instance") else 60
+                        source = "inventory" if query.get("instance") else "pcp"
+                        data = json.dumps(dict(series={m:[[step,1],[2*step,2]] for m in metrics},
+                                               step=step, source=source)).encode()
                     elif "events" in query:
                         key = tuple(query[k][0] for k in ("host","owner","events"))
                         data = json.dumps({"events":events[key]}).encode()
@@ -158,7 +169,7 @@ class Browser(unittest.TestCase):
         self.assertEqual(cdp.js("document.querySelectorAll('[data-section] .pc-hostcharts svg').length"), 6)
         self.assertIn("Host CPU", cdp.js("document.querySelector('[data-section] .pc-hostcharts').innerText"))
         from test_portal_145 import open_share
-        open_share(self, cdp, "#containers > header .share-teams", "Fleet inventory")
+        open_share(self, cdp, "#containers > header .share-teams", "Container stacks")
         green = '[data-section="app02"]'
         def count_cards():
             return cdp.js("document.querySelectorAll('%s [data-open]').length" % green)
@@ -196,6 +207,10 @@ class Browser(unittest.TestCase):
         self.assertTrue(cdp.wait_js("location.hash.startsWith('#container=') && document.querySelector('dialog').open"))
         cdp.call("Page.reload", ignoreCache=True)
         self.assertTrue(cdp.wait_js("document.querySelector('dialog[open]')?.innerText.includes('very-long-container-name-for-the-site-portal-application')"))
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('dialog .pc-chart svg').length === 2"))
+        self.assertEqual(cdp.js("[...document.querySelectorAll('dialog .pc-chart svg')].map(e=>e.getAttribute('aria-label'))"),
+                         ["Container CPU · 1 h", "Container memory · 1 h"])
+        self.assertIn("From the container inventory, every 5 min", cdp.js("document.querySelector('dialog').innerText"))
         def check_text():
             visible = cdp.js("document.body.innerText")
             self.assertNotIn("[]", visible)

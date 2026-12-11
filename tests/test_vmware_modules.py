@@ -853,6 +853,56 @@ class HealthFacts(unittest.TestCase):
         self.assertEqual([x["name"] for x in hl.bad_sensors(only)], ["VMware Rollup Health State"])
         self.assertEqual(hl.bad_sensors(None), [])
 
+    def test_sensor_red_rollup_and_yellow_temperature(self):
+        probes = [NS(name=name, healthState=NS(key=state), sensorType=kind) for name, state, kind in
+                  (("Hardware Rollup", "red", "system"), ("CPU Temp", "yellow", "temperature"))]
+        faults = hl.bad_sensors(NS(systemHealthInfo=NS(numericSensorInfo=probes)))
+        self.assertEqual({(s["name"], s["state"]) for s in faults}, {("Hardware Rollup", "red"), ("CPU Temp", "yellow")})
+
+    def read_sensor_inventory(self, reject_property=False):
+        sensor = "runtime.healthSystemRuntime"
+        class InvalidProperty(Exception):
+            name = sensor
+
+        host_type = type("HostSystem", (), {})
+        vim = NS(Datacenter=type("DC", (), {}), ClusterComputeResource=type("Cluster", (), {}), HostSystem=host_type,
+                 view=NS(ContainerView=object))
+        specs = NS(FilterSpec=NS, ObjectSpec=NS, TraversalSpec=NS, PropertySpec=NS)
+        model = NS(query=NS(PropertyCollector=specs, InvalidProperty=InvalidProperty))
+        def retrieve(filters):
+            spec = filters[0].propSet[0]
+            if spec.type != host_type:
+                return []
+            if reject_property and sensor in spec.pathSet:
+                raise InvalidProperty()
+            missing = [NS(path=sensor, fault=NS(localizedMessage="permission denied"))] if sensor in spec.pathSet else []
+            return [NS(obj=NS(_moId="host-1"), propSet=[NS(name="name", val="esx01")], missingSet=missing)]
+
+        content = NS(rootFolder=NS(triggeredAlarmState=[], _moId="root"), about=NS(), viewManager=Mock(),
+                     propertyCollector=NS(RetrieveContents=retrieve), setting=Mock(QueryOptions=lambda prefix: []))
+        params = dict(datacenter="", sensors=True, host_timeout=2, events_days=0, clock=False, workers=1)
+        with patch.object(hl, "vim", vim, create=True), patch.object(hl, "vmodl", model, create=True):
+            return hl._read(None, content, params, 0, "vc01")
+
+    def test_sensor_missing_property_note(self):
+        result = self.read_sensor_inventory()
+        self.assertIn("hardware sensors not read on esx01: permission denied", result["notes"])
+
+    def test_sensor_invalid_property_retry(self):
+        result = self.read_sensor_inventory(reject_property=True)
+        self.assertEqual(result["hosts"][0]["name"], "esx01")
+        self.assertTrue(any("hardware sensors not read" in line for line in result["notes"]))
+
+    def test_temperature_scale_and_hottest_healthy_sensor(self):
+        def probe(name, state, value, modifier, units):
+            return _NS(name=name, healthState=_NS(key=state), sensorType="temperature",
+                       currentReading=value, unitModifier=modifier, baseUnits=units)
+        sensors = [probe("CPU1 Temp", "red", 9200, -2, "degrees C"),
+                   probe("inlet", "yellow", 140, 0, "Fahrenheit"), probe("CPU2 Temp", "green", 935, -1, "Celsius")]
+        faults, hottest = hl.sensor_facts(_NS(systemHealthInfo=_NS(numericSensorInfo=sensors)))
+        self.assertEqual([s["reading"] for s in faults], ["92 C", "140 F"])
+        self.assertEqual((hottest["name"], hottest["reading"]), ("CPU2 Temp", "93.5 C"))
+
     def test_ntp(self):
         svc = _NS(service=[_NS(key="TSM-SSH", running=True), _NS(key="ntpd", running=False)])
         dti = _NS(ntpConfig=_NS(server=["ntp1.example.mil", " ", "ntp2.example.mil"]), systemClockProtocol="ntp")

@@ -17,6 +17,22 @@ _ontap_queries:
              controller.failed_power_supply.message.message, controller.over_temperature, service_processor.state,
              nvram.battery_state]
     fallback_fields: [name, state, uptime, version.full, model]
+  - key: sensors
+    path: /api/cluster/sensors
+    fields: [name, node.name, type, value, value_units, discrete_state, threshold_state, critical_low_threshold, warning_low_threshold,
+             warning_high_threshold, critical_high_threshold]
+    fallback_fields: [name, node.name, type, value, value_units, discrete_state, threshold_state]
+    max: 10000
+  - key: sensors_cli
+    path: /api/private/cli/system/node/environment/sensors
+    fields: [node, name, state, discrete-state, value, units, crit-low, warn-low, warn-high, crit-high]
+    field_sets:
+      - [node, name, state, discrete-state, value, units, crit-low, warn-low, warn-hi, crit-hi]
+      - [node, name, state, discrete-state, value, units]
+      - [node, name, state, value, units, crit-low, warn-low, warn-high, crit-high]
+      - [node, name, state, value, units, crit-low, warn-low, warn-hi, crit-hi]
+      - [node, name, state, value, units]
+    max: 10000
   - key: subsystems
     path: /api/private/cli/system/health/subsystem
     fields: [subsystem, health, outstanding-alert-count]

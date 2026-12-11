@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Collector units, restart boundaries and the real chart query at each resolution."""
+from datetime import datetime, timedelta, timezone
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -68,6 +70,46 @@ class Performance(unittest.TestCase):
             for cid, value in ((old, 100), (new, 1)):
                 status, result = containers_page.performance(connect, "app01", "1h", cid, "?")
                 self.assertEqual((status, result["series"]["mem_usage"]), (200, [[60, value]]))
+
+    def test_inventory_fallback(self):
+        cid = "a" * 64
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            def connect():
+                db = sqlite3.connect(Path(tmp) / "reports")
+                # SQLite's JSON_EXTRACT already returns unquoted strings.
+                db.create_function("JSON_UNQUOTE", 1, lambda value: value)
+                return db
+
+            with connect() as db:
+                db.execute("CREATE TABLE podman_perf(host,minute,metric,instance,value)")
+                db.execute("CREATE TABLE podman_run(id,read_at)")
+                db.execute("CREATE TABLE podman_container(run_id,host,payload)")
+                for i, (age, host, instance, memory) in enumerate([
+                    (3900, "app01", cid, "1MB / 2GB"),
+                    (900, "app01", "b" * 64, "1MB / 2GB"),
+                    (900, "app02", cid, "1MB / 2GB"),
+                    (600, "app01", cid, "698.5MB / 33.38GB"),
+                    (300, "app01", cid, "1MiB / invalid"),
+                ]):
+                    db.execute("INSERT INTO podman_run VALUES (?,?)",
+                               (i, str((now - timedelta(seconds=age)).replace(tzinfo=None))))
+                    payload = dict(id=instance, name="web", cpu="0.26%", memory=memory)
+                    db.execute("INSERT INTO podman_container VALUES (?,?,?)", (i, host, json.dumps(payload)))
+                db.execute("INSERT INTO podman_perf VALUES ('app01',?,'cpu_total','',10)", (int(now.timestamp()),))
+            status, result = containers_page.performance(connect, "app01", "1h", cid, "?")
+            first, second = int(now.timestamp()) - 600, int(now.timestamp()) - 300
+            self.assertEqual((status, result["source"], result["step"]), (200, "inventory", 300))
+            self.assertEqual(result["series"]["cpu"], [[first, 0.26], [second, 0.26]])
+            self.assertEqual(result["series"]["mem_usage"], [[first, 698500000 / 2**20]])
+            self.assertEqual([t for t, _ in result["series"]["mem_limit"]], [first])
+            self.assertAlmostEqual(result["series"]["mem_limit"][0][1], 33380000000 / 2**20)
+            self.assertEqual(result["last_sample"]["mem_usage"], first)
+            with connect() as db:
+                db.execute("INSERT INTO podman_perf VALUES ('app01',?,'cpu',?,79)", (second, "id:" + cid[:12]))
+            _, result = containers_page.performance(connect, "app01", "1h", cid, "?")
+            self.assertEqual(result["source"], "pcp")
+            self.assertEqual(result["series"], {"cpu": [[second - second % 60, 79]]})
 
     def test_backfill_and_cursor(self):
         with tempfile.TemporaryDirectory() as tmp:

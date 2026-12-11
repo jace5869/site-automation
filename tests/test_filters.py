@@ -1648,6 +1648,18 @@ class VmHealth(unittest.TestCase):
         self.assertIn(("warning", "vSphere Cluster Services (vCLS) in retreat mode"), ps)
         self.assertIn(("critical", "vCenter shows the cluster red"), ps)
 
+    def test_temperature_leads_hardware_at_each_severity(self):
+        data = self.data()
+        host = data["hosts"][-1]
+        hot = {"name": "CPU1 Temp", "type": "temperature", "state": "red", "reading": "92 C", "celsius": 92}
+        host.update(hottest_sensor=hot, sensors_bad=[hot, dict(hot, name="CPU2 Temp", state="yellow")])
+        r = vh.vm_health_report(data)
+        rows = r["sections"][0]["rows"]
+        self.assertEqual(rows[0][2], "Hardware temperature fault: CPU1 Temp 92 C")
+        self.assertEqual(next(row[2] for row in rows if row[0] == "WARNING"), "Hardware temperature warning: CPU2 Temp 92 C")
+        tile = next(x for x in r["summary"] if x["label"] == "Hottest sensor")
+        self.assertEqual((tile["value"], tile["status"]), ("esx08 / CPU1 Temp 92 C", "critical"))
+
     def test_report(self):
         r = vh.vm_health_report(self.data(), {})
         n = {s: len([p for p in vh.vm_health_problems(self.data(), {}) if p["severity"] == s]) for s in ("critical", "warning")}

@@ -99,7 +99,7 @@ site_act_timeout: 1200                    # seconds for one whole ACT run (sever
 # How many hosts may run ACT at the same time in one job (0 = no limit: as many as the job's forks). The jobs that ask
 # ACT about evidence on the AAP side (log analysis, the VMware alarms, the WAR ...) ask this many questions at a time
 # (0 = up to 4 at a time). Every host in a job uses the same key, and GenAI.mil's default quota is 60 requests and 200,000
-# tokens a minute per key: a fleet run with many hosts at once gets HTTP 429 (too many requests).
+# tokens a minute per key: a run on many hosts at once gets HTTP 429 (too many requests).
 site_act_concurrency: 3
 # A question ACT failed, in a job that asks on the AAP side, is asked again this many times. In the jobs that
 # ask in batches, an answer the job cannot read is asked again too. 0 = never again. A question that ran out of

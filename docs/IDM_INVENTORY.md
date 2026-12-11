@@ -157,7 +157,7 @@ IDM_GROUP_MAP:                            # step 2
   rhel9-servers: rhel9_all
   rhel8-servers: rhel8_all
 IDM_REQUIRE_GROUPS: [aap_hosts]           # the sync stops if no host is left in these
-IDM_MIN_HOSTS: 20                         # the sync stops below this many hosts (about your fleet's size, minus a margin)
+IDM_MIN_HOSTS: 20                         # the sync stops below this many hosts (about your inventory's size, minus a margin)
 # IDM_EXCLUDE_HOSTGROUPS: [lab-*]         # leave out the hosts of these host groups (nested ones too)
 # IDM_INCLUDE_HOSTGROUPS: [all-linux]     # only the hosts of these host groups
 # IDM_EXCLUDE_HOSTS: ["*.lab.yoursite.mil"]

@@ -1,4 +1,5 @@
 """Operations Podman snapshot, read through the portal's report database credential."""
+from datetime import datetime, timedelta, timezone
 import json
 import re
 
@@ -29,6 +30,34 @@ def events(connect, host, owner, cid, mark="%s"):
 RANGES = {"1h": (3600, 60), "24h": (86400, 300), "7d": (604800, 1800)}
 
 
+def inventory_performance(cur, host, instance, duration, mark):
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(seconds=duration)
+    cur.execute(("SELECT r.read_at, JSON_UNQUOTE(JSON_EXTRACT(c.payload,'$.cpu')), "
+                 "JSON_UNQUOTE(JSON_EXTRACT(c.payload,'$.memory')) "
+                 "FROM podman_run r JOIN podman_container c ON c.run_id=r.id "
+                 "WHERE c.host=%s AND r.read_at>%s AND r.read_at<=%s "
+                 "AND JSON_UNQUOTE(JSON_EXTRACT(c.payload,'$.id'))=%s "
+                 "ORDER BY r.read_at DESC,r.id DESC LIMIT 2048").replace("%s", mark),
+                (host, str(start.replace(tzinfo=None)), str(end.replace(tzinfo=None)), instance))
+    series, last_sample = {}, {}
+    for read_at, cpu, memory in reversed(cur.fetchall()):
+        stamp = int(datetime.fromisoformat(str(read_at)).replace(tzinfo=timezone.utc).timestamp())
+        values = {}
+        if isinstance(cpu, str) and re.fullmatch(r"\d+(?:\.\d+)?%", cpu.strip()):
+            values["cpu"] = float(cpu.strip()[:-1])
+        if isinstance(memory, str) and memory.count("/") == 1:
+            used, limit = map(size, memory.split("/"))
+            if used is not None and limit is not None:
+                # The chart API uses MiB for both PCP container memory metrics.
+                values.update(mem_usage=used / 2**20, mem_limit=limit / 2**20)
+        for metric, value in values.items():
+            series.setdefault(metric, []).append([stamp, value])
+            last_sample[metric] = stamp
+    return dict(series=series, last_sample=last_sample, end=int(end.timestamp()),
+                step=300, source="inventory")
+
+
 def performance(connect, host, span, instance="", mark="%s"):
     if not host or span not in RANGES:
         return 400, {"error": "Select a host and range (1h, 24h or 7d)."}
@@ -50,7 +79,9 @@ def performance(connect, host, span, instance="", mark="%s"):
             for stamp, metric, value, sample in cur.fetchall():
                 series.setdefault(metric, []).append([int(stamp), float(value)])
                 last_sample[metric] = sample
-        return 200, dict(series=series, last_sample=last_sample, end=end, step=step)
+        if instance and not series:
+            return 200, inventory_performance(cur, host, instance, duration, mark)
+        return 200, dict(series=series, last_sample=last_sample, end=end, step=step, source="pcp")
     finally:
         conn.close()
 
@@ -160,6 +191,6 @@ def read(connect, mark="%s"):
 
 def page(base, statics):
     return (('<section id="containers" data-base="%s"><header><small>Operations</small><h1>Containers</h1></header>'
-             '<p role="status">Reading fleet inventory…</p></section><script defer src="%sstatic/ops-kit.js?v=%s"></script><script defer src="%sstatic/containers.js?v=%s"></script>')
+             '<p role="status">Reading container stacks…</p></section><script defer src="%sstatic/ops-kit.js?v=%s"></script><script defer src="%sstatic/containers.js?v=%s"></script>')
             % (base, base, statics.get("ops-kit.js", ""), base, statics.get("containers.js", "")),
             '<link rel="stylesheet" href="%sstatic/containers.css?v=%s">' % (base, statics.get("containers.css", "")))

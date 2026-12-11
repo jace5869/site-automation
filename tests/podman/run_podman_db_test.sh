@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Podman - fleet inventory's report-DB writer against a real MySQL 8.4 (1.162.1; PODMAN_DB_TEST_IMAGE=...mariadb:10.6 for
+# Podman - container inventory's report-DB writer against a real MySQL 8.4 (1.162.1; PODMAN_DB_TEST_IMAGE=...mariadb:10.6 for
 # MariaDB): the writer module site_podman_db with report_writer and the grants of docs/REPORT_DATABASE.md. Run 1 has the
 # same event twice in one batch (MySQL 8 refused "ON DUPLICATE KEY UPDATE event_id=event_id" there with error 1869), run 2
 # repeats run 1's events plus a new one. Checks: both runs written, each event stored once, run 2's new event added.

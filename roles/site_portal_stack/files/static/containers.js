@@ -25,11 +25,11 @@
       '<path d="m-20 66 66 31 130-63 146 66 69-33 M64 16l242 114 M33 125l167-81" stroke-dasharray="4 4"/>'+
       stack(33,68,2)+stack(129,43,3)+stack(224,74,3)+'</svg></div>';
   }
-  root.innerHTML = '<header>'+diagram()+'<small>Operations</small><h1>Containers</h1><p id="pc-fresh" role="status">Reading fleet inventory…</p><div class="pc-tiles"></div></header>' +
+  root.innerHTML = '<header>'+diagram()+'<small>Operations</small><h1>Containers</h1><p id="pc-fresh" role="status">Reading container stacks…</p><div class="pc-tiles"></div></header>' +
     '<div class="pc-filters"><label>Search<input type="search" id="pc-search" placeholder="Host, container or image"></label>' +
     ["host","user","state"].map(k => '<label>' + k + '<select id="pc-' + k + '"></select></label>').join("") +
     '</div><nav class="pc-tools" aria-label="Container display"><button data-density="cards" aria-pressed="true">Cards</button><button data-density="compact" aria-pressed="false">Compact</button>' +
-    '<button data-all="expand">Expand all</button><button data-all="collapse">Collapse all</button><button data-fleet hidden>← Fleet inventory</button></nav><section class="pc-panel"><h2>Fleet inventory</h2><div id="pc-fleet"></div></section><section class="pc-panel" id="pc-host-detail"></section>' +
+    '<button data-all="expand">Expand all</button><button data-all="collapse">Collapse all</button><button data-fleet hidden>← All container stacks</button></nav><section class="pc-panel"><h2>Container stacks</h2><div id="pc-fleet"></div></section><section class="pc-panel" id="pc-host-detail"></section>' +
     '<dialog aria-labelledby="pc-title"><header><button type="button" data-close>Close ×</button><small>Container</small><h2 id="pc-title"></h2></header>' +
     '<div id="pc-fly"></div></dialog>';
   const el = id => document.getElementById("pc-" + id);
@@ -208,17 +208,21 @@
   const latest = rows => rows?.length ? rows[rows.length-1][1] : null;
   const number = n => Number(n.toFixed(2)).toLocaleString("en-GB");
 
-  function reading(h, stamp) {
+  function reading(h, stamp, source) {
     const interval = Number(doc.settings?.interval) || 5;
-    const mins = Math.max(0, Math.floor((Date.now() - (h.pcp?.read_at ? h.pcp.read_at*1000 : Date.parse(doc.read_at))) / 60000));
+    const inventory = source === "inventory";
+    const readAt = !inventory && h.pcp?.read_at ? h.pcp.read_at*1000 : Date.parse(doc.read_at);
+    const mins = Math.max(0, Math.floor((Date.now() - readAt) / 60000));
     const elapsed = mins >= 1440 ? Math.floor(mins/1440) + ' d ago' : mins + ' min ago';
-    return '<small>Read by AAP ' + (Number.isFinite(mins) ? elapsed : 'time unknown') +
+    const origin = inventory ? '<small>From the container inventory, every 5 min</small>' :
+      source === "pcp" ? '<small>From the PCP archive</small>' : '';
+    return origin + '<small>Read by AAP ' + (Number.isFinite(mins) ? elapsed : 'time unknown') +
       ' (every ' + interval + ' min) · Next read ' + escape(nextRead(doc.read_at)) + ' Berlin' +
       (stamp ? ' · Sample ' + escape(stampText(stamp)) + ' Berlin' : '') + '</small>';
   }
-  function chart(h, label, series, limit, unit, step, compact=false, windowEnd=null, duration=3600, lastSample=null) {
+  function chart(h, label, series, limit, unit, step, compact=false, windowEnd=null, duration=3600, lastSample=null, source=null) {
     const available = series.filter(([,rows]) => rows?.length);
-    if (!available.length) return '<article class="pc-chart"><b>' + escape(label) + '</b>' + '<small>'+(limit?'Limit '+number(limit)+' '+unit:'Limit unavailable')+'</small>' + empty("Not available") + reading(h) + '</article>';
+    if (!available.length) return '<article class="pc-chart"><b>' + escape(label) + '</b>' + '<small>'+(limit?'Limit '+number(limit)+' '+unit:'Limit unavailable')+'</small>' + empty("Not available") + reading(h,null,source) + '</article>';
     const times = available.flatMap(([,rows]) => rows.map(p => p[0]));
     const sample = lastSample || Math.max(...times);
     const end = windowEnd || sample, start = end-duration;
@@ -252,7 +256,7 @@
       '</b><small>' + (limit?'Limit '+number(limit)+' '+unit:'Limit unavailable') +
       '</small><svg viewBox="0 0 300 56" preserveAspectRatio="none" role="img" aria-label="'+escape(label)+'">'+
       limitLines + lines + hover + '</svg>' + axis + '<small>' + available.map(([name,rows],j)=>'<i class="pc-key pc-key-'+j+'"></i>'+escape(name)+' '+number(latest(rows))+' '+unit).join(' · ') +
-      '</small>' + (stale?'<small>Stale</small>':'') + reading(h,sample) + '</article>';
+      '</small>' + (stale?'<small>Stale</small>':'') + reading(h,sample,source) + '</article>';
   }
   function missingPCP(h) {
     const note = h.pcp?.note;
@@ -264,18 +268,17 @@
   function historyFor(h, range, instance) {
     const k = JSON.stringify([h.name,range,instance]);
     if (historyCache.has(k)) return historyCache.get(k);
-    const entry = {message:"Reading archive…"};
+    const entry = {message:"Reading performance history…"};
     historyCache.set(k,entry);
     fetch(base+'api/containers?'+new URLSearchParams({host:h.name,range,instance})).then(async r=>{
       const data = await r.json();
-      if (!r.ok || !data.series) throw Error(data.error || "PCP history unavailable.");
+      if (!r.ok || !data.series) throw Error(data.error || "Performance history unavailable.");
       Object.assign(entry,data);
     }).catch(e=>{entry.message=e.message;}).finally(()=>{if(historyCache.get(k)===entry) draw();});
     return entry;
   }
   function performance(h,c) {
-    if (c && c.owner !== "root") return empty("Performance not available for rootless containers.");
-    if (!h.pcp || (h.pcp.note && !h.sparks)) return missingPCP(h);
+    if (!c && (!h.pcp || (h.pcp.note && !h.sparks))) return missingPCP(h);
     const nav = c ? '' : '<nav aria-label="Performance range">'+["1h","24h","7d"].map(r=>
       button((span===r?'● ':'')+r,'range',r)).join('')+'</nav>';
     const data = historyFor(h,c?'1h':span,c?.id || '');
@@ -285,7 +288,13 @@
     function graph(label, fields, limit, unit) {
       const series = fields.map(([name,metric])=>[name,s[metric]]);
       const sample = Math.max(0,...fields.map(([,metric])=>data.last_sample?.[metric] || 0));
-      return chart(h,label,series,limit,unit,data.step,!!c,data.end,duration,sample);
+      return chart(h,label,series,limit,unit,data.step,!!c,data.end,duration,sample,c ? data.source : null);
+    }
+    if (c) {
+      const limit = latest(s.mem_limit) || memoryBytes(String(c.memory || "").split("/")[1]) / 1048576;
+      const cpu = graph('Container CPU · 1 h',[['CPU','cpu']],c.cpu_quota_percent || 100*latest(h.sparks?.cores),'%');
+      const memory = graph('Container memory · 1 h',[['Used','mem_usage']],limit,'MiB');
+      return '<div class="pc-charts">'+cpu+memory+'</div>';
     }
     const mounts = h.pcp.mounts;
     const filesystems = Object.entries(mounts?.filesystems || {}).map(([mount,fs])=>{
@@ -299,9 +308,7 @@
         (used>=90?'critical':used>=80?'warning':'accent')+')"/><path d="M80 0v8 M90 0v8" stroke="var(--ink)"/></svg>'+
         (stale?'<small>Stale</small>':'')+reading(h,mounts.time)+'</div>';
     }).join('');
-    const cards = c ? graph('Container CPU · 1 h',[['CPU','cpu']],c.cpu_quota_percent || 100*latest(h.sparks?.cores),'%')+
-      graph('Container memory · 1 h',[['Used','mem_usage']],latest(s.mem_limit),'MiB') :
-      graph('CPU utilization',[['Total','cpu_total'],['User','user'],['System','sys'],['I/O wait','wait']],100,'%')+
+    const cards = graph('CPU utilization',[['Total','cpu_total'],['User','user'],['System','sys'],['I/O wait','wait']],100,'%')+
       graph('Memory',[['Used','used'],['Cached','cached'],['Available','available']],latest(s.physmem),'GiB')+
       graph('Load average',[['1 minute','load']],latest(s.cores),'cores')+
       graph('Disk I/O',[['Read','read_bytes'],['Write','write_bytes']],doc.settings.disk_mbps,'MB/s')+
@@ -311,7 +318,7 @@
   }
   function fleetShare(lines) {
     const header = root.querySelector("header");
-    const button = window.SAPortalCopy.summaryButton("Containers", "Fleet inventory", lines, location.pathname);
+    const button = window.SAPortalCopy.summaryButton("Containers", "Container stacks", lines, location.pathname);
     const previous = header.querySelector(".share-teams");
     if (previous) previous.replaceWith(button); else header.append(button);
   }

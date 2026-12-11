@@ -84,7 +84,7 @@ OPTIONAL = re.compile(r"optional|\bwith\b|\bonly\b", re.I)
 # Variables (a schedule or a first try gives them), or none for Limit (it runs on the controller)
 LAUNCH_DOCS = {
     "Linux - PCP enable": {"ask_variables": True, "ask_job_type": True},
-    "Podman - fleet inventory": {"ask_variables": True, "allow_simultaneous": False},
+    "Podman - container inventory": {"ask_variables": True, "allow_simultaneous": False},
     "Podman - container action": {"ask_variables": True, "ask_job_type": True},
     "Active Directory health report": {"ask_variables": True},        # docs/ACTIVE_DIRECTORY.md, Set it up
     "NetApp ONTAP health report": {"ask_variables": True},            # docs/NETAPP.md, Set it up (one cluster first)
@@ -333,7 +333,7 @@ SURVEYS["NetApp - delete snapshots"].append({
 
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')
-CREDS = {"Podman - fleet inventory": ["machine", "report_db"], "Podman - container action": ["machine"],
+CREDS = {"Podman - container inventory": ["machine", "report_db"], "Podman - container action": ["machine"],
          "STIG Manager - update": ["stigman_api_writer"],
          # 1.123.0: the expand changes volumes - its own credential kind, never the reports' read-only one by mistake
          "NetApp - expand a volume": ["ontap_write"], "NetApp - delete snapshots": ["ontap_write"],

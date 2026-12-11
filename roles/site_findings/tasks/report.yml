@@ -3,7 +3,7 @@
 #   1. print the result in plain words
 #   2. one syslog line per finding
 #   3. publish the result (set_stats) so later workflow steps (tickets, ACT) can use it
-#   4. a fleet summary, once, at the top of the job's end
+#   4. a summary of all hosts, once, at the top of the job's end
 #   5. email it, once (report_email_to; roles/site_email; extra sections: site_report_sections)
 #   6. FAIL the host if it has findings (site_fail_on), or if ACT proposed a fix that waits for
 #      approval - this is what an AAP workflow reacts to
@@ -131,7 +131,7 @@
   run_once: true
 
 # 1.139.0: per-host counts computed once in server_view_filters (replaces inline debug counting)
-- name: Report | fleet summary
+- name: Report | summary of all hosts
   ansible.builtin.debug:
     msg: "{{ _sf_by_host | fleet_summary_lines(_sf_missing) }}"
   run_once: true

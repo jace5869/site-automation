@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.165.1
+
+- **No more "fleet" wording:** Containers shows **Container stacks**; the job template **Podman - fleet inventory** is now **Podman - container inventory**; VI & NetApp says **ESXi host load**, **VI hosts** and "Same as most clusters"; the job output task is **Report | summary of all hosts**. **To set up:** in AAP rename the template *Podman - fleet inventory* to *Podman - container inventory* BEFORE running AAP - set up job templates (keeps its schedule; otherwise setup makes a second one).
+- **VI & NetApp > ESXi hosts:** the Build column shows the ESXi version with the build under it and says "Same as most" or "Differs from most" (was a bare build number and "Majority"). Each host's Share to Teams sits with its name.
+- ONTAP health reports lead with critical findings, including controller sensor faults. The hardware table shows controller and shelf temperatures with available limits. The hottest reading is also shown at a glance.
+- VMware health reports show the hottest host sensor and include temperature readings in hardware alerts.
+- **To set up:** sync the AAP project, deploy the site portal and rerun the health reports. The ONTAP reader needs GET access to cluster sensors or the environment sensor CLI fallback. Set `ontap_temp_margin_c` to change the default 5 C warning margin.
+
 ## 1.165.0 — 2026-12-11
 
 - **Operations > Containers** groups cards by host, puts problems first and lets you filter by status ring, collapse hosts, group by component or switch to compact rows.

@@ -5,6 +5,7 @@ roles/site_email renders - problems first, every row coloured by severity."""
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
+import math
 import datetime
 import re
 import importlib.util
@@ -231,6 +232,93 @@ def _notes(cs, keys):
             if d.get("truncated"):
                 out.append("%s: %s - only the first %d records were read" % (c["_name"], k, len(d.get("records") or [])))
     return out
+
+
+def _number(value):
+    try:
+        n = float(value)
+        return n if math.isfinite(n) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _sensor_status(state, native, shelf):
+    if "crit" in state or state in ("failed", "fault", "bad") or (native and state == "error"):
+        return "critical"
+    if state.startswith("warn") or ((native or shelf) and "warn" in state):
+        return "warning"
+    if state in ("normal", "ok") or ((native or shelf) and state == "valid"):
+        return "ok"
+    return "critical" if shelf and state != "unknown" else "unknown"
+
+
+def _sensor(record, margin, shelf=False):
+    """Normalize native, CLI (hyphen or underscore keys), and shelf sensor readings."""
+    r = {k.replace("-", "_"): v for k, v in record.items()}
+    name = str(r.get("name") or r.get("id", "unnamed"))
+    statuses = {}
+    for key in ("threshold_state", "state", "discrete_state"):
+        if r.get(key):
+            state = str(r[key]).strip().lower()
+            status = _sensor_status(state, key == "threshold_state", shelf)
+            # re-gate: the same word in two fields (threshold_state and discrete_state both "error") keeps the worse one
+            statuses[state] = min(status, statuses.get(state, status), key=lambda s: RANK[s])
+    if not statuses:
+        statuses["unknown"] = "unknown"
+    state = min(statuses, key=lambda key: RANK[statuses[key]])
+    sev = statuses[state]
+    value = _number(r.get("temperature") if shelf else r.get("value"))
+    unit = str(r.get("value_units") or r.get("units") or "").strip()
+    scale = unit.lower().replace("_", " ").removeprefix("degrees ").removeprefix("degree ").lstrip("°").strip()
+    thermal = shelf or scale in ("c", "celsius", "f", "fahrenheit", "k", "kelvin") or (
+        str(r.get("type")).lower() in ("thermal", "temperature") and not unit)
+
+    def celsius(n):
+        if scale in ("f", "fahrenheit"):
+            return (n - 32) * 5 / 9
+        if scale in ("k", "kelvin"):
+            return n - 273.15
+        return n
+
+    reading = "?"
+    if value is not None:
+        original = ("%g %s" % (value, unit)).strip()
+        if thermal:
+            value = celsius(value)
+            reading = "%g C" % value
+            if scale in ("f", "fahrenheit", "k", "kelvin"):
+                reading += " (%s)" % original
+        else:
+            reading = original
+    cell = reading + (" max" if shelf and value is not None else "")
+    limits = []
+    for side, direction in (("high", "above"), ("low", "below")):
+        for severity, short in (("warning", "warn"), ("critical", "crit")):
+            limit = _number(g(r, "threshold.%s.%s" % (side, severity)) if shelf else
+                            r.get("%s_%s_threshold" % (severity, side), r.get(short + "_" + side)))
+            if limit is None and side == "high" and not shelf:
+                limit = _number(r.get(short + "_hi"))
+            if limit is None:
+                continue
+            limit = celsius(limit)
+            limits.append("%s %s %g" % (severity, direction, limit))
+            cell += ", %s%s %g" % (short, " low" if side == "low" else "", limit)
+            if thermal and value is not None:
+                distance = limit - value if side == "high" else value - limit
+                if round(distance, 6) <= margin:          # re-gate: F->C conversion must not leave 5.0000001 above a 5 C margin
+                    sev = worst([sev, severity if distance <= 0 else "warning"])
+    text = "%s %s" % (name, reading)
+    if limits:
+        text += " (" + ", ".join(limits) + ")"
+    elif sev in ("critical", "warning"):
+        text += " (" + state + ")"
+    unknown = [key for key, status in statuses.items() if status == "unknown"]
+    return {"unknown_states": unknown, "name": name, "value": value if thermal else None, "status": sev, "cell": cell, "text": text}
+
+
+def _hottest(sensors):
+    return max((s for s in sensors if s["value"] is not None),
+               key=lambda s: (s["value"], -RANK[s["status"]]), default=None)
 
 
 def _ldap_unused(c, mode):
@@ -481,8 +569,26 @@ def ontap_report(collected, opts=None):
             "No such event.", left_out + _notes(cs, SECTION_KEYS["ems"]))
 
     # ---- 6. controllers and shelves --------------------------------------------------------------------
-    rows = []
+    rows, thermal_readings = [], []
+    sensor_notes = []
+    margin = max(0, float(o.get("temp_margin_c", 5)))
     for c in up:
+        by_node = {}
+        source = "sensors_cli" if "sensors_cli" in c.get("data", {}) else "sensors"
+        if source == "sensors_cli" and (c["data"][source] or {}).get("error"):
+            sensor_notes.extend(_notes([c], ["sensors"]))
+        sensor_notes.extend(_notes([c], [source]))
+        for record in _recs(c, source):
+            node = g(record, "node.name") if isinstance(record.get("node"), dict) else record.get("node")
+            node = node or "?"
+            sensor = _sensor(record, margin)
+            if sensor["unknown_states"]:
+                sensor_notes.append("%s: node %s sensor %s reported unknown state (%s)" % (
+                    c["_name"], node, sensor["name"], ", ".join(sensor["unknown_states"])))
+            by_node.setdefault(node, []).append(sensor)
+            thermal_readings.append(sensor)
+            R.problem(c["_name"], "hardware", "node %s sensor %s" % (node, sensor["name"]),
+                      sensor["status"], sensor["text"])
         for n in _recs(c, "nodes"):
             frus = g(n, "controller.frus") or []
             bad = ["%s %s" % (f.get("type", ""), f.get("id", "")) for f in frus if str(f.get("state", "ok")) != "ok"]
@@ -494,14 +600,17 @@ def ontap_report(collected, opts=None):
             msgs = [m for m in (g(n, "controller.failed_power_supply.message.message"), g(n, "controller.failed_fan.message.message"))
                     if m and not any(str(m).startswith(b.split(" ", 1)[-1]) for b in bad)]
             st = "critical" if probs else ("ok" if frus or fp is not None else "")
+            sensors = by_node.get(n.get("name"), [])
+            hot = _hottest(sensors)
+            st = worst([st] + [x["status"] for x in sensors])
             rows.append(_row([c["_name"], "controller " + str(n.get("name")), n.get("model", ""),
-                              "ERROR" if probs else ("OK" if st else "?"),
+                              "ERROR" if st == "critical" else (st.upper() or "?"),
                               "%d failed" % fp if fp else ("OK" if fp is not None else "?"),
                               "%d failed" % ff if ff else ("OK" if ff is not None else "?"),
-                              "OVER" if ot == "over" else (ot or "?"),
+                              hot["cell"] if hot else ("OVER" if ot == "over" else (ot or "?")),
                               "; ".join(probs + msgs) or ("%d FRUs OK" % len(frus) if frus else "")],
                              ["", "", "", st, "critical" if fp else ("ok" if fp is not None else ""),
-                              "critical" if ff else ("ok" if ff is not None else ""), "critical" if ot == "over" else ""]))
+                              "critical" if ff else ("ok" if ff is not None else ""), "critical" if ot == "over" else (hot["status"] if hot else "")]))
             if probs:
                 R.problem(c["_name"], "hardware", n.get("name"), "critical", "; ".join(probs + msgs))
         for s in _recs(c, "shelves"):
@@ -517,22 +626,27 @@ def ontap_report(collected, opts=None):
             bp, tp = okn(psus)
             bm, tm = okn(mods)
             bf, tf = okn(fans)
-            bt, _ = okn(temps)
-            hot = max([t.get("temperature") for t in temps if isinstance(t.get("temperature"), (int, float))] or [None]) if temps else None
+            shelf_sensors = [_sensor(t, margin, shelf=True) for t in temps]
+            thermal_readings.extend(shelf_sensors)
+            hot = _hottest(shelf_sensors)
+            temp_status = worst([t["status"] for t in shelf_sensors])
+            shelf_name = "shelf " + str(s.get("name") or s.get("id"))
+            for sensor in shelf_sensors:
+                R.problem(c["_name"], "hardware", shelf_name + " sensor " + sensor["name"], sensor["status"], sensor["text"])
             errs = [g(e, "reason.message") or str(e) for e in (s.get("errors") or [])]
             probs = (["PSU %s" % f.get("id") for f in bp] + ["module %s" % f.get("id") for f in bm] +
-                     ["fan %s" % f.get("id") for f in bf] + ["temperature sensor %s" % t.get("id") for t in bt] + errs)
-            st = "critical" if (s.get("state") == "error" or bp or bm or bf or bt) else ("warning" if errs else "ok")
+                     ["fan %s" % f.get("id") for f in bf] + errs)
+            st = "critical" if (s.get("state") == "error" or bp or bm or bf) else ("warning" if errs else "ok")
             rows.append(_row([c["_name"], "shelf " + str(s.get("name") or s.get("id")), s.get("model", ""), str(s.get("state", "?")).upper(),
-                              tp, tf, ("%s C max" % hot) if hot is not None else "?", ("problems: " + "; ".join(probs)) if probs else
+                              tp, tf, hot["cell"] if hot else "?", ("problems: " + "; ".join(probs)) if probs else
                               ("modules " + tm if mods else "")],
                              ["", "", "", st, "critical" if bp else ("ok" if psus else ""), "critical" if bf else ("ok" if fans else ""),
-                              "critical" if bt else ("ok" if temps else "")]))
+                              temp_status]))
             if probs or s.get("state") == "error":
                 R.problem(c["_name"], "hardware", "shelf " + str(s.get("name") or s.get("id")), st, "; ".join(probs) or "shelf in error")
     R.table("Hardware: controllers and shelves", "Each controller and disk shelf: power supplies, fans, temperature and any failed "
             "part (FRU). Problems first.", ["Cluster", "Component", "Model", "State", "Power supplies", "Fans", "Temperature", "Details"],
-            rows, "No controller or shelf was read.", _notes(cs, SECTION_KEYS["hardware"]),
+            rows, "No controller or shelf was read.", _notes(cs, SECTION_KEYS["hardware"]) + sensor_notes,
             wrap=("Component", "Model", "Power supplies", "Fans", "Temperature", "Details"))
 
     # ---- 7. disks + 8. spares --------------------------------------------------------------------------
@@ -970,7 +1084,8 @@ def ontap_report(collected, opts=None):
                {"label": "Nodes down", "value": n_down, "status": "critical" if n_down else "ok"},
                {"label": "Health alerts", "value": count("health alert"), "status": worst([p["severity"] for p in R.problems if p["area"] == "health alert"]) or "ok"},
                {"label": "Hardware / disk problems", "value": count("hardware") + count("disk", "critical"),
-                "status": "critical" if count("hardware") + count("disk", "critical") else "ok"},
+                "status": worst([p["severity"] for p in R.problems if p["area"] == "hardware" or
+                                 (p["area"] == "disk" and p["severity"] == "critical")]) or "ok"},
                {"label": "Volumes %s%%+" % _hours(vw), "value": sum(1 for p in R.problems if p["area"] == "capacity" and p["object"].startswith("volume")),
                 "status": worst([p["severity"] for p in R.problems if p["area"] == "capacity" and p["object"].startswith("volume")]) or "ok"},
                {"label": "Aggregates %s%%+" % _hours(aw), "value": sum(1 for p in R.problems if p["area"] == "capacity" and p["object"].startswith("aggregate")),
@@ -987,6 +1102,21 @@ def ontap_report(collected, opts=None):
     rest = [s for s in R.sections if s not in vols]
     at = next((i + 1 for i, s in enumerate(rest) if s["title"] == "Nodes"), 0)
     R.sections = rest[:at] + vols + rest[at:]
+    hot = _hottest(thermal_readings)
+    summary.insert(1, {"label": "Hottest sensor", "value": hot["cell"] if hot else "No reading",
+                       "status": hot["status"] if hot else "unknown"})
+    actions = {"hardware": "Check the sensor and component in System Manager.",
+               "capacity": "Review usage and available space.", "cluster": "Check connectivity and the ONTAP credential.",
+               "network": "Check the interface and its link.", "disk": "Inspect the disk and its RAID group.",
+               "certificate": "Review expiry and renew the certificate."}
+    rows = []
+    R.problems.sort(key=lambda p: (RANK[p["severity"]], p["area"] != "hardware"))
+    for p in R.problems:
+        action = actions.get(p["area"], "Review the %s finding in System Manager." % p["area"])
+        rows.append(_row([p["severity"].upper(), p["object"], p["text"], action, p["cluster"]], [p["severity"]]))
+    R.table("Needs attention", "", ["Severity", "Object", "Problem", "What to do", "Where"], rows,
+            "Nothing needs attention.", keep_order=True, wrap=("Object", "Problem", "What to do", "Where"))
+    R.sections.insert(0, R.sections.pop())
     report = {"title": title, "status": status,
               "subtitle": "Read %s%s" % (_tm.local(now.strftime("%Y-%m-%d %H:%M UTC"), tz), (" - " + vers) if vers else ""),
               "summary": summary, "sections": R.sections}

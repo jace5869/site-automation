@@ -112,7 +112,13 @@ class Client(object):
             except Failed as exc:  # NoRedirect refused the response before the opener sent a second request.
                 raise Unreachable(str(exc))
             except HTTPError as e:
-                return e.code, e.read().decode("utf-8", "replace")
+                try:
+                    body = e.read()
+                except Exception:  # keep the sensor endpoint's status for field retries and CLI fallback
+                    if urlsplit(url).path not in ("/api/cluster/sensors", "/api/private/cli/system/node/environment/sensors"):
+                        raise
+                    body = b""
+                return e.code, body.decode("utf-8", "replace")
             except (URLError, ssl.SSLError, OSError, HTTPException) as e:
                 kind = kind_of(e)
                 if kind == "timeout" and tries < self.retries:
@@ -307,6 +313,9 @@ def collect(client, queries):
     res = {"address": client.address, "reachable": True, "error": "", "data": {}}
     answered, slow = False, 0
     for q in queries:
+        primary = res["data"].get("sensors", {})
+        if q["key"] == "sensors_cli" and (not primary.get("error") or primary.get("records")):
+            continue
         started = time.time()
         try:
             if q["key"] == "snapshots":
@@ -326,6 +335,10 @@ def collect(client, queries):
             res["data"][q["key"]]["seconds"] = round(time.time() - started, 1)
             answered, slow = True, 0
         except Unreachable as e:
+            if q["key"] in ("sensors", "sensors_cli"):
+                res["data"][q["key"]] = {"records": [], "error": explain(str(e), e.kind, client.address,
+                                                                         getattr(client, "timeout", "?"))}
+                continue
             # the cluster answered before: one slow table is that table's problem, not the cluster's
             if answered and e.kind == "timeout" and slow < 1:
                 slow += 1

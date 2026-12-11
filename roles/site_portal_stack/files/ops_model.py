@@ -2224,7 +2224,7 @@ def build_ops_model(
             "cluster": vr["cluster"], "site": vr["site"], "nodes": vr["nodes"],
             "version": vr["version"], "drift": drift,
             "sev": "warn" if drift else "ok",
-            "note": "Differs from majority (%s)" % na_ver_base if drift else "Fleet baseline",
+            "note": "Differs from most clusters (%s)" % na_ver_base if drift else "Same as most clusters",
         })
 
     def _source_known_sev(rows, errors, available):

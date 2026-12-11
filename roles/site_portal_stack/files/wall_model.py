@@ -1955,7 +1955,7 @@ LIGHTS_SERVICES = (
     {"id": "vmware", "name": "VMware / ESXi", "sub": "vCenter & hosts", "view": "vmware"},
     {"id": "network", "name": "Network & WAN", "sub": "Switches & MPLS", "view": "network"},
     {"id": "ad", "name": "Active Directory", "sub": "DCs & repl", "view": "ad"},
-    {"id": "monitor", "name": "Ops monitor", "sub": "Fleet nodes", "view": "monitor"},
+    {"id": "monitor", "name": "Ops monitor", "sub": "All nodes", "view": "monitor"},
 )
 
 

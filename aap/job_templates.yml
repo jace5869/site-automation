@@ -3446,7 +3446,7 @@ job_templates:
       targets: Selected Linux inventory hosts over SSH with privilege escalation.
       produces: Local PCP archives for Operations > Containers.
       supports: Run constraint=Check previews. Run changes packages and services after survey confirmation.
-  - name: Podman - fleet inventory
+  - name: Podman - container inventory
     playbook: playbooks/podman_inventory.yml
     credentials: [machine, report_db]
     optional_credentials: []
@@ -3462,7 +3462,7 @@ job_templates:
       does: Reads containers, storage, stats and bounded events from each Podman owner.
       targets: Selected Linux inventory hosts over SSH with privilege escalation.
       produces: Retained report database rows and site_findings for ACT.
-      supports: Run constraint=Read-only on hosts. Writes and expires fleet inventory rows in the report database.
+      supports: Run constraint=Read-only on hosts. Writes and expires container inventory rows in the report database.
   - name: Podman - container action
     playbook: playbooks/podman_container_action.yml
     credentials: [machine]

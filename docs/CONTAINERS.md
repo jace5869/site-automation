@@ -2,7 +2,7 @@
 
 ## Set up
 
-1. Run **AAP - set up job templates**. **Podman - fleet inventory** needs a Linux Machine credential with become and the Report database credential. The EE needs PyMySQL. Set its Limit to the Podman fleet, and schedule it every five minutes (Europe/Berlin).
+1. Run **AAP - set up job templates**. **Podman - container inventory** needs a Linux Machine credential with become and the Report database credential. The EE needs PyMySQL. Set its Limit to the Podman fleet, and schedule it every five minutes (Europe/Berlin).
 2. **Podman - container action** needs the same Machine credential. Its survey takes one inventory host, owner, container, action and log line count. Keep Variables and Limit prompted. Grant the portal account Execute on the template. Restrict direct AAP Execute to trusted operators.
 3. Run **AAP - set up portal actions** to install the ACT triage workflow. Configure ACT's model and AAP credentials as for other findings.
 4. Run **Site portal - deploy** with the Report database reader. Open **Operations > Containers** after the first inventory finishes. Readers can browse. Portal administrators with the applicable template run permission can launch actions.
@@ -28,11 +28,11 @@ Check mode previews the requested command. Each launch has a job link. Logs and 
 
 ## Performance (PCP)
 
-The five-minute **Podman - fleet inventory** job reads each reachable host’s local pmlogger archives as root. The first read and catch-up after a gap cover up to `podman_inventory_perf_backfill_hours` (24 by default). Minute averages share the inventory retention period. Repeating a read updates the same minute.
+The five-minute **Podman - container inventory** job reads each reachable host’s local pmlogger archives as root. The first read and catch-up after a gap cover up to `podman_inventory_perf_backfill_hours` (24 by default). Minute averages share the inventory retention period. Repeating a read updates the same minute.
 
 Open **Operations > Containers**, choose a host and select **Performance**. The last hour shows minute points. The 24-hour and seven-day views average five and thirty minutes respectively. Hover over a chart to see its sample time in Berlin and its value. Host CPU usage is the share of CPU time spent outside idle, including niced work. I/O wait is also shown separately. A core-count change leaves a gap for that interval. Memory used is total minus available. Cached memory can overlap available memory. Network totals cover physical interfaces. Disk and network charts use the site's configured limits in MB/s. Filesystems show the latest usage per device, labeled by mount when available, with marks at 80% and 90%.
 
-The fleet shows one hour of host CPU and memory. A rootful container’s Overview shows history for that container ID when the archive includes the Podman PMDA metrics. Rootless performance is unavailable. The chart shows the sample time separately from the AAP read time so an old archive stays visible as stale.
+Container stacks show one hour of host CPU and memory. A rootful container’s Overview shows history for that container ID when the archive includes the Podman PMDA metrics. Rootless performance is unavailable. The chart shows the sample time separately from the AAP read time so an old archive stays visible as stale.
 
 To start collecting, open **Linux - PCP enable** in AAP, select the hosts and confirm installation. Choose whether to install the Podman PMDA on hosts with Podman. Check previews the work. Run uses the configured package repositories and enables pmcd and pmlogger. Allow an archive sampling interval and the next inventory read. If host charts work but container charts are empty, check that the host's pmlogger configuration records the Podman metrics.
 

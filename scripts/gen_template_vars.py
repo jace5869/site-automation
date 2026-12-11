@@ -407,8 +407,8 @@ net_perf_targets: [{name: Gateway, host: GATEWAY-ADDRESS}, {name: DC01, host: DC
 ## check_disk part below), not check_disk_warn_pct / check_disk_crit_pct (the health check's)
 """),
     "linux_pcp_enable.yml": ("Linux - PCP enable", "Machine", "", ""),
-    "podman_inventory.yml": ("Podman - fleet inventory", "Machine, Report database", "", """\
-## Set the Limit to the Linux fleet. Each run stores a Podman inventory snapshot in the report database.
+    "podman_inventory.yml": ("Podman - container inventory", "Machine, Report database", "", """\
+## Set the Limit to the Linux container hosts. Each run stores a Podman inventory snapshot in the report database.
 """),
     "podman_container_action.yml": ("Podman - container action", "Machine", "", """\
 ## The survey selects one inventory host, owner, container and action. Check mode previews the action.

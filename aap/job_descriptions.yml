@@ -12,11 +12,11 @@ templates:
     targets: "Selected Linux inventory hosts over SSH with privilege escalation."
     produces: "Local PCP archives for Operations > Containers."
     supports: "Run constraint=Check previews. Run changes packages and services after survey confirmation."
-  "Podman - fleet inventory":
+  "Podman - container inventory":
     does: "Reads containers, storage, stats and bounded events from each Podman owner."
     targets: "Selected Linux inventory hosts over SSH with privilege escalation."
     produces: "Retained report database rows and site_findings for ACT."
-    supports: "Run constraint=Read-only on hosts. Writes and expires fleet inventory rows in the report database."
+    supports: "Run constraint=Read-only on hosts. Writes and expires container inventory rows in the report database."
   "Podman - container action":
     does: "Starts a stopped, exited or created container, reads logs or inspects a container."
     targets: "One named inventory host and local Podman owner."

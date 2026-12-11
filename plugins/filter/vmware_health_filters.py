@@ -235,11 +235,15 @@ def host_problems(h, cluster, o):
                     HA_FIX.get(st, "Host > Reconfigure for vSphere HA.")))
     bad = h.get("sensors_bad") or []
     for sev, col in (("critical", "red"), ("warning", "yellow")):
-        names = [s.get("name", "") for s in bad if s.get("state") == col]
-        if names:
-            out.append((sev, "Hardware %s: %s%s" % ("fault" if col == "red" else "warning", ", ".join(names[:5]),
-                                                   " and %d more" % (len(names) - 5) if len(names) > 5 else ""),
-                        "Host > Monitor > Hardware Health, and the server's management controller (iDRAC, iLO, XCC)."))
+        sensors = [s for s in bad if s.get("state") == col]
+        for thermal in (True, False):
+            names = [" ".join(filter(None, (s.get("name"), s.get("reading")))) for s in sensors
+                     if (str(s.get("type")).lower() == "temperature") == thermal]
+            if names:
+                kind = ("temperature " if thermal else "") + ("fault" if col == "red" else "warning")
+                out.append((sev, "Hardware %s: %s%s" % (kind, ", ".join(names[:5]),
+                                                       " and %d more" % (len(names) - 5) if len(names) > 5 else ""),
+                            "Host > Monitor > Hardware Health, and the server's management controller (iDRAC, iLO, XCC)."))
     if h.get("reboot_required") and conn == "connected":
         out.append(("warning", "Needs a restart (an update or a setting waits for it)",
                     "Restart it in a maintenance window (maintenance mode first)."))
@@ -413,7 +417,8 @@ def vm_health_problems(data, opts=None):
         for sev, prob, fix in ps:
             out.append({"severity": sev, "object_type": "host", "object": h.get("name", ""), "vcenter": h.get("vcenter", ""),
                         "datacenter": h.get("datacenter", ""), "cluster": h.get("cluster", ""), "problem": prob, "fix": fix})
-    out.sort(key=lambda x: (RANK.get(x["severity"], 9), x["vcenter"], x["datacenter"], x["cluster"], x["object"]))
+    out.sort(key=lambda x: (RANK.get(x["severity"], 9), not x["problem"].startswith("Hardware temperature "),
+                            not x["problem"].startswith("Hardware "), x["vcenter"], x["datacenter"], x["cluster"], x["object"]))
     return out
 
 
@@ -485,6 +490,13 @@ def vm_health_report(data, opts=None):
             p[0] == "critical" and p[1].startswith("Hardware ") for _, ps in hres for p in ps) else ("warning" if hw_bad else "ok")},
         {"label": "Triggered alarms", "value": n_alarms, "status": "warning" if n_alarms else "ok"},
     ]
+
+    hottest = max((h for h in hosts if h.get("hottest_sensor")),
+                  key=lambda h: h["hottest_sensor"]["celsius"], default=None)
+    sensor = hottest["hottest_sensor"] if hottest else {}
+    summary.insert(0, {"label": "Hottest sensor", "value": "%s / %s %s" % (
+        hottest["name"], sensor["name"], sensor["reading"]) if hottest else "No reading",
+        "status": {"red": "critical", "yellow": "warning", "green": "ok"}.get(sensor.get("state"), "unknown")})
 
     label = {"vcenter": "vCenter", "datacenter": "Datacenter", "cluster": "Cluster", "host": "Host"}
     rows = []

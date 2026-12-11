@@ -929,7 +929,9 @@ in [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md)).
 | How it was read | how long each stage of the read took, and any host that gave no answer in time ("Read speed", below) |
 
 On top: the counts in coloured boxes (hosts not connected, HA problems, DRS problems, hosts with
-hardware faults, triggered alarms). The subject says it in one line, e.g.
+hardware faults, triggered alarms). **Hottest sensor** identifies the host, sensor and reading.
+At each severity, temperature faults appear first in **Needs attention**, with their readings.
+The subject says it in one line, e.g.
 `[AAP] VMware health report: 2 critical, 3 warning(s) - 3 datacenter(s), 7 cluster(s), 26 host(s)`.
 
 | Colour | What |

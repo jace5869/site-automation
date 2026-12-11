@@ -16,15 +16,16 @@ the VMware jobs: no inventory of the clusters is needed, no SSH, no Limit.
 
 At the top: the title with the number of critical and warning findings, then boxes with the main
 counts (nodes down, health alerts, hardware, full volumes and aggregates, SnapMirror, network,
-certificates). Then, in this order:
+certificates) and the hottest sensor reading. The sections follow in this order:
 
 | Section | What it shows | Colours |
 |---|---|---|
+| **Needs attention** | critical findings first, then warnings. Hardware leads at each severity. Each row gives the object, problem, next action and cluster | red critical, amber warning |
 | **Clusters** | each cluster (the address it was read at under its name): ONTAP version, system health, nodes up, space used on its aggregates, NTP servers. A cluster that could not be read is listed in red with the reason | health, nodes, space |
 | **Nodes** | state, uptime (days hours:minutes), model, version, whether the partner could take over (storage failover), service processor, NVRAM battery, the node's clock against the AAP server's | green UP / red DOWN, and each status (a battery partially discharged is Low: it charges by itself) |
 | **Volumes** | volumes 85 % full or more, and volumes offline or restricted, with their aggregate, state, type, size, available, used %. Volumes under 50 GB (`ontap_volume_min_gb`) are left out, full or not online - root volumes and other small ones run full by design; the table says how many | amber 85 %, red 90 %, red offline |
 | **System health** | ONTAP's health monitors (`system health subsystem show`) that are not OK | amber degraded |
-| **Hardware: controllers and shelves** | each controller and disk shelf: power supplies, fans, temperature, failed parts (FRUs) | red failed |
+| **Hardware: controllers and shelves** | power supplies, fans, failed parts and the hottest sensor on each controller or shelf, with its available limits | red critical, amber warning |
 | **Disks** | broken disks; disks rebuilding, copying or in maintenance; unassigned disks | red / amber / Low |
 | **Spare disks** | spare disks per node (a failed disk is rebuilt onto a spare) | red none, amber few |
 | **Network interfaces (LIFs)** | LIFs down, not on their home port (the home port under the one it is on), or disabled | red / amber / blue |
@@ -49,6 +50,11 @@ certificates). Then, in this order:
 The health alerts and the error events come last (since 0.31.1): the tables above them say what is
 wrong, these say what ONTAP raised about it - often the same thing again, and many lines.
 The volumes come third, after the nodes (since 0.34.0): the table most often acted on.
+
+A thermal reading within `ontap_temp_margin_c` (default 5 C) of a reported limit raises a warning
+even if ONTAP reports normal. The hardware table shows each component's hottest reading.
+If the cluster sensor API is unavailable, the report tries the controller environment CLI.
+If neither read succeeds, the hardware section records the missing coverage.
 
 A section with nothing to report says so in one line ("Every LIF is up and at home."). Long
 tables show the problems first and are cut at 50 rows (`ontap_report_max_rows`); the job's

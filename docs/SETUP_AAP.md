@@ -210,7 +210,7 @@ thresholds suit you.
    - **`Report | result for this host`**: the verdict in plain words. Either
      `HEALTHY. Checks run: ...` or a list of `[CRITICAL]` / `[WARNING]` findings. Each finding
      has a `look:` line: a command you can paste on the host to see more.
-   - **`Report | fleet summary`**: one line for all hosts, for example `3 healthy, 1 with findings`.
+   - **`Report | summary of all hosts`**: one line for all hosts, for example `3 healthy, 1 with findings`.
    - A red **`FAIL this host because it has findings`** at the end. This is **on purpose**: a
      job with findings fails, so a workflow can react (open tickets). It does not mean the
      playbook broke.

@@ -104,6 +104,9 @@
 ## 'callhome\.battery\.low']
 # ontap_ems_ignore: []
 
+## warn this many degrees Celsius before a controller or shelf sensor limit
+# ontap_temp_margin_c: 5
+
 ## rows per table (problems first); the job's artifacts have all
 # ontap_report_max_rows: 50
 
