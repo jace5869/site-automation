@@ -305,7 +305,7 @@ File: `roles/aap_template_audit/defaults/main.yml`
 | `aap_template_audit_per_template` | `[report_email_to, report_email_cc, report_email_also, site_fail_on, target]` | Settings that belong in a template (who gets its report, what it runs on): never flagged as site-wide or as an address - still flagged when they are a secret, or the same in many templates |
 | `aap_template_audit_ignore` | `[]` | settings never flagged |
 | `aap_template_audit_ca_path` | (empty) | a CA file for AAP's HTTPS certificate ("" = what the execution environment trusts) |
-| `aap_template_audit_fail` | `false` | true = the job fails when something is flagged or a part was not read (for a workflow's ticket step) |
+| `aap_template_audit_fail` | `false` | true = the job fails when something is flagged (read errors always fail) |
 
 ## aap_templates
 
@@ -453,7 +453,7 @@ File: `roles/ad_report/defaults/main.yml`
 | `ad_solarwinds_mem_warn` | `90` | memory used %, at or above: amber |
 | `ad_solarwinds_timeout` | `30` | seconds for each SolarWinds query (live) |
 | `ad_report_max_rows` | `50` | rows per table (problems first); the job's artifacts have all |
-| `ad_report_fail` | `false` | The job stays green when it finds problems: the report and email say what. true = mark it FAILED when there is a critical finding or a DC could not be read, for workflows. |
+| `ad_report_fail` | `false` | The job stays green when it finds problems: the report and email say what. A DC that could not be read still fails the job. true = also mark it FAILED when there is a critical finding, for workflows. |
 
 ## api_availability
 
@@ -940,6 +940,7 @@ File: `roles/check_stig/defaults/main.yml`
 | `answer_keys_cross_check_act_max` | `50` | 1.77.0: at most this many ACT calls a run for the cross-check (hosts with the same evidence share one); past it the rule says "not asked (the cap, answer_keys_cross_check_act_max)" |
 | `answer_keys_evidence` | `web` | 1.77.0: a host's text in the reports of both answer keys jobs (what the trial or the code read, Evaluate-STIG's comment, the cross-check's evidence) - web: on the report website, redacted, at most 20 lines and 2000 characters a rule; never in the email or its workbook (statuses, counts and rule ids only); none: nowher… (all of it: the role file) |
 | `answer_keys_try_hosts` | `10` | ---- STIG answer keys - try my answer file (1.77.0, playbooks/stig_answer_keys_try.yml): your answer files on test hosts ----- at most this many test hosts in one run (target and the Limit); Evaluate-STIG runs twice on each, with and without your answer files (check_stig_evaluate_answers) |
+| `check_stig_unread_ids` | `- "stig:not-scanned" - "stig:stigman" - "stig:answers-unused"` | Finding id prefixes that mean the STIG scan did not run, answer files went unused, or STIG Manager could not be read. Used by playbooks/stig_drift_report.yml (site_fail_on_unread: true) so unreadable runs fail even when site_fail_on is []. |
 
 ## check_time
 
@@ -994,6 +995,7 @@ File: `roles/check_trust/defaults/main.yml`
 | `check_trust_remove_blocklist_dir` | (empty) | the system blocklist folder; empty = the distribution's (/etc/pki/ca-trust/source/blocklist, SUSE /etc/pki/trust/blacklist) |
 | `check_trust_remove_update_cmd` | (empty) | the command that rebuilds the system trust after blocklisting; empty = the distribution's (update-ca-trust, update-ca-certificates) |
 | `check_trust_keystore_password` | `changeit` | The Java keystores' password (keytool's default). A real one belongs in the "Keystore password" credential (KEYSTORE_PASSWORD), attached to the template: it wins over this setting, and stays out of all.yml and the job's variables. keytool gets it in its own environment, never on the command line. |
+| `check_trust_unread_ids` | `- "trust:unreadable" - "trust:remove-error"` | Finding id prefixes that mean no system CA bundle was read or check_trust_remove failed. Used by playbooks/trust_report.yml (site_fail_on_unread: true) so unreadable runs fail even when site_fail_on is []. |
 
 ## evaluate_stig_update
 
@@ -1672,6 +1674,7 @@ File: `roles/poam/defaults/main.yml`
 | `poam_stigman_severities` | `[high, medium]` | CAT I and CAT II findings must have a POA&M item |
 | `poam_stigman_scope` | (empty) | Scope to ask for. Empty = the client's default scopes (they must include stig-manager:collection:read or stig-manager:collection). |
 | `poam_validate_certs` | `true` | check STIG Manager's and Keycloak's HTTPS certificates |
+| `poam_unread_ids` | `[]` | Finding id prefixes that mean the POA&M check could not read its inputs (poam tasks already fail hard on CSV/API errors). Used by playbooks/poam_status.yml (site_fail_on_unread: true) for consistency with standalone report playbooks. |
 
 ## podman_discover
 
@@ -2332,7 +2335,9 @@ File: `roles/site_findings/defaults/main.yml`
 
 | Setting | Default | What it does |
 |---|---|---|
-| `site_fail_on` | `[critical, warning]` | Which severities make the job FAIL. A failed job is what sends an AAP workflow down its "on failure" path (open tickets, ask ACT, wait for approval). [] = report only, never fail. |
+| `site_fail_on` | `[critical, warning]` | Which severities make the job FAIL. A failed job is what sends an AAP workflow down its "on failure" path (open tickets, ask ACT, wait for approval). [] = report only, never fail (unless site_fail_on_unread is true, as standalone report playbooks set). Standalone report playbooks set [] by default; set [critical] or [… (all of it: the role file) |
+| `site_fail_on_unread` | `false` | When true (set by standalone report playbooks whose site_fail_on is []), a check that could not run (:check-error) or any finding whose id matches site_unread_ids still fails the host even when site_fail_on is empty. false (default) leaves site_fail_on: [] never failing (troubleshoot, win_troubleshoot, disk_report, tm… (all of it: the role file) |
+| `site_unread_ids` | `[]` | Finding id prefixes (or ":suffix" entries) that mean the check did not run / nothing was read. Checked only when site_fail_on_unread is true; each standalone report playbook passes its role's <report>_unread_ids list. |
 | `site_unreachable_fails` | `false` | A host that cannot be reached (switched off, no network, ssh or WinRM refused, its login refused) in the health checks, the certificate report and renewal, database health, the service watch and troubleshoot: listed as NOT REACHED and left out, and the job is not failed for it. It still counts as checked-for, so the S… (all of it: the role file) |
 | `site_syslog` | `true` | One syslog line per finding (tag below), so your log server / SIEM sees them too. |
 | `site_syslog_tag` | `site-health` | the syslog tag those lines carry (to filter on in the SIEM) |
@@ -2980,6 +2985,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_portgroup` | (empty) | the port group (standard or distributed) to move it to |
 | `vm_secure_boot_folder` | (empty) | Only the VMs in this vCenter folder ("" = every VM, or the ones in vm_names). |
 | `vm_secure_boot_fail` | `false` | The job stays green (successful) when it finds VMs to fix: the report and email say what. true = mark the job FAILED when a VM is BIOS or has secure boot off, so a workflow's "on failure" path can react (open a ticket). |
+| `vm_trust_fail` | `false` | ---- Trust store report (playbooks/vmware_trust_report.yml) ---- The job stays green when vCenter or an ESXi host holds a listed certificate: the report and email say which. true = mark the job FAILED when one is found. Unreadable vCenters or nothing readable still fails. |
 | `vm_datastore_warn_pct` | `85` | Used space (% of capacity): a datastore at or above these is listed as a warning / critical. |
 | `vm_datastore_crit_pct` | `90` | a datastore this % used or more is red (critical); amber from vm_datastore_warn_pct |
 | `vm_datastore_fail` | `false` | The job stays green when datastores are full: the report and email say which. true = mark the job FAILED when one is at or above vm_datastore_warn_pct (or inaccessible), for workflows. |
@@ -3598,6 +3604,7 @@ File: `roles/win_check_stig/defaults/main.yml`
 | `win_check_stig_search_depth` | `4` | how many folder levels down the search goes (C:\Users\admin\Desktop\Evaluate-STIG is 4) |
 | `win_check_stig_dir` | `'C:\ProgramData\site-automation\stig'` | ---- Kept on the server --------------------------------------------------------------------------------------- one folder per checklist (a STIG, or a STIG of one web site or database instance): each run's summary (JSON) and checklist (STIG Manager imports it), latest-summary.json; only SYSTEM and Administrators can o… (all of it: the role file) |
 | `win_check_stig_keep` | `10` | runs kept per checklist (the oldest deleted); when each rule last passed is kept in every summary, so it outlives them |
+| `win_check_stig_unread_ids` | `- "stig:not-scanned" - "stig:stigman" - "stig:answers-unused"` | Finding id prefixes that mean the Windows STIG scan did not run, answer files went unused, or STIG Manager could not be read. Used by playbooks/win_stig_drift_report.yml (site_fail_on_unread: true) so unreadable runs fail even when site_fail_on is []. |
 
 ## win_check_time
 
@@ -3627,6 +3634,7 @@ File: `roles/win_check_trust/defaults/main.yml`
 | `win_check_trust_python_dirs` | `['C:\Program Files\Python*', 'C:\Program Files (x86)\Python*', 'C:\Python*', 'C:\ProgramD…` | folders searched for certifi (seven levels deep) |
 | `win_check_trust_backup_dir` | `'C:\ProgramData\site-automation\trust-backup'` | the removal's backups: every certificate and file changed, a folder per run |
 | `win_check_trust_timeout` | `60` | seconds for keytool |
+| `win_check_trust_unread_ids` | `- "trust:unreadable" - "trust:remove-error"` | Finding id prefixes that mean no Windows certificate store was read or check_trust_remove failed. Used by playbooks/win_trust_report.yml (site_fail_on_unread: true) so unreadable runs fail even when site_fail_on is []. |
 
 ## win_local_groups
 

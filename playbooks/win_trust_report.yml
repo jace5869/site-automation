@@ -18,6 +18,8 @@
   gather_facts: false
   vars:
     site_os: windows
+    site_fail_on: []                     # a report: findings stay green (set site_fail_on: [critical] in Extra Variables to fail on findings)
+    site_fail_on_unread: true            # fail when no Windows certificate store was read or check_trust_remove failed
     site_report_title: Windows trust store report
   pre_tasks:
     - name: Windows hosts only

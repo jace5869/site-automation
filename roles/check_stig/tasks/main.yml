@@ -118,6 +118,7 @@
 - name: STIG | add them to this host's findings
   ansible.builtin.set_fact:
     site_findings: "{{ site_findings | default([]) + check_stig_result.findings }}"
+    site_unread_ids: "{{ ((site_unread_ids | default([])) + check_stig_unread_ids) | unique }}"
 
 - name: STIG | what was found
   ansible.builtin.debug:

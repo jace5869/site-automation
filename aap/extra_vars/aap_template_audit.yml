@@ -50,8 +50,7 @@
 ## a CA file for AAP's HTTPS certificate ("" = what the execution environment trusts)
 # aap_template_audit_ca_path: ""
 
-## true = the job fails when something is flagged or a part was not read (for a workflow's ticket
-## step)
+## true = the job fails when something is flagged (read errors always fail)
 # aap_template_audit_fail: false
 
 # ---- site_portal_stack ---------------------------------------------------------------------------
@@ -430,7 +429,10 @@
 # report_servers_view: true
 
 ## Which severities make the job FAIL. A failed job is what sends an AAP workflow down its "on
-## failure" path (open tickets, ask ACT, wait for approval). [] = report only, never fail.
+## failure" path (open tickets, ask ACT, wait for approval). [] = report only, never fail (unless
+## site_fail_on_unread is true, as standalone report playbooks set). Standalone report playbooks set
+## [] by default; set [critical] or [critical, warning] in Extra Variables to turn red-on-findings
+## back on.
 # site_fail_on: [critical, warning]
 
 ## ---- Teams (1.86.0): the team view of the health reports on the report website ------------------

@@ -31,3 +31,7 @@ poam_stigman_severities: [high, medium]  # CAT I and CAT II findings must have a
 # stig-manager:collection:read or stig-manager:collection).
 poam_stigman_scope: ""
 poam_validate_certs: true                # check STIG Manager's and Keycloak's HTTPS certificates
+
+# Finding id prefixes that mean the POA&M check could not read its inputs (poam tasks already fail hard on CSV/API errors).
+# Used by playbooks/poam_status.yml (site_fail_on_unread: true) for consistency with standalone report playbooks.
+poam_unread_ids: []

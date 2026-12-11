@@ -238,15 +238,15 @@ run "reader: a healthy domain, read as a plain domain user" ok '{"ad_health_mode
 run "auto: no DC answers over WinRM with the credential -> reader mode" ok '{}' \
     'reader mode - ad_health_mode auto: no DC could be reached over WinRM with this credential' \
     'Reader mode (ad_health_mode auto: no DC could be reached over WinRM' 'OK (LDAPS)' '2 of 2' '!admin mode (WinRM on each DC)'
-run "admin: as before - the DCs not reached are red, no reader" ok '{"ad_health_mode": "admin"}' \
+run "admin: as before - the DCs not reached are red, no reader (fails on unread DCs)" fail '{"ad_health_mode": "admin"}' \
     'admin mode (WinRM on each DC)' 'UNREACHABLE' '!Reader mode'
-run "the certificate: DC02's expires in 5 days - red with 30 / 7 days" ok '{"ad_health_mode": "reader", "ad_cert_warn_days": 30, "ad_cert_crit_days": 7}' \
+run "the certificate: DC02's expires in 5 days - red with 30 / 7 days (green with ad_report_fail: false)" ok '{"ad_health_mode": "reader", "ad_cert_warn_days": 30, "ad_cert_crit_days": 7}' \
     ' critical, ' 'the LDAPS certificate of DC02 expires in 4 day(s)'
-run "an untrusted certificate: no password sent, nothing read, red (the job stays green)" ok '{"ad_health_mode": "reader", "ad_reader_ca_file": ""}' \
+run "an untrusted certificate: no password sent, nothing read, fails" fail '{"ad_health_mode": "reader", "ad_reader_ca_file": ""}' \
     'Active Directory health report: NOT READ (corp.example.mil)' 'certificate verify failed' '!OK (LDAPS)'
-PW="$work/pw-wrong" run "a wrong password: red, the reason AD gave" ok '{"ad_health_mode": "reader"}' \
+PW="$work/pw-wrong" run "a wrong password: fails with the reason AD gave" fail '{"ad_health_mode": "reader"}' \
     'NOT READ' 'the bind was refused - invalidCredentials'
-PW="$work/pw-wrong" run "  ...and ad_report_fail fails the job" fail '{"ad_health_mode": "reader", "ad_report_fail": true}' \
+run "ad_report_fail: true fails on a critical finding" fail '{"ad_health_mode": "reader", "ad_cert_warn_days": 30, "ad_cert_crit_days": 7, "ad_report_fail": true}' \
     'ad_report_fail: false makes this a report only'
 cp "$work/inv.yml" "$work/inv9.yml"
 printf '        dc09.corp.example.mil:\n' > "$work/dc09"
@@ -364,7 +364,7 @@ run "  ...the deny taken away: read again" ok '{"ad_health_mode": "reader"}' 'he
 # replication failing: DC02 stopped, DC01 tries again
 R stop -t 2 "$dc2" > /dev/null
 on1 samba-tool drs replicate dc01 dc02 "$nc" -U Administrator --password="$pass_admin" > /dev/null 2>&1
-run "replication failing, DC02 stopped: red, the failing link from DC01's own repsFrom" ok '{"ad_health_mode": "reader", "ad_reader_kerberos": "probe"}' \
+run "replication failing, DC02 stopped: red, the failing link from DC01's own repsFrom (fails: DC02 not read)" fail '{"ad_health_mode": "reader", "ad_reader_kerberos": "probe"}' \
     'critical' 'LDAP does not answer on DC02' 'consecutive failure(s)' 'DC01  corp.example.mil'
 
 # 1.120.0: the site portal's approvers from AD groups, read from DC01 (DC02 is stopped now) with the portal's own reader

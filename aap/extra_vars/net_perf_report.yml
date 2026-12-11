@@ -565,8 +565,22 @@ net_perf_targets: [{name: Gateway, host: GATEWAY-ADDRESS}, {name: DC01, host: DC
 # report_servers_view: true
 
 ## Which severities make the job FAIL. A failed job is what sends an AAP workflow down its "on
-## failure" path (open tickets, ask ACT, wait for approval). [] = report only, never fail.
+## failure" path (open tickets, ask ACT, wait for approval). [] = report only, never fail (unless
+## site_fail_on_unread is true, as standalone report playbooks set). Standalone report playbooks set
+## [] by default; set [critical] or [critical, warning] in Extra Variables to turn red-on-findings
+## back on.
 # site_fail_on: [critical, warning]
+
+## When true (set by standalone report playbooks whose site_fail_on is []), a check that could not
+## run (:check-error) or any finding whose id matches site_unread_ids still fails the host even when
+## site_fail_on is empty. false (default) leaves site_fail_on: [] never failing (troubleshoot,
+## win_troubleshoot, disk_report, tmp_cleanup, disk_cleanup).
+# site_fail_on_unread: false
+
+## Finding id prefixes (or ":suffix" entries) that mean the check did not run / nothing was read.
+## Checked only when site_fail_on_unread is true; each standalone report playbook passes its role's
+## <report>_unread_ids list.
+# site_unread_ids: []
 
 ## A host that cannot be reached (switched off, no network, ssh or WinRM refused, its login refused)
 ## in the health checks, the certificate report and renewal, database health, the service watch and

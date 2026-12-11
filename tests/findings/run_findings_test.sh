@@ -13,10 +13,16 @@ try() {  # <expect: fail|pass> <label> <extra-vars json>
 }
 err='{"check":"x","id":"x:check-error","severity":"warning","summary":"s","hint":""}'
 oth='{"check":"x","id":"x:other","severity":"warning","summary":"s","hint":""}'
+unr='{"check":"x","id":"x:unreadable","severity":"warning","summary":"s","hint":""}'
+suf='{"check":"x","id":"x:host1:not-read","severity":"warning","summary":"s","hint":""}'
 try fail 'check-error fails the host with site_fail_on=[critical]' "{\"fo\":[\"critical\"],\"fs\":[$err]}"
 try pass 'an ordinary warning does not, with site_fail_on=[critical]' "{\"fo\":[\"critical\"],\"fs\":[$oth]}"
 try fail 'an ordinary warning fails with the default [critical, warning]' "{\"fo\":[\"critical\",\"warning\"],\"fs\":[$oth]}"
-try pass 'check-error never fails a report-only run (site_fail_on=[])' "{\"fo\":[],\"fs\":[$err]}"
+try pass 'check-error never fails a troubleshoot/disk_report run (site_fail_on=[], site_fail_on_unread=false)' "{\"fo\":[],\"fs\":[$err]}"
+try pass 'an ordinary finding stays green with site_fail_on=[] and site_fail_on_unread=true' "{\"fo\":[],\"fou\":true,\"uids\":[\"x:unreadable\",\":not-read\"],\"fs\":[$oth]}"
+try fail 'check-error fails when site_fail_on=[] and site_fail_on_unread=true' "{\"fo\":[],\"fou\":true,\"fs\":[$err]}"
+try fail 'unread prefix id fails when site_fail_on=[] and site_fail_on_unread=true' "{\"fo\":[],\"fou\":true,\"uids\":[\"x:unreadable\"],\"fs\":[$unr]}"
+try fail 'unread :suffix id fails when site_fail_on=[] and site_fail_on_unread=true' "{\"fo\":[],\"fou\":true,\"uids\":[\":not-read\"],\"fs\":[$suf]}"
 
 guard() {  # <expect: refused|allowed> <command>
   cmds=$(python3 -c 'import json,sys; print(json.dumps({"cmds":[sys.argv[1]]}))' "$2")

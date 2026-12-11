@@ -164,12 +164,12 @@ rm -rf "${af:?}"
 sleep 1
 
 spec fail
-run "a rule that passed fails now: new, CAT I critical, named for its STIG" fail -- \
+run "a rule that passed fails now: new, CAT I critical, named for its STIG" ok -- \
     "[CRITICAL] stig: Microsoft Windows Server 2022: 1 STIG rule passed in an earlier scan (last 20" "V-254238 CAT I" "!Microsoft Edge: 1 STIG"
 sleep 1
 
 rm -f "$work/mail"/*
-run "STIG Manager: drift (CAT I), the web site's own asset (disagree), a STIG the asset does not have (no finding)" fail -e "$sm_on" -- \
+run "STIG Manager: drift (CAT I), the web site's own asset (disagree), a STIG the asset does not have (no finding)" ok -e "$sm_on" -- \
     "[CRITICAL] stig: Microsoft Windows Server 2022: 1 STIG rule STIG Manager has as Not a Finding or Not Applicable fails now: V-254238 CAT I" \
     "STIG Manager: Windows Servers / win01 (V2R3)" "STIG Manager: Windows Servers / win01-Default Web Site-NA (V2R9); disagree 1" \
     "the asset win01 (Windows Servers) does not have MS_Edge_STIG assigned in STIG Manager" "!not compared with STIG Manager" "by hand 1"
@@ -194,7 +194,7 @@ n=$(grep -c "\[WARNING\] stig: not compared with STIG Manager" "$work/out.txt")
 sm_data "$assets"
 
 before=$(kept Windows_Server_2022_STIG)
-run "Check mode: scans and compares, keeps nothing on the server" fail --check -- "NEW   V-254238 (WN22-00-254238) CAT I"
+run "Check mode: scans and compares, keeps nothing on the server" ok --check -- "NEW   V-254238 (WN22-00-254238) CAT I"
 [ "$(kept Windows_Server_2022_STIG)" -eq "$before" ] && echo "ok   - ... nothing kept" || { echo "FAIL - Check mode kept a run"; fails=$((fails + 1)); }
 
 (cd "$work/es/Evaluate-STIG" && "$pwsh" -NoProfile -File Evaluate-STIG.ps1 -OutputPath "$work/compliance" >/dev/null)

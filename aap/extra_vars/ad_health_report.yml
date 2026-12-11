@@ -254,8 +254,9 @@
 ## rows per table (problems first); the job's artifacts have all
 # ad_report_max_rows: 50
 
-## The job stays green when it finds problems: the report and email say what. true = mark it FAILED
-## when there is a critical finding or a DC could not be read, for workflows.
+## The job stays green when it finds problems: the report and email say what. A DC that could not be
+## read still fails the job. true = also mark it FAILED when there is a critical finding, for
+## workflows.
 # ad_report_fail: false
 
 # ---- netmap_report -------------------------------------------------------------------------------

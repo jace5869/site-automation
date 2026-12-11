@@ -25,6 +25,8 @@
 ## changed). The account needs Certificate Management > Manage. Only certificates at these severities go.
 # check_trust_remove: false
 # check_trust_remove_severities: [critical, warning]
+## false = report only (findings stay green; unreadable vCenters or nothing readable still fails); true = fail on findings
+# vm_trust_fail: false
 
 # ---- vmware_vm -----------------------------------------------------------------------------------
 ## Check vCenter's certificate. false only if the execution environment does not trust your CA yet.
@@ -35,10 +37,6 @@
 ## The same vCenter under two names is read once. docs/VMWARE.md, "Several vCenters". e.g.
 ## [vc01.yoursite.mil, vc02.yoursite.mil]
 # vmware_vcenters: []
-
-## true = the job shows failed when a vCenter could not be read (the report lists it in red either
-## way)
-# vmware_vcenter_fail_unread: false
 
 ## restart, shut down, VLAN, snapshot cleanup: a protected name (or exclude) that matches no VM in
 ## vCenter, and a protected group not in the inventory, is a warning line - one read of every VM's

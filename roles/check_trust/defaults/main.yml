@@ -82,3 +82,9 @@ check_trust_remove_update_cmd: ''        # the command that rebuilds the system 
 # (KEYSTORE_PASSWORD), attached to the template: it wins over this setting, and stays out of all.yml and the job's
 # variables. keytool gets it in its own environment, never on the command line.
 check_trust_keystore_password: changeit
+
+# Finding id prefixes that mean no system CA bundle was read or check_trust_remove failed.
+# Used by playbooks/trust_report.yml (site_fail_on_unread: true) so unreadable runs fail even when site_fail_on is [].
+check_trust_unread_ids:
+  - "trust:unreadable"
+  - "trust:remove-error"

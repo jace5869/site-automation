@@ -311,6 +311,14 @@
 ## summary, so it outlives them
 # win_check_stig_keep: 10
 
+## Finding id prefixes that mean the Windows STIG scan did not run, answer files went unused, or
+## STIG Manager could not be read. Used by playbooks/win_stig_drift_report.yml (site_fail_on_unread:
+## true) so unreadable runs fail even when site_fail_on is [].
+# win_check_stig_unread_ids:
+#   - "stig:not-scanned"
+#   - "stig:stigman"
+#   - "stig:answers-unused"
+
 # ---- check_stig ----------------------------------------------------------------------------------
 ## ---- STIG Manager (read-only)
 ## --------------------------------------------------------------------------------- The job logs in
@@ -429,6 +437,13 @@
 
 ## seconds for keytool
 # win_check_trust_timeout: 60
+
+## Finding id prefixes that mean no Windows certificate store was read or check_trust_remove failed.
+## Used by playbooks/win_trust_report.yml (site_fail_on_unread: true) so unreadable runs fail even
+## when site_fail_on is [].
+# win_check_trust_unread_ids:
+#   - "trust:unreadable"
+#   - "trust:remove-error"
 
 # ---- check_containers ----------------------------------------------------------------------------
 ## hours of logs counted
@@ -946,8 +961,22 @@
 # report_servers_view: true
 
 ## Which severities make the job FAIL. A failed job is what sends an AAP workflow down its "on
-## failure" path (open tickets, ask ACT, wait for approval). [] = report only, never fail.
+## failure" path (open tickets, ask ACT, wait for approval). [] = report only, never fail (unless
+## site_fail_on_unread is true, as standalone report playbooks set). Standalone report playbooks set
+## [] by default; set [critical] or [critical, warning] in Extra Variables to turn red-on-findings
+## back on.
 # site_fail_on: [critical, warning]
+
+## When true (set by standalone report playbooks whose site_fail_on is []), a check that could not
+## run (:check-error) or any finding whose id matches site_unread_ids still fails the host even when
+## site_fail_on is empty. false (default) leaves site_fail_on: [] never failing (troubleshoot,
+## win_troubleshoot, disk_report, tmp_cleanup, disk_cleanup).
+# site_fail_on_unread: false
+
+## Finding id prefixes (or ":suffix" entries) that mean the check did not run / nothing was read.
+## Checked only when site_fail_on_unread is true; each standalone report playbook passes its role's
+## <report>_unread_ids list.
+# site_unread_ids: []
 
 ## A host that cannot be reached (switched off, no network, ssh or WinRM refused, its login refused)
 ## in the health checks, the certificate report and renewal, database health, the service watch and

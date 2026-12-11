@@ -16,13 +16,23 @@
     _vm_report_subject: "{{ _trust_vm_doc.title }}"
     _vm_report_lines: "{{ (_trust_vm_doc | report_text).splitlines() }}"
 
-- name: VMware trust | every vCenter was read
-  ansible.builtin.include_tasks: vcenters_read.yml
-  vars:
-    _vm_vcenters: "{{ _trust_vmware.vcenters }}"
+- name: VMware trust | every vCenter and store was read (and any removal succeeded)
+  ansible.builtin.assert:
+    that:
+      - _trust_vmware.vcenters | default([]) | selectattr('error', 'defined') | selectattr('error') | list | length == 0
+      - _trust_vmware.stores | default([]) | length > 0
+      - _trust_vmware.not_read | default([]) | length == 0
+      - _trust_vmware.removed | default([]) | selectattr('error', 'defined') | selectattr('error') | list | length == 0
+    fail_msg: >-
+      {%- set errs = (_trust_vmware.vcenters | default([]) | selectattr('error', 'defined') | selectattr('error') | map(attribute='error') | list)
+                     + (_trust_vmware.not_read | default([]) | map(attribute='why') | list)
+                     + (_trust_vmware.removed | default([]) | selectattr('error', 'defined') | selectattr('error') | map(attribute='error') | list) -%}
+      {{ errs | join('; ') if errs else (_trust_vm_doc.bad | join('; ') or 'nothing could be read') }} - the table above has the details.
+    quiet: true
 
-- name: VMware trust | the job fails when vCenter or an ESXi host holds one (or nothing could be read)
+- name: VMware trust | no listed certificate found (vm_trust_fail)
   ansible.builtin.assert:
     that: _trust_vm_doc.bad | length == 0
-    fail_msg: "{{ _trust_vm_doc.bad | join('; ') }} - the table above has the details."
+    fail_msg: "{{ _trust_vm_doc.bad | join('; ') }} - the table above has the details. vm_trust_fail: false makes this a report only."
     quiet: true
+  when: vm_trust_fail | bool

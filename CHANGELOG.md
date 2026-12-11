@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.166.0
+
+- **Selected standalone report jobs stay green on findings** (Linux/Windows STIG drift reports, Linux/Windows/VMware trust store reports, POA&M status, Active Directory health report, Horizon FSLogix profiles, AAP template variables audit, and post-approval ACT recheck): findings appear in the report, email, and website as before, while the job only fails when it could not do its work (no host reached, credential refused, tool missing, or read error).
+- **Collection and read errors fail the job** when opted in, even when findings are green: `site_fail_on_unread` and `:check-error` in `site_findings`, unread DCs or total reader failure in Active Directory health, template/API read errors in AAP template variables audit, unread SMB shares in Horizon FSLogix profiles, and unreadable stores or vCenters in VMware trust store report.
+- **Switches kept for red-on-findings:** set `site_fail_on: [critical]` (or `[critical, warning]`) in a template's Extra Variables, or `vm_trust_fail: true` on **VMware - trust store report** (alongside existing `ad_report_fail`, `aap_template_audit_fail`, `horizon_health_fail`, `vm_*_fail`, `log_analysis_fail`, `pki_bundle_fail_when_newer`).
+- **To set up:** sync the AAP project. No template or workflow changes are required for these standalone reports; to restore red-on-findings on any of them, set `site_fail_on: [critical, warning]` (or the role's `*_fail: true` switch) in that template's Extra Variables.
+
 ## 1.165.1 — 2026-12-11
 
 - **No more "fleet" wording:** Containers shows **Container stacks**; the job template **Podman - fleet inventory** is now **Podman - container inventory**; VI & NetApp says **ESXi host load**, **VI hosts** and "Same as most clusters"; the job output task is **Report | summary of all hosts**. **To set up:** in AAP rename the template *Podman - fleet inventory* to *Podman - container inventory* BEFORE running AAP - set up job templates (keeps its schedule; otherwise setup makes a second one).

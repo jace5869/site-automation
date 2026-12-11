@@ -23,6 +23,8 @@
   become: true
   gather_facts: false
   vars:
+    site_fail_on: []                     # a report: findings stay green (set site_fail_on: [critical] in Extra Variables to fail on findings)
+    site_fail_on_unread: true            # fail when the scan did not run, answer files went unused, or STIG Manager could not be read
     site_report_title: STIG drift report
   pre_tasks:
     - name: Linux hosts only (VMware has its own STIG tooling)

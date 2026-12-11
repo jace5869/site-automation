@@ -108,7 +108,7 @@ run() {  # run NAME EXPECT(ok|fail) [args...] -- TEXT...
     if [ $miss -eq 0 ]; then echo "ok   - $tname"; else grep -n "finding(s)\|\[WARNING\]\|\[CRITICAL\]\|stores read\|fatal\|ERROR" "$work/out.txt" | cut -c1-300 | head -30; fails=$((fails + 1)); fi
 }
 
-run "every kind of store read, the findings grouped" fail -- \
+run "every kind of store read, the findings grouped" ok -- \
     "[CRITICAL] trust: the system trust (tls-ca-bundle.pem" \
     "trusts emSign ECC Root CA - G3, EM DV TLS CA - G3B - its private key is computable from the certificate" \
     "[CRITICAL] trust: $t/app/certs/chain.cer (certificate file) trusts EM DV TLS CA - G3B - its private key is computable from the certificate" \
@@ -143,19 +143,19 @@ if [ "$mails" -ge 1 ]; then
     else echo "FAIL - the email's content"; grep -i "subject\|trust store" "$m" | head -5; fails=$((fails + 1)); fi
 else echo "FAIL - no email arrived"; fails=$((fails + 1)); fi
 
-run "the dropped root set to notice: the root's findings go, the intermediate's stay" fail \
+run "the dropped root set to notice: the root's findings go, the intermediate's stay" ok \
     -e '{"check_trust_severity": {"emSign ECC Root CA - G3": "notice"}}' -- \
     "[CRITICAL] trust: the system trust (tls-ca-bundle.pem" \
     ") trusts EM DV TLS CA - G3B - its private key" \
     "!Python certifi bundles" "!Java cacerts) trusts" "!trusts emSign ECC Root CA - G3" \
     "Node.js 20.9.0"
 
-run "Check mode: the same reading, nothing changed" fail --check -- \
+run "Check mode: the same reading, nothing changed" ok --check -- \
     "[CRITICAL] trust: $t/app/certs/chain.cer" "changed=0"
 
 # only your own list: the shipped one's names gone, a certificate of yours found by its fingerprint
 sha=$(openssl x509 -in "$fx/aaa-certificate-services.pem" -noout -fingerprint -sha256 | cut -d= -f2)
-run "check_trust_extra: a certificate of your own, by its fingerprint with colons" fail \
+run "check_trust_extra: a certificate of your own, by its fingerprint with colons" ok \
     -e "{\"check_trust_extra\": [{\"name\": \"Old Corp Root\", \"sha256\": \"$sha\", \"kind\": \"root\", \"severity\": \"critical\", \"why\": \"retired\"}]}" -- \
     "trusts emSign ECC Root CA - G3, Old Corp Root, EM DV TLS CA - G3B" \
     "[CRITICAL] trust: $t/app/certs/sectigo.pem (certificate file) trusts Old Corp Root - retired - Old Corp Root is in the blocklist already: run update-ca-trust"
@@ -168,9 +168,9 @@ EOF
 chmod +x "$t/bin/update-ca-trust"
 rmv="{\"check_trust_remove\": true, \"check_trust_remove_blocklist_dir\": \"$t/blocklist\", \"check_trust_remove_update_cmd\": \"$t/bin/update-ca-trust\", \"check_trust_remove_backup_dir\": \"$work/backup\"}"
 if [ "$nss" = 1 ]; then
-    run "the NSS database: read by nickname" fail -- "[WARNING] trust: $t/nssdb (NSS database) trusts emSign ECC Root CA - G3"
+    run "the NSS database: read by nickname" ok -- "[WARNING] trust: $t/nssdb (NSS database) trusts emSign ECC Root CA - G3"
 fi
-run "removal in Check mode: the plan, nothing changed" fail --check -e "$rmv" -- \
+run "removal in Check mode: the plan, nothing changed" ok --check -e "$rmv" -- \
     "INFO  $t/etc/tls-ca-bundle.pem: EM DV TLS CA - G3B, emSign ECC Root CA - G3 - blocklisted" "would be removed (Check mode)" \
     "INFO  $t/jdk/lib/security/cacerts: emSign ECC Root CA - G3 - delete" \
     "INFO  $t/app/certs/chain.cer: EM DV TLS CA - G3B - the file is the certificate itself" \
@@ -180,7 +180,7 @@ run "removal in Check mode: the plan, nothing changed" fail --check -e "$rmv" --
 if [ -f "$t/app/certs/chain.cer" ] && [ ! -e "$t/blocklist/emSign-ECC-Root-CA-G3.pem" ] && [ ! -d "$work/backup" ]; then echo "ok   - Check mode left every file as it was"
 else echo "FAIL - Check mode changed something"; fails=$((fails + 1)); fi
 rm -f "$work/mail"/*
-run "removal: blocklisted, deleted, cut, moved away - then read again" fail -e "$rmv" -- \
+run "removal: blocklisted, deleted, cut, moved away - then read again" ok -e "$rmv" -- \
     "OK  $t/etc/tls-ca-bundle.pem: EM DV TLS CA - G3B, emSign ECC Root CA - G3 - blocklisted" \
     "OK  $t/jdk/lib/security/cacerts: emSign ECC Root CA - G3 - deleted the entries emsign from the keystore - restart the Java services that use it (a running JVM keeps the old trust until it restarts) (backup: $work/backup/" \
     "OK  $t/app/truststore.jks: emSign ECC Root CA - G3 - deleted the entries emsign from the keystore" "!truststore.jks (Java cacerts) trusts" \
@@ -205,10 +205,13 @@ m=$(ls "$work/mail"/* 2>/dev/null | head -1)
 if [ -n "$m" ] && decoded "$m" && grep -q "Removed (check_trust_remove)" "$work/mail.txt" && grep -q "moved to the backup folder" "$work/mail.txt" \
    && ! grep -q "1. Remove now" "$work/mail.txt" && grep -q "2. Remove next" "$work/mail.txt" && grep -q "3. Then update" "$work/mail.txt"; then echo "ok   - the email: the Removed table, no more 'remove now'"
 else echo "FAIL - the email after the removal"; fails=$((fails + 1)); fi
-run "removal again: nothing left to remove, the same findings" fail -e "$rmv" -- \
+run "removal again: nothing left to remove, the same findings" ok -e "$rmv" -- \
     "!NOT removed" "!- removed" "!blocklisted" "!moved to the backup" "left alone: the bundle holds nothing else" "[WARNING] trust: 1 Python certifi bundle ("
 
 run "nothing on the list: healthy" ok -e "{\"check_trust_bundles\": [\"$t/app/certs/sectigo.pem\"], \"check_trust_find_dirs\": [], \"check_trust_java\": false, \"check_trust_python\": false, \"check_trust_node\": false, \"check_trust_go\": false, \"check_trust_nss_fixed\": \"\", \"check_trust_severity\": {\"AAA Certificate Services\": \"notice\"}}" -- \
     "HEALTHY. Checks run: trust" "AAA Certificate Services [notice]"
+
+run "no system CA bundle readable: fails (trust:unreadable)" fail -e "{\"check_trust_bundles\": [\"$t/no-such-bundle.pem\"], \"check_trust_find_dirs\": [], \"check_trust_java\": false, \"check_trust_python\": false, \"check_trust_node\": false, \"check_trust_go\": false, \"check_trust_nss_fixed\": \"\"}" -- \
+    "no system CA bundle was read on this host"
 
 if [ "$fails" -eq 0 ]; then echo "all trust tests passed"; else echo "$fails trust test(s) failed"; exit 1; fi

@@ -158,3 +158,10 @@ answer_keys_cross_check_act_max: 50      # 1.77.0: at most this many ACT calls a
 answer_keys_evidence: web                # 1.77.0: a host's text in the reports of both answer keys jobs (what the trial or the code read, Evaluate-STIG's comment, the cross-check's evidence) - web: on the report website, redacted, at most 20 lines and 2000 characters a rule; never in the email or its workbook (statuses, counts and rule ids only); none: nowhere but the AAP job's output (admin-only), and the cross-check asks ACT nothing
 # ---- STIG answer keys - try my answer file (1.77.0, playbooks/stig_answer_keys_try.yml): your answer files on test hosts -----
 answer_keys_try_hosts: 10                # at most this many test hosts in one run (target and the Limit); Evaluate-STIG runs twice on each, with and without your answer files (check_stig_evaluate_answers)
+
+# Finding id prefixes that mean the STIG scan did not run, answer files went unused, or STIG Manager could not be read.
+# Used by playbooks/stig_drift_report.yml (site_fail_on_unread: true) so unreadable runs fail even when site_fail_on is [].
+check_stig_unread_ids:
+  - "stig:not-scanned"
+  - "stig:stigman"
+  - "stig:answers-unused"

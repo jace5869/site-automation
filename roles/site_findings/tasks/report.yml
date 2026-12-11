@@ -333,9 +333,27 @@
   vars:
     _site_proposed: "{{ (site_act_result | default({})).proposed | default([]) }}"
     # a check that could not run is a blind spot, so it fails the host even when site_fail_on is
-    # just [critical] - unless site_fail_on is empty (troubleshooting runs never fail).
+    # just [critical] - unless site_fail_on is empty (troubleshooting / disk_report / cleanup never
+    # fail) and site_fail_on_unread is false. Standalone report playbooks opt in with
+    # site_fail_on_unread: true and pass their role's *_unread_ids list via site_unread_ids.
     _site_failing: >-
-      {{ site_findings | selectattr('severity', 'in', site_fail_on) | list
-         + ((site_findings | selectattr('id', 'search', ':check-error$') | rejectattr('severity', 'in', site_fail_on) | list)
-            if site_fail_on | length > 0 else []) }}
+      {%- set out = site_findings | selectattr('severity', 'in', site_fail_on) | list -%}
+      {%- set fail_unread = site_fail_on_unread | default(false) | bool -%}
+      {%- if (site_fail_on | length > 0) or fail_unread -%}
+      {%-   for _f in site_findings if _f.severity not in site_fail_on -%}
+      {%-     set _fid = _f.id | default('') -%}
+      {%-     set _hit = [_fid.endswith(':check-error')] -%}
+      {%-     if fail_unread -%}
+      {%-       for _p in site_unread_ids | default([]) -%}
+      {%-         if (_p.startswith(':') and _fid.endswith(_p)) or (not _p.startswith(':') and _fid.startswith(_p)) -%}
+      {%-           set _ = _hit.append(true) -%}
+      {%-         endif -%}
+      {%-       endfor -%}
+      {%-     endif -%}
+      {%-     if true in _hit -%}
+      {%-       set _ = out.append(_f) -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%- endif -%}
+      {{ out }}
   when: _site_failing | length > 0 or _site_proposed | length > 0

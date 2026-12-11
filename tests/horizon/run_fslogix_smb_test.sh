@@ -114,12 +114,12 @@ play "the share listed: over and near the cap, stale, two for jdoe, empty folder
     "88.0%" \
     "!NOT READ" "!another odfc container"
 play "Check: the same report" ok --check -- "those users get errors when it fills: jdoe (profile, 97.0%)" "!NOT READ"
-play "a wrong password: the share NOT READ, said why - the job stays green" ok -e '{"horizon_fslogix_password": "Not-the-Pa55"}' -- \
+play "a wrong password: the share NOT READ, said why - the job fails" fail -e '{"horizon_fslogix_password": "Not-the-Pa55"}' -- \
     'NOT READ - \\\\127.0.0.1\\profiles: logging in to 127.0.0.1 as svc_fx' "the user name or password is wrong" \
     "not read: logging in" '"Shares low: 1"'
-play "... and with horizon_health_fail: the job fails" fail -e '{"horizon_fslogix_password": "Not-the-Pa55", "horizon_health_fail": true}' -- \
+play "... and with horizon_health_fail: critical container finding fails the job" fail -e '{"horizon_health_fail": true}' -- \
     "1 critical finding(s)"
-play "a wrong share: said" ok -e '{"horizon_fslogix_shares": ["\\\\127.0.0.1\\nope"]}' -- 'NOT READ - \\\\127.0.0.1\\nope' "no such share or folder on that server"
+play "a wrong share: said and fails" fail -e '{"horizon_fslogix_shares": ["\\\\127.0.0.1\\nope"]}' -- 'NOT READ - \\\\127.0.0.1\\nope' "no such share or folder on that server"
 [ "$(snapshot)" = "$before" ] && echo "ok   - every file's size and time as before: nothing written" \
     || { echo "FAIL - the share changed"; diff <(echo "$before") <(snapshot) | head; fails=$((fails + 1)); }
 

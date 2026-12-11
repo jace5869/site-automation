@@ -12,5 +12,7 @@
       vars:
         site_findings: "{{ fs }}"
         site_fail_on: "{{ fo }}"
+        site_fail_on_unread: "{{ fou | default(false) }}"
+        site_unread_ids: "{{ uids | default([]) }}"
         site_checks_run: [x]
         site_act_result: {}

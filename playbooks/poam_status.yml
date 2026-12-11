@@ -13,6 +13,9 @@
   hosts: localhost
   connection: local
   gather_facts: false
+  vars:
+    site_fail_on: []                     # a report: findings stay green (set site_fail_on: [critical] in Extra Variables to fail on findings)
+    site_fail_on_unread: true            # fail when the check could not read its inputs
   tasks:
     - name: Read the POA&M and compare
       ansible.builtin.include_role:

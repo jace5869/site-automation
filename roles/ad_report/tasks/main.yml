@@ -149,13 +149,21 @@
       ad_health: >-
         {{ {'dcs': _ad.dcs, 'domains': _ad.domains, 'critical': _ad.critical, 'warning': _ad.warning, 'problems': _ad.problems} }}
 
-- name: AD | no critical finding, every DC read
+- name: AD | every DC read
+  ansible.builtin.assert:
+    that:
+      - _ad.dcs | length > 0
+      - _ad.dcs | rejectattr('read') | list | length == 0
+    fail_msg: >-
+      {{ 'Active Directory could not be read (0 DCs read; the report is above).' if (_ad.dcs | length == 0)
+         else ((_ad.dcs | rejectattr('read') | list | length) ~ ' DC(s) not read (the report is above).') }}
+    quiet: true
+
+- name: AD | no critical finding (ad_report_fail)
   ansible.builtin.assert:
     that:
       - _ad.critical | int == 0
-      - _ad.dcs | rejectattr('read') | list | length == 0
     fail_msg: >-
-      {{ _ad.critical }} critical finding(s), {{ _ad.dcs | rejectattr('read') | list | length }} DC(s) not read
-      (the report is above). ad_report_fail: false makes this a report only.
+      {{ _ad.critical }} critical finding(s) (the report is above). ad_report_fail: false makes this a report only.
     quiet: true
   when: ad_report_fail | bool

@@ -31,3 +31,7 @@
   ansible.builtin.include_role:
     name: check_stig
     tasks_from: windows.yml
+
+- name: Windows STIG | unread finding ids
+  ansible.builtin.set_fact:
+    site_unread_ids: "{{ ((site_unread_ids | default([])) + win_check_stig_unread_ids) | unique }}"

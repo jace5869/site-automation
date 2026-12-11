@@ -62,7 +62,14 @@
     data:
       horizon_fslogix: "{{ {'counts': _hz_fx.counts, 'flagged': _hz_fx.flagged[:1000]} }}"
 
-- name: Horizon | no container full, every share read
+- name: Horizon | every FSLogix share read
+  ansible.builtin.assert:
+    that: _hz_fx_scan.shares | selectattr('error') | list | length == 0
+    fail_msg: >-
+      {{ _hz_fx_scan.shares | selectattr('error') | list | length }} share(s) not read (the report is above).
+    quiet: true
+
+- name: Horizon | no container full (horizon_health_fail)
   ansible.builtin.assert:
     that: _hz_fx.critical | int == 0
     fail_msg: "{{ _hz_fx.critical }} critical finding(s) (the report is above). horizon_health_fail: false makes this a report only."

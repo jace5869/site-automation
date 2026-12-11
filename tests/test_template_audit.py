@@ -769,8 +769,8 @@ class AgainstFakeAap(unittest.TestCase):
         self.assertEqual(self.aap.writes, [])
 
     def test_a_later_page_that_fails(self):
-        """1.47.0 (review): page 1 read, page 2 refused - the report says incomplete (never "nothing to move"), the job
-        passes; aap_template_audit_fail fails it after the report."""
+        """1.166.0: page 1 read, page 2 refused - the report says incomplete (never "nothing to move") and is published,
+        and the job fails (read error) even with aap_template_audit_fail: false."""
         self.aap.jobs = [_jt(41, "Clean one", "check_disk_warn_pct: 90\n"), _jt(42, "Never read", "ansible_user: admin\n")]
         self.aap.workflows, self.aap.page_size, self.aap.fail_page = [], 1, 2
         recs, problems = m.read(self.api, {"exclude": [], "workflows": True, "project": ""})
@@ -780,7 +780,7 @@ class AgainstFakeAap(unittest.TestCase):
         os.makedirs(web)
         title = "AAP template variables audit (incomplete: 1 part not read): nothing to move in what was read"
         out = self.run_pb({"report_web_dest": web})
-        self.assertEqual(out.returncode, 0, out.stdout[-3000:])
+        self.assertNotEqual(out.returncode, 0, out.stdout[-3000:])
         self.assertIn(title, out.stdout)
         page = "".join(open(p, encoding="utf-8").read() for p in glob.glob(os.path.join(web, "**", "*.html"), recursive=True))
         self.assertIn("incomplete: 1 part not read", page)
@@ -788,7 +788,7 @@ class AgainstFakeAap(unittest.TestCase):
         out = self.run_pb({"aap_template_audit_fail": True})
         self.assertNotEqual(out.returncode, 0)
         self.assertIn(title, out.stdout)
-        self.assertLess(out.stdout.index("Template audit | " + title), out.stdout.index("see the report above"))
+        self.assertIn("could not be read (HTTP 500)", out.stdout)
         self.assertEqual(self.aap.writes, [])
 
     def test_mixed_keys_and_secrets_end_to_end(self):

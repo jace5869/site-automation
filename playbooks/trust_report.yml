@@ -23,6 +23,8 @@
   become: true
   gather_facts: false
   vars:
+    site_fail_on: []                     # a report: findings stay green (set site_fail_on: [critical] in Extra Variables to fail on findings)
+    site_fail_on_unread: true            # fail when no system CA bundle was read or check_trust_remove failed
     site_report_title: Trust store report
   pre_tasks:
     - name: Linux hosts only (Windows servers have their own templates, playbooks/win_*.yml)

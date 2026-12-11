@@ -589,6 +589,12 @@ foreach ($g in @($groups.Keys | Sort-Object)) {
 if (@($script:recs | Where-Object { $_.kind -eq 'winstore' }).Count -eq 0) {
     Add-Finding 'trust:unreadable' 'warning' 'no Windows certificate store could be read on this server' 'the account AAP connects with cannot open Cert:\LocalMachine: run the check as an administrator'
 }
+if ($removeOn) {
+    $rmErrs = @($removed.actions | Where-Object { $_.error } | ForEach-Object { [string]$_.error })
+    if ($rmErrs.Count -gt 0) {
+        Add-Finding 'trust:remove-error' 'critical' ('check_trust_remove failed: ' + ($rmErrs -join '; ')) 'run as an administrator and check keystore passwords'
+    }
+}
 
 # the stores' records without the working fields (thumbprints, aliases, keytool: not for the report)
 $clean = @()

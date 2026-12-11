@@ -886,6 +886,8 @@ portal_public_url: https://stigman.example.mil/portal/
 ## changed). The account needs Certificate Management > Manage. Only certificates at these severities go.
 # check_trust_remove: false
 # check_trust_remove_severities: [critical, warning]
+## false = report only (findings stay green; unreadable vCenters or nothing readable still fails); true = fail on findings
+# vm_trust_fail: false
 """),
     "troubleshoot.yml": ("Troubleshoot", "Machine (optional: Report database, for what SolarWinds sees)", "", """\
 ## ACT (GenAI) reads everything collected and explains the root cause (docs/ADDING_ACT.md)
@@ -1194,6 +1196,7 @@ ONLY = {"vm_snapshot_cleanup_email_only_if_deleted": ("vm_snapshot_cleanup.yml",
         "vm_pick_cert_request_templates": ("vm_pick_refresh.yml",),
         "vm_pick_cert_install_templates": ("vm_pick_refresh.yml",),
         "vmware_trust_esxi": ("vmware_trust_report.yml",),
+        "vm_trust_fail": ("vmware_trust_report.yml",),
         "cert_report_discover": ("cert_report.yml", "cert_renew_csr.yml"),
         # a job variable in a shared role's file: the lines to fill in of the templates that read it have it
         "use_act": (),

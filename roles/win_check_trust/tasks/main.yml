@@ -50,6 +50,7 @@
   ansible.builtin.set_fact:
     check_trust_result: "{{ win_facts.trust | trust_result(inventory_hostname, check_trust_severity | default({}, true)) }}"
     check_trust_removed: "{{ win_facts.trust.removed | default(omit) }}"
+    site_unread_ids: "{{ ((site_unread_ids | default([])) + win_check_trust_unread_ids) | unique }}"
 
 - name: Windows trust | what was read
   ansible.builtin.debug:

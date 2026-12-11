@@ -30,6 +30,8 @@
     # This play does not load roles/site_act/defaults: the fallback IS that default (tests/test_protection.py checks it).
     _no_apply: "{{ ((site_act_diagnose_only_groups | default(['aap', 'aap_hosts', 'sat', 'idm', 'netapp', 'netapp_console_hosts'])) + ['aap', 'aap_hosts']) | unique }}"
     _apply_log: /var/log/site-automation-fix.log
+    site_fail_on: []                     # re-check findings stay green (command execution errors and check errors still fail)
+    site_fail_on_unread: true            # fail when a re-check could not run (:check-error)
   pre_tasks:
     - name: Linux hosts only (Windows servers have their own templates, playbooks/win_*.yml)
       ansible.builtin.include_role:
@@ -137,7 +139,12 @@
         loop_var: _site_check
 
   post_tasks:
-    - name: Report the re-check (fails if the problem is still there)
+    - name: Report the re-check
       ansible.builtin.include_role:
         name: site_findings
         tasks_from: report.yml
+
+    - name: Fail when an approved fix command failed to run
+      ansible.builtin.fail:
+        msg: "Approved fix command exited {{ _fix_ran.rc }} on {{ inventory_hostname }} (see output above)."
+      when: (_fix_ran.rc | default(0) | int) != 0

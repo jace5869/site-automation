@@ -23,3 +23,10 @@ win_check_stig_search_depth: 4           # how many folder levels down the searc
 # ---- Kept on the server ---------------------------------------------------------------------------------------
 win_check_stig_dir: 'C:\ProgramData\site-automation\stig'  # one folder per checklist (a STIG, or a STIG of one web site or database instance): each run's summary (JSON) and checklist (STIG Manager imports it), latest-summary.json; only SYSTEM and Administrators can open it (one that is there already and that others can change is refused: the server is not scanned). A dry run keeps nothing
 win_check_stig_keep: 10                  # runs kept per checklist (the oldest deleted); when each rule last passed is kept in every summary, so it outlives them
+
+# Finding id prefixes that mean the Windows STIG scan did not run, answer files went unused, or STIG Manager could not be read.
+# Used by playbooks/win_stig_drift_report.yml (site_fail_on_unread: true) so unreadable runs fail even when site_fail_on is [].
+win_check_stig_unread_ids:
+  - "stig:not-scanned"
+  - "stig:stigman"
+  - "stig:answers-unused"

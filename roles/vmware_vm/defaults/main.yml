@@ -64,6 +64,11 @@ vm_secure_boot_folder: ""
 # can react (open a ticket).
 vm_secure_boot_fail: false
 
+# ---- Trust store report (playbooks/vmware_trust_report.yml) ----
+# The job stays green when vCenter or an ESXi host holds a listed certificate: the report and email say which.
+# true = mark the job FAILED when one is found. Unreadable vCenters or nothing readable still fails.
+vm_trust_fail: false
+
 # ---- Datastore report ----
 
 # Used space (% of capacity): a datastore at or above these is listed as a warning / critical.

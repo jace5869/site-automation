@@ -7,6 +7,7 @@
   ansible.builtin.set_fact:
     site_findings: []
     site_checks_run: [poam]
+    site_unread_ids: "{{ ((site_unread_ids | default([])) + poam_unread_ids) | unique }}"
     _poam_rows: "{{ lookup('ansible.builtin.file', poam_csv) | from_csv }}"
 
 - name: POA&M | the columns this check needs are in the file

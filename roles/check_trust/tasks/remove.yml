@@ -29,5 +29,14 @@
 
 - name: Trust | The findings are the ones after the removal
   ansible.builtin.set_fact:
-    site_findings: "{{ (site_findings | default([]) | rejectattr('check', 'equalto', 'trust') | list) + _trust_findings }}"
+    site_findings: >-
+      {{ (site_findings | default([]) | rejectattr('check', 'equalto', 'trust') | list) + _trust_findings
+         + ([{'check': 'trust', 'id': 'trust:remove-error', 'severity': 'critical',
+              'summary': 'check_trust_remove failed: ' ~ (_trust_remove_errs | join('; ')),
+              'hint': 'check permissions, keystore password, and disk space on ' ~ inventory_hostname}]
+            if _trust_remove_errs | length > 0 else []) }}
     check_trust_removed: "{{ _trust_removed }}"
+  vars:
+    _trust_remove_errs: >-
+      {{ _trust_removed.actions | default([]) | selectattr('error', 'defined') | selectattr('error')
+         | map(attribute='error') | list }}

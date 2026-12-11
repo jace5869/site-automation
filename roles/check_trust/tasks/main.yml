@@ -20,6 +20,7 @@
 - name: Trust | add them to this host's findings
   ansible.builtin.set_fact:
     site_findings: "{{ site_findings | default([]) + _trust_findings }}"
+    site_unread_ids: "{{ ((site_unread_ids | default([])) + check_trust_unread_ids) | unique }}"
 
 - name: Trust | what was read
   ansible.builtin.debug:

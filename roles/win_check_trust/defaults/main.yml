@@ -15,3 +15,9 @@ win_check_trust_python: true             # every certifi cacert.pem under the fo
 win_check_trust_python_dirs: ['C:\Program Files\Python*', 'C:\Program Files (x86)\Python*', 'C:\Python*', 'C:\ProgramData\Anaconda3', 'C:\ProgramData\Miniconda3', 'C:\Users\*\AppData\Local\Programs\Python', 'C:\Program Files\Ansible']  # folders searched for certifi (seven levels deep)
 win_check_trust_backup_dir: 'C:\ProgramData\site-automation\trust-backup'  # the removal's backups: every certificate and file changed, a folder per run
 win_check_trust_timeout: 60              # seconds for keytool
+
+# Finding id prefixes that mean no Windows certificate store was read or check_trust_remove failed.
+# Used by playbooks/win_trust_report.yml (site_fail_on_unread: true) so unreadable runs fail even when site_fail_on is [].
+win_check_trust_unread_ids:
+  - "trust:unreadable"
+  - "trust:remove-error"

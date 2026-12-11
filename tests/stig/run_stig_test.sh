@@ -114,14 +114,14 @@ else echo "FAIL - what was kept"; ls -la "$work/kept"; fails=$((fails + 1)); fi
 sleep 1
 
 echo '{"accounts_tmout": "fail", "audit_rules_privileged_commands_su": "fail"}' > "$work/results.json"
-run "a rule that passed fails now: new (CAT II: warning); two SCAP rules of one STIG rule count once" fail -- \
+run "a rule that passed fails now: new (CAT II: warning); two SCAP rules of one STIG rule count once" ok -- \
     "[WARNING] stig: 2 STIG rules passed in an earlier scan (last 20" "V-257883 CAT II" "V-258176 CAT II" \
     "7 pass, 2 fail" "NEW   V-258176 (RHEL-09-654225)" "!CRITICAL"
 sleep 1
 
 rm -f "$work/mail"/*
 echo '{"accounts_tmout": "fail", "audit_rules_privileged_commands_su": "fail", "ensure_gpgcheck_local_packages": "fail", "sshd_disable_root_login": "fail", "banner_etc_issue": "fail", "package_telnet-server_removed": "fail"}' > "$work/results.json"
-run "STIG Manager: drift (CAT I critical), the rejected review does not count, Open + now fail is not drift" fail -e "$sm_on" -- \
+run "STIG Manager: drift (CAT I critical), the rejected review does not count, Open + now fail is not drift" ok -e "$sm_on" -- \
     "[CRITICAL] stig: 2 STIG rules STIG Manager has as Not a Finding or Not Applicable fail now: V-257821 CAT I, V-257985 CAT II" \
     "DRIFT V-257821 (RHEL-09-214020) CAT I" "STIG Manager: RHEL Servers / localhost" \
     "[CRITICAL] stig: 2 STIG rules passed in an earlier scan" "V-257835 CAT I, V-257779 CAT II" \
@@ -151,7 +151,7 @@ sleep 1
 # rule once with its command alone and no button; the website's rows open to them, Copy copies the command only
 rm -f "$work/mail"/*; mkdir -p "$work/web"
 n0=$(grep -c 'stigs/RHEL_9_STIG/revisions/V2R7/rules' "$work/sm.log")
-run "check and fix text: read once per STIG revision, on the report" fail -e "$sm_on" -e "report_web_dest=$work/web" -- \
+run "check and fix text: read once per STIG revision, on the report" ok -e "$sm_on" -e "report_web_dest=$work/web" -- \
     "Check and fix text: 2 rules have them on the report (2 of the 4 asked read from STIG Manager)."
 decoded "$(ls "$work/mail"/* | head -1)"; m="$work/mail.txt"; page="$(command grep -rl 'Copy check' "$work/web" --include='*.html' | head -1)"
 if grep -q "Check text and fix text (2 rules)" "$m" && grep -q "sudo grep -ir PermitRootLogin /etc/ssh/sshd_config</div>" "$m" \
@@ -169,16 +169,16 @@ if [ -n "$page" ] && grep -q 'class="defer-detail"' "$page" && ! grep -q 'class=
    && ! grep -q "Copies the whole text" "$work/unpacked.html"
 then echo "ok   - the website: a rule's row opens to its texts, Copy copies the command only; the fix text as What to do, no button"
 else echo "FAIL - the website's check and fix text"; find "$work/web" -type f | head; f=$(find "$work/web" -name "*.html" ! -name index.html | head -1); [ -n "$f" ] && command grep -o "class=\"xb\"\|rtx\|data-copy=\"[^\"]*\"\|rule_texts\|Check text" "$f" | sort | uniq -c | head; fails=$((fails + 1)); fi
-run "check_stig_rule_texts: false - none read, none shown" fail -e "$sm_on" -e check_stig_rule_texts=false -- "!Check and fix text:"
+run "check_stig_rule_texts: false - none read, none shown" ok -e "$sm_on" -e check_stig_rule_texts=false -- "!Check and fix text:"
 [ "$(grep -c 'revisions/V2R7/rules' "$work/sm.log")" -eq $((n0 + 1)) ] && echo "ok   - check_stig_rule_texts false: STIG Manager not asked" \
     || { echo "FAIL - texts read with check_stig_rule_texts false"; fails=$((fails + 1)); }
 sleep 1
 
-run "the same fails on the next run: still drifted (they passed in an earlier scan), still a finding" fail -e "$sm_on" -- \
+run "the same fails on the next run: still drifted (they passed in an earlier scan), still a finding" ok -e "$sm_on" -- \
     "[CRITICAL] stig: 2 STIG rules STIG Manager has as Not a Finding or Not Applicable fail now: V-257821 CAT I, V-257985 CAT II" \
     "DRIFT V-257821 (RHEL-09-214020) CAT I" "!DISAGREE"
 sleep 1
-run "check_stig_ignore_rules: a rule left out is never a finding, it is counted" fail -e "$sm_on" -e '{"check_stig_ignore_rules": ["V-257821", "RHEL-09-215040"]}' -- \
+run "check_stig_ignore_rules: a rule left out is never a finding, it is counted" ok -e "$sm_on" -e '{"check_stig_ignore_rules": ["V-257821", "RHEL-09-215040"]}' -- \
     "[WARNING] stig: 1 STIG rule STIG Manager has as Not a Finding or Not Applicable fails now: V-257985 CAT II" "left out 2" "!DRIFT V-257821" "!CRITICAL"
 run "check_stig_disagree_severity must be none, low, warning or critical" fail -e check_stig_disagree_severity=high -- \
     "check_stig_disagree_severity must be none, low, warning or critical (it is high)"
@@ -193,7 +193,7 @@ grep -q "4. Fixed on the host, still Open in STIG Manager" "$work/mail.txt" && g
 
 n=$(kept)
 echo '{"sshd_disable_root_login": "fail"}' > "$work/results.json"
-run "Check mode: scanned and compared, nothing kept" fail --check -e "$sm_on" -- "[WARNING] stig: 1 STIG rule STIG Manager has as Not a Finding or Not Applicable fails now: V-257985 CAT II" "(not kept: dry run)"
+run "Check mode: scanned and compared, nothing kept" ok --check -e "$sm_on" -- "[WARNING] stig: 1 STIG rule STIG Manager has as Not a Finding or Not Applicable fails now: V-257985 CAT II" "(not kept: dry run)"
 [ "$(kept)" -eq "$n" ] && echo "ok   - Check mode kept nothing on the host" || { echo "FAIL - Check mode kept a scan"; fails=$((fails + 1)); }
 
 echo '{"sshd_disable_root_login": "fail", "ensure_gpgcheck_local_packages": "fail"}' > "$work/results.json"
@@ -207,7 +207,7 @@ grep -q "3. The scan and the checklist disagree - look at each once" "$work/mail
     && echo "ok   - the email: the scan and the checklist disagree, report only; the No drift card says so, not that every host passes" \
     || { echo "FAIL - the disagree table or the No drift card"; fails=$((fails + 1)); }
 sleep 1
-run "the next scan fails them again: still disagree (they never passed here); check_stig_disagree_severity: warning - a finding" fail \
+run "the next scan fails them again: still disagree (they never passed here); check_stig_disagree_severity: warning - a finding" ok \
     -e "$sm_on" -e check_stig_dir="$work/kept2" -e check_stig_disagree_severity=warning -- \
     "[WARNING] stig: 2 STIG rules STIG Manager has as Not a Finding or Not Applicable have failed in every scan of this host: V-257821 CAT I, V-257985 CAT II" \
     "disagree 2" "!DRIFT" "!CRITICAL"
@@ -262,7 +262,7 @@ else echo "FAIL - Evaluate-STIG's arguments or its checklist kept"; cat "$work/e
 sleep 1
 echo '{"SV-257821": "open"}' > "$work/es_results.json"
 rm -f "$work/mail"/*
-run "Evaluate-STIG: drift (CAT I critical), what it found in Start here" fail -e "$es_on" -e "$sm_on" -e check_stig_dir="$work/kept3" -- \
+run "Evaluate-STIG: drift (CAT I critical), what it found in Start here" ok -e "$es_on" -e "$sm_on" -e check_stig_dir="$work/kept3" -- \
     "[CRITICAL] stig: 1 STIG rule STIG Manager has as Not a Finding or Not Applicable fails now: V-257821 CAT I" "DRIFT V-257821 (RHEL-09-214020) CAT I"
 decoded "$(ls "$work/mail"/* | head -1)"
 grep -q "What Evaluate-STIG found:" "$work/mail.txt" && grep -q "SV-257821 is not set as required" "$work/mail.txt" && grep -q "V2R10 (Evaluate-STIG)" "$work/mail.txt" \
