@@ -204,7 +204,8 @@ this: it is inside 198.51.100.0/24`), and which listed addresses sit inside a su
 ## Set it up (once)
 
 1. **Inventory:** put the mail relay server(s) in a group named `mail_relays`, or put `mail_relay_group: mail`
-   (your group's name) in both workflows' Variables (and the format template's). Every relay in the group is
+   (your group's name, or host names: `"relay01.corp.example.mil,relay02.corp.example.mil"`) once in the inventory's
+   Variables or `group_vars/all.yml` (1.165.0; a template's or workflow's own Variables still win). Every relay in the group is
    changed (a template's Limit narrows it - with `localhost` in it, e.g. `relay1,localhost`; a Limit without
    `localhost` is refused). The job templates need the **Machine** credential of an account that may use sudo on
    the relays.

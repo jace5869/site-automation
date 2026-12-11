@@ -24,7 +24,7 @@
         tasks_from: unused_inputs.yml
 
 - name: Mail relay unused addresses - read each list and its mail logs
-  hosts: "{{ mail_relay_group | default('mail_relays') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  hosts: "{{ hostvars['localhost']['mail_relay_group'] | default('mail_relays') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   become: "{{ mail_relay_become | default(true) | bool }}"
   tasks:
@@ -50,7 +50,7 @@
         tasks_from: unused_plan.yml
 
 - name: Mail relay unused addresses - what their removal changes on each relay
-  hosts: "{{ mail_relay_group | default('mail_relays') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  hosts: "{{ hostvars['localhost']['mail_relay_group'] | default('mail_relays') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   become: "{{ mail_relay_become | default(true) | bool }}"
   tasks:

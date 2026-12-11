@@ -411,6 +411,11 @@ CHECK=1 INV="$work/inv-unused.yml" run "unused, a dry run (Check): the same plan
     'READY FOR APPROVAL: remove 192.0.2.11 on relay1'
 check "  ...nothing was written" cmp -s "$work/orig/r1" "$work/r1/main.cf"
 
+# ---- 1.165.0 (field): mail_relay_group set once in the inventory / group_vars/all.yml, as host names, reaches every play ----
+sed 's/^all:$/all:\n  vars:\n    mail_relay_group: "relay3"/' "$work/inv.yml" > "$work/inv-allvar.yml"
+INV="$work/inv-allvar.yml" run "group from the inventory's all vars (host names): plan on relay3 only" ok mail_relay_plan.yml \
+    '{"mail_relay_action": "add", "mail_relay_ip": "198.51.100.77", "mail_relay_comment": "Inv var"}' 'relay3' '!relay1' '!relay2'
+
 echo
 if [ "$fails" -eq 0 ]; then echo "All mail relay tests passed."; else echo "$fails mail relay test(s) FAILED."; fi
 [ "$fails" -eq 0 ]

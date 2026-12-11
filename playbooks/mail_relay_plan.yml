@@ -22,7 +22,7 @@
         tasks_from: inputs.yml
 
 - name: Mail relay whitelist plan - read the whitelist on each relay server
-  hosts: "{{ mail_relay_group | default('mail_relays') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  hosts: "{{ hostvars['localhost']['mail_relay_group'] | default('mail_relays') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   become: "{{ mail_relay_become | default(true) | bool }}"
   tasks:

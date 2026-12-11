@@ -15,6 +15,47 @@ from render_field_148 import CdpClient, find_browser
 
 
 class Browser(unittest.TestCase):
+    def test_inventory_rendering(self):
+        # Exercise the production renderer on legacy rows even on builders without Chrome.
+        script = (FILES / "static/containers.js").read_text()
+        fixture = """
+          const h = {name:"host-1",health:"healthy",containers:[]};
+          for (let i=0;i<14;i++) h.containers.push({id:String(i),owner:"root",name:"worker-"+i,
+            state:"running",memory:"100 MiB / 1 GiB",cpu:"10%",cpu_quota_percent:50,
+            labels:{"com.docker.compose.project":"tools"},ports:{},mounts:[]});
+          assert.ok(!hostOpen(h));
+          setOpen(h.name,true);
+          h.containers[13].health="unhealthy";
+          h.containers[13].image="<sample>";
+          const rendered = hostSection(h,false);
+          assert.equal((rendered.match(/data-open=/g)||[]).length,8);
+          assert.ok(rendered.indexOf("worker-13") < rendered.indexOf("worker-0"));
+          for (const word of ["Show all 14","tools · 14","10% / 50%","100 MiB / 1 GiB","&lt;sample&gt;",
+                              "1 unhealthy - click to show","0 mounts","not read"]) assert.ok(rendered.includes(word),word);
+          assert.equal(memoryBytes("1 GiB"),1073741824);
+          expandedLists.add(h.name);
+          assert.equal((hostSection(h,true).match(/data-open=/g)||[]).length,14);
+          density="compact";
+          ringFilters.set(h.name,"unhealthy");
+          const filtered=hostSection(h,false);
+          assert.ok(filtered.includes('data-density-mode="compact"'));
+          assert.ok(filtered.includes("Showing: unhealthy"));
+          assert.equal((filtered.match(/data-open=/g)||[]).length,1);
+          assert.equal(component({name:"generic-worker-4"}),"generic");
+          assert.equal(component({name:"worker",labels:{"io.containers.quadlet.project":"monitor"}}),"monitor");
+          setOpen(h.name,false);
+          assert.ok(!hostSection(h,false).includes("data-open="));
+        """
+        setup = """
+          const assert = require("node:assert/strict");
+          const node = {dataset:{},value:"",addEventListener(){},querySelector(){return node;}};
+          global.document = {getElementById(){return node;}};
+          global.window = {OpsKit:{fmt:{}}};
+          global.addEventListener = ()=>{};
+          global.localStorage = {getItem(){throw Error()},setItem(){throw Error()}};
+        """
+        subprocess.run(["node", "-e", setup + script.replace("  refresh();", fixture)], check=True)
+
     def test_share_fields(self):
         script = (FILES / "static/containers.js").read_text()
         start = script.index("  function containerShareLines(")
@@ -62,6 +103,10 @@ class Browser(unittest.TestCase):
                 host["containers"].append(row)
                 events[name,owner,cid] = [dict(Type="container", Time="2026-01-02T09:05:00Z", Status="start", Name=container),
                                           dict(Type="container", Time="2026-01-02T09:00:00Z", Status="create", Name=container)]
+            if i == 2:
+                host["containers"] = [dict(host["containers"][1], name="worker-%d" % j, id="%064x" % (100+j))
+                                      for j in range(14)]
+                host["health"] = "healthy"
             hosts.append(host)
         doc = dict(read_at=hosts[-1]["read_at"], job=42, settings=dict(interval=5, images=50, volumes=25),
                    allowed=["podman_action", "act_triage"], hosts=hosts)
@@ -111,6 +156,38 @@ class Browser(unittest.TestCase):
         self.assertTrue(cdp.wait_js("!!document.querySelector('[data-open]')"))
         from test_portal_145 import open_share
         open_share(self, cdp, "#containers > header .share-teams", "Fleet inventory")
+        green = '[data-section="app02"]'
+        def count_cards():
+            return cdp.js("document.querySelectorAll('%s [data-open]').length" % green)
+        def click(selector):
+            cdp.js("document.querySelector(%s).click()" % json.dumps(selector))
+        self.assertEqual(count_cards(), 0)
+        self.assertEqual(cdp.js("[...document.querySelectorAll('[data-section]')].map(e=>e.dataset.section)"),
+                         [hosts[0]["name"], hosts[2]["name"], "app02"])
+        click(green + " [data-collapse]")
+        self.assertEqual(count_cards(), 8)
+        self.assertTrue(cdp.js("document.querySelector('%s [data-group]').getAttribute('aria-pressed')==='true'" % green))
+        click(green + " [data-component]")
+        self.assertEqual(count_cards(), 0)
+        click(green + " [data-component]")
+        click(green + " [data-more]")
+        self.assertEqual(count_cards(), 14)
+        click('[data-density="compact"]')
+        self.assertTrue(cdp.js("!!document.querySelector('[data-density-mode=compact] .pc-card')"))
+        click('[data-density="cards"]')
+        click('[data-all="collapse"]')
+        self.assertFalse(cdp.js("!!document.querySelector('#pc-fleet [data-open]')"))
+        cdp.call("Page.reload", ignoreCache=True)
+        self.assertTrue(cdp.wait_js("document.querySelector('[data-collapse]')?.getAttribute('aria-expanded')==='false'"))
+        click('[data-all="expand"]')
+        cdp.js("document.querySelector('[data-ring=unhealthy]').focus()")
+        for kind in ("keyDown", "keyUp"):
+            cdp.call("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13)
+        self.assertTrue(cdp.js("document.activeElement.matches('[data-ring=unhealthy][aria-pressed=true]')"))
+        self.assertEqual(cdp.js("document.querySelector('[data-section]').querySelectorAll('[data-open]').length"), 1)
+        self.assertIn("Showing: unhealthy", cdp.js("document.querySelector('[data-clear-ring]').textContent"))
+        click("[data-clear-ring]")
+        click("[data-host]")
         open_share(self, cdp, "#pc-host-detail .share-teams", hosts[0]["name"])
         cdp.js("document.querySelector('[data-open]').click()")
         self.assertTrue(cdp.wait_js("location.hash.startsWith('#container=') && document.querySelector('dialog').open"))
@@ -153,7 +230,7 @@ class Browser(unittest.TestCase):
         self.assertTrue(cdp.js("document.activeElement === edited && edited.value === '243'"))
         cdp.call("Page.reload", ignoreCache=True)
         self.assertTrue(cdp.wait_js("document.querySelector('dialog[open]')?.innerText.includes('Logs: run Logs to read them')"))
-        check = "Array.from(document.querySelectorAll('html,#containers,dialog,table,td,.pc-panel,.pc-charts,.pc-chart')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"
+        check = "Array.from(document.querySelectorAll('html,#containers,#containers *')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"
         def check_layout():
             self.assertTrue(cdp.js(check))
             self.assertEqual(cdp.js("""Array.from(document.querySelectorAll('#containers td button')).filter(b => {
@@ -177,13 +254,15 @@ class Browser(unittest.TestCase):
                 open_share(self, cdp, "#pc-fly .share-teams", layouts[0][0][0])
                 shots = os.environ.get("CONTAINERS_SHOTS")
                 if shots:
-                    out = Path(shots) if shots not in ("1","true") else Path.home() / "relpub/build-16220/shots"
+                    out = Path(shots) if shots not in ("1","true") else Path("container-shots")
                     out.mkdir(parents=True, exist_ok=True)
                     cdp.screenshot(str(out / ("container-%d-%s.png" % (width,theme))))
                 cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
                 cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
                 self.assertTrue(cdp.wait_js("!document.querySelector('dialog').open && !location.hash"))
                 check_text()
+                if cdp.js("!document.querySelector('#pc-fleet').parentElement.hidden"):
+                    click("[data-host]")
                 for tab in ("Images", "Volumes", "Performance", "Containers"):
                     cdp.js("document.querySelector('[data-tab=" + tab + "]').click()")
                     if tab == "Performance":
@@ -195,12 +274,19 @@ class Browser(unittest.TestCase):
                             cdp.js("document.documentElement.dataset.skin="+json.dumps(skin))
                             check_layout()
                     check_layout()
+                click('[data-fleet]')
                 self.assertTrue(cdp.js("!!document.querySelector('#pc-fleet .pc-spark svg')"))
                 cdp.js("document.querySelectorAll('[data-open]')[1].click()")
                 self.assertTrue(cdp.wait_js("!!document.querySelector('dialog .pc-spark svg')"))
                 cdp.js("document.querySelector('dialog [data-close]').click()")
+                check_layout()
                 if shots:
                     cdp.screenshot(str(out / ("fleet-%d-%s.png" % (width,theme))))
+                click('[data-density="compact"]')
+                check_layout()
+                if shots:
+                    cdp.screenshot(str(out / ("compact-%d-%s.png" % (width, theme))))
+                click('[data-density="cards"]')
                 cdp.js("document.querySelector('[data-open]').click()")
 
 

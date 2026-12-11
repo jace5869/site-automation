@@ -16,10 +16,20 @@
   let doc = {hosts: [], allowed: []}, selected = "", tab = "Containers", pane = "Overview", opener;
   let focusKey = "", previous = "";
   const jobs = new Map(), logLines = new Map();
-  root.innerHTML = '<header><small>Operations</small><h1>Containers</h1><p id="pc-fresh" role="status">Reading fleet inventory…</p></header>' +
-    '<div class="pc-tiles"></div><div class="pc-filters"><label>Search<input type="search" id="pc-search" placeholder="Host, container or image"></label>' +
+  function diagram() {
+    const stack = (x,y,n) => Array.from({length:n}, (_,i) =>
+      '<g transform="translate('+x+' '+(y-i*11)+')"><path d="m0 0 38-18 38 18-38 19z" fill="#32605f"/>'+
+      '<path d="m0 0 38 19v8L0 8z" fill="#1b4549"/><path d="m38 19 38-19v8L38 27z" fill="#24615f"/>'+
+      '<path d="m57 13 9-5" stroke="#92e2b9"/></g>').join("");
+    return '<div class="diagram" aria-hidden="true"><svg viewBox="0 0 360 112" stroke="#76aa9d" stroke-width=".8">'+
+      '<path d="m-20 66 66 31 130-63 146 66 69-33 M64 16l242 114 M33 125l167-81" stroke-dasharray="4 4"/>'+
+      stack(33,68,2)+stack(129,43,3)+stack(224,74,3)+'</svg></div>';
+  }
+  root.innerHTML = '<header>'+diagram()+'<small>Operations</small><h1>Containers</h1><p id="pc-fresh" role="status">Reading fleet inventory…</p><div class="pc-tiles"></div></header>' +
+    '<div class="pc-filters"><label>Search<input type="search" id="pc-search" placeholder="Host, container or image"></label>' +
     ["host","user","state"].map(k => '<label>' + k + '<select id="pc-' + k + '"></select></label>').join("") +
-    '</div><section class="pc-panel"><h2>Fleet inventory</h2><div id="pc-fleet"></div></section><section class="pc-panel" id="pc-host-detail"></section>' +
+    '</div><nav class="pc-tools" aria-label="Container display"><button data-density="cards" aria-pressed="true">Cards</button><button data-density="compact" aria-pressed="false">Compact</button>' +
+    '<button data-all="expand">Expand all</button><button data-all="collapse">Collapse all</button><button data-fleet hidden>← Fleet inventory</button></nav><section class="pc-panel"><h2>Fleet inventory</h2><div id="pc-fleet"></div></section><section class="pc-panel" id="pc-host-detail"></section>' +
     '<dialog aria-labelledby="pc-title"><header><button type="button" data-close>Close ×</button><small>Container</small><h2 id="pc-title"></h2></header>' +
     '<div id="pc-fly"></div></dialog>';
   const el = id => document.getElementById("pc-" + id);
@@ -65,15 +75,129 @@
     const gib = bytes / 1073741824;
     return '<small>' + label + ' · ' + gib.toFixed(1) + ' / ' + Number(limit) + ' GiB</small>' + bar(label,gib,limit,true);
   }
-  function counts(h) {
-    const states = ["running","stopped","unhealthy","restarting"];
-    const totals = new Map(states.map(s => [s,0]));
-    for (const c of h.containers) {
-      const state = c.state === "exited" ? "stopped" : c.state || "not read";
-      totals.set(state,(totals.get(state) || 0) + 1);
-      if (c.health === "unhealthy") totals.set("unhealthy",totals.get("unhealthy") + 1);
+  const stateOf = c => c.health === "unhealthy" ? "unhealthy" : c.state || "not read";
+  const priority = c => ({unhealthy:0, exited:1, restarting:2, stopped:2, running:4})[stateOf(c)] ?? 3;
+  const tone = state => ({unhealthy:"critical", running:"ok", restarting:"warning"})[state] || "muted";
+  const expandedLists = new Set(), groups = new Map(), foldedGroups = new Set();
+  const ringFilters = new Map(), openHosts = new Map();
+  let density = "cards", detail = false;
+  function hostOpen(h) {
+    if (!openHosts.has(h.name)) {
+      let saved;
+      try { saved = localStorage.getItem("containers:open:" + h.name); } catch {}
+      if (saved === "true" || saved === "false") openHosts.set(h.name, saved === "true");
     }
-    return [...totals].map(([s,n]) => '<small>' + n + ' ' + escape(s) + '</small>').join("");
+    return openHosts.get(h.name) ?? (h.containers.length <= 12 || h.partial ||
+      h.containers.some(c => priority(c) < 4));
+  }
+  function setOpen(name, open) {
+    openHosts.set(name, open);
+    try { localStorage.setItem("containers:open:" + name, String(open)); } catch {}
+  }
+  function memoryBytes(text) {
+    const m = /^(\d+(?:\.\d+)?)\s*([kmgt]?)(i?)b$/i.exec((text || "").trim());
+    if (!m) return null;
+    const power = {"":0,k:1,m:2,g:3,t:4}[m[2].toLowerCase()];
+    return Number(m[1]) * (m[3] ? 1024 : 1000) ** power;
+  }
+  function gauge(label, display, value, limit) {
+    return '<span class="pc-gauge"><small>' + label + ' · ' + escape(display) + '</small>' + bar(label,value,limit) + '</span>';
+  }
+  function card(h,c) {
+    const state = stateOf(c), cpu = parseFloat(c.cpu);
+    const healthTone = ({healthy:"ok",unhealthy:"critical",starting:"warning"})[c.health] || "muted";
+    const cpuLimit = c.cpu_quota_percent || latest(h.sparks?.cores) * 100;
+    const [used, limit] = String(c.memory || "not read").split("/").map(s => s.trim());
+    const uptime = c.state === "running" ? age(c.started,true) : "—";
+    const count = v => v && typeof v === "object" ? Object.keys(v).length : "not read";
+    return '<button type="button" class="pc-card" data-tone="' + tone(state) + '" data-open="' + escape(key(h.name,c)) + '">' +
+      '<span class="pc-status" data-dot="'+healthTone+'" title="Health: ' + escape(c.health) + '">' + escape(state) + '</span><small class="pc-up">Up ' + escape(uptime) + '</small>' +
+      '<b class="pc-name">' + escape(c.name) + '</b><small class="pc-image">' + escape(c.image) + '</small>' +
+      '<span class="pc-gauges">' + gauge("CPU",(c.cpu || "not read") + " / " + (cpuLimit ? number(cpuLimit) + "%" : "not read"),cpu,cpuLimit) +
+      gauge("MEM",used + " / " + (limit || "not read"),memoryBytes(used),memoryBytes(limit)) + '</span>' +
+      '<span class="pc-chips">' + [count(c.ports) + " ports",count(c.mounts) + " mounts",c.owner].map(v=>'<span>'+escape(v)+'</span>').join("") +
+      '</span><span class="pc-open">Open ↗</span></button>';
+  }
+  function stateCounts(rows) {
+    const counts = new Map();
+    for (const c of rows) counts.set(stateOf(c), (counts.get(stateOf(c)) || 0) + 1);
+    return counts;
+  }
+  function ring(rows, interactive, active) {
+    let angle = 0;
+    const point = a => [24 + 19*Math.sin(a),24 - 19*Math.cos(a)].join(" ");
+    const arcs = [...stateCounts(rows)].map(([state,count]) => {
+      const start = angle;
+      angle += Math.PI * 2 * count / rows.length;
+      const whole = count === rows.length, tag = whole ? "circle" : "path";
+      const shape = whole ? 'cx="24" cy="24" r="19"' : 'd="M ' + point(start) + ' A19 19 0 ' +
+        (count > rows.length/2 ? 1 : 0) + ' 1 ' + point(angle) + '"';
+      const label = count + " " + state + (interactive ? " - click to " + (active===state ? "clear" : "show") : "");
+      const control = interactive ? ' tabindex="0" role="button" data-ring="'+escape(state)+'" aria-pressed="'+(state===active)+'" aria-label="'+escape(label)+'"' : '';
+      return '<'+tag+' '+shape+control+' stroke="var(--'+tone(state)+')" stroke-width="6"><title>'+escape(label)+'</title></'+tag+'>';
+    }).join("");
+    return '<span class="pc-ring"><svg viewBox="0 0 48 48" fill="none" '+(interactive?'role="group" aria-label="Filter host by status"':'aria-hidden="true"')+'>'+arcs+'</svg>'+
+      (interactive?'<b>'+rows.length+'</b>':'')+'</span>';
+  }
+  function component(c) {
+    const labels = c.labels || {};
+    const project = ["com.docker.compose.project","io.podman.compose.project","io.containers.quadlet.project"]
+      .map(k=>labels[k]).find(v=>v && v!=="[redacted]");
+    return project || (c.name || "not read").split("-")[0];
+  }
+  function hostSection(h, single) {
+    const all = h.containers, open = single || hostOpen(h), active = ringFilters.get(h.name);
+    const grouped = groups.get(h.name) ?? all.length > 12;
+    const rows = all.filter(c=>matches(h,c) && (!active || stateOf(c)===active)).sort((a,b)=>priority(a)-priority(b));
+    const full = expandedLists.has(h.name), preview = full ? rows : rows.slice(0,8);
+    const s = h.sparks || {}, cpu = latest(s.cpu_total), mem = latest(s.used), cap = latest(s.physmem);
+    const cores = latest(s.cores);
+    const wrap = items => '<div class="pc-list" data-density-mode="'+density+'">'+items.map(c=>card(h,c)).join("")+'</div>';
+    let body = "";
+    if (open) {
+      if (!rows.length) body = empty("No matching containers.");
+      else if (grouped) {
+        const members = new Map();
+        for (const c of rows) {
+          const k = component(c);
+          if (!members.has(k)) members.set(k,[]);
+          members.get(k).push(c);
+        }
+        for (const [k,items] of members) {
+          const visible = full ? items : preview.filter(c=>component(c)===k);
+          if (!visible.length) continue;
+          const folded = foldedGroups.has(JSON.stringify([h.name,k]));
+          body += '<h4><button data-component="'+escape(k)+'" aria-expanded="'+!folded+'">'+
+            (folded?'▸ ':'▾ ')+ring(items,false)+' '+escape(k)+' · '+items.length+'</button></h4>';
+          if (!folded) body += wrap(visible);
+        }
+      } else body = wrap(preview);
+      if (rows.length>8) body += '<div class="pc-show">'+preview.length+' of '+rows.length+' containers '+
+        '<button data-more aria-expanded="'+full+'">'+(full?'Show less ▴':'Show all '+rows.length+' ▾')+'</button></div>';
+    }
+    const display = (value,unit) => value == null ? "not read" : number(value)+unit;
+    const sample = Math.min(...[s.cpu_total,s.used].filter(series=>series?.length).map(series=>series[series.length-1][0]));
+    const stale = Number.isFinite(sample) && Date.now()/1000-sample > 120*(doc.settings?.interval || 5);
+    const charts = open && (s.cpu_total || s.used) ? chart(h,"Host CPU",[["CPU",s.cpu_total]],100,"%",60,true) +
+      chart(h,"Host memory",[["Used",s.used]],cap,"GiB",60,true) : '';
+    const counts = [...stateCounts(all)].map(([state,count]) => {
+      const label = count + " " + state;
+      return '<button class="pc-legend" data-ring="'+escape(state)+'" aria-pressed="'+(state===active)+
+        '" title="'+escape(label)+' - click to '+(state===active?'clear':'show')+'">'+escape(label)+'</button>';
+    }).join("");
+
+    return '<article class="pc-host" data-section="'+escape(h.name)+'"><div class="pc-hosthead"><h3>'+
+      (single ? escape(h.name) : '<button data-collapse aria-expanded="'+open+'">'+(open?'▾ ':'▸ ')+escape(h.name)+'</button>')+
+      '</h3><div class="pc-gauges">'+gauge("CPU",cpu!=null && cores ? number(cpu*cores/100)+' / '+number(cores)+' cores' : display(cpu,"%")+' / 100%',cpu,100)+
+      gauge("MEM",display(mem,"")+' / '+display(cap," GiB"),mem,cap)+'</div>'+
+      (single?'':button("Open host ↗","host",h.name))+'</div><div class="pc-strip">'+ring(all,true,active)+
+      '<span>'+escape(h.health)+(stale?' · Stale PCP sample':'')+(h.partial?' · '+badge("partial",h.partial_reason):'')+'</span>'+(counts || "0 containers")+
+      (active?'<button data-clear-ring>Showing: '+escape(active)+' ×</button>':'')+
+      (open?'<button data-group aria-pressed="'+grouped+'">Group by component</button>':'')+'</div>'+
+      (open ? '<details class="pc-collection"><summary>Collection · Read '+escape(age(h.read_at))+'</summary><small>Next · '+escape(nextRead(h.read_at))+' Berlin</small>'+
+        (h.partial?empty(h.partial_reason):'')+(h.pcp?.note?missingPCP(h):'')+
+        '<div class="pc-charts">'+charts+'</div>'+empty("Containers · CPU "+(h.cpu || "not read")+" · MEM "+(h.memory || "not read"))+
+        usage("Images",h.image_bytes,doc.settings?.images)+usage("Volumes",h.volume_bytes,doc.settings?.volumes)+'</details>'+body:'')+'</article>';
   }
   let span = "1h";
   const historyCache = new Map();
@@ -190,9 +314,29 @@
     if (previous) previous.replaceWith(button); else header.append(button);
   }
   function draw() {
-    const all = containers(), settings = doc.settings || {};
+    // Inventory refresh and PCP history can finish while a keyboard user is in a host.
+    const focused = document.activeElement;
+    const panel = focused?.closest("#pc-fleet,#pc-host-detail");
+    const section = focused?.closest("[data-section]");
+    const attribute = panel && focused.getAttributeNames().find(a=>a.startsWith("data-"));
+    const openCollections = [...root.querySelectorAll(".pc-collection[open]")]
+      .map(node=>node.closest("[data-section]").dataset.section);
+    render();
+    for (const name of openCollections) {
+      const collection = root.querySelector('[data-section="'+CSS.escape(name)+'"] .pc-collection');
+      if (collection) collection.open = true;
+    }
+    if (panel && !focused.isConnected) {
+      const within = section ? panel.querySelector('[data-section="'+CSS.escape(section.dataset.section)+'"]') : panel;
+      const target = attribute ? focused.tagName+'['+attribute+'="'+CSS.escape(focused.getAttribute(attribute))+'"]' :
+        (focused.matches("summary") ? "summary" : "");
+      if (target) within?.querySelector(target)?.focus({preventScroll:true});
+    }
+  }
+  function render() {
+    const all = containers();
     const totals = [["Hosts",doc.hosts.length],["Containers",all.length],
-      ["Unhealthy",all.filter(c => c.health === "unhealthy").length],["Restarting",all.filter(c => c.state === "restarting").length]];
+      ["Unhealthy",all.filter(c => c.health === "unhealthy").length],["Exited",all.filter(c => c.state === "exited").length]];
     el("fresh").textContent = doc.message || ('Read ' + age(doc.read_at) + ' · Next scheduled read ' + nextRead(doc.read_at) + ' (Berlin)');
     fleetShare(totals.map(([k,v]) => k + ": " + v).concat(el("fresh").textContent));
     root.querySelector(".pc-tiles").innerHTML = totals.map(([k,v]) => '<div><small>' + k + '</small><strong>' + v + '</strong></div>').join("");
@@ -200,26 +344,18 @@
     const hosts = doc.hosts.filter(h => (!el("host").value || h.name === el("host").value) &&
       (!filtered || h.containers.some(c => matches(h,c)) || (!el("user").value && !el("state").value &&
       h.name.toLowerCase().includes(el("search").value.toLowerCase()))));
-    if (!hosts.some(h => h.name === selected) && !dlg.open) selected = hosts[0]?.name || "";
-    el("fleet").innerHTML = hosts.length ? table(["Host / health","CPU · 1 h","Memory · 1 h","Storage","Collection"], hosts.map(h => {
-      const sparks = h.sparks || {};
-      return [button(h.name + " ›","host",h.name) + '<small>' + badge(h.health) +
-        (h.partial ? badge('partial', h.partial_reason) : '') + '</small>' + counts(h),
-        (h.sparks ? chart(h,"Host CPU",[["CPU",sparks.cpu_total]],100,"%",60,true) : '') +
-          '<small>Containers · ' + escape(h.cpu) + '</small>' + bar("CPU",parseFloat(h.cpu),100),
-        (h.sparks ? chart(h,"Host memory",[["Used",sparks.used]],latest(sparks.physmem),"GiB",60,true) : '') +
-          '<small>Containers · ' + escape(h.memory) + '</small>' + bar("Memory",parseFloat(h.memory),h.memory_bytes / 1073741824),
-        usage("Images",h.image_bytes,settings.images) + usage("Volumes",h.volume_bytes,settings.volumes),
-        'Read ' + age(h.read_at) + '<small>Next · ' + escape(nextRead(h.read_at)) + ' (Berlin)</small>' +
-          (h.pcp?.note ? missingPCP(h) : '')];
-    })) : empty("No matching hosts.");
+    hosts.sort((a,b) => Number(b.containers.some(c=>priority(c)<2)) - Number(a.containers.some(c=>priority(c)<2)));
+    root.querySelectorAll("[data-density]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.density===density)));
+    root.querySelectorAll("[data-all]").forEach(b=>{b.hidden=detail;});
+    root.querySelector("[data-fleet]").hidden = !detail;
+    el("fleet").parentElement.hidden = detail;
+    el("host-detail").hidden = !detail;
+    el("fleet").innerHTML = detail ? "" : hosts.map(h=>hostSection(h,false)).join("") || empty("No matching hosts.");
     const h = doc.hosts.find(h => h.name === selected);
-    if (!h) { el("host-detail").innerHTML = ""; if (dlg.open) fly(); return; }
-    const rows = h.containers.filter(c => matches(h,c));
+    if (!h || !detail) { el("host-detail").innerHTML = ""; if (dlg.open) fly(); return; }
     const ownerRows = (h[tab.toLowerCase()] || []).filter(r => !el("user").value || r.owner === el("user").value);
     let list;
-    if (tab === "Containers") list = rows.length ? table(["Container","Owner","State","CPU / memory","Image"], rows.map(c =>
-      [button(c.name + " ›","open",key(h.name,c)), escape(c.owner), badge(c.health || c.state),escape(c.cpu) + '<small>' + escape(c.memory) + '</small>', escape(c.image)])) : empty("No matching containers.");
+    if (tab === "Containers") list = hostSection(h,true);
     else if (tab === "Performance") list = performance(h);
     else if (tab === "Images") list = table(["Image","Owner","Size"],ownerRows.map(i => [escape((Array.isArray(i.names) ? i.names.join(", ") : i.names) || i.id),escape(i.owner),escape(i.size)]));
     else list = table(["Volume","Owner","Driver","Mount"],ownerRows.map(v => [escape(v.name),escape(v.owner),escape(v.driver),escape(v.mount)]));
@@ -404,10 +540,43 @@
     draw();
   }
   root.addEventListener("click", e => {
-    const b = e.target.closest("button"); if (!b) return;
+    const b = e.target.closest("button,[data-ring]"); if (!b) return;
+    const section = b.closest("[data-section]"), name = section?.dataset.section;
+    const h = doc.hosts.find(h=>h.name===name);
+    const control = ["density","all","collapse","more","group","component","ring","clearRing","fleet"].find(attr=>attr in b.dataset);
+    if (control) {
+      let selector = "[data-"+control+"]";
+      if (control==="density") { density=b.dataset.density; selector='[data-density="'+density+'"]'; }
+      if (control==="fleet") { detail=false; selector='[data-host="'+CSS.escape(selected)+'"]'; }
+      if (control==="all") {
+        for (const node of el("fleet").querySelectorAll("[data-section]")) setOpen(node.dataset.section,b.dataset.all==="expand");
+        selector='[data-all="'+b.dataset.all+'"]';
+      }
+      if (control==="collapse") setOpen(name,!hostOpen(h));
+      if (control==="more") {
+        if (expandedLists.has(name)) expandedLists.delete(name);
+        else expandedLists.add(name);
+      }
+      if (control==="component") {
+        const k = JSON.stringify([name,b.dataset.component]);
+        if (foldedGroups.has(k)) foldedGroups.delete(k);
+        else foldedGroups.add(k);
+        selector='[data-component="'+CSS.escape(b.dataset.component)+'"]';
+      }
+      if (control==="group") groups.set(name,!(groups.get(name) ?? h.containers.length>12));
+      if (control==="ring" || control==="clearRing") {
+        const state = b.dataset.ring || ringFilters.get(name);
+        if (ringFilters.get(name)===state) ringFilters.delete(name); else ringFilters.set(name,state);
+        setOpen(name,true);
+        selector=(b.matches('button[data-ring]')?'button':'svg ')+'[data-ring="'+CSS.escape(state)+'"]';
+      }
+      draw();
+      root.querySelector((section?'[data-section="'+CSS.escape(name)+'"] ':'')+selector)?.focus();
+      return;
+    }
     const d = b.dataset;
     if ("close" in d) dlg.close();
-    if (d.host) { selected = d.host; tab = "Containers"; draw(); }
+    if (d.host) { selected = d.host; detail = true; tab = "Containers"; draw(); root.querySelector("[data-fleet]").focus(); }
     if (d.range) { span = d.range; draw(); }
     if (d.tab) { tab = d.tab; draw(); }
     if (d.open) { opener = b; pane = "Overview"; location.hash = "container=" + encodeURIComponent(d.open); reopen(); }
@@ -424,13 +593,19 @@
       launch(d.action);
     }
   });
+  root.addEventListener("keydown", e => {
+    if (e.target.matches("svg [data-ring]") && ["Enter"," "].includes(e.key)) {
+      e.preventDefault();
+      e.target.dispatchEvent(new MouseEvent("click",{bubbles:true}));
+    }
+  });
   dlg.addEventListener("input", e => {
     if (e.target.id === "pc-lines") logLines.set(focusKey,e.target.value);
   });
   dlg.addEventListener("click", e => {
     if (e.target === dlg && e.clientX < dlg.getBoundingClientRect().left) dlg.close();
   });
-  root.querySelector(".pc-filters").addEventListener("input", draw);
+  root.querySelector(".pc-filters").addEventListener("input", e => { if (e.target===el("host")) detail=false; draw(); });
   addEventListener("hashchange", reopen);
   async function refresh() {
     try {

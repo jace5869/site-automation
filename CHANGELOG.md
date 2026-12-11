@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.165.0
+
+- **Operations > Containers** groups cards by host, puts problems first and lets you filter by status ring, collapse hosts, group by component or switch to compact rows.
+- **Mail relay** jobs read `mail_relay_group` from the inventory's Variables or `group_vars/all.yml` too (before, only a template's own Variables reached the relay plays). Host names work as well as a group: `mail_relay_group: "relay01.corp.example.mil,relay02.corp.example.mil"`.
+- **To set up:** sync the AAP project and run **Site portal - deploy**. Optional: move `mail_relay_group` from the four mail relay templates into the inventory's Variables (remove it from the templates, their value wins).
+
 ## 1.164.1 — 2026-12-11
 
 - **Operations > NetApp snapshots** shows each snapshot’s own block usage from `volume snapshot show` in **Size freed**. When only the REST size is available, a **max** chip identifies it and the plan labels the total **up to**.
