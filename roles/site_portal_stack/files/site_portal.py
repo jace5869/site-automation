@@ -4311,8 +4311,12 @@ class Portal(object):
             if not a.get("discovered") and a["limit_from"] and not row.get("ask_limit_on_launch"):
                 return self._changed_template(cn, ip, name, a, "it no longer asks for a Limit at launch")
             if kind == "workflow_job_templates" and not a.get("discovered") and raw_inventory is None and a["limit_from"]:
-                effective, why, _ = self.aap.workflow_inventories(tid, row)
-                if not effective or int(a.get("limit_inv") or 0) not in {int(i) for i in effective}:
+                try:
+                    effective, why, _ = self.aap.workflow_inventories(tid, row)
+                    found = {int(i) for i in effective or ()}
+                except (TypeError, ValueError):
+                    effective, why, found = None, "its steps could not be read", set()
+                if not effective or int(a.get("limit_inv") or 0) not in found:
                     return self._changed_template(cn, ip, name, a, why or "its steps no longer run on the inventory the host was checked in")
         key = ("wf_" if a["aap"]["type"] == "workflow" else "jt_") + str(tid)
         guard = self.launch_guard(cn, ip, a, key, body, confirmation)

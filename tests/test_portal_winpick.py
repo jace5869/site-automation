@@ -244,6 +244,12 @@ class Live(unittest.TestCase):
             code, out = self.portal._start("admin", "192.0.2.10", "act_triage", bound, sent)
             self.assertEqual(code, 409)
             self.assertIn("Limit", out["error"])
+            # re-gate: a malformed step row from AAP is a controlled refusal, never an exception
+            ask[0] = True
+            with patch.object(self.portal.aap, "workflow_inventories", side_effect=ValueError("bad job_slice_count")):
+                code, out = self.portal._start("admin", "192.0.2.10", "act_triage", bound, sent)
+            self.assertEqual(code, 409)
+            self.assertIn("could not be read", out["error"])
 
     def test_inventory_move_during_live_check_refuses_launch(self):
         a = self.act("Windows - schedule a restart")
