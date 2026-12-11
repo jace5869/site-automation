@@ -190,6 +190,8 @@
       (single ? escape(h.name) : '<button data-collapse aria-expanded="'+open+'">'+(open?'▾ ':'▸ ')+escape(h.name)+'</button>')+
       '</h3><div class="pc-gauges">'+gauge("CPU",cpu!=null && cores ? number(cpu*cores/100)+' / '+number(cores)+' cores' : display(cpu,"%")+' / 100%',cpu,100)+
       gauge("MEM",display(mem,"")+' / '+display(cap," GiB"),mem,cap)+'</div>'+
+      (h.sparks ? '<div class="pc-hostcharts">'+chart(h,"Host CPU · 1 h",[["CPU",s.cpu_total]],100,"%",60,true)+   // 1.165.0 field: the 1-hour charts of the old fleet list
+        chart(h,"Host memory · 1 h",[["Used",s.used]],cap,"GiB",60,true)+'</div>' : '')+
       (single?'':button("Open host ↗","host",h.name))+'</div><div class="pc-strip">'+ring(all,true,active)+
       '<span>'+escape(h.health)+(stale?' · Stale PCP sample':'')+(h.partial?' · '+badge("partial",h.partial_reason):'')+'</span>'+(counts || "0 containers")+
       (active?'<button data-clear-ring>Showing: '+escape(active)+' ×</button>':'')+

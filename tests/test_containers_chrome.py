@@ -154,6 +154,9 @@ class Browser(unittest.TestCase):
         self.addCleanup(cdp.close)
         cdp.go("http://127.0.0.1:%s/portal/containers" % server.server_port)
         self.assertTrue(cdp.wait_js("!!document.querySelector('[data-open]')"))
+        # 1.165.0 field: each host header keeps the old fleet list's 1-hour host CPU and memory charts (PCP sparks)
+        self.assertEqual(cdp.js("document.querySelectorAll('[data-section] .pc-hostcharts svg').length"), 6)
+        self.assertIn("Host CPU", cdp.js("document.querySelector('[data-section] .pc-hostcharts').innerText"))
         from test_portal_145 import open_share
         open_share(self, cdp, "#containers > header .share-teams", "Fleet inventory")
         green = '[data-section="app02"]'

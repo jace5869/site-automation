@@ -113,3 +113,7 @@
 #containers [data-dot=ok]::before {background:var(--ok)}
 #containers [data-dot=critical]::before {background:var(--critical)}
 #containers [data-dot=warning]::before {background:var(--warning)}
+
+.pc-hostcharts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;flex:1 1 320px;min-width:0}
+.pc-hostcharts>*{min-width:0}
+@media (max-width:900px){.pc-hostcharts{grid-template-columns:minmax(0,1fr)}}
