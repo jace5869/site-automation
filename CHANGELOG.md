@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.165.0
+## 1.165.0 — 2026-12-11
 
 - **Operations > Containers** groups cards by host, puts problems first and lets you filter by status ring, collapse hosts, group by component or switch to compact rows.
 - **Mail relay** jobs read `mail_relay_group` from the inventory's Variables or `group_vars/all.yml` too (before, only a template's own Variables reached the relay plays). Host names work as well as a group: `mail_relay_group: "relay01.corp.example.mil,relay02.corp.example.mil"`.
