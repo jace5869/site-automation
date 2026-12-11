@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.167.0
+## 1.167.0 — 2026-12-11
 
 - **Containers:** each host shows its short name as the title (the domain small beside it, the full name on hover) with a round fold arrow instead of a plain bordered button.
 - **Site portal > Demands (`/portal/demands`):** new EA/engineering triage workspace for ServiceNow demands (`DMNDN\d{7}`) up to the TAP, with Register, Board, and Detail sheet (Discussion with pinned Decisions and safe rich-text toolbar, Artifacts with editable `TAP`/`Quote`/`Diagram`/`Email`/`Other` labels, Activity, ServiceNow tabs, collapsible TAP summary). Stage display is switchable via `demands_stage_view` (`servicenow_with_ea_steps` default — read-only ServiceNow state chevrons from `demands_sn_states` with red chip for other states and EA sub-steps `First look`/`TAP drafting`/`TAP review`/`Presented` under Screening+Qualified; `servicenow_only`; or `both`). Demand headings match other portal page headings; rename-ready via `portal_demands_title`; card CNs display as `First Last` while keeping full CNs for identity/mentions.

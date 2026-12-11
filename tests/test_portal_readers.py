@@ -26,7 +26,14 @@ def router_paths(dispatch):
                 "/api/jobs/1/progress", "/api/placement/1", "/api/actions/example",
                 "/api/approvals/1/approve", "/api/approvals/1/deny", "/api/approvals/1/placement",
                 "/api/zta/items/1", "/api/zta/items/1/notes", "/api/zta/items/1/validate", "/api/zta/items/1/revoke",
-                "/api/zta/import/preview", "/api/zta/import/apply")
+                "/api/zta/import/preview", "/api/zta/import/apply",
+                "/api/demands/DMNDN0000001", "/api/demands/DMNDN0000001/revisions/1/download",
+                "/api/demands/DMNDN0000001/attachments/1/download",
+                "/api/demands/DMNDN0000001/stage", "/api/demands/DMNDN0000001/tap",
+                "/api/demands/DMNDN0000001/messages", "/api/demands/DMNDN0000001/decisions",
+                "/api/demands/DMNDN0000001/attachments", "/api/demands/DMNDN0000001/read",
+                "/api/demands/DMNDN0000001/messages/1/edit", "/api/demands/DMNDN0000001/attachments/1/use-as-tap",
+                "/api/demands/DMNDN0000001/attachments/1/label", "/api/demands/DMNDN0000001/ea-step")
     paths = set()
     for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(dispatch)))):
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
