@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.165.1
+## 1.165.1 — 2026-12-11
 
 - **No more "fleet" wording:** Containers shows **Container stacks**; the job template **Podman - fleet inventory** is now **Podman - container inventory**; VI & NetApp says **ESXi host load**, **VI hosts** and "Same as most clusters"; the job output task is **Report | summary of all hosts**. **To set up:** in AAP rename the template *Podman - fleet inventory* to *Podman - container inventory* BEFORE running AAP - set up job templates (keeps its schedule; otherwise setup makes a second one).
 - **VI & NetApp > ESXi hosts:** the Build column shows the ESXi version with the build under it and says "Same as most" or "Differs from most" (was a bare build number and "Majority"). Each host's Share to Teams sits with its name.
