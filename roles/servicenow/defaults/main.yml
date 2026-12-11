@@ -60,6 +60,29 @@ servicenow_slow_seconds: 5               # the API answering slower than this ->
 # login page (/login.do, no login: the instance's UI, or the single sign-on page it sends to). false = the API only.
 servicenow_availability_ui: true
 
+# ---- servicenow_demand_sync.yml: read-only dmn_demand sync for /portal/demands (every 15 minutes) ----
+servicenow_demand_table: dmn_demand                # 1.167.0: ServiceNow table read by ServiceNow - demand sync (GET only)
+servicenow_demand_sync_interval_minutes: 15        # 1.167.0: schedule interval in minutes (shown as "next at HH:MM" on /portal/demands)
+servicenow_demand_sync_batch_size: 50              # 1.167.0: number of demand numbers queried per GET request (1 to 200)
+demands_sn_import_groups: []                       # 1.167.0: optional ServiceNow assignment group names or 32-hex sys_ids to import new demands from ([] = known numbers only)
+demands_sn_import_query: ""                        # 1.167.0: optional ServiceNow encoded query pasted from a dmn_demand list filter ("" = none)
+demands_sn_import_states: []                       # 1.167.0: optional ServiceNow state filter for imported demands ([] = any state)
+demands_sn_import_max: 500                         # 1.167.0: maximum dmn_demand rows fetched per import run (keyset paged by number)
+demands_sn_extra_fields:                           # 1.167.0: additional dmn_demand columns synced into the snapshot JSON ({field: column, label: text}); sites add custom u_ columns the same way
+  - {field: category, label: "Category"}
+  - {field: type, label: "Type"}
+  - {field: priority, label: "Priority"}
+  - {field: approval, label: "Approval"}
+  - {field: department, label: "Department"}
+  - {field: demand_manager, label: "Demand manager"}
+  - {field: program, label: "Program"}
+  - {field: investment_class, label: "Investment class"}
+  - {field: investment_type, label: "Investment type"}
+  - {field: start_date, label: "Start date"}
+  - {field: approved_start_date, label: "Approved start"}
+  - {field: approved_end_date, label: "Approved end"}
+demands_sn_attachments: true                       # 1.167.0: pull ServiceNow sys_attachment files for synced demands (GET only; false = skip)
+
 # ---- servicenow_health.yml: the MID Servers --------------------------------------------------
 # What the instance says about each MID Server (ecc_agent): Up and validated, its heartbeat
 # (last_refreshed) no older than servicenow_mid_stale_minutes, the same version on every MID Server,

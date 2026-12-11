@@ -1849,6 +1849,15 @@ File: `roles/servicenow/defaults/main.yml`
 | `servicenow_check_mid` | `true` | servicenow_health.yml: also check the MID Servers (needs read access to the ecc_agent table) |
 | `servicenow_slow_seconds` | `5` | the API answering slower than this -> warning |
 | `servicenow_availability_ui` | `true` | ---- servicenow_availability.yml: is the instance there (every 5 to 15 minutes; roles/api_availability) ---- Asked each run: the REST API (a read of servicenow_table with the "ServiceNow API" credential) and - with this - the login page (/login.do, no login: the instance's UI, or the single sign-on page it sends to).… (all of it: the role file) |
+| `servicenow_demand_table` | `dmn_demand` | ---- servicenow_demand_sync.yml: read-only dmn_demand sync for /portal/demands (every 15 minutes) ---- 1.167.0: ServiceNow table read by ServiceNow - demand sync (GET only) |
+| `servicenow_demand_sync_interval_minutes` | `15` | 1.167.0: schedule interval in minutes (shown as "next at HH:MM" on /portal/demands) |
+| `servicenow_demand_sync_batch_size` | `50` | 1.167.0: number of demand numbers queried per GET request (1 to 200) |
+| `demands_sn_import_groups` | `[]` | 1.167.0: optional ServiceNow assignment group names or 32-hex sys_ids to import new demands from ([] = known numbers only) |
+| `demands_sn_import_query` | (empty) | 1.167.0: optional ServiceNow encoded query pasted from a dmn_demand list filter ("" = none) |
+| `demands_sn_import_states` | `[]` | 1.167.0: optional ServiceNow state filter for imported demands ([] = any state) |
+| `demands_sn_import_max` | `500` | 1.167.0: maximum dmn_demand rows fetched per import run (keyset paged by number) |
+| `demands_sn_extra_fields` | `- {field: category, label: "Category"} - {field: type, label: "Type"} - {field: priority,…` | 1.167.0: additional dmn_demand columns synced into the snapshot JSON ({field: column, label: text}); sites add custom u_ columns the same way |
+| `demands_sn_attachments` | `true` | 1.167.0: pull ServiceNow sys_attachment files for synced demands (GET only; false = skip) |
 | `servicenow_mid_names` | `[]` | ---- servicenow_health.yml: the MID Servers -------------------------------------------------- What the instance says about each MID Server (ecc_agent): Up and validated, its heartbeat (last_refreshed) no older than servicenow_mid_stale_minutes, the same version on every MID Server, the ones you expect all there; its… (all of it: the role file) |
 | `servicenow_mid_expected` | `[]` | these must exist (names): one missing -> critical |
 | `servicenow_mid_stale_minutes` | `15` | Up, but its heartbeat older than this -> critical (it reports every few minutes) |
@@ -2569,6 +2578,14 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_site_map_links` | `[]` | List of [code, code] WAN links to draw on the Site map. |
 | `portal_my_access` | `true` | 1.138.0: enable the read-only My access page (/portal/access, alias /portal/my-access; true \| false) |
 | `portal_zero_trust` | `false` | 1.152.0: enable the Zero Trust tracker tab (/portal/zta, alias /portal/zero-trust; requires report DB write grants on zta_* tables; true \| false) |
+| `portal_demands` | `false` | 1.167.0: enable the Demands tracker tab (/portal/demands; requires report DB write grants on demands and demand_* tables; true \| false) |
+| `portal_demands_title` | `"Demands"` | 1.167.0: display name for the Demands tab, page headings, and Share to Teams references (one-line rename) |
+| `portal_demands_read_groups` | `[]` | 1.167.0: AD groups allowed to view /portal/demands ([] = portal admins only) |
+| `portal_demands_write_groups` | `[]` | 1.167.0: AD groups allowed to edit demands, upload TAPs, post messages and record decisions ([] = portal admins only) |
+| `portal_demands_servicenow_url` | (empty) | 1.167.0: optional fallback ServiceNow base URL for Open in ServiceNow links before the first sync run (https://<instance>) |
+| `demands_stage_view` | `"servicenow_with_ea_steps"` | 1.167.0: stage display mode on /portal/demands (servicenow_with_ea_steps \| servicenow_only \| both) |
+| `demands_sn_states` | `- Draft - Submitted - Screening - Qualified - Approved - Completed` | 1.167.0: ordered ServiceNow state names shown as chevrons on /portal/demands (other states show as a red chip) |
+| `demands_sn_ea_states` | `- Screening - Qualified` | 1.167.0: ServiceNow states during which EA sub-steps can be moved (checked on server + board drop zones) |
 | `portal_wall_feedback` | `true` | Feedback (docs/SITE_PORTAL.md, "Wall feedback: how to open it and who sees it"): a Feedback button on the wall (hidden in kiosk), kept on the portal server (its data volume), listed at <portal>/wall/feedback for the readers. No email. |
 | `portal_wall_feedback_groups` | `[]` | AD groups that see and may use the button ([] = everyone who can open the wall) |
 | `portal_wall_feedback_readers` | `"{{ portal_approve_groups \| default([], true) }}"` | AD groups that may open the list (the approvers' groups by default) |

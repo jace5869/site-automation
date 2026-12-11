@@ -1,0 +1,21 @@
+---
+# SERVICENOW - DEMAND SYNC (every 15 minutes, Concurrent jobs off). Read-only against ServiceNow:
+# issues GET requests to dmn_demand for the demand numbers tracked in the site portal's report database
+# and writes sn_snapshot + activity diffs back to the report DB. Nothing is ever written to ServiceNow.
+# Credentials: ServiceNow API, Report database. docs/PORTAL_DEMANDS.md
+#   ansible-playbook playbooks/servicenow_demand_sync.yml
+- name: ServiceNow - demand sync
+  hosts: >-
+    {{ 'localhost' if ansible_limit | default('', true) | length == 0
+       or 'localhost' in query('ansible.builtin.inventory_hostnames', ansible_limit)
+       else query('ansible.builtin.inventory_hostnames', ansible_limit) | first | default('localhost') }}
+  gather_facts: false
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Sync ServiceNow demands into report DB (GET only)
+      ansible.builtin.include_role:
+        name: servicenow
+        tasks_from: demand_sync.yml

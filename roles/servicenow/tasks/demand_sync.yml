@@ -1,0 +1,56 @@
+---
+# 1.167.0: Read-only ServiceNow dmn_demand sync into the site portal report database.
+# Strictly GET only against ServiceNow; nothing is ever written to ServiceNow.
+- name: ServiceNow demand sync | read credentials from environment
+  ansible.builtin.set_fact:
+    _sn_demand_url: >-
+      {%- set h = lookup('ansible.builtin.env', 'SN_HOST') | trim -%}
+      {{ ((h if h.startswith('http') else 'https://' ~ h) | regex_replace('/+$', '')) if h else '' }}
+    _sn_demand_db_host: "{{ lookup('ansible.builtin.env', 'REPORT_DB_HOST') | trim }}"
+
+- name: ServiceNow demand sync | require ServiceNow API credential
+  ansible.builtin.assert:
+    that: _sn_demand_url | length > 0
+    fail_msg: Attach the "ServiceNow API" credential (SN_HOST, SN_USERNAME, SN_PASSWORD).
+    quiet: true
+
+- name: ServiceNow demand sync | require Report database credential
+  ansible.builtin.assert:
+    that: _sn_demand_db_host | length > 0
+    fail_msg: Attach the "Report database" credential (REPORT_DB_HOST, REPORT_DB_USER, REPORT_DB_PASSWORD).
+    quiet: true
+
+- name: ServiceNow demand sync | read dmn_demand (GET only) and update report DB snapshots
+  site_servicenow_demand_sync:
+    sn_url: "{{ _sn_demand_url }}"
+    sn_username: "{{ lookup('ansible.builtin.env', 'SN_USERNAME') }}"
+    sn_password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
+    sn_table: "{{ servicenow_demand_table }}"
+    validate_certs: "{{ servicenow_validate_certs | bool }}"
+    ca_path: "{{ servicenow_ca_path }}"
+    timeout: "{{ servicenow_timeout | int }}"
+    batch_size: "{{ servicenow_demand_sync_batch_size | int }}"
+    interval_minutes: "{{ servicenow_demand_sync_interval_minutes | int }}"
+    import_groups: "{{ demands_sn_import_groups }}"
+    import_query: "{{ demands_sn_import_query }}"
+    import_states: "{{ demands_sn_import_states }}"
+    import_max: "{{ demands_sn_import_max | int }}"
+    extra_fields: "{{ demands_sn_extra_fields }}"
+    sync_attachments: "{{ demands_sn_attachments | bool }}"
+    host: "{{ _sn_demand_db_host }}"
+    port: "{{ lookup('ansible.builtin.env', 'REPORT_DB_PORT') | default('3309', true) | int }}"
+    database: "{{ lookup('ansible.builtin.env', 'REPORT_DB_NAME') | default('site_reports', true) | trim }}"
+    user: "{{ lookup('ansible.builtin.env', 'REPORT_DB_USER') | trim }}"
+    password: "{{ lookup('ansible.builtin.env', 'REPORT_DB_PASSWORD') }}"
+    tls: "{{ lookup('ansible.builtin.env', 'REPORT_DB_TLS') | default('false', true) | bool }}"
+    ca_file: "{{ lookup('ansible.builtin.env', 'REPORT_DB_CA_FILE') | trim }}"
+  register: _sn_demand_sync
+
+- name: ServiceNow demand sync | summary
+  ansible.builtin.debug:
+    msg: >-
+      ServiceNow demand sync (read-only GET): {{ _sn_demand_sync.synced }} of {{ _sn_demand_sync.known }}
+      known demand(s) read, {{ _sn_demand_sync.imported | default(0) }} imported,
+      {{ _sn_demand_sync.changed_demands }} changed,
+      {{ _sn_demand_sync.attachments_downloaded | default(0) }} attachment(s) downloaded
+      (read_at={{ _sn_demand_sync.read_at }}, next_read_at={{ _sn_demand_sync.next_read_at }}){% if _sn_demand_sync.attachment_note | default('') %}. Note: {{ _sn_demand_sync.attachment_note }}{% endif %}.

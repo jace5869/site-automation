@@ -122,6 +122,10 @@ try:
 except ImportError:
     zta_tracker = None
 try:
+    import demands_store  # noqa: E402  1.167.0: Demands tracker model, MySQL store, and .docx TAP extractor
+except ImportError:
+    demands_store = None
+try:
     import site_ad_groups  # noqa: E402  1.120.0: approvers and requesters from AD groups (the AD report's LDAP connection)
 except ImportError:                     # an older deploy's files: the named lists only
     site_ad_groups = None
@@ -131,6 +135,7 @@ AAP_TIME = re.compile(r"^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d)")
 BODY_MAX = 65536                    # a POST's body
 ZTA_EDIT_BODY_MAX = 1024 * 1024      # original and edited field values in a save
 ZTA_IMPORT_BODY_MAX = 15 * 1024 * 1024  # 1.152.0: base64-encoded .xlsx/.csv upload body limit
+DEMANDS_UPLOAD_BODY_MAX = 28 * 1024 * 1024  # 1.167.0: base64-encoded .docx (20 MB) / attachment upload limit
 TOKEN_HOURS = 8                     # a page's token is good this long
 DONE = ("successful", "failed", "error", "canceled")
 
@@ -743,8 +748,27 @@ class Config(object):
         for named, k in ((self.approvers, "PORTAL_APPROVERS"), (self.admins, "PORTAL_ADMINS")):
             if k in e and (e.get(k) is None or str(e.get(k)).strip() in ("None", "null")):
                 named[:] = []                     # a null list is nobody - never a person named "None"
+        self.demands = flag(g("PORTAL_DEMANDS", "0")) and (demands_store is not None)
+        self.demands_title = (g("PORTAL_DEMANDS_TITLE", "Demands") or "Demands").strip()[:60] or "Demands"
+        self.demands_read_groups = names(g("PORTAL_DEMANDS_READ_GROUPS", "[]")) if self.demands else []
+        self.demands_write_groups = names(g("PORTAL_DEMANDS_WRITE_GROUPS", "[]")) if self.demands else []
+        self.demands_sn_url = g("PORTAL_DEMANDS_SERVICENOW_URL", "").strip().rstrip("/")
+        _default_sn_states = list(demands_store.DEFAULT_SN_STATES) if demands_store else ["Draft", "Submitted", "Screening", "Qualified", "Approved", "Completed"]
+        _default_sn_ea_states = list(demands_store.DEFAULT_SN_EA_STATES) if demands_store else ["Screening", "Qualified"]
+        _raw_stage_view = g("PORTAL_DEMANDS_STAGE_VIEW", "servicenow_with_ea_steps")
+        self.demands_stage_view = demands_store.normalize_stage_view(_raw_stage_view) if demands_store else "servicenow_with_ea_steps"
+        _raw_sn_states = names(g("PORTAL_DEMANDS_SN_STATES", "[]"))
+        self.demands_sn_states = demands_store.normalize_sn_states(_raw_sn_states) if (demands_store and _raw_sn_states) else _default_sn_states
+        # re-gate: an explicit [] (set and empty) means "no EA moves"; only a missing setting falls back to the default
+        _ea_text = g("PORTAL_DEMANDS_SN_EA_STATES", "")
+        _raw_sn_ea_states = names(_ea_text) if _ea_text.strip() else None
+        if _raw_sn_ea_states is None:
+            self.demands_sn_ea_states = _default_sn_ea_states
+        else:
+            self.demands_sn_ea_states = demands_store.normalize_sn_ea_states(_raw_sn_ea_states) if (demands_store and _raw_sn_ea_states) else []
         groups = {"admins": self.admin_groups, "readers": self.reader_groups, "approvers": self.approver_groups, "requesters": self.requester_groups,
-                  "wall_feedback": self.wall_feedback_groups, "wall_readers": self.wall_feedback_readers}
+                  "wall_feedback": self.wall_feedback_groups, "wall_readers": self.wall_feedback_readers,
+                  "demands_read": self.demands_read_groups, "demands_write": self.demands_write_groups}
         card_why = ""
         try:
             self.ad_groups = (site_ad_groups.Groups(groups, self.ldap_opts, self.card_match, self.ad_groups_seconds)
@@ -971,6 +995,26 @@ class Config(object):
         if (self.admins or self.admin_groups) and (cn in self.admins or (self.ad_groups and self.ad_groups.has("admins", cn))):
             return True
         return self.grant_has("admin", cn)
+
+    def demands_write_allowed(self, cn):
+        """1.167.0: Demands write access - portal_demands_write_groups (default when empty = portal admins)."""
+        if not cn:
+            return False
+        if self.admin_allowed(cn):
+            return True
+        if self.demands_write_groups:
+            return bool(self.ad_groups and self.ad_groups.has("demands_write", cn))
+        return False
+
+    def demands_read_allowed(self, cn):
+        """1.167.0: Demands read access - portal_demands_read_groups or write access (default when empty = portal admins)."""
+        if not cn:
+            return False
+        if self.demands_write_allowed(cn):
+            return True
+        if self.demands_read_groups:
+            return bool(self.ad_groups and self.ad_groups.has("demands_read", cn))
+        return False
 
     def template_groups_for(self, cn, field=None):
         if self.ad_groups and getattr(self, "access", None):
@@ -3544,9 +3588,12 @@ class Portal(object):
     def _ad_groups_changed(self, r):
         """1.120.0: the AD groups read, or not: in the portal's log (and the journal) when it changes."""
         if r.get("ok"):
-            self.log.add({"event": "ad-groups", "ok": True, "server": r.get("server"),
-                          "groups": dict((role, ["%s: %d" % (g["name"], g["count"]) if g["found"] else "%s: %s" % (g["name"], g.get("why") or "not found")
-                                                 for g in gs]) for role, gs in (r.get("groups") or {}).items())})
+            entry = {"event": "ad-groups", "ok": True, "server": r.get("server"),
+                     "groups": dict((role, ["%s: %d" % (g["name"], g["count"]) if g["found"] else "%s: %s" % (g["name"], g.get("why") or "not found")
+                                            for g in gs]) for role, gs in (r.get("groups") or {}).items())}
+            if r.get("role_errors"):
+                entry["role_errors"] = dict(r["role_errors"])
+            self.log.add(entry)
         else:
             self.log.add({"event": "ad-groups", "ok": False, "why": "AD not read - only the named lists (portal_viewers, portal_approvers, portal_runners, portal_admins): " + str(r.get("error") or "")[:300]})
 
@@ -5265,6 +5312,20 @@ class Portal(object):
         with access_pinned(self.cfg):
             return bool(self.cfg.has_approver(cn))
 
+    def can_read_demands(self, cn):
+        """1.167.0: True when cn may view /portal/demands."""
+        if not cn:
+            return False
+        with access_pinned(self.cfg):
+            return bool(self.cfg.demands_read_allowed(cn))
+
+    def can_write_demands(self, cn):
+        """1.167.0: True when cn may modify demands, upload TAPs, post messages, or record decisions."""
+        if not cn:
+            return False
+        with access_pinned(self.cfg):
+            return bool(self.cfg.demands_write_allowed(cn))
+
     def launch_ops_action(self, cn, ip, body):
         """1.150.0: Launch configured AAP job template for ANCC Operations host actions (unmanage/remanage/maint)."""
         if not self.cfg.ops_actions:
@@ -5681,6 +5742,10 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", bar_
         nav_parts.append('<a href="%snetapp"%s>NetApp</a>' % (cfg.path, ' aria-current="page"' if page == "netapp" else ""))
     if getattr(cfg, "zero_trust", False):
         nav_parts.append('<a href="%szta"%s>Zero Trust</a>' % (cfg.path, ' aria-current="page"' if page == "zta" else ""))
+    if getattr(cfg, "demands", False) and (not user or getattr(cfg, "demands_read_allowed", lambda _: False)(user)):
+        nav_parts.append('<a href="%sdemands"%s>%s</a>' % (
+            cfg.path, ' aria-current="page"' if page == "demands" else "", esc(getattr(cfg, "demands_title", "Demands"))
+        ))
     if user and getattr(cfg, "my_access", False):
         nav_parts.append('<a href="%saccess"%s>My access</a>' % (cfg.path, ' aria-current="page"' if page == "access" else ""))
     nav = "".join(p for p in nav_parts if p)
@@ -8414,6 +8479,7 @@ HEALTH_STATIC = ()
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
 ACCESS_STATIC = ("my-access.js", "my-access.css")               # 1.138.0: read-only My access page
 ZTA_STATIC = ("zta.js", "zta.css")                              # 1.152.0: Zero Trust tracker
+DEMANDS_STATIC = ("demands.js", "demands.css")                  # 1.167.0: Demands tracker
 # 1.135.0: the looks' files - the Actions page's Ops center section, and the fonts (woff2, SIL Open Font License, licence beside each)
 LOOKS_STATIC = ("portal-looks.js",)
 FONT_NAME = re.compile(r"^fonts/[a-z0-9-]{1,60}-latin-[0-9]{3}-normal\.woff2$")
@@ -8765,7 +8831,26 @@ def zta_page(cfg, cn, statics, token):
                  head='<link rel="stylesheet" href="%sstatic/zta.css?v=%s">' % (cfg.path, v("zta.css")))
 
 
-def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
+def demands_page(cfg, cn, statics, token, schema_error=""):
+    """1.167.0: /portal/demands - EA/engineering demand triage and TAP tracker."""
+    v = lambda n: statics.get(n, "")
+    title = getattr(cfg, "demands_title", "Demands") or "Demands"
+    initial = (
+        '<p class="dm-error" role="alert">%s</p>' % esc(schema_error)
+        if schema_error else
+        '<p class="note" id="demands-wait">Loading %s\u2026</p>' % esc(title)
+    )
+    body = ('<div id="demands-app" class="dm-root" data-base="%s" data-user="%s" data-title="%s">%s</div>'
+            '<dialog id="dm-dialog" class="dm-dialog"></dialog>'
+            '<div id="dm-notice" class="dm-notice" role="status" aria-live="polite"></div>'
+            '<noscript><p class="note warn">%s requires JavaScript enabled for this site.</p></noscript>'
+            '<script src="%sstatic/demands.js?v=%s" defer></script>'
+            % (cfg.path, esc(cn), esc(title), initial, esc(title), cfg.path, v("demands.js")))
+    return shell(cfg, title, body, cn, token=token, page="demands",
+                 head='<link rel="stylesheet" href="%sstatic/demands.css?v=%s">' % (cfg.path, v("demands.css")))
+
+
+def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, demands_db=None):
     live = NetLive(cfg, portal.log) if not cfg.netmap_why else None
     history = NetmapHistoryLive(cfg) if live else None
     adl = AdLive(cfg, portal.log, getattr(portal, "aap", None)) if cfg.ad else None      # 1.101.2: the live AD page
@@ -8795,6 +8880,18 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
         ok_z, err_z = zta.ensure_schema()
         if not ok_z:
             _safe_add(portal.log, {"event": "zta_schema", "ok": False, "why": str(err_z)[:300]})
+    demands = demands_db
+    if demands is None and getattr(cfg, "demands", False) and demands_store is not None and getattr(cfg, "report_db", None):
+        rdb = cfg.report_db or {}
+        demands = demands_store.DemandsStore(
+            AdDb(cfg).connect,
+            default_sn_url=getattr(cfg, "demands_sn_url", ""),
+            db_user=str(rdb.get("user") or "").strip(),
+            db_name=str(rdb.get("database") or "site_reports").strip() or "site_reports",
+        )
+        ok_d, err_d = demands.ensure_schema()
+        if not ok_d:
+            _safe_add(portal.log, {"event": "demands_schema", "ok": False, "why": str(err_d)[:300]})
     if cfg.wall and wall is None:                                                         # 1.130.0: the ops-center wall (a test hands its own)
         wall = WallLive(cfg, portal.log, nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.report_db else None))
     if nal is not None:
@@ -8958,6 +9055,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
               + (SITEMAP_STATIC if getattr(cfg, "site_map", False) else ())
               + (ACCESS_STATIC if getattr(cfg, "my_access", False) else ())
               + (ZTA_STATIC if getattr(cfg, "zero_trust", False) else ())
+              + (DEMANDS_STATIC if getattr(cfg, "demands", False) else ())
               + LOOKS_STATIC + ("admin.css", "admin.js", "docs.css", "docs.js")):
         try:
             with open(os.path.join(static_dir, n), "rb") as fh:
@@ -9049,6 +9147,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                 return cfg.admin_allowed(cn)
             if path in ("/admin", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback") or path.startswith("/api/admin/"):
                 return cfg.admin_allowed(cn)
+            if (path == "/demands" or path == "/api/demands" or path.startswith("/api/demands/")) and getattr(cfg, "demands", False):
+                return cfg.demands_read_allowed(cn)
             if not cfg.template_member(cn):
                 return False
             if path in ("/ops/snapshots", "/api/ops/snapshots"):
@@ -9467,6 +9567,93 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                     if code != 200:
                         return self._send(code, {"error": "Unsupported export format."})
                     return self._send(200, raw_out, ctype, headers=[("Content-Disposition", 'attachment; filename="%s"' % fname)])
+                return self._send(404, {"error": "not found"})
+            # 1.167.0: Demands tracker (/portal/demands, /portal/api/demands*)
+            if path == "/demands" or path == "/api/demands" or path.startswith("/api/demands/"):
+                if not getattr(cfg, "demands", False) or demands_store is None:
+                    msg = "Demands tracker is off here (portal_demands: false)."
+                    return self._send(404, {"error": msg}) if path.startswith("/api/") else self._send(
+                        404, message_page(cfg, "Demands off", msg, cn), "text/html; charset=utf-8")
+                if not portal.can_read_demands(cn):
+                    msg = "Demands access requires portal_demands_read_groups, portal_demands_write_groups, or portal admin access."
+                    return self._send(403, {"error": msg}) if path.startswith("/api/") else self._send(
+                        403, message_page(cfg, "Demands access denied", msg, cn), "text/html; charset=utf-8")
+                if path == "/demands":
+                    return self._send(
+                        200,
+                        demands_page(cfg, cn, statics, portal.token(cn), schema_error=getattr(demands, "schema_error", "")),
+                        "text/html; charset=utf-8",
+                    )
+                if demands is None:
+                    return self._send(503, {"error": "Report database is not configured (portal_report_db). Attach the Report database credential and redeploy (docs/PORTAL_DEMANDS.md)."})
+                if getattr(demands, "schema_error", ""):
+                    return self._send(503, {"error": demands.schema_error})
+                if path == "/api/demands":
+                    try:
+                        qs = urllib.parse.parse_qs(u.query)
+                        try:
+                            lim = int(qs.get("limit", ["200"])[0])
+                        except (TypeError, ValueError):
+                            lim = 200
+                        after = str(qs.get("after", [""])[0]).strip()
+                        doc = demands.list_demands(user_cn=cn, can_write=portal.can_write_demands(cn), limit=lim, after=after)
+                        doc["page_title"] = getattr(cfg, "demands_title", "Demands")
+                        doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
+                        doc["sn_states"] = list(getattr(cfg, "demands_sn_states", demands_store.DEFAULT_SN_STATES))
+                        doc["sn_ea_states"] = list(getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES))
+                        return self._send(200, doc, "application/json", cache="no-store")
+                    except ValueError as exc:
+                        return self._send(400, {"error": str(exc)[:300]})
+                    except Exception as exc:  # pylint: disable=broad-except
+                        return self._send(503, {"error": str(exc)[:300]})
+                m_dm_rev = re.match(r"^/api/demands/(DMNDN[0-9]{7})/revisions/([0-9]{1,6})/download$", path, re.IGNORECASE | re.ASCII)
+                if m_dm_rev:
+                    try:
+                        res = demands.get_tap_revision_bytes(m_dm_rev.group(1), m_dm_rev.group(2))
+                    except Exception as exc:  # pylint: disable=broad-except
+                        return self._send(503, {"error": str(exc)[:300]})
+                    if not res:
+                        return self._send(404, {"error": "TAP revision not found."})
+                    fname, raw_out = res
+                    return self._send(
+                        200, raw_out,
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        headers=[
+                            ("Content-Disposition", demands_store.content_disposition_attachment(fname, fallback="tap.docx")),
+                            ("X-Content-Type-Options", "nosniff"),
+                        ],
+                    )
+                m_dm_att = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/download$", path, re.IGNORECASE | re.ASCII)
+                if m_dm_att:
+                    try:
+                        res = demands.get_attachment_bytes(m_dm_att.group(1), m_dm_att.group(2))
+                    except Exception as exc:  # pylint: disable=broad-except
+                        return self._send(503, {"error": str(exc)[:300]})
+                    if not res:
+                        return self._send(404, {"error": "Attachment not found."})
+                    fname, _ctype, raw_out = res
+                    return self._send(
+                        200, raw_out, "application/octet-stream",
+                        headers=[
+                            ("Content-Disposition", demands_store.content_disposition_attachment(fname, fallback="artifact.bin")),
+                            ("X-Content-Type-Options", "nosniff"),
+                        ],
+                    )
+                m_dm_one = re.match(r"^/api/demands/(DMNDN[0-9]{7})$", path, re.IGNORECASE | re.ASCII)
+                if m_dm_one:
+                    try:
+                        qs = urllib.parse.parse_qs(u.query)
+                        all_revs = str(qs.get("all_revisions", [""])[0]).lower() in ("1", "true", "yes")
+                        doc = demands.get_demand(m_dm_one.group(1), user_cn=cn, can_write=portal.can_write_demands(cn), all_revisions=all_revs)
+                    except Exception as exc:  # pylint: disable=broad-except
+                        return self._send(503, {"error": str(exc)[:300]})
+                    if doc is None:
+                        return self._send(404, {"error": "Demand not found."})
+                    doc["page_title"] = getattr(cfg, "demands_title", "Demands")
+                    doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
+                    doc["sn_states"] = list(getattr(cfg, "demands_sn_states", demands_store.DEFAULT_SN_STATES))
+                    doc["sn_ea_states"] = list(getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES))
+                    return self._send(200, doc, "application/json", cache="no-store")
                 return self._send(404, {"error": "not found"})
             if path == "/operations":
                 if not getattr(cfg, "operations", True):
@@ -10004,7 +10191,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
             m_zta_item = re.match(r"^/api/zta/items/(\d{1,12})$", path)
             m_zta_sub = re.match(r"^/api/zta/items/(\d{1,12})/(notes|validate|revoke)$", path)
             m_zta_imp = re.match(r"^/api/zta/import/(preview|apply)$", path)
-            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_zta_item and not m_zta_sub and not m_zta_imp:
+            m_dm_root = path == "/api/demands"
+            m_dm_tap_any = path == "/api/demands/tap"
+            m_dm_one = re.match(r"^/api/demands/(DMNDN[0-9]{7})$", path, re.IGNORECASE | re.ASCII)
+            m_dm_sub = re.match(r"^/api/demands/(DMNDN[0-9]{7})/(stage|ea-step|tap|messages|decisions|attachments|read)$", path, re.IGNORECASE | re.ASCII)
+            m_dm_msg_edit = re.match(r"^/api/demands/(DMNDN[0-9]{7})/messages/([0-9]{1,12})/edit$", path, re.IGNORECASE | re.ASCII)
+            m_dm_att_tap = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/use-as-tap$", path, re.IGNORECASE | re.ASCII)
+            m_dm_att_lbl = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/label$", path, re.IGNORECASE | re.ASCII)
+            m_dm_any = bool(m_dm_root or m_dm_tap_any or m_dm_one or m_dm_sub or m_dm_msg_edit or m_dm_att_tap or m_dm_att_lbl)
+            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON
             if not self._same_origin() or not portal.token_ok(cn, self.headers.get("X-Portal-Token")) \
@@ -10021,6 +10216,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                 max_len = ZTA_IMPORT_BODY_MAX
             elif m_zta_item:
                 max_len = ZTA_EDIT_BODY_MAX
+            elif m_dm_tap_any or (m_dm_sub and m_dm_sub.group(2).lower() in ("tap", "messages", "attachments")):
+                max_len = DEMANDS_UPLOAD_BODY_MAX
             if n < 0 or n > max_len:
                 return self._send(413, {"error": "Too long."})
             try:
@@ -10076,6 +10273,125 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None):
                 if code == 200:
                     portal.log.add({"event": "zta_import", "user": cn, "file": fname[:80], "new": out.get("new", 0), "changed": out.get("changed", 0)})
                 return self._send(code, out)
+            if m_dm_any:
+                if not getattr(cfg, "demands", False) or demands_store is None:
+                    return self._send(404, {"error": "Demands tracker is off here (portal_demands: false)."})
+                if demands is None:
+                    return self._send(503, {"error": "Report database is not configured (portal_report_db)."})
+                if getattr(demands, "schema_error", ""):
+                    return self._send(503, {"error": demands.schema_error})
+                # One intentional read-group exception: a reader may update only their OWN read marker
+                # (demand_user_reads for their authenticated CN); every other POST route requires demands_write.
+                if m_dm_sub and m_dm_sub.group(2).lower() == "read":
+                    if not portal.can_read_demands(cn):
+                        return self._send(403, {"error": "Demands read access denied."})
+                    code, out = demands.mark_read(m_dm_sub.group(1), cn, up_to_message_id=body.get("up_to_message_id"))
+                    return self._send(code, out)
+                if not portal.can_write_demands(cn):
+                    portal.log.add({"event": "demands_refused", "user": cn, "ip": self._ip(), "path": path, "why": "not demands writer"})
+                    return self._send(403, {"error": "Editing demands requires portal_demands_write_groups or portal admin access."})
+                if m_dm_root:
+                    code, out = demands.create_demand(body, cn)
+                    if code == 201:
+                        portal.log.add({"event": "demand_created", "user": cn, "number": out.get("number", "")})
+                    return self._send(code, out)
+                if m_dm_tap_any or (m_dm_sub and m_dm_sub.group(2).lower() == "tap"):
+                    try:
+                        raw_file, fname = demands_store.decode_base64_file(body, demands_store.MAX_TAP_BYTES, default_name="tap.docx")
+                    except ValueError as exc:
+                        return self._send(400, {"error": str(exc)})
+                    num_arg = m_dm_sub.group(1) if m_dm_sub else body.get("number", "")
+                    code, out = demands.upload_tap(raw_file, fname, cn, demand_number=num_arg, note=body.get("note", ""))
+                    if code == 201:
+                        portal.log.add({"event": "demand_tap_upload", "user": cn, "number": out.get("number", ""), "rev": out.get("rev", 0)})
+                    return self._send(code, out)
+                if m_dm_one:
+                    if getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps") == "servicenow_only":
+                        if "stage" in body or "ea_step" in body:
+                            return self._send(403, {"error": "stages follow ServiceNow here"})
+                    code, out = demands.update_demand(m_dm_one.group(1), body, cn)
+                    if code == 200 and out.get("changed"):
+                        portal.log.add({"event": "demand_edit", "user": cn, "number": out.get("number", ""), "changed": out.get("changed", 0)})
+                    return self._send(code, out)
+                if m_dm_msg_edit:
+                    code, out = demands.edit_message(
+                        m_dm_msg_edit.group(1), m_dm_msg_edit.group(2), body.get("body", ""), cn,
+                        explicit_mentions=body.get("mentions"),
+                    )
+                    if code == 200:
+                        portal.log.add({"event": "demand_message_edit", "user": cn, "number": m_dm_msg_edit.group(1).upper(), "message_id": int(m_dm_msg_edit.group(2))})
+                    return self._send(code, out)
+                if m_dm_att_tap:
+                    code, out = demands.promote_attachment_to_tap(m_dm_att_tap.group(1), m_dm_att_tap.group(2), cn)
+                    if code == 201:
+                        portal.log.add({
+                            "event": "demand_tap_from_sn_attachment",
+                            "user": cn,
+                            "number": out.get("number", ""),
+                            "rev": out.get("rev", 0),
+                            "attachment_id": int(m_dm_att_tap.group(2)),
+                        })
+                    return self._send(code, out)
+                if m_dm_att_lbl:
+                    code, out = demands.update_attachment_label(m_dm_att_lbl.group(1), m_dm_att_lbl.group(2), body.get("label", ""), cn)
+                    if code == 200 and out.get("changed"):
+                        portal.log.add({
+                            "event": "demand_attachment_label",
+                            "user": cn,
+                            "number": m_dm_att_lbl.group(1).upper(),
+                            "attachment_id": int(m_dm_att_lbl.group(2)),
+                            "label": out.get("label", ""),
+                        })
+                    return self._send(code, out)
+                if m_dm_sub:
+                    num = m_dm_sub.group(1)
+                    action = m_dm_sub.group(2).lower()
+                    if action == "stage":
+                        if getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps") == "servicenow_only":
+                            return self._send(403, {"error": "Stage changes are disabled when demands_stage_view is servicenow_only."})
+                        code, out = demands.move_stage(num, body.get("stage", ""), cn)
+                        if code == 200 and out.get("changed"):
+                            portal.log.add({"event": "demand_stage", "user": cn, "number": out.get("number", ""), "stage": out.get("stage", "")})
+                        return self._send(code, out)
+                    if action == "ea-step":
+                        if getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps") == "servicenow_only":
+                            return self._send(403, {"error": "EA sub-step changes are disabled when demands_stage_view is servicenow_only."})
+                        code, out = demands.move_ea_step(
+                            num, body.get("ea_step", ""), cn,
+                            allowed_sn_states=getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES),
+                        )
+                        if code == 200 and out.get("changed"):
+                            portal.log.add({"event": "demand_ea_step", "user": cn, "number": out.get("number", ""), "ea_step": out.get("ea_step", "")})
+                        return self._send(code, out)
+                    if action == "messages":
+                        code, out = demands.add_message(
+                            num, body.get("body", ""), cn,
+                            parent_id=body.get("parent_id"),
+                            attachment=body.get("attachment"),
+                            explicit_mentions=body.get("mentions"),
+                        )
+                        if code == 201:
+                            portal.log.add({"event": "demand_message", "user": cn, "number": num.upper(), "message_id": out.get("id", 0)})
+                        return self._send(code, out)
+                    if action == "decisions":
+                        code, out = demands.add_decision(num, body.get("body", ""), cn, source_message_id=body.get("source_message_id"))
+                        if code == 201:
+                            portal.log.add({"event": "demand_decision", "user": cn, "number": num.upper(), "decision_id": out.get("id", 0)})
+                        return self._send(code, out)
+                    if action == "attachments":
+                        try:
+                            raw_file, fname = demands_store.decode_base64_file(body, demands_store.MAX_ATTACHMENT_BYTES, default_name="artifact.bin")
+                        except ValueError as exc:
+                            return self._send(400, {"error": str(exc)})
+                        code, out = demands.add_attachment(
+                            num, raw_file, fname, cn,
+                            content_type=body.get("content_type", "application/octet-stream"),
+                            label=body.get("label", "Other"),
+                        )
+                        if code == 201:
+                            portal.log.add({"event": "demand_attachment", "user": cn, "number": num.upper(), "file": fname[:80]})
+                        return self._send(code, out)
+                return self._send(404, {"error": "not found"})
             if m_fb:
                 if not wall or not wall_may_feedback(cfg, cn):
                     portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": "may not give wall feedback"})

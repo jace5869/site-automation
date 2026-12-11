@@ -89,6 +89,7 @@ LAUNCH_DOCS = {
     "Active Directory health report": {"ask_variables": True},        # docs/ACTIVE_DIRECTORY.md, Set it up
     "NetApp ONTAP health report": {"ask_variables": True},            # docs/NETAPP.md, Set it up (one cluster first)
     "ServiceNow - weekly activity report": {"ask_variables": True},   # docs/SERVICENOW_WAR.md, Step 2
+    "ServiceNow - demand sync": {"allow_simultaneous": False},        # docs/PORTAL_DEMANDS.md, every 15 minutes (GET only)
     "ServiceNow - ticket insights": {"ask_variables": True},          # docs/SERVICENOW_INSIGHTS.md, every hour
     "Network device certificate renewal": {"ask_limit": False},       # docs/SETUP_AAP.md: runs on the controller
     "Report website - copy": {"ask_limit": False},                    # docs/SETUP_AAP.md: runs on the AAP side, no Limit
@@ -334,6 +335,7 @@ SURVEYS["NetApp - delete snapshots"].append({
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')
 CREDS = {"Podman - container inventory": ["machine", "report_db"], "Podman - container action": ["machine"],
+         "ServiceNow - demand sync": ["servicenow", "report_db"],
          "STIG Manager - update": ["stigman_api_writer"],
          # 1.123.0: the expand changes volumes - its own credential kind, never the reports' read-only one by mistake
          "NetApp - expand a volume": ["ontap_write"], "NetApp - delete snapshots": ["ontap_write"],

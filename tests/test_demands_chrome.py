@@ -1,0 +1,573 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""1.167.0: Chrome CDP tests for /portal/demands (Register, Board, Detail) at 1280 & 800, light & dark.
+
+Set DEMANDS_SHOTS=/path/to/dir to save PNG screenshots for all 12 view/width/theme combinations.
+"""
+import base64
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import urllib.request
+import urllib.error
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FILES = os.path.join(ROOT, "roles", "site_portal_stack", "files")
+for _p in (FILES, os.path.join(ROOT, "plugins", "filter"), os.path.join(ROOT, "plugins", "module_utils"),
+           os.path.join(ROOT, "tests")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import demands_store as ds  # noqa: E402
+import site_portal as sp  # noqa: E402
+from test_demands_store import make_docx  # noqa: E402
+from render_field_148 import CdpClient, find_browser  # noqa: E402
+
+
+def seed_demo(store):
+    cn_alex = "RIVERA.ALEX.M.1234567890"
+    samples = [
+        ("DMNDN0001234", "Demand amendment workflow", "Intake", "", "High", cn_alex, "Map intake handoffs", "2026-12-09", "Governance", "Submitted"),
+        ("DMNDN0001235", "Edge telemetry consolidation", "Intake", "", "Medium", "M. Patel", "Confirm collection scope", "2026-12-13", "Infrastructure", "Draft"),
+        ("DMNDN0001236", "PQC migration roadmap", "TAP drafting", "TAP drafting", "High", cn_alex, "Validate pilot scope", "2026-12-14", "Cybersecurity", "Screening"),
+        ("DMNDN0001237", "Shared analytics workspace", "Intake", "", "Low", "J. Chen", "Identify data stewards", "2026-12-15", "Data services", "Submitted"),
+        ("DMNDN0001238", "Storage lifecycle refresh", "First look", "First look", "High", "S. Ellis", "Review capacity forecast", "2026-12-09", "Infrastructure", "Screening"),
+        ("DMNDN0001239", "Service identity inventory", "First look", "First look", "Medium", "J. Chen", "Confirm service owners", "2026-12-17", "Cybersecurity", "Qualified"),
+        ("DMNDN0001240", "Remote access modernization", "First look", "", "Medium", "M. Patel", "Review access patterns", "2026-12-18", "Network services", "On hold"),
+        ("DMNDN0001241", "Backup isolation design", "TAP drafting", "TAP drafting", "High", "S. Ellis", "Price recovery options", "2026-12-15", "Infrastructure", "Screening"),
+        ("DMNDN0001242", "Data exchange gateway", "TAP review", "TAP review", "High", cn_alex, "Resolve review comments", "2026-12-16", "Data services", "Qualified"),
+        ("DMNDN0001243", "Campus routing refresh", "Presented", "Presented", "Medium", "M. Patel", "Record panel feedback", "2026-12-17", "Network services", "Qualified"),
+        ("DMNDN0001244", "Platform observability", "Funded", "Presented", "Low", "J. Chen", "Hand off to delivery", "2026-12-18", "Infrastructure", "Approved"),
+        ("DMNDN0001245", "Legacy archive relocation", "Closed", "Presented", "Low", "S. Ellis", "File closure memo", "2026-12-19", "Data services", "Completed"),
+    ]
+    sn_recs_1 = []
+    sn_recs_2 = []
+    for i, (num, title, stage, ea_step, pri, lead, nxt, due, portfolio, sn_state) in enumerate(samples):
+        store.create_demand({
+            "number": num, "title": title, "stage": "Intake", "priority": pri,
+            "ea_lead": lead, "next_step": nxt, "next_step_date": due,
+            "tags": [portfolio.split()[0]],
+        }, "S. Ellis")
+        if stage != "Intake":
+            idx = ds.STAGES.index(stage)
+            for s in ds.STAGES[1 : idx + 1]:
+                store.move_stage(num, s, lead)
+        if ea_step:
+            store.apply_sn_snapshots(
+                [{"number": num, "short_description": title, "state": "Screening"}],
+                sn_url="https://sn.corp.example.mil", interval_minutes=15, read_at="2026-12-11T09:00:00Z",
+            )
+            eidx = ds.EA_STEPS.index(ea_step)
+            for es in ds.EA_STEPS[: eidx + 1]:
+                store.move_ea_step(num, es, lead if es == ea_step else "S. Ellis")
+        sid = "%032x" % (0x12340000 + i)
+        base_sn = {
+            "number": num, "short_description": title, "state": "Submitted" if i == 2 else sn_state,
+            "description": (
+                "Line one of the PQC demand description with <script>alert(1)</script> plain text.\n"
+                "Line two explains the SITEA pilot scope and key milestones for post-quantum readiness.\n"
+                + ("Detailed requirements for certificate inventory, TLS interoperability, and vendor timelines. " * 6)
+                if num == "DMNDN0001236"
+                else ""
+            ),
+            "requested_by": "S. Ellis", "portfolio": portfolio, "business_unit": "SITEA",
+            "opened_at": "2026-11-18", "due_date": due, "assignment_group": "Enterprise architecture",
+            "sys_id": sid, "sys_updated_on": "2026-12-10 09:00:00",
+            "extra_fields": (
+                [
+                    {"field": "category", "label": "Category", "value": "Strategic"},
+                    {"field": "demand_manager", "label": "Demand manager", "value": "J. Chen"},
+                    {"field": "approved_start_date", "label": "Approved start", "value": "2027-01-15"},
+                    {"field": "u_arb_due_date", "label": "ARB due date", "value": "2026-12-01"},
+                    {"field": "u_intake_due", "label": "Intake review due", "value": "2026-12-28"},
+                ]
+                if num == "DMNDN0001236"
+                else []
+            ),
+        }
+        sn_recs_1.append(dict(base_sn))
+        rec2 = dict(base_sn)
+        rec2["state"] = sn_state
+        sn_recs_2.append(rec2)
+
+    store.apply_sn_snapshots(sn_recs_1, sn_url="https://sn.corp.example.mil", interval_minutes=15, read_at="2026-12-11T09:27:00Z")
+    store.apply_sn_snapshots(sn_recs_2, sn_url="https://sn.corp.example.mil", interval_minutes=15, read_at="2026-12-11T09:42:00Z")
+
+    # Upload 2 TAP revisions for DMNDN0001236 with headings + paragraphs + table
+    tap1 = make_docx(paragraphs=[("Heading1", "Overview"), "Initial PQC migration intake for SITEA."])
+    tap2 = make_docx(
+        paragraphs=[
+            ("Heading1", "Overview"),
+            "Sequence the transition to post-quantum cryptography across SITEA services. Start with a bounded pilot to establish interoperability and effort.",
+            ("Heading2", "Risks"),
+            "Legacy clients may reject updated certificate chains. Confirm compatibility before expanding the pilot.",
+            ("Heading2", "Cost / ROM"),
+            "$45k-$65k for discovery, pilot integration and testing. License costs still need confirmation.",
+            ("Heading2", "Open questions"),
+            "Which clients require compatibility testing? Does the current agreement cover license changes?",
+        ],
+        tables=[[
+            ["Phase", "Scope", "Target"],
+            ["Pilot", "Two internal services", "Q1"],
+            ["Rollout", "SITEA core services", "Q3"],
+        ]],
+    )
+    store.upload_tap(tap1, "DMNDN0001236_PQC_Migration_v1.docx", "S. Ellis", note="Intake summary")
+    store.upload_tap(tap2, "DMNDN0001236_PQC_Migration_v2.docx", cn_alex, note="Pilot scope confirmed")
+
+    # Messages (with rich-text formatting + XSS test string), reply, @mention, attachment with label, decision on DMNDN0001236
+    att = {"filename": "Scope_diagram.svg", "content_type": "image/svg+xml", "label": "Diagram",
+           "data_b64": base64.b64encode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").decode("ascii")}
+    _, m1 = store.add_message("DMNDN0001236", "The certificate inventory is ready. @Alex Rivera, can we keep the first pilot to **internal services**?", "J. Chen", attachment=att)
+    _, m2 = store.add_message("DMNDN0001236", "Agreed. Use **two internal services** for the pilot and see [policy](https://corp.example.mil/pqc) [bad](javascript:alert(1)).", cn_alex, parent_id=m1["id"])
+    store.add_decision("DMNDN0001236", "Limit the pilot to two internal services.", cn_alex, source_message_id=m2["id"])
+    store.add_message("DMNDN0001236", "@Alex Rivera I attached the planning quote for the ROM. <script>window.__xss=1</script>", "M. Patel")
+    store.add_attachment("DMNDN0001236", b"quote-pdf-bytes", "Planning_quote.pdf", "J. Chen", content_type="application/pdf", label="Quote")
+
+    # Seed ServiceNow attachments (a TAP-named .docx, a removed .pdf, and an over-cap metadata-only .zip) on DMNDN0001236
+    sn_docx = make_docx(paragraphs=[("Heading1", "SN Attachment TAP"), "Promoted from ServiceNow attachment."])
+    import hashlib
+    def _seed_sn_atts(conn, cur, is_sq):
+        cur.execute(
+            "INSERT INTO demand_attachments (demand_number, message_id, file_name, content_type, size_bytes, "
+            "sha256, file_bytes, uploaded_by, uploaded_at, source, sn_sys_id, sn_hash, sn_updated_on, sn_note, sn_removed_at, label) "
+            "VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, 'servicenow', ?, ?, ?, '', '', 'TAP')",
+            (
+                "DMNDN0001236", "SN_PQC_TAP_Draft.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                len(sn_docx), hashlib.sha256(sn_docx).hexdigest(), sn_docx,
+                "S. Ellis", "2026-12-10T08:00:00Z", "11111111111111111111111111111111", "h1", "2026-12-10 08:00:00",
+            ),
+        )
+        cur.execute(
+            "INSERT INTO demand_attachments (demand_number, message_id, file_name, content_type, size_bytes, "
+            "sha256, file_bytes, uploaded_by, uploaded_at, source, sn_sys_id, sn_hash, sn_updated_on, sn_note, sn_removed_at, label) "
+            "VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, 'servicenow', ?, ?, ?, '', ?, 'Other')",
+            (
+                "DMNDN0001236", "Old_Notes.pdf", "application/pdf", 16,
+                hashlib.sha256(b"%PDF-1.4\nremoved").hexdigest(), b"%PDF-1.4\nremoved",
+                "J. Chen", "2026-12-09T11:00:00Z", "22222222222222222222222222222222", "h2", "2026-12-09 11:00:00",
+                "2026-12-11T09:42:00Z",
+            ),
+        )
+        cur.execute(
+            "INSERT INTO demand_attachments (demand_number, message_id, file_name, content_type, size_bytes, "
+            "sha256, file_bytes, uploaded_by, uploaded_at, source, sn_sys_id, sn_hash, sn_updated_on, sn_note, sn_removed_at, label) "
+            "VALUES (?, NULL, ?, ?, ?, '', ?, ?, ?, 'servicenow', ?, ?, ?, ?, '', 'Other')",
+            (
+                "DMNDN0001236", "Oversized_Bundle.zip", "application/zip", 15 * 1024 * 1024,
+                b"", "M. Patel", "2026-12-09T12:00:00Z", "33333333333333333333333333333333", "h3", "2026-12-09 12:00:00",
+                "Exceeds 10 MB per-file limit (metadata only)",
+            ),
+        )
+        conn.commit()
+    store._run(_seed_sn_atts)
+
+
+class TestDemandsChrome(unittest.TestCase):
+    def test_register_board_detail_responsive_and_themes(self):
+        browser = find_browser()
+        if not browser:
+            self.skipTest("Chrome unavailable")
+
+        tmp = tempfile.mkdtemp(prefix="dm-chrome-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        db_path = os.path.join(tmp, "demands.sqlite")
+        act_file = os.path.join(tmp, "actions.json")
+        with open(act_file, "w", encoding="utf-8") as fh:
+            json.dump({"actions": {}}, fh)
+        store = ds.DemandsStore(lambda: sqlite3.connect(db_path), default_sn_url="https://sn.corp.example.mil")
+        ok, err = store.ensure_schema()
+        self.assertTrue(ok, err)
+        seed_demo(store)
+
+        env = {
+            "PORTAL_LISTEN": "127.0.0.1:0",
+            "PORTAL_DATA": tmp,
+            "PORTAL_REPORTS": tmp,
+            "PORTAL_ACTIONS": act_file,
+            "PORTAL_AAP_URL": "http://127.0.0.1:9",
+            "PORTAL_AAP_TOKEN": "tok",
+            "PORTAL_SITE": "SITEA",
+            "PORTAL_TITLE": "Site portal",
+            "PORTAL_PATH": "/portal/",
+            "PORTAL_ADMINS": json.dumps(["RIVERA.ALEX.M.1234567890"]),
+            "PORTAL_DEMANDS": "1",
+            "PORTAL_NETAPP": "0",
+            "PORTAL_AD": "0",
+            "PORTAL_WALL": "0",
+            "PORTAL_OPERATIONS": "0",
+        }
+        cfg = sp.Config(env)
+        portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+        app_handler = sp.make_handler(cfg, portal, os.path.join(FILES, "static"), demands_db=store)
+        app_srv = ThreadingHTTPServer(("127.0.0.1", 0), app_handler)
+        app_port = app_srv.server_address[1]
+        threading.Thread(target=app_srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (app_srv.shutdown(), app_srv.server_close()))
+
+        # Local proxy simulating nginx (/portal/ prefix + client cert headers)
+        class Proxy(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def _fwd(self):
+                backend_path = self.path[7:] if self.path.startswith("/portal") else self.path
+                if not backend_path:
+                    backend_path = "/"
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n > 0 else None
+                hdrs = {
+                    "X-SSL-Client-Verify": "SUCCESS",
+                    "X-SSL-Client-S-DN": "CN=RIVERA.ALEX.M.1234567890,OU=EA,O=SITEA,C=US",
+                    "Host": "127.0.0.1:%d" % app_port,
+                }
+                if self.headers.get("Content-Type"):
+                    hdrs["Content-Type"] = self.headers["Content-Type"]
+                if self.headers.get("X-Portal-Token"):
+                    hdrs["X-Portal-Token"] = self.headers["X-Portal-Token"]
+                if self.command == "POST":
+                    hdrs["Origin"] = "https://127.0.0.1:%d" % app_port
+                req = urllib.request.Request("http://127.0.0.1:%d%s" % (app_port, backend_path),
+                                             data=body, headers=hdrs, method=self.command)
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        raw = r.read()
+                        self.send_response(r.status)
+                        for k, v in r.headers.items():
+                            if k.lower() in ("content-type", "cache-control", "content-disposition", "x-content-type-options"):
+                                self.send_header(k, v)
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                except urllib.error.HTTPError as e:
+                    raw = e.read()
+                    self.send_response(e.code)
+                    self.send_header("Content-Type", e.headers.get("Content-Type", "application/json"))
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+            do_GET = _fwd
+            do_POST = _fwd
+
+        px_srv = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        px_port = px_srv.server_address[1]
+        threading.Thread(target=px_srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (px_srv.shutdown(), px_srv.server_close()))
+
+        shots_dir = os.environ.get("DEMANDS_SHOTS", "").strip()
+        if shots_dir:
+            os.makedirs(shots_dir, exist_ok=True)
+
+        cdp = CdpClient(browser)
+        self.addCleanup(cdp.close)
+
+        def check_layout(label, width, theme):
+            cdp.call("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
+            cdp.js("document.documentElement.setAttribute('data-theme', %s)" % json.dumps(theme))
+            cdp.wait_js("document.fonts.status === 'loaded'")
+            overflow = cdp.js("""(() => {
+              const docOver = document.documentElement.scrollWidth - window.innerWidth;
+              const inner = [];
+              for (const el of document.querySelectorAll('#demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid')) {
+                const diff = el.scrollWidth - el.clientWidth;
+                if (diff > 2) inner.push(el.className + ':' + diff);
+              }
+              return { docOver, inner };
+            })()""")
+            self.assertLessEqual(overflow["docOver"], 1, "%s %dx900 %s page overflow: %s" % (label, width, theme, overflow))
+            self.assertEqual(overflow["inner"], [], "%s %dx900 %s inner overflow: %s" % (label, width, theme, overflow))
+            if shots_dir:
+                png = cdp.call("Page.captureScreenshot", format="png")["data"]
+                out_path = os.path.join(shots_dir, "%s-%d-%s.png" % (label, width, theme))
+                with open(out_path, "wb") as fh:
+                    fh.write(base64.b64decode(png))
+
+        base = "http://127.0.0.1:%d/portal/demands" % px_port
+        views = [
+            ("register", base, "!!document.querySelector('#demands-app .dm-table tbody tr')"),
+            ("board", base + "?view=board", "document.querySelectorAll('#demands-app .dm-lane').length === 6"),
+            ("detail", base + "?view=detail&id=DMNDN0001236", "!!document.querySelector('#demands-app .dm-snbar')"),
+        ]
+        for label, url, ready_js in views:
+            cdp.go(url)
+            self.assertTrue(cdp.wait_js(ready_js), "View %s did not render" % label)
+            for width in (1280, 800):
+                for theme in ("light", "dark"):
+                    check_layout(label, width, theme)
+
+        # Verify Round 3 detail (servicenow_with_ea_steps default): compact heading size, 6 SN chevrons,
+        # EA sub-steps under Screening+Qualified, Move to TAP review button, rich-text + XSS, disabled publish
+        cdp.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        cdp.js("document.documentElement.setAttribute('data-theme', 'light')")
+        h1_size = cdp.js("parseFloat(getComputedStyle(document.querySelector('#demands-app .dm-cover h1')).fontSize)")
+        self.assertLessEqual(h1_size, 29.0, "Demand title should match other portal page headings (<=29px), got %s" % h1_size)
+        txt = cdp.js("document.getElementById('demands-app').innerText")
+        self.assertIn("PQC migration roadmap", txt)
+        self.assertIn("TAP summary", txt)
+        self.assertIn("Pinned decision", txt)
+        self.assertIn("Limit the pilot to two internal services.", txt)
+        self.assertIn("Open in ServiceNow", txt)
+        self.assertIn("From ServiceNow, read", txt)
+        self.assertIn("EA sub-steps", txt)
+        # Display name formatting: RIVERA.ALEX.M.1234567890 renders as Alex Rivera, never raw CN
+        self.assertIn("Alex Rivera", txt)
+        self.assertNotIn("RIVERA.ALEX.M.1234567890", txt)
+        # Rich-text + XSS: no script ran, safe link has rel=noopener noreferrer, javascript: link not rendered as <a>
+        self.assertIsNone(cdp.js("window.__xss || null"))
+        rich_check = cdp.js("""(() => {
+          const strongs = [...document.querySelectorAll('#discussion .dm-rich strong')].map(e => e.textContent);
+          const links = [...document.querySelectorAll('#discussion .dm-rich a')].map(a => ({href: a.getAttribute('href'), rel: a.getAttribute('rel')}));
+          return { strongs, links };
+        })()""")
+        self.assertTrue(any("two internal services" in s for s in rich_check["strongs"]))
+        self.assertTrue(any(l["href"] == "https://corp.example.mil/pqc" and l["rel"] == "noopener noreferrer" for l in rich_check["links"]))
+        self.assertFalse(any((l["href"] or "").lower().startswith("javascript:") for l in rich_check["links"]))
+        # Publish button is permanently disabled with later-release tooltip
+        pub_btn = cdp.js("""(() => {
+          const b = document.querySelector('[data-act="publish"]');
+          return { disabled: !!(b && b.disabled), title: b ? b.getAttribute('title') : '' };
+        })()""")
+        self.assertTrue(pub_btn["disabled"])
+        self.assertEqual(pub_btn["title"], "Publish to ServiceNow comes in a later release")
+        # Chevrons + EA sub-step click: Move to TAP review advances EA sub-step and logs it
+        sn_check = cdp.js("""(() => {
+          const items = [...document.querySelectorAll('.dm-snbar li')].map(li => ({text: li.innerText.trim(), cls: li.className}));
+          const eaBtn = document.querySelector('[data-act="advance-ea"]');
+          return { items, eaBtnText: eaBtn ? eaBtn.innerText.trim() : '' };
+        })()""")
+        self.assertEqual(len(sn_check["items"]), 6)
+        self.assertEqual(sn_check["items"][2]["cls"], "dm-here")
+        self.assertIn("Screening", sn_check["items"][2]["text"])
+        self.assertIn("✓", sn_check["items"][0]["text"])
+        self.assertEqual(sn_check["eaBtnText"], "Move to TAP review")
+        cdp.js("document.querySelector('[data-act=\"advance-ea\"]').click()")
+        self.assertTrue(cdp.wait_js("(document.querySelector('[data-act=\"advance-ea\"]') || {}).innerText === 'Move to Presented'"))
+        # Open TAP summary panel in right rail and verify TAP table
+        cdp.js("document.querySelector('.dm-tap summary').click()")
+        self.assertTrue(cdp.js("!!document.querySelector('#demands-app .dm-taptbl')"))
+        # Title block has 5 fields; due-date extra fields appear under Next step (overdue in red)
+        tb_info = cdp.js("""(() => {
+          const fields = [...document.querySelectorAll('.dm-titleblock .dm-field')];
+          const nextField = fields.find(f => (f.querySelector('small') || {}).textContent === 'Next step');
+          const dueLines = nextField ? [...nextField.querySelectorAll('.dm-next-due')].map(el => ({
+            text: el.innerText.trim(),
+            red: !!el.querySelector('time.dm-red')
+          })) : [];
+          return {
+            count: fields.length,
+            routeHead: document.querySelector('.dm-routehead').innerText,
+            dueLines
+          };
+        })()""")
+        self.assertEqual(tb_info["count"], 5)
+        self.assertIn("From ServiceNow, read", tb_info["routeHead"])
+        self.assertEqual(len(tb_info["dueLines"]), 2)
+        self.assertTrue(any("ARB due date" in x["text"] and x["red"] for x in tb_info["dueLines"]))
+        self.assertTrue(any("Intake review due" in x["text"] and not x["red"] for x in tb_info["dueLines"]))
+        # Keyboard focus check
+        cdp.js("document.querySelector('#demands-app button').focus()")
+        has_focus_rule = cdp.js("""(() => {
+          for (const s of document.styleSheets) {
+            try {
+              for (const r of s.cssRules) {
+                if (r.selectorText && r.selectorText.includes(':focus-visible') && r.cssText.includes('outline')) return true;
+              }
+            } catch (e) {}
+          }
+          return false;
+        })()""")
+        self.assertTrue(has_focus_rule)
+        # Artifacts tab: coloured chips, filter by label, From ServiceNow tag, removed tag, over-cap note, Use as TAP
+        art_txt = cdp.js("document.querySelector('.dm-records').innerText")
+        for expected in ("From ServiceNow", "SN_PQC_TAP_Draft.docx", "removed in ServiceNow", "Oversized_Bundle.zip", "Exceeds 10 MB", "Download", "Use as TAP"):
+            self.assertIn(expected, art_txt)
+        self.assertTrue(cdp.js("!!document.querySelector('.dm-chip-TAP')"))
+        self.assertTrue(cdp.js("!!document.querySelector('.dm-chip-Diagram')"))
+        self.assertTrue(cdp.js("!!document.querySelector('.dm-chip-Quote')"))
+        # Filter by Quote
+        cdp.js("(() => { const s=document.getElementById('dm-label-filter'); s.value='Quote'; s.dispatchEvent(new Event('change',{bubbles:true})); })()")
+        self.assertIn("Planning_quote.pdf", cdp.js("document.querySelector('.dm-records').innerText"))
+        self.assertNotIn("Scope_diagram.svg", cdp.js("document.querySelector('.dm-records').innerText"))
+        cdp.js("(() => { const s=document.getElementById('dm-label-filter'); s.value='All labels'; s.dispatchEvent(new Event('change',{bubbles:true})); })()")
+        # Click Use as TAP on SN_PQC_TAP_Draft.docx -> creates TAP v3
+        cdp.js("document.querySelector('[data-act^=\"use-as-tap/\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.dm-revisions').innerText.includes('from ServiceNow attachment SN_PQC_TAP_Draft.docx')"))
+        self.assertIn("v3", cdp.js("document.querySelector('.dm-revisions').innerText"))
+        # Switch to ServiceNow tab and verify synced fields + description
+        cdp.js("document.querySelector('[data-act=\"tab/ServiceNow\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.dm-records').innerText.includes('Enterprise architecture')"))
+        sn_tab_txt = cdp.js("document.querySelector('.dm-records').innerText")
+        for expected in ("Category", "Strategic", "Demand manager", "J. Chen", "Approved start", "ARB due date", "Intake review due", "Description", "Line two explains the SITEA pilot scope"):
+            self.assertIn(expected, sn_tab_txt)
+        # Verify description under title: truncated with Show full description toggle, plain text escaped
+        desc_before = cdp.js("document.querySelector('.dm-desc').innerText")
+        self.assertIn("<script>alert(1)</script>", desc_before)
+        self.assertIn("\nLine two", desc_before)
+        self.assertTrue(cdp.js("!!document.querySelector('[data-act=\"toggle-desc\"]')"))
+        cdp.js("document.querySelector('[data-act=\"toggle-desc\"]').click()")
+        desc_after = cdp.js("document.querySelector('.dm-desc').innerText")
+        self.assertGreater(len(desc_after), len(desc_before))
+        # Post a rich-text message via the contenteditable editor + toolbar
+        cdp.js("""(() => {
+          const ed = document.getElementById('dm-body');
+          ed.innerHTML = 'Chrome <b>bold</b> comment @J. Chen';
+          document.querySelector('#dm-compose button[type=submit]').click();
+        })()""")
+        self.assertTrue(cdp.wait_js("document.getElementById('demands-app').innerText.includes('Chrome bold comment')"))
+
+        # Verify empty ServiceNow description shows "Description: not returned by ServiceNow (field access?)"
+        cdp.go(base + "?view=detail&id=DMNDN0001235")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-act=\"tab/ServiceNow\"]')"))
+        cdp.js("document.querySelector('[data-act=\"tab/ServiceNow\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.dm-records').innerText.includes('not returned by ServiceNow (field access?)')"))
+
+        # Verify unknown ServiceNow state (On hold on DMNDN0001240) renders red exception chip in detail
+        cdp.go(base + "?view=detail&id=DMNDN0001240")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#demands-app .dm-exception')"))
+        self.assertEqual(cdp.js("document.querySelector('#demands-app .dm-exception').innerText.trim()"), "On hold")
+
+        # Verify board drag limits in servicenow_with_ea_steps:
+        # Draft/Submitted/Approved/Completed cards are NOT draggable; Screening/Qualified ARE draggable;
+        # dropping a Screening card onto a Qualified drop zone is ignored, while dropping onto a Screening zone works.
+        cdp.go(base + "?view=board")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#demands-app .dm-lane').length === 6"))
+        board_info = cdp.js("""(() => {
+          const draftCard = document.querySelector('.dm-lane[data-state="Draft"] .dm-card');
+          const scrCard = document.querySelector('.dm-lane[data-state="Screening"] .dm-card[data-id="DMNDN0001238"]');
+          const exChip = document.querySelector('.dm-exceptions .dm-exception');
+          return {
+            draftDrag: draftCard ? draftCard.getAttribute('draggable') : null,
+            draftHandle: !!(draftCard && draftCard.querySelector('.dm-handle')),
+            scrDrag: scrCard ? scrCard.getAttribute('draggable') : null,
+            scrHandle: !!(scrCard && scrCard.querySelector('.dm-handle')),
+            exText: exChip ? exChip.innerText.trim() : '',
+            zonesCount: document.querySelectorAll('.dm-zone').length
+          };
+        })()""")
+        self.assertEqual(board_info["draftDrag"], "false")
+        self.assertFalse(board_info["draftHandle"])
+        self.assertEqual(board_info["scrDrag"], "true")
+        self.assertTrue(board_info["scrHandle"])
+        self.assertEqual(board_info["exText"], "On hold")
+        self.assertEqual(board_info["zonesCount"], 8)
+
+        # Simulate cross-column drop (Screening card DMNDN0001238 -> Qualified zone "Presented"): must NOT change step
+        cdp.js("""(() => {
+          const dt = new DataTransfer();
+          const card = document.querySelector('.dm-card[data-id="DMNDN0001238"]');
+          const qZone = document.querySelector('.dm-lane[data-state="Qualified"] .dm-zone[data-step="Presented"]');
+          card.dispatchEvent(new DragEvent('dragstart', {bubbles: true, dataTransfer: dt}));
+          qZone.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt}));
+          qZone.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
+          card.dispatchEvent(new DragEvent('dragend', {bubbles: true, dataTransfer: dt}));
+        })()""")
+        self.assertEqual(store.get_demand("DMNDN0001238")["demand"]["ea_step"], "First look")
+
+        # Simulate same-column drop (Screening card DMNDN0001238 -> Screening zone "TAP drafting"): MUST update step
+        cdp.js("""(() => {
+          const dt = new DataTransfer();
+          const card = document.querySelector('.dm-card[data-id="DMNDN0001238"]');
+          const sZone = document.querySelector('.dm-lane[data-state="Screening"] .dm-zone[data-step="TAP drafting"]');
+          card.dispatchEvent(new DragEvent('dragstart', {bubbles: true, dataTransfer: dt}));
+          sZone.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt}));
+          sZone.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
+          card.dispatchEvent(new DragEvent('dragend', {bubbles: true, dataTransfer: dt}));
+        })()""")
+        self.assertTrue(cdp.wait_js("document.querySelector('.dm-card[data-id=\"DMNDN0001238\"] .dm-subchip')?.innerText.trim() === 'TAP drafting'"))
+        self.assertEqual(store.get_demand("DMNDN0001238")["demand"]["ea_step"], "TAP drafting")
+
+        # Verify register header renders "Imported from ServiceNow: ...", chevron dots + "Screening · TAP review", and On hold chip
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("UPDATE demand_sync_meta SET import_label = ? WHERE id = 1", ("Enterprise architecture, Cloud Platform",))
+            conn.commit()
+        finally:
+            conn.close()
+        cdp.go(base)
+        self.assertTrue(cdp.wait_js("document.getElementById('demands-app').innerText.includes('Imported from ServiceNow: Enterprise architecture, Cloud Platform.')"))
+        reg_txt = cdp.js("document.querySelector('#demands-app .dm-table').innerText")
+        self.assertIn("Screening · TAP review", reg_txt)
+        self.assertIn("On hold", reg_txt)
+        self.assertIn("Alex Rivera", reg_txt)
+        self.assertNotIn("RIVERA.ALEX.M.1234567890", reg_txt)
+
+        # Verify the other two demands_stage_view modes: servicenow_only and both
+        cfg.demands_stage_view = "servicenow_only"
+        cdp.go(base + "?view=detail&id=DMNDN0001236")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#demands-app .dm-snbar')"))
+        self.assertEqual(cdp.js("document.querySelectorAll('#demands-app .dm-eatrack').length"), 0)
+        self.assertEqual(cdp.js("document.querySelectorAll('#demands-app [data-act=\"advance-ea\"]').length"), 0)
+        check_layout("sn-only-detail", 1280, "light")
+        cdp.go(base + "?view=board")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#demands-app .dm-lane').length === 6"))
+        self.assertEqual(cdp.js("document.querySelectorAll('#demands-app .dm-zone').length"), 0)
+        self.assertEqual(cdp.js("document.querySelectorAll('#demands-app .dm-card[draggable=\"true\"]').length"), 0)
+        check_layout("sn-only-board", 1280, "light")
+
+        cfg.demands_stage_view = "both"
+        cdp.go(base + "?view=detail&id=DMNDN0001236")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#demands-app .dm-snbar') && !!document.querySelector('#demands-app .dm-routing')"))
+        both_order = cdp.js("""(() => {
+          const sn = document.querySelector('#demands-app .dm-snbar').getBoundingClientRect().top;
+          const rt = document.querySelector('#demands-app .dm-routing').getBoundingClientRect().top;
+          return sn < rt;
+        })()""")
+        self.assertTrue(both_order, "In 'both' view, ServiceNow chevrons must appear above the portal routing track")
+        check_layout("both-detail", 1280, "light")
+        cdp.go(base + "?view=board")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#demands-app .dm-lane').length === 7"))
+        check_layout("both-board", 1280, "light")
+
+        # r3 fix #3: in 'both', 1-step drag moves immediately; >1-step drag asks confirmation ("Move from Intake to Closed?")
+        cdp.js("""(() => {
+          const dt = new DataTransfer();
+          const card = document.querySelector('.dm-card[data-id="DMNDN0001234"]');
+          const lane = document.querySelector('.dm-lane[data-stage="First look"]');
+          card.dispatchEvent(new DragEvent('dragstart', {bubbles: true, dataTransfer: dt}));
+          lane.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt}));
+          lane.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
+          card.dispatchEvent(new DragEvent('dragend', {bubbles: true, dataTransfer: dt}));
+        })()""")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-lane[data-stage=\"First look\"] .dm-card[data-id=\"DMNDN0001234\"]')"))
+        self.assertEqual(store.get_demand("DMNDN0001234")["demand"]["stage"], "First look")
+
+        # Drag DMNDN0001235 from Intake -> Closed (>1 step): must prompt, not move until confirmed
+        cdp.js("""(() => {
+          const dt = new DataTransfer();
+          const card = document.querySelector('.dm-card[data-id="DMNDN0001235"]');
+          const lane = document.querySelector('.dm-lane[data-stage="Closed"]');
+          card.dispatchEvent(new DragEvent('dragstart', {bubbles: true, dataTransfer: dt}));
+          lane.dispatchEvent(new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt}));
+          lane.dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: dt}));
+          card.dispatchEvent(new DragEvent('dragend', {bubbles: true, dataTransfer: dt}));
+        })()""")
+        self.assertTrue(cdp.wait_js("document.getElementById('dm-dialog').open && document.getElementById('dm-dialog').innerText.includes('Move from Intake to Closed?')"))
+        self.assertEqual(store.get_demand("DMNDN0001235")["demand"]["stage"], "Intake")
+        # Confirm the big jump -> moves to Closed and logs
+        cdp.js("document.querySelector('#dm-dialog button[type=\"submit\"]').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-lane[data-stage=\"Closed\"] .dm-card[data-id=\"DMNDN0001235\"]')"))
+        self.assertEqual(store.get_demand("DMNDN0001235")["demand"]["stage"], "Closed")
+
+        # r3 fix #1 (board drop zones): configuring sn_states without Screening/Qualified gives 0 EA drop zones
+        cfg.demands_stage_view = "servicenow_with_ea_steps"
+        orig_states = list(cfg.demands_sn_states)
+        cfg.demands_sn_states = ["Draft", "Approved", "Completed"]
+        try:
+            cdp.go(base + "?view=board")
+            self.assertTrue(cdp.wait_js("document.querySelectorAll('#demands-app .dm-lane').length === 3"))
+            self.assertEqual(cdp.js("document.querySelectorAll('#demands-app .dm-zone').length"), 0)
+            self.assertEqual(cdp.js("document.querySelectorAll('#demands-app .dm-card[draggable=\"true\"]').length"), 0)
+        finally:
+            cfg.demands_sn_states = orig_states
+
+
+if __name__ == "__main__":
+    unittest.main()

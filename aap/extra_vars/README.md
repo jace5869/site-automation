@@ -106,6 +106,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | Service watch - check | `playbooks/service_watch.yml` | [service_watch.yml](service_watch.yml) |
 | ServiceNow - availability | `playbooks/servicenow_availability.yml` | [servicenow_availability.yml](servicenow_availability.yml) |
 | ServiceNow - catalog test | `playbooks/servicenow_catalog_test.yml` | [servicenow_catalog_test.yml](servicenow_catalog_test.yml) |
+| ServiceNow - demand sync | `playbooks/servicenow_demand_sync.yml` | [servicenow_demand_sync.yml](servicenow_demand_sync.yml) |
 | ServiceNow - test ticket | `playbooks/servicenow_test_ticket.yml` | [servicenow_test_ticket.yml](servicenow_test_ticket.yml) |
 | ServiceNow - ticket insights | `playbooks/servicenow_insights.yml` | [servicenow_insights.yml](servicenow_insights.yml) |
 | ServiceNow - weekly activity report | `playbooks/servicenow_war.yml` | [servicenow_war.yml](servicenow_war.yml) |

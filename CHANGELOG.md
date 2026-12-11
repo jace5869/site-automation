@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.167.0
+
+- **Containers:** each host shows its short name as the title (the domain small beside it, the full name on hover) with a round fold arrow instead of a plain bordered button.
+- **Site portal > Demands (`/portal/demands`):** new EA/engineering triage workspace for ServiceNow demands (`DMNDN\d{7}`) up to the TAP, with Register, Board, and Detail sheet (Discussion with pinned Decisions and safe rich-text toolbar, Artifacts with editable `TAP`/`Quote`/`Diagram`/`Email`/`Other` labels, Activity, ServiceNow tabs, collapsible TAP summary). Stage display is switchable via `demands_stage_view` (`servicenow_with_ea_steps` default — read-only ServiceNow state chevrons from `demands_sn_states` with red chip for other states and EA sub-steps `First look`/`TAP drafting`/`TAP review`/`Presented` under Screening+Qualified; `servicenow_only`; or `both`). Demand headings match other portal page headings; rename-ready via `portal_demands_title`; card CNs display as `First Last` while keeping full CNs for identity/mentions.
+- **TAP `.docx` upload and extraction:** drag/drop or button upload parses `DMNDN\d{7}`, creates/revises demands, extracts headings/paragraphs/tables via stdlib `zipfile` + XML (20 MB cap, zip-bomb/DTD guards), and serves original `.docx` downloads.
+- **ServiceNow - demand sync (strictly read-only):** new AAP job template (`playbooks/servicenow_demand_sync.yml`, 15-minute schedule, Concurrent jobs off) queries `dmn_demand` via HTTP `GET` only (plus optional `demands_sn_import_*` import), stores ServiceNow's state display value as-is without moving portal stages or EA sub-steps, syncs `description`, configurable `demands_sn_extra_fields`, and optional `demands_sn_attachments: true` (`Use as TAP`, **removed in ServiceNow**). Nothing is written to ServiceNow; **Publish to ServiceNow** is disabled ("Publish to ServiceNow comes in a later release").
+- **Access:** `portal_demands_read_groups` and `portal_demands_write_groups` (default: portal admins); every write is audited in `demand_activity` and the portal log.
+- **To set up:** grant the portal report DB user `SELECT, INSERT, UPDATE, CREATE, ALTER` on `site_reports.demands` and every `demand_*` table (`SELECT, INSERT, CREATE, ALTER` on `demand_activity`), set `portal_demands: true`, run **AAP - set up job templates**, schedule **ServiceNow - demand sync** every 15 minutes with **ServiceNow API** and **Report database**, and run **Site portal - deploy**. See [Demands](docs/PORTAL_DEMANDS.md).
+
+- Known limits: in `demands_stage_view: both` a board drop moves the portal stage at once (one step; a bigger jump asks first). If an old portal and the new one run at the same time during the upgrade, a demand whose stage the old one changes mid-migration keeps an empty EA step until it is set by hand.
+
 ## 1.166.0 — 2026-12-11
 
 - **Selected standalone report jobs stay green on findings** (Linux/Windows STIG drift reports, Linux/Windows/VMware trust store reports, POA&M status, Active Directory health report, Horizon FSLogix profiles, AAP template variables audit, and post-approval ACT recheck): findings appear in the report, email, and website as before, while the job only fails when it could not do its work (no host reached, credential refused, tool missing, or read error).

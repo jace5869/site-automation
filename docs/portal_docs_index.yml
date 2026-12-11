@@ -154,6 +154,13 @@
     "area": "Portal"
   },
   {
+    "slug": "portal-demands",
+    "file": "PORTAL_DEMANDS.md",
+    "title": "Demands",
+    "lead": "Triage ServiceNow demands, TAP revisions, decisions, and discussion in the portal.",
+    "area": "Portal"
+  },
+  {
     "slug": "active-directory",
     "file": "ACTIVE_DIRECTORY.md",
     "title": "Active Directory health",

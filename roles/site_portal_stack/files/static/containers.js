@@ -118,6 +118,11 @@
       '<span class="pc-chips">' + [count(c.ports) + " ports",count(c.mounts) + " mounts",c.owner].map(v=>'<span>'+escape(v)+'</span>').join("") +
       '</span><span class="pc-open">Open ↗</span></button>';
   }
+  function hostTitle(name) {
+    const n = String(name || ""), dot = n.indexOf(".");
+    if (dot <= 0 || /^\d+\.\d+\.\d+\.\d+$/.test(n)) return '<span class="pc-hostname">'+escape(n)+'</span>';
+    return '<span class="pc-hostname">'+escape(n.slice(0,dot))+'</span><span class="pc-hostdomain">'+escape(n.slice(dot))+'</span>';
+  }
   function stateCounts(rows) {
     const counts = new Map();
     for (const c of rows) counts.set(stateOf(c), (counts.get(stateOf(c)) || 0) + 1);
@@ -187,7 +192,9 @@
     }).join("");
 
     return '<article class="pc-host" data-section="'+escape(h.name)+'"><div class="pc-hosthead"><h3>'+
-      (single ? escape(h.name) : '<button data-collapse aria-expanded="'+open+'">'+(open?'▾ ':'▸ ')+escape(h.name)+'</button>')+
+      // 1.167.0 field: short host name as the title, the domain small and quiet, the full name in the tooltip
+      (single ? hostTitle(h.name) : '<button class="pc-hosttoggle" data-collapse aria-expanded="'+open+'" title="'+escape(h.name)+
+        (open?' - click to fold':' - click to open')+'"><span class="pc-chev" aria-hidden="true"></span>'+hostTitle(h.name)+'</button>')+
       '</h3><div class="pc-gauges">'+gauge("CPU",cpu!=null && cores ? number(cpu*cores/100)+' / '+number(cores)+' cores' : display(cpu,"%")+' / 100%',cpu,100)+
       gauge("MEM",display(mem,"")+' / '+display(cap," GiB"),mem,cap)+'</div>'+
       (h.sparks ? '<div class="pc-hostcharts">'+chart(h,"Host CPU · 1 h",[["CPU",s.cpu_total]],100,"%",60,true)+   // 1.165.0 field: the 1-hour charts of the old fleet list

@@ -35,7 +35,8 @@ except ImportError:
 IN_CHAIN = "1.2.840.113556.1.4.1941"               # LDAP_MATCHING_RULE_IN_CHAIN: a member of a member ... counts
 BIT_AND = "1.2.840.113556.1.4.803"                 # LDAP_MATCHING_RULE_BIT_AND
 DISABLED = 0x2                                     # userAccountControl ACCOUNTDISABLE
-ROLES = ("approvers", "requesters", "readers", "admins", "templates", "grants", "wall_feedback", "wall_readers")   # 1.130.0: portal readers; the wall's Feedback button and list
+ROLES = ("approvers", "requesters", "readers", "admins", "templates", "grants", "wall_feedback", "wall_readers", "demands_read", "demands_write")   # 1.130.0: portal readers; wall feedback; 1.167.0: demands read/write
+ISOLATED_ROLES = ("demands_read", "demands_write")   # 1.167.0 r2: an LDAP error on Demands groups never clears or denies other roles
 # 1.134.0: admins (portal_admins / portal_admin_groups) and templates (the groups the Admin page saved on templates); 1.154.0: grants (Access tab AD group grants)
 SECONDS, RETRY = 300, 60                           # read every 5 minutes; 60 s after a failure
 # 1.133.0: a card is matched only by exact forms of two attributes (the director's cut: altSecurityIdentities and any
@@ -854,7 +855,7 @@ class Reader(object):
         """groups: {role: [name or DN]} -> the read (see the class)."""
         at = time.time()
         want = dict((r, [str(g).strip() for g in groups.get(r) or [] if str(g).strip()]) for r in ROLES)
-        res = {"ok": False, "error": "", "at": at, "server": "", "groups": dict((r, []) for r in ROLES)}
+        res = {"ok": False, "error": "", "at": at, "server": "", "groups": dict((r, []) for r in ROLES), "role_errors": {}}
         if not any(want.values()):
             res["ok"] = True
             return res
@@ -881,6 +882,33 @@ class Reader(object):
             forest = self.roots(c)[1] if any(b.casefold().startswith("dc=") for b in bases + member_bases) else ""
             seen = {}
             for role in ROLES:
+                if role in ISOLATED_ROLES:
+                    try:
+                        role_rows = []
+                        for name in want[role]:
+                            if name not in seen:
+                                dn, g_guid, why = self.group_lookup(c, bases, name)
+                                req_guid = _guid(name)
+                                eff_guid = g_guid or req_guid
+                                if dn and req_guid and g_guid != req_guid:
+                                    dn, why = "", "group objectGUID mismatch"
+                                keys = self.members(c, member_bases, dn, forest=forest) if dn else []
+                                if dn and eff_guid and not self._verify_group_dn_guid(c, dn, eff_guid):
+                                    dn, keys, why = "", [], "group DN changed or reassigned during member lookup"
+                                seen[name] = {"setting": name, "name": short_name(name), "dn": dn, "guid": eff_guid,
+                                              "found": bool(dn), "why": why, "at": at, "keys": keys}
+                                seen[name]["count"] = len(seen[name]["keys"])
+                            role_rows.append(seen[name])
+                        res["groups"][role] = role_rows
+                    except Exception as role_exc:  # noqa: BLE001 - isolate Demands roles: fall back to not-a-member, keep other roles
+                        role_err = "LDAP: " + sl.short_err(self.scrub(getattr(role_exc, "message", "") or role_exc))
+                        res["role_errors"][role] = role_err
+                        res["groups"][role] = [
+                            {"setting": n, "name": short_name(n), "dn": "", "guid": _guid(n),
+                             "found": False, "why": role_err, "at": at, "keys": [], "count": 0}
+                            for n in want[role]
+                        ]
+                    continue
                 for name in want[role]:
                     if name not in seen:
                         dn, g_guid, why = self.group_lookup(c, bases, name)
@@ -1005,7 +1033,9 @@ class Groups(object):
             wait = self.seconds if r["ok"] else 10 ** 9 if self.__dict__.get("_held") else RETRY
             self.next_at = r["at"] + wait
             self.next_mono = t0 + wait                    # (as 1.132.0's r["at"] + wait): a slow read never delays the next one
-        if self.on_change and (before is None or before["ok"] != r["ok"] or (not r["ok"] and before.get("error") != r["error"])):
+        if self.on_change and (before is None or before["ok"] != r["ok"]
+                               or (not r["ok"] and before.get("error") != r["error"])
+                               or (before.get("role_errors") or {}) != (r.get("role_errors") or {})):
             self.on_change(r)
         return r
 
@@ -1752,8 +1782,10 @@ class Groups(object):
         # 1.122.2: the next read only when there is one to come - none after a wrong password (held until the next deploy),
         # none when it is past (a read under way, or hung)
         nxt = nxt if nxt and now <= nxt <= now + self.seconds + 2 * RETRY else None
-        return {"configured": bool(self.want.get(role)), "read": r is not None, "ok": ok, "at": (r or {}).get("at"),
-                "next": nxt, "error": (r or {}).get("error") or ("" if not r else "" if ok else "the last read is too old") or ("" if r else "not read yet"),
+        role_err = ((r or {}).get("role_errors") or {}).get(role) or ""
+        role_ok = ok and not role_err
+        return {"configured": bool(self.want.get(role)), "read": r is not None, "ok": role_ok, "at": (r or {}).get("at"),
+                "next": nxt, "error": role_err or (r or {}).get("error") or ("" if not r else "" if ok else "the last read is too old") or ("" if r else "not read yet"),
                 "groups": [{"name": g["name"], "count": g["count"], "found": g["found"], "why": g.get("why") or ""} for g in ((r or {}).get("groups") or {}).get(role) or []]
                 if ok else [{"name": short_name(n), "count": None, "found": None, "why": ""} for n in self.want.get(role) or []]}
 

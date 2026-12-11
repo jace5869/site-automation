@@ -27,6 +27,7 @@ ok: {description: The login worked., type: bool}
 error: {description: Why not., type: str}
 writes: {description: "The login has more than SELECT and SHOW VIEW (INSERT, UPDATE, DELETE, CREATE, ALL ...).", type: bool}
 privileges: {description: The privileges its grants name., type: list}
+demands_alter: {description: "The login has ALTER (or ALL PRIVILEGES) on <database>.demands, <database>.*, or *.*.", type: bool}
 ad_runs: {description: "The AD job's runs in ad_run (-1: the table is not there yet).", type: int}
 '''
 
@@ -48,10 +49,44 @@ def privileges(grants):
     return sorted(out)
 
 
+def _unquote_ident(ident):
+    s = str(ident or "").strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("`", '"', "'"):
+        s = s[1:-1]
+    return s.replace("\\_", "_")
+
+
+def has_table_privilege(grants, database, table, privilege):
+    """True when SHOW GRANTS lines include `privilege` (or ALL PRIVILEGES) covering `database`.`table`."""
+    want_priv = str(privilege or "").strip().upper()
+    want_db = str(database or "").strip().casefold()
+    want_tbl = str(table or "").strip().casefold()
+    if not want_priv or not want_tbl:
+        return False
+    for g in grants or ():
+        m = re.match(r"^GRANT\s+(.+?)\s+ON\s+(.+?)\s+TO\s+", str(g or "").strip(), re.I)
+        if not m:
+            continue
+        privs = {p.strip().upper() for p in m.group(1).split(",") if p.strip()}
+        if want_priv not in privs and "ALL PRIVILEGES" not in privs and "ALL" not in privs:
+            continue
+        target = m.group(2).strip()
+        if "." not in target:
+            continue
+        db_part, tbl_part = target.split(".", 1)
+        db_clean = _unquote_ident(db_part).casefold()
+        tbl_clean = _unquote_ident(tbl_part).casefold()
+        db_ok = (db_clean == "*") or (want_db and db_clean == want_db)
+        tbl_ok = (tbl_clean == "*") or (tbl_clean == want_tbl)
+        if db_ok and tbl_ok:
+            return True
+    return False
+
+
 def main():
     module = AnsibleModule(argument_spec=dict(db.ARGS), supports_check_mode=True)
     p = module.params
-    res = {"changed": False, "ok": False, "error": "", "writes": False, "privileges": [], "ad_runs": -1}
+    res = {"changed": False, "ok": False, "error": "", "writes": False, "privileges": [], "demands_alter": False, "ad_runs": -1}
     if not db.HAS_PYMYSQL:
         res["error"] = db.NO_PYMYSQL
         module.exit_json(**res)
@@ -61,8 +96,10 @@ def main():
         conn, _tls = db.connect(dict(p, read_timeout=max(5, int(p.get("connect_timeout") or 10) * 2)))
         cur = conn.cursor()
         cur.execute("SHOW GRANTS FOR CURRENT_USER()")
-        res["privileges"] = privileges([r[0] for r in cur.fetchall()])
+        grant_lines = [r[0] for r in cur.fetchall()]
+        res["privileges"] = privileges(grant_lines)
         res["writes"] = any(x not in READ for x in res["privileges"])
+        res["demands_alter"] = has_table_privilege(grant_lines, p.get("database") or "", "demands", "ALTER")
         cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'ad_run'")
         if cur.fetchone() is not None:
             cur.execute("SELECT COUNT(*) FROM ad_run")

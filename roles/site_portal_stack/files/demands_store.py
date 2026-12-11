@@ -1,0 +1,2921 @@
+# -*- coding: utf-8 -*-
+"""1.167.0: Demands tracker model, MySQL/SQLite report-DB store, and stdlib .docx TAP extractor.
+
+Self-contained module (standard library only; PyMySQL is used through the portal's report DB connector).
+Immutable audit log: demand_activity only ever receives INSERT and SELECT statements.
+"""
+import base64
+import datetime
+import hashlib
+import io
+import json
+import os
+import re
+import threading
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+import xml.parsers.expat as expat
+import zipfile
+
+VERSION = "1.167.0"
+
+STAGES = (
+    "Intake",
+    "First look",
+    "TAP drafting",
+    "TAP review",
+    "Presented",
+    "Funded",
+    "Closed",
+)
+
+EA_STEPS = (
+    "First look",
+    "TAP drafting",
+    "TAP review",
+    "Presented",
+)
+
+DEFAULT_SN_STATES = (
+    "Draft",
+    "Submitted",
+    "Screening",
+    "Qualified",
+    "Approved",
+    "Completed",
+)
+
+DEFAULT_SN_EA_STATES = (
+    "Screening",
+    "Qualified",
+)
+
+STAGE_VIEWS = (
+    "servicenow_with_ea_steps",
+    "servicenow_only",
+    "both",
+)
+
+PRIORITIES = ("Low", "Medium", "High")
+
+ARTIFACT_LABELS = ("TAP", "Quote", "Diagram", "Email", "Other")
+
+CARD_CN_RE = re.compile(
+    r"^([A-Za-z][A-Za-z'-]*)\.([A-Za-z][A-Za-z'-]*)(?:\.[A-Za-z][A-Za-z'-]*)?\.([0-9]{6,20})$",
+    re.ASCII,
+)
+TAP_NAME_RE = re.compile(r"(?:^|[_\s.-])tap(?:$|[_\s.-])", re.IGNORECASE | re.ASCII)
+
+DEMAND_NUMBER_RE = re.compile(r"^DMNDN[0-9]{7}$", re.IGNORECASE | re.ASCII)
+TAP_FILENAME_NUM_RE = re.compile(r"^(DMNDN[0-9]{7})(?:$|[^0-9A-Za-z])", re.IGNORECASE | re.ASCII)
+
+MAX_TAP_BYTES = 20 * 1024 * 1024                # 20 MB uploaded .docx limit
+MAX_DOCX_UNCOMPRESSED = 64 * 1024 * 1024        # 64 MB zip-bomb guard
+MAX_DOCX_MEMBER = 32 * 1024 * 1024              # 32 MB single XML member limit
+MAX_DOCX_ENTRIES = 500
+MAX_DOCX_RATIO = 100                            # reject >100x compression ratio when >1 MB uncompressed
+MAX_DOCX_PARAGRAPHS = 4000
+MAX_DOCX_TABLES = 200
+
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024         # 10 MB per attachment
+MAX_DEMAND_ATTACHMENTS_BYTES = 50 * 1024 * 1024 # 50 MB total attachments per demand
+ALLOWED_ATTACHMENT_EXTS = (
+    ".docx", ".pdf", ".xlsx", ".pptx", ".txt", ".csv",
+    ".png", ".jpg", ".jpeg", ".svg", ".eml", ".msg",
+    ".vsdx", ".json", ".md", ".zip",
+)
+
+MAX_TITLE_LEN = 500
+MAX_NEXT_STEP_LEN = 500
+MAX_MESSAGE_LEN = 8000
+MAX_DECISION_LEN = 4000
+MAX_NOTE_LEN = 500
+MAX_TAGS = 20
+MAX_TAG_LEN = 40
+MAX_DESCRIPTION_LEN = 32000
+
+SN_FIELDS = (
+    "number",
+    "short_description",
+    "description",
+    "state",
+    "requested_by",
+    "portfolio",
+    "business_unit",
+    "opened_at",
+    "due_date",
+    "assignment_group",
+    "sys_id",
+    "sys_updated_on",
+)
+
+SN_DIFF_LABELS = (
+    ("short_description", "short description"),
+    ("description", "description"),
+    ("state", "state"),
+    ("requested_by", "requested by"),
+    ("portfolio", "portfolio"),
+    ("business_unit", "business unit"),
+    ("due_date", "due date"),
+    ("assignment_group", "assignment group"),
+)
+
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+MYSQL_TABLE_OPTS = "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+
+MYSQL_DDL = (
+    """CREATE TABLE IF NOT EXISTS demands (
+        number VARCHAR(32) NOT NULL PRIMARY KEY,
+        title VARCHAR(500) NOT NULL DEFAULT '',
+        stage VARCHAR(32) NOT NULL DEFAULT 'Intake',
+        priority VARCHAR(16) NOT NULL DEFAULT 'Medium',
+        ea_lead VARCHAR(255) NOT NULL DEFAULT '',
+        next_step VARCHAR(500) NOT NULL DEFAULT '',
+        next_step_date VARCHAR(32) NOT NULL DEFAULT '',
+        tags_json TEXT NOT NULL,
+        stage_history_json TEXT NOT NULL,
+        ea_step VARCHAR(32) NOT NULL DEFAULT '',
+        ea_step_done TINYINT(1) NOT NULL DEFAULT 0,
+        ea_step_history_json TEXT,
+        created_by VARCHAR(255) NOT NULL DEFAULT '',
+        created_at VARCHAR(32) NOT NULL DEFAULT '',
+        updated_by VARCHAR(255) NOT NULL DEFAULT '',
+        updated_at VARCHAR(32) NOT NULL DEFAULT '',
+        version INT NOT NULL DEFAULT 1,
+        KEY idx_demands_stage (stage),
+        KEY idx_demands_lead (ea_lead),
+        KEY idx_demands_updated (updated_at)
+    ) """ + MYSQL_TABLE_OPTS,
+    """CREATE TABLE IF NOT EXISTS demand_tap_revisions (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        demand_number VARCHAR(32) NOT NULL,
+        rev INT NOT NULL,
+        file_name VARCHAR(255) NOT NULL,
+        uploaded_by VARCHAR(255) NOT NULL,
+        uploaded_at VARCHAR(32) NOT NULL,
+        note VARCHAR(500) NOT NULL DEFAULT '',
+        size_bytes INT NOT NULL,
+        sha256 VARCHAR(64) NOT NULL,
+        docx_bytes LONGBLOB NOT NULL,
+        extracted_json LONGTEXT NOT NULL,
+        UNIQUE KEY uq_demand_tap_rev (demand_number, rev),
+        KEY idx_demand_tap_num (demand_number)
+    ) """ + MYSQL_TABLE_OPTS,
+    """CREATE TABLE IF NOT EXISTS demand_messages (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        demand_number VARCHAR(32) NOT NULL,
+        parent_id INT NULL,
+        author VARCHAR(255) NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        body TEXT NOT NULL,
+        edited_at VARCHAR(32) NOT NULL DEFAULT '',
+        mentions_json TEXT NOT NULL,
+        KEY idx_demand_msg_num (demand_number),
+        KEY idx_demand_msg_parent (parent_id)
+    ) """ + MYSQL_TABLE_OPTS,
+    """CREATE TABLE IF NOT EXISTS demand_attachments (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        demand_number VARCHAR(32) NOT NULL,
+        message_id INT NULL,
+        file_name VARCHAR(255) NOT NULL,
+        content_type VARCHAR(128) NOT NULL DEFAULT 'application/octet-stream',
+        size_bytes INT NOT NULL,
+        sha256 VARCHAR(64) NOT NULL,
+        file_bytes LONGBLOB NOT NULL,
+        uploaded_by VARCHAR(255) NOT NULL,
+        uploaded_at VARCHAR(32) NOT NULL,
+        source VARCHAR(32) NOT NULL DEFAULT 'portal',
+        sn_sys_id VARCHAR(64) NOT NULL DEFAULT '',
+        sn_hash VARCHAR(128) NOT NULL DEFAULT '',
+        sn_updated_on VARCHAR(64) NOT NULL DEFAULT '',
+        sn_note VARCHAR(500) NOT NULL DEFAULT '',
+        sn_removed_at VARCHAR(32) NOT NULL DEFAULT '',
+        label VARCHAR(32) NOT NULL DEFAULT 'Other',
+        KEY idx_demand_att_num (demand_number),
+        KEY idx_demand_att_msg (message_id)
+    ) """ + MYSQL_TABLE_OPTS,
+    """CREATE TABLE IF NOT EXISTS demand_decisions (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        demand_number VARCHAR(32) NOT NULL,
+        body TEXT NOT NULL,
+        decided_by VARCHAR(255) NOT NULL,
+        decided_at VARCHAR(32) NOT NULL,
+        source_message_id INT NULL,
+        KEY idx_demand_dec_num (demand_number)
+    ) """ + MYSQL_TABLE_OPTS,
+    """CREATE TABLE IF NOT EXISTS demand_activity (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        demand_number VARCHAR(32) NOT NULL,
+        created_at VARCHAR(32) NOT NULL,
+        actor VARCHAR(255) NOT NULL,
+        kind VARCHAR(32) NOT NULL,
+        summary VARCHAR(1000) NOT NULL,
+        details_json TEXT NOT NULL,
+        KEY idx_demand_act_num (demand_number),
+        KEY idx_demand_act_created (created_at)
+    ) """ + MYSQL_TABLE_OPTS,
+    """CREATE TABLE IF NOT EXISTS demand_sn_snapshots (
+        demand_number VARCHAR(32) NOT NULL PRIMARY KEY,
+        short_description VARCHAR(500) NOT NULL DEFAULT '',
+        description MEDIUMTEXT,
+        state VARCHAR(128) NOT NULL DEFAULT '',
+        requested_by VARCHAR(255) NOT NULL DEFAULT '',
+        portfolio VARCHAR(255) NOT NULL DEFAULT '',
+        business_unit VARCHAR(255) NOT NULL DEFAULT '',
+        opened_at VARCHAR(64) NOT NULL DEFAULT '',
+        due_date VARCHAR(64) NOT NULL DEFAULT '',
+        assignment_group VARCHAR(255) NOT NULL DEFAULT '',
+        sys_id VARCHAR(64) NOT NULL DEFAULT '',
+        sys_updated_on VARCHAR(64) NOT NULL DEFAULT '',
+        read_at VARCHAR(32) NOT NULL DEFAULT '',
+        sn_url VARCHAR(500) NOT NULL DEFAULT '',
+        last_diff_summary VARCHAR(1000) NOT NULL DEFAULT '',
+        last_diff_at VARCHAR(32) NOT NULL DEFAULT '',
+        extra_fields_json TEXT
+    ) """ + MYSQL_TABLE_OPTS,
+    """CREATE TABLE IF NOT EXISTS demand_user_reads (
+        demand_number VARCHAR(32) NOT NULL,
+        user_cn VARCHAR(255) NOT NULL,
+        last_read_at VARCHAR(32) NOT NULL DEFAULT '',
+        last_read_message_id INT NOT NULL DEFAULT 0,
+        PRIMARY KEY (demand_number, user_cn),
+        KEY idx_demand_reads_user (user_cn)
+    ) """ + MYSQL_TABLE_OPTS,
+    """CREATE TABLE IF NOT EXISTS demand_sync_meta (
+        id INT NOT NULL PRIMARY KEY,
+        last_read_at VARCHAR(32) NOT NULL DEFAULT '',
+        next_read_at VARCHAR(32) NOT NULL DEFAULT '',
+        sn_url VARCHAR(500) NOT NULL DEFAULT '',
+        interval_minutes INT NOT NULL DEFAULT 15,
+        last_count INT NOT NULL DEFAULT 0,
+        last_error VARCHAR(500) NOT NULL DEFAULT '',
+        import_label VARCHAR(500) NOT NULL DEFAULT ''
+    ) """ + MYSQL_TABLE_OPTS,
+)
+
+SQLITE_DDL = (
+    """CREATE TABLE IF NOT EXISTS demands (
+        number TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        stage TEXT NOT NULL DEFAULT 'Intake',
+        priority TEXT NOT NULL DEFAULT 'Medium',
+        ea_lead TEXT NOT NULL DEFAULT '',
+        next_step TEXT NOT NULL DEFAULT '',
+        next_step_date TEXT NOT NULL DEFAULT '',
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        stage_history_json TEXT NOT NULL DEFAULT '{}',
+        ea_step TEXT NOT NULL DEFAULT '',
+        ea_step_done INTEGER NOT NULL DEFAULT 0,
+        ea_step_history_json TEXT NOT NULL DEFAULT '{}',
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '',
+        updated_by TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT '',
+        version INTEGER NOT NULL DEFAULT 1
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_demands_stage ON demands (stage)",
+    "CREATE INDEX IF NOT EXISTS idx_demands_lead ON demands (ea_lead)",
+    """CREATE TABLE IF NOT EXISTS demand_tap_revisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        demand_number TEXT NOT NULL,
+        rev INTEGER NOT NULL,
+        file_name TEXT NOT NULL,
+        uploaded_by TEXT NOT NULL,
+        uploaded_at TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        docx_bytes BLOB NOT NULL,
+        extracted_json TEXT NOT NULL,
+        UNIQUE (demand_number, rev)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_demand_tap_num ON demand_tap_revisions (demand_number)",
+    """CREATE TABLE IF NOT EXISTS demand_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        demand_number TEXT NOT NULL,
+        parent_id INTEGER NULL,
+        author TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        body TEXT NOT NULL,
+        edited_at TEXT NOT NULL DEFAULT '',
+        mentions_json TEXT NOT NULL DEFAULT '[]'
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_demand_msg_num ON demand_messages (demand_number)",
+    """CREATE TABLE IF NOT EXISTS demand_attachments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        demand_number TEXT NOT NULL,
+        message_id INTEGER NULL,
+        file_name TEXT NOT NULL,
+        content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+        size_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        file_bytes BLOB NOT NULL,
+        uploaded_by TEXT NOT NULL,
+        uploaded_at TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'portal',
+        sn_sys_id TEXT NOT NULL DEFAULT '',
+        sn_hash TEXT NOT NULL DEFAULT '',
+        sn_updated_on TEXT NOT NULL DEFAULT '',
+        sn_note TEXT NOT NULL DEFAULT '',
+        sn_removed_at TEXT NOT NULL DEFAULT '',
+        label TEXT NOT NULL DEFAULT 'Other'
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_demand_att_num ON demand_attachments (demand_number)",
+    "CREATE INDEX IF NOT EXISTS idx_demand_att_msg ON demand_attachments (message_id)",
+    """CREATE TABLE IF NOT EXISTS demand_decisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        demand_number TEXT NOT NULL,
+        body TEXT NOT NULL,
+        decided_by TEXT NOT NULL,
+        decided_at TEXT NOT NULL,
+        source_message_id INTEGER NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_demand_dec_num ON demand_decisions (demand_number)",
+    """CREATE TABLE IF NOT EXISTS demand_activity (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        demand_number TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        details_json TEXT NOT NULL DEFAULT '{}'
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_demand_act_num ON demand_activity (demand_number)",
+    """CREATE TABLE IF NOT EXISTS demand_sn_snapshots (
+        demand_number TEXT PRIMARY KEY,
+        short_description TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT '',
+        requested_by TEXT NOT NULL DEFAULT '',
+        portfolio TEXT NOT NULL DEFAULT '',
+        business_unit TEXT NOT NULL DEFAULT '',
+        opened_at TEXT NOT NULL DEFAULT '',
+        due_date TEXT NOT NULL DEFAULT '',
+        assignment_group TEXT NOT NULL DEFAULT '',
+        sys_id TEXT NOT NULL DEFAULT '',
+        sys_updated_on TEXT NOT NULL DEFAULT '',
+        read_at TEXT NOT NULL DEFAULT '',
+        sn_url TEXT NOT NULL DEFAULT '',
+        last_diff_summary TEXT NOT NULL DEFAULT '',
+        last_diff_at TEXT NOT NULL DEFAULT '',
+        extra_fields_json TEXT NOT NULL DEFAULT '[]'
+    )""",
+    """CREATE TABLE IF NOT EXISTS demand_user_reads (
+        demand_number TEXT NOT NULL,
+        user_cn TEXT NOT NULL,
+        last_read_at TEXT NOT NULL DEFAULT '',
+        last_read_message_id INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (demand_number, user_cn)
+    )""",
+    """CREATE TABLE IF NOT EXISTS demand_sync_meta (
+        id INTEGER PRIMARY KEY,
+        last_read_at TEXT NOT NULL DEFAULT '',
+        next_read_at TEXT NOT NULL DEFAULT '',
+        sn_url TEXT NOT NULL DEFAULT '',
+        interval_minutes INTEGER NOT NULL DEFAULT 15,
+        last_count INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT NOT NULL DEFAULT '',
+        import_label TEXT NOT NULL DEFAULT ''
+    )""",
+)
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _clean_text(val, max_len):
+    return str(val or "").replace("\r\n", "\n").replace("\r", "\n").strip()[:max_len]
+
+
+def _clean_single_line(val, max_len):
+    return re.sub(r"\s+", " ", str(val or "")).strip()[:max_len]
+
+
+def normalize_demand_number(raw):
+    s = str(raw or "").strip().upper()
+    if not DEMAND_NUMBER_RE.match(s):
+        return ""
+    return s
+
+
+def parse_demand_number_from_filename(filename):
+    base = os.path.basename(str(filename or "").strip())
+    m = TAP_FILENAME_NUM_RE.match(base)
+    if not m:
+        return ""
+    return m.group(1).upper()
+
+
+def safe_filename(filename, fallback="file.bin"):
+    base = os.path.basename(str(filename or "").strip().replace("\\", "/"))
+    base = re.sub(r"[\x00-\x1f\x7f\"'<>|:*?]+", "_", base).strip(" .")
+    if not base:
+        base = fallback
+    if len(base) > 200:
+        stem, ext = os.path.splitext(base)
+        base = stem[: 200 - len(ext)] + ext
+    return base
+
+
+def content_disposition_attachment(filename, fallback="download.bin"):
+    """Build RFC 6266 Content-Disposition header with ASCII fallback and UTF-8 filename*."""
+    clean = safe_filename(filename, fallback=fallback)
+    ascii_fb = "".join(c if 0x20 <= ord(c) < 0x7F and c not in '"\\;' else "_" for c in clean).strip(" .")
+    if not ascii_fb:
+        ascii_fb = fallback
+    utf8_enc = urllib.parse.quote(clean, safe="")
+    return 'attachment; filename="%s"; filename*=UTF-8\'\'%s' % (ascii_fb, utf8_enc)
+
+
+def normalize_stage(raw):
+    s = str(raw or "").strip()
+    for st in STAGES:
+        if s.lower() == st.lower():
+            return st
+    return ""
+
+
+def normalize_ea_step(raw):
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    for st in EA_STEPS:
+        if s.lower() == st.lower():
+            return st
+    return None
+
+
+def normalize_stage_view(raw):
+    s = str(raw or "").strip().lower()
+    if s in STAGE_VIEWS:
+        return s
+    return STAGE_VIEWS[0]
+
+
+def normalize_sn_states(raw):
+    if not isinstance(raw, (list, tuple)):
+        return list(DEFAULT_SN_STATES)
+    out = []
+    seen = set()
+    for item in raw:
+        s = _clean_single_line(item, 80)
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s)
+    return out if out else list(DEFAULT_SN_STATES)
+
+
+def normalize_sn_ea_states(raw):
+    if not isinstance(raw, (list, tuple)):
+        return list(DEFAULT_SN_EA_STATES)
+    out = []
+    seen = set()
+    for item in raw:
+        s = _clean_single_line(item, 80)
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s)
+    return out
+
+
+def migrate_stage_to_ea_step(stage, stage_history=None, fallback_by="", fallback_at=""):
+    """Map legacy 7-stage portal value to (ea_step, ea_step_done, ea_step_history)."""
+    st = normalize_stage(stage) or "Intake"
+    hist = stage_history if isinstance(stage_history, dict) else {}
+    ea_hist = {}
+    for step in EA_STEPS:
+        entry = hist.get(step)
+        if isinstance(entry, dict) and (entry.get("by") or entry.get("at")):
+            ea_hist[step] = {"by": str(entry.get("by") or ""), "at": str(entry.get("at") or "")}
+    if st in EA_STEPS:
+        return st, 0, ea_hist
+    if st in ("Funded", "Closed"):
+        if "Presented" not in ea_hist:
+            src = hist.get(st) if isinstance(hist.get(st), dict) else None
+            if src and (src.get("by") or src.get("at")):
+                ea_hist["Presented"] = {"by": str(src.get("by") or ""), "at": str(src.get("at") or "")}
+            elif fallback_by or fallback_at:
+                ea_hist["Presented"] = {"by": str(fallback_by or ""), "at": str(fallback_at or "")}
+        return "Presented", 1, ea_hist
+    return "", 0, ea_hist
+
+
+def normalize_priority(raw):
+    s = str(raw or "").strip()
+    for pr in PRIORITIES:
+        if s.lower() == pr.lower():
+            return pr
+    return ""
+
+
+def normalize_artifact_label(raw, default="Other"):
+    s = str(raw or "").strip()
+    for lbl in ARTIFACT_LABELS:
+        if s.lower() == lbl.lower():
+            return lbl
+    return default
+
+
+def infer_sn_artifact_label(filename):
+    """TAP for .docx named like a TAP, else Other."""
+    base = safe_filename(filename, fallback="attachment.bin")
+    stem, ext = os.path.splitext(base)
+    if ext.lower() == ".docx" and TAP_NAME_RE.search(stem):
+        return "TAP"
+    return "Other"
+
+
+def _title_word(w):
+    def _cap(part):
+        if not part:
+            return part
+        return part[0].upper() + part[1:].lower()
+    return "'".join("-".join(_cap(sub) for sub in seg.split("-")) for seg in w.split("'"))
+
+
+def display_name(cn):
+    """Format card CNs like LAST.FIRST.MI.1234567890 as 'First Last'; leave other names unchanged."""
+    s = str(cn or "").strip()
+    if not s:
+        return ""
+    m = CARD_CN_RE.match(s)
+    if not m:
+        return s
+    last_name, first_name = _title_word(m.group(1)), _title_word(m.group(2))
+    return "%s %s" % (first_name, last_name)
+
+
+def _html_escape(s):
+    return (
+        str(s or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&#39;")
+    )
+
+
+def _render_inline_markup(escaped_line):
+    """Apply ONLY safe inline formatting to an already HTML-escaped line."""
+    # Protect inline code spans first so formatting inside `code` is not expanded
+    code_slots = []
+
+    def _stash_code(m):
+        code_slots.append("<code>%s</code>" % m.group(1))
+        return "\x00CODE%d\x00" % (len(code_slots) - 1)
+
+    s = re.sub(r"`([^`\n]+)`", _stash_code, escaped_line)
+
+    # Links: [text](url) with strict http(s):// or mailto: allowlist only
+    def _link(m):
+        lbl, href = m.group(1), m.group(2).strip()
+        if re.match(r"^(?:https?://|mailto:)", href, re.IGNORECASE):
+            return '<a href="%s" target="_blank" rel="noopener noreferrer">%s</a>' % (href, lbl)
+        return m.group(0)
+
+    s = re.sub(r"\[([^\[\]\n]{1,200})\]\(([^()\s]{1,500})\)", _link, s)
+    # Bold **text**, Underline __text__, Italic *text*
+    s = re.sub(r"\*\*([^\n*][^\n]*?)\*\*", r"<strong>\1</strong>", s)
+    s = re.sub(r"__([^\n_][^\n]*?)__", r"<u>\1</u>", s)
+    s = re.sub(r"(?<!\*)\*([^\n*]+?)\*(?!\*)", r"<em>\1</em>", s)
+
+    for idx, snippet in enumerate(code_slots):
+        s = s.replace("\x00CODE%d\x00" % idx, snippet)
+    return s
+
+
+def render_safe_markup(raw_text):
+    """Escape everything first, then apply ONLY the allowed Markdown subset. Never allows raw HTML."""
+    text = str(raw_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    if not text.strip():
+        return ""
+    lines = text.split("\n")
+    out = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        # Fenced code block ```...```
+        if line.strip().startswith("```"):
+            code_lines = []
+            i += 1
+            while i < n and not lines[i].strip().startswith("```"):
+                code_lines.append(_html_escape(lines[i]))
+                i += 1
+            if i < n:
+                i += 1
+            out.append("<pre><code>%s</code></pre>" % "\n".join(code_lines))
+            continue
+        # Blockquote lines starting with '> ' or '>'
+        if re.match(r"^>\s?", line):
+            q_lines = []
+            while i < n and re.match(r"^>\s?", lines[i]):
+                q_lines.append(_render_inline_markup(_html_escape(re.sub(r"^>\s?", "", lines[i]))))
+                i += 1
+            out.append("<blockquote>%s</blockquote>" % "<br>".join(q_lines))
+            continue
+        # Unordered list
+        if re.match(r"^[-*]\s+", line):
+            items = []
+            while i < n and re.match(r"^[-*]\s+", lines[i]):
+                items.append("<li>%s</li>" % _render_inline_markup(_html_escape(re.sub(r"^[-*]\s+", "", lines[i]))))
+                i += 1
+            out.append("<ul>%s</ul>" % "".join(items))
+            continue
+        # Ordered list
+        if re.match(r"^[0-9]+\.\s+", line):
+            items = []
+            while i < n and re.match(r"^[0-9]+\.\s+", lines[i]):
+                items.append("<li>%s</li>" % _render_inline_markup(_html_escape(re.sub(r"^[0-9]+\.\s+", "", lines[i]))))
+                i += 1
+            out.append("<ol>%s</ol>" % "".join(items))
+            continue
+        if not line.strip():
+            i += 1
+            continue
+        # Paragraph (consecutive non-block lines)
+        p_lines = []
+        while (
+            i < n
+            and lines[i].strip()
+            and not lines[i].strip().startswith("```")
+            and not re.match(r"^>\s?", lines[i])
+            and not re.match(r"^[-*]\s+", lines[i])
+            and not re.match(r"^[0-9]+\.\s+", lines[i])
+        ):
+            p_lines.append(_render_inline_markup(_html_escape(lines[i])))
+            i += 1
+        out.append("<p>%s</p>" % "<br>".join(p_lines))
+    return "".join(out)
+
+
+def normalize_date(raw):
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if re.match(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", s, re.ASCII):
+        return s
+    return ""
+
+
+def normalize_tags(raw):
+    if isinstance(raw, str):
+        parts = [p.strip() for p in re.split(r"[,;]+", raw) if p.strip()]
+    elif isinstance(raw, list):
+        parts = [str(p or "").strip() for p in raw if str(p or "").strip()]
+    else:
+        parts = []
+    out = []
+    seen = set()
+    for p in parts:
+        t = re.sub(r"\s+", " ", p)[:MAX_TAG_LEN]
+        k = t.lower()
+        if t and k not in seen:
+            seen.add(k)
+            out.append(t)
+        if len(out) >= MAX_TAGS:
+            break
+    return out
+
+
+def resolve_mentions(body, known_users=(), explicit_mentions=None):
+    """Extract @mentions from message body, resolving unambiguous CNs/display names and explicit chip CNs.
+
+    Returns (mentions, hints). When multiple known CNs share a display name and the user typed
+    '@First Last' without picking a specific CN chip, neither CN is recorded and a hint is returned:
+    '<N> people named <First Last> - pick from the list'.
+    """
+    text = str(body or "")
+    found = []
+    seen = set()
+    hints = []
+    seen_hints = set()
+    matched_tokens = set()
+    explicit_dn_covered = set()
+
+    def _add(name):
+        k = name.casefold()
+        if name and k not in seen:
+            seen.add(k)
+            found.append(name)
+
+    def _has_at(tok):
+        if not tok:
+            return False
+        # re-gate: a hyphen or apostrophe continues a name (@Alex Rivera-Smith is not @Alex Rivera)
+        pat = re.compile(r"(?<![A-Za-z0-9_])@" + re.escape(tok) + r"(?![A-Za-z0-9_'-])", re.IGNORECASE)
+        return bool(pat.search(text))
+
+    known_set = sorted({str(x).strip() for x in (known_users or ()) if str(x).strip()})
+    known_by_cf = {u.casefold(): u for u in known_set}
+
+    dn_groups = {}
+    for u in known_set:
+        dn = display_name(u) or u
+        dn_cf = dn.casefold()
+        if dn_cf not in dn_groups:
+            dn_groups[dn_cf] = (dn, [])
+        dn_groups[dn_cf][1].append(u)
+
+    # 1. Explicit CNs chosen from mention chips (data-cn) — record ONLY the chosen CN(s)
+    if isinstance(explicit_mentions, (list, tuple, set)):
+        for raw_cn in explicit_mentions:
+            cn_key = str(raw_cn or "").strip().casefold()
+            if not cn_key or cn_key not in known_by_cf:
+                continue
+            u = known_by_cf[cn_key]
+            dn = display_name(u) or u
+            if _has_at(u) or _has_at(dn):
+                _add(u)
+                matched_tokens.add(u.casefold())
+                matched_tokens.add(dn.casefold())
+                explicit_dn_covered.add(dn.casefold())
+
+    # 2. Exact full CN mentions (e.g. @RIVERA.ALEX.M.1234567890) — always unambiguous
+    cn_candidates = [u for u in known_set if (display_name(u) or u).casefold() != u.casefold()]
+    cn_candidates.sort(key=len, reverse=True)
+    for u in cn_candidates:
+        if _has_at(u):
+            _add(u)
+            matched_tokens.add(u.casefold())
+
+    # 3. Display-name mentions (@First Last) — resolve only when unambiguous
+    dn_items = sorted(dn_groups.items(), key=lambda kv: len(kv[1][0]), reverse=True)
+    for dn_cf, (canonical_dn, cns) in dn_items:
+        if dn_cf in explicit_dn_covered or dn_cf in matched_tokens:
+            continue
+        if _has_at(canonical_dn):
+            matched_tokens.add(dn_cf)
+            if len(cns) == 1:
+                _add(cns[0])
+            else:
+                hint = "%d people named %s - pick from the list" % (len(cns), canonical_dn)
+                if hint not in seen_hints:
+                    seen_hints.add(hint)
+                    hints.append(hint)
+
+    # 4. Also match '@A. Surname' or '@username' tokens not yet captured
+    for m in re.finditer(r"(?<![A-Za-z0-9_])@([A-Za-z][A-Za-z0-9._'-]*(?:\s+[A-Za-z][A-Za-z0-9._'-]*)?)", text):
+        cand = m.group(1).strip(".,;:!?()[]{}")
+        if not cand:
+            continue
+        cand_cf = cand.casefold()
+        if cand_cf in matched_tokens or any(mt.startswith(cand_cf + " ") for mt in matched_tokens):
+            continue
+        # Only keep two-word form if first word ends with '.' (e.g. 'A. Rivera')
+        parts = cand.split()
+        if len(parts) == 2 and not parts[0].endswith("."):
+            if parts[0].casefold() in matched_tokens or any(mt.startswith(parts[0].casefold() + " ") for mt in matched_tokens):
+                continue
+            cand = parts[0]
+            cand_cf = cand.casefold()
+        if cand and not any(
+            cand_cf == u.casefold()
+            or u.casefold().startswith(cand_cf + " ")
+            or cand_cf == display_name(u).casefold()
+            or display_name(u).casefold().startswith(cand_cf + " ")
+            for u in found
+        ):
+            _add(cand)
+    return found, hints
+
+
+def parse_mentions(body, known_users=(), explicit_mentions=None):
+    """Extract @mentions from message body, matching known portal users (CN and display name) first."""
+    found, _hints = resolve_mentions(body, known_users=known_users, explicit_mentions=explicit_mentions)
+    return found
+
+
+def decode_base64_file(body, max_bytes, default_name="upload.bin"):
+    """Decode {filename, data_b64} JSON upload payload."""
+    if not isinstance(body, dict):
+        raise ValueError("Upload payload must be a JSON object.")
+    fname = safe_filename(body.get("filename") or body.get("file_name") or "", fallback=default_name)
+    b64 = body.get("data_b64")
+    if not isinstance(b64, str) or not b64.strip():
+        raise ValueError("Upload payload is missing file data.")
+    # Guard before decoding: base64 expands 4/3
+    if len(b64) > ((max_bytes * 4) // 3) + 1024:
+        raise ValueError("File exceeds maximum allowed size (%d MB)." % (max_bytes // (1024 * 1024)))
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception:
+        raise ValueError("Invalid base64 file encoding.")
+    if not raw:
+        raise ValueError("Uploaded file is empty.")
+    if len(raw) > max_bytes:
+        raise ValueError("File exceeds maximum allowed size (%d MB)." % (max_bytes // (1024 * 1024)))
+    return raw, fname
+
+
+def extract_docx(raw_bytes):
+    """Extract headings, paragraphs, and simple tables from a .docx using stdlib zipfile + ElementTree.
+
+    Never executes or returns raw HTML. Enforces size, zip-bomb, XML entity, and structure limits.
+    Returns dict: {"sections": [{"heading": str, "level": int, "blocks": [...]}], "summary": str, "stats": {...}}.
+    """
+    if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
+        raise ValueError("TAP document is empty.")
+    if len(raw_bytes) > MAX_TAP_BYTES:
+        raise ValueError("TAP document exceeds %d MB limit." % (MAX_TAP_BYTES // (1024 * 1024)))
+    if not raw_bytes[:4] == b"PK\x03\x04" and not raw_bytes[:4] == b"PK\x05\x06":
+        raise ValueError("TAP document is not a valid .docx (ZIP) archive.")
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes), "r")
+    except zipfile.BadZipFile:
+        raise ValueError("TAP document is corrupted or not a valid .docx archive.")
+
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_DOCX_ENTRIES:
+            raise ValueError("TAP document contains too many archive entries (limit %d)." % MAX_DOCX_ENTRIES)
+        total_uncompressed = 0
+        for info in infos:
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise ValueError(
+                    "TAP archive member uses unsupported compression method (%s); only ZIP_STORED and ZIP_DEFLATED are allowed."
+                    % info.compress_type
+                )
+            if info.file_size < 0 or info.file_size > MAX_DOCX_MEMBER:
+                raise ValueError("TAP archive member exceeds size limit.")
+            total_uncompressed += info.file_size
+            if total_uncompressed > MAX_DOCX_UNCOMPRESSED:
+                raise ValueError("TAP document uncompressed size exceeds safety limit (possible zip bomb).")
+            if info.file_size > 1024 * 1024 and info.compress_size > 0:
+                if (info.file_size / float(info.compress_size)) > MAX_DOCX_RATIO:
+                    raise ValueError("TAP document compression ratio exceeds safety limit (possible zip bomb).")
+
+        names = set(zf.namelist())
+        if "word/document.xml" not in names:
+            raise ValueError("TAP archive is missing word/document.xml.")
+
+        # Stream decompression in chunks with a hard byte cap regardless of ZIP metadata
+        chunks = []
+        total_read = 0
+        try:
+            with zf.open("word/document.xml", "r") as zfp:
+                while True:
+                    chunk = zfp.read(65536)
+                    if not chunk:
+                        break
+                    total_read += len(chunk)
+                    if total_read > MAX_DOCX_MEMBER:
+                        raise ValueError(
+                            "TAP word/document.xml exceeds size limit (%d MB)." % (MAX_DOCX_MEMBER // (1024 * 1024))
+                        )
+                    chunks.append(chunk)
+        except ValueError:
+            raise
+        except Exception:
+            raise ValueError("Could not read word/document.xml from TAP archive.")
+        doc_xml = b"".join(chunks)
+
+        # Reject DTD / entity declarations anywhere in the decompressed stream (XXE / billion laughs defense)
+        if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", doc_xml, re.IGNORECASE):
+            raise ValueError("TAP document contains disallowed XML DTD or entity declarations.")
+
+        # Forbid any DTD / entity declarations at the expat parser level (handles UTF-8, UTF-16, and any position)
+        def _forbid_dtd(*_args):
+            raise ValueError("TAP document contains disallowed XML DTD or entity declarations.")
+
+        xp = expat.ParserCreate()
+        xp.StartDoctypeDeclHandler = _forbid_dtd
+        xp.EntityDeclHandler = _forbid_dtd
+        xp.UnparsedEntityDeclHandler = _forbid_dtd
+        xp.ExternalEntityRefHandler = _forbid_dtd
+        try:
+            xp.Parse(doc_xml, True)
+        except ValueError:
+            raise
+        except expat.ExpatError:
+            raise ValueError("TAP word/document.xml is malformed XML.")
+
+        try:
+            root = ET.fromstring(doc_xml)
+        except ET.ParseError:
+            raise ValueError("TAP word/document.xml is malformed XML.")
+
+    body = root.find(_W_NS + "body")
+    if body is None:
+        raise ValueError("TAP document has no body element.")
+
+    def _para_text(p_el):
+        parts = []
+        for node in p_el.iter():
+            tag = node.tag
+            if tag == _W_NS + "t" and node.text:
+                parts.append(node.text)
+            elif tag == _W_NS + "tab":
+                parts.append("\t")
+            elif tag in (_W_NS + "br", _W_NS + "cr"):
+                parts.append("\n")
+        return re.sub(r"[ \t]+", " ", "".join(parts)).strip()
+
+    def _heading_level(p_el):
+        ppr = p_el.find(_W_NS + "pPr")
+        if ppr is None:
+            return 0
+        pstyle = ppr.find(_W_NS + "pStyle")
+        if pstyle is None:
+            return 0
+        val = str(pstyle.attrib.get(_W_NS + "val") or pstyle.attrib.get("val") or "").strip()
+        m = re.match(r"^(?:Heading|Title)\s*([1-6])?$", val, re.IGNORECASE)
+        if m:
+            if val.lower().startswith("title"):
+                return 1
+            return min(3, max(1, int(m.group(1) or 1)))
+        return 0
+
+    sections = []
+    current = {"heading": "", "level": 0, "blocks": []}
+    para_count = 0
+    table_count = 0
+    first_para = ""
+
+    for child in body:
+        if child.tag == _W_NS + "p":
+            if para_count >= MAX_DOCX_PARAGRAPHS:
+                continue
+            txt = _para_text(child)
+            if not txt:
+                continue
+            para_count += 1
+            lvl = _heading_level(child)
+            if lvl > 0:
+                if current["heading"] or current["blocks"]:
+                    sections.append(current)
+                current = {"heading": txt[:300], "level": lvl, "blocks": []}
+            else:
+                if not first_para:
+                    first_para = txt[:600]
+                current["blocks"].append({"type": "p", "text": txt[:4000]})
+        elif child.tag == _W_NS + "tbl":
+            if table_count >= MAX_DOCX_TABLES:
+                continue
+            rows = []
+            for tr in child.findall(_W_NS + "tr"):
+                cells = []
+                for tc in tr.findall(_W_NS + "tc"):
+                    c_parts = [_para_text(p) for p in tc.findall(_W_NS + "p")]
+                    cells.append(" ".join(x for x in c_parts if x)[:1000])
+                if any(cells):
+                    rows.append(cells[:20])
+                if len(rows) >= 200:
+                    break
+            if rows:
+                table_count += 1
+                current["blocks"].append({"type": "table", "rows": rows})
+
+    if current["heading"] or current["blocks"]:
+        sections.append(current)
+
+    summary = first_para
+    if not summary and sections:
+        summary = sections[0].get("heading") or ""
+
+    return {
+        "sections": sections,
+        "summary": summary[:600],
+        "stats": {"sections": len(sections), "paragraphs": para_count, "tables": table_count},
+    }
+
+
+def _is_sqlite_conn(conn):
+    mod = getattr(type(conn), "__module__", "") or ""
+    if "sqlite" in mod.lower():
+        return True
+    inner = getattr(conn, "db", None)
+    if inner is not None and "sqlite" in (getattr(type(inner), "__module__", "") or "").lower():
+        return True
+    return False
+
+
+def _explain_db_err(exc):
+    msg = str(exc or "").strip() or exc.__class__.__name__
+    low = msg.lower()
+    if "1142" in low or "command denied" in low or "permission" in low:
+        return (
+            "Report database permission error (%s). Demands needs SELECT, INSERT, UPDATE, CREATE on "
+            "site_reports.demands and demand_* tables, and SELECT, INSERT, CREATE on demand_activity "
+            "(docs/PORTAL_DEMANDS.md)." % msg[:220]
+        )
+    return msg[:300]
+
+
+def _parse_json(raw, default):
+    if not raw:
+        return default
+    try:
+        v = json.loads(raw)
+        return v if isinstance(v, type(default)) else default
+    except Exception:
+        return default
+
+
+def _sn_link(sn_url, sys_id):
+    base = str(sn_url or "").strip().rstrip("/")
+    sid = str(sys_id or "").strip()
+    if not base or not sid:
+        return ""
+    if not re.match(r"^https?://", base, re.IGNORECASE):
+        return ""
+    if not re.match(r"^[0-9a-fA-F]{8,64}$", sid):
+        return ""
+    return "%s/dmn_demand.do?sys_id=%s" % (base, sid)
+
+
+def alter_grant_error(db_user="", db_name="site_reports", db_host="%", table="demands"):
+    """Return the exact SA-DEM-01 message when the report DB user lacks ALTER on a demand table."""
+    u = str(db_user or "").strip() or "<user>"
+    h = str(db_host or "").strip() or "%"
+    d = str(db_name or "").strip() or "site_reports"
+    t = str(table or "").strip() or "demands"
+    return (
+        "SA-DEM-01: the report DB user needs ALTER on %s - "
+        "GRANT ALTER ON %s.%s TO '%s'@'%s'; then Site portal - deploy" % (t, d, t, u, h)
+    )
+
+
+def _is_alter_denied(exc):
+    code = exc.args[0] if getattr(exc, "args", None) and isinstance(exc.args[0], int) else None
+    if code == 1142:
+        return True
+    msg = str(exc or "").lower()
+    return (
+        "1142" in msg
+        or "command denied" in msg
+        or "access denied" in msg
+        or ("alter" in msg and "denied" in msg)
+        or "permission denied" in msg
+    )
+
+
+def _same_user(a, b):
+    """gate4: one rule for 'my own message' - display, unread and the edit check agree (card CNs, case-insensitive)."""
+    return bool(str(a or "").strip()) and str(a or "").strip().lower() == str(b or "").strip().lower()
+
+
+def _extract_db_user(conn, exc=None):
+    raw = getattr(conn, "user", None)
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    if exc is not None:
+        m = re.search(r"to user '([^']+)'@", str(exc), re.I)
+        if m:
+            return m.group(1).strip()
+    return ""
+
+
+class DemandsStore(object):
+    """Report DB store for /portal/demands (works with PyMySQL or sqlite3)."""
+
+    def __init__(self, connect_fn, default_sn_url="", db_user="", db_name="site_reports"):
+        self._connect = connect_fn
+        self._default_sn_url = str(default_sn_url or "").strip().rstrip("/")
+        self._db_user = str(db_user or "").strip()
+        self._db_name = str(db_name or "site_reports").strip() or "site_reports"
+        self._lock = threading.Lock()
+        self._schema_ok = False
+        self._schema_error = ""
+        self._schema_tried = 0.0
+
+    @property
+    def schema_error(self):
+        # gate4: after the site grants ALTER, try the migration again (at most once a minute) - no portal restart needed
+        if self._schema_error and time.time() - self._schema_tried >= 60:
+            self.ensure_schema()
+        return self._schema_error
+
+    def _run(self, fn):
+        conn = self._connect()
+        is_sq = _is_sqlite_conn(conn)
+        try:
+            cur = conn.cursor()
+            try:
+                res = fn(conn, cur, is_sq)
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+            finally:
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+            return res
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _q(self, sql, is_sq):
+        return sql.replace("%s", "?") if is_sq else sql
+
+    def _lock_demand_row(self, conn, cur, is_sq, num, columns="number"):
+        """Acquire a DB write lock on a demand row before read-modify-write / quota / rev allocation."""
+        if is_sq:
+            if not getattr(conn, "in_transaction", False):
+                cur.execute("BEGIN IMMEDIATE")
+            cur.execute(
+                self._q("SELECT %s FROM demands WHERE number = %%s" % columns, is_sq),
+                (num,),
+            )
+        else:
+            cur.execute(
+                self._q("SELECT %s FROM demands WHERE number = %%s FOR UPDATE" % columns, is_sq),
+                (num,),
+            )
+        return cur.fetchone()
+
+    def _is_unique_err(self, exc):
+        msg = str(exc or "").lower()
+        name = exc.__class__.__name__.lower()
+        code = exc.args[0] if getattr(exc, "args", None) and isinstance(exc.args[0], int) else None
+        return code == 1062 or "integrityerror" in name or "unique" in msg or "duplicate entry" in msg or "1062" in msg
+
+    def _is_tap_concurrency_err(self, exc):
+        if self._is_unique_err(exc):
+            return True
+        code = exc.args[0] if getattr(exc, "args", None) and isinstance(exc.args[0], int) else None
+        if code in (1205, 1213):
+            return True
+        msg = str(exc or "").lower()
+        return (
+            "1213" in msg
+            or "deadlock" in msg
+            or "1205" in msg
+            or "lock wait timeout" in msg
+            or "database is locked" in msg
+        )
+
+    def ensure_schema(self):
+        with self._lock:
+            if self._schema_ok and not self._schema_error:
+                return True, ""                       # gate5: another request already recovered it while this one waited
+            self._schema_tried = time.time()
+            try:
+                def _do(conn, cur, is_sq):
+                    for stmt in (SQLITE_DDL if is_sq else MYSQL_DDL):
+                        cur.execute(stmt)
+                    # Safe migrations for pre-existing tables lacking newer columns
+                    migrations = (
+                        (
+                            "SELECT version FROM demands LIMIT 1",
+                            "ALTER TABLE demands ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
+                            "ALTER TABLE demands ADD COLUMN version INT NOT NULL DEFAULT 1",
+                        ),
+                        (
+                            "SELECT import_label FROM demand_sync_meta LIMIT 1",
+                            "ALTER TABLE demand_sync_meta ADD COLUMN import_label TEXT NOT NULL DEFAULT ''",
+                            "ALTER TABLE demand_sync_meta ADD COLUMN import_label VARCHAR(500) NOT NULL DEFAULT ''",
+                        ),
+                        (
+                            "SELECT extra_fields_json FROM demand_sn_snapshots LIMIT 1",
+                            "ALTER TABLE demand_sn_snapshots ADD COLUMN extra_fields_json TEXT NOT NULL DEFAULT '[]'",
+                            "ALTER TABLE demand_sn_snapshots ADD COLUMN extra_fields_json TEXT",
+                        ),
+                        (
+                            "SELECT description FROM demand_sn_snapshots LIMIT 1",
+                            "ALTER TABLE demand_sn_snapshots ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+                            "ALTER TABLE demand_sn_snapshots ADD COLUMN description MEDIUMTEXT",
+                        ),
+                        (
+                            "SELECT source FROM demand_attachments LIMIT 1",
+                            "ALTER TABLE demand_attachments ADD COLUMN source TEXT NOT NULL DEFAULT 'portal'",
+                            "ALTER TABLE demand_attachments ADD COLUMN source VARCHAR(32) NOT NULL DEFAULT 'portal'",
+                        ),
+                        (
+                            "SELECT sn_sys_id FROM demand_attachments LIMIT 1",
+                            "ALTER TABLE demand_attachments ADD COLUMN sn_sys_id TEXT NOT NULL DEFAULT ''",
+                            "ALTER TABLE demand_attachments ADD COLUMN sn_sys_id VARCHAR(64) NOT NULL DEFAULT ''",
+                        ),
+                        (
+                            "SELECT sn_hash FROM demand_attachments LIMIT 1",
+                            "ALTER TABLE demand_attachments ADD COLUMN sn_hash TEXT NOT NULL DEFAULT ''",
+                            "ALTER TABLE demand_attachments ADD COLUMN sn_hash VARCHAR(128) NOT NULL DEFAULT ''",
+                        ),
+                        (
+                            "SELECT sn_updated_on FROM demand_attachments LIMIT 1",
+                            "ALTER TABLE demand_attachments ADD COLUMN sn_updated_on TEXT NOT NULL DEFAULT ''",
+                            "ALTER TABLE demand_attachments ADD COLUMN sn_updated_on VARCHAR(64) NOT NULL DEFAULT ''",
+                        ),
+                        (
+                            "SELECT sn_note FROM demand_attachments LIMIT 1",
+                            "ALTER TABLE demand_attachments ADD COLUMN sn_note TEXT NOT NULL DEFAULT ''",
+                            "ALTER TABLE demand_attachments ADD COLUMN sn_note VARCHAR(500) NOT NULL DEFAULT ''",
+                        ),
+                        (
+                            "SELECT sn_removed_at FROM demand_attachments LIMIT 1",
+                            "ALTER TABLE demand_attachments ADD COLUMN sn_removed_at TEXT NOT NULL DEFAULT ''",
+                            "ALTER TABLE demand_attachments ADD COLUMN sn_removed_at VARCHAR(32) NOT NULL DEFAULT ''",
+                        ),
+                        (
+                            "SELECT label FROM demand_attachments LIMIT 1",
+                            "ALTER TABLE demand_attachments ADD COLUMN label TEXT NOT NULL DEFAULT 'Other'",
+                            "ALTER TABLE demand_attachments ADD COLUMN label VARCHAR(32) NOT NULL DEFAULT 'Other'",
+                        ),
+                        (
+                            "SELECT ea_step FROM demands LIMIT 1",
+                            "ALTER TABLE demands ADD COLUMN ea_step TEXT NOT NULL DEFAULT ''",
+                            "ALTER TABLE demands ADD COLUMN ea_step VARCHAR(32) NOT NULL DEFAULT ''",
+                        ),
+                        (
+                            "SELECT ea_step_done FROM demands LIMIT 1",
+                            "ALTER TABLE demands ADD COLUMN ea_step_done INTEGER NOT NULL DEFAULT 0",
+                            "ALTER TABLE demands ADD COLUMN ea_step_done TINYINT(1) NOT NULL DEFAULT 0",
+                        ),
+                        (
+                            "SELECT ea_step_history_json FROM demands LIMIT 1",
+                            "ALTER TABLE demands ADD COLUMN ea_step_history_json TEXT NOT NULL DEFAULT ''",
+                            "ALTER TABLE demands ADD COLUMN ea_step_history_json TEXT",
+                        ),
+                    )
+                    for probe_sql, sq_alter, my_alter in migrations:
+                        try:
+                            cur.execute(probe_sql)
+                            cur.fetchall()
+                        except Exception:
+                            alter_sql = sq_alter if is_sq else my_alter
+                            try:
+                                cur.execute(alter_sql)
+                            except Exception as alt_exc:
+                                if _is_alter_denied(alt_exc):
+                                    user, host = self._db_user or _extract_db_user(conn, alt_exc), "%"
+                                    try:
+                                        cur.execute("SELECT CURRENT_USER()")
+                                        acct = str((cur.fetchone() or [""])[0] or "")
+                                        if "@" in acct:
+                                            user, host = acct.rsplit("@", 1)
+                                    except Exception:
+                                        pass
+                                    m_tbl = re.match(r"^\s*ALTER\s+TABLE\s+([A-Za-z0-9_]+)\b", alter_sql, re.IGNORECASE)
+                                    tbl_name = m_tbl.group(1) if m_tbl else "demands"
+                                    self._schema_error = alter_grant_error(user, self._db_name, host, table=tbl_name)
+                                    self._schema_ok = False
+                                    raise PermissionError(self._schema_error)
+                                raise
+                    # Migrate legacy 7-stage rows that have not yet populated ea_step / ea_step_history_json (CAS)
+                    cur.execute(
+                        "SELECT number, stage, stage_history_json, updated_by, updated_at "
+                        "FROM demands "
+                        "WHERE (ea_step IS NULL OR ea_step = '') "
+                        "AND (ea_step_history_json IS NULL OR ea_step_history_json = '')"
+                    )
+                    legacy_rows = cur.fetchall() or ()
+                    for lrow in legacy_rows:
+                        lnum = lrow[0]
+                        lstage = lrow[1]
+                        ea_step_val, ea_done_val, ea_hist_val = migrate_stage_to_ea_step(
+                            lstage, _parse_json(lrow[2], {}), fallback_by=lrow[3] or "", fallback_at=lrow[4] or ""
+                        )
+                        cur.execute(
+                            self._q(
+                                "UPDATE demands SET ea_step=%s, ea_step_done=%s, ea_step_history_json=%s "
+                                "WHERE number=%s AND (ea_step IS NULL OR ea_step = '') "
+                                "AND (ea_step_history_json IS NULL OR ea_step_history_json = '') AND stage=%s",
+                                is_sq,
+                            ),
+                            (ea_step_val, ea_done_val, json.dumps(ea_hist_val, ensure_ascii=False), lnum, lstage),
+                        )
+                    conn.commit()
+                self._run(_do)
+                self._schema_ok = True
+                self._schema_error = ""
+                return True, ""
+            except PermissionError as exc:
+                msg = str(exc)
+                self._schema_error = msg
+                self._schema_ok = False
+                return False, msg
+            except Exception as exc:
+                return False, _explain_db_err(exc)
+
+    def _log_activity(self, cur, is_sq, number, actor, kind, summary, details=None, created_at=None):
+        ts = created_at or utc_now()
+        cur.execute(
+            self._q(
+                "INSERT INTO demand_activity (demand_number, created_at, actor, kind, summary, details_json) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                is_sq,
+            ),
+            (number, ts, actor or "system", kind, str(summary or "")[:1000], json.dumps(details or {}, ensure_ascii=False)),
+        )
+
+    def _seen_users_in_cur(self, cur, is_sq, extra_user=""):
+        users = set()
+        if extra_user:
+            users.add(str(extra_user).strip())
+        for sql in (
+            "SELECT DISTINCT ea_lead FROM demands WHERE ea_lead <> ''",
+            "SELECT DISTINCT created_by FROM demands WHERE created_by <> ''",
+            "SELECT DISTINCT author FROM demand_messages WHERE author <> ''",
+            "SELECT DISTINCT user_cn FROM demand_user_reads WHERE user_cn <> ''",
+            "SELECT DISTINCT uploaded_by FROM demand_tap_revisions WHERE uploaded_by <> ''",
+        ):
+            cur.execute(sql)
+            for row in cur.fetchall() or ():
+                u = str(row[0] or "").strip()
+                if u and u.lower() not in ("system", "servicenow-sync", "servicenow sync"):
+                    users.add(u)
+        return sorted(users, key=lambda s: s.lower())
+
+    def _sync_meta_in_cur(self, cur, is_sq):
+        cur.execute(
+            "SELECT last_read_at, next_read_at, sn_url, interval_minutes, last_count, last_error, import_label "
+            "FROM demand_sync_meta WHERE id = 1"
+        )
+        row = cur.fetchone()
+        if not row:
+            return {
+                "last_read_at": "",
+                "next_read_at": "",
+                "sn_url": self._default_sn_url,
+                "interval_minutes": 15,
+                "last_count": 0,
+                "last_error": "",
+                "import_label": "",
+            }
+        return {
+            "last_read_at": row[0] or "",
+            "next_read_at": row[1] or "",
+            "sn_url": (row[2] or self._default_sn_url).rstrip("/"),
+            "interval_minutes": int(row[3] or 15),
+            "last_count": int(row[4] or 0),
+            "last_error": row[5] or "",
+            "import_label": row[6] or "",
+        }
+
+    def list_demands(self, user_cn="", can_write=False, limit=200, after=""):
+        """Return keyset-paginated register/board snapshot for /api/demands."""
+        lim = max(1, min(500, int(limit or 200)))
+        after_raw = str(after or "").strip()
+        after_num = ""
+        if after_raw:
+            after_num = normalize_demand_number(after_raw)
+            if not after_num:
+                raise ValueError("Invalid pagination cursor.")
+
+        def _do(conn, cur, is_sq):
+            sync_meta = self._sync_meta_in_cur(cur, is_sq)
+            seen_users = self._seen_users_in_cur(cur, is_sq, extra_user=user_cn)
+
+            cur.execute("SELECT COUNT(*) FROM demands")
+            total_demands = int((cur.fetchone() or (0,))[0] or 0)
+
+            if after_num:
+                cur.execute(
+                    self._q(
+                        "SELECT number, title, stage, priority, ea_lead, next_step, next_step_date, "
+                        "tags_json, stage_history_json, created_by, created_at, updated_by, updated_at, version, "
+                        "ea_step, ea_step_done, ea_step_history_json "
+                        "FROM demands WHERE number > %s ORDER BY number ASC LIMIT %s",
+                        is_sq,
+                    ),
+                    (after_num, lim + 1),
+                )
+            else:
+                cur.execute(
+                    self._q(
+                        "SELECT number, title, stage, priority, ea_lead, next_step, next_step_date, "
+                        "tags_json, stage_history_json, created_by, created_at, updated_by, updated_at, version, "
+                        "ea_step, ea_step_done, ea_step_history_json "
+                        "FROM demands ORDER BY number ASC LIMIT %s",
+                        is_sq,
+                    ),
+                    (lim + 1,),
+                )
+            fetched_rows = cur.fetchall() or ()
+            has_more = len(fetched_rows) > lim
+            demand_rows = fetched_rows[:lim]
+            next_after = demand_rows[-1][0] if (has_more and demand_rows) else ""
+            page_nums = [r[0] for r in demand_rows]
+            sn_map = {}
+            tap_map = {}
+            msg_counts = {}
+            unread_counts = {}
+            unread_mentions = {}
+
+            if page_nums:
+                in_clause = ", ".join(["%s"] * len(page_nums))
+                num_params = tuple(page_nums)
+
+                cur.execute(
+                    self._q(
+                        "SELECT demand_number, short_description, state, requested_by, portfolio, business_unit, "
+                        "opened_at, due_date, assignment_group, sys_id, sys_updated_on, read_at, sn_url, "
+                        "last_diff_summary, last_diff_at FROM demand_sn_snapshots "
+                        "WHERE demand_number IN (%s)" % in_clause,
+                        is_sq,
+                    ),
+                    num_params,
+                )
+                for r in cur.fetchall() or ():
+                    sn_map[r[0]] = {
+                        "short_description": r[1] or "",
+                        "state": r[2] or "",
+                        "requested_by": r[3] or "",
+                        "portfolio": r[4] or "",
+                        "business_unit": r[5] or "",
+                        "opened_at": r[6] or "",
+                        "due_date": r[7] or "",
+                        "assignment_group": r[8] or "",
+                        "sys_id": r[9] or "",
+                        "sys_updated_on": r[10] or "",
+                        "read_at": r[11] or "",
+                        "sn_url": r[12] or sync_meta["sn_url"],
+                        "last_diff_summary": r[13] or "",
+                        "last_diff_at": r[14] or "",
+                    }
+
+                # Latest TAP revision metadata only (never load extracted_json or docx_bytes on register load)
+                cur.execute(
+                    self._q(
+                        "SELECT t.demand_number, t.rev, t.uploaded_at, t.uploaded_by, t.file_name, t.note "
+                        "FROM demand_tap_revisions t "
+                        "INNER JOIN ("
+                        "  SELECT demand_number, MAX(rev) AS max_rev FROM demand_tap_revisions "
+                        "  WHERE demand_number IN (%s) GROUP BY demand_number"
+                        ") latest ON t.demand_number = latest.demand_number AND t.rev = latest.max_rev" % in_clause,
+                        is_sq,
+                    ),
+                    num_params,
+                )
+                for r in cur.fetchall() or ():
+                    num = r[0]
+                    rev_n = int(r[1])
+                    fname = r[4] or ""
+                    note = r[5] or ""
+                    meta_summary = ("TAP v%d: %s" % (rev_n, note or fname))[:300]
+                    tap_map[num] = {
+                        "rev": rev_n,
+                        "summary": meta_summary,
+                        "uploaded_at": r[2] or "",
+                        "uploaded_by": r[3] or "",
+                        "file_name": fname,
+                    }
+
+                # Message counts & unread / unread_mention per demand computed in SQL (no global 5,000 cutoff)
+                cur.execute(
+                    self._q(
+                        "SELECT demand_number, COUNT(*) FROM demand_messages "
+                        "WHERE demand_number IN (%s) GROUP BY demand_number" % in_clause,
+                        is_sq,
+                    ),
+                    num_params,
+                )
+                msg_counts = {r[0]: int(r[1] or 0) for r in (cur.fetchall() or ())}
+
+                # Unread counts & mentions for the current page computed in Python with casefold()
+                # so SQLite and MySQL agree on non-ASCII names (no global 5,000-message cutoff).
+                u_cf = str(user_cn or "").strip().casefold()
+                if u_cf:
+                    # gate4: counts are computed by the database (GROUP BY), so a busy demand never loads its messages here
+                    base = ("FROM demand_messages m LEFT JOIN demand_user_reads r "
+                            "  ON r.demand_number = m.demand_number AND r.user_cn = %s "
+                            "WHERE m.demand_number IN (" + in_clause + ") "
+                            "  AND m.id > COALESCE(r.last_read_message_id, 0) ")
+                    # one row per (demand, author): own messages are skipped in Python with the same rule as the edit check
+                    cur.execute(self._q("SELECT m.demand_number, " + ("m.author" if is_sq else "m.author COLLATE utf8mb4_bin") + ", COUNT(*) " + base +   # field: only_full_group_by needs the same expression
+                                        "GROUP BY m.demand_number, " + ("m.author" if is_sq else "m.author COLLATE utf8mb4_bin"), is_sq),
+                                (user_cn,) + num_params)   # gate5: Jose and José stay apart (exact grouping on MySQL)
+                    for r in cur.fetchall() or ():
+                        if not _same_user(r[1], user_cn):
+                            unread_counts[r[0]] = unread_counts.get(r[0], 0) + int(r[2] or 0)
+                    # gate5 cut: the register no longer shows an @mention badge (the discussion still marks unread mentions)
+
+            now_dt = datetime.datetime.now(datetime.timezone.utc)
+            items = []
+            for r in demand_rows:
+                num = r[0]
+                sn = sn_map.get(num) or {}
+                tap = tap_map.get(num) or {}
+                title = (sn.get("short_description") or r[1] or num).strip()
+                portfolio = (sn.get("portfolio") or sn.get("business_unit") or "").strip()
+                due = (r[6] or sn.get("due_date") or "").strip()
+                updated_at = r[12] or r[10] or ""
+                stale_days = 0
+                if updated_at:
+                    try:
+                        dt = datetime.datetime.strptime(updated_at[:19], "%Y-%m-%dT%H:%M:%S").replace(
+                            tzinfo=datetime.timezone.utc
+                        )
+                        stale_days = max(0, (now_dt - dt).days)
+                    except ValueError:
+                        stale_days = 0
+                sn_base = sn.get("sn_url") or sync_meta["sn_url"]
+                ea_step_val = r[14] if r[14] in EA_STEPS else ""
+                items.append({
+                    "number": num,
+                    "title": title,
+                    "portal_title": r[1] or "",
+                    "stage": r[2] if r[2] in STAGES else STAGES[0],
+                    "stage_index": STAGES.index(r[2]) if r[2] in STAGES else 0,
+                    "ea_step": ea_step_val,
+                    "ea_step_index": EA_STEPS.index(ea_step_val) if ea_step_val in EA_STEPS else -1,
+                    "ea_step_done": bool(r[15]),
+                    "ea_step_history": _parse_json(r[16], {}),
+                    "priority": r[3] if r[3] in PRIORITIES else "Medium",
+                    "ea_lead": r[4] or "",
+                    "next_step": r[5] or "",
+                    "next_step_date": r[6] or "",
+                    "due_date": due,
+                    "tags": _parse_json(r[7], []),
+                    "stage_history": _parse_json(r[8], {}),
+                    "created_by": r[9] or "",
+                    "created_at": r[10] or "",
+                    "updated_by": r[11] or "",
+                    "updated_at": updated_at,
+                    "version": int(r[13] or 1),
+                    "stale_days": stale_days,
+                    "portfolio": portfolio,
+                    "requested_by": sn.get("requested_by") or "",
+                    "sn_state": sn.get("state") or "",
+                    "sn_opened_at": sn.get("opened_at") or "",
+                    "sn_assignment_group": sn.get("assignment_group") or "",
+                    "sn_read_at": sn.get("read_at") or "",
+                    "sn_link": _sn_link(sn_base, sn.get("sys_id") or ""),
+                    "sn_changed": bool(sn.get("last_diff_summary")),
+                    "sn_last_diff": sn.get("last_diff_summary") or "",
+                    "sn_last_diff_at": sn.get("last_diff_at") or "",
+                    "tap_rev": tap.get("rev", 0),
+                    "tap_summary": tap.get("summary") or "",
+                    "message_count": msg_counts.get(num, 0),
+                    "unread_count": unread_counts.get(num, 0),
+                    "unread_mention": bool(unread_mentions.get(num, False)),
+                })
+
+            return {
+                "stages": list(STAGES),
+                "ea_steps": list(EA_STEPS),
+                "priorities": list(PRIORITIES),
+                "artifact_labels": list(ARTIFACT_LABELS),
+                "allowed_attachments": list(ALLOWED_ATTACHMENT_EXTS),
+                "max_tap_bytes": MAX_TAP_BYTES,
+                "max_attachment_bytes": MAX_ATTACHMENT_BYTES,
+                "user": user_cn or "",
+                "can_write": bool(can_write),
+                "seen_users": seen_users,
+                "sync": sync_meta,
+                "total": total_demands,
+                "limit": lim,
+                "next_after": next_after,
+                "has_more": has_more,
+                "demands": items,
+            }
+
+        return self._run(_do)
+
+    def get_demand(self, number, user_cn="", can_write=False, all_revisions=False, rev_limit=100):
+        num = normalize_demand_number(number)
+        if not num:
+            return None
+        rlim = max(1, min(1000, int(rev_limit or 100)))
+
+        def _do(conn, cur, is_sq):
+            cur.execute(
+                self._q(
+                    "SELECT number, title, stage, priority, ea_lead, next_step, next_step_date, "
+                    "tags_json, stage_history_json, created_by, created_at, updated_by, updated_at, version, "
+                    "ea_step, ea_step_done, ea_step_history_json "
+                    "FROM demands WHERE number = %s",
+                    is_sq,
+                ),
+                (num,),
+            )
+            r = cur.fetchone()
+            if not r:
+                return None
+
+            sync_meta = self._sync_meta_in_cur(cur, is_sq)
+            seen_users = self._seen_users_in_cur(cur, is_sq, extra_user=user_cn)
+
+            cur.execute(
+                self._q(
+                    "SELECT short_description, state, requested_by, portfolio, business_unit, "
+                    "opened_at, due_date, assignment_group, sys_id, sys_updated_on, read_at, sn_url, "
+                    "last_diff_summary, last_diff_at, extra_fields_json, description FROM demand_sn_snapshots WHERE demand_number = %s",
+                    is_sq,
+                ),
+                (num,),
+            )
+            sr = cur.fetchone()
+            sn = None
+            if sr:
+                sn_base = sr[11] or sync_meta["sn_url"]
+                raw_extra = _parse_json(sr[14], [])
+                extra_fields = [
+                    {
+                        "field": str(ef.get("field") or ""),
+                        "label": str(ef.get("label") or ef.get("field") or ""),
+                        "value": str(ef.get("value") or ""),
+                    }
+                    for ef in raw_extra
+                    if isinstance(ef, dict) and ef.get("field")
+                ]
+                sn = {
+                    "short_description": sr[0] or "",
+                    "description": sr[15] or "",
+                    "state": sr[1] or "",
+                    "requested_by": sr[2] or "",
+                    "portfolio": sr[3] or "",
+                    "business_unit": sr[4] or "",
+                    "opened_at": sr[5] or "",
+                    "due_date": sr[6] or "",
+                    "assignment_group": sr[7] or "",
+                    "sys_id": sr[8] or "",
+                    "sys_updated_on": sr[9] or "",
+                    "read_at": sr[10] or "",
+                    "sn_url": sn_base,
+                    "sn_link": _sn_link(sn_base, sr[8] or ""),
+                    "last_diff_summary": sr[12] or "",
+                    "last_diff_at": sr[13] or "",
+                    "extra_fields": extra_fields,
+                }
+
+            cur.execute(
+                self._q("SELECT COUNT(*) FROM demand_tap_revisions WHERE demand_number = %s", is_sq),
+                (num,),
+            )
+            revisions_total = int((cur.fetchone() or (0,))[0] or 0)
+            if all_revisions:
+                cur.execute(
+                    self._q(
+                        "SELECT id, rev, file_name, uploaded_by, uploaded_at, note, size_bytes, sha256 "
+                        "FROM demand_tap_revisions WHERE demand_number = %s ORDER BY rev DESC",
+                        is_sq,
+                    ),
+                    (num,),
+                )
+            else:
+                cur.execute(
+                    self._q(
+                        "SELECT id, rev, file_name, uploaded_by, uploaded_at, note, size_bytes, sha256 "
+                        "FROM demand_tap_revisions WHERE demand_number = %s ORDER BY rev DESC LIMIT %s",
+                        is_sq,
+                    ),
+                    (num, rlim),
+                )
+            revisions = [
+                {
+                    "id": int(tr[0]),
+                    "rev": int(tr[1]),
+                    "file_name": tr[2] or "",
+                    "uploaded_by": tr[3] or "",
+                    "uploaded_at": tr[4] or "",
+                    "note": tr[5] or "",
+                    "size_bytes": int(tr[6] or 0),
+                    "sha256": tr[7] or "",
+                }
+                for tr in (cur.fetchall() or ())
+            ]
+            latest_extracted = None
+            if revisions:
+                cur.execute(
+                    self._q(
+                        "SELECT extracted_json FROM demand_tap_revisions "
+                        "WHERE demand_number = %s ORDER BY rev DESC LIMIT 1",
+                        is_sq,
+                    ),
+                    (num,),
+                )
+                lrow = cur.fetchone()
+                if lrow:
+                    latest_extracted = _parse_json(lrow[0], {"sections": [], "summary": ""})
+
+            cur.execute(
+                self._q(
+                    "SELECT id, message_id, file_name, content_type, size_bytes, sha256, uploaded_by, uploaded_at, "
+                    "source, sn_sys_id, sn_hash, sn_updated_on, sn_note, sn_removed_at, label "
+                    "FROM demand_attachments WHERE demand_number = %s ORDER BY id ASC",
+                    is_sq,
+                ),
+                (num,),
+            )
+            attachments = []
+            att_by_msg = {}
+            for ar in cur.fetchall() or ():
+                att = {
+                    "id": int(ar[0]),
+                    "message_id": int(ar[1]) if ar[1] is not None else None,
+                    "file_name": ar[2] or "",
+                    "content_type": ar[3] or "application/octet-stream",
+                    "size_bytes": int(ar[4] or 0),
+                    "sha256": ar[5] or "",
+                    "has_bytes": bool(ar[5]),
+                    "uploaded_by": ar[6] or "",
+                    "uploaded_at": ar[7] or "",
+                    "source": ar[8] or "portal",
+                    "sn_sys_id": ar[9] or "",
+                    "sn_hash": ar[10] or "",
+                    "sn_updated_on": ar[11] or "",
+                    "sn_note": ar[12] or "",
+                    "sn_removed": bool(ar[13]),
+                    "sn_removed_at": ar[13] or "",
+                    "label": normalize_artifact_label(ar[14], default="Other"),
+                }
+                attachments.append(att)
+                if att["message_id"] is not None:
+                    att_by_msg.setdefault(att["message_id"], []).append(att)
+
+            last_read_id = 0
+            if user_cn:
+                cur.execute(
+                    self._q(
+                        "SELECT last_read_message_id FROM demand_user_reads WHERE demand_number = %s AND user_cn = %s",
+                        is_sq,
+                    ),
+                    (num, user_cn),
+                )
+                rr = cur.fetchone()
+                if rr:
+                    last_read_id = int(rr[0] or 0)
+
+            cur.execute(
+                self._q(
+                    "SELECT id, parent_id, author, created_at, body, edited_at, mentions_json "
+                    "FROM demand_messages WHERE demand_number = %s ORDER BY id ASC",
+                    is_sq,
+                ),
+                (num,),
+            )
+            messages = []
+            u_cf = str(user_cn or "").strip().casefold()
+            for mr in cur.fetchall() or ():
+                mid = int(mr[0])
+                author = mr[2] or ""
+                mentions = _parse_json(mr[6], [])
+                is_unread = bool(u_cf and mid > last_read_id and not _same_user(author, user_cn))
+                messages.append({
+                    "id": mid,
+                    "parent_id": int(mr[1]) if mr[1] is not None else None,
+                    "author": author,
+                    "created_at": mr[3] or "",
+                    "body": mr[4] or "",
+                    "edited_at": mr[5] or "",
+                    "mentions": mentions,
+                    "unread": is_unread,
+                    "can_edit": bool(can_write and u_cf and _same_user(author, user_cn)),
+                    "attachments": att_by_msg.get(mid, []),
+                })
+
+            cur.execute(
+                self._q(
+                    "SELECT id, body, decided_by, decided_at, source_message_id "
+                    "FROM demand_decisions WHERE demand_number = %s ORDER BY id ASC",
+                    is_sq,
+                ),
+                (num,),
+            )
+            decisions = [
+                {
+                    "id": int(dr[0]),
+                    "body": dr[1] or "",
+                    "decided_by": dr[2] or "",
+                    "decided_at": dr[3] or "",
+                    "source_message_id": int(dr[4]) if dr[4] is not None else None,
+                }
+                for dr in (cur.fetchall() or ())
+            ]
+
+            cur.execute(
+                self._q(
+                    "SELECT id, created_at, actor, kind, summary, details_json "
+                    "FROM demand_activity WHERE demand_number = %s ORDER BY id DESC LIMIT 250",
+                    is_sq,
+                ),
+                (num,),
+            )
+            activity = [
+                {
+                    "id": int(ac[0]),
+                    "created_at": ac[1] or "",
+                    "actor": ac[2] or "",
+                    "kind": ac[3] or "",
+                    "summary": ac[4] or "",
+                    "details": _parse_json(ac[5], {}),
+                }
+                for ac in (cur.fetchall() or ())
+            ]
+
+            title = ((sn or {}).get("short_description") or r[1] or num).strip()
+            portfolio = ((sn or {}).get("portfolio") or (sn or {}).get("business_unit") or "").strip()
+            stage = r[2] if r[2] in STAGES else STAGES[0]
+            ea_step_val = r[14] if r[14] in EA_STEPS else ""
+            return {
+                "stages": list(STAGES),
+                "ea_steps": list(EA_STEPS),
+                "priorities": list(PRIORITIES),
+                "artifact_labels": list(ARTIFACT_LABELS),
+                "allowed_attachments": list(ALLOWED_ATTACHMENT_EXTS),
+                "user": user_cn or "",
+                "can_write": bool(can_write),
+                "seen_users": seen_users,
+                "sync": sync_meta,
+                "demand": {
+                    "number": r[0],
+                    "title": title,
+                    "portal_title": r[1] or "",
+                    "stage": stage,
+                    "stage_index": STAGES.index(stage),
+                    "ea_step": ea_step_val,
+                    "ea_step_index": EA_STEPS.index(ea_step_val) if ea_step_val in EA_STEPS else -1,
+                    "ea_step_done": bool(r[15]),
+                    "ea_step_history": _parse_json(r[16], {}),
+                    "priority": r[3] if r[3] in PRIORITIES else "Medium",
+                    "ea_lead": r[4] or "",
+                    "next_step": r[5] or "",
+                    "next_step_date": r[6] or "",
+                    "due_date": (r[6] or (sn or {}).get("due_date") or "").strip(),
+                    "tags": _parse_json(r[7], []),
+                    "stage_history": _parse_json(r[8], {}),
+                    "created_by": r[9] or "",
+                    "created_at": r[10] or "",
+                    "updated_by": r[11] or "",
+                    "updated_at": r[12] or "",
+                    "version": int(r[13] or 1),
+                    "portfolio": portfolio,
+                    "requested_by": (sn or {}).get("requested_by") or "",
+                    "sn_state": (sn or {}).get("state") or "",
+                    "sn_opened_at": (sn or {}).get("opened_at") or "",
+                    "sn_link": (sn or {}).get("sn_link") or "",
+                },
+                "sn_snapshot": sn,
+                "revisions": revisions,
+                "revisions_total": revisions_total,
+                "revisions_has_more": len(revisions) < revisions_total,
+                "tap": latest_extracted or {"sections": [], "summary": ""},
+                "messages": messages,
+                "decisions": decisions,
+                "attachments": attachments,
+                "activity": activity,
+            }
+
+        return self._run(_do)
+
+    def create_demand(self, payload, user_cn):
+        num = normalize_demand_number((payload or {}).get("number"))
+        if not num:
+            return 400, {"error": "Demand number must match DMNDN followed by 7 digits (e.g. DMNDN0001234)."}
+        title = _clean_single_line((payload or {}).get("title"), MAX_TITLE_LEN)
+        stage = normalize_stage((payload or {}).get("stage") or "Intake")
+        if not stage:
+            return 400, {"error": "Unknown stage. Use one of: %s." % ", ".join(STAGES)}
+        priority = normalize_priority((payload or {}).get("priority") or "Medium")
+        if not priority:
+            return 400, {"error": "Unknown priority. Use Low, Medium, or High."}
+        ea_lead = _clean_single_line((payload or {}).get("ea_lead") or user_cn, 255)
+        next_step = _clean_single_line((payload or {}).get("next_step"), MAX_NEXT_STEP_LEN)
+        next_step_date = normalize_date((payload or {}).get("next_step_date"))
+        if (payload or {}).get("next_step_date") and not next_step_date:
+            return 400, {"error": "Next step date must be YYYY-MM-DD."}
+        tags = normalize_tags((payload or {}).get("tags"))
+        now = utc_now()
+        history = {stage: {"by": user_cn, "at": now}}
+        ea_step_val, ea_done_val, ea_hist_val = migrate_stage_to_ea_step(stage, history, fallback_by=user_cn, fallback_at=now)
+        if (payload or {}).get("ea_step") is not None:
+            explicit_ea = normalize_ea_step((payload or {}).get("ea_step"))
+            if explicit_ea is None:
+                return 400, {"error": "Unknown EA sub-step. Use one of: %s." % ", ".join(EA_STEPS)}
+            ea_step_val = explicit_ea
+            ea_done_val = 0
+            ea_hist_val = {explicit_ea: {"by": user_cn, "at": now}} if explicit_ea else {}
+
+        def _do(conn, cur, is_sq):
+            cur.execute(self._q("SELECT number FROM demands WHERE number = %s", is_sq), (num,))
+            if cur.fetchone():
+                return 409, {"error": "Demand %s already exists." % num}
+            cur.execute(
+                self._q(
+                    "INSERT INTO demands (number, title, stage, priority, ea_lead, next_step, next_step_date, "
+                    "tags_json, stage_history_json, ea_step, ea_step_done, ea_step_history_json, "
+                    "created_by, created_at, updated_by, updated_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    is_sq,
+                ),
+                (
+                    num, title, stage, priority, ea_lead, next_step, next_step_date,
+                    json.dumps(tags, ensure_ascii=False),
+                    json.dumps(history, ensure_ascii=False),
+                    ea_step_val, ea_done_val, json.dumps(ea_hist_val, ensure_ascii=False),
+                    user_cn, now, user_cn, now,
+                ),
+            )
+            self._log_activity(
+                cur, is_sq, num, user_cn, "created",
+                "%s added demand %s (stage %s)" % (user_cn, num, stage),
+                {"stage": stage, "ea_step": ea_step_val, "priority": priority, "ea_lead": ea_lead},
+                created_at=now,
+            )
+            conn.commit()
+            return 201, {"number": num, "stage": stage, "ea_step": ea_step_val, "created_at": now, "version": 1}
+
+        return self._run(_do)
+
+    def update_demand(self, number, payload, user_cn):
+        num = normalize_demand_number(number)
+        if not num:
+            return 400, {"error": "Invalid demand number."}
+        payload = payload if isinstance(payload, dict) else {}
+
+        def _do(conn, cur, is_sq):
+            row = self._lock_demand_row(
+                conn, cur, is_sq, num,
+                columns="title, stage, priority, ea_lead, next_step, next_step_date, tags_json, stage_history_json, updated_by, updated_at, version",
+            )
+            if not row:
+                return 404, {"error": "Demand %s not found." % num}
+            cur_updated_by = row[8] or ""
+            cur_updated_at = row[9] or ""
+            cur_version = int(row[10] or 1)
+            exp_ver = payload.get("expected_version")
+            if exp_ver is not None and str(exp_ver).strip() != "":
+                try:
+                    exp_ver_int = int(exp_ver)
+                except (TypeError, ValueError):
+                    return 400, {"error": "Invalid expected_version."}
+                if exp_ver_int != cur_version:
+                    return 409, {
+                        "error": "Demand %s was changed by %s; reload and try again." % (num, cur_updated_by or "another user"),
+                        "updated_by": cur_updated_by,
+                        "updated_at": cur_updated_at,
+                        "version": cur_version,
+                    }
+            exp_ts = payload.get("expected_updated_at")
+            if exp_ts is not None and str(exp_ts).strip() and str(exp_ts).strip() != cur_updated_at:
+                return 409, {
+                    "error": "Demand %s was changed by %s; reload and try again." % (num, cur_updated_by or "another user"),
+                    "updated_by": cur_updated_by,
+                    "updated_at": cur_updated_at,
+                    "version": cur_version,
+                }
+            old = {
+                "title": row[0] or "",
+                "stage": row[1] or "Intake",
+                "priority": row[2] or "Medium",
+                "ea_lead": row[3] or "",
+                "next_step": row[4] or "",
+                "next_step_date": row[5] or "",
+                "tags": _parse_json(row[6], []),
+            }
+            history = _parse_json(row[7], {})
+            new = dict(old)
+
+            if "title" in payload:
+                new["title"] = _clean_single_line(payload.get("title"), MAX_TITLE_LEN)
+            if "stage" in payload:
+                st = normalize_stage(payload.get("stage"))
+                if not st:
+                    return 400, {"error": "Unknown stage. Use one of: %s." % ", ".join(STAGES)}
+                new["stage"] = st
+            if "priority" in payload:
+                pr = normalize_priority(payload.get("priority"))
+                if not pr:
+                    return 400, {"error": "Unknown priority. Use Low, Medium, or High."}
+                new["priority"] = pr
+            if "ea_lead" in payload:
+                new["ea_lead"] = _clean_single_line(payload.get("ea_lead"), 255)
+            if "next_step" in payload:
+                new["next_step"] = _clean_single_line(payload.get("next_step"), MAX_NEXT_STEP_LEN)
+            if "next_step_date" in payload:
+                raw_d = payload.get("next_step_date")
+                nd = normalize_date(raw_d)
+                if raw_d and not nd:
+                    return 400, {"error": "Next step date must be YYYY-MM-DD."}
+                new["next_step_date"] = nd
+            if "tags" in payload:
+                new["tags"] = normalize_tags(payload.get("tags"))
+
+            diffs = {}
+            for k in ("title", "stage", "priority", "ea_lead", "next_step", "next_step_date", "tags"):
+                if new[k] != old[k]:
+                    diffs[k] = {"old": old[k], "new": new[k]}
+            if not diffs:
+                return 200, {"number": num, "changed": 0}
+
+            now = utc_now()
+            col_map = {
+                "title": ("title", new["title"]),
+                "stage": ("stage", new["stage"]),
+                "priority": ("priority", new["priority"]),
+                "ea_lead": ("ea_lead", new["ea_lead"]),
+                "next_step": ("next_step", new["next_step"]),
+                "next_step_date": ("next_step_date", new["next_step_date"]),
+                "tags": ("tags_json", json.dumps(new["tags"], ensure_ascii=False)),
+            }
+            set_parts = []
+            set_params = []
+            for k in diffs:
+                col_name, col_val = col_map[k]
+                set_parts.append("%s=%%s" % col_name)
+                set_params.append(col_val)
+            if "stage" in diffs:
+                history[new["stage"]] = {"by": user_cn, "at": now}
+                set_parts.append("stage_history_json=%s")
+                set_params.append(json.dumps(history, ensure_ascii=False))
+            set_parts.extend(("updated_by=%s", "updated_at=%s", "version=version+1"))
+            set_params.extend((user_cn, now, num))
+            cur.execute(
+                self._q("UPDATE demands SET %s WHERE number=%%s" % ", ".join(set_parts), is_sq),
+                tuple(set_params),
+            )
+            if "stage" in diffs:
+                self._log_activity(
+                    cur, is_sq, num, user_cn, "stage",
+                    "%s moved stage: %s to %s" % (user_cn, old["stage"], new["stage"]),
+                    {"from": old["stage"], "to": new["stage"]},
+                    created_at=now,
+                )
+            other_fields = [k for k in diffs if k != "stage"]
+            if other_fields:
+                self._log_activity(
+                    cur, is_sq, num, user_cn, "edited",
+                    "%s updated %s" % (user_cn, ", ".join(other_fields)),
+                    {k: diffs[k] for k in other_fields},
+                    created_at=now,
+                )
+            conn.commit()
+            return 200, {"number": num, "changed": len(diffs), "stage": new["stage"], "updated_at": now, "version": cur_version + 1}
+
+        return self._run(_do)
+
+    def move_stage(self, number, stage, user_cn):
+        return self.update_demand(number, {"stage": stage}, user_cn)
+
+    def move_ea_step(self, number, ea_step, user_cn, allowed_sn_states=None):
+        num = normalize_demand_number(number)
+        if not num:
+            return 400, {"error": "Invalid demand number."}
+        step = normalize_ea_step(ea_step)
+        if not step:
+            return 400, {"error": "Unknown EA sub-step. Use one of: %s." % ", ".join(EA_STEPS)}
+        allowed_list = (
+            normalize_sn_ea_states(allowed_sn_states)
+            if allowed_sn_states is not None
+            else list(DEFAULT_SN_EA_STATES)
+        )
+        allowed_low = {s.lower() for s in allowed_list}
+
+        def _do(conn, cur, is_sq):
+            row = self._lock_demand_row(
+                conn, cur, is_sq, num,
+                columns="ea_step, ea_step_done, ea_step_history_json, version",
+            )
+            if not row:
+                return 404, {"error": "Demand %s not found." % num}
+            cur.execute(
+                self._q(
+                    "SELECT state FROM demand_sn_snapshots WHERE demand_number = %s"
+                    + ("" if is_sq else " FOR UPDATE"),
+                    is_sq,
+                ),
+                (num,),
+            )
+            sn_row = cur.fetchone()
+            cur_sn_state = str((sn_row[0] if sn_row else "") or "").strip()
+            if not cur_sn_state or cur_sn_state.lower() not in allowed_low:
+                return 409, {
+                    "error": "ServiceNow moved this demand to %s - reload" % (cur_sn_state or "Pending sync"),
+                    "sn_state": cur_sn_state,
+                }
+            old_step = row[0] if row[0] in EA_STEPS else ""
+            old_done = bool(row[1])
+            ea_hist = _parse_json(row[2], {})
+            cur_version = int(row[3] or 1)
+            if old_step == step and not old_done:
+                return 200, {"number": num, "changed": 0, "ea_step": step, "version": cur_version}
+            now = utc_now()
+            ea_hist[step] = {"by": user_cn, "at": now}
+            cur.execute(
+                self._q(
+                    "UPDATE demands SET ea_step=%s, ea_step_done=0, ea_step_history_json=%s, "
+                    "updated_by=%s, updated_at=%s, version=version+1 WHERE number=%s",
+                    is_sq,
+                ),
+                (step, json.dumps(ea_hist, ensure_ascii=False), user_cn, now, num),
+            )
+            self._log_activity(
+                cur, is_sq, num, user_cn, "ea_step",
+                "%s moved EA sub-step: %s to %s" % (user_cn, old_step or "none", step),
+                {"from": old_step, "to": step},
+                created_at=now,
+            )
+            conn.commit()
+            return 200, {
+                "number": num,
+                "changed": 1,
+                "ea_step": step,
+                "ea_step_index": EA_STEPS.index(step),
+                "updated_at": now,
+                "version": cur_version + 1,
+            }
+
+        return self._run(_do)
+
+    def upload_tap(self, raw_bytes, filename, user_cn, demand_number="", note=""):
+        fname = safe_filename(filename, fallback="tap.docx")
+        if not fname.lower().endswith(".docx"):
+            return 400, {"error": "TAP upload must be a .docx file."}
+
+        parsed_num = parse_demand_number_from_filename(fname)
+        explicit_num = normalize_demand_number(demand_number) if demand_number else ""
+        if demand_number and not explicit_num:
+            return 400, {"error": "Demand number must match DMNDN followed by 7 digits (e.g. DMNDN0001234)."}
+        if explicit_num and parsed_num and explicit_num != parsed_num:
+            return 400, {
+                "error": "Filename starts with %s, which does not match demand %s." % (parsed_num, explicit_num)
+            }
+        num = explicit_num or parsed_num
+        if not num:
+            return 400, {
+                "error": "Could not find a DMNDN0000000 demand number at the start of '%s'. Enter the demand number to continue." % fname,
+                "needs_number": True,
+            }
+
+        try:
+            extracted = extract_docx(raw_bytes)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        clean_note = _clean_single_line(note, MAX_NOTE_LEN)
+        now = utc_now()
+
+        # Derive fallback title from filename stem (without number) or extracted heading
+        stem = os.path.splitext(fname)[0]
+        stem = re.sub(r"^DMNDN[0-9]{7}[_\s.-]*", "", stem, flags=re.IGNORECASE | re.ASCII)
+        stem = re.sub(r"[_-]+", " ", stem).strip()
+        fallback_title = stem[:MAX_TITLE_LEN] or (extracted["sections"][0]["heading"] if extracted["sections"] else "") or num
+
+        def _do(conn, cur, is_sq):
+            existing = self._lock_demand_row(conn, cur, is_sq, num, columns="number, title")
+            created = False
+            if not existing:
+                created = True
+                history = {"Intake": {"by": user_cn, "at": now}}
+                cur.execute(
+                    self._q(
+                        "INSERT INTO demands (number, title, stage, priority, ea_lead, next_step, next_step_date, "
+                        "tags_json, stage_history_json, ea_step, ea_step_done, ea_step_history_json, "
+                        "created_by, created_at, updated_by, updated_at) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, '', 0, '{}', %s, %s, %s, %s)",
+                        is_sq,
+                    ),
+                    (
+                        num, fallback_title, "Intake", "Medium", user_cn, "Review uploaded TAP", "",
+                        "[]", json.dumps(history, ensure_ascii=False),
+                        user_cn, now, user_cn, now,
+                    ),
+                )
+                self._log_activity(
+                    cur, is_sq, num, user_cn, "created",
+                    "%s created demand %s from TAP upload %s" % (user_cn, num, fname),
+                    {"file_name": fname},
+                    created_at=now,
+                )
+                self._lock_demand_row(conn, cur, is_sq, num, columns="number")
+
+            cur.execute(
+                self._q("SELECT COALESCE(MAX(rev), 0) FROM demand_tap_revisions WHERE demand_number = %s", is_sq),
+                (num,),
+            )
+            next_rev = int((cur.fetchone() or (0,))[0] or 0) + 1
+            rev_note = clean_note or ("Initial TAP intake" if next_rev == 1 else "TAP revision %d" % next_rev)
+            cur.execute(
+                self._q(
+                    "INSERT INTO demand_tap_revisions "
+                    "(demand_number, rev, file_name, uploaded_by, uploaded_at, note, size_bytes, sha256, docx_bytes, extracted_json) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    is_sq,
+                ),
+                (
+                    num, next_rev, fname, user_cn, now, rev_note, len(raw_bytes), digest,
+                    raw_bytes, json.dumps(extracted, ensure_ascii=False),
+                ),
+            )
+            cur.execute(
+                self._q("UPDATE demands SET updated_by=%s, updated_at=%s, version=version+1 WHERE number=%s", is_sq),
+                (user_cn, now, num),
+            )
+            self._log_activity(
+                cur, is_sq, num, user_cn, "tap_upload",
+                "%s uploaded TAP v%d (%s)" % (user_cn, next_rev, fname),
+                {"rev": next_rev, "file_name": fname, "size_bytes": len(raw_bytes), "sha256": digest, "note": rev_note},
+                created_at=now,
+            )
+            conn.commit()
+            return 201, {
+                "number": num,
+                "created": created,
+                "rev": next_rev,
+                "file_name": fname,
+                "size_bytes": len(raw_bytes),
+                "sha256": digest,
+                "uploaded_at": now,
+                "stats": extracted.get("stats", {}),
+            }
+
+        for attempt in range(2):
+            try:
+                return self._run(_do)
+            except Exception as exc:
+                if self._is_tap_concurrency_err(exc):
+                    if attempt == 0:
+                        continue
+                    return 409, {"error": "Someone uploaded at the same time - try again"}
+                raise
+
+    def get_tap_revision_bytes(self, number, rev):
+        num = normalize_demand_number(number)
+        if not num:
+            return None
+        try:
+            rev_int = int(rev)
+        except (TypeError, ValueError):
+            return None
+
+        def _do(conn, cur, is_sq):
+            cur.execute(
+                self._q(
+                    "SELECT file_name, docx_bytes FROM demand_tap_revisions WHERE demand_number = %s AND rev = %s",
+                    is_sq,
+                ),
+                (num, rev_int),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            return safe_filename(row[0], fallback="%s_v%d.docx" % (num, rev_int)), bytes(row[1])
+
+        return self._run(_do)
+
+    def _validate_attachment(self, cur, is_sq, num, raw_bytes, filename):
+        fname = safe_filename(filename, fallback="attachment.bin")
+        ext = os.path.splitext(fname)[1].lower()
+        if ext not in ALLOWED_ATTACHMENT_EXTS:
+            return None, "File type '%s' is not allowed. Allowed types: %s." % (
+                ext or "(none)", ", ".join(ALLOWED_ATTACHMENT_EXTS)
+            )
+        if not raw_bytes:
+            return None, "Attachment is empty."
+        if len(raw_bytes) > MAX_ATTACHMENT_BYTES:
+            return None, "Attachment exceeds %d MB per-file limit." % (MAX_ATTACHMENT_BYTES // (1024 * 1024))
+        cur.execute(
+            self._q(
+                "SELECT COALESCE(SUM(CASE WHEN sha256 <> '' THEN size_bytes ELSE 0 END), 0) "
+                "FROM demand_attachments WHERE demand_number = %s",
+                is_sq,
+            ),
+            (num,),
+        )
+        used = int((cur.fetchone() or (0,))[0] or 0)
+        if used + len(raw_bytes) > MAX_DEMAND_ATTACHMENTS_BYTES:
+            return None, "Attachment would exceed the %d MB total limit for demand %s." % (
+                MAX_DEMAND_ATTACHMENTS_BYTES // (1024 * 1024), num
+            )
+        return fname, ""
+
+    def add_message(self, number, body_text, user_cn, parent_id=None, attachment=None, explicit_mentions=None):
+        num = normalize_demand_number(number)
+        if not num:
+            return 400, {"error": "Invalid demand number."}
+        body = _clean_text(body_text, MAX_MESSAGE_LEN)
+        if not body:
+            return 400, {"error": "Message body is required."}
+        pid = None
+        if parent_id not in (None, "", 0):
+            try:
+                pid = int(parent_id)
+            except (TypeError, ValueError):
+                return 400, {"error": "Invalid parent_id."}
+
+        att_raw = None
+        att_name = ""
+        att_ctype = "application/octet-stream"
+        att_label = "Other"
+        if attachment:
+            try:
+                att_raw, att_name = decode_base64_file(attachment, MAX_ATTACHMENT_BYTES, default_name="attachment.bin")
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
+            att_ctype = _clean_single_line(attachment.get("content_type") or "application/octet-stream", 128)
+            att_label = normalize_artifact_label(attachment.get("label"), default="Other")
+
+        now = utc_now()
+
+        def _do(conn, cur, is_sq):
+            if att_raw is not None:
+                found = self._lock_demand_row(conn, cur, is_sq, num, columns="number")
+            else:
+                cur.execute(self._q("SELECT number FROM demands WHERE number = %s", is_sq), (num,))
+                found = cur.fetchone()
+            if not found:
+                return 404, {"error": "Demand %s not found." % num}
+            if pid is not None:
+                cur.execute(
+                    self._q("SELECT id FROM demand_messages WHERE id = %s AND demand_number = %s", is_sq),
+                    (pid, num),
+                )
+                if not cur.fetchone():
+                    return 404, {"error": "Parent message not found."}
+            if att_raw is not None:
+                vname, verr = self._validate_attachment(cur, is_sq, num, att_raw, att_name)
+                if verr:
+                    return 400, {"error": verr}
+                att_name_clean = vname
+            else:
+                att_name_clean = ""
+
+            seen_users = self._seen_users_in_cur(cur, is_sq, extra_user=user_cn)
+            mentions, mention_hints = resolve_mentions(body, known_users=seen_users, explicit_mentions=explicit_mentions)
+
+            cur.execute(
+                self._q(
+                    "INSERT INTO demand_messages (demand_number, parent_id, author, created_at, body, edited_at, mentions_json) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    is_sq,
+                ),
+                (num, pid, user_cn, now, body, "", json.dumps(mentions, ensure_ascii=False)),
+            )
+            msg_id = int(cur.lastrowid)
+
+            att_info = None
+            if att_raw is not None:
+                digest = hashlib.sha256(att_raw).hexdigest()
+                cur.execute(
+                    self._q(
+                        "INSERT INTO demand_attachments "
+                        "(demand_number, message_id, file_name, content_type, size_bytes, sha256, file_bytes, uploaded_by, uploaded_at, label) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        is_sq,
+                    ),
+                    (num, msg_id, att_name_clean, att_ctype, len(att_raw), digest, att_raw, user_cn, now, att_label),
+                )
+                att_info = {
+                    "id": int(cur.lastrowid),
+                    "file_name": att_name_clean,
+                    "size_bytes": len(att_raw),
+                    "sha256": digest,
+                    "label": att_label,
+                }
+
+            # Mark author as having read up to this message
+            self._upsert_read_in_cur(cur, is_sq, num, user_cn, msg_id, now)
+            cur.execute(
+                self._q("UPDATE demands SET updated_by=%s, updated_at=%s WHERE number=%s", is_sq),
+                (user_cn, now, num),
+            )
+            act_summary = "%s posted a message" % user_cn
+            if att_info:
+                act_summary += " with attachment %s" % att_info["file_name"]
+            self._log_activity(
+                cur, is_sq, num, user_cn, "message", act_summary,
+                {"message_id": msg_id, "parent_id": pid, "mentions": mentions, "attachment": att_info["file_name"] if att_info else ""},
+                created_at=now,
+            )
+            conn.commit()
+            return 201, {
+                "id": msg_id,
+                "demand_number": num,
+                "parent_id": pid,
+                "author": user_cn,
+                "created_at": now,
+                "body": body,
+                "mentions": mentions,
+                "mention_hints": mention_hints,
+                "attachment": att_info,
+            }
+
+        return self._run(_do)
+
+    def edit_message(self, number, message_id, body_text, user_cn, explicit_mentions=None):
+        num = normalize_demand_number(number)
+        if not num:
+            return 400, {"error": "Invalid demand number."}
+        try:
+            mid = int(message_id)
+        except (TypeError, ValueError):
+            return 400, {"error": "Invalid message ID."}
+        body = _clean_text(body_text, MAX_MESSAGE_LEN)
+        if not body:
+            return 400, {"error": "Message body is required."}
+        now = utc_now()
+
+        def _do(conn, cur, is_sq):
+            cur.execute(
+                self._q("SELECT author, body, mentions_json FROM demand_messages WHERE id = %s AND demand_number = %s", is_sq),
+                (mid, num),
+            )
+            row = cur.fetchone()
+            if not row:
+                return 404, {"error": "Message not found."}
+            if not _same_user(row[0], user_cn):
+                return 403, {"error": "You can only edit your own messages."}
+            seen_users = self._seen_users_in_cur(cur, is_sq, extra_user=user_cn)
+            # re-gate: an edit keeps the people it already mentioned (by CN) when their mention is still in the text
+            kept = [m for m in _parse_json(row[2], []) if isinstance(m, str) and m.strip()]
+            explicit = list(explicit_mentions or []) + kept
+            mentions, mention_hints = resolve_mentions(body, known_users=seen_users, explicit_mentions=explicit)
+            cur.execute(
+                self._q(
+                    "UPDATE demand_messages SET body = %s, edited_at = %s, mentions_json = %s WHERE id = %s",
+                    is_sq,
+                ),
+                (body, now, json.dumps(mentions, ensure_ascii=False), mid),
+            )
+            cur.execute(
+                self._q("UPDATE demands SET updated_by=%s, updated_at=%s WHERE number=%s", is_sq),
+                (user_cn, now, num),
+            )
+            self._log_activity(
+                cur, is_sq, num, user_cn, "message_edit",
+                "%s edited message #%d" % (user_cn, mid),
+                {"message_id": mid},
+                created_at=now,
+            )
+            conn.commit()
+            return 200, {"id": mid, "body": body, "edited_at": now, "mentions": mentions, "mention_hints": mention_hints}
+
+        return self._run(_do)
+
+    def _upsert_read_in_cur(self, cur, is_sq, num, user_cn, msg_id, now):
+        if not user_cn:
+            return
+        cur.execute(
+            self._q(
+                "SELECT last_read_message_id FROM demand_user_reads WHERE demand_number = %s AND user_cn = %s",
+                is_sq,
+            ),
+            (num, user_cn),
+        )
+        row = cur.fetchone()
+        if row:
+            new_id = max(int(row[0] or 0), int(msg_id or 0))
+            cur.execute(
+                self._q(
+                    "UPDATE demand_user_reads SET last_read_at = %s, last_read_message_id = %s "
+                    "WHERE demand_number = %s AND user_cn = %s",
+                    is_sq,
+                ),
+                (now, new_id, num, user_cn),
+            )
+        else:
+            cur.execute(
+                self._q(
+                    "INSERT INTO demand_user_reads (demand_number, user_cn, last_read_at, last_read_message_id) "
+                    "VALUES (%s, %s, %s, %s)",
+                    is_sq,
+                ),
+                (num, user_cn, now, int(msg_id or 0)),
+            )
+
+    def mark_read(self, number, user_cn, up_to_message_id=None):
+        num = normalize_demand_number(number)
+        if not num:
+            return 400, {"error": "Invalid demand number."}
+        now = utc_now()
+
+        def _do(conn, cur, is_sq):
+            cur.execute(self._q("SELECT number FROM demands WHERE number = %s", is_sq), (num,))
+            if not cur.fetchone():
+                return 404, {"error": "Demand %s not found." % num}
+            if up_to_message_id is None:
+                cur.execute(
+                    self._q("SELECT COALESCE(MAX(id), 0) FROM demand_messages WHERE demand_number = %s", is_sq),
+                    (num,),
+                )
+                mid = int((cur.fetchone() or (0,))[0] or 0)
+            else:
+                try:
+                    mid = int(up_to_message_id)
+                except (TypeError, ValueError):
+                    return 400, {"error": "Invalid message ID."}
+            self._upsert_read_in_cur(cur, is_sq, num, user_cn, mid, now)
+            conn.commit()
+            return 200, {"number": num, "last_read_message_id": mid, "last_read_at": now}
+
+        return self._run(_do)
+
+    def add_attachment(self, number, raw_bytes, filename, user_cn, content_type="application/octet-stream", label="Other"):
+        num = normalize_demand_number(number)
+        if not num:
+            return 400, {"error": "Invalid demand number."}
+        now = utc_now()
+        ctype = _clean_single_line(content_type or "application/octet-stream", 128)
+        clean_label = normalize_artifact_label(label, default="")
+        if not clean_label:
+            return 400, {"error": "Unknown artifact label. Use one of: %s." % ", ".join(ARTIFACT_LABELS)}
+
+        def _do(conn, cur, is_sq):
+            if not self._lock_demand_row(conn, cur, is_sq, num, columns="number"):
+                return 404, {"error": "Demand %s not found." % num}
+            vname, verr = self._validate_attachment(cur, is_sq, num, raw_bytes, filename)
+            if verr:
+                return 400, {"error": verr}
+            digest = hashlib.sha256(raw_bytes).hexdigest()
+            cur.execute(
+                self._q(
+                    "INSERT INTO demand_attachments "
+                    "(demand_number, message_id, file_name, content_type, size_bytes, sha256, file_bytes, uploaded_by, uploaded_at, label) "
+                    "VALUES (%s, NULL, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    is_sq,
+                ),
+                (num, vname, ctype, len(raw_bytes), digest, raw_bytes, user_cn, now, clean_label),
+            )
+            att_id = int(cur.lastrowid)
+            cur.execute(
+                self._q("UPDATE demands SET updated_by=%s, updated_at=%s WHERE number=%s", is_sq),
+                (user_cn, now, num),
+            )
+            self._log_activity(
+                cur, is_sq, num, user_cn, "attachment",
+                "%s uploaded artifact %s (%s)" % (user_cn, vname, clean_label),
+                {"attachment_id": att_id, "file_name": vname, "label": clean_label, "size_bytes": len(raw_bytes), "sha256": digest},
+                created_at=now,
+            )
+            conn.commit()
+            return 201, {
+                "id": att_id,
+                "file_name": vname,
+                "label": clean_label,
+                "size_bytes": len(raw_bytes),
+                "sha256": digest,
+                "uploaded_at": now,
+            }
+
+        return self._run(_do)
+
+    def update_attachment_label(self, number, att_id, label, user_cn):
+        num = normalize_demand_number(number)
+        if not num:
+            return 400, {"error": "Invalid demand number."}
+        try:
+            aid = int(att_id)
+        except (TypeError, ValueError):
+            return 400, {"error": "Invalid attachment ID."}
+        new_label = normalize_artifact_label(label, default="")
+        if not new_label:
+            return 400, {"error": "Unknown artifact label. Use one of: %s." % ", ".join(ARTIFACT_LABELS)}
+        now = utc_now()
+
+        def _do(conn, cur, is_sq):
+            cur.execute(
+                self._q(
+                    "SELECT file_name, label FROM demand_attachments WHERE id = %s AND demand_number = %s",
+                    is_sq,
+                ),
+                (aid, num),
+            )
+            row = cur.fetchone()
+            if not row:
+                return 404, {"error": "Attachment not found."}
+            fname = row[0] or ""
+            old_label = normalize_artifact_label(row[1], default="Other")
+            if old_label == new_label:
+                return 200, {"id": aid, "file_name": fname, "label": new_label, "changed": 0}
+            cur.execute(
+                self._q("UPDATE demand_attachments SET label = %s WHERE id = %s AND demand_number = %s", is_sq),
+                (new_label, aid, num),
+            )
+            cur.execute(
+                self._q("UPDATE demands SET updated_by=%s, updated_at=%s WHERE number=%s", is_sq),
+                (user_cn, now, num),
+            )
+            self._log_activity(
+                cur, is_sq, num, user_cn, "attachment_label",
+                "%s changed label on %s (%s -> %s)" % (user_cn, fname, old_label, new_label),
+                {"attachment_id": aid, "file_name": fname, "from": old_label, "to": new_label},
+                created_at=now,
+            )
+            conn.commit()
+            return 200, {"id": aid, "file_name": fname, "label": new_label, "changed": 1}
+
+        return self._run(_do)
+
+    def get_attachment_bytes(self, number, att_id):
+        num = normalize_demand_number(number)
+        if not num:
+            return None
+        try:
+            aid = int(att_id)
+        except (TypeError, ValueError):
+            return None
+
+        def _do(conn, cur, is_sq):
+            cur.execute(
+                self._q(
+                    "SELECT file_name, content_type, file_bytes FROM demand_attachments "
+                    "WHERE id = %s AND demand_number = %s",
+                    is_sq,
+                ),
+                (aid, num),
+            )
+            row = cur.fetchone()
+            if not row or not row[2]:
+                return None
+            return (
+                safe_filename(row[0], fallback="artifact.bin"),
+                row[1] or "application/octet-stream",
+                bytes(row[2]),
+            )
+
+        return self._run(_do)
+
+    def promote_attachment_to_tap(self, number, att_id, user_cn):
+        """Promote a downloaded ServiceNow .docx attachment into a new TAP revision via upload_tap."""
+        num = normalize_demand_number(number)
+        if not num:
+            return 400, {"error": "Invalid demand number."}
+        try:
+            aid = int(att_id)
+        except (TypeError, ValueError):
+            return 400, {"error": "Invalid attachment ID."}
+
+        def _fetch(conn, cur, is_sq):
+            cur.execute(
+                self._q(
+                    "SELECT file_name, file_bytes, source FROM demand_attachments "
+                    "WHERE id = %s AND demand_number = %s",
+                    is_sq,
+                ),
+                (aid, num),
+            )
+            return cur.fetchone()
+
+        row = self._run(_fetch)
+        if not row:
+            return 404, {"error": "Attachment not found."}
+        fname = safe_filename(row[0], fallback="attachment.docx")
+        raw_bytes = bytes(row[1]) if row[1] else b""
+        source = (row[2] or "portal").strip().lower()
+        if source != "servicenow":
+            return 400, {"error": "Only ServiceNow attachments can be promoted to TAP here."}
+        if not fname.lower().endswith(".docx"):
+            return 400, {"error": "Only .docx attachments can be used as a TAP."}
+        if not raw_bytes:
+            return 400, {"error": "Attachment bytes were not downloaded (metadata only)."}
+        return self.upload_tap(
+            raw_bytes,
+            fname,
+            user_cn,
+            demand_number=num,
+            note="from ServiceNow attachment %s" % fname,
+        )
+
+    def add_decision(self, number, body_text, user_cn, source_message_id=None):
+        num = normalize_demand_number(number)
+        if not num:
+            return 400, {"error": "Invalid demand number."}
+        src_id = None
+        if source_message_id not in (None, "", 0):
+            try:
+                src_id = int(source_message_id)
+            except (TypeError, ValueError):
+                return 400, {"error": "Invalid source_message_id."}
+        body = _clean_text(body_text, MAX_DECISION_LEN)
+        now = utc_now()
+
+        def _do(conn, cur, is_sq):
+            cur.execute(self._q("SELECT number FROM demands WHERE number = %s", is_sq), (num,))
+            if not cur.fetchone():
+                return 404, {"error": "Demand %s not found." % num}
+            dec_body = body
+            if src_id is not None:
+                cur.execute(
+                    self._q("SELECT body FROM demand_messages WHERE id = %s AND demand_number = %s", is_sq),
+                    (src_id, num),
+                )
+                mrow = cur.fetchone()
+                if not mrow:
+                    return 404, {"error": "Source message not found."}
+                if not dec_body:
+                    dec_body = _clean_text(mrow[0], MAX_DECISION_LEN)
+                cur.execute(
+                    self._q(
+                        "SELECT id FROM demand_decisions WHERE demand_number = %s AND source_message_id = %s",
+                        is_sq,
+                    ),
+                    (num, src_id),
+                )
+                if cur.fetchone():
+                    return 409, {"error": "A decision is already recorded for this message."}
+            if not dec_body:
+                return 400, {"error": "Decision text is required."}
+            cur.execute(
+                self._q(
+                    "INSERT INTO demand_decisions (demand_number, body, decided_by, decided_at, source_message_id) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    is_sq,
+                ),
+                (num, dec_body, user_cn, now, src_id),
+            )
+            dec_id = int(cur.lastrowid)
+            cur.execute(
+                self._q("UPDATE demands SET updated_by=%s, updated_at=%s WHERE number=%s", is_sq),
+                (user_cn, now, num),
+            )
+            self._log_activity(
+                cur, is_sq, num, user_cn, "decision",
+                "%s recorded a decision" % user_cn + (" from message #%d" % src_id if src_id else ""),
+                {"decision_id": dec_id, "source_message_id": src_id},
+                created_at=now,
+            )
+            conn.commit()
+            return 201, {
+                "id": dec_id,
+                "body": dec_body,
+                "decided_by": user_cn,
+                "decided_at": now,
+                "source_message_id": src_id,
+            }
+
+        return self._run(_do)
+
+    def list_known_numbers(self):
+        def _do(conn, cur, is_sq):
+            cur.execute("SELECT number FROM demands ORDER BY number ASC")
+            return [r[0] for r in (cur.fetchall() or ())]
+        return self._run(_do)
+
+    def apply_sn_snapshots(self, records, sn_url="", interval_minutes=15, read_at=None):
+        """Write ServiceNow dmn_demand read-only snapshots, log diffs to demand_activity, update sync meta."""
+        now = read_at or utc_now()
+        try:
+            dt = datetime.datetime.strptime(now[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            dt = datetime.datetime.now(datetime.timezone.utc)
+            now = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        next_at = (dt + datetime.timedelta(minutes=max(1, int(interval_minutes or 15)))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        clean_url = str(sn_url or self._default_sn_url).strip().rstrip("/")
+
+        def _do(conn, cur, is_sq):
+            updated = 0
+            changed_demands = 0
+            for rec in (records or ()):
+                num = normalize_demand_number(rec.get("number"))
+                if not num:
+                    continue
+                cur.execute(self._q("SELECT number FROM demands WHERE number = %s", is_sq), (num,))
+                if not cur.fetchone():
+                    continue
+                cur.execute(
+                    self._q(
+                        "SELECT short_description, state, requested_by, portfolio, business_unit, "
+                        "opened_at, due_date, assignment_group, sys_id, sys_updated_on, "
+                        "last_diff_summary, last_diff_at, extra_fields_json, description "
+                        "FROM demand_sn_snapshots WHERE demand_number = %s",
+                        is_sq,
+                    ),
+                    (num,),
+                )
+                prev = cur.fetchone()
+                new_vals = {
+                    "short_description": _clean_single_line(rec.get("short_description"), 500),
+                    "description": _clean_text(rec.get("description"), MAX_DESCRIPTION_LEN),
+                    "state": _clean_single_line(rec.get("state"), 128),
+                    "requested_by": _clean_single_line(rec.get("requested_by"), 255),
+                    "portfolio": _clean_single_line(rec.get("portfolio"), 255),
+                    "business_unit": _clean_single_line(rec.get("business_unit"), 255),
+                    "opened_at": _clean_single_line(rec.get("opened_at"), 64),
+                    "due_date": _clean_single_line(rec.get("due_date"), 64),
+                    "assignment_group": _clean_single_line(rec.get("assignment_group"), 255),
+                    "sys_id": _clean_single_line(rec.get("sys_id"), 64),
+                    "sys_updated_on": _clean_single_line(rec.get("sys_updated_on"), 64),
+                }
+                raw_ef = rec.get("extra_fields") if isinstance(rec.get("extra_fields"), list) else []
+                clean_ef = [
+                    {
+                        "field": _clean_single_line(ef.get("field"), 80),
+                        "label": _clean_single_line(ef.get("label") or ef.get("field"), 120),
+                        "value": _clean_single_line(ef.get("value"), 500),
+                    }
+                    for ef in raw_ef
+                    if isinstance(ef, dict) and ef.get("field")
+                ]
+                extra_json = json.dumps(clean_ef, ensure_ascii=False)
+                diff_summary = prev[10] if prev else ""
+                diff_at = prev[11] if prev else ""
+                diffs = {}
+                if prev is not None:
+                    prev_map = {
+                        "short_description": prev[0] or "",
+                        "description": prev[13] or "",
+                        "state": prev[1] or "",
+                        "requested_by": prev[2] or "",
+                        "portfolio": prev[3] or "",
+                        "business_unit": prev[4] or "",
+                        "opened_at": prev[5] or "",
+                        "due_date": prev[6] or "",
+                        "assignment_group": prev[7] or "",
+                    }
+                    parts = []
+                    for field_key, label in SN_DIFF_LABELS:
+                        old_fv = prev_map.get(field_key, "")
+                        new_fv = new_vals[field_key]
+                        if old_fv != new_fv:
+                            if field_key == "description":
+                                diffs[field_key] = {"old": old_fv[:1000], "new": new_fv[:1000]}
+                                old_s = _clean_single_line(old_fv, 200)
+                                new_s = _clean_single_line(new_fv, 200)
+                                parts.append("%s: %s to %s" % (label, old_s or "(empty)", new_s or "(empty)"))
+                            else:
+                                diffs[field_key] = {"old": old_fv, "new": new_fv}
+                                parts.append("%s: %s to %s" % (
+                                    label, old_fv or "(empty)", new_fv or "(empty)"
+                                ))
+                    prev_extra_map = {
+                        str(x.get("field") or ""): str(x.get("value") or "")
+                        for x in _parse_json(prev[12], [])
+                        if isinstance(x, dict) and x.get("field")
+                    }
+                    for ef in clean_ef:
+                        fk = ef["field"]
+                        old_v = prev_extra_map.get(fk, "")
+                        if old_v != ef["value"]:
+                            diffs[fk] = {"old": old_v, "new": ef["value"]}
+                            parts.append("%s: %s to %s" % (ef["label"], old_v or "(empty)", ef["value"] or "(empty)"))
+                    if parts:
+                        diff_summary = ("ServiceNow changed " + "; ".join(parts))[:1000]
+                        diff_at = now
+                        changed_demands += 1
+                        self._log_activity(
+                            cur, is_sq, num, "servicenow-sync", "sn_sync",
+                            diff_summary, diffs, created_at=now,
+                        )
+                else:
+                    self._log_activity(
+                        cur, is_sq, num, "servicenow-sync", "sn_sync",
+                        "ServiceNow initial read (state: %s)" % (new_vals["state"] or "unknown"),
+                        {"state": new_vals["state"], "sys_id": new_vals["sys_id"]},
+                        created_at=now,
+                    )
+
+                if prev is not None:
+                    cur.execute(
+                        self._q(
+                            "UPDATE demand_sn_snapshots SET short_description=%s, description=%s, state=%s, requested_by=%s, "
+                            "portfolio=%s, business_unit=%s, opened_at=%s, due_date=%s, assignment_group=%s, "
+                            "sys_id=%s, sys_updated_on=%s, read_at=%s, sn_url=%s, last_diff_summary=%s, last_diff_at=%s, "
+                            "extra_fields_json=%s "
+                            "WHERE demand_number=%s",
+                            is_sq,
+                        ),
+                        (
+                            new_vals["short_description"], new_vals["description"], new_vals["state"], new_vals["requested_by"],
+                            new_vals["portfolio"], new_vals["business_unit"], new_vals["opened_at"],
+                            new_vals["due_date"], new_vals["assignment_group"], new_vals["sys_id"],
+                            new_vals["sys_updated_on"], now, clean_url, diff_summary, diff_at, extra_json, num,
+                        ),
+                    )
+                else:
+                    cur.execute(
+                        self._q(
+                            "INSERT INTO demand_sn_snapshots "
+                            "(demand_number, short_description, description, state, requested_by, portfolio, business_unit, "
+                            "opened_at, due_date, assignment_group, sys_id, sys_updated_on, read_at, sn_url, "
+                            "last_diff_summary, last_diff_at, extra_fields_json) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                            is_sq,
+                        ),
+                        (
+                            num, new_vals["short_description"], new_vals["description"], new_vals["state"], new_vals["requested_by"],
+                            new_vals["portfolio"], new_vals["business_unit"], new_vals["opened_at"],
+                            new_vals["due_date"], new_vals["assignment_group"], new_vals["sys_id"],
+                            new_vals["sys_updated_on"], now, clean_url, diff_summary, diff_at, extra_json,
+                        ),
+                    )
+                updated += 1
+
+            cur.execute("SELECT id FROM demand_sync_meta WHERE id = 1")
+            if cur.fetchone():
+                cur.execute(
+                    self._q(
+                        "UPDATE demand_sync_meta SET last_read_at=%s, next_read_at=%s, sn_url=%s, "
+                        "interval_minutes=%s, last_count=%s, last_error='' WHERE id = 1",
+                        is_sq,
+                    ),
+                    (now, next_at, clean_url, max(1, int(interval_minutes or 15)), updated),
+                )
+            else:
+                cur.execute(
+                    self._q(
+                        "INSERT INTO demand_sync_meta "
+                        "(id, last_read_at, next_read_at, sn_url, interval_minutes, last_count, last_error) "
+                        "VALUES (1, %s, %s, %s, %s, %s, '')",
+                        is_sq,
+                    ),
+                    (now, next_at, clean_url, max(1, int(interval_minutes or 15)), updated),
+                )
+            conn.commit()
+            return {"synced": updated, "changed": changed_demands, "read_at": now, "next_read_at": next_at}
+
+        return self._run(_do)

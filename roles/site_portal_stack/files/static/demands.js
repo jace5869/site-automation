@@ -1,0 +1,1866 @@
+/* 1.167.0: Demands tracker (/portal/demands) - Register, Board, Detail sheet.
+   Self-contained client matching the approved mock3 layout inside the portal shell.
+   No inline scripts or inline styles (CSP safe). All user/docx/rich-text escaped first. */
+(function () {
+  "use strict";
+
+  var app = document.getElementById("demands-app");
+  if (!app) return;
+  var dialog = document.getElementById("dm-dialog");
+  var noticeEl = document.getElementById("dm-notice");
+  var BASE = app.getAttribute("data-base") || "/portal/";
+  var ME = app.getAttribute("data-user") || "";
+  var PAGE_TITLE = app.getAttribute("data-title") || "Demands";
+  var TOKEN = (document.querySelector('meta[name="portal-token"]') || {}).content || "";
+
+  var ICONS = {
+    chev: "m9 5 7 7-7 7",
+    table: "M3 4h18v16H3z M3 9h18 M3 14h18 M9 9v11",
+    board: "M3 4h18v16H3z M9 4v16 M15 4v16",
+    chat: "M3 4h18v12H9l-5 5v-5H3z",
+    upload: "M12 16V3m-5 5 5-5 5 5 M4 15v5h16v-5",
+    plus: "M12 4v16M4 12h16",
+    share: "M10 14 20 4 M13 4h7v7 M9 6H4v14h14v-5",
+    grip: "M8 5h1m5 0h1M8 10h1m5 0h1M8 15h1m5 0h1M8 20h1m5 0h1",
+    clip: "m8 13 7-7a3 3 0 0 1 4 4L9 20a5 5 0 0 1-7-7l10-10",
+    doc: "M5 2h10l4 4v16H5z M14 2v5h5 M8 12h8 M8 16h6",
+    ext: "M14 3h7v7 M10 14 21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"
+  };
+
+  var VIEWS = ["All", "Mine", "Needs first look", "Stale over 14 days"];
+  var DEFAULT_LABELS = ["TAP", "Quote", "Diagram", "Email", "Other"];
+  var FORMATS = [
+    ["bold", "Bold", "B", "Ctrl+B", "dm-fmt-bold"],
+    ["italic", "Italic", "I", "Ctrl+I", "dm-fmt-italic"],
+    ["underline", "Underline", "U", "Ctrl+U", "dm-fmt-underline"],
+    ["insertUnorderedList", "Bulleted list", "• ≡", "Ctrl+Shift+7", "dm-fmt-ul"],
+    ["insertOrderedList", "Numbered list", "1. ≡", "Ctrl+Shift+8", "dm-fmt-ol"],
+    ["link", "Link", "↗", "Ctrl+K", "dm-fmt-link"],
+    ["code", "Code", "‹›", "Ctrl+Alt+C", "dm-fmt-code"],
+    ["quote", "Quote", "“", "Ctrl+Alt+Q", "dm-fmt-quote"]
+  ];
+
+  var CARD_CN_RE = /^([A-Za-z][A-Za-z'-]*)\.([A-Za-z][A-Za-z'-]*)(?:\.[A-Za-z][A-Za-z'-]*)?\.([0-9]{6,20})$/;
+  var CARD_CN_INLINE_RE = /\b([A-Za-z][A-Za-z'-]*)\.([A-Za-z][A-Za-z'-]*)(?:\.[A-Za-z][A-Za-z'-]*)?\.([0-9]{6,20})\b/g;
+
+  var state = {
+    view: "register",
+    demandId: "",
+    filter: "All",
+    sort: "number",
+    dir: 1,
+    expanded: "",
+    tab: "Artifacts",
+    labelFilter: "All labels",
+    allMessages: false,
+    fullDescription: false,
+    tapOpen: false,
+    replyTo: null,
+    editingId: null,
+    dragged: "",
+    stageView: "servicenow_with_ea_steps",
+    snStates: ["Draft", "Submitted", "Screening", "Qualified", "Approved", "Completed"],
+    snEaStates: ["Screening", "Qualified"],
+    eaSteps: ["First look", "TAP drafting", "TAP review", "Presented"],
+    stages: ["Intake", "First look", "TAP drafting", "TAP review", "Presented", "Funded", "Closed"],
+    priorities: ["Low", "Medium", "High"],
+    artifactLabels: DEFAULT_LABELS.slice(),
+    allowedAttachments: [],
+    canWrite: false,
+    pageTitle: PAGE_TITLE,
+    seenUsers: [],
+    sync: { last_read_at: "", next_read_at: "", sn_url: "", interval_minutes: 15 },
+    demands: [],
+    total: 0,
+    hasMore: false,
+    nextAfter: "",
+    loadingMore: false,
+    pageSize: 200,
+    detail: null,
+    error: "",
+    loading: true
+  };
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function titleWord(w) {
+    return w.split("'").map(function (seg) {
+      return seg.split("-").map(function (sub) {
+        return sub ? sub.charAt(0).toUpperCase() + sub.slice(1).toLowerCase() : sub;
+      }).join("-");
+    }).join("'");
+  }
+
+  function displayName(cn) {
+    var s = String(cn == null ? "" : cn).trim();
+    if (!s) return "";
+    var m = s.match(CARD_CN_RE);
+    if (!m) return s;
+    return titleWord(m[2]) + " " + titleWord(m[1]);
+  }
+
+  function displayText(text) {
+    var s = String(text == null ? "" : text);
+    return s.replace(CARD_CN_INLINE_RE, function (full, last, first) {
+      return titleWord(first) + " " + titleWord(last);
+    });
+  }
+
+  function ic(k) {
+    return '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + (ICONS[k] || "") + '"/></svg>';
+  }
+
+  function btn(label, act, icon, cls) {
+    return '<button type="button" class="' + (cls || "") + '" data-act="' + esc(act) + '">' +
+      (icon ? ic(icon) : "") + esc(label) + "</button>";
+  }
+
+  function notify(msg) {
+    if (!noticeEl) return;
+    noticeEl.textContent = msg;
+    clearTimeout(notify._t);
+    notify._t = setTimeout(function () { noticeEl.textContent = ""; }, 2800);
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return "";
+    var m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return String(iso);
+    var d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+  }
+
+  function fmtDateTime(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+
+  function fmtHHMM(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+
+  function fmtBytes(n) {
+    var b = Number(n || 0);
+    if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
+    return Math.max(1, Math.ceil(b / 1024)) + " KB";
+  }
+
+  function todayYMD() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function extractYMD(val) {
+    var m = String(val || "").trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : "";
+  }
+
+  function isDueExtraLabel(label) {
+    return /(?:^|\s)due(?:\s+date)?$/i.test(String(label || "").trim());
+  }
+
+  function optionsHtml(items, selected) {
+    return items.map(function (v) {
+      return "<option" + (v === selected ? " selected" : "") + ">" + esc(v) + "</option>";
+    }).join("");
+  }
+
+  function syncLine() {
+    var parts = [];
+    if (state.sync && state.sync.last_read_at) {
+      var line = "From ServiceNow, read " + fmtHHMM(state.sync.last_read_at);
+      if (state.sync.next_read_at) line += " · next at " + fmtHHMM(state.sync.next_read_at);
+      parts.push(line);
+    } else {
+      parts.push("ServiceNow not synced yet.");
+    }
+    if (state.sync && state.sync.import_label) {
+      parts.push("Imported from ServiceNow: " + state.sync.import_label + ".");
+    }
+    return parts.join(" ");
+  }
+
+  function snReadNote(snReadAt) {
+    var ts = snReadAt || (state.sync && state.sync.last_read_at) || "";
+    return ts ? ("From ServiceNow, read " + fmtHHMM(ts)) : "ServiceNow not synced yet";
+  }
+
+  function snStateIndex(snState) {
+    var s = String(snState || "").trim().toLowerCase();
+    if (!s) return -1;
+    for (var i = 0; i < state.snStates.length; i++) {
+      if (String(state.snStates[i] || "").trim().toLowerCase() === s) return i;
+    }
+    return -1;
+  }
+
+  function isActiveEaSn(snState) {
+    var s = String(snState || "").trim().toLowerCase();
+    if (!s) return false;
+    for (var i = 0; i < state.snEaStates.length; i++) {
+      if (String(state.snEaStates[i] || "").trim().toLowerCase() === s) return true;
+    }
+    return false;
+  }
+
+  function snActiveRange() {
+    var start = -1, end = -1;
+    for (var i = 0; i < state.snStates.length; i++) {
+      if (isActiveEaSn(state.snStates[i])) {
+        if (start < 0) start = i;
+        end = i;
+      }
+    }
+    return [start, end];
+  }
+
+  function isCompletedRecord(r) {
+    if (state.stageView === "both") {
+      return r.stage_index === state.stages.length - 1;
+    }
+    var idx = snStateIndex(r.sn_state);
+    return idx >= 0 && idx === state.snStates.length - 1;
+  }
+
+  function snColsClass() {
+    var n = Math.max(4, Math.min(8, state.snStates.length || 6));
+    return "dm-sncols-" + n;
+  }
+
+  function pageUrl(view, id) {
+    var p = new URLSearchParams();
+    if (view && view !== "register") p.set("view", view);
+    if (state.filter && state.filter !== "All") p.set("filter", state.filter);
+    if (id) p.set("id", id);
+    var qs = p.toString();
+    return BASE + "demands" + (qs ? "?" + qs : "");
+  }
+
+  function readRouteFromLocation() {
+    var p = new URLSearchParams(location.search);
+    var id = (p.get("id") || "").trim().toUpperCase();
+    var v = (p.get("view") || (id ? "detail" : "register")).trim().toLowerCase();
+    if (v !== "register" && v !== "board" && v !== "detail") v = id ? "detail" : "register";
+    var f = p.get("filter") || "All";
+    if (VIEWS.indexOf(f) < 0) f = "All";
+    state.view = v;
+    state.demandId = id;
+    state.filter = f;
+  }
+
+  function navigate(view, id) {
+    state.view = view;
+    state.demandId = id || "";
+    state.replyTo = null;
+    state.editingId = null;
+    state.allMessages = false;
+    state.fullDescription = false;
+    state.labelFilter = "All labels";
+    var u = pageUrl(view, id);
+    try { history.pushState({ view: view, id: id || "" }, "", u); } catch (e) { /* ignore */ }
+    if (view === "detail" && id) {
+      loadDetail(id);
+    } else {
+      loadList();
+    }
+  }
+
+  function apiGet(path) {
+    return fetch(BASE + path.replace(/^\//, ""), {
+      credentials: "same-origin",
+      headers: { "Accept": "application/json" }
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (data) {
+        if (!r.ok) {
+          var err = new Error(data.error || ("HTTP " + r.status));
+          err.status = r.status;
+          err.data = data;
+          throw err;
+        }
+        return data;
+      });
+    });
+  }
+
+  function apiPost(path, payload) {
+    return fetch(BASE + path.replace(/^\//, ""), {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "X-Portal-Token": TOKEN
+      },
+      body: JSON.stringify(payload || {})
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (data) {
+        if (!r.ok) {
+          var err = new Error(data.error || ("HTTP " + r.status));
+          err.status = r.status;
+          err.data = data;
+          throw err;
+        }
+        return data;
+      });
+    });
+  }
+
+  function fileToBase64(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var res = String(reader.result || "");
+        var idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = function () { reject(new Error("Could not read file.")); };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function applyCommonMeta(doc) {
+    state.stages = doc.stages || state.stages;
+    state.eaSteps = doc.ea_steps || state.eaSteps;
+    if (doc.stage_view) state.stageView = doc.stage_view;
+    if (Array.isArray(doc.sn_states) && doc.sn_states.length) state.snStates = doc.sn_states;
+    if (Array.isArray(doc.sn_ea_states)) state.snEaStates = doc.sn_ea_states;
+    state.priorities = doc.priorities || state.priorities;
+    state.artifactLabels = doc.artifact_labels || state.artifactLabels;
+    state.allowedAttachments = doc.allowed_attachments || state.allowedAttachments;
+    state.canWrite = !!doc.can_write;
+    state.seenUsers = doc.seen_users || [];
+    state.sync = doc.sync || state.sync;
+    if (doc.page_title) state.pageTitle = doc.page_title;
+    if (doc.user) ME = doc.user;
+  }
+
+  function loadList(append) {
+    if (append) {
+      if (state.loadingMore || !state.hasMore || !state.nextAfter) return;
+      state.loadingMore = true;
+      render();
+    } else {
+      state.loading = true;
+      state.error = "";
+      state.nextAfter = "";
+    }
+    var url = "api/demands?limit=" + state.pageSize + (append && state.nextAfter ? "&after=" + encodeURIComponent(state.nextAfter) : "");
+    apiGet(url).then(function (doc) {
+      applyCommonMeta(doc);
+      var incoming = doc.demands || [];
+      if (append) {
+        var seen = {};
+        state.demands.forEach(function (x) { seen[x.number] = true; });
+        incoming.forEach(function (x) { if (!seen[x.number]) state.demands.push(x); });
+      } else {
+        state.demands = incoming;
+      }
+      state.total = (doc.total != null) ? Number(doc.total) : state.demands.length;
+      state.nextAfter = doc.next_after || "";
+      state.hasMore = !!doc.has_more && !!state.nextAfter;
+      state.loading = false;
+      state.loadingMore = false;
+      render();
+    }).catch(function (err) {
+      state.loading = false;
+      state.loadingMore = false;
+      state.error = err.message || "Could not load " + state.pageTitle + ".";
+      render();
+    });
+  }
+
+  function loadDetail(num, allRevs) {
+    state.loading = true;
+    state.error = "";
+    var url = "api/demands/" + encodeURIComponent(num) + (allRevs ? "?all_revisions=1" : "");
+    apiGet(url).then(function (doc) {
+      applyCommonMeta(doc);
+      state.detail = doc;
+      state.loading = false;
+      render();
+    }).catch(function (err) {
+      state.loading = false;
+      state.error = err.message || "Could not load demand.";
+      render();
+    });
+  }
+
+  /* ---- Safe rich-text rendering (escape EVERYTHING first, then apply ONLY allowed Markdown subset) ---- */
+  function highlightMentions(escapedHtml, isUnread, allowHighlight) {
+    if (!ME || !allowHighlight) return escapedHtml;
+    var targets = [];
+    var dn = displayName(ME);
+    if (dn) targets.push(esc("@" + dn));
+    if (ME && ME !== dn) targets.push(esc("@" + ME));
+    var out = escapedHtml;
+    targets.forEach(function (needle) {
+      if (needle && out.indexOf(needle) >= 0) {
+        out = out.split(needle).join(isUnread ? "<mark>" + needle + "</mark>" : "<strong>" + needle + "</strong>");
+      }
+    });
+    return out;
+  }
+
+  function renderInlineSafe(escapedLine, isUnread, allowHighlight) {
+    var codeSlots = [];
+    var s = escapedLine.replace(/`([^`\n]+)`/g, function (_m, inner) {
+      codeSlots.push("<code>" + inner + "</code>");
+      return "\u0000CODE" + (codeSlots.length - 1) + "\u0000";
+    });
+    // Links: strictly http://, https://, or mailto: only (never javascript:, data:, etc.)
+    s = s.replace(/\[([^\[\]\n]{1,200})\]\(([^()\s]{1,500})\)/g, function (full, lbl, href) {
+      var trimmed = href.trim();
+      if (/^(?:https?:\/\/|mailto:)/i.test(trimmed)) {
+        return '<a href="' + trimmed + '" target="_blank" rel="noopener noreferrer">' + lbl + "</a>";
+      }
+      return full;
+    });
+    s = s.replace(/\*\*([^\n*][^\n]*?)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/__([^\n_][^\n]*?)__/g, "<u>$1</u>");
+    s = s.replace(/(^|[^*])\*([^\n*]+?)\*(?!\*)/g, "$1<em>$2</em>");
+    s = highlightMentions(s, isUnread, allowHighlight);
+    for (var idx = 0; idx < codeSlots.length; idx++) {
+      s = s.split("\u0000CODE" + idx + "\u0000").join(codeSlots[idx]);
+    }
+    return s;
+  }
+
+  function renderSafeMarkup(rawText, isUnread, allowHighlight) {
+    var hl = allowHighlight !== false;
+    var text = String(rawText == null ? "" : rawText).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    if (!text.trim()) return "";
+    var lines = text.split("\n");
+    var out = [];
+    var i = 0;
+    var n = lines.length;
+    while (i < n) {
+      var line = lines[i];
+      if (/^\s*```/.test(line)) {
+        var codeLines = [];
+        i++;
+        while (i < n && !/^\s*```/.test(lines[i])) {
+          codeLines.push(esc(lines[i]));
+          i++;
+        }
+        if (i < n) i++;
+        out.push("<pre><code>" + codeLines.join("\n") + "</code></pre>");
+        continue;
+      }
+      if (/^>\s?/.test(line)) {
+        var qLines = [];
+        while (i < n && /^>\s?/.test(lines[i])) {
+          qLines.push(renderInlineSafe(esc(lines[i].replace(/^>\s?/, "")), isUnread, hl));
+          i++;
+        }
+        out.push("<blockquote>" + qLines.join("<br>") + "</blockquote>");
+        continue;
+      }
+      if (/^[-*]\s+/.test(line)) {
+        var ulItems = [];
+        while (i < n && /^[-*]\s+/.test(lines[i])) {
+          ulItems.push("<li>" + renderInlineSafe(esc(lines[i].replace(/^[-*]\s+/, "")), isUnread, hl) + "</li>");
+          i++;
+        }
+        out.push("<ul>" + ulItems.join("") + "</ul>");
+        continue;
+      }
+      if (/^[0-9]+\.\s+/.test(line)) {
+        var olItems = [];
+        while (i < n && /^[0-9]+\.\s+/.test(lines[i])) {
+          olItems.push("<li>" + renderInlineSafe(esc(lines[i].replace(/^[0-9]+\.\s+/, "")), isUnread, hl) + "</li>");
+          i++;
+        }
+        out.push("<ol>" + olItems.join("") + "</ol>");
+        continue;
+      }
+      if (!line.trim()) {
+        i++;
+        continue;
+      }
+      var pLines = [];
+      while (
+        i < n &&
+        lines[i].trim() &&
+        !/^\s*```/.test(lines[i]) &&
+        !/^>\s?/.test(lines[i]) &&
+        !/^[-*]\s+/.test(lines[i]) &&
+        !/^[0-9]+\.\s+/.test(lines[i])
+      ) {
+        pLines.push(renderInlineSafe(esc(lines[i]), isUnread, hl));
+        i++;
+      }
+      out.push("<p>" + pLines.join("<br>") + "</p>");
+    }
+    return out.join("");
+  }
+
+  /* Serialize contenteditable DOM strictly into safe Markdown subset (never stores raw HTML) */
+  function serializeInline(node) {
+    if (node.nodeType === 3) return node.nodeValue || "";
+    if (node.nodeType !== 1) return "";
+    var tag = node.tagName.toLowerCase();
+    if (tag === "br") return "\n";
+    var inner = Array.prototype.map.call(node.childNodes, serializeInline).join("");
+    if (tag === "b" || tag === "strong") return inner.trim() ? "**" + inner + "**" : inner;
+    if (tag === "i" || tag === "em") return inner.trim() ? "*" + inner + "*" : inner;
+    if (tag === "u") return inner.trim() ? "__" + inner + "__" : inner;
+    if (tag === "code") return inner.trim() ? "`" + inner.replace(/`/g, "") + "`" : inner;
+    if (tag === "a") {
+      var href = String(node.getAttribute("href") || "").trim();
+      if (/^(?:https?:\/\/|mailto:)/i.test(href)) {
+        return "[" + (inner.trim() || href) + "](" + href + ")";
+      }
+      return inner;
+    }
+    return inner;
+  }
+
+  function serializeEditor(root) {
+    var blocks = [];
+    function walk(container) {
+      var inlineBuf = [];
+      function flushInline() {
+        var s = inlineBuf.join("").replace(/\u00a0/g, " ").trim();
+        if (s) blocks.push(s);
+        inlineBuf = [];
+      }
+      Array.prototype.forEach.call(container.childNodes, function (node) {
+        if (node.nodeType === 3) {
+          inlineBuf.push(node.nodeValue || "");
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        var tag = node.tagName.toLowerCase();
+        if (tag === "pre") {
+          flushInline();
+          var codeTxt = (node.textContent || "").replace(/\r\n/g, "\n").trim();
+          if (codeTxt) blocks.push("```\n" + codeTxt + "\n```");
+        } else if (tag === "blockquote") {
+          flushInline();
+          var qTxt = Array.prototype.map.call(node.childNodes, serializeInline).join("").replace(/\u00a0/g, " ").trim();
+          if (qTxt) {
+            blocks.push(qTxt.split("\n").map(function (l) { return "> " + l.trim(); }).join("\n"));
+          }
+        } else if (tag === "ul") {
+          flushInline();
+          var uLines = [];
+          Array.prototype.forEach.call(node.children, function (li) {
+            var t = serializeInline(li).replace(/\u00a0/g, " ").trim();
+            if (t) uLines.push("- " + t);
+          });
+          if (uLines.length) blocks.push(uLines.join("\n"));
+        } else if (tag === "ol") {
+          flushInline();
+          var oLines = [];
+          Array.prototype.forEach.call(node.children, function (li, idx) {
+            var t = serializeInline(li).replace(/\u00a0/g, " ").trim();
+            if (t) oLines.push((idx + 1) + ". " + t);
+          });
+          if (oLines.length) blocks.push(oLines.join("\n"));
+        } else if (tag === "div" || tag === "p") {
+          flushInline();
+          var pTxt = Array.prototype.map.call(node.childNodes, serializeInline).join("").replace(/\u00a0/g, " ").trim();
+          if (pTxt) blocks.push(pTxt);
+        } else {
+          inlineBuf.push(serializeInline(node));
+        }
+      });
+      flushInline();
+    }
+    walk(root);
+    return blocks.join("\n").trim();
+  }
+
+  function applyFormat(cmd) {
+    var editor = document.getElementById("dm-body");
+    if (!editor) return;
+    editor.focus();
+    if (cmd === "link") {
+      var sel = window.getSelection();
+      var range = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      var selectedText = sel ? sel.toString() : "";
+      openModal(
+        "Insert link",
+        '<label>Link address (http://, https://, or mailto:)<input type="url" name="href" required placeholder="https://..."></label>' +
+        '<label>Link text<input type="text" name="caption" value="' + esc(selectedText) + '"></label>',
+        "Insert link",
+        function (fd, showErr) {
+          var href = String(fd.get("href") || "").trim();
+          if (!/^(?:https?:\/\/|mailto:)/i.test(href)) {
+            showErr("Only http://, https://, and mailto: links are allowed.");
+            return;
+          }
+          var caption = String(fd.get("caption") || "").trim() || href;
+          dialog.close();
+          editor.focus();
+          if (range && sel) {
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          document.execCommand("insertHTML", false, '<a href="' + esc(href) + '">' + esc(caption) + "</a>");
+        }
+      );
+      return;
+    }
+    if (cmd === "code") {
+      var selC = window.getSelection();
+      if (selC && selC.toString() && selC.toString().indexOf("\n") < 0) {
+        document.execCommand("insertHTML", false, "<code>" + esc(selC.toString()) + "</code>");
+      } else {
+        document.execCommand("formatBlock", false, "pre");
+      }
+      return;
+    }
+    if (cmd === "quote") {
+      document.execCommand("formatBlock", false, "blockquote");
+      return;
+    }
+    document.execCommand(cmd, false, null);
+  }
+
+  function trackHtml(stageIdx) {
+    var html = '<span class="dm-track" aria-hidden="true">';
+    for (var i = 0; i < state.stages.length; i++) {
+      var cls = i < stageIdx ? "dm-done dm-past" : (i === stageIdx ? "dm-done dm-current" : "");
+      html += '<i class="' + cls + '"></i>';
+    }
+    return html + "</span>";
+  }
+
+  function trackSnHtml(snIdx) {
+    var html = '<span class="dm-track-sn" aria-hidden="true">';
+    for (var i = 0; i < state.snStates.length; i++) {
+      var cls = i < snIdx ? "dm-done" : (i === snIdx ? "dm-done dm-current" : "");
+      html += '<i class="' + cls + '"></i>';
+    }
+    return html + "</span>";
+  }
+
+  function exceptionChipHtml(label) {
+    return '<span class="dm-exception">' + esc(label) + "</span>";
+  }
+
+  function compactRoutingHtml(r) {
+    var idx = snStateIndex(r.sn_state);
+    if (state.stageView === "both") {
+      var snLine = "";
+      if (r.sn_state) {
+        snLine = idx < 0
+          ? '<div class="dm-sn-state">' + exceptionChipHtml(r.sn_state) + "</div>"
+          : '<small class="dm-sn-state">ServiceNow: ' + esc(r.sn_state) + "</small>";
+      }
+      return trackHtml(r.stage_index) + '<span class="dm-route-label">' + esc(r.stage) + "</span>" + snLine;
+    }
+    if (!r.sn_state) {
+      return '<span class="dm-dim">Pending sync</span>';
+    }
+    if (idx < 0) {
+      return exceptionChipHtml(r.sn_state);
+    }
+    var lbl = state.snStates[idx];
+    if (state.stageView === "servicenow_with_ea_steps" && isActiveEaSn(r.sn_state) && r.ea_step) {
+      lbl += " · " + r.ea_step;
+    }
+    return trackSnHtml(idx) + '<span class="dm-route-label">' + esc(lbl) + "</span>";
+  }
+
+  function dueHtml(dueDate, isCompleted) {
+    if (!dueDate) return '<span class="dm-dim">—</span>';
+    var ymd = extractYMD(dueDate);
+    var overdue = ymd && ymd < todayYMD() && !isCompleted;
+    return '<time class="' + (overdue ? "dm-red" : "") + '" datetime="' + esc(ymd || dueDate) + '">' + esc(fmtDate(dueDate)) + "</time>";
+  }
+
+  function chatHtml(r) {
+    var lbl = r.message_count + " messages" + (r.unread_count ? ", " + r.unread_count + " unread" : "");
+    return '<a class="dm-chat" data-nav="detail" data-id="' + esc(r.number) + '" aria-label="' + esc(lbl) +
+      '" href="' + esc(pageUrl("detail", r.number)) + '#discussion">' +
+      ic("chat") + r.message_count +
+      (r.unread_mention ? '<span class="dm-marker" title="Unread mention">@</span>' : "") + "</a>";
+  }
+
+  function crumbsHtml(end) {
+    return '<nav class="dm-crumb" aria-label="Breadcrumb">' +
+      '<a href="' + esc(pageUrl("register")) + '" data-nav="register">Enterprise architecture</a>' + ic("chev") +
+      '<a href="' + esc(pageUrl("register")) + '" data-nav="register">' + esc(state.pageTitle) + "</a>" + ic("chev") +
+      "<span>" + esc(end) + "</span></nav>";
+  }
+
+  function visibleColumns() {
+    if (window.matchMedia("(max-width:720px)").matches) return 4;
+    if (window.matchMedia("(max-width:1060px)").matches) return 5;
+    return 7;
+  }
+
+  function needsFirstLook(r) {
+    if (state.stageView === "both") return r.stage_index <= 1;
+    if (state.stageView === "servicenow_only") return snActiveRange()[0] >= 0 && snStateIndex(r.sn_state) === snActiveRange()[0];
+    return isActiveEaSn(r.sn_state) && (!r.ea_step || r.ea_step === state.eaSteps[0]);
+  }
+
+  function filteredDemands() {
+    var meLow = ME.toLowerCase();
+    var arr = state.demands.filter(function (r) {
+      if (state.filter === "Mine") return (r.ea_lead || "").toLowerCase() === meLow;
+      if (state.filter === "Needs first look") return needsFirstLook(r);
+      if (state.filter === "Stale over 14 days") return (r.stale_days || 0) > 14;
+      return true;
+    });
+    var k = state.sort;
+    var dir = state.dir;
+    return arr.sort(function (a, b) {
+      var av, bv;
+      if (k === "stage") {
+        av = state.stageView === "both" ? a.stage_index : (snStateIndex(a.sn_state) >= 0 ? snStateIndex(a.sn_state) : 99);
+        bv = state.stageView === "both" ? b.stage_index : (snStateIndex(b.sn_state) >= 0 ? snStateIndex(b.sn_state) : 99);
+      } else if (k === "ea_lead") {
+        av = displayName(a.ea_lead);
+        bv = displayName(b.ea_lead);
+      } else {
+        av = a[k] == null ? "" : a[k];
+        bv = b[k] == null ? "" : b[k];
+      }
+      return dir * String(av).localeCompare(String(bv), "en", { numeric: true });
+    });
+  }
+
+  function registerTableHtml(arr) {
+    var headers = [
+      ["Number", "number"],
+      ["Title", "title"],
+      ["Portfolio", "portfolio"],
+      ["Routing", "stage"],
+      ["EA lead", "ea_lead"],
+      ["Next step", "due_date"],
+      ["Discussion", ""]
+    ];
+    var thead = "<thead><tr>" + headers.map(function (h) {
+      var lbl = h[0], key = h[1];
+      var aria = key && key === state.sort ? ' aria-sort="' + (state.dir === 1 ? "ascending" : "descending") + '"' : "";
+      var arrow = key && key === state.sort ? (state.dir === 1 ? " ↑" : " ↓") : "";
+      return '<th scope="col"' + aria + ">" + (key ? btn(lbl + arrow, "sort/" + key, "", "dm-sort") : esc(lbl)) + "</th>";
+    }).join("") + "</tr></thead>";
+
+    var tbody = "<tbody>" + arr.map(function (r) {
+      var open = state.expanded === r.number;
+      var detailHref = esc(pageUrl("detail", r.number));
+      var leadShown = displayName(r.ea_lead) || "—";
+      var row = '<tr class="' + (r.sn_changed ? "dm-changed" : "") + '">' +
+        '<td title="' + esc(r.sn_changed ? r.sn_last_diff : r.number) + '"><div class="dm-idline">' +
+        '<button type="button" class="dm-exp" data-act="expand/' + esc(r.number) + '" aria-expanded="' + open + '" aria-label="Preview ' + esc(r.number) + '">' + ic("chev") + "</button>" +
+        '<a href="' + detailHref + '" data-nav="detail" data-id="' + esc(r.number) + '">' + esc(r.number) + "</a></div></td>" +
+        '<td><a class="dm-title" href="' + detailHref + '" data-nav="detail" data-id="' + esc(r.number) + '">' + esc(r.title) + "</a>" +
+        '<small class="dm-mobilemeta">' + esc(r.portfolio || "Pending sync") + " / " + esc(leadShown) + "</small>" +
+        '<span class="dm-compactchat">' + chatHtml(r) + "</span></td>" +
+        "<td>" + esc(r.portfolio || "—") + "</td>" +
+        "<td>" + compactRoutingHtml(r) + "</td>" +
+        "<td>" + esc(leadShown) + "</td>" +
+        "<td>" + esc(r.next_step || "—") + "<br>" + dueHtml(r.due_date, isCompletedRecord(r)) + "</td>" +
+        "<td>" + chatHtml(r) + "</td></tr>";
+      if (open) {
+        row += '<tr class="dm-expanded"><td colspan="' + visibleColumns() + '">' +
+          (r.sn_changed ? '<b class="dm-red">' + esc(r.sn_last_diff) + "</b><br>" : "") +
+          esc(r.tap_summary || "No TAP summary uploaded yet.") + " " +
+          '<a class="dm-textbtn" href="' + detailHref + '" data-nav="detail" data-id="' + esc(r.number) + '">Open demand sheet</a></td></tr>';
+      }
+      return row;
+    }).join("") + "</tbody>";
+
+    return '<table class="dm-table">' + thead + tbody + "</table>";
+  }
+
+  function snBoardCardHtml(r, allowEa) {
+    var pri = (r.priority || "Medium").toLowerCase();
+    var active = allowEa && isActiveEaSn(r.sn_state);
+    var canDrag = active && state.canWrite;
+    var snIdx = snStateIndex(r.sn_state);
+    var chip = "";
+    if (active && r.ea_step && r.ea_step_index >= 0) {
+      chip = '<span class="dm-subchip dm-step' + r.ea_step_index + '">' + esc(r.ea_step) + "</span>";
+    } else if (snIdx < 0) {
+      chip = exceptionChipHtml(r.sn_state || "Pending sync");
+    }
+    return '<article draggable="' + (canDrag ? "true" : "false") + '" data-id="' + esc(r.number) + '" class="dm-card dm-pri-' + esc(pri) + '">' +
+      '<div class="dm-topline"><small>' + esc(r.number) + "</small>" +
+      (canDrag ? '<button type="button" class="dm-handle" data-act="move-ea/' + esc(r.number) + '" aria-label="Change EA sub-step for ' + esc(r.number) + '" title="Drag to an EA sub-step or choose one">' + ic("grip") + "</button>" : "") +
+      "</div>" +
+      '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" data-id="' + esc(r.number) + '">' + esc(r.title) + "</a>" +
+      chip +
+      "<small>" + esc(displayName(r.ea_lead) || "Unassigned") + "</small>" +
+      "<p>" + esc(r.next_step || "") + "</p>" +
+      dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
+  }
+
+  function boardHtml(arr) {
+    if (state.stageView === "both") {
+      return '<div class="dm-board">' + state.stages.map(function (st, idx) {
+        var items = arr.filter(function (r) { return r.stage_index === idx; });
+        return '<section class="dm-lane" data-stage="' + esc(st) + '">' +
+          "<h2>" + esc(st) + ' <span class="dm-count">' + items.length + "</span></h2>" +
+          trackHtml(idx) +
+          (items.length ? items.map(function (r) {
+            var pri = (r.priority || "Medium").toLowerCase();
+            var snIdx = snStateIndex(r.sn_state);
+            var snBadge = r.sn_state
+              ? (snIdx < 0 ? exceptionChipHtml(r.sn_state) : '<small class="dm-sn-state">ServiceNow: ' + esc(r.sn_state) + "</small>")
+              : "";
+            return '<article draggable="' + (state.canWrite ? "true" : "false") + '" data-id="' + esc(r.number) + '" class="dm-card dm-pri-' + esc(pri) + '">' +
+              '<div class="dm-topline"><small>' + esc(r.number) + "</small>" +
+              (state.canWrite ? '<button type="button" class="dm-handle" data-act="move/' + esc(r.number) + '" aria-label="Move ' + esc(r.number) + '" title="Drag or choose a stage">' + ic("grip") + "</button>" : "") +
+              "</div>" +
+              '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" data-id="' + esc(r.number) + '">' + esc(r.title) + "</a>" +
+              snBadge +
+              "<small>" + esc(displayName(r.ea_lead) || "Unassigned") + "</small>" +
+              "<p>" + esc(r.next_step || "") + "</p>" +
+              dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
+          }).join("") : '<p class="dm-empty">Move a demand here.</p>') +
+          "</section>";
+      }).join("") + "</div>";
+    }
+
+    var allowEa = state.stageView === "servicenow_with_ea_steps";
+    var lanes = state.snStates.map(function (snState, i) {
+      var items = arr.filter(function (r) { return snStateIndex(r.sn_state) === i; });
+      var isEaLane = allowEa && isActiveEaSn(snState);
+      var zones = (isEaLane && state.canWrite)
+        ? '<div class="dm-zones" aria-label="EA sub-step drop zones">' + state.eaSteps.map(function (step, j) {
+            return '<div class="dm-zone dm-step' + j + '" data-step="' + esc(step) + '">' + esc(step) + "</div>";
+          }).join("") + "</div>"
+        : "";
+      return '<section class="dm-lane" data-state="' + esc(snState) + '">' +
+        "<h2>" + esc(snState) + ' <span class="dm-count">' + items.length + "</span></h2>" +
+        trackSnHtml(i) + zones +
+        (items.length ? items.map(function (r) { return snBoardCardHtml(r, allowEa); }).join("") : '<p class="dm-empty">No demands.</p>') +
+        "</section>";
+    }).join("");
+
+    var exceptions = arr.filter(function (r) { return snStateIndex(r.sn_state) < 0; });
+    var exHtml = exceptions.length
+      ? '<section class="dm-exceptions"><h2>Other ServiceNow states</h2>' +
+        exceptions.map(function (r) { return snBoardCardHtml(r, false); }).join("") + "</section>"
+      : "";
+    return '<div class="dm-board dm-board-sn ' + snColsClass() + '">' + lanes + "</div>" + exHtml;
+  }
+
+  function listViewHtml() {
+    var isBoard = state.view === "board";
+    var arr = filteredDemands();
+    var waiting = state.demands.filter(needsFirstLook).length;
+    var drafting = state.demands.filter(function (r) {
+      if (state.stageView === "both") return r.stage_index === 2;
+      return isActiveEaSn(r.sn_state) && r.ea_step === state.eaSteps[1];
+    }).length;
+    var summaryStats = state.stageView === "servicenow_only"
+      ? (state.demands.length + " items.")
+      : (state.demands.length + " items. " + waiting + " wait for a first look, " + drafting + " TAPs in drafting.");
+    var boardHint = state.stageView === "servicenow_only"
+      ? "ServiceNow states are read-only."
+      : (state.stageView === "both"
+          ? "Drag a handle or select it to move a demand. Heavier rules indicate higher priority."
+          : "Drag to an EA sub-step within the same ServiceNow column.");
+    var tools = btn("Share to Teams", "share", "share") +
+      (state.canWrite ? btn("Upload TAP", "upload", "upload") + btn("Add demand", "add", "plus", "dm-primary") : "");
+    var sw = ["register", "board"].map(function (v) {
+      return '<a class="' + (state.view === v ? "dm-active" : "") + '" href="' + esc(pageUrl(v)) + '" data-nav="' + v + '">' +
+        ic(v === "register" ? "table" : "board") + (v === "register" ? "Register" : "Board") + "</a>";
+    }).join("");
+    return crumbsHtml(isBoard ? "Board" : "Register") +
+      '<div class="dm-heading"><div><h1>' + esc(state.pageTitle) + " " + (isBoard ? "board" : "register") + "</h1>" +
+      "<p>" + summaryStats + "<br>" +
+      esc(syncLine()) + "</p></div>" +
+      '<div class="dm-tools">' + tools + "</div></div>" +
+      '<section class="dm-sheet" id="dm-dropzone">' +
+      '<div class="dm-controls"><div class="dm-tabs">' +
+      VIEWS.map(function (v, i) { return btn(v, "filter/" + i, "", state.filter === v ? "dm-active" : ""); }).join("") +
+      '</div><nav class="dm-switch" aria-label="View switch">' + sw + "</nav></div>" +
+      (isBoard ? boardHtml(arr) : registerTableHtml(arr)) +
+      (arr.length ? "" : '<p class="dm-empty">' + (state.demands.length ? "Choose All to see other items." : "No items yet. Upload a TAP .docx or add a demand to start.") + "</p>") +
+      '<footer class="dm-foot"><span>' + arr.length + " of " + (state.total || state.demands.length) + " items" +
+      (state.hasMore ? " (" + state.demands.length + " loaded)" : "") + "</span>" +
+      (state.hasMore ? btn(state.loadingMore ? "Loading…" : "Load more", "load-more", "", "dm-btn") : "") +
+      (isBoard
+        ? "<span>" + esc(boardHint) + "</span>"
+        : '<div class="dm-tools"><span class="dm-legend"><i class="dm-redrule"></i>ServiceNow change</span></div>') +
+      "</footer></section>";
+  }
+
+  function factsHtml(pairs) {
+    return '<dl class="dm-facts">' + pairs.map(function (kv) {
+      return "<div><dt>" + esc(kv[0]) + "</dt><dd>" + esc(kv[1] || "—") + "</dd></div>";
+    }).join("") + "</dl>";
+  }
+
+  function tapPanelHtml(doc) {
+    var d = doc.demand;
+    var tap = doc.tap || { sections: [], summary: "" };
+    var revs = doc.revisions || [];
+    var latestRev = revs.length ? revs[0] : null;
+    var body = "";
+    if (!latestRev) {
+      body = "<p>Upload a TAP .docx to extract the summary.</p>";
+    } else if (!tap.sections || !tap.sections.length) {
+      body = "<p>" + esc(tap.summary || "No text sections extracted from this TAP revision.") + "</p>";
+    } else {
+      body = tap.sections.map(function (sec) {
+        var h = sec.heading ? "<h3>" + esc(sec.heading) + "</h3>" : "";
+        var blocks = (sec.blocks || []).map(function (blk) {
+          if (blk.type === "table" && Array.isArray(blk.rows) && blk.rows.length) {
+            var rows = blk.rows.map(function (row, ri) {
+              var tag = ri === 0 ? "th" : "td";
+              return "<tr>" + row.map(function (cell) { return "<" + tag + ">" + esc(cell) + "</" + tag + ">"; }).join("") + "</tr>";
+            }).join("");
+            return '<table class="dm-taptbl">' + rows + "</table>";
+          }
+          return "<p>" + esc(blk.text || "") + "</p>";
+        }).join("");
+        return h + blocks;
+      }).join("");
+    }
+    var dl = latestRev
+      ? '<p><a class="dm-textbtn" href="' + esc(BASE + "api/demands/" + encodeURIComponent(d.number) + "/revisions/" + latestRev.rev + "/download") + '">Download .docx</a></p>'
+      : "";
+
+    var revRows = revs.length
+      ? revs.map(function (v) {
+        var revDl = BASE + "api/demands/" + encodeURIComponent(d.number) + "/revisions/" + v.rev + "/download";
+        return '<tr><td><a href="' + esc(revDl) + '">v' + v.rev + "</a></td><td>" + esc(fmtDate(v.uploaded_at)) +
+          "</td><td>" + esc(displayName(v.uploaded_by)) + "</td><td>" + esc(v.note || v.file_name) + "</td></tr>";
+      }).join("")
+      : '<tr><td colspan="4" class="dm-dim">No TAP revisions uploaded yet.</td></tr>';
+
+    var revSection = '<section class="dm-revisions"><div class="dm-sectionhead"><h2>Revision record</h2>' +
+      (state.canWrite ? btn("Upload new revision", "upload", "upload", "dm-textbtn") : "") +
+      "</div><table><thead><tr><th>Rev</th><th>Date</th><th>By</th><th>Note</th></tr></thead><tbody>" +
+      revRows + "</tbody></table>" +
+      (doc.revisions_has_more
+        ? '<div class="dm-foot"><span>Showing ' + revs.length + " of " + (doc.revisions_total || revs.length) + " revisions</span>" +
+          btn("Show all revisions", "all-revisions", "", "dm-textbtn") + "</div>"
+        : "") +
+      "</section>";
+
+    return '<details class="dm-sheet dm-tap"' + (state.tapOpen ? " open" : "") + ">" +
+      "<summary>TAP summary <small>" + (latestRev ? "Revision " + latestRev.rev : "No TAP") + "</small></summary>" +
+      '<article class="dm-doc">' + body + dl + "</article>" + revSection + "</details>";
+  }
+
+  function artifactRowHtml(num, a) {
+    var isSn = (a.source || "portal") === "servicenow";
+    var hasBytes = a.has_bytes !== false;
+    var isDocx = /\.docx$/i.test(a.file_name || "");
+    var lbl = a.label || "Other";
+    var dlHref = BASE + "api/demands/" + encodeURIComponent(num) + "/attachments/" + a.id + "/download";
+    var tags = (isSn ? '<span class="dm-tag dm-tag-sn">From ServiceNow</span>' : "") +
+      (a.sn_removed ? '<span class="dm-tag dm-tag-removed">removed in ServiceNow</span>' : "");
+    var metaParts = [fmtBytes(a.size_bytes)];
+    if (a.uploaded_by) metaParts.push(displayName(a.uploaded_by));
+    if (a.uploaded_at) metaParts.push(fmtDateTime(a.uploaded_at));
+
+    var labelControl = state.canWrite
+      ? '<select aria-label="Label for ' + esc(a.file_name) + '" class="dm-chip dm-chip-' + esc(lbl) + '" data-label-id="' + a.id + '">' +
+        optionsHtml(state.artifactLabels, lbl) + "</select>"
+      : '<span class="dm-chip dm-chip-' + esc(lbl) + '">' + esc(lbl) + "</span>";
+
+    var actions = "";
+    if (hasBytes) {
+      actions += '<a class="dm-btn dm-btn-sm" href="' + esc(dlHref) + '">Download</a>';
+      if (state.canWrite && isSn && isDocx) {
+        actions += btn("Use as TAP", "use-as-tap/" + a.id, "", "dm-btn dm-btn-sm");
+      }
+    }
+    var noteHtml = (!hasBytes && a.sn_note) ? '<div class="dm-att-note">' + esc(a.sn_note) + "</div>" : "";
+    return '<div class="dm-artifact">' +
+      '<div class="dm-artifact-main"><div class="dm-artifact-head"><strong>' + esc(a.file_name) + "</strong>" + tags + "</div>" +
+      "<small>" + esc(metaParts.join(" · ")) + "</small>" + noteHtml + "</div>" +
+      '<div class="dm-artifact-side">' + labelControl +
+      (actions ? '<div class="dm-artifact-actions">' + actions + "</div>" : "") + "</div></div>";
+  }
+
+  function fileLinkHtml(num, att) {
+    var href = BASE + "api/demands/" + encodeURIComponent(num) + "/attachments/" + att.id + "/download";
+    return '<a class="dm-file" href="' + esc(href) + '">' + ic("doc") + "<span>" + esc(att.file_name) + "</span><small>" + esc(fmtBytes(att.size_bytes)) + "</small></a>";
+  }
+
+  function recordsTabHtml(doc) {
+    var d = doc.demand;
+    var sn = doc.sn_snapshot || {};
+    var tabContent = "";
+
+    if (state.tab === "Artifacts") {
+      var attsAll = doc.attachments || [];
+      var shown = attsAll.filter(function (a) {
+        return state.labelFilter === "All labels" || (a.label || "Other") === state.labelFilter;
+      });
+      tabContent = '<div class="dm-artifact-tools">' +
+        '<label>Filter by label <select id="dm-label-filter">' + optionsHtml(["All labels"].concat(state.artifactLabels), state.labelFilter) + "</select></label>" +
+        (state.canWrite ? btn("Upload", "upload-artifact", "upload") : "") + "</div>" +
+        (shown.length
+          ? shown.map(function (a) { return artifactRowHtml(d.number, a); }).join("")
+          : '<p class="dm-dim">' + (attsAll.length ? "No matching artifacts." : "No artifacts yet.") + "</p>");
+    } else if (state.tab === "Activity") {
+      var acts = doc.activity || [];
+      tabContent = acts.length
+        ? acts.map(function (a) {
+          return '<div class="dm-log ' + (a.kind === "sn_sync" && a.summary.indexOf("changed") >= 0 ? "dm-red" : "") + '">' +
+            esc(displayText(a.summary)) + " <small>" + esc(fmtDateTime(a.created_at)) + "</small></div>";
+        }).join("")
+        : '<p class="dm-dim">No activity recorded yet.</p>';
+    } else {
+      var snPairs = [
+        ["Number", d.number],
+        ["State", sn.state || "Pending sync"],
+        ["Short description", sn.short_description || d.title],
+        ["Requested by", displayName(sn.requested_by) || "—"],
+        ["Portfolio", sn.portfolio || "—"],
+        ["Business unit", sn.business_unit || "—"],
+        ["Opened", sn.opened_at || "—"],
+        ["Due date", sn.due_date || "—"],
+        ["Assignment group", sn.assignment_group || "—"]
+      ];
+      (sn.extra_fields || []).forEach(function (ef) {
+        if (ef && ef.label) snPairs.push([ef.label, ef.value || "—"]);
+      });
+      snPairs.push(["Last sync", sn.read_at ? fmtDateTime(sn.read_at) : "Not synced yet"]);
+
+      var descText = String(sn.description || "").trim();
+      var descSection = "<h3>Description</h3>" + (
+        descText
+          ? '<p class="dm-pre">' + esc(descText) + "</p>"
+          : '<p class="dm-dim">Description: not returned by ServiceNow (field access?)</p>'
+      );
+
+      var snLinkBtn = d.sn_link
+        ? '<p><a class="dm-btn" target="_blank" rel="noopener noreferrer" href="' + esc(d.sn_link) + '">' + ic("ext") + "Open in ServiceNow</a></p>"
+        : "";
+      tabContent = factsHtml(snPairs) + descSection + snLinkBtn;
+    }
+
+    return '<section class="dm-sheet dm-records"><nav class="dm-tabs" aria-label="Demand records">' +
+      ["Artifacts", "Activity", "ServiceNow"].map(function (t) {
+        return btn(t, "tab/" + t, "", t === state.tab ? "dm-active" : "");
+      }).join("") + '</nav><div class="dm-tabcontent">' + tabContent + "</div></section>";
+  }
+
+  function detailViewHtml() {
+    var doc = state.detail;
+    if (!doc || !doc.demand) return '<p class="dm-empty">Demand not found.</p>';
+    var d = doc.demand;
+    var sn = doc.sn_snapshot || {};
+
+    var overdue = d.due_date && extractYMD(d.due_date) && extractYMD(d.due_date) < todayYMD() && !isCompletedRecord(d);
+    var extraDueHtml = (sn.extra_fields || []).filter(function (ef) {
+      return ef && ef.value && isDueExtraLabel(ef.label);
+    }).map(function (ef) {
+      var ymd = extractYMD(ef.value);
+      var efOverdue = ymd && ymd < todayYMD() && !isCompletedRecord(d);
+      return '<div class="dm-next-due"><span class="dm-next-due-lbl">' + esc(ef.label) + ":</span> " +
+        '<time class="' + (efOverdue ? "dm-red" : "") + '"' + (ymd ? ' datetime="' + esc(ymd) + '"' : "") + ">" +
+        esc(fmtDate(ef.value)) + "</time></div>";
+    }).join("");
+
+    var fields = [
+      ["EA lead", displayName(d.ea_lead) || "Unassigned", false],
+      ["Requested by", displayName(d.requested_by) || "Pending sync", false],
+      ["Next step", d.next_step || "—", true],
+      ["Due", d.due_date ? fmtDate(d.due_date) : "—", false],
+      ["Last sync", sn.read_at ? fmtDateTime(sn.read_at) : "Not synced", false]
+    ];
+    var titleBlock = '<div class="dm-titleblock">' + fields.map(function (kv) {
+      return '<div class="dm-field"><small>' + esc(kv[0]) +
+        '</small><b class="' + (kv[0] === "Due" && overdue ? "dm-red" : "") + '">' + esc(kv[1]) + "</b>" +
+        (kv[2] && extraDueHtml ? extraDueHtml : "") + "</div>";
+    }).join("") + "</div>";
+
+    var snIdx = snStateIndex(d.sn_state);
+    var rng = snActiveRange();
+    var readNote = snReadNote(sn.read_at);
+    var snUnknown = !!(d.sn_state && snIdx < 0);
+    var snBarHtml = snUnknown
+      ? exceptionChipHtml(d.sn_state)
+      : ('<ol class="dm-snbar ' + snColsClass() + '" aria-label="ServiceNow states">' + state.snStates.map(function (st, i) {
+          var cls = snIdx >= 0 ? (i < snIdx ? "dm-past" : (i === snIdx ? "dm-here" : "")) : "";
+          var aria = (snIdx >= 0 && i === snIdx) ? ' aria-current="step"' : "";
+          var prefix = (snIdx >= 0 && i < snIdx) ? "✓ " : "";
+          return '<li class="' + cls + '"' + aria + ">" + prefix + esc(st) + "</li>";
+        }).join("") + "</ol>");
+
+    var routingBlock = "";
+    if (state.stageView === "servicenow_only") {
+      routingBlock = '<section class="dm-routehead"><b>Routing</b><small>' + esc(readNote) + "</small></section>" +
+        '<section class="dm-workflow" aria-label="Demand routing">' + snBarHtml + "</section>";
+    } else if (state.stageView === "both") {
+      var routeHeadBoth = '<section class="dm-routehead"><b>Routing</b><strong>' + esc(d.stage) + "</strong>" +
+        "<span>ServiceNow: " + esc(d.sn_state || "Pending sync") + "</span>" +
+        "<small>" + esc(readNote) + "</small></section>";
+      var portalTrack = '<section class="dm-routing" aria-label="Routing history"><ol>' + state.stages.map(function (st, i) {
+        var h = (d.stage_history || {})[st];
+        var cls = i < d.stage_index ? "dm-done dm-past" : (i === d.stage_index ? "dm-current" : "dm-future");
+        var tag = i === d.stage_index ? "strong" : "span";
+        return '<li class="' + cls + '"><' + tag + ">" + esc(st) + "</" + tag + ">" +
+          (h ? "<small>" + esc(fmtDate(h.at)) + "</small><small>" + esc(displayName(h.by)) + "</small>" : "<small>Pending</small>") + "</li>";
+      }).join("") + "</ol></section>";
+      routingBlock = routeHeadBoth +
+        '<section class="dm-workflow dm-workflow-both" aria-label="ServiceNow states">' + snBarHtml + "</section>" +
+        portalTrack;
+    } else {
+      var eaBlock = "";
+      if (!snUnknown) {
+        if (snIdx >= 0 && rng[0] >= 0 && snIdx < rng[0]) {
+          eaBlock = '<div class="dm-eagrid ' + snColsClass() + '"><div class="dm-eawork">EA work starts at ' + esc(state.snStates[rng[0]]) + "</div></div>";
+        } else {
+          var eaIdx = (d.ea_step_index != null) ? Number(d.ea_step_index) : -1;
+          var activeEa = isActiveEaSn(d.sn_state);
+          var allDone = (rng[1] >= 0 && snIdx > rng[1]) || !!d.ea_step_done;
+          var nextEaBtn = (state.canWrite && activeEa && !allDone && eaIdx < state.eaSteps.length - 1)
+            ? btn("Move to " + state.eaSteps[eaIdx + 1], "advance-ea", "", "dm-eanext")
+            : (allDone ? "<span>✓ Done</span>" : "");
+          var eaLis = state.eaSteps.map(function (step, i) {
+            var current = activeEa && !allDone && i === eaIdx;
+            var past = allDone || (eaIdx >= 0 && i < eaIdx);
+            var h = (d.ea_step_history || {})[step];
+            var meta = h
+              ? (esc(displayName(h.by)) + "<br>" + esc(fmtDate(h.at)))
+              : (past ? "Passed" : "Pending");
+            return '<li class="dm-step' + i + " " + (current ? "dm-here" : (past ? "dm-past" : "")) + '"' +
+              (current ? ' aria-current="step"' : "") + "><b>" + esc(step) + "</b><small>" + meta + "</small></li>";
+          }).join("");
+          var eaWrapCls = (state.snStates.length === 6) ? "dm-eawork" : "dm-eawork dm-eawork-full";
+          eaBlock = '<div class="dm-eagrid ' + snColsClass() + '"><div class="' + eaWrapCls + '">' +
+            '<div class="dm-eacaption"><b>EA sub-steps</b>' + nextEaBtn + "</div>" +
+            '<ol class="dm-eatrack" aria-label="EA sub-steps">' + eaLis + "</ol></div></div>";
+        }
+      }
+      routingBlock = '<section class="dm-routehead"><b>Routing</b><small>' + esc(readNote) + "</small></section>" +
+        '<section class="dm-workflow" aria-label="Demand routing">' + snBarHtml + eaBlock + "</section>";
+    }
+
+    var msgs = doc.messages || [];
+    var msgById = {};
+    msgs.forEach(function (m) { msgById[m.id] = m; });
+    var decs = doc.decisions || [];
+    var decByMsg = {};
+    decs.forEach(function (dc) { if (dc.source_message_id) decByMsg[dc.source_message_id] = true; });
+
+    var decHtml = decs.map(function (dc) {
+      return '<div class="dm-decision"><small>Pinned decision</small><p>' + esc(dc.body) + "</p><small>" +
+        esc(displayName(dc.decided_by)) + " · " + esc(fmtDateTime(dc.decided_at)) +
+        (dc.source_message_id ? ' · <a href="#msg-' + dc.source_message_id + '" data-source="' + dc.source_message_id + '">Message #' + dc.source_message_id + "</a>" : "") +
+        "</small></div>";
+    }).join("");
+
+    var shownMsgs = state.allMessages ? msgs : msgs.slice(0, 3);
+    var msgHtml = shownMsgs.map(function (m) {
+      var parent = m.parent_id ? msgById[m.parent_id] : null;
+      var isEditing = state.editingId === m.id;
+      var mentionsMe = !!(ME && (m.mentions || []).some(function (u) {
+        return String(u || "").toLowerCase() === ME.toLowerCase();
+      }));
+      var bodyPart = isEditing
+        ? '<form class="dm-edit-form" data-msg-id="' + m.id + '"><textarea name="body" required>' + esc(m.body) + '</textarea>' +
+          '<div class="dm-tools"><button type="submit" class="dm-primary">Save</button>' + btn("Cancel", "cancel-edit", "", "dm-textbtn") + "</div></form>"
+        : '<div class="dm-rich">' + renderSafeMarkup(m.body, m.unread, mentionsMe) + "</div>";
+      var atts = (m.attachments || []).map(function (a) { return fileLinkHtml(d.number, a); }).join(" ");
+      var actions = "";
+      if (state.canWrite && !isEditing) {
+        actions += btn("Reply", "reply/" + m.id, "", "dm-textbtn");
+        if (m.can_edit) actions += btn("Edit", "edit-msg/" + m.id, "", "dm-textbtn");
+        actions += btn(decByMsg[m.id] ? "Decision recorded" : "Mark decision", "decision/" + m.id, "", "dm-textbtn");
+      }
+      if (m.unread) actions += btn("Mark read", "read/" + m.id, "", "dm-textbtn");
+      return '<article id="msg-' + m.id + '" class="dm-message ' + (m.parent_id ? "dm-reply" : "") + '">' +
+        '<div class="dm-row"><b>' + esc(displayName(m.author)) + "</b><time>" + esc(fmtDateTime(m.created_at)) +
+        (m.edited_at ? " (edited)" : "") + "</time></div>" +
+        (parent ? "<small>Reply to " + esc(displayName(parent.author)) + "</small>" : "") +
+        bodyPart + (atts ? "<div>" + atts + "</div>" : "") +
+        (actions ? "<div>" + actions + "</div>" : "") + "</article>";
+    }).join("");
+
+    var dnCounts = {};
+    state.seenUsers.forEach(function (u) {
+      var k = displayName(u).toLowerCase();
+      dnCounts[k] = (dnCounts[k] || 0) + 1;
+    });
+    // re-gate: every person who shares a display name is offered, so an ambiguity hint always has its choice in the list
+    var chipUsers = state.seenUsers.slice(0, 8);
+    state.seenUsers.forEach(function (u) {
+      if ((dnCounts[displayName(u).toLowerCase()] || 0) > 1 && chipUsers.indexOf(u) < 0) chipUsers.push(u);
+    });
+    var mentionChips = chipUsers.map(function (u) {
+      var dn = displayName(u);
+      var dup = (dnCounts[dn.toLowerCase()] || 0) > 1;
+      var label = dup && u !== dn ? (dn + " (" + u.slice(-4) + ")") : dn;
+      return '<button type="button" class="dm-mention-chip" data-act="mention" data-cn="' + esc(u) + '" title="' + esc(u) + '">@' + esc(label) + "</button>";
+    }).join("");
+
+    var formatBar = '<div class="dm-formatbar" role="toolbar" aria-label="Text formatting">' +
+      FORMATS.map(function (f) {
+        return '<button type="button" class="' + f[4] + '" data-act="format/' + f[0] + '" aria-label="' + esc(f[1]) + '" title="' + esc(f[1] + " (" + f[3] + ")") + '">' + esc(f[2]) + "</button>";
+      }).join("") + "</div>";
+
+    var composer = state.canWrite
+      ? '<form class="dm-composer" id="dm-compose">' +
+        '<label id="dm-editor-label" for="dm-body">' +
+        (state.replyTo ? "Reply to " + esc(displayName(state.replyTo.author)) + " " + btn("Cancel reply", "cancel-reply", "", "dm-textbtn") : "Add a message") +
+        "</label>" +
+        (mentionChips ? '<div class="dm-mention-bar" aria-label="Mention a teammate">' + mentionChips + "</div>" : "") +
+        '<div class="dm-editorbox">' + formatBar +
+        '<div id="dm-body" class="dm-editor dm-rich" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="dm-editor-label" data-placeholder="Write a message or @mention a teammate"></div></div>' +
+        '<div id="dm-mention-hint" class="dm-mention-hint" role="status" aria-live="polite"></div>' +
+        '<div class="dm-row"><div>' + btn("Attach file", "attach", "clip", "dm-textbtn") + '<input type="file" hidden id="dm-attachment"></div>' +
+        '<button type="submit" class="dm-primary">Post message</button></div>' +
+        '<div class="dm-attach-opts" id="dm-attach-opts" hidden><small id="dm-att-name"></small>' +
+        '<label>Artifact label <select id="dm-attach-label">' + optionsHtml(state.artifactLabels, "Other") + "</select></label></div>" +
+        "<small>Posting as " + esc(displayName(ME) || "portal user") + " with card login</small></form>"
+      : '<p class="dm-dim">Read-only access. Write access is required to post messages.</p>';
+
+    var discussionHtml = '<section class="dm-sheet dm-side" id="discussion">' +
+      '<div class="dm-sectionhead"><h2>Discussion <span class="dm-count">' + msgs.length + "</span></h2>" + ic("chat") + "</div>" +
+      decHtml +
+      (msgHtml || '<p class="dm-dim">No discussion messages yet.</p>') +
+      (msgs.length > 3 ? btn(state.allMessages ? "Show first 3 messages" : "Show " + (msgs.length - 3) + " more messages", "more", "", "dm-textbtn dm-more") : "") +
+      composer + "</section>";
+
+    var topTools = (d.sn_link ? '<a class="dm-btn" target="_blank" rel="noopener noreferrer" href="' + esc(d.sn_link) + '">' + ic("ext") + "Open in ServiceNow</a>" : "") +
+      btn("Share to Teams", "share", "share", "dm-textbtn");
+
+    var pubTip = "Publish to ServiceNow comes in a later release";
+    var publishBtn = '<span title="' + esc(pubTip) + '" tabindex="0"><button type="button" data-act="publish" class="dm-primary" disabled title="' + esc(pubTip) + '">' + ic("upload") + "Publish to ServiceNow</button></span>";
+
+    var coverTools = (state.canWrite
+      ? btn("Edit", "edit") + (state.stageView === "both" && d.stage_index < state.stages.length - 1 ? btn("Move to " + state.stages[d.stage_index + 1], "advance") : "")
+      : "") + publishBtn;
+
+    var tagsHtml = (d.tags && d.tags.length)
+      ? '<div class="dm-tags">' + d.tags.map(function (t) { return '<span class="dm-tag">' + esc(t) + "</span>"; }).join("") + "</div>"
+      : "";
+
+    var descText = String(sn.description || "").trim();
+    var descHtml = "";
+    if (descText) {
+      var descLong = descText.length > 400;
+      var shownDesc = (descLong && !state.fullDescription) ? (descText.slice(0, 400).trimEnd() + "…") : descText;
+      descHtml = '<div class="dm-desc">' + esc(shownDesc) + "</div>" +
+        (descLong ? btn(state.fullDescription ? "Show less" : "Show full description", "toggle-desc", "", "dm-textbtn dm-desc-toggle") : "");
+    }
+
+    return '<div class="dm-row">' + crumbsHtml(d.number) + '<div class="dm-tools">' + topTools + "</div></div>" +
+      '<header class="dm-cover"><div class="dm-coverintro"><div>' +
+      '<p class="dm-folio">' + esc(d.number) + " <span>/</span> " + esc(d.portfolio || "Pending sync") + "</p>" +
+      "<h1>" + esc(d.title) + "</h1>" + descHtml + tagsHtml + "</div>" +
+      '<div class="dm-tools">' + coverTools + "</div></div>" + titleBlock + "</header>" +
+      routingBlock +
+      '<div class="dm-bodygrid">' + discussionHtml +
+      '<aside class="dm-rail">' + recordsTabHtml(doc) + tapPanelHtml(doc) + "</aside></div>";
+  }
+
+  function render() {
+    var existingTap = app.querySelector(".dm-tap");
+    if (existingTap) state.tapOpen = !!existingTap.open;
+    if (state.loading) {
+      app.innerHTML = '<p class="dm-empty">Loading ' + esc(state.pageTitle) + "…</p>";
+      return;
+    }
+    if (state.error) {
+      app.innerHTML = '<p class="dm-error" role="alert">' + esc(state.error) + "</p>";
+      return;
+    }
+    app.innerHTML = state.view === "detail" ? detailViewHtml() : listViewHtml();
+  }
+
+  function openModal(title, bodyHtml, submitLabel, onSubmit) {
+    if (!dialog) return;
+    dialog.innerHTML = '<form id="dm-modal-form"><div class="dm-sectionhead"><h2>' + esc(title) + "</h2>" +
+      btn("Close", "close", "", "dm-textbtn") + "</div>" + bodyHtml +
+      '<p class="dm-error" id="dm-modal-err" role="alert"></p>' +
+      '<button type="submit" class="dm-primary">' + esc(submitLabel) + "</button></form>";
+    var form = dialog.querySelector("#dm-modal-form");
+    form.onsubmit = function (ev) {
+      ev.preventDefault();
+      var errEl = dialog.querySelector("#dm-modal-err");
+      if (errEl) errEl.textContent = "";
+      onSubmit(new FormData(form), function (msg) {
+        if (errEl) errEl.textContent = msg;
+      });
+    };
+    dialog.showModal();
+  }
+
+  function openUploadTapModal(preselectedFile, fixedNum) {
+    var numHint = fixedNum || (state.view === "detail" && state.detail ? state.detail.demand.number : "");
+    var body = "<p>Choose a TAP summary .docx named with its demand number (DMNDN00012xx). If the filename does not start with a number, enter it below.</p>" +
+      '<label>TAP document (.docx)<input type="file" name="doc" accept=".docx"' + (preselectedFile ? "" : " required") + "></label>" +
+      (preselectedFile ? '<p class="dm-small">Selected: <b>' + esc(preselectedFile.name) + "</b></p>" : "") +
+      '<label>Demand number (auto-detected from filename if blank)<input type="text" name="number" value="' + esc(numHint) + '" placeholder="DMNDN0001236" ' + (numHint ? "readonly" : "") + "></label>" +
+      '<label>Revision note<input type="text" name="note" value="TAP revised"></label>';
+    openModal(numHint ? "Upload new revision (" + numHint + ")" : "Upload TAP", body, "Upload TAP", function (fd, showErr) {
+      var file = (fd.get("doc") && fd.get("doc").size) ? fd.get("doc") : preselectedFile;
+      if (!file) { showErr("Choose a .docx file."); return; }
+      var num = String(fd.get("number") || "").trim().toUpperCase();
+      var note = String(fd.get("note") || "").trim();
+      fileToBase64(file).then(function (b64) {
+        var endpoint = num ? ("api/demands/" + encodeURIComponent(num) + "/tap") : "api/demands/tap";
+        return apiPost(endpoint, { filename: file.name, data_b64: b64, number: num, note: note });
+      }).then(function (res) {
+        dialog.close();
+        notify("Uploaded TAP v" + res.rev + " for " + res.number);
+        if (state.view === "detail" && state.demandId === res.number) loadDetail(res.number);
+        else navigate("detail", res.number);
+      }).catch(function (err) {
+        showErr(err.message || "Upload failed.");
+        if (err.data && err.data.needs_number) {
+          var inp = dialog.querySelector('input[name="number"]');
+          if (inp) { inp.readOnly = false; inp.required = true; inp.focus(); }
+        }
+      });
+    });
+  }
+
+  function openUploadArtifactModal(num) {
+    var body = "<p>Allowed types: " + esc(state.allowedAttachments.join(", ")) + "</p>" +
+      '<label>Artifact file<input type="file" name="file" required></label>' +
+      '<label>Label<select name="label">' + optionsHtml(state.artifactLabels, "Other") + "</select></label>";
+    openModal("Upload artifact", body, "Upload artifact", function (fd, showErr) {
+      var file = fd.get("file");
+      if (!file || !file.size) { showErr("Choose a file."); return; }
+      var lbl = String(fd.get("label") || "Other");
+      fileToBase64(file).then(function (b64) {
+        return apiPost("api/demands/" + encodeURIComponent(num) + "/attachments", {
+          filename: file.name, content_type: file.type || "application/octet-stream", data_b64: b64, label: lbl
+        });
+      }).then(function () {
+        dialog.close();
+        state.labelFilter = "All labels";
+        notify("Artifact uploaded.");
+        loadDetail(num);
+      }).catch(function (err) { showErr(err.message || "Upload failed."); });
+    });
+  }
+
+  function moveStage(num, stageName) {
+    apiPost("api/demands/" + encodeURIComponent(num) + "/stage", { stage: stageName }).then(function () {
+      notify("Moved " + num + " to " + stageName);
+      if (state.view === "detail") loadDetail(num);
+      else loadList();
+    }).catch(function (err) { notify(err.message || "Move failed."); });
+  }
+
+  function moveEaStep(num, stepName) {
+    apiPost("api/demands/" + encodeURIComponent(num) + "/ea-step", { ea_step: stepName }).then(function () {
+      notify("Moved " + num + " to " + stepName);
+      if (state.view === "detail") loadDetail(num);
+      else loadList();
+    }).catch(function (err) { notify(err.message || "Move failed."); });
+  }
+
+  function collectEditorMentions(root) {
+    if (!root) return [];
+    var out = [];
+    var seen = {};
+    root.querySelectorAll("[data-cn]").forEach(function (el) {
+      var cn = String(el.getAttribute("data-cn") || "").trim();
+      if (cn && !seen[cn.toLowerCase()]) {
+        seen[cn.toLowerCase()] = true;
+        out.push(cn);
+      }
+    });
+    return out;
+  }
+
+  function updateMentionHint(editor) {
+    var hintEl = document.getElementById("dm-mention-hint");
+    if (!hintEl || !editor) return;
+    var groups = {};
+    state.seenUsers.forEach(function (u) {
+      var dn = displayName(u);
+      var k = dn.toLowerCase();
+      if (!groups[k]) groups[k] = { dn: dn, cns: [] };
+      groups[k].cns.push(u);
+    });
+    var covered = {};
+    collectEditorMentions(editor).forEach(function (cn) {
+      covered[displayName(cn).toLowerCase()] = true;
+    });
+    var text = editor.textContent || "";
+    var hints = [];
+    Object.keys(groups).forEach(function (k) {
+      var g = groups[k];
+      if (g.cns.length < 2 || covered[k]) return;
+      var re = new RegExp("(^|[^A-Za-z0-9_])@" + g.dn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![A-Za-z0-9_])", "i");
+      if (re.test(text)) {
+        hints.push(g.cns.length + " people named " + g.dn + " - pick from the list");
+      }
+    });
+    hintEl.textContent = hints.join(" · ");
+  }
+
+  function handleAction(act, triggerEl) {
+    var slash = act.indexOf("/");
+    var key = slash >= 0 ? act.slice(0, slash) : act;
+    var arg = slash >= 0 ? act.slice(slash + 1) : "";
+    var d = state.detail ? state.detail.demand : null;
+
+    if (key === "close") { if (dialog && dialog.open) dialog.close(); return; }
+    if (key === "format") { applyFormat(arg); return; }
+    if (key === "filter") { state.filter = VIEWS[Number(arg)] || "All"; render(); return; }
+    if (key === "sort") {
+      if (state.sort === arg) state.dir = -state.dir;
+      else { state.sort = arg; state.dir = 1; }
+      render();
+      return;
+    }
+    if (key === "expand") { state.expanded = state.expanded === arg ? "" : arg; render(); return; }
+    if (key === "tab") { state.tab = arg; render(); return; }
+    if (key === "more") { state.allMessages = !state.allMessages; render(); return; }
+    if (key === "toggle-desc") { state.fullDescription = !state.fullDescription; render(); return; }
+    if (key === "use-as-tap" && d && arg) {
+      apiPost("api/demands/" + encodeURIComponent(d.number) + "/attachments/" + encodeURIComponent(arg) + "/use-as-tap", {}).then(function (res) {
+        notify("Created TAP v" + res.rev + " from ServiceNow attachment.");
+        loadDetail(d.number);
+      }).catch(function (err) { notify(err.message || "Could not use attachment as TAP."); });
+      return;
+    }
+    if (key === "upload") { openUploadTapModal(null, ""); return; }
+    if (key === "upload-artifact" && d) { openUploadArtifactModal(d.number); return; }
+    if (key === "add") {
+      openModal("Add demand",
+        '<label>Demand number<input type="text" name="number" required placeholder="DMNDN0001246" pattern="[Dd][Mm][Nn][Dd][Nn][0-9]{7}"></label>' +
+        '<label>Working title (optional before sync)<input type="text" name="title" placeholder="Short description"></label>' +
+        '<label>EA lead<input type="text" name="ea_lead" value="' + esc(ME) + '"></label>' +
+        '<label>Priority<select name="priority">' + optionsHtml(state.priorities, "Medium") + "</select></label>",
+        "Add demand",
+        function (fd, showErr) {
+          apiPost("api/demands", {
+            number: fd.get("number"), title: fd.get("title"), ea_lead: fd.get("ea_lead"), priority: fd.get("priority")
+          }).then(function (res) {
+            dialog.close();
+            notify("Added " + res.number);
+            navigate("detail", res.number);
+          }).catch(function (err) { showErr(err.message || "Could not add demand."); });
+        });
+      return;
+    }
+    if (key === "move") {
+      var rec = state.demands.find(function (x) { return x.number === arg; });
+      if (!rec) return;
+      openModal("Move " + rec.number,
+        '<label>Portal stage<select name="stage">' + optionsHtml(state.stages, rec.stage) + "</select></label>",
+        "Move demand",
+        function (fd) { dialog.close(); moveStage(rec.number, fd.get("stage")); });
+      return;
+    }
+    if (key === "move-ea") {
+      var recEa = state.demands.find(function (x) { return x.number === arg; });
+      if (!recEa || !isActiveEaSn(recEa.sn_state)) return;
+      openModal("Change EA sub-step",
+        '<label>' + esc(recEa.number) + '<select name="ea_step">' + optionsHtml(state.eaSteps, recEa.ea_step || state.eaSteps[0]) + "</select></label>",
+        "Save sub-step",
+        function (fd) { dialog.close(); moveEaStep(recEa.number, fd.get("ea_step")); });
+      return;
+    }
+    if (key === "advance" && d && d.stage_index < state.stages.length - 1) {
+      moveStage(d.number, state.stages[d.stage_index + 1]);
+      return;
+    }
+    if (key === "advance-ea" && d && isActiveEaSn(d.sn_state)) {
+      var curEaIdx = (d.ea_step_index != null) ? Number(d.ea_step_index) : -1;
+      if (curEaIdx < state.eaSteps.length - 1) {
+        moveEaStep(d.number, state.eaSteps[curEaIdx + 1]);
+      }
+      return;
+    }
+    if (key === "edit" && d) {
+      openModal("Edit portal fields",
+        '<label>EA lead<input type="text" name="ea_lead" value="' + esc(d.ea_lead) + '"></label>' +
+        '<label>Next step<input type="text" name="next_step" value="' + esc(d.next_step) + '"></label>' +
+        '<label>Next step date<input type="date" name="next_step_date" value="' + esc(d.next_step_date) + '"></label>' +
+        '<label>Priority<select name="priority">' + optionsHtml(state.priorities, d.priority) + "</select></label>" +
+        '<label>Tags (comma-separated)<input type="text" name="tags" value="' + esc((d.tags || []).join(", ")) + '"></label>',
+        "Save changes",
+        function (fd, showErr) {
+          var patch = {};
+          var vLead = String(fd.get("ea_lead") || "");
+          var vNext = String(fd.get("next_step") || "");
+          var vDate = String(fd.get("next_step_date") || "");
+          var vPrio = String(fd.get("priority") || "");
+          var vTags = String(fd.get("tags") || "");
+          if (vLead !== String(d.ea_lead || "")) patch.ea_lead = vLead;
+          if (vNext !== String(d.next_step || "")) patch.next_step = vNext;
+          if (vDate !== String(d.next_step_date || "")) patch.next_step_date = vDate;
+          if (vPrio !== String(d.priority || "")) patch.priority = vPrio;
+          if (vTags !== String((d.tags || []).join(", "))) patch.tags = vTags;
+          if (d.version != null) patch.expected_version = d.version;
+          if (d.updated_at) patch.expected_updated_at = d.updated_at;
+          apiPost("api/demands/" + encodeURIComponent(d.number), patch).then(function () {
+            dialog.close();
+            notify("Saved changes.");
+            loadDetail(d.number);
+          }).catch(function (err) { showErr(err.message || "Save failed."); });
+        });
+      return;
+    }
+    if (key === "reply" && d) {
+      var m = (state.detail.messages || []).find(function (x) { return String(x.id) === arg; });
+      if (m) {
+        state.replyTo = { id: m.id, author: m.author };
+        render();
+        var tb = document.getElementById("dm-body");
+        if (tb) tb.focus();
+      }
+      return;
+    }
+    if (key === "cancel-reply") { state.replyTo = null; render(); return; }
+    if (key === "edit-msg") { state.editingId = Number(arg); render(); return; }
+    if (key === "cancel-edit") { state.editingId = null; render(); return; }
+    if (key === "mention") {
+      var box = document.getElementById("dm-body");
+      var cn = (triggerEl && triggerEl.getAttribute("data-cn")) || arg;
+      var dn = displayName(cn);
+      if (box && cn) {
+        box.focus();
+        var curTxt = box.textContent || "";
+        var prefix = curTxt && !/\s$/.test(curTxt) ? " " : "";
+        var chip = document.createElement("span");
+        chip.className = "dm-mention-handle";
+        chip.setAttribute("contenteditable", "false");
+        chip.setAttribute("data-cn", cn);
+        chip.textContent = "@" + dn;
+        var sel = window.getSelection();
+        if (sel && sel.rangeCount && box.contains(sel.anchorNode)) {
+          var range = sel.getRangeAt(0);
+          range.deleteContents();
+          if (prefix) range.insertNode(document.createTextNode(prefix));
+          range.collapse(false);
+          range.insertNode(chip);
+          var sp = document.createTextNode(" ");
+          chip.parentNode.insertBefore(sp, chip.nextSibling);
+          range.setStartAfter(sp);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        } else {
+          if (prefix) box.appendChild(document.createTextNode(prefix));
+          box.appendChild(chip);
+          box.appendChild(document.createTextNode(" "));
+        }
+        updateMentionHint(box);
+      }
+      return;
+    }
+    if (key === "load-more") { loadList(true); return; }
+    if (key === "all-revisions" && d) { loadDetail(d.number, true); return; }
+    if (key === "attach") {
+      var inp = document.getElementById("dm-attachment");
+      if (inp) inp.click();
+      return;
+    }
+    if (key === "read" && d) {
+      apiPost("api/demands/" + encodeURIComponent(d.number) + "/read", { up_to_message_id: Number(arg) }).then(function () {
+        loadDetail(d.number);
+      }).catch(function (err) { notify(err.message || "Could not mark read."); });
+      return;
+    }
+    if (key === "decision" && d) {
+      apiPost("api/demands/" + encodeURIComponent(d.number) + "/decisions", { source_message_id: Number(arg) }).then(function () {
+        notify("Decision recorded.");
+        loadDetail(d.number);
+      }).catch(function (err) { notify(err.message || "Could not record decision."); });
+      return;
+    }
+    if (key === "share") {
+      var title = d ? (d.number + " / " + d.title) : (state.pageTitle + " " + state.view);
+      var shareUrl = location.origin + pageUrl(state.view, d ? d.number : "");
+      openModal("Share to Teams",
+        '<label>Copy this reference into a Teams conversation.<textarea readonly name="ref">' + esc(title + "\n" + shareUrl) + "</textarea></label>",
+        "Copy for Teams",
+        function () {
+          var ta = dialog.querySelector("textarea");
+          if (ta) {
+            ta.select();
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(ta.value).catch(function () { document.execCommand("copy"); });
+            } else {
+              document.execCommand("copy");
+            }
+          }
+          dialog.close();
+          notify("Copied for Teams.");
+        });
+    }
+  }
+
+  app.addEventListener("mousedown", function (ev) {
+    if (ev.target.closest(".dm-formatbar button")) ev.preventDefault();
+  });
+
+  app.addEventListener("keydown", function (ev) {
+    if (!ev.target || ev.target.id !== "dm-body" || !(ev.ctrlKey || ev.metaKey)) return;
+    var kPart = (ev.code && ev.code.indexOf("Digit") === 0) ? ev.code.slice(-1) : String(ev.key || "").toUpperCase();
+    var combo = "Ctrl+" + (ev.altKey ? "Alt+" : "") + (ev.shiftKey ? "Shift+" : "") + kPart;
+    for (var i = 0; i < FORMATS.length; i++) {
+      if (FORMATS[i][3] === combo) {
+        ev.preventDefault();
+        applyFormat(FORMATS[i][0]);
+        return;
+      }
+    }
+  });
+
+  app.addEventListener("toggle", function (ev) {
+    if (ev.target && ev.target.classList && ev.target.classList.contains("dm-tap")) {
+      state.tapOpen = !!ev.target.open;
+    }
+  }, true);
+
+  app.addEventListener("click", function (ev) {
+    var nav = ev.target.closest("a[data-nav]");
+    if (nav && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey) {
+      ev.preventDefault();
+      navigate(nav.getAttribute("data-nav"), nav.getAttribute("data-id") || "");
+      return;
+    }
+    var srcLink = ev.target.closest("[data-source]");
+    if (srcLink) {
+      state.allMessages = true;
+      render();
+      return;
+    }
+    var b = ev.target.closest("[data-act]");
+    if (b) {
+      ev.preventDefault();
+      handleAction(b.getAttribute("data-act"), b);
+    }
+  });
+
+  app.addEventListener("input", function (ev) {
+    if (ev.target && ev.target.id === "dm-body") {
+      updateMentionHint(ev.target);
+    }
+  });
+
+  if (dialog) {
+    dialog.addEventListener("click", function (ev) {
+      var b = ev.target.closest("[data-act]");
+      if (b) {
+        ev.preventDefault();
+        handleAction(b.getAttribute("data-act"));
+      }
+    });
+  }
+
+  app.addEventListener("change", function (ev) {
+    if (ev.target && ev.target.id === "dm-attachment") {
+      var nameEl = document.getElementById("dm-att-name");
+      var optsEl = document.getElementById("dm-attach-opts");
+      var hasFile = !!(ev.target.files && ev.target.files[0]);
+      if (nameEl) nameEl.textContent = hasFile ? ev.target.files[0].name : "";
+      if (optsEl) optsEl.hidden = !hasFile;
+      return;
+    }
+    if (ev.target && ev.target.id === "dm-label-filter") {
+      state.labelFilter = ev.target.value;
+      render();
+      return;
+    }
+    if (ev.target && ev.target.hasAttribute("data-label-id") && state.detail) {
+      var attId = ev.target.getAttribute("data-label-id");
+      var newLabel = ev.target.value;
+      var num = state.detail.demand.number;
+      apiPost("api/demands/" + encodeURIComponent(num) + "/attachments/" + encodeURIComponent(attId) + "/label", { label: newLabel })
+        .then(function () {
+          notify("Label updated to " + newLabel + ".");
+          loadDetail(num);
+        }).catch(function (err) {
+          notify(err.message || "Could not update label.");
+          loadDetail(num);
+        });
+    }
+  });
+
+  app.addEventListener("submit", function (ev) {
+    if (ev.target && ev.target.id === "dm-compose" && state.detail) {
+      ev.preventDefault();
+      var editor = document.getElementById("dm-body");
+      var body = editor ? serializeEditor(editor) : "";
+      if (!body) return;
+      var explicitMentions = editor ? collectEditorMentions(editor) : [];
+      var num = state.detail.demand.number;
+      var fileInp = document.getElementById("dm-attachment");
+      var labelSel = document.getElementById("dm-attach-label");
+      var f = fileInp && fileInp.files && fileInp.files[0] ? fileInp.files[0] : null;
+      var p = f ? fileToBase64(f).then(function (b64) {
+        return {
+          filename: f.name,
+          content_type: f.type || "application/octet-stream",
+          data_b64: b64,
+          label: labelSel ? labelSel.value : "Other"
+        };
+      }) : Promise.resolve(null);
+      p.then(function (att) {
+        return apiPost("api/demands/" + encodeURIComponent(num) + "/messages", {
+          body: body,
+          parent_id: state.replyTo ? state.replyTo.id : null,
+          attachment: att,
+          mentions: explicitMentions
+        });
+      }).then(function (res) {
+        state.replyTo = null;
+        state.allMessages = true;
+        var hints = (res && res.mention_hints) || [];
+        notify(hints.length ? ("Message posted (" + hints.join("; ") + ").") : "Message posted.");
+        loadDetail(num);
+      }).catch(function (err) { notify(err.message || "Could not post message."); });
+      return;
+    }
+    if (ev.target && ev.target.classList.contains("dm-edit-form") && state.detail) {
+      ev.preventDefault();
+      var mid = ev.target.getAttribute("data-msg-id");
+      var txt = (ev.target.body.value || "").trim();
+      if (!txt) return;
+      var dnum = state.detail.demand.number;
+      apiPost("api/demands/" + encodeURIComponent(dnum) + "/messages/" + encodeURIComponent(mid) + "/edit", { body: txt }).then(function () {
+        state.editingId = null;
+        notify("Message updated.");
+        loadDetail(dnum);
+      }).catch(function (err) { notify(err.message || "Could not edit message."); });
+    }
+  });
+
+  function matchingEaZone(target) {
+    if (state.stageView !== "servicenow_with_ea_steps" || !state.dragged) return null;
+    var zone = target && target.closest ? target.closest(".dm-zone") : null;
+    if (!zone) return null;
+    var lane = zone.closest(".dm-lane");
+    var rec = state.demands.find(function (x) { return x.number === state.dragged; });
+    if (!lane || !rec) return null;
+    var laneState = String(lane.getAttribute("data-state") || "").trim().toLowerCase();
+    var recState = String(rec.sn_state || "").trim().toLowerCase();
+    return (laneState && recState && laneState === recState && isActiveEaSn(rec.sn_state)) ? zone : null;
+  }
+
+  app.addEventListener("dragstart", function (ev) {
+    var card = ev.target.closest('.dm-card[draggable="true"]');
+    if (card && state.canWrite && state.stageView !== "servicenow_only") {
+      state.dragged = card.getAttribute("data-id") || "";
+      ev.dataTransfer.setData("text/plain", state.dragged);
+      ev.dataTransfer.effectAllowed = "move";
+    }
+  });
+
+  app.addEventListener("dragover", function (ev) {
+    if (state.dragged) {
+      var prev = app.querySelector(".dm-drop");
+      if (state.stageView === "both") {
+        var lane = ev.target.closest(".dm-lane[data-stage]");
+        if (!lane) {
+          if (prev) prev.classList.remove("dm-drop");
+          return;
+        }
+        ev.preventDefault();
+        if (prev && prev !== lane) prev.classList.remove("dm-drop");
+        lane.classList.add("dm-drop");
+        return;
+      }
+      var zone = matchingEaZone(ev.target);
+      if (prev && prev !== zone) prev.classList.remove("dm-drop");
+      if (zone) {
+        ev.preventDefault();
+        zone.classList.add("dm-drop");
+      }
+      return;
+    }
+    if (state.canWrite && ev.dataTransfer && ev.dataTransfer.types && Array.prototype.indexOf.call(ev.dataTransfer.types, "Files") >= 0) {
+      var dz = document.getElementById("dm-dropzone");
+      if (dz) {
+        ev.preventDefault();
+        dz.classList.add("dm-dropzone-active");
+      }
+    }
+  });
+
+  app.addEventListener("dragleave", function (ev) {
+    var dz = document.getElementById("dm-dropzone");
+    if (dz && ev.target === dz) dz.classList.remove("dm-dropzone-active");
+  });
+
+  app.addEventListener("drop", function (ev) {
+    if (state.dragged) {
+      if (state.stageView === "both") {
+        var lane = ev.target.closest(".dm-lane[data-stage]");
+        if (lane) {
+          ev.preventDefault();
+          lane.classList.remove("dm-drop");
+          var numBoth = state.dragged;
+          state.dragged = "";
+          var targetStage = lane.getAttribute("data-stage");
+          var recBoth = state.demands.find(function (x) { return x.number === numBoth; });
+          var curIdx = recBoth ? Number(recBoth.stage_index) : -1;
+          var tgtIdx = state.stages.indexOf(targetStage);
+          if (recBoth && curIdx >= 0 && tgtIdx >= 0) {
+            if (tgtIdx === curIdx) return;
+            if (Math.abs(tgtIdx - curIdx) > 1) {
+              openModal(
+                "Move from " + recBoth.stage + " to " + targetStage + "?",
+                "<p>Move " + esc(recBoth.number) + " from <strong>" + esc(recBoth.stage) + "</strong> to <strong>" + esc(targetStage) + "</strong>?</p>",
+                "Move",
+                function () { dialog.close(); moveStage(numBoth, targetStage); }
+              );
+              return;
+            }
+          }
+          moveStage(numBoth, targetStage);
+          return;
+        }
+      } else {
+        var zone = matchingEaZone(ev.target);
+        if (zone) {
+          ev.preventDefault();
+          zone.classList.remove("dm-drop");
+          var numEa = state.dragged;
+          state.dragged = "";
+          moveEaStep(numEa, zone.getAttribute("data-step"));
+          return;
+        }
+      }
+      state.dragged = "";
+      return;
+    }
+    var dz = document.getElementById("dm-dropzone");
+    if (dz) dz.classList.remove("dm-dropzone-active");
+    if (state.canWrite && ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+      var file = ev.dataTransfer.files[0];
+      if (file && /\.docx$/i.test(file.name)) {
+        ev.preventDefault();
+        openUploadTapModal(file, "");
+      }
+    }
+  });
+
+  app.addEventListener("dragend", function () {
+    state.dragged = "";
+    var prev = app.querySelector(".dm-drop");
+    if (prev) prev.classList.remove("dm-drop");
+  });
+
+  window.addEventListener("resize", function () {
+    var exp = app.querySelector(".dm-expanded td");
+    if (exp) exp.colSpan = visibleColumns();
+  });
+
+  window.addEventListener("popstate", function () {
+    readRouteFromLocation();
+    if (state.view === "detail" && state.demandId) loadDetail(state.demandId);
+    else loadList();
+  });
+
+  readRouteFromLocation();
+  if (state.view === "detail" && state.demandId) loadDetail(state.demandId);
+  else loadList();
+})();

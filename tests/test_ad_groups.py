@@ -2538,5 +2538,55 @@ class DnSemicolon1491(unittest.TestCase):
         self.assertNotEqual(G._dn_norm("CN=A;B,DC=x"), G._dn_norm("CN=A\\;B,DC=x"))
         self.assertEqual(G._dn_norm("CN=Doe\\, John,DC=x"), G._dn_norm("cn=doe\\2C john,dc=X"))
 
+
+class DemandsRoleIsolation1670(unittest.TestCase):
+    def test_demands_ldap_error_does_not_clear_other_roles(self):
+        """1.167.0 r2: LDAP error reading Demands groups must not clear or deny any other role's result."""
+        fail_demands = [False]
+
+        class FailOnDemandsConn(FakeConn):
+            def search(self, base, flt, scope, attributes=None, **kw):
+                if fail_demands[0] and "EA-Demands-Read" in flt:
+                    raise RuntimeError("LDAP operationsError on EA-Demands-Read")
+                return super().search(base, flt, scope, attributes=attributes, **kw)
+
+        app_dn = "CN=Portal-Approvers," + BASE
+        dr_dn = "CN=EA-Demands-Read," + BASE
+        dw_dn = "CN=EA-Demands-Write," + BASE
+        u_dn = "CN=Alice," + BASE
+        users = {u_dn: {"upn": "1111111111@mil", "sam": "1111111111.civ", "uac": 512, "alt": []}}
+        groups = {app_dn: [u_dn], dr_dn: [u_dn], dw_dn: [u_dn]}
+        cn = "ALICE.TEST.A.1111111111"
+        logged = []
+
+        conn = FailOnDemandsConn()
+        ad = G.Groups(
+            {"approvers": ["Portal-Approvers"], "demands_read": ["EA-Demands-Read"], "demands_write": ["EA-Demands-Write"]},
+            {"domain": "corp.example.mil", "base": BASE},
+            opener=opener(conn),
+            on_change=logged.append,
+        )
+        with patch.dict(USERS, users, clear=True), patch.dict(GROUPS, groups, clear=True):
+            # Initial healthy refresh
+            r1 = ad.refresh()
+            self.assertTrue(r1["ok"], r1.get("error"))
+            self.assertTrue(ad.has("approvers", cn))
+            self.assertTrue(ad.has("demands_read", cn))
+            self.assertTrue(ad.has("demands_write", cn))
+            self.assertEqual(len(logged), 1)
+
+            # Now LDAP fails when reading demands_read
+            fail_demands[0] = True
+            r2 = ad.refresh()
+            self.assertTrue(r2["ok"], "Other roles must stay healthy when demands_read errors: %r" % (r2,))
+            self.assertTrue(ad.has("approvers", cn), "Approvers role must not be cleared or denied")
+            self.assertTrue(ad.has("demands_write", cn), "Unaffected demands_write role must stay intact")
+            self.assertFalse(ad.has("demands_read", cn), "Failed demands_read role must fall back to not a member")
+            self.assertIn("demands_read", r2.get("role_errors") or {})
+            self.assertEqual(len(logged), 2, "Role error transition must notify on_change for logging")
+            self.assertTrue(ad.status("approvers")["ok"])
+            self.assertFalse(ad.status("demands_read")["ok"])
+            self.assertTrue(ad.status("demands_read")["error"])
+
 if __name__ == "__main__":
     unittest.main()

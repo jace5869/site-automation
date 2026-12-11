@@ -2,9 +2,11 @@ location = {{ portal_path | regex_replace('/$', '') }} {
     absolute_redirect off;
     return 301 {{ portal_path }};
 }
-{% for section in ["portal", "static", "admin", "api/zta/import/preview", "api/zta/import/apply", "zta_edit"] %}
+{% for section in ["portal", "static", "admin", "api/zta/import/preview", "api/zta/import/apply", "zta_edit", "demands_upload"] %}
 {% if section == "zta_edit" %}
 location ~ "^{{ portal_path }}api/zta/items/[0-9]{1,12}$" {
+{% elif section == "demands_upload" %}
+location ~* "^{{ portal_path }}api/demands/(tap|DMNDN[0-9]{7}/(tap|messages|attachments))$" {
 {% else %}
 location {{ "= " if section == "admin" or section.startswith("api/") else "" }}{{ portal_path }}{{ {"portal": "", "static": "static/"}.get(section, section) }} {
 {% endif %}
@@ -28,6 +30,6 @@ location {{ "= " if section == "admin" or section.startswith("api/") else "" }}{
     proxy_set_header X-SSL-Client-Verify $ssl_client_verify;
     proxy_set_header X-SSL-Client-S-DN   $ssl_client_s_dn;
     proxy_read_timeout 60s;
-    client_max_body_size {{ {"zta_edit": "1m", "admin": "4m"}.get(section, "25m" if section.startswith("api/") else "64k") }};
+    client_max_body_size {{ {"zta_edit": "1m", "admin": "4m", "demands_upload": "28m"}.get(section, "25m" if section.startswith("api/") else "64k") }};
 }
 {% endfor %}

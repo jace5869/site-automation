@@ -3859,6 +3859,27 @@ job_templates:
         a day, week, month.
       supports: Run constraint=Reads only (no hosts); writes the report email and website only when a run finds critical,
         or on recovery
+  - name: ServiceNow - demand sync
+    playbook: playbooks/servicenow_demand_sync.yml
+    credentials: [servicenow, report_db]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_demand_sync.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    allow_simultaneous: false
+    description:
+      does: 'Every 15 minutes: reads ServiceNow dmn_demand (GET only) for demands tracked on /portal/demands and records snapshot
+        diffs in the report DB.'
+      targets: ServiceNow REST Table API (ServiceNow API credential) and the portal report database (Report database credential),
+        AAP side.
+      produces: Updated demand_sn_snapshots, demand_activity diffs, and demand_sync_meta timestamps in the report database;
+        one-line job summary.
+      supports: Run constraint=Strictly read-only against ServiceNow (HTTP GET only; never writes to ServiceNow); writes only
+        to demand_* tables in report DB
   - name: ServiceNow - weekly activity report
     playbook: playbooks/servicenow_war.yml
     credentials: [servicenow]

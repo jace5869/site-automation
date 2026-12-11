@@ -1040,6 +1040,7 @@ class ZtaPortalHttpTests(unittest.TestCase):
             "= /test-portal/api/zta/import/preview": "25m",
             "= /test-portal/api/zta/import/apply": "25m",
             '~ "^/test-portal/api/zta/items/[0-9]{1,12}$"': "1m",
+            '~* "^/test-portal/api/demands/(tap|DMNDN[0-9]{7}/(tap|messages|attachments))$"': "28m",
         })
 
     def test_edit_cannot_bypass_validation_role_and_resets_signoff_on_sensitive_change(self):

@@ -818,6 +818,45 @@
 ## report DB write grants on zta_* tables; true | false)
 # portal_zero_trust: false
 
+## 1.167.0: enable the Demands tracker tab (/portal/demands; requires report DB write grants on
+## demands and demand_* tables; true | false)
+# portal_demands: false
+
+## 1.167.0: display name for the Demands tab, page headings, and Share to Teams references (one-line
+## rename)
+# portal_demands_title: "Demands"
+
+## 1.167.0: AD groups allowed to view /portal/demands ([] = portal admins only)
+# portal_demands_read_groups: []
+
+## 1.167.0: AD groups allowed to edit demands, upload TAPs, post messages and record decisions ([] =
+## portal admins only)
+# portal_demands_write_groups: []
+
+## 1.167.0: optional fallback ServiceNow base URL for Open in ServiceNow links before the first sync
+## run (https://<instance>)
+# portal_demands_servicenow_url: ""
+
+## 1.167.0: stage display mode on /portal/demands (servicenow_with_ea_steps | servicenow_only |
+## both)
+# demands_stage_view: "servicenow_with_ea_steps"
+
+## 1.167.0: ordered ServiceNow state names shown as chevrons on /portal/demands (other states show
+## as a red chip)
+# demands_sn_states:
+#   - Draft
+#   - Submitted
+#   - Screening
+#   - Qualified
+#   - Approved
+#   - Completed
+
+## 1.167.0: ServiceNow states during which EA sub-steps can be moved (checked on server + board drop
+## zones)
+# demands_sn_ea_states:
+#   - Screening
+#   - Qualified
+
 ## Feedback (docs/SITE_PORTAL.md, "Wall feedback: how to open it and who sees it"): a Feedback
 ## button on the wall (hidden in kiosk), kept on the portal server (its data volume), listed at
 ## <portal>/wall/feedback for the readers. No email.

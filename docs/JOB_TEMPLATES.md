@@ -251,6 +251,7 @@ credential ([TENABLE.md](TENABLE.md#step-3-the-job-template)).
 | ServiceNow health | `playbooks/servicenow_health.yml` | Watch | [SETUP_AAP.md](SETUP_AAP.md#servicenow-health) |
 | ServiceNow health - nodes | `playbooks/servicenow_health.yml` (`servicenow_health_part: nodes`; a self-hosted instance) | Watch | [SETUP_AAP.md](SETUP_AAP.md#servicenow-health---nodes) |
 | ServiceNow - availability | `playbooks/servicenow_availability.yml` | Watch (every 5 to 15 minutes) | [AVAILABILITY.md](AVAILABILITY.md#set-it-up) |
+| ServiceNow - demand sync | `playbooks/servicenow_demand_sync.yml` | Watch (every 15 minutes; read-only GET on `dmn_demand`) | [PORTAL_DEMANDS.md](PORTAL_DEMANDS.md#servicenow-sync) |
 | ServiceNow - weekly activity report | `playbooks/servicenow_war.yml` | Report | [SERVICENOW_WAR.md](SERVICENOW_WAR.md#step-2-the-job-template) |
 | ServiceNow - ticket insights | `playbooks/servicenow_insights.yml` | Report | [SERVICENOW_INSIGHTS.md](SERVICENOW_INSIGHTS.md#step-2-the-job-template) |
 | ServiceNow clone - set up access | `playbooks/servicenow_clone_setup_access.yml` | Setup or repair (Check first; idempotent) | [SERVICENOW_CLONE_ACCESS.md](SERVICENOW_CLONE_ACCESS.md) |

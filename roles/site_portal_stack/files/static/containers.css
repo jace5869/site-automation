@@ -117,3 +117,16 @@
 .pc-hostcharts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;flex:1 1 320px;min-width:0}
 .pc-hostcharts>*{min-width:0}
 @media (max-width:900px){.pc-hostcharts{grid-template-columns:minmax(0,1fr)}}
+
+/* 1.167.0 field: host title - short name, quiet domain, a real disclosure control instead of a plain bordered button */
+#containers .pc-hosttoggle {display:inline-flex;align-items:baseline;gap:.55rem;border:0;background:none;padding:.2rem .45rem .2rem .2rem;margin:0;
+  border-radius:.55rem;color:var(--ink);cursor:pointer;min-width:0;max-width:100%}
+#containers .pc-hosttoggle:hover {background:var(--accent-soft)}
+#containers .pc-hosttoggle:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+#containers .pc-chev {flex:none;align-self:center;width:1.35rem;height:1.35rem;border-radius:50%;border:1.5px solid var(--edge);position:relative;transition:transform .15s,border-color .15s}
+#containers .pc-chev::before {content:"";position:absolute;left:50%;top:50%;width:.38rem;height:.38rem;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translate(-60%,-50%) rotate(-45deg)}
+#containers .pc-hosttoggle[aria-expanded="true"] .pc-chev {transform:rotate(90deg);border-color:var(--accent)}
+#containers .pc-hosttoggle:hover .pc-chev {border-color:var(--accent)}
+#containers .pc-hostname {font-weight:750;font-size:1.25rem;letter-spacing:-.01em;overflow-wrap:anywhere}
+#containers .pc-hostdomain {font-weight:450;font-size:.85rem;color:var(--muted);overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){#containers .pc-chev{transition:none}}

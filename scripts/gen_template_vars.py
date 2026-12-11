@@ -522,6 +522,17 @@ cert_renew_catalog_item: YOUR PKI ITEM           # its name exactly as the catal
 ## gives the availability over a day, a week and a month (from this template's own runs)
 # availability_report_on: [critical, warning]    # also email when slow or flaky (default: only when down)
 """),
+    "servicenow_demand_sync.yml": ("ServiceNow - demand sync", "ServiceNow API, Report database", "", """\
+## Every 15 minutes (Concurrent jobs off). Strictly read-only GET on ServiceNow dmn_demand for demands tracked in
+## /portal/demands (plus optional import from assignment groups or a pasted ServiceNow encoded query).
+# servicenow_demand_sync_interval_minutes: 15
+# servicenow_demand_sync_batch_size: 50
+## Optional import (both empty = refresh only demands the portal already knows):
+# demands_sn_import_groups: []                     # assignment group names or 32-hex sys_ids
+# demands_sn_import_query: ""                      # encoded query pasted from a ServiceNow dmn_demand list filter
+# demands_sn_import_states: []                     # optional state filter (empty = any state)
+# demands_sn_import_max: 500                       # max rows paged per run
+"""),
     "servicenow_war.yml": ("ServiceNow - weekly activity report", "ServiceNow API (ACT model key: optional)", "", """\
 ## The assignment group(s), exactly as ServiceNow names them; the week: the last 7 days (a Friday run), or last-week (a Monday run)
 servicenow_war_groups: [YOUR GROUP NAME]

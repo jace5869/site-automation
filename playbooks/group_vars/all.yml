@@ -164,6 +164,9 @@
 # portal_ops_maint_template: "VMware - host maintenance mode"              # AAP template for ESXi maintenance mode
 # portal_ops_unmanage_flag_hours: 8                 # hours before an unmanaged host flags as P2 on ANCC Operations
 # portal_zero_trust: false                          # 1.152.0: enable Zero Trust tracker tab (/portal/zta; docs/PORTAL_ZERO_TRUST.md)
+# portal_demands: false                             # 1.167.0: enable Demands tracker tab (/portal/demands; docs/PORTAL_DEMANDS.md)
+# portal_demands_read_groups: []                    # 1.167.0: AD groups allowed to view /portal/demands ([] = portal admins)
+# portal_demands_write_groups: []                   # 1.167.0: AD groups allowed to edit demands (/portal/demands; [] = portal admins)
 # 1.143.0: Site - readiness check (playbooks/site_readiness_check.yml, docs/AIRGAP_READINESS.md):
 # readiness_ad_domain: corp.example.mil
 # readiness_dns_names: []
