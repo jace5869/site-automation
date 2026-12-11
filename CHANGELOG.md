@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.164.1
+## 1.164.1 — 2026-12-11
 
 - **Operations > NetApp snapshots** shows each snapshot’s own block usage from `volume snapshot show` in **Size freed**. When only the REST size is available, a **max** chip identifies it and the plan labels the total **up to**.
 - Click an age bar to filter the inventory and see the total for that band. **Add to plan** selects the oldest eligible snapshots that fit in the request. The bands follow the configured minimum age.

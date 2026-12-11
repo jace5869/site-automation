@@ -4314,7 +4314,7 @@ class Portal(object):
                 try:
                     effective, why, _ = self.aap.workflow_inventories(tid, row)
                     found = {int(i) for i in effective or ()}
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, AttributeError, KeyError):
                     effective, why, found = None, "its steps could not be read", set()
                 if not effective or int(a.get("limit_inv") or 0) not in found:
                     return self._changed_template(cn, ip, name, a, why or "its steps no longer run on the inventory the host was checked in")
