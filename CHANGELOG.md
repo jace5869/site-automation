@@ -4,7 +4,8 @@
 
 - **Operations > NetApp snapshots** shows each snapshot’s own block usage from `volume snapshot show` in **Size freed**. When only the REST size is available, a **max** chip identifies it and the plan labels the total **up to**.
 - Click an age bar to filter the inventory and see the total for that band. **Add to plan** selects the oldest eligible snapshots that fit in the request. The bands follow the configured minimum age.
-- **Ask ACT** and other built-in workflows without their own inventory can launch when the portal uses its inventory to validate the limit.
+- **Fixed: Ask ACT** and the other portal buttons that run a built-in workflow said "this job changed in AAP" every time (since 1.129.1). At launch the portal now checks that the workflow still asks for a Limit and that its steps still run on the inventory the host was checked in.
+- Known limit: the CLI size is matched to a snapshot by SVM, volume and name; a snapshot deleted and re-created under the same name between the two reads of one refresh can show the new one's size until the next refresh. Delete checks and **Exact total** do not use it.
 - **To set up:** grant the refresh reader CLI passthrough access to `volume snapshot show`. Run **NetApp - refresh volume list** with the report database writer and **Site portal - deploy**. If table creation is disabled, add the `size_source` column first. See [Report database](docs/REPORT_DATABASE.md).
 
 ## 1.164.0 — 2026-12-10

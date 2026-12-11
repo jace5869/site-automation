@@ -4307,6 +4307,13 @@ class Portal(object):
             # Codex r4 #8: this read's name too - a rename seen between the two reads is a changed template, never launched
             if tid != a["tid"] or row["inventory"] != raw_inventory or str(row.get("name") or "") != str(a["aap"].get("name") or ""):
                 return self._changed_template(cn, ip, name, a, "changed")
+            # 1.164.1 gate: a built-in no longer refused for its missing own inventory keeps both guards a found template has
+            if not a.get("discovered") and a["limit_from"] and not row.get("ask_limit_on_launch"):
+                return self._changed_template(cn, ip, name, a, "it no longer asks for a Limit at launch")
+            if kind == "workflow_job_templates" and not a.get("discovered") and raw_inventory is None and a["limit_from"]:
+                effective, why, _ = self.aap.workflow_inventories(tid, row)
+                if not effective or int(a.get("limit_inv") or 0) not in {int(i) for i in effective}:
+                    return self._changed_template(cn, ip, name, a, why or "its steps no longer run on the inventory the host was checked in")
         key = ("wf_" if a["aap"]["type"] == "workflow" else "jt_") + str(tid)
         guard = self.launch_guard(cn, ip, a, key, body, confirmation)
         if guard:

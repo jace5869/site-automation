@@ -218,14 +218,16 @@ class Live(unittest.TestCase):
 
         def route(method, path, body=None):
             if path == "workflow_job_templates/%d/" % tid:
-                return 200, {"id": tid, "name": "ACT - triage finding", "inventory": None}
+                return 200, {"id": tid, "name": "ACT - triage finding", "inventory": None, "ask_limit_on_launch": ask[0]}
             raise AssertionError(path)
 
         class Reached(Exception):
             pass
 
+        ask, steps = [True], [{INV: ["ACT - triage finding"], 9: ["Windows ACT - triage finding"]}]
         with patch.object(self.portal, "state", return_value=(tid, "")), patch.object(self.portal.aap, "call", side_effect=route), \
                 patch.object(self.portal.aap, "_inventory_id", return_value=INV), \
+                patch.object(self.portal.aap, "workflow_inventories", side_effect=lambda *_: (steps[0], "", False)), \
                 patch.object(self.portal, "launch_guard", side_effect=Reached):
             bound, why = self.portal._action_inventory("act_triage", a)
             self.assertEqual(why, "")
@@ -233,6 +235,15 @@ class Live(unittest.TestCase):
             self.assertIsNone(bound["template_inventory"])           # but compared with what AAP says: none
             with self.assertRaises(Reached):                         # past the live check, at the launch guard
                 self.portal._start("admin", "192.0.2.10", "act_triage", bound, sent)
+            # 1.164.1 gate: a step moved off the checked inventory, or the Limit prompt switched off -> refused, never launched
+            steps[0] = {99: ["ACT - triage finding"]}
+            code, out = self.portal._start("admin", "192.0.2.10", "act_triage", bound, sent)
+            self.assertEqual(code, 409)
+            self.assertIn("changed in AAP", out["error"])
+            steps[0], ask[0] = {INV: ["ACT - triage finding"]}, False
+            code, out = self.portal._start("admin", "192.0.2.10", "act_triage", bound, sent)
+            self.assertEqual(code, 409)
+            self.assertIn("Limit", out["error"])
 
     def test_inventory_move_during_live_check_refuses_launch(self):
         a = self.act("Windows - schedule a restart")
