@@ -808,8 +808,8 @@ portal_public_url: https://stigman.example.mil/portal/
 ## 1.169.0: AD groups with write access to the Zero Trust tracker
 # portal_zta_write_groups: []
 
-## 1.167.0: enable the Demands tracker tab (/portal/demands; requires report DB write grants on
-## demands and demand_* tables; true | false)
+## ACT reviews follow site_act_enabled in all.yml. 1.167.0: enable the Demands tracker tab
+## (/portal/demands; requires report DB write grants on demands and demand_* tables; true | false)
 # portal_demands: false
 
 ## 1.167.0: display name for the Demands tab, page headings, and Share to Teams references (one-line
@@ -1259,3 +1259,9 @@ portal_public_url: https://stigman.example.mil/portal/
 
 ## Santa's sleigh along the lights now and then, 16bit (and the Sleigh switch)
 # report_theme_season_sleigh: true
+
+# ---- site_act - usually in all.yml ---------------------------------------------------------------
+## ACT at all (1.3.0): false = no job calls ACT - no request, no model endpoint or key needed, no
+## error; each report says "ACT is off (site_act_enabled false)" in one line and the job stays green
+## (an enclave without a model). Usually in all.yml (docs/ENCLAVES.md).
+# site_act_enabled: true

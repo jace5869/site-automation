@@ -6,12 +6,14 @@
   ansible.builtin.stat:
     path: "{{ win_act_source }}"
     checksum_algorithm: sha256
+  when: win_act_state == 'present'
   register: _win_act_src
   delegate_to: localhost
   run_once: true
   become: false
 
 - name: ACT | it is there
+  when: win_act_state == 'present'
   ansible.builtin.assert:
     that: _win_act_src.stat.exists
     fail_msg: "{{ win_act_source }} is missing from the repository (vendor/act-windows/act.ps1)."

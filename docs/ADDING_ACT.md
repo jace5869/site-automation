@@ -52,11 +52,15 @@ service, restart a hung one.
 kept, whatever list you write). There `self-heal` becomes `diagnose`, and the apply step skips
 them: it prints the approved command for a person to run by hand.
 
-## Turn it on
+## Sites without GenAI
 
-ACT can be off for a whole AAP: `site_act_enabled: false` in `all.yml` (an enclave without a model) - then no job asks
-it, needs a key or fails for it, and each report says *ACT is off (site_act_enabled false)* in one line
-([ENCLAVES.md](ENCLAVES.md), "ACT").
+Set `site_act_enabled: false` in `playbooks/group_vars/all.yml`. Run **AAP - set up job templates** and
+**Site portal - deploy**. Readiness needs no model key or endpoint. Demands still syncs, with ACT reviews,
+triage and Ask actions hidden. To enable ACT later, set `site_act_enabled: true`, configure the endpoint and
+map the **ACT model key** credential. Rerun **AAP - set up job templates** with `aap_templates_match: [credentials]`
+and **Site portal - deploy**. See [Enclaves](ENCLAVES.md#sites-without-genai) for optional services.
+
+## Turn it on
 
 ### 1. The ACT model key credential
 

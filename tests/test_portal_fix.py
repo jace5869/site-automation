@@ -138,6 +138,20 @@ class Buttons(unittest.TestCase):
         self.assertEqual(b["url"], URL + "/actions/disk_cleanup?finding_id=disk_full%3Alin01.example.mil%3A%2Fvar&report_job=4711&target=lin01.example.mil")
         self.assertNotIn("mount", b["url"].replace("finding_id", ""))
 
+    def test_act_off_keeps_other_finding_buttons(self):
+        self.assertEqual(spf.site_portal_act_actions(ACTIONS), ACTIONS)
+        self.assertEqual(set(ACTIONS) - set(spf.site_portal_act_actions(ACTIONS, False)),
+                         {"act_triage", "stig_fix_rule", "demand_act_review"})
+
+    def test_portal_setup_without_model_key(self):
+        with open(os.path.join(REPO, "roles/site_portal_stack/files/workflows.yml")) as fh:
+            spec = yaml.safe_load(fh)
+        off = spf.site_portal_spec_merge(spec, act_enabled=False)["spec"]
+        self.assertEqual(sum("act_model_key" in t.get("credentials", []) for t in spec["templates"]), 3)
+        self.assertEqual(spf.site_portal_spec_merge(spec)["spec"], spec)
+        for t in off["templates"]:
+            self.assertNotIn("act_model_key", t.get("credentials", []))
+
     def test_the_ticket_button_follows_the_mode(self):
         f = finding("disk_full", mount="/var", os="linux")
         self.assertEqual(labels(f, ptf.portal_action_modes(ACTIONS)), ["Clean up", "Space request", "Ticket (dry run)"])      # the default

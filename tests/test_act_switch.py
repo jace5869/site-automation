@@ -67,7 +67,7 @@ def walk(items, conds=()):
                     yield x
         for r in t.get("roles") or []:
             if isinstance(r, dict):
-                yield r, here
+                yield r, here + ([r["when"]] if isinstance(r.get("when"), str) else [])
             elif isinstance(r, str):
                 yield {"role": r}, here
 
@@ -156,6 +156,88 @@ class TheSiteActWaysIn(unittest.TestCase):
 
 
 class EveryCaller(unittest.TestCase):
+    def test_catalog_with_act_disabled(self):
+        """Follow static task imports, allowing unrelated branches to run, with no model key or host ACT."""
+        from functools import lru_cache
+        from jinja2 import Environment, StrictUndefined, UndefinedError
+        env = Environment(undefined=StrictUndefined)
+        env.filters["bool"] = bool
+        facts = dict(site_act_enabled=False, ansible_check_mode=False, vmware_ask_genai=True,
+                     service_watch_before={"healthy": False}, demands_act_review=True, _site_act_key_ok=False)
+        for path, key in (("site_act/tasks/env.yml", "_site_act_off"),
+                          ("site_act/tasks/evidence_analysis.yml", "_ea_off"),
+                          ("fapolicyd/tasks/act.yml", "_fa_act_skip"),
+                          ("vmware_ask_stack/tasks/main.yml", "_ask_genai_on")):
+            value = next(t["ansible.builtin.set_fact"][key] for t, _ in walk(load(os.path.join(REPO, "roles", path)))
+                         if key in t.get("ansible.builtin.set_fact", {}))
+            facts[key] = env.compile_expression(value.strip()[2:-2])(**facts)
+
+        @lru_cache(None)
+        def tasks(path):
+            return list(walk(load(path)))
+
+        def visit(path, seen):
+            path = os.path.normpath(path)
+            if path in seen or not os.path.isfile(path):
+                return
+            seen.add(path)
+            for task, conds in tasks(path):
+                skip = False
+                for cond in conds:
+                    if not re.search(r"site_act_enabled|_site_act_off|_ea_off|_fa_act_skip|_ask_genai_on", cond):
+                        continue
+                    try:
+                        if not env.compile_expression(cond)(**facts):
+                            skip = True
+                    except UndefinedError:
+                        pass   # unknown host data cannot prove a task is skipped
+                if skip:
+                    continue
+                role, entry = role_use(task)
+                label = "%s: %s" % (rel(path), task.get("name"))
+                self.assertNotEqual(role, "act_triage", label)
+                self.assertNotIn("site_act_ask", task, label)
+                for module in ("assert", "fail", "command", "shell", "script", "win_shell", "win_command"):
+                    body = task.get("ansible.builtin." + module, task.get(module, task.get("ansible.windows." + module)))
+                    self.assertNotRegex(str(body), r"GENAI(_BETA)?_KEY|ASKSAGE_API_KEY|_site_act_key_ok|/act/act\b|act\.ps1", label)
+                if role and isinstance(entry, str) and "{{" not in role + entry:
+                    visit(os.path.join(REPO, "roles", role, "tasks", entry), seen)
+                for module in ("include_tasks", "import_tasks", "import_playbook"):
+                    inc = task.get("ansible.builtin." + module, task.get(module))
+                    if isinstance(inc, dict):
+                        inc = inc.get("file")
+                    if isinstance(inc, str) and "{{" not in inc:
+                        self.assertNotIn("vendor/act", inc, label)
+                        visit(os.path.join(os.path.dirname(path), inc), seen)
+
+        catalog = load(os.path.join(REPO, "aap/job_templates.yml"))["job_templates"]
+        for entry in catalog:
+            with self.subTest(template=entry["name"]):
+                seen = set()
+                visit(os.path.join(REPO, entry["playbook"]), seen)
+                self.assertTrue(seen)
+                if "act_model_key" in (entry.get("credentials") or []):
+                    self.assertTrue(any("site_act_enabled" in text(rel(p)) for p in seen), entry["playbook"])
+
+    def test_sync_and_readiness_off_messages(self):
+        from jinja2 import Environment
+        env = Environment()
+        env.filters.update(bool=bool, portal_format_error_line=str, portal_redact_text=str)
+        env.filters["regex_replace"] = lambda s, pat, val: re.sub(pat, val, s)
+        review, summary = load(os.path.join(REPO, "roles/servicenow/tasks/demand_reviews.yml"))
+        for enabled in (False, True):
+            ctx = dict(site_act_enabled=enabled, demands_act_review=True)
+            self.assertEqual(all(env.compile_expression(c)(**ctx) for c in review["when"]), enabled)
+            self.assertEqual(env.compile_expression(summary["when"])(**ctx), not enabled)
+            self.assertIn("ACT is off (site_act_enabled false)", summary["ansible.builtin.debug"]["msg"])
+            readiness = load(os.path.join(REPO, "roles/site_readiness/tasks/main.yml"))
+            source = next(t["ansible.builtin.set_fact"]["_ready_summary_text"] for t in readiness
+                          if "_ready_summary_text" in t.get("ansible.builtin.set_fact", {}))
+            result = env.from_string(source).render(_ready_checks=[], _nl="\n", inventory_hostname="SITEA",
+                                                    readiness_log_dir="/tmp", _ready_run_id="1", **ctx)
+            self.assertEqual(result.count("ACT is off on this site"), int(not enabled))
+            self.assertIn("RESULT:   PASS", result)
+
     def test_there_are_callers(self):
         kinds = [k for _, _, _, k, _ in act_uses()]
         self.assertGreater(kinds.count("site_act"), 15)

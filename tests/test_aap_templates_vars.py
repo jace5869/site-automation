@@ -26,6 +26,87 @@ import site_aap_templates as T  # noqa: E402
 FIXED = {"check_stig_update_workflow": "true", "check_stig_update_plan_var": "stigman_update_plan_windows"}
 
 
+class ActCredentials(unittest.TestCase):
+    def test_catalog_setup(self):
+        with open(os.path.join(REPO, "aap/job_templates.yml")) as fh:
+            catalog = yaml.safe_load(fh)["job_templates"]
+        entries = [e for e in catalog if "act_model_key" in (e.get("credentials") or [])]
+        self.assertEqual(len(entries), 10)
+        kinds = sorted({k for e in entries for k in e["credentials"]})
+
+        from jinja2.nativetypes import NativeEnvironment
+        env = NativeEnvironment()
+        env.filters["bool"] = bool
+        with open(os.path.join(REPO, "roles/aap_templates/tasks/main.yml")) as fh:
+            report = next(t for t in yaml.safe_load(fh) if t["name"] == "Job templates | what was done")
+        template = env.from_string(report["ansible.builtin.debug"]["msg"])
+
+        def lines(t, **settings):
+            return template.render(_at=dict(results=t.results, act_off_count=t.act_off_count()),
+                                   ansible_check_mode=t.check, **settings)
+
+        def plan(enabled, key=True, existing=()):
+            params = dict(catalog=entries, credentials={k: k for k in kinds if key or k != "act_model_key"},
+                          only=[], label_portal="none", variables_dir="", overwrite=False, match=["credentials"],
+                          project="SITEA", inventory="SITEA", organization="SITEA", ee={}, create_alias=False)
+            if enabled is not None:
+                params["site_act_enabled"] = enabled
+
+            writes = []
+
+            class Api:
+                def call(self, method, path, body=None):
+                    if method != "GET":
+                        writes.append((method, path, body))
+                        return 201, {"id": len(writes)}
+                    if path.endswith("/playbooks/"):
+                        return 200, {"results": [e["playbook"] for e in entries]}
+                    if path.startswith("job_templates/"):
+                        return 200, {"results": list(existing) if path.startswith("job_templates/?") else []}
+                    return 200, {"results": [dict(id=1, name="SITEA", organization=1)]}
+
+            t = T.Templates(Api(), params, enabled is not False)
+
+            def credential(name, what):
+                if enabled is False:
+                    self.assertNotEqual(name, "act_model_key")
+                i = kinds.index(name) + 1
+                return dict(id=i, name=name, credential_type=i)
+
+            t.cred = credential
+            steps = t.plan()
+            self.assertFalse(t.problems, t.problems)
+            t.steps(steps)
+            self.assertFalse(t.problems, t.problems)
+            if enabled is False:
+                attached = [(path, body["id"]) for _, path, body in writes if path.endswith("/credentials/")]
+                self.assertEqual(len(set(path for path, _ in attached)), 10)
+                self.assertNotIn(kinds.index("act_model_key") + 1, [i for _, i in attached])
+            return t, steps
+
+        for key in (False, True):
+            off, steps = plan(False, key)
+            self.assertEqual(off.act_off_count(), 10, off.results)
+            self.assertEqual(len(steps), 10)
+            self.assertEqual(lines(off, site_act_enabled=False)[0], "ACT off: 10 templates set up without the ACT model key")
+            existing = []
+            for i, (_, entry, fields, creds, _, _) in enumerate(steps):
+                expected = entries[i]["credentials"] + entries[i].get("optional_credentials", [])
+                self.assertEqual([c[1] for c in creds], [k for k in expected if k != "act_model_key" and k in kinds])
+                existing.append(dict(fields, id=i + 1, organization=1, inventory=1, name=entry["name"]))
+            updated, fixes = plan(False, key, existing)
+            self.assertEqual(updated.act_off_count(), 10)
+            self.assertEqual([s[0] for s in fixes], ["fix"] * 10)
+            default, original = plan(None, key)
+            on, current = plan(True, key)
+            self.assertEqual((on.results, current), (default.results, original))
+            self.assertEqual(lines(on, site_act_enabled=True), lines(default))
+            self.assertEqual(len(current), 8 if key else 0)  # two portal-owned workflow steps
+            for step in current:
+                expected = step[1]["credentials"] + [k for k in step[1].get("optional_credentials", []) if k in kinds]
+                self.assertEqual([c[1] for c in step[3]], expected)
+
+
 class ReadVariables(unittest.TestCase):
     def test_yaml_top_level_keys_only(self):
         text = ('---\ncheck_stig_update_workflow: "true"\n# check_stig_update_plan_var: stigman_update_plan\nsite_list:\n'

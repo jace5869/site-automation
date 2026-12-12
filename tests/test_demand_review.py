@@ -441,6 +441,36 @@ class Review(unittest.TestCase):
         self.assertEqual(json.loads(result)["error"],
                          "The TAP or ServiceNow description changed since this review - run ACT review again.")
 
+        base_env = cfg.env
+        for value in (False, "false"):
+            settings = self.root / "settings.json"
+            settings.write_text(json.dumps({"PORTAL_ACT_ENABLED": value}))
+            cfg = sp.Config(dict(base_env, PORTAL_SETTINGS=str(settings)))
+            cfg.ad_groups = FakeAdGroups({"demands_read": {"Jo Chen"}, "demands_write": {WRITER}})
+            cfg.ad_groups.last = None
+            self.assertFalse(cfg.act_enabled)
+            portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+            handler = sp.make_handler(cfg, portal, Path(FILES) / "static", demands_db=self.store)
+            self.assertTrue(portal.actions)
+            for name in ("demand_act_review", "act_triage", "stig_fix_rule"):
+                self.assertNotIn(name, portal.actions)
+                self.assertEqual(portal.launch(WRITER, "192.0.2.1", name, {})[0], 403)
+            discovered = {"jt_10": {"playbook": "playbooks/servicenow_demand_sync.yml"},
+                          "jt_11": {"aap": {"name": "VM - ask a question"}}}
+            self.assertFalse(sp.rules.site_portal_act_actions(discovered, cfg.act_enabled))
+            for user in ("Jo Chen", WRITER):
+                doc = json.loads(request(user)[1])
+                register = json.loads(request(user, "?limit=10")[1])
+                self.assertFalse(register["act_enabled"])
+                self.assertNotIn("act_status", register["demands"][0])
+                self.assertFalse(doc["act_enabled"])
+                self.assertIsNone(doc["act_review"])
+                self.assertNotIn("act_status", doc)
+                for suffix in ("/act-run", "/act-decide", "?act_status=" + NUM):
+                    code, body = request(user, suffix)
+                    self.assertEqual(code, 403)
+                    self.assertEqual(json.loads(body), {"error": "ACT is off on this site (site_act_enabled: false)."})
+
 
 if __name__ == "__main__":
     unittest.main()

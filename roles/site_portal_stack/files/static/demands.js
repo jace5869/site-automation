@@ -338,6 +338,8 @@
     state.artifactLabels = doc.artifact_labels || state.artifactLabels;
     state.allowedAttachments = doc.allowed_attachments || state.allowedAttachments;
     state.canWrite = !!doc.can_write;
+    state.actEnabled = doc.act_enabled !== false;
+    if (!state.actEnabled && state.tab === "ACT review") state.tab = "Artifacts";
     state.seenUsers = doc.seen_users || [];
     state.sync = doc.sync || state.sync;
     if (doc.page_title) state.pageTitle = doc.page_title;
@@ -388,7 +390,7 @@
       applyCommonMeta(doc);
       if (state.view !== "detail" || state.demandId !== num) return;
       if (!state.detail || state.detail.demand.number !== num) {
-        state.tab = history.state && history.state.actTab === num ? "ACT review" : "Artifacts";
+        state.tab = state.actEnabled && history.state && history.state.actTab === num ? "ACT review" : "Artifacts";
       }
       state.detail = doc;
       trackReview(num, doc);
@@ -703,9 +705,9 @@
   }
 
   function visibleColumns() {
-    if (window.matchMedia("(max-width:720px)").matches) return 5;
-    if (window.matchMedia("(max-width:1060px)").matches) return 6;
-    return 8;
+    if (window.matchMedia("(max-width:720px)").matches) return state.actEnabled ? 5 : 4;
+    if (window.matchMedia("(max-width:1060px)").matches) return state.actEnabled ? 6 : 5;
+    return state.actEnabled ? 8 : 7;
   }
 
   function needsFirstLook(r) {
@@ -748,8 +750,9 @@
       ["Routing", "stage"],
       ["EA lead", "ea_lead"],
       ["Next step", "due_date"],
-      ["Discussion", ""], ["ACT", ""]
+      ["Discussion", ""]
     ];
+    if (state.actEnabled) headers.push(["ACT", ""]);
     var thead = "<thead><tr>" + headers.map(function (h) {
       var lbl = h[0], key = h[1];
       var aria = key && key === state.sort ? ' aria-sort="' + (state.dir === 1 ? "ascending" : "descending") + '"' : "";
@@ -772,7 +775,7 @@
         "<td>" + compactRoutingHtml(r) + "</td>" +
         "<td>" + esc(leadShown) + "</td>" +
         "<td>" + esc(r.next_step || "—") + "<br>" + dueHtml(r.due_date, isCompletedRecord(r)) + "</td>" +
-        "<td>" + chatHtml(r) + "</td><td>" + actChip(r) + "</td></tr>";
+        "<td>" + chatHtml(r) + "</td>" + (state.actEnabled ? "<td>" + actChip(r) + "</td>" : "") + "</tr>";
       if (open) {
         row += '<tr class="dm-expanded"><td colspan="' + visibleColumns() + '">' +
           (r.sn_changed ? '<b class="dm-red">' + esc(r.sn_last_diff) + "</b><br>" : "") +
@@ -1007,6 +1010,7 @@
   try { subscriptions = JSON.parse(sessionStorage.getItem(reviewKey) || "{}"); } catch (e) { /* storage disabled */ }
 
   function trackReview(num, row) {
+    if (!state.actEnabled) return;
     var job = subscriptions[num];
     if (job && row.act_ready_job === job) notify("ACT review ready for " + num);
     if (row.act_mine) subscriptions[num] = row.act_job_id;
@@ -1029,10 +1033,11 @@
 
   function watchReview() {
     clearTimeout(reviewTimer);
-    if (actTab() || Object.keys(subscriptions).length) reviewTimer = setTimeout(pollReviews, 5000);
+    if (state.actEnabled && (actTab() || Object.keys(subscriptions).length)) reviewTimer = setTimeout(pollReviews, 5000);
   }
 
   function pollReviews() {
+    if (!state.actEnabled) return;
     var nums = Object.keys(subscriptions).slice(-50), tab = actTab();   // the API takes at most 100 numbers
     if (tab && !nums.includes(tab)) nums.push(tab);
     if (!nums.length) return;
@@ -1216,6 +1221,7 @@
 
     return '<section class="dm-sheet dm-records"><nav class="dm-tabs" aria-label="Demand records">' +
       ["Artifacts", "Activity", "ACT review", "ServiceNow"].map(function (t) {
+        if (t === "ACT review" && !state.actEnabled) return "";
         if (t === "ACT review" && (doc.act_request || doc.act_review)) {
           var tag = doc.act_request ? "Requested" : doc.act_status === "Running" ? "Running" : "Draft";
           return btn(t, "tab/" + t, "", t === state.tab ? "dm-active" : "")

@@ -205,6 +205,7 @@
     - {src: "{{ role_path }}/../vmware_vm/library/site_vmware_alarms.py", dest: library/site_vmware_alarms.py}
   loop_control:
     label: "{{ item.dest }}"
+  when: item.dest != 'act' or site_act_enabled | default(true) | bool
   register: _ask_app_files
 
 # ---------------------------------------------------------------- the CAs the service trusts

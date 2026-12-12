@@ -413,6 +413,29 @@ def site_portal_actions_check(actions):
     return {"actions": a, "problems": p}
 
 
+ACT_ACTIONS = {"act_triage", "stig_fix_rule", "demand_act_review"}
+
+
+def act_action(action):
+    # The portal only launches demand sync for a single ACT review. The scheduled job stays in AAP.
+    if not isinstance(action, dict):
+        return False  # let the normal action validator report a malformed entry
+    aap = action.get("aap") if isinstance(action.get("aap"), dict) else {}
+    return (action.get("name") in ACT_ACTIONS or action.get("area") == "ACT"
+            or aap.get("name") in {"ACT - triage finding", "Windows ACT - triage finding", "STIG - fix one rule",
+                                   "ServiceNow - demand sync", "VM - ask a question", "VMware ask - deploy",
+                                   "VM - alarms ACT analysis"}
+            or str(action.get("playbook") or aap.get("playbook") or "").split("/")[-1] in {
+                "act_triage_finding.yml", "stig_fix_rule.yml", "servicenow_demand_sync.yml", "vm_ask.yml",
+                "vmware_ask_deploy.yml", "vm_alarm_act_analysis.yml", "win_act_install.yml", "act_fix_approved.yml"})
+
+
+def site_portal_act_actions(actions, enabled=True):
+    if enabled:
+        return actions
+    return {k: a for k, a in actions.items() if k not in ACT_ACTIONS and not act_action(a)}
+
+
 def site_portal_actions_merge(base, extra=None, off=None, names=None):
     """1.75.3, for the deploy and the setup job: the built-in actions (or portal_actions) without the names in `off` (portal_actions_off),
     with `extra` (portal_actions_extra) added -> {'actions': the merged mapping (the file's order, then the extras'), 'problems': [...]}.
@@ -493,7 +516,7 @@ def _point_actions(merged, names, extras):
     return problems
 
 
-def site_portal_spec_merge(spec, templates_extra=None, workflows_extra=None):
+def site_portal_spec_merge(spec, templates_extra=None, workflows_extra=None, act_enabled=True):
     """1.75.3, for the setup job: workflows.yml's {templates, workflows} (or portal_setup_workflows) with the lists portal_setup_templates_extra
     and portal_setup_workflows_extra added -> {'spec': merged, 'problems': [...]}. A name (or a workflow number) that is already there is
     a problem, said with the setting's name; the merged spec is checked by the setup module with the same rules as the built-in one."""
@@ -518,6 +541,9 @@ def site_portal_spec_merge(spec, templates_extra=None, workflows_extra=None):
             else:
                 have.add(nm)
                 lst.append(x)
+    if not act_enabled:
+        tpl = [dict(t, credentials=[k for k in t["credentials"] if k != "act_model_key"])
+               if "act_model_key" in (t.get("credentials") or []) else t for t in tpl]
     spec["templates"], spec["workflows"] = tpl, wfl
     return {"spec": spec, "problems": problems}
 
@@ -928,4 +954,4 @@ def site_portal_wall_summary(w):
 class FilterModule(object):
     def filters(self):
         return {"site_portal_skin": site_portal_skin, "site_portal_wall_summary": site_portal_wall_summary, "site_portal_area_rules": site_portal_area_rules, "site_portal_logo_check": site_portal_logo_check, "site_portal_titles": site_portal_titles, "site_portal_actions_check": site_portal_actions_check, "site_portal_actions_merge": site_portal_actions_merge,
-                "site_portal_spec_merge": site_portal_spec_merge}
+                "site_portal_spec_merge": site_portal_spec_merge, "site_portal_act_actions": site_portal_act_actions}

@@ -655,6 +655,18 @@ class TestDemandsChrome(unittest.TestCase):
         store.finish_review(num, rid, "ACT", dict(summary="SITEA"))
         self.assertTrue(cdp.wait_js("document.getElementById('dm-notice').textContent === 'ACT review ready for DMNDN0000001'"))
 
+        cfg.act_enabled = False
+        cdp.go(base)
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-table tbody tr')"))
+        self.assertEqual(cdp.js("document.querySelectorAll('.dm-table thead th').length"), 7)
+        self.assertFalse(cdp.js("document.querySelector('.dm-table thead').innerText.includes('ACT')"))
+        check_layout("register-actoff", 800, "light")
+        cdp.go(base + "?view=detail&id=DMNDN0001234")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-records .dm-tabs')"))
+        self.assertFalse(cdp.js("""!!document.querySelector('[data-act="tab/ACT review"], [data-act="act-run"]')"""))
+        for width in (800, 1280):
+            check_layout("demands-actoff", width, "light")
+
 
 if __name__ == "__main__":
     unittest.main()

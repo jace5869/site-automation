@@ -55,6 +55,8 @@ VMware ask's page (`vmware_ask_classification`) keep their own markings - set th
 
 ## 2. ACT (GenAI)
 
+### Sites without GenAI
+
 An enclave without a model endpoint - or one that loses it - turns ACT off with `site_act_enabled` (default `true`):
 
 ```yaml
@@ -76,7 +78,20 @@ ACT's part says so in one line - *ACT is off (site_act_enabled false).* - and th
 
 `tests/test_act_switch.py` walks every place that calls ACT, so a job added later cannot miss the setting.
 
-An enclave **with** a model: its own provider, models and addresses -
+Set the switch in `playbooks/group_vars/all.yml`, then run **AAP - set up job templates** and **Site portal - deploy**.
+Setup ignores `act_model_key`, including a stale mapping. It leaves existing credential attachments alone.
+Demands loses the ACT column, review tab and Run button. Review requests return 403. Sync still imports demands.
+The portal hides Ask ACT, ACT triage, the ACT-assisted STIG fix and VMware Ask. New findings reports omit those buttons.
+If the separate VMware ask service is installed, rerun **VMware ask - deploy** so it uses its local reader.
+
+### Enable ACT later
+
+Set `site_act_enabled: true`, configure the on-prem model and map the **ACT model key** credential under
+`aap_templates_credentials.act_model_key`. Run **AAP - set up job templates** with `aap_templates_match: [credentials]`
+to attach it to existing jobs, then **Site portal - deploy**. For portal workflows, map the key in
+`portal_setup_credentials` and rerun **AAP - set up portal actions**. Redeploy VMware ask if installed.
+
+An enclave **with** a model uses its own provider, models and addresses.
 
 | Setting | What to change |
 |---|---|

@@ -31,7 +31,7 @@
 # site_enclave: classified                # or unclassified; empty = classified when a host is under one of these:
 # site_enclave_classified_domains: [CHANGE-ME.yoursite.mil]
 # report_banner_text: SECRET              # the marking at the top and bottom of every report
-# site_act_enabled: false                 # an enclave without a model: no job asks ACT, each report says so
+# site_act_enabled: false                 # no model calls, ACT portal actions or ACT key required by template setup
 
 # ---- ACT: which provider, and the model for each ----------------------------------------------
 # Defaults (roles/site_act/defaults/main.yml): provider genai; models genai gemini-4-argon-withtools,

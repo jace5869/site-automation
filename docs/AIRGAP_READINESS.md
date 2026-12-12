@@ -9,6 +9,14 @@ Two offline tools prepare a new air-gapped enclave before running setup or deplo
    job verifying images, collections, DNS, NTP/chrony, host CA trust and certs, AD DNS/LDAPS 636,
    disk space, and offline trap settings.
 
+## Sites without GenAI
+
+Set `site_act_enabled: false` in `playbooks/group_vars/all.yml`. Run **AAP - set up job templates** and
+**Site portal - deploy**. Readiness needs no model key or endpoint. Demands still syncs, with ACT reviews,
+triage and Ask actions hidden. To enable ACT later, set `site_act_enabled: true`, configure the endpoint and
+map the **ACT model key** credential. Rerun **AAP - set up job templates** with `aap_templates_match: [credentials]`
+and **Site portal - deploy**. See [Enclaves](ENCLAVES.md#sites-without-genai) for optional services.
+
 ## Air-gap kit loader (`scripts/airgap-kit-load.sh`)
 
 Run on each container host (AAP host, STIG Manager / Site portal host) where the kit was unpacked:

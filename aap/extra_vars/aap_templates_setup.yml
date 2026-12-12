@@ -177,3 +177,9 @@ aap_templates_credentials:
 # ---- site_email - usually in all.yml -------------------------------------------------------------
 ## a CA file for AAP's own HTTPS certificate ("" = what the execution environment trusts)
 # report_history_aap_ca_path: ""
+
+# ---- site_act - usually in all.yml ---------------------------------------------------------------
+## ACT at all (1.3.0): false = no job calls ACT - no request, no model endpoint or key needed, no
+## error; each report says "ACT is off (site_act_enabled false)" in one line and the job stays green
+## (an enclave without a model). Usually in all.yml (docs/ENCLAVES.md).
+# site_act_enabled: true

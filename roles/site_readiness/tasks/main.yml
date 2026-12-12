@@ -88,6 +88,9 @@
         {%- endfor -%}
       {%- endif -%}
       {%- set _ = lines.extend(['', 'CHECKS (' ~ (passes | length) ~ ' pass, ' ~ (fails | length) ~ ' fail, ' ~ (skips | length) ~ ' skip)']) -%}
+      {%- if not site_act_enabled | default(true) | bool -%}
+      {%-   set _ = lines.append('  INFO - ACT is off on this site. No model key or endpoint required.') -%}
+      {%- endif -%}
       {%- for c in _ready_checks -%}
         {%- set _ = lines.append(('  ' ~ '%-12s %-5s %s' | format(c.code, c.status | upper, c.observed))[:100]) -%}
       {%- endfor -%}

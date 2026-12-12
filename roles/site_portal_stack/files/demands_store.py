@@ -1398,7 +1398,7 @@ class DemandsStore(object):
             "import_label": row[6] or "",
         }
 
-    def list_demands(self, user_cn="", can_write=False, limit=200, after=""):
+    def list_demands(self, user_cn="", can_write=False, limit=200, after="", act_enabled=True):
         """Return keyset-paginated register/board snapshot for /api/demands."""
         lim = max(1, min(500, int(limit or 200)))
         after_raw = str(after or "").strip()
@@ -1597,10 +1597,12 @@ class DemandsStore(object):
                     "unread_mention": bool(unread_mentions.get(num, False)),
                 })
 
-            states = self._act_states(cur, is_sq, page_nums, user_cn)
-            for item in items:
-                item.update(states[item["number"]])
+            if act_enabled:
+                states = self._act_states(cur, is_sq, page_nums, user_cn)
+                for item in items:
+                    item.update(states[item["number"]])
             return {
+                "act_enabled": act_enabled,
                 "stages": list(STAGES),
                 "ea_steps": list(EA_STEPS),
                 "priorities": list(PRIORITIES),
@@ -1620,11 +1622,11 @@ class DemandsStore(object):
             }
 
         doc = self._run(_do)
-        if self._refresh_act({r["number"]: r for r in doc["demands"]}):
+        if act_enabled and self._refresh_act({r["number"]: r for r in doc["demands"]}):
             return self._run(_do)
         return doc
 
-    def get_demand(self, number, user_cn="", can_write=False, all_revisions=False, rev_limit=100):
+    def get_demand(self, number, user_cn="", can_write=False, all_revisions=False, rev_limit=100, act_enabled=True):
         num = normalize_demand_number(number)
         if not num:
             return None
@@ -1900,8 +1902,9 @@ class DemandsStore(object):
                     "sn_opened_at": (sn or {}).get("opened_at") or "",
                     "sn_link": (sn or {}).get("sn_link") or "",
                 },
-                **self._act_states(cur, is_sq, [num], user_cn)[num],
-                "act_review": self._act_detail(cur, is_sq, num),
+                "act_enabled": act_enabled,
+                **(self._act_states(cur, is_sq, [num], user_cn)[num] if act_enabled else {}),
+                "act_review": self._act_detail(cur, is_sq, num) if act_enabled else None,
                 "ea_fields": ea_fields,
                 "sn_snapshot": sn,
                 "revisions": revisions,
@@ -1915,7 +1918,7 @@ class DemandsStore(object):
             }
 
         doc = self._run(_do)
-        if doc and self._refresh_act({num: doc}):
+        if act_enabled and doc and self._refresh_act({num: doc}):
             return self._run(_do)
         return doc
 

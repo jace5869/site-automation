@@ -651,7 +651,7 @@
 
 - name: Actions | the actions the portal serves
   ansible.builtin.set_fact:
-    _portal_actions_raw: "{{ _portal_merge.actions }}"
+    _portal_actions_raw: "{{ _portal_merge.actions | site_portal_act_actions(site_act_enabled | default(true) | bool) }}"
 
 - name: Actions | checked (plugins/filter/site_portal_filters.py - the service loads them with the same rules)
   ansible.builtin.set_fact:
@@ -1244,7 +1244,7 @@
     msg: >-
       SA-DEM-02: check Report database grants for {{ _portal_rdb_check.demands_act_missing | join(', ') }}.
       See docs/PORTAL_DEMANDS.md before enabling ACT reviews.
-  when: _portal_rdb | bool and portal_demands | default(false) | bool and _portal_rdb_check.demands_act_missing | default([]) | length > 0
+  when: site_act_enabled | default(true) | bool and _portal_rdb | bool and portal_demands | default(false) | bool and _portal_rdb_check.demands_act_missing | default([]) | length > 0
 
 - name: Report database | not on
   ansible.builtin.debug:
@@ -1471,6 +1471,7 @@
       PORTAL_PAGE_ACCESS_ENFORCE: "{{ portal_page_access_enforce | default(false) | bool }}"
       PORTAL_ZTA_READ_GROUPS: "{{ portal_zta_read_groups | default([], true) }}"
       PORTAL_ZTA_WRITE_GROUPS: "{{ portal_zta_write_groups | default([], true) }}"
+      PORTAL_ACT_ENABLED: "{{ site_act_enabled | default(true) | bool }}"
       PORTAL_DEMANDS: "{{ '1' if portal_demands | default(false) | bool else '0' }}"
       PORTAL_DEMANDS_TITLE: "{{ portal_demands_title | default('Demands', true) | trim }}"
       PORTAL_DEMANDS_READ_GROUPS: "{{ portal_demands_read_groups | default([], true) }}"

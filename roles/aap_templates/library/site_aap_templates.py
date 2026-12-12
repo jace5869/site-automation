@@ -25,6 +25,7 @@ options:
   inventory_windows_organization: {description: "Windows inventory's organization (empty uses the templates' organization).", type: str, default: ''}
   portal_user: {description: "Portal account whose read access to the Windows inventory is checked.", type: str, default: ''}
   ee: {description: "{all: name, windows: name, network: name} - an execution environment per kind ('' = the project's).", type: dict, default: {}}
+  site_act_enabled: {description: Require the catalog ACT model key where listed., type: bool, default: true}
   credentials: {description: "{kind: credential name} (a list of names for several).", type: dict, default: {}}
   only: {description: "Only the templates whose name matches one of these patterns (* and ?, any case); [] = all.", type: list, elements: str, default: []}
   overwrite: {description: "Bring a template that differs right (only the fields this job sets).", type: bool, default: false}
@@ -52,6 +53,7 @@ author: site automation
 '''
 
 RETURN = r'''
+act_off_count: {description: Templates set up without an otherwise required ACT model key when ACT is off., type: int}
 results: {description: "Each template: {name, action (create|fix|right|differs|other name|skipped|left|missing|failed), diff ({field:
   [has, should be]}), why, labels (the portal labels it gets, or would)}.", type: list}
 problems: {description: "What stopped the job before any write: a name not found, AAP not reached.", type: list}
@@ -194,10 +196,29 @@ def set_vars(text, fixed):
 class Templates(object):
     def __init__(self, api, p, check):
         self.api, self.p, self.check = api, p, check
+        self.act_without_key = set()
+        if not p.get("site_act_enabled", True):
+            # Ignore even a stale mapping before resolve() looks up credentials in AAP.
+            catalog = []
+            for entry in p["catalog"]:
+                e = dict(entry)
+                if "act_model_key" in (e.get("credentials") or []):
+                    self.act_without_key.add(e["name"])
+                    e["credentials"] = [k for k in e["credentials"] if k != "act_model_key"]
+                    # Also provision the two portal steps on sites without ACT workflows.
+                    if e.get("made_by") == "AAP - set up portal actions":
+                        e.pop("made_by")
+                        e["ask_variables"] = True  # workflows.yml passes Variables to both steps
+                catalog.append(e)
+            self.p = dict(p, catalog=catalog, credentials={k: v for k, v in p["credentials"].items() if k != "act_model_key"})
         self.uses, self.renamed = {}, []       # 1.83.0: {a step's catalog name: the site's template used}; old names to rename
         self.refused = []                      # 1.83.0 (Codex P1, final pass): steps not fit to wire - their workflows not made
         self.results, self.problems = [], []
         self.warnings = []
+
+    def act_off_count(self):
+        return len(self.act_without_key.intersection(r["name"] for r in self.results
+                                                     if r["action"] in ("create", "fix", "right")))
 
     def all(self, path):
         out, nxt = [], path + ("&" if "?" in path else "?") + "page_size=200"
@@ -1044,7 +1065,8 @@ class Templates(object):
 
 def main():
     module = AnsibleModule(
-        argument_spec=dict(catalog=dict(type="list", elements="dict", required=True), organization=dict(type="str", required=True),
+        argument_spec=dict(site_act_enabled=dict(type="bool", default=True),
+                           catalog=dict(type="list", elements="dict", required=True), organization=dict(type="str", required=True),
                            cert_request_teams=dict(type="list", elements="str", default=[]),
                            project=dict(type="str", required=True), inventory=dict(type="str", default=""), inventory_organization=dict(type="str", default=""),
                            inventory_windows=dict(type="str", default=""), inventory_windows_organization=dict(type="str", default=""),
@@ -1081,10 +1103,11 @@ def main():
             r["also"] = (r["also"] + "; " + why) if r.get("also") else why
     for warning in s.warnings:
         module.warn(warning)
+    extra = {} if p["site_act_enabled"] else {"act_off_count": s.act_off_count()}
     module.exit_json(changed=changed, results=s.results, problems=s.problems, uses=s.uses, renamed=s.renamed, refused=s.refused,
                      survey_adds=getattr(s, "survey_adds", {}),
                      stale_labels=[x for _, lines in sorted((getattr(s, "stale_labels", None) or {}).items()) for x in lines],
-                     non_catalog_templates=sorted(getattr(s, "non_catalog_templates", None) or []))
+                     non_catalog_templates=sorted(getattr(s, "non_catalog_templates", None) or []), **extra)
 
 
 if __name__ == "__main__":

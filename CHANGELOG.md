@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.170.0
+
+- **Sites without GenAI** can set `site_act_enabled: false` to omit the ACT model key during template setup and hide ACT reviews, triage and Ask actions in the portal. Demand sync continues without reviews. Readiness reports ACT as off.
+- **To set up** set the switch in `playbooks/group_vars/all.yml`, then run **AAP - set up job templates** and **Site portal - deploy**. See [Enclaves](docs/ENCLAVES.md#sites-without-genai) for enabling ACT later.
+
 ## 1.169.0 — 2026-12-12
 
 - **Containers flyout** is wider (about 900 px, never more than the screen): details in two columns, the CPU and memory charts side by side.

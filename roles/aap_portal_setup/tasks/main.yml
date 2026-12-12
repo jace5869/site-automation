@@ -19,7 +19,7 @@
 - name: Portal setup | your own actions, templates and workflows (1.75.3)
   ansible.builtin.set_fact:
     _ps_amerge: "{{ _ps_actions_base | site_portal_actions_merge(portal_actions_extra | default({}), portal_actions_off | default([]), portal_aap_names | default({})) }}"
-    _ps_smerge: "{{ _ps_spec_base | site_portal_spec_merge(portal_setup_templates_extra, portal_setup_workflows_extra) }}"
+    _ps_smerge: "{{ _ps_spec_base | site_portal_spec_merge(portal_setup_templates_extra, portal_setup_workflows_extra, site_act_enabled | default(true) | bool) }}"
 
 - name: Portal setup | the merges are right
   ansible.builtin.assert:
@@ -30,7 +30,7 @@
 - name: Portal setup | what to set up, merged
   ansible.builtin.set_fact:
     _ps_spec: "{{ _ps_smerge.spec }}"
-    _ps_actions: "{{ _ps_amerge.actions }}"
+    _ps_actions: "{{ _ps_amerge.actions | site_portal_act_actions(site_act_enabled | default(true) | bool) }}"
 
 - name: Portal setup | the project is named
   ansible.builtin.assert:

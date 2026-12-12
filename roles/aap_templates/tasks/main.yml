@@ -105,6 +105,7 @@
 - name: Job templates | made or checked, in AAP
   when: not aap_templates_describe_only | bool
   site_aap_templates:
+    site_act_enabled: "{{ site_act_enabled | default(true) | bool }}"
     catalog: "{{ _at_catalog }}"
     cert_request_teams: "{{ cert_request_teams | default([]) }}"
     organization: "{{ aap_templates_organization }}"
@@ -144,6 +145,9 @@
   ansible.builtin.debug:
     msg: >-
       {%- set out = [] -%}
+      {%- if not site_act_enabled | default(true) | bool -%}
+      {%-   set _ = out.append('ACT off: ' ~ (_at.act_off_count | default(0)) ~ ' templates set up without the ACT model key') -%}
+      {%- endif -%}
       {%- set verb = {'create': ('WOULD CREATE' if ansible_check_mode else 'created'), 'fix': ('WOULD FIX' if ansible_check_mode else 'fixed'),
                       'right': 'already right', 'differs': 'DIFFERS', 'other name': 'same playbook, other name',
                       'skipped': 'SKIPPED', 'left': 'left to another job', 'failed': 'FAILED', 'uses': 'USES', 'rename': 'RENAME'} -%}

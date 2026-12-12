@@ -457,7 +457,7 @@
     }
     const tabs = ["Overview","Logs","Inspect","Events"];
     const actions = '<nav>' + ["start","logs","inspect","Ask ACT"]
-      .filter(a => a !== pane.toLowerCase()).map(a => actionButton(a)).join("") + '</nav>';
+      .filter(a => a !== pane.toLowerCase() && (a !== "Ask ACT" || doc.act_enabled !== false)).map(a => actionButton(a)).join("") + '</nav>';
     const jobStatus = status(focusKey, ["Logs","Inspect"].includes(pane) ? pane.toLowerCase() : null);
     if (pane === "Logs" && el("lines") && document.activeElement === el("lines")) {
       el("actions").innerHTML = actions;

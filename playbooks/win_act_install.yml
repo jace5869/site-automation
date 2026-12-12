@@ -29,5 +29,10 @@
       ansible.builtin.include_role:
         name: site_findings
         tasks_from: os_guard.yml
+    - name: ACT for Windows | installation disabled
+      ansible.builtin.debug:
+        msg: ACT is off (site_act_enabled false).
+      when: not site_act_enabled | default(true) | bool and win_act_state | default('present') != 'absent'
   roles:
     - role: win_act
+      when: site_act_enabled | default(true) | bool or win_act_state | default('present') == 'absent'

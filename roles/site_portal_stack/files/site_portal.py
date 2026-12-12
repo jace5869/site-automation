@@ -748,6 +748,7 @@ class Config(object):
         for named, k in ((self.approvers, "PORTAL_APPROVERS"), (self.admins, "PORTAL_ADMINS")):
             if k in e and (e.get(k) is None or str(e.get(k)).strip() in ("None", "null")):
                 named[:] = []                     # a null list is nobody - never a person named "None"
+        self.act_enabled = flag(g("PORTAL_ACT_ENABLED", "1"))
         self.demands = flag(g("PORTAL_DEMANDS", "0")) and (demands_store is not None)
         self.demands_title = (g("PORTAL_DEMANDS_TITLE", "Demands") or "Demands").strip()[:60] or "Demands"
         self.demands_read_groups = names(g("PORTAL_DEMANDS_READ_GROUPS", "[]"))
@@ -3611,6 +3612,7 @@ def approve_refusal(cfg, cn):
 # 1.163.0 gate: "Linux - PCP enable" installs packages - never started from the portal (the Containers page links to it
 # in AAP), whatever a site's portal_actions or a found template's label says
 PCP_REFUSAL = "Not started: run 'Linux - PCP enable' in AAP (it installs packages; the portal only links to it)."
+ACT_OFF_ERROR = "ACT is off on this site (site_act_enabled: false)."
 
 
 def pcp_template(action):
@@ -3689,6 +3691,7 @@ class Portal(object):
         with open(cfg.actions_file) as fh:
             doc = json.load(fh)
         self.actions, problems = rules.check_actions((doc or {}).get("actions") if isinstance(doc, dict) else doc)
+        self.actions = rules.site_portal_act_actions(self.actions, cfg.act_enabled)
         multi_host(self.actions, cfg)
         self.builtin = dict(self.actions)
         self.found = empty_discovery()
@@ -3763,6 +3766,7 @@ class Portal(object):
             if not hmac.compare_digest(mac, envelope["mac"]) or not 0 <= age < KEEP_WHOLE * self.cfg.discover_seconds:
                 return
             self.found = snapshot["found"]
+            self.found["actions"] = rules.site_portal_act_actions(self.found["actions"], self.cfg.act_enabled)
             self.actions = {**self.found["actions"], **self.builtin}
             self.cached_off = snapshot["off"]
             self.last = snapshot.get("last", {})
@@ -3896,6 +3900,7 @@ class Portal(object):
             else:
                 self.found_whole = True
                 self.whole_at = self.found_at = time.time()
+            got["actions"] = rules.site_portal_act_actions(got["actions"], self.cfg.act_enabled)
             self.found = got
             old = set(k for k, a in self.actions.items() if a.get("discovered"))
             merged = dict((k, a) for k, a in self.actions.items() if k not in old)
@@ -4092,6 +4097,8 @@ class Portal(object):
     def launch(self, cn, ip, name, sent, sig=None, job_type=None, expand=None, confirmation=None):
         """-> (HTTP code, answer). sig: the fingerprint of the template the form was drawn from (a found template): a different one is not started."""
         # Refuse stale or crafted picks before discovery, inventory resolution or any AAP request.
+        if not getattr(self.cfg, "act_enabled", True) and (name in rules.ACT_ACTIONS or rules.act_action(self.actions.get(name, {}))):
+            return 403, {"error": ACT_OFF_ERROR}
         snapshot_values = None
         if name in snapshot_inventory.ACTIONS or snapshot_inventory.action_id(self.actions.get(name) or {}):
             snapshot_values, problem = self.snapshot_selection(cn, sent)
@@ -4238,6 +4245,8 @@ class Portal(object):
             if code == 200 and isinstance(data, dict) and str(data.get("playbook") or "").endswith("linux_pcp_enable.yml"):
                 self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Linux - PCP enable runs in AAP only"})
                 return 403, {"error": PCP_REFUSAL}      # 1.163.0 gate: also renamed, by its playbook
+            if live_name and not self.cfg.act_enabled and rules.act_action(dict(data, aap={"name": live_name})):
+                return 403, {"error": ACT_OFF_ERROR}
             if live_name and str(data.get("playbook") or "").endswith("servicenow_demand_sync.yml"):
                 number = body.get("extra_vars", {}).get("demands_act_only", "")
                 if not self.can_write_demands(cn) or not re.fullmatch(r"DMNDN[0-9]{7}", str(number)):
@@ -9741,6 +9750,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     msg = "Demands access requires portal_demands_read_groups, portal_demands_write_groups, or portal admin access."
                     return self._send(403, {"error": msg}) if path.startswith("/api/") else self._send(
                         403, message_page(cfg, "Demands access denied", msg, cn), "text/html; charset=utf-8")
+                if path == "/api/demands" and not cfg.act_enabled and "act_status" in urllib.parse.parse_qs(u.query, keep_blank_values=True):
+                    return self._send(403, {"error": ACT_OFF_ERROR})
                 if path == "/demands":
                     return self._send(
                         200,
@@ -9764,7 +9775,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             if len(nums) > 100 or not all(re.fullmatch(r"DMNDN[0-9]{7}", n) for n in nums):
                                 return self._send(400, {"error": "Invalid demand numbers."})
                             return self._send(200, demands.act_states(nums, cn), "application/json", cache="no-store")
-                        doc = demands.list_demands(user_cn=cn, can_write=portal.can_write_demands(cn), limit=lim, after=after)
+                        doc = demands.list_demands(user_cn=cn, can_write=portal.can_write_demands(cn), limit=lim, after=after, act_enabled=cfg.act_enabled)
                         doc["page_title"] = getattr(cfg, "demands_title", "Demands")
                         doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
                         doc["stage_colors"] = getattr(cfg, "demands_stage_colors", "portal")
@@ -9813,7 +9824,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     try:
                         qs = urllib.parse.parse_qs(u.query)
                         all_revs = str(qs.get("all_revisions", [""])[0]).lower() in ("1", "true", "yes")
-                        doc = demands.get_demand(m_dm_one.group(1), user_cn=cn, can_write=portal.can_write_demands(cn), all_revisions=all_revs)
+                        doc = demands.get_demand(m_dm_one.group(1), user_cn=cn, can_write=portal.can_write_demands(cn), all_revisions=all_revs, act_enabled=cfg.act_enabled)
                     except Exception as exc:  # pylint: disable=broad-except
                         return self._send(503, {"error": str(exc)[:300]})
                     if doc is None:
@@ -9821,7 +9832,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     doc["page_title"] = getattr(cfg, "demands_title", "Demands")
                     doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
                     doc["stage_colors"] = getattr(cfg, "demands_stage_colors", "portal")
-                    doc["act_fields"] = getattr(cfg, "demands_act_fields", [])
+                    if cfg.act_enabled:
+                        doc["act_fields"] = getattr(cfg, "demands_act_fields", [])
                     doc["sn_states"] = list(getattr(cfg, "demands_sn_states", demands_store.DEFAULT_SN_STATES))
                     doc["sn_ea_states"] = list(getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES))
                     return self._send(200, doc, "application/json", cache="no-store")
@@ -9866,6 +9878,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         return self._send(503, {"error": "SA-PODINV-03: check the report database reader credential."})
                 if any((host.get("pcp") or {}).get("note") == "PCP not on this host" for host in doc["hosts"]):
                     doc["pcp_template_url"] = portal.pcp_template_link()
+                doc["act_enabled"] = cfg.act_enabled
                 doc["allowed"] = [name for name in ("podman_action", "act_triage")
                                   if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]
                 doc["templates"] = {name: portal.actions[name]["aap"]["name"] for name in doc["allowed"]}
@@ -10467,6 +10480,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if code == 200:
                     portal.log.add({"event": "zta_import", "user": cn, "file": fname[:80], "new": out.get("new", 0), "changed": out.get("changed", 0)})
                 return self._send(code, out)
+            if m_dm_sub and m_dm_sub.group(2).lower() in ("act-run", "act-decide") and not cfg.act_enabled:
+                return self._send(403, {"error": ACT_OFF_ERROR})
             if m_dm_any:
                 if not getattr(cfg, "demands", False) or demands_store is None:
                     return self._send(404, {"error": "Demands tracker is off here (portal_demands: false)."})
@@ -10696,7 +10711,7 @@ def serve(cfg):
         portal.start_aap()
     host, _, port = cfg.listen.rpartition(":")
     httpd = PortalServer((host or "0.0.0.0", int(port)), make_handler(cfg, portal, os.path.join(APP, "static")))
-    if getattr(portal, "demands_db", None) is not None:
+    if cfg.act_enabled and getattr(portal, "demands_db", None) is not None:
         threading.Thread(target=follow_demand_reviews, args=(portal,), name="demand-audit", daemon=True).start()
     httpd.serve_forever()
 
