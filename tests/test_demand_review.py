@@ -416,7 +416,8 @@ class Review(unittest.TestCase):
             self.assertEqual(json.loads(result)["error"], "ACT review already requested by Alex Rivera - job #45.")   # no UTC clock time in the text
             self.assertEqual(len(launches), 1)
             # gate 12/12: the same template discovered as jt_<id> takes the same duplicate guard
-            portal.actions["jt_10"] = dict(portal.actions["demand_act_review"], name="jt_10", discovered=True, tid=10, kind="job_templates")
+            portal.actions["jt_10"] = dict(portal.actions["demand_act_review"], name="jt_10", discovered=True, tid=10, kind="job_templates",
+                                           playbook="playbooks/servicenow_demand_sync.yml")
             portal.aap.ids["jt_10"] = (10, "")
             with patch.object(portal, "same_template", return_value=""):        # the signature check has its own tests
                 code, result = portal.launch(WRITER, "192.0.2.1", "jt_10", {"demands_act_only": NUM})

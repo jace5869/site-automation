@@ -4445,7 +4445,8 @@ class Portal(object):
         act_number = (body.get("extra_vars") or {}).get("demands_act_only") if isinstance(body.get("extra_vars"), dict) else None
         if name == "demand_act_review":
             code, data = self.demands_db.act_launch(values["demands_act_only"], cn, submit)
-        elif act_number and re.fullmatch(r"DMNDN[0-9]{7}", str(act_number)) and getattr(self, "demands_db", None):
+        elif (act_number and re.fullmatch(r"DMNDN[0-9]{7}", str(act_number)) and getattr(self, "demands_db", None)
+              and str(a.get("playbook") or "").endswith("servicenow_demand_sync.yml")):   # gate 2: only the demand sync
             # gate 12/12: the discovered jt_<id> demand sync with one number takes the same duplicate guard
             code, data = self.demands_db.act_launch(act_number, cn, submit)
         else:
