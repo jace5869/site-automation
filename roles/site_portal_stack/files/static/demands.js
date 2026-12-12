@@ -1066,7 +1066,7 @@
       var match = (sn.extra_fields || []).find(function (f) { return f.label.toLowerCase() === item.field.toLowerCase(); });
       var today = match ? match.value : (item.field === "Target date" ? sn.due_date : "");
       var controls = decision ? esc((decision.decision === "accept" ? "Accepted" : "Dismissed") + " by " + decision.by + " " + fmtDate(decision.at)) :
-        (state.canWrite ? btn("Accept", "act-accept/" + i) + " " + btn("Dismiss", "act-dismiss/" + i) : "Read only");
+        (state.canWrite ? '<span class="dm-act-choice">' + btn("Accept", "act-accept/" + i) + btn("Dismiss", "act-dismiss/" + i) + "</span>" : "Read only");
       var select = state.canWrite && !decision ? '<input type="checkbox" class="dm-act-pick" value="' + i + '"> ' : "";
       return "<tr><td><label>" + select + esc(item.field) + "</label></td><td>" + esc(today || "—") +
         (ea ? "<br>Portal " + esc(ea.value) : "") + "</td><td>" + esc(item.suggest) +
@@ -1080,7 +1080,7 @@
     }).join("") || "None reported.");
     return html + "<h3>Risks</h3>" + (r.risks.map(function (risk) {
       return '<div class="dm-artifact"><div class="dm-artifact-main"><strong>' + esc(risk.title) +
-        '</strong> <span class="dm-tag">' + esc(risk.severity) + "</span><p>" + esc(risk.detail) + "</p><small>" +
+        '</strong> <span class="dm-tag dm-sev dm-sev-' + (["high", "medium", "low"].indexOf(risk.severity) >= 0 ? risk.severity : "low") + '">' + esc(risk.severity) + "</span><p>" + esc(risk.detail) + "</p><small>" +
         esc(risk.ref) + "</small></div></div>";
     }).join("") || "None reported.");
   }

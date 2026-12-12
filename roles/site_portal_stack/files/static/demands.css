@@ -1949,7 +1949,17 @@
 .dm-records progress { width: 5em; vertical-align: middle; }
 .dm-act-table th:first-child { width: 14%; }
 .dm-act-table th:nth-child(4) { width: 27%; }
-.dm-act-table button { margin-bottom: 4px; max-width: 100%; white-space: normal; }
+.dm-act-table button { max-width: 100%; white-space: nowrap; }
+/* polish: Accept / Dismiss side by side (they stacked at 800); quiet severity colours (stage tokens, no alarm red fill) */
+.dm-act-choice { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.dm-act-table th:nth-child(5) { width: 10.5rem; }
+.dm-sev { border-color: transparent; font-weight: 600; }
+.dm-sev-high { background: color-mix(in srgb, #b42318 12%, var(--dm-sheet)); color: #b42318; }
+.dm-sev-medium { background: color-mix(in srgb, #b8860b 14%, var(--dm-sheet)); color: #8a6408; }
+.dm-sev-low { background: color-mix(in srgb, var(--dm-muted) 12%, var(--dm-sheet)); color: var(--dm-muted); }
+:root[data-theme="dark"] .dm-sev-high { color: #ff8a80; }
+:root[data-theme="dark"] .dm-sev-medium { color: #e3b341; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .dm-sev-high { color: #ff8a80; } :root:not([data-theme="light"]) .dm-sev-medium { color: #e3b341; } }
 .dm-act-table .dm-rich blockquote { margin: 0 0 6px; }
 .dm-act-table .dm-tag { white-space: normal; max-width: 100%; }
 .dm-records + .dm-bodygrid { margin-top: 14px; }
