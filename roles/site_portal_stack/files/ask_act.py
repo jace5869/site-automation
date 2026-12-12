@@ -63,49 +63,90 @@ class AskError(Exception):
 
 # Scrub before masking AND before truncation, so a partial identifier cannot escape
 # at the context limit. Normalize common presentation forms and report word breaks.
-# Keep separators within a report row. A dot or dash touching a label belongs
-# to the identifier, even though it can be a separator after whitespace.
-_SEP = r"[^\S\r\n]|[./:=-]"
-_GAP = rf"(?:{_SEP})+"
-_LEFT = r"(?<![\w.-])"
-_RIGHT = r"(?![\w.-])"
 _BIRTH = r"d\.?o\.?b|born|date[ _-]*of[ _-]*birth|birth[ _-]*date"
-_EMAIL = re.compile(r"""(?:"[^"\n]{1,128}"|[^\s<>(),;:@"\[\]]{1,128})@(?:[\w.-]+|\[[^\]\n]+\])""")
-_V4 = r"(?:\d{1,3}\.){3}\d{1,3}"
-# Consume log metadata first so adjacent date, time and ID digits cannot
-# combine into a card or phone number. Labeled fields were already removed.
-_DATE_SEP = r"[ \t]*[-/][ \t]*"
-_CLOCK = r"\d{1,2}:\d{2}:\d{2}(?:\.\d+)?(?![:.]\d)"
-_LOG_NUMBER = (
-    rf"{_V4}(?!\.\d)|\baudit\(\d+(?:\.\d+)?:\d+\)|"
-    r"\b(?:job(?:[ _-]?id)?|pid|port|kb|version)[ #:=]*\d+(?:\.\d+)*\b|"
-    rf"\d{{4}}{_DATE_SEP}\d{{1,2}}{_DATE_SEP}\d{{1,2}}|"
-    rf"\d{{1,2}}{_DATE_SEP}\d{{1,2}}{_DATE_SEP}\d{{4}}|"
-    rf"(?:\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[ \t]+\d{{1,2}}[ \t]+)?{_CLOCK}")
-_DIGIT_GAP = rf"(?:{_SEP}|[()])*"
-_NUMBERS = re.compile(
-    rf"(?<!\d)(?:(?P<log>{_LOG_NUMBER})|"
-    rf"\+{_DIGIT_GAP}\d(?:{_DIGIT_GAP}\d){{6,}}|"
-    rf"\(?\d(?:{_DIGIT_GAP}\d){{8,}}|"  # SSN, EDIPI, phone, card
-    rf"\d{{3}}{_GAP}\d{{4}})(?!\d)", re.I)
-_FIELD = re.compile(
-    rf"({_LEFT}(?:mrn|medical record(?: number)?|patient|diagnosis|{_BIRTH}|ssn|social security(?: number)?|"
-    rf"edipi|dod[ _-]*id|home address|phone(?: number)?){_RIGHT}{_GAP})"
-    r"[^,;\r\n|]+(?:,[ \t]*\d{4}\b)?", re.I)
-_PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?"
-                          r"(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\Z)", re.I | re.S)
-_SECRET = re.compile(
-    rf"""({_LEFT}(?P<quote>["']?)(?:password|passwd|secret|api_key|apikey|token|authorization|client_secret|bearer)"""
-    rf"""{_RIGHT}(?P=quote){_GAP})"""
-    r"""(?P<value>"(?:\\.|[^"\\\r\n])*"|'(?:''|\\.|[^'\\\r\n])*'|"""
-    r"""[^\s,;|}]+(?:[ \t]+(?![\w.-]+[=:])[^\s,;|}]+)*)""", re.I)
 _REMOVED = "[removed]"
+_KEYS = """
+password passwd pwd secret token accesstoken refreshtoken apikey xapikey clientsecret
+authorization proxyauthorization cookie setcookie privatekey dob dateofbirth birthdate
+ssn socialsecurity mrn medicalrecord diagnosis patient edipi dodid homeaddress homephone personalemail
+""".split()
+# Match normalized keys in place so the original spelling survives in the preview.
+_KEY = "|".join(r"[. _-]*".join(key) for key in _KEYS)
+_FIELD = re.compile(
+    rf'(?<![\w.-])(?P<cli>--)?(?P<quote>["\']?)(?:{_KEY})[._-]*(?P=quote)'
+    r'(?:[ \t]*[:=]|(?(cli)[ \t]|(?!)))[ \t]*', re.I)
+_LINE_VALUE = re.compile(r"[^\r\n]*")
+_SCALAR = re.compile(r'(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=[ \t]*(?:[,}\]]|\r?$))', re.M)
+_PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?"
+                          r"(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.I | re.S)
+_BEARER = re.compile(r"(?i)\bBearer[ \t]+[\w.~+/=-]+")
+_EMAIL = re.compile(r"""(?:"[^"\r\n]{1,128}"|[^\s<>(),;:@"\[\]]{1,128})@(?:[\w.-]+|\[[^\]\r\n]{1,255}\])""")
 
 
-def _hide_secret(match):
-    value = match["value"]
-    quote = value[0] if value[0] in "\"'" else ""
-    return match[1] + quote + _REMOVED + quote
+def _scrub_fields(text):
+    parts = []
+    pos = 0
+    while match := _FIELD.search(text, pos):
+        start = match.end()
+        parts.append(text[pos:start])
+        pos = start
+        if start == len(text) or text[start] in "\r\n":
+            continue
+        if match["quote"] == '"' and match[0].rstrip().endswith(":"):
+            # Preserve adjacent JSON members, including after escaped quotes.
+            if text[start] == '"':
+                try:
+                    _, pos = json.decoder.scanstring(text, start + 1)
+                except ValueError:
+                    pass
+                else:
+                    parts.append('"[removed]"')
+                    continue
+            scalar = _SCALAR.match(text, start)
+            if scalar:
+                pos = scalar.end()
+                parts.append('"[removed]"')
+                continue
+        pos = _LINE_VALUE.match(text, start).end()
+        parts.append(_REMOVED)
+    return "".join(parts) + text[pos:]
+
+
+_V4 = r"(?:\d{1,3}\.){3}\d{1,3}"
+_DATE_SEP = r"[ \t]*[-/][ \t]*"
+_CLOCK = r"\d{1,2}:\d{2}:\d{2}(?:\.\d+)?(?![:.]\d)(?:Z|[+-]\d{2}:?\d{2})?"
+# Split at log metadata before collecting digit groups across punctuation.
+_LOG_NUMBER = re.compile(
+    rf"(?<![\d.]){_V4}(?!\d|\.\d)|\baudit\(\d+(?:\.\d+)?:\d+\)|"
+    r"\b(?:job(?:[ _-]?id)?|pid|port|kb|version)[ #:=]*\d+\b|"
+    rf"(?<!\d)\d{{4}}{_DATE_SEP}\d{{1,2}}{_DATE_SEP}\d{{1,2}}(?!\d)|"
+    rf"(?<!\d)\d{{1,2}}{_DATE_SEP}\d{{1,2}}{_DATE_SEP}\d{{4}}(?!\d)|"
+    rf"(?<![\d:])(?:\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[ \t]+\d{{1,2}}[ \t]+)?{_CLOCK}", re.I)
+_NUMBER = re.compile(r"(?:\+[ ./\t:-]*)?\(?\d[\d() ./\t:=-]*\d")
+_ID_LABEL = re.compile(r"(?:\b(?:edipi|dod[ _-]?id)[ #/\t.-]*|\b[a-z]+\.[a-z]+\.)$", re.I)
+_PHONE_LABEL = re.compile(r"\b(?:phone|cell|tel|mobile)[ \t:=.-]*$", re.I)
+
+
+def _hide_number(match):
+    value = match[0]
+    digits = re.sub(r"\D", "", value)
+    size = len(digits)
+    if 13 <= size <= 19:
+        total = 0
+        for i, digit in enumerate(reversed(digits)):
+            n = int(digit) * (1 + i % 2)
+            total += n - 9 if n > 9 else n
+        if total % 10 == 0:
+            return _REMOVED
+    prefix = match.string[max(0, match.start() - 64):match.start()]
+    if size == 10 and _ID_LABEL.search(prefix):
+        return _REMOVED
+    if size in (7, 10, 11) and _PHONE_LABEL.search(prefix):
+        return _REMOVED
+    if size == 9 or (size in (7, 10, 11) and not value.isdecimal()) or (
+            value.startswith("+") and 7 <= size <= 15):
+        return _REMOVED
+    return value
 
 
 def scrub(text):
@@ -113,10 +154,16 @@ def scrub(text):
     text = re.sub("[\u200b-\u200f\ufeff\u00ad]", "", text)
     text = re.sub("[\u2010-\u2015\u2212]", "-", text)
     text = _PRIVATE_KEY.sub(_REMOVED, text)
-    text = _SECRET.sub(_hide_secret, text)
-    text = _FIELD.sub(lambda m: m[1] + _REMOVED, text)
-    text = _EMAIL.sub(_REMOVED, text)
-    return _NUMBERS.sub(lambda m: m["log"] or _REMOVED, text)
+    text = _scrub_fields(text)
+    text = _BEARER.sub("Bearer " + _REMOVED, text)
+    if "@" in text:
+        text = _EMAIL.sub(_REMOVED, text)
+    parts = []
+    pos = 0
+    for log in _LOG_NUMBER.finditer(text):
+        parts.extend((_NUMBER.sub(_hide_number, text[pos:log.start()]), log[0]))
+        pos = log.end()
+    return "".join(parts) + _NUMBER.sub(_hide_number, text[pos:])
 
 
 _ALIAS = re.compile(r"\b(?:person|host|ip)-\d{2,}\b")

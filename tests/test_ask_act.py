@@ -20,7 +20,7 @@ HOST = "node42.corp.example.mil"
 IP = "192.0.2.41"
 PII = ["reader@corp.example.mil", "(202) 555-0142", "123-45-6789", "1234567890",
        "02/03/1998", "4111 1111 1111 1111"]
-SEED = "Email %s | phone %s | SSN %s | DoD ID %s | DOB %s | card %s" % tuple(PII)
+SEED = "Email %s | phone %s | SSN %s | DoD ID %s | DOB: %s\ncard %s" % tuple(PII)
 FAKE = """
 import json, os, sys, pathlib, time
 assert all(os.environ[k] == v for k,v in dict(ACT_TOOLS="0", ACT_JSON_MODE="0",
@@ -98,7 +98,7 @@ class Ask(unittest.TestCase):
         self.assertNotIn("first", text)
 
     def test_scrub_variants_and_boundaries(self):
-        for value in ("born on March 2nd, 1996", "DOB 2001-02-28", "SSN 123456789",
+        for value in ("DOB: 2001-02-28", "SSN 123456789",
                       "DoD-ID 1234 567890", "+1 (202) 555-0182", "reader+tag@corp.example.mil",
                       "4111-1111-1111-1111"):
             with self.subTest(value=value):
@@ -116,7 +116,7 @@ class Ask(unittest.TestCase):
         for value, expected in (
             ("SSN 123  45  6789", "SSN [removed]"),
             ("SSN\t123\t45\t6789", "SSN\t[removed]"),
-            ("MRN:\t123456, diagnosis:\tdiabetes", "MRN:\t[removed], diagnosis:\t[removed]"),
+            ("MRN:\t123456, diagnosis:\tdiabetes", "MRN:\t[removed]"),
             ("123 /: 45 == 6789", "[removed]"),
             ("EDIPI / 1234\xa0 567890", "EDIPI / [removed]"),
             ("12:34:56:78:90", "[removed]"),
@@ -125,27 +125,73 @@ class Ask(unittest.TestCase):
             ("+1 / (202) :- 555 . 0142", "[removed]"),
             ("555\xa0 / 0142", "[removed]"),
             ("4111 / 1111 :: 1111\t1111", "[removed]"),
-            ("MRN / . = 123456", "MRN / . = [removed]"),
-            ("DOB 12 / 31 / 1980", "DOB [removed]"),
+            ("CN=TEST.USER.A.1234567890", "CN=TEST.USER.A.[removed]"),
+            ("cell: 5550142", "cell: [removed]"),
+            ("EDIPI #1234567890", "EDIPI #[removed]"),
+            ("call 1.202.555.0142", "call [removed]"),
             ("date of birth:\t1980-12-31", "date of birth:\t[removed]"),
-            ("born on March 2nd, 1996", "born [removed]"),
-            ("patient - example value", "patient - [removed]"),
             ("authorization: Bearer placeholder", "authorization: [removed]"),
             ('{"password":"a\\"b","token":"c"}', '{"password":"[removed]","token":"[removed]"}'),
         ):
             with self.subTest(value=value):
                 self.assertEqual(engine.scrub(value), expected)
 
-    def test_scrub_credentials(self):
-        for key in ("password", "passwd", "secret", "token", "api_key", "apikey",
-                    "authorization", "client_secret"):
-            for template in ('{"%s": "%s"}', "%s: %s", "%s=%s", "%s / :\t'%s'"):
+    def test_scrub_sensitive_keys(self):
+        for key in ("password passwd pwd secret token access_token refresh-token API.Key X-API-Key "
+                    "client_secret authorization Proxy-Authorization cookie Set-Cookie private_key "
+                    "D.O.B. date_of_birth birthdate SSN social_security MRN medical_record diagnosis "
+                    "patient EDIPI DoD-ID home_address home_phone personal_email").split() + ["Date of Birth"]:
+            for template in ('{"%s": "%s"}', "%s: %s", "%s=%s", "--%s=%s", "--%s %s"):
                 with self.subTest(key=key, template=template):
                     self.assertEqual(engine.scrub(template % (key, "placeholder")),
                                      template % (key, "[removed]"))
 
+    def test_scrub_gate_examples(self):
+        for prefix, value in (
+            ("Authorization: ", "Basic dXNlcjpwYXNzMQ=="),
+            ("Authorization: ", "Bearer abcdef=="),
+            ("X-API-Key: ", "placeholder"),
+            ("access_token=", "placeholder"),
+            ("--password=", "placeholder"),
+            ("password=", "placeholder,more"),
+            ("password=", "placeholder|more"),
+            ("password: ", '"abc,def"'),
+            ("D.O.B.: ", "1980-12-31"),
+            ("diagnosis: ", "asthma, diabetes"),
+            ("Home address: ", "12 Example St, Apt 7, Exampletown, NY 10001"),
+            ("SSN: ", "123-45-6789"),
+        ):
+            with self.subTest(prefix=prefix, value=value):
+                self.assertEqual(engine.scrub(prefix + value + "\r\nkeep"), prefix + "[removed]\r\nkeep")
+        data = '{"dob":"1980-12-31","diagnosis":"diabetes","mrn":"123456","ssn":"123-45-6789","pwd":123,"job":42}'
+        self.assertEqual(json.loads(engine.scrub(data)), dict.fromkeys(
+            ("dob", "diagnosis", "mrn", "ssn", "pwd"), "[removed]") | {"job": 42})
+
+    def test_scrub_known_limits(self):
+        # Documented in "What the scrub does not catch". Check the preview.
+        for value in ("12/31/1980 (DOB)", "Home address:\n12 Example St",
+                      "The reader has asthma and lives on Example Street."):
+            self.assertEqual(engine.scrub(value), value)
+
+    def test_scrub_adversarial(self):
+        size = 600 * 1024
+        for pattern in ("x@[", "1-1-1-", "aaaa:"):
+            value = pattern * (size // len(pattern))
+            start = time.monotonic()
+            engine.scrub(value)
+            self.assertLess(time.monotonic() - start, 1, pattern)
+
     def test_scrub_keeps_logs(self):
         for line in (
+            "Failed password for root from 192.0.2.1 port 52001 ssh2",
+            "2026-12-12T10:11:12+01:00 192.0.2.5 sshd[811]: Accepted publickey",
+            "2026-12-12T10:11:12.123+01:00 192.0.2.1 error",
+            "AAP job 12345 failed",
+            "Patients-db01",
+            "version 1.170.0",
+            "v2.16.12",
+            "4111 1111 1111 1112",
+            "Password expires in 3 days",
             "12/12/2026 10:11:12 AAP job 12345 failed",
             "2026-12-12T10:11:12Z vCenter alarm on app01",
             "Dec 12 10:11:12.123 sshd[1234]: session opened",
@@ -170,14 +216,6 @@ class Ask(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(engine.scrub(line), line)
 
-    def test_sensitive_fields(self):
-        for label in ("MRN", "medical record", "patient", "diagnosis", "DOB", "date of birth",
-                      "SSN", "social security", "EDIPI", "DoD ID", "home address", "phone"):
-            for sep, end in zip((":", "=", " -", ":"), ",;\n|"):
-                prefix = label.swapcase() + sep + " "
-                self.assertEqual(engine.scrub(prefix + "example value" + end + "keep"),
-                                 prefix + "[removed]" + end + "keep")
-
     def test_question_secrets(self):
         question = ("Authorization: Basic placeholder\nBearer placeholder\n"
                     "password=placeholder passwd=placeholder secret=placeholder api_key=placeholder token=placeholder\n"
@@ -187,7 +225,7 @@ class Ask(unittest.TestCase):
         with closing(sqlite3.connect(self.root / "ask-act.sqlite")) as db:
             logged = db.execute("SELECT question_masked FROM ask_act_log").fetchone()[0]
         self.assertNotIn("placeholder", stream + sent + logged)
-        self.assertEqual(logged.count("[removed]"), 8)
+        self.assertEqual(logged.count("[removed]"), 4)
 
     def test_quote_uses_scrubbed_question(self):
         stream = self.http(BASE, body=dict(self.body, question="Check " + PII[0]))[1]
@@ -271,7 +309,7 @@ class Ask(unittest.TestCase):
     def test_no_mask_still_scrubs_demand(self):
         self.cfg.ask_act.pseudonymize = False
         self.demands.get_demand.return_value = dict(demand=dict(title=HOST), tap=dict(summary=SEED),
-            messages=[dict(author="Jane Example", body="born 12 June 2003")], act_review=dict(summary="draft"))
+            messages=[dict(author="Jane Example", body="DOB: 12 June 2003")], act_review=dict(summary="draft"))
         body = dict(self.body, key="DMNDN0000001", kind="demand")
         stream = self.http(BASE, body=body)[1]
         self.assertIn("event: answer", stream)

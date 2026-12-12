@@ -8,11 +8,21 @@ ACT can be wrong. Check a citation such as [R12] or [S:tap] to jump to the sourc
 
 ## Data handling
 
-Keep PII and PHI out of questions and source material. Do not send a page containing sensitive free text. Pattern matching cannot identify every form of personal or medical information. Review the preview before sending.
+The portal replaces recognized sensitive values with `[removed]`. For example, `Authorization: Basic placeholder` becomes `Authorization: [removed]`. A sensitive field with `:` or `=`, or a command option such as `--password value`, hides the rest of that line. In JSON, the scrub replaces the individual string or scalar. It also checks for email addresses, phone numbers, SSNs, ten-digit EDIPIs near a label or in a certificate name, and payment card numbers that pass the Luhn check.
 
-The portal always replaces recognized email addresses, phone numbers, SSN-like values, ten-digit identifiers including EDIPIs, dates near DOB or born, and payment card numbers with `[removed]`. By default it also substitutes aliases for recognized hosts, FQDNs, IP addresses and people. The alias map exists only for this request and restores names in the live answer. ACT applies its own pseudonymization after the portal preview. Hostnames, IP addresses and person names may go to the model under the site rule. PII and PHI must never go to it.
+By default it also substitutes aliases for recognized hosts, FQDNs, IP addresses and people. The alias map exists only for this request and restores names in the live answer. ACT applies its own pseudonymization after the portal preview. Hostnames, IP addresses and person names may go to the model under the site rule. PII and PHI must never go to it.
 
 History shows masked questions and answers for your account and this page, plus saved notes for the report. It shows the latest 50 entries. The portal stores the masked question, hashed viewer and page identifiers, time, model, outcome, duration and answer length in the audit table. The history table holds masked answers, votes and saved flags. Neither table retains page evidence or alias maps.
+
+### What the scrub does not catch
+
+The scrub is pattern-based and best effort. It can miss
+
+- A value followed by its label, such as `12/31/1980 (DOB)`.
+- A value on the line below its label, such as an address below `Home address:`.
+- Free-text health or personal details without a label.
+
+Open **What is sent** before sending. Check both the question and the evidence yourself. If either contains credentials, PII or PHI, remove the sensitive material or skip the request.
 
 ## Setup
 
