@@ -154,6 +154,11 @@ class Review(unittest.TestCase):
             self.assertFalse(self.store.act_input(NUM)["changed"])
         with patch.object(ds.shutil, "which", return_value="/usr/bin/pdftotext"):
             self.assertTrue(self.store.act_input(NUM)["changed"])
+        # re-gate 2: a file NAMED like the note is not the note - no endless requeue
+        rid = self.store.start_review(NUM, 9, portal, {"read": [], "unread": ["PDF reader missing.pdf - not read: PDF reader failed"]})
+        self.store.finish_review(NUM, rid, "m", ANSWER)
+        with patch.object(ds.shutil, "which", return_value="/usr/bin/pdftotext"):
+            self.assertFalse(self.store.act_input(NUM)["changed"])
         rid = self.store.start_review(NUM, 8, portal, {"read": [], "unread": ["quote.pdf - PDF reader failed"]})
         self.store.finish_review(NUM, rid, "m", ANSWER)
         with patch.object(ds.shutil, "which", return_value="/usr/bin/pdftotext"):

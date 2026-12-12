@@ -2841,7 +2841,7 @@ class DemandsStore(object):
             digest = act_digest(key)                      # re-gate: the material only - the portal has no pdftotext
             # a review that could not read a PDF is asked again once the job's EE has the reader (not part of the hash)
             pdf_retry = bool(last and any(f[0].lower().endswith(".pdf") for f in files) and shutil.which("pdftotext")
-                             and any("PDF reader missing" in str(u) for u in (sources.get("unread") or ())))
+                             and any(str(u).endswith(" - PDF reader missing in the EE") for u in (sources.get("unread") or ())))
             return dict(number=num, tap=tap[0] if tap else None, title=title, description=desc or "",
                         extra=extra, read_at=read_at, files=files, messages=msgs, input_hash=digest,
                         changed_at=max(t.replace(" ", "T").rstrip("Z") for t in stamps),
