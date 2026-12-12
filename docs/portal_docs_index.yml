@@ -480,14 +480,6 @@
     "area": "AAP"
   },
   {
-    "slug": "class-site-build",
-    "file": "CLASS_SITE_BUILD.md",
-    "title": "Class site build",
-    "lead": "Build a site on a network without GenAI, with ACT off.",
-    "area": "Getting started",
-    "pdf": "Site-Automation-Class-Site-Build.pdf"
-  },
-  {
     "slug": "execution-environment",
     "file": "EXECUTION_ENVIRONMENT.md",
     "title": "Execution environment",
