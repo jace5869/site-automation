@@ -21,6 +21,7 @@ The scrub is pattern-based and best effort. It can miss
 - A value followed by its label, such as `12/31/1980 (DOB)`.
 - A value on the line below its label, such as an address below `Home address:`.
 - Free-text health or personal details without a label.
+- A password or diagnosis after its label with no `:` or `=` (`password hunter2`): without the separator it reads like the log line `Failed password for root`. Birth dates and ID numbers after their label are removed even without a separator.
 
 Open **What is sent** before sending. Check both the question and the evidence yourself. If either contains credentials, PII or PHI, remove the sensitive material or skip the request.
 

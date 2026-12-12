@@ -167,10 +167,21 @@ class Ask(unittest.TestCase):
         self.assertEqual(json.loads(engine.scrub(data)), dict.fromkeys(
             ("dob", "diagnosis", "mrn", "ssn", "pwd"), "[removed]") | {"job": 42})
 
+    def test_scrub_label_space_id(self):
+        # gate 4: digit-led values after an ID/birth label with only a space
+        for value, want in (("DOB 2001-02-28", "DOB [removed]"), ("SSN 123 45 6789", "SSN [removed]"),
+                            ("born 12/31/1980 in town", "born [removed] in town"), ("MRN 123456", "MRN [removed]"),
+                            ("EDIPI 1234567890", "EDIPI [removed]"), ("dod id 1234567890", "dod id [removed]")):
+            self.assertEqual(engine.scrub(value), want)
+        for keep in ("Failed password for root from 192.0.2.1 port 52001 ssh2", "dob-db01 job 12345 failed",
+                     "web-mrn01.corp.example.mil 2026-12-12 10:11:12"):
+            self.assertEqual(engine.scrub(keep), keep)
+
     def test_scrub_known_limits(self):
         # Documented in "What the scrub does not catch". Check the preview.
         for value in ("12/31/1980 (DOB)", "Home address:\n12 Example St",
-                      "The reader has asthma and lives on Example Street."):
+                      "The reader has asthma and lives on Example Street.",
+                      "password placeholder", "diagnosis asthma"):
             self.assertEqual(engine.scrub(value), value)
 
     def test_scrub_adversarial(self):

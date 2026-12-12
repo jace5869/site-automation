@@ -75,6 +75,11 @@ _KEY = "|".join(r"[. _-]*".join(key) for key in _KEYS)
 _FIELD = re.compile(
     rf'(?<![\w.-])(?P<cli>--)?(?P<quote>["\']?)(?:{_KEY})[._-]*(?P=quote)'
     r'(?:[ \t]*[:=]|(?(cli)[ \t]|(?!)))[ \t]*', re.I)
+# gate 4: a birth date or ID number after its label with only a space ("DOB 2001-02-28", "SSN 123 45 6789"):
+# the separator rule above keeps "Failed password for root", so these labels take a digit-led value instead
+_ID_SPACE = re.compile(
+    rf"(?<![\w.-])(?P<label>{_BIRTH}|ssn|social[ \t]+security(?:[ \t]+(?:number|no))?|mrn|"
+    r"medical[ \t]+record(?:[ \t]+(?:number|no))?|edipi|dod[ \t]*id)(?P<gap>[ \t]+)\d[\d \t/.-]{0,30}\d(?![\w.])", re.I)
 _LINE_VALUE = re.compile(r"[^\r\n]*")
 _SCALAR = re.compile(r'(?:true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=[ \t]*(?:[,}\]]|\r?$))', re.M)
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?"
@@ -155,6 +160,7 @@ def scrub(text):
     text = re.sub("[\u2010-\u2015\u2212]", "-", text)
     text = _PRIVATE_KEY.sub(_REMOVED, text)
     text = _scrub_fields(text)
+    text = _ID_SPACE.sub(lambda m: m["label"] + m["gap"] + _REMOVED, text)
     text = _BEARER.sub("Bearer " + _REMOVED, text)
     if "@" in text:
         text = _EMAIL.sub(_REMOVED, text)
