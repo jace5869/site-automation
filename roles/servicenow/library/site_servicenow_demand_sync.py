@@ -142,7 +142,6 @@ SN_DIFF_LABELS = (
     ("assignment_group", "assignment group"),
 )
 
-MAX_DESCRIPTION_LEN = 32000
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024          # 10 MB per attachment (matches portal upload cap)
 MAX_DEMAND_ATTACHMENTS_BYTES = 50 * 1024 * 1024  # 50 MB total attachments per demand
 ALLOWED_ATTACHMENT_EXTS = (
@@ -225,7 +224,7 @@ MYSQL_SYNC_DDL = (
         sn_url VARCHAR(500) NOT NULL DEFAULT '',
         last_diff_summary VARCHAR(1000) NOT NULL DEFAULT '',
         last_diff_at VARCHAR(32) NOT NULL DEFAULT '',
-        extra_fields_json TEXT
+        extra_fields_json LONGTEXT
     ) """ + MYSQL_TABLE_OPTS,
     """CREATE TABLE IF NOT EXISTS demand_attachments (
         id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -356,9 +355,9 @@ def _clean(val, limit=500):
     return re.sub(r"\s+", " ", str(val or "")).strip()[:limit]
 
 
-def _clean_multiline(val, limit=MAX_DESCRIPTION_LEN):
+def _clean_multiline(val):
     txt = str(val or "").replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n").strip()
-    return txt[:limit]
+    return txt
 
 
 def _safe_filename(filename, fallback="attachment.bin"):
@@ -602,12 +601,12 @@ def _parse_sn_row(r, extra_fields=()):
         extras.append({
             "field": fname,
             "label": ef["label"],
-            "value": _clean(_field_display(r.get(fname)), 500),
+            "value": _clean_multiline(_field_display(r.get(fname))),
         })
     return {
         "number": num,
         "short_description": _clean(_field_display(r.get("short_description")), 500),
-        "description": _clean_multiline(_field_display(r.get("description")), MAX_DESCRIPTION_LEN),
+        "description": _clean_multiline(_field_display(r.get("description"))),
         "state": _clean(_field_display(r.get("state")), 128),
         "requested_by": _clean(_field_display(r.get("requested_by")), 255),
         "portfolio": _clean(_field_display(r.get("portfolio")), 255),
@@ -1107,7 +1106,7 @@ def sync_demands(conn, sn_url, username, password, sn_table="dmn_demand",
                 (
                     "SELECT extra_fields_json FROM demand_sn_snapshots LIMIT 1",
                     "ALTER TABLE demand_sn_snapshots ADD COLUMN extra_fields_json TEXT NOT NULL DEFAULT '[]'",
-                    "ALTER TABLE demand_sn_snapshots ADD COLUMN extra_fields_json TEXT",
+                    "ALTER TABLE demand_sn_snapshots ADD COLUMN extra_fields_json LONGTEXT",
                 ),
                 (
                     "SELECT description FROM demand_sn_snapshots LIMIT 1",
@@ -1165,6 +1164,18 @@ def sync_demands(conn, sn_url, username, password, sn_table="dmn_demand",
                     "ALTER TABLE demands ADD COLUMN ea_step_history_json TEXT",
                 ),
             )
+            if not is_sq:
+                # The old TEXT column could not hold full synced fields. Keep the existing ALTER diagnosis.
+                cur.execute("SELECT DATA_TYPE FROM information_schema.columns WHERE TABLE_SCHEMA=DATABASE() "
+                            "AND TABLE_NAME='demand_sn_snapshots' AND COLUMN_NAME='extra_fields_json'")
+                if str((cur.fetchone() or [""])[0]).lower() == "text":
+                    try:
+                        cur.execute("ALTER TABLE demand_sn_snapshots MODIFY COLUMN extra_fields_json LONGTEXT")
+                    except Exception as exc:
+                        if _is_alter_denied(exc):
+                            user, host = _extract_db_user_host(conn, exc)
+                            raise PermissionError(alter_grant_error(db_user or user, db_name, host, table="demand_sn_snapshots"))
+                        raise
             for probe_sql, sq_alter, my_alter in migrations:
                 try:
                     cur.execute(probe_sql)
@@ -1481,8 +1492,8 @@ def sync_demands(conn, sn_url, username, password, sn_table="dmn_demand",
                     new_v = ef["value"]
                     old_v = prev_extra_map.get(fk, "")
                     if old_v != new_v:
-                        diffs[fk] = {"old": old_v, "new": new_v}
-                        parts.append("%s: %s to %s" % (lbl, old_v or "(empty)", new_v or "(empty)"))
+                        diffs[fk] = {"old": old_v[:500], "new": new_v[:500]}
+                        parts.append("%s: %s to %s" % (lbl, old_v[:200] or "(empty)", new_v[:200] or "(empty)"))
                 if parts:
                     diff_summary = ("ServiceNow changed " + "; ".join(parts))[:1000]
                     diff_at = now

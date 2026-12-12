@@ -1,0 +1,31 @@
+---
+- name: Select changed demands or the single requested review
+  when:
+    - demands_act_review | bool or demands_act_only is defined
+    - site_act_enabled | default(true) | bool
+  block:
+    - name: Demand review | find the oldest changed inputs
+      site_demand_review:
+        op: queue
+        limit: "{{ demands_act_per_run | int }}"
+        only: "{{ demands_act_only | default('') }}"
+      register: _dm_queue
+
+    - name: Demand review | count ready drafts
+      ansible.builtin.set_fact:
+        _dm_ready: 0
+
+    - name: Demand review | process one demand at a time
+      ansible.builtin.include_tasks: demand_review.yml
+      loop: "{{ _dm_queue.numbers }}"
+      loop_control:
+        loop_var: _dm_number
+
+    - name: Demand review | summary
+      ansible.builtin.debug:
+        msg: "ACT reviewed {{ _dm_ready }} demands ({{ _dm_queue.waiting }} waiting)"
+
+- name: ACT is off (site_act_enabled false)
+  ansible.builtin.debug:
+    msg: ACT is off (site_act_enabled false).
+  when: not site_act_enabled | default(true) | bool

@@ -816,6 +816,7 @@ class TestDemandsEaStatesSetting(unittest.TestCase):
         for ea, want in ((["Screening", "Qualified"], ["Screening", "Qualified"]), ([], [])):
             with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
                 json.dump({"PORTAL_PATH": "/portal/", "PORTAL_DEMANDS": "1", "PORTAL_DEMANDS_SN_EA_STATES": ea,
+                           "PORTAL_DEMANDS_ACT_FIELDS": ["Scope", "Business need"] if ea else "Scope, Business need",
                            "PORTAL_DEMANDS_SN_STATES": ["Draft", "Submitted", "Screening", "Qualified", "Approved", "Completed"],
                            "PORTAL_DEMANDS_READ_GROUPS": ["GRP-A"], "PORTAL_DEMANDS_WRITE_GROUPS": []}, fh)
             try:
@@ -823,6 +824,7 @@ class TestDemandsEaStatesSetting(unittest.TestCase):
             finally:
                 os.unlink(fh.name)
             self.assertEqual(cfg.demands_sn_ea_states, want)
+            self.assertEqual(cfg.demands_act_fields, ["Scope", "Business need"])
             self.assertEqual(cfg.demands_stage_colors, "portal")
         for raw, want in (("servicenow", "servicenow"), (" ServiceNow ", "servicenow"), ("portal", "portal"), ("blue", "portal"), ("", "portal")):
             self.assertEqual(sp.Config({"PORTAL_PATH": "/portal/", "PORTAL_DEMANDS": "1", "PORTAL_DEMANDS_STAGE_COLORS": raw}).demands_stage_colors, want)

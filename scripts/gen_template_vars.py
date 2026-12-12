@@ -522,11 +522,16 @@ cert_renew_catalog_item: YOUR PKI ITEM           # its name exactly as the catal
 ## gives the availability over a day, a week and a month (from this template's own runs)
 # availability_report_on: [critical, warning]    # also email when slow or flaky (default: only when down)
 """),
-    "servicenow_demand_sync.yml": ("ServiceNow - demand sync", "ServiceNow API, Report database", "", """\
+    "servicenow_demand_sync.yml": ("ServiceNow - demand sync", "ServiceNow API, Report database, ACT model key", "", """\
 ## Every 15 minutes (Concurrent jobs off). Strictly read-only GET on ServiceNow dmn_demand for demands tracked in
 ## /portal/demands (plus optional import from assignment groups or a pasted ServiceNow encoded query).
 # servicenow_demand_sync_interval_minutes: 15
 # servicenow_demand_sync_batch_size: 50
+# demands_act_review: false                       # draft reviews after sync
+# demands_act_per_run: 5
+# demands_act_max_chars: 600000
+# demands_act_model_timeout: 180
+# demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
 ## Optional import (both empty = refresh only demands the portal already knows):
 # demands_sn_import_groups: []                     # assignment group names or 32-hex sys_ids
 # demands_sn_import_query: ""                      # encoded query pasted from a ServiceNow dmn_demand list filter

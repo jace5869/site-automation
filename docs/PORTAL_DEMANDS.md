@@ -24,6 +24,7 @@ Access defaults to portal administrators (`portal_admins` / `portal_admin_groups
 When `portal_demands: true`, the portal creates and maintains its tables idempotently at startup (`CREATE TABLE IF NOT EXISTS`):
 
 - `site_reports.demands`, `demand_tap_revisions`, `demand_messages`, `demand_attachments`, `demand_decisions`, `demand_sn_snapshots`, `demand_user_reads`, `demand_sync_meta`: `SELECT, INSERT, UPDATE, CREATE, ALTER` (`ALTER` on `site_reports.demands` and every `demand_*` table allows schema upgrades to add columns)
+- `demand_act_reviews` needs SELECT, CREATE, INSERT, UPDATE and DELETE. `demand_act_decisions` needs SELECT, CREATE, INSERT and DELETE.
 - `demand_activity` (immutable audit log): `SELECT, INSERT, CREATE, ALTER` only (never updated or deleted)
 
 ## TAP `.docx` uploads
@@ -34,9 +35,36 @@ Drag and drop a `.docx` onto the Register or Board, or click **Upload TAP** / **
 - The portal extracts headings, paragraphs, and simple tables using Python's standard library (`zipfile` + `xml.etree.ElementTree`) with size (20 MB), zip-bomb, and XML entity guards. Raw HTML from `.docx` files is never rendered.
 - Original `.docx` files and discussion/artifact attachments are stored in the report database and downloadable with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`.
 
+## ACT review
+
+**ACT writes a draft for the EA team. Nothing goes back to ServiceNow.** In the register, **Ready** means a draft is available. **Outdated** means that the TAP revision or ServiceNow description changed. A dash means there is no ready draft. Open the sheet to see the review first, including its sources, unread material, model and AAP job.
+
+Check each quote against the source before accepting a suggestion. **Accept** and **Accept selected** copy the suggested values into the portal field block with your name and the date. **Dismiss** leaves the current value alone. **Ask in Discussion** inserts a quote and places the cursor on the next line. Edit the message and post it when ready. Readers can inspect and copy the summary. Only Demands writers can run a review, decide fields or post a question.
+
+### Set up
+
+1. Grant the report DB accounts the table privileges above. Run **Site portal - deploy** to create the tables and add `demands.ea_fields_json`. SA-DEM-01 identifies a missing ALTER grant. SA-DEM-02 lists missing review table grants. Only the two review tables need DELETE for retention.
+2. Run **AAP - set up job templates** with `aap_templates_credentials.act_model_key` set to the **ACT model key** credential name. For an existing template, match credentials and prompts or update it in AAP. Check **ServiceNow - demand sync** has **ServiceNow API**, **Report database** and **ACT model key**, Variables prompted at launch, Concurrent jobs off, and Execute for the portal account. The setup job prefers the template organization, then a single matching organization where it has Use.
+3. Use the all-in-one EE with `poppler-utils` for PDF text. The site's ACT provider must be approved for whole documents. Reviews use shared ACT evidence mode, including the site's pseudonymization and name settings. `site_act_enabled: false` stops model calls.
+4. To review changed demands after each scheduled sync, enable `demands_act_review` on the sync template. The defaults are shown below. Put shared field names in `group_vars/all.yml` to use them on both the deploy and sync jobs. A list, JSON list string or comma-separated text works.
+
+```yaml
+demands_act_review: false
+demands_act_per_run: 5
+demands_act_max_chars: 600000
+demands_act_model_timeout: 180
+demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
+```
+
+ACT reads the latest TAP including tables, the ServiceNow description and synced extra fields, attachments, then Discussion. DOCX, XLSX, PPTX, plain TXT, CSV, EML and Markdown are read in the EE. PDF needs a text layer and `pdftotext`. Check the unread list for pictures, unavailable files, unsupported formats, failed parts or missing PDF support. Long inputs go to ACT in parts for facts and references, followed by one combined review.
+
+The job compares input hashes, ignores unchanged reads and processes the oldest changes first. Remaining demands wait for the next run. **Run ACT review** or **Run ACT review again** launches the same template with only the selected number in `demands_act_only` (for example `DMNDN0000001`). This skips the ServiceNow import and bypasses the hash check, even when automatic review is off. Leave this variable unset on schedules. If ACT returns unreadable JSON twice, the tab shows the failure. Use the button to retry unchanged material.
+
+The report DB keeps the last five reviews per demand and their decisions. Accepted portal fields survive rotation. The activity log records launches, review status and decisions. The portal also copies AAP status events from the report DB into its journal.
+
 ## ServiceNow sync
 
-The AAP job template **ServiceNow - demand sync** (`playbooks/servicenow_demand_sync.yml`, created by **AAP - set up job templates**) runs on a 15-minute schedule with **Concurrent jobs** off and uses the existing **ServiceNow API** and **Report database** credentials.
+The AAP job template **ServiceNow - demand sync** (`playbooks/servicenow_demand_sync.yml`, created by **AAP - set up job templates**) runs on a 15-minute schedule with **Concurrent jobs** off and uses the **ServiceNow API**, **Report database** and **ACT model key** credentials.
 
 - **Strictly read-only against ServiceNow:** issues HTTP `GET` requests only against `/api/now/table/dmn_demand` (for tracked demand numbers and optional import filters) and `/api/now/attachment` (when `demands_sn_attachments: true`). Nothing is ever written to ServiceNow.
 - Writes `demand_sn_snapshots`, field-change diffs to `demand_activity`, and sync timestamps to `demand_sync_meta`.
@@ -102,6 +130,8 @@ By default (`demands_sn_attachments: true`; set `false` to skip), sync lists eac
 - On the detail sheet **Artifacts** tab, synced files carry a **From ServiceNow** tag with name, size, author, timestamp, coloured label chip (`TAP`, `Quote`, `Diagram`, `Email`, `Other` — ServiceNow `.docx` files named like a TAP default to `TAP`, else `Other`; write-group members can change labels and filter by label), and **Download**. Any downloaded `.docx` from ServiceNow also offers **Use as TAP** (write group only), which runs it through the normal TAP upload path as a new revision (authored by the clicking user, note `from ServiceNow attachment <name>`).
 
 ### Stage display (`demands_stage_view` and `demands_sn_states`)
+
+`demands_stage_colors: portal` gives each stage its own colour. Use `servicenow` for a blue current stage, green completed stages and grey future stages.
 
 ServiceNow's synced `state` display value is shown directly (sync never alters portal stages or EA sub-steps). Control how stages appear on `/portal/demands` with one setting, `demands_stage_view`:
 

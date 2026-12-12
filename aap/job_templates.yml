@@ -3861,23 +3861,25 @@ job_templates:
         or on recovery
   - name: ServiceNow - demand sync
     playbook: playbooks/servicenow_demand_sync.yml
-    credentials: [servicenow, report_db]
+    credentials: [servicenow, report_db, act_model_key]
     optional_credentials: []
     ask_limit: false
-    ask_variables: false
+    ask_variables: true
     ask_inventory: false
     ee: all
     variables_file: aap/extra_vars/servicenow_demand_sync.yml
     area: Tickets & incidents
     skip_areas: [Tickets, Tickets & incidents]
+    portal: true
     allow_simultaneous: false
+    portal_actions: [demand_act_review]
     description:
-      does: 'Every 15 minutes: reads ServiceNow dmn_demand (GET only) for demands tracked on /portal/demands and records snapshot
-        diffs in the report DB.'
+      does: Every 15 minutes reads demands via GET and optionally drafts ACT reviews. The portal can request one review without
+        contacting ServiceNow.
       targets: ServiceNow REST Table API (ServiceNow API credential) and the portal report database (Report database credential),
         AAP side.
-      produces: Updated demand_sn_snapshots, demand_activity diffs, and demand_sync_meta timestamps in the report database;
-        one-line job summary.
+      produces: Updated snapshots, activity and read times in the report database. ACT model key enables portal drafts for
+        EA review.
       supports: Run constraint=Strictly read-only against ServiceNow (HTTP GET only; never writes to ServiceNow); writes only
         to demand_* tables in report DB
   - name: ServiceNow - weekly activity report

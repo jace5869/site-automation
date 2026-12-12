@@ -759,6 +759,7 @@ class Config(object):
         self.demands_stage_colors = "servicenow" if str(g("PORTAL_DEMANDS_STAGE_COLORS", "portal")).strip().lower() == "servicenow" else "portal"
         _raw_stage_view = g("PORTAL_DEMANDS_STAGE_VIEW", "servicenow_with_ea_steps")
         self.demands_stage_view = demands_store.normalize_stage_view(_raw_stage_view) if demands_store else "servicenow_with_ea_steps"
+        self.demands_act_fields = names(g("PORTAL_DEMANDS_ACT_FIELDS", "Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders"))
         _raw_sn_states = names(g("PORTAL_DEMANDS_SN_STATES", "[]"))
         self.demands_sn_states = demands_store.normalize_sn_states(_raw_sn_states) if (demands_store and _raw_sn_states) else _default_sn_states
         # re-gate: an explicit [] (set and empty) means "no EA moves"; only a missing setting falls back to the default
@@ -3532,6 +3533,10 @@ def _template_allowed(cfg, cn, action, permission="run", key=None, entry=None):
     row, error = entry if entry is not None else access_entry(cfg, action, key)
     if not cn:
         return False
+    if permission == "run" and (action.get("name") == "demand_act_review" or
+                                action.get("playbook") == "playbooks/servicenow_demand_sync.yml" or
+                                (action.get("aap") or {}).get("name") == "ServiceNow - demand sync"):
+        return bool(cfg.demands and cfg.demands_write_allowed(cn))
     if permission == "run" and (action.get("name") == "podman_action" or
                                 action.get("playbook") == "playbooks/podman_container_action.yml" or
                                 (action.get("aap") or {}).get("name") == "Podman - container action"):
@@ -4198,6 +4203,19 @@ class Portal(object):
             if code == 200 and isinstance(data, dict) and str(data.get("playbook") or "").endswith("linux_pcp_enable.yml"):
                 self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Linux - PCP enable runs in AAP only"})
                 return 403, {"error": PCP_REFUSAL}      # 1.163.0 gate: also renamed, by its playbook
+            if live_name and str(data.get("playbook") or "").endswith("servicenow_demand_sync.yml"):
+                number = body.get("extra_vars", {}).get("demands_act_only", "")
+                if not self.can_write_demands(cn) or not re.fullmatch(r"DMNDN[0-9]{7}", str(number)):
+                    return 403, {"error": "Select one demand as a Demands writer."}
+                if not data.get("ask_variables_on_launch"):
+                    return 409, {"error": "Enable Variables on launch for the demand sync template."}
+                store = getattr(self, "demands_db", None)
+                if not store or store.schema_error:
+                    return 503, {"error": "Demands report database is unavailable."}
+                if not store.has_demand(number):
+                    return 404, {"error": "Unknown demand."}
+            elif action.get("name") == "demand_act_review":
+                return 409, {"error": "Check the demand sync playbook on this template."}
             live_snapshot = snapshot_inventory.playbook_action(data.get("playbook")) if live_name and kind == "job_templates" else ""
             if code == 200 and snapshot != live_snapshot:
                 return 403, {"error": "SA-SNAP-02: Select snapshots on the NetApp snapshots page."}
@@ -4423,6 +4441,8 @@ class Portal(object):
         out = {"job_id": jid, "url": "%sjobs/%d" % (self.cfg.path, jid), "at": rec["at"]}
         if ignored:
             out["warning"] = "AAP ignored %s: the template's launch settings changed since the portal started." % ", ".join(sorted(ignored))
+        if name == "demand_act_review":
+            self.demands_db.act_launch(values["demands_act_only"], cn, jid)
         if a["aap"]["type"] == "workflow":
             with self.pend_lock:
                 self.pend = None                        # 1.92.0: its approval is seen on the next look, not after the shared 10 s
@@ -8895,6 +8915,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         ok_d, err_d = demands.ensure_schema()
         if not ok_d:
             _safe_add(portal.log, {"event": "demands_schema", "ok": False, "why": str(err_d)[:300]})
+    if demands is not None:
+        portal.demands_db = demands
     if cfg.wall and wall is None:                                                         # 1.130.0: the ops-center wall (a test hands its own)
         wall = WallLive(cfg, portal.log, nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.report_db else None))
     if nal is not None:
@@ -9656,6 +9678,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     doc["page_title"] = getattr(cfg, "demands_title", "Demands")
                     doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
                     doc["stage_colors"] = getattr(cfg, "demands_stage_colors", "portal")
+                    doc["act_fields"] = getattr(cfg, "demands_act_fields", [])
                     doc["sn_states"] = list(getattr(cfg, "demands_sn_states", demands_store.DEFAULT_SN_STATES))
                     doc["sn_ea_states"] = list(getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES))
                     return self._send(200, doc, "application/json", cache="no-store")
@@ -10199,7 +10222,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_dm_root = path == "/api/demands"
             m_dm_tap_any = path == "/api/demands/tap"
             m_dm_one = re.match(r"^/api/demands/(DMNDN[0-9]{7})$", path, re.IGNORECASE | re.ASCII)
-            m_dm_sub = re.match(r"^/api/demands/(DMNDN[0-9]{7})/(stage|ea-step|tap|messages|decisions|attachments|read)$", path, re.IGNORECASE | re.ASCII)
+            m_dm_sub = re.match(r"^/api/demands/(DMNDN[0-9]{7})/(stage|ea-step|tap|messages|decisions|attachments|read|act-run|act-decide)$", path, re.IGNORECASE | re.ASCII)
             m_dm_msg_edit = re.match(r"^/api/demands/(DMNDN[0-9]{7})/messages/([0-9]{1,12})/edit$", path, re.IGNORECASE | re.ASCII)
             m_dm_att_tap = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/use-as-tap$", path, re.IGNORECASE | re.ASCII)
             m_dm_att_lbl = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/label$", path, re.IGNORECASE | re.ASCII)
@@ -10351,6 +10374,18 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if m_dm_sub:
                     num = m_dm_sub.group(1)
                     action = m_dm_sub.group(2).lower()
+                    if action in ("act-run", "act-decide"):
+                        num = num.upper()
+                        if action == "act-run":
+                            code, out = portal.launch(cn, self._ip(), "demand_act_review", {"demands_act_only": num},
+                                                      confirmation=body.get("confirmation"))
+                        else:
+                            code, out = demands.decide_review(num, body, cn)
+                        if code in (200, 201):
+                            portal.log.add({"event": "demand_" + action, "user": cn, "number": num,
+                                            "job_id": out.get("job_id"), "review_id": body.get("review_id"),
+                                            "decision": body.get("decision"), "fields": body.get("fields")})
+                        return self._send(code, out)
                     if action == "stage":
                         if getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps") == "servicenow_only":
                             return self._send(403, {"error": "Stage changes are disabled when demands_stage_view is servicenow_only."})
@@ -10464,6 +10499,25 @@ class PortalServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
+def follow_demand_reviews(portal):
+    """AAP has DB access only. Resume copying its audit events from the portal log after restart."""
+    after = None
+    while True:
+        try:
+            if after is None:
+                last = portal.log.read("demand_act_review", limit=1)
+                after = int(last[0]["activity_id"]) if last else 0
+            events = portal.demands_db.review_events(after)
+            for event in events:
+                portal.log.add(event)
+                after = event["activity_id"]
+            if len(events) == 200:
+                continue
+        except Exception:
+            logging.getLogger(__name__).warning("Could not copy ACT review activity to the portal log")
+        time.sleep(30)
+
+
 def serve(cfg):
     portal = Portal(cfg)
     if cfg.tz_note:
@@ -10476,6 +10530,8 @@ def serve(cfg):
         portal.start_aap()
     host, _, port = cfg.listen.rpartition(":")
     httpd = PortalServer((host or "0.0.0.0", int(port)), make_handler(cfg, portal, os.path.join(APP, "static")))
+    if getattr(portal, "demands_db", None) is not None:
+        threading.Thread(target=follow_demand_reviews, args=(portal,), name="demand-audit", daemon=True).start()
     httpd.serve_forever()
 
 

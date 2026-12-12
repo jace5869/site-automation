@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.168.0 — 2026-12-12
+
+- **Demands - ACT review** adds draft summaries, field suggestions with quotes, questions for Discussion and risks. Writers can review one demand on request or enable automatic reviews after sync. Accepted values stay in the portal. ServiceNow access remains GET-only.
+- The stage bar uses a colour per stage. Choose `demands_stage_colors: portal` (default) or `servicenow`. Demand numbers are easier to read. The all-in-one EE includes `poppler-utils` for PDF text.
+- **To set up** attach **ACT model key** to **ServiceNow - demand sync**, enable Variables on launch and set `demands_act_review: true` for scheduled drafts. Use the EE with `poppler-utils` for PDFs, grant access to `demand_act_reviews` and `demand_act_decisions` including DELETE for retention, allow ALTER on demands and redeploy the portal. See [ACT review](docs/PORTAL_DEMANDS.md#act-review).
+
 ## 1.167.1 — 2026-12-12
 
 - **Site portal start (field fix):** the portal crashed on every start when `demands_sn_ea_states` came from the deploy as a list (the default), so **Site portal - deploy** waited and the site stayed down. The setting is now read as a list or as text. New test reads the settings file the way the deploy writes it.

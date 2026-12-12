@@ -1,0 +1,57 @@
+---
+- name: Demand review | read complete evidence and store a portal draft
+  no_log: true
+  vars:
+    _ea_names: "{{ _dm_input.names }}"
+    _ea_model_timeout: "{{ demands_act_model_timeout | int }}"
+    _dm_limit: "{{ [demands_act_max_chars | int, act_triage_evidence_total_chars | default(1500000) | int] | min }}"
+  block:
+    - name: Demand review | read attachments, TAP, snapshot and discussion
+      site_demand_review:
+        op: prepare
+        number: "{{ _dm_number }}"
+        job: "{{ awx_job_id | default(tower_job_id | default(0)) }}"
+        actor: "{{ portal_requested_by | default('ACT') }}"
+        fields: "{{ demands_act_fields }}"
+        limit: "{{ _dm_limit }}"
+      register: _dm_input
+
+    - name: Demand review | extract referenced facts for every part
+      ansible.builtin.include_role:
+        name: site_act
+        tasks_from: evidence_many.yml
+        apply:
+          no_log: true
+      vars:
+        _em_questions: "{{ _dm_input.parts }}"
+      when: _dm_input.parts | length > 0
+
+    - name: Demand review | gather facts and record any unread parts
+      site_demand_review:
+        op: combine
+        answers: "{{ _em_answers }}"
+      register: _dm_facts
+      when: _dm_input.parts | length > 0
+
+    - name: Demand review | ask once and retry only unreadable JSON
+      ansible.builtin.include_tasks: demand_answer.yml
+      loop: [0, 1]
+      loop_control:
+        loop_var: _dm_attempt
+
+    - name: Demand review | count successful reviews
+      ansible.builtin.set_fact:
+        _dm_ready: "{{ _dm_ready | int + 1 }}"
+      when: _dm_result.ready | bool
+  rescue:
+    - name: Demand review | record an interrupted model step
+      site_demand_review:
+        op: failed
+        number: "{{ _dm_number }}"
+        rid: "{{ _dm_input.rid }}"
+      when: _dm_input.rid is defined
+
+    - name: Demand review | report an unsuccessful job step without disclosing evidence
+      ansible.builtin.fail:
+        msg: "Could not finish the ACT review for {{ _dm_number }}. Check the report database and ACT configuration."
+      no_log: false

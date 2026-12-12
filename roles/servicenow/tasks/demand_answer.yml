@@ -1,0 +1,42 @@
+---
+- name: Demand review | ask for strict JSON and validate it
+  no_log: true
+  vars:
+    _dm_text: "{{ _dm_facts.evidence | default(_dm_input.evidence) }}"
+  block:
+    - name: Demand review | ask through shared ACT evidence mode
+      ansible.builtin.include_role:
+        name: site_act
+        tasks_from: evidence_analysis.yml
+        apply:
+          no_log: true
+      vars:
+        _ea_evidence: "{{ _dm_text }}"
+        _ea_items: [{id: "{{ _dm_number }}"}]
+        _ea_task: "{{ _dm_input.task }}"
+      when:
+        - _dm_attempt == 0 or _dm_result.again | default(false) | bool
+        - _dm_text | length > 0 and _dm_text | length <= act_triage_evidence_total_chars | default(1500000) | int
+
+    - name: Demand review | record the outcome
+      site_demand_review:
+        op: answer
+        number: "{{ _dm_number }}"
+        fields: "{{ demands_act_fields }}"
+        rid: "{{ _dm_input.rid }}"
+        retry: "{{ _dm_attempt == 1 }}"
+        # act_answer_text unwraps the summary key. Keep the complete JSON from the shared ask.
+        raw: "{{ _ea_ask.questions[0].summary | default('') if _dm_usable else '' }}"
+        ran: "{{ _dm_usable and _ea_ran | default(false) | bool }}"
+        reason: "{{ _ea_reason | default('') if _dm_usable else 'No readable evidence or combined facts exceed ACT evidence limit' }}"
+        model: "{{ _ea_model | default('') if _dm_usable else '' }}"
+        unread: "{{ _dm_facts.unread | default([]) }}"
+      vars:
+        _dm_usable: "{{ _dm_text | length > 0 and _dm_text | length <= act_triage_evidence_total_chars | default(1500000) | int }}"
+      register: _dm_save
+      when: _dm_attempt == 0 or _dm_result.again | default(false) | bool
+
+    - name: Demand review | remember result across attempts
+      ansible.builtin.set_fact:
+        _dm_result: "{{ _dm_save }}"
+      when: _dm_save is not skipped

@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import urllib.parse
@@ -18,7 +19,7 @@ import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 import zipfile
 
-VERSION = "1.167.0"
+VERSION = "1.168.0"
 
 STAGES = (
     "Intake",
@@ -93,7 +94,6 @@ MAX_DECISION_LEN = 4000
 MAX_NOTE_LEN = 500
 MAX_TAGS = 20
 MAX_TAG_LEN = 40
-MAX_DESCRIPTION_LEN = 32000
 
 SN_FIELDS = (
     "number",
@@ -125,7 +125,31 @@ _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 MYSQL_TABLE_OPTS = "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
 
-MYSQL_DDL = (
+
+def act_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def act_tables(sqlite):
+    key = "INTEGER PRIMARY KEY AUTOINCREMENT" if sqlite else "BIGINT AUTO_INCREMENT PRIMARY KEY"
+    opts = "" if sqlite else MYSQL_TABLE_OPTS
+    return (
+        """CREATE TABLE IF NOT EXISTS demand_act_reviews (
+            id %s, demand_number VARCHAR(32) NOT NULL, created_at VARCHAR(32) NOT NULL,
+            job_id BIGINT NOT NULL, model VARCHAR(255), input_hash VARCHAR(64) NOT NULL,
+            sources_json LONGTEXT NOT NULL, status VARCHAR(16) NOT NULL, error TEXT,
+            summary LONGTEXT, fields_json LONGTEXT, gaps_json LONGTEXT, risks_json LONGTEXT,
+            UNIQUE (demand_number, id)
+        ) %s""" % (key, opts),
+        """CREATE TABLE IF NOT EXISTS demand_act_decisions (
+            demand_number VARCHAR(32) NOT NULL, review_id BIGINT NOT NULL, field VARCHAR(255) NOT NULL,
+            decision VARCHAR(16) NOT NULL, value LONGTEXT NOT NULL, by_cn VARCHAR(255) NOT NULL,
+            at VARCHAR(32) NOT NULL, PRIMARY KEY (review_id, field)
+        ) %s""" % opts,
+    )
+
+
+MYSQL_DDL = act_tables(False) + (
     """CREATE TABLE IF NOT EXISTS demands (
         number VARCHAR(32) NOT NULL PRIMARY KEY,
         title VARCHAR(500) NOT NULL DEFAULT '',
@@ -233,7 +257,7 @@ MYSQL_DDL = (
         sn_url VARCHAR(500) NOT NULL DEFAULT '',
         last_diff_summary VARCHAR(1000) NOT NULL DEFAULT '',
         last_diff_at VARCHAR(32) NOT NULL DEFAULT '',
-        extra_fields_json TEXT
+        extra_fields_json LONGTEXT
     ) """ + MYSQL_TABLE_OPTS,
     """CREATE TABLE IF NOT EXISTS demand_user_reads (
         demand_number VARCHAR(32) NOT NULL,
@@ -255,7 +279,7 @@ MYSQL_DDL = (
     ) """ + MYSQL_TABLE_OPTS,
 )
 
-SQLITE_DDL = (
+SQLITE_DDL = act_tables(True) + (
     """CREATE TABLE IF NOT EXISTS demands (
         number TEXT PRIMARY KEY,
         title TEXT NOT NULL DEFAULT '',
@@ -812,7 +836,7 @@ def decode_base64_file(body, max_bytes, default_name="upload.bin"):
     return raw, fname
 
 
-def extract_docx(raw_bytes):
+def extract_docx(raw_bytes, full=False):
     """Extract headings, paragraphs, and simple tables from a .docx using stdlib zipfile + ElementTree.
 
     Never executes or returns raw HTML. Enforces size, zip-bomb, XML entity, and structure limits.
@@ -924,11 +948,11 @@ def extract_docx(raw_bytes):
         if pstyle is None:
             return 0
         val = str(pstyle.attrib.get(_W_NS + "val") or pstyle.attrib.get("val") or "").strip()
-        m = re.match(r"^(?:Heading|Title)\s*([1-6])?$", val, re.IGNORECASE)
+        m = re.match(r"^(?:Heading|Title)\s*([1-9])?$", val, re.IGNORECASE)
         if m:
             if val.lower().startswith("title"):
                 return 1
-            return min(3, max(1, int(m.group(1) or 1)))
+            return min(9 if full else 3, max(1, int(m.group(1) or 1)))
         return 0
 
     sections = []
@@ -937,9 +961,16 @@ def extract_docx(raw_bytes):
     table_count = 0
     first_para = ""
 
-    for child in body:
+    def content(node):
+        for el in node:
+            if el.tag in (_W_NS + "p", _W_NS + "tbl"):
+                yield el
+            elif full:
+                yield from content(el)
+
+    for child in content(body):
         if child.tag == _W_NS + "p":
-            if para_count >= MAX_DOCX_PARAGRAPHS:
+            if not full and para_count >= MAX_DOCX_PARAGRAPHS:
                 continue
             txt = _para_text(child)
             if not txt:
@@ -949,23 +980,24 @@ def extract_docx(raw_bytes):
             if lvl > 0:
                 if current["heading"] or current["blocks"]:
                     sections.append(current)
-                current = {"heading": txt[:300], "level": lvl, "blocks": []}
+                current = {"heading": txt if full else txt[:300], "level": lvl, "blocks": []}
             else:
                 if not first_para:
                     first_para = txt[:600]
-                current["blocks"].append({"type": "p", "text": txt[:4000]})
+                current["blocks"].append({"type": "p", "text": txt if full else txt[:4000]})
         elif child.tag == _W_NS + "tbl":
-            if table_count >= MAX_DOCX_TABLES:
+            if not full and table_count >= MAX_DOCX_TABLES:
                 continue
             rows = []
             for tr in child.findall(_W_NS + "tr"):
                 cells = []
                 for tc in tr.findall(_W_NS + "tc"):
-                    c_parts = [_para_text(p) for p in tc.findall(_W_NS + "p")]
-                    cells.append(" ".join(x for x in c_parts if x)[:1000])
+                    c_parts = [_para_text(p) for p in tc.iter(_W_NS + "p")]
+                    cell = " ".join(x for x in c_parts if x)
+                    cells.append(cell if full else cell[:1000])
                 if any(cells):
-                    rows.append(cells[:20])
-                if len(rows) >= 200:
+                    rows.append(cells if full else cells[:20])
+                if not full and len(rows) >= 200:
                     break
             if rows:
                 table_count += 1
@@ -1002,7 +1034,7 @@ def _explain_db_err(exc):
         return (
             "Report database permission error (%s). Demands needs SELECT, INSERT, UPDATE, CREATE on "
             "site_reports.demands and demand_* tables, and SELECT, INSERT, CREATE on demand_activity "
-            "(docs/PORTAL_DEMANDS.md)." % msg[:220]
+            "and DELETE on demand_act_reviews and demand_act_decisions for retention (docs/PORTAL_DEMANDS.md)." % msg[:220]
         )
     return msg[:300]
 
@@ -1182,7 +1214,7 @@ class DemandsStore(object):
                         (
                             "SELECT extra_fields_json FROM demand_sn_snapshots LIMIT 1",
                             "ALTER TABLE demand_sn_snapshots ADD COLUMN extra_fields_json TEXT NOT NULL DEFAULT '[]'",
-                            "ALTER TABLE demand_sn_snapshots ADD COLUMN extra_fields_json TEXT",
+                            "ALTER TABLE demand_sn_snapshots ADD COLUMN extra_fields_json LONGTEXT",
                         ),
                         (
                             "SELECT description FROM demand_sn_snapshots LIMIT 1",
@@ -1239,6 +1271,9 @@ class DemandsStore(object):
                             "ALTER TABLE demands ADD COLUMN ea_step_history_json TEXT NOT NULL DEFAULT ''",
                             "ALTER TABLE demands ADD COLUMN ea_step_history_json TEXT",
                         ),
+                        ("SELECT ea_fields_json FROM demands LIMIT 1",
+                         "ALTER TABLE demands ADD COLUMN ea_fields_json TEXT",
+                         "ALTER TABLE demands ADD COLUMN ea_fields_json LONGTEXT"),
                     )
                     for probe_sql, sq_alter, my_alter in migrations:
                         try:
@@ -1298,7 +1333,9 @@ class DemandsStore(object):
                 self._schema_ok = False
                 return False, msg
             except Exception as exc:
-                return False, _explain_db_err(exc)
+                self._schema_error = _explain_db_err(exc)
+                self._schema_ok = False
+                return False, self._schema_error
 
     def _log_activity(self, cur, is_sq, number, actor, kind, summary, details=None, created_at=None):
         ts = created_at or utc_now()
@@ -1399,6 +1436,7 @@ class DemandsStore(object):
             demand_rows = fetched_rows[:lim]
             next_after = demand_rows[-1][0] if (has_more and demand_rows) else ""
             page_nums = [r[0] for r in demand_rows]
+            act_map = {}
             sn_map = {}
             tap_map = {}
             msg_counts = {}
@@ -1436,6 +1474,15 @@ class DemandsStore(object):
                         "last_diff_summary": r[13] or "",
                         "last_diff_at": r[14] or "",
                     }
+
+                cur.execute(self._q(
+                    "SELECT a.demand_number, a.sources_json, s.description, s.short_description "
+                    "FROM demand_act_reviews a LEFT JOIN demand_sn_snapshots s ON s.demand_number=a.demand_number "
+                    "WHERE a.demand_number IN (%s) AND a.status='ready' AND a.id=(SELECT MAX(b.id) "
+                    "FROM demand_act_reviews b WHERE b.demand_number=a.demand_number)" % in_clause, is_sq), num_params)
+                for n, raw, desc, short in cur.fetchall():
+                    src = json.loads(raw)
+                    act_map[n] = (src.get("rev", 0), src.get("description_hash") == act_digest([short or "", desc or ""]))
 
                 # Latest TAP revision metadata only (never load extracted_json or docx_bytes on register load)
                 cur.execute(
@@ -1516,6 +1563,7 @@ class DemandsStore(object):
                 ea_step_val = r[14] if r[14] in EA_STEPS else ""
                 items.append({
                     "number": num,
+                    "act_status": ("Ready" if act_map[num] == (tap.get("rev", 0), True) else "Outdated") if num in act_map else "",
                     "title": title,
                     "portal_title": r[1] or "",
                     "stage": r[2] if r[2] in STAGES else STAGES[0],
@@ -1807,6 +1855,8 @@ class DemandsStore(object):
                 for ac in (cur.fetchall() or ())
             ]
 
+            cur.execute(self._q("SELECT ea_fields_json FROM demands WHERE number=%s", is_sq), (num,))
+            ea_fields = _parse_json(cur.fetchone()[0], {})
             title = ((sn or {}).get("short_description") or r[1] or num).strip()
             portfolio = ((sn or {}).get("portfolio") or (sn or {}).get("business_unit") or "").strip()
             stage = r[2] if r[2] in STAGES else STAGES[0]
@@ -1849,6 +1899,8 @@ class DemandsStore(object):
                     "sn_opened_at": (sn or {}).get("opened_at") or "",
                     "sn_link": (sn or {}).get("sn_link") or "",
                 },
+                "act_review": self._act_detail(cur, is_sq, num),
+                "ea_fields": ea_fields,
                 "sn_snapshot": sn,
                 "revisions": revisions,
                 "revisions_total": revisions_total,
@@ -2740,6 +2792,167 @@ class DemandsStore(object):
 
         return self._run(_do)
 
+    def has_demand(self, number):
+        def read(conn, cur, sq):
+            cur.execute(self._q("SELECT number FROM demands WHERE number=%s", sq), (number,))
+            return bool(cur.fetchone())
+        return self._run(read)
+
+    def act_input(self, num, full=False, session=None):
+        """Hash immutable file digests and current text in one snapshot. Poll times are not input."""
+        def read(conn, cur, sq):
+            if sq and not conn.in_transaction:
+                cur.execute("BEGIN")
+
+            def rows(sql):
+                cur.execute(self._q(sql, sq), (num,))
+                return list(cur.fetchall())
+
+            demand = rows("SELECT created_at FROM demands WHERE number=%s")
+            if not demand:
+                raise ValueError("Unknown demand")
+            tap = rows("SELECT rev, uploaded_by, uploaded_at, sha256" + (", docx_bytes" if full else "") +
+                       " FROM demand_tap_revisions WHERE demand_number=%s ORDER BY rev DESC LIMIT 1")
+            sn = rows("SELECT short_description, description, extra_fields_json, read_at, last_diff_at "
+                      "FROM demand_sn_snapshots WHERE demand_number=%s")
+            files = rows("SELECT file_name, sha256, uploaded_at, sn_note, sn_removed_at, sn_updated_on" +
+                         (", file_bytes" if full else "") + " FROM demand_attachments WHERE demand_number=%s ORDER BY id")
+            msgs = rows("SELECT id, author, body, created_at, edited_at FROM demand_messages WHERE demand_number=%s ORDER BY id")
+            last = rows("SELECT input_hash FROM demand_act_reviews WHERE demand_number=%s ORDER BY id DESC LIMIT 1")
+            title, desc, extra, read_at, diff = sn[0] if sn else ("", "", "", "", "")
+            extra = _parse_json(extra, [])
+            stamps = [demand[0][0], diff or "", tap[0][2] if tap else ""]
+            stamps.extend(max(m[3], m[4] or "") for m in msgs)
+            stamps.extend(max(f[2], f[4] or "", f[5] or "") for f in files)
+            key = [tap[0][:4] if tap else [], title, desc, extra,
+                   [(f[0], f[1], f[3], bool(f[4])) for f in files], [m[:3] for m in msgs]]
+            if any(f[0].lower().endswith(".pdf") for f in files):
+                key.append(bool(shutil.which("pdftotext")))
+            digest = act_digest(key)
+            return dict(number=num, tap=tap[0] if tap else None, title=title, description=desc or "",
+                        extra=extra, read_at=read_at, files=files, messages=msgs, input_hash=digest,
+                        changed_at=max(t.replace(" ", "T").rstrip("Z") for t in stamps), changed=not last or last[0][0] != digest)
+        return read(*session) if session else self._run(read)
+
+    def act_queue(self, limit, only=""):
+        if only:
+            if not re.fullmatch(r"DMNDN[0-9]{7}", only):
+                raise ValueError("Invalid demand number")
+            return [only], 0
+
+        def collect(conn, cur, sq):
+            cur.execute("SELECT number FROM demands")
+            pending = []
+            for num, in cur.fetchall():
+                row = self.act_input(num, session=(conn, cur, sq))
+                if row["changed"]:
+                    pending.append((row["changed_at"], num))
+            return sorted(pending)
+        pending = self._run(collect)
+        limit = max(0, int(limit))
+        return [n for _, n in pending[:limit]], max(0, len(pending) - limit)
+
+    def review_events(self, after):
+        """Forward AAP lifecycle events to the portal journal without any document text."""
+        def read(conn, cur, sq):
+            cur.execute(self._q("SELECT id, demand_number, created_at, actor, kind, details_json FROM demand_activity "
+                                "WHERE id>%s AND kind IN ('act_running','act_ready','act_failed') ORDER BY id LIMIT 200", sq),
+                        (after,))
+            return [dict(event="demand_act_review", activity_id=k, number=n, at=t, user=u, status=status,
+                         review_id=_parse_json(raw, {}).get("review_id")) for k, n, t, u, status, raw in cur.fetchall()]
+        return self._run(read)
+
+    def act_launch(self, num, actor, job):
+        def write(conn, cur, sq):
+            self._log_activity(cur, sq, num, actor, "act_launch", "Requested ACT review", {"job_id": job})
+            conn.commit()
+        self._run(write)
+
+    def start_review(self, num, job, digest, sources, actor="ACT"):
+        def write(conn, cur, sq):
+            if not self._lock_demand_row(conn, cur, sq, num):
+                raise ValueError("Unknown demand")
+            cur.execute(self._q(
+                "INSERT INTO demand_act_reviews (demand_number, created_at, job_id, input_hash, sources_json, status) "
+                "VALUES (%s,%s,%s,%s,%s,'running')", sq),
+                (num, utc_now(), job, digest, json.dumps(dict(sources, by=display_name(actor)))))
+            rid = cur.lastrowid
+            cur.execute(self._q("SELECT id FROM demand_act_reviews WHERE demand_number=%s ORDER BY id DESC", sq), (num,))
+            for old, in cur.fetchall()[5:]:
+                cur.execute(self._q("DELETE FROM demand_act_decisions WHERE review_id=%s", sq), (old,))
+                cur.execute(self._q("DELETE FROM demand_act_reviews WHERE id=%s", sq), (old,))
+            self._log_activity(cur, sq, num, actor, "act_running", "ACT review started", {"job_id": job, "review_id": rid})
+            conn.commit()
+            return rid
+        return self._run(write)
+
+    def finish_review(self, num, rid, model, answer, error="", unread=()):
+        def write(conn, cur, sq):
+            self._lock_demand_row(conn, cur, sq, num)
+            cur.execute(self._q("SELECT sources_json FROM demand_act_reviews WHERE demand_number=%s AND id=%s "
+                                "AND status='running'", sq), (num, rid))
+            row = cur.fetchone()
+            if not row:
+                raise ValueError("Review no longer running")
+            sources = json.loads(row[0])
+            sources.setdefault("unread", []).extend(unread)
+            status = "failed" if error else "ready"
+            cur.execute(self._q(
+                "UPDATE demand_act_reviews SET status=%s, model=%s, error=%s, sources_json=%s, summary=%s, "
+                "fields_json=%s, gaps_json=%s, risks_json=%s WHERE id=%s", sq),
+                (status, model[:255], error[:1000], json.dumps(sources), answer.get("summary", ""),
+                 json.dumps(answer.get("fields", [])), json.dumps(answer.get("gaps", [])),
+                 json.dumps(answer.get("risks", [])), rid))
+            self._log_activity(cur, sq, num, "ACT", "act_" + status, "ACT review " + status, {"review_id": rid})
+            conn.commit()
+        self._run(write)
+
+    def _act_detail(self, cur, sq, num):
+        cur.execute(self._q("SELECT id, created_at, job_id, model, sources_json, status, error, summary, "
+                            "fields_json, gaps_json, risks_json FROM demand_act_reviews WHERE demand_number=%s "
+                            "ORDER BY id DESC LIMIT 1", sq), (num,))
+        r = cur.fetchone()
+        if not r:
+            return None
+        cur.execute(self._q("SELECT field, decision, by_cn, at FROM demand_act_decisions WHERE review_id=%s", sq), (r[0],))
+        return dict(id=r[0], created_at=r[1], job_id=r[2], model=r[3], sources=json.loads(r[4]), status=r[5],
+                    error=r[6], summary=r[7], fields=_parse_json(r[8], []), gaps=_parse_json(r[9], []),
+                    risks=_parse_json(r[10], []), decisions={f: dict(decision=d, by=display_name(c), at=t)
+                                                          for f, d, c, t in cur.fetchall()})
+
+    def decide_review(self, num, body, actor):
+        fields, choice = body.get("fields"), body.get("decision")
+        if (choice not in ("accept", "dismiss") or not isinstance(fields, list) or not fields or
+                not all(isinstance(f, str) for f in fields) or len(set(fields)) != len(fields)):
+            return 400, {"error": "Select fields and accept or dismiss."}
+
+        def write(conn, cur, sq):
+            row = self._lock_demand_row(conn, cur, sq, num, "ea_fields_json")
+            if not row:
+                return 404, {"error": "Unknown demand"}
+            review = self._act_detail(cur, sq, num)
+            if not review or review["id"] != body.get("review_id") or review["status"] != "ready":
+                return 409, {"error": "Reload the latest review."}
+            values = {s["field"]: s["suggest"] for s in review["fields"]}
+            if any(f not in values or f in review["decisions"] for f in fields):
+                return 409, {"error": "Unknown or already decided field. Reload the review."}
+            ea = _parse_json(row[0], {})
+            now = utc_now()
+            for f in fields:
+                cur.execute(self._q("INSERT INTO demand_act_decisions "
+                                    "(demand_number, review_id, field, decision, value, by_cn, at) "
+                                    "VALUES (%s,%s,%s,%s,%s,%s,%s)", sq),
+                            (num, review["id"], f, choice, values[f], actor, now))
+                if choice == "accept":
+                    ea[f] = dict(value=values[f], by=display_name(actor), at=now, review_id=review["id"])
+            if choice == "accept":
+                cur.execute(self._q("UPDATE demands SET ea_fields_json=%s WHERE number=%s", sq), (json.dumps(ea), num))
+            self._log_activity(cur, sq, num, actor, "act_" + choice, "ACT review: " + choice + " " + ", ".join(fields),
+                               {"review_id": review["id"], "fields": fields})
+            conn.commit()
+            return 200, {"ok": True}
+        return self._run(write)
+
     def list_known_numbers(self):
         def _do(conn, cur, is_sq):
             cur.execute("SELECT number FROM demands ORDER BY number ASC")
@@ -2780,7 +2993,7 @@ class DemandsStore(object):
                 prev = cur.fetchone()
                 new_vals = {
                     "short_description": _clean_single_line(rec.get("short_description"), 500),
-                    "description": _clean_text(rec.get("description"), MAX_DESCRIPTION_LEN),
+                    "description": _clean_text(rec.get("description"), None),
                     "state": _clean_single_line(rec.get("state"), 128),
                     "requested_by": _clean_single_line(rec.get("requested_by"), 255),
                     "portfolio": _clean_single_line(rec.get("portfolio"), 255),
@@ -2796,7 +3009,7 @@ class DemandsStore(object):
                     {
                         "field": _clean_single_line(ef.get("field"), 80),
                         "label": _clean_single_line(ef.get("label") or ef.get("field"), 120),
-                        "value": _clean_single_line(ef.get("value"), 500),
+                        "value": _clean_text(ef.get("value"), None),
                     }
                     for ef in raw_ef
                     if isinstance(ef, dict) and ef.get("field")
@@ -2841,7 +3054,7 @@ class DemandsStore(object):
                         fk = ef["field"]
                         old_v = prev_extra_map.get(fk, "")
                         if old_v != ef["value"]:
-                            diffs[fk] = {"old": old_v, "new": ef["value"]}
+                            diffs[fk] = {"old": old_v[:500], "new": ef["value"][:500]}
                             parts.append("%s: %s to %s" % (ef["label"], old_v or "(empty)", ef["value"] or "(empty)"))
                     if parts:
                         diff_summary = ("ServiceNow changed " + "; ".join(parts))[:1000]

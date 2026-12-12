@@ -27,6 +27,7 @@ ok: {description: The login worked., type: bool}
 error: {description: Why not., type: str}
 writes: {description: "The login has more than SELECT and SHOW VIEW (INSERT, UPDATE, DELETE, CREATE, ALL ...).", type: bool}
 privileges: {description: The privileges its grants name., type: list}
+demands_act_missing: {description: "Missing table privileges for ACT reviews and decisions.", type: list}
 demands_alter: {description: "The login has ALTER (or ALL PRIVILEGES) on <database>.demands, <database>.*, or *.*.", type: bool}
 ad_runs: {description: "The AD job's runs in ad_run (-1: the table is not there yet).", type: int}
 '''
@@ -99,6 +100,12 @@ def main():
         grant_lines = [r[0] for r in cur.fetchall()]
         res["privileges"] = privileges(grant_lines)
         res["writes"] = any(x not in READ for x in res["privileges"])
+        res["demands_act_missing"] = [
+            privilege + " on " + table
+            for table in ("demand_act_reviews", "demand_act_decisions")
+            for privilege in ("SELECT", "CREATE", "INSERT", "DELETE", "UPDATE")
+            if (privilege != "UPDATE" or table == "demand_act_reviews")
+            and not has_table_privilege(grant_lines, p["database"], table, privilege)]
         res["demands_alter"] = has_table_privilege(grant_lines, p.get("database") or "", "demands", "ALTER")
         cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'ad_run'")
         if cur.fetchone() is not None:

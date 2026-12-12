@@ -33,6 +33,7 @@ def router_paths(dispatch):
                 "/api/demands/DMNDN0000001/messages", "/api/demands/DMNDN0000001/decisions",
                 "/api/demands/DMNDN0000001/attachments", "/api/demands/DMNDN0000001/read",
                 "/api/demands/DMNDN0000001/messages/1/edit", "/api/demands/DMNDN0000001/attachments/1/use-as-tap",
+                "/api/demands/DMNDN0000001/act-run", "/api/demands/DMNDN0000001/act-decide",
                 "/api/demands/DMNDN0000001/attachments/1/label", "/api/demands/DMNDN0000001/ea-step")
     paths = set()
     for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(dispatch)))):

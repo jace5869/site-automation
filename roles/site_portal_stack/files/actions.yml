@@ -209,3 +209,12 @@ actions:
       finding_id: {kind: text, label: Finding, max: 200, pattern: "(stig_no_asset):[A-Za-z0-9_.:/@-]{1,180}"}
     limit_from: target
     approval: true
+
+  demand_act_review:
+    title: Run ACT review
+    summary: Draft a review of one demand for the EA team in the portal.
+    area: Demands
+    aap: {type: job, name: "ServiceNow - demand sync"}
+    fixes: false
+    vars:
+      demands_act_only: {kind: text, label: Demand number, max: 12, pattern: "DMNDN[0-9]{7}"}

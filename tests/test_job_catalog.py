@@ -127,9 +127,13 @@ class Catalog(unittest.TestCase):
         self.assertTrue(by["ServiceNow - ticket insights"]["ask_variables"])
         self.assertFalse(by["Network device certificate renewal"]["ask_limit"])
         self.assertTrue(by["AAP - move templates to another inventory"].get("ask_job_type"))   # "Check first"
+        demand = by["ServiceNow - demand sync"]
+        self.assertIn("act_model_key", demand["credentials"])
+        self.assertTrue(demand["ask_variables"])
+        self.assertFalse(demand["allow_simultaneous"])
         self.assertEqual([e["name"] for e in self.catalog() if e.get("portal_actions")],
                          ["Disk - space request", "Site portal - open ticket", "Podman - container action",
-                          "NetApp - delete snapshots", "NetApp - snapshot reclaim estimate"])
+                          "NetApp - delete snapshots", "NetApp - snapshot reclaim estimate", "ServiceNow - demand sync"])
         for template, action, credential in (("NetApp - delete snapshots", "delete", "ontap_write"),
                                              ("NetApp - snapshot reclaim estimate", "estimate", "ontap")):
             entry = by[template]

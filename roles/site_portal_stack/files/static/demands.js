@@ -385,7 +385,9 @@
     var url = "api/demands/" + encodeURIComponent(num) + (allRevs ? "?all_revisions=1" : "");
     apiGet(url).then(function (doc) {
       applyCommonMeta(doc);
+      if (!state.detail || state.detail.demand.number !== num) state.tab = doc.act_review || pendingReviews[num] ? "ACT review" : "Artifacts";
       state.detail = doc;
+      watchReview(num);
       state.loading = false;
       render();
     }).catch(function (err) {
@@ -697,9 +699,9 @@
   }
 
   function visibleColumns() {
-    if (window.matchMedia("(max-width:720px)").matches) return 4;
-    if (window.matchMedia("(max-width:1060px)").matches) return 5;
-    return 7;
+    if (window.matchMedia("(max-width:720px)").matches) return 5;
+    if (window.matchMedia("(max-width:1060px)").matches) return 6;
+    return 8;
   }
 
   function needsFirstLook(r) {
@@ -742,7 +744,7 @@
       ["Routing", "stage"],
       ["EA lead", "ea_lead"],
       ["Next step", "due_date"],
-      ["Discussion", ""]
+      ["Discussion", ""], ["ACT", ""]
     ];
     var thead = "<thead><tr>" + headers.map(function (h) {
       var lbl = h[0], key = h[1];
@@ -766,7 +768,7 @@
         "<td>" + compactRoutingHtml(r) + "</td>" +
         "<td>" + esc(leadShown) + "</td>" +
         "<td>" + esc(r.next_step || "—") + "<br>" + dueHtml(r.due_date, isCompletedRecord(r)) + "</td>" +
-        "<td>" + chatHtml(r) + "</td></tr>";
+        "<td>" + chatHtml(r) + "</td><td>" + esc(r.act_status || "—") + "</td></tr>";
       if (open) {
         row += '<tr class="dm-expanded"><td colspan="' + visibleColumns() + '">' +
           (r.sn_changed ? '<b class="dm-red">' + esc(r.sn_last_diff) + "</b><br>" : "") +
@@ -990,12 +992,119 @@
     return '<a class="dm-file" href="' + esc(href) + '">' + ic("doc") + "<span>" + esc(att.file_name) + "</span><small>" + esc(fmtBytes(att.size_bytes)) + "</small></a>";
   }
 
+  var pendingReviews = {};
+  var reviewTimer;
+
+  function watchReview(num) {
+    clearTimeout(reviewTimer);
+    var pending = pendingReviews[num];
+    var current = state.detail && state.detail.act_review;
+    if (!pending && (!current || current.status !== "running")) return;
+    reviewTimer = setTimeout(function () {
+      if (state.view !== "detail" || state.demandId !== num) return;
+      apiGet("api/demands/" + num).then(function (doc) {
+        if (state.view !== "detail" || state.demandId !== num) return;
+        var r = doc.act_review;
+        if (r && (!pending || r.job_id === pending.job_id) && r.status !== "running") {
+          applyCommonMeta(doc);
+          delete pendingReviews[num];
+          state.detail = doc;
+          render();
+          return;
+        }
+        if (!pending) return watchReview(num);
+        apiGet("api/jobs/" + pending.job_id).then(function (job) {
+          if (!job.done) return watchReview(num);
+          delete pendingReviews[num];
+          if (state.demandId === num && state.view === "detail") {
+            loadDetail(num);
+            if (!r || r.job_id !== pending.job_id) notify("Job finished without a draft. Check ACT settings and AAP output.");
+          }
+        }).catch(function () { watchReview(num); });
+      }).catch(function () { watchReview(num); });
+    }, 5000);
+  }
+
+  function runReview(num, confirmation) {
+    apiPost("api/demands/" + num + "/act-run", {confirmation: confirmation}).then(function (job) {
+      pendingReviews[num] = job;
+      if (state.demandId === num && state.view === "detail") {
+        render();
+        watchReview(num);
+      }
+    }).catch(function (err) {
+      if (err.data && err.data.confirmation && window.confirm(err.message)) return runReview(num, err.data.confirmation);
+      render();
+      notify(err.message);
+    });
+  }
+
+  function reviewHtml(doc) {
+    var r = doc.act_review, sn = doc.sn_snapshot || {}, pending = pendingReviews[doc.demand.number];
+    var running = pending || (r && r.status === "running");
+    var action = running ? '<span role="status"><progress></progress> Running... started ' +
+      esc(fmtHHMM(pending ? pending.at : r.created_at)) + " by " + esc(pending ? displayName(ME) : r.sources.by) + "</span>" :
+      (state.canWrite ? btn(r ? "Run ACT review again" : "Run ACT review", "act-run", "", "dm-primary") : "");
+    var html = '<div class="dm-sectionhead"><h3>ACT review - draft, not saved to ServiceNow</h3>' + action + "</div>";
+    if (pending) return html;
+    if (!r) return html + '<p class="dm-dim">No review yet.</p><p>' + esc((doc.act_fields || []).join(" · ")) + "</p>";
+    html += '<p class="dm-dim">' + esc(fmtDateTime(r.created_at)) + " · AAP job #" + esc(r.job_id) +
+      " · " + esc(r.model || "ACT") + "</p><p>" + esc((r.sources.read || []).join(" · ")) + "</p>" +
+      (r.sources.unread || []).map(function (line) { return '<p class="dm-dim">' + esc(line) + "</p>"; }).join("");
+    if (r.status !== "ready") return html + (r.error ? '<p class="dm-error">' + esc(r.error) + "</p>" : "");
+    html += '<div class="dm-sectionhead"><h3>Summary</h3>' + btn("Copy", "act-copy") + "</div><p>" + esc(r.summary) +
+      '</p><p><strong>ACT can be wrong - check the evidence before accepting.</strong></p><h3>Suggested fields</h3>' +
+      '<p class="dm-dim">Accepted values update PORTAL fields only - never ServiceNow</p>' +
+      '<table class="dm-taptbl dm-act-table"><thead><tr><th>Field</th><th>Today (ServiceNow / portal)</th>' +
+      '<th>ACT suggests (GenAI)</th><th>Evidence (quote + ref)</th><th>Accept / Dismiss</th></tr></thead><tbody>';
+    html += r.fields.map(function (item, i) {
+      var ea = doc.ea_fields[item.field], decision = r.decisions[item.field];
+      var match = (sn.extra_fields || []).find(function (f) { return f.label.toLowerCase() === item.field.toLowerCase(); });
+      var today = match ? match.value : (item.field === "Target date" ? sn.due_date : "");
+      var controls = decision ? esc((decision.decision === "accept" ? "Accepted" : "Dismissed") + " by " + decision.by + " " + fmtDate(decision.at)) :
+        (state.canWrite ? btn("Accept", "act-accept/" + i) + " " + btn("Dismiss", "act-dismiss/" + i) : "Read only");
+      var select = state.canWrite && !decision ? '<input type="checkbox" class="dm-act-pick" value="' + i + '"> ' : "";
+      return "<tr><td><label>" + select + esc(item.field) + "</label></td><td>" + esc(today || "—") +
+        (ea ? "<br>Portal " + esc(ea.value) : "") + "</td><td>" + esc(item.suggest) +
+        '</td><td class="dm-rich"><blockquote>' + esc(item.evidence_quote) + '</blockquote><span class="dm-tag">' +
+        esc(item.evidence_ref) + "</span></td><td>" + controls + "</td></tr>";
+    }).join("") + "</tbody></table>";
+    if (state.canWrite && r.fields.some(function (f) { return !r.decisions[f.field]; })) html += btn("Accept selected", "act-selected");
+    html += "<h3>Gaps and questions</h3>" + (r.gaps.map(function (g, i) {
+      return '<div class="dm-artifact"><div class="dm-artifact-main"><strong>' + esc(g.title) + '</strong> <span class="dm-tag">' +
+        esc(g.ref) + "</span><p>" + esc(g.detail) + "</p></div>" + (state.canWrite ? btn("Ask in Discussion", "act-ask/" + i) : "") + "</div>";
+    }).join("") || "None reported.");
+    return html + "<h3>Risks</h3>" + (r.risks.map(function (risk) {
+      return '<div class="dm-artifact"><div class="dm-artifact-main"><strong>' + esc(risk.title) +
+        '</strong> <span class="dm-tag">' + esc(risk.severity) + "</span><p>" + esc(risk.detail) + "</p><small>" +
+        esc(risk.ref) + "</small></div></div>";
+    }).join("") || "None reported.");
+  }
+
+  function askGap(gap) {
+    var box = document.getElementById("dm-body");
+    if (!box) return;
+    var quote = document.createElement("blockquote"), line = document.createElement("div");
+    quote.textContent = "ACT review - " + gap.ref + ": " + gap.title + " " + gap.detail;
+    line.appendChild(document.createElement("br"));
+    box.append(quote, line);
+    box.focus();
+    var range = document.createRange();
+    range.setStart(line, 0);
+    range.collapse(true);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    box.scrollIntoView({block: "center"});
+  }
+
   function recordsTabHtml(doc) {
     var d = doc.demand;
     var sn = doc.sn_snapshot || {};
     var tabContent = "";
 
-    if (state.tab === "Artifacts") {
+    if (state.tab === "ACT review") {
+      tabContent = reviewHtml(doc);
+    } else if (state.tab === "Artifacts") {
       var attsAll = doc.attachments || [];
       var shown = attsAll.filter(function (a) {
         return state.labelFilter === "All labels" || (a.label || "Other") === state.labelFilter;
@@ -1045,7 +1154,11 @@
     }
 
     return '<section class="dm-sheet dm-records"><nav class="dm-tabs" aria-label="Demand records">' +
-      ["Artifacts", "Activity", "ServiceNow"].map(function (t) {
+      (doc.act_review ? ["ACT review", "Artifacts", "Activity", "ServiceNow"] :
+        ["Artifacts", "Activity", "ServiceNow", "ACT review"]).map(function (t) {
+        if (t === "ACT review" && doc.act_review) {
+          return btn(t, "tab/" + t, "", t === state.tab ? "dm-active" : "").replace("</button>", ' <span class="dm-tag">Draft</span></button>');
+        }
         return btn(t, "tab/" + t, "", t === state.tab ? "dm-active" : "");
       }).join("") + '</nav><div class="dm-tabcontent">' + tabContent + "</div></section>";
   }
@@ -1074,6 +1187,10 @@
       ["Due", d.due_date ? fmtDate(d.due_date) : "—", false],
       ["Last sync", sn.read_at ? fmtDateTime(sn.read_at) : "Not synced", false]
     ];
+    Object.keys(doc.ea_fields || {}).forEach(function (name) {
+      var entry = doc.ea_fields[name];
+      fields.push([name, entry.value + " (from ACT review, accepted by " + entry.by + " " + fmtDate(entry.at) + ")", false]);
+    });
     var titleBlock = '<div class="dm-titleblock">' + fields.map(function (kv) {
       return '<div class="dm-field"><small>' + esc(kv[0]) +
         '</small><b class="' + (kv[0] === "Due" && overdue ? "dm-red" : "") + '">' + esc(kv[1]) + "</b>" +
@@ -1257,9 +1374,9 @@
       '<p class="dm-folio"><b class="dm-folio-num">' + esc(d.number) + "</b> <span>/</span> " + esc(d.portfolio || "Pending sync") + "</p>" +
       "<h1>" + esc(d.title) + "</h1>" + descHtml + tagsHtml + "</div>" +
       '<div class="dm-tools">' + coverTools + "</div></div>" + titleBlock + "</header>" +
-      routingBlock +
+      routingBlock + (state.tab === "ACT review" ? recordsTabHtml(doc) : "") +
       '<div class="dm-bodygrid">' + discussionHtml +
-      '<aside class="dm-rail">' + recordsTabHtml(doc) + tapPanelHtml(doc) + "</aside></div>";
+      '<aside class="dm-rail">' + (state.tab === "ACT review" ? "" : recordsTabHtml(doc)) + tapPanelHtml(doc) + "</aside></div>";
   }
 
   function render() {
@@ -1273,7 +1390,15 @@
       app.innerHTML = '<p class="dm-error" role="alert">' + esc(state.error) + "</p>";
       return;
     }
+    var draft = document.getElementById("dm-body");
     app.innerHTML = state.view === "detail" ? detailViewHtml() : listViewHtml();
+    var next = document.getElementById("dm-body");
+    if (next && draft && draft.dataset.number === state.demandId && draft.dataset.edit === String(state.editingId)) {
+      next.replaceWith(draft);
+    } else if (next) {
+      next.dataset.number = state.demandId;
+      next.dataset.edit = String(state.editingId);
+    }
   }
 
   function openModal(title, bodyHtml, submitLabel, onSubmit) {
@@ -1408,6 +1533,24 @@
     var arg = slash >= 0 ? act.slice(slash + 1) : "";
     var d = state.detail ? state.detail.demand : null;
 
+    if (key === "act-run") { triggerEl.disabled = true; runReview(d.number); return; }
+    if (key === "act-copy") {
+      if (!navigator.clipboard) return notify("Clipboard unavailable.");
+      navigator.clipboard.writeText(state.detail.act_review.summary).then(function () { notify("Summary copied."); })
+        .catch(function () { notify("Clipboard unavailable."); });
+      return;
+    }
+    if (key === "act-ask") { askGap(state.detail.act_review.gaps[Number(arg)]); return; }
+    if (key === "act-accept" || key === "act-dismiss" || key === "act-selected") {
+      var review = state.detail.act_review;
+      var indices = key === "act-selected" ? Array.from(app.querySelectorAll(".dm-act-pick:checked"), function (el) { return el.value; }) : [arg];
+      if (!indices.length) return notify("Select at least one field.");
+      apiPost("api/demands/" + d.number + "/act-decide", {
+        review_id: review.id, decision: key === "act-dismiss" ? "dismiss" : "accept",
+        fields: indices.map(function (idx) { return review.fields[Number(idx)].field; })
+      }).then(function () { loadDetail(d.number); }).catch(function (err) { notify(err.message); });
+      return;
+    }
     if (key === "close") { if (dialog && dialog.open) dialog.close(); return; }
     if (key === "format") { applyFormat(arg); return; }
     if (key === "filter") { state.filter = VIEWS[Number(arg)] || "All"; render(); return; }
@@ -1715,6 +1858,7 @@
         state.replyTo = null;
         state.allMessages = true;
         var hints = (res && res.mention_hints) || [];
+        if (editor) editor.replaceChildren();
         notify(hints.length ? ("Message posted (" + hints.join("; ") + ").") : "Message posted.");
         loadDetail(num);
       }).catch(function (err) { notify(err.message || "Could not post message."); });

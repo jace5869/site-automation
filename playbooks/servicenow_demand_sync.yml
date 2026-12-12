@@ -2,7 +2,7 @@
 # SERVICENOW - DEMAND SYNC (every 15 minutes, Concurrent jobs off). Read-only against ServiceNow:
 # issues GET requests to dmn_demand for the demand numbers tracked in the site portal's report database
 # and writes sn_snapshot + activity diffs back to the report DB. Nothing is ever written to ServiceNow.
-# Credentials: ServiceNow API, Report database. docs/PORTAL_DEMANDS.md
+# Credentials: ServiceNow API, Report database, ACT model key. docs/PORTAL_DEMANDS.md
 #   ansible-playbook playbooks/servicenow_demand_sync.yml
 - name: ServiceNow - demand sync
   hosts: >-
@@ -15,7 +15,18 @@
     ansible_connection: local
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
   tasks:
+    - name: Validate single demand before any import
+      ansible.builtin.assert:
+        that: demands_act_only is not defined or (demands_act_only is string and demands_act_only is match('^DMNDN[0-9]{7}\Z'))
+        quiet: true
     - name: Sync ServiceNow demands into report DB (GET only)
       ansible.builtin.include_role:
         name: servicenow
         tasks_from: demand_sync.yml
+      when: demands_act_only is not defined
+
+    - name: Draft ACT reviews in the portal report database
+      ansible.builtin.include_role:
+        name: servicenow
+        tasks_from: demand_reviews.yml
+      when: not ansible_check_mode

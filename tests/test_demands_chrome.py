@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """1.167.0: Chrome CDP tests for /portal/demands (Register, Board, Detail) at 1280 & 800, light & dark.
 
-Set DEMANDS_SHOTS=/path/to/dir to save PNG screenshots for all 12 view/width/theme combinations.
+Set DEMANDS_SHOTS=/path/to/dir to save PNG screenshots for all 16 view/width/theme combinations.
 """
 import base64
 import json
@@ -168,6 +168,21 @@ def seed_demo(store):
         )
         conn.commit()
     store._run(_seed_sn_atts)
+    num = "DMNDN0001234"
+    data = store.act_input(num)
+    sources = dict(read=["TAP v1 by Alex Rivera 2026-12-11", "ServiceNow description read 09:42", "pilot.csv"],
+                   unread=["diagram.png - not read (picture)"], rev=0,
+                   description_hash=ds.act_digest([data["title"], data["description"]]))
+    rid = store.start_review(num, 123, data["input_hash"], sources, cn_alex)
+    store.finish_review(num, rid, "ACT", dict(
+        summary="The amendment pilot covers SITEA. Jo Chen will confirm the target date.",
+        fields=[dict(field="Scope", suggest="Pilot the intake handoff at SITEA.", evidence_quote="Pilot at SITEA",
+                     evidence_ref="TAP 3.2 Scope"),
+                dict(field="Dependencies", suggest="Intake approval", evidence_quote="Approval before pilot",
+                     evidence_ref="pilot.csv")],
+        gaps=[dict(title="Date", detail="When does the pilot start?", ref="TAP 3.2")],
+        risks=[dict(title="Scheduling", severity="medium", detail="The target date is still open.", ref="TAP 3.2")]))
+
 
 
 class TestDemandsChrome(unittest.TestCase):
@@ -276,7 +291,7 @@ class TestDemandsChrome(unittest.TestCase):
             overflow = cdp.js("""(() => {
               const docOver = document.documentElement.scrollWidth - window.innerWidth;
               const inner = [];
-              for (const el of document.querySelectorAll('#demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid')) {
+              for (const el of document.querySelectorAll('#demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs')) {
                 const diff = el.scrollWidth - el.clientWidth;
                 if (diff > 2) inner.push(el.className + ':' + diff);
               }
@@ -294,6 +309,7 @@ class TestDemandsChrome(unittest.TestCase):
         views = [
             ("register", base, "!!document.querySelector('#demands-app .dm-table tbody tr')"),
             ("board", base + "?view=board", "document.querySelectorAll('#demands-app .dm-lane').length === 6"),
+            ("act", base + "?view=detail&id=DMNDN0001234", "!!document.querySelector('.dm-act-table')"),
             ("detail", base + "?view=detail&id=DMNDN0001236", "!!document.querySelector('#demands-app .dm-snbar')"),
         ]
         for label, url, ready_js in views:
@@ -301,7 +317,21 @@ class TestDemandsChrome(unittest.TestCase):
             self.assertTrue(cdp.wait_js(ready_js), "View %s did not render" % label)
             for width in (1280, 800):
                 for theme in ("light", "dark"):
+                    if label == "act":
+                        cdp.js("document.querySelector('.dm-records').scrollIntoView()")
                     check_layout(label, width, theme)
+            if label == "register":
+                self.assertTrue(cdp.js("[...document.querySelectorAll('.dm-table th')].some(x => x.innerText === 'ACT')"))
+                self.assertIn("Ready", cdp.js("document.querySelector('.dm-table').innerText"))
+            if label == "act":
+                self.assertTrue(cdp.js("""(() => {
+                  document.querySelector('[data-act="act-ask/0"]').click();
+                  const box = document.getElementById('dm-body'), sel = getSelection();
+                  return document.activeElement === box && box.querySelector('blockquote').textContent ===
+                    'ACT review - TAP 3.2: Date When does the pilot start?' &&
+                    box.lastChild.innerHTML === '<br>' && sel.anchorNode === box.lastChild &&
+                    sel.anchorOffset === 0 && sel.isCollapsed;
+                })()"""))
 
         # Verify Round 3 detail (servicenow_with_ea_steps default): compact heading size, 6 SN chevrons,
         # EA sub-steps under Screening+Qualified, Move to TAP review button, rich-text + XSS, disabled publish

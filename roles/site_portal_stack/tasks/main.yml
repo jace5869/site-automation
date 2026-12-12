@@ -1239,6 +1239,13 @@
       SA-DEM-01: the report DB user needs ALTER on demands - GRANT ALTER ON {{ portal_report_db_name }}.demands TO '{{ portal_report_db_user }}'@'<its host: SELECT CURRENT_USER() as that user shows it>'; then Site portal - deploy
   when: _portal_rdb | bool and _portal_rdb_check.ok | default(false) | bool and not (_portal_rdb_check.demands_alter | default(false) | bool) and (portal_demands | default(false) | bool)
 
+- name: Report database | Demands ACT review grants
+  ansible.builtin.debug:
+    msg: >-
+      SA-DEM-02: check Report database grants for {{ _portal_rdb_check.demands_act_missing | join(', ') }}.
+      See docs/PORTAL_DEMANDS.md before enabling ACT reviews.
+  when: _portal_rdb | bool and portal_demands | default(false) | bool and _portal_rdb_check.demands_act_missing | default([]) | length > 0
+
 - name: Report database | not on
   ansible.builtin.debug:
     msg: >-
@@ -1466,6 +1473,7 @@
       PORTAL_DEMANDS_READ_GROUPS: "{{ portal_demands_read_groups | default([], true) }}"
       PORTAL_DEMANDS_WRITE_GROUPS: "{{ portal_demands_write_groups | default([], true) }}"
       PORTAL_DEMANDS_SERVICENOW_URL: "{{ portal_demands_servicenow_url | default('', true) | trim }}"
+      PORTAL_DEMANDS_ACT_FIELDS: "{{ demands_act_fields | default(['Business need', 'Scope', 'In scope sites', 'Out of scope', 'Dependencies', 'Target date', 'Security impact', 'Stakeholders']) }}"
       PORTAL_DEMANDS_STAGE_COLORS: "{{ demands_stage_colors | default('portal', true) | string | trim }}"
       PORTAL_DEMANDS_STAGE_VIEW: "{{ demands_stage_view | default('servicenow_with_ea_steps', true) | trim }}"
       PORTAL_DEMANDS_SN_STATES: "{{ demands_sn_states | default(['Draft', 'Submitted', 'Screening', 'Qualified', 'Approved', 'Completed'], true) }}"

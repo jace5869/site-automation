@@ -980,6 +980,10 @@
 ## an AD site -> its network-map site, by hand, e.g. {HQ: SITA0101, Branch-East: SITC0301}
 # ad_site_map: {}
 
+# ---- servicenow ----------------------------------------------------------------------------------
+## Suggested field names on the ACT review tab. Accepting them changes the portal only.
+# demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
+
 # ---- finding_ref ---------------------------------------------------------------------------------
 ## The report jobs a finding is taken from, by their playbook's file name (* and ?): a finding of
 ## any other AAP job is refused (1.67.0 review: a job of any template could carry a planted
