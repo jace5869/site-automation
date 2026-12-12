@@ -316,6 +316,7 @@ class MyAccessHttpTests(unittest.TestCase):
             code, _, _ = self._request(handler, meth, "/api/access", cn="INTRUDER.NONE.Z.0000000000")
             self.assertEqual(code, 403, meth)
 
+        cfg.page_access_enforce = True
         # Site map and Health wall endpoints require page grants, then answer 200 with grey 'not read' when SWIS/DB unconfigured
         for p in ("/sitemap", "/api/sitemap", "/api/wall/health"):
             self.assertEqual(self._request(handler, "GET", p)[0], 403, p)

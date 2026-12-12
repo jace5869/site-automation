@@ -818,6 +818,9 @@
 ## report DB write grants on zta_* tables; true | false)
 # portal_zero_trust: false
 
+## Apply Admin > Page access grants. Leave false to keep existing portal permissions.
+# portal_page_access_enforce: false
+
 ## 1.169.0: AD groups with read access to the Zero Trust tracker
 # portal_zta_read_groups: []
 

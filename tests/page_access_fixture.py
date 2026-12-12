@@ -2,6 +2,7 @@
 
 
 def grant_pages(cfg, keys, people):
+    cfg.page_access_enforce = True
     store = cfg.access
     doc, warning = store.read()
     rows = dict(doc.get("portal_page_access", {}))

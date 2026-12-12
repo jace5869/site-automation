@@ -5803,6 +5803,7 @@ class ActionsNoAnccBanner11484(unittest.TestCase):
                 })
                 p = sp.Portal(cfg, sp.Aap(cfg, api=StubApi(lambda m, path, b: (200, {"results": [], "next": None}))))
                 if mode == "line":
+                    cfg.page_access_enforce = True
                     self.assertNotIn('data-nav-dd="ops"', sp.home_page(cfg, p, "DOE.JANE.Q.1234567890", {}))
                     grant_pages(cfg, ["ops"], ["DOE.JANE.Q.1234567890"])
                 html = sp.home_page(cfg, p, "DOE.JANE.Q.1234567890", {})

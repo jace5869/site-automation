@@ -964,6 +964,7 @@ class ZtaPortalHttpTests(unittest.TestCase):
         }
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+        cfg.page_access_enforce = True
         doc, warning = cfg.access.read()
         grants = {"View": {"group": [], "person": [self.VIEWER]},
                   "Edit": {"group": [], "person": [self.USER, self.APPROVER]}}

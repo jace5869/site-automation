@@ -57,6 +57,7 @@ class StoreTests(unittest.TestCase):
         doc = json.loads(body)
         self.assertTrue(doc["shared"])
         self.assertTrue(doc["can_edit"])
+        self.cfg.page_access_enforce = True
         # a viewer needs an ops page grant first, then reads them (the wall TV) but never changes them
         self.assertEqual(self.http("/api/ops/groups", T.BOB)[0], 403)
         grant_pages(self.cfg, ["ops"], [T.BOB])

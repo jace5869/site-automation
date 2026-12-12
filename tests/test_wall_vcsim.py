@@ -84,7 +84,7 @@ class Vcsim(unittest.TestCase):
 
         import urllib.error
         import urllib.request
-        url_denied, stop_denied = demo.portal(collector=col)
+        url_denied, stop_denied = demo.portal(collector=col, env_more={"PORTAL_PAGE_ACCESS_ENFORCE": "1"})
         try:
             with self.assertRaises(urllib.error.HTTPError) as denied:
                 urllib.request.urlopen(urllib.request.Request(url_denied + "api/wall"), timeout=30)
@@ -92,7 +92,7 @@ class Vcsim(unittest.TestCase):
         finally:
             stop_denied()
 
-        url, stop = demo.portal(collector=col, env_more={"PORTAL_ADMINS": json.dumps([demo.CN])})
+        url, stop = demo.portal(collector=col, env_more={"PORTAL_PAGE_ACCESS_ENFORCE": "1", "PORTAL_ADMINS": json.dumps([demo.CN])})
         self.addCleanup(stop)
         req = urllib.request.Request(url + "api/wall")
         with urllib.request.urlopen(req, timeout=30) as f:

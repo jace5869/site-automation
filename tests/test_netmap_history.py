@@ -439,6 +439,7 @@ class Reader(unittest.TestCase):
 
         path = "/api/netmap-history"
         self.assertIn(" 403 ", get(path, {})[0])
+        cfg.page_access_enforce = True
         self.assertIn(" 403 ", get(path, HEADERS)[0])
         grant_pages(cfg, ["netmap"], [CN])
         header, body = get(path, HEADERS)

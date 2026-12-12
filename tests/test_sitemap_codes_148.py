@@ -165,6 +165,7 @@ class NetworkViewsTests(unittest.TestCase):
             "PORTAL_WALL_NETWORK_VIEWS": "0",
             "PORTAL_ADMINS": json.dumps(["SITEA"]),
         })
+        c.page_access_enforce = True
         for page in (sp.vi_netapp_page(c, "SITEA", {}), sp.sitemap_page(c, "SITEA", {}), sp.ad_page(c, "SITEA", {})):
             self.assertIn('aria-disabled="true">Network map', page)
             self.assertNotIn('href="/portal/netmap"', page)

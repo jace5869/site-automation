@@ -244,7 +244,7 @@ class Readers(unittest.TestCase):
 
     def test_all_routes_and_kiosk(self):
         for banner in (False, True):
-            self.configure(PORTAL_READERS=["reader"], PORTAL_BANNER={"on": banner, "text": "Example"})
+            self.configure(PORTAL_PAGE_ACCESS_ENFORCE=True, PORTAL_READERS=["reader"], PORTAL_BANNER={"on": banner, "text": "Example"})
             code, page = self.request()
             self.assertEqual(code, 403)
             assets = set(re.findall(r'(?:src|href)="/portal([^"]+)"', page))
@@ -268,8 +268,13 @@ class Readers(unittest.TestCase):
             self.assertEqual(self.request("/healthz", cn=None)[0], 403)
             self.assertEqual(self.request("/healthz", cn=None, proxied=False)[0], 200)
 
+    def test_disabled_ops_action_before_page_enforcement(self):
+        self.configure(PORTAL_OPS_ACTIONS="0", PORTAL_READERS=["reader"])
+        for cn in (None, OUTSIDER, "reader"):
+            self.assertEqual(self.request("/api/ops/action", cn=cn, method="POST")[0], 404)
+
     def test_ops_action_off_for_all_readers(self):
-        self.configure(PORTAL_OPS_ACTIONS="0", PORTAL_READERS=["reader"],
+        self.configure(PORTAL_PAGE_ACCESS_ENFORCE=True, PORTAL_OPS_ACTIONS="0", PORTAL_READERS=["reader"],
                        PORTAL_REQUESTERS=["runner"], PORTAL_ADMINS=["admin"])
         # Entry and page-access checks run before feature-flag 404s.
         for cn, expected in ((None, 403), (OUTSIDER, 403), ("reader", 403), ("runner", 403), ("admin", 404)):

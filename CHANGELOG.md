@@ -5,7 +5,7 @@
 - **Containers flyout** is wider (about 900 px, never more than the screen): details in two columns, the CPU and memory charts side by side.
 - **Containers > Inspect:** the standard image labels (name, version, vendor, build date, Kubernetes/OpenShift/Red Hat labels) are shown instead of [redacted]; secret-looking label names and unknown labels stay hidden, and every value still passes the secret scrubber.
 - **Admin > Page access** controls the eight Operations pages, Zero Trust tracker and Demands. Grant View or Edit to a card name or AD group. Edit includes View. The portal checks direct links and API requests, hides inaccessible navigation, and records changes in Activity. Admin access backups include page grants.
-- **To set up:** run **Site portal - deploy**, then grant pages on **Admin > Page access** right after deploy. Every page starts **OFF for non-admins** unless a configured Zero Trust or Demands read/write group already grants access. Portal admins always have access. Use **Who can see what** to check a person's saved permissions.
+- **To set up:** nothing changes for anyone by default. Prepare grants on **Admin > Page access** and preview them with **Who can see what**. To apply them, set `portal_page_access_enforce: true` and run **Site portal - deploy**.
 
 ## 1.168.0 — 2026-12-12
 

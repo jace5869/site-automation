@@ -619,6 +619,7 @@ class RouteTests(unittest.TestCase):
         from page_access_fixture import grant_pages
         code, body = request(self.portal, self.handler, "GET", "/api/ops/snapmirror", cn=None)
         self.assertIn(code, (401, 403, 302))
+        self.cfg.page_access_enforce = True
         self.assertEqual(request(self.portal, self.handler, "GET", "/api/ops/snapmirror")[0], 403)
         self.assertEqual(request(self.portal, self.handler, "GET", "/ops/snapmirror")[0], 403)
         grant_pages(self.cfg, ["snapmirror", "ops"], [VIEWER_CN])

@@ -122,6 +122,12 @@ another organization; templates in more than one organization cannot be exported
 
 **Groups** shows the last AD read, enabled member counts and which grants use each group. **Ansible connection** shows the account, address, read time and inventory counts. **Activity** reads the portal audit log, including the person, time and settings changed.
 
+### Page access
+
+By default, `portal_page_access_enforce: false` keeps everyone's existing access. You can prepare grants for the eight Operations pages, [Zero Trust](PORTAL_ZERO_TRUST.md) and [Demands](PORTAL_DEMANDS.md) on **Admin > Page access**. **Who can see what** previews the saved grants. Saving them leaves current permissions unchanged.
+
+To apply the grants, set `portal_page_access_enforce: true` and run **Site portal - deploy**. Portal admins then have every page. Other users need View or Edit through a card name, an AD group or the configured Zero Trust or Demands groups. Edit includes View. The portal checks navigation, direct links and API requests. Existing portal entry and job permissions still apply.
+
 ### Access tab (`/portal/admin?tab=grants`, 1.154.0)
 
 Open **Admin -> Access** (`/portal/admin?tab=grants`; restricted to portal admins in `portal_admin_groups` or `portal_admins`, or an active portal `Admin` grant) to search Active Directory, diagnose effective access, and issue immediate, timed portal role grants without redeploying:

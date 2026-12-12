@@ -8,6 +8,8 @@
   var ROOT = document.getElementById("zta-app");
   if (!ROOT) return;
 
+  var ENFORCE = ROOT.getAttribute("data-enforce") === "1";
+  var EDIT_HINT = ENFORCE ? "Requires Edit on Admin > Page access" : "Requires Portal User role";
   var BASE = ROOT.getAttribute("data-base") || "/portal/";
   if (BASE.slice(-1) !== "/") BASE += "/";
   var TOKEN_META = document.querySelector('meta[name="portal-token"]');
@@ -493,7 +495,7 @@
 
     var roleText = data.roles.can_validate
       ? "Validator · Approver"
-      : (data.roles.can_edit ? "Editor · Page access" : "Read-only viewer");
+      : (data.roles.can_edit ? (ENFORCE ? "Editor · Page access" : "Editor · Portal User") : "Read-only viewer");
     var rtag = h("span", "zta-role-tag" + (data.roles.can_validate ? " val" : ""));
     if (data.roles.can_validate) rtag.appendChild(svgIcon("shield"));
     rtag.appendChild(document.createTextNode(roleText));
@@ -521,7 +523,7 @@
       box.appendChild(h("span", "", " - import the Zero Trust workbook (.xlsx / .csv) to fill the overview."));
       var ib = h("button", "zta-btn pri", "Import .xlsx / .csv…", { type: "button" });
       ib.disabled = !data.roles.can_edit;
-      if (!data.roles.can_edit) ib.title = "Requires Edit on Admin > Page access";
+      if (!data.roles.can_edit) ib.title = EDIT_HINT;
       ib.addEventListener("click", openImport);
       box.appendChild(ib);
     } else {
@@ -562,7 +564,7 @@
 
     var impBtn = h("button", "zta-menu-item", "Import .xlsx / .csv\u2026", { type: "button", role: "menuitem" });
     impBtn.disabled = !data.roles.can_edit;
-    if (!data.roles.can_edit) impBtn.title = "Requires Edit on Admin > Page access";
+    if (!data.roles.can_edit) impBtn.title = EDIT_HINT;
     impBtn.addEventListener("click", function () {
       STATE.menuOpen = false;
       openImport();

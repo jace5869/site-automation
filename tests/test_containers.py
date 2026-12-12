@@ -380,6 +380,7 @@ class Containers(unittest.TestCase):
             self.portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
             self.handler = sp.make_handler(cfg, self.portal, str(FILES / "static"))
             req = ViNetAppModelAndRoutesTests._req
+            cfg.page_access_enforce = True
             self.assertEqual(req(self, "GET", "/containers")[0], 403)
             grant_pages(cfg, ["containers"], [VIEWER_CN])
             self.assertIn('id="containers"', req(self, "GET", "/containers")[2])

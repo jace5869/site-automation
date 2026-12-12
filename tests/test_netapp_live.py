@@ -980,6 +980,7 @@ class Page(unittest.TestCase):
                     return f.status, f.read().decode(), dict(f.headers)
             except urllib.error.HTTPError as e:
                 return e.code, e.read().decode(), dict(e.headers)
+        cfg.page_access_enforce = True
         self.assertEqual(get("/netapp")[0], 403)
         grant_pages(cfg, ["ops"], [CN])
         code_r, _, h_r = get("/netapp")

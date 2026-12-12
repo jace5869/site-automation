@@ -630,6 +630,7 @@ class Portal(unittest.TestCase):
     def test_page_answer_and_csp(self):
         from page_access_fixture import grant_pages
         cfg, p, call, _b = serve(self, grant=False)
+        cfg.page_access_enforce = True
         self.assertEqual(call("/ops")[0], 403)
         self.assertEqual(call("/api/wall")[0], 403)
         grant_pages(cfg, ["ops", "wall", "sitemap"], [JDOE_CN])

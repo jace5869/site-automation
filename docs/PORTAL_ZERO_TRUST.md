@@ -52,13 +52,17 @@ If the portal account cannot add a missing column, import preview lists the affe
 
 Zero Trust reuses the existing Site portal card-login roles (`X-SSL-Client-Verify` + `X-SSL-Client-S-DN`) and enforces server-side role checks plus same-origin + `X-Portal-Token` CSRF checks on every `POST` action:
 
+By default, portal viewers can read the tracker. Portal Users (Run) can edit, post notes and import. When both Run lists are empty, viewers can edit. Portal Approvers can validate or revoke independently of Run.
+
+Prepare grants on [Admin > Page access](SITE_PORTAL.md#page-access). To apply the following rules, set `portal_page_access_enforce: true` and run **Site portal - deploy**.
+
 | Capability | Portal role | Settings |
 |---|---|---|
 | View dashboard, review grid, drawer, audit log, technology & owners, and download exports | **View** on Admin > Page access | Also granted by `portal_zta_read_groups` or Edit |
 | Edit outcomes, post notes, and preview/apply `.xlsx` / `.csv` imports | **Edit** on Admin > Page access | Also granted by `portal_zta_write_groups` |
 | **Mark as validated** and **Revoke validation** | **Edit** and **Portal Approver** | `portal_approvers` / `portal_approve_groups` |
 
-Portal administrators have every tracker permission. For everyone else the tracker starts off until a page grant or settings group applies.
+With enforcement enabled, portal administrators have every tracker permission. For everyone else the tracker starts off until a page grant or settings group applies.
 
 Every edit, note, validation, revocation, and import writes one or more immutable rows to `zta_audit_log` with the UTC timestamp, card CN, outcome ID, field name, old value, new value, and action (`Edit`, `Note`, `Validated`, `Validation revoked`, `Import`).
 

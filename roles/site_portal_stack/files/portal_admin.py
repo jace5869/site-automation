@@ -1563,6 +1563,8 @@ def button(fields, op, title):
 
 
 def page_access_tab(cfg, cn, nav, doc, fields, groups):
+    notice = "" if cfg.page_access_enforce else (
+        "Not enforced yet - everyone keeps today's access. Set portal_page_access_enforce: true to apply these grants.")
     audit = doc.get("page_audit", {})
     data = {"pages": [{"id": key, "label": page["label"], "levels": page["levels"], "category": page["category"]}
                       for key, page in access.PAGES.items()],
@@ -1570,15 +1572,17 @@ def page_access_tab(cfg, cn, nav, doc, fields, groups):
             "people": sorted({n for n in [cn, *cfg.admins, *cfg.approvers, *cfg.requesters, *cfg.readers] if access.label(n)}),
             "audit": ("Changed by %(user)s, %(at)s" % audit) if audit else ""}
     return ('''<div id="page-access" data-config="%s"><nav class="atabs" aria-label="Admin"><b>Admin</b>%s</nav>
-<div class="hero"><p class="crumb"><span class="eyebrow">Portal · Admin</span></p><h1>Page access</h1><p class="lede">Portal admins always have every page. For everyone else, access starts off. Edit includes View.</p></div>
+<div class="hero"><p class="crumb"><span class="eyebrow">Portal · Admin</span></p><h1>Page access</h1><p class="lede">%s</p></div>
 <div class="layout"><section class="card editor" aria-label="Page permissions"><header class="panelhead"><h2>Page permissions</h2><span class="countlabel" id="pa-counts"></span></header>
 <div id="pa-rows"></div><footer><div><b id="pa-status" role="status">Using defaults</b><small id="pa-audit">No saved changes</small></div><div><button id="pa-cancel" hidden>Cancel</button> <button class="pri" id="pa-save" disabled>Save access</button></div></footer></section>
-<aside><section class="card side"><h2>Who can see what</h2><label class="lbl" for="pa-check">Person · card name</label><input id="pa-check" list="pa-people" value="%s" maxlength="512" autocomplete="off"><small id="pa-checking"></small><div id="pa-results" aria-live="polite"></div></section>
+<aside><section class="card side"><h2>Who can see what</h2>%s<label class="lbl" for="pa-check">Person · card name</label><input id="pa-check" list="pa-people" value="%s" maxlength="512" autocomplete="off"><small id="pa-checking"></small><div id="pa-results" aria-live="polite"></div></section>
 <section class="card side"><h2>Without page access</h2><p>The page is hidden from navigation. Opening a direct link shows this message.</p><div class="inset"><span class="eyebrow">Direct link · %sdemands</span><p class="message">%s</p></div><a href="?preview=denied" id="pa-preview">Preview denied page ↗</a></section></aside></div><datalist id="pa-people"></datalist><datalist id="pa-groups"></datalist>
 <dialog id="pa-picker" aria-labelledby="pa-picktitle"><form method="dialog" id="pa-pickform"><p class="eyebrow" id="pa-context"></p><h2 id="pa-picktitle"></h2><label id="pa-fieldlabel" for="pa-entry"></label><input id="pa-entry" maxlength="512" required autocomplete="off"><small id="pa-pickhint"></small><div class="actions"><button type="button" class="dismiss">Cancel</button><button class="pri" id="pa-add">Add</button></div></form></dialog>
 <dialog id="pa-confirm" aria-labelledby="pa-confirm-title"><p class="eyebrow">Admin · Page access</p><h2 id="pa-confirm-title">Save page access?</h2><p id="pa-changes"></p><div class="actions"><button class="dismiss">Cancel</button><button class="pri" id="pa-commit">Confirm save</button></div></dialog>
 <form method="post" id="pa-submit">%s<input type="hidden" name="op" value="page-access"><input type="hidden" name="pages"></form>
-</div>''' % (e(json.dumps(data)), nav, e(cn), e(cfg.path), e(access.denied_message(cfg, "demands")), fields))
+</div>''' % (e(json.dumps(data)), nav,
+              notice or "Portal admins always have every page. For everyone else, access starts off. Edit includes View.",
+              "<small>%s</small>" % notice if notice else "", e(cn), e(cfg.path), e(access.denied_message(cfg, "demands")), fields))
 
 
 def render(portal, cn, query, metadata):

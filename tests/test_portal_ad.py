@@ -773,6 +773,7 @@ class Routes1012(unittest.TestCase):
 
     def test_1_the_page_and_its_answer(self):
         base = self.serve(Site(self))
+        self.cfg.page_access_enforce = True
         self.assertEqual(self.get(base + "/ad")[0], 403)
         self.assertEqual(self.get(base + "/api/ad")[0], 403)
         grant_pages(self.cfg, ["ad"], [JDOE_CN])
@@ -794,6 +795,7 @@ class Routes1012(unittest.TestCase):
 
     def test_2_off(self):
         base = self.serve(Site(self), PORTAL_AD="0")
+        self.cfg.page_access_enforce = True
         self.assertEqual(self.get(base + "/ad")[0], 403)
         grant_pages(self.cfg, ["ad"], [JDOE_CN])
         self.assertEqual(self.get(base + "/ad")[0], 404)
