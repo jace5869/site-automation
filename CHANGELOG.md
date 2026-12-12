@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.171.0
+
+- **Ask ACT** opens a live conversation from a report or the Demands sheet with **Alt+A**. Inspect the scrubbed question and evidence, follow citations, save a note to a run or draft a reply in Discussion. The portal runs ACT directly.
+- **To set up** grant access to the two Ask ACT tables, run **AAP - set up job templates**, attach the ACT model key credential to **Site portal - deploy** and run it. Sites with `site_act_enabled: false` keep ACT off. See [Ask ACT](docs/PORTAL_ASK_ACT.md).
+
 ## 1.170.0 — 2026-12-12
 
 - **Class site build kit:** `scripts/class-kit-build.sh` packs the full tagged project, images, collections and guides with checksums for a brand-new site; `scripts/stigman-api-client.sh` creates the STIG Manager API client (scopes, token check, grant list); guide *Class site build* (PDF) is one ordered checklist with a starter `all.yml`.

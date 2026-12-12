@@ -25,6 +25,7 @@ When `portal_demands: true`, the portal creates and maintains its tables idempot
 
 - `site_reports.demands`, `demand_tap_revisions`, `demand_messages`, `demand_attachments`, `demand_decisions`, `demand_sn_snapshots`, `demand_user_reads`, `demand_sync_meta`: `SELECT, INSERT, UPDATE, CREATE, ALTER` (`ALTER` on `site_reports.demands` and every `demand_*` table allows schema upgrades to add columns)
 - `demand_act_reviews` needs SELECT, CREATE, INSERT, UPDATE and DELETE. `demand_act_decisions` needs SELECT, CREATE, INSERT and DELETE.
+- For [Ask ACT](PORTAL_ASK_ACT.md), grant SELECT, CREATE and INSERT on `ask_act_log` and SELECT, CREATE, INSERT and UPDATE on `ask_act_history` to the portal database login.
 - `demand_activity` (immutable audit log): `SELECT, INSERT, CREATE, ALTER` only (never updated or deleted)
 
 ## TAP `.docx` uploads

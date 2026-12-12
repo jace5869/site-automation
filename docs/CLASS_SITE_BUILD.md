@@ -136,6 +136,7 @@ Merge report_db and report_db_reader into the setup map. Check SHOW GRANTS for e
 - report_writer on site_reports.* needs SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, CREATE VIEW and SHOW VIEW. report_reader needs SELECT and SHOW VIEW.
 - For Demands, grant the portal DB login SELECT, INSERT, UPDATE, CREATE and ALTER on demands and demand_tap_revisions, demand_messages, demand_attachments, demand_decisions, demand_sn_snapshots, demand_user_reads and demand_sync_meta.
 - On demand_activity allow SELECT, INSERT, CREATE and ALTER only. On demand_act_reviews allow SELECT, CREATE, INSERT, UPDATE and DELETE. On demand_act_decisions allow SELECT, CREATE, INSERT and DELETE. Include both review tables for Demands even with ACT off.
+- For [Ask ACT](PORTAL_ASK_ACT.md), grant SELECT, CREATE and INSERT on `ask_act_log` and SELECT, CREATE, INSERT and UPDATE on `ask_act_history` to the portal database login.
 - For Zero Trust, add SELECT, INSERT, UPDATE and CREATE on zta_items, zta_technology_owners and zta_item_notes. On zta_audit_log allow SELECT, INSERT and CREATE only.
 - For VM watch mail state, precreate vm_watch_email_state and add INSERT and UPDATE to the reader per [REPORT_DATABASE.md](REPORT_DATABASE.md).
 

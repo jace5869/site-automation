@@ -129,6 +129,22 @@ check "portal, podman 4.4, a new LDAP password: removed, then made" \
 run site_portal_stack 4.9.4-rhel "$(L 4.9.4-rhel false '')"
 check "portal, no AD groups any more: the LDAP login removed" '[ $rc = 0 ] && grep -q "secret rm site-portal-ldap" "$work/calls" && [ ! -f "$work/secrets/site-portal-ldap" ]'
 
+# Ask ACT uses the provider credential only while ACT is on.
+clean
+tasks site_portal_stack "Ask ACT |"
+export ANSIBLE_ROLES_PATH="$repo/roles"
+GENAI_KEY=fixture-ask-one run site_portal_stack 4.9.4-rhel '{"_portal_podman":{"stdout":"4.9.4-rhel"}}'
+check "portal, Ask ACT: create once, no key in task output" \
+    '[ $rc = 0 ] && made site-portal-act-key fixture-ask-one && ! grep -q "fixture-ask-one" "$work/out.txt"'
+GENAI_KEY=fixture-ask-two run site_portal_stack 4.9.4-rhel '{"_portal_podman":{"stdout":"4.9.4-rhel"}}'
+check "portal, Ask ACT: rotate on change" \
+    '[ $rc = 0 ] && made site-portal-act-key fixture-ask-two && grep -q "secret create --replace" "$work/calls"'
+GENAI_KEY=fixture-ask-two run site_portal_stack 4.9.4-rhel '{"_portal_podman":{"stdout":"4.9.4-rhel"}}'
+check "portal, Ask ACT: same key unchanged" '[ $rc = 0 ] && ! grep -qE "secret (rm|create)" "$work/calls"'
+GENAI_KEY=fixture-ask-two run site_portal_stack 4.9.4-rhel '{"_portal_podman":{"stdout":"4.9.4-rhel"},"site_act_enabled":false}'
+check "portal, ACT off: remove the key even when attached to the job" \
+    '[ $rc = 0 ] && [ ! -f "$work/secrets/site-portal-act-key" ] && ! grep -q "secret create" "$work/calls"'
+
 # ---- STIG Manager: two secrets; a value that differs is replaced only with stigman_replace_secrets
 S() { printf '{"_stigman_podman": {"stdout": "%s"}, "stigman_mysql_root_password": "%s", "stigman_db_password": "%s", "stigman_replace_secrets": %s}' "$1" "$2" "$3" "$4"; }
 clean

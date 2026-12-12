@@ -15,6 +15,14 @@
     "pdf": "Site-Automation-How-It-Fits-Together.pdf"
   },
   {
+    "slug": "class-site-build",
+    "file": "CLASS_SITE_BUILD.md",
+    "title": "Class site build",
+    "lead": "Prepare the offline kit and follow the setup checklist for a new site.",
+    "area": "Getting started",
+    "pdf": "Site-Automation-Class-Site-Build.pdf"
+  },
+  {
     "slug": "airgap-portal-quickstart",
     "file": "AIRGAP_PORTAL_QUICKSTART.md",
     "title": "Air-gap portal quick start",
@@ -151,6 +159,13 @@
     "file": "PORTAL_ZERO_TRUST.md",
     "title": "Zero Trust Tracker",
     "lead": "Track Zero Trust activities and review their status in the portal.",
+    "area": "Portal"
+  },
+  {
+    "slug": "portal-ask-act",
+    "file": "PORTAL_ASK_ACT.md",
+    "title": "Ask ACT",
+    "lead": "Ask about a report or demand, inspect masked evidence and follow citations.",
     "area": "Portal"
   },
   {

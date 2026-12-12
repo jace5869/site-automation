@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Exercise the actual HTTP handlers, SQLite and an isolated fake ACT process without sockets."""
+import json
+import os
+import re
+import sqlite3
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlencode
+
+import test_page_access_1680 as fixture
+
+sp = fixture.sp
+engine = sp.ask_act
+BASE = "/api/ask-act"
+HOST = "node42.corp.example.mil"
+IP = "192.0.2.41"
+PII = ["reader@corp.example.mil", "(202) 555-0142", "123-45-6789", "1234567890",
+       "02/03/1998", "4111 1111 1111 1111"]
+SEED = "Email %s | phone %s | SSN %s | DoD ID %s | DOB %s | card %s" % tuple(PII)
+FAKE = """
+import json, os, sys, pathlib, time
+assert all(os.environ[k] == v for k,v in dict(ACT_TOOLS="0", ACT_JSON_MODE="0",
+    ACT_PREFILL="0", ACT_NO_BANNER="1", ACT_PSEUDONYMIZE="1", ACT_PROVIDER="genai").items())
+assert "PORTAL_AAP_TOKEN" not in os.environ
+assert "--non-interactive" in sys.argv and "--allow-piped-upload" in sys.argv
+assert "[R12]" in sys.argv[-1] and "[S:tap]" in sys.argv[-1]
+text = sys.stdin.read()
+pathlib.Path(__file__).with_suffix(".stdin").write_text(text)
+if "pause" in text:
+    pathlib.Path(__file__).with_suffix(".pid").write_text(str(os.getpid()))
+    time.sleep(20)
+if "fail" in text:
+    sys.exit(1)
+answer = "host-01 at ip-01 [R1] [S:tap] reader@corp.example.mil"
+pathlib.Path(sys.argv[sys.argv.index("--result-file")+1]).write_text(json.dumps(
+    dict(status="ok", model="example", summary={"message": answer} if "S:tap" in text else answer)))
+"""
+
+
+class Ask(unittest.TestCase):
+    http = fixture.PageAccess.http
+    save_pages = fixture.PageAccess.save_pages
+
+    def setUp(self):
+        fixture.PageAccess.setUp(self)
+        self.cfg.ask_act = engine.Config(dict(GENAI_KEY="test", GENAI_MODEL="example", PORTAL_AAP_TOKEN="private"))
+        self.fake = self.root / "act.py"
+        self.fake.write_text(FAKE)
+        self.cfg.ask_act.act = str(self.fake)
+        self.cfg.reports = str(self.root / "reports")
+        self.page = self.root / "reports/ad/42.html"
+        self.page.parent.mkdir(parents=True)
+        self.page.write_text("<html><head><title>AD</title></head><body><table><tr><th>Host</th></tr>"
+                             "<tr><td>%s</td><td>%s %s</td></tr><tr><td>other</td></tr></table></body></html>"
+                             % (HOST, IP, SEED))
+        code, page, _ = self.http("/reports/ad/42.html")
+        self.assertEqual(code, 200)
+        self.key = re.search('data-key="([^"]+)"', page)[1]
+        self.body = dict(key=self.key, kind="report", question="Check " + HOST + " " + SEED,
+                         request_id="q1", selection=[1], filters="phone (202) 555-0142")
+        self.history = BASE + "/history?" + urlencode(dict(kind="report", key=self.key))
+
+    def test_roundtrip_citations_and_cut(self):
+        masker = engine.Masker()
+        text = f"{HOST} {IP} Jane Example {HOST}"
+        masked = masker.mask(text)
+        self.assertEqual(masked, "host-01 ip-01 person-01 host-01")
+        self.assertEqual(masker.unmask(masked), text)
+        self.assertEqual(engine.citations("see [R12], [S:tap] [R12] [R0] [S:script]"), ["R12", "S:tap"])
+        self.cfg.ask_act.max_chars = 85
+        notice = json.loads(self.http(BASE + "/preview", body=dict(self.body, selection=None))[1])["notice"]
+        self.assertRegex(notice, r"ACT sees the first [01] of 2 rows")
+
+    def test_published_run_and_deferred_rows(self):
+        report = {"name": "SITEA checks", "when": "2026-12-12T08:03:00Z", "job": 42,
+                  "page": "ad/42.html", "latest": "ad/latest.html"}
+        (self.page.parent.parent / "index.json").write_text(json.dumps({"reports": [report]}))
+        latest = self.page.with_name("latest.html")
+        latest.write_bytes(self.page.read_bytes())
+        key = re.search('data-key="([^"]+)"', self.http("/reports/ad/latest.html")[1])[1]
+        answer = self.http(BASE, body=dict(self.body, key=key))[1]
+        self.assertIn("event: answer", answer)
+        sent = self.fake.with_suffix(".stdin").read_text()
+        self.assertIn("Report: SITEA checks", sent)
+        self.assertIn(report["when"], sent)
+        self.assertEqual(len(json.loads(self.http(self.history)[1])["history"]), 1)
+        data = json.dumps([[["tr", [["id", "r2"]]], ["td", [["data-l", "Owner"]]]],
+                           [[0, [1, "Jane Example"]]]])
+        html = ('<table><tr><td>first</td></tr><script class="defer-main" type="application/json">'
+                + data + '</script></table>')
+        ctx = engine.report_context(html, "SITEA", "today", selection=[2])
+        text = engine.preview(self.cfg.ask_act, "Explain R2", ctx)["text"]
+        self.assertIn("R2 Owner: person-01", text)
+        self.assertNotIn("first", text)
+
+    def test_scrub_variants_and_boundaries(self):
+        for value in ("born on March 2nd, 1996", "DOB 2001-02-28", "SSN 123456789",
+                      "DoD-ID 1234 567890", "+1 (202) 555-0182", "reader+tag@corp.example.mil",
+                      "4111-1111-1111-1111"):
+            with self.subTest(value=value):
+                self.assertIn("[removed]", engine.scrub(value))
+        self.cfg.ask_act.max_chars = 18
+        sent = engine.preview(self.cfg.ask_act, "check", ("", ["R1 " + PII[0]], "rows"))
+        self.assertNotIn("reader", sent["text"])
+
+    def test_denied_report_paths(self):
+        for rel in ("../ad/42.html", "ad/../ad/42.html", "ad/example-files/42.html", "index.json"):
+            body = dict(self.body, key=self.key.split("/")[0] + "/" + rel)
+            self.assertEqual(self.http(BASE, body=body)[0], 404)
+
+    def test_stream_and_history(self):
+        code, body, headers = self.http(BASE, body=self.body)
+        self.assertEqual(code, 200)
+        self.assertIn("X-Accel-Buffering: no", headers)
+        self.assertIn("text/event-stream", headers)
+        events = [(event, json.loads(data)) for event, data in re.findall(r"event: (\w+)\ndata: (.+)", body)]
+        self.assertEqual(events[-1][0], "answer", body)
+        self.assertIn("Asking example 0:00", body)
+        sent = self.fake.with_suffix(".stdin").read_text()
+        self.assertEqual(dict(events)["context"]["text"], sent)
+        self.assertEqual(json.loads(self.http(BASE + "/preview", body=self.body)[1])["text"], sent)
+        self.assertIn("R1 ", sent)
+        self.assertNotIn("other", sent)
+        self.assertIn("[removed]", sent)
+        answer = dict(events)["answer"]
+        self.assertIn(HOST + " at " + IP, answer["text"])
+        self.assertNotIn(PII[0], answer["text"])
+        update = dict(self.body, id=answer["id"], rating=1)
+        self.assertEqual(self.http(BASE + "/rate", body=update)[0], 200)
+        history = self.http(self.history)[1]
+        item = json.loads(history)["history"][0]
+        self.assertEqual(item["rating"], 1)
+        self.assertIn("host-01", item["answer"])
+        with sqlite3.connect(self.root / "ask-act.sqlite") as db:
+            audit = str(db.execute("SELECT * FROM ask_act_log").fetchall())
+        for value in PII + [HOST, IP]:
+            self.assertNotIn(value, sent + history + audit)
+        self.assertEqual(self.save_pages({"ad": {"View": {"person": [fixture.PERSON], "group": []}}})[0], 303)
+        self.assertFalse(json.loads(self.http(self.history, cn=fixture.PERSON)[1])["history"])
+        self.assertEqual(self.http(BASE + "/save", body=update)[0], 200)
+        self.assertTrue(json.loads(self.http(self.history, cn=fixture.PERSON)[1])["history"][0]["shared"])
+        self.assertEqual(self.http(BASE + "/rate", body=update, cn=fixture.PERSON)[0], 404)
+
+    def test_no_mask_still_scrubs_demand(self):
+        self.cfg.ask_act.pseudonymize = False
+        self.demands.get_demand.return_value = dict(demand=dict(title=HOST), tap=dict(summary=SEED),
+            messages=[dict(author="Jane Example", body="born 12 June 2003")], act_review=dict(summary="draft"))
+        body = dict(self.body, key="DMNDN0000001", kind="demand")
+        self.assertIn("event: answer", self.http(BASE, body=body)[1])
+        sent = self.fake.with_suffix(".stdin").read_text()
+        self.assertIn(HOST, sent)
+        for part in ("S:fields", "S:tap", "S:discussion", "S:review", "draft"):
+            self.assertIn(part, sent)
+        for value in PII + ["12 June 2003"]:
+            self.assertNotIn(value, sent)
+        self.assertNotIn(HOST, self.http(BASE + "/history?kind=demand&key=DMNDN0000001")[1])
+
+    def test_off_and_missing_key(self):
+        self.cfg.ask_act = engine.Config({})
+        self.assertIn("SA-ASK-01", self.http(self.history)[1])
+        self.cfg.act_enabled = False
+        for path, body in [(self.history, None)] + [(BASE + part, {}) for part in ("", "/stop", "/save", "/rate", "/preview")]:
+            code, out, _ = self.http(path, body=body)
+            self.assertEqual((code, json.loads(out)["error"]), (403, sp.ACT_OFF_ERROR))
+        for path in ("/reports/ad/42.html", "/demands"):
+            self.assertNotIn("ask-act.js", self.http(path)[1])
+
+    def test_access_csrf_and_stale_page(self):
+        self.assertEqual(self.http(BASE, body=self.body, csrf=False)[0], 403)
+        for path, body in [(self.history, None), (BASE, self.body), (BASE + "/preview", self.body),
+                           (BASE, dict(self.body, kind="demand", key="DMNDN0000001"))]:
+            self.assertEqual(self.http(path, body=body, cn=fixture.PERSON)[0], 403)
+        self.assertEqual(self.save_pages({"ad": {"View": {"person": [fixture.PERSON], "group": []}}})[0], 303)
+        self.assertIn("event: answer", self.http(BASE, body=self.body, cn=fixture.PERSON)[1])
+        self.assertEqual(self.http(BASE + "/save", body=self.body, cn=fixture.PERSON)[0], 403)
+        self.page.write_text("changed")
+        self.assertEqual(self.http(BASE, body=self.body)[0], 409)
+
+    def test_limits_and_stop(self):
+        cfg = self.cfg.ask_act
+        cfg.parallel, cfg.per_user = 2, 1
+        with ThreadPoolExecutor() as pool:
+            future = pool.submit(self.http, BASE, body=dict(self.body, question="pause"))
+            pidfile = self.fake.with_suffix(".pid")
+            for _ in range(300):
+                if pidfile.exists() and pidfile.stat().st_size:
+                    break
+                time.sleep(.01)
+            pid = int(pidfile.read_text())
+            self.assertEqual(self.http(BASE, body=dict(self.body, request_id="q2"))[0], 429)
+            self.assertTrue(engine.reserve(cfg, "other", "q1"))
+            self.addCleanup(engine.release, "other", "q1")
+            self.assertFalse(engine.reserve(cfg, "third", "q1"))
+            self.assertEqual(self.http(BASE + "/stop", body=self.body)[0], 200)
+            result = future.result(timeout=3)
+            self.assertIn("SA-ASK-04", result[1])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        self.assertIn("SA-ASK-02", self.http(BASE, body=dict(self.body, question="fail"))[1])
+        cfg.timeout = 0.1
+        self.assertIn("SA-ASK-03", self.http(BASE, body=dict(self.body, question="pause"))[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

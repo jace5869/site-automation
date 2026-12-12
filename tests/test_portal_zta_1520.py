@@ -1042,6 +1042,8 @@ class ZtaPortalHttpTests(unittest.TestCase):
             "/test-portal/": "64k",
             "/test-portal/static/": "64k",
             "= /test-portal/admin": "4m",
+            "= /test-portal/api/ask-act": "64k",
+            "= /test-portal/api/ask-act/preview": "64k",
             "= /test-portal/api/zta/import/preview": "25m",
             "= /test-portal/api/zta/import/apply": "25m",
             '~ "^/test-portal/api/zta/items/[0-9]{1,12}$"': "1m",

@@ -54,6 +54,8 @@ NETWORK_COMING_LATER = "Coming later - networking is being rebuilt"
 APP = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP)
 import site_portal_filters as rules  # noqa: E402  the actions' loader and rules (the deploy checks with the same)
+import ask_act  # noqa: E402
+import ask_store  # noqa: E402
 import portal_access  # noqa: E402
 import docs_view  # noqa: E402
 import portal_docs  # noqa: E402
@@ -748,6 +750,7 @@ class Config(object):
         for named, k in ((self.approvers, "PORTAL_APPROVERS"), (self.admins, "PORTAL_ADMINS")):
             if k in e and (e.get(k) is None or str(e.get(k)).strip() in ("None", "null")):
                 named[:] = []                     # a null list is nobody - never a person named "None"
+        self.ask_act = ask_act.Config(e)
         self.act_enabled = flag(g("PORTAL_ACT_ENABLED", "1"))
         self.demands = flag(g("PORTAL_DEMANDS", "0")) and (demands_store is not None)
         self.demands_title = (g("PORTAL_DEMANDS_TITLE", "Demands") or "Demands").strip()[:60] or "Demands"
@@ -8956,6 +8959,19 @@ def zta_page(cfg, cn, statics, token):
                  head='<link rel="stylesheet" href="%sstatic/zta.css?v=%s">' % (cfg.path, v("zta.css")))
 
 
+ASK_DB_ERROR = "SA-ASK-06: History unavailable. Check the Ask ACT table grants."
+
+
+def ask_assets(cfg, statics, token, key="", writable=False):
+    if not cfg.act_enabled:
+        return ""
+    return ('<link rel="stylesheet" href="%sstatic/ask-act.css?v=%s">'
+            '<script id="ask-act" defer data-base="%s" data-token="%s" data-write="%d"%s '
+            'src="%sstatic/ask-act.js?v=%s"></script>'
+            % (esc(cfg.path), statics.get("ask-act.css", ""), esc(cfg.path), esc(token), int(writable),
+               ' data-key="%s"' % esc(key) if key else "", esc(cfg.path), statics.get("ask-act.js", "")))
+
+
 def demands_page(cfg, cn, statics, token, schema_error=""):
     """1.167.0: /portal/demands - EA/engineering demand triage and TAP tracker."""
     v = lambda n: statics.get(n, "")
@@ -8971,6 +8987,7 @@ def demands_page(cfg, cn, statics, token, schema_error=""):
             '<noscript><p class="note warn">%s requires JavaScript enabled for this site.</p></noscript>'
             '<script src="%sstatic/demands.js?v=%s" defer></script>'
             % (cfg.path, esc(cn), esc(title), initial, esc(title), cfg.path, v("demands.js")))
+    body = ask_assets(cfg, statics, token, writable=cfg.demands_write_allowed(cn)) + body
     return shell(cfg, title, body, cn, token=token, page="demands",
                  head='<link rel="stylesheet" href="%sstatic/demands.css?v=%s">' % (cfg.path, v("demands.css")))
 
@@ -9187,12 +9204,35 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
               + (ACCESS_STATIC if getattr(cfg, "my_access", False) else ())
               + (ZTA_STATIC if getattr(cfg, "zero_trust", False) else ())
               + (DEMANDS_STATIC if getattr(cfg, "demands", False) else ())
+              + (("ask-act.css", "ask-act.js") if cfg.act_enabled else ())
               + LOOKS_STATIC + ("admin.css", "admin.js", "docs.css", "docs.js")):
         try:
             with open(os.path.join(static_dir, n), "rb") as fh:
                 statics[n] = hashlib.sha1(fh.read()).hexdigest()[:10]
         except OSError:
             pass
+
+    import sqlite3
+    conversations = ask_store.Store(AdDb(cfg).connect if cfg.report_db else
+                                    lambda: sqlite3.connect(os.path.join(cfg.data, "ask-act.sqlite")))
+
+    def report_access(cn, root, rel):
+        with access_pinned(cfg):
+            owners = portal_access.report_pages(root, rel) if cfg.page_access_enforce else ()
+            for owner in owners:
+                if not cfg.page_allowed(cn, owner):
+                    return owner, False
+            editors = [k for k in owners if "Edit" in portal_access.PAGES[k]["levels"]]
+            writable = (all(cfg.page_allowed(cn, k, "Edit") for k in editors) if editors
+                        else cfg.admin_allowed(cn) or cfg.has_runner(cn))
+            return "", writable
+
+    def report_revision(st):
+        return "%x-%x" % (st.st_mtime_ns, st.st_size)
+
+    def ask_report(rel):
+        return (rel != "index.html" and rel.lower().endswith((".htm", ".html"))
+                and not any(part.endswith("-files") for part in rel.split("/")))
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "site-portal"
@@ -9288,6 +9328,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return True
             if path in ("/access", "/my-access", "/api/access") and getattr(cfg, "my_access", False):
                 return True                              # 1.138.0: any authenticated user may inspect their own access (read-only)
+            if path == "/api/ask-act" or path.startswith("/api/ask-act/"):
+                return cfg.demands and cfg.demands_read_allowed(cn)
             if not cfg.page_access_enforce:
                 if path in ("/containers", "/api/containers", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"):
                     return cfg.admin_allowed(cn)
@@ -9468,6 +9510,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             cn = cn or self._who(api)
             if not cn:
                 return None
+            if path == "/api/ask-act/history":
+                params = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
+                return self._ask_page(cn, params, "history")
             if path == "/docs" or path.startswith("/docs/"):
                 if library is None:
                     return self._send(503, "Documentation unavailable. Run Site portal - deploy.", "text/plain")
@@ -10164,6 +10209,135 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             return self._send(404, {"error": "not found"} if api else message_page(cfg, "Not here", "There is nothing at this address.", cn),
                               "application/json" if api else "text/html; charset=utf-8")
 
+        def _ask_page(self, cn, body, action):
+            if not cfg.act_enabled:
+                return self._send(403, {"error": ACT_OFF_ERROR})
+            kind, key = body.get("kind"), body.get("key")
+            if not isinstance(key, str) or not key or len(key) > 1024 or "\x00" in key:
+                return self._send(400, {"error": "Choose a page."})
+            if kind == "demand":
+                if not cfg.demands or not portal.can_read_demands(cn):
+                    return self._send(403, {"error": "Demands access required."})
+                if not demands or not re.fullmatch(r"DMNDN[0-9]{7}", key):
+                    return self._send(404, {"error": "Demand unavailable."})
+            elif kind == "report":
+                # Demand-only readers are allowed through _limited_ok for this API.
+                if cfg.readers_restricted and not cfg.viewer_133(cn):
+                    return self._send(403, {"error": "Report access required."})
+                revision, _, rel = key.partition("/")
+                root = os.path.realpath(cfg.reports)
+                full = os.path.realpath(os.path.join(root, rel))
+                if (not full.startswith(root + os.sep) or os.path.relpath(full, root) != rel
+                        or not ask_report(rel) or not os.path.isfile(full)):
+                    return self._send(404, {"error": "Report unavailable."})
+                try:
+                    denied, writable = report_access(cn, root, rel)
+                    st = os.stat(full)
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    return self._send(503, {"error": "Report index unavailable."})
+                if denied:
+                    return self._send(403, {"error": portal_access.denied_message(cfg, denied)})
+                if action != "stop" and revision != report_revision(st):
+                    return self._send(409, {"error": "SA-ASK-07: Report changed. Reload the page."})
+            else:
+                return self._send(400, {"error": "Choose a report or demand."})
+
+            if kind == "report":
+                name, run, key = ask_act.publication(root, rel, revision, self.date_time_string(st.st_mtime))
+            scope = conversations.scope(cn, kind, key)
+            options = cfg.ask_act
+            missing = str(ask_act.AskError("missing_key")) if not ask_act.has_key(options) else ""
+            if action in ("history", "save", "rate"):
+                try:
+                    if action == "history":
+                        return self._send(200, {"history": conversations.history(scope), "error": missing})
+                    if action == "save" and (kind != "report" or not writable):
+                        return self._send(403, {"error": "Saving requires report writer access."})
+                    ident, rating = body.get("id"), body.get("rating")
+                    if not isinstance(ident, str) or not re.fullmatch("[a-f0-9]{32}", ident) or (
+                            action == "rate" and (type(rating) is not int or rating not in (-1, 1))):
+                        return self._send(400, {"error": "Invalid answer or rating."})
+                    if not conversations.update(scope, ident, action == "save", rating):
+                        return self._send(404, {"error": "Answer unavailable."})
+                    return self._send(200, {"ok": True})
+                except Exception:
+                    return self._send(503, {"error": missing or ASK_DB_ERROR})
+            rid = body.get("request_id", "")
+            if action == "preview":
+                rid = os.urandom(16).hex()
+            if not isinstance(rid, str) or not re.fullmatch("[a-zA-Z0-9_-]{1,100}", rid):
+                return self._send(400, {"error": "Invalid question ID."})
+            if action == "stop":
+                return self._send(200, {"stopped": bool(ask_act.stop(cn, rid))})
+            if missing:
+                return self._send(503, {"error": missing})
+            question = body.get("question", "")
+            filters, selection = body.get("filters", ""), body.get("selection")
+            if (not isinstance(question, str) or len(question) > 4096 or (action == "ask" and not question.strip())
+                    or not isinstance(filters, str) or len(filters) > 4096 or (selection is not None and
+                    (not isinstance(selection, list) or any(type(i) is not int or i < 1 for i in selection)))):
+                return self._send(400, {"error": "Check the selected rows and question (up to 4096 characters)."})
+            if not ask_act.reserve(options, cn, rid):
+                return self._send(429, {"error": "ACT is busy. Finish a question or try again shortly."})
+            try:
+                try:
+                    if kind == "report":
+                        with open(full, "rb") as fh:
+                            if report_revision(os.fstat(fh.fileno())) != revision:
+                                return self._send(409, {"error": "SA-ASK-07: Report changed. Reload the page."})
+                            context = ask_act.report_context(fh.read(), name, run, filters, selection)
+                    else:
+                        detail = demands.get_demand(key, user_cn=cn, can_write=portal.can_write_demands(cn))
+                        if not detail:
+                            return self._send(404, {"error": "Demand unavailable."})
+                        context = ask_act.demand_context(detail)
+                    if action == "preview":
+                        return self._send(200, ask_act.preview(options, question, context))
+                except Exception:
+                    return self._send(503, {"error": "SA-ASK-08: Cannot read this page. Reload and try again."})
+                return self._ask_stream(cn, rid, scope, question, context)
+            finally:
+                ask_act.release(cn, rid)
+
+        def _ask_stream(self, cn, rid, scope, question, context):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", PAGE_CSP)
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+
+            def emit(event, data):
+                self.wfile.write(("event: %s\ndata: %s\n\n" % (event, json.dumps(data))).encode())
+                self.wfile.flush()
+
+            started = time.monotonic()
+            options = cfg.ask_act
+            result, status, error = {}, "ok", ""
+            try:
+                result = ask_act.ask(options, cn, rid, question, context, emit)
+            except ask_act.AskError as exc:
+                status, error = exc.status, str(exc)
+            except OSError:
+                status, error = "interrupted", "SA-ASK-05: Connection interrupted."
+            except Exception:
+                status, error = "error", str(ask_act.AskError("error"))
+            try:
+                masked = result.get("question_masked") or ask_act.Masker().mask(ask_act.scrub(question))
+                ident = conversations.record(scope, masked, ask_act.model(options), status,
+                                             time.monotonic() - started, result.get("answer_masked", ""))
+            except Exception:
+                error = error or ASK_DB_ERROR
+            try:
+                if error:
+                    emit("error", {"error": error})
+                else:
+                    emit("answer", {"text": result["answer"], "id": ident})
+            except OSError:
+                pass
+
         def _report(self, rel, cn):
             """A file of the report website, from PORTAL_REPORTS only."""
             root = os.path.realpath(cfg.reports)
@@ -10180,14 +10354,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 full = os.path.realpath(full)
             if not full.startswith(root + os.sep) or not os.path.isfile(full):
                 return self._send(404, b"Not found", "text/plain")
-            if cfg.page_access_enforce:
-                try:
-                    owners = portal_access.report_pages(root, os.path.relpath(full, root))
-                except (OSError, ValueError, TypeError, KeyError, AttributeError):
-                    return self._send(503, b"Report index unavailable", "text/plain")
-                for key in owners:
-                    if not cfg.page_allowed(cn, key):
-                        return self._send(403, denied_page(cfg, cn, key, self.path), "text/html; charset=utf-8")
+            relative = os.path.relpath(full, root)
+            try:
+                denied, writable = report_access(cn, root, relative)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                return self._send(503, b"Report index unavailable", "text/plain")
+            if denied:
+                return self._send(403, denied_page(cfg, cn, denied, self.path), "text/html; charset=utf-8")
             ctype = TYPES.get(os.path.splitext(full)[1].lower()) or mimetypes.guess_type(full)[0] or "application/octet-stream"
             # 1.79.9: the browser keeps a page and asks again each time (no-cache): an unchanged file is a 304, not sent
             # again - the big ones (ticket insights) were sent in full on every visit
@@ -10199,6 +10372,12 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             report_index = full == os.path.join(root, "index.html")
             tag = (('"%x-%x-%s%s"' % (int(st.st_mtime_ns), st.st_size, portal_skin, "-share" if report_index else ""))
                    if portal_skin else ('"%x-%x"' % (int(st.st_mtime_ns), st.st_size)))
+            assets = ""
+            if cfg.act_enabled and ask_report(relative):
+                # Bind the cache validator to this viewer, their rights and a fresh CSRF token.
+                token = portal.token(cn, int(time.time()) // 3600 * 3600)
+                assets = ask_assets(cfg, statics, token, report_revision(st) + "/" + relative, writable)
+                tag = tag[:-1] + "-" + hashlib.sha256(assets.encode()).hexdigest()[:16] + '"'
             meta = [("ETag", tag), ("Last-Modified", self.date_time_string(int(st.st_mtime)))]
             if self._unchanged(tag):
                 return self._send(304, b"", ctype, meta, csp=REPORT_CSP, cache="no-cache")
@@ -10223,6 +10402,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     font_link = '<link id="sa-portal-fonts" rel="stylesheet" href="%sstatic/portal-looks.css">' % esc_portal
                     if re.search(r"</head>", text, re.I):
                         text = re.sub(r"</head>", font_link + "\n</head>", text, count=1, flags=re.I)
+                if assets:
+                    text = re.sub(r"</head>", lambda m: assets + m[0], text, count=1, flags=re.I)
                 if report_index:
                     assets = ('<link rel="stylesheet" href="%sstatic/teams-share.css">'
                               '<script id="portal-report-index" defer src="%sstatic/portal.js"></script>' % (esc_portal, esc_portal))
@@ -10398,6 +10579,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_zta_item = re.match(r"^/api/zta/items/(\d{1,12})$", path)
             m_zta_sub = re.match(r"^/api/zta/items/(\d{1,12})/(notes|validate|revoke)$", path)
             m_zta_imp = re.match(r"^/api/zta/import/(preview|apply)$", path)
+            ask_action = {"/api/ask-act": "ask", "/api/ask-act/preview": "preview", "/api/ask-act/stop": "stop",
+                          "/api/ask-act/save": "save", "/api/ask-act/rate": "rate"}.get(path)
+            if ask_action and not cfg.act_enabled:
+                return self._send(403, {"error": ACT_OFF_ERROR})
             m_dm_root = path == "/api/demands"
             m_dm_tap_any = path == "/api/demands/tap"
             m_dm_one = re.match(r"^/api/demands/(DMNDN[0-9]{7})$", path, re.IGNORECASE | re.ASCII)
@@ -10406,7 +10591,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_dm_att_tap = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/use-as-tap$", path, re.IGNORECASE | re.ASCII)
             m_dm_att_lbl = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/label$", path, re.IGNORECASE | re.ASCII)
             m_dm_any = bool(m_dm_root or m_dm_tap_any or m_dm_one or m_dm_sub or m_dm_msg_edit or m_dm_att_tap or m_dm_att_lbl)
-            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any:
+            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON
             if not self._same_origin() or not portal.token_ok(cn, self.headers.get("X-Portal-Token")) \
@@ -10433,6 +10618,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return self._send(400, {"error": "Not JSON."})
             if not isinstance(body, dict):
                 return self._send(400, {"error": "Not a JSON object."})
+            if ask_action:
+                return self._ask_page(cn, body, ask_action)
             if m_zta_item or m_zta_sub or m_zta_imp:
                 if not getattr(cfg, "zero_trust", False) or zta_tracker is None:
                     return self._send(404, {"error": "Zero Trust tracker is off here (portal_zero_trust: false)."})

@@ -2587,6 +2587,11 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_page_access_enforce` | `false` | Apply Admin > Page access grants. Leave false to keep existing portal permissions. |
 | `portal_zta_read_groups` | `[]` | 1.169.0: AD groups with read access to the Zero Trust tracker |
 | `portal_zta_write_groups` | `[]` | 1.169.0: AD groups with write access to the Zero Trust tracker |
+| `portal_ask_act_pseudonymize` | `true` | Replace hostnames, addresses and names before sending to ACT. PII removal is always on. |
+| `portal_ask_act_parallel` | `4` | Maximum concurrent Ask ACT questions on this portal |
+| `portal_ask_act_per_user` | `2` | Maximum concurrent Ask ACT questions from one reader |
+| `portal_ask_act_max_chars` | `120000` | Page context character limit for each question |
+| `portal_ask_act_timeout` | `180` | Seconds to wait for ACT |
 | `portal_demands` | `false` | ACT reviews follow site_act_enabled in all.yml. 1.167.0: enable the Demands tracker tab (/portal/demands; requires report DB write grants on demands and demand_* tables; true \| false) |
 | `portal_demands_title` | `"Demands"` | 1.167.0: display name for the Demands tab, page headings, and Share to Teams references (one-line rename) |
 | `portal_demands_read_groups` | `[]` | 1.167.0: AD groups allowed to view /portal/demands ([] = portal admins only) |

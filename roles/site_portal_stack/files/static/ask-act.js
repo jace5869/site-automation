@@ -1,0 +1,476 @@
+/* Ask ACT. Keep the current conversation in this tab only. */
+(() => {
+  "use strict";
+  const config = document.getElementById("ask-act").dataset;
+  const endpoint = config.base + "api/ask-act";
+  const report = !!config.key;
+  const $ = sel => document.querySelector(sel);
+  const all = sel => Array.from(document.querySelectorAll(sel));
+  const paths = {
+    ai: "M10 3Q10 11 2 12Q10 13 10 21Q11 13 19 12Q11 11 10 3Z M19 2v6 M16 5h6 M19 17v4 M17 19h4",
+    clock: "M3 12a9 9 0 1 0 3-6L3 9m0-5v5h5m4-2v5l4 2", close: "M5 5l14 14M19 5 5 19",
+    send: "M12 20V4m-7 7 7-7 7 7", lock: "M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3M12 14v3",
+    copy: "M8 8h12v13H8z M15 5V3H4v13h1", save: "M6 3h12v18l-6-4-6 4z",
+    up: "M6 10v11H2V10z M6 10l5-7q4-1 2 7h7q2 0 1 4l-2 7H6",
+    down: "M6 14V3H2v11z M6 14l5 7q4 1 2-7h7q2 0 1-4l-2-7H6"
+  };
+  function icon(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", paths[name]);
+    svg.append(path);
+    return svg;
+  }
+  function el(tag, cls, text = "") {
+    const node = document.createElement(tag);
+    node.className = cls;
+    node.textContent = text;
+    return node;
+  }
+  function button(label, fn, cls = "", symbol = "", hide = false) {
+    const b = el("button", cls, hide ? "" : label);
+    b.type = "button";
+    if (symbol) b.prepend(icon(symbol));
+    if (hide) { b.title = label; b.setAttribute("aria-label", label); }
+    b.onclick = fn;
+    return b;
+  }
+
+  // Capture original order before any sort. Published reports defer rows past 100.
+  const rows = [], numbers = new Map();
+  if (report) {
+    for (const tr of all("tr,script.defer-main,script.defer-mini")) {
+      if (tr.parentElement.closest("tr") || tr.matches(".xr,.pt-fold")) continue;
+      if (tr.tagName === "SCRIPT") {
+        const table = tr.closest("table");
+        for (const id of JSON.parse(tr.dataset.ids || "[]")) {
+          numbers.set(id, rows.length + 1);
+          rows.push(() => {
+            if (tr.isConnected && table._expand) { table._expand(); table._capApply(); }
+            return document.getElementById(id);
+          });
+        }
+      } else if (Array.from(tr.cells).some(c => c.tagName === "TD")) {
+        numbers.set(tr, rows.length + 1);
+        rows.push(() => tr);
+      }
+    }
+  }
+  let current;
+  function showSource(ref) {
+    let source;
+    if (report) {
+      source = rows[Number(ref.slice(1)) - 1]?.();
+      if (!source) return;
+      if (source._c) {
+        const tb = source.closest("table");
+        tb._open = true;
+        tb._capApply();
+      }
+      source.hidden = false;
+      source.classList.remove("hide");
+      source.querySelector('.xb[aria-expanded="false"]')?.click();
+      const evidence = source.querySelector("details");
+      if (evidence) evidence.open = true;
+    } else {
+      if (ref === "S:review") $('[data-act="tab/ACT review"]')?.click();
+      source = $({"S:tap": ".dm-tap", "S:discussion": "#discussion", "S:review": ".dm-records", "S:fields": ".dm-cover"}[ref]);
+    }
+    if (!source) return;
+    close();
+    for (let p = source; p; p = p.parentElement) if (p.tagName === "DETAILS") {
+      p.hidden = false;
+      p.open = true;
+    }
+    source.classList.add("ask-highlight");
+    source.scrollIntoView({block: "center"});
+    setTimeout(() => source.classList.remove("ask-highlight"), 5500);
+  }
+  function scope() {
+    if (!report) return {description: "this demand, TAP and discussion"};
+    const visible = [], checked = [];
+    let filtered = false;
+    for (const tr of all("tr")) {
+      const n = numbers.get(tr) || numbers.get(tr.id);
+      if (!n) continue;
+      if (tr.querySelector('input[type="checkbox"]:checked') || tr.matches('[aria-selected="true"],.selected')) checked.push(n);
+      // A row folded by the publisher's display cap still matches the filter.
+      if ((tr.hidden && !tr._c) || tr.matches(".hide") || tr.parentElement.closest("[hidden]")) filtered = true;
+      else visible.push(n);
+    }
+    const filters = all('input[type="search"],.find input,.tw input[type="text"],select:not(#look),button[aria-pressed="true"]')
+      .filter(e => !e.closest("#ask-panel"))
+      .map(e => e.tagName === "BUTTON" ? e.textContent.trim() : e.value).filter(Boolean).join(" · ");
+    const selected = current.row ? [current.row] : checked;
+    const selection = selected.length ? selected : filtered ? visible : null;
+    return {filters, selection, description: "this report (" + rows.length + " rows), " +
+      (filtered ? "filters applied · " + visible.length + " shown" : "no filters") + ", " +
+      (current.row ? "R" + current.row + " selected" : selected.length ? selected.length + " selected" : "no selection")};
+  }
+  function prompts(title) {
+    if (!report) return ["What is missing from the TAP?", "Summarize the discussion"];
+    if (/log analysis|logs/i.test(title)) return ["Summarize the errors", "Which hosts are related?", "Draft a ticket"];
+    if (/vmware|storage|netapp/i.test(title)) return ["Where is capacity tight?", "Explain storage alarms", "Which cluster needs review?"];
+    if (/AAP/i.test(title)) return ["What needs fixing first?", "Why did these jobs fail?", "Explain capacity"];
+    return ["What needs fixing first?", "Summarize the findings", "Draft a ticket"];
+  }
+  function close() {
+    if (!current) return;
+    current.cancel();
+    current.panel.hidden = true;
+    current.trigger.setAttribute("aria-expanded", "false");
+    current.trigger.focus({preventScroll: true});
+  }
+  document.addEventListener("keydown", e => {
+    if (!current) return;
+    if (e.altKey && e.code === "KeyA") {
+      e.preventDefault();
+      if (current.panel.hidden) current.open(); else close();
+    } else if (e.key === "Escape" && !current.panel.hidden) close();
+  });
+
+  async function stream(response, onEvent) {
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = "";
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      pending += part.value;
+      const records = pending.split(/\r?\n\r?\n/);
+      pending = records.pop();
+      for (const record of records) {
+        const event = /^event: *(.*)$/m.exec(record), data = /^data: *(.*)$/m.exec(record);
+        if (event && data) await onEvent(event[1], JSON.parse(data[1]));
+      }
+    }
+  }
+
+  function attach(key, title, quote) {
+    if (current && current.key !== key) {
+      current.cancel();
+      current.panel.remove();
+      current = null;
+    }
+    if (!key) return;
+    if (current) {
+      $(".dm-coverintro .dm-tools")?.prepend(current.trigger);
+      return;
+    }
+    const page = {kind: report ? "report" : "demand", key};
+    const panel = el("aside", "ask-panel");
+    panel.hidden = true;
+    panel.id = "ask-panel";
+    panel.setAttribute("aria-label", "Ask ACT");
+    panel.innerHTML = `
+      <div class="ask-head ask-line"><span class="ask-icon"></span><div class="ask-fill"><strong>Ask ACT</strong><div class="ask-about"></div></div></div>
+      <div class="ask-context"><b>ACT sees </b><span></span><div class="ask-cut"></div>
+        <details><summary> What is sent</summary><small></small><pre></pre></details>
+      </div>
+      <div class="ask-thread"><b>Suggested questions</b><div class="ask-prompts"></div></div>
+      <div class="ask-history" hidden></div>
+      <div class="ask-message" role="alert"></div>
+      <div class="ask-compose">
+        <div class="ask-write">
+          <textarea aria-label="Ask ACT" rows="2" maxlength="2000"></textarea>
+          <div class="ask-line"><small class="ask-fill">Enter to send · Shift + Enter for a new line</small></div>
+        </div>
+        <div class="ask-fine">ACT can be wrong - check the rows it cites</div>
+      </div>`;
+    const get = selector => panel.querySelector(selector);
+    const thread = get(".ask-thread"), history = get(".ask-history"), composer = get(".ask-compose");
+    const box = get("textarea"), error = get(".ask-message"), sent = get("details"), payload = get("pre");
+    const trigger = button("Ask ACT", open, "ask-trigger", "ai");
+    trigger.append(el("kbd", "", "Alt A"));
+    const saved = button("", () => {
+      open();
+      if (history.hidden) toggleHistory();
+    }, "ask-saved", "save");
+    saved.hidden = true;
+    trigger.setAttribute("aria-controls", panel.id);
+    trigger.setAttribute("aria-expanded", "false");
+    const chat = current = {key, open, panel, trigger, cancel() {
+      clearTimeout(previewTimer);
+      stopRequest();
+    }};
+    if (report) {
+      const h1 = $("h1");
+      if (h1) h1.after(trigger, saved);
+      else ($("header") || document.body).prepend(trigger);
+    } else $(".dm-coverintro .dm-tools").prepend(trigger);
+    document.body.append(panel);
+    get(".ask-icon").append(icon("ai"));
+    get(".ask-about").textContent = "About " + title;
+    get(".ask-head").append(button("Conversation history", toggleHistory, "", "clock", true),
+      button("Close Ask ACT", close, "", "close", true));
+    get("summary").prepend(icon("lock"));
+    for (const prompt of prompts(title)) {
+      get(".ask-prompts").append(button(prompt, () => send(prompt)));
+    }
+    box.placeholder = "Ask about this " + page.kind + "…";
+    const submit = button("Send", () => send(box.value), "ask-primary", "send");
+    const stop = button("■ Stop", stopRequest);
+    stop.hidden = true;
+    get(".ask-write .ask-line").append(stop, submit);
+    box.onkeydown = e => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        send(box.value);
+      }
+    };
+    let request, items = [], blocked = false, lastText = "", previewTimer, generation = 0;
+    const disconnected = "SA-ASK-05: Connection interrupted. Try again.";
+    function post(path, values) {
+      return fetch(endpoint + path, {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "X-Portal-Token": config.token},
+        body: JSON.stringify({...page, ...values})
+      });
+    }
+    async function update(path, data) {
+      try {
+        const response = await post(path, data);
+        if (response.ok) return true;
+        error.textContent = (await response.json()).error;
+      } catch { error.textContent = disconnected; }
+      return false;
+    }
+    function displayContext() {
+      const {description, filters, selection} = scope();
+      get(".ask-context span").textContent = description;
+      if (chat.row) {
+        get(".ask-context span").append(button("Clear selection", () => {
+          chat.row = null;
+          displayContext();
+          preview();
+        }, "ask-link"));
+      }
+      return {filters, selection};
+    }
+    function preview() {
+      clearTimeout(previewTimer);
+      const seq = ++generation;
+      if (!sent.open || request || blocked || current !== chat) return;
+      if (lastText && !box.value) {
+        payload.textContent = lastText;
+        sent.querySelector("small").textContent = "Last question sent to ACT";
+        return;
+      }
+      payload.textContent = "";
+      sent.querySelector("small").textContent = "Preview · Not yet sent to ACT";
+      previewTimer = setTimeout(async () => {
+        try {
+          const res = await post("/preview", {...displayContext(), question: box.value});
+          const data = await res.json();
+          if (seq !== generation) return;
+          payload.textContent = data.text || data.error;
+          get(".ask-cut").textContent = data.notice || "";
+        } catch { if (seq === generation) payload.textContent = disconnected; }
+      }, 350);
+    }
+    sent.ontoggle = box.oninput = preview;
+    function open() {
+      panel.hidden = false;
+      trigger.setAttribute("aria-expanded", "true");
+      if (!request) { displayContext(); preview(); }
+      if (!history.hidden) toggleHistory();
+      box.focus();
+      refresh();
+    }
+    async function refresh() {
+      try {
+        const res = await fetch(endpoint + "/history?" + new URLSearchParams(page));
+        const data = await res.json();
+        if (data.error || blocked) {
+          error.textContent = data.error || "";
+          blocked = !!data.error;
+          busy(!!request);
+        }
+        items = data.history || [];
+        if (report) {
+          const count = items.filter(item => item.saved).length;
+          saved.hidden = !count;
+          saved.replaceChildren(icon("save"), count + " saved");
+        }
+        if (!history.hidden) showHistory();
+      } catch { error.textContent = "SA-ASK-06: History unavailable."; }
+    }
+    function toggleHistory() {
+      history.hidden = !history.hidden;
+      thread.hidden = composer.hidden = !history.hidden;
+      if (!history.hidden) { showHistory(); refresh(); }
+      else box.focus();
+    }
+    function showHistory() {
+      history.replaceChildren(el("strong", "", "Page history"), button("Back to chat", toggleHistory, "ask-link"),
+        el("p", "", "Names hidden in history."));
+      if (!items.length) history.append(el("p", "", "No questions on this page yet."));
+      for (const item of items) {
+        const entry = el("details", "ask-entry");
+        entry.append(el("summary", "", item.question), el("small", "", (item.saved ? "Saved to this run · " : "") + item.at),
+          el("div", "ask-reply", item.answer));
+        actions(entry, item);
+        history.append(entry);
+      }
+    }
+    function actions(parent, item) {
+      const refs = el("div", "ask-refs"), bar = el("div", "ask-actions");
+      const citations = item.answer.matchAll(/\[(R[1-9]\d*|S:(?:tap|fields|discussion|review))\]/gi);
+      for (const ref of new Set(Array.from(citations, m => m[1][0].toUpperCase() + m[1].slice(1).toLowerCase()))) {
+        if (report ? !rows[Number(ref.slice(1)) - 1] : !ref.startsWith("S:")) continue;
+        refs.append(button("[" + ref + "]", () => showSource(ref)));
+      }
+      const copy = button("Copy", async () => {
+        try { await navigator.clipboard.writeText(item.answer); copy.textContent = "Copied"; }
+        catch { copy.textContent = "Copy unavailable"; }
+      }, "", "copy");
+      bar.append(copy);
+      if (quote) bar.append(button("Quote into Discussion", () => {
+        if (current !== chat || !$("#dm-body")) return;
+        close();
+        quote("Ask ACT — " + item.question + "\n" + item.answer);
+      }, "ask-link"));
+      if (report && config.write === "1" && !item.shared) {
+        const save = button(item.saved ? "Saved to this run" : "Save to this run", async () => {
+          if (await update("/save", {id: item.id})) {
+            save.disabled = true;
+            save.textContent = "Saved to this run";
+            refresh();
+          }
+        }, "ask-link", "save");
+        save.disabled = item.saved;
+        bar.append(save);
+      }
+      if (!item.shared) {
+        for (const rating of [1, -1]) {
+          const vote = button(rating === 1 ? "Helpful" : "Unhelpful", async () => {
+            if (await update("/rate", {id: item.id, rating})) {
+              bar.querySelectorAll("[aria-pressed]").forEach(b => b.setAttribute("aria-pressed", String(b === vote)));
+            }
+          }, "", rating === 1 ? "up" : "down", true);
+          vote.setAttribute("aria-pressed", String(item.rating === rating));
+          bar.append(vote);
+        }
+      }
+      parent.append(refs, bar);
+    }
+    if (report) {
+      refresh();
+      for (const name of ["input", "change", "click"]) {
+        document.addEventListener(name, e => {
+          if (panel.hidden || request || panel.contains(e.target) || trigger.contains(e.target)) return;
+          clearTimeout(chat.syncTimer);
+          chat.syncTimer = setTimeout(() => { displayContext(); preview(); }, 180);
+        });
+      }
+    }
+    function busy(on) {
+      panel.setAttribute("aria-busy", String(on));
+      box.disabled = submit.disabled = on || blocked;
+      get(".ask-prompts").querySelectorAll("button").forEach(b => b.disabled = on || blocked);
+      submit.hidden = on;
+      stop.hidden = !on;
+    }
+    async function stopRequest() {
+      if (!request || request.stopped) return;
+      const active = request;
+      active.stopped = true;
+      if (!active.revealing) await update("/stop", {request_id: active.request_id});
+    }
+    async function send(question) {
+      if (request || blocked || !question.trim()) return;
+      const active = request = {request_id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-")};
+      ++generation;
+      clearTimeout(previewTimer);
+      busy(true);
+      error.textContent = payload.textContent = get(".ask-cut").textContent = "";
+      const turn = el("div", "ask-turn"), head = el("div", "ask-line"), status = el("small", "");
+      const brand = el("b", "ask-brand", " ACT"), reply = el("div", "ask-reply");
+      brand.prepend(icon("ai"));
+      status.setAttribute("role", "status");
+      head.append(brand, status);
+      turn.append(el("div", "ask-query", question), head, reply);
+      thread.append(turn);
+      thread.scrollTop = thread.scrollHeight;
+      box.value = "";
+      let done = false;
+      try {
+        const res = await post("", {...displayContext(), question, request_id: active.request_id});
+        if (!res.ok) {
+          error.textContent = (await res.json()).error;
+          return;
+        }
+        await stream(res, async (event, data) => {
+          if (event === "status") {
+            status.textContent = data.text;
+            // A very fast Stop can arrive before the first POST reserves its slot.
+            if (active.stopped && !active.retried) {
+              active.retried = true;
+              await update("/stop", {request_id: active.request_id});
+            }
+          }
+          if (event === "context") {
+            lastText = payload.textContent = data.text;
+            get(".ask-cut").textContent = data.notice || "";
+            sent.querySelector("small").textContent = "Last question sent to ACT";
+          }
+          if (event === "error" && !active.stopped) error.textContent = data.error;
+          if (event !== "answer") return;
+          active.revealing = true;
+          const words = data.text.match(/\S+\s*/g) || [];
+          const step = Math.max(3, Math.ceil(words.length / 80));
+          for (let i = 0; i < words.length && !active.stopped; i += step) {
+            reply.append(words.slice(i, i + step).join(""));
+            thread.scrollTop = thread.scrollHeight;
+            if (!matchMedia("(prefers-reduced-motion: reduce)").matches) await new Promise(resolve => setTimeout(resolve, 35));
+          }
+          if (active.stopped) return;
+          reply.textContent = data.text;
+          done = true;
+          actions(turn, {id: data.id, answer: data.text, question});
+          thread.scrollTop = thread.scrollHeight;
+        });
+      } catch { error.textContent = disconnected; }
+      finally {
+        if (!done && !active.stopped) {
+          turn.remove();
+          box.value = question;
+          if (!error.textContent) error.textContent = disconnected;
+        }
+        status.textContent = active.stopped ? "Stopped" : "Based on " + title;
+        request = null;
+        busy(false);
+        if (!panel.hidden && !history.hidden) refresh();
+        if (!panel.hidden && history.hidden) box.focus();
+      }
+    }
+  }
+
+  if (!report) { window.askActDemand = attach; return; }
+  attach(config.key, $("h1")?.textContent.trim() || document.title);
+  function addRowButton(target, tr) {
+    if (!tr) return;
+    const n = numbers.get(tr) || numbers.get(tr.id);
+    if (!n || target.querySelector(".ask-row")) return;
+    target.append(button("Ask about this row", e => {
+      e.stopPropagation();
+      if (current.panel.getAttribute("aria-busy") === "true") return current.open();
+      current.row = n;
+      current.panel.querySelector("textarea").value = "Explain row R" + n;
+      current.open();
+    }, "ask-row", "ai"));
+  }
+  // The report script creates the detail row on its first expansion.
+  document.addEventListener("click", e => {
+    const tr = e.target.closest(".xb")?.closest("tr");
+    if (tr) queueMicrotask(() => {
+      const cell = tr.nextElementSibling?.matches(".xr") && tr.nextElementSibling.cells[0];
+      if (cell) addRowButton(cell, tr);
+    });
+  });
+  document.addEventListener("toggle", e => {
+    const tr = e.target.closest("tr");
+    if (tr && e.target.open) addRowButton(e.target, tr.classList.contains("xr") ? tr.previousElementSibling : tr);
+  }, true);
+})();

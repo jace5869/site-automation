@@ -385,6 +385,20 @@ class KeepAttached(unittest.TestCase):
 
     setup_templates = WindowsInventory.setup_templates
 
+    def test_portal_ask_act_optional_key(self):
+        with open(os.path.join(REPO, "aap/job_templates.yml")) as fh:
+            self.catalog[:] = [t for t in yaml.safe_load(fh)["job_templates"] if t["name"] == "Site portal - deploy"]
+        self.assertIn("act_model_key", self.catalog[0]["optional_credentials"])
+        self.params["credentials"]["act_model_key"] = "ACT model key"
+        self.params["variables_dir"] = ""
+        self.setup_templates(site_act_enabled=False)  # even a stale mapping must never trigger a lookup
+        self.assertEqual(sorted(self.attached[10]), [7, 8])
+        self.rows["credentials"].append(dict(id=11, name="ACT model key", credential_type=11, organization=1))
+        self.setup_templates(site_act_enabled=True, overwrite=True)
+        self.assertEqual(sorted(self.attached[10]), [7, 8, 11])
+        self.setup_templates(site_act_enabled=False, overwrite=True)
+        self.assertEqual(sorted(self.attached[10]), [7, 8, 11])
+
     def test_new_template_gets_the_mapped_one(self):
         self.setup_templates()
         self.assertEqual(sorted(self.attached[10]), [7, 8])

@@ -719,9 +719,9 @@ AAP_SIDE = {
     "playbooks/act_triage_finding.yml": "ACT runs on localhost (roles/portal_triage/tasks/side.yml: delegate_to, run_once), evidence mode",
     "playbooks/servicenow_demand_sync.yml": "the demand ACT review runs on localhost (connection local), evidence mode",
 }
-# roles that call ACT only on the AAP side (evidence_* tasks, localhost) or only name a setting
+# Roles that call ACT only on the AAP side, only name settings, or deploy an isolated container with its own ACT.
 AAP_SIDE_ROLES = {"vmware_vm", "servicenow_insights", "servicenow_war", "incident_docs", "log_analysis",
-                  "aap_template_audit", "patch", "site_email", "site_findings", "vmware_ask_stack", "site_act"}
+                  "aap_template_audit", "patch", "site_email", "site_findings", "vmware_ask_stack", "site_portal_stack", "site_act"}
 ACT_WORDS = re.compile(r"\b(site_act|act_triage|use_act)\b")
 
 

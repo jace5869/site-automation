@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """1.167.0: Chrome CDP tests for /portal/demands (Register, Board, Detail) at 1280 & 800, light & dark.
 
-Set DEMANDS_SHOTS=/path/to/dir to save PNG screenshots for all 24 view/width/theme combinations.
+Set DEMANDS_SHOTS=/path/to/dir to save PNG screenshots for Demands and Ask ACT views.
 """
 import base64
 import json
@@ -209,6 +209,7 @@ class TestDemandsChrome(unittest.TestCase):
             "PORTAL_ACTIONS": act_file,
             "PORTAL_AAP_URL": "http://127.0.0.1:9",
             "PORTAL_AAP_TOKEN": "tok",
+            "GENAI_KEY": "test",
             "PORTAL_SITE": "SITEA",
             "PORTAL_TITLE": "Site portal",
             "PORTAL_PATH": "/portal/",
@@ -220,6 +221,23 @@ class TestDemandsChrome(unittest.TestCase):
             "PORTAL_OPERATIONS": "0",
         }
         cfg = sp.Config(env)
+        cfg.ask_act.act = os.path.join(tmp, "fake_act.py")
+        with open(cfg.ask_act.act, "w", encoding="utf-8") as fh:
+            fh.write("""import json, sys
+text = sys.stdin.read()
+answer = ("The TAP needs a rollback owner [S:tap]. Review the acceptance criteria with the team [S:discussion]."
+          if "S:fields" in text else "Review the failed job first [R1]. Check the execution environment before retrying.")
+with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
+    json.dump({"summary": answer}, result)
+""")
+        with open(os.path.join(tmp, "health.html"), "w", encoding="utf-8") as fh:
+            fh.write("""<!doctype html><html data-look="ops"><head><title>AAP health</title>
+<link rel="stylesheet" href="/portal/static/portal.css"></head><body>
+<main><header><h1>AAP health</h1></header>
+<table><thead><tr><th>Job</th><th>Status</th></tr></thead>
+<tbody><tr><td>RHEL patch<details><summary>Evidence</summary>Image unavailable</details></td>
+<td>Failed</td></tr><tr><td>Inventory sync</td><td>Passed</td></tr></tbody></table>
+</main></body></html>""")
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
         app_handler = sp.make_handler(cfg, portal, os.path.join(FILES, "static"), demands_db=store)
         app_srv = ThreadingHTTPServer(("127.0.0.1", 0), app_handler)
@@ -291,7 +309,8 @@ class TestDemandsChrome(unittest.TestCase):
             overflow = cdp.js("""(() => {
               const docOver = document.documentElement.scrollWidth - window.innerWidth;
               const inner = [];
-              for (const el of document.querySelectorAll('#demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs')) {
+              for (const el of document.querySelectorAll('#ask-panel, #ask-panel *, .ask-trigger, #demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs')) {
+                if (!el.clientWidth) continue;
                 const diff = el.scrollWidth - el.clientWidth;
                 if (diff > 2) inner.push(el.className + ':' + diff);
               }
@@ -301,7 +320,8 @@ class TestDemandsChrome(unittest.TestCase):
             self.assertEqual(overflow["inner"], [], "%s %dx900 %s inner overflow: %s" % (label, width, theme, overflow))
             if shots_dir:
                 png = cdp.call("Page.captureScreenshot", format="png")["data"]
-                out_path = os.path.join(shots_dir, "%s-%d-%s.png" % (label, width, theme))
+                name = "askact-off.png" if label == "askact-off" else "%s-%d-%s.png" % (label, width, theme)
+                out_path = os.path.join(shots_dir, name)
                 with open(out_path, "wb") as fh:
                     fh.write(base64.b64decode(png))
 
@@ -655,7 +675,35 @@ class TestDemandsChrome(unittest.TestCase):
         store.finish_review(num, rid, "ACT", dict(summary="SITEA"))
         self.assertTrue(cdp.wait_js("document.getElementById('dm-notice').textContent === 'ACT review ready for DMNDN0000001'"))
 
+        def ask(url):
+            cdp.go(url)
+            self.assertTrue(cdp.wait_js("!!document.querySelector('.ask-trigger')"))
+            cdp.js("document.querySelector('.ask-trigger').click()")
+            cdp.js("document.querySelector('.ask-prompts button').click()")
+            self.assertTrue(cdp.wait_js("!!document.querySelector('.ask-refs button')"),
+                            cdp.js("document.querySelector('.ask-message').innerText"))
+            self.assertTrue(cdp.js("document.querySelector('#ask-panel pre').textContent.includes('Question')"))
+
+        report_url = base.replace("/demands", "/reports/health.html")
+        ask(report_url)
+        for theme in ("light", "dark"):
+            check_layout("askact-report", 1280, theme)
+        cdp.js("document.querySelector('.ask-refs button').click()")
+        self.assertTrue(cdp.js("!!document.querySelector('tr.ask-highlight') && document.querySelector('#ask-panel').hidden"))
+        cdp.js("document.querySelector('details summary').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.ask-row')"))
+        cdp.js("document.querySelector('.ask-row').click()")
+        self.assertTrue(cdp.js("document.querySelector('#ask-panel textarea').value.includes('R1')"))
+        ask(base + "?view=detail&id=DMNDN0001234")
+        check_layout("askact-demand", 800, "light")
+        cdp.js("document.querySelector('.ask-actions .ask-link').click()")
+        self.assertTrue(cdp.js("document.querySelector('#dm-body').innerText.includes('Ask ACT')"))
+
         cfg.act_enabled = False
+        cdp.go(report_url)
+        self.assertTrue(cdp.wait_js("!!document.querySelector('tbody tr')"))
+        self.assertFalse(cdp.js("!!document.querySelector('.ask-trigger, #ask-panel')"))
+        check_layout("askact-off", 1280, "light")
         cdp.go(base)
         self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-table tbody tr')"))
         self.assertEqual(cdp.js("document.querySelectorAll('.dm-table thead th').length"), 7)
@@ -664,6 +712,7 @@ class TestDemandsChrome(unittest.TestCase):
         cdp.go(base + "?view=detail&id=DMNDN0001234")
         self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-records .dm-tabs')"))
         self.assertFalse(cdp.js("""!!document.querySelector('[data-act="tab/ACT review"], [data-act="act-run"]')"""))
+        self.assertFalse(cdp.js("!!document.querySelector('.ask-trigger, #ask-panel')"))
         for width in (800, 1280):
             check_layout("demands-actoff", width, "light")
 

@@ -838,7 +838,14 @@ vmware_ask_public_url: https://stigman.example.mil/ask/
 """),
     "site_portal_deploy.yml": ("Site portal - deploy", "Machine, Red Hat Ansible Automation Platform (the portal's own account, with a token), "
                           "Report database (reader) (optional: report_reader, for the AD page), Report database (optional: else the writer, warned), "
-                          "VMware vCenter (optional: the wall's live VMware read), NetApp ONTAP (optional: the wall's live storage read)", "", """\
+                          "VMware vCenter (optional: the wall's live VMware read), NetApp ONTAP (optional: the wall's live storage read), ACT model key (optional: Ask ACT)", "", """\
+## Ask ACT (docs/PORTAL_ASK_ACT.md). Uses site_act_provider, site_act_models and site_act_urls.
+## The portal always removes sensitive identifiers. Set site_act_enabled: false to disable ACT site-wide.
+# portal_ask_act_pseudonymize: true
+# portal_ask_act_parallel: 4
+# portal_ask_act_per_user: 2
+# portal_ask_act_max_chars: 120000
+# portal_ask_act_timeout: 180
 ## 1.143.0: 3-way proxy wiring (auto = A include -> B own_nginx -> C manual) with preflight checks (SA-PORTAL-01..29) and auto-rollback.
 portal_proxy_mode: auto
 ## The podman network of STIG Manager's nginx container (docs/SITE_PORTAL.md, step 1: sudo podman ps): the portal joins

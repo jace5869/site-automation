@@ -825,6 +825,13 @@
     - {src: demands_store.py, dest: demands_store.py}
     - {src: static/demands.js, dest: static/demands.js}
     - {src: static/demands.css, dest: static/demands.css}
+    # Ask ACT runs in the portal with the ACT evidence reader
+    - {src: ask_act.py, dest: ask_act.py}
+    - {src: ask_store.py, dest: ask_store.py}
+    - {src: static/ask-act.js, dest: static/ask-act.js}
+    - {src: static/ask-act.css, dest: static/ask-act.css}
+    - {src: "{{ role_path }}/../../vendor/act/act", dest: act}
+  when: item.dest != 'act' or site_act_enabled | default(true) | bool
   loop_control:
     label: "{{ item.dest }}"
   register: _portal_app_files
@@ -992,6 +999,59 @@
   ansible.builtin.fail:
     msg: "podman secret create site-portal-aap-token failed (rc {{ _portal_secret_set.rc }}): {{ _portal_secret_set.stderr | default('', true) | trim or 'no reason given' }}"
   when: _portal_secret_set.rc | default(0) != 0
+
+# Ask ACT runs in this service. Resolve only the provider, URL and model into settings.json.
+# site_act_env can also contain secrets, so never copy the full environment.
+- name: Ask ACT | provider settings
+  ansible.builtin.include_role:
+    name: site_act
+    tasks_from: env.yml
+    public: true
+  when: site_act_enabled | default(true) | bool
+
+- name: Ask ACT | the provider's credential
+  ansible.builtin.set_fact:
+    _portal_act_key_env: "{{ _keys.get(site_act_provider | default('genai'), '') }}"
+    _portal_act_key: >-
+      {{ ((lookup('ansible.builtin.env', _keys[site_act_provider])
+           or (lookup('ansible.builtin.env', 'ASKSAGE_KEY') if site_act_provider == 'asksage' else '')) | trim)
+         if site_act_enabled | default(true) | bool else '' }}
+  vars:
+    _keys: {genai: GENAI_KEY, genai-beta: GENAI_BETA_KEY, asksage: ASKSAGE_API_KEY}
+  no_log: true
+
+- name: Ask ACT | key label
+  ansible.builtin.command:
+    argv: [podman, secret, inspect, site-portal-act-key, --format, "{{ '{{' }}index .Spec.Labels \"site.sha256\"{{ '}}' }}"]
+  register: _portal_act_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Ask ACT | remove an unused key or replace on podman before 4.7
+  ansible.builtin.command:
+    argv: [podman, secret, rm, site-portal-act-key]
+  when: >-
+    _portal_act_state.rc == 0 and
+    (not _portal_act_key | length or (_portal_podman.stdout is version('4.7', '<') and
+     (_portal_act_state.stdout | trim) != (_portal_act_key | hash('sha256'))))
+  changed_when: true
+  no_log: true
+
+- name: Ask ACT | create or rotate the model key
+  ansible.builtin.command:
+    argv: >-
+      {{ ['podman', 'secret', 'create']
+         + (['--replace'] if _portal_podman.stdout is version('4.7', '>=') and _portal_act_state.rc == 0 else [])
+         + ['--label', 'site.sha256=' ~ (_portal_act_key | hash('sha256')), 'site-portal-act-key', '-'] }}
+    stdin: "{{ _portal_act_key }}"
+    stdin_add_newline: false
+  when: >-
+    _portal_act_key | length > 0 and
+    (_portal_act_state.rc != 0 or (_portal_act_state.stdout | trim) != (_portal_act_key | hash('sha256')))
+  changed_when: true
+  register: _portal_act_set
+  no_log: true
 
 # ---------------------------------------------------------------- 1.85.0: SolarWinds' login, a podman secret too
 # {user, password} as JSON in one secret (site-portal-swis -> PORTAL_SWIS_LOGIN), its SHA-256 on a label as the token's
@@ -1215,7 +1275,7 @@
       WARNING: the Report database credential on this template can write ({{ _portal_rdb_check.privileges | join(', ') }}). The
       portal only reads: attach one with the read-only account report_reader (GRANT SELECT, SHOW VIEW;
       docs/REPORT_DATABASE.md) instead. It works as it is.
-  when: _portal_rdb | bool and _portal_rdb_check.writes | default(false) | bool and not (portal_zero_trust | default(false) | bool) and not (portal_demands | default(false) | bool)
+  when: _portal_rdb | bool and _portal_rdb_check.writes | default(false) | bool and not (portal_zero_trust | default(false) | bool) and not (portal_demands | default(false) | bool) and _portal_act_key | length == 0
 
 - name: Report database | Zero Trust needs write grants on zta_* tables
   ansible.builtin.debug:
@@ -1245,6 +1305,13 @@
       SA-DEM-02: check Report database grants for {{ _portal_rdb_check.demands_act_missing | join(', ') }}.
       See docs/PORTAL_DEMANDS.md before enabling ACT reviews.
   when: site_act_enabled | default(true) | bool and _portal_rdb | bool and portal_demands | default(false) | bool and _portal_rdb_check.demands_act_missing | default([]) | length > 0
+
+- name: Report database | Ask ACT conversation and log grants
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: check Report database grants for {{ _portal_rdb_check.ask_act_missing | join(', ') }}.
+      See docs/PORTAL_ASK_ACT.md before using Ask ACT.
+  when: _portal_rdb | bool and _portal_act_key | length > 0 and _portal_rdb_check.ask_act_missing | default([]) | length > 0
 
 - name: Report database | not on
   ansible.builtin.debug:
@@ -1315,9 +1382,18 @@
   ansible.builtin.copy:
     dest: "{{ portal_config_dir }}/settings.json"
     mode: "0644"
-    content: "{{ _settings | combine({'PORTAL_WALL_MONITOR_OPTS': _portal_wall_monitor_opts} if _portal_wall_monitor | bool else {}) | to_nice_json }}\n"
+    content: "{{ _settings | combine(_ask_settings | default({})) | combine({'PORTAL_WALL_MONITOR_OPTS': _portal_wall_monitor_opts} if _portal_wall_monitor | bool else {}) | to_nice_json }}\n"
   vars:
+    _ask_settings: >-
+      {{ (_site_act_env_all | default({})) | dict2items | selectattr('key', 'in',
+         ['ACT_PROVIDER', 'GENAI_MODEL', 'GENAI_URL', 'GENAI_BETA_MODEL', 'GENAI_BETA_URL', 'ASKSAGE_MODEL', 'ASKSAGE_URL'])
+         | items2dict if site_act_enabled | default(true) | bool else {} }}
     _settings:
+      PORTAL_ASK_ACT_PSEUDONYMIZE: "{{ portal_ask_act_pseudonymize | bool }}"
+      PORTAL_ASK_ACT_PARALLEL: "{{ portal_ask_act_parallel | int }}"
+      PORTAL_ASK_ACT_PER_USER: "{{ portal_ask_act_per_user | int }}"
+      PORTAL_ASK_ACT_MAX_CHARS: "{{ portal_ask_act_max_chars | int }}"
+      PORTAL_ASK_ACT_TIMEOUT: "{{ portal_ask_act_timeout | int }}"
       PORTAL_PATH: "{{ portal_path }}"
       PORTAL_TITLE: "{{ portal_title }}"
       PORTAL_FINDING_DAYS: "{{ portal_finding_days }}"
@@ -1681,6 +1757,7 @@
   loop: "{{ ['site-portal-data.volume', 'site-portal-app.container'] + (['site-portal-nginx.container'] if (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool else []) }}"
   vars:
     _portal_has_trust: "{{ _portal_trust_parts.matched | int > 0 }}"
+    _portal_has_act: "{{ _portal_act_key | length > 0 }}"
     _portal_has_swis: "{{ _portal_swis | bool }}"
     _portal_has_rdb: "{{ _portal_rdb | bool }}"
     _portal_has_ldap: "{{ _portal_ldap_on | bool }}"
@@ -1747,7 +1824,7 @@
          or _portal_health_ca is changed or (_portal_swis_ca_mon | default({})) is changed or _portal_swis_set is changed or _portal_swis_gone is changed
          or _portal_rdb_set is changed or _portal_rdb_gone is changed
          or _portal_ldap_set is changed or _portal_ldap_gone is changed
-         or _portal_wall_set is changed
+         or _portal_wall_set is changed or _portal_act_set is changed
          or _portal_trust_gone is changed)
 
 # 1.130.0: a wall login no longer wanted (portal_wall_vcenter / _ontap off): removed now that the unit no longer names it and the

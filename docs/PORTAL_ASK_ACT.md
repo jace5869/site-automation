@@ -1,0 +1,65 @@
+# Ask ACT
+
+Open a report run or a Demands sheet and choose **Ask ACT** or press **Alt+A**. Choose a prompt or type a question. Enter sends it and Shift+Enter adds a line. The portal runs ACT directly without launching an AAP job. Stop ends the current request.
+
+Open **What is sent** to check the question and evidence. The portal reads the published HTML, applying your selected row numbers and filters. For a demand it uses fields, extracted TAP text, Discussion and the ACT review draft. A notice identifies shortened evidence. Each question uses the current page independently. ACT reports progress while it works. The panel reveals the completed answer in chunks.
+
+ACT can be wrong. Check a citation such as [R12] or [S:tap] to jump to the source. Readers can ask about pages they can open. A demand writer can quote an answer into Discussion, edit it and post it. Report writers can save a masked note to the run for other readers. The portal checks Edit on owning pages that support it. For reports with no such grant it checks portal runner or administrator rights.
+
+## Data handling
+
+Keep PII and PHI out of questions and source material. Do not send a page containing sensitive free text. Pattern matching cannot identify every form of personal or medical information. Review the preview before sending.
+
+The portal always replaces recognized email addresses, phone numbers, SSN-like values, ten-digit identifiers including EDIPIs, dates near DOB or born, and payment card numbers with `[removed]`. By default it also substitutes aliases for recognized hosts, FQDNs, IP addresses and people. The alias map exists only for this request and restores names in the live answer. ACT applies its own pseudonymization after the portal preview. Hostnames, IP addresses and person names may go to the model under the site rule. PII and PHI must never go to it.
+
+History shows masked questions and answers for your account and this page, plus saved notes for the report. It shows the latest 50 entries. The portal stores the masked question, hashed viewer and page identifiers, time, model, outcome, duration and answer length in the audit table. The history table holds masked answers, votes and saved flags. Neither table retains page evidence or alias maps.
+
+## Setup
+
+1. Set the site ACT provider, model and URL settings as for other ACT jobs. Set `site_act_enabled: false` to hide Ask ACT and refuse requests on sites without GenAI.
+2. With a report database, grant the portal login SELECT, CREATE and INSERT on `ask_act_log` and SELECT, CREATE, INSERT and UPDATE on `ask_act_history`. The portal creates both on first use. Without that database the portal keeps these tables in `ask-act.sqlite` on its data volume.
+3. Run **AAP - set up job templates**. Attach the **ACT model key** credential to **Site portal - deploy** and run the deploy. The portal receives the key through the Podman secret `site-portal-act-key`. Run the deploy again after changing the credential or settings.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `portal_ask_act_pseudonymize` | true | Set false to skip portal name masking only. PII removal and ACT pseudonymization remain on. |
+| `portal_ask_act_parallel` | 4 | Concurrent requests per portal process |
+| `portal_ask_act_per_user` | 2 | Concurrent requests per viewer |
+| `portal_ask_act_max_chars` | 120000 | Maximum page evidence in characters |
+| `portal_ask_act_timeout` | 180 | Seconds allowed for ACT |
+
+## Troubleshooting
+
+When ACT is busy, stop another question or retry after one finishes.
+
+### SA-ASK-01
+
+The portal has no key. Attach the model key for the configured provider and redeploy.
+
+### SA-ASK-02
+
+ACT could not reach the model or read a usable answer. Check model availability, provider URL, portal certificate trust and key.
+
+### SA-ASK-03
+
+The model timed out. Select fewer rows or shorten the question.
+
+### SA-ASK-04
+
+The request was stopped. Send again to restart.
+
+### SA-ASK-05
+
+The stream was interrupted. Check the portal connection and retry.
+
+### SA-ASK-06
+
+History is unavailable. Check database grants and portal data storage.
+
+### SA-ASK-07
+
+The report changed. Reload it to ask about the new run.
+
+### SA-ASK-08
+
+The portal could not read the page. Check the report file or Demands store.

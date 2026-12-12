@@ -27,6 +27,7 @@ ok: {description: The login worked., type: bool}
 error: {description: Why not., type: str}
 writes: {description: "The login has more than SELECT and SHOW VIEW (INSERT, UPDATE, DELETE, CREATE, ALL ...).", type: bool}
 privileges: {description: The privileges its grants name., type: list}
+ask_act_missing: {description: "Missing table privileges for Ask ACT history and logs.", type: list}
 demands_act_missing: {description: "Missing table privileges for ACT reviews and decisions.", type: list}
 demands_alter: {description: "The login has ALTER (or ALL PRIVILEGES) on <database>.demands, <database>.*, or *.*.", type: bool}
 ad_runs: {description: "The AD job's runs in ad_run (-1: the table is not there yet).", type: int}
@@ -100,6 +101,12 @@ def main():
         grant_lines = [r[0] for r in cur.fetchall()]
         res["privileges"] = privileges(grant_lines)
         res["writes"] = any(x not in READ for x in res["privileges"])
+        res["ask_act_missing"] = [
+            privilege + " on " + table
+            for table in ("ask_act_log", "ask_act_history")
+            for privilege in ("SELECT", "CREATE", "INSERT", "UPDATE")
+            if (privilege != "UPDATE" or table == "ask_act_history")
+            and not has_table_privilege(grant_lines, p["database"], table, privilege)]
         res["demands_act_missing"] = [
             privilege + " on " + table
             for table in ("demand_act_reviews", "demand_act_decisions")

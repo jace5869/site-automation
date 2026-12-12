@@ -4544,6 +4544,10 @@ class RoleFiles(unittest.TestCase):
         env = self.portal_templates()
         for template in ("nginx-portal.conf.j2", "nginx-portal-server.conf.j2"):
             config = env.get_template(template).render(portal_path="/example/", _portal_resolvers=["192.0.2.1"])
+            ask = config.split("location = /example/api/ask-act {", 1)[1].split("}", 1)[0]
+            self.assertIn("client_body_buffer_size 64k;", ask)
+            self.assertIn("proxy_buffering off;", ask)
+            self.assertIn("proxy_read_timeout 240s;", ask)
             dynamic = config.split("location /example/ {", 1)[1].split("}", 1)[0]
             self.assertIn("gzip off;", dynamic)
             static = config.split("location /example/static/ {", 1)[1].split("client_max_body_size", 1)[0]

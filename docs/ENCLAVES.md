@@ -79,7 +79,7 @@ ACT's part says so in one line - *ACT is off (site_act_enabled false).* - and th
 `tests/test_act_switch.py` walks every place that calls ACT, so a job added later cannot miss the setting.
 
 Set the switch in `playbooks/group_vars/all.yml`, then run **AAP - set up job templates** and **Site portal - deploy**.
-Setup ignores `act_model_key`, including a stale mapping. It leaves existing credential attachments alone.
+Setup ignores `aap_templates_credentials.act_model_key`, including a stale mapping. It leaves existing credential attachments alone.
 Demands loses the ACT column, review tab and Run button. Review requests return 403. Sync still imports demands.
 The portal hides Ask ACT, ACT triage, the ACT-assisted STIG fix and VMware Ask. New findings reports omit those buttons.
 If the separate VMware ask service is installed, rerun **VMware ask - deploy** so it uses its local reader.

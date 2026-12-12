@@ -1148,10 +1148,14 @@
   }
 
   function askGap(gap) {
+    quoteDiscussion("ACT review - " + gap.ref + ": " + gap.title + " " + gap.detail);
+  }
+
+  function quoteDiscussion(text) {
     var box = document.getElementById("dm-body");
     if (!box) return;
     var quote = document.createElement("blockquote"), line = document.createElement("div");
-    quote.textContent = "ACT review - " + gap.ref + ": " + gap.title + " " + gap.detail;
+    quote.textContent = text;
     line.appendChild(document.createElement("br"));
     box.append(quote, line);
     box.focus();
@@ -1450,6 +1454,7 @@
   function render() {
     watchReview();
     clearInterval(tickTimer);
+    if (window.askActDemand && (state.view !== "detail" || state.error || state.loading)) window.askActDemand(null);
     var existingTap = app.querySelector(".dm-tap");
     if (existingTap) state.tapOpen = !!existingTap.open;
     if (state.loading) {
@@ -1462,6 +1467,9 @@
     }
     var draft = document.getElementById("dm-body");
     app.innerHTML = state.view === "detail" ? detailViewHtml() : listViewHtml();
+    if (state.view === "detail" && window.askActDemand && state.detail) {
+      window.askActDemand(state.detail.demand.number, state.detail.demand.title, state.canWrite ? quoteDiscussion : null);
+    }
     var clock = app.querySelector("[data-elapsed]");
     if (clock) tickTimer = setInterval(function () { clock.textContent = elapsed(clock.dataset.elapsed); }, 1000);
     var next = document.getElementById("dm-body");
