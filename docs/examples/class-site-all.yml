@@ -1,0 +1,73 @@
+---
+# Merge these values into the shipped playbooks/group_vars/all.yml on the class side only.
+# Replace SITEA, endpoints, groups, paths, marking and image tags. Secrets stay in AAP.
+site_enclave: classified
+site_enclave_classified_domains: [corp.example.mil]
+site_act_enabled: false
+demands_act_review: false
+report_banner: true
+report_banner_text: SECRET
+report_banner_color: ""
+report_smtp_host: smtp.corp.example.mil
+report_email_from: automation@corp.example.mil
+report_email_to: []
+report_web_url: https://stigman.corp.example.mil/reports/
+report_web_dest: /srv/reports
+report_portal_url: https://stigman.corp.example.mil/portal/
+
+aap_templates_project: site-automation
+aap_templates_inventory: Site hosts
+aap_templates_ee: {all: All-in-one EE, windows: Windows EE, network: Network EE}
+aap_templates_description_owner: SITEA
+aap_templates_description_contact: automation@corp.example.mil
+aap_backup_path: /mnt/ansible_backup
+aap_backup_expected_mount: /mnt/ansible_backup
+aap_backup_expected_source: backup.corp.example.mil:/SITEA
+aap_installer_dir: /home/ansible/ansible-automation-platform-containerized-setup
+aap_backup_ee_images:
+  - hub.corp.example.mil/site-ee-all:1
+  - hub.corp.example.mil/site-ee-windows:1
+  - hub.corp.example.mil/site-ee-network:1
+
+portal_image: hub.corp.example.mil/site-ee-all:1
+vmware_ask_image: hub.corp.example.mil/site-ee-all:1
+portal_nginx_image: docker.io/library/nginx:stable
+portal_pull_images: false
+vmware_ask_pull_images: false
+stigman_pull_images: false
+stigman_images:
+  mysql: docker.io/library/mysql:8.4
+  api: docker.io/nuwcdivnpt/stig-manager:1.6.17
+  nginx: docker.io/library/nginx:stable
+stigman_classification: S
+stigman_oidc_provider: https://keycloak.corp.example.mil/realms/stigman
+check_stig_stigman_api: https://stigman.corp.example.mil/api
+stigman_ckl_import_collection: SITEA
+stigman_ckl_import_auto: none
+stigman_health_appinfo: false
+
+portal_title: SITEA
+portal_proxy_mode: auto
+portal_network: stigman
+portal_server_name: stigman.corp.example.mil
+portal_public_url: https://stigman.corp.example.mil/portal/
+portal_reports_dir: /srv/reports
+portal_backup_dir: /srv/site-portal-backup
+portal_inventory: Site hosts
+portal_aap_url: https://aap.corp.example.mil
+portal_aap_ui: https://aap.corp.example.mil
+portal_trust_host_cas: true
+portal_report_db: auto
+portal_zero_trust: false
+portal_demands: false
+ad_reader_domain: corp.example.mil
+portal_ldap_domain: corp.example.mil
+portal_ldap_server: dc.corp.example.mil
+portal_ldap_base: DC=corp,DC=example,DC=mil
+portal_view_groups: ['CORP\SITEA-View']
+portal_run_groups: ['CORP\SITEA-Run']
+portal_approve_groups: ['CORP\SITEA-Approve']
+portal_admin_groups: ['CORP\SITEA-Admin']
+pki_bundle_url: https://pki.corp.example.mil/bundle.zip
+readiness_dns_names: [aap.corp.example.mil, stigman.corp.example.mil, dc.corp.example.mil]
+readiness_ad_domain: corp.example.mil
