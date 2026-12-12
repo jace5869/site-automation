@@ -1954,6 +1954,7 @@ File: `roles/servicenow/defaults/main.yml`
 | `demands_act_per_run` | `5` | oldest input changes first |
 | `demands_act_max_chars` | `600000` | longer evidence goes to ACT in parts before synthesis |
 | `demands_act_model_timeout` | `180` | seconds per model request |
+| `demands_act_only` | (empty) | One demand number (DMNDN0000001) from the portal's Run ACT review button: skips the import, reviews only that one. Unset on schedules. |
 | `demands_act_fields` | `[Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security…` | Suggested field names on the ACT review tab. Accepting them changes the portal only. |
 
 ## servicenow_clone
