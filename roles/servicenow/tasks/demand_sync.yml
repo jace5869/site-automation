@@ -1,28 +1,21 @@
 ---
 # 1.167.0: Read-only ServiceNow dmn_demand sync into the site portal report database.
 # Strictly GET only against ServiceNow; nothing is ever written to ServiceNow.
-- name: ServiceNow demand sync | read credentials from environment
-  ansible.builtin.set_fact:
-    _sn_demand_url: >-
-      {%- set h = lookup('ansible.builtin.env', 'SN_HOST') | trim -%}
-      {{ ((h if h.startswith('http') else 'https://' ~ h) | regex_replace('/+$', '')) if h else '' }}
-    _sn_demand_db_host: "{{ lookup('ansible.builtin.env', 'REPORT_DB_HOST') | trim }}"
-
 - name: ServiceNow demand sync | require ServiceNow API credential
   ansible.builtin.assert:
-    that: _sn_demand_url | length > 0
+    that: lookup('ansible.builtin.env', 'SN_HOST') | trim | length > 0
     fail_msg: Attach the "ServiceNow API" credential (SN_HOST, SN_USERNAME, SN_PASSWORD).
     quiet: true
 
 - name: ServiceNow demand sync | require Report database credential
   ansible.builtin.assert:
-    that: _sn_demand_db_host | length > 0
+    that: lookup('ansible.builtin.env', 'REPORT_DB_HOST') | trim | length > 0
     fail_msg: Attach the "Report database" credential (REPORT_DB_HOST, REPORT_DB_USER, REPORT_DB_PASSWORD).
     quiet: true
 
 - name: ServiceNow demand sync | read dmn_demand (GET only) and update report DB snapshots
   site_servicenow_demand_sync:
-    sn_url: "{{ _sn_demand_url }}"
+    sn_url: "{{ lookup('ansible.builtin.env', 'SN_HOST') | trim }}"
     sn_username: "{{ lookup('ansible.builtin.env', 'SN_USERNAME') }}"
     sn_password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
     sn_table: "{{ servicenow_demand_table }}"
@@ -37,7 +30,7 @@
     import_max: "{{ demands_sn_import_max | int }}"
     extra_fields: "{{ demands_sn_extra_fields }}"
     sync_attachments: "{{ demands_sn_attachments | bool }}"
-    host: "{{ _sn_demand_db_host }}"
+    host: "{{ lookup('ansible.builtin.env', 'REPORT_DB_HOST') | trim }}"
     port: "{{ lookup('ansible.builtin.env', 'REPORT_DB_PORT') | default('3309', true) | int }}"
     database: "{{ lookup('ansible.builtin.env', 'REPORT_DB_NAME') | default('site_reports', true) | trim }}"
     user: "{{ lookup('ansible.builtin.env', 'REPORT_DB_USER') | trim }}"

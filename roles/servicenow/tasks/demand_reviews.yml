@@ -1,7 +1,7 @@
 ---
 - name: Select changed demands or the single requested review
   when:
-    - demands_act_review | bool or demands_act_only is defined
+    - demands_act_review | bool or demands_act_only | default('') != ''
     - site_act_enabled | default(true) | bool
   block:
     - name: Demand review | find the oldest changed inputs

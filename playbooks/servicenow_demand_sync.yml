@@ -17,13 +17,16 @@
   tasks:
     - name: Validate single demand before any import
       ansible.builtin.assert:
-        that: demands_act_only is not defined or (demands_act_only is string and demands_act_only is match('^DMNDN[0-9]{7}\Z'))
+        that: >-
+          demands_act_only is not defined or demands_act_only == '' or
+          (demands_act_only is string and demands_act_only | length == 12
+           and demands_act_only is match('^DMNDN[0-9]{7}$'))
         quiet: true
     - name: Sync ServiceNow demands into report DB (GET only)
       ansible.builtin.include_role:
         name: servicenow
         tasks_from: demand_sync.yml
-      when: demands_act_only is not defined
+      when: demands_act_only | default('') == ''
 
     - name: Draft ACT reviews in the portal report database
       ansible.builtin.include_role:

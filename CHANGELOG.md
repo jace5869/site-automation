@@ -4,7 +4,7 @@
 
 - **Demands - ACT review** adds draft summaries, field suggestions with quotes, questions for Discussion and risks. Writers can review one demand on request or enable automatic reviews after sync. Accepted values stay in the portal. ServiceNow access remains GET-only.
 - The stage bar uses a colour per stage. Choose `demands_stage_colors: portal` (default) or `servicenow`. Demand numbers are easier to read. The all-in-one EE includes `poppler-utils` for PDF text.
-- **To set up** attach **ACT model key** to **ServiceNow - demand sync**, enable Variables on launch and set `demands_act_review: true` for scheduled drafts. Use the EE with `poppler-utils` for PDFs, grant access to `demand_act_reviews` and `demand_act_decisions` including DELETE for retention, allow ALTER on demands and redeploy the portal. See [ACT review](docs/PORTAL_DEMANDS.md#act-review).
+- **To set up** attach **ACT model key** to **ServiceNow - demand sync**, disable Variables on launch, enable a survey with only the optional `demands_act_only` text field (maximum 12 characters) and set `demands_act_review: true` for scheduled drafts. Use the EE with `poppler-utils` for PDFs, grant access to `demand_act_reviews` and `demand_act_decisions` including DELETE for retention, allow ALTER on demands and redeploy the portal. See [ACT review](docs/PORTAL_DEMANDS.md#act-review).
 
 ## 1.167.1 — 2026-12-12
 

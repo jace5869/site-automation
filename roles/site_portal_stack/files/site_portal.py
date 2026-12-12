@@ -1410,6 +1410,17 @@ class Aap(object):
             self.ids = dict(self.ids, **out)
         return out
 
+    def demand_survey_error(self, kind, tid, info):
+        if info.get("ask_variables_on_launch") is False and info.get("survey_enabled"):
+            code, spec = self.call("GET", "%s/%d/survey_spec/" % (kind, tid))
+            questions = spec.get("spec") if code == 200 and isinstance(spec, dict) else None
+            if isinstance(questions, list) and len(questions) == 1 and isinstance(questions[0], dict):
+                q = questions[0]
+                if (q.get("variable") == "demands_act_only" and q.get("type") == "text"
+                        and q.get("required") is False and q.get("max") == 12 and not q.get("default")):
+                    return ""
+        return "Disable Variables on launch and enable only the optional demands_act_only text survey (max 12)."
+
     def _takes(self, kind, tid, a):
         """'' or why AAP would drop what the portal sends (its launch settings)."""
         code, info = self.call("GET", "%s/%d/launch/" % (kind, tid))
@@ -1417,7 +1428,11 @@ class Aap(object):
             return "its launch settings could not be read: %s" % site_aap.error_text(info)
         snapshot = snapshot_inventory.action_id(a)
         want = snapshot_inventory.launch_variables(snapshot) if snapshot else sorted(list(a["vars"]) + ["portal_requested_by"])
-        if not info.get("ask_variables_on_launch"):
+        if a.get("name") == "demand_act_review":
+            why = self.demand_survey_error(kind, tid, info)
+            if why:
+                return why
+        elif not info.get("ask_variables_on_launch"):
             if not info.get("survey_enabled"):
                 return "it does not take extra variables: tick Prompt on launch for Variables (or a survey with %s)" % ", ".join(want)
             code, spec = self.call("GET", "%s/%d/survey_spec/" % (kind, tid))
@@ -4207,8 +4222,10 @@ class Portal(object):
                 number = body.get("extra_vars", {}).get("demands_act_only", "")
                 if not self.can_write_demands(cn) or not re.fullmatch(r"DMNDN[0-9]{7}", str(number)):
                     return 403, {"error": "Select one demand as a Demands writer."}
-                if not data.get("ask_variables_on_launch"):
-                    return 409, {"error": "Enable Variables on launch for the demand sync template."}
+                why = self.aap.demand_survey_error(kind, int(key.split("_", 1)[1]), data)
+                if why:
+                    return 409, {"error": why}
+                body["extra_vars"] = {"demands_act_only": number}
                 store = getattr(self, "demands_db", None)
                 if not store or store.schema_error:
                     return 503, {"error": "Demands report database is unavailable."}
@@ -4345,7 +4362,7 @@ class Portal(object):
                 body["extra_vars"]["portal_requested_by"] = cn
         else:
             body = {"extra_vars": dict(values, portal_requested_by=cn)}
-        if snapshot_inventory.action_id(a):
+        if name == "demand_act_review" or snapshot_inventory.action_id(a):
             body = {"extra_vars": values}
         if a["limit_from"]:
             lim = values[a["limit_from"]]

@@ -932,7 +932,9 @@ def extract_docx(raw_bytes, full=False):
         parts = []
         for node in p_el.iter():
             tag = node.tag
-            if tag == _W_NS + "t" and node.text:
+            if tag == _W_NS + "p" and parts:
+                parts.append(" ")
+            elif tag == _W_NS + "t" and not len(node) and node.text:
                 parts.append(node.text)
             elif tag == _W_NS + "tab":
                 parts.append("\t")
@@ -992,8 +994,7 @@ def extract_docx(raw_bytes, full=False):
             for tr in child.findall(_W_NS + "tr"):
                 cells = []
                 for tc in tr.findall(_W_NS + "tc"):
-                    c_parts = [_para_text(p) for p in tc.iter(_W_NS + "p")]
-                    cell = " ".join(x for x in c_parts if x)
+                    cell = _para_text(tc)
                     cells.append(cell if full else cell[:1000])
                 if any(cells):
                     rows.append(cells if full else cells[:20])
@@ -2798,6 +2799,12 @@ class DemandsStore(object):
             return bool(cur.fetchone())
         return self._run(read)
 
+    @staticmethod
+    def _review_expired(created, sources):
+        now = datetime.datetime.fromisoformat(utc_now().rstrip("Z"))
+        started = datetime.datetime.fromisoformat(created.rstrip("Z"))
+        return (now - started).total_seconds() > 2 * sources.get("model_timeout", 180) + 600
+
     def act_input(self, num, full=False, session=None):
         """Hash immutable file digests and current text in one snapshot. Poll times are not input."""
         def read(conn, cur, sq):
@@ -2818,7 +2825,10 @@ class DemandsStore(object):
             files = rows("SELECT file_name, sha256, uploaded_at, sn_note, sn_removed_at, sn_updated_on" +
                          (", file_bytes" if full else "") + " FROM demand_attachments WHERE demand_number=%s ORDER BY id")
             msgs = rows("SELECT id, author, body, created_at, edited_at FROM demand_messages WHERE demand_number=%s ORDER BY id")
-            last = rows("SELECT input_hash FROM demand_act_reviews WHERE demand_number=%s ORDER BY id DESC LIMIT 1")
+            last = rows("SELECT input_hash, status, created_at, sources_json FROM demand_act_reviews "
+                        "WHERE demand_number=%s ORDER BY id DESC LIMIT 1")
+            sources = json.loads(last[0][3]) if last else {}
+            expired = bool(last and last[0][1] == "running" and self._review_expired(last[0][2], sources))
             title, desc, extra, read_at, diff = sn[0] if sn else ("", "", "", "", "")
             extra = _parse_json(extra, [])
             stamps = [demand[0][0], diff or "", tap[0][2] if tap else ""]
@@ -2831,7 +2841,8 @@ class DemandsStore(object):
             digest = act_digest(key)
             return dict(number=num, tap=tap[0] if tap else None, title=title, description=desc or "",
                         extra=extra, read_at=read_at, files=files, messages=msgs, input_hash=digest,
-                        changed_at=max(t.replace(" ", "T").rstrip("Z") for t in stamps), changed=not last or last[0][0] != digest)
+                        changed_at=max(t.replace(" ", "T").rstrip("Z") for t in stamps),
+                        changed=expired or not last or last[0][0] != digest)
         return read(*session) if session else self._run(read)
 
     def act_queue(self, limit, only=""):
@@ -2915,8 +2926,12 @@ class DemandsStore(object):
         if not r:
             return None
         cur.execute(self._q("SELECT field, decision, by_cn, at FROM demand_act_decisions WHERE review_id=%s", sq), (r[0],))
-        return dict(id=r[0], created_at=r[1], job_id=r[2], model=r[3], sources=json.loads(r[4]), status=r[5],
-                    error=r[6], summary=r[7], fields=_parse_json(r[8], []), gaps=_parse_json(r[9], []),
+        sources = json.loads(r[4])
+        status, error = r[5], r[6]
+        if status == "running" and self._review_expired(r[1], sources):
+            status, error = "failed", "The job stopped before ACT answered"
+        return dict(id=r[0], created_at=r[1], job_id=r[2], model=r[3], sources=sources, status=status,
+                    error=error, summary=r[7], fields=_parse_json(r[8], []), gaps=_parse_json(r[9], []),
                     risks=_parse_json(r[10], []), decisions={f: dict(decision=d, by=display_name(c), at=t)
                                                           for f, d, c, t in cur.fetchall()})
 
@@ -2933,6 +2948,10 @@ class DemandsStore(object):
             review = self._act_detail(cur, sq, num)
             if not review or review["id"] != body.get("review_id") or review["status"] != "ready":
                 return 409, {"error": "Reload the latest review."}
+            if choice == "accept":
+                current = self.act_input(num, session=(conn, cur, sq))
+                if current["changed"]:
+                    return 409, {"error": "The TAP or ServiceNow description changed since this review - run ACT review again."}
             values = {s["field"]: s["suggest"] for s in review["fields"]}
             if any(f not in values or f in review["decisions"] for f in fields):
                 return 409, {"error": "Unknown or already decided field. Reload the review."}

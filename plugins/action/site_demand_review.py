@@ -4,9 +4,11 @@ import io
 import json
 import os
 import re
+import selectors
 import shutil
 import subprocess
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 import zipfile
@@ -26,10 +28,30 @@ ds = load("demands_store", "roles/site_portal_stack/files/demands_store.py")
 db = load("site_report_db", "plugins/module_utils/site_report_db.py")
 
 
-def document(raw, source):
+class TextLimit(Exception):
+    pass
+
+
+class FileText:
+    """Bound expanded output including labels, separators and repeated shared strings."""
+    def __init__(self):
+        self.out = io.StringIO()
+
+    def append(self, value):
+        remaining = ds.MAX_DOCX_UNCOMPRESSED - self.out.tell()
+        self.out.write(value[:remaining])
+        if len(value) >= remaining:
+            raise TextLimit
+
+    def line(self, value):
+        if self.out.tell():
+            self.append("\n")
+        self.append(value)
+
+
+def document(raw, source, output):
     sections = ds.extract_docx(raw, full=True)["sections"]
     levels = [0] * 9
-    lines = []
     for section in sections:
         level = section["level"]
         heading = section["heading"]
@@ -38,16 +60,16 @@ def document(raw, source):
             levels[level:] = [0] * (9 - level)
             if not re.match(r"^\d+(?:\.\d+)*\b", heading):
                 heading = ".".join(str(x or 1) for x in levels[:level]) + " " + heading
-        lines.append(source + " " + (heading or "Introduction"))
+        output.line(source + " " + (heading or "Introduction"))
         for block in section["blocks"]:
             if block["type"] == "p":
-                lines.append(block["text"])
+                output.line(block["text"])
             else:
-                lines.extend(" | ".join(row) for row in block["rows"])
-    return "\n".join(lines)
+                for row in block["rows"]:
+                    output.line(" | ".join(row))
 
 
-def office(raw, ext):
+def office(raw, ext, output):
     def forbidden(*args):
         raise ValueError("DTD or entity declaration")
 
@@ -70,57 +92,107 @@ def office(raw, ext):
             parser.Parse(data, True)
             return ET.fromstring(data)
 
-        def text(el):
-            return "".join(t.text or "" for t in el.iterfind(".//{*}t"))
+        family = "drawingml" if ext == ".pptx" else "spreadsheetml"
+        # Transitional and strict OOXML use different namespace paths.
+        suffixes = ("/%s/2006/main}t" % family, "/ooxml/%s/main}t" % family)
+
+        def text_leaf(node):
+            return not len(node) and node.text and (node.tag == "t" or node.tag.endswith(suffixes))
+
+        def leaves(el):
+            for node in el.iter():
+                if text_leaf(node):
+                    yield node.text
 
         shared = []
         if ext == ".xlsx" and "xl/sharedStrings.xml" in archive.namelist():
-            shared = [text(si) for si in xml("xl/sharedStrings.xml").findall("{*}si")]
+            shared = ["".join(leaves(si)) for si in xml("xl/sharedStrings.xml").findall("{*}si")]
         pattern = r"xl/worksheets/sheet(\d+)\.xml" if ext == ".xlsx" else r"ppt/(?:slides/slide|notesSlides/notesSlide)(\d+)\.xml"
         parts = [(int(m[1]), n) for n in archive.namelist() if (m := re.fullmatch(pattern, n))]
-        lines, size = [], 0
         for index, name in sorted(parts):
             root = xml(name)
             if ext == ".pptx":
-                lines.append(("Notes " if "notesSlide" in name else "Slide ") + str(index))
-                paragraphs = [text(p) for p in root.iterfind(".//{*}p")]
-                lines.extend(paragraphs or [text(root)])
+                output.line(("Notes " if "notesSlide" in name else "Slide ") + str(index))
+                newline = True
+                for node in root.iter():
+                    tag = node.tag.rsplit("}", 1)[-1]
+                    if tag == "p":
+                        newline = True
+                    elif text_leaf(node):
+                        (output.line if newline else output.append)(node.text)
+                        newline = False
                 continue
-            lines.append("Sheet " + str(index))
-            for cell in root.iterfind(".//{*}c"):
+            output.line("Sheet " + str(index))
+            # Consume a cell's subtree once, even with malformed nested cells.
+            stack = [root]
+            while stack:
+                cell = stack.pop()
+                if cell.tag.rsplit("}", 1)[-1] != "c":
+                    stack.extend(reversed(cell))
+                    continue
                 value = cell.findtext("{*}v", "")
                 if cell.get("t") == "s":
                     value = shared[int(value)]
                 formula = cell.findtext("{*}f", "")
-                line = " ".join((cell.get("r", ""), formula, value, text(cell))).strip()
-                size += len(line) + 1
-                if size > ds.MAX_DOCX_UNCOMPRESSED:
-                    raise ValueError("expanded text limit")
-                lines.append(line)
-        return "\n".join(lines)
+                output.line(" ".join((cell.get("r", ""), formula, value, "".join(leaves(cell)))).strip())
 
 
-def attachment(name, raw):
+def pdf_text(tool, raw, notes):
+    # Only the size-checked input is spooled. Drain stdout up to the cap plus one probe byte.
+    limit = ds.MAX_DOCX_UNCOMPRESSED
+    args = [tool, "-enc", "UTF-8", "-", "-"]
+    with tempfile.TemporaryFile() as src, selectors.DefaultSelector() as selector:
+        src.write(raw)
+        src.seek(0)
+        with subprocess.Popen(args, stdin=src, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env={"PATH": os.defpath}) as proc:
+            try:
+                deadline = time.monotonic() + 45
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                data = bytearray()
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0 or not selector.select(left):
+                        raise subprocess.TimeoutExpired(args, 45)
+                    chunk = os.read(proc.stdout.fileno(), min(65536, limit + 1 - len(data)))
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > limit:
+                        proc.kill()
+                        text = data[:limit].decode("utf-8", "ignore")
+                        notes.append("PDF text cut at %d chars" % len(text))
+                        return text
+                if proc.wait(timeout=deadline - time.monotonic()):
+                    raise ValueError("PDF reader failed")
+                return data.decode()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+def attachment(name, raw, notes=None, tap=False):
+    notes = [] if notes is None else notes
     ext = Path(name).suffix.lower()
-    if len(raw) > ds.MAX_ATTACHMENT_BYTES:
+    if not tap and len(raw) > ds.MAX_ATTACHMENT_BYTES:
         raise ValueError("attachment size limit")
-    if ext == ".docx":
-        return document(raw, name)
-    if ext in (".xlsx", ".pptx"):
-        return office(raw, ext)
+    if tap or ext in (".docx", ".xlsx", ".pptx"):
+        output = FileText()
+        try:
+            if tap or ext == ".docx":
+                document(raw, name, output)
+            else:
+                office(raw, ext, output)
+        except TextLimit:
+            notes.append("truncated at %d chars" % output.out.tell())
+        return output.out.getvalue()
     if ext in (".txt", ".csv", ".eml", ".md"):
         return raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
     if ext == ".pdf":
         tool = shutil.which("pdftotext")
         if not tool:
             raise ValueError("PDF reader missing in the EE")
-        with tempfile.TemporaryFile() as out:
-            subprocess.run([tool, "-enc", "UTF-8", "-", "-"], input=raw, stdout=out, stderr=subprocess.DEVNULL,
-                           timeout=45, check=True, env={"PATH": os.defpath})
-            if out.tell() > ds.MAX_DOCX_UNCOMPRESSED:
-                raise ValueError("PDF text limit")
-            out.seek(0)
-            return out.read().decode()
+        return pdf_text(tool, raw, notes)
     raise ValueError("picture")
 
 
@@ -130,7 +202,9 @@ def material(data):
 
     def add(label, extract):
         try:
-            content = extract()
+            notes = []
+            content = extract(notes)
+            unread.extend(label + " - " + note for note in notes)
             if not content.strip():
                 raise ValueError("no text")
             lines.append(label + "\n" + content)
@@ -142,7 +216,7 @@ def material(data):
     if data["tap"]:
         rev, author, at, _, raw = data["tap"]
         sources["rev"] = rev
-        add("TAP v%d by %s %s" % (rev, ds.display_name(author), at), lambda: document(raw, "TAP"))
+        add("TAP v%d by %s %s" % (rev, ds.display_name(author), at), lambda notes: attachment("TAP", raw, notes, tap=True))
     if data["read_at"]:
         read.append("ServiceNow description read " + data["read_at"])
         lines.extend(["ServiceNow 1 Short description", data["title"] or "", "ServiceNow 2 Description", data["description"]])
@@ -155,7 +229,7 @@ def material(data):
         if not raw:
             unread.append(label + " - not read: " + (note or "no file"))
         else:
-            add(label, lambda: attachment(name, raw))
+            add(label, lambda notes: attachment(name, raw, notes))
     for mid, author, body, _, _ in data["messages"]:
         lines.append("Discussion %s by %s\n%s" % (mid, ds.display_name(author), body))
     if data["messages"]:
@@ -275,12 +349,13 @@ def step(store, a):
         return dict(evidence=evidence, unread=unread)
     num = a["number"]
     if op == "failed":
-        store.finish_review(num, a["rid"], "", {}, "ACT review interrupted. Check the AAP job and run again.")
+        store.finish_review(num, a["rid"], "", {}, a.get("reason") or "ACT review interrupted. Check the AAP job and run again.")
         return dict(changed=True)
     fields = field_names(a["fields"])
     if op == "prepare":
         data = store.act_input(num, full=True)
         text, sources = material(data)
+        sources["model_timeout"] = int(a.get("timeout", 180))
         parts = questions(text, int(a["limit"]))
         rid = store.start_review(num, int(a["job"]), data["input_hash"], sources, a["actor"])
         names = {ds.display_name(m[1]) for m in data["messages"]}
@@ -294,7 +369,7 @@ def step(store, a):
         try:
             answer = parse(a["raw"], fields)
             error = ""
-        except (ValueError, TypeError, RecursionError) as exc:
+        except (ValueError, TypeError, OverflowError, RecursionError) as exc:
             if not a["retry"]:
                 return dict(again=True)
             error = "Unreadable ACT JSON after two attempts: " + str(exc)

@@ -9,6 +9,8 @@ import tempfile
 import unittest
 import zipfile
 import yaml
+from ansible.plugins.test.core import match
+from jinja2 import Environment
 from pathlib import Path
 from unittest.mock import patch
 
@@ -45,6 +47,98 @@ class Review(unittest.TestCase):
         self.assertEqual(self.store.ensure_schema(), (True, ""))
         self.store.create_demand(dict(number=NUM, title="SITEA"), WRITER)
         self.params = dict(number=NUM, fields="Scope, Dependencies", job=123, actor=WRITER, limit=600000)
+
+    def test_launch_selector(self):
+        tasks = yaml.safe_load((Path(ROOT) / "playbooks/servicenow_demand_sync.yml").read_text())[0]["tasks"]
+        env = Environment()
+        env.tests["match"] = match
+        valid = env.compile_expression(tasks[0]["ansible.builtin.assert"]["that"])
+        sync_run = env.compile_expression(tasks[1]["when"])
+        self.assertTrue(valid() and sync_run())
+        self.assertTrue(valid(demands_act_only="") and sync_run(demands_act_only=""))
+        self.assertTrue(valid(demands_act_only=NUM))
+        self.assertFalse(sync_run(demands_act_only=NUM))
+        for bad in (NUM + "\n", NUM + "0", "dmndn0000001", "DMNDN123", [], None, 0):
+            self.assertFalse(valid(demands_act_only=bad))
+
+    def test_sync_credentials(self):
+        tasks = yaml.safe_load((Path(ROOT) / "roles/servicenow/tasks/demand_sync.yml").read_text())
+        args = next(t["site_servicenow_demand_sync"] for t in tasks if "site_servicenow_demand_sync" in t)
+        for arg, key in zip(("sn_url", "sn_username", "sn_password", "host", "user", "password"),
+                            ("SN_HOST", "SN_USERNAME", "SN_PASSWORD", "REPORT_DB_HOST", "REPORT_DB_USER", "REPORT_DB_PASSWORD")):
+            self.assertIn("lookup('ansible.builtin.env', '%s')" % key, args[arg])
+
+    def test_nested_text(self):
+        ppt = archive({"ppt/slides/slide1.xml": "<s><p><p><t>once</t></p></p></s>"})
+        self.assertEqual(act.attachment("a.pptx", ppt).count("once"), 1)
+        slide = ('<s xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:o="urn:other">'
+                 '<a:p><a:t>one</a:t><o:t>ignore</o:t><a:t>two</a:t></a:p></s>')
+        self.assertEqual(act.attachment("a.pptx", archive({"ppt/slides/slide1.xml": slide})), "Slide 1\nonetwo")
+        sheet = archive({"xl/worksheets/sheet1.xml": "<s><c><c><t>once</t></c></c></s>"})
+        self.assertEqual(act.attachment("a.xlsx", sheet).count("once"), 1)
+        doc = make_docx(raw_xml=b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                            b'<w:body><w:tbl><w:tr><w:tc><w:p><w:p><w:t>once</w:t></w:p></w:p></w:tc></w:tr>'
+                            b'</w:tbl></w:body></w:document>')
+        self.assertEqual(act.attachment("a.docx", doc).count("once"), 1)
+
+    def test_expanded_cap(self):
+        sheet = archive({"xl/sharedStrings.xml": "<sst><si><t>" + "x"*100 + "</t></si></sst>",
+                         "xl/worksheets/sheet1.xml": '<s>' + '<c t="s"><v>0</v></c>'*12 + '</s>'})
+        self.store.add_attachment(NUM, sheet, "a.xlsx", WRITER)
+        with patch.object(act.ds, "MAX_DOCX_UNCOMPRESSED", 512):
+            text, src = act.material(self.store.act_input(NUM, True))
+        self.assertEqual(len(text.split("\n", 1)[1]), 512)
+        self.assertIn("truncated at 512 chars", src["unread"][0])
+
+    def test_pdf_pipe(self):
+        tool = self.root / "pdftotext"
+        tool.write_text("#!/bin/sh\ntest -p /dev/stdout || exit 1\nexec yes x")
+        tool.chmod(0o700)
+        self.store.add_attachment(NUM, b"pdf", "a.pdf", WRITER)
+        with patch.dict(os.environ, PATH=str(self.root)), patch.object(act.ds, "MAX_DOCX_UNCOMPRESSED", 64):
+            text, src = act.material(self.store.act_input(NUM, True))
+        self.assertIn("PDF text cut at 64 chars", src["unread"][0])
+        self.assertEqual(len(text.split("\n", 1)[1]), 64)
+
+    def test_bad_model_answer(self):
+        filters = act.load("alarms", "plugins/filter/vmware_alarm_filters.py")
+        raw = json.dumps(dict(items=[dict(id=NUM, estimate_days="1e999", confidence=float("inf"))]))
+        item = filters.act_analysis_parse(raw)["by_id"][NUM]
+        self.assertIsNone(item["estimate_days"])
+        self.assertIsNone(item["confidence"])
+        tasks = yaml.safe_load((Path(ROOT) / "roles/servicenow/tasks/demand_review.yml").read_text())
+        for task in tasks[0]["rescue"]:
+            if "ansible.builtin.fail" in task:
+                self.assertEqual(task.get("when"), "_dm_input.rid is not defined")
+        rid = act.step(self.store, dict(self.params, op="prepare"))["rid"]
+        for retry in (False, True):
+            act.step(self.store, dict(self.params, op="answer", rid=rid, ran=True, raw=raw, retry=retry, model="", unread=[]))
+        failed = self.store.get_demand(NUM)["act_review"]
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("Expected summary", failed["error"])
+        self.params["number"] = "DMNDN0000002"
+        self.store.create_demand(dict(number=self.params["number"], title="Next"), WRITER)
+        self.ready()
+        self.assertEqual(self.store.get_demand(self.params["number"])["act_review"]["status"], "ready")
+
+    def test_cancelled(self):
+        with patch.object(ds, "utc_now", return_value="2026-01-01T00:00:00.000000Z"):
+            act.step(self.store, dict(self.params, op="prepare", timeout=60))
+        with patch.object(ds, "utc_now", return_value="2026-01-01T00:12:00.000000Z"):
+            self.assertEqual(self.store.get_demand(NUM)["act_review"]["status"], "running")
+            self.assertEqual(self.store.act_queue(1), ([], 0))
+        with patch.object(ds, "utc_now", return_value="2026-01-01T00:12:01.000000Z"):
+            review = self.store.get_demand(NUM)["act_review"]
+            self.assertEqual(review["status"], "failed")
+            self.assertEqual(review["error"], "The job stopped before ACT answered")
+            self.assertEqual(self.store.act_queue(1), ([NUM], 0))
+
+    def test_stale(self):
+        decision = dict(review_id=self.ready(), fields=["Scope"], decision="accept")
+        self.store.apply_sn_snapshots([dict(number=NUM, description="Changed")])
+        self.assertEqual(self.store.decide_review(NUM, decision, WRITER),
+                         (409, {"error": "The TAP or ServiceNow description changed since this review - run ACT review again."}))
+        self.assertEqual(self.store.decide_review(NUM, dict(decision, decision="dismiss"), WRITER)[0], 200)
 
     def test_extract(self):
         xml = '<worksheet><row><c r="A1" t="s"><v>0</v></c><c r="B1"><v>25</v></c></row></worksheet>'
@@ -180,12 +274,17 @@ class Review(unittest.TestCase):
         def aap(method, path, body=None):
             if method == "POST":
                 self.assertEqual(path, "job_templates/10/launch/")
-                self.assertEqual(body["extra_vars"], {"demands_act_only": NUM, "portal_requested_by": WRITER})
+                self.assertEqual(body["extra_vars"], {"demands_act_only": NUM})
                 return 201, {"job": 45}
+            if path.endswith("survey_spec/"):
+                return 200, {"spec": [dict(variable="demands_act_only", type="text", required=False, max=12)]}
             return 200, dict(name="ServiceNow - demand sync", playbook="playbooks/servicenow_demand_sync.yml",
-                             ask_variables_on_launch=True, inventory=1)
+                             ask_variables_on_launch=False, survey_enabled=True, inventory=1)
         portal.aap.ids["demand_act_review"] = (10, "")
         with patch.object(portal.aap, "call", side_effect=aap), patch.object(portal, "refresh"):
+            action = dict(name="demand_act_review", vars={"demands_act_only": {}}, limit_from="")
+            self.assertEqual(portal.aap._takes("job_templates", 10, action), "")
+            self.assertTrue(portal.aap.demand_survey_error("job_templates", 10, {"ask_variables_on_launch": True}))
             self.assertEqual(portal.launch("Jo Chen", "192.0.2.1", "demand_act_review", {"demands_act_only": NUM})[0], 403)
             code, result = request(WRITER, "/act-run")
             self.assertEqual(code, 201, result)
@@ -198,6 +297,12 @@ class Review(unittest.TestCase):
         self.assertEqual(doc["ea_fields"]["Scope"]["value"], "SITEA")
         self.assertNotIn("Dependencies", doc["ea_fields"])
         self.assertIn("act_accept", [a["kind"] for a in doc["activity"]])
+        decision["review_id"] = self.ready()
+        self.store.upload_tap(make_docx(["Changed"]), NUM + ".docx", WRITER)
+        code, result = request(WRITER, "/act-decide", decision)
+        self.assertEqual(code, 409)
+        self.assertEqual(json.loads(result)["error"],
+                         "The TAP or ServiceNow description changed since this review - run ACT review again.")
 
 
 if __name__ == "__main__":

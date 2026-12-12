@@ -129,7 +129,10 @@ class Catalog(unittest.TestCase):
         self.assertTrue(by["AAP - move templates to another inventory"].get("ask_job_type"))   # "Check first"
         demand = by["ServiceNow - demand sync"]
         self.assertIn("act_model_key", demand["credentials"])
-        self.assertTrue(demand["ask_variables"])
+        self.assertFalse(demand["ask_variables"])
+        question, = demand["survey"]
+        self.assertEqual((question["variable"], question["type"], question["required"], question["max"]),
+                         ("demands_act_only", "text", False, 12))
         self.assertFalse(demand["allow_simultaneous"])
         self.assertEqual([e["name"] for e in self.catalog() if e.get("portal_actions")],
                          ["Disk - space request", "Site portal - open ticket", "Podman - container action",

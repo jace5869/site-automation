@@ -9,6 +9,7 @@
     - name: Demand review | read attachments, TAP, snapshot and discussion
       site_demand_review:
         op: prepare
+        timeout: "{{ _ea_model_timeout }}"
         number: "{{ _dm_number }}"
         job: "{{ awx_job_id | default(tower_job_id | default(0)) }}"
         actor: "{{ portal_requested_by | default('ACT') }}"
@@ -47,6 +48,7 @@
     - name: Demand review | record an interrupted model step
       site_demand_review:
         op: failed
+        reason: "ACT review interrupted during {{ ansible_failed_task.name }}."
         number: "{{ _dm_number }}"
         rid: "{{ _dm_input.rid }}"
       when: _dm_input.rid is defined
@@ -54,4 +56,5 @@
     - name: Demand review | report an unsuccessful job step without disclosing evidence
       ansible.builtin.fail:
         msg: "Could not finish the ACT review for {{ _dm_number }}. Check the report database and ACT configuration."
+      when: _dm_input.rid is not defined
       no_log: false

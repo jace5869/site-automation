@@ -1041,6 +1041,10 @@
 
   function reviewHtml(doc) {
     var r = doc.act_review, sn = doc.sn_snapshot || {}, pending = pendingReviews[doc.demand.number];
+    if (pending && r && r.job_id === pending.job_id && r.status !== "running") {
+      delete pendingReviews[doc.demand.number];
+      pending = null;
+    }
     var running = pending || (r && r.status === "running");
     var action = running ? '<span role="status"><progress></progress> Running... started ' +
       esc(fmtHHMM(pending ? pending.at : r.created_at)) + " by " + esc(pending ? displayName(ME) : r.sources.by) + "</span>" :

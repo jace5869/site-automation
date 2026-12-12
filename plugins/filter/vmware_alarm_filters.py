@@ -10,6 +10,7 @@ __metaclass__ = type
 import ast
 import datetime
 import json
+import math
 import re
 
 try:
@@ -582,7 +583,7 @@ def vm_alarm_act_task(problems, opts=None):
 
 
 def _conf(v):
-    if isinstance(v, bool):
+    if isinstance(v, bool) or (isinstance(v, float) and not math.isfinite(v)):
         return None
     if isinstance(v, (int, float)):
         n = v * 100 if 0 < v <= 1 and isinstance(v, float) else v
@@ -713,7 +714,7 @@ def act_analysis_parse(text, problems=None, depth=0):
         if "estimate_days" in it:
             try:
                 by_id[pid]["estimate_days"] = None if it["estimate_days"] in (None, "", "null") else int(float(it["estimate_days"]))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 by_id[pid]["estimate_days"] = None
     return {"parsed": True, "overall": " ".join(str(obj.get("overall") or "").split()), "by_id": by_id, "error": ""}
 

@@ -3864,7 +3864,7 @@ job_templates:
     credentials: [servicenow, report_db, act_model_key]
     optional_credentials: []
     ask_limit: false
-    ask_variables: true
+    ask_variables: false
     ask_inventory: false
     ee: all
     variables_file: aap/extra_vars/servicenow_demand_sync.yml
@@ -3873,6 +3873,13 @@ job_templates:
     portal: true
     allow_simultaneous: false
     portal_actions: [demand_act_review]
+    survey:
+      - question_name: Review one demand (leave blank to sync)
+        variable: demands_act_only
+        type: text
+        required: false
+        min: 0
+        max: 12
     description:
       does: Every 15 minutes reads demands via GET and optionally drafts ACT reviews. The portal can request one review without
         contacting ServiceNow.
