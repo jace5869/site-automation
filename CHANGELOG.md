@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.170.0
+## 1.170.0 — 2026-12-12
 
 - **Class site build kit:** `scripts/class-kit-build.sh` packs the full tagged project, images, collections and guides with checksums for a brand-new site; `scripts/stigman-api-client.sh` creates the STIG Manager API client (scopes, token check, grant list); guide *Class site build* (PDF) is one ordered checklist with a starter `all.yml`.
 - **Sites without GenAI** can set `site_act_enabled: false` to omit the ACT model key during template setup and hide ACT reviews, triage and Ask actions in the portal. Demand sync continues without reviews. Readiness reports ACT as off.
