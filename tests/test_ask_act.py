@@ -108,14 +108,72 @@ class Ask(unittest.TestCase):
         self.assertNotIn("reader", sent["text"])
 
     def test_spaced_identifiers(self):
-        for value in ("123 - 45 - 6789", "12 / 31 / 1980", "DOB: 1980-12-31"):
+        for value in ("123 - 45 - 6789", "DOB: 1980-12-31"):
             with self.subTest(value=value):
                 self.assertEqual(engine.scrub(value).split()[-1], "[removed]")
+
+    def test_scrub_removed(self):
+        for value, expected in (
+            ("SSN 123  45  6789", "SSN [removed]"),
+            ("SSN\t123\t45\t6789", "SSN\t[removed]"),
+            ("MRN:\t123456, diagnosis:\tdiabetes", "MRN:\t[removed], diagnosis:\t[removed]"),
+            ("123 /: 45 == 6789", "[removed]"),
+            ("EDIPI / 1234\xa0 567890", "EDIPI / [removed]"),
+            ("12:34:56:78:90", "[removed]"),
+            ("12::3456 / 7890", "[removed]"),
+            ("(202)\t / 555 := 0142", "[removed]"),
+            ("+1 / (202) :- 555 . 0142", "[removed]"),
+            ("555\xa0 / 0142", "[removed]"),
+            ("4111 / 1111 :: 1111\t1111", "[removed]"),
+            ("MRN / . = 123456", "MRN / . = [removed]"),
+            ("DOB 12 / 31 / 1980", "DOB [removed]"),
+            ("date of birth:\t1980-12-31", "date of birth:\t[removed]"),
+            ("born on March 2nd, 1996", "born [removed]"),
+            ("patient - example value", "patient - [removed]"),
+            ("authorization: Bearer placeholder", "authorization: [removed]"),
+            ('{"password":"a\\"b","token":"c"}', '{"password":"[removed]","token":"[removed]"}'),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(engine.scrub(value), expected)
+
+    def test_scrub_credentials(self):
+        for key in ("password", "passwd", "secret", "token", "api_key", "apikey",
+                    "authorization", "client_secret"):
+            for template in ('{"%s": "%s"}', "%s: %s", "%s=%s", "%s / :\t'%s'"):
+                with self.subTest(key=key, template=template):
+                    self.assertEqual(engine.scrub(template % (key, "placeholder")),
+                                     template % (key, "[removed]"))
+
+    def test_scrub_keeps_logs(self):
+        for line in (
+            "12/12/2026 10:11:12 AAP job 12345 failed",
+            "2026-12-12T10:11:12Z vCenter alarm on app01",
+            "Dec 12 10:11:12.123 sshd[1234]: session opened",
+            "Dec 12 10:11:12 app01 sshd[12345]: session closed",
+            "sshd[2345]: Accepted publickey from 192.0.2.41 port 52123 ssh2",
+            "type=LOGIN msg=audit(1797066672.123:456): pid=12345 uid=1000",
+            "auditd[123]: pid=4321 res=success",
+            "phone-proxy01.corp.example.mil job 12345 failed",
+            "Patients-db01 datastore latency 42 ms",
+            "app-phone: 443 unavailable",
+            "app.patient: datastore full",
+            "node_diagnosis: unknown",
+            "phone.corp.example.mil:443 down",
+            "password-proxy: timeout",
+            "AAP job 123456789 completed",
+            "vCenter alarm 12345 datastore usage 95%",
+            "Installed KB5031234 on SITEA",
+            "version 8.4.3 build 12345678",
+            "12 / 31 / 1980 10:11:12 archived",
+            "Datastore report 2026-12-12 10:11:12",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(engine.scrub(line), line)
 
     def test_sensitive_fields(self):
         for label in ("MRN", "medical record", "patient", "diagnosis", "DOB", "date of birth",
                       "SSN", "social security", "EDIPI", "DoD ID", "home address", "phone"):
-            for sep, end in zip(":=-:", ",;\n|"):
+            for sep, end in zip((":", "=", " -", ":"), ",;\n|"):
                 prefix = label.swapcase() + sep + " "
                 self.assertEqual(engine.scrub(prefix + "example value" + end + "keep"),
                                  prefix + "[removed]" + end + "keep")

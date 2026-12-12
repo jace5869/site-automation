@@ -63,32 +63,49 @@ class AskError(Exception):
 
 # Scrub before masking AND before truncation, so a partial identifier cannot escape
 # at the context limit. Normalize common presentation forms and report word breaks.
-_BIRTH = r"(?:\bd\.?o\.?b\.?\b|\bborn\b|\bdate[ _-]*of[ _-]*birth\b|\bbirth[ _-]*date\b)"
-_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}"
-_DAY = r"\d{1,2}(?:st|nd|rd|th)?"
-_DATE = (r"(?:\d{1,4}(?: *[-/.] *| +)\d{1,2}(?: *[-/.] *| +)\d{1,4}|\d{6,8}|"
-         rf"(?:{_DAY}[ -]?{_MONTH}|{_MONTH}[ -]?{_DAY})[, -]{{0,3}}\d{{2,4}}|\d{{4}})(?!\d)")
-_DOB = re.compile(rf"({_BIRTH}\D{{0,24}}?){_DATE}|(?<!\d){_DATE}(?=\D{{0,16}}{_BIRTH})", re.I)
-_ID = re.compile(r"(\b(?:edipi|dod[ _-]*id|ssn)\b\D{0,12}?)\d(?:[ .-]?\d){8,9}(?!\d)", re.I)
+# Keep separators within a report row. A dot or dash touching a label belongs
+# to the identifier, even though it can be a separator after whitespace.
+_SEP = r"[^\S\r\n]|[./:=-]"
+_GAP = rf"(?:{_SEP})+"
+_LEFT = r"(?<![\w.-])"
+_RIGHT = r"(?![\w.-])"
+_BIRTH = r"d\.?o\.?b|born|date[ _-]*of[ _-]*birth|birth[ _-]*date"
 _EMAIL = re.compile(r"""(?:"[^"\n]{1,128}"|[^\s<>(),;:@"\[\]]{1,128})@(?:[\w.-]+|\[[^\]\n]+\])""")
 _V4 = r"(?:\d{1,3}\.){3}\d{1,3}"
+# Consume log metadata first so adjacent date, time and ID digits cannot
+# combine into a card or phone number. Labeled fields were already removed.
+_DATE_SEP = r"[ \t]*[-/][ \t]*"
+_CLOCK = r"\d{1,2}:\d{2}:\d{2}(?:\.\d+)?(?![:.]\d)"
+_LOG_NUMBER = (
+    rf"{_V4}(?!\.\d)|\baudit\(\d+(?:\.\d+)?:\d+\)|"
+    r"\b(?:job(?:[ _-]?id)?|pid|port|kb|version)[ #:=]*\d+(?:\.\d+)*\b|"
+    rf"\d{{4}}{_DATE_SEP}\d{{1,2}}{_DATE_SEP}\d{{1,2}}|"
+    rf"\d{{1,2}}{_DATE_SEP}\d{{1,2}}{_DATE_SEP}\d{{4}}|"
+    rf"(?:\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[ \t]+\d{{1,2}}[ \t]+)?{_CLOCK}")
+_DIGIT_GAP = rf"(?:{_SEP}|[()])*"
 _NUMBERS = re.compile(
-    rf"(?<!\d)(?:(?P<address>{_V4})|"
-    r"\d(?:[ .-]{0,2}\d){12,}|"  # payment cards, including adjacent long identifiers
-    r"\+\d(?:[ .()-]{0,3}\d){6,14}|"
-    r"(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}|"
-    r"\d{3}[ .-]?\d{2}[ .-]?\d{4}|\d{3}[ .-]\d{4}"
-    r")(?!\d)|\d{9,}")
-_SPACED = re.compile(r"(?<!\d)(?:\d{3} *- *\d{2} *- *\d{4}|\d{1,2} */ *\d{1,2} */ *\d{4})(?!\d)")
+    rf"(?<!\d)(?:(?P<log>{_LOG_NUMBER})|"
+    rf"\+{_DIGIT_GAP}\d(?:{_DIGIT_GAP}\d){{6,}}|"
+    rf"\(?\d(?:{_DIGIT_GAP}\d){{8,}}|"  # SSN, EDIPI, phone, card
+    rf"\d{{3}}{_GAP}\d{{4}})(?!\d)", re.I)
 _FIELD = re.compile(
-    r"(\b(?:mrn|medical record(?: number)?|patient|diagnosis|dob|date of birth|ssn|social security(?: number)?|"
-    r"edipi|dod id|home address|phone(?: number)?)\b *[:=-] *)[^,;\r\n|\t]+", re.I)
+    rf"({_LEFT}(?:mrn|medical record(?: number)?|patient|diagnosis|{_BIRTH}|ssn|social security(?: number)?|"
+    rf"edipi|dod[ _-]*id|home address|phone(?: number)?){_RIGHT}{_GAP})"
+    r"[^,;\r\n|]+(?:,[ \t]*\d{4}\b)?", re.I)
 _PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?"
                           r"(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\Z)", re.I | re.S)
 _SECRET = re.compile(
-    r"""\bauthorization[ \t]*:[^\r\n|]*|\bbearer[ \t]+[^\s,;|]+|"""
-    r"""\b(?:password|passwd|secret|api_key|token)[ \t]*[:=][ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s,;|]+)""", re.I)
+    rf"""({_LEFT}(?P<quote>["']?)(?:password|passwd|secret|api_key|apikey|token|authorization|client_secret|bearer)"""
+    rf"""{_RIGHT}(?P=quote){_GAP})"""
+    r"""(?P<value>"(?:\\.|[^"\\\r\n])*"|'(?:''|\\.|[^'\\\r\n])*'|"""
+    r"""[^\s,;|}]+(?:[ \t]+(?![\w.-]+[=:])[^\s,;|}]+)*)""", re.I)
 _REMOVED = "[removed]"
+
+
+def _hide_secret(match):
+    value = match["value"]
+    quote = value[0] if value[0] in "\"'" else ""
+    return match[1] + quote + _REMOVED + quote
 
 
 def scrub(text):
@@ -96,13 +113,10 @@ def scrub(text):
     text = re.sub("[\u200b-\u200f\ufeff\u00ad]", "", text)
     text = re.sub("[\u2010-\u2015\u2212]", "-", text)
     text = _PRIVATE_KEY.sub(_REMOVED, text)
-    text = _SECRET.sub(_REMOVED, text)
+    text = _SECRET.sub(_hide_secret, text)
     text = _FIELD.sub(lambda m: m[1] + _REMOVED, text)
     text = _EMAIL.sub(_REMOVED, text)
-    text = _ID.sub(lambda m: m[1] + _REMOVED, text)
-    text = _DOB.sub(lambda m: (m[1] or "") + _REMOVED, text)
-    text = _SPACED.sub(_REMOVED, text)
-    return _NUMBERS.sub(lambda m: m["address"] or _REMOVED, text)
+    return _NUMBERS.sub(lambda m: m["log"] or _REMOVED, text)
 
 
 _ALIAS = re.compile(r"\b(?:person|host|ip)-\d{2,}\b")
