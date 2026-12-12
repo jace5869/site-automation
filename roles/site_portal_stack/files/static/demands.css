@@ -947,6 +947,18 @@
   color: var(--dm-sheet);
 }
 
+/* user 12/12: each stage its own colour, like the Zero Trust tracker - the current stage solid, passed stages a tint of theirs */
+.dm-snbar li:nth-child(1) { --dm-sc: var(--dm-stage1); }
+.dm-snbar li:nth-child(2) { --dm-sc: var(--dm-stage2); }
+.dm-snbar li:nth-child(3) { --dm-sc: var(--dm-stage3); }
+.dm-snbar li:nth-child(4) { --dm-sc: var(--dm-stage4); }
+.dm-snbar li:nth-child(5) { --dm-sc: var(--dm-stage5); }
+.dm-snbar li:nth-child(6) { --dm-sc: var(--dm-stage6); }
+.dm-snbar li:nth-child(n+7) { --dm-sc: var(--dm-stage7); }
+.dm-snbar li { box-shadow: inset 0 -3px 0 color-mix(in srgb, var(--dm-sc) 45%, transparent); }
+.dm-snbar .dm-past { background: color-mix(in srgb, var(--dm-sc) 18%, var(--dm-sheet)); color: var(--dm-sc); }
+.dm-snbar .dm-here { background: var(--dm-sc); color: var(--dm-sheet); box-shadow: none; }
+
 .dm-eawork {
   grid-column: 3 / span 2;
   border-inline-start: 1px solid var(--dm-rule);
