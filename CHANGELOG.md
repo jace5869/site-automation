@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.169.0
+## 1.169.0 — 2026-12-12
 
 - **Containers flyout** is wider (about 900 px, never more than the screen): details in two columns, the CPU and memory charts side by side.
 - **Containers > Inspect:** the standard image labels (name, version, vendor, build date, Kubernetes/OpenShift/Red Hat labels) are shown instead of [redacted]; secret-looking label names and unknown labels stay hidden, and every value still passes the secret scrubber.
