@@ -761,7 +761,8 @@ class Config(object):
         self.demands_sn_states = demands_store.normalize_sn_states(_raw_sn_states) if (demands_store and _raw_sn_states) else _default_sn_states
         # re-gate: an explicit [] (set and empty) means "no EA moves"; only a missing setting falls back to the default
         _ea_text = g("PORTAL_DEMANDS_SN_EA_STATES", "")
-        _raw_sn_ea_states = names(_ea_text) if _ea_text.strip() else None
+        # field 1.167.1: the deploy's settings file holds this as a real list - a list has no .strip(), and that crash stopped the portal
+        _raw_sn_ea_states = names(_ea_text) if (isinstance(_ea_text, list) or str(_ea_text).strip()) else None
         if _raw_sn_ea_states is None:
             self.demands_sn_ea_states = _default_sn_ea_states
         else:
@@ -9349,7 +9350,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     article, headings = library.read(slug)
                 except OSError:
                     return self._send(503, "Document unavailable. Run Site portal - deploy.", "text/plain")
-                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.167.0")
+                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.167.1")
                 return self._send(200, shell(cfg, entry["title"], body, cn, token=portal.token(cn), page="docs",
                                              head=docs_view.page_head(cfg.path)), "text/html; charset=utf-8")
             if path == "/admin":

@@ -810,6 +810,21 @@ class TestDemandsEaStatesSetting(unittest.TestCase):
         self.assertEqual(sp.Config(base).demands_sn_ea_states, list(ds.DEFAULT_SN_EA_STATES))
         self.assertEqual(sp.Config(dict(base, PORTAL_DEMANDS_SN_EA_STATES='["Qualified"]')).demands_sn_ea_states, ["Qualified"])
 
+    def test_settings_file_lists_as_the_deploy_writes_them(self):
+        """field 1.167.1: the deploy writes list settings as JSON lists into PORTAL_SETTINGS; the portal crashed on start"""
+        import tempfile
+        for ea, want in ((["Screening", "Qualified"], ["Screening", "Qualified"]), ([], [])):
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+                json.dump({"PORTAL_PATH": "/portal/", "PORTAL_DEMANDS": "1", "PORTAL_DEMANDS_SN_EA_STATES": ea,
+                           "PORTAL_DEMANDS_SN_STATES": ["Draft", "Submitted", "Screening", "Qualified", "Approved", "Completed"],
+                           "PORTAL_DEMANDS_READ_GROUPS": ["GRP-A"], "PORTAL_DEMANDS_WRITE_GROUPS": []}, fh)
+            try:
+                cfg = sp.Config({"PORTAL_SETTINGS": fh.name})
+            finally:
+                os.unlink(fh.name)
+            self.assertEqual(cfg.demands_sn_ea_states, want)
+            self.assertEqual(cfg.demands_sn_states[2], "Screening")
+
 
 class TestDemandsRound2Store(unittest.TestCase):
     def setUp(self):
@@ -1203,7 +1218,7 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
         doc_md = open(os.path.join(ROOT, "docs", "PORTAL_DEMANDS.md"), encoding="utf-8").read()
         self.assertIn("site_reports.demands", doc_md)
         self.assertIn("ALTER", doc_md)
-        changelog = open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()[:2500]
+        changelog = open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8").read()
         self.assertIn("site_reports.demands", changelog)
         self.assertIn("ALTER", changelog)
 

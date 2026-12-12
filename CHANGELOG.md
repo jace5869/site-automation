@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.167.1 — 2026-12-12
+
+- **Site portal start (field fix):** the portal crashed on every start when `demands_sn_ea_states` came from the deploy as a list (the default), so **Site portal - deploy** waited and the site stayed down. The setting is now read as a list or as text. New test reads the settings file the way the deploy writes it.
+- **To set up:** nothing. If you added `demands_sn_ea_states: "Screening, Qualified"` as a workaround, it can stay.
+
 ## 1.167.0 — 2026-12-11
 
 - **Containers:** each host shows its short name as the title (the domain small beside it, the full name on hover) with a round fold arrow instead of a plain bordered button.
