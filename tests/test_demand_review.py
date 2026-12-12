@@ -413,7 +413,7 @@ class Review(unittest.TestCase):
             self.assertTrue(json.loads(request("Jo Chen")[1])["act_aap_started"])
             code, result = request(WRITER, "/act-run")
             self.assertEqual(code, 409)
-            self.assertRegex(json.loads(result)["error"], r"^ACT review already requested by Alex Rivera at [0-9]{2}:[0-9]{2} - job #45$")
+            self.assertEqual(json.loads(result)["error"], "ACT review already requested by Alex Rivera - job #45.")   # no UTC clock time in the text
             self.assertEqual(len(launches), 1)
             # gate 12/12: the same template discovered as jt_<id> takes the same duplicate guard
             portal.actions["jt_10"] = dict(portal.actions["demand_act_review"], name="jt_10", discovered=True, tid=10, kind="job_templates")

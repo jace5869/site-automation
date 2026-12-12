@@ -2983,7 +2983,7 @@ class DemandsStore(object):
             jobs = self.job_states(set(active)) if active else {}
             for job, (by, at) in active.items():
                 if jobs.get(job) not in self.job_done:
-                    return 409, {"error": "ACT review already requested by %s at %s - job #%s" % (by, at[11:16], job)}
+                    return 409, {"error": "ACT review already requested by %s - job #%s." % (by, job)}
                 self._close_act(conn, cur, sq, num, job, jobs[job])
             code, data = launch() if callable(launch) else (201, {"job": launch})
             if code in (200, 201):
