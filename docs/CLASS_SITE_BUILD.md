@@ -165,7 +165,7 @@ directly into AAP type **STIG Manager API**. Map the reader to stigman_api and w
 Use the writer on import only when automatic writes are approved. Reruns keep secrets unless you pass
 `--rotate-secret`. Update AAP immediately after rotation.
 
-**In STIG Manager**, open each collection's Manage page, Grants, Add user. Select service-account-site-automation.
+**In STIG Manager**, open each collection's Manage page, Grants, Add user. Select the user name the script prints (usually `site-automation`).
 Grant Manage on staging and every route destination, Full elsewhere it reads. Give the reader Full where needed.
 See [CKL_IMPORT.md](CKL_IMPORT.md), Grants, per collection. Run both commands again with `--check`.
 **Expect** token OK and the right collections and roles. **If missing**, check realm scopes, token audience,

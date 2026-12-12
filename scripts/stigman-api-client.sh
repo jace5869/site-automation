@@ -31,7 +31,9 @@ for name in (args.container, args.realm, args.client_id):
         parser.error("Use a simple container, realm and client name")
 for url in (args.keycloak_url, args.api_url):
     parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
+    # lab tests only (tests/stig/run_stigman_client_real_test.sh): plain http on 127.0.0.1
+    lab = os.getenv("STIGMAN_CLIENT_LAB_HTTP") == "1" and parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost")
+    if (parsed.scheme != "https" and not lab) or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
         parser.error("Use HTTPS base URLs without credentials, queries or fragments")
 token_url = args.keycloak_url.rstrip("/") + "/realms/" + args.realm + "/protocol/openid-connect/token"
 scopes = {
@@ -145,7 +147,7 @@ def run():
     print("Client secret (client_secret):", secret)
     print("Grants, per collection (docs/CKL_IMPORT.md)")
     print("STIG Manager > Collections > select collection > Manage > Grants > Add user")
-    print("Choose service-account-" + args.client_id + ", select role and save. Repeat per collection.")
+    print("Choose the user " + json.dumps(user.get("username") or args.client_id) + ", select role and save. Repeat per collection.")
     if args.read_only:
         print("Full on each collection read. Manage on staging only to inspect move grants.")
     else:
