@@ -2688,6 +2688,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const p = document.body.dataset.page;
   document.documentElement.classList.add("js-on");
   portalNavDropdowns();
+  if (p === "admin") pageAccessEditor();
   if (p === "home") homePage();
   if (p === "action") { actionPage(); hostPickers(); pickList(); manyPage(); }
   if (p === "docs") {
@@ -2702,3 +2703,190 @@ document.addEventListener("DOMContentLoaded", () => {
   for (const n of document.querySelectorAll("#ftiles .v, #agrid .grp > h2 .count, #jchips button")) countUp(n);
   setTimeout(() => document.documentElement.classList.add("settled"), 1200);
 });
+
+function pageAccessEditor() {
+  const root = $("page-access");
+  if (!root) return;
+  const config = JSON.parse(root.dataset.config);
+  const field = id => $("pa-" + id);
+  const kinds = ["group", "person"];
+  const saved = {};
+  for (const page of config.pages) {
+    saved[page.id] = {};
+    for (const level of page.levels) {
+      saved[page.id][level] = config.saved[page.id]?.[level] || {group: [], person: []};
+    }
+  }
+  let rows = structuredClone(saved);
+  let target;
+  let checkTimer;
+  let sequence = 0;
+
+  function seeds(page, level) {
+    return config.seeds[page.id]?.[level] || [];
+  }
+
+  function counts(page, level) {
+    const groups = new Set(), people = new Set();
+    for (const source of level === "View" ? page.levels : [level]) {
+      const row = rows[page.id][source];
+      for (const name of [...row.group, ...seeds(page, source)]) groups.add(name.toUpperCase());
+      for (const name of row.person) people.add(name.toUpperCase());
+    }
+    const parts = [];
+    if (groups.size) parts.push(groups.size + (groups.size === 1 ? " group" : " groups"));
+    if (people.size) parts.push(people.size + (people.size === 1 ? " person" : " people"));
+    return parts.join(", ");
+  }
+
+  function openPicker(page, level, kind) {
+    target = rows[page.id][level][kind];
+    field("context").textContent = page.label + " · " + level;
+    field("picktitle").textContent = "Add " + kind;
+    field("fieldlabel").textContent = kind === "group" ? "AD group" : "Person’s card name";
+    field("pickhint").textContent = kind === "group" ? "Choose a known Admin group or type its name."
+      : "Choose or type the name printed on the person’s card.";
+    const entry = field("entry");
+    entry.dataset.kind = kind;
+    entry.setAttribute("list", kind === "group" ? "pa-groups" : "pa-people");
+    entry.value = "";
+    entry.setCustomValidity("");
+    field("picker").showModal();
+    entry.focus();
+  }
+
+  function levelRow(page, level) {
+    const block = el("div", "levelblock"), line = el("div", "level"), state = el("div");
+    const controls = el("div", "controls"), tokens = el("div", "tokens");
+    const count = counts(page, level);
+    block.dataset.level = level;
+    state.append(el("span", "badgelevel", level), el("span", count ? "stateword on" : "stateword",
+      count ? "On for " + count : "Off - only portal admins"));
+    line.append(state, controls);
+    block.append(line, tokens);
+    for (const kind of kinds) {
+      const add = el("button", "", "+ Add " + kind);
+      add.dataset.kind = kind;
+      add.onclick = () => openPicker(page, level, kind);
+      controls.append(add);
+      const names = rows[page.id][level][kind];
+      names.forEach((name, index) => {
+        const remove = el("button", kind, name + " ×");
+        remove.setAttribute("aria-label", "Remove " + kind + " " + name);
+        remove.onclick = () => {
+          names.splice(index, 1);
+          render();
+          root.querySelector('[data-page-id="' + page.id + '"] [data-level="' + level + '"] [data-kind="' + kind + '"]').focus();
+        };
+        tokens.append(remove);
+      });
+    }
+    for (const group of seeds(page, level)) tokens.append(el("span", "seed", group + " · from settings"));
+    if (level === "View" && page.levels.includes("Edit") && counts(page, "Edit")) {
+      block.append(el("small", "inherit", "Includes grants from Edit"));
+    }
+    return block;
+  }
+
+  function check() {
+    const cn = field("check").value.trim(), request = ++sequence;
+    clearTimeout(checkTimer);
+    field("results").replaceChildren();
+    field("checking").textContent = cn ? "Checking saved settings…" : "Enter a card name to check access.";
+    if (!cn) return;
+    checkTimer = setTimeout(async () => {
+      try {
+        const response = await fetch(BASE + "api/admin/page-access?q=" + encodeURIComponent(cn), {cache: "no-store"});
+        if (!response.ok) throw new Error();
+        const grants = await response.json();
+        if (sequence !== request) return;
+        field("checking").textContent = "Current saved access";
+        for (const page of config.pages) {
+          const result = el("div", "result");
+          result.append(el("strong", "", page.label));
+          for (const level of page.levels) {
+            const reason = grants[page.id][level], verdict = el("div", "verdict");
+            verdict.append(el("b", reason ? "yes" : "", level + (reason ? " · Yes" : " · No")),
+              el("span", "", reason || "not granted"));
+            result.append(verdict);
+          }
+          field("results").append(result);
+        }
+      } catch {
+        if (sequence === request) field("checking").textContent = "Could not check access. Try again.";
+      }
+    }, 200);
+  }
+
+  function changed() {
+    return config.pages.filter(page => JSON.stringify(rows[page.id]) !== JSON.stringify(saved[page.id]));
+  }
+
+  function render() {
+    const groups = new Set(config.groups), people = new Set(config.people);
+    const list = field("rows");
+    list.replaceChildren();
+    let category, on = 0;
+    for (const page of config.pages) {
+      if (page.category !== category) {
+        category = page.category;
+        const heading = el("h3", "category", category);
+        heading.append(el("span", "", config.pages.filter(p => p.category === category).length + " pages"));
+        list.append(heading);
+      }
+      const article = el("article", "page");
+      article.dataset.pageId = page.id;
+      article.append(el("h3", "", page.label));
+      for (const level of page.levels) {
+        article.append(levelRow(page, level));
+        for (const name of [...rows[page.id][level].group, ...seeds(page, level)]) groups.add(name);
+        for (const name of rows[page.id][level].person) people.add(name);
+      }
+      list.append(article);
+      if (counts(page, "View")) on++;
+    }
+    for (const [id, values] of [["groups", groups], ["people", people]]) {
+      field(id).replaceChildren(...Array.from(values).sort().map(value => new Option(value, value)));
+    }
+    const dirty = changed().length > 0;
+    field("counts").textContent = on + " on · " + (config.pages.length - on) + " off";
+    field("save").disabled = !dirty;
+    field("cancel").hidden = !dirty;
+    field("status").textContent = dirty ? "Unsaved changes" : config.audit ? "Saved" : "Using defaults";
+    field("audit").textContent = config.audit || "No saved changes";
+  }
+
+  const entry = field("entry");
+  entry.oninput = () => entry.setCustomValidity("");
+  field("pickform").onsubmit = event => {
+    event.preventDefault();
+    const name = entry.value.trim();
+    if (!name || target.some(value => value.toUpperCase() === name.toUpperCase())) {
+      entry.setCustomValidity(name ? "Already granted at this level." : "Enter a name.");
+      entry.reportValidity();
+      return;
+    }
+    target.push(entry.dataset.kind === "person" ? name.toUpperCase() : name);
+    field("picker").close();
+    render();
+  };
+  field("cancel").onclick = () => { rows = structuredClone(saved); render(); };
+  field("save").onclick = () => {
+    field("changes").textContent = "Apply the access changes for " + changed().map(page => page.label).join(", ") + "?";
+    field("confirm").showModal();
+  };
+  field("commit").onclick = () => {
+    const grants = {};
+    for (const page of config.pages) {
+      const levels = Object.entries(rows[page.id]).filter(([, row]) => row.group.length || row.person.length);
+      if (levels.length) grants[page.id] = Object.fromEntries(levels);
+    }
+    const form = field("submit");
+    form.elements.pages.value = JSON.stringify(grants);
+    form.requestSubmit();
+  };
+  for (const button of root.querySelectorAll(".dismiss")) button.onclick = () => button.closest("dialog").close();
+  field("check").oninput = check;
+  render();
+  check();
+}

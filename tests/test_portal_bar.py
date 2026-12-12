@@ -125,6 +125,7 @@ def page(tmp, look, theme, bar):
     cfg = types.SimpleNamespace(banner={"on": banner, "text": BANNER}, path="", wall=tabs, wall_title="Ops center", site_map=tabs,
                                 netmap=tabs, netmap_why="", ad=tabs, netapp=tabs, netapp_tab=tabs, operations=tabs, logo=logo, logo_v=1,
                                 title=title, look=look, motion="auto", netmap_seconds=60, netmap_opts={},
+                                page_allowed=lambda *_: tabs,
                                 report_db=None, season="none", season_style="16bit", season_parts={}, tz=None)   # 1.111.0 history, 1.115.0 season: off
     html = sp.netmap_page(cfg, user, os.path.join(tmp, "no-map"), {})        # the live Network map page itself (no map: its stand-in)
     assert html.count(sp.NETMAP_TOASTS) == 1 and html.index('<div class="appbar">') < html.index(sp.NETMAP_TOASTS) < html.index("<main>")

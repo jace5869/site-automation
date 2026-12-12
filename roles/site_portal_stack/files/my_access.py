@@ -27,7 +27,7 @@ ROLE_ORDER = ("viewer", "runner", "approver", "admin")
 ROLE_META = {
     "viewer": {
         "title": "Viewer",
-        "short": "Read portal, reports, maps & wall",
+        "short": "Read portal and reports",
         "named": "portal_viewers",
         "groups": "portal_view_groups",
     },
@@ -712,9 +712,7 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
 
     # Capability matrix across the 4 roles
     capabilities = [
-        {"cap": "Open portal, reports, AD, NetApp & ops wall", "viewer": "yes", "runner": "yes", "approver": "yes", "admin": "no",
-         "mine": "yes" if full_viewer else "no"},
-        {"cap": "Open Site map & Network map", "viewer": "yes", "runner": "yes", "approver": "yes", "admin": "no",
+        {"cap": "Open portal and reports", "viewer": "yes", "runner": "yes", "approver": "yes", "admin": "no",
          "mine": "yes" if full_viewer else "no"},
         {"cap": "Inspect own access (My access, read-only)", "viewer": "yes", "runner": "yes", "approver": "yes", "admin": "yes",
          "mine": "yes"},

@@ -392,14 +392,14 @@ def dur_text(seconds):
 STATIC = ("snapmirror.js", "snapmirror.css")
 
 
-def page_body(base, statics, test=False):
+def page_body(base, statics, test=False, show_ops=True):
     """the page's body (the shell is site_portal.shell): the script draws it from /api/ops/snapmirror"""
     v = lambda n: statics.get(n, "")   # noqa: E731
-    return ('<div id="snapmirror" class="sm-root" data-src="%sapi/ops/snapmirror" data-base="%s" data-ops="%sops" data-refresh="%d"%s>'
+    return ('<div id="snapmirror" class="sm-root" data-src="%sapi/ops/snapmirror" data-base="%s" data-ops="%s" data-refresh="%d"%s>'
             '<p class="note" id="sm-wait">Reading SnapMirror relationships from the live ONTAP reads\u2026</p></div>'
             '<noscript><p class="note warn">The SnapMirror page draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/ops-kit.js?v=%s" defer></script><script src="%sstatic/snapmirror.js?v=%s" defer></script>'
-            % (base, base, base, REFRESH_S, ' data-test="1"' if test else "", base, v("ops-kit.js"), base, v("snapmirror.js")))
+            % (base, base, base + "ops" if show_ops else "", REFRESH_S, ' data-test="1"' if test else "", base, v("ops-kit.js"), base, v("snapmirror.js")))
 
 
 def page_head(base, statics):

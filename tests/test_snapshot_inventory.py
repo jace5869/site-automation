@@ -11,6 +11,8 @@ from unittest.mock import Mock, patch
 
 import yaml
 from test_snapmirror_page import make_portal, request, VIEWER_CN, sp, FILES
+from page_access_fixture import grant_pages
+import test_portal_admin as fixture
 import snapshot_inventory as inv
 
 
@@ -19,6 +21,7 @@ class Snapshots(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.cfg, self.portal, self.handler = make_portal(tmp.name)
+        grant_pages(self.cfg, ["snapshots"], [VIEWER_CN])
         self.portal.refresh = Mock()
         self.portal.refresh_soon = Mock()
         self.portal.aap.call = Mock()
@@ -75,6 +78,20 @@ class Snapshots(unittest.TestCase):
             self.assertIn("SA-SNAP-02", result["error"])
         self.portal.refresh.assert_not_called()
         self.portal.aap.call.assert_not_called()
+
+    def test_snapshot_action_requires_page_view(self):
+        grant_pages(self.cfg, ["snapshots"], [])
+        raw = yaml.safe_load((Path(FILES) / "actions.yml").read_text())["actions"]
+        self.portal.actions, problems = sp.rules.check_actions({key: raw[key] for key in inv.ACTIONS})
+        self.assertFalse(problems)
+        self.portal._launch = Mock(return_value=(201, {"job_id": 43}))
+        for name in inv.ACTIONS:
+            with self.subTest(name=name):
+                code, body, _ = fixture.Admin.http(self, "/api/actions/" + name, cn=VIEWER_CN,
+                                           body={"vars": {"netapp_snapshot_picks": [self.picks["edge"]]}})
+                self.assertEqual(code, 403)
+                self.assertIn("NetApp snapshots", json.loads(body)["error"])
+        self.portal.refresh.assert_not_called()
 
     def test_run_permission_and_survey_encoding(self):
         picks = {"netapp_snapshot_picks": [self.picks["edge"]]}

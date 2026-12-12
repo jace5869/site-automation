@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Exercise page permissions through the portal's actual GET, POST and Admin handlers."""
+import io
+import json
+from pathlib import Path
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+import test_portal_admin as fixture
+from test_ad_groups import opener
+
+sp = fixture.sp
+access = fixture.access
+ADMIN = fixture.ADMIN
+PERSON = "PAGE.READER"
+STATIC = Path(sp.__file__).parent / "static"
+
+
+class PageAccess(unittest.TestCase):
+    http = fixture.Admin.http
+
+    def setUp(self):
+        fixture.Admin.setUp(self)
+        self.portal.refresh_soon = lambda: None
+        cfg = self.cfg
+        cfg.admin_groups = []
+        cfg.ad_groups.want["admins"] = []
+        cfg.wall = cfg.wall_health = cfg.site_map = cfg.ad = cfg.netmap = cfg.zero_trust = cfg.demands = True
+        cfg.netmap_why = ""
+        cfg.approvers.extend([ADMIN, PERSON])
+        self.static = self.root / "static"
+        self.static.mkdir()
+        for name in STATIC.iterdir():
+            if name.is_file():
+                (self.static / name.name).symlink_to(name)
+        (self.static / "world-land.js").write_text("// Geographic outline")
+        feed = Mock()
+        feed.initial_matrix.return_value = ""
+        feed.answer.return_value = feed.answer_health.return_value = feed.answer_sitemap.return_value = (200, b"{}", "")
+        wall = Mock(collector=None, fleet=Mock(cached={"hosts": []}), cached=None, health=feed, lock=threading.Lock())
+        wall.answer.return_value = feed.answer.return_value
+        wall.summary.return_value = {"areas": []}
+        nal = Mock(model=None, lock=threading.Condition(), reading=False, stale="", read_at=0)
+        nal.expand.return_value = {}
+        nal.answer.return_value = feed.answer.return_value
+        nal.db.snapmirror_days.return_value = nal.db.snapmirror_runs.return_value = []
+        nal.db.snapmirror_run.return_value = {"read_at": "2026-01-02T00:00:00Z", "part": {"reads": []}, "opts": {}, "run_id": 1}
+        zta, demands = Mock(), Mock(schema_error="")
+        zta.snapshot.return_value = zta.get_item_detail.return_value = zta.list_audit.return_value = {}
+        zta.export_data.return_value = (200, b"csv", "text/csv", "test.csv")
+        demands.list_demands.return_value = demands.get_demand.return_value = {}
+        demands.get_tap_revision_bytes.return_value = ("tap.docx", b"file")
+        demands.get_attachment_bytes.return_value = ("example.txt", "text/plain", b"file")
+        self.zta, self.demands = zta, demands
+        self.portal.aap.inventory_items = Mock(return_value={"items": []})
+        self.portal.snapshot_inventory = lambda: {"rows": []}
+        with patch.object(sp, "AdLive", return_value=feed), patch.object(sp, "NetLive", return_value=feed), \
+                patch.object(sp, "NetmapHistoryLive", return_value=feed):
+            self.handler = sp.make_handler(cfg, self.portal, self.static, wall=wall, nal=nal, zta_store=zta, demands_db=demands)
+
+    def save_pages(self, pages, **kwargs):
+        form = {"op": "page-access", "pages": json.dumps(pages), "revision": self.cfg.access.revision(*self.cfg.access.read())}
+        return self.http("/admin", form=form, **kwargs)
+
+    def test_seed_requires_portal_entry(self):
+        self.cfg.readers.append("OTHER")
+        self.cfg.page_seeds = {key: {"Edit": [fixture.GROUP]} for key in ("zta", "demands")}
+        for key in self.cfg.page_seeds:
+            self.cfg.ad_groups.want[access.page_role(key, "Edit")] = [fixture.GROUP]
+        self.cfg.ad_groups.refresh()
+        for key in self.cfg.page_seeds:
+            with self.subTest(key=key):
+                self.assertTrue(self.cfg.ad_groups.has(access.page_role(key, "Edit"), fixture.RUN))
+                self.assertFalse(self.portal.may_use(fixture.RUN))
+                self.assertEqual(self.http("/api/" + key, cn=fixture.RUN)[0], 403)
+        # Template-only entry historically limited this card to its own templates.
+        with patch.object(self.cfg, "reader_match", return_value="template run_groups"):
+            self.assertTrue(self.portal.may_use(fixture.RUN))
+            for key in self.cfg.page_seeds:
+                self.assertEqual(self.http("/api/" + key, cn=fixture.RUN)[0], 403)
+        self.cfg.readers.append(fixture.RUN)
+        for key in self.cfg.page_seeds:
+            self.assertEqual(self.http("/api/" + key, cn=fixture.RUN)[0], 200)
+
+    def test_report_run_files(self):
+        self.cfg.reports = str(self.root)
+        (self.root / "index.json").write_text(json.dumps({"reports": [
+            {"live": "ad", "page": "custom/run.html", "latest": "custom/latest.html"}]}))
+        for folder, key in (("custom", "ad"), ("network-map", "netmap"), ("netapp-refresh-volume-list", "ops")):
+            directory = self.root / folder
+            directory.mkdir()
+            (directory / "run-files").mkdir()
+            for filename in ("run.html", "run.json", "run.xlsx", "run-files/result.xlsx"):
+                (directory / filename).write_text("report")
+                url = "/reports/" + folder + "/" + filename
+                with self.subTest(url=url):
+                    self.save_pages({})
+                    self.assertEqual(self.http(url, cn=PERSON)[0], 403)
+                    self.save_pages({key: {"View": {"group": [], "person": [PERSON]}}})
+                    self.assertEqual(self.http(url, cn=PERSON)[0], 200)
+
+    def test_retained_custom_report_after_it_leaves_index(self):
+        self.cfg.reports = str(self.root)
+        (self.root / "archive.html").write_text("<html><head><title>Network map: 2 down</title></head></html>")
+        (self.root / "archive-files").mkdir()
+        (self.root / "archive-files/map.xlsx").write_bytes(b"report")
+        self.assertEqual(self.http("/reports/archive-files/map.xlsx", cn=PERSON)[0], 403)
+        self.save_pages({"netmap": {"View": {"group": [], "person": [PERSON]}}})
+        self.assertEqual(self.http("/reports/archive-files/map.xlsx", cn=PERSON)[0], 200)
+
+    def test_volume_choices_require_view(self):
+        field = self.portal.actions["example"]["vars"]["choice"]
+        value = "example volume [vol|cluster|svm|volume|lun|1]"
+        field.update(values=[value], default=value)
+        for embed in (True, False):
+            with self.subTest(embed=embed):
+                self.save_pages({})
+                form = sp.action_page(self.cfg, self.portal, PERSON, "example", {}, embed)
+                self.assertIn('id="f-choice"', form)
+                self.assertNotIn(value, form)
+                self.save_pages({"ops": {"View": {"group": [], "person": [PERSON]}}})
+                self.assertIn(value, sp.action_page(self.cfg, self.portal, PERSON, "example", {}, embed))
+
+    def test_wall_view_preserves_template_inventory_scope(self):
+        self.cfg.readers = ["READ"]
+        fixture.Admin.save(self, "jt_1", add_run_groups=fixture.GROUP)
+        self.assertEqual(self.save_pages({"wall": {"View": {"person": [fixture.RUN], "group": []}}})[0], 303)
+        self.assertFalse(self.cfg.viewer_133(fixture.RUN))
+        self.assertEqual(self.http("/wall", fixture.RUN)[0], 200)
+        self.portal.actions["example"]["limit_inv"] = 42
+        self.assertEqual(self.http("/api/inventory", fixture.RUN)[0], 403)
+        self.assertEqual(self.http("/api/hosts?q=web", fixture.RUN)[0], 403)
+        self.assertEqual(self.http("/api/inventory?inv=99", fixture.RUN)[0], 404)
+        self.portal.aap.inventory_items.assert_not_called()
+        self.assertEqual(self.http("/api/inventory?inv=42", fixture.RUN)[0], 200)
+        self.assertEqual(self.portal.aap.inventory_items.call_args.kwargs["iid"], 42)
+
+    def test_job_form_picker_open_without_wall_and_wall_detail_hidden(self):
+        """gate: /api/inventory is the job form's host picker - open to anyone who may use the portal; the wall's
+        network class and evidence only with Ops wall View"""
+        self.portal.aap.host_search = Mock(return_value=["web01"])
+        code, body, _ = self.http("/api/hosts?q=web", PERSON)
+        self.assertEqual((code, json.loads(body)["hosts"]), (200, ["web01"]))
+        self.portal.aap.inventory_items = Mock(side_effect=lambda *a, **k: {"items": [{"kind": "host", "name": "sw01"}]})
+        node = {"nodes": [{"name": "sw01", "is_network": True, "network_class": "Switch", "network_summary": "LLDP evidence"}]}
+        with patch.object(sp.wall_model, "classify_fleet_nodes", return_value=node):
+            for granted in (False, True):
+                if granted:
+                    self.assertEqual(self.save_pages({"wall": {"View": {"person": [PERSON], "group": []}}})[0], 303)
+                code, body, _ = self.http("/api/inventory?q=sw", PERSON)
+                item = json.loads(body)["items"][0]
+                with self.subTest(granted=granted):
+                    self.assertEqual(code, 200)
+                    self.assertTrue(item["network_equipment"])
+                    self.assertEqual("network_summary" in item, granted)
+                    self.assertEqual("network_class" in item, granted)
+
+    def test_wall_stays_available_when_operations_disabled(self):
+        self.cfg.operations = False
+        self.assertTrue(self.cfg.page_allowed(ADMIN, "ops"))
+        code, body, _ = self.http("/wall", ADMIN)
+        self.assertEqual(code, 200)
+        self.assertIn("api/wall/summary", body)
+
+    def test_outside_dn_rejected_on_save_and_import(self):
+        self.cfg.ldap_opts["group_base"] = ["OU=Portal,DC=example,DC=mil"]
+        pages = {"ad": {"View": {"group": ["CN=Example,OU=Other,DC=example,DC=mil"], "person": []}}}
+        with self.subTest(op="save"):
+            self.assertEqual(self.save_pages(pages)[0], 400)
+        rev = self.cfg.access.revision(*self.cfg.access.read())
+        self.assertEqual(self.http("/admin", form={"op": "preview", "revision": rev,
+                         "document": json.dumps(dict(access.empty(), portal_page_access=pages))})[0], 400)
+
+        pages["ad"]["View"]["group"] = ["UID=Example,OU=Other,DC=example,DC=mil"]
+        self.assertEqual(self.save_pages(pages)[0], 400)
+        pages["ad"]["View"]["group"] = ["CN=Example,OU=Child,ou=portal,DC=example,DC=mil"]
+        self.assertEqual(self.save_pages(pages)[0], 303)
+
+    def test_runtime_dn_scope_includes_legacy_settings(self):
+        reader = self.cfg.ad_groups.reader
+        reader.o["group_base"] = ["OU=Portal,DC=example,DC=mil"]
+        dn = "CN=AAP-Operators,DC=example,DC=mil"
+        with patch.object(reader, "group_lookup", return_value=(dn, "", "")) as lookup:
+            result = reader.read({"demands_write": [dn], "page_ad_read": [dn]})
+            lookup.assert_not_called()
+        for role in ("demands_write", "page_ad_read"):
+            self.assertFalse(result["groups"][role][0]["found"])
+
+    def test_legacy_role_error_keeps_page_grants(self):
+        self.save_pages({"ops": {"View": {"person": [], "group": [fixture.GROUP]}}})
+        class Partial(fixture.Directory):
+            def search(self, base, flt, scope, attributes=None, **kw):
+                if "Unreadable" in flt:
+                    raise RuntimeError("Directory unavailable")
+                return super().search(base, flt, scope, attributes, **kw)
+        groups = self.cfg.ad_groups
+        groups.want["templates"] = ["Unreadable"]
+        groups.reader.opener = opener(Partial())
+        groups.refresh()
+        self.assertTrue(self.cfg.page_allowed(fixture.RUN, "ops"))
+        self.assertFalse(groups.has("templates", fixture.RUN))
+
+    def test_page_group_diagnostics_private(self):
+        self.cfg.ad_groups.want["demands_read"] = ["Private page group"]
+        self.cfg.ad_groups.refresh()
+        self.cfg.my_access = True
+        response = self.http("/api/access", cn=PERSON)[1]
+        self.assertNotIn("Private page group", response)
+        rows = json.loads(response)["ad"]["groups"]
+        self.assertFalse(any(row["role"] == "demands_read" for row in rows))
+        self.assertIn("Private page group", self.http("/api/access")[1])
+        self.cfg.readers.append("OTHER")
+        self.assertNotIn("Private page group", self.http("/api/me", cn="OUTSIDER")[1])
+
+    def test_registered_routes(self):
+        """Aliases retain redirects and feedback moderation retains its additional admin rule."""
+        expansions = {
+            "/api/zta/*": ["items/1", "audit", "export?format=csv"],
+            "/api/ops/snapmirror/*": ["days", "runs?day=2026-01-02", "run?at=1"],
+            "/api/demands/*": ["DMNDN0000001", "DMNDN0000001/revisions/1/download", "DMNDN0000001/attachments/1/download"],
+        }
+        redirects = {"/operations", "/ancc", "/ancc-ops", "/vi-netapp", "/esxi", "/netapp"}
+        moderation = {"/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"}
+        posts = {"/api/wall/feedback": {"area": sp.FEEDBACK_AREAS[0][0], "text": "Test feedback"}, "/api/ops/action": {}}
+        self.cfg.ops_actions = True
+        self.portal.launch_ops_action = Mock(return_value=(200, {}))
+        for key, page in access.PAGES.items():
+            person = PERSON
+            self.assertEqual(self.save_pages({key: {"View": {"person": [person], "group": []}}})[0], 303)
+            for route in page["routes"]:
+                paths = [route[:-1] + x for x in expansions[route]] if route.endswith("*") else [route]
+                for path in paths:
+                    with self.subTest(path=path, grant=key):
+                        kwargs = {"body": posts[path]} if path in posts else {}
+                        code, text, _ = self.http(path, cn="OUTSIDER", **kwargs)
+                        self.assertEqual(code, 403)
+                        self.assertIn(self.cfg.access_contact, text)
+                        if path in posts:
+                            # The action and feedback handlers separately check their request and role.
+                            for cn in (person, ADMIN):
+                                self.assertEqual(self.http(path, cn=cn, **kwargs)[0], 201 if path.endswith("feedback") else 200)
+                        else:
+                            success = 302 if path in redirects else 200
+                            for cn in (person, ADMIN):
+                                expected = 403 if cn == person and path in moderation else (302 if cn == ADMIN and path == "/wall" else success)
+                                status, body, _ = self.http(path, cn=cn)
+                                self.assertEqual(status, expected, body[:200])
+
+    def test_nav_edit_and_check(self):
+        pages = {"zta": {"Edit": {"group": [], "person": [PERSON]}}, "containers": {"View": {"group": [], "person": [PERSON]}}}
+        self.assertEqual(self.save_pages(pages, cn=PERSON)[0], 403)
+        self.assertEqual(self.save_pages(pages, csrf=False)[0], 403)
+        self.assertEqual(self.save_pages(pages)[0], 303)
+        for cn, visible in ((PERSON, True), ("OUTSIDER", False)):
+            html = sp.shell(self.cfg, "Example", "", cn)
+            self.assertEqual('data-nav-dd="ops"' in html, visible)
+            self.assertEqual('href="/portal/containers"' in html, visible)
+            self.assertEqual('href="/portal/zta"' in html, visible)
+            self.assertNotIn('href="/portal/demands"', html)
+            self.assertNotIn('data-ops-view="snapmirror"', html)
+        self.assertEqual(self.http("/api/admin/page-access?q=" + PERSON, cn=PERSON)[0], 403)
+        result = json.loads(self.http("/api/admin/page-access?q=" + PERSON)[1])
+        self.assertEqual(result["zta"], {"View": "card name via Edit", "Edit": "card name"})
+        self.assertFalse(result["demands"]["View"])
+        self.assertIn("Page permissions", self.http("/admin?tab=page-access")[1])
+
+    def test_head_rechecks_grant_before_conditional_response(self):
+        path = "/static/wall-land.js"
+        self.assertEqual(self.save_pages({"sitemap": {"View": {"group": [], "person": [PERSON]}}})[0], 303)
+        code, _, headers = self.http(path, cn=PERSON)
+        self.assertEqual(code, 200)
+        tag = next(line[6:] for line in headers.splitlines() if line.startswith("ETag: "))
+        old_revision = self.cfg.access.revision(*self.cfg.access.read())
+        self.assertEqual(self.save_pages({})[0], 303)
+        status, _, _ = self.http("/admin", form={"op": "page-access", "pages": "{}", "revision": old_revision})
+        self.assertEqual(status, 400)
+        request = object.__new__(self.handler)
+        request.headers = {sp.VERIFY_HEADER: "SUCCESS", sp.DN_HEADER: "CN=" + PERSON, "If-None-Match": tag}
+        request.command, request.path = "HEAD", path
+        request.requestline, request.request_version = "HEAD " + path, "HTTP/1.1"
+        request.client_address, request.wfile = ("192.0.2.1", 1), io.BytesIO()
+        request.do_HEAD()
+        headers, body = request.wfile.getvalue().split(b"\r\n\r\n")
+        self.assertIn(b"403", headers.splitlines()[0])
+        self.assertEqual(body, b"")
+
+    def test_config_seeds_and_preview(self):
+        cfg = sp.Config({"PORTAL_ZTA_READ_GROUPS": '["Zero Trust readers"]', "PORTAL_ZTA_WRITE_GROUPS": ["Zero Trust editors"],
+                         "PORTAL_DEMANDS_READ_GROUPS": ["Demand readers"], "PORTAL_DEMANDS_WRITE_GROUPS": ["Demand editors"]})
+        self.assertEqual(cfg.page_seeds, {"zta": {"View": ["Zero Trust readers"], "Edit": ["Zero Trust editors"]},
+                                         "demands": {"View": ["Demand readers"], "Edit": ["Demand editors"]}})
+        html = self.http("/admin?preview=denied")[1]
+        self.assertIn(access.denied_message(self.cfg, "demands"), html)
+        self.assertNotIn('data-nav-dd="ops"', html)
+        self.assertNotIn('href="/portal/admin"', html)
+
+    def test_write_routes(self):
+        dm = "/api/demands/DMNDN0000001"
+        for key, requests in (
+                ("zta", [("/api/zta/import/preview", "preview_import"), ("/api/zta/import/apply", "apply_import")]
+                 + [("/api/zta/items/1" + suffix, method) for suffix, method in
+                         (("", "update_item"), ("/notes", "add_note"), ("/validate", "validate_item"), ("/revoke", "revoke_validation"))]),
+                ("demands", [(dm + suffix, method) for suffix, method in
+                             (("", "update_demand"), ("/stage", "move_stage"), ("/messages", "add_message"), ("/decisions", "add_decision"),
+                              ("/messages/1/edit", "edit_message"), ("/attachments/1/use-as-tap", "promote_attachment_to_tap"))]
+                 + [("/api/demands", "create_demand"), (dm + "/tap", "upload_tap"), ("/api/demands/tap", "upload_tap"),
+                    (dm.upper() + "/STAGE", "move_stage"),
+                    (dm + "/attachments", "add_attachment")])):
+            model = self.demands if key == "demands" else self.zta
+            rows = {key: {"View": {"group": [], "person": [PERSON]}, "Edit": {"group": [], "person": ["EDITOR"]}}}
+            self.assertEqual(self.save_pages(rows)[0], 303)
+            self.cfg.approvers.append("EDITOR")
+            for path, method in requests:
+                getattr(model, method).return_value = (200, {})
+                for cn, expected in (("OUTSIDER", 403), (PERSON, 403), ("EDITOR", 200), (ADMIN, 200)):
+                    with self.subTest(cn=cn, path=path):
+                        self.assertEqual(self.http(path, cn=cn, body={"data_b64": "YQ==", "content_b64": "YQ=="})[0], expected)
+        self.demands.mark_read.return_value = (200, {})
+        self.assertEqual(self.http(dm + "/read", cn=PERSON, body={})[0], 200)
+
+    def test_settings_isolation_and_backup(self):
+        people = {"person": [PERSON], "group": []}
+        group = {"person": [], "group": [fixture.GROUP]}
+        pages = {"ops": {"View": group}, "ad": {"View": {"group": ["Unreadable"], "person": []}}, "zta": {"Edit": people}}
+        self.cfg.page_seeds = {"demands": {"Edit": [fixture.GROUP]}, "zta": {"View": [fixture.GROUP]}}
+        self.assertEqual(self.save_pages(pages)[0], 303)
+        class Partial(fixture.Directory):
+            def search(self, base, flt, scope, attributes=None, **kw):
+                if "Unreadable" in flt:
+                    raise RuntimeError("Directory unavailable")
+                return super().search(base, flt, scope, attributes, **kw)
+        self.cfg.ad_groups.reader.opener = opener(Partial())
+        result = self.cfg.ad_groups.refresh()
+        self.assertIn("page_ad_read", result["role_errors"])
+        for key in ("ops", "zta", "demands"):
+            self.assertTrue(self.cfg.page_allowed(fixture.RUN, key), key)
+        self.assertFalse(self.cfg.page_allowed(fixture.RUN, "ad"))
+        self.assertTrue(self.cfg.page_allowed(fixture.RUN, "demands", "Edit"))
+        code, backup, _ = self.http("/admin", form={"op": "export"})
+        self.assertEqual(code, 200)
+        self.assertEqual(access.portable_import(backup)["portal_page_access"], pages)
+        self.assertEqual(self.save_pages({})[0], 303)
+        rev = self.cfg.access.revision(*self.cfg.access.read())
+        code, preview, _ = self.http("/admin", form={"op": "preview", "revision": rev, "document": backup})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.http("/admin", form=dict(fixture.inputs(preview), op="apply"))[0], 303)
+        doc, error = self.cfg.access.read()
+        self.assertFalse(error)
+        self.assertEqual(doc["portal_page_access"], pages)
+        self.assertEqual(doc["page_audit"]["user"], ADMIN)
+        self.assertIn("Edit person + " + PERSON, self.http("/admin?tab=activity")[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

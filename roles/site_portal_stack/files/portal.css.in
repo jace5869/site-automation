@@ -778,3 +778,85 @@ body.kiosk .srv-sel-cue{display:none}
 .sa-teams-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .sa-teams-img{display:block;width:100%;height:auto;border:1px solid var(--edge);border-radius:8px;background:var(--code,#0e1420)}
 .sa-teams-hint{margin:8px 0 0;font-size:12px;color:var(--muted);line-height:1.4}
+
+/* Admin page permissions */
+#page-access .hero {padding:25px 0 22px}
+#page-access .hero h1 {font-size:36px;margin:4px 0}
+#page-access .lede {max-width:none}
+#page-access .layout {display:grid;grid-template-columns:minmax(0,2.1fr) minmax(280px,.9fr);gap:18px;align-items:start}
+#page-access h2 {font-size:19px;margin:0;font-weight:750;line-height:1.35}
+#page-access .panelhead, #page-access footer, #page-access .level, #page-access .actions {display:flex;align-items:center;justify-content:space-between;gap:12px}
+#page-access .panelhead, #page-access footer, #page-access .side {padding:18px 20px}
+#page-access .countlabel, #page-access small {font-size:12px;color:var(--muted)}
+#page-access small {display:block}
+#page-access .category {margin:0;padding:9px 20px;background:var(--card-strong);border-block:1px solid var(--edge);display:flex;align-items:center;justify-content:space-between;font:600 11px/1.5 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--label)}
+#page-access .category span {font-weight:400;letter-spacing:0;text-transform:none}
+#page-access .page {padding:12px 20px}
+#page-access .page+.page {border-top:1px solid var(--line)}
+#page-access .page h3 {margin:0;font-size:15px}
+#page-access .level {margin-top:5px;flex-wrap:wrap;gap:6px 12px}
+#page-access .badgelevel {font:600 11px var(--mono);color:var(--label);margin-right:9px}
+#page-access .stateword {font-weight:650;font-size:12px;color:var(--muted)}
+#page-access .stateword::before {content:'○';padding-right:5px}
+#page-access .stateword.on {color:var(--ok)}
+#page-access .stateword.on::before {content:'●'}
+#page-access .controls, #page-access .tokens {display:flex;gap:6px;flex-wrap:wrap}
+#page-access .controls button {font-size:12px;padding:4px 9px}
+#page-access .tokens:not(:empty) {margin:7px 0 2px}
+#page-access .tokens button {margin:0;white-space:normal;overflow-wrap:anywhere;max-width:100%;font-size:12px;border-radius:20px;padding:3px 9px;background:var(--accent-soft);color:var(--accent)}
+#page-access .tokens .person {background:var(--info-bg);color:var(--info)}
+#page-access .levelblock+.levelblock {border-top:1px dashed var(--edge);margin-top:9px;padding-top:5px}
+#page-access .inherit {font-size:12px;color:var(--muted)}
+#page-access aside {display:grid;gap:16px}
+#page-access .side h2 {margin-bottom:13px}
+#page-access .side input, #page-access dialog input {width:100%;margin:5px 0}
+#page-access .side p {color:var(--muted);font-size:13px}
+#page-access .side a {font-size:13px;font-weight:650}
+#page-access .result {border-top:1px solid var(--line);padding:7px 0}
+#page-access .result strong {font-size:13px}
+#page-access .verdict {display:flex;align-items:baseline;gap:7px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+#page-access .verdict b {color:var(--label)}
+#page-access .verdict .yes {color:var(--ok)}
+#page-access #pa-checking {margin:2px 0 12px}
+#page-access .inset {background:var(--bg2);border-left:3px solid var(--warning);padding:12px;margin:12px 0}
+#page-access .inset .eyebrow {letter-spacing:.04em}
+#page-access .inset p {margin:6px 0 0;color:var(--ink)}
+#page-access footer {border-top:1px solid var(--edge);flex-wrap:wrap}
+#page-access footer b {font-size:13px}
+#page-access button:disabled {opacity:.55;cursor:default}
+#page-access dialog {border:1px solid var(--edge);border-radius:6px;background:var(--card-solid);color:var(--ink);padding:24px;width:min(410px,94vw)}
+#page-access dialog::backdrop {background:#12192775}
+#page-access dialog .eyebrow {margin-top:0}
+#page-access dialog h2 {margin:0 0 14px}
+#page-access .actions {justify-content:flex-end;margin-top:18px}
+#page-access .message {overflow-wrap:anywhere}
+@media(max-width:950px) {#page-access .layout{grid-template-columns:minmax(0,1.65fr) minmax(238px,1fr);gap:12px}
+#page-access .panelhead, #page-access .side, #page-access .page, #page-access footer {padding:13px 15px}
+#page-access .category {padding-inline:15px}
+#page-access .level {row-gap:7px}
+#page-access .panelhead {flex-wrap:wrap}
+}
+@media(max-width:680px) {#page-access .layout{grid-template-columns:1fr}
+#page-access .hero h1 {font-size:30px}
+}
+
+
+#page-access .seed {font-size:12px; overflow-wrap:anywhere; color:var(--muted)}
+#page-access :is(article,aside,section,input) {min-width:0; max-width:100%}
+#page-access .atabs {margin:0; flex-wrap:wrap; align-items:center; gap:4px; padding-bottom:12px}
+#page-access .atabs b {padding-right:14px; border-right:1px solid var(--edge)}
+#page-access .atabs a {font-size:13px; padding:5px 8px; border:0}
+#page-access .atabs a[aria-current] {background:var(--accent-soft);color:var(--accent);border-radius:4px}
+#page-access .atabs :is(svg,.count) {display:none}
+body:has(#page-access) .appbar {position:static}
+body:has(#page-access) .appbar-in {gap:8px 15px}
+body:has(#page-access) .lookpick {display:none}
+body:has(#page-access) .nav {align-items:center}
+body:has(#page-access) .nav > a, body:has(#page-access) .nav-dd > a {padding:5px 8px}
+@media(max-width:950px) {
+  body:has(#page-access) .appbar-in {flex-wrap:wrap; padding-block:8px}
+  body:has(#page-access) .nav {order:3; flex:1 1 100%; flex-wrap:wrap; min-width:0; padding:0; gap:2px}
+}
+.pa-denied {margin:36px auto; max-width:920px}
+.pa-denial h1 {margin-top:13px}
+.pa-denial {max-width:740px; margin:20px 0; padding:28px; overflow-wrap:anywhere}

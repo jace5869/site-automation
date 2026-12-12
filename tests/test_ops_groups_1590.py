@@ -16,6 +16,7 @@ sys.path[:0] = [str(ROOT / "plugins" / "module_utils"), str(ROOT / "plugins" / "
                 str(ROOT / "roles" / "site_portal_stack" / "files"), str(HERE)]
 
 import ops_groups  # noqa: E402
+from page_access_fixture import grant_pages  # noqa: E402
 import test_portal_template_grants_1590 as T  # noqa: E402
 
 STATIC = ROOT / "roles" / "site_portal_stack" / "files" / "static"
@@ -56,7 +57,9 @@ class StoreTests(unittest.TestCase):
         doc = json.loads(body)
         self.assertTrue(doc["shared"])
         self.assertTrue(doc["can_edit"])
-        # a viewer reads them (the wall TV) but never changes them
+        # a viewer needs an ops page grant first, then reads them (the wall TV) but never changes them
+        self.assertEqual(self.http("/api/ops/groups", T.BOB)[0], 403)
+        grant_pages(self.cfg, ["ops"], [T.BOB])
         code, body, _ = self.http("/api/ops/groups", T.BOB)
         self.assertEqual(code, 200)
         self.assertFalse(json.loads(body)["can_edit"])
@@ -77,6 +80,7 @@ class StoreTests(unittest.TestCase):
         self.assertIn("New group SQL cluster", page)
 
     def test_damaged_file_reads_as_no_page_groups(self):
+        grant_pages(self.cfg, ["ops"], [T.BOB])
         (self.root / "ops-groups.json").write_text("{nope")
         code, body, _ = self.http("/api/ops/groups", T.BOB)
         self.assertEqual(code, 200)
@@ -85,6 +89,7 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(any("could not be read" in w for w in doc["warnings"]))
 
     def test_page_loads_the_kit_and_has_no_inline_style(self):
+        grant_pages(self.cfg, ["ops"], [T.BOB])
         code, page, _ = self.http("/ops", T.BOB)
         self.assertEqual(code, 200)
         self.assertLess(page.index("static/ops-kit.js"), page.index("static/vi-netapp.js"))

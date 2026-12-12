@@ -1,5 +1,6 @@
-"""Versioned per-template additions to the portal's configured access lists."""
+"""Versioned template and page grants, route ownership and effective page access."""
 import hashlib
+import html
 import json
 import os
 import re
@@ -11,6 +12,163 @@ import time
 MAX_BYTES = 512 * 1024
 GROUP_FIELDS = ("run_groups", "approve_groups")
 FIELDS = {*GROUP_FIELDS, "template", "on_portal", "confirm_again"}
+
+
+# The first route is the navigation target. A trailing /* covers an API namespace.
+def _page(label, routes, editable=False, nav_label=None, reports=()):
+    return {"label": label, "reports": reports, "nav_label": nav_label or label, "category": "Zero Trust & Demands" if editable else "Operations",
+            "routes": routes.split() + ([] if editable else ["/operations"]), "levels": ("View", "Edit") if editable else ("View",)}
+
+
+PAGES = {
+    "ops": _page("VI & NetApp", "/ops /ancc /ancc-ops /vi-netapp /esxi /netapp /api/netapp /api/ops /api/operations/esxi /api/ops/groups /api/ops/action /ops/feedback /ops/feedback.csv /api/ops/feedback",
+                 reports=("netapp-refresh-volume-list", "netapp-volume-list", "netapp-expand-a-volume", "netapp-expand",
+                          "netapp-ontap-health-report", "netapp-ontap-hardware-inventory", "netapp-hardware",
+                          "netapp-ontap-capacity-trends", "esxi-network-check", "esxi-security-settings")),
+    "snapmirror": _page("SnapMirror", "/ops/snapmirror /api/ops/snapmirror /api/ops/snapmirror/*"),
+    "snapshots": _page("NetApp snapshots", "/ops/snapshots /api/ops/snapshots",
+                 reports=("netapp-delete-snapshots", "netapp-snapshot-reclaim-estimate")),
+    "containers": _page("Containers", "/containers /api/containers",
+                 reports=("podman-container-inventory",)),
+    "ad": _page("Active Directory", "/ad /api/ad /static/world-land.js /static/wall-land.js",
+                 reports=("active-directory-health-report",)),
+    "sitemap": _page("Site map", "/sitemap /wall/map /api/sitemap /static/wall-land.js"),
+    "netmap": _page("Network map", "/netmap /api/netmap /api/netmap-history /static/world-land.js"),
+    "wall": _page("Ops wall", "/wall /api/wall /api/wall/summary /api/wall/health /wall/feedback /wall/feedback.csv /api/wall/feedback"),
+    "zta": _page("Zero Trust tracker", "/zta /zero-trust /api/zta /api/zta/*", True, nav_label="Zero Trust"),
+    "demands": _page("Demands", "/demands /api/demands /api/demands/*", True),
+}
+
+
+def report_slug(value):
+    return re.sub(r"[^a-z0-9]+", "-", str(value).casefold()).strip("-")
+
+
+# The publisher uses the AAP template slug as the default run directory.
+REPORT_NAMES = {key: {key, report_slug(page["label"]), report_slug(page["nav_label"]), *page["reports"]} for key, page in PAGES.items()}
+
+
+def report_pages(root, rel):
+    """Match historical runs, latest copies and their sidecars, including custom publication paths."""
+    folders = rel.casefold().split("/")[:-1]
+    owners = {key for key, names in REPORT_NAMES.items() if any(folder in names for folder in folders)}
+    if rel in ("index.html", "index.json"):
+        return owners
+    try:
+        with open(os.path.join(root, "index.json"), encoding="utf-8") as fh:
+            index = json.load(fh)
+    except FileNotFoundError:
+        index = {"reports": []}
+    # Hosted workbooks can outlive their run's entry in the history list.
+    file_keys = {item["key"] for item in index.get("files", []) if item.get("key") and item.get("dir")
+                 and rel.startswith(item["dir"] + "/")}
+    for report in index["reports"]:
+        # Report titles also identify older publications made under renamed templates.
+        names = {report_slug(str(report.get(field, "")).split(":")[0])
+                 for field in ("name", "title")}
+        keys = {key for key, slugs in REPORT_NAMES.items() if names.intersection(slugs)}
+        if report.get("live") in PAGES:
+            keys.add(report["live"])
+        if not keys:
+            continue
+        if report.get("key") in file_keys:
+            owners.update(keys)
+        pages = [report.get("latest"), report.get("page")] + [run.get("page") for run in report.get("runs", [])]
+        for path in filter(None, pages):
+            stem = os.path.splitext(path)[0]
+            if rel.startswith(stem + "-files/") or os.path.splitext(rel)[0] == stem:
+                owners.update(keys)
+                break
+    # report_web_delete_old=false retains pages after they fall out of the index.
+    # The publisher puts the report subject at the start of each HTML page.
+    if not owners:
+        run = rel.partition("-files/")[0] if "-files/" in rel else os.path.splitext(rel)[0]
+        page = os.path.realpath(os.path.join(root, run + ".html"))
+        if page.startswith(root + os.sep) and os.path.isfile(page):
+            with open(page, "rb") as fh:
+                title = re.search(br"<title>([^<]*)</title>", fh.read(65536), re.I)
+            if title:
+                name = report_slug(html.unescape(title[1].decode("utf-8", "replace")).split(":")[0])
+                owners.update(key for key, slugs in REPORT_NAMES.items() if name in slugs)
+    return owners
+
+
+def page_routes(path, method):
+    # Demands accepts case-insensitive item URLs, including on writes.
+    path = path.lower()
+    matches = []
+    for key, page in PAGES.items():
+        for route in page["routes"]:
+            if path == route or (route.endswith("/*") and path.startswith(route[:-1])):
+                edit = method == "POST" and "Edit" in page["levels"]
+                if key == "demands" and re.fullmatch(r"/api/demands/DMNDN[0-9]{7}/read", path, re.I | re.ASCII):
+                    edit = False  # A reader's own read receipt.
+                matches.append((key, "Edit" if edit else "View"))
+                break
+    return matches
+
+
+def page_role(key, level):
+    suffix = "read" if level == "View" else "write"
+    return ("demands_" if key == "demands" else "page_" + key + "_") + suffix
+
+
+def page_grants(cfg):
+    store = getattr(cfg, "access", None)
+    if store:
+        doc, warning = store.read()
+        if not warning:
+            return doc.get("portal_page_access", {})
+    return {}
+
+
+def page_reason(cfg, cn, key, level="View", rows=None):
+    if not cn:
+        return ""
+    if cfg.admin_allowed(cn):
+        return "portal admin"
+    if rows is None:
+        rows = page_grants(cfg)
+    for check in PAGES[key]["levels"]:
+        if level == "Edit" and check != level:
+            continue
+        row = rows.get(key, {}).get(check, {})
+        suffix = " via Edit" if check != level else ""
+        if any(cn.casefold() == name.casefold() for name in row.get("person", [])):
+            return "card name" + suffix
+        groups = list(row.get("group", []))
+        seeds = cfg.page_seeds.get(key, {}).get(check, [])
+        # Legacy page settings only applied to people admitted to the full portal.
+        if seeds and cfg.viewer_133(cn):
+            groups.extend(seeds)
+        if groups and cfg.ad_groups:
+            role = page_role(key, check)
+            if hasattr(cfg.ad_groups, "group_matches"):
+                match = next(cfg.ad_groups.group_matches(role, cn, groups), None)
+                if match:
+                    return "group " + match[0] + suffix
+            elif cfg.ad_groups.has(role, cn, groups):
+                return "AD group" + suffix
+    return ""
+
+
+def validate_pages(rows):
+    if not isinstance(rows, dict) or rows.keys() - PAGES.keys():
+        raise ValueError("Invalid page in page access.")
+    for key, levels in rows.items():
+        if not isinstance(levels, dict) or set(levels) - set(PAGES[key]["levels"]):
+            raise ValueError("Invalid access level for " + key)
+        for row in levels.values():
+            if not isinstance(row, dict) or set(row) != {"group", "person"}:
+                raise ValueError("Expected group and person lists for " + key)
+            for values in row.values():
+                if (not isinstance(values, list) or len(values) > 64 or not all(label(v) for v in values)
+                        or len({v.casefold() for v in values}) != len(values)):
+                    raise ValueError("Invalid or duplicate page grant for " + key)
+
+
+def denied_message(cfg, key):
+    return "You do not have access to %s. Ask %s to add you on the Admin page (Page access)." % (PAGES[key]["label"], cfg.access_contact)
 
 
 def empty():
@@ -41,7 +199,7 @@ def label(value):
 # The file also keeps the AAP controller its grants were saved for and a save counter (a revision never returns to an
 # earlier value); a backup (export / import) carries neither - the portal's own save sets them. 1.134.0: ONE controller -
 # grants saved for another one are dropped when the portal reads the file (audited), never carried over
-OPTIONAL = {"controller", "saves"}
+OPTIONAL = {"controller", "saves", "portal_page_access", "page_audit"}
 
 
 def controller_id(url):
@@ -80,6 +238,10 @@ def validate(doc, catalog=None):
         raise ValueError("Invalid controller.")
     if "saves" in doc and not (type(doc["saves"]) is int and 0 <= doc["saves"] < 2 ** 53):
         raise ValueError("Invalid save counter.")
+    validate_pages(doc.get("portal_page_access", {}))
+    if "page_audit" in doc and not (isinstance(doc["page_audit"], dict) and set(doc["page_audit"]) == {"user", "at"}
+                                      and all(label(v) for v in doc["page_audit"].values())):
+        raise ValueError("Invalid page audit.")
     for key, row in doc["portal_template_access"].items():
         if not isinstance(key, str) or not re.fullmatch(r"(jt|wf)_[1-9][0-9]{0,15}", key):
             raise ValueError("Invalid template ID.")
@@ -112,13 +274,16 @@ def yaml_text(doc):
         lines.append("  %s:" % key)
         for field in ("template", *GROUP_FIELDS, "on_portal", "confirm_again"):
             lines.append("    %s: %s" % (field, json.dumps(row[field], ensure_ascii=False)))
+    if "portal_page_access" in doc:
+        lines.append("portal_page_access: " + canonical(doc["portal_page_access"]))
     return "\n".join(lines) + "\n"
 
 
 def backup(doc):
     """the part of the document a backup carries (no controller, no save counter)"""
     return {"schema_version": 1, "portal_template_access": dict(
-        (k, dict((f, v) for f, v in r.items() if f != "controller")) for k, r in doc["portal_template_access"].items())}
+        (k, dict((f, v) for f, v in r.items() if f != "controller")) for k, r in doc["portal_template_access"].items()),
+            **({"portal_page_access": doc["portal_page_access"]} if "portal_page_access" in doc else {})}
 
 
 def portable_import(raw):
@@ -239,6 +404,16 @@ class Store:
                     for key, change in audit["changes"].items():
                         if live.get(key) != change["after"]:
                             raise ValueError("access.json does not match its last recorded change (%s)" % key)
+                    page_changes = audit.get("pages", {})
+                    if not isinstance(page_changes, dict):
+                        raise ValueError("Invalid page change.")
+                    for key, change in page_changes.items():
+                        if not isinstance(change, dict) or set(change) != {"before", "after"}:
+                            raise ValueError("Invalid page change.")
+                        for state in change.values():
+                            validate_pages({key: state})
+                        if doc.get("portal_page_access", {}).get(key, {}) != change["after"]:
+                            raise ValueError("Page grants differ from the last recorded change.")
                 error = ""
             except FileNotFoundError:
                 stamp, doc, error = None, empty(), ""
@@ -289,6 +464,7 @@ class Store:
                      "controller": {"before": old.get("controller") or "", "after": self.controller}, "dropped": True}
             new = {"schema_version": 1, "portal_template_access": {}, "controller": self.controller,
                    "saves": int(old.get("saves") or 0) + 1}
+            new.update({k: old[k] for k in ("portal_page_access", "page_audit") if k in old})
             self.dropped = {"controller": old.get("controller") or "", "count": len(rows), "at": at}
             try:
                 self._write(new, audit)
@@ -310,12 +486,24 @@ class Store:
             if old["portal_template_access"] and old.get("controller") != self.controller and not error:
                 raise ValueError("access.json was saved for another AAP controller. Reload the page.")
             rows = dict((k, dict((f, v) for f, v in r.items() if f != "controller")) for k, r in new["portal_template_access"].items())
+            pages = new.get("portal_page_access", {})
             new = {"schema_version": 1, "portal_template_access": rows, "controller": self.controller, "saves": int(old.get("saves") or 0) + 1}
+            before = old.get("portal_page_access", {})
+            page_changes = {k: {"before": before.get(k, {}), "after": pages.get(k, {})} for k in PAGES
+                            if before.get(k, {}) != pages.get(k, {})}
+            if pages or before:
+                new["portal_page_access"] = pages
+            if page_changes:
+                new["page_audit"] = {"user": cn, "at": at}
+            elif "page_audit" in old:
+                new["page_audit"] = old["page_audit"]
             validate(new)
             diff = changes(old, new)
-            if not diff and not error:
+            if not diff and not page_changes and not error:
                 return
             audit = {"event": "access_changed", "id": os.urandom(16).hex(), "user": cn, "at": at, "changes": diff}
+            if page_changes:
+                audit["pages"] = page_changes
             if error:
                 audit["recovered"] = True
             self._write(new, audit)

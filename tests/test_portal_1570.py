@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from page_access_fixture import grant_pages
 import unittest
 import urllib.error
 import urllib.request
@@ -366,6 +367,7 @@ class InPlaceRefreshAndAlertUiChromeTests(unittest.TestCase):
         }
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+        grant_pages(cfg, ["ops"], [RUNNER_CN, VIEWER_CN])
         wall = sp.WallLive(cfg, portal.log, collector=type("_C", (), {"view": lambda s: view})())
         wall.fleet = type("_F", (), {"viewed": lambda s: None, "model": lambda s, v, n: fleet})()
         nal_fake = type("_N", (), {
@@ -507,6 +509,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         }
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+        grant_pages(cfg, ["ops"], [RUNNER_CN, VIEWER_CN])
         wall = sp.WallLive(cfg, portal.log, collector=type("_C", (), {"view": lambda s: view_box[0]})())
         wall.fleet = type("_F", (), {"viewed": lambda s: None, "model": lambda s, v, n: fleet_box[0]})()
         nal_fake = type("_N", (), {
@@ -615,6 +618,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         }
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+        grant_pages(cfg, ["ops"], [RUNNER_CN, VIEWER_CN])
         wall = sp.WallLive(cfg, portal.log, collector=type("_C", (), {"view": lambda s: view})())
         wall.fleet = type("_F", (), {"viewed": lambda s: None, "model": lambda s, v, n: fleet})()
         h_cls = sp.make_handler(cfg, portal, STATIC, wall=wall)

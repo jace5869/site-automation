@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from page_access_fixture import grant_pages
 import unittest
 from unittest.mock import Mock, patch
 
@@ -137,6 +138,15 @@ class Containers(unittest.TestCase):
             self.assertEqual([row[k] for k in ("name","id","image","state")], ["web1",cid,"app:stable","running"])
             self.assertEqual(row["command"], ["serve","+3 args"])
             self.assertEqual(row["labels"], {"password":"[redacted]","io.podman.note":"result [redacted]","PODMAN_SYSTEMD_UNIT":"web.service"})
+        # 1.168.0 field: image-description labels are shown; secret-looking keys and unknown labels stay hidden
+        raw["Config"]["Labels"] = {"name": "ubi9/ee", "version": "2.6", "vendor": "Red Hat", "io.k8s.display-name": "EE",
+                                   "com.redhat.component": "ee-container", "build-date": "2026-08-20T14:21:33Z",
+                                   "io.openshift.tags": "ansible", "custom.thing": "x", "com.redhat.api_token": "hidden"}
+        got = site_podman.summary(raw)["labels"]
+        for k in ("name", "version", "vendor", "io.k8s.display-name", "com.redhat.component", "build-date", "io.openshift.tags"):
+            self.assertNotEqual(got[k], "[redacted]", k)
+        self.assertEqual(got["custom.thing"], "[redacted]")
+        self.assertEqual(got["com.redhat.api_token"], "[redacted]")
 
     def test_command_projection(self):
         for exe, flag in [("redis-server", "--requirepass"), ("redis-cli", "-a")]:
@@ -370,6 +380,8 @@ class Containers(unittest.TestCase):
             self.portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
             self.handler = sp.make_handler(cfg, self.portal, str(FILES / "static"))
             req = ViNetAppModelAndRoutesTests._req
+            self.assertEqual(req(self, "GET", "/containers")[0], 403)
+            grant_pages(cfg, ["containers"], [VIEWER_CN])
             self.assertIn('id="containers"', req(self, "GET", "/containers")[2])
             self.assertEqual(req(self, "GET", "/api/containers", cn="")[0], 403)
             self.assertEqual(json.loads(req(self, "GET", "/api/containers")[2])["allowed"], [])

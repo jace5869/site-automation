@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import threading
+from page_access_fixture import grant_pages
 import unittest
 import urllib.error
 import urllib.request
@@ -341,6 +342,7 @@ class Live(unittest.TestCase):
         self.assertNotIn('value="run" checked>', page)
         lg = sp.action_page(self.portal.cfg, self.portal, "DOE.JANE.Q.1234567890", self.act("Windows - local group members")["name"], {})
         self.assertNotIn('name="portal-job-type"', lg)                       # a report that does not ask it has no choice
+        grant_pages(self.portal.cfg, ["wall"], ["DOE.JANE.Q.1234567890"])
         r = urllib.request.Request("http://%s/api/inventory?inv=%d&os=windows&group=all_app&groups=1&q=" % (self.host, INV),
                                    headers={"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": JDOE})
         with urllib.request.urlopen(r, timeout=20) as f:

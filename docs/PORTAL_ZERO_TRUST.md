@@ -54,15 +54,17 @@ Zero Trust reuses the existing Site portal card-login roles (`X-SSL-Client-Verif
 
 | Capability | Portal role | Settings |
 |---|---|---|
-| View dashboard, review grid, drawer, audit log, technology & owners, and download exports | Any signed-in portal viewer | `portal_viewers` / `portal_view_groups` (or any verified card when both are empty) |
-| Edit outcomes, post notes, and preview/apply `.xlsx` / `.csv` imports | **Portal User** (Run role) | `portal_runners` / `portal_run_groups` |
-| **Mark as validated** and **Revoke validation** | **Portal Approver** | `portal_approvers` / `portal_approve_groups` |
+| View dashboard, review grid, drawer, audit log, technology & owners, and download exports | **View** on Admin > Page access | Also granted by `portal_zta_read_groups` or Edit |
+| Edit outcomes, post notes, and preview/apply `.xlsx` / `.csv` imports | **Edit** on Admin > Page access | Also granted by `portal_zta_write_groups` |
+| **Mark as validated** and **Revoke validation** | **Edit** and **Portal Approver** | `portal_approvers` / `portal_approve_groups` |
+
+Portal administrators have every tracker permission. For everyone else the tracker starts off until a page grant or settings group applies.
 
 Every edit, note, validation, revocation, and import writes one or more immutable rows to `zta_audit_log` with the UTC timestamp, card CN, outcome ID, field name, old value, new value, and action (`Edit`, `Note`, `Validated`, `Validation revoked`, `Import`).
 
 ## 3. Importing spreadsheets (`.xlsx` / `.csv`)
 
-1. Open **Zero Trust** → click **Spreadsheet ▾** → **Import .xlsx / .csv…** (requires Portal User role).
+1. Open **Zero Trust** → click **Spreadsheet ▾** → **Import .xlsx / .csv…** (requires Edit access).
 2. Select a `.xlsx` workbook or `.csv` file. The portal parses `.xlsx` using Python's standard library (`zipfile` + XML, no extra container packages required) and shows a **Preview**:
    - Per-sheet counts of **New**, **Changed**, **Unchanged**, and **Errors**.
    - **Unmatched columns** (ignored safely).
@@ -88,7 +90,7 @@ Use **Spreadsheet ▾** (or the quick buttons above the review table):
 ## 5. Views and drill-down
 
 - **Overview:** 4 briefing-ready KPI cards (Expected outcomes, Populated %, Validated % = populated AND validated, Target vs Advanced completion) and a unified 7-pillar matrix showing each pillar's stacked status bar, validation coverage bar directly underneath, and validation gap link. Every card, bar segment, and gap pill opens **Pillar review** with those filters encoded in the URL.
-- **Pillar review:** pillar tabs, instant client-side search and 6 facet filters across 300+ outcomes, and a slide-over detail drawer with inline editing, validation sign-off/revocation, notes feed, and per-item history tab. Portal Users can edit **MJ Notes** in Details. Edits are audited and preserve validation sign-off.
+- **Pillar review:** pillar tabs, instant client-side search and 6 facet filters across 300+ outcomes, and a slide-over detail drawer with inline editing, validation sign-off/revocation, notes feed, and per-item history tab. People with Edit access can edit **MJ Notes** in Details. Edits are audited and preserve validation sign-off.
 - **Audit log:** global append-only history filterable by card identity, pillar, action, and UTC date range.
 - **Technology & owners:** tool inventory with service owner/org, pillars to validate, **Key Capabilities to Validate**, dependent outcome drill-down links, and per-tool validation progress bar.
 

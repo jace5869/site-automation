@@ -119,7 +119,7 @@
     return h("div", "ot-back", [h("h4", "", [a.name + " · worst first"])].concat(rows), {"aria-hidden": "true"});
   }
   function tile(a, i) {
-    var href = WALL + (a.state === "off" ? "" : "?area=" + encodeURIComponent(a.id));
+    var href = WALL && WALL + (a.state === "off" ? "" : "?area=" + encodeURIComponent(a.id));
     var big = a.big ? h("div", "ot-big", [h("b", "", [a.big]), h("span", "", [a.unit])]) : a.state === "off" ? null : h("div", "ot-big", [h("b", "", ["–"]), h("span", "", ["no value read"])]);
     var face = h("div", "ot-face", [
       h("span", "ot-rank", [String(i + 1)], {"aria-hidden": "true"}),
@@ -129,10 +129,10 @@
       a.metric ? chart(a.metric) : null,
       a.state === "off" ? h("p", "ot-why", ["No live source on the wall yet - grey, never a guess."]) : a.why ? h("p", "ot-why", ["Why grey: " + a.why]) : (a.state !== "off" && (a.crit || a.warn) && a.worst && a.worst[0] ? h("p", "ot-why", ["Worst: " + a.worst[0].t]) : null),
       a.state === "off" ? null : lamps(a),
-      h("span", "ot-cue", [a.state === "off" ? "Open the wall ›" : "Open on the wall ›"])
+      WALL && h("span", "ot-cue", [a.state === "off" ? "Open the wall ›" : "Open on the wall ›"])
     ]);
-    var label = (a.name + ": " + WORD[a.state]) + (a.crit || a.warn ? ", " + a.crit + " critical, " + a.warn + " warning" : "") + ". Opens the wall.";
-    return h("li", "ot s-" + a.state, [h("a", "", [face, skin() === "metro" ? back(a) : null], {href: href, "aria-label": label})], {"data-id": a.id});
+    var label = (a.name + ": " + WORD[a.state]) + (a.crit || a.warn ? ", " + a.crit + " critical, " + a.warn + " warning" : "") + (WALL ? ". Opens the wall." : ".");
+    return h("li", "ot s-" + a.state, [h("a", "", [face, skin() === "metro" ? back(a) : null], {href: href || null, "aria-label": label})], {"data-id": a.id});
   }
   var RANK = {crit: 4, warn: 3, stale: 2, ok: 1, off: 0};
   function gap(a) { var m = a.metric; if (!m || m.state === "stale") return 999; var t = m.warn != null ? m.warn : m.crit; return t == null ? 999 : t - m.v; }
@@ -161,7 +161,7 @@
         a.big ? h("div", "ot-big", [h("b", "", [a.big]), h("span", "", [a.unit])]) : null,
         h("p", "ot-note", [a.worst && a.worst[0] ? a.worst[0].t + (a.worst[0].start ? " · since " + hm(a.worst[0].start * 1000) : "") : a.why || a.note || "Nothing open"])]),
       h("div", "sp-chart", [a.metric ? chart(a.metric, true) : h("p", "ot-note", ["No limit chart: this area has no value with a limit."])]),
-      h("div", "sp-side", [lamps(a), h("a", "btn", ["Inspect " + (a.short || a.name) + " ›"], {href: WALL + "?area=" + encodeURIComponent(a.id)})])
+      h("div", "sp-side", [lamps(a), WALL && h("a", "btn", ["Inspect " + (a.short || a.name) + " ›"], {href: WALL + "?area=" + encodeURIComponent(a.id)})])
     ], {"aria-live": "off", "data-id": a.id});
   }
   // the status map: each area an island at a fixed place, its contour rings its state (a ring more for each open condition)
@@ -189,10 +189,10 @@
       var below = p[1] + (36 + (rings - 1) * 10) * 0.82 + 18;            // the state under the island, never across its rings
       g.push(s("text", {x: p[0], y: p[1] + 5, "text-anchor": "middle"}, [a.short || a.name]));
       g.push(s("text", {class: "mts", x: p[0], y: below, "text-anchor": "middle"}, [WORD[a.state] + (a.crit + a.warn ? " · " + (a.crit + a.warn) + " open" : "")]));
-      var link = s("a", {href: WALL + (a.state === "off" ? "" : "?area=" + encodeURIComponent(a.id)), class: "k-" + a.state, "aria-label": a.name + ": " + WORD[a.state]}, g);
+      var link = s(WALL ? "a" : "g", {href: !WALL ? null : WALL + (a.state === "off" ? "" : "?area=" + encodeURIComponent(a.id)), class: "k-" + a.state, "aria-label": a.name + ": " + WORD[a.state]}, g);
       kids.push(link);
     });
-    return h("div", "ops-map", [h("p", "mt", ["Asset status by area", h("span", "", ["each island an area · rings = its state and open conditions · dashed grey = no current data · click an island for its wall"])]),
+    return h("div", "ops-map", [h("p", "mt", ["Asset status by area", h("span", "", ["each island an area · rings = its state and open conditions · dashed grey = no current data" + (WALL ? " · click an island for its wall" : "")])]),
       s("svg", {viewBox: "0 0 1220 250", role: "img", "aria-label": "Asset status by area"}, kids)]);
   }
   function summaryLine() {
@@ -257,7 +257,7 @@
     var read = D.now ? "live · read " + hm(D.now * 1000) : "";
     var late = D.now && now() - D.now * 1000 > (D.late || 180) * 1000;
     sec.appendChild(h("h2", "ops-h", [keep ? keep.firstChild.nodeValue || TITLE : TITLE, h("span", "count", [D.areas.length + " areas"]),
-      h("span", "hint", [(late ? "LATE - " : "") + read + (read ? " · " : "") + hint])], {id: "ops-h"}));
+      h("span", "hint", [(late ? "LATE - " : "") + read + (read ? " · " : "") + (WALL ? hint : "")])], {id: "ops-h"}));
     sec.appendChild(summaryLine());
     if (lk === "strata") { var sp = spotlight(); if (sp) sec.appendChild(sp); }
     if (lk === "atlas") sec.appendChild(statusMap());
@@ -282,7 +282,7 @@
     }
     clear(sec);
     sec.appendChild(h("h2", "ops-h", [TITLE], {id: "ops-h"}));
-    sec.appendChild(h("p", "ops-note", ["The wall's areas could not be read (" + msg + "). They are tried again in 60 s; the wall itself: ", h("a", "", ["open it"], {href: WALL}), "."]));
+    sec.appendChild(h("p", "ops-note", ["The wall's areas could not be read (" + msg + "). They are tried again in 60 s.", WALL && h("a", "", [" Open the wall"], {href: WALL})]));
     sec.hidden = false;
   }
   var SEQ = 0;

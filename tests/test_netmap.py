@@ -625,6 +625,8 @@ class Portal(unittest.TestCase):
         finally:
             sys.stdout = real
         cls.portal.log = sp.Log(os.path.join(cls.tmp, "portal-log.jsonl"))
+        from page_access_fixture import grant_pages
+        grant_pages(cls.cfg, ["netmap"], ["DOE.JANE.Q.1234567890"])
         cls.srv = sp.PortalServer(("127.0.0.1", 0), sp.make_handler(cls.cfg, cls.portal, cls.static))
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.base = "http://127.0.0.1:%d" % cls.srv.server_address[1]
@@ -654,6 +656,9 @@ class Portal(unittest.TestCase):
         self.fail("the map did not come: %s" % (d if code == 200 else code))
 
     def test_1_the_page_and_its_files(self):
+        ungranted = {"X-SSL-Client-S-DN": "CN=UNGRANTED.USER.A.0000000001,OU=PKI,O=U.S. Government,C=US"}
+        self.assertEqual(self.get("/netmap", ungranted)[0], 403)
+        self.assertEqual(self.get("/api/netmap", ungranted)[0], 403)
         code, hd, body = self.get("/netmap")
         self.assertEqual(code, 200)
         t = body.decode()
@@ -715,6 +720,7 @@ class Portal(unittest.TestCase):
                          (dict(self.env, PORTAL_SWIS_LOGIN="{}"), "no SolarWinds login"),
                          (dict(self.env, PORTAL_SWIS_URL=""), "no SolarWinds address")):
             cfg = sp.Config(env)
+            cfg.access = self.cfg.access
             self.assertIn(why, cfg.netmap_why)
             h = sp.make_handler(cfg, self.portal, self.static)
             srv = sp.PortalServer(("127.0.0.1", 0), h)

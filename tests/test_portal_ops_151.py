@@ -11,6 +11,7 @@ import stat
 import sys
 import tempfile
 import time
+from page_access_fixture import grant_pages
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -362,6 +363,7 @@ class OpsEndpointRoleGatingTests(unittest.TestCase):
         self.cfg = sp.Config(env)
         self.aap = _FakeAap()
         self.portal = sp.Portal(self.cfg, aap=self.aap, log=sp.Log(""), cache_catalog=False, start_ad=False)
+        grant_pages(self.cfg, ["ops"], [RUNNER_CN, VIEWER_CN])
         view = _make_sample_view()
 
         class _Col(object):
@@ -517,8 +519,9 @@ class OpsEndpointRoleGatingTests(unittest.TestCase):
         calls = list(self.aap.calls)
         for cn, csrf in ((RUNNER_CN, True), (RUNNER_CN, False), (None, False)):
             code, raw = self._req("POST", "/api/ops/action", cn=cn, body={}, csrf=csrf)
-            self.assertEqual(code, 404)
-            self.assertEqual(json.loads(raw)["error"], "Actions off (portal_ops_actions)")
+            self.assertEqual(code, 404 if cn else 403)
+            if cn:
+                self.assertEqual(json.loads(raw)["error"], "Actions off (portal_ops_actions)")
         self.assertEqual(self.portal.launch_ops_action(RUNNER_CN, "192.0.2.9", {})[0], 404)
         self.assertEqual(self.aap.calls, calls)
 

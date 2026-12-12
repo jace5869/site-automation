@@ -1501,6 +1501,15 @@ def changed_templates(rec):
             if before.get(field) != after[field]:
                 detail.append("%s %s" % (label, "on" if after[field] else "off"))
         yield name, " · ".join(detail)
+    for key, change in rec.get("pages", {}).items():
+        detail = []
+        for level in access.PAGES[key]["levels"]:
+            for kind in ("group", "person"):
+                old = set(change["before"].get(level, {}).get(kind, []))
+                new = set(change["after"].get(level, {}).get(kind, []))
+                for sign, values in (("+", new - old), ("−", old - new)):
+                    detail.extend("%s %s %s %s" % (level, kind, sign, name) for name in sorted(values))
+        yield access.PAGES[key]["label"], " · ".join(detail)
     if rec.get("recovered"):
         yield "access.json", "Recovered from an unreadable file"
 
@@ -1553,10 +1562,30 @@ def button(fields, op, title):
     return '<form method="post">%s<button name="op" value="%s">%s</button></form>' % (fields, op, title)
 
 
+def page_access_tab(cfg, cn, nav, doc, fields, groups):
+    audit = doc.get("page_audit", {})
+    data = {"pages": [{"id": key, "label": page["label"], "levels": page["levels"], "category": page["category"]}
+                      for key, page in access.PAGES.items()],
+            "saved": doc.get("portal_page_access", {}), "seeds": cfg.page_seeds, "groups": groups,
+            "people": sorted({n for n in [cn, *cfg.admins, *cfg.approvers, *cfg.requesters, *cfg.readers] if access.label(n)}),
+            "audit": ("Changed by %(user)s, %(at)s" % audit) if audit else ""}
+    return ('''<div id="page-access" data-config="%s"><nav class="atabs" aria-label="Admin"><b>Admin</b>%s</nav>
+<div class="hero"><p class="crumb"><span class="eyebrow">Portal · Admin</span></p><h1>Page access</h1><p class="lede">Portal admins always have every page. For everyone else, access starts off. Edit includes View.</p></div>
+<div class="layout"><section class="card editor" aria-label="Page permissions"><header class="panelhead"><h2>Page permissions</h2><span class="countlabel" id="pa-counts"></span></header>
+<div id="pa-rows"></div><footer><div><b id="pa-status" role="status">Using defaults</b><small id="pa-audit">No saved changes</small></div><div><button id="pa-cancel" hidden>Cancel</button> <button class="pri" id="pa-save" disabled>Save access</button></div></footer></section>
+<aside><section class="card side"><h2>Who can see what</h2><label class="lbl" for="pa-check">Person · card name</label><input id="pa-check" list="pa-people" value="%s" maxlength="512" autocomplete="off"><small id="pa-checking"></small><div id="pa-results" aria-live="polite"></div></section>
+<section class="card side"><h2>Without page access</h2><p>The page is hidden from navigation. Opening a direct link shows this message.</p><div class="inset"><span class="eyebrow">Direct link · %sdemands</span><p class="message">%s</p></div><a href="?preview=denied" id="pa-preview">Preview denied page ↗</a></section></aside></div><datalist id="pa-people"></datalist><datalist id="pa-groups"></datalist>
+<dialog id="pa-picker" aria-labelledby="pa-picktitle"><form method="dialog" id="pa-pickform"><p class="eyebrow" id="pa-context"></p><h2 id="pa-picktitle"></h2><label id="pa-fieldlabel" for="pa-entry"></label><input id="pa-entry" maxlength="512" required autocomplete="off"><small id="pa-pickhint"></small><div class="actions"><button type="button" class="dismiss">Cancel</button><button class="pri" id="pa-add">Add</button></div></form></dialog>
+<dialog id="pa-confirm" aria-labelledby="pa-confirm-title"><p class="eyebrow">Admin · Page access</p><h2 id="pa-confirm-title">Save page access?</h2><p id="pa-changes"></p><div class="actions"><button class="dismiss">Cancel</button><button class="pri" id="pa-commit">Confirm save</button></div></dialog>
+<form method="post" id="pa-submit">%s<input type="hidden" name="op" value="page-access"><input type="hidden" name="pages"></form>
+</div>''' % (e(json.dumps(data)), nav, e(cn), e(cfg.path), e(access.denied_message(cfg, "demands")), fields))
+
+
 def render(portal, cn, query, metadata):
     cfg = portal.cfg
     # 1.135.2 (display only): use one catalog snapshot across all tabs.
-    portal.admin_catalog.read()
+    if query.get("tab") != "page-access":
+        portal.admin_catalog.read()
     rows, error, at, mono, warnings = portal.admin_catalog.state()
     stale_read = not_current(error, mono, at, min(int(cfg.discover_seconds or 300), 900))
     if error:
@@ -1575,11 +1604,13 @@ def render(portal, cn, query, metadata):
     grant_store = getattr(cfg, "grant_store", None)
     active_grant_count = len(grant_store.active_grants()) if grant_store is not None else 0
     tabs = (("conn", "connect", "Ansible connection"), ("access", "admin", "Template access"), ("grants", "users", "Access"),
-            ("groups", "users", "Groups"), ("appearance", "setup", "Appearance"), ("activity", "report", "Activity"))
+            ("page-access", "admin", "Page access"), ("groups", "users", "Groups"), ("appearance", "setup", "Appearance"), ("activity", "report", "Activity"))
     count = {"access": len(rows), "grants": active_grant_count + (len(grant_store.active_template_grants()) if grant_store is not None else 0),
              "groups": len(roles)}
     nav = "".join('<a href="?tab=%s"%s>%s%s%s</a>' % (k, ' aria-current="page"' if k == tab else "", glyph(icon), label,
                   ' <span class="count">%d</span>' % count[k] if k in count else "") for k, icon, label in tabs)
+    if tab == "page-access":
+        return page_access_tab(cfg, cn, nav, doc, fields, sorted(set(suggestions) | set(roles)))
     download = button(fields, "export", "Export as YAML (.txt)")
     setup = button(fields, "aap-export", "Export for AAP - set up portal actions")
     transfer = ('<div class="card store"><div class="l">Access settings are kept in the portal data volume. '
@@ -1677,6 +1708,31 @@ def _current_catalog(portal):
         raise ValueError("Not saved: AAP's template list is not current%s. Refresh from AAP and try again."
                          % ((" (%s)" % error) if error else ""))
     return rows
+
+
+def validate_page_groups(cfg, pages):
+    access.validate_pages(pages)
+    ad = grants_mod.site_ad_groups
+    dns = [name for levels in pages.values() for row in levels.values() for name in row["group"]
+           if (ad.is_page_group_dn(name) if ad else "=" in name and "," in name)]
+    if not dns:
+        return
+    if ad is None:
+        raise ValueError("Cannot verify the AD group base.")
+    reader = cfg.ad_groups.reader if cfg.ad_groups else ad.Reader(cfg.ldap_opts, None, cfg.card_match)
+    bases = reader.configured_group_bases()
+    if not bases:
+        bases = (cfg.ad_groups.current() or {}).get("group_bases") if cfg.ad_groups else []
+    if not bases:
+        conn, _, _ = reader.open()
+        if conn is None:
+            raise ValueError("Cannot verify the AD group base.")
+        try:
+            bases = reader.group_bases(conn)
+        finally:
+            conn.unbind()
+    if any(not ad.group_dn_in_bases(name, bases) for name in dns):
+        raise ValueError("Page group DN is outside the AD group base.")
 
 
 def _posted_templates(rows, form, run_keys, approve_keys):
@@ -1810,6 +1866,13 @@ def submit(portal, cn, form, now):
     store = cfg.access
     doc, warning = store.read()
     old = doc["portal_template_access"]
+    if op == "page-access":
+        if warning:
+            raise ValueError(warning)
+        pages = json.loads(get("pages"), object_pairs_hook=access.unique)
+        validate_page_groups(cfg, pages)
+        store.save(dict(doc, portal_page_access=pages), get("revision"), cn, now)
+        return 303, "", ""
     if op == "export":
         if warning:
             raise ValueError(warning)
@@ -1848,6 +1911,7 @@ def submit(portal, cn, form, now):
         new = dict(doc, portal_template_access={**old, key: row})
     elif op in ("preview", "apply"):
         new = access.parse_import(get("document"), rows)
+        validate_page_groups(cfg, new.get("portal_page_access", {}))
         token = get("portal-token")
         # 1.134.0: the reviewed import is bound to the controller it was previewed for too (repointed meanwhile: review again)
         proof = portal.proof("import", cn, [rev, new, access.controller_id(cfg.aap_url)], token)

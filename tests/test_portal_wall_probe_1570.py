@@ -118,7 +118,8 @@ class WallProbe(unittest.TestCase):
 
     def test_the_app_redirects_wall_to_ops(self):
         src = open(os.path.join(REPO, "roles", "site_portal_stack", "files", "site_portal.py"), encoding="utf-8").read()
-        self.assertIn('if path in ("/wall", "/ancc", "/ancc-ops", "/vi-netapp"):\n                return _ops_redirect("")', src)
+        self.assertIn('if path == "/wall":\n                if getattr(cfg, "operations", True) and cfg.page_allowed(cn, "ops"):   # gate: /ops is 404 when Operations is off\n                    return _ops_redirect("")', src)
+        self.assertIn('if path in ("/ancc", "/ancc-ops", "/vi-netapp"):\n                return _ops_redirect("")', src)
         self.assertIn('[("Location", cfg.path + "ops" + qs_out + frag)]', src)
 
 

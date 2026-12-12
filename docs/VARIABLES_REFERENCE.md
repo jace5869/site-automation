@@ -2584,6 +2584,8 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_site_map_links` | `[]` | List of [code, code] WAN links to draw on the Site map. |
 | `portal_my_access` | `true` | 1.138.0: enable the read-only My access page (/portal/access, alias /portal/my-access; true \| false) |
 | `portal_zero_trust` | `false` | 1.152.0: enable the Zero Trust tracker tab (/portal/zta, alias /portal/zero-trust; requires report DB write grants on zta_* tables; true \| false) |
+| `portal_zta_read_groups` | `[]` | 1.169.0: AD groups with read access to the Zero Trust tracker |
+| `portal_zta_write_groups` | `[]` | 1.169.0: AD groups with write access to the Zero Trust tracker |
 | `portal_demands` | `false` | 1.167.0: enable the Demands tracker tab (/portal/demands; requires report DB write grants on demands and demand_* tables; true \| false) |
 | `portal_demands_title` | `"Demands"` | 1.167.0: display name for the Demands tab, page headings, and Share to Teams references (one-line rename) |
 | `portal_demands_read_groups` | `[]` | 1.167.0: AD groups allowed to view /portal/demands ([] = portal admins only) |

@@ -799,6 +799,12 @@ portal_public_url: https://stigman.example.mil/portal/
 ## report DB write grants on zta_* tables; true | false)
 # portal_zero_trust: false
 
+## 1.169.0: AD groups with read access to the Zero Trust tracker
+# portal_zta_read_groups: []
+
+## 1.169.0: AD groups with write access to the Zero Trust tracker
+# portal_zta_write_groups: []
+
 ## 1.167.0: enable the Demands tracker tab (/portal/demands; requires report DB write grants on
 ## demands and demand_* tables; true | false)
 # portal_demands: false

@@ -22,7 +22,7 @@
 #containers .pc-chip {display:inline-block;border:1px solid currentColor;border-radius:1em;padding:.1em .55em}
 #containers [data-state=unhealthy] {color:var(--critical)}
 #containers [data-state=restarting] {color:var(--warning)}
-#containers dialog {position:fixed;inset:0 0 0 auto;margin:0;padding:1.4rem;width:min(34rem,94vw);max-width:94vw;height:100%;max-height:100%;box-sizing:border-box;color:var(--ink);background:var(--card);border:1px solid var(--edge);overflow-wrap:anywhere}
+#containers dialog {position:fixed;inset:0 0 0 auto;margin:0;padding:1.4rem;width:min(56rem,94vw);max-width:94vw;height:100%;max-height:100%;box-sizing:border-box;color:var(--ink);background:var(--card);border:1px solid var(--edge);overflow-wrap:anywhere}
 #containers dialog::backdrop {background:rgb(0 0 0 / .35)}
 #containers [data-close] {float:right}
 #containers dl {display:grid;grid-template-columns:minmax(6em,1fr) minmax(0,2fr);gap:.5em}
@@ -130,3 +130,6 @@
 #containers .pc-hostname {font-weight:750;font-size:1.25rem;letter-spacing:-.01em;overflow-wrap:anywhere}
 #containers .pc-hostdomain {font-weight:450;font-size:.85rem;color:var(--muted);overflow-wrap:anywhere}
 @media (prefers-reduced-motion:reduce){#containers .pc-chev{transition:none}}
+/* 1.168.0 field: the wider flyout puts its details in two columns and its charts side by side */
+#containers dialog dl {display:grid;grid-template-columns:minmax(8rem,max-content) minmax(0,1fr);gap:.35rem 1rem}
+@media (max-width:700px){#containers dialog dl {grid-template-columns:minmax(0,1fr)}}

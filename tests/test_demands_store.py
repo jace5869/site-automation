@@ -69,7 +69,7 @@ class FakeAdGroups(object):
     def __init__(self, membership):
         self._m = membership  # {bucket: set(cns)}
 
-    def has(self, bucket, cn):
+    def has(self, bucket, cn, names=None):
         return cn in self._m.get(bucket, set())
 
 
@@ -1391,7 +1391,7 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
             cfg = sp.Config(env)
 
             class FakeAD:
-                def has(self, role, cn):
+                def has(self, role, cn, names=None):
                     return (role == "demands_read" and cn == "Reader User") or (role == "demands_write" and cn == "Writer User")
 
             cfg.ad_groups = FakeAD()
@@ -1790,7 +1790,7 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
         log_file = os.path.join(tmp_dir, "portal.jsonl")
 
         class _FakeAd(object):
-            def has(self, role, cn):
+            def has(self, role, cn, names=None):
                 if role == "demands_write":
                     return cn == "Writer.User"
                 if role == "demands_read":
@@ -1911,7 +1911,7 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
             json.dump({"actions": {}}, fh)
 
         class _FakeAd(object):
-            def has(self, role, cn):
+            def has(self, role, cn, names=None):
                 return role in ("demands_read", "demands_write") and cn == "Writer.User"
 
         def _start(ea_states=None):
@@ -1997,7 +1997,7 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
             json.dump({"actions": {}}, fh)
 
         class _FakeAd(object):
-            def has(self, role, cn):
+            def has(self, role, cn, names=None):
                 return role in ("demands_read", "demands_write") and cn == "Writer.User"
 
         env = {

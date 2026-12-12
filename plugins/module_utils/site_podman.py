@@ -32,7 +32,11 @@ _URL = re.compile(r"://([^/@\s]+:[^/@\s]*)@")
 # two separate rules, both applied: a JWT-like run and a long base64 run can overlap (1.162.2 gate)
 _JWT = re.compile(r"(?=(eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){0,2}))")  # every start, overlaps too
 _TOKEN = re.compile(r"([A-Za-z0-9+/]{32,}={0,2})")
-_ALLOWED_LABEL = re.compile(r"(?:io\.(?:podman|containers)\.|org\.opencontainers\.image\.|com\.docker\.compose\.)")
+# 1.168.0 field: the standard image-description labels (Red Hat/UBI, Kubernetes, OpenShift, Buildah, label-schema, AAP EEs)
+# are shown too; their values still go through scrub(), and a key that looks secret stays [redacted]
+_ALLOWED_LABEL = re.compile(r"(?:io\.(?:podman|containers|k8s|openshift|buildah)\.|org\.opencontainers\.image\.|com\.docker\.compose\."
+                            r"|com\.redhat\.|org\.label-schema\.|(?:architecture|build-date|cpe|description|distribution-scope|"
+                            r"maintainer|name|release|summary|url|vcs-ref|vcs-type|vendor|version|ansible-execution-environment)$)")
 
 
 def env_values(raw):

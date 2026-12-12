@@ -11,6 +11,7 @@ import textwrap
 import unittest
 from unittest.mock import Mock, patch
 
+from page_access_fixture import grant_pages
 from test_ad_groups import FakeConn, dn, opener
 import site_portal as sp
 
@@ -259,10 +260,6 @@ class Readers(unittest.TestCase):
                     with self.subTest(method=method, path=path, banner=banner):
                         allowed = method != "POST" and path in assets
                         code, body = self.request(path, method=method)
-                        if method == "POST" and path == "/api/ops/action":
-                            self.assertEqual(code, 404)
-                            self.assertEqual(json.loads(body)["error"], "Actions off (portal_ops_actions)")
-                            continue
                         self.assertEqual(code, 200 if allowed else 403)
                         if method == "HEAD":
                             self.assertEqual(body, "")
@@ -274,11 +271,20 @@ class Readers(unittest.TestCase):
     def test_ops_action_off_for_all_readers(self):
         self.configure(PORTAL_OPS_ACTIONS="0", PORTAL_READERS=["reader"],
                        PORTAL_REQUESTERS=["runner"], PORTAL_ADMINS=["admin"])
-        for cn in (None, OUTSIDER, "reader", "runner", "admin"):
-            with self.subTest(cn=cn):
+        # Entry and page-access checks run before feature-flag 404s.
+        for cn, expected in ((None, 403), (OUTSIDER, 403), ("reader", 403), ("runner", 403), ("admin", 404)):
+            with self.subTest(phase="before_grant", cn=cn):
                 code, body = self.request("/api/ops/action", cn=cn, method="POST")
-                self.assertEqual(code, 404)
-                self.assertEqual(json.loads(body)["error"], "Actions off (portal_ops_actions)")
+                self.assertEqual(code, expected)
+                if expected == 404:
+                    self.assertEqual(json.loads(body)["error"], "Actions off (portal_ops_actions)")
+        grant_pages(self.cfg, ["ops"], ["reader", "runner"])
+        for cn, expected in ((None, 403), (OUTSIDER, 403), ("reader", 404), ("runner", 404), ("admin", 404)):
+            with self.subTest(phase="after_grant", cn=cn):
+                code, body = self.request("/api/ops/action", cn=cn, method="POST")
+                self.assertEqual(code, expected)
+                if expected == 404:
+                    self.assertEqual(json.loads(body)["error"], "Actions off (portal_ops_actions)")
 
     def test_refusal_escapes_identity_and_contact_and_logs_hourly(self):
         self.configure(PORTAL_READERS=["reader"], PORTAL_ACCESS_CONTACT="<Example Desk>")

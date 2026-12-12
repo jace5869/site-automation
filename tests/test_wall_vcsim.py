@@ -82,9 +82,18 @@ class Vcsim(unittest.TestCase):
         self.assertEqual(seen.count("Login"), 1)
         self.assertTrue(set(seen) <= set(W.VIM_ALLOWED), seen)                     # only read calls
 
-        url, stop = demo.portal(collector=col)
-        self.addCleanup(stop)
+        import urllib.error
         import urllib.request
+        url_denied, stop_denied = demo.portal(collector=col)
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as denied:
+                urllib.request.urlopen(urllib.request.Request(url_denied + "api/wall"), timeout=30)
+            self.assertEqual(denied.exception.code, 403)
+        finally:
+            stop_denied()
+
+        url, stop = demo.portal(collector=col, env_more={"PORTAL_ADMINS": json.dumps([demo.CN])})
+        self.addCleanup(stop)
         req = urllib.request.Request(url + "api/wall")
         with urllib.request.urlopen(req, timeout=30) as f:
             a = json.loads(f.read().decode())

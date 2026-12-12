@@ -1468,6 +1468,8 @@
       PORTAL_WALL_NETWORK_MATCH: "{{ portal_wall_network_match }}"
       PORTAL_MY_ACCESS: "{{ '1' if portal_my_access | bool else '0' }}"
       PORTAL_ZERO_TRUST: "{{ '1' if portal_zero_trust | default(false) | bool else '0' }}"
+      PORTAL_ZTA_READ_GROUPS: "{{ portal_zta_read_groups | default([], true) }}"
+      PORTAL_ZTA_WRITE_GROUPS: "{{ portal_zta_write_groups | default([], true) }}"
       PORTAL_DEMANDS: "{{ '1' if portal_demands | default(false) | bool else '0' }}"
       PORTAL_DEMANDS_TITLE: "{{ portal_demands_title | default('Demands', true) | trim }}"
       PORTAL_DEMANDS_READ_GROUPS: "{{ portal_demands_read_groups | default([], true) }}"

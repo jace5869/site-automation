@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+from page_access_fixture import grant_pages
 import unittest
 import urllib.error
 import urllib.parse
@@ -952,6 +953,7 @@ class Live(unittest.TestCase):
         self.portal.recent.pop("DOE.JANE.Q.1234567890", None)
 
     def test_13h_the_picker_reads_only_inventories_of_the_callers_actions(self):
+        grant_pages(self.cfg, ["wall"], ["DOE.JANE.Q.1234567890"])
         code, raw, _ = self.req("/api/inventory?inv=999&q=")
         self.assertEqual(code, 404)
 
@@ -2248,6 +2250,7 @@ class Found(unittest.TestCase):
             self.assertIn("rhel01.example.mil - Linux check", page)
 
             # /api/inventory serves the merged, step-labelled picker list for this workflow
+            grant_pages(self.cfg, ["wall"], [self.cn])
             srv = sp.ThreadingHTTPServer(("127.0.0.1", 0), sp.make_handler(self.cfg, self.portal, os.path.join(os.path.dirname(sp.__file__), "static")))
             t = threading.Thread(target=srv.serve_forever, daemon=True)
             t.start()
@@ -5799,6 +5802,9 @@ class ActionsNoAnccBanner11484(unittest.TestCase):
                     "PORTAL_ACTIONS_OPS_CENTER": mode,
                 })
                 p = sp.Portal(cfg, sp.Aap(cfg, api=StubApi(lambda m, path, b: (200, {"results": [], "next": None}))))
+                if mode == "line":
+                    self.assertNotIn('data-nav-dd="ops"', sp.home_page(cfg, p, "DOE.JANE.Q.1234567890", {}))
+                    grant_pages(cfg, ["ops"], ["DOE.JANE.Q.1234567890"])
                 html = sp.home_page(cfg, p, "DOE.JANE.Q.1234567890", {})
                 self.assertNotIn('id="ops"', html)
                 self.assertNotIn("portal-ops.js", html)
@@ -5817,7 +5823,7 @@ class RetiredAnccViews(unittest.TestCase):
     def test_legacy_views_redirect_to_vi_netapp(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = sp.Config({"PORTAL_DATA": tmp, "PORTAL_WALL": "true", "PORTAL_PATH": "/portal/",
-                             "PORTAL_AD": "false", "PORTAL_NETAPP": "false"})
+                             "PORTAL_AD": "false", "PORTAL_NETAPP": "false", "PORTAL_ADMINS": json.dumps([JDOE])})
             handler = sp.make_handler(cfg, object(), os.path.join(FILES, "static"), wall=object())
             for path, target in (
                 ("/wall?view=services&service=database&site=SITEA&freeze=1", "/portal/ops?site=SITEA&freeze=1"),
@@ -5840,10 +5846,11 @@ class RetiredAnccViews(unittest.TestCase):
     def test_nav_and_ops_page_offer_only_current_views(self):
         with tempfile.TemporaryDirectory() as tmp:
             for retired in ("services", "cockpit", "monitor"):
-                cfg = sp.Config({"PORTAL_DATA": tmp, "PORTAL_WALL": "true", "PORTAL_WALL_VIEW": retired})
+                cfg = sp.Config({"PORTAL_DATA": tmp, "PORTAL_WALL": "true", "PORTAL_WALL_VIEW": retired,
+                                 "PORTAL_ADMINS": json.dumps([JDOE])})
                 cfg.wall_fleet = True
                 self.assertEqual(cfg.wall_view, "opsboard")
-                html = sp.vi_netapp_page(cfg, "", {})
+                html = sp.vi_netapp_page(cfg, JDOE, {})
                 self.assertIn('data-nav-dd="ops"', html)
                 self.assertNotIn('data-nav-dd="ancc"', html)
                 self.assertIn("vi-netapp.js", html)

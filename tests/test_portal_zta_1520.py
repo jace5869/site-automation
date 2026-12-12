@@ -964,6 +964,10 @@ class ZtaPortalHttpTests(unittest.TestCase):
         }
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+        doc, warning = cfg.access.read()
+        grants = {"View": {"group": [], "person": [self.VIEWER]},
+                  "Edit": {"group": [], "person": [self.USER, self.APPROVER]}}
+        cfg.access.save(dict(doc, portal_page_access={"zta": grants}), cfg.access.revision(doc, warning), self.USER, sp.now_iso())
         mem = _MemSqlite()
         self.addCleanup(mem.db.close)
         store = zt.ZtaStore(lambda: mem)
@@ -1119,7 +1123,7 @@ class ZtaPortalHttpTests(unittest.TestCase):
         self.assertEqual(cs1, 200)
         self.assertEqual(cs2, 200)
 
-        # Import via HTTP requires Portal User role + CSRF
+        # Import via HTTP requires tracker Edit access and CSRF
         with open(FIXTURE_XLSX, "rb") as fh:
             b64 = base64.b64encode(fh.read()).decode("ascii")
         tok_user = portal.token(self.USER)
@@ -1142,11 +1146,6 @@ class ZtaPortalHttpTests(unittest.TestCase):
                             {"filename": "zta_sample.xlsx", "content_b64": b64}, token=tok_view)
         self.assertEqual(c, 403)
 
-        # Approver (not Portal User) refused import -> 403
-        c, _, _ = self._req(base, "POST", "/api/zta/import/apply", self.APPROVER,
-                            {"filename": "zta_sample.xlsx", "content_b64": b64}, token=tok_appr)
-        self.assertEqual(c, 403)
-
         # Portal User previews & applies import -> 200
         c, body, _ = self._req(base, "POST", "/api/zta/import/preview", self.USER,
                                {"filename": "zta_sample.xlsx", "content_b64": b64}, token=tok_user)
@@ -1160,7 +1159,7 @@ class ZtaPortalHttpTests(unittest.TestCase):
         self.assertEqual(c, 200)
         self.assertEqual(json.loads(body)["new"], 304)
 
-        # Any signed-in viewer can read snapshot
+        # A tracker viewer can read the snapshot
         c, body, _ = self._req(base, "GET", "/api/zta", self.VIEWER)
         self.assertEqual(c, 200)
         snap = json.loads(body)
@@ -1169,13 +1168,10 @@ class ZtaPortalHttpTests(unittest.TestCase):
         item = next(it for it in snap["items"] if it["status"])
         unpop = next(it for it in snap["items"] if not it["status"])
 
-        # Edit item: Viewer & Approver refused (403); Portal User succeeds (200) + XSS payload preserved safely
+        # The tracker viewer cannot edit. The editor can save text containing markup.
         xss = '<script>alert("xss")</script> & "><img src=x onerror=alert(1)>'
         c, _, _ = self._req(base, "POST", "/api/zta/items/%d" % item["id"], self.VIEWER,
                             {"owner_comment": xss}, token=tok_view)
-        self.assertEqual(c, 403)
-        c, _, _ = self._req(base, "POST", "/api/zta/items/%d" % item["id"], self.APPROVER,
-                            {"owner_comment": xss}, token=tok_appr)
         self.assertEqual(c, 403)
         c, body, _ = self._req(base, "POST", "/api/zta/items/%d" % item["id"], self.USER,
                                {"changes": {"owner_comment": xss, "status": "Planned", "target_date": "Q1 FY28"},

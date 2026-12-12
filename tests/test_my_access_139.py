@@ -17,11 +17,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 FILES = os.path.join(ROOT, "roles", "site_portal_stack", "files")
 STATIC = os.path.join(FILES, "static")
-for p in (FILES, os.path.join(ROOT, "plugins", "module_utils"), os.path.join(ROOT, "plugins", "filter")):
+for p in (HERE, FILES, os.path.join(ROOT, "plugins", "module_utils"), os.path.join(ROOT, "plugins", "filter")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
 import my_access  # noqa: E402
+from page_access_fixture import grant_pages  # noqa: E402
 import site_portal as sp  # noqa: E402
 
 NOW = 1_800_000_000.0
@@ -315,7 +316,10 @@ class MyAccessHttpTests(unittest.TestCase):
             code, _, _ = self._request(handler, meth, "/api/access", cn="INTRUDER.NONE.Z.0000000000")
             self.assertEqual(code, 403, meth)
 
-        # Site map and Health wall endpoints answer 200 with grey 'not read' when SWIS/DB unconfigured
+        # Site map and Health wall endpoints require page grants, then answer 200 with grey 'not read' when SWIS/DB unconfigured
+        for p in ("/sitemap", "/api/sitemap", "/api/wall/health"):
+            self.assertEqual(self._request(handler, "GET", p)[0], 403, p)
+        grant_pages(cfg, ["sitemap", "wall"], ["DOE.JANE.Q.1234567890"])
         code, _, body = self._request(handler, "GET", "/sitemap")
         self.assertEqual(code, 200)
         self.assertIn("static/wall-land.js", body.decode("utf-8"))

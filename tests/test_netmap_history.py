@@ -10,6 +10,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from page_access_fixture import grant_pages
 from test_portal_ad import FILES, ROOT, Site, sp, sqlite_schema
 from test_netmap_db import ndb
 import netmap_history as nh
@@ -438,6 +439,8 @@ class Reader(unittest.TestCase):
 
         path = "/api/netmap-history"
         self.assertIn(" 403 ", get(path, {})[0])
+        self.assertIn(" 403 ", get(path, HEADERS)[0])
+        grant_pages(cfg, ["netmap"], [CN])
         header, body = get(path, HEADERS)
         self.assertEqual(json.loads(body), {"message": nh.NO_LOGIN})
         tag = next(h.split(": ", 1)[1] for h in header.splitlines() if h.startswith("ETag:"))
@@ -466,7 +469,9 @@ def service(test, credential):
     sw = patch.object(sp.NetLive, "viewed")
     sw.start()
     test.addCleanup(sw.stop)
-    handler = sp.make_handler(cfg, sp.Portal(cfg, log=sp.Log(None)), static)
+    portal = sp.Portal(cfg, log=sp.Log(None))
+    grant_pages(cfg, ["netmap"], [CN])
+    handler = sp.make_handler(cfg, portal, static)
     srv = sp.PortalServer(("127.0.0.1", 0), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     test.addCleanup(srv.server_close)

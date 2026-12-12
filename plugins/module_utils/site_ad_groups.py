@@ -458,6 +458,20 @@ def is_dn(name):
     return bool(re.match(r"(?i)^\s*cn=.+,.*dc=", str(name or "")))
 
 
+def is_page_group_dn(name):
+    key = _dn_key(name)
+    return is_dn(name) or bool(key and len(key[1]) > 1)
+
+
+def group_dn_in_bases(name, bases):
+    dn = _dn_key(name)
+    for base in normalize_bases(bases):
+        key = _dn_key(base)
+        if dn and key and dn[1][-len(key[1]):] == key[1]:
+            return True
+    return False
+
+
 def base_of(domain):
     """corp.example.mil -> DC=corp,DC=example,DC=mil ('' for none)."""
     return ",".join("DC=" + p for p in str(domain or "").strip().strip(".").split(".") if p)
@@ -688,7 +702,7 @@ class Reader(object):
         domain = context("defaultNamingContext") or base_of(str(self.o.get("domain") or "").strip())
         return domain, context("rootDomainNamingContext")
 
-    def group_lookup(self, c, base, name):
+    def group_lookup(self, c, base, name, *, page=False):
         """-> (dn, guid, why): resolve one AD group by objectGUID, DN, or CN/sAMAccountName."""
         g_hex = _guid(name)
         if g_hex:
@@ -707,7 +721,7 @@ class Reader(object):
                 dn, eg = next(iter(hits.values()))
                 return dn, eg, ""
             return "", "", "not found in AD"
-        if is_dn(name):
+        if is_dn(name) or (page and is_page_group_dn(name)):
             r = self.search(c, name.strip(), "(objectClass=group)", ["distinguishedName", "objectGUID"], "base", missing_ok=True)
             if not r:
                 return "", "", "not found in AD"
@@ -854,8 +868,9 @@ class Reader(object):
     def read(self, groups):
         """groups: {role: [name or DN]} -> the read (see the class)."""
         at = time.time()
-        want = dict((r, [str(g).strip() for g in groups.get(r) or [] if str(g).strip()]) for r in ROLES)
-        res = {"ok": False, "error": "", "at": at, "server": "", "groups": dict((r, []) for r in ROLES), "role_errors": {}}
+        roles = (*ROLES, *(r for r in groups if r.startswith("page_")))
+        want = dict((r, [str(g).strip() for g in groups.get(r) or [] if str(g).strip()]) for r in roles)
+        res = {"ok": False, "error": "", "at": at, "server": "", "groups": dict((r, []) for r in roles), "role_errors": {}}
         if not any(want.values()):
             res["ok"] = True
             return res
@@ -881,48 +896,51 @@ class Reader(object):
             res["member_bases"] = list(member_bases)
             forest = self.roots(c)[1] if any(b.casefold().startswith("dc=") for b in bases + member_bases) else ""
             seen = {}
-            for role in ROLES:
-                if role in ISOLATED_ROLES:
-                    try:
-                        role_rows = []
-                        for name in want[role]:
-                            if name not in seen:
-                                dn, g_guid, why = self.group_lookup(c, bases, name)
-                                req_guid = _guid(name)
-                                eff_guid = g_guid or req_guid
-                                if dn and req_guid and g_guid != req_guid:
-                                    dn, why = "", "group objectGUID mismatch"
-                                keys = self.members(c, member_bases, dn, forest=forest) if dn else []
-                                if dn and eff_guid and not self._verify_group_dn_guid(c, dn, eff_guid):
-                                    dn, keys, why = "", [], "group DN changed or reassigned during member lookup"
-                                seen[name] = {"setting": name, "name": short_name(name), "dn": dn, "guid": eff_guid,
-                                              "found": bool(dn), "why": why, "at": at, "keys": keys}
-                                seen[name]["count"] = len(seen[name]["keys"])
-                            role_rows.append(seen[name])
-                        res["groups"][role] = role_rows
-                    except Exception as role_exc:  # noqa: BLE001 - isolate Demands roles: fall back to not-a-member, keep other roles
-                        role_err = "LDAP: " + sl.short_err(self.scrub(getattr(role_exc, "message", "") or role_exc))
-                        res["role_errors"][role] = role_err
-                        res["groups"][role] = [
-                            {"setting": n, "name": short_name(n), "dn": "", "guid": _guid(n),
-                             "found": False, "why": role_err, "at": at, "keys": [], "count": 0}
-                            for n in want[role]
-                        ]
+            legacy_error = ""
+            for role in roles:
+                page_role = role in ISOLATED_ROLES or role.startswith("page_")
+                if legacy_error and not page_role:
                     continue
-                for name in want[role]:
-                    if name not in seen:
-                        dn, g_guid, why = self.group_lookup(c, bases, name)
-                        req_guid = _guid(name)
-                        eff_guid = g_guid or req_guid
-                        if dn and req_guid and g_guid != req_guid:
-                            dn, why = "", "group objectGUID mismatch"
-                        keys = self.members(c, member_bases, dn, forest=forest) if dn else []
-                        if dn and eff_guid and not self._verify_group_dn_guid(c, dn, eff_guid):
-                            dn, keys, why = "", [], "group DN changed or reassigned during member lookup"
-                        seen[name] = {"setting": name, "name": short_name(name), "dn": dn, "guid": eff_guid,
-                                      "found": bool(dn), "why": why, "at": at, "keys": keys}
-                        seen[name]["count"] = len(seen[name]["keys"])
-                    res["groups"][role].append(seen[name])
+                try:
+                    role_rows = []
+                    for name in want[role]:
+                        if page_role and is_page_group_dn(name) and not group_dn_in_bases(name, bases):
+                            role_rows.append({"setting": name, "name": short_name(name), "dn": "", "guid": "",
+                                              "found": False, "why": "outside AD group base", "at": at, "keys": [], "count": 0})
+                            continue
+                        if name not in seen:
+                            dn, g_guid, why = self.group_lookup(c, bases, name, page=page_role)
+                            req_guid = _guid(name)
+                            eff_guid = g_guid or req_guid
+                            if dn and req_guid and g_guid != req_guid:
+                                dn, why = "", "group objectGUID mismatch"
+                            keys = self.members(c, member_bases, dn, forest=forest) if dn else []
+                            if dn and eff_guid and not self._verify_group_dn_guid(c, dn, eff_guid):
+                                dn, keys, why = "", [], "group DN changed or reassigned during member lookup"
+                            seen[name] = {"setting": name, "name": short_name(name), "dn": dn, "guid": eff_guid,
+                                          "found": bool(dn), "why": why, "at": at, "keys": keys}
+                            seen[name]["count"] = len(seen[name]["keys"])
+                        found = seen[name]
+                        if page_role and found["dn"] and not group_dn_in_bases(found["dn"], bases):
+                            found = dict(found, dn="", found=False, why="outside AD group base", keys=[], count=0)
+                        role_rows.append(found)
+                    res["groups"][role] = role_rows
+                except Exception as role_exc:  # noqa: BLE001
+                    role_err = "LDAP: " + sl.short_err(self.scrub(getattr(role_exc, "message", "") or role_exc))
+                    if not page_role:
+                        if not any(want[r] for r in roles if r.startswith("page_") or r in ISOLATED_ROLES):
+                            raise
+                        legacy_error = role_err
+                        for r in ROLES:
+                            if r not in ISOLATED_ROLES:
+                                res["groups"][r] = []
+                                res["role_errors"][r] = role_err
+                    res["role_errors"][role] = role_err
+                    res["groups"][role] = [
+                        {"setting": n, "name": short_name(n), "dn": "", "guid": _guid(n),
+                         "found": False, "why": role_err, "at": at, "keys": [], "count": 0}
+                        for n in want[role]
+                    ]
             if self.o.get("suggest_groups"):
                 # 1.134.0: the Admin page's group names to pick from - optional, never costs the membership read
                 try:
@@ -936,7 +954,7 @@ class Reader(object):
             res["ok"] = True
         except Exception as e:                            # noqa: BLE001 - whatever it was: not read, said
             res["error"] = "LDAP: " + sl.short_err(self.scrub(getattr(e, "message", "") or e))
-            res["groups"] = dict((r, []) for r in ROLES)
+            res["groups"] = dict((r, []) for r in roles)
         finally:
             try:
                 c.unbind()
@@ -950,7 +968,9 @@ class Groups(object):
     last good read - False when there is none (not read yet, AD down: the named lists only). status(): for the page."""
 
     def __init__(self, groups, opts, match="{edipi}@mil", seconds=SECONDS, opener=None, on_change=None):
-        self.want = dict((r, [str(g).strip() for g in (groups or {}).get(r) or [] if str(g).strip()]) for r in ROLES)
+        groups = groups or {}
+        roles = (*ROLES, *(r for r in groups if r.startswith("page_")))
+        self.want = {r: [str(g).strip() for g in groups.get(r) or [] if str(g).strip()] for r in roles}
         self.reader = Reader(opts, opener, match)
         self.seconds = max(60, int(seconds or SECONDS))
         self.on_card_refused = None

@@ -17,7 +17,7 @@ portal_demands_write_groups: ["EA-Demands-Write"]    # [] = portal admins only
 
 To rename the page later (for example to *Intake* or *Review Queue*), change `portal_demands_title` in one line and redeploy. Card CNs such as `LAST.FIRST.MI.1234567890` display as `First Last` across messages, decisions, activity, EA lead, and uploads while keeping the full CN for identity and permission checks (`@First Last` mentions map back to the full CN).
 
-Access defaults to portal administrators (`portal_admins` / `portal_admin_groups`) when `portal_demands_read_groups` and `portal_demands_write_groups` are empty. Every write is audited in `demand_activity` and the portal log. Read-group members have read-only access with one intentional exception: updating their own unread/read marker (`POST /api/demands/<number>/read`); every other write route requires `portal_demands_write_groups` (or portal admin when empty).
+Portal administrators (`portal_admins` / `portal_admin_groups`) always have access. Grant View or Edit to groups and card names on **Admin > Page access**. The read and write groups above also grant View and Edit respectively. Edit includes View. View allows people to update their own read marker (`POST /api/demands/<number>/read`). All other writes require Edit and are audited in `demand_activity` and the portal log.
 
 ## Report database grants
 

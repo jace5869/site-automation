@@ -3,7 +3,7 @@
   "use strict";
   var root = document.getElementById("snapmirror"), K = window.OpsKit;
   if (!root || !K) { return; }
-  var SRC = root.getAttribute("data-src") || "", BASE = root.getAttribute("data-base") || "/portal/", OPS = root.getAttribute("data-ops") || (BASE + "ops");
+  var SRC = root.getAttribute("data-src") || "", BASE = root.getAttribute("data-base") || "/portal/", OPS = root.getAttribute("data-ops");
   var REFRESH = parseInt(root.getAttribute("data-refresh") || "45", 10) || 45, TEST = root.getAttribute("data-test") === "1";
   var QS = new URLSearchParams(window.location.search || "");
   var S = {q: (QS.get("q") || "").trim(), f: "all", sys: QS.get("system") || "all", kind: "all", state: "all", seen: "all",
@@ -61,7 +61,7 @@
   ];
   function nameOf(r, side) {
     var vol = r[side + "_vol"], cl = r[side + "_cluster"], svm = r[side + "_svm"], site = r[side + "_site"];
-    return {main: vol || (svm ? "(SVM)" : "?"), href: vol ? volLink(svm, vol) : "", linkTitle: "Open " + (vol || "") + " on the VI & NetApp page (information)",
+    return {main: vol || (svm ? "(SVM)" : "?"), href: OPS && vol ? volLink(svm, vol) : "", linkTitle: "Open " + (vol || "") + " on the VI & NetApp page (information)",
             title: (cl ? cl + "://" : "") + (svm || "?") + ":" + (vol || ""),
             sub: (cl || "cluster ?") + (svm ? " · " + svm : "") + (site ? " · " + site : ""), subTitle: [cl || "cluster not read", svm, site].filter(Boolean).join(" · ")};
   }
@@ -218,7 +218,7 @@
           list.slice(0, 200).map(function (r) {
             return '<li><span class="ok-dot ' + esc(r.st) + '"></span><span><span class="ok-name" title="' + esc(r.src + " → " + r.dst) + '">' + esc(r.src_vol || r.src) + ' → ' + esc(r.dst_vol || r.dst) + '</span>' +
               '<span class="m">' + esc(r.state || "state ?") + ' · ' + esc(r.transferring ? "transferring" : (r.status || "idle")) + ' · lag ' + esc(fmt.dur(r.lag)) + '</span></span>' +
-              (r.dst_vol ? '<a class="ok-pill src" href="' + esc(volLink(r.dst_svm, r.dst_vol)) + '" title="Open the destination volume on the VI &amp; NetApp page (information)">Volume ↗</a>' : "<span></span>") + '</li>';
+              (OPS && r.dst_vol ? '<a class="ok-pill src" href="' + esc(volLink(r.dst_svm, r.dst_vol)) + '" title="Open the destination volume on the VI &amp; NetApp page (information)">Volume ↗</a>' : "<span></span>") + '</li>';
           }).join("") + (list.length > 200 ? '<li><span></span><span class="m">… ' + (list.length - 200) + " more: filter the table by this system</span><span></span></li>" : "") +
           '</ul><div class="ft">' + (pinned ? "Pinned · × to close" : "Click the line or its legend row to pin this list") + '</div>';
       }

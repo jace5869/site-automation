@@ -580,14 +580,17 @@ class FakeGroups(object):
         return True
 
 
-def serve(test, view=None, **env):
+def serve(test, view=None, grant=True, **env):
     tmp = tempfile.mkdtemp()
     test.addCleanup(shutil.rmtree, tmp, True)
     import test_netapp_live as T
+    from page_access_fixture import grant_pages
     e = {"PORTAL_WALL_OPTS": json.dumps(demo.OPTS), "PORTAL_WALL_TITLE": "NOC"}
     e.update(env)
     cfg = T.cfg_for(tmp, **e)
     p = sp.Portal(cfg)
+    if grant:
+        grant_pages(cfg, ["ops", "wall", "sitemap"], [JDOE_CN, "ROE.RICHARD.A.2234567890"])
     p.aap.ready = ""
     sp.sys.stdout = open(os.devnull, "w")
     test.addCleanup(setattr, sp.sys, "stdout", sys.__stdout__)
@@ -625,7 +628,11 @@ class Portal(unittest.TestCase):
         self.assertIn("portal_wall_preview: true", d)
 
     def test_page_answer_and_csp(self):
-        cfg, p, call, _b = serve(self)
+        from page_access_fixture import grant_pages
+        cfg, p, call, _b = serve(self, grant=False)
+        self.assertEqual(call("/ops")[0], 403)
+        self.assertEqual(call("/api/wall")[0], 403)
+        grant_pages(cfg, ["ops", "wall", "sitemap"], [JDOE_CN])
         code, page, h = call("/ops")
         self.assertEqual(code, 200)
         self.assertIn("script-src 'self';", h["Content-Security-Policy"])

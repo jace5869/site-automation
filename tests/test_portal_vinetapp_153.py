@@ -29,6 +29,7 @@ import sys
 import tempfile
 import threading
 import time
+from page_access_fixture import grant_pages
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -369,6 +370,7 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
         }
         self.cfg = sp.Config(self.env)
         self.portal = sp.Portal(self.cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+        grant_pages(self.cfg, ["ops", "snapmirror", "ad", "sitemap", "netmap", "wall"], [VIEWER_CN])
         view, fleet, nal_shown = make_rich_fixture()
 
         class _Col(object):
@@ -828,7 +830,6 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
 
     def test_retired_urls_redirect_302_never_404(self):
         cases = [
-            ("/wall", "/portal/ops"),
             ("/wall?view=opsboard", "/portal/ops"),
             ("/wall?view=lights", "/portal/ops"),
             ("/wall?view=cockpit", "/portal/ops"),
@@ -1223,6 +1224,7 @@ class ViNetAppChromeTests(unittest.TestCase):
         env["PORTAL_OPS_GROUPS"] = json.dumps({"Local stores": ["local"]})
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+        grant_pages(cfg, ["ops"], [VIEWER_CN])
         now = time.time()
         view, fleet, nal_shown = make_rich_fixture(now=now, include_perf=True)
         snap = view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]
@@ -1503,6 +1505,7 @@ class ViNetAppChromeTests(unittest.TestCase):
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
         now = time.time()
+        grant_pages(cfg, ["ops"], [VIEWER_CN])
         # Two vCenters both with datastore named "prod", two ONTAP clusters both with "aggr1",
         # one P1 VM spanning two datastores on clA/aggr1, and two inaccessible datastores for Inspect.
         vc1 = {

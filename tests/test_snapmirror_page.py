@@ -558,7 +558,7 @@ class LiveCollectorTests(unittest.TestCase):
         self.assertIsNone(W.schedule_seconds({"name": "odd"}))
 
 
-def make_portal(tmp, operations="1", view=None, site_pattern=None, db=None, timers=False):
+def make_portal(tmp, operations="1", view=None, site_pattern=None, db=None, timers=False, grant=True):
     act_path = os.path.join(tmp, "actions.json")
     with open(act_path, "w", encoding="utf-8") as fh:
         json.dump({"actions": {}}, fh)
@@ -568,6 +568,9 @@ def make_portal(tmp, operations="1", view=None, site_pattern=None, db=None, time
            "PORTAL_ADMINS": json.dumps([ADMIN_CN]), "PORTAL_READERS": json.dumps([ADMIN_CN, VIEWER_CN])}
     cfg = sp.Config(env)
     portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+    if grant:
+        from page_access_fixture import grant_pages
+        grant_pages(cfg, ["snapmirror", "ops"], [VIEWER_CN])
     view = view if view is not None else live_fixture(now=time.time())        # the route judges freshness by the clock
 
     class _Col(object):
@@ -610,11 +613,15 @@ class RouteTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="sm-route-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.cfg, self.portal, self.handler = make_portal(self.tmp)
+        self.cfg, self.portal, self.handler = make_portal(self.tmp, grant=False)
 
     def test_api_shape_auth_and_menu(self):
+        from page_access_fixture import grant_pages
         code, body = request(self.portal, self.handler, "GET", "/api/ops/snapmirror", cn=None)
         self.assertIn(code, (401, 403, 302))
+        self.assertEqual(request(self.portal, self.handler, "GET", "/api/ops/snapmirror")[0], 403)
+        self.assertEqual(request(self.portal, self.handler, "GET", "/ops/snapmirror")[0], 403)
+        grant_pages(self.cfg, ["snapmirror", "ops"], [VIEWER_CN])
         code, body = request(self.portal, self.handler, "GET", "/api/ops/snapmirror")
         self.assertEqual(code, 200)
         d = json.loads(body)

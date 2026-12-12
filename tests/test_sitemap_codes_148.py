@@ -119,7 +119,8 @@ class SiteCodeTests(unittest.TestCase):
 class NetworkViewsTests(unittest.TestCase):
     def test_disabled_routes_never_start_map_reader_and_ad_health_remains_available(self):
         c = config(PORTAL_NETMAP="1", PORTAL_SWIS_URL="https://swis.corp.example.mil",
-                   PORTAL_SWIS_LOGIN='{"user":"SITEA","password":"x"}', PORTAL_NETAPP="0")
+                   PORTAL_SWIS_LOGIN='{"user":"SITEA","password":"x"}', PORTAL_NETAPP="0",
+                   PORTAL_ADMINS=json.dumps(["SITEA"]))
         self.assertFalse(c.wall_network_views)
         self.assertTrue(c.wall_health)
         portal = mock.Mock()
@@ -167,6 +168,7 @@ class NetworkViewsTests(unittest.TestCase):
         for page in (sp.vi_netapp_page(c, "SITEA", {}), sp.sitemap_page(c, "SITEA", {}), sp.ad_page(c, "SITEA", {})):
             self.assertIn('aria-disabled="true">Network map', page)
             self.assertNotIn('href="/portal/netmap"', page)
+        self.assertNotIn("Network map", sp.vi_netapp_page(c, "OUTSIDER", {}))
 
 
 if __name__ == "__main__":

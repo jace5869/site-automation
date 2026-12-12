@@ -38,6 +38,7 @@ import site_ontap_live_db as ldb  # noqa: E402
 import ontap_live_filters as lf  # noqa: E402
 import ontap_expand_filters as ef  # noqa: E402
 import live_fixture as fx  # noqa: E402
+from page_access_fixture import grant_pages  # noqa: E402
 import site_portal as sp  # noqa: E402
 import netapp_live as nl  # noqa: E402
 
@@ -791,7 +792,7 @@ class Expand(unittest.TestCase):
         n, cfg = live_for(self, db=Lite(tables=False))
         self.assertEqual(json.loads(n.answer(CN)[1])["message"], nl.NO_TABLES)
         self.assertFalse(n.check_tab())
-        n, cfg = live_for(self)
+        n, cfg = live_for(self, PORTAL_ADMINS=json.dumps([CN]))
         self.assertTrue(n.check_tab())
         self.assertIn('href="/portal/ops"', sp.shell(cfg, "x", "", CN))
         self.assertNotIn('href="/portal/netapp"', sp.shell(cfg, "x", "", CN))
@@ -820,6 +821,7 @@ class RunDialog(unittest.TestCase):
     def test_dialog_preselects(self):
         texts = newest_texts()
         p = self.portal(expand_action(texts))
+        grant_pages(p.cfg, ["ops"], [CN])
         q = {"ontap_expand_volume": [texts[2]], "portal-job-type": ["check"]}
         h = sp.action_page(p.cfg, p, CN, "jt_58", q, embed=True)
         sel = re.search(r'<option value="([^"]*)" selected>', h)
@@ -978,6 +980,8 @@ class Page(unittest.TestCase):
                     return f.status, f.read().decode(), dict(f.headers)
             except urllib.error.HTTPError as e:
                 return e.code, e.read().decode(), dict(e.headers)
+        self.assertEqual(get("/netapp")[0], 403)
+        grant_pages(cfg, ["ops"], [CN])
         code_r, _, h_r = get("/netapp")
         self.assertEqual(code_r, 302)
         self.assertEqual(h_r.get("Location"), "/portal/ops#netapp")
@@ -1079,6 +1083,7 @@ class DialogSubmit(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
         p = sp.Portal(cfg_for(tmp))
+        grant_pages(p.cfg, ["ops"], [CN])
         p.actions = {"jt_58": expand_action(texts)}
         frag = sp.action_page(p.cfg, p, CN, "jt_58", {"ontap_expand_volume": [texts[0]], "portal-job-type": ["check"],
                                                       "portal-expand": ["ontap_expand_volume"]}, embed=True)

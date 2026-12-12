@@ -34,8 +34,10 @@ sys.modules.setdefault("ansible.module_utils.site_report_db", site_report_db)
 ansible.module_utils.site_report_db = site_report_db
 sys.path.insert(0, os.path.join(ROOT, "roles", "ad_report", "library"))
 import site_ad_db as adb  # noqa: E402
+from page_access_fixture import grant_pages  # noqa: E402
 
 JDOE = "CN=DOE.JANE.Q.1234567890,OU=CONTRACTOR,OU=PKI,O=U.S. Government,C=US"
+JDOE_CN = "DOE.JANE.Q.1234567890"
 
 
 def copy_ad_static(dest):
@@ -749,6 +751,7 @@ class Routes1012(unittest.TestCase):
         cfg = s.cfg(**env)
         p = sp.Portal(cfg)
         p.aap.ready = ""
+        self.cfg = cfg
         srv = sp.PortalServer(("127.0.0.1", 0), sp.make_handler(cfg, p, os.path.join(FILES, "static")))
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
@@ -770,6 +773,9 @@ class Routes1012(unittest.TestCase):
 
     def test_1_the_page_and_its_answer(self):
         base = self.serve(Site(self))
+        self.assertEqual(self.get(base + "/ad")[0], 403)
+        self.assertEqual(self.get(base + "/api/ad")[0], 403)
+        grant_pages(self.cfg, ["ad"], [JDOE_CN])
         code, page, h = self.get(base + "/ad")
         self.assertEqual(code, 200)
         self.assertIn("script-src 'self';", h["Content-Security-Policy"])                    # the portal's own CSP: no inline script
@@ -788,6 +794,8 @@ class Routes1012(unittest.TestCase):
 
     def test_2_off(self):
         base = self.serve(Site(self), PORTAL_AD="0")
+        self.assertEqual(self.get(base + "/ad")[0], 403)
+        grant_pages(self.cfg, ["ad"], [JDOE_CN])
         self.assertEqual(self.get(base + "/ad")[0], 404)
         self.assertEqual(self.get(base + "/api/ad")[0], 404)
         home = self.get(base + "/")[1]
