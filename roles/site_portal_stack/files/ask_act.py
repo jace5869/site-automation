@@ -366,7 +366,7 @@ def _prepare(cfg, question, context):
         notice = "ACT sees the first %d characters of this page" % cfg.max_chars
     text = "Question: %s\n\n%s" % (q, "\n".join(lines))
     count = len(set(_ALIAS.findall(text)).intersection(masker.reverse)) if cfg.pseudonymize else 0
-    return dict(text=text, notice=notice, count=count), masker.known(hidden), masker
+    return dict(text=text, notice=notice, count=count), masker.known(hidden), masker, len(lines) - 1
 
 
 def preview(cfg, question, context):
@@ -411,13 +411,14 @@ _TASK = ("Answer the Question at the start of the input using only the supplied 
          "Say when evidence is missing.")
 
 
-def _run(cfg, job, text, emit):
+def _run(cfg, job, text, status):
     # ACT_STREAM=1 only updates a spinner count (ACT stream_progress).
     # ACT's result file is authoritative. Never forward diagnostics to the page.
     with tempfile.TemporaryDirectory(prefix="portal-ask-") as home:
         result = os.path.join(home, "result.json")
         cmd = [sys.executable, cfg.act, "--non-interactive", "--result-file", result, "--allow-piped-upload", _TASK]
         data = text.encode("utf-8")
+        kb = round(len(data) / 1024, 2)
         start = time.monotonic()
         with _lock:
             if job["stopped"]:
@@ -430,7 +431,8 @@ def _run(cfg, job, text, emit):
                 elapsed = time.monotonic() - start
                 if elapsed >= cfg.timeout:
                     raise AskError("timeout")
-                emit("status", {"text": "Asking %s %d:%02d" % (cfg.model, *divmod(int(elapsed), 60))})
+                status("asking", "Asking %s (ACT) · %g KB sent" % (cfg.model, kb),
+                       model=cfg.model, kb=kb)
                 try:
                     proc.communicate(input=data, timeout=min(1, cfg.timeout - elapsed))
                     break
@@ -473,14 +475,24 @@ def ask(cfg, user, request_id, question, context, emit):
         raise AskError("missing_key")
     with _lock:
         job = _active[user, request_id]
-    emit("status", {"text": "Scrubbing"})
-    sent, hidden, masker = _prepare(cfg, question, context)
-    emit("status", {"text": "Masking %d names" % sent["count"] if cfg.pseudonymize else "Name masking off"})
+
+    started = time.monotonic()
+
+    def status(step, text, **fields):
+        emit("status", dict(step=step, text=text, elapsed=time.monotonic() - started, **fields))
+
+    status("scrubbing", "Scrubbing personal data")
+    sent, hidden, masker, rows = _prepare(cfg, question, context)
+    unit = context[2].rstrip("s") if rows == 1 else context[2]
+    names = sent["count"]
+    label = "Masking %d name%s" % (names, "" if names == 1 else "s") if cfg.pseudonymize else "Name masking off"
+    status("masking", "%s, %d %s" % (label, rows, unit),
+           names=names, rows=rows, unit=unit, masking=cfg.pseudonymize)
     emit("context", sent)
     try:
-        answer, used_model = _run(cfg, job, sent["text"], emit)
+        answer, used_model = _run(cfg, job, sent["text"], status)
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
         raise AskError("error") from None
-    emit("status", {"text": "Answer"})
+    status("writing", "Writing answer", model=used_model)
     return dict(question_masked=hidden, answer_masked=masker.mask(answer),
                 answer=masker.unmask(answer) if cfg.pseudonymize else answer, model=used_model)

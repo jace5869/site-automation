@@ -88,3 +88,31 @@ button.ask-saved[hidden]{display:none}
 button.ask-saved svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;vertical-align:middle}
 @media (max-width:950px){body:has(.appbar) .ask-panel{top:0}}
 @media print{button.ask-saved{display:none!important}}
+
+.ask-progress{display:grid;grid-template-columns:20px minmax(0,1fr) 6ch;align-items:start;gap:7px;line-height:20px}
+.ask-spinner{color:var(--ask-accent);font-size:18px;text-align:center;animation:ask-pulse 1.2s ease-in-out infinite}
+.ask-step{display:grid}
+.ask-step>span{grid-area:1/1}
+.ask-timer{width:6ch;flex:none;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--ask-muted)}
+.ask-caption{animation:ask-enter .14s ease-out,ask-sweep 2.4s linear infinite}
+.ask-previous{animation:ask-enter .14s ease-in reverse forwards}
+@supports (background-clip:text){
+  @media (forced-colors:none){
+    .ask-caption{
+      background:linear-gradient(105deg,var(--ask-ink) 40%,var(--ask-accent) 50%,var(--ask-ink) 60%) 100% 0/250% 100%;
+      background-clip:text;color:transparent;
+    }
+  }
+}
+@keyframes ask-pulse{50%{transform:scale(1.12)}}
+@keyframes ask-enter{from{opacity:0}to{opacity:1}}
+@keyframes ask-sweep{to{background-position:0 0}}
+.ask-panel .ask-timing summary,.ask-timing,.ask-stopped{color:var(--ask-muted);font-size:12px;font-variant-numeric:tabular-nums}
+.ask-timing .ask-line{padding:2px 0 2px 16px}
+.ask-check{color:var(--success,#16834a);font-weight:700}
+.ask-failed{color:var(--critical,#df4040)}
+@media (prefers-reduced-motion:reduce){
+  .ask-spinner,.ask-caption,.ask-previous{animation:none}
+  .ask-caption{background:none;color:inherit}
+  .ask-previous{display:none}
+}

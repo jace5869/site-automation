@@ -147,6 +147,85 @@
     }
   }
 
+  function duration(seconds) {
+    return Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
+  }
+
+  function progress(turn, reply) {
+    const line = el("div", "ask-progress"), glyph = el("span", "ask-spinner", "✻");
+    const label = el("span", "ask-step"), timer = el("span", "ask-timer", "0:00");
+    glyph.setAttribute("aria-hidden", "true");
+    label.setAttribute("role", "status");
+    line.append(glyph, label, timer);
+    turn.insertBefore(line, reply);
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    const start = performance.now(), steps = [];
+    const elapsed = () => (performance.now() - start) / 1000;
+    let current, caption, model, counts, frame = 0, waiting = false, finished = false;
+    const frames = "✻✶✳✢·";
+    const tick = setInterval(() => {
+      const now = elapsed(), time = duration(now);
+      if (timer.textContent !== time) timer.textContent = time;
+      frame = reduced.matches ? 0 : (frame + 1) % frames.length;
+      if (glyph.textContent !== frames[frame]) glyph.textContent = frames[frame];
+      if (current?.step === "asking" && !waiting && now - current.since >= 30) {
+        waiting = true;
+        caption.append(" - still waiting on GenAI, Stop to cancel");
+      }
+    }, 120);
+
+    function update(data) {
+      if (finished || current?.step === data.step) return;
+      current = {...data, since: elapsed()};
+      steps.push(current);
+      if (data.model) model = data.model;
+      if (data.step === "masking") counts = data;
+      const previous = caption;
+      caption = el("span", "ask-caption", data.text);
+      label.replaceChildren(caption);
+      if (previous && !reduced.matches) {
+        previous.className = "ask-previous";
+        previous.setAttribute("aria-hidden", "true");
+        label.append(previous);
+        setTimeout(() => previous.remove(), 160);
+      }
+    }
+
+    function finish(state, message) {
+      if (finished) return;
+      finished = true;
+      clearInterval(tick);
+      const total = elapsed();
+      if (state !== "done") {
+        line.className = "ask-" + state;
+        line.setAttribute("role", state === "failed" ? "alert" : "status");
+        line.textContent = state === "failed" ? "✗ " + message : "■ Stopped at " + duration(total);
+        return;
+      }
+      const details = el("details", "ask-timing"), summary = el("summary", "");
+      summary.append(el("span", "ask-check", "✓"), " " + duration(total) + " · " + model);
+      if (counts) {
+        const names = counts.masking ? counts.names + (counts.names === 1 ? " name masked" : " names masked") : "name masking off";
+        summary.append(" · " + counts.rows + " " + counts.unit + ", " + names);
+      }
+      details.append(summary);
+      steps.forEach((step, i) => {
+        const next = steps[i + 1];
+        const seconds = next ? next.elapsed - step.elapsed : total - step.since;
+        const row = el("div", "ask-line");
+        row.append(el("span", "ask-fill", step.text),
+          el("span", "ask-timer", seconds < .1 ? "<0.1s" : seconds.toFixed(1) + "s"));
+        details.append(row);
+      });
+      line.remove();
+      reply.after(details);
+    }
+    function words(n) {
+      if (!finished && current?.step === "writing") caption.textContent = current.text + " · " + n + (n === 1 ? " word" : " words");
+    }
+    return {update, finish, words};
+  }
+
   function attach(key, title, quote) {
     if (current && current.key !== key) {
       current.cancel();
@@ -376,6 +455,7 @@
       if (!request || request.stopped) return;
       const active = request;
       active.stopped = true;
+      active.status.finish("stopped");
       if (!active.revealing) await update("/stop", {request_id: active.request_id});
     }
     async function send(question) {
@@ -385,25 +465,22 @@
       clearTimeout(previewTimer);
       busy(true);
       error.textContent = payload.textContent = get(".ask-cut").textContent = "";
-      const turn = el("div", "ask-turn"), head = el("div", "ask-line"), status = el("small", "");
-      const brand = el("b", "ask-brand", " ACT"), reply = el("div", "ask-reply");
-      brand.prepend(icon("ai"));
-      status.setAttribute("role", "status");
-      head.append(brand, status);
-      turn.append(el("div", "ask-query", question), head, reply);
+      const turn = el("div", "ask-turn"), reply = el("div", "ask-reply");
+      turn.append(el("div", "ask-query", question), reply);
+      const status = active.status = progress(turn, reply);
       thread.append(turn);
       thread.scrollTop = thread.scrollHeight;
       box.value = "";
-      let done = false;
+      let done = false, failure;
       try {
         const res = await post("", {...displayContext(), question, request_id: active.request_id});
         if (!res.ok) {
-          error.textContent = (await res.json()).error;
+          failure = (await res.json()).error;
           return;
         }
         await stream(res, async (event, data) => {
           if (event === "status") {
-            status.textContent = data.text;
+            status.update(data);
             // A very fast Stop can arrive before the first POST reserves its slot.
             if (active.stopped && !active.retried) {
               active.retried = true;
@@ -415,30 +492,31 @@
             get(".ask-cut").textContent = data.notice || "";
             sent.querySelector("small").textContent = "Last question sent to ACT";
           }
-          if (event === "error" && !active.stopped) error.textContent = data.error;
+          if (event === "error" && !active.stopped) failure = data.error;
           if (event !== "answer") return;
           active.revealing = true;
           const words = data.text.match(/\S+\s*/g) || [];
           const step = Math.max(3, Math.ceil(words.length / 80));
           for (let i = 0; i < words.length && !active.stopped; i += step) {
             reply.append(words.slice(i, i + step).join(""));
+            status.words(Math.min(i + step, words.length));
             thread.scrollTop = thread.scrollHeight;
             if (!matchMedia("(prefers-reduced-motion: reduce)").matches) await new Promise(resolve => setTimeout(resolve, 35));
           }
           if (active.stopped) return;
           reply.textContent = data.text;
           done = true;
+          status.finish("done");
           actions(turn, {id: data.id, answer: data.text, question});
           thread.scrollTop = thread.scrollHeight;
         });
-      } catch { error.textContent = disconnected; }
+      } catch { failure = disconnected; }
       finally {
         if (!done && !active.stopped) {
-          turn.remove();
+          status.finish("failed", failure || disconnected);
+          thread.scrollTop = thread.scrollHeight;
           box.value = question;
-          if (!error.textContent) error.textContent = disconnected;
         }
-        status.textContent = active.stopped ? "Stopped" : "Based on " + title;
         request = null;
         busy(false);
         if (!panel.hidden && !history.hidden) refresh();

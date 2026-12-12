@@ -7,6 +7,7 @@ import sqlite3
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.parse import urlencode
 
 import test_page_access_1680 as fixture
@@ -117,7 +118,17 @@ class Ask(unittest.TestCase):
         self.assertIn("text/event-stream", headers)
         events = [(event, json.loads(data)) for event, data in re.findall(r"event: (\w+)\ndata: (.+)", body)]
         self.assertEqual(events[-1][0], "answer", body)
-        self.assertIn("Asking example 0:00", body)
+        statuses = [data for event, data in events if event == "status"]
+        self.assertEqual(list(dict.fromkeys(d["step"] for d in statuses)),
+                         ["scrubbing", "masking", "asking", "writing"])
+        elapsed = [d["elapsed"] for d in statuses]
+        self.assertGreaterEqual(elapsed[0], 0)
+        self.assertEqual(elapsed, sorted(elapsed))
+        masking = statuses[1]
+        self.assertEqual((masking["names"], masking["rows"], masking["unit"]), (3, 1, "row"))
+        asking = statuses[2]
+        self.assertEqual(asking["model"], "example")
+        self.assertEqual(asking["kb"], round(self.fake.with_suffix(".stdin").stat().st_size / 1024, 2))
         sent = self.fake.with_suffix(".stdin").read_text()
         self.assertEqual(dict(events)["context"]["text"], sent)
         self.assertEqual(json.loads(self.http(BASE + "/preview", body=self.body)[1])["text"], sent)
@@ -143,12 +154,21 @@ class Ask(unittest.TestCase):
         self.assertTrue(json.loads(self.http(self.history, cn=fixture.PERSON)[1])["history"][0]["shared"])
         self.assertEqual(self.http(BASE + "/rate", body=update, cn=fixture.PERSON)[0], 404)
 
+    def test_status_reduced_motion(self):
+        static = Path(engine.__file__).parent / "static"
+        css = (static / "ask-act.css").read_text()
+        reduced = css.split("@media (prefers-reduced-motion:reduce)")[1]
+        self.assertIn(".ask-spinner,.ask-caption,.ask-previous{animation:none}", reduced)
+        self.assertIn("prefers-reduced-motion: reduce", (static / "ask-act.js").read_text())
+
     def test_no_mask_still_scrubs_demand(self):
         self.cfg.ask_act.pseudonymize = False
         self.demands.get_demand.return_value = dict(demand=dict(title=HOST), tap=dict(summary=SEED),
             messages=[dict(author="Jane Example", body="born 12 June 2003")], act_review=dict(summary="draft"))
         body = dict(self.body, key="DMNDN0000001", kind="demand")
-        self.assertIn("event: answer", self.http(BASE, body=body)[1])
+        stream = self.http(BASE, body=body)[1]
+        self.assertIn("event: answer", stream)
+        self.assertIn("Name masking off, 4 sections", stream)
         sent = self.fake.with_suffix(".stdin").read_text()
         self.assertIn(HOST, sent)
         for part in ("S:fields", "S:tap", "S:discussion", "S:review", "draft"):
