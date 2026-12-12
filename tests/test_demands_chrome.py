@@ -314,6 +314,13 @@ class TestDemandsChrome(unittest.TestCase):
         ]
         for label, url, ready_js in views:
             cdp.go(url)
+            if label == "act":
+                # user 12/12: ACT review is a helper tab - Artifacts opens first, ACT review is third, never auto-selected
+                self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-records .dm-tabs .dm-active')"))
+                self.assertEqual(cdp.js("document.querySelector('.dm-records .dm-tabs .dm-active').textContent.trim()"), "Artifacts")
+                self.assertEqual(cdp.js("[...document.querySelectorAll('.dm-records .dm-tabs button')].map(b => b.childNodes[0].textContent.trim())"),
+                                 ["Artifacts", "Activity", "ACT review", "ServiceNow"])
+                cdp.js("document.querySelector('[data-act=\"tab/ACT review\"]').click()")
             self.assertTrue(cdp.wait_js(ready_js), "View %s did not render" % label)
             for width in (1280, 800):
                 for theme in ("light", "dark"):

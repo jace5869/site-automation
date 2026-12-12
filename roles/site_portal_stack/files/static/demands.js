@@ -385,7 +385,7 @@
     var url = "api/demands/" + encodeURIComponent(num) + (allRevs ? "?all_revisions=1" : "");
     apiGet(url).then(function (doc) {
       applyCommonMeta(doc);
-      if (!state.detail || state.detail.demand.number !== num) state.tab = doc.act_review || pendingReviews[num] ? "ACT review" : "Artifacts";
+      if (!state.detail || state.detail.demand.number !== num) state.tab = pendingReviews[num] ? "ACT review" : "Artifacts";   // user 12/12: ACT is a helper tab, never the first one
       state.detail = doc;
       watchReview(num);
       state.loading = false;
@@ -1158,8 +1158,7 @@
     }
 
     return '<section class="dm-sheet dm-records"><nav class="dm-tabs" aria-label="Demand records">' +
-      (doc.act_review ? ["ACT review", "Artifacts", "Activity", "ServiceNow"] :
-        ["Artifacts", "Activity", "ServiceNow", "ACT review"]).map(function (t) {
+      ["Artifacts", "Activity", "ACT review", "ServiceNow"].map(function (t) {
         if (t === "ACT review" && doc.act_review) {
           return btn(t, "tab/" + t, "", t === state.tab ? "dm-active" : "").replace("</button>", ' <span class="dm-tag">Draft</span></button>');
         }
