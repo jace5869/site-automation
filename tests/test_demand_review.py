@@ -392,7 +392,8 @@ class Review(unittest.TestCase):
             if path.endswith("survey_spec/"):
                 return 200, {"spec": [dict(variable="demands_act_only", type="text", required=False, max=12)]}
             return 200, dict(name="ServiceNow - demand sync", playbook="playbooks/servicenow_demand_sync.yml",
-                             ask_variables_on_launch=False, survey_enabled=True, inventory=1)
+                             ask_variables_on_launch=False, survey_enabled=True, inventory=1,
+                             summary_fields={"labels": {"results": [{"name": "portal"}]}})
         portal.aap.ids["demand_act_review"] = (10, "")
         with patch.object(portal.aap, "call", side_effect=aap), patch.object(portal, "refresh"):
             action = dict(name="demand_act_review", vars={"demands_act_only": {}}, limit_from="")
@@ -413,6 +414,14 @@ class Review(unittest.TestCase):
             code, result = request(WRITER, "/act-run")
             self.assertEqual(code, 409)
             self.assertRegex(json.loads(result)["error"], r"^ACT review already requested by Alex Rivera at [0-9]{2}:[0-9]{2} - job #45$")
+            self.assertEqual(len(launches), 1)
+            # gate 12/12: the same template discovered as jt_<id> takes the same duplicate guard
+            portal.actions["jt_10"] = dict(portal.actions["demand_act_review"], name="jt_10", discovered=True, tid=10, kind="job_templates")
+            portal.aap.ids["jt_10"] = (10, "")
+            with patch.object(portal, "same_template", return_value=""):        # the signature check has its own tests
+                code, result = portal.launch(WRITER, "192.0.2.1", "jt_10", {"demands_act_only": NUM})
+            self.assertEqual(code, 409, result)
+            self.assertIn("already requested", result["error"])
             self.assertEqual(len(launches), 1)
             job_status = "failed"
             self.assertEqual(json.loads(request("Jo Chen")[1])["act_ended"]["status"], "failed")

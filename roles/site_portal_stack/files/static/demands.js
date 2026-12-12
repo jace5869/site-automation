@@ -1017,8 +1017,14 @@
   }
 
   function actTab() {
-    return state.view === "detail" && state.tab === "ACT review" && state.detail &&
-      state.detail.demand.number === state.demandId ? state.demandId : "";
+    // gate 12/12: poll an open ACT tab only while its review is Requested or Running
+    var d = state.detail;
+    return state.view === "detail" && state.tab === "ACT review" && d && d.demand.number === state.demandId &&
+      (d.act_request || d.act_status === "Requested" || d.act_status === "Running") ? state.demandId : "";
+  }
+
+  function saveSubscriptions() {
+    try { sessionStorage.setItem(reviewKey, JSON.stringify(subscriptions)); } catch (e) { /* storage disabled */ }
   }
 
   function watchReview() {
@@ -1027,7 +1033,7 @@
   }
 
   function pollReviews() {
-    var nums = Object.keys(subscriptions), tab = actTab();
+    var nums = Object.keys(subscriptions).slice(-50), tab = actTab();   // the API takes at most 100 numbers
     if (tab && !nums.includes(tab)) nums.push(tab);
     if (!nums.length) return;
     var before = Object.assign({}, subscriptions);
@@ -1035,7 +1041,11 @@
       var redraw = false;
       nums.forEach(function (num) {
         var row = rows[num];
-        if (!row || subscriptions[num] !== before[num]) return;
+        if (!row) {                                   // gate 12/12: a demand gone from the register ends its subscription
+          if (num in subscriptions) { delete subscriptions[num]; saveSubscriptions(); }
+          return;
+        }
+        if (subscriptions[num] !== before[num]) return;
         trackReview(num, row);
         if (state.view !== "detail") {
           var item = state.demands.find(function (d) { return d.number === num; });
@@ -1050,7 +1060,9 @@
         }
       });
       if (redraw) render();
-    }).catch(function () { /* retry transient errors */ }).then(watchReview);
+    }).catch(function (err) {
+      if (err && err.status === 400) { subscriptions = {}; saveSubscriptions(); }   // a refused list is never retried
+    }).then(watchReview);
   }
 
   function jobLink(job) {

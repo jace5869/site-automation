@@ -4422,8 +4422,12 @@ class Portal(object):
                 return 502, {"error": "AAP did not start it (HTTP %s): %s." % (code, rules.launch_failure_reason(code))}
             return code, data
 
+        act_number = (body.get("extra_vars") or {}).get("demands_act_only") if isinstance(body.get("extra_vars"), dict) else None
         if name == "demand_act_review":
             code, data = self.demands_db.act_launch(values["demands_act_only"], cn, submit)
+        elif act_number and re.fullmatch(r"DMNDN[0-9]{7}", str(act_number)) and getattr(self, "demands_db", None):
+            # gate 12/12: the discovered jt_<id> demand sync with one number takes the same duplicate guard
+            code, data = self.demands_db.act_launch(act_number, cn, submit)
         else:
             code, data = submit()
         if code not in (200, 201):
