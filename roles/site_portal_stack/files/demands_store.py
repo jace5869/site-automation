@@ -2803,7 +2803,9 @@ class DemandsStore(object):
     def _review_expired(created, sources):
         now = datetime.datetime.fromisoformat(utc_now().rstrip("Z"))
         started = datetime.datetime.fromisoformat(created.rstrip("Z"))
-        return (now - started).total_seconds() > 2 * sources.get("model_timeout", 180) + 600
+        # re-gate: a review in parts asks once per part plus the combined answer
+        asks = int(sources.get("parts") or 0) + 1
+        return (now - started).total_seconds() > 2 * asks * int(sources.get("model_timeout", 180)) + 600
 
     def act_input(self, num, full=False, session=None):
         """Hash immutable file digests and current text in one snapshot. Poll times are not input."""
@@ -2836,13 +2838,14 @@ class DemandsStore(object):
             stamps.extend(max(f[2], f[4] or "", f[5] or "") for f in files)
             key = [tap[0][:4] if tap else [], title, desc, extra,
                    [(f[0], f[1], f[3], bool(f[4])) for f in files], [m[:3] for m in msgs]]
-            if any(f[0].lower().endswith(".pdf") for f in files):
-                key.append(bool(shutil.which("pdftotext")))
-            digest = act_digest(key)
+            digest = act_digest(key)                      # re-gate: the material only - the portal has no pdftotext
+            # a review that could not read a PDF is asked again once the job's EE has the reader (not part of the hash)
+            pdf_retry = bool(last and any(f[0].lower().endswith(".pdf") for f in files) and shutil.which("pdftotext")
+                             and any("PDF reader missing" in str(u) for u in (sources.get("unread") or ())))
             return dict(number=num, tap=tap[0] if tap else None, title=title, description=desc or "",
                         extra=extra, read_at=read_at, files=files, messages=msgs, input_hash=digest,
                         changed_at=max(t.replace(" ", "T").rstrip("Z") for t in stamps),
-                        changed=expired or not last or last[0][0] != digest)
+                        changed=expired or pdf_retry or not last or last[0][0] != digest)
         return read(*session) if session else self._run(read)
 
     def act_queue(self, limit, only=""):

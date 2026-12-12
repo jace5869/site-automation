@@ -106,7 +106,8 @@ def office(raw, ext, output):
 
         shared = []
         if ext == ".xlsx" and "xl/sharedStrings.xml" in archive.namelist():
-            shared = ["".join(leaves(si)) for si in xml("xl/sharedStrings.xml").findall("{*}si")]
+            # re-gate: strip and cap each shared string once - a cell may reference the same huge string many times
+            shared = ["".join(leaves(si)).strip()[:ds.MAX_DOCX_UNCOMPRESSED] for si in xml("xl/sharedStrings.xml").findall("{*}si")]
         pattern = r"xl/worksheets/sheet(\d+)\.xml" if ext == ".xlsx" else r"ppt/(?:slides/slide|notesSlides/notesSlide)(\d+)\.xml"
         parts = [(int(m[1]), n) for n in archive.namelist() if (m := re.fullmatch(pattern, n))]
         for index, name in sorted(parts):
@@ -357,6 +358,7 @@ def step(store, a):
         text, sources = material(data)
         sources["model_timeout"] = int(a.get("timeout", 180))
         parts = questions(text, int(a["limit"]))
+        sources["parts"] = len(parts)                 # re-gate: the stale-run timer allows time per part
         rid = store.start_review(num, int(a["job"]), data["input_hash"], sources, a["actor"])
         names = {ds.display_name(m[1]) for m in data["messages"]}
         if data["tap"]:

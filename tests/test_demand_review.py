@@ -140,6 +140,45 @@ class Review(unittest.TestCase):
                          (409, {"error": "The TAP or ServiceNow description changed since this review - run ACT review again."}))
         self.assertEqual(self.store.decide_review(NUM, dict(decision, decision="dismiss"), WRITER)[0], 200)
 
+    def test_regate_hash_is_material_only_and_pdf_reader_requeues(self):
+        """re-gate: the portal (no pdftotext) and the EE (pdftotext) agree on the hash; a review that could not read a
+        PDF is asked again once the EE has the reader, a failed reader is not asked again every run"""
+        self.store.add_attachment(NUM, b"%PDF-1.4", "quote.pdf", WRITER, "application/pdf")
+        with patch.object(ds.shutil, "which", return_value=None):
+            portal = self.store.act_input(NUM)["input_hash"]
+        with patch.object(ds.shutil, "which", return_value="/usr/bin/pdftotext"):
+            self.assertEqual(self.store.act_input(NUM)["input_hash"], portal)
+        rid = self.store.start_review(NUM, 7, portal, {"read": [], "unread": ["quote.pdf - PDF reader missing in the EE"]})
+        self.store.finish_review(NUM, rid, "m", ANSWER)
+        with patch.object(ds.shutil, "which", return_value=None):
+            self.assertFalse(self.store.act_input(NUM)["changed"])
+        with patch.object(ds.shutil, "which", return_value="/usr/bin/pdftotext"):
+            self.assertTrue(self.store.act_input(NUM)["changed"])
+        rid = self.store.start_review(NUM, 8, portal, {"read": [], "unread": ["quote.pdf - PDF reader failed"]})
+        self.store.finish_review(NUM, rid, "m", ANSWER)
+        with patch.object(ds.shutil, "which", return_value="/usr/bin/pdftotext"):
+            self.assertFalse(self.store.act_input(NUM)["changed"])
+
+    def test_regate_parts_get_time(self):
+        start = "2026-01-01T00:00:00.000000Z"
+        with patch.object(ds, "utc_now", return_value="2026-01-01T00:17:00.000000Z"):
+            self.assertTrue(ds.DemandsStore._review_expired(start, {"model_timeout": 180}))
+            self.assertFalse(ds.DemandsStore._review_expired(start, {"model_timeout": 180, "parts": 3}))
+        with patch.object(ds, "utc_now", return_value="2026-01-01T00:34:01.000000Z"):
+            self.assertTrue(ds.DemandsStore._review_expired(start, {"model_timeout": 180, "parts": 3}))
+
+    def test_regate_repeated_shared_string(self):
+        import time
+        cells = "".join('<c r="A%d" t="s"><v>0</v></c>' % i for i in range(1, 3001))
+        xlsx = archive({"xl/sharedStrings.xml": "<sst><si><t>" + " " * 200000 + "SITEA</t></si></sst>",
+                        "xl/worksheets/sheet1.xml": "<worksheet><row>" + cells + "</row></worksheet>"})
+        began = time.monotonic()
+        try:
+            act.attachment("big.xlsx", xlsx)
+        except ValueError:
+            pass                                          # the text cap may stop it - quickly
+        self.assertLess(time.monotonic() - began, 5)
+
     def test_extract(self):
         xml = '<worksheet><row><c r="A1" t="s"><v>0</v></c><c r="B1"><v>25</v></c></row></worksheet>'
         xlsx = archive({"xl/sharedStrings.xml": "<sst><si><t>SITEA</t></si></sst>", "xl/worksheets/sheet1.xml": xml})
