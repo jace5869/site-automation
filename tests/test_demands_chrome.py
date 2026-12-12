@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """1.167.0: Chrome CDP tests for /portal/demands (Register, Board, Detail) at 1280 & 800, light & dark.
 
-Set DEMANDS_SHOTS=/path/to/dir to save PNG screenshots for all 16 view/width/theme combinations.
+Set DEMANDS_SHOTS=/path/to/dir to save PNG screenshots for all 24 view/width/theme combinations.
 """
 import base64
 import json
@@ -291,7 +291,7 @@ class TestDemandsChrome(unittest.TestCase):
             overflow = cdp.js("""(() => {
               const docOver = document.documentElement.scrollWidth - window.innerWidth;
               const inner = [];
-              for (const el of document.querySelectorAll('#demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs')) {
+              for (const el of document.querySelectorAll('#demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs')) {
                 const diff = el.scrollWidth - el.clientWidth;
                 if (diff > 2) inner.push(el.className + ':' + diff);
               }
@@ -621,6 +621,39 @@ class TestDemandsChrome(unittest.TestCase):
             self.assertEqual(cdp.js("document.querySelectorAll('#demands-app .dm-card[draggable=\"true\"]').length"), 0)
         finally:
             cfg.demands_sn_states = orig_states
+
+        num = "DMNDN0000001"
+        actor = "RIVERA.ALEX.M.1234567890"
+        store.create_demand(dict(number=num, title="SITEA"), actor)
+        store.job_states = lambda ids: {45: "waiting"}
+        store.act_launch(num, actor, 45)
+        cdp.go(base)
+        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('.dm-table .dm-tag')).some(t => t.textContent === 'Requested')"))
+        cdp.go(base + "?view=detail&id=" + num)
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-records .dm-tabs')"))
+        cdp.js("""document.querySelector('[data-act="tab/ACT review"]').click()""")
+        requested = "document.body.innerText.includes('by Alex Rivera - waiting for AAP to start Job #45')"
+        self.assertTrue(cdp.wait_js(requested))
+        tick = cdp.js("document.querySelector('[data-elapsed]').textContent")
+        self.assertTrue(cdp.wait_js("document.querySelector('[data-elapsed]').textContent !== " + json.dumps(tick)))
+        cdp.js("window.beforeReload = true")
+        cdp.call("Page.reload")
+        self.assertTrue(cdp.wait_js("!window.beforeReload && document.body && " + requested))
+        for label in ("act-requested", "act-running"):
+            if label == "act-running":
+                rid = store.start_review(num, 45, "hash", {}, actor)
+                self.assertTrue(cdp.wait_js("document.body.innerText.includes('ACT is reading - started')"))
+            self.assertFalse(cdp.js("""!!document.querySelector('[data-act="act-run"]')"""))
+            self.assertTrue(cdp.js("""!!document.querySelector('.dm-records progress') &&
+                                      !!document.querySelector('.dm-records a[href="/portal/jobs/45"]')"""))
+            cdp.js("document.querySelector('.dm-records').scrollIntoView()")
+            for width in (1280, 800):
+                for theme in ("light", "dark"):
+                    check_layout(label, width, theme)
+        cdp.go(base)
+        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('.dm-table .dm-tag')).some(t => t.textContent === 'Running')"))
+        store.finish_review(num, rid, "ACT", dict(summary="SITEA"))
+        self.assertTrue(cdp.wait_js("document.getElementById('dm-notice').textContent === 'ACT review ready for DMNDN0000001'"))
 
 
 if __name__ == "__main__":

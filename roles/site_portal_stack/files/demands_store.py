@@ -1115,6 +1115,8 @@ class DemandsStore(object):
         self._db_user = str(db_user or "").strip()
         self._db_name = str(db_name or "site_reports").strip() or "site_reports"
         self._lock = threading.Lock()
+        self.job_states = lambda ids: {}
+        self.job_done = ("successful", "failed", "error", "canceled")
         self._schema_ok = False
         self._schema_error = ""
         self._schema_tried = 0.0
@@ -1272,6 +1274,9 @@ class DemandsStore(object):
                             "ALTER TABLE demands ADD COLUMN ea_step_history_json TEXT NOT NULL DEFAULT ''",
                             "ALTER TABLE demands ADD COLUMN ea_step_history_json TEXT",
                         ),
+                        ("SELECT act_request_json FROM demands LIMIT 1",
+                         "ALTER TABLE demands ADD COLUMN act_request_json TEXT",
+                         "ALTER TABLE demands ADD COLUMN act_request_json TEXT"),
                         ("SELECT ea_fields_json FROM demands LIMIT 1",
                          "ALTER TABLE demands ADD COLUMN ea_fields_json TEXT",
                          "ALTER TABLE demands ADD COLUMN ea_fields_json LONGTEXT"),
@@ -1437,7 +1442,6 @@ class DemandsStore(object):
             demand_rows = fetched_rows[:lim]
             next_after = demand_rows[-1][0] if (has_more and demand_rows) else ""
             page_nums = [r[0] for r in demand_rows]
-            act_map = {}
             sn_map = {}
             tap_map = {}
             msg_counts = {}
@@ -1475,15 +1479,6 @@ class DemandsStore(object):
                         "last_diff_summary": r[13] or "",
                         "last_diff_at": r[14] or "",
                     }
-
-                cur.execute(self._q(
-                    "SELECT a.demand_number, a.sources_json, s.description, s.short_description "
-                    "FROM demand_act_reviews a LEFT JOIN demand_sn_snapshots s ON s.demand_number=a.demand_number "
-                    "WHERE a.demand_number IN (%s) AND a.status='ready' AND a.id=(SELECT MAX(b.id) "
-                    "FROM demand_act_reviews b WHERE b.demand_number=a.demand_number)" % in_clause, is_sq), num_params)
-                for n, raw, desc, short in cur.fetchall():
-                    src = json.loads(raw)
-                    act_map[n] = (src.get("rev", 0), src.get("description_hash") == act_digest([short or "", desc or ""]))
 
                 # Latest TAP revision metadata only (never load extracted_json or docx_bytes on register load)
                 cur.execute(
@@ -1564,7 +1559,6 @@ class DemandsStore(object):
                 ea_step_val = r[14] if r[14] in EA_STEPS else ""
                 items.append({
                     "number": num,
-                    "act_status": ("Ready" if act_map[num] == (tap.get("rev", 0), True) else "Outdated") if num in act_map else "",
                     "title": title,
                     "portal_title": r[1] or "",
                     "stage": r[2] if r[2] in STAGES else STAGES[0],
@@ -1603,6 +1597,9 @@ class DemandsStore(object):
                     "unread_mention": bool(unread_mentions.get(num, False)),
                 })
 
+            states = self._act_states(cur, is_sq, page_nums, user_cn)
+            for item in items:
+                item.update(states[item["number"]])
             return {
                 "stages": list(STAGES),
                 "ea_steps": list(EA_STEPS),
@@ -1622,7 +1619,10 @@ class DemandsStore(object):
                 "demands": items,
             }
 
-        return self._run(_do)
+        doc = self._run(_do)
+        if self._refresh_act({r["number"]: r for r in doc["demands"]}):
+            return self._run(_do)
+        return doc
 
     def get_demand(self, number, user_cn="", can_write=False, all_revisions=False, rev_limit=100):
         num = normalize_demand_number(number)
@@ -1900,6 +1900,7 @@ class DemandsStore(object):
                     "sn_opened_at": (sn or {}).get("opened_at") or "",
                     "sn_link": (sn or {}).get("sn_link") or "",
                 },
+                **self._act_states(cur, is_sq, [num], user_cn)[num],
                 "act_review": self._act_detail(cur, is_sq, num),
                 "ea_fields": ea_fields,
                 "sn_snapshot": sn,
@@ -1913,7 +1914,10 @@ class DemandsStore(object):
                 "activity": activity,
             }
 
-        return self._run(_do)
+        doc = self._run(_do)
+        if doc and self._refresh_act({num: doc}):
+            return self._run(_do)
+        return doc
 
     def create_demand(self, payload, user_cn):
         num = normalize_demand_number((payload or {}).get("number"))
@@ -2876,16 +2880,129 @@ class DemandsStore(object):
                          review_id=_parse_json(raw, {}).get("review_id")) for k, n, t, u, status, raw in cur.fetchall()]
         return self._run(read)
 
-    def act_launch(self, num, actor, job):
-        def write(conn, cur, sq):
-            self._log_activity(cur, sq, num, actor, "act_launch", "Requested ACT review", {"job_id": job})
+    def _act_states(self, cur, sq, numbers, user):
+        if not numbers:
+            return {}
+        marks = ",".join(["%s"] * len(numbers))
+        cur.execute(self._q(
+            "SELECT d.number,d.act_request_json,a.job_id,a.status,a.created_at,a.sources_json,"
+            "s.short_description,CASE WHEN a.status='ready' THEN s.description END,"
+            "(SELECT MAX(t.rev) FROM demand_tap_revisions t WHERE t.demand_number=d.number) "
+            "FROM demands d LEFT JOIN demand_sn_snapshots s ON s.demand_number=d.number "
+            "LEFT JOIN demand_act_reviews a ON a.demand_number=d.number AND a.id="
+            "(SELECT MAX(b.id) FROM demand_act_reviews b WHERE b.demand_number=d.number) "
+            "WHERE d.number IN (%s)" % marks, sq), tuple(numbers))
+        states = {}
+        for num, raw, job, status, created, sources, title, desc, rev in cur.fetchall():
+            req = _parse_json(raw, {})
+            src = _parse_json(sources, {})
+            pending = ended = None
+            if status == "running" and self._review_expired(created, src):
+                status = "failed"
+            if req and req["job_id"] != job:
+                if req.get("ended"):
+                    ended = dict(job_id=req["job_id"], status=req["ended"])
+                elif not self._review_expired(req["at"], {}):
+                    pending = dict(job_id=req["job_id"], by=display_name(req["cn"]), at=req["at"])
+            label = (status or "").capitalize()
+            if status == "ready" and (src.get("rev", 0) != (rev or 0) or
+                                      src.get("description_hash") != act_digest([title or "", desc or ""])):
+                label = "Outdated"
+            if pending:
+                label = "Requested"
+            active = pending["job_id"] if pending else (job if status == "running" else None)
+            mine = bool(active and req.get("job_id") == active and req["cn"] == user)
+            states[num] = dict(act_request=pending, act_ended=ended, act_status=label, act_job_id=active or job,
+                               act_mine=mine, act_ready_job=job if status == "ready" else None)
+        return states
+
+    def act_states(self, numbers, user):
+        def read(conn, cur, sq):
+            return self._act_states(cur, sq, numbers, user)
+        states = self._run(read)
+        return self._run(read) if self._refresh_act(states) else states
+
+    def _refresh_act(self, states):
+        """Check open jobs in batches, outside the read transaction. Reread after a terminal result."""
+        active = {num: s["act_job_id"] for num, s in states.items() if s["act_status"] in ("Requested", "Running")}
+        if not active:
+            return False
+        jobs = self.job_states(set(active.values()))
+        for num, job in active.items():
+            if states[num]["act_request"] and jobs.get(job) == "running":
+                states[num]["act_aap_started"] = True
+        done = {job: status for job, status in jobs.items() if status in self.job_done}
+        if not done:
+            return False
+
+        def close(conn, cur, sq):
+            for num, job in sorted(active.items()):
+                if job in done:
+                    self._close_act(conn, cur, sq, num, job, done[job])
             conn.commit()
-        self._run(write)
+        self._run(close)
+        return True
+
+    def _close_act(self, conn, cur, sq, num, job, status):
+        # The worker may have committed a review during the AAP lookup. Recheck under its lock.
+        row = self._lock_demand_row(conn, cur, sq, num, "act_request_json")
+        if not row:
+            return
+        req = _parse_json(row[0], {})
+        cur.execute(self._q("SELECT id,status FROM demand_act_reviews WHERE demand_number=%s AND job_id=%s "
+                            "ORDER BY id DESC LIMIT 1" + ("" if sq else " FOR UPDATE"), sq), (num, job))
+        review = cur.fetchone()
+        if review and review[1] == "running":
+            cur.execute(self._q("UPDATE demand_act_reviews SET status='failed',error=%s WHERE id=%s", sq),
+                        ("Job ended (%s) before ACT answered" % status, review[0]))
+            self._log_activity(cur, sq, num, "ACT", "act_failed", "ACT review failed", {"review_id": review[0]})
+        if req.get("job_id") == job:
+            cur.execute(self._q("UPDATE demands SET act_request_json=%s WHERE number=%s", sq),
+                        (None if review else json.dumps(dict(req, ended=status)), num))
+
+    def act_launch(self, num, actor, launch):
+        """Serialize the last check, AAP POST and activity record across portal processes."""
+        def write(conn, cur, sq):
+            row = self._lock_demand_row(conn, cur, sq, num, "act_request_json")
+            if not row:
+                return 404, {"error": "Unknown demand."}
+            req = _parse_json(row[0], {})
+            cur.execute(self._q("SELECT job_id,created_at,sources_json FROM demand_act_reviews "
+                                "WHERE demand_number=%s AND status='running'", sq), (num,))
+            active = {}
+            started = set()
+            for job, at, raw in cur.fetchall():
+                started.add(job)
+                src = json.loads(raw)
+                if not self._review_expired(at, src):
+                    active[job] = (src.get("by", "ACT"), at)
+            if req and not req.get("ended"):
+                job = req["job_id"]
+                if job in active or (job not in started and not self._review_expired(req["at"], {})):
+                    active[job] = (display_name(req["cn"]), req["at"])
+            jobs = self.job_states(set(active)) if active else {}
+            for job, (by, at) in active.items():
+                if jobs.get(job) not in self.job_done:
+                    return 409, {"error": "ACT review already requested by %s at %s - job #%s" % (by, at[11:16], job)}
+                self._close_act(conn, cur, sq, num, job, jobs[job])
+            code, data = launch() if callable(launch) else (201, {"job": launch})
+            if code in (200, 201):
+                job = int(data.get("workflow_job") or data.get("job") or data.get("id"))
+                now = utc_now()
+                cur.execute(self._q("UPDATE demands SET act_request_json=%s WHERE number=%s", sq),
+                            (json.dumps(dict(job_id=job, cn=actor, at=now)), num))
+                self._log_activity(cur, sq, num, actor, "act_launch", "Requested ACT review", {"job_id": job}, now)
+            conn.commit()
+            return code, data
+        return self._run(write)
 
     def start_review(self, num, job, digest, sources, actor="ACT"):
         def write(conn, cur, sq):
-            if not self._lock_demand_row(conn, cur, sq, num):
+            row = self._lock_demand_row(conn, cur, sq, num, "act_request_json")
+            if not row:
                 raise ValueError("Unknown demand")
+            if _parse_json(row[0], {}).get("ended"):
+                cur.execute(self._q("UPDATE demands SET act_request_json=NULL WHERE number=%s", sq), (num,))
             cur.execute(self._q(
                 "INSERT INTO demand_act_reviews (demand_number, created_at, job_id, input_hash, sources_json, status) "
                 "VALUES (%s,%s,%s,%s,%s,'running')", sq),
@@ -2902,12 +3019,14 @@ class DemandsStore(object):
 
     def finish_review(self, num, rid, model, answer, error="", unread=()):
         def write(conn, cur, sq):
-            self._lock_demand_row(conn, cur, sq, num)
-            cur.execute(self._q("SELECT sources_json FROM demand_act_reviews WHERE demand_number=%s AND id=%s "
+            req = self._lock_demand_row(conn, cur, sq, num, "act_request_json")
+            cur.execute(self._q("SELECT sources_json,job_id FROM demand_act_reviews WHERE demand_number=%s AND id=%s "
                                 "AND status='running'", sq), (num, rid))
             row = cur.fetchone()
             if not row:
                 raise ValueError("Review no longer running")
+            if req and _parse_json(req[0], {}).get("job_id") == row[1]:
+                cur.execute(self._q("UPDATE demands SET act_request_json=NULL WHERE number=%s", sq), (num,))
             sources = json.loads(row[0])
             sources.setdefault("unread", []).extend(unread)
             status = "failed" if error else "ready"

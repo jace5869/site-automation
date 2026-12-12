@@ -6,6 +6,8 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 import zipfile
 import yaml
@@ -283,6 +285,66 @@ class Review(unittest.TestCase):
         with self.assertRaises(ValueError):
             act.parse(dict(ANSWER, risks=[dict(ANSWER["risks"][0], severity="other")]), ["Scope", "Dependencies"])
 
+    def test_shared_request(self):
+        def blocked():
+            self.fail("Duplicate reached AAP")
+        self.assertEqual(self.store.act_launch(NUM, WRITER, lambda: (502, {}))[0], 502)
+        self.assertIsNone(self.store.get_demand(NUM)["act_request"])
+        self.store.act_launch(NUM, WRITER, lambda: (201, {"job": 45}))
+        other = ds.DemandsStore(self.store._connect)
+        doc = other.get_demand(NUM, "Jo Chen")
+        self.assertFalse(doc["act_mine"])
+        req = doc["act_request"]
+        self.assertEqual((req["by"], req["job_id"]), ("Alex Rivera", 45))
+        row = self.store.list_demands(WRITER)["demands"][0]
+        self.assertEqual(row["act_request"], req)
+        self.assertTrue(row["act_mine"])
+        self.assertEqual(row["act_status"], "Requested")
+        self.assertEqual(other.act_launch(NUM, "Jo Chen", blocked)[0], 409)
+        other.job_states = lambda ids: {45: "canceled"}
+        self.assertIsNone(other.get_demand(NUM)["act_request"])
+        self.assertEqual(self.store.get_demand(NUM)["act_ended"], {"job_id": 45, "status": "canceled"})
+        with patch.object(ds, "utc_now", return_value="2000-01-01T10:00:00Z"):
+            self.store.act_launch(NUM, WRITER, lambda: (201, {"job": 46}))
+        self.assertIsNone(self.store.get_demand(NUM)["act_request"])
+        self.assertEqual(self.store.act_launch(NUM, WRITER, lambda: (201, {"job": 47}))[0], 201)
+        self.store.job_states = lambda ids: {47: "failed"}
+        self.assertEqual(self.store.act_launch(NUM, WRITER, lambda: (201, {"job": 48}))[0], 201)
+        other.start_review(NUM, 48, "hash", {}, WRITER)
+        row = other.list_demands(WRITER)["demands"][0]
+        self.assertTrue(row["act_mine"])
+        self.assertEqual(row["act_status"], "Running")
+        self.assertIsNone(row["act_request"])
+        self.assertEqual(other.act_launch(NUM, "Jo Chen", blocked)[0], 409)
+        other.job_states = lambda ids: {48: "failed"}
+        self.assertEqual(other.get_demand(NUM)["act_review"]["status"], "failed")
+        self.assertEqual(other.act_launch(NUM, WRITER, lambda: (201, {"job": 49}))[0], 201)
+
+    def test_concurrent_requests(self):
+        barrier = threading.Barrier(2)
+        launches = []
+
+        def request(actor):
+            store = ds.DemandsStore(self.store._connect)
+
+            def submit():
+                launches.append(actor)
+                return 201, {"job": 45}
+
+            barrier.wait(timeout=5)
+            return store.act_launch(NUM, actor, submit)[0]
+
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(request, [WRITER, "Jo Chen"])), [201, 409])
+        self.assertEqual(len(launches), 1)
+        self.assertTrue(self.store.get_demand(NUM, launches[0])["act_mine"])
+
+    def test_running_without_request(self):
+        rid = self.store.start_review(NUM, 123, "hash", {}, WRITER)
+        self.assertEqual(self.store.act_launch(NUM, WRITER, lambda: self.fail("Duplicate"))[0], 409)
+        self.store.finish_review(NUM, rid, "ACT", ANSWER)
+        self.assertEqual(self.store.act_launch(NUM, WRITER, lambda: (201, {"job": 124}))[0], 201)
+
     def test_portal(self):
         rid = self.ready()
         acts = self.root / "actions.json"
@@ -297,8 +359,8 @@ class Review(unittest.TestCase):
 
         def request(user, suffix="", payload=None):
             req = object.__new__(handler)
-            req.path = "/api/demands/" + NUM + suffix
-            req.command = "POST" if suffix else "GET"
+            req.path = "/api/demands" + (suffix if suffix.startswith("?") else "/" + NUM + suffix)
+            req.command = "POST" if suffix.startswith("/") else "GET"
             data = json.dumps(payload or {}).encode()
             req.headers = {"X-Forwarded-Proto": "https", sp.VERIFY_HEADER: "SUCCESS", sp.DN_HEADER: "CN=" + user,
                            "Host": "corp.example.mil", "Origin": "https://corp.example.mil", "Content-Type": "application/json",
@@ -315,8 +377,15 @@ class Review(unittest.TestCase):
         for user in ("Jo Chen", "Outsider"):
             for action in ("/act-run", "/act-decide"):
                 self.assertEqual(request(user, action)[0], 403)
+        launches = []
+        job_status = "waiting"
+
         def aap(method, path, body=None):
+            if path.startswith("unified_jobs/"):
+                return 200, {"results": [{"id": 45, "status": job_status}]}
+
             if method == "POST":
+                launches.append(path)
                 self.assertEqual(path, "job_templates/10/launch/")
                 self.assertEqual(body["extra_vars"], {"demands_act_only": NUM})
                 return 201, {"job": 45}
@@ -333,6 +402,20 @@ class Review(unittest.TestCase):
             code, result = request(WRITER, "/act-run")
             self.assertEqual(code, 201, result)
             self.assertEqual(json.loads(result)["job_id"], 45)
+            self.assertEqual(json.loads(request("Jo Chen")[1])["act_request"]["by"], "Alex Rivera")
+            code, result = request("Jo Chen", "?act_status=" + NUM)
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(result)[NUM]["act_status"], "Requested")
+            self.assertFalse(json.loads(result)[NUM]["act_mine"])
+            self.assertEqual(request("Outsider", "?act_status=" + NUM)[0], 403)
+            job_status = "running"
+            self.assertTrue(json.loads(request("Jo Chen")[1])["act_aap_started"])
+            code, result = request(WRITER, "/act-run")
+            self.assertEqual(code, 409)
+            self.assertRegex(json.loads(result)["error"], r"^ACT review already requested by Alex Rivera at [0-9]{2}:[0-9]{2} - job #45$")
+            self.assertEqual(len(launches), 1)
+            job_status = "failed"
+            self.assertEqual(json.loads(request("Jo Chen")[1])["act_ended"]["status"], "failed")
         decision = dict(review_id=rid, fields=["Scope"], decision="accept", value="forged")
         self.assertEqual(request(WRITER, "/act-decide", decision)[0], 200)
         self.assertEqual(request(WRITER, "/act-decide", decision)[0], 409)

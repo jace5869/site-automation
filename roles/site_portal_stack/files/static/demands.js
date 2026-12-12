@@ -358,6 +358,7 @@
     apiGet(url).then(function (doc) {
       applyCommonMeta(doc);
       var incoming = doc.demands || [];
+      incoming.forEach(function (r) { trackReview(r.number, r); });
       if (append) {
         var seen = {};
         state.demands.forEach(function (x) { seen[x.number] = true; });
@@ -385,9 +386,12 @@
     var url = "api/demands/" + encodeURIComponent(num) + (allRevs ? "?all_revisions=1" : "");
     apiGet(url).then(function (doc) {
       applyCommonMeta(doc);
-      if (!state.detail || state.detail.demand.number !== num) state.tab = pendingReviews[num] ? "ACT review" : "Artifacts";   // user 12/12: ACT is a helper tab, never the first one
+      if (state.view !== "detail" || state.demandId !== num) return;
+      if (!state.detail || state.detail.demand.number !== num) {
+        state.tab = history.state && history.state.actTab === num ? "ACT review" : "Artifacts";
+      }
       state.detail = doc;
-      watchReview(num);
+      trackReview(num, doc);
       state.loading = false;
       render();
     }).catch(function (err) {
@@ -768,7 +772,7 @@
         "<td>" + compactRoutingHtml(r) + "</td>" +
         "<td>" + esc(leadShown) + "</td>" +
         "<td>" + esc(r.next_step || "—") + "<br>" + dueHtml(r.due_date, isCompletedRecord(r)) + "</td>" +
-        "<td>" + chatHtml(r) + "</td><td>" + esc(r.act_status || "—") + "</td></tr>";
+        "<td>" + chatHtml(r) + "</td><td>" + actChip(r) + "</td></tr>";
       if (open) {
         row += '<tr class="dm-expanded"><td colspan="' + visibleColumns() + '">' +
           (r.sn_changed ? '<b class="dm-red">' + esc(r.sn_last_diff) + "</b><br>" : "") +
@@ -992,67 +996,108 @@
     return '<a class="dm-file" href="' + esc(href) + '">' + ic("doc") + "<span>" + esc(att.file_name) + "</span><small>" + esc(fmtBytes(att.size_bytes)) + "</small></a>";
   }
 
-  var pendingReviews = {};
-  var reviewTimer;
+  function actChip(r) {
+    return r.act_request || r.act_status === "Running" ?
+      '<span class="dm-tag">' + esc(r.act_status) + "</span>" : esc(r.act_status || "—");
+  }
 
-  function watchReview(num) {
+  // Keep only notification subscriptions here. The server owns the state of the button.
+  var reviewKey = "dm-reviews:" + BASE + ME;
+  var subscriptions = {}, reviewTimer, tickTimer;
+  try { subscriptions = JSON.parse(sessionStorage.getItem(reviewKey) || "{}"); } catch (e) { /* storage disabled */ }
+
+  function trackReview(num, row) {
+    var job = subscriptions[num];
+    if (job && row.act_ready_job === job) notify("ACT review ready for " + num);
+    if (row.act_mine) subscriptions[num] = row.act_job_id;
+    else delete subscriptions[num];
+    if (subscriptions[num] !== job) {
+      try { sessionStorage.setItem(reviewKey, JSON.stringify(subscriptions)); } catch (e) { /* storage disabled */ }
+    }
+  }
+
+  function actTab() {
+    return state.view === "detail" && state.tab === "ACT review" && state.detail &&
+      state.detail.demand.number === state.demandId ? state.demandId : "";
+  }
+
+  function watchReview() {
     clearTimeout(reviewTimer);
-    var pending = pendingReviews[num];
-    var current = state.detail && state.detail.act_review;
-    if (!pending && (!current || current.status !== "running")) return;
-    reviewTimer = setTimeout(function () {
-      if (state.view !== "detail" || state.demandId !== num) return;
-      apiGet("api/demands/" + num).then(function (doc) {
-        if (state.view !== "detail" || state.demandId !== num) return;
-        var r = doc.act_review;
-        if (r && (!pending || r.job_id === pending.job_id) && r.status !== "running") {
-          applyCommonMeta(doc);
-          delete pendingReviews[num];
-          state.detail = doc;
-          render();
-          return;
-        }
-        if (!pending) return watchReview(num);
-        apiGet("api/jobs/" + pending.job_id).then(function (job) {
-          if (!job.done) return watchReview(num);
-          delete pendingReviews[num];
-          if (state.demandId === num && state.view === "detail") {
-            loadDetail(num);
-            if (!r || r.job_id !== pending.job_id) notify("Job finished without a draft. Check ACT settings and AAP output.");
+    if (actTab() || Object.keys(subscriptions).length) reviewTimer = setTimeout(pollReviews, 5000);
+  }
+
+  function pollReviews() {
+    var nums = Object.keys(subscriptions), tab = actTab();
+    if (tab && !nums.includes(tab)) nums.push(tab);
+    if (!nums.length) return;
+    var before = Object.assign({}, subscriptions);
+    apiGet("api/demands?act_status=" + nums.join(",")).then(function (rows) {
+      var redraw = false;
+      nums.forEach(function (num) {
+        var row = rows[num];
+        if (!row || subscriptions[num] !== before[num]) return;
+        trackReview(num, row);
+        if (state.view !== "detail") {
+          var item = state.demands.find(function (d) { return d.number === num; });
+          if (item && item.act_status !== row.act_status) {
+            Object.assign(item, row);
+            redraw = true;
           }
-        }).catch(function () { watchReview(num); });
-      }).catch(function () { watchReview(num); });
-    }, 5000);
+        } else if (state.demandId === num && state.detail && state.detail.demand.number === num &&
+                   (state.detail.act_status !== row.act_status || state.detail.act_job_id !== row.act_job_id ||
+                    state.detail.act_aap_started !== row.act_aap_started)) {
+          loadDetail(num);
+        }
+      });
+      if (redraw) render();
+    }).catch(function () { /* retry transient errors */ }).then(watchReview);
+  }
+
+  function jobLink(job) {
+    return '<a href="' + esc(BASE + "jobs/" + job) + '">Job #' + esc(job) + "</a>";
+  }
+
+  function elapsed(at) {
+    var seconds = Math.max(0, Math.floor((Date.now() - Date.parse(at)) / 1000));
+    return "(" + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") + ")";
   }
 
   function runReview(num, confirmation) {
     apiPost("api/demands/" + num + "/act-run", {confirmation: confirmation}).then(function (job) {
-      pendingReviews[num] = job;
-      if (state.demandId === num && state.view === "detail") {
-        render();
-        watchReview(num);
-      }
+      trackReview(num, {act_mine: true, act_job_id: job.job_id});
+      watchReview();
+      if (state.demandId === num && state.view === "detail") loadDetail(num);
     }).catch(function (err) {
       if (err.data && err.data.confirmation && window.confirm(err.message)) return runReview(num, err.data.confirmation);
-      render();
+      if (err.status === 409 && state.demandId === num && state.view === "detail") loadDetail(num);
+      else render();
       notify(err.message);
     });
   }
 
   function reviewHtml(doc) {
-    var r = doc.act_review, sn = doc.sn_snapshot || {}, pending = pendingReviews[doc.demand.number];
-    if (pending && r && r.job_id === pending.job_id && r.status !== "running") {
-      delete pendingReviews[doc.demand.number];
-      pending = null;
-    }
-    var running = pending || (r && r.status === "running");
-    var action = running ? '<span role="status"><progress></progress> Running... started ' +
-      esc(fmtHHMM(pending ? pending.at : r.created_at)) + " by " + esc(pending ? displayName(ME) : r.sources.by) + "</span>" :
+    var r = doc.act_review, sn = doc.sn_snapshot || {}, pending = doc.act_request;
+    var busy = pending || (r && r.status === "running");
+    var action = busy ? '<span class="dm-dim" aria-disabled="true">' +
+      (pending ? "Requested - waiting for AAP" : "Running") + "</span>" :
       (state.canWrite ? btn(r ? "Run ACT review again" : "Run ACT review", "act-run", "", "dm-primary") : "");
     var html = '<div class="dm-sectionhead"><h3>ACT review - draft, not saved to ServiceNow</h3>' + action + "</div>";
-    if (pending) return html;
+    if (busy) {
+      var at = pending ? pending.at : r.created_at;
+      var line = "ACT is reading - started " + esc(fmtHHMM(at));
+      if (pending) {
+        line = "Requested " + esc(fmtHHMM(at)) + " by " + esc(pending.by) + " - " +
+          (doc.act_aap_started ? jobLink(pending.job_id) + " started, waiting for ACT" :
+            "waiting for AAP to start " + jobLink(pending.job_id));
+      }
+      return html + '<p class="dm-dim" role="status"><progress></progress> ' + line +
+        ' <span data-elapsed="' + esc(at) + '">' + elapsed(at) + "</span>" +
+        (pending ? "" : " · " + jobLink(r.job_id)) + "</p>";
+    }
+    if (doc.act_ended) html += '<p class="dm-dim">' + jobLink(doc.act_ended.job_id) + " ended (" +
+      esc(doc.act_ended.status) + ") before ACT started - run again</p>";
     if (!r) return html + '<p class="dm-dim">No review yet.</p><p>' + esc((doc.act_fields || []).join(" · ")) + "</p>";
-    html += '<p class="dm-dim">' + esc(fmtDateTime(r.created_at)) + " · AAP job #" + esc(r.job_id) +
+    html += '<p class="dm-dim">' + esc(fmtDateTime(r.created_at)) + " · " + jobLink(r.job_id) +
       " · " + esc(r.model || "ACT") + "</p><p>" + esc((r.sources.read || []).join(" · ")) + "</p>" +
       (r.sources.unread || []).map(function (line) { return '<p class="dm-dim">' + esc(line) + "</p>"; }).join("");
     if (r.status !== "ready") return html + (r.error ? '<p class="dm-error">' + esc(r.error) + "</p>" : "");
@@ -1159,8 +1204,10 @@
 
     return '<section class="dm-sheet dm-records"><nav class="dm-tabs" aria-label="Demand records">' +
       ["Artifacts", "Activity", "ACT review", "ServiceNow"].map(function (t) {
-        if (t === "ACT review" && doc.act_review) {
-          return btn(t, "tab/" + t, "", t === state.tab ? "dm-active" : "").replace("</button>", ' <span class="dm-tag">Draft</span></button>');
+        if (t === "ACT review" && (doc.act_request || doc.act_review)) {
+          var tag = doc.act_request ? "Requested" : doc.act_status === "Running" ? "Running" : "Draft";
+          return btn(t, "tab/" + t, "", t === state.tab ? "dm-active" : "")
+            .replace("</button>", ' <span class="dm-tag">' + tag + "</span></button>");
         }
         return btn(t, "tab/" + t, "", t === state.tab ? "dm-active" : "");
       }).join("") + '</nav><div class="dm-tabcontent">' + tabContent + "</div></section>";
@@ -1383,6 +1430,8 @@
   }
 
   function render() {
+    watchReview();
+    clearInterval(tickTimer);
     var existingTap = app.querySelector(".dm-tap");
     if (existingTap) state.tapOpen = !!existingTap.open;
     if (state.loading) {
@@ -1395,6 +1444,8 @@
     }
     var draft = document.getElementById("dm-body");
     app.innerHTML = state.view === "detail" ? detailViewHtml() : listViewHtml();
+    var clock = app.querySelector("[data-elapsed]");
+    if (clock) tickTimer = setInterval(function () { clock.textContent = elapsed(clock.dataset.elapsed); }, 1000);
     var next = document.getElementById("dm-body");
     if (next && draft && draft.dataset.number === state.demandId && draft.dataset.edit === String(state.editingId)) {
       next.replaceWith(draft);
@@ -1564,7 +1615,13 @@
       return;
     }
     if (key === "expand") { state.expanded = state.expanded === arg ? "" : arg; render(); return; }
-    if (key === "tab") { state.tab = arg; render(); return; }
+    if (key === "tab") {
+      state.tab = arg;
+      history.replaceState(Object.assign({}, history.state, {actTab: actTab()}), "");
+      render();
+      if (actTab()) pollReviews();
+      return;
+    }
     if (key === "more") { state.allMessages = !state.allMessages; render(); return; }
     if (key === "toggle-desc") { state.fullDescription = !state.fullDescription; render(); return; }
     if (key === "use-as-tap" && d && arg) {

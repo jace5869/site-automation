@@ -39,6 +39,10 @@ Drag and drop a `.docx` onto the Register or Board, or click **Upload TAP** / **
 
 **ACT writes a draft for the EA team. Nothing goes back to ServiceNow.** In the register, **Ready** means a draft is available. **Outdated** means that the TAP revision or ServiceNow description changed. A dash means there is no ready draft. Open the sheet to see the review first, including its sources, unread material, model and AAP job.
 
+**Requested** shows who asked for the review while AAP queues the job. **Running** means ACT is reading. Open the ACT review tab for elapsed time and the job link.
+Everyone sees the same status. A second request is blocked until the review finishes, the job ends or the request expires. If the job ends before ACT starts, you can run it again.
+When your draft is ready, a notice appears even if you are viewing another demand or the register.
+
 Check each quote against the source before accepting a suggestion. **Accept** and **Accept selected** copy the suggested values into the portal field block with your name and the date. **Dismiss** leaves the current value alone. **Ask in Discussion** inserts a quote and places the cursor on the next line. Edit the message and post it when ready. Readers can inspect and copy the summary. Only Demands writers can run a review, decide fields or post a question.
 
 ### Set up

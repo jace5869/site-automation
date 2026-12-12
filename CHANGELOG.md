@@ -3,6 +3,7 @@
 ## 1.168.0 — 2026-12-12
 
 - **Demands - ACT review** adds draft summaries, field suggestions with quotes, questions for Discussion and risks. Writers can review one demand on request or enable automatic reviews after sync. Accepted values stay in the portal. ServiceNow access remains GET-only.
+- The Demands register and ACT review tab share **Requested** and **Running** status across users and reloads. The tab links to the AAP job and shows elapsed time. Duplicate launches are blocked until the review finishes or expires. The requester gets a notice when the draft is ready, even on another demand or the register.
 - The stage bar uses a colour per stage. Choose `demands_stage_colors: portal` (default) or `servicenow`. Demand numbers are easier to read. The all-in-one EE includes `poppler-utils` for PDF text.
 - **To set up:** run **AAP - set up job templates** once with `aap_templates_only: ["ServiceNow - demand sync"]` and `aap_templates_match: ["credentials"]` (it attaches **ACT model key** and adds the one-question survey `demands_act_only`), grant the report DB user the two new tables (docs/PORTAL_DEMANDS.md: `demand_act_reviews` SELECT, CREATE, INSERT, UPDATE, DELETE; `demand_act_decisions` SELECT, CREATE, INSERT, DELETE), run **Site portal - deploy**, then set `demands_act_review: true` for automatic reviews. PDF attachments need the all-in-one EE rebuilt with `poppler-utils`.
 

@@ -4413,11 +4413,21 @@ class Portal(object):
         if snapshot == "netapp_snapshot_delete":
             picks_json = json.dumps(values["netapp_snapshot_picks"], sort_keys=True, separators=(",", ":"))
             body["extra_vars"] = dict(values, netapp_snapshot_confirm=hashlib.sha256(picks_json.encode()).hexdigest())
-        code, data = self.aap.call("POST", "%s/%d/launch/" % (kind, tid), body)
+
+        def submit():
+            code, data = self.aap.call("POST", "%s/%d/launch/" % (kind, tid), body)
+            if code not in (200, 201):
+                self.log.add({"event": "launch_failed", "user": cn, "ip": ip, "action": name, "values": shown_values,
+                              "http": code, "why": rules.launch_failure_log(a, values, data)})
+                return 502, {"error": "AAP did not start it (HTTP %s): %s." % (code, rules.launch_failure_reason(code))}
+            return code, data
+
+        if name == "demand_act_review":
+            code, data = self.demands_db.act_launch(values["demands_act_only"], cn, submit)
+        else:
+            code, data = submit()
         if code not in (200, 201):
-            self.log.add({"event": "launch_failed", "user": cn, "ip": ip, "action": name, "values": shown_values,
-                          "http": code, "why": rules.launch_failure_log(a, values, data)})
-            return 502, {"error": "AAP did not start it (HTTP %s): %s." % (code, rules.launch_failure_reason(code))}
+            return code, data
         jid = int(data.get("workflow_job") or data.get("job") or data.get("id"))
         ignored = data.get("ignored_fields") or {}
         problem = ""
@@ -4458,8 +4468,6 @@ class Portal(object):
         out = {"job_id": jid, "url": "%sjobs/%d" % (self.cfg.path, jid), "at": rec["at"]}
         if ignored:
             out["warning"] = "AAP ignored %s: the template's launch settings changed since the portal started." % ", ".join(sorted(ignored))
-        if name == "demand_act_review":
-            self.demands_db.act_launch(values["demands_act_only"], cn, jid)
         if a["aap"]["type"] == "workflow":
             with self.pend_lock:
                 self.pend = None                        # 1.92.0: its approval is seen on the next look, not after the shared 10 s
@@ -4605,6 +4613,18 @@ class Portal(object):
     @staticmethod
     def status_group(st):
         return {"pending": "running", "waiting": "running", "running": "running", "successful": "succeeded", "failed": "failed", "error": "failed"}.get(st, "other")
+
+    def demand_job_states(self, ids):
+        # Only DB-sourced job IDs. Readers receive only the status, never AAP job data.
+        jobs = sorted(ids)
+        states = {}
+        for start in range(0, len(jobs), 100):
+            batch = jobs[start:start + 100]
+            code, data = self.aap.call("GET", "unified_jobs/?id__in=%s&page_size=%d" %
+                                       (",".join(map(str, batch)), len(batch)))
+            if code == 200:
+                states.update({int(r["id"]): r.get("status") for r in data.get("results") or []})
+        return states
 
     def job_list(self, cn, scope="mine", limit=100):
         """The jobs the portal started that this person may see, newest first -> [{id, title, status, group, started, elapsed, by}] with AAP's status.
@@ -8934,6 +8954,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             _safe_add(portal.log, {"event": "demands_schema", "ok": False, "why": str(err_d)[:300]})
     if demands is not None:
         portal.demands_db = demands
+        demands.job_states = portal.demand_job_states
+        demands.job_done = DONE
     if cfg.wall and wall is None:                                                         # 1.130.0: the ops-center wall (a test hands its own)
         wall = WallLive(cfg, portal.log, nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.report_db else None))
     if nal is not None:
@@ -9638,6 +9660,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         except (TypeError, ValueError):
                             lim = 200
                         after = str(qs.get("after", [""])[0]).strip()
+                        if "act_status" in qs:
+                            nums = qs["act_status"][0].split(",")
+                            if len(nums) > 100 or not all(re.fullmatch(r"DMNDN[0-9]{7}", n) for n in nums):
+                                return self._send(400, {"error": "Invalid demand numbers."})
+                            return self._send(200, demands.act_states(nums, cn), "application/json", cache="no-store")
                         doc = demands.list_demands(user_cn=cn, can_write=portal.can_write_demands(cn), limit=lim, after=after)
                         doc["page_title"] = getattr(cfg, "demands_title", "Demands")
                         doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
