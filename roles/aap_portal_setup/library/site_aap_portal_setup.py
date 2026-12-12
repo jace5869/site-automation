@@ -87,6 +87,7 @@ class Setup(Sync):
     # ---- job templates
     def template(self, t, refs, copy=None, with_action=False):
         """copy: a template as AAP has it - its project, inventory, execution environment and credentials are taken as they are."""
+        managed_types = set()
         if copy:
             cred_ids, why = sorted(int(c["id"]) for c in self.all("job_templates/%d/credentials/" % int(copy["id"]))), ""
             inv = copy.get("inventory")
@@ -94,7 +95,7 @@ class Setup(Sync):
             ee = copy.get("execution_environment") if "execution_environment" in copy else refs.get("ee")
             refs = dict(refs, project=copy.get("project") or refs["project"], ee=ee)
         else:
-            cred_ids, why = self.cred_ids(t.get("credentials") or [])
+            cred_ids, why = self.cred_ids(t.get("credentials") or [], managed_types)
             inv = refs["inventories"].get(t.get("inventory") or "default") or refs["inventories"].get("default")
         if why or not inv:
             self.note("template", t["name"], "skipped", why=why or "no inventory %r (portal_setup_inventories)" % (t.get("inventory") or "default"))
@@ -107,14 +108,20 @@ class Setup(Sync):
         if refs.get("ee"):
             want["execution_environment"] = refs["ee"]
 
+        wanted = set(cred_ids)
+
         def read(oid):
-            return sorted(int(c["id"]) for c in self.all("job_templates/%d/credentials/" % oid))
+            rows = self.all("job_templates/%d/credentials/" % oid)
+            if not copy and t.get("keep_other_credential_types"):
+                # ACT off: keep unmanaged types in both the fingerprint and the write, without looking up the key.
+                wanted.update(int(c["id"]) for c in rows if c.get("credential_type") not in managed_types)
+            return sorted(int(c["id"]) for c in rows)
 
         def write(oid, created):
             if oid == "wanted":
-                return sorted(cred_ids)
+                return sorted(wanted)
             have = [] if created else read(oid)
-            for cid in sorted(set(have) - set(cred_ids)):
+            for cid in sorted(set(have) - wanted):
                 self.write("POST", "job_templates/%d/credentials/" % oid, {"id": cid, "disassociate": True})
             for cid in sorted(set(cred_ids) - set(have)):
                 self.write("POST", "job_templates/%d/credentials/" % oid, {"id": cid})
@@ -122,7 +129,7 @@ class Setup(Sync):
         oid, action = self.reconcile("template", "job_templates", t["name"], want, read, write)
         return (oid, action) if with_action else oid
 
-    def cred_ids(self, kinds):
+    def cred_ids(self, kinds, managed_types=None):
         out = []
         for k in kinds:
             names = self.p["credentials"].get(k)
@@ -132,6 +139,8 @@ class Setup(Sync):
                 rows = self.by_name("credentials", n)
                 if len(rows) != 1:
                     return [], "credential %r %s" % (n, "is not there" if not rows else "is there %d times" % len(rows))
+                if managed_types is not None and rows[0].get("credential_type") is not None:
+                    managed_types.add(rows[0]["credential_type"])
                 out.append(int(rows[0]["id"]))
         return sorted(set(out)), ""  # AAP associates each credential ID once, even across spec kinds.
 

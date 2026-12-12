@@ -433,7 +433,12 @@ def act_action(action):
 def site_portal_act_actions(actions, enabled=True):
     if enabled:
         return actions
-    return {k: a for k, a in actions.items() if k not in ACT_ACTIONS and not act_action(a)}
+    kept = {k: a for k, a in actions.items() if k not in ACT_ACTIONS and not act_action(a)}
+    questions = {"use_act", "site_act_level", "vmware_cert_mode_act"}
+    for k, a in kept.items():
+        if isinstance(a, dict) and a.get("discovered") and questions.intersection(a.get("vars") or {}):
+            kept[k] = dict(a, vars={v: rule for v, rule in a["vars"].items() if v not in questions})
+    return kept
 
 
 def site_portal_actions_merge(base, extra=None, off=None, names=None):
@@ -542,7 +547,7 @@ def site_portal_spec_merge(spec, templates_extra=None, workflows_extra=None, act
                 have.add(nm)
                 lst.append(x)
     if not act_enabled:
-        tpl = [dict(t, credentials=[k for k in t["credentials"] if k != "act_model_key"])
+        tpl = [dict(t, keep_other_credential_types=True, credentials=[k for k in t["credentials"] if k != "act_model_key"])
                if "act_model_key" in (t.get("credentials") or []) else t for t in tpl]
     spec["templates"], spec["workflows"] = tpl, wfl
     return {"spec": spec, "problems": problems}

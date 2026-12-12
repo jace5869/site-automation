@@ -12,6 +12,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, "roles", "aap_portal_setup", "library"))
 sys.path.insert(0, os.path.join(REPO, "plugins", "module_utils"))
+sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
+import site_portal_filters as spf  # noqa: E402
 import ansible.module_utils  # noqa: E402
 import site_aap  # noqa: E402
 sys.modules.setdefault("ansible.module_utils.site_aap", site_aap)
@@ -63,6 +65,19 @@ class Source(unittest.TestCase):
 
 
 class Split(unittest.TestCase):
+    def test_act_off_keeps_attached_key_when_replacing_machine(self):
+        t = dict(name="ACT - triage finding", playbook="triage.yml", credentials=["machine", "act_model_key"])
+        off = spf.site_portal_spec_merge({"templates": [t]}, act_enabled=False)["spec"]["templates"][0]
+        setup = S.Setup(None, {"credentials": {"machine": "Machine"}, "overwrite": True}, False)
+        setup.org_id = 1
+        setup.by_name = lambda kind, name: ([dict(id=4, organization=1)] if kind == "job_templates"
+                                            else [dict(id=3, credential_type=10)])
+        setup.all = lambda path: [dict(id=1, credential_type=10), dict(id=2, credential_type=20)]
+        writes = []
+        setup.write = lambda method, path, body: writes.append(body) if method == "POST" else None
+        setup.template(off, {"project": 5, "inventories": {"default": 6}})
+        self.assertEqual(writes, [{"id": 1, "disassociate": True}, {"id": 3}])
+
     def test_two_kinds_resolving_to_one_credential_match_aap(self):
         setup = S.Setup(None, {"credentials": {"example": "Example", "other": "Example"}}, False)
         setup.by_name = lambda kind, name: [{"id": 7}]

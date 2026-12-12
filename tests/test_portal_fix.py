@@ -143,6 +143,22 @@ class Buttons(unittest.TestCase):
         self.assertEqual(set(ACTIONS) - set(spf.site_portal_act_actions(ACTIONS, False)),
                          {"act_triage", "stig_fix_rule", "demand_act_review"})
 
+    def test_act_off_filters_discovered_survey_and_launch_values(self):
+        with open(os.path.join(REPO, "aap/job_templates.yml")) as fh:
+            jobs = {t["name"]: t for t in yaml.safe_load(fh)["job_templates"]}
+        for name, sent in (("Health check", {"use_act": "yes", "site_act_level": "explain"}),
+                           ("VMware - certificate mode history", {"vmware_cert_mode_act": "true"})):
+            with self.subTest(name=name):
+                fields, skipped = spf.survey_vars({"spec": jobs[name]["survey"]})
+                self.assertFalse(skipped)
+                actions = {"jt_1": {"discovered": True, "aap": {"name": name}, "vars": fields}}
+                off = spf.site_portal_act_actions(actions, False)["jt_1"]
+                self.assertEqual(off["vars"], {k: v for k, v in fields.items() if k not in sent})
+                self.assertTrue(sent.keys() <= spf.site_portal_act_actions(actions)["jt_1"]["vars"].keys())
+                values, problems = spf.check_values(off, sent)
+                self.assertIn("", problems)
+                self.assertFalse(sent.keys() & values.keys())
+
     def test_portal_setup_without_model_key(self):
         with open(os.path.join(REPO, "roles/site_portal_stack/files/workflows.yml")) as fh:
             spec = yaml.safe_load(fh)
