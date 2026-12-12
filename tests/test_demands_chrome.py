@@ -225,8 +225,10 @@ class TestDemandsChrome(unittest.TestCase):
         with open(cfg.ask_act.act, "w", encoding="utf-8") as fh:
             fh.write("""import json, sys
 text = sys.stdin.read()
-answer = ("The TAP needs a rollback owner [S:tap]. Review the acceptance criteria with the team [S:discussion]."
-          if "S:fields" in text else "Review the failed job first [R1]. Check the execution environment before retrying.")
+import re
+sections = re.findall(r"(?m)^S:(fields|tap|discussion|review)$", text)
+answer = ("The TAP needs a rollback owner [S:%s]. Review the acceptance criteria with the team." % sections[0]
+          if sections else "Review the failed job first [R1]. Check the execution environment before retrying.")
 with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
     json.dump({"summary": answer}, result)
 """)
@@ -681,7 +683,7 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
             cdp.js("document.querySelector('.ask-trigger').click()")
             cdp.js("document.querySelector('.ask-prompts button').click()")
             self.assertTrue(cdp.wait_js("!!document.querySelector('.ask-refs button')"),
-                            cdp.js("document.querySelector('.ask-message').innerText"))
+                            cdp.js("document.querySelector('#ask-panel').innerText"))
             self.assertTrue(cdp.js("document.querySelector('#ask-panel pre').textContent.includes('Question')"))
 
         report_url = base.replace("/demands", "/reports/health.html")

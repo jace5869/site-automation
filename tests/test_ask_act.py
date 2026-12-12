@@ -177,6 +177,16 @@ class Ask(unittest.TestCase):
                      "web-mrn01.corp.example.mil 2026-12-12 10:11:12"):
             self.assertEqual(engine.scrub(keep), keep)
 
+    def test_mask_whole_labelled_names_and_section_ids(self):
+        m = engine.Masker()
+        out = m.mask("S:fields\nrequested_by: S. Ellis\nea_lead: Alex Rivera\nhost: web01 failed twice\nS:tap\nEllis agreed")
+        self.assertIn("S:fields", out)
+        self.assertIn("S:tap", out)
+        self.assertNotIn("Ellis", out)
+        self.assertNotIn("Rivera", out)
+        self.assertIn("failed twice", out)
+        self.assertEqual(m.unmask(out).splitlines()[1], "requested_by: S. Ellis")
+
     def test_scrub_known_limits(self):
         # Documented in "What the scrub does not catch". Check the preview.
         for value in ("12/31/1980 (DOB)", "Home address:\n12 Example St",

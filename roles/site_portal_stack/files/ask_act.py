@@ -189,7 +189,7 @@ _TOKEN = re.compile(
     rf"(?P<person>{_PERSON}(?:,?[ \t]+(?:[A-Z]\.?[ \t]+)?{_PERSON}){{1,2}})"
     r")(?![\w-])")
 _LABEL = re.compile(r"\b(host(?:name)?|server|node|machine|computer|vm|owner|author|ea[ _]lead|requested[ _]by|user|person|name)"
-                    r"[ \t]*[:=][ \t]*([\w'’-]+)", re.I)
+                    r"[ \t]*[:=][ \t]*([\w'’-]+(?:\.?[ \t]+[A-Z][\w'’-]*){0,3})", re.I)
 _WORD = re.compile(r"[\w-]+(?:['’][\w-]+)*")
 
 
@@ -233,14 +233,26 @@ class Masker:
             if _ALIAS.fullmatch(value):
                 return m[0]
             kind = "host" if m[1].lower() in ("host", "hostname", "server", "node", "machine", "computer", "vm") else "person"
-            return m[0][:-len(value)] + self._alias(kind, value)
+            rest = ""
+            if kind == "host":
+                # a host label takes one word; the words after it stay as they are
+                first = re.match(r"[\w'’-]+", value)[0]
+                value, rest = first, value[len(first):]
+            head = m[0][:len(m[0]) - len(m[2])]
+            alias = self._alias(kind, value)
+            if kind == "person":
+                # "S. Ellis" also hides a later bare "Ellis" (known() below), under the same alias
+                for part in re.findall(r"[\w'’-]{3,}", value):
+                    self.forward.setdefault(part, alias)
+            return head + alias + rest
 
         return self.known(_LABEL.sub(label, _TOKEN.sub(token, text)))
 
     def known(self, text):
         # A short host or single name learned from a labelled column may
         # also occur without a label in the question or in discussion.
-        return _WORD.sub(lambda m: self.forward.get(m[0], m[0]), text)
+        # Never a word under 3 letters: an initial ("S" of "S. Ellis") would also hit the section ids [S:tap].
+        return _WORD.sub(lambda m: self.forward.get(m[0], m[0]) if len(m[0]) >= 3 else m[0], text)
 
     def unmask(self, text):
         return _ALIAS.sub(lambda m: self.reverse.get(m[0], m[0]), text)
