@@ -507,7 +507,7 @@
           reply.textContent = data.text;
           done = true;
           status.finish("done");
-          actions(turn, {id: data.id, answer: data.text, question});
+          actions(turn, {id: data.id, answer: data.text, question: data.question});
           thread.scrollTop = thread.scrollHeight;
         });
       } catch { failure = disconnected; }

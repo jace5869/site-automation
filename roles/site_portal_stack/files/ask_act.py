@@ -66,7 +66,7 @@ class AskError(Exception):
 _BIRTH = r"(?:\bd\.?o\.?b\.?\b|\bborn\b|\bdate[ _-]*of[ _-]*birth\b|\bbirth[ _-]*date\b)"
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}"
 _DAY = r"\d{1,2}(?:st|nd|rd|th)?"
-_DATE = (r"(?:\d{1,4}[-/ .]\d{1,2}[-/ .]\d{1,4}|\d{6,8}|"
+_DATE = (r"(?:\d{1,4}(?: *[-/.] *| +)\d{1,2}(?: *[-/.] *| +)\d{1,4}|\d{6,8}|"
          rf"(?:{_DAY}[ -]?{_MONTH}|{_MONTH}[ -]?{_DAY})[, -]{{0,3}}\d{{2,4}}|\d{{4}})(?!\d)")
 _DOB = re.compile(rf"({_BIRTH}\D{{0,24}}?){_DATE}|(?<!\d){_DATE}(?=\D{{0,16}}{_BIRTH})", re.I)
 _ID = re.compile(r"(\b(?:edipi|dod[ _-]*id|ssn)\b\D{0,12}?)\d(?:[ .-]?\d){8,9}(?!\d)", re.I)
@@ -79,6 +79,15 @@ _NUMBERS = re.compile(
     r"(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}|"
     r"\d{3}[ .-]?\d{2}[ .-]?\d{4}|\d{3}[ .-]\d{4}"
     r")(?!\d)|\d{9,}")
+_SPACED = re.compile(r"(?<!\d)(?:\d{3} *- *\d{2} *- *\d{4}|\d{1,2} */ *\d{1,2} */ *\d{4})(?!\d)")
+_FIELD = re.compile(
+    r"(\b(?:mrn|medical record(?: number)?|patient|diagnosis|dob|date of birth|ssn|social security(?: number)?|"
+    r"edipi|dod id|home address|phone(?: number)?)\b *[:=-] *)[^,;\r\n|\t]+", re.I)
+_PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?"
+                          r"(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\Z)", re.I | re.S)
+_SECRET = re.compile(
+    r"""\bauthorization[ \t]*:[^\r\n|]*|\bbearer[ \t]+[^\s,;|]+|"""
+    r"""\b(?:password|passwd|secret|api_key|token)[ \t]*[:=][ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s,;|]+)""", re.I)
 _REMOVED = "[removed]"
 
 
@@ -86,9 +95,13 @@ def scrub(text):
     text = unicodedata.normalize("NFKC", text)
     text = re.sub("[\u200b-\u200f\ufeff\u00ad]", "", text)
     text = re.sub("[\u2010-\u2015\u2212]", "-", text)
+    text = _PRIVATE_KEY.sub(_REMOVED, text)
+    text = _SECRET.sub(_REMOVED, text)
+    text = _FIELD.sub(lambda m: m[1] + _REMOVED, text)
     text = _EMAIL.sub(_REMOVED, text)
     text = _ID.sub(lambda m: m[1] + _REMOVED, text)
     text = _DOB.sub(lambda m: (m[1] or "") + _REMOVED, text)
+    text = _SPACED.sub(_REMOVED, text)
     return _NUMBERS.sub(lambda m: m["address"] or _REMOVED, text)
 
 
@@ -101,8 +114,8 @@ _PERSON = (r"(?!(?:What|When|Who|How|Why|Is|Was|Can|Does|Could|Ask|Tell|Which|Th
            r"Server|Host|Details|Data|Summary|Analysis|ACT|AAP|TAP|IP)\b)"
            r"[A-ZÀ-Þ][a-zà-ÿA-ZÀ-Þ'’-]+")
 _TOKEN = re.compile(
+    rf"(?<!\w)(?P<ip>{_V4}|[\da-fA-F:]{{0,4}}:[\da-fA-F:]{{0,38}}:[\da-fA-F:.]{{0,38}})(?!\w)|"
     r"(?<![\w-])(?:"
-    rf"(?P<ip>{_V4}|[\da-fA-F:]{{0,4}}:[\da-fA-F:]{{0,38}}:[\da-fA-F:.]{{0,38}})|"
     r"(?P<cn>[A-Z]+\.[A-Z]+(?:\.[A-Z])?)(?!\.\w)|"
     r"(?P<host>(?:[\w-]{1,63}\.){1,24}[a-zA-Z][\w-]*|"
     r"(?!R\d+\b|DMNDN?\d+\b|CVE-\d)(?=[a-zA-Z])[\w-]{0,62}\d[\w-]*)|"
@@ -470,7 +483,7 @@ def _run(cfg, job, text, status):
         return scrub(answer), str(obj.get("model") or cfg.model)
 
 
-def ask(cfg, user, request_id, question, context, emit):
+def ask(cfg, user, request_id, question, context, emit, audit=None):
     if not has_key(cfg):
         raise AskError("missing_key")
     with _lock:
@@ -483,6 +496,8 @@ def ask(cfg, user, request_id, question, context, emit):
 
     status("scrubbing", "Scrubbing personal data")
     sent, hidden, masker, rows = _prepare(cfg, question, context)
+    if audit is not None:
+        audit["question_masked"] = hidden
     unit = context[2].rstrip("s") if rows == 1 else context[2]
     names = sent["count"]
     label = "Masking %d name%s" % (names, "" if names == 1 else "s") if cfg.pseudonymize else "Name masking off"

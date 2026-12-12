@@ -10317,7 +10317,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             options = cfg.ask_act
             result, status, error = {}, "ok", ""
             try:
-                result = ask_act.ask(options, cn, rid, question, context, emit)
+                result.update(ask_act.ask(options, cn, rid, question, context, emit, audit=result))
             except ask_act.AskError as exc:
                 status, error = exc.status, str(exc)
             except OSError:
@@ -10325,7 +10325,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             except Exception:
                 status, error = "error", str(ask_act.AskError("error"))
             try:
-                masked = result.get("question_masked") or ask_act.Masker().mask(ask_act.scrub(question))
+                masked = result.get("question_masked", "[removed]")
                 ident = conversations.record(scope, masked, ask_act.model(options), status,
                                              time.monotonic() - started, result.get("answer_masked", ""))
             except Exception:
@@ -10334,7 +10334,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if error:
                     emit("error", {"error": error})
                 else:
-                    emit("answer", {"text": result["answer"], "id": ident})
+                    emit("answer", {"text": result["answer"], "id": ident, "question": ask_act.scrub(question)})
             except OSError:
                 pass
 

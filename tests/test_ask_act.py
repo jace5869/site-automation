@@ -7,6 +7,7 @@ import sqlite3
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -105,6 +106,54 @@ class Ask(unittest.TestCase):
         self.cfg.ask_act.max_chars = 18
         sent = engine.preview(self.cfg.ask_act, "check", ("", ["R1 " + PII[0]], "rows"))
         self.assertNotIn("reader", sent["text"])
+
+    def test_spaced_identifiers(self):
+        for value in ("123 - 45 - 6789", "12 / 31 / 1980", "DOB: 1980-12-31"):
+            with self.subTest(value=value):
+                self.assertEqual(engine.scrub(value).split()[-1], "[removed]")
+
+    def test_sensitive_fields(self):
+        for label in ("MRN", "medical record", "patient", "diagnosis", "DOB", "date of birth",
+                      "SSN", "social security", "EDIPI", "DoD ID", "home address", "phone"):
+            for sep, end in zip(":=-:", ",;\n|"):
+                prefix = label.swapcase() + sep + " "
+                self.assertEqual(engine.scrub(prefix + "example value" + end + "keep"),
+                                 prefix + "[removed]" + end + "keep")
+
+    def test_question_secrets(self):
+        question = ("Authorization: Basic placeholder\nBearer placeholder\n"
+                    "password=placeholder passwd=placeholder secret=placeholder api_key=placeholder token=placeholder\n"
+                    "-----BEGIN RSA PRIVATE KEY-----\nplaceholder\n-----END RSA PRIVATE KEY-----")
+        stream = self.http(BASE, body=dict(self.body, question=question))[1]
+        sent = self.fake.with_suffix(".stdin").read_text()
+        with closing(sqlite3.connect(self.root / "ask-act.sqlite")) as db:
+            logged = db.execute("SELECT question_masked FROM ask_act_log").fetchone()[0]
+        self.assertNotIn("placeholder", stream + sent + logged)
+        self.assertEqual(logged.count("[removed]"), 8)
+
+    def test_quote_uses_scrubbed_question(self):
+        stream = self.http(BASE, body=dict(self.body, question="Check " + PII[0]))[1]
+        answer = json.loads(re.search(r"event: answer\ndata: (.+)", stream)[1])
+        self.assertEqual(answer.get("question"), "Check [removed]")
+        js = (Path(engine.__file__).parent / "static/ask-act.js").read_text()
+        self.assertRegex(js, r"actions\(turn, \{[^}]*question: data\.question\}")
+
+    def test_failed_question_keeps_context_alias(self):
+        self.page.write_text(self.page.read_text().replace(HOST, "samplebox"))
+        self.body["key"] = re.search('data-key="([^"]+)"', self.http("/reports/ad/42.html")[1])[1]
+        self.cfg.ask_act.timeout = 0.3
+        for action, status in (("fail", "error"), ("pause", "timeout")):
+            self.http(BASE, body=dict(self.body, question=action + " samplebox"))
+            with closing(sqlite3.connect(self.root / "ask-act.sqlite")) as db:
+                row = db.execute("SELECT question_masked FROM ask_act_log WHERE status=?", (status,)).fetchone()
+            self.assertEqual(row, (action + " host-01",))
+
+    def test_range_and_cidr(self):
+        value = "192.0.2.1-192.0.2.3 192.0.2.0/24"
+        masker = engine.Masker()
+        masked = masker.mask(engine.scrub(value))
+        self.assertEqual(masked, "ip-01-ip-02 ip-03/24")
+        self.assertEqual(masker.unmask(masked), value)
 
     def test_denied_report_paths(self):
         for rel in ("../ad/42.html", "ad/../ad/42.html", "ad/example-files/42.html", "index.json"):
