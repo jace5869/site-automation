@@ -818,6 +818,10 @@ portal_public_url: https://stigman.example.mil/portal/
 ## run (https://<instance>)
 # portal_demands_servicenow_url: ""
 
+## 1.168.0: stage bar colours on /portal/demands: portal (each stage its own colour, like Zero
+## Trust) | servicenow (ServiceNow's blue current stage, green done, grey ahead)
+# demands_stage_colors: "portal"
+
 ## 1.167.0: stage display mode on /portal/demands (servicenow_with_ea_steps | servicenow_only |
 ## both)
 # demands_stage_view: "servicenow_with_ea_steps"

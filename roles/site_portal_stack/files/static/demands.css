@@ -710,6 +710,20 @@
   margin: 0 0 4px;
 }
 
+/* user 12/12: the demand number a little easier to read - ink colour, a touch larger, even digits */
+.dm-folio-num {
+  color: var(--dm-ink, inherit);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.dm-idline a {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .dm-folio span {
   margin: 0 7px;
   color: var(--dm-rule);
@@ -958,6 +972,10 @@
 .dm-snbar li { box-shadow: inset 0 -3px 0 color-mix(in srgb, var(--dm-sc) 45%, transparent); }
 .dm-snbar .dm-past { background: color-mix(in srgb, var(--dm-sc) 18%, var(--dm-sheet)); color: var(--dm-sc); }
 .dm-snbar .dm-here { background: var(--dm-sc); color: var(--dm-sheet); box-shadow: none; }
+/* demands_stage_colors: servicenow - ServiceNow's own scheme: blue current stage, green done, grey ahead */
+.dm-snbar.dm-sncolors li { --dm-sc: #a8b0b8; box-shadow: none; }
+.dm-snbar.dm-sncolors .dm-past { --dm-sc: #2e844a; }
+.dm-snbar.dm-sncolors .dm-here { --dm-sc: #0b6ec5; color: #fff; }
 
 .dm-eawork {
   grid-column: 3 / span 2;

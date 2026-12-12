@@ -823,6 +823,9 @@ class TestDemandsEaStatesSetting(unittest.TestCase):
             finally:
                 os.unlink(fh.name)
             self.assertEqual(cfg.demands_sn_ea_states, want)
+            self.assertEqual(cfg.demands_stage_colors, "portal")
+        for raw, want in (("servicenow", "servicenow"), (" ServiceNow ", "servicenow"), ("portal", "portal"), ("blue", "portal"), ("", "portal")):
+            self.assertEqual(sp.Config({"PORTAL_PATH": "/portal/", "PORTAL_DEMANDS": "1", "PORTAL_DEMANDS_STAGE_COLORS": raw}).demands_stage_colors, want)
             self.assertEqual(cfg.demands_sn_states[2], "Screening")
 
 

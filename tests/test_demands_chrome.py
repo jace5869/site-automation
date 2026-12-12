@@ -499,6 +499,23 @@ class TestDemandsChrome(unittest.TestCase):
         self.assertIn("Alex Rivera", reg_txt)
         self.assertNotIn("RIVERA.ALEX.M.1234567890", reg_txt)
 
+        # 1.168.0: demands_stage_colors - portal = a colour per stage, servicenow = ServiceNow's blue / green / grey
+        colors = """(() => [...document.querySelectorAll('#demands-app .dm-snbar li')].map(li => getComputedStyle(li).backgroundColor))()"""
+        cdp.go(base + "?view=detail&id=DMNDN0001236")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#demands-app .dm-snbar li.dm-here')"))
+        portal_bg = cdp.js(colors)
+        self.assertEqual(cdp.js("document.querySelectorAll('#demands-app .dm-snbar.dm-sncolors').length"), 0)
+        cfg.demands_stage_colors = "servicenow"
+        cdp.go(base + "?view=detail&id=DMNDN0001236")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#demands-app .dm-snbar.dm-sncolors')"))
+        sn_bg = cdp.js(colors)
+        self.assertIn("rgb(11, 110, 197)", sn_bg)                    # the current stage in ServiceNow blue
+        self.assertNotEqual(portal_bg, sn_bg)
+        self.assertGreater(len(set(portal_bg)), 3)                  # portal: the stages differ in colour
+        check_layout("sn-colors-detail", 1280, "light")
+        check_layout("sn-colors-detail", 1280, "dark")
+        cfg.demands_stage_colors = "portal"
+
         # Verify the other two demands_stage_view modes: servicenow_only and both
         cfg.demands_stage_view = "servicenow_only"
         cdp.go(base + "?view=detail&id=DMNDN0001236")

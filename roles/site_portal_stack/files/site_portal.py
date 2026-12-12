@@ -755,6 +755,8 @@ class Config(object):
         self.demands_sn_url = g("PORTAL_DEMANDS_SERVICENOW_URL", "").strip().rstrip("/")
         _default_sn_states = list(demands_store.DEFAULT_SN_STATES) if demands_store else ["Draft", "Submitted", "Screening", "Qualified", "Approved", "Completed"]
         _default_sn_ea_states = list(demands_store.DEFAULT_SN_EA_STATES) if demands_store else ["Screening", "Qualified"]
+        # 1.168.0: portal (a colour per stage) | servicenow (ServiceNow's own colours); anything else = portal
+        self.demands_stage_colors = "servicenow" if str(g("PORTAL_DEMANDS_STAGE_COLORS", "portal")).strip().lower() == "servicenow" else "portal"
         _raw_stage_view = g("PORTAL_DEMANDS_STAGE_VIEW", "servicenow_with_ea_steps")
         self.demands_stage_view = demands_store.normalize_stage_view(_raw_stage_view) if demands_store else "servicenow_with_ea_steps"
         _raw_sn_states = names(g("PORTAL_DEMANDS_SN_STATES", "[]"))
@@ -9600,6 +9602,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         doc = demands.list_demands(user_cn=cn, can_write=portal.can_write_demands(cn), limit=lim, after=after)
                         doc["page_title"] = getattr(cfg, "demands_title", "Demands")
                         doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
+                        doc["stage_colors"] = getattr(cfg, "demands_stage_colors", "portal")
                         doc["sn_states"] = list(getattr(cfg, "demands_sn_states", demands_store.DEFAULT_SN_STATES))
                         doc["sn_ea_states"] = list(getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES))
                         return self._send(200, doc, "application/json", cache="no-store")
@@ -9652,6 +9655,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         return self._send(404, {"error": "Demand not found."})
                     doc["page_title"] = getattr(cfg, "demands_title", "Demands")
                     doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
+                    doc["stage_colors"] = getattr(cfg, "demands_stage_colors", "portal")
                     doc["sn_states"] = list(getattr(cfg, "demands_sn_states", demands_store.DEFAULT_SN_STATES))
                     doc["sn_ea_states"] = list(getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES))
                     return self._send(200, doc, "application/json", cache="no-store")

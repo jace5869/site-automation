@@ -331,6 +331,7 @@
     state.stages = doc.stages || state.stages;
     state.eaSteps = doc.ea_steps || state.eaSteps;
     if (doc.stage_view) state.stageView = doc.stage_view;
+    state.stageColors = doc.stage_colors === "servicenow" ? "servicenow" : "portal";
     if (Array.isArray(doc.sn_states) && doc.sn_states.length) state.snStates = doc.sn_states;
     if (Array.isArray(doc.sn_ea_states)) state.snEaStates = doc.sn_ea_states;
     state.priorities = doc.priorities || state.priorities;
@@ -1085,7 +1086,7 @@
     var snUnknown = !!(d.sn_state && snIdx < 0);
     var snBarHtml = snUnknown
       ? exceptionChipHtml(d.sn_state)
-      : ('<ol class="dm-snbar ' + snColsClass() + '" aria-label="ServiceNow states">' + state.snStates.map(function (st, i) {
+      : ('<ol class="dm-snbar ' + snColsClass() + (state.stageColors === "servicenow" ? " dm-sncolors" : "") + '" aria-label="ServiceNow states">' + state.snStates.map(function (st, i) {
           var cls = snIdx >= 0 ? (i < snIdx ? "dm-past" : (i === snIdx ? "dm-here" : "")) : "";
           var aria = (snIdx >= 0 && i === snIdx) ? ' aria-current="step"' : "";
           var prefix = (snIdx >= 0 && i < snIdx) ? "✓ " : "";
@@ -1253,7 +1254,7 @@
 
     return '<div class="dm-row">' + crumbsHtml(d.number) + '<div class="dm-tools">' + topTools + "</div></div>" +
       '<header class="dm-cover"><div class="dm-coverintro"><div>' +
-      '<p class="dm-folio">' + esc(d.number) + " <span>/</span> " + esc(d.portfolio || "Pending sync") + "</p>" +
+      '<p class="dm-folio"><b class="dm-folio-num">' + esc(d.number) + "</b> <span>/</span> " + esc(d.portfolio || "Pending sync") + "</p>" +
       "<h1>" + esc(d.title) + "</h1>" + descHtml + tagsHtml + "</div>" +
       '<div class="dm-tools">' + coverTools + "</div></div>" + titleBlock + "</header>" +
       routingBlock +

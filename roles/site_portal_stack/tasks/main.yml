@@ -1466,6 +1466,7 @@
       PORTAL_DEMANDS_READ_GROUPS: "{{ portal_demands_read_groups | default([], true) }}"
       PORTAL_DEMANDS_WRITE_GROUPS: "{{ portal_demands_write_groups | default([], true) }}"
       PORTAL_DEMANDS_SERVICENOW_URL: "{{ portal_demands_servicenow_url | default('', true) | trim }}"
+      PORTAL_DEMANDS_STAGE_COLORS: "{{ demands_stage_colors | default('portal', true) | string | trim }}"
       PORTAL_DEMANDS_STAGE_VIEW: "{{ demands_stage_view | default('servicenow_with_ea_steps', true) | trim }}"
       PORTAL_DEMANDS_SN_STATES: "{{ demands_sn_states | default(['Draft', 'Submitted', 'Screening', 'Qualified', 'Approved', 'Completed'], true) }}"
       PORTAL_DEMANDS_SN_EA_STATES: "{{ demands_sn_ea_states | default(['Screening', 'Qualified']) }}"

@@ -2583,6 +2583,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_demands_read_groups` | `[]` | 1.167.0: AD groups allowed to view /portal/demands ([] = portal admins only) |
 | `portal_demands_write_groups` | `[]` | 1.167.0: AD groups allowed to edit demands, upload TAPs, post messages and record decisions ([] = portal admins only) |
 | `portal_demands_servicenow_url` | (empty) | 1.167.0: optional fallback ServiceNow base URL for Open in ServiceNow links before the first sync run (https://<instance>) |
+| `demands_stage_colors` | `"portal"` | 1.168.0: stage bar colours on /portal/demands: portal (each stage its own colour, like Zero Trust) \| servicenow (ServiceNow's blue current stage, green done, grey ahead) |
 | `demands_stage_view` | `"servicenow_with_ea_steps"` | 1.167.0: stage display mode on /portal/demands (servicenow_with_ea_steps \| servicenow_only \| both) |
 | `demands_sn_states` | `- Draft - Submitted - Screening - Qualified - Approved - Completed` | 1.167.0: ordered ServiceNow state names shown as chevrons on /portal/demands (other states show as a red chip) |
 | `demands_sn_ea_states` | `- Screening - Qualified` | 1.167.0: ServiceNow states during which EA sub-steps can be moved (checked on server + board drop zones) |
