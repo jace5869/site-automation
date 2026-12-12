@@ -166,7 +166,8 @@ class Where(unittest.TestCase):
 
 class TheEnclavesChapter(unittest.TestCase):
     """docs/ENCLAVES.md names only settings that exist (a role's defaults), and only placeholders."""
-    NOT_SETTINGS = {"inventory_hostname", "ansible_host", "search_base", "use_act", "report_email_subject_prefix"}
+    NOT_SETTINGS = {"inventory_hostname", "ansible_host", "search_base", "use_act", "report_email_subject_prefix",
+                    "act_model_key"}  # a credential kind, not a setting
 
     def test_every_setting_named_exists(self):
         import glob
