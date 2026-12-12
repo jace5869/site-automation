@@ -59,6 +59,57 @@
     }
   }
   let current;
+  const sections = {
+    "S:tap": ["TAP", ".dm-tap"], "S:discussion": ["Discussion", "#discussion"],
+    "S:review": ["ACT review", ".dm-records"], "S:fields": ["Fields", ".dm-cover"]
+  };
+  function citations(reply, context) {
+    const refs = el("div", "ask-refs"), seen = new Map();
+    // History has no original payload. Only link targets still on this page.
+    const sent = context && new Set(Array.from(context.matchAll(/^(R\d+|S:[a-z]+)(?= |$)/gm), m => m[1]));
+    function source(ref) {
+      if (sent && !sent.has(ref)) return;
+      if (report) {
+        if (!/^R[1-9]\d*$/.test(ref)) return;
+        const n = Number(ref.slice(1)), cell = rows[n - 1]?.()?.cells[0];
+        if (!cell) return;
+        const copy = cell.cloneNode(true);
+        copy.querySelectorAll(".ask-row").forEach(node => node.remove());
+        const title = copy.textContent.trim().replace(/\s+/g, " ");
+        copy.querySelectorAll("details").forEach(node => node.remove());
+        const name = copy.textContent.trim().replace(/\s+/g, " ") || title;
+        return {short: ref, label: "Row " + n + " · " + Array.from(name).slice(0, 40).join(""), title};
+      }
+      const section = sections[ref];
+      if (section && $(section[1])) return {short: section[0], label: section[0], title: section[0]};
+    }
+    function append(text) {
+      let start = 0;
+      for (const match of text.matchAll(/\[(R\d+|S:[\w.-]+)\]/gi)) {
+        reply.append(text.slice(start, match.index));
+        start = match.index + match[0].length;
+        const id = match[1], ref = id[0].toUpperCase() + id.slice(1).toLowerCase();
+        if (!seen.has(ref)) {
+          const info = source(ref);
+          seen.set(ref, info);
+          if (info) {
+            const chip = button(info.label, () => showSource(ref));
+            chip.title = info.title;
+            refs.append(chip);
+          }
+        }
+        const info = seen.get(ref);
+        if (!info) reply.append(id);
+        else {
+          const pill = button(info.short, () => showSource(ref), "ask-cite");
+          pill.title = info.title;
+          reply.append(pill);
+        }
+      }
+      reply.append(text.slice(start));
+    }
+    return {refs, append};
+  }
   function showSource(ref) {
     let source;
     if (report) {
@@ -76,7 +127,7 @@
       if (evidence) evidence.open = true;
     } else {
       if (ref === "S:review") $('[data-act="tab/ACT review"]')?.click();
-      source = $({"S:tap": ".dm-tap", "S:discussion": "#discussion", "S:review": ".dm-records", "S:fields": ".dm-cover"}[ref]);
+      source = $(sections[ref][1]);
     }
     if (!source) return;
     close();
@@ -386,20 +437,17 @@
         el("p", "", "Names hidden in history."));
       if (!items.length) history.append(el("p", "", "No questions on this page yet."));
       for (const item of items) {
-        const entry = el("details", "ask-entry");
+        const entry = el("details", "ask-entry"), reply = el("div", "ask-reply");
         entry.append(el("summary", "", item.question), el("small", "", (item.saved ? "Saved to this run · " : "") + item.at),
-          el("div", "ask-reply", item.answer));
-        actions(entry, item);
+          reply);
+        const links = citations(reply);
+        links.append(item.answer);
+        actions(entry, item, links.refs);
         history.append(entry);
       }
     }
-    function actions(parent, item) {
-      const refs = el("div", "ask-refs"), bar = el("div", "ask-actions");
-      const citations = item.answer.matchAll(/\[(R[1-9]\d*|S:(?:tap|fields|discussion|review))\]/gi);
-      for (const ref of new Set(Array.from(citations, m => m[1][0].toUpperCase() + m[1].slice(1).toLowerCase()))) {
-        if (report ? !rows[Number(ref.slice(1)) - 1] : !ref.startsWith("S:")) continue;
-        refs.append(button("[" + ref + "]", () => showSource(ref)));
-      }
+    function actions(parent, item, refs) {
+      const bar = el("div", "ask-actions");
       const copy = button("Copy", async () => {
         try { await navigator.clipboard.writeText(item.answer); copy.textContent = "Copied"; }
         catch { copy.textContent = "Copy unavailable"; }
@@ -495,19 +543,19 @@
           if (event === "error" && !active.stopped) failure = data.error;
           if (event !== "answer") return;
           active.revealing = true;
-          const words = data.text.match(/\S+\s*/g) || [];
+          const links = citations(reply, lastText);
+          const words = data.text.match(/\s+|\S+\s*/g) || [];
           const step = Math.max(3, Math.ceil(words.length / 80));
           for (let i = 0; i < words.length && !active.stopped; i += step) {
-            reply.append(words.slice(i, i + step).join(""));
+            links.append(words.slice(i, i + step).join(""));
             status.words(Math.min(i + step, words.length));
             thread.scrollTop = thread.scrollHeight;
             if (!matchMedia("(prefers-reduced-motion: reduce)").matches) await new Promise(resolve => setTimeout(resolve, 35));
           }
           if (active.stopped) return;
-          reply.textContent = data.text;
           done = true;
           status.finish("done");
-          actions(turn, {id: data.id, answer: data.text, question: data.question});
+          actions(turn, {id: data.id, answer: data.text, question: data.question}, links.refs);
           thread.scrollTop = thread.scrollHeight;
         });
       } catch { failure = disconnected; }

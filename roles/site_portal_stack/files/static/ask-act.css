@@ -62,7 +62,8 @@ button.ask-row{margin:8px 0;color:var(--ask-accent)}
 .ask-prompts button,.ask-refs button{color:var(--ask-accent);font-size:12px;border-radius:15px;padding:6px 11px}
 .ask-query{width:fit-content;max-width:94%;margin:12px 0 18px auto;background:var(--ask-soft);border-radius:12px 12px 2px 12px;padding:10px 14px;white-space:pre-wrap;font-weight:550}
 .ask-reply{font-size:13.5px;line-height:1.62;white-space:pre-wrap;margin:8px 0 10px}
-.ask-refs button{border-radius:4px;padding:3px 7px;background:var(--ask-soft);border-color:transparent;font-size:11.5px}
+.ask-panel .ask-cite{vertical-align:super;font-size:10px;line-height:1.2;padding:0 4px;border-radius:10px;color:var(--ask-accent);background:var(--ask-soft);border-color:transparent}
+.ask-refs button{overflow-wrap:anywhere;border-radius:4px;padding:3px 7px;background:var(--ask-soft);border-color:transparent;font-size:11.5px}
 .ask-actions button{font-size:11.5px;padding:5px}
 .ask-actions{border-bottom:1px solid var(--ask-edge);padding-bottom:10px}
 .ask-history .ask-link{margin-left:8px}

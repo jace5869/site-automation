@@ -3,7 +3,9 @@
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -74,6 +76,36 @@ class Ask(unittest.TestCase):
         self.cfg.ask_act.max_chars = 85
         notice = json.loads(self.http(BASE + "/preview", body=dict(self.body, selection=None))[1])["notice"]
         self.assertRegex(notice, r"ACT sees the first [01] of 2 rows")
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_inline_citations(self):
+        js = (Path(engine.__file__).parent / "static/ask-act.js").read_text()
+        renderer = js[js.index("  const sections ="):js.index("  function showSource")]
+        subprocess.run(["node", "-e", """
+const assert = require("assert").strict;
+const el = () => Object.assign([], {append: Array.prototype.push});
+const button = (label, click) => ({label, click});
+const $ = () => true, clicks = [], showSource = ref => clicks.push(ref);
+const title = "A".repeat(45);
+const cell = {cloneNode: () => ({textContent: title, querySelectorAll: () => []})};
+const rows = [() => ({cells: [cell]}), () => ({cells: [cell]})];
+let report = true;
+""" + renderer + """
+const reply = el(), links = citations(reply, "Report\\nR1 example");
+links.append("See [R1], ");
+links.append("[R1] [R2] [R99] [S:tap] [S:missing]");
+assert.equal(reply.map(x => x.label || x).join(""), "See R1, R1 R2 R99 S:tap S:missing");
+assert.equal(links.refs.length, 1);
+assert.equal(links.refs[0].label, "Row 1 · " + title.slice(0, 40));
+assert.equal(links.refs[0].title, title);
+reply.find(x => x.label).click();
+links.refs[0].click();
+assert.deepEqual(clicks, ["R1", "R1"]);
+report = false;
+const history = el(), sectionsInHistory = citations(history);
+sectionsInHistory.append("[S:fields] [S:tap] [S:discussion] [S:review] [R1]");
+assert.deepEqual(sectionsInHistory.refs.map(x => x.label), ["Fields", "TAP", "Discussion", "ACT review"]);
+"""], check=True)
 
     def test_published_run_and_deferred_rows(self):
         report = {"name": "SITEA checks", "when": "2026-12-12T08:03:00Z", "job": 42,

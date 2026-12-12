@@ -223,9 +223,10 @@ class TestDemandsChrome(unittest.TestCase):
         cfg = sp.Config(env)
         cfg.ask_act.act = os.path.join(tmp, "fake_act.py")
         with open(cfg.ask_act.act, "w", encoding="utf-8") as fh:
-            fh.write("""import json, sys
+            fh.write("""import json, re, sys, time
 text = sys.stdin.read()
-import re
+if "slow" in text.partition("\\n\\n")[0].lower():
+    time.sleep(4)
 sections = re.findall(r"(?m)^S:(fields|tap|discussion|review)$", text)
 answer = ("The TAP needs a rollback owner [S:%s]. Review the acceptance criteria with the team." % sections[0]
           if sections else "Review the failed job first [R1]. Check the execution environment before retrying.")
@@ -273,11 +274,17 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
                                              data=body, headers=hdrs, method=self.command)
                 try:
                     with urllib.request.urlopen(req, timeout=10) as r:
-                        raw = r.read()
                         self.send_response(r.status)
                         for k, v in r.headers.items():
                             if k.lower() in ("content-type", "cache-control", "content-disposition", "x-content-type-options"):
                                 self.send_header(k, v)
+                        # Forward live status events before the answer is ready.
+                        if r.headers.get_content_type() == "text/event-stream":
+                            self.end_headers()
+                            while chunk := r.read1(8192):
+                                self.wfile.write(chunk)
+                            return
+                        raw = r.read()
                         self.send_header("Content-Length", str(len(raw)))
                         self.end_headers()
                         self.wfile.write(raw)
@@ -677,17 +684,39 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         store.finish_review(num, rid, "ACT", dict(summary="SITEA"))
         self.assertTrue(cdp.wait_js("document.getElementById('dm-notice').textContent === 'ACT review ready for DMNDN0000001'"))
 
-        def ask(url):
+        def ask(url, slow=False):
             cdp.go(url)
             self.assertTrue(cdp.wait_js("!!document.querySelector('.ask-trigger')"))
             cdp.js("document.querySelector('.ask-trigger').click()")
-            cdp.js("document.querySelector('.ask-prompts button').click()")
+            if slow:
+                cdp.js("""document.querySelector('#ask-panel textarea').value = 'slow: what needs fixing first?';
+                          document.querySelector('.ask-write .ask-primary').click()""")
+                asking = "document.querySelector('.ask-step .ask-caption')?.textContent.startsWith('Asking')"
+                timer = "document.querySelector('.ask-progress .ask-timer')?.textContent"
+                self.assertTrue(cdp.wait_js(asking))
+                first = cdp.js(timer)
+                self.assertTrue(cdp.wait_js(asking + " && " + timer + " >= '0:02' && " +
+                                            timer + " !== " + json.dumps(first)))
+                for width, theme in ((1280, "light"), (1280, "dark"), (800, "light")):
+                    self.assertTrue(cdp.js(asking + " && !!document.querySelector('.ask-progress .ask-spinner')"))
+                    check_layout("askact-running", width, theme)
+            else:
+                cdp.js("document.querySelector('.ask-prompts button').click()")
             self.assertTrue(cdp.wait_js("!!document.querySelector('.ask-refs button')"),
                             cdp.js("document.querySelector('#ask-panel').innerText"))
             self.assertTrue(cdp.js("document.querySelector('#ask-panel pre').textContent.includes('Question')"))
 
+            self.assertTrue(cdp.js("document.querySelector('.ask-timing summary').textContent.startsWith('✓')"))
+            self.assertTrue(cdp.js("!!document.querySelector('.ask-reply .ask-cite')"))
+            for selector in (".ask-message", ".ask-reply"):
+                answer = cdp.js("document.querySelector('%s').textContent" % selector)
+                self.assertNotIn("[R", answer)
+                self.assertNotIn("[S:", answer)
+
         report_url = base.replace("/demands", "/reports/health.html")
-        ask(report_url)
+        ask(report_url, slow=True)
+        self.assertTrue(cdp.js("document.querySelector('.ask-refs button').textContent.startsWith('Row 1 · ')"))
+        self.assertEqual(cdp.js("document.querySelector('.ask-cite').textContent"), "R1")
         for theme in ("light", "dark"):
             check_layout("askact-report", 1280, theme)
         cdp.js("document.querySelector('.ask-refs button').click()")
