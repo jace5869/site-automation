@@ -1282,7 +1282,7 @@
   function publishButtonHtml(doc) {
     var p = publishInfo(doc), ok = p.enabled && state.canWrite;
     var tip = !p.enabled
-      ? "Publishing is turned off by the site (demands_sn_publish)"
+      ? p.error || "Publishing is turned off by the site (demands_sn_publish)"
       : (!state.canWrite ? "Write access is needed to publish." : "Review what goes to ServiceNow, then run it through AAP (ServiceNow - demand publish)");
     return '<span class="dm-pubwrap" title="' + esc(tip) + '" tabindex="' + (ok ? "-1" : "0") + '"><button type="button" data-act="publish" class="pri dm-primary"' +
       (ok ? "" : " disabled") + ' title="' + esc(tip) + '">' + ic("upload") + "Publish to ServiceNow</button></span>";
@@ -1322,7 +1322,7 @@
     return (doc.attachments || []).filter(function (a) { return !a.sn_removed && (a.source === "servicenow" || a.has_bytes); }).map(function (a) {
       var fromSn = (a.source || "portal") === "servicenow";
       var same = names.indexOf(a.file_name) >= 0;
-      return { a: a, fromSn: fromSn, mode: fromSn ? "" : (same ? "replace" : "add") };
+      return { a: a, fromSn: fromSn, old_id: (p.old_ids || {})[a.file_name], mode: fromSn ? "" : (same ? "replace" : "add") };
     });
   }
   function publishFormHtml(doc) {
@@ -1378,7 +1378,7 @@
     return {
       decPicks: decPicks, disc: !!(disc && disc.checked), note: f.work_note.value,
       state: st && st.checked && !st.disabled ? p.state_to : "",
-      atts: chosen.map(function (x) { return { id: x.a.id, mode: x.mode }; })
+      atts: chosen.map(function (x) { return { id: x.a.id, mode: x.mode, old_id: x.old_id }; })
     };
   }
   function publishSummary() {
@@ -1431,7 +1431,8 @@
     var fields = dialog.querySelectorAll("fieldset");
     fields.forEach(function (field) { field.disabled = true; });
     apiPost("api/demands/" + num + "/publish", {
-      note: pk.note, send_state: !!pk.state, expected_state: pk.state, attachments: pk.atts, confirmation: confirmation
+      note: pk.note, send_state: !!pk.state, expected_state: pk.state,
+      state_from: publishInfo(run.doc).state_from, attachments: pk.atts, confirmation: confirmation
     }).then(function (job) {
       if (state.view === "detail" && state.demandId === num) loadDetail(num);
       if (PUB !== run) return;
@@ -1483,7 +1484,11 @@
       run.starting = false;
       if (sub) { sub.disabled = false; sub.innerHTML = ic("upload") + "Publish"; }
       var sum = document.getElementById("dm-pub-sum");
-      if (sum) { sum.textContent = err.message || "Publish could not start."; sum.classList.add("dm-error"); }
+      if (sum) {
+        sum.textContent = err.message || "Publish could not start.";
+        if (err.data && err.data.job_id) sum.insertAdjacentHTML("beforeend", " " + jobLink(err.data.job_id));
+        sum.classList.add("dm-error");
+      }
     });
   }
 
@@ -1491,7 +1496,7 @@
   function publishHistoryHtml(doc) {
     var p = publishInfo(doc), rows = p.history || [];
     var head = '<div class="dm-sectionhead"><h3>Publish history</h3><small class="dm-dim">' +
-      (p.enabled ? "Each publish runs AAP job " + esc(p.template || "ServiceNow - demand publish") : "Publishing is off (demands_sn_publish)") + "</small></div>";
+      (p.enabled ? "Each publish runs AAP job " + esc(p.template || "ServiceNow - demand publish") : esc(p.error || "Publishing is off (demands_sn_publish)")) + "</small></div>";
     if (!rows.length) return head + '<p class="dm-dim">Nothing published from the portal yet.</p>';
     return head + '<ul class="dm-pubhist">' + rows.map(function (r) {
       var cls = r.status === "ok" ? "s-ok" : (r.status === "failed" ? "s-critical" : "s-plan");

@@ -373,20 +373,66 @@ class Review(unittest.TestCase):
 
         return cfg, portal, request
 
+    def test_publish_grant(self):
+        class Cursor(sqlite3.Cursor):
+            def execute(self, sql, *args):
+                if "CREATE TABLE IF NOT EXISTS demand_publish" in sql:
+                    raise PermissionError("CREATE denied")
+                return super().execute(sql, *args)
+
+        class Connection(sqlite3.Connection):
+            __module__ = "sqlite3"
+
+            def cursor(self):
+                return super().cursor(factory=Cursor)
+
+        self.store = ds.DemandsStore(lambda: sqlite3.connect(self.root / "report.db", factory=Connection))
+        self.assertEqual(self.store.ensure_schema(), (True, ""))
+        cfg, portal, request = self.portal_requests()
+        cfg.demands_sn_publish = True
+        code, raw = request(WRITER)
+        self.assertEqual(code, 200, raw)
+        self.assertFalse(json.loads(raw)["publish"]["enabled"])
+        self.assertEqual(json.loads(raw)["publish"]["error"], ds.PUBLISH_GRANT)
+        for payload in (None, {"note": "Test"}):
+            code, raw = request(WRITER, "/publish", payload)
+            self.assertEqual(code, 503)
+            self.assertEqual(json.loads(raw)["error"], ds.PUBLISH_GRANT)
+
+    def test_publish_history_unavailable(self):
+        cfg, portal, request = self.portal_requests()
+        cfg.demands_sn_publish = True
+        with sqlite3.connect(self.root / "report.db") as conn:
+            conn.execute("DROP TABLE demand_publish")
+        code, raw = request(WRITER)
+        self.assertEqual(code, 200, raw)
+        self.assertEqual(json.loads(raw)["publish"]["error"], ds.PUBLISH_GRANT)
+        self.assertEqual(request(WRITER, "/publish", {"note": "Test"})[0], 503)
+
     def test_publish(self):
         cfg, portal, request = self.portal_requests()
-        body = {"note": "User text", "send_state": True, "attachments": []}
+        body = {"note": "User text", "send_state": True, "state_from": "Draft", "attachments": []}
         self.assertEqual(request(WRITER, "/publish", body)[0], 403)
         self.assertEqual(request(WRITER, "/publish")[0], 403)
         cfg.demands_sn_publish = True
         cfg.demands_sn_publish_state_map = {"Intake": "Submitted"}
         self.assertEqual(request("Jo Chen", "/publish", body)[0], 403)
         self.assertEqual(request("Jo Chen", "/publish")[0], 403)
+        code, raw = request(WRITER, "/publish", body)
+        self.assertEqual(code, 400)
+        self.assertIn("sys_id", json.loads(raw)["error"])
+        self.store.apply_sn_snapshots([dict(number=NUM, state="Draft", sys_id="a"*32)])
         code, raw = request(WRITER, "/publish")
         self.assertEqual(code, 200, raw)
         self.assertEqual(json.loads(raw)["publish"]["state_to"], "Submitted")
         self.assertEqual(request(WRITER, "/publish", {"note": "x"*4001})[0], 400)
         self.assertEqual(portal.launch(WRITER, "", "demand_publish", {"demands_publish_id": "1"})[0], 403)
+        self.assertEqual(request(WRITER, "/publish", dict(body, state_from="Screening"))[0], 409)
+        _, file = self.store.add_attachment(NUM, b"example", "example.txt", WRITER)
+        stale = dict(id=file["id"], mode="replace", old_id="b"*32)
+        code, raw = request(WRITER, "/publish", dict(body, attachments=[stale]))
+        self.assertEqual(code, 409)
+        self.assertEqual(json.loads(raw)["error"], "ServiceNow files changed - reopen Publish")
         launches = []
 
         def aap(method, path, body=None):
@@ -403,6 +449,9 @@ class Review(unittest.TestCase):
             code, result = request(WRITER, "/publish", body)
             self.assertEqual(code, 201, result)
             self.assertEqual(json.loads(result)["job_id"], 54)
+            code, result = request(WRITER, "/publish", body)
+            self.assertEqual(code, 409, result)
+            self.assertEqual(json.loads(result), {"error": "A publish for this demand is still running (#1)", "job_id": 54})
             self.assertEqual(launches, [{"extra_vars": {"demands_publish_id": "1"}}])
             row, = self.store.publish_history(NUM)
             self.assertEqual((row["note"], row["state_to"], row["job_id"]), ("User text", "Submitted", 54))

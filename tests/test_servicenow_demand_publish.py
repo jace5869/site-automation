@@ -34,7 +34,8 @@ class ServiceNow(BaseHTTPRequestHandler):
         result = {}
         if self.command == "GET":
             if target.path == "/api/now/table/dmn_demand":
-                result = [dict(number=NUM, sys_id=SID)]
+                result = [dict(number={"value": NUM}, sys_id={"value": SID},
+                               state={"value": "1", "display_value": self.server.state})]
             elif target.path == "/api/now/attachment":
                 result = [dict(table_name="dmn_demand", table_sys_id=SID, file_name="test file.txt", sys_id=OLD)]
         elif self.command == "POST":
@@ -82,8 +83,11 @@ class Publish(unittest.TestCase):
         self.store = ds.DemandsStore(lambda: sqlite3.connect(path))
         self.assertTrue(self.store.ensure_schema()[0])
         _, file = self.store.add_attachment(NUM, b"example", "test file.txt", "Writer")
+        self.state = "Draft"
+        self.store.apply_sn_snapshots([dict(number=NUM, sys_id=SID, state=self.state)])
         self.doc = self.store.get_demand(NUM)
-        self.body = dict(note="My update", send_state=True, attachments=[dict(id=file["id"], mode="replace")])
+        self.body = dict(note="My update", send_state=True, state_from=self.state,
+                         attachments=[dict(id=file["id"], mode="replace", old_id=OLD)])
         self.doc["attachments"].append(dict(id=9, file_name="test file.txt", source="servicenow", sn_removed=False, sn_sys_id=OLD))
         self.preview = ds.publish_preview(self.doc, {"Intake": "Submitted"}, ds.DEFAULT_SN_STATES)
         self.request = ds.publish_request(self.doc, self.preview, self.body)
@@ -94,6 +98,51 @@ class Publish(unittest.TestCase):
         self.enterContext(patch.object(http.client.HTTPSConnection, "connect",
                                        lambda conn: setattr(conn, "sock", Wire(self))))
         self.enterContext(patch.dict(os.environ, {"no_proxy": "*"}))
+
+    def test_upgrade_queued_without_id(self):
+        self.conn.execute("ALTER TABLE demand_publish DROP COLUMN sn_sys_id")
+        store = ds.DemandsStore(self.store._connect)
+        self.assertEqual(store.ensure_schema(), (True, ""))
+        self.assertFalse(store.publish_error)
+        result = pub.publish(self.conn, self.params)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("SA-SNPUB-04", result["results"][0]["error"])
+        self.assertFalse(self.calls)
+
+    def test_running_blocks_launch(self):
+        self.conn.execute("UPDATE demand_publish SET status='running'")
+        self.conn.commit()
+        code, result = self.store.publish_launch(self.request, "Writer", lambda pid: self.fail("Duplicate"))
+        self.assertEqual(code, 409)
+        self.assertEqual(result["job_id"], 43)
+
+    def test_wrong_demand(self):
+        with patch(__name__ + ".SID", "f" * 32):
+            result = pub.publish(self.conn, self.params)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("SA-SNPUB-04", result["results"][0]["error"])
+        self.assertEqual([r[0] for r in self.calls], ["GET"])
+
+    def test_state_advanced(self):
+        self.state = "Approved"
+        result = pub.publish(self.conn, self.params)
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("state", self.calls[0][2]["sysparm_fields"][0])
+        self.assertEqual(json.loads(self.calls[1][3]), {"work_notes": "My update"})
+        self.assertIn(dict(item="state", error="State changed in ServiceNow (Approved), not sent"), result["results"])
+
+    def test_state_only_advanced(self):
+        self.conn.execute("UPDATE demand_publish SET note='',items='[]'")
+        self.state = "Approved"
+        result = pub.publish(self.conn, self.params)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual([r[0] for r in self.calls], ["GET"])
+
+    def test_replace_preview(self):
+        self.assertEqual(self.preview["old_ids"]["test file.txt"], OLD)
+        self.doc["attachments"][-1]["sn_sys_id"] = NEW
+        with self.assertRaisesRegex(ds.PublishConflict, "ServiceNow files changed"):
+            ds.publish_request(self.doc, ds.publish_preview(self.doc, {}, []), self.body)
 
     def test_once_and_replace(self):
         result = pub.publish(self.conn, self.params)
@@ -109,7 +158,12 @@ class Publish(unittest.TestCase):
         self.assertEqual(len(self.calls), 5)
         self.assertTrue(self.store.publish_history(NUM)[0]["finished_at"])
 
+    def finish_first(self):
+        self.conn.execute("UPDATE demand_publish SET status='failed' WHERE id=1")
+        self.conn.commit()
+
     def test_add_and_unmapped(self):
+        self.finish_first()
         self.doc["attachments"].pop()
         preview = ds.publish_preview(self.doc, {}, [])
         request = ds.publish_request(self.doc, preview, dict(self.body, attachments=[dict(id=1, mode="add")]))
@@ -153,7 +207,7 @@ class Publish(unittest.TestCase):
         self.doc["demand"]["sn_state"] = "Approved"
         self.assertTrue(ds.publish_preview(self.doc, mapping, ds.DEFAULT_SN_STATES)["behind"])
         preview = ds.publish_preview(self.doc, {}, [])
-        self.assertFalse(ds.publish_request(self.doc, preview, self.body)["state_to"])
+        self.assertFalse(ds.publish_request(self.doc, preview, dict(self.body, send_state=False))["state_to"])
         for bad in (dict(id=9, mode="replace"), dict(id=99, mode="add"), dict(id=1, mode="add")):
             with self.assertRaises(ValueError):
                 ds.publish_request(self.doc, preview, dict(attachments=[bad]))
@@ -166,6 +220,7 @@ class Publish(unittest.TestCase):
         self.assertFalse(self.calls)
 
     def test_launch_failure(self):
+        self.finish_first()
         self.store.publish_launch(self.request, "Writer", lambda pid: (502, {"error": "failed"}))
         first = self.store.publish_history(NUM)[0]
         self.assertEqual(first["status"], "failed")

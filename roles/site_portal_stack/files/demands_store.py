@@ -129,6 +129,14 @@ def act_digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
+PUBLISH_GRANT = "SA-SNPUB-05: grant SELECT, INSERT, UPDATE, CREATE on site_reports.demand_publish"
+PUBLISH_SYNC = "Sync this demand from ServiceNow before publishing. The snapshot has no sys_id."
+
+
+class PublishConflict(ValueError):
+    pass
+
+
 def publish_preview(doc, mapping, states):
     demand = doc["demand"]
     stage, step = demand["stage"], demand["ea_step"]
@@ -137,20 +145,27 @@ def publish_preview(doc, mapping, states):
     target = str(value).strip() if type(value) in (str, int) else ""
     current = demand["sn_state"]
     behind = target in states and current in states and states.index(target) < states.index(current)
-    names = [a["file_name"] for a in doc["attachments"] if a["source"] == "servicenow" and not a["sn_removed"]]
+    originals = {}
+    for a in doc["attachments"]:
+        if a["source"] == "servicenow" and not a["sn_removed"]:
+            originals.setdefault(a["file_name"], []).append(a["sn_sys_id"])
+    old_ids = {name: ids[0] for name, ids in originals.items() if len(ids) == 1}
     return dict(stage=key, state_from=current, target=target, behind=behind,
-                state_to=target if not behind and target != current else "", sn_attachment_names=names)
+                state_to=target if not behind and target != current else "", sn_attachment_names=list(originals),
+                old_ids=old_ids, sn_sys_id=((doc.get("sn_snapshot") or {}).get("sys_id") or "").strip())
 
 
 def publish_request(doc, preview, body):
+    if not preview["sn_sys_id"]:
+        raise ValueError(PUBLISH_SYNC)
     note, send, picks = body.get("note", ""), body.get("send_state", False), body.get("attachments", [])
     if not isinstance(note, str) or len(note) > 4000:
         raise ValueError("Enter a work note of at most 4000 characters.")
     if not isinstance(send, bool) or not isinstance(picks, list):
         raise ValueError("Choose a state checkbox and a list of attachments.")
     target = preview["state_to"] if send else ""
-    if send and body.get("expected_state", target) != target:
-        raise ValueError("The mapped state changed. Reopen the publish panel.")
+    if send and (body.get("expected_state", target) != target or body.get("state_from") != preview["state_from"]):
+        raise PublishConflict("The ServiceNow state or mapping changed. Reopen Publish.")
     files = {a["id"]: a for a in doc["attachments"] if a["source"] == "portal" and a["has_bytes"]}
     items, names = [], set()
     for pick in picks:
@@ -160,20 +175,17 @@ def publish_request(doc, preview, body):
             raise ValueError("Choose one portal attachment per file name on this demand.")
         name = a["file_name"]
         mode = "replace" if name in preview["sn_attachment_names"] else "add"
-        if pick.get("mode") != mode:
-            raise ValueError("Attachment choices changed. Reopen the publish panel.")
+        old_id = preview["old_ids"].get(name)
+        if pick.get("mode") != mode or (mode == "replace" and (not old_id or pick.get("old_id") != old_id)):
+            raise PublishConflict("ServiceNow files changed - reopen Publish")
         names.add(name)
         item = dict(id=aid, name=name, mode=mode)
         if mode == "replace":
-            originals = [f for f in doc["attachments"] if f["source"] == "servicenow"
-                         and not f["sn_removed"] and f["file_name"] == name]
-            if len(originals) != 1:
-                raise ValueError("Multiple ServiceNow files share this name. Resolve duplicates before replacing.")
-            item["old_id"] = originals[0]["sn_sys_id"]
+            item["old_id"] = old_id
         items.append(item)
     if not note.strip() and not target and not items:
         raise ValueError("Select something to publish.")
-    return dict(number=doc["demand"]["number"], note=note if note.strip() else "",
+    return dict(number=doc["demand"]["number"], sn_sys_id=preview["sn_sys_id"], note=note if note.strip() else "",
                 state_from=preview["state_from"], state_to=target, items=items)
 
 
@@ -183,7 +195,7 @@ def demand_tables(sqlite):
     return (
         """CREATE TABLE IF NOT EXISTS demand_publish (
             id %s, demand_number VARCHAR(32) NOT NULL, requested_by VARCHAR(255) NOT NULL,
-            requested_at VARCHAR(32) NOT NULL, note TEXT NOT NULL, state_from TEXT, state_to TEXT,
+            sn_sys_id VARCHAR(64) NOT NULL DEFAULT '', requested_at VARCHAR(32) NOT NULL, note TEXT NOT NULL, state_from TEXT, state_to TEXT,
             items LONGTEXT NOT NULL, status VARCHAR(16) NOT NULL, job_id BIGINT, result LONGTEXT,
             finished_at VARCHAR(32), UNIQUE (demand_number, id)
         ) %s""" % (key, opts),
@@ -1188,6 +1200,7 @@ class DemandsStore(object):
         self._schema_ok = False
         self._schema_error = ""
         self._schema_tried = 0.0
+        self.publish_error = ""
 
     @property
     def schema_error(self):
@@ -1261,6 +1274,21 @@ class DemandsStore(object):
             or "database is locked" in msg
         )
 
+    def _ensure_publish(self, cur, stmt):
+        # A missing grant on this optional table must not disable Demands.
+        probe = "SELECT sn_sys_id FROM demand_publish LIMIT 1"
+        try:
+            cur.execute(stmt)
+            try:
+                cur.execute(probe)
+            except Exception:
+                cur.execute("ALTER TABLE demand_publish ADD COLUMN sn_sys_id VARCHAR(64) NOT NULL DEFAULT ''")
+                cur.execute(probe)
+            cur.fetchall()
+            self.publish_error = ""
+        except Exception:
+            self.publish_error = PUBLISH_GRANT
+
     def ensure_schema(self):
         with self._lock:
             if self._schema_ok and not self._schema_error:
@@ -1269,7 +1297,10 @@ class DemandsStore(object):
             try:
                 def _do(conn, cur, is_sq):
                     for stmt in (SQLITE_DDL if is_sq else MYSQL_DDL):
-                        cur.execute(stmt)
+                        if "CREATE TABLE IF NOT EXISTS demand_publish (" in stmt:
+                            self._ensure_publish(cur, stmt)
+                        else:
+                            cur.execute(stmt)
                     # Safe migrations for pre-existing tables lacking newer columns
                     migrations = (
                         (
@@ -3047,12 +3078,21 @@ class DemandsStore(object):
                         (None if review else json.dumps(dict(req, ended=status)), num))
 
     def publish_history(self, num):
+        if self.publish_error:
+            return []
+        try:
+            return self._publish_history(num)
+        except Exception:
+            self.publish_error = PUBLISH_GRANT
+            return []
+
+    def _publish_history(self, num):
         def read(conn, cur, sq):
             cur.execute(self._q("SELECT id, requested_by, requested_at, note, state_from, state_to, items, "
                                 "status, job_id, result, finished_at FROM demand_publish "
                                 "WHERE demand_number=%s ORDER BY id DESC LIMIT 100", sq), (num,))
             return [dict(id=i, by=actor, at=at, note=note, state_from=old, state_to=new,
-                         items=json.loads(items), status=status, job_id=job,
+                         items=_parse_json(items, []), status=status, job_id=job,
                          result=_parse_json(result, []), finished_at=end)
                     for i, actor, at, note, old, new, items, status, job, result, end in cur.fetchall()]
         rows = self._run(read)
@@ -3060,7 +3100,10 @@ class DemandsStore(object):
         if not active:
             return rows
         # AAP may cancel a job before the worker starts or interrupt it before its final commit.
-        ended = {job for job, state in self.job_states(active).items() if state in self.job_done}
+        try:
+            ended = {job for job, state in self.job_states(active).items() if state in self.job_done}
+        except Exception:
+            return rows  # AAP unavailable. Keep active requests until their status is known.
         if not ended:
             return rows
 
@@ -3079,17 +3122,38 @@ class DemandsStore(object):
         num = request["number"]
 
         def queue(conn, cur, sq):
-            cur.execute(self._q("INSERT INTO demand_publish (demand_number, requested_by, requested_at, "
+            if not self._lock_demand_row(conn, cur, sq, num):
+                return 404, {"error": "Demand not found."}
+            cur.execute(self._q("SELECT id, job_id FROM demand_publish WHERE demand_number=%s "
+                                "AND status IN ('queued','running') ORDER BY id DESC LIMIT 1", sq), (num,))
+            active = cur.fetchone()
+            if active:
+                return 409, {"error": "A publish for this demand is still running (#%s)" % active[0],
+                             "job_id": active[1]}
+            cur.execute(self._q("SELECT sys_id FROM demand_sn_snapshots WHERE demand_number=%s", sq), (num,))
+            sid = (cur.fetchone() or [""])[0]
+            if not sid:
+                return 409, {"error": PUBLISH_SYNC}
+            if request.get("sn_sys_id", sid) != sid:
+                return 409, {"error": "ServiceNow demand changed - reopen Publish"}
+            cur.execute(self._q("INSERT INTO demand_publish (demand_number, sn_sys_id, requested_by, requested_at, "
                                 "note, state_from, state_to, items, status) VALUES "
-                                "(%s,%s,%s,%s,%s,%s,%s,'queued')", sq),
-                        (num, actor, utc_now(), request["note"], request["state_from"],
+                                "(%s,%s,%s,%s,%s,%s,%s,%s,'queued')", sq),
+                        (num, sid, actor, utc_now(), request["note"], request["state_from"],
                          request["state_to"], json.dumps(request["items"])))
             pid = cur.lastrowid
             self._log_activity(cur, sq, num, actor, "publish", "Requested ServiceNow publish #%s" % pid)
             conn.commit()
             return pid
 
-        pid = self._run(queue)
+        if self.publish_error:
+            return 503, {"error": self.publish_error}
+        try:
+            pid = self._run(queue)
+        except Exception:
+            return 503, {"error": PUBLISH_GRANT}
+        if isinstance(pid, tuple):
+            return pid
         try:
             code, out = launch(str(pid))
         except Exception:

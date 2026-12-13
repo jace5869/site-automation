@@ -9912,8 +9912,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         all_revs = str(qs.get("all_revisions", [""])[0]).lower() in ("1", "true", "yes")
                         doc = demands.get_demand(m_dm_one.group(1), user_cn=cn, can_write=portal.can_write_demands(cn), all_revisions=all_revs, act_enabled=cfg.act_enabled)
                         if doc:
-                            doc["publish"] = dict(portal.publish_preview(doc), enabled=cfg.demands_sn_publish,
-                                                  history=demands.publish_history(doc["demand"]["number"]))
+                            preview = portal.publish_preview(doc)
+                            history = demands.publish_history(doc["demand"]["number"])
+                            problem = demands.publish_error
+                            if cfg.demands_sn_publish and not preview["sn_sys_id"] and not problem:
+                                problem = demands_store.PUBLISH_SYNC
+                            if problem and path.lower().endswith(("/publish", "/publish/preview")):
+                                return self._send(503 if demands.publish_error else 409, {"error": problem})
+                            doc["publish"] = dict(preview, enabled=cfg.demands_sn_publish and not problem,
+                                                  error=problem, history=history)
                     except Exception as exc:  # pylint: disable=broad-except
                         return self._send(503, {"error": str(exc)[:300]})
                     if doc is None:
@@ -10800,11 +10807,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     num = m_dm_sub.group(1)
                     action = m_dm_sub.group(2).lower()
                     if action == "publish":
+                        if demands.publish_error:
+                            return self._send(503, {"error": demands.publish_error})
                         doc = demands.get_demand(num, user_cn=cn, can_write=True, act_enabled=False)
                         if not doc:
                             return self._send(404, {"error": "Demand not found."})
                         try:
                             request = demands_store.publish_request(doc, portal.publish_preview(doc), body)
+                        except demands_store.PublishConflict as exc:
+                            return self._send(409, {"error": str(exc)})
                         except ValueError as exc:
                             return self._send(400, {"error": str(exc)})
                         code, out = portal.launch(cn, self._ip(), "demand_publish", {}, publish=request,

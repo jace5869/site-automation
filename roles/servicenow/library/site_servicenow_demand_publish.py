@@ -125,11 +125,11 @@ def publish(conn, p, check=False):
             conn.rollback()
             raise ValueError(error(2))
         conn.commit()  # Durable before any remote request, including the first GET.
-    execute("SELECT demand_number,note,state_to,items,status FROM demand_publish WHERE id=%s", pid)
+    execute("SELECT demand_number,note,state_to,items,status,sn_sys_id,state_from FROM demand_publish WHERE id=%s", pid)
     row = cur.fetchone()
     if not row or (check and row[4] != "queued"):
         raise ValueError(error(2))
-    number, note, state, raw, _ = row
+    number, note, state, raw, _, expected_id, state_from = row
     items = json.loads(raw)
     patch = {}
     if note:
@@ -143,17 +143,28 @@ def publish(conn, p, check=False):
     changed = False
     table = "table/dmn_demand"
     try:
-        if not re.fullmatch("DMNDN[0-9]{7}", number):
+        if not expected_id or not re.fullmatch("DMNDN[0-9]{7}", number):
             raise ValueError(error(4))
         call = client(p)
         demand, = call("GET", table, dict(sysparm_query="number=" + number, sysparm_limit=2,
-                                          sysparm_fields="number,sys_id"))
-        if demand["number"] != number:
-            raise ValueError(error(4))
+                                          sysparm_fields="number,sys_id,state", sysparm_display_value="all"))
+        for key in ("number", "sys_id"):
+            if isinstance(demand[key], dict):
+                demand[key] = demand[key]["value"]
         sid = sys_id(demand)
+        if demand["number"] != number or sid != expected_id.lower():
+            raise ValueError(error(4))
     except Exception as exc:
         results.append(dict(item="Demand lookup", error=error(4, exc)))
     else:
+        if state:
+            live = demand.get("state")
+            if isinstance(live, dict):
+                live = live.get("display_value") or live.get("value")
+            if live is None or str(live).strip() != state_from:
+                del patch["state"]
+                results.append(dict(item="state", error="State changed in ServiceNow (%s), not sent" %
+                                    (live if live is not None else "unknown")))
         if patch:
             try:
                 call("PATCH", table + "/" + sid, data=json.dumps(patch).encode())
