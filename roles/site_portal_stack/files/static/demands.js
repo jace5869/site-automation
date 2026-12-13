@@ -52,6 +52,9 @@
     expanded: "",
     tab: "Artifacts",
     labelFilter: "All labels",
+    fz: null,
+    fzTone: "formal",
+    fzView: "inline",
     allMessages: false,
     fullDescription: false,
     tapOpen: false,
@@ -966,7 +969,6 @@
     var isSn = (a.source || "portal") === "servicenow";
     var hasBytes = a.has_bytes !== false;
     var isDocx = /\.docx$/i.test(a.file_name || "");
-    var lbl = a.label || "Other";
     var dlHref = BASE + "api/demands/" + encodeURIComponent(num) + "/attachments/" + a.id + "/download";
     var tags = (isSn ? '<span class="dm-tag dm-tag-sn">From ServiceNow</span>' : "") +
       (a.sn_removed ? '<span class="dm-tag dm-tag-removed">removed in ServiceNow</span>' : "");
@@ -974,10 +976,7 @@
     if (a.uploaded_by) metaParts.push(displayName(a.uploaded_by));
     if (a.uploaded_at) metaParts.push(fmtDateTime(a.uploaded_at));
 
-    var labelControl = state.canWrite
-      ? '<select aria-label="Label for ' + esc(a.file_name) + '" class="dm-chip dm-chip-' + esc(lbl) + '" data-label-id="' + a.id + '">' +
-        optionsHtml(state.artifactLabels, lbl) + "</select>"
-      : '<span class="dm-chip dm-chip-' + esc(lbl) + '">' + esc(lbl) + "</span>";
+    var labelControl = labelChipHtml(a, state.canWrite);
 
     var actions = "";
     if (hasBytes) {
@@ -992,6 +991,211 @@
       "<small>" + esc(metaParts.join(" · ")) + "</small>" + noteHtml + "</div>" +
       '<div class="dm-artifact-side">' + labelControl +
       (actions ? '<div class="dm-artifact-actions">' + actions + "</div>" : "") + "</div></div>";
+  }
+
+  /* 1.172.0 (round 2): coloured artifact labels. Each chip says its name, so no legend; an automatic label
+     carries its rule in the tooltip and a small "auto" marker that goes away once someone changes it by hand. */
+  function guessLabel(name) {
+    var base = name.toLowerCase(), dot = base.lastIndexOf(".");
+    var ext = dot > 0 ? base.slice(dot) : "";
+    var words = base.slice(0, base.length - ext.length).split(/[^a-z0-9]+/);
+    if (words.includes("tap")) return ["TAP", "file name has 'TAP'"];
+    var quote = words.find(function (w) { return /^(quote|quotation|pricing|price|estimate|bom|rom)$/.test(w); });
+    if (quote) return ["Quote", "file name has '" + quote + "'"];
+    if ([".vsd", ".vsdx", ".drawio"].includes(ext)) return ["Diagram", ext + " file"];
+    var diagram = words.find(function (w) { return /^(diagram|topology|architecture|flow)$/.test(w); });
+    if (diagram && /^\.(png|jpe?g|svg|pdf)$/.test(ext)) return ["Diagram", ext + " named '" + diagram + "'"];
+    if (ext === ".msg" || ext === ".eml") return ["Email", ext + " file"];
+    return ["Other", "no rule matched"];
+  }
+  function labelKey(lbl) {
+    return DEFAULT_LABELS.indexOf(lbl) >= 0 ? lbl.toLowerCase() : "other";
+  }
+  function labelTip(a) {
+    if (a.label_auto) return "auto: " + (a.label_rule || "rule matched") + " - pick another label to change it";
+    return "Manual label - the auto rules leave it alone";
+  }
+  function labelChipHtml(a, editable) {
+    var lbl = a.label || "Other", auto = a.label_auto, tip = labelTip(a);
+    var mark = auto ? '<span class="dm-auto">auto</span>' : "";
+    var cls = "chip dm-lbl dm-lbl-" + labelKey(lbl);
+    if (!editable) return '<span class="' + cls + '" title="' + esc(tip) + '">' + esc(lbl) + mark + "</span>";
+    return '<span class="' + cls + ' dm-lbl-edit" title="' + esc(tip) + '"><select aria-label="Label for ' + esc(a.file_name) +
+      " - " + esc(tip) + '" data-label-id="' + a.id + '">' + optionsHtml(state.artifactLabels, lbl) + "</select>" + mark + "</span>";
+  }
+  function labelFilterHtml(atts) {
+    var counts = {};
+    atts.forEach(function (a) { var l = a.label || "Other"; counts[l] = (counts[l] || 0) + 1; });
+    var autoN = atts.filter(function (a) { return a.label_auto; }).length;
+    var items = [["All labels", atts.length]].concat(state.artifactLabels.map(function (l) { return [l, counts[l] || 0]; }));
+    return '<div class="dm-lblfilter" role="group" aria-label="Filter artifacts by label">' + items.map(function (it) {
+      var on = state.labelFilter === it[0], all = it[0] === "All labels";
+      return '<button type="button" class="chip dm-lbl ' + (all ? "dm-lbl-all" : "dm-lbl-" + labelKey(it[0])) + (on ? " dm-on" : "") +
+        '" data-act="label-filter/' + esc(it[0]) + '" aria-pressed="' + on + '"' + (it[1] || all ? "" : " disabled") +
+        ' title="' + esc(all ? "Show every artifact" : (it[1] ? "Show only " + it[0] + " artifacts" : "No " + it[0] + " artifacts")) + '">' +
+        esc(all ? "All" : it[0]) + " <b>" + it[1] + "</b></button>";
+    }).join("") + (atts.length ? '<small class="dm-dim" title="Set on upload and on ServiceNow sync from the file name and type">' +
+      autoN + " of " + atts.length + " labelled automatically</small>" : "") + "</div>";
+  }
+  function labelPreviewHtml(name) {
+    if (!name) return '<span class="dm-dim">Choose a file - the label is picked from its name and type.</span>';
+    var g = guessLabel(name);
+    return 'Auto label: <span class="chip dm-lbl dm-lbl-' + labelKey(g[0]) + '" title="auto: ' + esc(g[1]) + '">' + esc(g[0]) +
+      '<span class="dm-auto">auto</span></span> <span class="dm-dim">auto: ' + esc(g[1]) + "</span>";
+  }
+
+  /* 1.172.0 (round 2): Formalize with ACT - the draft goes scrubbed + masked (as Ask ACT), the answer comes back as a
+     diff. Accept replaces the draft (still editable, never posted); Discard keeps the writer's words. */
+  var TONES = [["formal", "Formal"], ["concise", "Concise"], ["executive", "Executive summary"]];
+  function fzBarHtml() {
+    return '<div class="dm-fzbar"><button type="button" class="dm-fzbtn" data-act="fz-run" aria-keyshortcuts="Alt+F" ' +
+      'title="Formalize with ACT (Alt+F while writing): suggests a formal wording of your draft. The draft is scrubbed and names are masked before it leaves; nothing is posted.">' +
+      '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10.5 3.5l1.7 4.8 4.8 1.7-4.8 1.7-1.7 4.8-1.7-4.8L4 10l4.8-1.7z"/><path d="M17.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9z"/></svg>' +
+      "Formalize with ACT <kbd>Alt+F</kbd></button>" +
+      '<span class="seg dm-tone" role="radiogroup" aria-label="Tone">' + TONES.map(function (t) {
+        return '<input type="radio" name="dm-tone" id="dm-tone-' + t[0] + '" value="' + t[0] + '"' + (state.fzTone === t[0] ? " checked" : "") + ">" +
+          '<label for="dm-tone-' + t[0] + '" title="Tone: ' + t[1] + '">' + t[1] + "</label>";
+      }).join("") + "</span></div>" + '<div id="dm-fz" class="dm-fz" aria-live="polite">' + fzPanelHtml() + "</div>";
+  }
+  function diffTokens(a, b) {
+    var A = a.split(/(\s+)/).filter(function (x) { return x !== ""; }), B = b.split(/(\s+)/).filter(function (x) { return x !== ""; });
+    var n = A.length, m = B.length, L = [], i, j;
+    // Bound the LCS matrix for long drafts and unusually large replies.
+    if (n * m > 4000000) return [["~", a, b]];
+    for (i = 0; i <= n; i++) L.push(new Uint16Array(m + 1));
+    for (i = n - 1; i >= 0; i--) for (j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    var out = [];
+    i = 0; j = 0;
+    while (i < n && j < m) {
+      if (A[i] === B[j]) { out.push(["=", A[i]]); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) { out.push(["-", A[i]]); i++; } else { out.push(["+", B[j]]); j++; }
+    }
+    while (i < n) out.push(["-", A[i++]]);
+    while (j < m) out.push(["+", B[j++]]);
+    // a lone short word kept between two changes reads better inside the change
+    var isWord = function (o) { return o && /\S/.test(o[1]); };
+    for (i = 0; i < out.length; i++) {
+      if (out[i][0] !== "=" || !isWord(out[i]) || out[i][1].length > 4) continue;
+      var p = i - 1, q = i + 1;
+      while (p >= 0 && !isWord(out[p])) p--;
+      while (q < out.length && !isWord(out[q])) q++;
+      if (p >= 0 && q < out.length && out[p][0] !== "=" && out[q][0] !== "=") out.splice(i, 1, ["-", out[i][1]], ["+", out[i][1]]);
+    }
+    // group each run of changes into one removed part and one added part
+    var runs = [], cur = null;
+    out.forEach(function (o) {
+      if (o[0] === "=" && /\S/.test(o[1])) { cur = null; runs.push(o); return; }
+      if (o[0] === "=" && !cur) { runs.push(o); return; }
+      if (!cur) { cur = ["~", "", ""]; runs.push(cur); }
+      if (o[0] !== "+") cur[1] += o[1];
+      if (o[0] !== "-") cur[2] += o[1];
+    });
+    return runs;
+  }
+  function diffHtml(ops, side) {
+    function part(txt, tag) {
+      var lead = txt.match(/^\s*/)[0], trail = txt.match(/\s*$/)[0], core = txt.trim();
+      var br = function (x) { return esc(x).replace(/\n/g, "<br>"); };
+      return core ? br(lead) + "<" + tag + ">" + br(core) + "</" + tag + ">" + br(trail) : br(txt);
+    }
+    return ops.map(function (o) {
+      if (o[0] === "=") return esc(o[1]).replace(/\n/g, "<br>");
+      var del = side === "new" ? "" : part(o[1], "del"), ins = side === "old" ? "" : part(o[2], "ins");
+      return del + (del && ins && !/\s$/.test(o[1]) ? " " : "") + ins;
+    }).join("");
+  }
+  function fzPanelHtml() {
+    var fz = state.fz;
+    if (!fz || fz.num !== state.demandId) return "";
+    if (fz.phase === "running") {
+      return '<div class="dm-fzcard">' + btn("Stop", "fz-discard", "", "dm-textbtn") + "</div>";
+    }
+    if (fz.phase === "error") {
+      return '<div class="dm-fzcard"><p class="dm-error" role="alert">✗ ' + esc(fz.error) + "</p>" + btn("Close", "fz-discard", "", "dm-textbtn") + "</div>";
+    }
+    var ops = diffTokens(fz.draft, fz.text), tone = (TONES.filter(function (t) { return t[0] === fz.tone; })[0] || TONES[0])[1];
+    var changed = ops.filter(function (o) { return o[0] === "~"; }).length;
+    var body = fz.view === "side"
+      ? '<div class="dm-fzside"><div><small>Your draft</small><p class="dm-fzdiff">' + diffHtml(ops, "old") + "</p></div>" +
+        '<div><small>ACT suggestion</small><p class="dm-fzdiff">' + diffHtml(ops, "new") + "</p></div></div>"
+      : '<p class="dm-fzdiff">' + diffHtml(ops, "both") + "</p>";
+    return '<div class="dm-fzcard"><div class="dm-sectionhead"><h3>ACT suggestion · ' + esc(tone) + ' <small class="dm-dim">not posted</small></h3>' +
+      '<span class="seg" role="group" aria-label="Diff view">' +
+      '<input type="radio" name="dm-fzview" id="dm-fzv-inline" value="inline"' + (fz.view !== "side" ? " checked" : "") + '><label for="dm-fzv-inline" title="One text: removed words struck, added words highlighted">Inline</label>' +
+      '<input type="radio" name="dm-fzview" id="dm-fzv-side" value="side"' + (fz.view === "side" ? " checked" : "") + '><label for="dm-fzv-side" title="Your draft and the suggestion next to each other">Side by side</label></span></div>' +
+      '<p class="dm-fzlegend"><del>removed</del> <ins>added</ins> <span class="dm-dim">' + changed + " changes · " +
+      esc(fz.timing || "") + "</span></p>" + body +
+      (fz.context ? '<details class="dm-fzsent"><summary>What was sent (scrubbed, names masked)</summary><pre>' + esc(fz.context) + "</pre></details>" : "") +
+      '<div class="dm-tools">' + btn("Accept", "fz-accept", "", "pri dm-primary") + btn("Discard", "fz-discard", "", "") +
+      '<small class="dm-dim">Accept replaces your draft - you can still edit it, and it is not posted until you press Post message.</small></div></div>';
+  }
+  function fzUpdate() {
+    var box = document.getElementById("dm-fz");
+    if (box) box.innerHTML = fzPanelHtml();
+  }
+  function clearFormalize() {
+    var fz = state.fz;
+    state.fz = null;
+    if (fz && fz.phase === "running") {
+      fz.status.finish("stopped");
+      apiPost("api/ask-act/stop", fz.page).catch(function () {});
+    }
+  }
+  async function runFormalize() {
+    var editor = document.getElementById("dm-body"), d = state.detail && state.detail.demand;
+    if (!editor || !d) return;
+    var draft = serializeEditor(editor);
+    if (!draft) { notify("Write a draft first - Formalize works on your own words."); editor.focus(); return; }
+    if (state.fz && state.fz.phase === "running") return;
+    var toneEl = document.querySelector('input[name="dm-tone"]:checked');
+    state.fzTone = toneEl ? toneEl.value : state.fzTone;
+    var page = { kind: "demand", key: d.number, request_id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-") };
+    var fz = state.fz = { num: d.number, phase: "running", page: page, draft: draft, tone: state.fzTone, view: state.fzView };
+    fzUpdate();
+    var card = document.querySelector("#dm-fz .dm-fzcard");
+    fz.status = window.askActStream.progress(card, card.firstChild);
+    try {
+      var res = await fetch(BASE + "api/ask-act/formalize", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Portal-Token": TOKEN },
+        body: JSON.stringify(Object.assign({ draft: draft, tone: fz.tone }, page))
+      });
+      if (!res.ok) throw new Error((await res.json()).error || "HTTP " + res.status);
+      await window.askActStream.stream(res, function (event, data) {
+        if (state.fz !== fz) return;
+        if (event === "status") fz.status.update(data);
+        if (event === "context") fz.context = data.text;
+        if (event === "error") throw new Error(data.error);
+        if (event === "answer") fz.text = data.text;
+      });
+      if (state.fz !== fz) return;
+      if (!fz.text) throw new Error("ACT connection interrupted. Try again.");
+      fz.status.finish("done");
+      fz.timing = card.querySelector("summary").textContent;
+      fz.phase = "done";
+    } catch (err) {
+      if (state.fz !== fz) return;
+      fz.status.finish("failed", err.message);
+      fz.phase = "error";
+      fz.error = err.message;
+    }
+    fzUpdate();
+  }
+  function fzAccept() {
+    var fz = state.fz, editor = document.getElementById("dm-body");
+    if (!fz || fz.phase !== "done" || !editor) return;
+    if (serializeEditor(editor) !== fz.draft) {
+      notify("Your draft changed. Run Formalize again to include your edits.");
+      return;
+    }
+    editor.innerText = fz.text;
+    state.fz = null;
+    fzUpdate();
+    editor.focus();
+    var range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    notify("Draft replaced with the ACT wording - edit it if needed, then Post message.");
   }
 
   function fileLinkHtml(num, att) {
@@ -1179,8 +1383,7 @@
       var shown = attsAll.filter(function (a) {
         return state.labelFilter === "All labels" || (a.label || "Other") === state.labelFilter;
       });
-      tabContent = '<div class="dm-artifact-tools">' +
-        '<label>Filter by label <select id="dm-label-filter">' + optionsHtml(["All labels"].concat(state.artifactLabels), state.labelFilter) + "</select></label>" +
+      tabContent = '<div class="dm-artifact-tools">' + labelFilterHtml(attsAll) +
         (state.canWrite ? btn("Upload", "upload-artifact", "upload") : "") + "</div>" +
         (shown.length
           ? shown.map(function (a) { return artifactRowHtml(d.number, a); }).join("")
@@ -1403,11 +1606,12 @@
         (mentionChips ? '<div class="dm-mention-bar" aria-label="Mention a teammate">' + mentionChips + "</div>" : "") +
         '<div class="dm-editorbox">' + formatBar +
         '<div id="dm-body" class="dm-editor dm-rich" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="dm-editor-label" data-placeholder="Write a message or @mention a teammate"></div></div>' +
+        (window.askActStream ? fzBarHtml() : "") +
         '<div id="dm-mention-hint" class="dm-mention-hint" role="status" aria-live="polite"></div>' +
         '<div class="dm-row"><div>' + btn("Attach file", "attach", "clip", "dm-textbtn") + '<input type="file" hidden id="dm-attachment"></div>' +
         '<button type="submit" class="dm-primary">Post message</button></div>' +
         '<div class="dm-attach-opts" id="dm-attach-opts" hidden><small id="dm-att-name"></small>' +
-        '<label>Artifact label <select id="dm-attach-label">' + optionsHtml(state.artifactLabels, "Other") + "</select></label></div>" +
+        '<label>Artifact label <select id="dm-attach-label"><option value="auto" selected>Auto (from the rules)</option>' + optionsHtml(state.artifactLabels, "") + "</select></label></div>" +
         "<small>Posting as " + esc(displayName(ME) || "portal user") + " with card login</small></form>"
       : '<p class="dm-dim">Read-only access. Write access is required to post messages.</p>';
 
@@ -1452,6 +1656,8 @@
   }
 
   function render() {
+    var panel = document.getElementById("dm-fz");
+    if (state.fz && (state.view !== "detail" || state.demandId !== state.fz.num || state.loading || state.error)) clearFormalize();
     watchReview();
     clearInterval(tickTimer);
     if (window.askActDemand && (state.view !== "detail" || state.error || state.loading)) window.askActDemand(null);
@@ -1475,6 +1681,7 @@
     var next = document.getElementById("dm-body");
     if (next && draft && draft.dataset.number === state.demandId && draft.dataset.edit === String(state.editingId)) {
       next.replaceWith(draft);
+      if (panel && state.fz && state.fz.phase === "running") document.getElementById("dm-fz").replaceWith(panel);
     } else if (next) {
       next.dataset.number = state.demandId;
       next.dataset.edit = String(state.editingId);
@@ -1531,12 +1738,13 @@
 
   function openUploadArtifactModal(num) {
     var body = "<p>Allowed types: " + esc(state.allowedAttachments.join(", ")) + "</p>" +
-      '<label>Artifact file<input type="file" name="file" required></label>' +
-      '<label>Label<select name="label">' + optionsHtml(state.artifactLabels, "Other") + "</select></label>";
+      '<label>Artifact file<input type="file" name="file" required data-label-preview="1"></label>' +
+      '<p class="dm-lblpreview" id="dm-lbl-preview">' + labelPreviewHtml("") + "</p>" +
+      '<label>Label<select name="label"><option value="auto" selected>Auto (from the rules)</option>' + optionsHtml(state.artifactLabels, "") + "</select></label>";
     openModal("Upload artifact", body, "Upload artifact", function (fd, showErr) {
       var file = fd.get("file");
       if (!file || !file.size) { showErr("Choose a file."); return; }
-      var lbl = String(fd.get("label") || "Other");
+      var lbl = String(fd.get("label") || "auto");
       fileToBase64(file).then(function (b64) {
         return apiPost("api/demands/" + encodeURIComponent(num) + "/attachments", {
           filename: file.name, content_type: file.type || "application/octet-stream", data_b64: b64, label: lbl
@@ -1544,7 +1752,7 @@
       }).then(function () {
         dialog.close();
         state.labelFilter = "All labels";
-        notify("Artifact uploaded.");
+        notify(lbl === "auto" ? "Artifact uploaded - label set automatically." : "Artifact uploaded with label " + lbl + ".");
         loadDetail(num);
       }).catch(function (err) { showErr(err.message || "Upload failed."); });
     });
@@ -1632,6 +1840,17 @@
       return;
     }
     if (key === "close") { if (dialog && dialog.open) dialog.close(); return; }
+    if (key === "label-filter") { state.labelFilter = arg || "All labels"; render(); return; }
+    if (key === "fz-run") { runFormalize(); return; }
+    if (key === "fz-accept") { fzAccept(); return; }
+    if (key === "fz-discard") {
+      var hadText = state.fz && state.fz.phase === "done";
+      clearFormalize();
+      fzUpdate();
+      if (hadText) notify("Suggestion discarded - your own words are kept.");
+      var ed = document.getElementById("dm-body"); if (ed) ed.focus();
+      return;
+    }
     if (key === "format") { applyFormat(arg); return; }
     if (key === "filter") { state.filter = VIEWS[Number(arg)] || "All"; render(); return; }
     if (key === "sort") {
@@ -1831,6 +2050,13 @@
   });
 
   app.addEventListener("keydown", function (ev) {
+    // 1.172.0: Alt+F inside the composer = Formalize with ACT (elsewhere the browser keeps Alt+F)
+    if (window.askActStream && ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && (ev.code === "KeyF" || String(ev.key).toLowerCase() === "f") &&
+        ev.target && ev.target.closest && ev.target.closest("#dm-compose")) {
+      ev.preventDefault();
+      runFormalize();
+      return;
+    }
     if (!ev.target || ev.target.id !== "dm-body" || !(ev.ctrlKey || ev.metaKey)) return;
     var kPart = (ev.code && ev.code.indexOf("Digit") === 0) ? ev.code.slice(-1) : String(ev.key || "").toUpperCase();
     var combo = "Ctrl+" + (ev.altKey ? "Alt+" : "") + (ev.shiftKey ? "Shift+" : "") + kPart;
@@ -1876,6 +2102,15 @@
   });
 
   if (dialog) {
+    dialog.classList.add("dlg");
+    dialog.addEventListener("change", function (ev) {
+      var t = ev.target;
+      if (t && t.getAttribute && t.getAttribute("data-label-preview")) {
+        var pv = document.getElementById("dm-lbl-preview");
+        if (pv) pv.innerHTML = labelPreviewHtml(t.files && t.files[0] ? t.files[0].name : "");
+        return;
+      }
+    });
     dialog.addEventListener("click", function (ev) {
       var b = ev.target.closest("[data-act]");
       if (b) {
@@ -1891,14 +2126,12 @@
       var optsEl = document.getElementById("dm-attach-opts");
       var hasFile = !!(ev.target.files && ev.target.files[0]);
       if (nameEl) nameEl.textContent = hasFile ? ev.target.files[0].name : "";
+      if (hasFile && nameEl) nameEl.insertAdjacentHTML("beforeend", " · " + labelPreviewHtml(ev.target.files[0].name));
       if (optsEl) optsEl.hidden = !hasFile;
       return;
     }
-    if (ev.target && ev.target.id === "dm-label-filter") {
-      state.labelFilter = ev.target.value;
-      render();
-      return;
-    }
+    if (ev.target && ev.target.name === "dm-tone") { state.fzTone = ev.target.value; return; }
+    if (ev.target && ev.target.name === "dm-fzview") { state.fzView = ev.target.value; if (state.fz) { state.fz.view = ev.target.value; fzUpdate(); } return; }
     if (ev.target && ev.target.hasAttribute("data-label-id") && state.detail) {
       var attId = ev.target.getAttribute("data-label-id");
       var newLabel = ev.target.value;
@@ -1944,6 +2177,8 @@
         state.replyTo = null;
         state.allMessages = true;
         var hints = (res && res.mention_hints) || [];
+        clearFormalize();
+        fzUpdate();
         if (editor) editor.replaceChildren();
         notify(hints.length ? ("Message posted (" + hints.join("; ") + ").") : "Message posted.");
         loadDetail(num);

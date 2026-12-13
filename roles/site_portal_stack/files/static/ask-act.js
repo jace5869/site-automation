@@ -573,7 +573,11 @@
     }
   }
 
-  if (!report) { window.askActDemand = attach; return; }
+  if (!report) {
+    window.askActDemand = attach;
+    window.askActStream = {stream, progress};
+    return;
+  }
   attach(config.key, $("h1")?.textContent.trim() || document.title);
   function addRowButton(target, tr) {
     if (!tr) return;

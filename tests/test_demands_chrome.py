@@ -122,13 +122,13 @@ def seed_demo(store):
     store.upload_tap(tap2, "DMNDN0001236_PQC_Migration_v2.docx", cn_alex, note="Pilot scope confirmed")
 
     # Messages (with rich-text formatting + XSS test string), reply, @mention, attachment with label, decision on DMNDN0001236
-    att = {"filename": "Scope_diagram.svg", "content_type": "image/svg+xml", "label": "Diagram",
+    att = {"filename": "Scope_diagram.svg", "content_type": "image/svg+xml", "label": "auto",
            "data_b64": base64.b64encode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").decode("ascii")}
     _, m1 = store.add_message("DMNDN0001236", "The certificate inventory is ready. @Alex Rivera, can we keep the first pilot to **internal services**?", "J. Chen", attachment=att)
     _, m2 = store.add_message("DMNDN0001236", "Agreed. Use **two internal services** for the pilot and see [policy](https://corp.example.mil/pqc) [bad](javascript:alert(1)).", cn_alex, parent_id=m1["id"])
     store.add_decision("DMNDN0001236", "Limit the pilot to two internal services.", cn_alex, source_message_id=m2["id"])
     store.add_message("DMNDN0001236", "@Alex Rivera I attached the planning quote for the ROM. <script>window.__xss=1</script>", "M. Patel")
-    store.add_attachment("DMNDN0001236", b"quote-pdf-bytes", "Planning_quote.pdf", "J. Chen", content_type="application/pdf", label="Quote")
+    store.add_attachment("DMNDN0001236", b"quote-pdf-bytes", "Planning_quote.pdf", "J. Chen", content_type="application/pdf", label="auto")
 
     # Seed ServiceNow attachments (a TAP-named .docx, a removed .pdf, and an over-cap metadata-only .zip) on DMNDN0001236
     sn_docx = make_docx(paragraphs=[("Heading1", "SN Attachment TAP"), "Promoted from ServiceNow attachment."])
@@ -230,6 +230,8 @@ if "slow" in text.partition("\\n\\n")[0].lower():
 sections = re.findall(r"(?m)^S:(fields|tap|discussion|review)$", text)
 answer = ("The TAP needs a rollback owner [S:%s]. Review the acceptance criteria with the team." % sections[0]
           if sections else "Review the failed job first [R1]. Check the execution environment before retrying.")
+if "Rewrite the supplied EA comment" in sys.argv[-1]:
+    answer = "Please review the two services."
 with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
     json.dump({"summary": answer}, result)
 """)
@@ -249,6 +251,8 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         self.addCleanup(lambda: (app_srv.shutdown(), app_srv.server_close()))
 
         # Local proxy simulating nginx (/portal/ prefix + client cert headers)
+        posted = []
+
         class Proxy(BaseHTTPRequestHandler):
             def log_message(self, fmt, *args):
                 pass
@@ -269,6 +273,8 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
                 if self.headers.get("X-Portal-Token"):
                     hdrs["X-Portal-Token"] = self.headers["X-Portal-Token"]
                 if self.command == "POST":
+                    if backend_path.endswith("/messages"):
+                        posted.append(backend_path)
                     hdrs["Origin"] = "https://127.0.0.1:%d" % app_port
                 req = urllib.request.Request("http://127.0.0.1:%d%s" % (app_port, backend_path),
                                              data=body, headers=hdrs, method=self.command)
@@ -318,7 +324,7 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
             overflow = cdp.js("""(() => {
               const docOver = document.documentElement.scrollWidth - window.innerWidth;
               const inner = [];
-              for (const el of document.querySelectorAll('#ask-panel, #ask-panel *, .ask-trigger, #demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs')) {
+              for (const el of document.querySelectorAll('#ask-panel, #ask-panel *, .ask-trigger, #demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs, .dm-lblfilter, .dm-artifact, .dm-fzbar, .dm-fzcard, .dm-fzside, .dm-fzdiff, .dm-fzsent pre')) {
                 if (!el.clientWidth) continue;
                 const diff = el.scrollWidth - el.clientWidth;
                 if (diff > 2) inner.push(el.className + ':' + diff);
@@ -327,6 +333,16 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
             })()""")
             self.assertLessEqual(overflow["docOver"], 1, "%s %dx900 %s page overflow: %s" % (label, width, theme, overflow))
             self.assertEqual(overflow["inner"], [], "%s %dx900 %s inner overflow: %s" % (label, width, theme, overflow))
+            if label in ("register", "detail") and width == 1280:
+                self.assertTrue(cdp.js("""(() => {
+                  const app = document.querySelector('#demands-app'), main = app.closest('main');
+                  const css = getComputedStyle(main);
+                  return Math.abs(main.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
+                                  - app.getBoundingClientRect().width) <= 2;
+                })()"""))
+            if label == "detail":
+                self.assertEqual(cdp.js("""new Set([...document.querySelectorAll('.dm-lblfilter button:not(.dm-lbl-all)')]
+                    .map(el => getComputedStyle(el).backgroundColor)).size"""), 5)
             if shots_dir:
                 png = cdp.call("Page.captureScreenshot", format="png")["data"]
                 name = "askact-off.png" if label == "askact-off" else "%s-%d-%s.png" % (label, width, theme)
@@ -455,14 +471,39 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         art_txt = cdp.js("document.querySelector('.dm-records').innerText")
         for expected in ("From ServiceNow", "SN_PQC_TAP_Draft.docx", "removed in ServiceNow", "Oversized_Bundle.zip", "Exceeds 10 MB", "Download", "Use as TAP"):
             self.assertIn(expected, art_txt)
-        self.assertTrue(cdp.js("!!document.querySelector('.dm-chip-TAP')"))
-        self.assertTrue(cdp.js("!!document.querySelector('.dm-chip-Diagram')"))
-        self.assertTrue(cdp.js("!!document.querySelector('.dm-chip-Quote')"))
-        # Filter by Quote
-        cdp.js("(() => { const s=document.getElementById('dm-label-filter'); s.value='Quote'; s.dispatchEvent(new Event('change',{bubbles:true})); })()")
+        for name in ("tap", "diagram", "quote"):
+            self.assertTrue(cdp.js("!!document.querySelector('.dm-artifact .dm-lbl-%s')" % name))
+        self.assertIn("quote", cdp.js("document.querySelector('.dm-artifact .dm-lbl-quote .dm-auto').parentElement.title"))
+        self.assertEqual(cdp.js("document.querySelector('.dm-lblfilter .dm-lbl-quote b').textContent"), "1")
+        self.assertEqual(cdp.js("document.querySelector('.dm-lblfilter .dm-lbl-all b').textContent"), "5")
+        cdp.js("document.querySelector('.dm-lblfilter .dm-lbl-quote').click()")
         self.assertIn("Planning_quote.pdf", cdp.js("document.querySelector('.dm-records').innerText"))
         self.assertNotIn("Scope_diagram.svg", cdp.js("document.querySelector('.dm-records').innerText"))
-        cdp.js("(() => { const s=document.getElementById('dm-label-filter'); s.value='All labels'; s.dispatchEvent(new Event('change',{bubbles:true})); })()")
+        cdp.js("document.querySelector('.dm-lblfilter .dm-lbl-all').click()")
+
+        # A suggestion remains private until the writer explicitly posts a message.
+        cdp.js("""(() => {
+          const ed = document.querySelector('#dm-body');
+          ed.innerText = 'hey check the two services';
+          ed.focus();
+          ed.dispatchEvent(new KeyboardEvent('keydown', {code:'KeyF', altKey:true, bubbles:true}));
+        })()""")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-fzdiff del') && !!document.querySelector('.dm-fzdiff ins')"))
+        cdp.js("document.querySelector('.dm-fzsent summary').click()")
+        self.assertIn("two services", cdp.js("document.querySelector('.dm-fzsent pre').innerText"))
+        cdp.js("document.querySelector('#dm-fzv-side').click()")
+        self.assertTrue(cdp.js("!!document.querySelector('.dm-fzside')"))
+        for width in (800, 1280):
+            for theme in ("dark", "light"):
+                check_layout("formalize", width, theme)
+        cdp.js("""document.querySelector('[data-act="fz-discard"]').click()""")
+        self.assertEqual(cdp.js("document.querySelector('#dm-body').innerText"), "hey check the two services")
+        cdp.js("""document.querySelector('[data-act="fz-run"]').click()""")
+        self.assertTrue(cdp.wait_js("""!!document.querySelector('[data-act="fz-accept"]')"""))
+        cdp.js("""document.querySelector('[data-act="fz-accept"]').click()""")
+        self.assertEqual(cdp.js("document.querySelector('#dm-body').innerText"), "Please review the two services.")
+        self.assertTrue(cdp.js("document.querySelector('#dm-body').isContentEditable"))
+        self.assertEqual(posted, [])
         # Click Use as TAP on SN_PQC_TAP_Draft.docx -> creates TAP v3
         cdp.js("document.querySelector('[data-act^=\"use-as-tap/\"]').click()")
         self.assertTrue(cdp.wait_js("document.querySelector('.dm-revisions').innerText.includes('from ServiceNow attachment SN_PQC_TAP_Draft.docx')"))
@@ -742,7 +783,7 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         check_layout("register-actoff", 800, "light")
         cdp.go(base + "?view=detail&id=DMNDN0001234")
         self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-records .dm-tabs')"))
-        self.assertFalse(cdp.js("""!!document.querySelector('[data-act="tab/ACT review"], [data-act="act-run"]')"""))
+        self.assertFalse(cdp.js("""!!document.querySelector('[data-act="tab/ACT review"], [data-act="act-run"], [data-act="fz-run"]')"""))
         self.assertFalse(cdp.js("!!document.querySelector('.ask-trigger, #ask-panel')"))
         for width in (800, 1280):
             check_layout("demands-actoff", width, "light")

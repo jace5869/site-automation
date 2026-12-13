@@ -29,7 +29,10 @@ assert all(os.environ[k] == v for k,v in dict(ACT_TOOLS="0", ACT_JSON_MODE="0",
     ACT_PREFILL="0", ACT_NO_BANNER="1", ACT_PSEUDONYMIZE="1", ACT_PROVIDER="genai").items())
 assert "PORTAL_AAP_TOKEN" not in os.environ
 assert "--non-interactive" in sys.argv and "--allow-piped-upload" in sys.argv
-assert "[R12]" in sys.argv[-1] and "[S:tap]" in sys.argv[-1]
+if "Rewrite" in sys.argv[-1]:
+    assert "executive summary" in sys.argv[-1]
+else:
+    assert "[R12]" in sys.argv[-1] and "[S:tap]" in sys.argv[-1]
 text = sys.stdin.read()
 pathlib.Path(__file__).with_suffix(".stdin").write_text(text)
 if "pause" in text:
@@ -375,11 +378,33 @@ assert.deepEqual(sectionsInHistory.refs.map(x => x.label), ["Fields", "TAP", "Di
             self.assertNotIn(value, sent)
         self.assertNotIn(HOST, self.http(BASE + "/history?kind=demand&key=DMNDN0000001")[1])
 
+    def test_formalize_draft_only(self):
+        path = BASE + "/formalize"
+        self.cfg.ask_act.pseudonymize = False
+        self.demands.get_demand.return_value = dict(demand=dict(title="unrelated"))
+        body = dict(kind="demand", key="DMNDN0000001", request_id="draft", tone="executive",
+                    draft="Review " + HOST + " " + IP + " " + SEED)
+        self.assertEqual(self.http(path, body=body, csrf=False)[0], 403)
+        self.assertEqual(self.http(path, body=body, cn=fixture.PERSON)[0], 403)
+        self.assertEqual(self.http(path, body=dict(body, tone="unknown"))[0], 400)
+        code, stream, _ = self.http(path, body=body)
+        self.assertEqual(code, 200, stream)
+        self.assertIn("event: answer", stream)
+        self.assertIn(HOST + " at " + IP, stream)
+        sent = self.fake.with_suffix(".stdin").read_text()
+        with closing(sqlite3.connect(self.root / "ask-act.sqlite")) as db:
+            logged = db.execute("SELECT question_masked FROM ask_act_log WHERE page_kind='formalize'").fetchone()[0]
+        self.assertEqual(sent, logged)
+        self.assertIn("host-01", sent)
+        for value in PII + [HOST, IP, "unrelated"]:
+            self.assertNotIn(value, sent)
+        self.demands.add_message.assert_not_called()
+
     def test_off_and_missing_key(self):
         self.cfg.ask_act = engine.Config({})
         self.assertIn("SA-ASK-01", self.http(self.history)[1])
         self.cfg.act_enabled = False
-        for path, body in [(self.history, None)] + [(BASE + part, {}) for part in ("", "/stop", "/save", "/rate", "/preview")]:
+        for path, body in [(self.history, None)] + [(BASE + part, {}) for part in ("", "/stop", "/save", "/rate", "/preview", "/formalize")]:
             code, out, _ = self.http(path, body=body)
             self.assertEqual((code, json.loads(out)["error"]), (403, sp.ACT_OFF_ERROR))
         for path in ("/reports/ad/42.html", "/demands"):

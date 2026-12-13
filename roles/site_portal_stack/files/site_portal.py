@@ -10213,6 +10213,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if not cfg.act_enabled:
                 return self._send(403, {"error": ACT_OFF_ERROR})
             kind, key = body.get("kind"), body.get("key")
+            tone = None
+            if action == "formalize":
+                if kind != "demand" or not portal.can_write_demands(cn):
+                    return self._send(403, {"error": "Demands edit access required."})
+                tone = body.get("tone", "formal")
+                if not isinstance(tone, str) or tone not in ask_act.TONES:
+                    return self._send(400, {"error": "Choose a tone."})
             if not isinstance(key, str) or not key or len(key) > 1024 or "\x00" in key:
                 return self._send(400, {"error": "Choose a page."})
             if kind == "demand":
@@ -10244,7 +10251,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
 
             if kind == "report":
                 name, run, key = ask_act.publication(root, rel, revision, self.date_time_string(st.st_mtime))
-            scope = conversations.scope(cn, kind, key)
+            scope = conversations.scope(cn, "formalize" if tone else kind, key)
             options = cfg.ask_act
             missing = str(ask_act.AskError("missing_key")) if not ask_act.has_key(options) else ""
             if action in ("history", "save", "rate"):
@@ -10271,9 +10278,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return self._send(200, {"stopped": bool(ask_act.stop(cn, rid))})
             if missing:
                 return self._send(503, {"error": missing})
-            question = body.get("question", "")
+            question = body.get("draft" if tone else "question", "")
+            if tone and (not isinstance(question, str) or not question.strip() or len(question) > demands_store.MAX_MESSAGE_LEN):
+                return self._send(400, {"error": "Write a draft of up to 8000 characters."})
             filters, selection = body.get("filters", ""), body.get("selection")
-            if (not isinstance(question, str) or len(question) > 4096 or (action == "ask" and not question.strip())
+            if (not isinstance(question, str) or (not tone and len(question) > 4096) or (action == "ask" and not question.strip())
                     or not isinstance(filters, str) or len(filters) > 4096 or (selection is not None and
                     (not isinstance(selection, list) or any(type(i) is not int or i < 1 for i in selection)))):
                 return self._send(400, {"error": "Check the selected rows and question (up to 4096 characters)."})
@@ -10290,16 +10299,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         detail = demands.get_demand(key, user_cn=cn, can_write=portal.can_write_demands(cn))
                         if not detail:
                             return self._send(404, {"error": "Demand unavailable."})
-                        context = ask_act.demand_context(detail)
+                        context = None if tone else ask_act.demand_context(detail)
                     if action == "preview":
                         return self._send(200, ask_act.preview(options, question, context))
                 except Exception:
                     return self._send(503, {"error": "SA-ASK-08: Cannot read this page. Reload and try again."})
-                return self._ask_stream(cn, rid, scope, question, context)
+                return self._ask_stream(cn, rid, scope, question, context, tone)
             finally:
                 ask_act.release(cn, rid)
 
-        def _ask_stream(self, cn, rid, scope, question, context):
+        def _ask_stream(self, cn, rid, scope, question, context, tone):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -10317,7 +10326,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             options = cfg.ask_act
             result, status, error = {}, "ok", ""
             try:
-                result.update(ask_act.ask(options, cn, rid, question, context, emit, audit=result))
+                result.update(ask_act.ask(options, cn, rid, question, context, emit, audit=result, tone=tone))
             except ask_act.AskError as exc:
                 status, error = exc.status, str(exc)
             except OSError:
@@ -10579,7 +10588,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_zta_item = re.match(r"^/api/zta/items/(\d{1,12})$", path)
             m_zta_sub = re.match(r"^/api/zta/items/(\d{1,12})/(notes|validate|revoke)$", path)
             m_zta_imp = re.match(r"^/api/zta/import/(preview|apply)$", path)
-            ask_action = {"/api/ask-act": "ask", "/api/ask-act/preview": "preview", "/api/ask-act/stop": "stop",
+            ask_action = {"/api/ask-act/formalize": "formalize",
+                          "/api/ask-act": "ask", "/api/ask-act/preview": "preview", "/api/ask-act/stop": "stop",
                           "/api/ask-act/save": "save", "/api/ask-act/rate": "rate"}.get(path)
             if ask_action and not cfg.act_enabled:
                 return self._send(403, {"error": ACT_OFF_ERROR})
@@ -10794,7 +10804,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         code, out = demands.add_attachment(
                             num, raw_file, fname, cn,
                             content_type=body.get("content_type", "application/octet-stream"),
-                            label=body.get("label", "Other"),
+                            label=body.get("label", "auto"),
                         )
                         if code == 201:
                             portal.log.add({"event": "demand_attachment", "user": cn, "number": num.upper(), "file": fname[:80]})

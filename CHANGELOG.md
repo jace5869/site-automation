@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.172.0
+
+- **Demands** uses the full portal width and standard theme. Uploads and ServiceNow sync apply [coloured artifact labels](docs/PORTAL_DEMANDS.md#artifact-labels) with filter counts. **Formalize with ACT** lets writers compare a rewrite and edit it before posting.
+- **To set up: nothing** for these changes.
+
 ## 1.171.0 — 2026-12-12
 
 - **Ask ACT** opens a live conversation from a report or the Demands sheet with **Alt+A**. Inspect the scrubbed question and evidence, follow citations, save a note to a run or draft a reply in Discussion. The portal runs ACT directly.

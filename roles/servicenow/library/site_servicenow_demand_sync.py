@@ -147,12 +147,11 @@ MAX_DEMAND_ATTACHMENTS_BYTES = 50 * 1024 * 1024  # 50 MB total attachments per d
 ALLOWED_ATTACHMENT_EXTS = (
     ".docx", ".pdf", ".xlsx", ".pptx", ".txt", ".csv",
     ".png", ".jpg", ".jpeg", ".svg", ".eml", ".msg",
-    ".vsdx", ".json", ".md", ".zip",
+    ".vsd", ".vsdx", ".drawio", ".json", ".md", ".zip",
 )
 SN_ATTACHMENT_FIELDS = "sys_id,file_name,size_bytes,content_type,sys_created_by,sys_created_on,sys_updated_on,hash"
 SN_ATT_403_NOTE = "the ServiceNow account cannot read sys_attachment"
 
-TAP_NAME_RE = re.compile(r"(?:^|[_\s.-])tap(?:$|[_\s.-])", re.IGNORECASE | re.ASCII)
 
 DEFAULT_EXTRA_FIELDS = (
     {"field": "category", "label": "Category"},
@@ -244,6 +243,8 @@ MYSQL_SYNC_DDL = (
         sn_note VARCHAR(500) NOT NULL DEFAULT '',
         sn_removed_at VARCHAR(32) NOT NULL DEFAULT '',
         label VARCHAR(32) NOT NULL DEFAULT 'Other',
+        label_auto TINYINT(1) NOT NULL DEFAULT 0,
+        label_rule VARCHAR(128) NOT NULL DEFAULT '',
         KEY idx_demand_att_num (demand_number),
         KEY idx_demand_att_msg (message_id)
     ) """ + MYSQL_TABLE_OPTS,
@@ -324,7 +325,9 @@ SQLITE_SYNC_DDL = (
         sn_updated_on TEXT NOT NULL DEFAULT '',
         sn_note TEXT NOT NULL DEFAULT '',
         sn_removed_at TEXT NOT NULL DEFAULT '',
-        label TEXT NOT NULL DEFAULT 'Other'
+        label TEXT NOT NULL DEFAULT 'Other',
+        label_auto INTEGER NOT NULL DEFAULT 0,
+        label_rule TEXT NOT NULL DEFAULT ''
     )""",
     """CREATE TABLE IF NOT EXISTS demand_sync_meta (
         id INTEGER PRIMARY KEY,
@@ -371,13 +374,24 @@ def _safe_filename(filename, fallback="attachment.bin"):
     return base
 
 
-def infer_sn_artifact_label(filename):
-    """TAP for .docx named like a TAP, else Other."""
-    base = _safe_filename(filename, fallback="attachment.bin")
-    stem, ext = os.path.splitext(base)
-    if ext.lower() == ".docx" and TAP_NAME_RE.search(stem):
-        return "TAP"
-    return "Other"
+def infer_artifact_label(filename):
+    """First matching rule wins. Keep portal and standalone sync module in step."""
+    stem, ext = os.path.splitext(_safe_filename(filename).lower())
+    words = re.split("[^a-z0-9]+", stem)
+    if "tap" in words:
+        return "TAP", "file name has 'TAP'"
+    for word in words:
+        if word in ("quote", "quotation", "pricing", "price", "estimate", "bom", "rom"):
+            return "Quote", "file name has '%s'" % word
+    if ext in (".vsd", ".vsdx", ".drawio"):
+        return "Diagram", ext + " file"
+    if ext in (".png", ".jpg", ".jpeg", ".svg", ".pdf"):
+        for word in words:
+            if word in ("diagram", "topology", "architecture", "flow"):
+                return "Diagram", ext + " named '" + word + "'"
+    if ext in (".msg", ".eml"):
+        return "Email", ext + " file"
+    return "Other", "no rule matched"
 
 
 def _clip_diff_val(val, limit=200):
@@ -847,32 +861,33 @@ def _sync_demand_attachments(cur, is_sq, opener, clean_url, tbl, auth_hdr, timeo
             downloaded += 1
 
         if not check_mode and not att_table_missing:
+            att_label, rule = infer_artifact_label(fname)
             if prev is not None:
                 cur.execute(
                     _q(
                         "UPDATE demand_attachments SET file_name=%s, content_type=%s, size_bytes=%s, sha256=%s, "
                         "file_bytes=%s, uploaded_by=%s, uploaded_at=%s, sn_hash=%s, sn_updated_on=%s, "
-                        "sn_note=%s, sn_removed_at='' WHERE id=%s",
+                        "sn_note=%s, sn_removed_at='', label=CASE WHEN label_auto=1 THEN %s ELSE label END, "
+                        "label_rule=CASE WHEN label_auto=1 THEN %s ELSE label_rule END WHERE id=%s",
                         is_sq,
                     ),
                     (
                         fname, ctype, min(final_size, 2147483647), digest, raw_bytes,
-                        created_by, created_on, sn_hash, updated_on, note, prev["id"],
+                        created_by, created_on, sn_hash, updated_on, note, att_label, rule, prev["id"],
                     ),
                 )
             else:
-                att_label = infer_sn_artifact_label(fname)
                 cur.execute(
                     _q(
                         "INSERT INTO demand_attachments "
                         "(demand_number, message_id, file_name, content_type, size_bytes, sha256, file_bytes, "
-                        "uploaded_by, uploaded_at, source, sn_sys_id, sn_hash, sn_updated_on, sn_note, sn_removed_at, label) "
-                        "VALUES (%s, NULL, %s, %s, %s, %s, %s, %s, %s, 'servicenow', %s, %s, %s, %s, '', %s)",
+                        "uploaded_by, uploaded_at, source, sn_sys_id, sn_hash, sn_updated_on, sn_note, sn_removed_at, label, label_auto, label_rule) "
+                        "VALUES (%s, NULL, %s, %s, %s, %s, %s, %s, %s, 'servicenow', %s, %s, %s, %s, '', %s, 1, %s)",
                         is_sq,
                     ),
                     (
                         demand_number, fname, ctype, min(final_size, 2147483647), digest, raw_bytes,   # gate7: no column overflow
-                        created_by, created_on, att_sid, sn_hash, updated_on, note, att_label,
+                        created_by, created_on, att_sid, sn_hash, updated_on, note, att_label, rule,
                     ),
                 )
             used_bytes = max(0, used_bytes - prev_stored) + (final_size if digest else 0)
@@ -1142,6 +1157,16 @@ def sync_demands(conn, sn_url, username, password, sn_table="dmn_demand",
                     "SELECT sn_removed_at FROM demand_attachments LIMIT 1",
                     "ALTER TABLE demand_attachments ADD COLUMN sn_removed_at TEXT NOT NULL DEFAULT ''",
                     "ALTER TABLE demand_attachments ADD COLUMN sn_removed_at VARCHAR(32) NOT NULL DEFAULT ''",
+                ),
+                (
+                    "SELECT label_auto FROM demand_attachments LIMIT 1",
+                    "ALTER TABLE demand_attachments ADD COLUMN label_auto INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE demand_attachments ADD COLUMN label_auto TINYINT(1) NOT NULL DEFAULT 0",
+                ),
+                (
+                    "SELECT label_rule FROM demand_attachments LIMIT 1",
+                    "ALTER TABLE demand_attachments ADD COLUMN label_rule TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE demand_attachments ADD COLUMN label_rule VARCHAR(128) NOT NULL DEFAULT ''",
                 ),
                 (
                     "SELECT label FROM demand_attachments LIMIT 1",

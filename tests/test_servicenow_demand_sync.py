@@ -23,6 +23,56 @@ import site_servicenow_demand_sync as sync_mod  # noqa: E402
 from test_demands_store import make_docx  # noqa: E402
 
 
+class TestArtifactLabels(unittest.TestCase):
+    def test_label_rules_match_portal(self):
+        cases = {
+            "TAP": ["DMNDN0001236_Pilot_TAP_v3.docx", "TAP_Diagram.png", "tap-quote.msg", "plan.tap.pdf"],
+            "Quote": [word + "_v2.PDF" for word in ("quote", "quotation", "pricing", "price", "estimate", "BOM", "ROM")],
+            "Diagram": ["design.vsd", "design.VSDX", "design.drawio", "diagram.png", "topology.jpg",
+                        "Architecture.jpeg", "network_flow.SVG", "flow.pdf"],
+            "Email": ["mail.msg", "meeting.EML"],
+            "Other": ["tapir.docx", "staple.pdf", "tap2.png", "quoted.xlsx", "priceless.pdf", "chromium.txt",
+                      "from.docx", "flowchart.png", "diagram.docx", "site.pdf", "meeting_notes.docx"],
+        }
+        for label, files in cases.items():
+            for name in files:
+                with self.subTest(name=name):
+                    result = ds.infer_artifact_label(name)
+                    self.assertEqual(result[0], label)
+                    self.assertTrue(result[1])
+                    self.assertEqual(sync_mod.infer_artifact_label(name), result)
+
+    def test_sync_refresh_preserves_manual_label(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "labels.sqlite")
+            store = ds.DemandsStore(lambda: sqlite3.connect(path))
+            self.assertEqual(store.ensure_schema(), (True, ""))
+            num = "DMNDN0000001"
+            store.create_demand(dict(number=num, title="SITEA"), "J. Chen")
+
+            def sync(name):
+                rows = [dict(sys_id="a" * 32, file_name=name, hash=name)]
+                with patch.object(sync_mod, "_sn_list_attachments", return_value=(rows, False)), \
+                     patch.object(sync_mod, "_sn_download_attachment_file", return_value=(b"data", False, False)):
+                    conn = sqlite3.connect(path)
+                    try:
+                        sync_mod._sync_demand_attachments(conn.cursor(), True, None, "", "", "", 1,
+                                                          num, "b" * 32, ds.utc_now())
+                        conn.commit()
+                    finally:
+                        conn.close()
+                return store.get_demand(num, user_cn="J. Chen", can_write=True)["attachments"][0]
+
+            row = sync("plan.drawio")
+            self.assertEqual(row["label"], "Diagram")
+            self.assertTrue(row["label_auto"])
+            self.assertEqual(sync("pricing.pdf")["label"], "Quote")
+            self.assertEqual(store.update_attachment_label(num, row["id"], "Other", "J. Chen")[0], 200)
+            row = sync("TAP.pdf")
+            self.assertEqual((row["label"], row["label_auto"], row["label_rule"]), ("Other", False, ""))
+
+
 class TestServiceNowDemandSync(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1004,6 +1054,7 @@ class TestServiceNowDemandSync(unittest.TestCase):
         self.assertEqual(d_imp["demand"]["stage"], "Intake")
         self.assertEqual(d_imp["demand"]["ea_step"], "")
         self.assertEqual(d_imp["demand"]["sn_state"], "Qualified")
+        self.assertTrue(all(a["label_auto"] and a["label_rule"] for a in d_imp["attachments"]))
         att_labels = {a["file_name"]: a["label"] for a in d_imp["attachments"]}
         self.assertEqual(att_labels["DMNDN0002010_TAP_Draft.docx"], "TAP")
         self.assertEqual(att_labels["Meeting_Notes.docx"], "Other")

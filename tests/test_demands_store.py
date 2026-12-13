@@ -336,6 +336,8 @@ class TestDemandsStoreSQLite(unittest.TestCase):
         self.assertEqual(code, 201)
         self.assertIn("A. Rivera", m1["mentions"])
         self.assertIsNotNone(m1["attachment"])
+        self.assertTrue(m1["attachment"]["label_auto"])
+        self.assertEqual(m1["attachment"]["label"], "Other")
 
         # Unread per user: A. Rivera sees unread + unread_mention, J. Chen sees 0
         lst_a = self.store.list_demands(user_cn="A. Rivera", can_write=True)["demands"][0]
@@ -1319,6 +1321,24 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
         finally:
             os.unlink(old_db.name)
 
+    def test_mysql_label_migration(self):
+        from unittest.mock import Mock
+        conn = Mock()
+        cur = conn.cursor.return_value
+        cur.fetchall.return_value = []
+        def execute(sql, *args):
+            if sql.startswith(("SELECT label_auto ", "SELECT label_rule ")):
+                raise RuntimeError("Unknown column")
+        cur.execute.side_effect = execute
+        st = ds.DemandsStore(lambda: conn)
+        st._run = lambda fn: fn(conn, cur, False)
+        self.assertEqual(st.ensure_schema(), (True, ""))
+        alters = [call.args[0] for call in cur.execute.call_args_list if call.args[0].startswith("ALTER")]
+        self.assertEqual(alters, [
+            "ALTER TABLE demand_attachments ADD COLUMN label_auto TINYINT(1) NOT NULL DEFAULT 0",
+            "ALTER TABLE demand_attachments ADD COLUMN label_rule VARCHAR(128) NOT NULL DEFAULT ''",
+        ])
+
     def test_description_and_sn_attachment_migrations_and_use_as_tap_rbac(self):
         # 1. Pre-existing demand_attachments without source/sn_* columns migrates cleanly
         old_db = tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False)
@@ -1357,6 +1377,7 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
                         "h1", "2026-12-10 08:00:00",
                     ),
                 )
+                self.assertEqual(conn.execute("SELECT label_auto, label_rule FROM demand_attachments").fetchone(), (0, ""))
                 att_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
                 conn.commit()
             finally:
@@ -1484,9 +1505,6 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
         self.assertEqual(ds.render_safe_markup("Plain old message."), "<p>Plain old message.</p>")
 
         # 3. Artifact labels (upload, change + activity log, ServiceNow TAP inference)
-        self.assertEqual(ds.infer_sn_artifact_label("DMNDN0001236_Pilot_TAP_v3.docx"), "TAP")
-        self.assertEqual(ds.infer_sn_artifact_label("Meeting_Notes.docx"), "Other")
-        self.assertEqual(ds.infer_sn_artifact_label("TAP_Diagram.png"), "Other")
 
         db_fd, db_path = tempfile.mkstemp(suffix=".sqlite")
         os.close(db_fd)
@@ -1512,14 +1530,18 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
         self.assertEqual(det2["demand"]["stage"], "Intake")
         self.assertEqual(det2["demand"]["sn_state"], "Screening")
 
-        code_a, res_a = st.add_attachment("DMNDN0006100", b"pdf-bytes", "Quote_v1.pdf", cn_alex, label="Quote")
+        code_a, res_a = st.add_attachment("DMNDN0006100", b"pdf-bytes", "Quote_v1.pdf", cn_alex, label="auto")
         self.assertEqual(code_a, 201)
         self.assertEqual(res_a["label"], "Quote")
+        self.assertTrue(res_a["label_auto"])
+        self.assertIn("quote", res_a["label_rule"])
         code_l, res_l = st.update_attachment_label("DMNDN0006100", res_a["id"], "Diagram", cn_alex)
         self.assertEqual(code_l, 200)
         self.assertEqual(res_l["label"], "Diagram")
         det3 = st.get_demand("DMNDN0006100", user_cn=cn_alex, can_write=True)
         self.assertEqual(det3["attachments"][0]["label"], "Diagram")
+        self.assertFalse(det3["attachments"][0]["label_auto"])
+        self.assertEqual(det3["attachments"][0]["label_rule"], "")
         self.assertTrue(any(a["kind"] == "attachment_label" and "Quote -> Diagram" in a["summary"] for a in det3["activity"]))
         _, dec_res = st.add_decision("DMNDN0006100", "Approve pilot scope.", cn_alex)
 

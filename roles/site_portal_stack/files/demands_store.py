@@ -66,7 +66,6 @@ CARD_CN_RE = re.compile(
     r"^([A-Za-z][A-Za-z'-]*)\.([A-Za-z][A-Za-z'-]*)(?:\.[A-Za-z][A-Za-z'-]*)?\.([0-9]{6,20})$",
     re.ASCII,
 )
-TAP_NAME_RE = re.compile(r"(?:^|[_\s.-])tap(?:$|[_\s.-])", re.IGNORECASE | re.ASCII)
 
 DEMAND_NUMBER_RE = re.compile(r"^DMNDN[0-9]{7}$", re.IGNORECASE | re.ASCII)
 TAP_FILENAME_NUM_RE = re.compile(r"^(DMNDN[0-9]{7})(?:$|[^0-9A-Za-z])", re.IGNORECASE | re.ASCII)
@@ -84,7 +83,7 @@ MAX_DEMAND_ATTACHMENTS_BYTES = 50 * 1024 * 1024 # 50 MB total attachments per de
 ALLOWED_ATTACHMENT_EXTS = (
     ".docx", ".pdf", ".xlsx", ".pptx", ".txt", ".csv",
     ".png", ".jpg", ".jpeg", ".svg", ".eml", ".msg",
-    ".vsdx", ".json", ".md", ".zip",
+    ".vsd", ".vsdx", ".drawio", ".json", ".md", ".zip",
 )
 
 MAX_TITLE_LEN = 500
@@ -217,6 +216,8 @@ MYSQL_DDL = act_tables(False) + (
         sn_note VARCHAR(500) NOT NULL DEFAULT '',
         sn_removed_at VARCHAR(32) NOT NULL DEFAULT '',
         label VARCHAR(32) NOT NULL DEFAULT 'Other',
+        label_auto TINYINT(1) NOT NULL DEFAULT 0,
+        label_rule VARCHAR(128) NOT NULL DEFAULT '',
         KEY idx_demand_att_num (demand_number),
         KEY idx_demand_att_msg (message_id)
     ) """ + MYSQL_TABLE_OPTS,
@@ -344,7 +345,9 @@ SQLITE_DDL = act_tables(True) + (
         sn_updated_on TEXT NOT NULL DEFAULT '',
         sn_note TEXT NOT NULL DEFAULT '',
         sn_removed_at TEXT NOT NULL DEFAULT '',
-        label TEXT NOT NULL DEFAULT 'Other'
+        label TEXT NOT NULL DEFAULT 'Other',
+        label_auto INTEGER NOT NULL DEFAULT 0,
+        label_rule TEXT NOT NULL DEFAULT ''
     )""",
     "CREATE INDEX IF NOT EXISTS idx_demand_att_num ON demand_attachments (demand_number)",
     "CREATE INDEX IF NOT EXISTS idx_demand_att_msg ON demand_attachments (message_id)",
@@ -543,13 +546,24 @@ def normalize_artifact_label(raw, default="Other"):
     return default
 
 
-def infer_sn_artifact_label(filename):
-    """TAP for .docx named like a TAP, else Other."""
-    base = safe_filename(filename, fallback="attachment.bin")
-    stem, ext = os.path.splitext(base)
-    if ext.lower() == ".docx" and TAP_NAME_RE.search(stem):
-        return "TAP"
-    return "Other"
+def infer_artifact_label(filename):
+    """First matching rule wins. Keep portal and standalone sync module in step."""
+    stem, ext = os.path.splitext(safe_filename(filename).lower())
+    words = re.split("[^a-z0-9]+", stem)
+    if "tap" in words:
+        return "TAP", "file name has 'TAP'"
+    for word in words:
+        if word in ("quote", "quotation", "pricing", "price", "estimate", "bom", "rom"):
+            return "Quote", "file name has '%s'" % word
+    if ext in (".vsd", ".vsdx", ".drawio"):
+        return "Diagram", ext + " file"
+    if ext in (".png", ".jpg", ".jpeg", ".svg", ".pdf"):
+        for word in words:
+            if word in ("diagram", "topology", "architecture", "flow"):
+                return "Diagram", ext + " named '" + word + "'"
+    if ext in (".msg", ".eml"):
+        return "Email", ext + " file"
+    return "Other", "no rule matched"
 
 
 def _title_word(w):
@@ -1255,6 +1269,16 @@ class DemandsStore(object):
                             "ALTER TABLE demand_attachments ADD COLUMN sn_removed_at VARCHAR(32) NOT NULL DEFAULT ''",
                         ),
                         (
+                            "SELECT label_auto FROM demand_attachments LIMIT 1",
+                            "ALTER TABLE demand_attachments ADD COLUMN label_auto INTEGER NOT NULL DEFAULT 0",
+                            "ALTER TABLE demand_attachments ADD COLUMN label_auto TINYINT(1) NOT NULL DEFAULT 0",
+                        ),
+                        (
+                            "SELECT label_rule FROM demand_attachments LIMIT 1",
+                            "ALTER TABLE demand_attachments ADD COLUMN label_rule TEXT NOT NULL DEFAULT ''",
+                            "ALTER TABLE demand_attachments ADD COLUMN label_rule VARCHAR(128) NOT NULL DEFAULT ''",
+                        ),
+                        (
                             "SELECT label FROM demand_attachments LIMIT 1",
                             "ALTER TABLE demand_attachments ADD COLUMN label TEXT NOT NULL DEFAULT 'Other'",
                             "ALTER TABLE demand_attachments ADD COLUMN label VARCHAR(32) NOT NULL DEFAULT 'Other'",
@@ -1746,7 +1770,7 @@ class DemandsStore(object):
             cur.execute(
                 self._q(
                     "SELECT id, message_id, file_name, content_type, size_bytes, sha256, uploaded_by, uploaded_at, "
-                    "source, sn_sys_id, sn_hash, sn_updated_on, sn_note, sn_removed_at, label "
+                    "source, sn_sys_id, sn_hash, sn_updated_on, sn_note, sn_removed_at, label, label_auto, label_rule "
                     "FROM demand_attachments WHERE demand_number = %s ORDER BY id ASC",
                     is_sq,
                 ),
@@ -1773,6 +1797,8 @@ class DemandsStore(object):
                     "sn_removed": bool(ar[13]),
                     "sn_removed_at": ar[13] or "",
                     "label": normalize_artifact_label(ar[14], default="Other"),
+                    "label_auto": bool(ar[15]),
+                    "label_rule": ar[16] or "",
                 }
                 attachments.append(att)
                 if att["message_id"] is not None:
@@ -2368,7 +2394,9 @@ class DemandsStore(object):
             except ValueError as exc:
                 return 400, {"error": str(exc)}
             att_ctype = _clean_single_line(attachment.get("content_type") or "application/octet-stream", 128)
-            att_label = normalize_artifact_label(attachment.get("label"), default="Other")
+            auto = attachment.get("label", "auto") == "auto"
+            att_label, rule = infer_artifact_label(att_name) if auto else (
+                normalize_artifact_label(attachment.get("label")), "")
 
         now = utc_now()
 
@@ -2414,18 +2442,18 @@ class DemandsStore(object):
                 cur.execute(
                     self._q(
                         "INSERT INTO demand_attachments "
-                        "(demand_number, message_id, file_name, content_type, size_bytes, sha256, file_bytes, uploaded_by, uploaded_at, label) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        "(demand_number, message_id, file_name, content_type, size_bytes, sha256, file_bytes, uploaded_by, uploaded_at, label, label_auto, label_rule) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                         is_sq,
                     ),
-                    (num, msg_id, att_name_clean, att_ctype, len(att_raw), digest, att_raw, user_cn, now, att_label),
+                    (num, msg_id, att_name_clean, att_ctype, len(att_raw), digest, att_raw, user_cn, now, att_label, int(auto), rule),
                 )
                 att_info = {
                     "id": int(cur.lastrowid),
                     "file_name": att_name_clean,
                     "size_bytes": len(att_raw),
                     "sha256": digest,
-                    "label": att_label,
+                    "label": att_label, "label_auto": auto, "label_rule": rule,
                 }
 
             # Mark author as having read up to this message
@@ -2565,13 +2593,14 @@ class DemandsStore(object):
 
         return self._run(_do)
 
-    def add_attachment(self, number, raw_bytes, filename, user_cn, content_type="application/octet-stream", label="Other"):
+    def add_attachment(self, number, raw_bytes, filename, user_cn, content_type="application/octet-stream", label="auto"):
         num = normalize_demand_number(number)
         if not num:
             return 400, {"error": "Invalid demand number."}
         now = utc_now()
         ctype = _clean_single_line(content_type or "application/octet-stream", 128)
-        clean_label = normalize_artifact_label(label, default="")
+        auto = label == "auto"
+        clean_label, rule = infer_artifact_label(filename) if auto else (normalize_artifact_label(label, default=""), "")
         if not clean_label:
             return 400, {"error": "Unknown artifact label. Use one of: %s." % ", ".join(ARTIFACT_LABELS)}
 
@@ -2585,11 +2614,11 @@ class DemandsStore(object):
             cur.execute(
                 self._q(
                     "INSERT INTO demand_attachments "
-                    "(demand_number, message_id, file_name, content_type, size_bytes, sha256, file_bytes, uploaded_by, uploaded_at, label) "
-                    "VALUES (%s, NULL, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "(demand_number, message_id, file_name, content_type, size_bytes, sha256, file_bytes, uploaded_by, uploaded_at, label, label_auto, label_rule) "
+                    "VALUES (%s, NULL, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     is_sq,
                 ),
-                (num, vname, ctype, len(raw_bytes), digest, raw_bytes, user_cn, now, clean_label),
+                (num, vname, ctype, len(raw_bytes), digest, raw_bytes, user_cn, now, clean_label, int(auto), rule),
             )
             att_id = int(cur.lastrowid)
             cur.execute(
@@ -2606,7 +2635,7 @@ class DemandsStore(object):
             return 201, {
                 "id": att_id,
                 "file_name": vname,
-                "label": clean_label,
+                "label": clean_label, "label_auto": auto, "label_rule": rule,
                 "size_bytes": len(raw_bytes),
                 "sha256": digest,
                 "uploaded_at": now,
@@ -2643,7 +2672,7 @@ class DemandsStore(object):
             if old_label == new_label:
                 return 200, {"id": aid, "file_name": fname, "label": new_label, "changed": 0}
             cur.execute(
-                self._q("UPDATE demand_attachments SET label = %s WHERE id = %s AND demand_number = %s", is_sq),
+                self._q("UPDATE demand_attachments SET label = %s, label_auto = 0, label_rule = '' WHERE id = %s AND demand_number = %s", is_sq),
                 (new_label, aid, num),
             )
             cur.execute(

@@ -36,6 +36,28 @@ Drag and drop a `.docx` onto the Register or Board, or click **Upload TAP** / **
 - The portal extracts headings, paragraphs, and simple tables using Python's standard library (`zipfile` + `xml.etree.ElementTree`) with size (20 MB), zip-bomb, and XML entity guards. Raw HTML from `.docx` files is never rendered.
 - Original `.docx` files and discussion/artifact attachments are stored in the report database and downloadable with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`.
 
+## Artifact labels
+
+Keep **Auto (from the rules)** when attaching a file in Discussion or uploading it in **Artifacts**. The preview shows the predicted label. ServiceNow sync uses the same rules in order, ignoring case. Underscores, spaces and punctuation separate words.
+
+| Label | First matching rule |
+| --- | --- |
+| TAP · violet | The name contains the word `TAP`, with any extension. |
+| Quote · teal | A whole word matches `quote`, `quotation`, `pricing`, `price`, `estimate`, `bom` or `rom`. |
+| Diagram · blue | The extension is `.vsd`, `.vsdx` or `.drawio`, or a PNG, JPG, JPEG, SVG or PDF has the word `diagram`, `topology`, `architecture` or `flow` in its name. |
+| Email · orange | The extension is `.msg` or `.eml`. |
+| Other · grey | No rule matched. |
+
+Hover over an **auto** chip to see the rule. Select a label above the list to filter by it. Counts cover all artifacts. Writers can change a file’s label to remove the auto marker and keep that choice on later syncs. Existing labels are preserved during upgrade.
+
+## Formalize with ACT
+
+In **Discussion**, write a draft and choose **Formal**, **Concise** or **Executive summary**. Click **Formalize with ACT** or press **Alt+F** in the composer. This feature is available to Demands writers when ACT is enabled.
+
+The portal scrubs and masks the draft before sending it to ACT. It leaves out attachments and the rest of the discussion. Open **What was sent (scrubbed, names masked)** to inspect the text. The request shares [Ask ACT](PORTAL_ASK_ACT.md) limits and records the masked draft in `ask_act_log` under `formalize`.
+
+Review the changes inline or side by side. Removed words appear struck through and additions are highlighted. Check names, numbers and facts before accepting. **Discard** keeps your wording. **Accept** replaces the draft with editable plain text. Only **Post message** sends it to the discussion.
+
 ## ACT review
 
 **ACT writes a draft for the EA team. Nothing goes back to ServiceNow.** In the register, **Ready** means a draft is available. **Outdated** means that the TAP revision or ServiceNow description changed. A dash means there is no ready draft. Open the sheet to see the review first, including its sources, unread material, model and AAP job.
@@ -132,7 +154,7 @@ By default (`demands_sn_attachments: true`; set `false` to skip), sync lists eac
 - Stored in `demand_attachments` with `source: "servicenow"`, enforcing the same 10 MB per-file / 50 MB per-demand caps and extension allowlist as portal uploads. Files over cap or with a blocked type keep a metadata-only row with a note (no bytes stored).
 - Attachments later removed in ServiceNow are marked **removed in ServiceNow** while keeping the row and downloaded bytes.
 - If the ServiceNow account receives HTTP `403` on the attachment API, sync logs one clear note per run (`the ServiceNow account cannot read sys_attachment`) and continues syncing demand snapshots.
-- On the detail sheet **Artifacts** tab, synced files carry a **From ServiceNow** tag with name, size, author, timestamp, coloured label chip (`TAP`, `Quote`, `Diagram`, `Email`, `Other` — ServiceNow `.docx` files named like a TAP default to `TAP`, else `Other`; write-group members can change labels and filter by label), and **Download**. Any downloaded `.docx` from ServiceNow also offers **Use as TAP** (write group only), which runs it through the normal TAP upload path as a new revision (authored by the clicking user, note `from ServiceNow attachment <name>`).
+- On the detail sheet **Artifacts** tab, synced files carry a **From ServiceNow** tag with name, size, author, timestamp, [artifact label](#artifact-labels), and **Download**. Any downloaded `.docx` from ServiceNow also offers **Use as TAP** (write group only), which runs it through the normal TAP upload path as a new revision (authored by the clicking user, note `from ServiceNow attachment <name>`).
 
 ### Stage display (`demands_stage_view` and `demands_sn_states`)
 
