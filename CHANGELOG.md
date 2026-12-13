@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.172.0
+## 1.172.0 — 2026-12-13
 
 - **Demands** uses the full portal width and standard theme. Uploads and ServiceNow sync apply [coloured artifact labels](docs/PORTAL_DEMANDS.md#artifact-labels) with filter counts. **Formalize with ACT** lets writers compare a rewrite and edit it before posting.
 - **[Publish to ServiceNow](docs/PORTAL_DEMANDS.md#publish-to-servicenow)** lets Demands writers confirm a work note, mapped state and attachments, follow the AAP job and review publish history. Sync stays read-only.
