@@ -43,41 +43,6 @@
     lit = null;
   }
 
-  // Show the portal's own site nodes instead of the rotating canvas.
-  // Leave the user's Globe/Tiles preference intact when returning to Flat.
-  const historyPanel = document.getElementById('netmap-history');
-  const map = document.getElementById('nm');
-  const live = document.getElementById('nm-live');
-  const intro = historyPanel && document.querySelector('.hero .lede');
-  const originalIntro = intro?.textContent;
-  let autoTiles = false;
-  function mapView() {
-    if (historyPanel && map && live) {
-      if (root.dataset.depth) {
-        map.after(historyPanel);
-        if (intro) intro.textContent = 'Select a site to explore its devices. The last 7 days of network history follow below the map.';
-      } else if (historyPanel.previousElementSibling === map) {
-        live.before(historyPanel);
-        if (intro) intro.textContent = originalIntro;
-      }
-    }
-    const world = document.querySelector('.nm:is([data-view="world"],[data-view="tiles"])');
-    if (!world) return;
-    const raised = !!root.dataset.depth;
-    if (raised ? world.dataset.view !== 'world' : !autoTiles) return;
-    const pref = 'site-netmap-world';
-    let previous;
-    try { previous = localStorage.getItem(pref); } catch {}
-    world.querySelector(raised ? '[data-w=tiles]' : '[data-w=globe]')?.click();
-    autoTiles = raised;
-    try {
-      if (previous == null) localStorage.removeItem(pref);
-      else localStorage.setItem(pref,previous);
-    } catch {}
-  }
-  document.addEventListener('click',e => {
-    if (e.isTrusted && e.target.closest('.nm-wv')) autoTiles = false;
-  },true);
   function select(level) {
     reset();
     underline?.cancel();
@@ -85,7 +50,6 @@
     else root.dataset.depth = level === '2' ? '2' : '3';
     for (const b of picker.querySelectorAll('button'))
       b.setAttribute('aria-pressed',String(b.value === (root.dataset.depth || '1')));
-    mapView();
     refresh();
   }
   function restore() {
@@ -105,13 +69,6 @@
   motion();
   reduce.addEventListener('change',motion);
   new MutationObserver(motion).observe(root,{attributeFilter:['class']});
-  if (window.NM) {
-    const still = NM.still;
-    NM.still = () => !!root.dataset.depth || still();
-    let first = true;
-    NM.on(() => { if (first) requestAnimationFrame(mapView); first = false; });
-  }
-
   // Move only the cast shadow or header highlight, never the glyphs.
   const blocks = '.ft,button.zta-kpi,.vn-tile,.ok-tile:not(.static),.nm-tile';
   document.addEventListener('pointermove',e => {
