@@ -490,7 +490,7 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         })()""")
         self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-fzdiff del') && !!document.querySelector('.dm-fzdiff ins')"))
         cdp.js("document.querySelector('.dm-fzsent summary').click()")
-        self.assertIn("two services", cdp.js("document.querySelector('.dm-fzsent pre').innerText"))
+        self.assertIn("two services", cdp.js("document.querySelector('.dm-fzsent pre').textContent"))
         cdp.js("document.querySelector('#dm-fzv-side').click()")
         self.assertTrue(cdp.js("!!document.querySelector('.dm-fzside')"))
         for width in (800, 1280):
