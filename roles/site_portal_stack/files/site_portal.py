@@ -9911,21 +9911,21 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         qs = urllib.parse.parse_qs(u.query)
                         all_revs = str(qs.get("all_revisions", [""])[0]).lower() in ("1", "true", "yes")
                         doc = demands.get_demand(m_dm_one.group(1), user_cn=cn, can_write=portal.can_write_demands(cn), all_revisions=all_revs, act_enabled=cfg.act_enabled)
-                        if doc:
+                        if doc and doc.get("demand"):
                             preview = portal.publish_preview(doc)
                             try:
-                                history = demands.publish_history(doc["demand"]["number"])
+                                pub_history = demands.publish_history(doc["demand"]["number"])
                                 problem = demands.publish_error
                             except RuntimeError as exc:
                                 if path.lower().endswith(("/publish", "/publish/preview")):
                                     return self._send(503, {"error": str(exc)})
-                                history, problem = [], str(exc)
+                                pub_history, problem = [], str(exc)
                             if cfg.demands_sn_publish and not preview["sn_sys_id"] and not problem:
                                 problem = demands_store.PUBLISH_SYNC
                             if problem and path.lower().endswith(("/publish", "/publish/preview")):
                                 return self._send(503 if demands.publish_error else 409, {"error": problem})
                             doc["publish"] = dict(preview, enabled=cfg.demands_sn_publish and not problem,
-                                                  error=problem, history=history)
+                                                  error=problem, history=pub_history)
                     except Exception as exc:  # pylint: disable=broad-except
                         return self._send(503, {"error": str(exc)[:300]})
                     if doc is None:
