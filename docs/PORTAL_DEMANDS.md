@@ -173,13 +173,17 @@ Pre-existing rows with legacy 7-stage values are migrated automatically on schem
 
 Publishing is off by default. When enabled, a Demands writer can open **Publish to ServiceNow** on a demand, review exactly what will go and choose **Publish** or **Cancel**. The scheduled sync remains GET-only.
 
-Sync the demand first. The portal needs the snapshot’s ServiceNow `sys_id`. The job looks up the number and sends nothing if the ID differs. Only one publish can be queued or running per demand. If another writer already started one, follow the job link when available.
+Sync the demand first. The portal needs the snapshot’s ServiceNow `sys_id`. If the record ID changes after preview, reopen Publish. The job looks up the number and sends nothing if the ID differs. Only one publish can be queued or running per demand. If another writer already started one, follow the job link when available.
 
-1. **Work note** starts with accepted suggestions from the current ACT review and a discussion summary. Change the **Built from** selections or edit the text directly. Once edited, the text stays yours until you choose **Rebuild from the ticks**. Only the final text goes into `work_notes` (maximum 4,000 characters). Clear it to omit the note.
+1. **Work note** starts with accepted suggestions from the current ACT review and a discussion summary. Change the **Built from** selections or edit the text directly. Once edited, the text stays yours until you choose **Rebuild from the ticks**. Only the final text goes into `work_notes` (maximum 4,000 characters). Clear it to omit the note. If the same text appears in a successful or partial publish for this demand, tick **Send again** to repeat it.
 2. **State** shows the mapped value and the last synced state. Clear the checkbox to omit the change. The portal skips an unmapped stage, an unchanged state or a move backwards when both values appear in the ordered `demands_sn_states` list. If the live state differs from the state you reviewed, the job records a state error and continues with the selected note and files.
 3. **Attachments** shows portal files to add and same-name replacements to opt into. Files from ServiceNow stay there. Replacement requires one matching file on the same demand. The portal checks the file ID you reviewed against the latest snapshot. If it changed, reopen Publish. The job checks the same ID in ServiceNow, uploads the new file and only then deletes the old one.
 
 Follow the AAP job in the dialog or open **ServiceNow → Publish history** for the last 100 requests, who sent them, when, the note, state, files, results and job links. A partial result means some changes went through. Check the record before sending only the missing items. The portal never retries automatically. Sync refreshes the snapshot on its next run.
+
+If a request stays queued without a job ID for more than ten minutes, opening Publish history marks it failed. Check Jobs and ServiceNow before publishing again.
+
+**Known limit** — Another writer can change the state between the job’s GET and PATCH. The Table API has no conditional PATCH, so the job can overwrite that change.
 
 ### Set up publishing
 

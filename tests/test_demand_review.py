@@ -409,6 +409,15 @@ class Review(unittest.TestCase):
         self.assertEqual(json.loads(raw)["publish"]["error"], ds.PUBLISH_GRANT)
         self.assertEqual(request(WRITER, "/publish", {"note": "Test"})[0], 503)
 
+    def test_publish_history_retries(self):
+        cfg, portal, request = self.portal_requests()
+        cfg.demands_sn_publish = True
+        self.store.apply_sn_snapshots([dict(number=NUM, state="Draft", sys_id="a"*32)])
+        with patch.object(self.store, "_publish_history", side_effect=[sqlite3.OperationalError(2013), []]):
+            self.assertEqual(request(WRITER, "/publish")[0], 503)
+            self.assertFalse(self.store.publish_error)
+            self.assertEqual(request(WRITER, "/publish")[0], 200)
+
     def test_publish(self):
         cfg, portal, request = self.portal_requests()
         body = {"note": "User text", "send_state": True, "state_from": "Draft", "attachments": []}
@@ -425,7 +434,14 @@ class Review(unittest.TestCase):
         code, raw = request(WRITER, "/publish")
         self.assertEqual(code, 200, raw)
         self.assertEqual(json.loads(raw)["publish"]["state_to"], "Submitted")
-        self.assertEqual(request(WRITER, "/publish", {"note": "x"*4001})[0], 400)
+        body["sys_id"] = json.loads(raw)["publish"]["sn_sys_id"]
+        self.assertEqual(body["sys_id"], "a"*32)
+        self.store.apply_sn_snapshots([dict(number=NUM, state="Draft", sys_id="b"*32)])
+        code, raw = request(WRITER, "/publish", body)
+        self.assertEqual(code, 409)
+        self.assertEqual(json.loads(raw)["error"], "ServiceNow record changed - reopen Publish")
+        body["sys_id"] = "b"*32
+        self.assertEqual(request(WRITER, "/publish", dict(body, note="x"*4001))[0], 400)
         self.assertEqual(portal.launch(WRITER, "", "demand_publish", {"demands_publish_id": "1"})[0], 403)
         self.assertEqual(request(WRITER, "/publish", dict(body, state_from="Screening"))[0], 409)
         _, file = self.store.add_attachment(NUM, b"example", "example.txt", WRITER)
@@ -455,6 +471,20 @@ class Review(unittest.TestCase):
             self.assertEqual(launches, [{"extra_vars": {"demands_publish_id": "1"}}])
             row, = self.store.publish_history(NUM)
             self.assertEqual((row["note"], row["state_to"], row["job_id"]), ("User text", "Submitted", 54))
+
+            with sqlite3.connect(self.root / "report.db") as conn:
+                self.assertEqual(conn.execute("SELECT sn_sys_id FROM demand_publish").fetchone()[0], body["sys_id"])
+                for status, resend in (("ok", False), ("partial", "true")):
+                    conn.execute("UPDATE demand_publish SET status=?", (status,))
+                    conn.commit()
+                    code, raw = request(WRITER, "/publish", dict(body, resend=resend))
+                    self.assertEqual(code, 409, raw)
+                    self.assertTrue(json.loads(raw)["duplicate_note"])
+                    self.assertEqual(json.loads(raw)["error"], "This note was already published (#1, %s, %s). "
+                                     "Tick Send again to repeat." % (row["at"], WRITER))
+            self.assertEqual(len(launches), 1)
+            self.assertEqual(request(WRITER, "/publish", dict(body, resend=True))[0], 201)
+            self.assertEqual(len(launches), 2)
 
     def test_portal(self):
         rid = self.ready()

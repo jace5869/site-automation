@@ -131,6 +131,8 @@ def act_digest(value):
 
 PUBLISH_GRANT = "SA-SNPUB-05: grant SELECT, INSERT, UPDATE, CREATE on site_reports.demand_publish"
 PUBLISH_SYNC = "Sync this demand from ServiceNow before publishing. The snapshot has no sys_id."
+PUBLISH_CHANGED = "ServiceNow record changed - reopen Publish"
+PUBLISH_RETRY = "Publish database temporarily unavailable. Check Jobs and ServiceNow before trying again."
 
 
 class PublishConflict(ValueError):
@@ -156,6 +158,8 @@ def publish_preview(doc, mapping, states):
 
 
 def publish_request(doc, preview, body):
+    if body.get("sys_id", "") != preview["sn_sys_id"]:
+        raise PublishConflict(PUBLISH_CHANGED)
     if not preview["sn_sys_id"]:
         raise ValueError(PUBLISH_SYNC)
     note, send, picks = body.get("note", ""), body.get("send_state", False), body.get("attachments", [])
@@ -186,7 +190,7 @@ def publish_request(doc, preview, body):
     if not note.strip() and not target and not items:
         raise ValueError("Select something to publish.")
     return dict(number=doc["demand"]["number"], sn_sys_id=preview["sn_sys_id"], note=note if note.strip() else "",
-                state_from=preview["state_from"], state_to=target, items=items)
+                state_from=preview["state_from"], state_to=target, items=items, resend=body.get("resend") is True)
 
 
 def demand_tables(sqlite):
@@ -1201,6 +1205,7 @@ class DemandsStore(object):
         self._schema_error = ""
         self._schema_tried = 0.0
         self.publish_error = ""
+        self._publish_retry = None
 
     @property
     def schema_error(self):
@@ -1281,13 +1286,33 @@ class DemandsStore(object):
             cur.execute(stmt)
             try:
                 cur.execute(probe)
-            except Exception:
+            except Exception as exc:
+                if not (exc.args[:1] == (1054,) or "no such column" in str(exc).lower()
+                        or "unknown column" in str(exc).lower()):
+                    raise
                 cur.execute("ALTER TABLE demand_publish ADD COLUMN sn_sys_id VARCHAR(64) NOT NULL DEFAULT ''")
                 cur.execute(probe)
             cur.fetchall()
             self.publish_error = ""
-        except Exception:
+            self._publish_retry = None
+        except Exception as exc:
+            self._publish_problem(exc)
+            self._publish_retry = None if self.publish_error else stmt
+
+    def _publish_problem(self, exc):
+        msg = str(exc).lower()
+        if (exc.args[:1] in ((1142,), (1044,), (1045,)) or "denied" in msg
+                or "no such table: demand_publish" in msg):
             self.publish_error = PUBLISH_GRANT
+        return self.publish_error or PUBLISH_RETRY
+
+    def _retry_publish_schema(self):
+        if self._publish_retry:
+            with self._lock:
+                if self._publish_retry:
+                    self._run(lambda conn, cur, sq: self._ensure_publish(cur, self._publish_retry))
+                    if self._publish_retry:
+                        raise RuntimeError(PUBLISH_RETRY)
 
     def ensure_schema(self):
         with self._lock:
@@ -3078,13 +3103,14 @@ class DemandsStore(object):
                         (None if review else json.dumps(dict(req, ended=status)), num))
 
     def publish_history(self, num):
-        if self.publish_error:
-            return []
         try:
-            return self._publish_history(num)
-        except Exception:
-            self.publish_error = PUBLISH_GRANT
-            return []
+            self._retry_publish_schema()
+            return [] if self.publish_error else self._publish_history(num)
+        except Exception as exc:
+            problem = self._publish_problem(exc)
+            if self.publish_error:
+                return []
+            raise RuntimeError(problem) from exc
 
     def _publish_history(self, num):
         def read(conn, cur, sq):
@@ -3096,6 +3122,17 @@ class DemandsStore(object):
                          result=_parse_json(result, []), finished_at=end)
                     for i, actor, at, note, old, new, items, status, job, result, end in cur.fetchall()]
         rows = self._run(read)
+        cutoff = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=10)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ")
+        if any(r["status"] == "queued" and r["job_id"] is None and r["at"] < cutoff for r in rows):
+            def expire(conn, cur, sq):
+                error = "SA-SNPUB-03: AAP launch not confirmed. Check Jobs and ServiceNow before publishing again."
+                cur.execute(self._q("UPDATE demand_publish SET status='failed',finished_at=%s,result=%s "
+                                    "WHERE demand_number=%s AND status='queued' AND job_id IS NULL "
+                                    "AND requested_at < %s", sq), (utc_now(), json.dumps([{"error": error}]), num, cutoff))
+                conn.commit()
+            self._run(expire)
+            rows = self._run(read)
         active = {r["job_id"] for r in rows if r["job_id"] and r["status"] in ("queued", "running")}
         if not active:
             return rows
@@ -3132,10 +3169,18 @@ class DemandsStore(object):
                              "job_id": active[1]}
             cur.execute(self._q("SELECT sys_id FROM demand_sn_snapshots WHERE demand_number=%s", sq), (num,))
             sid = (cur.fetchone() or [""])[0]
-            if not sid:
-                return 409, {"error": PUBLISH_SYNC}
-            if request.get("sn_sys_id", sid) != sid:
-                return 409, {"error": "ServiceNow demand changed - reopen Publish"}
+            if not sid or request.get("sn_sys_id") != sid:
+                return 409, {"error": PUBLISH_CHANGED}
+            if request["note"] and request.get("resend") is not True:
+                # The default MySQL collation ignores case and accents.
+                match = "note=%s" if sq else "BINARY note=BINARY %s"
+                cur.execute(self._q("SELECT id, requested_at, requested_by FROM demand_publish "
+                                    "WHERE demand_number=%s AND status IN ('ok','partial') AND " + match +
+                                    " ORDER BY id DESC LIMIT 1", sq), (num, request["note"]))
+                prior = cur.fetchone()
+                if prior:
+                    return 409, {"error": "This note was already published (#%s, %s, %s). "
+                                 "Tick Send again to repeat." % tuple(prior), "duplicate_note": True}
             cur.execute(self._q("INSERT INTO demand_publish (demand_number, sn_sys_id, requested_by, requested_at, "
                                 "note, state_from, state_to, items, status) VALUES "
                                 "(%s,%s,%s,%s,%s,%s,%s,%s,'queued')", sq),
@@ -3146,12 +3191,13 @@ class DemandsStore(object):
             conn.commit()
             return pid
 
-        if self.publish_error:
-            return 503, {"error": self.publish_error}
         try:
+            self._retry_publish_schema()
+            if self.publish_error:
+                return 503, {"error": self.publish_error}
             pid = self._run(queue)
-        except Exception:
-            return 503, {"error": PUBLISH_GRANT}
+        except Exception as exc:
+            return 503, {"error": self._publish_problem(exc)}
         if isinstance(pid, tuple):
             return pid
         try:
@@ -3168,7 +3214,10 @@ class DemandsStore(object):
                 cur.execute(self._q("UPDATE demand_publish SET status='failed',finished_at=%s,result=%s "
                                     "WHERE id=%s AND status='queued'", sq), (utc_now(), json.dumps(result), pid))
             conn.commit()
-        self._run(record)
+        try:
+            self._run(record)
+        except Exception as exc:
+            return 503, {"error": self._publish_problem(exc), "job_id": job}
         if not ok and code in (200, 201):
             return 502, {"error": "SA-SNPUB-01: Check the publish survey and AAP job."}
         return code, out

@@ -9913,8 +9913,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         doc = demands.get_demand(m_dm_one.group(1), user_cn=cn, can_write=portal.can_write_demands(cn), all_revisions=all_revs, act_enabled=cfg.act_enabled)
                         if doc:
                             preview = portal.publish_preview(doc)
-                            history = demands.publish_history(doc["demand"]["number"])
-                            problem = demands.publish_error
+                            try:
+                                history = demands.publish_history(doc["demand"]["number"])
+                                problem = demands.publish_error
+                            except RuntimeError as exc:
+                                if path.lower().endswith(("/publish", "/publish/preview")):
+                                    return self._send(503, {"error": str(exc)})
+                                history, problem = [], str(exc)
                             if cfg.demands_sn_publish and not preview["sn_sys_id"] and not problem:
                                 problem = demands_store.PUBLISH_SYNC
                             if problem and path.lower().endswith(("/publish", "/publish/preview")):
@@ -10809,7 +10814,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     if action == "publish":
                         if demands.publish_error:
                             return self._send(503, {"error": demands.publish_error})
-                        doc = demands.get_demand(num, user_cn=cn, can_write=True, act_enabled=False)
+                        try:
+                            doc = demands.get_demand(num, user_cn=cn, can_write=True, act_enabled=False)
+                        except Exception:
+                            return self._send(503, {"error": demands_store.PUBLISH_RETRY})
                         if not doc:
                             return self._send(404, {"error": "Demand not found."})
                         try:

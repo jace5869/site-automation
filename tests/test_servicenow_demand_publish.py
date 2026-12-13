@@ -86,7 +86,7 @@ class Publish(unittest.TestCase):
         self.state = "Draft"
         self.store.apply_sn_snapshots([dict(number=NUM, sys_id=SID, state=self.state)])
         self.doc = self.store.get_demand(NUM)
-        self.body = dict(note="My update", send_state=True, state_from=self.state,
+        self.body = dict(sys_id=SID, note="My update", send_state=True, state_from=self.state,
                          attachments=[dict(id=file["id"], mode="replace", old_id=OLD)])
         self.doc["attachments"].append(dict(id=9, file_name="test file.txt", source="servicenow", sn_removed=False, sn_sys_id=OLD))
         self.preview = ds.publish_preview(self.doc, {"Intake": "Submitted"}, ds.DEFAULT_SN_STATES)
@@ -108,6 +108,38 @@ class Publish(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("SA-SNPUB-04", result["results"][0]["error"])
         self.assertFalse(self.calls)
+
+    def test_publish_schema_retries(self):
+        class Interrupted:
+            def execute(self, sql):
+                raise sqlite3.OperationalError(2013)
+
+        self.conn.execute("DROP TABLE demand_publish")
+        self.store._ensure_publish(Interrupted(), ds.demand_tables(True)[0])
+        self.assertFalse(self.store.publish_error)
+        self.assertEqual(self.store.publish_history(NUM), [])
+        self.assertFalse(self.store.publish_error)
+        self.assertEqual(self.store.publish_launch(self.request, "Writer", lambda pid: (201, {"job": 44}))[0], 201)
+
+    def test_snapshot_changed_before_queue(self):
+        self.store.apply_sn_snapshots([dict(number=NUM, sys_id=NEW, state=self.state)])
+        self.conn.execute("UPDATE demand_publish SET status='failed'")
+        self.conn.commit()
+        self.assertEqual(self.store.publish_launch(self.request, "Writer", lambda pid: self.fail(pid)),
+                         (409, {"error": "ServiceNow record changed - reopen Publish"}))
+
+    def test_unconfirmed_launch_expires(self):
+        self.conn.execute("UPDATE demand_publish SET job_id=NULL")
+        self.conn.commit()
+        self.assertEqual(self.store.publish_history(NUM)[0]["status"], "queued")
+        self.conn.execute("UPDATE demand_publish SET requested_at='2001-01-01T00:00:00.000000Z'")
+        self.conn.commit()
+        row, = self.store.publish_history(NUM)
+        self.assertEqual(row["status"], "failed")
+        self.assertTrue(row["finished_at"])
+        self.assertEqual(row["result"][0]["error"], "SA-SNPUB-03: AAP launch not confirmed. "
+                         "Check Jobs and ServiceNow before publishing again.")
+        self.assertEqual(self.store.publish_launch(self.request, "Writer", lambda pid: (201, {"job": 44}))[0], 201)
 
     def test_running_blocks_launch(self):
         self.conn.execute("UPDATE demand_publish SET status='running'")
@@ -210,7 +242,7 @@ class Publish(unittest.TestCase):
         self.assertFalse(ds.publish_request(self.doc, preview, dict(self.body, send_state=False))["state_to"])
         for bad in (dict(id=9, mode="replace"), dict(id=99, mode="add"), dict(id=1, mode="add")):
             with self.assertRaises(ValueError):
-                ds.publish_request(self.doc, preview, dict(attachments=[bad]))
+                ds.publish_request(self.doc, preview, dict(sys_id=SID, attachments=[bad]))
 
     def test_interrupted_job(self):
         self.store.job_states = lambda jobs: {43: "canceled"}

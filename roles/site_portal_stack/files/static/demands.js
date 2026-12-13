@@ -1360,6 +1360,7 @@
       '<div class="dm-pubsrc"><small class="dm-dim">Built from:</small>' + decHtml +
       (disc ? '<label class="dm-pubpick"><input type="checkbox" name="disc" checked> <b>Discussion summary</b> ' + esc(disc) + "</label>" : "") + "</div>" +
       '<textarea name="work_note" id="dm-pub-note" rows="7" maxlength="4000" aria-label="Work note">' + esc(buildWorkNote(doc, decs.map(function () { return true; }), true)) + "</textarea>" +
+      '<div id="dm-pub-repeat"></div>' +
       '<p class="dm-pubedited" id="dm-pub-edited" hidden>Edited by hand - ticking boxes no longer rewrites it. ' + btn("Rebuild from the ticks", "pub-rebuild", "", "dm-textbtn") + "</p></fieldset>" +
       "<fieldset><legend>2. State</legend>" + stateRow + "</fieldset>" +
       '<fieldset><legend>3. Attachments</legend><div class="dm-pubatts">' + attHtml + "</div></fieldset>" +
@@ -1376,6 +1377,7 @@
     var st = f.querySelector('input[name="set_state"]');
     var chosen = atts.filter(function (_x, i) { var el = f.querySelector('input[name="att"][value="' + i + '"]'); return el && el.checked && !el.disabled; });
     return {
+      resend: PUB.repeatNote === f.work_note.value && !!(f.resend && f.resend.checked),
       decPicks: decPicks, disc: !!(disc && disc.checked), note: f.work_note.value,
       state: st && st.checked && !st.disabled ? p.state_to : "",
       atts: chosen.map(function (x) { return { id: x.a.id, mode: x.mode, old_id: x.old_id }; })
@@ -1384,6 +1386,10 @@
   function publishSummary() {
     var pk = publishPicks(), el = document.getElementById("dm-pub-sum");
     if (!pk || !el) return;
+    if (PUB.repeatNote !== undefined && PUB.repeatNote !== pk.note) {
+      document.getElementById("dm-pub-repeat").textContent = "";
+      delete PUB.repeatNote;
+    }
     var adds = pk.atts.filter(function (x) { return x.mode === "add"; }).length, reps = pk.atts.length - adds;
     var parts = [];
     if (pk.note.trim()) parts.push("work note (" + pk.note.length + " characters)");
@@ -1431,6 +1437,7 @@
     var fields = dialog.querySelectorAll("fieldset");
     fields.forEach(function (field) { field.disabled = true; });
     apiPost("api/demands/" + num + "/publish", {
+      sys_id: publishInfo(run.doc).sn_sys_id, resend: pk.resend,
       note: pk.note, send_state: !!pk.state, expected_state: pk.state,
       state_from: publishInfo(run.doc).state_from, attachments: pk.atts, confirmation: confirmation
     }).then(function (job) {
@@ -1482,6 +1489,11 @@
       if (err.data && err.data.confirmation && window.confirm(err.message)) return startPublish(num, pk, err.data.confirmation);
       fields.forEach(function (field) { field.disabled = false; });
       run.starting = false;
+      if (err.status === 409 && err.data && err.data.duplicate_note) {
+        run.repeatNote = pk.note;
+        dialog.querySelector("#dm-pub-repeat").innerHTML =
+          '<label class="dm-pubpick"><input type="checkbox" name="resend"> Send again</label>';
+      }
       if (sub) { sub.disabled = false; sub.innerHTML = ic("upload") + "Publish"; }
       var sum = document.getElementById("dm-pub-sum");
       if (sum) {
