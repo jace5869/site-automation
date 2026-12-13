@@ -1432,7 +1432,10 @@
         el("div", "vn-tile-sub", t.sub),
         fbControl(t.id, "tile", t.lbl, false),
         el("div", "vn-tile-foot", [t.id === "t-na" && topAg ? aggregateButton(topAg, "Inspect hottest aggregate ›") : el("span", "", t.foot)])
-      ], {"data-tile-id": t.id, "data-goto-tab": t.tab, "data-hot-aggr": t.id === "t-na" && topAg ? topAg.id : null, "data-vn-key": "tile:" + t.id});
+      ], {"data-tile-id": t.id, "data-goto-tab": t.tab,
+          "data-aggr-warn": t.id === "t-na" ? (na.aggr_warn || 85) : null,
+          "data-aggr-crit": t.id === "t-na" ? (na.aggr_crit || na.aggr_max_pct || 97) : null,
+          "data-hot-aggr": t.id === "t-na" && topAg ? topAg.id : null, "data-vn-key": "tile:" + t.id});
     }), {"data-vn-key": "ov:metro"});
 
     /* Combined v2 + v3 Alert Workspace */

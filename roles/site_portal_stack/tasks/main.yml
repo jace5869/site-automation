@@ -788,6 +788,8 @@
     - {src: static/wall-share.js, dest: static/wall-share.js}            # Share to Teams
     - {src: static/wall-cards.js, dest: static/wall-cards.js}            # Shared freshness helpers & cards
     - {src: static/portal-looks.css, dest: static/portal-looks.css}      # the looks (portal_look)
+    - {src: static/depth.css, dest: static/depth.css}
+    - {src: static/depth.js, dest: static/depth.js}
     - {src: static/portal-looks.js, dest: static/portal-looks.js}
     # Offline Site map (reuses wall-land.js) and read-only My access
     - {src: wall_health.py, dest: wall_health.py}
@@ -1421,6 +1423,7 @@
       PORTAL_WORKFLOW_AREAS: "{{ _portal_workflow_areas | default({}) | to_json }}"
       PORTAL_MOTION: "{{ _portal_motion }}"
       PORTAL_ACTIONS_OPS_CENTER: "{{ portal_actions_ops_center | default('line') | string | lower | trim }}"  # 1.136.1
+      PORTAL_DEPTH: "{{ portal_depth | default('3d') | string | trim | lower }}"
       PORTAL_LOOK: "{{ portal_look | default('metro-atlas') | site_portal_skin }}"                 # 1.135.0
       PORTAL_SEASON: "{{ _portal_season }}"
       PORTAL_SEASON_STYLE: "{{ report_theme_season_style | default('16bit') | string | trim | lower }}"

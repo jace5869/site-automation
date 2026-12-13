@@ -3817,6 +3817,20 @@ class Speed1990(unittest.TestCase):
             self.assertEqual([row["id"] for row in log.read("refused", 3)], [2, 3, 4])
             self.assertEqual([row["id"] for row in log.launches], [3, 4])
 
+    def test_depth_assets(self):
+        from unittest import mock
+        handler = sp.make_handler(self.cfg, sp.Portal(self.cfg, aap=self.aap), os.path.join(FILES, "static"))
+        request = object.__new__(handler)
+        request.headers, request._send = {}, mock.Mock()
+        for name, mime in (("depth.css", "text/css"), ("depth.js", "text/javascript")):
+            request.path = "/static/%s?v=%s" % (name, sp.static_version(name))
+            request.do_GET()
+            status, body, ctype, _ = request._send.call_args.args
+            self.assertEqual(status, 200)
+            self.assertEqual(ctype, mime + "; charset=utf-8")
+            with open(os.path.join(FILES, "static", name), "rb") as f:
+                self.assertEqual(body, f.read())
+
     def test_proxied_static_etag(self):
         from unittest import mock
         handler = sp.make_handler(self.cfg, sp.Portal(self.cfg, aap=self.aap), os.path.join(FILES, "static"))
@@ -4350,8 +4364,32 @@ class Look(unittest.TestCase):
         for want, given in (("ops", "ops"), ("brief", "BRIEF"), ("atlas", "atlas"), ("atlas", ""), ("atlas", "command"), ("atlas", "x\"><b>")):
             cfg = sp.Config({"PORTAL_THEME": given})
             self.assertEqual(cfg.look, want, given)
-            self.assertIn('<html lang="en" data-look="%s" data-skin="%s" data-skin-default="%s">' % (want, sp.DEFAULT_SKIN, sp.DEFAULT_SKIN), sp.shell(cfg, "T", "<p>x</p>"))   # 1.135.0 / 1.140.0: the look on top
+            self.assertIn('<html lang="en" data-look="%s" data-skin="%s" data-skin-default="%s" data-depth-default="3d">' % (want, sp.DEFAULT_SKIN, sp.DEFAULT_SKIN), sp.shell(cfg, "T", "<p>x</p>"))   # 1.135.0 / 1.140.0: the look on top
         self.assertEqual(sp.Config({}).look, "atlas")                                   # report_web_theme's default
+
+    def test_depth_default_and_browser_choice(self):
+        for given, want in ((None, "3d"), ("flat", "flat"), (" Lifted ", "lifted"), ("3d", "3d"), ("unknown", "3d")):
+            cfg = sp.Config({} if given is None else {"PORTAL_DEPTH": given})
+            html = sp.shell(cfg, "T", "").split(">", 2)[1]
+            self.assertIn('data-depth-default="%s"' % want, html)
+            self.assertNotIn("data-depth=", html)
+
+    def test_depth_on_portal_pages(self):
+        cfg = sp.Config({})
+        pages = [sp.shell(cfg, "T", "", page=name) for name in
+                 ("home", "actions", "action", "jobs", "job", "approvals", "message", "docs", "admin",
+                  "containers", "snapshots", "snapmirror", "wall", "wall-feedback", "ops-feedback")]
+        pages.extend([sp.netmap_page(cfg, "viewer", os.path.join(FILES, "static"), {}),
+                      sp.ad_page(cfg, "viewer", {}), sp.vi_netapp_page(cfg, "viewer", {}),
+                      sp.vi_netapp_page(cfg, "viewer", {}, netapp_only=True), sp.my_access_page(cfg, "viewer", {}),
+                      sp.sitemap_page(cfg, "viewer", {}), sp.zta_page(cfg, "viewer", {}, ""),
+                      sp.demands_page(cfg, "viewer", {}, "")])
+        for page in pages:
+            head = page.split("</head>")[0]
+            for name in ("depth.css", "depth.js"):
+                url = "%sstatic/%s?v=%s" % (cfg.path, name, sp.static_version(name))
+                self.assertEqual(head.count(url), 1, url)
+                self.assertLess(head.index("portal-looks.css"), head.index(url))
 
     def test_portal_css_is_made_from_the_report_palettes(self):
         sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -5467,7 +5505,7 @@ class Motion1783(unittest.TestCase):
         self.assertEqual(self.cfg().motion, "auto")
         for v, want in (("always", "always"), ("OFF", "off"), (" Auto ", "auto"), ("sometimes", "auto"), ("", "auto")):
             self.assertEqual(self.cfg(PORTAL_MOTION=v).motion, want, v)
-        sk = ' data-skin="%s" data-skin-default="%s"' % (sp.DEFAULT_SKIN, sp.DEFAULT_SKIN)         # 1.135.0 / 1.140.0: portal_look
+        sk = ' data-skin="%s" data-skin-default="%s" data-depth-default="3d"' % (sp.DEFAULT_SKIN, sp.DEFAULT_SKIN)         # 1.135.0 / 1.140.0: portal_look
         for mode, html_ in (("auto", '<html lang="en" data-look="atlas"%s>' % sk), ("always", '<html lang="en" data-look="atlas"%s class="motion-always">' % sk),
                             ("off", '<html lang="en" data-look="atlas"%s class="motion-off">' % sk)):
             self.assertIn(html_, sp.shell(self.cfg(PORTAL_MOTION=mode), "T", "<p>x</p>"), mode)

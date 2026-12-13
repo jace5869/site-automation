@@ -85,6 +85,10 @@ portal_public_url: https://stigman.example.mil/portal/
 ## atlas-clean | atlas-night | strata
 # portal_look: metro-atlas
 
+## Initial portal depth (flat | lifted | 3d). The Depth switch remembers each viewer's choice in
+## their browser.
+# portal_depth: 3d
+
 ## 1.136.1: line|full|off
 # portal_actions_ops_center: line
 

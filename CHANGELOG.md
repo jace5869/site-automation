@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.173.0 — unreleased
+
+- Portal pages start in **3D** with raised status tiles and shadows that keep text upright. The **Depth** switch at the bottom right remembers Flat, Lifted or 3D in this browser.
+- To set up: nothing (optional portal_depth: flat | lifted | 3d)
+
 ## 1.172.0 — 2026-12-13
 
 - **Demands** uses the full portal width and standard theme. Uploads and ServiceNow sync apply [coloured artifact labels](docs/PORTAL_DEMANDS.md#artifact-labels) with filter counts. **Formalize with ACT** lets writers compare a rewrite and edit it before posting.

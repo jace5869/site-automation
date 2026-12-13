@@ -2396,6 +2396,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_public_url` | `"https://{{ portal_server_name }}{{ (':' ~ portal_port) if portal_own_nginx \| bool and po…` | the portal's address, as people open it (said at the end) |
 | `portal_motion` | `auto` | 1.78.3: the running icons and the progress stripe turn; 1.87.0: also the pages' motion - cards and tiles come in, counts go up, a card lifts, the job's ring moves, toasts slide in, panels open smoothly. auto: unless the system asks for reduced motion (as now); always: even then (their image may turn animations off by… (all of it: the role file) |
 | `portal_look` | `metro-atlas` | The initial portal look. Viewers can pick another in the bar or open a link with ?look=KEY. Contour: atlas \| contour-lite; Metro: metro-atlas \| metro-calm \| metro-wall \| metro; Others: atlas-clean \| atlas-night \| strata |
+| `portal_depth` | `3d` | Initial portal depth (flat \| lifted \| 3d). The Depth switch remembers each viewer's choice in their browser. |
 | `portal_actions_ops_center` | `line` | 1.136.1: line\|full\|off |
 | `portal_theme_season` | `"{{ report_theme_season \| default('none') }}"` | 1.115.0: the Christmas theme on the portal's pages (docs/SITE_PORTAL.md) - none \| christmas \| auto (Dec 1 to Jan 6, decided on each page). Default: the report website's report_theme_season, so both follow one setting; its look and parts are report_theme_season_style, _lights, _twinkle, _snow, _sleigh. |
 | `portal_title` | `Site portal` | the pages' title |
