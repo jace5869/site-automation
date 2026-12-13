@@ -64,6 +64,7 @@ def launch_contract(e, row):
                 e[key] = [k for k in e[key] if k != drop]
 # a credential, as the Variables files name it -> its kind (longest names first: "Machine (Windows)" before "Machine")
 KINDS = [("Machine (Windows)", "machine_windows"), ("Red Hat Ansible Automation Platform", "aap"), ("STIG Manager API", "stigman_api"),
+         ("ServiceNow API (writer)", "servicenow_api_writer"),
          ("STIG Manager database", "stigman_db"), ("ServiceNow API", "servicenow"), ("VMware vCenter", "vmware"),
          ("Horizon API", "horizon"), ("NetApp ONTAP", "ontap"), ("ACT model key", "act_model_key"), ("Windows file share", "windows_share"),
          ("Tenable.sc API", "tenable"), ("Cisco UCS Manager", "ucs"), ("SolarWinds (read-only)", "solarwinds"), ("Palo Alto PAN-OS API", "panos"),
@@ -88,6 +89,7 @@ LAUNCH_DOCS = {
     "Podman - container action": {"ask_variables": True, "ask_job_type": True},
     "Active Directory health report": {"ask_variables": True},        # docs/ACTIVE_DIRECTORY.md, Set it up
     "NetApp ONTAP health report": {"ask_variables": True},            # docs/NETAPP.md, Set it up (one cluster first)
+    "ServiceNow - demand publish": {"ask_variables": False, "portal": True, "allow_simultaneous": True},
     "ServiceNow - demand sync": {"ask_variables": False, "portal": True, "allow_simultaneous": False},
     "ServiceNow - weekly activity report": {"ask_variables": True},   # docs/SERVICENOW_WAR.md, Step 2
     "ServiceNow - ticket insights": {"ask_variables": True},          # docs/SERVICENOW_INSIGHTS.md, every hour
@@ -198,6 +200,9 @@ VMWARE_FIX_DOMAIN_QUESTION = {
 
 
 SURVEYS = {
+    "ServiceNow - demand publish": [
+        {"question_name": "Confirmed publish request ID", "variable": "demands_publish_id",
+         "type": "text", "required": False, "min": 0, "max": 19}],
     "ServiceNow - demand sync": [
         {"question_name": "Review one demand (leave blank to sync)", "variable": "demands_act_only",
          "type": "text", "required": False, "min": 0, "max": 12}],
@@ -338,6 +343,7 @@ SURVEYS["NetApp - delete snapshots"].append({
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')
 CREDS = {"Podman - container inventory": ["machine", "report_db"], "Podman - container action": ["machine"],
+         "ServiceNow - demand publish": ["servicenow_api_writer", "report_db"],
          "ServiceNow - demand sync": ["servicenow", "report_db", "act_model_key"],
          "STIG Manager - update": ["stigman_api_writer"],
          # 1.123.0: the expand changes volumes - its own credential kind, never the reports' read-only one by mistake

@@ -1,0 +1,16 @@
+---
+- name: ServiceNow - demand publish
+  hosts: >-
+    {{ 'localhost' if ansible_limit | default('', true) | length == 0
+       or 'localhost' in query('ansible.builtin.inventory_hostnames', ansible_limit)
+       else query('ansible.builtin.inventory_hostnames', ansible_limit) | first | default('localhost') }}
+  gather_facts: false
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Publish one confirmed request from Demands
+      ansible.builtin.include_role:
+        name: servicenow
+        tasks_from: demand_publish.yml

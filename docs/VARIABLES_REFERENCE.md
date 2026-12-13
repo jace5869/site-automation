@@ -1956,6 +1956,7 @@ File: `roles/servicenow/defaults/main.yml`
 | `demands_act_model_timeout` | `180` | seconds per model request |
 | `demands_act_only` | (empty) | One demand number (DMNDN0000001) from the portal's Run ACT review button: skips the import, reviews only that one. Unset on schedules. |
 | `demands_act_fields` | `[Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security…` | Suggested field names on the ACT review tab. Accepting them changes the portal only. |
+| `demands_publish_id` | (empty) | Optional AAP survey ID for one queued ServiceNow publish request |
 
 ## servicenow_clone
 
@@ -2599,6 +2600,8 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_demands_servicenow_url` | (empty) | 1.167.0: optional fallback ServiceNow base URL for Open in ServiceNow links before the first sync run (https://<instance>) |
 | `demands_stage_colors` | `"portal"` | 1.168.0: stage bar colours on /portal/demands: portal (each stage its own colour, like Zero Trust) \| servicenow (ServiceNow's blue current stage, green done, grey ahead) |
 | `demands_stage_view` | `"servicenow_with_ea_steps"` | 1.167.0: stage display mode on /portal/demands (servicenow_with_ea_steps \| servicenow_only \| both) |
+| `demands_sn_publish` | `false` | Allow Demands writers to publish through the dedicated AAP job |
+| `demands_sn_publish_state_map` | `{}` | Portal stage or stage/EA step to ServiceNow state value |
 | `demands_sn_states` | `- Draft - Submitted - Screening - Qualified - Approved - Completed` | 1.167.0: ordered ServiceNow state names shown as chevrons on /portal/demands (other states show as a red chip) |
 | `demands_sn_ea_states` | `- Screening - Qualified` | 1.167.0: ServiceNow states during which EA sub-steps can be moved (checked on server + board drop zones) |
 | `portal_wall_feedback` | `true` | Feedback (docs/SITE_PORTAL.md, "Wall feedback: how to open it and who sees it"): a Feedback button on the wall (hidden in kiosk), kept on the portal server (its data volume), listed at <portal>/wall/feedback for the readers. No email. |

@@ -1274,6 +1274,238 @@
     }).then(watchReview);
   }
 
+  /* 1.172.0 (round 2): Publish to ServiceNow - confirm panel, AAP job with live status, publish history. */
+  var PUB = null;
+  function publishInfo(doc) {
+    return (doc && doc.publish) || { enabled: false, history: [], sn_attachment_names: [] };
+  }
+  function publishButtonHtml(doc) {
+    var p = publishInfo(doc), ok = p.enabled && state.canWrite;
+    var tip = !p.enabled
+      ? "Publishing is turned off by the site (demands_sn_publish)"
+      : (!state.canWrite ? "Write access is needed to publish." : "Review what goes to ServiceNow, then run it through AAP (ServiceNow - demand publish)");
+    return '<span class="dm-pubwrap" title="' + esc(tip) + '" tabindex="' + (ok ? "-1" : "0") + '"><button type="button" data-act="publish" class="pri dm-primary"' +
+      (ok ? "" : " disabled") + ' title="' + esc(tip) + '">' + ic("upload") + "Publish to ServiceNow</button></span>";
+  }
+  function acceptedDecisions(doc) {
+    var r = doc.act_review;
+    if (!r || r.status !== "ready" || !r.decisions) return [];
+    return (r.fields || []).filter(function (f) {
+      var dc = r.decisions[f.field];
+      return dc && dc.decision === "accept";
+    }).map(function (f) { return { field: f.field, text: f.suggest, by: r.decisions[f.field].by, at: r.decisions[f.field].at }; });
+  }
+  function discussionSummary(doc) {
+    var msgs = doc.messages || [], decs = doc.decisions || [];
+    if (!msgs.length && !decs.length) return "";
+    var last = msgs.length ? msgs[msgs.length - 1] : null;
+    var people = [];
+    msgs.forEach(function (m) { var n = displayName(m.author); if (people.indexOf(n) < 0) people.push(n); });
+    return "Discussion: " + msgs.length + (msgs.length === 1 ? " message" : " messages") +
+      (people.length ? " from " + people.join(", ") : "") + "." +
+      decs.map(function (dc) { return " Decision: " + dc.body; }).join("") +
+      (last ? " Latest " + fmtDate(last.created_at) + "." : "");
+  }
+  function buildWorkNote(doc, picks, withDisc) {
+    var d = doc.demand, lines = ["EA update from the site portal for " + d.number + " (portal stage: " + (d.ea_step || d.stage) + ")."];
+    var chosen = acceptedDecisions(doc).filter(function (x, i) { return picks[i]; });
+    if (chosen.length) {
+      lines.push("ACT review - accepted by the EA team:");
+      chosen.forEach(function (x) { lines.push("- " + x.field + ": " + x.text); });
+    }
+    var disc = withDisc ? discussionSummary(doc) : "";
+    if (disc) lines.push(disc);
+    return lines.join("\n");
+  }
+  function pubAttachments(doc) {
+    var p = publishInfo(doc), names = p.sn_attachment_names || [];
+    return (doc.attachments || []).filter(function (a) { return !a.sn_removed && (a.source === "servicenow" || a.has_bytes); }).map(function (a) {
+      var fromSn = (a.source || "portal") === "servicenow";
+      var same = names.indexOf(a.file_name) >= 0;
+      return { a: a, fromSn: fromSn, mode: fromSn ? "" : (same ? "replace" : "add") };
+    });
+  }
+  function publishFormHtml(doc) {
+    var d = doc.demand, p = publishInfo(doc), decs = acceptedDecisions(doc), atts = pubAttachments(doc);
+    var stage = p.stage, target = p.target, now = p.state_from, behind = p.behind;
+    var stateRow = behind
+      ? '<p class="dm-pubstate"><span class="chip">' + esc(stage) + '</span><span aria-hidden="true">→</span><span class="chip n">' + esc(target) + "</span>" +
+        '<small class="dm-dim">Left alone - ServiceNow is already further (' + esc(now) + ") according to the last sync.</small></p>"
+      : target
+      ? '<label class="dm-pubstate"><input type="checkbox" name="set_state"' + (target !== now ? " checked" : " disabled") + '> ' +
+        '<span class="chip">' + esc(stage) + '</span><span aria-hidden="true">→</span><span class="chip s-plan">' + esc(target) + "</span>" +
+        '<small class="dm-dim">' + (target === now ? "No change - ServiceNow is already " + esc(now) : "ServiceNow now: " + esc(now || "unknown")) + "</small></label>"
+      : '<p class="dm-dim">State not sent (no mapping for ' + esc(stage) + ")</p>";
+    var decHtml = decs.length
+      ? decs.map(function (x, i) {
+        return '<label class="dm-pubpick"><input type="checkbox" name="dec" value="' + i + '" checked> <b>' + esc(x.field) + "</b> " +
+          esc(x.text) + ' <small class="dm-dim">accepted by ' + esc(displayName(x.by)) + " " + esc(fmtDate(x.at)) + "</small></label>";
+      }).join("")
+      : '<p class="dm-dim">No accepted ACT review decisions yet.</p>';
+    var disc = discussionSummary(doc);
+    var attHtml = atts.length ? atts.map(function (x, i) {
+      var a = x.a, lab = labelChipHtml(a, false);
+      var tag = x.fromSn ? '<span class="chip n" title="This file came from ServiceNow - it is not sent back">already in ServiceNow</span>'
+        : (x.mode === "replace" ? '<span class="chip s-warning" title="A file with this name is already in ServiceNow - it will be replaced">replace ' + esc(a.file_name) + "</span>"
+          : '<span class="chip s-ok" title="New in ServiceNow">add</span>');
+      return '<label class="dm-pubatt' + (x.fromSn ? " dm-off" : "") + '"><input type="checkbox" name="att" value="' + i + '"' +
+        (x.fromSn ? " disabled" : (x.mode === "add" ? " checked" : "")) + '><span class="dm-pubname">' + esc(a.file_name) +
+        "</span>" + lab + tag + "</label>";
+    }).join("") : '<p class="dm-dim">No artifacts.</p>';
+    return '<form id="dm-pub-form" class="dm-pub"><div class="dm-sectionhead"><h2>Publish ' + esc(d.number) + " to ServiceNow</h2>" +
+      btn("Close", "close", "", "dm-textbtn") + "</div>" +
+      '<p class="sub">Exactly this goes to ServiceNow. Nothing is sent until you press Publish. ' +
+      'Runs AAP job: <b>' + esc(p.template || "ServiceNow - demand publish") + "</b>.</p>" +
+      '<fieldset><legend>1. Work note <small class="dm-dim">(editable)</small></legend>' +
+      '<div class="dm-pubsrc"><small class="dm-dim">Built from:</small>' + decHtml +
+      (disc ? '<label class="dm-pubpick"><input type="checkbox" name="disc" checked> <b>Discussion summary</b> ' + esc(disc) + "</label>" : "") + "</div>" +
+      '<textarea name="work_note" id="dm-pub-note" rows="7" maxlength="4000" aria-label="Work note">' + esc(buildWorkNote(doc, decs.map(function () { return true; }), true)) + "</textarea>" +
+      '<p class="dm-pubedited" id="dm-pub-edited" hidden>Edited by hand - ticking boxes no longer rewrites it. ' + btn("Rebuild from the ticks", "pub-rebuild", "", "dm-textbtn") + "</p></fieldset>" +
+      "<fieldset><legend>2. State</legend>" + stateRow + "</fieldset>" +
+      '<fieldset><legend>3. Attachments</legend><div class="dm-pubatts">' + attHtml + "</div></fieldset>" +
+      '<p class="dm-pubsum" id="dm-pub-sum" role="status"></p>' +
+      '<div class="dm-tools dm-pubbtns"><button type="submit" class="pri dm-primary" title="Starts the AAP job ServiceNow - demand publish">' + ic("upload") + "Publish</button>" +
+      btn("Cancel", "close", "", "") + "</div></form>";
+  }
+  function publishPicks() {
+    var f = document.getElementById("dm-pub-form");
+    if (!f || !PUB) return null;
+    var doc = PUB.doc, atts = pubAttachments(doc), p = publishInfo(doc);
+    var decPicks = acceptedDecisions(doc).map(function (_x, i) { var el = f.querySelector('input[name="dec"][value="' + i + '"]'); return !!(el && el.checked); });
+    var disc = f.querySelector('input[name="disc"]');
+    var st = f.querySelector('input[name="set_state"]');
+    var chosen = atts.filter(function (_x, i) { var el = f.querySelector('input[name="att"][value="' + i + '"]'); return el && el.checked && !el.disabled; });
+    return {
+      decPicks: decPicks, disc: !!(disc && disc.checked), note: f.work_note.value,
+      state: st && st.checked && !st.disabled ? p.state_to : "",
+      atts: chosen.map(function (x) { return { id: x.a.id, mode: x.mode }; })
+    };
+  }
+  function publishSummary() {
+    var pk = publishPicks(), el = document.getElementById("dm-pub-sum");
+    if (!pk || !el) return;
+    var adds = pk.atts.filter(function (x) { return x.mode === "add"; }).length, reps = pk.atts.length - adds;
+    var parts = [];
+    if (pk.note.trim()) parts.push("work note (" + pk.note.length + " characters)");
+    if (pk.state) parts.push("state → " + pk.state);
+    if (pk.atts.length) parts.push(pk.atts.length + (pk.atts.length === 1 ? " attachment" : " attachments") + " (" + adds + " add, " + reps + " replace)");
+    el.textContent = parts.length ? "Goes to ServiceNow: " + parts.join(" · ") : "Nothing selected - tick at least one item.";
+    var sub = document.querySelector("#dm-pub-form button[type=submit]");
+    var long = pk.note.length > 4000;
+    if (long) el.textContent = "Shorten the work note to 4000 characters or fewer.";
+    el.classList.toggle("dm-error", long);
+    if (sub) sub.disabled = long || !parts.length || PUB.starting;
+  }
+  function openPublishModal() {
+    var num = state.demandId;
+    apiGet("api/demands/" + num + "/publish").then(function (doc) {
+      if (state.demandId !== num || dialog.open || state.view !== "detail") return;
+      PUB = { doc: doc, edited: false, starting: false, timer: null };
+      dialog.classList.add("dm-wide");
+      dialog.innerHTML = publishFormHtml(doc);
+      dialog.querySelector("#dm-pub-form").onsubmit = function (ev) {
+        ev.preventDefault();
+        var pk = publishPicks();
+        if (!pk || PUB.starting) return;
+        startPublish(doc.demand.number, pk);
+      };
+      publishSummary();
+      dialog.showModal();
+    }).catch(function (err) { notify(err.message); });
+  }
+
+  function publishResult(r) {
+    return (r.result || []).map(function (item) {
+      return '<p class="' + (item.error ? "dm-error" : "dm-dim") + '">' +
+        esc(item.item || "Publish") + " · " + esc(item.error || "✓ Sent") + "</p>";
+    }).join("");
+  }
+
+  function startPublish(num, pk, confirmation) {
+    var run = PUB, sub = dialog.querySelector("button[type=submit]");
+    run.starting = true;
+    publishSummary();
+    var summary = dialog.querySelector("#dm-pub-sum").textContent;
+    sub.disabled = true;
+    sub.textContent = "Starting…";
+    var fields = dialog.querySelectorAll("fieldset");
+    fields.forEach(function (field) { field.disabled = true; });
+    apiPost("api/demands/" + num + "/publish", {
+      note: pk.note, send_state: !!pk.state, expected_state: pk.state, attachments: pk.atts, confirmation: confirmation
+    }).then(function (job) {
+      if (state.view === "detail" && state.demandId === num) loadDetail(num);
+      if (PUB !== run) return;
+      var started = Date.now();
+      dialog.innerHTML = '<div class="dm-pub"><div class="dm-sectionhead"><h2>Publishing ' + esc(num) + "</h2>" +
+        btn("Close", "close", "", "dm-textbtn") + "</div>" +
+        '<p class="sub">Runs AAP job: <b>' + esc(job.template || "ServiceNow - demand publish") + "</b> · " + jobLink(job.job_id) +
+        ' <span class="dm-dim">You can close this window. Follow the job in Publish history.</span></p>' +
+        '<p class="dm-pubsum">' + esc(summary) + "</p>" +
+        '<div id="dm-pub-live" role="status"></div><div class="dm-tools dm-pubbtns" id="dm-pub-done"></div></div>';
+      var live = dialog.querySelector("#dm-pub-live");
+      function progress(label) {
+        var sec = Math.floor((Date.now() - started) / 1000);
+        live.innerHTML = '<p class="dm-jobline"><span class="chip s-plan"><span class="dm-spin"></span>' +
+          esc(label) + "</span> " + Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0") + "</p>";
+      }
+      function poll() {
+        apiGet("api/jobs/" + job.job_id).then(function (st) {
+          if (PUB !== run) return;
+          if (!st.done && ["successful", "failed", "error", "canceled"].indexOf(st.status) < 0) {
+            progress(st.status === "running" ? "Running" : "Pending");
+            run.timer = setTimeout(poll, 2000);
+            return;
+          }
+          return apiGet("api/demands/" + num).then(function (doc) {
+            if (state.demandId === num && state.view === "detail") { state.detail = doc; render(); }
+            if (PUB !== run) return;
+            var row = doc.publish.history.find(function (r) { return r.job_id === job.job_id; });
+            var tone = row && row.status === "ok" ? "s-ok" : "s-critical";
+            live.innerHTML = '<p class="dm-jobline"><span class="chip ' + tone + '">' +
+              esc(row && publishLabels[row.status] || "Check history") + "</span> AAP · " +
+              esc(st.status) + " · " + Math.floor((Date.now() - started) / 1000) + "s</p>" +
+              (row ? publishResult(row) : "");
+            dialog.querySelector("#dm-pub-done").innerHTML = btn("Show publish history", "pub-history", "", "dm-primary") +
+              btn("Close", "close", "", "");
+          });
+        }).catch(function (err) {
+          if (PUB !== run) return;
+          if (err.status === 429) run.timer = setTimeout(poll, 5000);
+          else live.textContent = err.message + " Check the job link or Publish history.";
+        });
+      }
+      progress("Pending");
+      run.timer = setTimeout(poll, 1000);
+    }).catch(function (err) {
+      if (PUB !== run) return;
+      if (err.data && err.data.confirmation && window.confirm(err.message)) return startPublish(num, pk, err.data.confirmation);
+      fields.forEach(function (field) { field.disabled = false; });
+      run.starting = false;
+      if (sub) { sub.disabled = false; sub.innerHTML = ic("upload") + "Publish"; }
+      var sum = document.getElementById("dm-pub-sum");
+      if (sum) { sum.textContent = err.message || "Publish could not start."; sum.classList.add("dm-error"); }
+    });
+  }
+
+  var publishLabels = {queued: "Queued", running: "Running", ok: "Successful", partial: "Partial", failed: "Failed"};
+  function publishHistoryHtml(doc) {
+    var p = publishInfo(doc), rows = p.history || [];
+    var head = '<div class="dm-sectionhead"><h3>Publish history</h3><small class="dm-dim">' +
+      (p.enabled ? "Each publish runs AAP job " + esc(p.template || "ServiceNow - demand publish") : "Publishing is off (demands_sn_publish)") + "</small></div>";
+    if (!rows.length) return head + '<p class="dm-dim">Nothing published from the portal yet.</p>';
+    return head + '<ul class="dm-pubhist">' + rows.map(function (r) {
+      var cls = r.status === "ok" ? "s-ok" : (r.status === "failed" ? "s-critical" : "s-plan");
+      var what = r.note ? ["Work note"] : [];
+      if (r.state_to) what.push((r.state_from || "State") + " → " + r.state_to);
+      r.items.forEach(function (item) { what.push(item.mode + " " + item.name); });
+      return '<li><div class="dm-pubhrow"><span class="chip ' + cls + '">' + esc(publishLabels[r.status]) +
+        "</span><time>" + esc(fmtDateTime(r.at)) + "</time><b>" + esc(displayName(r.by)) + "</b>" +
+        (r.job_id ? jobLink(r.job_id) : "") + "</div><p>" + esc(what.join(" · ")) + "</p>" +
+        (r.note ? "<details><summary>Work note</summary><p>" + esc(r.note) + "</p></details>" : "") +
+        publishResult(r) + "</li>";
+    }).join("") + "</ul>";
+  }
+
   function jobLink(job) {
     return '<a href="' + esc(BASE + "jobs/" + job) + '">Job #' + esc(job) + "</a>";
   }
@@ -1423,7 +1655,7 @@
       var snLinkBtn = d.sn_link
         ? '<p><a class="dm-btn" target="_blank" rel="noopener noreferrer" href="' + esc(d.sn_link) + '">' + ic("ext") + "Open in ServiceNow</a></p>"
         : "";
-      tabContent = factsHtml(snPairs) + descSection + snLinkBtn;
+      tabContent = factsHtml(snPairs) + descSection + snLinkBtn + publishHistoryHtml(doc);
     }
 
     return '<section class="dm-sheet dm-records"><nav class="dm-tabs" aria-label="Demand records">' +
@@ -1625,8 +1857,7 @@
     var topTools = (d.sn_link ? '<a class="dm-btn" target="_blank" rel="noopener noreferrer" href="' + esc(d.sn_link) + '">' + ic("ext") + "Open in ServiceNow</a>" : "") +
       btn("Share to Teams", "share", "share", "dm-textbtn");
 
-    var pubTip = "Publish to ServiceNow comes in a later release";
-    var publishBtn = '<span title="' + esc(pubTip) + '" tabindex="0"><button type="button" data-act="publish" class="dm-primary" disabled title="' + esc(pubTip) + '">' + ic("upload") + "Publish to ServiceNow</button></span>";
+    var publishBtn = publishButtonHtml(doc);
 
     var coverTools = (state.canWrite
       ? btn("Edit", "edit") + (state.stageView === "both" && d.stage_index < state.stages.length - 1 ? btn("Move to " + state.stages[d.stage_index + 1], "advance") : "")
@@ -1821,6 +2052,13 @@
     var arg = slash >= 0 ? act.slice(slash + 1) : "";
     var d = state.detail ? state.detail.demand : null;
 
+    if (key === "publish") { openPublishModal(); return; }
+    if (key === "pub-rebuild") {
+      var pkr = publishPicks(), note = document.getElementById("dm-pub-note");
+      if (pkr && note && PUB) { note.value = buildWorkNote(PUB.doc, pkr.decPicks, pkr.disc); PUB.edited = false; document.getElementById("dm-pub-edited").hidden = true; publishSummary(); }
+      return;
+    }
+    if (key === "pub-history") { if (dialog && dialog.open) dialog.close(); state.tab = "ServiceNow"; render(); var ph = app.querySelector(".dm-pubhist"); if (ph) ph.scrollIntoView({block: "center"}); return; }
     if (key === "act-run") { triggerEl.disabled = true; runReview(d.number); return; }
     if (key === "act-copy") {
       if (!navigator.clipboard) return notify("Clipboard unavailable.");
@@ -1862,8 +2100,12 @@
     if (key === "expand") { state.expanded = state.expanded === arg ? "" : arg; render(); return; }
     if (key === "tab") {
       state.tab = arg;
+      var refreshPublish = arg === "ServiceNow" && d && publishInfo(state.detail).history.some(function (r) {
+        return r.status === "queued" || r.status === "running";
+      });
       history.replaceState(Object.assign({}, history.state, {actTab: actTab()}), "");
       render();
+      if (refreshPublish) loadDetail(d.number);
       if (actTab()) pollReviews();
       return;
     }
@@ -2103,12 +2345,31 @@
 
   if (dialog) {
     dialog.classList.add("dlg");
+    dialog.addEventListener("close", function () {
+      dialog.classList.remove("dm-wide");
+      if (PUB) {
+        clearTimeout(PUB.timer);
+        if (PUB.starting && state.view === "detail") loadDetail(state.demandId);
+        PUB = null;
+      }
+    });
+    dialog.addEventListener("input", function (ev) {
+      if (ev.target && ev.target.id === "dm-pub-note" && PUB) { PUB.edited = true; document.getElementById("dm-pub-edited").hidden = false; }
+      if (document.getElementById("dm-pub-form")) publishSummary();
+    });
     dialog.addEventListener("change", function (ev) {
       var t = ev.target;
       if (t && t.getAttribute && t.getAttribute("data-label-preview")) {
         var pv = document.getElementById("dm-lbl-preview");
         if (pv) pv.innerHTML = labelPreviewHtml(t.files && t.files[0] ? t.files[0].name : "");
         return;
+      }
+      if (document.getElementById("dm-pub-form") && PUB) {
+        if ((t.name === "dec" || t.name === "disc") && !PUB.edited) {
+          var pk = publishPicks();
+          document.getElementById("dm-pub-note").value = buildWorkNote(PUB.doc, pk.decPicks, pk.disc);
+        }
+        publishSummary();
       }
     });
     dialog.addEventListener("click", function (ev) {

@@ -129,10 +129,64 @@ def act_digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def act_tables(sqlite):
+def publish_preview(doc, mapping, states):
+    demand = doc["demand"]
+    stage, step = demand["stage"], demand["ea_step"]
+    key = stage + "/" + step if step and stage + "/" + step in mapping else stage
+    value = mapping.get(key)
+    target = str(value).strip() if type(value) in (str, int) else ""
+    current = demand["sn_state"]
+    behind = target in states and current in states and states.index(target) < states.index(current)
+    names = [a["file_name"] for a in doc["attachments"] if a["source"] == "servicenow" and not a["sn_removed"]]
+    return dict(stage=key, state_from=current, target=target, behind=behind,
+                state_to=target if not behind and target != current else "", sn_attachment_names=names)
+
+
+def publish_request(doc, preview, body):
+    note, send, picks = body.get("note", ""), body.get("send_state", False), body.get("attachments", [])
+    if not isinstance(note, str) or len(note) > 4000:
+        raise ValueError("Enter a work note of at most 4000 characters.")
+    if not isinstance(send, bool) or not isinstance(picks, list):
+        raise ValueError("Choose a state checkbox and a list of attachments.")
+    target = preview["state_to"] if send else ""
+    if send and body.get("expected_state", target) != target:
+        raise ValueError("The mapped state changed. Reopen the publish panel.")
+    files = {a["id"]: a for a in doc["attachments"] if a["source"] == "portal" and a["has_bytes"]}
+    items, names = [], set()
+    for pick in picks:
+        aid = pick.get("id") if isinstance(pick, dict) else None
+        a = files.get(aid) if type(aid) is int else None
+        if not a or a["file_name"] in names:
+            raise ValueError("Choose one portal attachment per file name on this demand.")
+        name = a["file_name"]
+        mode = "replace" if name in preview["sn_attachment_names"] else "add"
+        if pick.get("mode") != mode:
+            raise ValueError("Attachment choices changed. Reopen the publish panel.")
+        names.add(name)
+        item = dict(id=aid, name=name, mode=mode)
+        if mode == "replace":
+            originals = [f for f in doc["attachments"] if f["source"] == "servicenow"
+                         and not f["sn_removed"] and f["file_name"] == name]
+            if len(originals) != 1:
+                raise ValueError("Multiple ServiceNow files share this name. Resolve duplicates before replacing.")
+            item["old_id"] = originals[0]["sn_sys_id"]
+        items.append(item)
+    if not note.strip() and not target and not items:
+        raise ValueError("Select something to publish.")
+    return dict(number=doc["demand"]["number"], note=note if note.strip() else "",
+                state_from=preview["state_from"], state_to=target, items=items)
+
+
+def demand_tables(sqlite):
     key = "INTEGER PRIMARY KEY AUTOINCREMENT" if sqlite else "BIGINT AUTO_INCREMENT PRIMARY KEY"
     opts = "" if sqlite else MYSQL_TABLE_OPTS
     return (
+        """CREATE TABLE IF NOT EXISTS demand_publish (
+            id %s, demand_number VARCHAR(32) NOT NULL, requested_by VARCHAR(255) NOT NULL,
+            requested_at VARCHAR(32) NOT NULL, note TEXT NOT NULL, state_from TEXT, state_to TEXT,
+            items LONGTEXT NOT NULL, status VARCHAR(16) NOT NULL, job_id BIGINT, result LONGTEXT,
+            finished_at VARCHAR(32), UNIQUE (demand_number, id)
+        ) %s""" % (key, opts),
         """CREATE TABLE IF NOT EXISTS demand_act_reviews (
             id %s, demand_number VARCHAR(32) NOT NULL, created_at VARCHAR(32) NOT NULL,
             job_id BIGINT NOT NULL, model VARCHAR(255), input_hash VARCHAR(64) NOT NULL,
@@ -148,7 +202,7 @@ def act_tables(sqlite):
     )
 
 
-MYSQL_DDL = act_tables(False) + (
+MYSQL_DDL = demand_tables(False) + (
     """CREATE TABLE IF NOT EXISTS demands (
         number VARCHAR(32) NOT NULL PRIMARY KEY,
         title VARCHAR(500) NOT NULL DEFAULT '',
@@ -280,7 +334,7 @@ MYSQL_DDL = act_tables(False) + (
     ) """ + MYSQL_TABLE_OPTS,
 )
 
-SQLITE_DDL = act_tables(True) + (
+SQLITE_DDL = demand_tables(True) + (
     """CREATE TABLE IF NOT EXISTS demands (
         number TEXT PRIMARY KEY,
         title TEXT NOT NULL DEFAULT '',
@@ -2991,6 +3045,69 @@ class DemandsStore(object):
         if req.get("job_id") == job:
             cur.execute(self._q("UPDATE demands SET act_request_json=%s WHERE number=%s", sq),
                         (None if review else json.dumps(dict(req, ended=status)), num))
+
+    def publish_history(self, num):
+        def read(conn, cur, sq):
+            cur.execute(self._q("SELECT id, requested_by, requested_at, note, state_from, state_to, items, "
+                                "status, job_id, result, finished_at FROM demand_publish "
+                                "WHERE demand_number=%s ORDER BY id DESC LIMIT 100", sq), (num,))
+            return [dict(id=i, by=actor, at=at, note=note, state_from=old, state_to=new,
+                         items=json.loads(items), status=status, job_id=job,
+                         result=_parse_json(result, []), finished_at=end)
+                    for i, actor, at, note, old, new, items, status, job, result, end in cur.fetchall()]
+        rows = self._run(read)
+        active = {r["job_id"] for r in rows if r["job_id"] and r["status"] in ("queued", "running")}
+        if not active:
+            return rows
+        # AAP may cancel a job before the worker starts or interrupt it before its final commit.
+        ended = {job for job, state in self.job_states(active).items() if state in self.job_done}
+        if not ended:
+            return rows
+
+        def close(conn, cur, sq):
+            detail = [{"error": "SA-SNPUB-03: Job ended without a final result. Check ServiceNow before resending."}]
+            for job in ended:
+                cur.execute(self._q("UPDATE demand_publish SET status='failed',finished_at=%s,result=%s "
+                                    "WHERE demand_number=%s AND job_id=%s AND status IN ('queued','running')", sq),
+                            (utc_now(), json.dumps(detail), num, job))
+            conn.commit()
+        self._run(close)
+        return self._run(read)
+
+    def publish_launch(self, request, actor, launch):
+        """Commit before calling AAP. A fast worker may finish before launch returns."""
+        num = request["number"]
+
+        def queue(conn, cur, sq):
+            cur.execute(self._q("INSERT INTO demand_publish (demand_number, requested_by, requested_at, "
+                                "note, state_from, state_to, items, status) VALUES "
+                                "(%s,%s,%s,%s,%s,%s,%s,'queued')", sq),
+                        (num, actor, utc_now(), request["note"], request["state_from"],
+                         request["state_to"], json.dumps(request["items"])))
+            pid = cur.lastrowid
+            self._log_activity(cur, sq, num, actor, "publish", "Requested ServiceNow publish #%s" % pid)
+            conn.commit()
+            return pid
+
+        pid = self._run(queue)
+        try:
+            code, out = launch(str(pid))
+        except Exception:
+            code, out = 502, {"error": "AAP launch unconfirmed. Check Jobs before publishing again."}
+        job = out.get("job") or out.get("id")
+        ok = code in (200, 201) and job and not out.get("ignored_fields")
+
+        def record(conn, cur, sq):
+            cur.execute(self._q("UPDATE demand_publish SET job_id=%s WHERE id=%s", sq), (job, pid))
+            if not ok:
+                result = [{"error": "SA-SNPUB-01: Check the publish template, survey and Execute grant."}]
+                cur.execute(self._q("UPDATE demand_publish SET status='failed',finished_at=%s,result=%s "
+                                    "WHERE id=%s AND status='queued'", sq), (utc_now(), json.dumps(result), pid))
+            conn.commit()
+        self._run(record)
+        if not ok and code in (200, 201):
+            return 502, {"error": "SA-SNPUB-01: Check the publish survey and AAP job."}
+        return code, out
 
     def act_launch(self, num, actor, launch):
         """Serialize the last check, AAP POST and activity record across portal processes."""

@@ -106,6 +106,16 @@ class ActCredentials(unittest.TestCase):
                 expected = step[1]["credentials"] + [k for k in step[1].get("optional_credentials", []) if k in kinds]
                 self.assertEqual([c[1] for c in step[3]], expected)
 
+        # A read-only ServiceNow mapping alone must never provision the writer.
+        entries = [e for e in catalog if e["name"] == "ServiceNow - demand publish"]
+        kinds = ["servicenow", "report_db"]
+        missing, steps = plan(True)
+        self.assertFalse(steps)
+        self.assertIn("servicenow_api_writer", str(missing.results))
+        kinds.append("servicenow_api_writer")
+        _, (step,) = plan(True)
+        self.assertEqual([c[1] for c in step[3]], ["servicenow_api_writer", "report_db"])
+
 
 class ReadVariables(unittest.TestCase):
     def test_yaml_top_level_keys_only(self):

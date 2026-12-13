@@ -3859,6 +3859,33 @@ job_templates:
         a day, week, month.
       supports: Run constraint=Reads only (no hosts); writes the report email and website only when a run finds critical,
         or on recovery
+  - name: ServiceNow - demand publish
+    playbook: playbooks/servicenow_demand_publish.yml
+    credentials: [servicenow_api_writer, report_db]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_demand_publish.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    portal: true
+    allow_simultaneous: true
+    portal_actions: [demand_publish]
+    survey:
+      - question_name: Confirmed publish request ID
+        variable: demands_publish_id
+        type: text
+        required: false
+        min: 0
+        max: 19
+    description:
+      does: Sends one confirmed work note, mapped state and selected files from Demands.
+      targets: ServiceNow dmn_demand and the report database from the AAP controller.
+      produces: Per-item results in the demand’s ServiceNow tab.
+      supports: Run constraint=Writes to ServiceNow once per queued ID. Check only shows the plan. Never schedule or automatically
+        retry.
   - name: ServiceNow - demand sync
     playbook: playbooks/servicenow_demand_sync.yml
     credentials: [servicenow, report_db, act_model_key]

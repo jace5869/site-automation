@@ -24,6 +24,7 @@ Portal administrators (`portal_admins` / `portal_admin_groups`) always have acce
 When `portal_demands: true`, the portal creates and maintains its tables idempotently at startup (`CREATE TABLE IF NOT EXISTS`):
 
 - `site_reports.demands`, `demand_tap_revisions`, `demand_messages`, `demand_attachments`, `demand_decisions`, `demand_sn_snapshots`, `demand_user_reads`, `demand_sync_meta`: `SELECT, INSERT, UPDATE, CREATE, ALTER` (`ALTER` on `site_reports.demands` and every `demand_*` table allows schema upgrades to add columns)
+- `demand_publish` needs SELECT, INSERT, UPDATE and CREATE for the portal and the publish job. See [Publish to ServiceNow](#publish-to-servicenow).
 - `demand_act_reviews` needs SELECT, CREATE, INSERT, UPDATE and DELETE. `demand_act_decisions` needs SELECT, CREATE, INSERT and DELETE.
 - For [Ask ACT](PORTAL_ASK_ACT.md), grant SELECT, CREATE and INSERT on `ask_act_log` and SELECT, CREATE, INSERT and UPDATE on `ask_act_history` to the portal database login.
 - `demand_activity` (immutable audit log): `SELECT, INSERT, CREATE, ALTER` only (never updated or deleted)
@@ -60,7 +61,7 @@ Review the changes inline or side by side. Removed words appear struck through a
 
 ## ACT review
 
-**ACT writes a draft for the EA team. Nothing goes back to ServiceNow.** In the register, **Ready** means a draft is available. **Outdated** means that the TAP revision or ServiceNow description changed. A dash means there is no ready draft. Open the sheet to see the review first, including its sources, unread material, model and AAP job.
+**ACT writes a draft for the EA team. Accepting a suggestion changes only the portal.** In the register, **Ready** means a draft is available. **Outdated** means that the TAP revision or ServiceNow description changed. A dash means there is no ready draft. Open the sheet to see the review first, including its sources, unread material, model and AAP job.
 
 **Requested** shows who asked for the review while AAP queues the job. **Running** means ACT is reading. Open the ACT review tab for elapsed time and the job link.
 Everyone sees the same status. A second request is blocked until the review finishes, the job ends or the request expires. If the job ends before ACT starts, you can run it again.
@@ -93,7 +94,7 @@ The report DB keeps the last five reviews per demand and their decisions. Accept
 
 The AAP job template **ServiceNow - demand sync** (`playbooks/servicenow_demand_sync.yml`, created by **AAP - set up job templates**) runs on a 15-minute schedule with **Concurrent jobs** off and uses the **ServiceNow API**, **Report database** and **ACT model key** credentials.
 
-- **Strictly read-only against ServiceNow:** issues HTTP `GET` requests only against `/api/now/table/dmn_demand` (for tracked demand numbers and optional import filters) and `/api/now/attachment` (when `demands_sn_attachments: true`). Nothing is ever written to ServiceNow.
+- **Strictly read-only against ServiceNow:** issues HTTP `GET` requests only against `/api/now/table/dmn_demand` (for tracked demand numbers and optional import filters) and `/api/now/attachment` (when `demands_sn_attachments: true`). The sync job never writes to ServiceNow.
 - Writes `demand_sn_snapshots`, field-change diffs to `demand_activity`, and sync timestamps to `demand_sync_meta`.
 - The page displays **ServiceNow read at HH:MM, next at HH:MM** (plus **Imported from ServiceNow: `<groups/filter>`** when import is on) and provides **Open in ServiceNow** links (`<servicenow_url>/dmn_demand.do?sys_id=...`).
 
@@ -170,4 +171,37 @@ Pre-existing rows with legacy 7-stage values are migrated automatically on schem
 
 ## Publish to ServiceNow
 
-Publish to ServiceNow comes in a later release. The **Publish to ServiceNow** button in the demand header is permanently disabled with a tooltip noting this, and 1.167.0 never writes to ServiceNow.
+Publishing is off by default. When enabled, a Demands writer can open **Publish to ServiceNow** on a demand, review exactly what will go and choose **Publish** or **Cancel**. The scheduled sync remains GET-only.
+
+1. **Work note** starts with accepted suggestions from the current ACT review and a discussion summary. Change the **Built from** selections or edit the text directly. Once edited, the text stays yours until you choose **Rebuild from the ticks**. Only the final text goes into `work_notes` (maximum 4,000 characters). Clear it to omit the note.
+2. **State** shows the mapped value and the last synced state. Clear the checkbox to omit the change. The portal skips an unmapped stage, an unchanged state or a move backwards when both values appear in the ordered `demands_sn_states` list.
+3. **Attachments** shows portal files to add and same-name replacements to opt into. Files from ServiceNow stay there. Replacement requires one matching file on the same demand. The job checks its ID, uploads the new file and only then deletes the old one.
+
+Follow the AAP job in the dialog or open **ServiceNow → Publish history** for the last 100 requests, who sent them, when, the note, state, files, results and job links. A partial result means some changes went through. Check the record before sending only the missing items. The portal never retries automatically. Sync refreshes the snapshot on its next run.
+
+### Set up publishing
+
+1. Grant the portal and job database logins `SELECT, INSERT, UPDATE, CREATE` on `site_reports.demand_publish`. The portal creates the table at startup. The job also needs `SELECT` on `site_reports.demand_attachments`. Both must use the same report database.
+2. In **AAP - set up job templates**, map `aap_templates_credentials.report_db` and `aap_templates_credentials.servicenow_api_writer`. The latter may name the sync's ServiceNow API credential if its account can read demands, write work notes and manage attachments on `dmn_demand`. Otherwise use a second ServiceNow API credential on the same instance. Allow state updates if mapped and attachment deletion for replacements. Keep the sync's `servicenow` mapping unchanged.
+3. Run setup and grant the portal account Execute on **ServiceNow - demand publish** (`playbooks/servicenow_demand_publish.yml`). Use Job type **Run**, Variables **Prompt on launch off**, Concurrent jobs **on**, and exactly one optional Text survey question `demands_publish_id` (blank default, minimum 0, maximum 19). Leave this ID unset in inventory. Never schedule this template. The portal passes only the queued ID. Check mode describes the plan and refuses to claim or send it.
+4. Set the following on **Site portal - deploy** and redeploy. Replace the example state values with values accepted by your instance. A `stage/EA step` entry takes precedence over the stage alone. The default map is `{}`, which leaves state out of every publish.
+
+```yaml
+demands_sn_publish: true
+demands_sn_publish_state_map:
+  "TAP review": "Screening"
+  "Intake/TAP review": "Screening"
+  "Presented": "Qualified"
+```
+
+### Troubleshooting
+
+| Code | What to check |
+| --- | --- |
+| SA-SNPUB-01 | Verify the publish playbook, Run mode, survey, Variables prompt and portal Execute grant. |
+| SA-SNPUB-02 | Use a queued request from Demands. A claimed ID cannot run again. |
+| SA-SNPUB-03 | Check database credentials and grants. For an interrupted job inspect ServiceNow before submitting anything else. |
+| SA-SNPUB-04 | Check SN_HOST, writer credentials, CA trust and read access to that demand number. |
+| SA-SNPUB-05 | Verify work note permissions and the mapped state value. |
+| SA-SNPUB-06 | Refresh sync and check file names, original IDs and attachment read/upload access. |
+| SA-SNPUB-07 | The upload succeeded. Verify both files and remove the old one manually if needed. |

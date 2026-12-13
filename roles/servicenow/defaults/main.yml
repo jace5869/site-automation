@@ -318,3 +318,4 @@ demands_act_model_timeout: 180                    # seconds per model request
 demands_act_only: ""
 # Suggested field names on the ACT review tab. Accepting them changes the portal only.
 demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
+demands_publish_id: ""                             # Optional AAP survey ID for one queued ServiceNow publish request

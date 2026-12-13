@@ -345,12 +345,11 @@ class Review(unittest.TestCase):
         self.store.finish_review(NUM, rid, "ACT", ANSWER)
         self.assertEqual(self.store.act_launch(NUM, WRITER, lambda: (201, {"job": 124}))[0], 201)
 
-    def test_portal(self):
-        rid = self.ready()
+    def portal_requests(self, settings=""):
         acts = self.root / "actions.json"
         acts.write_text(json.dumps(yaml.safe_load((Path(FILES) / "actions.yml").read_text())))
         cfg = sp.Config(dict(PORTAL_DATA=str(self.root), PORTAL_REPORTS=str(self.root),
-                             PORTAL_ACTIONS=str(acts), PORTAL_DEMANDS="1", PORTAL_NETAPP="0",
+                             PORTAL_SETTINGS=settings, PORTAL_ACTIONS=str(acts), PORTAL_DEMANDS="1", PORTAL_NETAPP="0",
                              PORTAL_DEMANDS_READ_GROUPS=["Read"], PORTAL_DEMANDS_WRITE_GROUPS=["Write"]))
         cfg.ad_groups = FakeAdGroups({"demands_read": {"Jo Chen"}, "demands_write": {WRITER}})
         cfg.ad_groups.last = None
@@ -360,7 +359,7 @@ class Review(unittest.TestCase):
         def request(user, suffix="", payload=None):
             req = object.__new__(handler)
             req.path = "/api/demands" + (suffix if suffix.startswith("?") else "/" + NUM + suffix)
-            req.command = "POST" if suffix.startswith("/") else "GET"
+            req.command = "POST" if suffix.startswith("/") and (suffix != "/publish" or payload is not None) else "GET"
             data = json.dumps(payload or {}).encode()
             req.headers = {"X-Forwarded-Proto": "https", sp.VERIFY_HEADER: "SUCCESS", sp.DN_HEADER: "CN=" + user,
                            "Host": "corp.example.mil", "Origin": "https://corp.example.mil", "Content-Type": "application/json",
@@ -372,11 +371,50 @@ class Review(unittest.TestCase):
             headers, body = req.wfile.getvalue().split(b"\r\n\r\n", 1)
             return int(headers.split()[1]), body
 
+        return cfg, portal, request
+
+    def test_publish(self):
+        cfg, portal, request = self.portal_requests()
+        body = {"note": "User text", "send_state": True, "attachments": []}
+        self.assertEqual(request(WRITER, "/publish", body)[0], 403)
+        self.assertEqual(request(WRITER, "/publish")[0], 403)
+        cfg.demands_sn_publish = True
+        cfg.demands_sn_publish_state_map = {"Intake": "Submitted"}
+        self.assertEqual(request("Jo Chen", "/publish", body)[0], 403)
+        self.assertEqual(request("Jo Chen", "/publish")[0], 403)
+        code, raw = request(WRITER, "/publish")
+        self.assertEqual(code, 200, raw)
+        self.assertEqual(json.loads(raw)["publish"]["state_to"], "Submitted")
+        self.assertEqual(request(WRITER, "/publish", {"note": "x"*4001})[0], 400)
+        self.assertEqual(portal.launch(WRITER, "", "demand_publish", {"demands_publish_id": "1"})[0], 403)
+        launches = []
+
+        def aap(method, path, body=None):
+            if method == "POST":
+                launches.append(body)
+                return 201, {"job": 54}
+            if path.endswith("survey_spec/"):
+                return 200, {"spec": [dict(variable="demands_publish_id", type="text", required=False, max=19)]}
+            return 200, dict(name="ServiceNow - demand publish", playbook="playbooks/servicenow_demand_publish.yml",
+                             ask_variables_on_launch=False, survey_enabled=True, inventory=1)
+        portal.aap.ids["demand_publish"] = (11, "")
+        with patch.object(portal.aap, "call", side_effect=aap), patch.object(portal, "refresh"):
+            self.assertFalse(portal.aap._takes("job_templates", 11, portal.actions["demand_publish"]))
+            code, result = request(WRITER, "/publish", body)
+            self.assertEqual(code, 201, result)
+            self.assertEqual(json.loads(result)["job_id"], 54)
+            self.assertEqual(launches, [{"extra_vars": {"demands_publish_id": "1"}}])
+            row, = self.store.publish_history(NUM)
+            self.assertEqual((row["note"], row["state_to"], row["job_id"]), ("User text", "Submitted", 54))
+
+    def test_portal(self):
+        rid = self.ready()
+        cfg, portal, request = self.portal_requests()
         self.assertEqual(request("Outsider")[0], 403)
         self.assertFalse(json.loads(request("Jo Chen")[1])["can_write"])
         for user in ("Jo Chen", "Outsider"):
             for action in ("/act-run", "/act-decide"):
-                self.assertEqual(request(user, action)[0], 403)
+                self.assertEqual(request(user, action, {})[0], 403)
         launches = []
         job_status = "waiting"
 
@@ -400,7 +438,7 @@ class Review(unittest.TestCase):
             self.assertEqual(portal.aap._takes("job_templates", 10, action), "")
             self.assertTrue(portal.aap.demand_survey_error("job_templates", 10, {"ask_variables_on_launch": True}))
             self.assertEqual(portal.launch("Jo Chen", "192.0.2.1", "demand_act_review", {"demands_act_only": NUM})[0], 403)
-            code, result = request(WRITER, "/act-run")
+            code, result = request(WRITER, "/act-run", {})
             self.assertEqual(code, 201, result)
             self.assertEqual(json.loads(result)["job_id"], 45)
             self.assertEqual(json.loads(request("Jo Chen")[1])["act_request"]["by"], "Alex Rivera")
@@ -411,7 +449,7 @@ class Review(unittest.TestCase):
             self.assertEqual(request("Outsider", "?act_status=" + NUM)[0], 403)
             job_status = "running"
             self.assertTrue(json.loads(request("Jo Chen")[1])["act_aap_started"])
-            code, result = request(WRITER, "/act-run")
+            code, result = request(WRITER, "/act-run", {})
             self.assertEqual(code, 409)
             self.assertEqual(json.loads(result)["error"], "ACT review already requested by Alex Rivera - job #45.")   # no UTC clock time in the text
             self.assertEqual(len(launches), 1)
@@ -441,16 +479,11 @@ class Review(unittest.TestCase):
         self.assertEqual(json.loads(result)["error"],
                          "The TAP or ServiceNow description changed since this review - run ACT review again.")
 
-        base_env = cfg.env
         for value in (False, "false"):
             settings = self.root / "settings.json"
             settings.write_text(json.dumps({"PORTAL_ACT_ENABLED": value}))
-            cfg = sp.Config(dict(base_env, PORTAL_SETTINGS=str(settings)))
-            cfg.ad_groups = FakeAdGroups({"demands_read": {"Jo Chen"}, "demands_write": {WRITER}})
-            cfg.ad_groups.last = None
+            cfg, portal, request = self.portal_requests(str(settings))
             self.assertFalse(cfg.act_enabled)
-            portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
-            handler = sp.make_handler(cfg, portal, Path(FILES) / "static", demands_db=self.store)
             self.assertTrue(portal.actions)
             for name in ("demand_act_review", "act_triage", "stig_fix_rule"):
                 self.assertNotIn(name, portal.actions)

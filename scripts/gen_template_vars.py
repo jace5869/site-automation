@@ -160,6 +160,7 @@ aap_templates_credentials:
   machine_windows: Windows machine
   aap: AAP reader
   stigman_api: STIG Manager API
+  # servicenow_api_writer: ServiceNow API - writer  # ServiceNow - demand publish
   # report_db: Report database                  # the report jobs' (writes their tables)
   # report_db_reader: Report database (reader)  # 1.101.2: the read-only account report_reader, for the portal's deploy
   # ontap: NetApp ONTAP read-only               # the NetApp reports and the volume list
@@ -521,6 +522,9 @@ cert_renew_catalog_item: YOUR PKI ITEM           # its name exactly as the catal
 ## Every 5 to 15 minutes (Concurrent jobs off); quiet when up, red when down. With the AAP credential the report also
 ## gives the availability over a day, a week and a month (from this template's own runs)
 # availability_report_on: [critical, warning]    # also email when slow or flaky (default: only when down)
+"""),
+    "servicenow_demand_publish.yml": ("ServiceNow - demand publish", "ServiceNow API (writer), Report database", "", """\
+## The portal supplies demands_publish_id through the optional text survey. Do not schedule.
 """),
     "servicenow_demand_sync.yml": ("ServiceNow - demand sync", "ServiceNow API, Report database, ACT model key", "", """\
 ## Every 15 minutes (Concurrent jobs off). Strictly read-only GET on ServiceNow dmn_demand for demands tracked in

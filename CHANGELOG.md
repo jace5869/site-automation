@@ -3,7 +3,8 @@
 ## 1.172.0
 
 - **Demands** uses the full portal width and standard theme. Uploads and ServiceNow sync apply [coloured artifact labels](docs/PORTAL_DEMANDS.md#artifact-labels) with filter counts. **Formalize with ACT** lets writers compare a rewrite and edit it before posting.
-- **To set up: nothing** for these changes.
+- **[Publish to ServiceNow](docs/PORTAL_DEMANDS.md#publish-to-servicenow)** lets Demands writers confirm a work note, mapped state and attachments, follow the AAP job and review publish history. Sync stays read-only.
+- **To set up** optional publishing, grant access to `demand_publish`, map `servicenow_api_writer` and `report_db`, run **AAP - set up job templates**, grant Execute on **ServiceNow - demand publish**, set `demands_sn_publish: true` and any state mappings, then redeploy the portal. Publishing defaults to off.
 
 ## 1.171.0 — 2026-12-12
 

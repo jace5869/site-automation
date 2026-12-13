@@ -1,0 +1,22 @@
+---
+- name: ServiceNow demand publish | claim and send one request
+  site_servicenow_demand_publish:
+    publish_id: "{{ demands_publish_id | default('') }}"
+    sn_url: "{{ lookup('ansible.builtin.env', 'SN_HOST') | trim }}"
+    sn_username: "{{ lookup('ansible.builtin.env', 'SN_USERNAME') }}"
+    sn_password: "{{ lookup('ansible.builtin.env', 'SN_PASSWORD') }}"
+    validate_certs: "{{ servicenow_validate_certs | bool }}"
+    ca_path: "{{ servicenow_ca_path }}"
+    timeout: "{{ servicenow_timeout | int }}"
+    host: "{{ lookup('ansible.builtin.env', 'REPORT_DB_HOST') | trim }}"
+    port: "{{ lookup('ansible.builtin.env', 'REPORT_DB_PORT') | default('3309', true) | int }}"
+    database: "{{ lookup('ansible.builtin.env', 'REPORT_DB_NAME') | default('site_reports', true) | trim }}"
+    user: "{{ lookup('ansible.builtin.env', 'REPORT_DB_USER') | trim }}"
+    password: "{{ lookup('ansible.builtin.env', 'REPORT_DB_PASSWORD') }}"
+    tls: "{{ lookup('ansible.builtin.env', 'REPORT_DB_TLS') | default('false', true) | bool }}"
+    ca_file: "{{ lookup('ansible.builtin.env', 'REPORT_DB_CA_FILE') | trim }}"
+  register: _sn_publish
+
+- name: ServiceNow demand publish | show plan or item results
+  ansible.builtin.debug:
+    msg: "{{ _sn_publish.msg }} {{ _sn_publish.results }}"

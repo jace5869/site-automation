@@ -324,7 +324,7 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
             overflow = cdp.js("""(() => {
               const docOver = document.documentElement.scrollWidth - window.innerWidth;
               const inner = [];
-              for (const el of document.querySelectorAll('#ask-panel, #ask-panel *, .ask-trigger, #demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs, .dm-lblfilter, .dm-artifact, .dm-fzbar, .dm-fzcard, .dm-fzside, .dm-fzdiff, .dm-fzsent pre')) {
+              for (const el of document.querySelectorAll('dialog[open].dm-wide, .dm-pub, .dm-pubhist, #ask-panel, #ask-panel *, .ask-trigger, #demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs, .dm-lblfilter, .dm-artifact, .dm-fzbar, .dm-fzcard, .dm-fzside, .dm-fzdiff, .dm-fzsent pre')) {
                 if (!el.clientWidth) continue;
                 const diff = el.scrollWidth - el.clientWidth;
                 if (diff > 2) inner.push(el.className + ':' + diff);
@@ -412,13 +412,29 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         self.assertTrue(any("two internal services" in s for s in rich_check["strongs"]))
         self.assertTrue(any(l["href"] == "https://corp.example.mil/pqc" and l["rel"] == "noopener noreferrer" for l in rich_check["links"]))
         self.assertFalse(any((l["href"] or "").lower().startswith("javascript:") for l in rich_check["links"]))
-        # Publish button is permanently disabled with later-release tooltip
+        # Publishing is opt-in
         pub_btn = cdp.js("""(() => {
           const b = document.querySelector('[data-act="publish"]');
           return { disabled: !!(b && b.disabled), title: b ? b.getAttribute('title') : '' };
         })()""")
         self.assertTrue(pub_btn["disabled"])
-        self.assertEqual(pub_btn["title"], "Publish to ServiceNow comes in a later release")
+        self.assertEqual(pub_btn["title"], "Publishing is turned off by the site (demands_sn_publish)")
+        cfg.demands_sn_publish = True
+        store.publish_launch(dict(number="DMNDN0001236", note="Approved scope", state_from="", state_to="", items=[]),
+                             "Alex Rivera", lambda pid: (201, {"job": 134}))
+        cdp.go(url + "&publish=1")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-act=publish]:enabled')"))
+        cdp.js("document.querySelector('[data-act=publish]').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('dialog[open] #dm-pub-note')"))
+        self.assertIn("State not sent", cdp.js("document.querySelector('#dm-pub-form').innerText"))
+        for width in (800, 1280):
+            for theme in ("dark", "light"):
+                check_layout("publish", width, theme)
+        cdp.js("""document.querySelector('dialog').close(); document.querySelector('[data-act="tab/ServiceNow"]').click()""")
+        self.assertTrue(cdp.wait_js("document.querySelector('.dm-pubhist li').innerText.includes('Job #134')"))
+        for width in (800, 1280):
+            check_layout("publish-history", width, "light")
+        cdp.js("""document.querySelector('[data-act="tab/Artifacts"]').click()""")
         # Chevrons + EA sub-step click: Move to TAP review advances EA sub-step and logs it
         sn_check = cdp.js("""(() => {
           const items = [...document.querySelectorAll('.dm-snbar li')].map(li => ({text: li.innerText.trim(), cls: li.className}));

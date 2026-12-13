@@ -1333,6 +1333,7 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
         st = ds.DemandsStore(lambda: conn)
         st._run = lambda fn: fn(conn, cur, False)
         self.assertEqual(st.ensure_schema(), (True, ""))
+        self.assertTrue(any("CREATE TABLE IF NOT EXISTS demand_publish (" in c.args[0] for c in cur.execute.call_args_list))
         alters = [call.args[0] for call in cur.execute.call_args_list if call.args[0].startswith("ALTER")]
         self.assertEqual(alters, [
             "ALTER TABLE demand_attachments ADD COLUMN label_auto TINYINT(1) NOT NULL DEFAULT 0",
@@ -1545,7 +1546,7 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
         self.assertTrue(any(a["kind"] == "attachment_label" and "Quote -> Diagram" in a["summary"] for a in det3["activity"]))
         _, dec_res = st.add_decision("DMNDN0006100", "Approve pilot scope.", cn_alex)
 
-        # 4. HTTP portal test: rename-ready (portal_demands_title) and no /publish route
+        # 4. HTTP portal test: rename-ready (portal_demands_title) and publishing off by default
         tmp_dir = tempfile.mkdtemp(prefix="dm-r2-")
         self.addCleanup(shutil.rmtree, tmp_dir, ignore_errors=True)
         act_file = os.path.join(tmp_dir, "actions.json")
@@ -1598,7 +1599,7 @@ class TestDemandsRound3AlterGrant(unittest.TestCase):
         self.assertIn("Intake Queue", html_page)
         self.assertIn('data-title="Intake Queue"', html_page)
         rc_pub, _body_pub = call_portal("POST", "/api/demands/DMNDN0006100/publish", {"summary": "test"})
-        self.assertEqual(rc_pub, 404)
+        self.assertEqual(rc_pub, 403)
 
     def test_regate_mention_hyphen_and_edit_keeps_cn(self):
         tmp = tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False)

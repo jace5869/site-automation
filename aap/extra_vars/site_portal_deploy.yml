@@ -842,6 +842,12 @@ portal_public_url: https://stigman.example.mil/portal/
 ## both)
 # demands_stage_view: "servicenow_with_ea_steps"
 
+## Allow Demands writers to publish through the dedicated AAP job
+# demands_sn_publish: false
+
+## Portal stage or stage/EA step to ServiceNow state value
+# demands_sn_publish_state_map: {}
+
 ## 1.167.0: ordered ServiceNow state names shown as chevrons on /portal/demands (other states show
 ## as a red chip)
 # demands_sn_states:

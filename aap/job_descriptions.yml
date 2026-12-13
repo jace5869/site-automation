@@ -880,6 +880,11 @@ templates:
     targets: "ServiceNow via its API and login page (ServiceNow API credential), AAP side; AAP's own job history (optional AAP credential)."
     produces: "One line when up; when down (or back up) a report emailed and on the report website when set; uptime % over a day, week, month."
     supports: "Run constraint=Reads only (no hosts); writes the report email and website only when a run finds critical, or on recovery"
+  "ServiceNow - demand publish":
+    does: "Sends one confirmed work note, mapped state and selected files from Demands."
+    targets: "ServiceNow dmn_demand and the report database from the AAP controller."
+    produces: "Per-item results in the demand’s ServiceNow tab."
+    supports: "Run constraint=Writes to ServiceNow once per queued ID. Check only shows the plan. Never schedule or automatically retry."
   "ServiceNow - demand sync":
     does: "Every 15 minutes reads demands via GET and optionally drafts ACT reviews. The portal can request one review without contacting ServiceNow."
     targets: "ServiceNow REST Table API (ServiceNow API credential) and the portal report database (Report database credential), AAP side."
