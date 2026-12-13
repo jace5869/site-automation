@@ -71,8 +71,6 @@ html[data-depth] :is(.dm-tabs button.dm-active,.vn-tab-btn[aria-selected=true],[
   background:var(--accent); pointer-events:none;
 }
 html[data-depth] .vn-tab-btn[aria-selected=true]::after { background:currentColor }
-html[data-depth] :is(.vn-pulse,.ok-live b,.ok-flow,.rg-flow,.am-flow,.adp-dot,.sm-pulse,.ic-run,.jrows .d.run,.chip.s-run .ic,.ring.run svg) { animation:none!important }
-html[data-depth] .ok-pbar i::after,html[data-depth] progress.pb::-webkit-progress-value { animation:none!important }
 
 /* Keep small captions fully opaque. The status palettes already use dark solids. */
 html[data-depth] body :is(.vn-tile-hd,.vn-tile-sub,.vn-tile-foot,.ok-tile .k,.ok-tile .s,.ok-tile .f) { opacity:1 }

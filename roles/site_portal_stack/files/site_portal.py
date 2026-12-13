@@ -5926,7 +5926,7 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", bar_
             '<link rel="stylesheet" href="%sstatic/banner.css">'
             '<script src="%sstatic/portal-theme.js?v=%s"></script><script src="%sstatic/portal.js" defer></script>%s%s</head>'
             '<body data-page="%s">%s%s%s%s<main>%s</main>%s</body></html>'
-            % (cfg.look, skin, skin, cfg.depth, (' class="motion-%s"' % cfg.motion) if cfg.motion != "auto" else "",
+            % (cfg.look, skin, skin, getattr(cfg, "depth", "3d"), (' class="motion-%s"' % cfg.motion) if cfg.motion != "auto" else "",
                site_festive.html_attrs(until, st, cfg.season_parts, cfg.tz) if until else "", meta, esc(title), esc(cfg.title),
                cfg.path, cfg.path, static_version("portal-looks.css"),
                cfg.path, static_version("depth.css"), cfg.path, static_version("depth.js"), cfg.path,
