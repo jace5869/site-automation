@@ -420,8 +420,11 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         self.assertTrue(pub_btn["disabled"])
         self.assertEqual(pub_btn["title"], "Publishing is turned off by the site (demands_sn_publish)")
         cfg.demands_sn_publish = True
-        store.publish_launch(dict(number="DMNDN0001236", note="Approved scope", state_from="", state_to="", items=[]),
-                             "Alex Rivera", lambda pid: (201, {"job": 134}))
+        sid = store._run(lambda conn, cur, sq: (cur.execute(store._q("SELECT sys_id FROM demand_sn_snapshots WHERE demand_number=%s", sq),
+                                                            ("DMNDN0001236",)), cur.fetchone()[0])[1])
+        code, out = store.publish_launch(dict(number="DMNDN0001236", note="Approved scope", state_from="", state_to="", items=[],
+                                              sn_sys_id=sid), "Alex Rivera", lambda pid: (201, {"job": 134}))
+        self.assertEqual(code, 201, out)
         cdp.go(url + "&publish=1")
         self.assertTrue(cdp.wait_js("!!document.querySelector('[data-act=publish]:enabled')"))
         cdp.js("document.querySelector('[data-act=publish]').click()")

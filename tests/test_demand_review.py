@@ -486,6 +486,18 @@ class Review(unittest.TestCase):
             self.assertEqual(request(WRITER, "/publish", dict(body, resend=True))[0], 201)
             self.assertEqual(len(launches), 2)
 
+            # A file uploaded by a finished publish is not added again before the sync shows it.
+            with sqlite3.connect(self.root / "report.db") as conn:
+                conn.execute("UPDATE demand_publish SET status='ok', result=?", (json.dumps([{"item": "Plan.docx", "ok": True}]),))
+                conn.commit()
+            again = dict(number=NUM, sn_sys_id=body["sys_id"], note="", state_from="", state_to="",
+                         items=[dict(id=1, name="Plan.docx", mode="add")])
+            code, out = self.store.publish_launch(again, WRITER, lambda pid: (201, {"job": 55}))
+            self.assertEqual(code, 409, out)
+            self.assertTrue(out["duplicate_note"])
+            self.assertIn("Plan.docx was already uploaded", out["error"])
+            self.assertEqual(self.store.publish_launch(dict(again, resend=True), WRITER, lambda pid: (201, {"job": 55}))[0], 201)
+
     def test_portal(self):
         rid = self.ready()
         cfg, portal, request = self.portal_requests()

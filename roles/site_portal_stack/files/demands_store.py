@@ -3181,6 +3181,16 @@ class DemandsStore(object):
                 if prior:
                     return 409, {"error": "This note was already published (#%s, %s, %s). "
                                  "Tick Send again to repeat." % tuple(prior), "duplicate_note": True}
+            adds = {i["name"] for i in request["items"] if i.get("mode") == "add"}
+            if adds and request.get("resend") is not True:
+                # Until the next sync shows an uploaded file, the preview still offers "add" for it.
+                cur.execute(self._q("SELECT id, requested_at, requested_by, result FROM demand_publish "
+                                    "WHERE demand_number=%s AND status IN ('ok','partial') ORDER BY id DESC", sq), (num,))
+                for prior_id, at, by, raw in cur.fetchall():
+                    sent = sorted(adds & {r.get("item") for r in _parse_json(raw, []) if isinstance(r, dict) and r.get("ok")})
+                    if sent:
+                        return 409, {"error": "%s was already uploaded (#%s, %s, %s). Tick Send again to repeat."
+                                     % (", ".join(sent), prior_id, at, by), "duplicate_note": True}
             cur.execute(self._q("INSERT INTO demand_publish (demand_number, sn_sys_id, requested_by, requested_at, "
                                 "note, state_from, state_to, items, status) VALUES "
                                 "(%s,%s,%s,%s,%s,%s,%s,%s,'queued')", sq),
