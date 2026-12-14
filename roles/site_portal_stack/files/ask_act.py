@@ -261,6 +261,13 @@ def tap_lines(sections):
                 yield from tap_table(block.get("rows") or [])
 
 
+def _stored_tap_table(rows):
+    # the stored TAP keeps 200 rows of a table: a cut table cannot be checked whole (the live review reads the .docx)
+    if isinstance(rows, list) and len(rows) >= _TAP_ROWS_KEPT:
+        return ["[table withheld: too long to check for secrets here - ACT review reads it whole]"]
+    return tap_table(rows)
+
+
 def _word_tables(text):
     # gate 12: text cached before 1.176.0 still has every Word table as "a | b" lines - check each table again
     out, table = [], []
@@ -592,7 +599,8 @@ def demand_context(detail, tap=""):
         fields["EA fields"] = detail["ea_fields"]
     tap = tap or detail.get("tap")
     if isinstance(tap, dict) and tap.get("sections"):
-        tap = "\n".join(tap_lines(tap["sections"]))
+        import review_schema
+        tap = "\n".join(review_schema.document_lines(tap["sections"], "TAP", _stored_tap_table))
     draft = detail.get("act_review") or {}
     sections = {
         "fields": fields,

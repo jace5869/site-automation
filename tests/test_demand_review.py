@@ -626,6 +626,61 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
 """)
         return cfg, portal, request
 
+    def test_tap_secret_table(self):
+        cfg, portal, request = self.fake_portal()
+        cfg.ask_act.pseudonymize = True
+        raw = make_docx(["Pilot prose"], [[["account", "password"], ["service", "swordfish"]],
+                                          [["Region", "North"]]])
+        self.store.upload_tap(raw, NUM + ".docx", WRITER)
+        self.assertIn(b"event: result", request(WRITER, "/act-review", {})[1])
+        context = sp.ask_act.demand_context(self.store.get_demand(NUM))
+        for text in (json.loads((self.root / "fake_act.calls").read_text())[1],
+                     sp.ask_act.preview(cfg.ask_act, "check", context)["text"]):
+            self.assertNotIn("swordfish", text)
+            self.assertNotIn("account", text)
+            self.assertIn("[table withheld: it mentions a password, token, key or other secret]", text)
+            self.assertIn("Pilot prose", text)
+            self.assertIn("North", text)
+
+    def test_register_matches_detail_after_discussion(self):
+        cfg, portal, request = self.fake_portal()
+        self.assertIn(b"event: result", request(WRITER, "/act-review", {})[1])
+        self.assertEqual(self.store.list_demands()["demands"][0]["act_status"], "Ready")
+        self.store.add_message(NUM, "New information", WRITER)
+        self.assertTrue(json.loads(request(WRITER)[1])["act_outdated"])
+        self.assertEqual(self.store.list_demands()["demands"][0]["act_status"], "Outdated")
+        self.assertIn(b"event: result", request(WRITER, "/act-review", {})[1])
+        self.store.add_attachment(NUM, b"Changes", "scope.txt", WRITER)
+        self.assertEqual(self.store.list_demands()["demands"][0]["act_status"], "Outdated")
+        self.assertTrue(json.loads(request(WRITER)[1])["act_outdated"])
+
+    def test_tap_changes_while_writing(self):
+        cfg, portal, request = self.fake_portal()
+        self.store.upload_tap(make_docx(["First"]), NUM + ".docx", WRITER)
+        original = sp.ask_act.review_call
+
+        def writing(*args):
+            self.store.upload_tap(make_docx(["Second"]), NUM + ".docx", WRITER)
+            return original(*args)
+
+        with patch.object(sp.ask_act, "review_call", writing):
+            stream = request(WRITER, "/act-review", {})[1]
+        result = json.loads(stream.split(b"event: result")[1].split(b"data:")[1].splitlines()[0])
+        self.assertEqual(result["review"]["tap_rev"], 1)
+        self.assertEqual(result["act_outdated"]["tap_rev_now"], 2)
+        polled = self.store.act_states([NUM], WRITER)[NUM]
+        self.assertEqual(polled["act_review_id"], result["review"]["id"])
+        self.assertEqual(polled["act_status"], "Outdated")
+
+    def test_restart_first_review(self):
+        digest = self.store.act_input(NUM, live=True)["input_hash"]
+        self.store.start_review(NUM, 0, digest, dict(trigger="manual"), WRITER)
+        cfg, portal, request = self.fake_portal()
+        doc = json.loads(request(WRITER)[1])
+        self.assertIsNone(doc["act_live"])
+        self.assertEqual(doc["act_last_run"]["error"], "Interrupted - run again")
+        self.assertIn(b"event: result", request(WRITER, "/act-review", {})[1])
+
     def test_live_review(self):
         cfg, portal, request = self.fake_portal()
         self.store.upload_tap(make_docx(["Pilot", "password: neverTap"]), NUM + ".docx", WRITER)

@@ -52,7 +52,7 @@ class FileText:
 
 
 def document(raw, source, output):
-    for line in schema.document_lines(ds.extract_docx(raw, full=True)["sections"], source):
+    for line in schema.document_lines(ds.extract_docx(raw, full=True)["sections"], source, ask.tap_table if source == "TAP" else None):
         output.line(line)
 
 

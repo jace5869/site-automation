@@ -8683,6 +8683,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             _safe_add(portal.log, {"event": "demands_schema", "ok": False, "why": str(err_d)[:300]})
     if demands is not None:
         portal.demands_db = demands
+        if cfg.act_enabled:
+            try:
+                demands.interrupt_live_reviews()
+            except Exception as exc:
+                _safe_add(portal.log, {"event": "act_review_recovery", "ok": False, "why": str(exc)[:300]})
         portal.reviews = live_review.Reviews(cfg, demands)
         demands.job_states = portal.demand_job_states
         demands.job_done = DONE
@@ -9973,6 +9978,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             return self._send(404, {"error": "Demand unavailable."})
                         if not tone and detail.get("attachments"):
                             demands.attachment_text(key, detail["attachments"])
+                        if not tone and detail.get("revisions"):
+                            # The display extraction truncates tables and can omit a secret header.
+                            _, raw = demands.get_tap_revision_bytes(key, detail["revisions"][0]["rev"])
+                            detail["tap"] = demands_store.extract_docx(raw, full=True)
                         context = None if tone else ask_act.demand_context(detail)
                     if action == "preview":
                         return self._send(200, ask_act.preview(options, question, context))

@@ -1941,7 +1941,7 @@ class DemandsStore(object):
                 })
 
             if act_enabled:
-                states = self._act_states(cur, is_sq, page_nums, user_cn)
+                states = self._act_states(conn, cur, is_sq, page_nums, user_cn)
                 for item in items:
                     item.update(states[item["number"]])
             return {
@@ -2252,7 +2252,7 @@ class DemandsStore(object):
                     "sn_link": (sn or {}).get("sn_link") or "",
                 },
                 "act_enabled": act_enabled,
-                **(self._act_states(cur, is_sq, [num], user_cn)[num] if act_enabled else {}),
+                **(self._act_states(conn, cur, is_sq, [num], user_cn)[num] if act_enabled else {}),
                 "mention_users": mentions,
                 "act_review": self._act_detail(cur, is_sq, num) if act_enabled else None,
                 "ea_fields": ea_fields,
@@ -3354,20 +3354,30 @@ class DemandsStore(object):
                          review_id=_parse_json(raw, {}).get("review_id")) for k, n, t, u, status, raw in cur.fetchall()]
         return self._run(read)
 
-    def _act_states(self, cur, sq, numbers, user):
+    def review_outdated(self, num, digest, sources, session=None):
+        current = self.act_input(num, session=session, live=bool(sources.get("trigger")))
+        tap = current["tap"]
+        rev = tap[0] if tap else 0
+        reviewed = sources.get("rev", 0)
+        if reviewed != rev:
+            return dict(tap_rev_now=rev, reviewed_rev=reviewed, changed_at=tap[2] if tap else None,
+                        by=tap[1] if tap else None)
+        if digest != current["input_hash"]:
+            return dict(changed=True)
+        return None
+
+    def _act_states(self, conn, cur, sq, numbers, user):
         if not numbers:
             return {}
         marks = ",".join(["%s"] * len(numbers))
         cur.execute(self._q(
             "SELECT d.number,d.act_request_json,a.job_id,a.status,a.created_at,a.sources_json,a.id,"
-            "s.short_description,CASE WHEN a.status='ready' THEN s.description END,"
-            "(SELECT MAX(t.rev) FROM demand_tap_revisions t WHERE t.demand_number=d.number) "
-            "FROM demands d LEFT JOIN demand_sn_snapshots s ON s.demand_number=d.number "
+            "a.input_hash FROM demands d "
             "LEFT JOIN demand_act_reviews a ON a.demand_number=d.number AND a.id="
             "(SELECT MAX(b.id) FROM demand_act_reviews b WHERE b.demand_number=d.number) "
             "WHERE d.number IN (%s)" % marks, sq), tuple(numbers))
         states = {}
-        for num, raw, job, status, created, sources, rid, title, desc, rev in cur.fetchall():
+        for num, raw, job, status, created, sources, rid, digest in cur.fetchall():
             req = _parse_json(raw, {})
             src = _parse_json(sources, {})
             pending = ended = None
@@ -3379,20 +3389,20 @@ class DemandsStore(object):
                 elif not self._review_expired(req["at"], {}):
                     pending = dict(job_id=req["job_id"], by=display_name(req["cn"]), at=req["at"])
             label = (status or "").capitalize()
-            if status == "ready" and (src.get("rev", 0) != (rev or 0) or
-                                      src.get("description_hash") != act_digest([title or "", desc or ""])):
+            outdated = self.review_outdated(num, digest, src, (conn, cur, sq)) if status == "ready" else None
+            if outdated:
                 label = "Outdated"
             if pending:
                 label = "Requested"
             active = pending["job_id"] if pending else (job if status == "running" else None)
             mine = bool(active and req.get("job_id") == active and req["cn"] == user)
-            states[num] = dict(act_review_id=rid, act_request=pending, act_ended=ended, act_status=label, act_job_id=active or job,
+            states[num] = dict(act_review_id=rid, act_outdated=outdated, act_request=pending, act_ended=ended, act_status=label, act_job_id=active or job,
                                act_mine=mine, act_ready_job=job if status == "ready" else None)
         return states
 
     def act_states(self, numbers, user):
         def read(conn, cur, sq):
-            return self._act_states(cur, sq, numbers, user)
+            return self._act_states(conn, cur, sq, numbers, user)
         states = self._run(read)
         return self._run(read) if self._refresh_act(states) else states
 
@@ -3599,6 +3609,14 @@ class DemandsStore(object):
             conn.commit()
             return code, data
         return self._run(write)
+
+    def interrupt_live_reviews(self):
+        # Portal workers are process-local. Leave controller jobs alone.
+        def write(conn, cur, sq):
+            cur.execute("UPDATE demand_act_reviews SET status='failed', error='Interrupted - run again' "
+                        "WHERE status='running' AND job_id=0")
+            conn.commit()
+        self._run(write)
 
     def start_review(self, num, job, digest, sources, actor="ACT"):
         def write(conn, cur, sq):

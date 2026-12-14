@@ -32,7 +32,7 @@ def evidence(data, cfg, emit, coverage):
     tap = data["tap"]
     if tap:
         sections = ds.extract_docx(tap[4], full=True)["sections"]
-        source("tap", "TAP v%d" % tap[0], "\n".join(schema.document_lines(sections, "TAP")))
+        source("tap", "TAP v%d" % tap[0], "\n".join(schema.document_lines(sections, "TAP", ask.tap_table)))
     else:
         source("tap", "TAP", "", "No TAP uploaded", "no_text")
 
@@ -115,8 +115,7 @@ class Reviews:
     def detail(self, doc):
         num = doc["demand"]["number"]
         reason = ds.review_blocked(doc["demand"]["sn_state"])
-        doc.update(act_blocked=dict(reason=reason) if reason else None, act_live=None, act_last_run=None,
-                   act_outdated=None)
+        doc.update(act_blocked=dict(reason=reason) if reason else None, act_live=None, act_last_run=None)
         with self.lock:
             run = self.runs.get(num)
             if run:
@@ -131,13 +130,9 @@ class Reviews:
                                             by=src.get("stopped") or src.get("by"), code="ACT-R03",
                                             at=src.get("ended_at", latest["created_at"]), error=latest["error"])
             latest = self.store.ready_review(num)
+            if latest:
+                doc["act_outdated"] = self.store.review_outdated(num, latest["input_hash"], latest["sources"])
         doc["act_review"] = report(latest)
-        if latest:
-            if latest["tap_rev"] != doc["tap"]["rev"]:
-                doc["act_outdated"] = dict(tap_rev_now=doc["tap"]["rev"], reviewed_rev=latest["tap_rev"],
-                                           changed_at=rev.get("uploaded_at"), by=rev.get("uploaded_by"))
-            elif latest["input_hash"] != self.store.act_input(num, live=bool(latest["sources"].get("trigger")))["input_hash"]:
-                doc["act_outdated"] = dict(changed=True)
 
     def attach(self, num):
         with self.lock:
@@ -262,7 +257,9 @@ class Reviews:
                 try:
                     self.store.finish_review(run.number, run.rid, model, {} if error else answer, error, coverage=coverage)
                     if not error:
-                        run.emit("result", dict(review=report(self.store.ready_review(run.number))))
+                        review = report(self.store.ready_review(run.number))
+                        outdated = self.store.review_outdated(run.number, review["input_hash"], review["sources"])
+                        run.emit("result", dict(review=review, act_outdated=outdated))
                 except Exception:
                     error = "Could not save or reload the review."
                 if error:

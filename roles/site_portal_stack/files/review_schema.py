@@ -57,7 +57,7 @@ def field_names(value):
     return fields
 
 
-def document_lines(sections, source):
+def document_lines(sections, source, table_lines=None):
     levels = [0] * 9
     for section in sections:
         level = section["level"]
@@ -71,6 +71,8 @@ def document_lines(sections, source):
         for block in section["blocks"]:
             if block["type"] == "p":
                 yield block["text"]
+            elif table_lines:
+                yield from table_lines(block["rows"])
             else:
                 for row in block["rows"]:
                     yield " | ".join(row)

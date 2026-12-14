@@ -1486,7 +1486,9 @@
             redraw = true;
           }
         } else if (state.demandId === num && reviewWaiting() &&
-                   ((row.act_status === "Running") !== (state.detail.act_status === "Running") || row.act_review_id !== state.detail.act_review_id)) {
+                   ((row.act_status === "Running") !== (state.detail.act_status === "Running") ||
+                    row.act_review_id !== state.detail.act_review_id ||
+                    (["Ready", "Outdated"].includes(row.act_status) && !!row.act_outdated !== !!state.detail.act_outdated))) {
           loadDetail(num);
         }
       });
@@ -1810,7 +1812,7 @@
     reviewClock();
   }
 
-  function finishReview(run, review, last) {
+  function finishReview(run, review, last, outdated) {
     if (state.reviewRun !== run) return;
     var doc = state.detail;
     state.reviewRun = null;
@@ -1819,12 +1821,12 @@
     if (review) {
       doc.act_review_id = review.id;
       doc.act_review = review;
-      doc.act_outdated = null;
+      doc.act_outdated = outdated;
     }
     doc.act_status = reviewState(doc);
     refreshReview(!!review);
     watchReview();
-    if (review && state.tab !== "ACT review") notify("Review ready for " + run.num, true);
+    if (review && !outdated && state.tab !== "ACT review") notify("Review ready for " + run.num, true);
   }
 
   async function runReview(num, attach) {
@@ -1872,7 +1874,7 @@
           else run.skipped++;
           var tally = app.querySelector(".ar-tally");
           if (tally) tally.textContent = reviewTally(run);
-        } else if (event === "result") finishReview(run, data.review, null);
+        } else if (event === "result") finishReview(run, data.review, null, data.act_outdated);
         else if (event === "error") finishReview(run, null, {status: data.stopped ? "stopped" : "failed",
           code: data.code, error: data.error, by: data.by, at: new Date().toISOString()});
       });
@@ -1981,7 +1983,7 @@
   function reviewHtml(doc) {
     var r = doc.act_review, live = doc.act_live, last = doc.act_last_run, stale = doc.act_outdated;
     var status = reviewState(doc), failed = status === "Failed";
-    var scope = "Never reviewed", action = "Read only", banner = "", counts = "";
+    var scope = failed ? "Review failed" : "Never reviewed", action = "Read only", banner = "", counts = "";
     if (r) {
       scope = (last || live || stale ? "Last review" : "Ready") + " · <time>" + esc(fmtDateTime(r.created_at)) +
         "</time> by " + esc(displayName(r.by)) + (r.tap_rev ? " · from TAP v" + esc(r.tap_rev) : "");
