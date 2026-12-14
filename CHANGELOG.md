@@ -3,7 +3,7 @@
 ## 1.174.0 — unreleased
 
 - Removed the Network map job, portal page, live updates, seven-day history and page grants. Outage reviews no longer query its tables. SolarWinds snapshots, Site map and Active Directory remain available.
-- To set up: delete the AAP job template **Network map** by hand (the setup job never deletes templates). Optional: report-DB tables `netmap_read`, `netmap_site`, `netmap_link`, `netmap_site_day` and `netmap_link_day` can be dropped by hand. Remove `portal_netmap*` and `netmap_*` variables from `group_vars` (ignored if left).
+- To set up: delete the AAP job template **Network map** by hand (the setup job never deletes templates). Optional: report-DB tables `netmap_read`, `netmap_site`, `netmap_link`, `netmap_site_day` and `netmap_link_day` can be dropped by hand. Keep the `netmap_*` SolarWinds and site-placement settings: Active Directory, the Site map, the wall, SolarWinds snapshots and the VM watch still read them under those names. `portal_netmap*` settings can be removed from `group_vars` (ignored if left).
 
 ## 1.173.0 — 2026-12-14
 
