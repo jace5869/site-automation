@@ -125,7 +125,8 @@ class Review(unittest.TestCase):
                  "tabs.tsv": "account\tAPI_KEY\nservice\tswordfish",
                  "table.txt": "account|private key\nservice|swordfish",
                  "notes.txt": "DB_PASSWORD=swordfish\npostgresql://user:swordfish@db/test\nDOB: 2001-02-28\nPilot notes",
-                 "keys.csv": 'account,secret,token\nservice,"swordfish,1",swordfish'}
+                 "keys.csv": 'account,secret,token\nservice,"swordfish,1",swordfish',
+                 "mixed.tsv": "account\tpassword\tnotes, detail\nservice, Alex\tswordfish\tpilot"}   # gate 3
         for name, body in files.items():
             self.assertEqual(self.store.add_attachment(NUM, body.encode(), name, WRITER)[0], 201)
         self.assertEqual(self.store.cache_attachment_text(act.extract_text), len(files))

@@ -226,23 +226,23 @@ def scrub_attachment(name, text):
     if name.lower().endswith(".xlsx"):
         text = _mask_sheet_columns(text)
     elif name.lower().endswith((".csv", ".tsv", ".txt")):
-        try:
-            delimiter = csv.Sniffer().sniff(text, delimiters=",;\t|").delimiter
-        except csv.Error:
-            delimiter = ","
-        rows = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
-        try:
-            header = next((row for row in rows if row), [])
-            hidden = {i for i, key in enumerate(header) if _secret_header(key)}
-            if hidden and (len(header) > 1 or not name.lower().endswith(".txt")):
-                out = io.StringIO(newline="")
-                writer = csv.writer(out, delimiter=delimiter)
-                writer.writerow(header)
-                for row in rows:
-                    writer.writerow("<hidden>" if i in hidden else cell for i, cell in enumerate(row))
-                text = out.getvalue()
-        except csv.Error:
-            return _REMOVED
+        # gate 3: no guessing one delimiter - every delimiter whose header names a secret column masks that column
+        order = ("\t", ",", ";", "|") if name.lower().endswith(".tsv") else (",", ";", "\t", "|")
+        for delimiter in order:
+            rows = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+            try:
+                header = next((row for row in rows if row), [])
+                hidden = {i for i, key in enumerate(header) if _secret_header(key)}
+                if hidden and len(header) > 1:
+                    out = io.StringIO(newline="")
+                    writer = csv.writer(out, delimiter=delimiter, lineterminator="\n")
+                    writer.writerow(header)
+                    for row in rows:
+                        writer.writerow("<hidden>" if i in hidden else cell for i, cell in enumerate(row))
+                    text = out.getvalue()
+                    break                                   # the first delimiter that finds a secret column wins
+            except csv.Error:
+                return _REMOVED
     return scrub(site_redact.redact(text))
 
 
