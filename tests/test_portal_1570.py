@@ -1688,7 +1688,7 @@ class Gate2CutTests(unittest.TestCase):
         cdp.js("window.__releaseSlow()")
         self.assertTrue(cdp.wait_js("document.getElementById('vn-alert-workspace').innerText.includes('NEW P1 HOST DOWN')", timeout=10))
         self.assertFalse(cdp.js("!!document.getElementById('vn-refresh-err')"))
-        self.assertIn("1 P1", cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent"))
+        self.assertTrue(cdp.wait_js("(document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big')?.textContent || '').includes('1 P1')", timeout=10))
 
     def test_gate2_new_p1_3_null_alert_or_render_throw_keeps_old_board_with_banner(self):
         browser = rf.find_browser()
