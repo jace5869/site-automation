@@ -126,7 +126,10 @@ class Review(unittest.TestCase):
                  "table.txt": "account|private key\nservice|swordfish",
                  "notes.txt": "DB_PASSWORD=swordfish\npostgresql://user:swordfish@db/test\nDOB: 2001-02-28\nPilot notes",
                  "keys.csv": 'account,secret,token\nservice,"swordfish,1",swordfish',
-                 "mixed.tsv": "account\tpassword\tnotes, detail\nservice, Alex\tswordfish\tpilot"}   # gate 3
+                 "mixed.tsv": "account\tpassword\tnotes, detail\nservice, Alex\tswordfish\tpilot",   # gate 3
+                 "single.csv": "password\nswordfish", "single.tsv": "password\nswordfish",              # gate 4
+                 "odd.csv": "notes, detail;account;password\npilot;Alex;swordfish",
+                 "plain.csv": '"account","notes"\n"service","pilot"'}
         for name, body in files.items():
             self.assertEqual(self.store.add_attachment(NUM, body.encode(), name, WRITER)[0], 201)
         self.assertEqual(self.store.cache_attachment_text(act.extract_text), len(files))
@@ -134,10 +137,10 @@ class Review(unittest.TestCase):
             cached = dict(db.execute("SELECT file_name,text FROM demand_attachment_text WHERE status='read'"))
             self.assertEqual(set(cached), set(files))
             self.assertIn("Pilot notes", cached["notes.txt"])
-            for name in files:
-                if name != "notes.txt":
-                    self.assertIn("service", cached[name])
-                    self.assertIn("<hidden>", cached[name])
+            for name in files:                                  # gate 4: a table naming a secret column is withheld whole
+                if name not in ("notes.txt", "plain.csv"):
+                    self.assertEqual(sp.ask_act.WITHHELD, cached[name].strip(), name)
+            self.assertIn('"service","pilot"', cached["plain.csv"])
             self.assertNotIn("swordfish", str(cached))
             self.assertNotIn("2001-02-28", str(cached))
             db.executemany("UPDATE demand_attachment_text SET text=? WHERE file_name=?",
