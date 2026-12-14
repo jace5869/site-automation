@@ -649,8 +649,6 @@ class Config(object):
         # 1.136.1 / 1.140.0: portal_look - the look every viewer starts with; admins may override it live (portal-look.json)
         requested_skin = str(g("PORTAL_LOOK", DEFAULT_SKIN)).strip().lower()
         self.configured_skin = rules.site_portal_skin(requested_skin)
-        depth = str(g("PORTAL_DEPTH", "3d")).strip().lower()
-        self.depth = depth if depth in ("flat", "lifted", "3d") else "3d"
         self.look_store = None
         if self.configured_skin != requested_skin:
             logging.getLogger(__name__).warning("portal_look %r is unavailable. Using %s.", requested_skin, self.configured_skin)
@@ -5889,14 +5887,14 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
               fz(until and site_festive.lights(st, "sleigh" in site_festive.parts_of(st, cfg.season_parts)))))
     festive_head = ('<link rel="stylesheet" href="%sstatic/festive.css?v=%s"><script src="%sstatic/festive.js?v=%s"></script>'
                     % (cfg.path, site_festive.version(site_festive.CSS), cfg.path, site_festive.version(site_festive.JS))) if until else ""
-    return ('<!doctype html><html lang="en" data-look="%s" data-skin="%s" data-skin-default="%s" data-depth-default="%s"%s%s><head><meta charset="utf-8">'
+    return ('<!doctype html><html lang="en" data-look="%s" data-skin="%s" data-skin-default="%s"%s%s><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">%s<title>%s - %s</title>'
             '<link rel="stylesheet" href="%sstatic/portal.css"><link rel="stylesheet" href="%sstatic/portal-looks.css?v=%s">'
             '<link rel="stylesheet" href="%sstatic/depth.css?v=%s"><script src="%sstatic/depth.js?v=%s" defer></script>'
             '<link rel="stylesheet" href="%sstatic/banner.css">'
             '<script src="%sstatic/portal-theme.js?v=%s"></script><script src="%sstatic/portal.js" defer></script>%s%s</head>'
             '<body data-page="%s">%s%s%s%s<main>%s</main>%s</body></html>'
-            % (cfg.look, skin, skin, getattr(cfg, "depth", "3d"), (' class="motion-%s"' % cfg.motion) if cfg.motion != "auto" else "",
+            % (cfg.look, skin, skin, (' class="motion-%s"' % cfg.motion) if cfg.motion != "auto" else "",
                site_festive.html_attrs(until, st, cfg.season_parts, cfg.tz) if until else "", meta, esc(title), esc(cfg.title),
                cfg.path, cfg.path, static_version("portal-looks.css"),
                cfg.path, static_version("depth.css"), cfg.path, static_version("depth.js"), cfg.path,
@@ -10639,12 +10637,24 @@ def write_wall_token(data_dir, text):
     if wall_live is not None:
         jp = os.path.join(data_dir, "wall-backoff.json")
         try:
-            wall_live._parse_journal(wall_live._read_regular(jp, wall_live.JOURNAL_MAX))
+            journal = wall_live._parse_journal(wall_live._read_regular(jp, wall_live.JOURNAL_MAX))
         except (OSError, ValueError):
             try:
                 put("wall-backoff.json", json.dumps({"v": 5, "stopped": False, "at": None, "why": "", "token": "", "inflight": []}).encode("ascii"))
             except OSError:
                 pass                                    # left in doubt: the collector stays stopped (fails closed)
+        else:
+            if journal["inflight"] and not journal["stopped"]:
+                # Use the normal startup check under the collector lock, with no sources.
+                # An interrupted poll becomes a stop against the OLD token. A live
+                # collector owns the lock on a no-restart deploy, so leave its poll alone.
+                check = wall_live.Collector([], state_file=jp)
+                try:
+                    if not check.lock_busy and (check.lock_fd is None or not check.journal or
+                                                (check.journal["inflight"] and not check.journal["stopped"])):
+                        raise OSError("could not settle the interrupted wall poll")
+                finally:
+                    check.stop()
     put("wall-reset-token", (tok + "\n").encode("ascii"))
 
 if __name__ == "__main__":

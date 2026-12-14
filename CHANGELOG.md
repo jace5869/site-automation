@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.174.1 — unreleased
+
+- Portal pages always use Lifted in light and dark mode. Removed the Depth switch and cleared the saved browser choice.
+- A deploy that interrupts a live poll resumes vCenter and ONTAP reads on the same deploy. A refused login still stops all wall logins until the next deploy.
+- To set up: run **Site portal - deploy**. You can remove `portal_depth` from `group_vars` (ignored if left).
+
+
 ## 1.174.0 — 2026-12-14
 
 - Removed the Network map job, portal page, live updates, seven-day history and page grants. Outage reviews no longer query its tables. SolarWinds snapshots, Site map and Active Directory remain available.

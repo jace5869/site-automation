@@ -712,8 +712,12 @@ class Role(unittest.TestCase):
         for k in ("PORTAL_WALL_OPTS:", "site-portal-vcenter", "site-portal-ontap", "PORTAL_WALL_FEEDBACK_GROUPS"):
             self.assertIn(k, t)
         # a login turned off is removed only after the service restarted without it; a changed login restarts the service
-        i_restart = t.index("- name: Units | restart the service (what it runs changed)")
-        self.assertGreater(t.index("- name: Secret | the wall's logins no longer used - removed"), i_restart)
+        i_restart = t.index("- name: Units | stop the service for restart (what it runs changed)")
+        token = t.index("--wall-token")
+        start = t.index("- name: Units | started")
+        self.assertIn("state: stopped", t[i_restart:token])
+        self.assertLess(token, start)
+        self.assertGreater(t.index("- name: Secret | the wall's logins no longer used - removed"), start)
         self.assertIn("or _portal_wall_set is changed", t[i_restart:i_restart + 1500])
         self.assertLess(t.index("the service stopped before a login is replaced (podman before 4.7)"),
                         t.index("- name: Secret | the wall's logins - the old value removed first (podman before 4.7)"))

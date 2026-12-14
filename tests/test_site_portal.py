@@ -4357,15 +4357,32 @@ class Look(unittest.TestCase):
         for want, given in (("ops", "ops"), ("brief", "BRIEF"), ("atlas", "atlas"), ("atlas", ""), ("atlas", "command"), ("atlas", "x\"><b>")):
             cfg = sp.Config({"PORTAL_THEME": given})
             self.assertEqual(cfg.look, want, given)
-            self.assertIn('<html lang="en" data-look="%s" data-skin="%s" data-skin-default="%s" data-depth-default="3d">' % (want, sp.DEFAULT_SKIN, sp.DEFAULT_SKIN), sp.shell(cfg, "T", "<p>x</p>"))   # 1.135.0 / 1.140.0: the look on top
+            self.assertIn('<html lang="en" data-look="%s" data-skin="%s" data-skin-default="%s">' % (want, sp.DEFAULT_SKIN, sp.DEFAULT_SKIN), sp.shell(cfg, "T", "<p>x</p>"))   # 1.135.0 / 1.140.0: the look on top
         self.assertEqual(sp.Config({}).look, "atlas")                                   # report_web_theme's default
 
-    def test_depth_default_and_browser_choice(self):
-        for given, want in ((None, "3d"), ("flat", "flat"), (" Lifted ", "lifted"), ("3d", "3d"), ("unknown", "3d")):
-            cfg = sp.Config({} if given is None else {"PORTAL_DEPTH": given})
-            html = sp.shell(cfg, "T", "").split(">", 2)[1]
-            self.assertIn('data-depth-default="%s"' % want, html)
-            self.assertNotIn("data-depth=", html)
+    def test_lifted_ignores_old_depth_settings(self):
+        for given in ("flat", "lifted", "3d", "unknown"):
+            cfg = sp.Config({"PORTAL_DEPTH": given})
+            self.assertFalse(hasattr(cfg, "depth"))
+            html = sp.shell(cfg, "T", "")
+            self.assertNotIn("data-depth", html)
+            self.assertNotIn("depth-picker", html)
+        for folder in ("defaults", "tasks"):
+            with open(os.path.join(FILES, "..", folder, "main.yml")) as f:
+                self.assertNotIn("portal_depth", f.read().lower())
+
+    def test_lifted_has_no_level_choice(self):
+        with open(os.path.join(FILES, "static", "depth.js")) as f:
+            js = f.read()
+        self.assertIn("localStorage.removeItem('portal-depth-v2')", js)
+        for old in ("getItem", "setItem", "depth-picker", "dataset.depth", "Flat", "3D"):
+            self.assertNotIn(old, js)
+        with open(os.path.join(FILES, "static", "depth.css")) as f:
+            css = f.read()
+        self.assertIn("--d-shadow:0 2px 3px", css)
+        self.assertIn("animation:depth-alert", css)
+        for old in ("data-depth", "depth-picker", "--d-wall", "perspective"):
+            self.assertNotIn(old, css)
 
     def test_depth_on_portal_pages(self):
         cfg = sp.Config({})
@@ -5498,7 +5515,7 @@ class Motion1783(unittest.TestCase):
         self.assertEqual(self.cfg().motion, "auto")
         for v, want in (("always", "always"), ("OFF", "off"), (" Auto ", "auto"), ("sometimes", "auto"), ("", "auto")):
             self.assertEqual(self.cfg(PORTAL_MOTION=v).motion, want, v)
-        sk = ' data-skin="%s" data-skin-default="%s" data-depth-default="3d"' % (sp.DEFAULT_SKIN, sp.DEFAULT_SKIN)         # 1.135.0 / 1.140.0: portal_look
+        sk = ' data-skin="%s" data-skin-default="%s"' % (sp.DEFAULT_SKIN, sp.DEFAULT_SKIN)         # 1.135.0 / 1.140.0: portal_look
         for mode, html_ in (("auto", '<html lang="en" data-look="atlas"%s>' % sk), ("always", '<html lang="en" data-look="atlas"%s class="motion-always">' % sk),
                             ("off", '<html lang="en" data-look="atlas"%s class="motion-off">' % sk)):
             self.assertIn(html_, sp.shell(self.cfg(PORTAL_MOTION=mode), "T", "<p>x</p>"), mode)

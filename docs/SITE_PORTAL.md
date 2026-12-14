@@ -1399,7 +1399,8 @@ condition needs the full window again).
   - A source that could not even be reached (no connection: nothing was sent) is tried again the next cycle.
   - **Written ahead, one collector, one host.** Before every poll the attempt is written to the journal
     (`wall-backoff.json` in the portal's data volume) - no write, no poll; a poll still marked when the portal starts is a
-    stop. One collector per data volume (it holds `wall-collector.lock`; a second one waits for it) and **one portal host
+    stop. When a deploy needs to restart the portal, it stops the service, records any interrupted poll against the
+    previous token, then writes the new token and starts the service. One collector per data volume (it holds `wall-collector.lock`; a second one waits for it) and **one portal host
     runs the wall**: the deploy refuses to put the wall's logins on more than one host in a run, and says so on every run
     - never turn them on on a second portal host in a separate run (two walls would each log in on their own).
   - **Any doubt about the journal is a stop** (missing, unreadable, not valid or contradicting itself, over 64 KB, a link or

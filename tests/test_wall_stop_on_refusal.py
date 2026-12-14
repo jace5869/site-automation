@@ -590,6 +590,44 @@ class NeonR6(Base):
 class R7(Base):
     """Codex r7 #2, #4, #5, #18; Neon r7 #1-#3 - the bar: no account gets a second failed authentication until a person deploys"""
 
+    def test_deploy_interrupted_poll_resumes_with_this_deploy_token(self):
+        src = self.ontap()
+        self.raw(json.dumps(dict(self.journal(), inflight=[self.h(src)])).encode())
+        token = self.deploy()
+        self.assertTrue(self.journal()["stopped"])
+        self.assertNotEqual(self.journal()["token"], token)
+        col = self.coll(src, self.vc())
+        col.cycle()
+        self.c.step(60)
+        col.cycle()
+        self.assertEqual(self.states(col), {"ok"})
+        self.assertGreater(self.wire.logins("on1"), 0)
+        self.assertEqual(self.wire.logins("vc1"), 1)
+        self.assertEqual(self.journal()["inflight"], [])
+
+    def test_refused_after_interrupted_poll_waits_for_another_deploy(self):
+        src = self.vc(pw="wrong")
+        self.raw(json.dumps(dict(self.journal(), inflight=[self.h(src)])).encode())
+        token = self.deploy()
+        col = self.coll(src)
+        col.cycle()
+        self.assertEqual(self.journal()["token"], token)
+        col = self.restart(col, self.vc())
+        self.assertAllStopped(col, 2)
+        self.assertEqual(self.wire.logins(), 1)
+        self.deploy()
+        col.cycle()
+        self.assertEqual(self.states(col), {"ok"})
+
+    def test_deploy_does_not_clear_a_running_poll(self):
+        src = self.vc()
+        col = self.coll(src)
+        col._change(lambda d: d["inflight"].append(self.h(src)))
+        self.deploy()
+        self.assertFalse(self.journal()["stopped"])
+        self.assertEqual(self.journal()["inflight"], [self.h(src)])
+        col.stop()
+
     def test_r7_4_a_token_from_a_healthy_deploy_never_ends_a_later_stop(self):
         col = self.coll(self.vc())
         col.cycle()                                            # healthy
