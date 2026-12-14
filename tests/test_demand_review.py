@@ -71,6 +71,20 @@ class Review(unittest.TestCase):
                             ("SN_HOST", "SN_USERNAME", "SN_PASSWORD", "REPORT_DB_HOST", "REPORT_DB_USER", "REPORT_DB_PASSWORD")):
             self.assertIn("lookup('ansible.builtin.env', '%s')" % key, args[arg])
 
+    def test_tap_secret_table(self):
+        raw = make_docx(["Pilot prose"], [[["account", "password"], ["service", "swordfish"]], [["Region", "North"]]])
+        withheld = "[table withheld: it mentions a password, token, key or other secret]"
+        text = act.attachment("TAP", raw, tap=True)
+        context = sp.ask_act.demand_context({"tap": ds.extract_docx(raw, full=True)})
+        for text in (text, "\n".join(context[1])):
+            self.assertNotIn("swordfish", text)
+            self.assertNotIn("account", text)
+            self.assertIn(withheld, text)
+            self.assertIn("Pilot prose", text)
+            self.assertIn("North", text)
+        self.assertNotIn("swordfish", act.attachment("plan.docx", raw))
+        self.assertIn("Region | North", act.attachment("plan.docx", raw))
+
     def test_nested_text(self):
         ppt = archive({"ppt/slides/slide1.xml": "<s><p><p><t>once</t></p></p></s>"})
         self.assertEqual(act.attachment("a.pptx", ppt).count("once"), 1)

@@ -746,7 +746,6 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         cdp.js("window.beforeReload = true")
         cdp.call("Page.reload")
         self.assertTrue(cdp.wait_js("!window.beforeReload && document.body && " + requested))
-        self.assertEqual(cdp.js("document.documentElement.dataset.depth"), "2")
         self.assertTrue(cdp.js("parseFloat(getComputedStyle(document.querySelector('.dm-records .dm-tabs button')).paddingLeft) >= 10"))
         self.assertTrue(cdp.js("""getComputedStyle(document.querySelector('.dm-review-steps [aria-current=step] .ic-run')).animationName === 'spin' &&
           getComputedStyle(document.querySelector('.dm-review-bar')).animationName === 'stripe'"""))

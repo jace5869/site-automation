@@ -15,3 +15,5 @@
 # ==================================================================================================
 ---
 ## Workflow 44 supplies target and finding_id. Use the Windows inventory without a Limit prompt.
+# target: ""                       # set by workflow 44: the finding's inventory host
+# finding_id: ""                   # set by workflow 44: eventlog:... selects the Windows branch

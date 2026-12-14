@@ -6,6 +6,7 @@
 - To set up, run **Site portal - deploy** and **AAP - set up portal actions**. The next Podman inventory adds creation times and pod IDs.
 - Ask ACT on a demand includes the full ServiceNow snapshot and text from synced and portal attachments. What is sent shows the status of each file. File citations open the matching artifact.
 - To set up: grant SELECT, INSERT, UPDATE, CREATE and DELETE on `site_reports.demand_attachment_text` to the job login and SELECT to the portal login. Run **Site portal - deploy**. Text appears after the next **ServiceNow - demand sync** (up to 50 files per run by default). The AAP job template is unchanged.
+- ACT never receives a Word table (the TAP or any .docx attachment) that mentions a password, token, key or other secret: that table is withheld, the rest of the document is sent. The new "Triage - Windows target check" job shows under ServiceNow and AAP on the report website.
 
 ## 1.175.0 — 2026-12-14
 

@@ -66,8 +66,8 @@ def document(raw, source, output):
             if block["type"] == "p":
                 output.line(block["text"])
             else:
-                for row in block["rows"]:
-                    output.line(" | ".join(row))
+                for line in ask.tap_table(block["rows"]):   # any Word table that mentions a secret is withheld
+                    output.line(line)
 
 
 def office(raw, ext, output):

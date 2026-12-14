@@ -49,12 +49,12 @@ else fail "Check first" "$(writes) writes; $(grep -E "would be|skipped|fatal" "$
 # ---- the run: everything made
 setup -e '{"portal_setup_schedules": [{"name": "Recheck every 15 minutes", "target": "STIG - recheck one host", "every_minutes": 15}]}'
 rc=$?
-if [ $rc = 0 ] && [ "$(st 'len(s["job_templates"])')" = 20 ] && [ "$(st 'len(s["workflow_job_templates"])')" = 8 ]; then
-    pass "a run: 20 job templates (the gate too) and 8 workflows made (40's check is skipped without a share credential, so is 40; 46 to 48 and their 4 templates are part D's, 49 to 51 and their 10 part E's)"
+if [ $rc = 0 ] && [ "$(st 'len(s["job_templates"])')" = 21 ] && [ "$(st 'len(s["workflow_job_templates"])')" = 8 ]; then
+    pass "a run: 21 job templates (the gate and the Windows target check too) and 8 workflows made (40's check is skipped without a share credential, so is 40; 46 to 48 and their 4 templates are part D's, 49 to 51 and their 10 part E's)"
 else fail "the run" "rc $rc; $(st 'sorted(x["name"] for x in s["job_templates"]+s["workflow_job_templates"])')
 $(grep -E "fatal|FAILED|msg" "$work/out.txt" | head -10)"; fi
-got="$(st '[(n["identifier"], [ [m["identifier"] for m in s["nodes"] if m["id"] in n["always"]] ]) for n in s["nodes"] if n["wf"] == [w for w in s["workflow_job_templates"] if w["name"] == "ACT - triage finding"][0]["id"]]')"
-[ "$got" = "[('linux', [['windows']]), ('windows', [[]])]" ] && pass "workflow 44: linux -> always -> windows" || fail "workflow 44's nodes" "$got"
+got="$(st '[(n["identifier"], [m["identifier"] for m in s["nodes"] if m["id"] in n["success"]], [m["identifier"] for m in s["nodes"] if m["id"] in n["failure"]]) for n in s["nodes"] if n["wf"] == [w for w in s["workflow_job_templates"] if w["name"] == "ACT - triage finding"][0]["id"]]')"
+[ "$got" = "[('route', ['windows'], ['linux']), ('linux', [], []), ('windows', [], [])]" ] && pass "workflow 44: route -> windows on success, linux on failure" || fail "workflow 44's nodes" "$got"
 got="$(st 'sorted(c for j in s["job_templates"] if j["name"] == "Windows ACT - triage finding" for c in j["credentials"])')"
 [ "$got" = "[11, 12, 13]" ] && pass "the Windows triage template: its three credentials" || fail "credentials" "$got"
 got="$(st '[(j["inventory"], j["ask_variables_on_launch"], j["ask_limit_on_launch"], j["execution_environment"], j["extra_vars"]) for j in s["job_templates"] if j["name"] == "Windows ACT - triage finding"][0]')"

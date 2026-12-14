@@ -822,6 +822,8 @@ stigman_ckl_import_collection: VMware
 """),
     "triage_windows_target.yml": ("Triage - Windows target check", "none", "", """\
 ## Workflow 44 supplies target and finding_id. Use the Windows inventory without a Limit prompt.
+# target: ""                       # set by workflow 44: the finding's inventory host
+# finding_id: ""                   # set by workflow 44: eventlog:... selects the Windows branch
 """),
     "workflow_gate.yml": ("Workflow gate - has a plan", "none", "", """\
 ## The step between a check and its approval (1.67.0): it goes on only when the check handed on a plan. Give each

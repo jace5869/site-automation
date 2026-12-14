@@ -3,7 +3,8 @@
 # the Linux branch. Both triage jobs still verify their OS and finding.
 - name: Route a Windows event-log finding
   hosts: >-
-    {{ 'localhost' if not ansible_limit | default('')
+    {{ 'localhost' if ansible_limit | default('', true) | length == 0
+       or 'localhost' in query('ansible.builtin.inventory_hostnames', ansible_limit)
        else query('ansible.builtin.inventory_hostnames', ansible_limit) | first | default('localhost') }}
   gather_facts: false
   connection: local

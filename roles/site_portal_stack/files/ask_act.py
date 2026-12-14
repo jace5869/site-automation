@@ -228,6 +228,29 @@ def _mask_sheet_columns(text):
     return "\n".join(lines)
 
 
+def table_mentions_secret(text):
+    return (_TABLE_SECRET.search(text) or
+            any(_secret_header(re.sub(r"^\s*[A-Z]{1,3}[0-9]+\s+", "", cell))
+                for cell in re.split(r"[,;\t|\r\n\"]", text) if cell.strip()))
+
+
+def tap_table(rows):
+    lines = [" | ".join(row) for row in rows]
+    if table_mentions_secret("\n".join(lines)):
+        return ["[table withheld: it mentions a password, token, key or other secret]"]
+    return lines
+
+
+def tap_lines(sections):
+    for section in sections:
+        yield "TAP " + (section.get("heading") or "Introduction")
+        for block in section.get("blocks") or []:
+            if block.get("type") == "p":
+                yield block.get("text", "")
+            else:
+                yield from tap_table(block.get("rows") or [])
+
+
 def scrub_attachment(name, text):
     # 1.176.0 gate 7 (cut scope): no parsing at all - a table (xlsx, csv, tsv, a table-like txt) that has a secret word
     # ANYWHERE in it is withheld whole. It can only fail safe: a table that merely mentions one is withheld too
@@ -236,9 +259,7 @@ def scrub_attachment(name, text):
     if lower.endswith((".xlsx", ".csv", ".tsv", ".txt")):
         first = next((line for line in text.splitlines() if line.strip()), "")
         tabular = lower.endswith((".xlsx", ".csv", ".tsv")) or any(d in first for d in (",", ";", "\t", "|"))
-        if tabular and (_TABLE_SECRET.search(text) or
-                        any(_secret_header(re.sub(r"^\s*[A-Z]{1,3}[0-9]+\s+", "", cell))   # gate 9: no xlsx cell address
-                            for cell in re.split(r"[,;\t|\r\n\"]", text) if cell.strip())):
+        if tabular and table_mentions_secret(text):
             return WITHHELD
     return scrub(site_redact.redact(text))
 
@@ -542,10 +563,13 @@ def demand_context(detail, tap=""):
         fields["ServiceNow"] = "\n" + "\n".join(lines)
     if detail.get("ea_fields"):
         fields["EA fields"] = detail["ea_fields"]
+    tap = tap or detail.get("tap")
+    if isinstance(tap, dict) and tap.get("sections"):
+        tap = "\n".join(tap_lines(tap["sections"]))
     draft = detail.get("act_review") or {}
     sections = {
         "fields": fields,
-        "tap": tap or detail.get("tap"),
+        "tap": tap,
         "review": {k: draft[k] for k in ("summary", "fields", "gaps", "risks") if draft.get(k)},
         "discussion": ["Author: %s | %s" % (m.get("author", ""), m.get("body", ""))
                        for m in reversed(detail.get("messages", []))],
