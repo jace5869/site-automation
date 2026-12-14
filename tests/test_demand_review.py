@@ -171,6 +171,15 @@ class Review(unittest.TestCase):
             self.assertEqual(sp.ask_act.WITHHELD, text.strip())   # 1.176.0 gate 7: a sheet naming a secret is withheld whole
             self.assertNotIn("swordfish", text)
 
+    def test_xlsx_spelled_secret_headers(self):                     # gate 8
+        for header in ("API Key", "Authorization", "Cookie", "PrivateKey"):
+            sheet = ('<worksheet><row><c r="A1"><t>account</t></c><c r="B1"><t>%s</t></c></row>'
+                     '<row><c r="A2"><t>Alex</t></c><c r="B2"><t>swordfish</t></c></row></worksheet>' % header)
+            raw = archive({"xl/worksheets/sheet1.xml": sheet})
+            for text in (act.extract_text("accounts.xlsx", raw)[1],
+                         sp.ask_act.scrub_attachment("accounts.xlsx", act.attachment("accounts.xlsx", raw))):
+                self.assertNotIn("swordfish", text, header)
+
     def test_pdf_pipe(self):
         tool = self.root / "pdftotext"
         tool.write_text("#!/bin/sh\ntest -p /dev/stdout || exit 1\nexec yes x")
