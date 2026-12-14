@@ -188,7 +188,7 @@ def attachment(name, raw, notes=None, tap=False):
         except TextLimit:
             notes.append("truncated at %d chars" % output.out.tell())
         return output.out.getvalue()
-    if ext in (".txt", ".csv", ".eml", ".md"):
+    if ext in (".txt", ".csv", ".tsv", ".eml", ".md"):
         return raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
     if ext == ".pdf":
         tool = shutil.which("pdftotext")
@@ -207,7 +207,7 @@ def extract_text(name, raw, note="", size=0):
     ext = Path(name).suffix.lower()
     if ext in (".png", ".jpg", ".jpeg", ".svg"):
         return "no_text", "", "picture"
-    if ext not in (".docx", ".pdf", ".xlsx", ".pptx", ".txt", ".csv", ".eml", ".md"):
+    if ext not in (".docx", ".pdf", ".xlsx", ".pptx", ".txt", ".csv", ".tsv", ".eml", ".md"):
         return "unsupported", "", "unsupported file type"
     notes = []
     try:

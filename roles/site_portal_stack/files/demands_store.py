@@ -81,7 +81,7 @@ MAX_DOCX_TABLES = 200
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024         # 10 MB per attachment
 MAX_DEMAND_ATTACHMENTS_BYTES = 50 * 1024 * 1024 # 50 MB total attachments per demand
 ALLOWED_ATTACHMENT_EXTS = (
-    ".docx", ".pdf", ".xlsx", ".pptx", ".txt", ".csv",
+    ".docx", ".pdf", ".xlsx", ".pptx", ".txt", ".csv", ".tsv",
     ".png", ".jpg", ".jpeg", ".svg", ".eml", ".msg",
     ".vsd", ".vsdx", ".drawio", ".json", ".md", ".zip",
 )

@@ -185,20 +185,61 @@ def scrub(text):
     return "".join(parts) + _NUMBER.sub(_hide_number, text[pos:])
 
 
+_SECRET_HEADERS = ("password", "passwd", "pwd", "secret", "token", "apikey", "api_key",
+                   "api-key", "credential", "private key")
+
+
+def _secret_header(key):
+    lower = key.strip().lower()
+    return (any(word in lower for word in _SECRET_HEADERS) or
+            site_redact._NAME_WORD.fullmatch(lower) or _FIELD.fullmatch(lower + ":"))
+
+
+def _mask_sheet_columns(text):
+    # The XLSX reader emits a sheet marker followed by addressed cells, one per line.
+    hidden = set()
+    header = None
+    masking = False
+    lines = []
+    for line in text.split("\n"):
+        if re.fullmatch(r"Sheet \d+", line):
+            hidden.clear()
+            header = None
+            masking = False
+        elif cell := re.match(r"([A-Z]+)(\d+)\b", line):
+            column, row = cell.groups()
+            if header is None:
+                header = row
+            if row == header and _secret_header(line[cell.end():]):
+                hidden.add(column)
+            masking = column in hidden
+            if masking:
+                line = cell[0] + " <hidden>"
+        elif masking:
+            continue  # continuation of a multiline cell
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def scrub_attachment(name, text):
-    # Apply the same key rules to CSV columns before line redaction loses the header.
-    if name.lower().endswith(".csv"):
-        rows = csv.reader(io.StringIO(text, newline=""), strict=True)
+    # Mask columns before line redaction loses the header.
+    if name.lower().endswith(".xlsx"):
+        text = _mask_sheet_columns(text)
+    elif name.lower().endswith((".csv", ".tsv", ".txt")):
+        try:
+            delimiter = csv.Sniffer().sniff(text, delimiters=",;\t|").delimiter
+        except csv.Error:
+            delimiter = ","
+        rows = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
         try:
             header = next((row for row in rows if row), [])
-            hidden = {i for i, key in enumerate(header)
-                      if site_redact._NAME_WORD.fullmatch(key.strip()) or _FIELD.fullmatch(key.strip() + ":")}
-            if hidden:
+            hidden = {i for i, key in enumerate(header) if _secret_header(key)}
+            if hidden and (len(header) > 1 or not name.lower().endswith(".txt")):
                 out = io.StringIO(newline="")
-                writer = csv.writer(out)
+                writer = csv.writer(out, delimiter=delimiter)
                 writer.writerow(header)
                 for row in rows:
-                    writer.writerow(_REMOVED if i in hidden else cell for i, cell in enumerate(row))
+                    writer.writerow("<hidden>" if i in hidden else cell for i, cell in enumerate(row))
                 text = out.getvalue()
         except csv.Error:
             return _REMOVED
@@ -207,7 +248,9 @@ def scrub_attachment(name, text):
 
 def sn_field(field):
     label = field.get("label") or field.get("field") or ""
-    return "%s: %s" % (" ".join(label.splitlines()), " ".join(str(field.get("value", "")).splitlines()))
+    # Preserve the existing block redaction before splitting a multiline private key.
+    lines = _PRIVATE_KEY.sub(_REMOVED, str(field.get("value", ""))).splitlines()
+    return "%s: %s" % (" ".join(label.splitlines()), "\n  ".join(scrub(line) for line in lines))
 
 
 _ALIAS = re.compile(r"\b(?:person|host|ip)-\d{2,}\b")

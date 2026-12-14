@@ -494,6 +494,14 @@ assert.deepEqual(actions, ['[data-act="tab/Artifacts"]', '[data-act="label-filte
         self.assertIn("DOB: [removed]", text)
         self.assertIn("Scope: Pilot", text)
 
+    def test_servicenow_multiline_masking(self):
+        snapshot = dict(description="123-45-6789\n100 users",
+                        extra_fields=[dict(label="Contacts", value="202-555-0101\n202-555-0102")])
+        ctx = engine.demand_context(dict(sn_snapshot=snapshot))
+        text = engine.preview(self.cfg.ask_act, "check", ctx)["text"]
+        self.assertIn("description: [removed]\n  100 users", text)
+        self.assertIn("Contacts: [removed]\n  [removed]", text)
+
     def test_demand_file_budget(self):
         cfg = self.cfg.ask_act
         cfg.pseudonymize = False

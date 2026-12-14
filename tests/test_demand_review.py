@@ -120,7 +120,11 @@ class Review(unittest.TestCase):
 
     def test_attachment_redaction_before_cache_and_send(self):
         files = {"sample.csv": "account,password\nservice,swordfish",
-                 "notes.txt": "DB_PASSWORD=swordfish\npostgresql://user:swordfish@db/test\nDOB: 2001-02-28",
+                 "required.csv": "account,Password (required)\nservice,swordfish",
+                 "semicolon.csv": "account;password\nservice;swordfish",
+                 "tabs.tsv": "account\tAPI_KEY\nservice\tswordfish",
+                 "table.txt": "account|private key\nservice|swordfish",
+                 "notes.txt": "DB_PASSWORD=swordfish\npostgresql://user:swordfish@db/test\nDOB: 2001-02-28\nPilot notes",
                  "keys.csv": 'account,secret,token\nservice,"swordfish,1",swordfish'}
         for name, body in files.items():
             self.assertEqual(self.store.add_attachment(NUM, body.encode(), name, WRITER)[0], 201)
@@ -128,7 +132,11 @@ class Review(unittest.TestCase):
         with closing(sqlite3.connect(self.root / "report.db")) as db, db:
             cached = dict(db.execute("SELECT file_name,text FROM demand_attachment_text WHERE status='read'"))
             self.assertEqual(set(cached), set(files))
-            self.assertIn("service", cached["sample.csv"])
+            self.assertIn("Pilot notes", cached["notes.txt"])
+            for name in files:
+                if name != "notes.txt":
+                    self.assertIn("service", cached[name])
+                    self.assertIn("<hidden>", cached[name])
             self.assertNotIn("swordfish", str(cached))
             self.assertNotIn("2001-02-28", str(cached))
             db.executemany("UPDATE demand_attachment_text SET text=? WHERE file_name=?",
@@ -142,6 +150,18 @@ class Review(unittest.TestCase):
             self.assertIn("service", text)
             self.assertNotIn("swordfish", text)
             self.assertNotIn("2001-02-28", text)
+
+    def test_xlsx_secret_columns(self):
+        sheet = ('<worksheet><row><c r="A1"><t>account</t></c><c r="B1"><t>Password (required)</t></c></row>'
+                 '<row><c r="A2"><t>service</t></c><c r="B2"><t>swordfish</t></c></row></worksheet>')
+        raw = archive({"xl/worksheets/sheet1.xml": sheet})
+        name = "accounts.xlsx"
+        extracted = act.attachment(name, raw)
+        self.assertIn("swordfish", extracted)
+        for text in (act.extract_text(name, raw)[1], sp.ask_act.scrub_attachment(name, extracted)):
+            self.assertIn("service", text)
+            self.assertIn("B2 <hidden>", text)
+            self.assertNotIn("swordfish", text)
 
     def test_pdf_pipe(self):
         tool = self.root / "pdftotext"
