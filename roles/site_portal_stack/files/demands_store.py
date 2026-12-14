@@ -1243,6 +1243,9 @@ def _search_cursor(after, sort, direction):
     raise ValueError("Invalid pagination cursor.")
 
 
+CLOSED_STATES = ("completed", "canceled", "cancelled", "rejected")   # hidden while "Hide closed" is on (the default)
+
+
 def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, direction,
                  cursor, limit, stage_view, sn_states, sn_ea_states, page_number, board, local_stage):
     """Count in one pass over register metadata. Only hydrate the selected page."""
@@ -1279,7 +1282,7 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
             if uploaded:
                 reasons.append("uploaded")
         sn = state.strip().casefold()
-        hidden = open_only and sn in ("completed", "canceled")
+        hidden = open_only and sn in CLOSED_STATES
         if reasons and not hidden:
             mine_count += 1
         if words:
@@ -1384,7 +1387,7 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
 
 
 def review_blocked(state):
-    if (state or "").strip().casefold() in ("completed", "canceled", "cancelled"):
+    if (state or "").strip().casefold() in CLOSED_STATES:
         return "Review disabled because this demand is %s." % state.strip()
     return ""
 

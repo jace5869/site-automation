@@ -249,7 +249,7 @@
 
   var fields = {portfolio: "Portfolio", sn_state: "Stage", requested_by: "Requested by", ea_lead: "EA lead"};
   function isClosedStage(stage) {
-    return ["completed", "canceled"].includes(stage.trim().toLowerCase());
+    return ["completed", "canceled", "cancelled", "rejected"].includes(stage.trim().toLowerCase());
   }
   var presets = ["", "mine", "first_look", "stale"];
   var requestId = 0, typingTimer;
@@ -1012,7 +1012,7 @@
       '" placeholder="' + searchLabel + '" value="' + esc(state.q) + '">' +
       '<button data-act="clear-q" aria-label="Clear search"' + (state.q ? "" : " hidden") + '>×</button><kbd>/</kbd></div>' +
       Object.keys(fields).map(facetHtml).join("") +
-      '<button type="button" role="switch" aria-checked="' + state.open + '" data-act="toggle-open"><i></i>Hide completed/canceled</button>' +
+      '<button type="button" role="switch" aria-checked="' + state.open + '" data-act="toggle-open"><i></i>Hide completed/canceled/rejected</button>' +
       btn("Copy link", "copy-link", "link") + "</section>";
   }
 
@@ -1029,7 +1029,7 @@
         chip(fields[key] + ": " + facetName(key, value), "remove/" + key + "/" + i);
       });
     });
-    if (state.open) chip("Hide completed/canceled", "toggle-open");
+    if (state.open) chip("Hide completed/canceled/rejected", "toggle-open");
     if (state.filter !== "All") chip(state.filter, "filter/0");
     return chips.length ? '<div class="dm-chips">' + chips.join("") + btn("Clear all", "clear-all", "", "dm-textbtn") + "</div>" : "";
   }

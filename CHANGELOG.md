@@ -2,9 +2,10 @@
 
 ## 1.177.0 — unreleased
 
-- ACT reviews run live in Demands with a source checklist and Stop. Automatic reviews follow sync. Completed and Canceled demands are excluded.
+- ACT reviews run live in Demands with a source checklist and Stop. Automatic reviews follow sync. Completed, Canceled and Rejected demands are excluded.
 - Review gaps and risks first, filter findings, ask in Discussion and expand Suggested fields to copy values into the portal. Mention buttons now show this demand’s people. Typed @ search stays site-wide.
 - To set up: run Site portal - deploy; the ServiceNow - demand sync template keeps its schedule; the demands_act_only survey is no longer used (may be removed).
+- Demands: Rejected demands are hidden by default too, with Completed and Canceled (the switch is now **Hide completed/canceled/rejected**; the Rejected board lane folds).
 
 ## 1.176.0 — 2026-12-14
 

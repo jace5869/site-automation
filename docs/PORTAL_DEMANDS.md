@@ -23,7 +23,7 @@ Portal administrators (`portal_admins` / `portal_admin_groups`) always have acce
 
 Press **/** in the register or board to search every demand you can view. Search ignores case and looks for all the words across the number, title, portfolio and ServiceNow **Requested by** name. Try `342` for a partial number or `1342` for **Open DMNDN0001342**. The direct link appears even when filters hide the exact match.
 
-Choose any combination of **Portfolio**, **Stage** (ServiceNow state), **Requested by** and **EA lead**. A demand must match one selected value in each field you use. Each menu counts matches with the other filters applied. Use **Only** to replace a selection, **×** to remove a chip or **Clear all** to start over. Completed and Canceled are hidden by default. Choose **Show** on a folded board lane or turn off **Hide completed/canceled** to include them.
+Choose any combination of **Portfolio**, **Stage** (ServiceNow state), **Requested by** and **EA lead**. A demand must match one selected value in each field you use. Each menu counts matches with the other filters applied. Use **Only** to replace a selection, **×** to remove a chip or **Clear all** to start over. Completed, Canceled and Rejected are hidden by default. Choose **Show** on a folded board lane or turn off **Hide completed/canceled/rejected** to include them.
 
 The quick views show how many results each would give with your current search and field selections.
 
@@ -90,7 +90,7 @@ Review the changes inline or side by side. Removed words appear struck through a
 
 ## ACT review
 
-Open **ACT review** on a demand and choose **Run ACT review**. The portal streams progress as it checks the latest TAP including tables, cached files, demand fields, all synced ServiceNow fields and Discussion. Open the tab during a run to follow it. A demand can have one running review. Completed and Canceled demands show why Run is disabled.
+Open **ACT review** on a demand and choose **Run ACT review**. The portal streams progress as it checks the latest TAP including tables, cached files, demand fields, all synced ServiceNow fields and Discussion. Open the tab during a run to follow it. A demand can have one running review. Completed, Canceled and Rejected demands show why Run is disabled.
 
 Check **Gaps** and **Risks** against their source quotes. Filter by **All**, **Gaps**, **Risks** or **High** severity. **Ask in Discussion** inserts a draft question with the evidence for you to edit and post. Expand **Suggested fields** to check current values and evidence. **Accept** and **Accept selected** copy suggestions into portal fields only, with your name and date. **Dismiss** leaves values alone. Readers can inspect results and copy the summary. Only Demands writers can start or stop reviews, decide fields and post questions.
 

@@ -356,6 +356,14 @@ class TestDemandsStoreSQLite(unittest.TestCase):
             self.assertEqual([r["number"] for r in doc["demands"]], ["DMNDN000000%d" % i])
             self.assertIn(dict(value=value, count=1), doc["facets"]["ea_lead"])
 
+    def test_hide_closed_includes_rejected(self):
+        nums = ["DMNDN0002001", "DMNDN0002002", "DMNDN0002003"]
+        for n in nums:
+            self.assertEqual(self.store.create_demand(dict(number=n, title="Local"), "Importer")[0], 201)
+        self.store.apply_sn_snapshots([dict(number=n, state=st) for n, st in zip(nums, ["Approved", "Rejected", "rejected "])])
+        self.assertEqual([r["number"] for r in self.store.list_demands(open=True)["demands"]], nums[:1])
+        self.assertEqual([r["number"] for r in self.store.list_demands()["demands"]], nums)
+
     def test_search_contract(self):
         # Also exercised unchanged against MySQL by run_demands_search_mysql_test.sh.
         me = "DOE.JANE.Q.1234567890"
