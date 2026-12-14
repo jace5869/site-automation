@@ -85,6 +85,26 @@ class Review(unittest.TestCase):
         self.assertNotIn("swordfish", act.attachment("plan.docx", raw))
         self.assertIn("Region | North", act.attachment("plan.docx", raw))
 
+    def test_secret_table_gate12(self):
+        ask = sp.ask_act
+        for header in ("Key", "Encryption Key", "SSH-key", "EncryptionKey"):
+            raw = make_docx(["Prose"], [[["Account", header], ["svc", "swordfish"]]])
+            self.assertNotIn("swordfish", act.attachment("TAP", raw, tap=True), header)
+            self.assertNotIn("swordfish", act.attachment("plan.docx", raw), header)
+        for header in ("Key milestones", "Monkey"):
+            self.assertIn("swordfish", act.attachment("plan.docx", make_docx([], [[["Account", header], ["svc", "swordfish"]]])))
+        cached = "Intro\naccount | password\nservice | swordfish\nRegion | North"
+        for name in ("plan.docx", "TAP"):
+            self.assertNotIn("swordfish", ask.scrub_attachment(name, cached))
+        self.assertIn("Region | North", ask.scrub_attachment("plan.docx", "Intro\n\nRegion | North"))
+        long_rows = [["Account", "Note"]] + [["svc%d" % i, "ok"] for i in range(198)] + [["password", "swordfish"]]
+        text = "\n".join(ask.tap_lines([{"heading": "", "blocks": [{"type": "table", "rows": long_rows}]}]))
+        self.assertNotIn("swordfish", text)
+        self.assertNotIn("svc1 ", text)
+        self.assertEqual(ask.tap_table([[None], [1, "x"]]), ["", "1 | x"])
+        self.assertEqual(ask.tap_table(1), [])
+        self.assertEqual(list(ask.tap_lines([None, {"blocks": [None, {"type": "p"}]}])), ["TAP Introduction", "TAP Introduction", ""])
+
     def test_nested_text(self):
         ppt = archive({"ppt/slides/slide1.xml": "<s><p><p><t>once</t></p></p></s>"})
         self.assertEqual(act.attachment("a.pptx", ppt).count("once"), 1)

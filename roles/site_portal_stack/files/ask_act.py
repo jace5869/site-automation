@@ -228,27 +228,52 @@ def _mask_sheet_columns(text):
     return "\n".join(lines)
 
 
+# gate 12: a cell that is "Key", "Encryption Key", "SSH-key", "SSH_KEY" or "EncryptionKey" (never "monkey" or "Key milestones")
+_KEY_CELL = re.compile(r"(?:[A-Za-z0-9]+[\W_]+)?(?:[Kk]eys?|KEYS?)|[A-Za-z0-9]*[a-z0-9]Keys?")
+TABLE_WITHHELD = "[table withheld: it mentions a password, token, key or other secret]"
+_TAP_ROWS_KEPT = 200   # demands_store keeps the first 200 rows of a TAP table: a longer one cannot be checked whole
+
+
 def table_mentions_secret(text):
-    return (_TABLE_SECRET.search(text) or
-            any(_secret_header(re.sub(r"^\s*[A-Z]{1,3}[0-9]+\s+", "", cell))
-                for cell in re.split(r"[,;\t|\r\n\"]", text) if cell.strip()))
+    cells = [re.sub(r"^\s*[A-Z]{1,3}[0-9]+\s+", "", cell).strip() for cell in re.split(r"[,;\t|\r\n\"]", text)]
+    return bool(_TABLE_SECRET.search(text) or any(cell and (_secret_header(cell) or _KEY_CELL.fullmatch(cell)) for cell in cells))
 
 
 def tap_table(rows):
-    lines = [" | ".join(row) for row in rows]
+    rows = rows if isinstance(rows, list) else []
+    lines = [" | ".join("" if c is None else str(c) for c in (row if isinstance(row, list) else [row])) for row in rows]
     if table_mentions_secret("\n".join(lines)):
-        return ["[table withheld: it mentions a password, token, key or other secret]"]
+        return [TABLE_WITHHELD]
     return lines
 
 
 def tap_lines(sections):
-    for section in sections:
-        yield "TAP " + (section.get("heading") or "Introduction")
+    for section in sections if isinstance(sections, list) else []:
+        section = section if isinstance(section, dict) else {}
+        yield "TAP " + str(section.get("heading") or "Introduction")
         for block in section.get("blocks") or []:
+            block = block if isinstance(block, dict) else {}
             if block.get("type") == "p":
-                yield block.get("text", "")
+                yield str(block.get("text") or "")
+            elif isinstance(block.get("rows"), list) and len(block["rows"]) >= _TAP_ROWS_KEPT:
+                yield "[table withheld: too long to check for secrets here - ACT review reads it whole]"
             else:
                 yield from tap_table(block.get("rows") or [])
+
+
+def _word_tables(text):
+    # gate 12: text cached before 1.176.0 still has every Word table as "a | b" lines - check each table again
+    out, table = [], []
+    for line in text.split("\n") + [None]:
+        if line is not None and " | " in line:
+            table.append(line)
+            continue
+        if table:
+            out.extend([TABLE_WITHHELD] if table_mentions_secret("\n".join(table)) else table)
+            table = []
+        if line is not None:
+            out.append(line)
+    return "\n".join(out)
 
 
 def scrub_attachment(name, text):
@@ -256,6 +281,8 @@ def scrub_attachment(name, text):
     # ANYWHERE in it is withheld whole. It can only fail safe: a table that merely mentions one is withheld too
     # (shown as withheld in What is sent, never silent).
     lower = name.lower()
+    if lower.endswith(".docx") or lower == "tap":
+        text = _word_tables(text)
     if lower.endswith((".xlsx", ".csv", ".tsv", ".txt")):
         first = next((line for line in text.splitlines() if line.strip()), "")
         tabular = lower.endswith((".xlsx", ".csv", ".tsv")) or any(d in first for d in (",", ";", "\t", "|"))
