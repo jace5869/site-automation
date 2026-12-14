@@ -2,7 +2,6 @@
 
 import ast
 import importlib.util
-import csv
 import io
 import ipaddress
 import json
@@ -78,7 +77,7 @@ class AskError(Exception):
 # at the context limit. Normalize common presentation forms and report word breaks.
 _BIRTH = r"d\.?o\.?b|born|date[ _-]*of[ _-]*birth|birth[ _-]*date"
 _REMOVED = "[removed]"
-WITHHELD = "[file withheld: its header names a secret column, or it could not be read safely]"
+WITHHELD = "[file withheld: this table mentions a password, token, key or other secret]"
 _KEYS = """
 password passwd pwd secret token accesstoken refreshtoken apikey xapikey clientsecret
 authorization proxyauthorization cookie setcookie privatekey dob dateofbirth birthdate
@@ -223,28 +222,15 @@ def _mask_sheet_columns(text):
 
 
 def scrub_attachment(name, text):
-    # Mask columns before line redaction loses the header.
-    if name.lower().endswith(".xlsx"):
-        text = _mask_sheet_columns(text)
-    elif name.lower().endswith((".csv", ".tsv", ".txt")):
-        # gate 4: no delimiter guessing - a table whose first line names a secret column is withheld whole
-        # gate 6: the complete first record (csv handles quoted multi-line cells and any width), under every
-        # delimiter; withheld when any header cell names a secret or the first record cannot be read safely
+    # 1.176.0 gate 7 (cut scope): no parsing at all - a table (xlsx, csv, tsv, a table-like txt) that has a secret word
+    # ANYWHERE in it is withheld whole. It can only fail safe: a table that merely mentions one is withheld too
+    # (shown as withheld in What is sent, never silent).
+    lower = name.lower()
+    if lower.endswith((".xlsx", ".csv", ".tsv", ".txt")):
         first = next((line for line in text.splitlines() if line.strip()), "")
-        tabular = name.lower().endswith((".csv", ".tsv")) or any(d in first for d in (",", ";", "\t", "|"))
-        if tabular:
-            parsed = 0
-            for delimiter in (",", ";", "\t", "|"):
-                try:
-                    header = next((row for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter,
-                                                             strict=True) if any(c.strip() for c in row)), [])
-                except csv.Error:
-                    continue                                    # not this delimiter
-                parsed += 1
-                if any(_secret_header(cell) for cell in header):
-                    return WITHHELD
-            if not parsed:
-                return WITHHELD                                 # no delimiter reads its header: not sent
+        tabular = lower.endswith((".xlsx", ".csv", ".tsv")) or any(d in first for d in (",", ";", "\t", "|"))
+        if tabular and any(_secret_header(cell) for cell in re.split(r"[,;\t|\r\n\"]", text) if cell.strip()):
+            return WITHHELD
     return scrub(site_redact.redact(text))
 
 

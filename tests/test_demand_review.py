@@ -132,7 +132,9 @@ class Review(unittest.TestCase):
                  "plain.csv": '"account","notes"\n"service","pilot"',
                  "multi.csv": '"account\nname",password\nservice,swordfish',   # gate 5
                  "wide.csv": ",".join("col%d" % i for i in range(310)) + ",password\n" + "x," * 310 + "swordfish",   # gate 6
-                 "words.csv": "project,notes\nSITEA,Tokenization pilot study\nSITEB,pilot"}
+                 "words.csv": "project,notes\nSITEA,Tokenization pilot study\nSITEB,pilot",
+                 "sep.csv": "sep=;\naccount;password\nAlex;swordfish",                          # gate 7
+                 "quote.csv": '"account" ,"password"\nAlex,swordfish'}
         for name, body in files.items():
             self.assertEqual(self.store.add_attachment(NUM, body.encode(), name, WRITER)[0], 201)
         self.assertEqual(self.store.cache_attachment_text(act.extract_text), len(files))
@@ -141,10 +143,9 @@ class Review(unittest.TestCase):
             self.assertEqual(set(cached), set(files))
             self.assertIn("Pilot notes", cached["notes.txt"])
             for name in files:                                  # gate 4: a table naming a secret column is withheld whole
-                if name not in ("notes.txt", "plain.csv", "words.csv"):
+                if name not in ("notes.txt", "plain.csv"):   # gate 7: words.csv mentions "token" - withheld, safe side
                     self.assertEqual(sp.ask_act.WITHHELD, cached[name].strip(), name)
             self.assertIn('"service","pilot"', cached["plain.csv"])
-            self.assertIn("SITEB,pilot", cached["words.csv"])          # not withheld whole (the line scrub may still drop one line)
             self.assertNotIn("swordfish", str(cached))
             self.assertNotIn("2001-02-28", str(cached))
             db.executemany("UPDATE demand_attachment_text SET text=? WHERE file_name=?",
@@ -167,8 +168,7 @@ class Review(unittest.TestCase):
         extracted = act.attachment(name, raw)
         self.assertIn("swordfish", extracted)
         for text in (act.extract_text(name, raw)[1], sp.ask_act.scrub_attachment(name, extracted)):
-            self.assertIn("service", text)
-            self.assertIn("B2 <hidden>", text)
+            self.assertEqual(sp.ask_act.WITHHELD, text.strip())   # 1.176.0 gate 7: a sheet naming a secret is withheld whole
             self.assertNotIn("swordfish", text)
 
     def test_pdf_pipe(self):
