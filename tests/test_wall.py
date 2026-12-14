@@ -701,6 +701,23 @@ class Feedback(unittest.TestCase):
 
 
 class Role(unittest.TestCase):
+    def test_wall_vcenters_fallback(self):
+        import yaml
+        from jinja2.nativetypes import NativeEnvironment
+        with open(os.path.join(ROLE, "defaults/main.yml")) as fh:
+            defaults = yaml.safe_load(fh)
+        with open(os.path.join(ROLE, "tasks/main.yml")) as fh:
+            task = next(t for t in yaml.safe_load(fh) if t.get("name") == "Settings | the wall's vCenter list")
+        shared = ["vc01", "vc02:443"]
+        for source in (defaults, task["ansible.builtin.set_fact"]):
+            template = NativeEnvironment().from_string(source["_portal_wall_vc_list"])
+            for wall, vmware, expected in (("", shared, shared), ([], shared, shared),
+                                           ("", "vc01, vc02:443", shared), (["vc03"], shared, ["vc03"]),
+                                           ("vc03, vc04", shared, ["vc03", "vc04"])):
+                with self.subTest(defaults=source is defaults, wall=wall, vmware=vmware):
+                    self.assertEqual(template.render(portal_wall_vcenters=wall, vmware_vcenters=vmware), expected)
+            self.assertEqual(template.render(portal_wall_vcenters=""), [])
+
     def test_settings_and_secrets(self):
         d = open(os.path.join(ROLE, "defaults", "main.yml")).read()
         for k in ("portal_wall:", "portal_wall_title:", "portal_wall_datastore_warn: 85", "portal_wall_datastore_crit: 95", "portal_wall_aggr_crit: 97",

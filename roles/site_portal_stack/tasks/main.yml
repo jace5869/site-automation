@@ -417,12 +417,12 @@
 # 1.130.0: the ops-center wall - its live collector reads with the site's existing vCenter / ONTAP accounts (auto: when this
 # deploy has their credentials); the thresholds are checked here, the service checks them again
 # 1.162.3: portal_wall_vcenters (vmware_vcenters) as a list, or one text with commas, spaces or new lines between names - as
-# the VMware jobs take it; before, a text was read letter by letter
+# the VMware jobs take it. An empty portal override ("" or []) uses vmware_vcenters.
 - name: Settings | the wall's vCenter list
   ansible.builtin.set_fact:
     _portal_wall_vc_list: >-
-      {{ (portal_wall_vcenters | default([], true) | replace(',', ' ')).split() if portal_wall_vcenters | default([], true) is string
-         else (portal_wall_vcenters | default([], true) | list) }}
+      {%- set hosts = portal_wall_vcenters | default(vmware_vcenters | default([], true), true) -%}
+      {{ (hosts | replace(',', ' ')).split() if hosts is string else (hosts | list) }}
 
 - name: Settings | the ops-center wall (portal_wall_*)
   ansible.builtin.set_fact:

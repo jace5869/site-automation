@@ -4,6 +4,7 @@
 
 - Portal pages always use Lifted in light and dark mode. Removed the Depth switch and cleared the saved browser choice.
 - A deploy that interrupts a live poll resumes vCenter and ONTAP reads on the same deploy. A refused login still stops all wall logins until the next deploy.
+- The portal wall now reads extra vCenters from `vmware_vcenters` when `portal_wall_vcenters` is `""` or `[]` in group_vars.
 - To set up: run **Site portal - deploy**. You can remove `portal_depth` from `group_vars` (ignored if left).
 
 
