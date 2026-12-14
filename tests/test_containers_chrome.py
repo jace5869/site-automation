@@ -53,6 +53,22 @@ class Browser(unittest.TestCase):
                               "From the container inventory, every 5 min"]) assert.ok(charts.includes(word),word);
           setOpen(h.name,false);
           assert.ok(!hostSection(h,false).includes("data-open="));
+          doc = {hosts:[h], read_at:"today"};
+          let view;
+          window.askActContainer = (k,t,v) => { view = v; };
+          selected = h.name;
+          focusKey = key(selected,h.containers[1]);
+          root.querySelectorAll = () => [{dataset:{section:selected}}, {dataset:{open:focusKey}}];
+          attachAsk();
+          assert.deepEqual(view.scope().selection,[1,3]);
+          dlg.open = true;
+          pane = "Logs";
+          jobs.set(focusKey+"/logs", {id:123, output:"private text"});
+          attachAsk();
+          assert.deepEqual(view.scope(), {description:"this container and Logs",read_at:"today",pane:"logs",job_id:123});
+          pane = "Inspect";
+          assert.equal(view.scope().job_id,undefined);
+          assert.equal(view.scope().pane,"inspect");
         """
         setup = """
           const assert = require("node:assert/strict");
@@ -117,9 +133,10 @@ class Browser(unittest.TestCase):
                 host["health"] = "healthy"
             hosts.append(host)
         doc = dict(read_at=hosts[-1]["read_at"], job=42, settings=dict(interval=5, images=50, volumes=25),
-                   allowed=["podman_action", "act_triage"], hosts=hosts)
+                   allowed=["podman_action"], hosts=hosts)
         body, head = containers_page.page("/portal/", {})
         cfg = sp.Config({"PORTAL_PATH": "/portal/"})
+        head += sp.ask_assets(cfg, {}, "fixture-token")
         html = sp.shell(cfg, "Containers", body, "Reader", token="fixture-token", page="containers", head=head).encode()
 
         class Handler(BaseHTTPRequestHandler):
@@ -131,6 +148,8 @@ class Browser(unittest.TestCase):
                 data, kind = b"", "application/json"
                 if path == "/portal/containers":
                     data, kind = html, "text/html"
+                elif path == "/portal/api/ask-act/history":
+                    data = b'{"history":[]}'
                 elif path == "/portal/api/containers":
                     query = parse_qs(urlsplit(self.path).query)
                     if "range" in query:
@@ -146,7 +165,7 @@ class Browser(unittest.TestCase):
                     else:
                         data = json.dumps(doc).encode()
                 elif path.startswith("/portal/static/") and path.rsplit("/", 1)[-1] in (
-                        "portal.js", "portal.css", "teams-share.css", "portal-looks.css", "containers.css", "containers.js", "ops-kit.js"):
+                        "portal.js", "portal.css", "teams-share.css", "portal-looks.css", "containers.css", "containers.js", "ops-kit.js", "ask-act.js", "ask-act.css"):
                     data = (FILES / "static" / Path(path).name).read_bytes()
                     kind = "text/css" if path.endswith(".css") else "application/javascript"
                 else:
@@ -205,6 +224,8 @@ class Browser(unittest.TestCase):
         open_share(self, cdp, "#pc-host-detail .share-teams", hosts[0]["name"])
         cdp.js("document.querySelector('[data-open]').click()")
         self.assertTrue(cdp.wait_js("location.hash.startsWith('#container=') && document.querySelector('dialog').open"))
+        cdp.js("document.dispatchEvent(new KeyboardEvent('keydown',{altKey:true,code:'KeyA'}))")
+        self.assertTrue(cdp.js("!!document.querySelector('dialog .ask-panel:not([hidden])')"))
         cdp.call("Page.reload", ignoreCache=True)
         self.assertTrue(cdp.wait_js("document.querySelector('dialog[open]')?.innerText.includes('very-long-container-name-for-the-site-portal-application')"))
         self.assertTrue(cdp.wait_js("document.querySelectorAll('dialog .pc-chart svg').length === 2"))
@@ -246,6 +267,17 @@ class Browser(unittest.TestCase):
                   document.querySelector(".pc-filters").dispatchEvent(new Event("input"))""")
         self.assertTrue(cdp.wait_js("document.querySelector('dialog').innerText.includes('poll finished')"))
         self.assertTrue(cdp.js("document.activeElement === edited && edited.value === '243'"))
+        cdp.js("""window.fetch = async (url, opts) => {
+                    if (!opts?.body) return window.fixtureFetch(url, opts);
+                    window.askRequest = {url,...JSON.parse(opts.body)};
+                    return {json:async () => ({text:"preview"})};
+                  };
+                  document.querySelector('dialog .ask-trigger').click();
+                  document.querySelector('dialog .ask-context details').open = true""")
+        self.assertTrue(cdp.wait_js("window.askRequest?.job_id === 123"))
+        self.assertEqual(cdp.js("askRequest.url"), "/portal/api/ask-act/preview")
+        self.assertEqual(cdp.js("askRequest.pane"), "logs")
+        self.assertNotIn("poll finished", cdp.js("JSON.stringify(askRequest)"))
         cdp.call("Page.reload", ignoreCache=True)
         self.assertTrue(cdp.wait_js("document.querySelector('dialog[open]')?.innerText.includes('Logs: run Logs to read them')"))
         check = "Array.from(document.querySelectorAll('html,#containers,#containers *')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"

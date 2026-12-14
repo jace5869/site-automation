@@ -1,10 +1,16 @@
 # Ask ACT
 
-Open a report run or a Demands sheet and choose **Ask ACT** or press **Alt+A**. Choose a prompt or type a question. Enter sends it and Shift+Enter adds a line. The portal runs ACT directly without launching an AAP job. Stop ends the current request.
+Open Containers, a report run or a Demands sheet and choose **Ask ACT** or press **Alt+A**. Choose a prompt or type a question. Enter sends it and Shift+Enter adds a line. The portal runs ACT directly without launching an AAP job. Stop ends the current request.
 
 Open **What is sent** to check the question and evidence. The portal reads the published HTML, applying your selected row numbers and filters. A notice identifies shortened evidence. Each question uses the current page independently. ACT reports progress while it works. The panel reveals the completed answer in chunks.
 
 ACT can be wrong. Check a citation such as [R12] or [S:tap] to jump to the source. Readers can ask about pages they can open. A demand writer can quote an answer into Discussion, edit it and post it. Report writers can save a masked note to the run for other readers. The portal checks Edit on owning pages that support it. For reports with no such grant it checks portal runner or administrator rights.
+
+## Container evidence
+
+With no container open, ACT reads the visible host summaries and container rows from the inventory database. Expand a host or choose Show all to include more rows. Open a container for [S:container] with its host, owner, ID, image, state, health, restarts, ports, times, stack, pod and available warnings.
+
+For [S:logs] or [S:inspect], keep that pane open. The portal retrieves the displayed job’s artifact only after checking job visibility, template, action, host, owner and container ID. If the panel says “logs not loaded - open Logs first”, load the output and wait for the job to finish. **What is sent** shows the cleaned evidence and a notice when older log lines are dropped to fit the budget. The same masking, Stop and history controls apply. Disabling ACT or denying Containers access also blocks questions and history.
 
 ## Demand evidence
 

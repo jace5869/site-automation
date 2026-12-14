@@ -820,6 +820,9 @@ stigman_ckl_import_collection: VMware
 ## (usually in all.yml)
 # check_stig_stigman_api: https://STIGMAN-SERVER/api
 """),
+    "triage_windows_target.yml": ("Triage - Windows target check", "none", "", """\
+## Workflow 44 supplies target and finding_id. Use the Windows inventory without a Limit prompt.
+"""),
     "workflow_gate.yml": ("Workflow gate - has a plan", "none", "", """\
 ## The step between a check and its approval (1.67.0): it goes on only when the check handed on a plan. Give each
 ## workflow's gate step its own Variables line (the check's artifact) - docs/WORKFLOWS_AND_SCHEDULES.md, "The gate"

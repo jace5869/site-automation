@@ -77,7 +77,7 @@ actions:
     summary: ACT reads one finding and drafts what to do next. It runs nothing on the host.
     area: ACT
     aap: {type: workflow, name: "ACT - triage finding"}             # workflow 44
-    kinds: [fapolicyd, fapolicyd_deny, eventlog, container]
+    kinds: [fapolicyd, fapolicyd_deny, eventlog]
     button: Ask ACT
     fixes: false
     vars:

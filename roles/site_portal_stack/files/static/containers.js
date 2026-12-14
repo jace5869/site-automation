@@ -384,14 +384,45 @@
       location.pathname));
     if (dlg.open) fly();
   }
-  const actionKey = a => a === "Ask ACT" ? "act_triage" : "podman_action";
-  const templates = {act_triage:"ACT - triage finding",podman_action:"Podman - container action"};
+  // Send only row identities and a pane job reference. The portal resolves both.
+  function attachAsk() {
+    if (!window.askActContainer) return;
+    const c = dlg.open && current()[1];
+    const visible = () => [...root.querySelectorAll("[data-section], [data-open]")];
+    function selection() {
+      const positions = new Map();
+      for (const host of doc.hosts) {
+        positions.set(host.name, positions.size + 1);
+        for (const item of host.containers) positions.set(key(host.name, item), positions.size + 1);
+      }
+      return visible().map(node => positions.get(node.dataset.open || node.dataset.section));
+    }
+    const row = ref => visible()[Number(ref.slice(1)) - 1];
+    window.askActContainer(dlg.open ? (c ? focusKey : null) : "fleet", c?.name || "Containers", {
+      tools: dlg.open ? dlg.querySelector("header") : root.querySelector(".pc-tools"),
+      dialog: dlg.open ? dlg : null, row,
+      scope() {
+        if (!c) return {description:"visible hosts and containers", read_at:doc.read_at, selection:selection()};
+        const action = pane.toLowerCase(), job = jobs.get(focusKey + "/" + action);
+        return {description:"this container" + (job?.output ? " and " + pane : ""),
+          read_at:doc.read_at, pane:action, job_id:job?.output ? job.id : undefined};
+      },
+      source(ref) {
+        if (!c) return row(ref);
+        // Citation navigation must never auto-launch Logs.
+        pane = ({"S:logs":"Logs","S:inspect":"Inspect"})[ref] || "Overview";
+        fly();
+        return pane === "Overview" ? el("title") : el("status");
+      }
+    });
+  }
+  attachAsk();
   function available(action, state) {
     if (action === "start") return ["exited","stopped","created"].includes(state);
     return true;
   }
   const actionButton = (a, label) => button(label || a[0].toUpperCase() + a.slice(1), "action", a,
-    !doc.allowed.includes(actionKey(a)) || !available(a, current()[1]?.state));
+    !doc.allowed.includes("podman_action") || !available(a, current()[1]?.state));
   const lines = items => items.length ? items.map(s => '<div>' + escape(s) + '</div>').join("") : "none";
   function field(name, value) {
     if (value == null || value === "not read") return "not read";
@@ -416,7 +447,7 @@
       try {
         const c = typeof j.output === "string" ? JSON.parse(j.output) : j.output;
         output = details({...inspectFields(c),"State":c.state,"Health":c.health,"Health exit code":c.health_exit_code,
-          "Restarts":c.restarts,"Started":c.started});
+          "Restarts":c.restarts,"Created":c.created,"Started":c.started,"Pod":c.pod});
       } catch { /* Older jobs can return plain text. */ }
     }
     return '<section role="status">' + badge(j.status) + (j.id ? ' <a href="' + base + 'jobs/' + Number(j.id) + '">Job ' + Number(j.id) + ' ›</a>' : "") +
@@ -445,6 +476,7 @@
     return lines;
   }
   function fly() {
+    attachAsk();
     const [h,c] = current();
     el("title").textContent = c?.name || "Container unavailable";
     if (!c) {
@@ -456,8 +488,8 @@
       return;
     }
     const tabs = ["Overview","Logs","Inspect","Events"];
-    const actions = '<nav>' + ["start","logs","inspect","Ask ACT"]
-      .filter(a => a !== pane.toLowerCase() && (a !== "Ask ACT" || doc.act_enabled !== false)).map(a => actionButton(a)).join("") + '</nav>';
+    const actions = '<nav>' + ["start","logs","inspect"]
+      .filter(a => a !== pane.toLowerCase()).map(a => actionButton(a)).join("") + '</nav>';
     const jobStatus = status(focusKey, ["Logs","Inspect"].includes(pane) ? pane.toLowerCase() : null);
     if (pane === "Logs" && el("lines") && document.activeElement === el("lines")) {
       el("actions").innerHTML = actions;
@@ -468,6 +500,8 @@
     let content = "";
     if (pane === "Overview") {
       content = details({"State":c.state,"Health":c.health,"Health exit code":c.health_exit_code,
+        "Warnings":[h.partial_reason,c.reason,c.reasons,c.warnings].flat().filter(Boolean).join(" · ") || "none",
+        "Created":c.created,"Started":c.started,"Stack":c.stack || component(c),"Pod":c.pod,
         "Uptime":c.state === "running" ? age(c.started,true) : "—","Restarts":c.restarts,"CPU":c.cpu,"Memory":c.memory}) +
         performance(h,c) + '<h3>Container actions</h3>' + actions +
         '<p>Logs: run Logs to read them</p>' + details({...inspectFields(c),"fapolicyd / SELinux denials":"not read"});
@@ -508,18 +542,16 @@
     opener = [...root.querySelectorAll("[data-open]")].find(b => b.dataset.open === focusKey) || opener;
     opener?.focus();
     focusKey = "";
+    attachAsk();
   });
   async function launch(action) {
-    const [h,c] = current(), id = actionKey(action);
+    const [h,c] = current(), id = "podman_action";
     const user = c.owner, k = focusKey;
     if (!doc.allowed.includes(id) || !available(action,c?.state)) return;
-    const vars = id === "act_triage" ? {target:h.name, report_job:String(doc.job), finding_id:"container:" + user + ":" + c.id} :
-      {target:h.name, podman_user:user, podman_container:c.id, podman_action:action};
-    if (id === "podman_action") {
-      vars.podman_lines = el("lines")?.value || "100";
-      if (!/^(?:[1-9][0-9]{0,2}|1000)$/.test(vars.podman_lines)) { el("lines")?.reportValidity(); return; }
-    }
-    const question = "Runs AAP job '" + (doc.templates?.[id] || templates[id]) + "' on " + h.name + " as " + user +
+    const vars = {target:h.name, podman_user:user, podman_container:c.id, podman_action:action,
+      podman_lines:el("lines")?.value || "100"};
+    if (!/^(?:[1-9][0-9]{0,2}|1000)$/.test(vars.podman_lines)) { el("lines")?.reportValidity(); return; }
+    const question = "Runs AAP job '" + (doc.templates?.[id] || "Podman - container action") + "' on " + h.name + " as " + user +
       "\n" + action + " · " + c.name;
     if (!window.confirm(question)) return;
     const request = async confirmation => {

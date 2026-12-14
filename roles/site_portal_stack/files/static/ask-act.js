@@ -6,6 +6,7 @@
   const report = !!config.key;
   const $ = sel => document.querySelector(sel);
   const all = sel => Array.from(document.querySelectorAll(sel));
+  const containers = !report && $("#containers");
   const paths = {
     ai: "M10 3Q10 11 2 12Q10 13 10 21Q11 13 19 12Q11 11 10 3Z M19 2v6 M16 5h6 M19 17v4 M17 19h4",
     clock: "M3 12a9 9 0 1 0 3-6L3 9m0-5v5h5m4-2v5l4 2", close: "M5 5l14 14M19 5 5 19",
@@ -77,6 +78,11 @@
         return {short: label, label, title: file?.name || label};
       }
       if (sent && !sent.has(ref)) return;
+      if (/^R[1-9]\d*$/.test(ref) && !report && current?.container) {
+        const node = current.container.row(ref);
+        if (node) return {short: ref, label: "Row " + ref.slice(1), title: node.textContent.trim().slice(0, 100)};
+        return;
+      }
       if (report) {
         if (!/^R[1-9]\d*$/.test(ref)) return;
         const n = Number(ref.slice(1)), cell = rows[n - 1]?.()?.cells[0];
@@ -120,7 +126,9 @@
   }
   function showSource(ref) {
     let source;
-    if (report) {
+    if (current?.container) {
+      source = current.container.source(ref);
+    } else if (report) {
       source = rows[Number(ref.slice(1)) - 1]?.();
       if (!source) return;
       if (source._c) {
@@ -173,6 +181,7 @@
       (current.row ? "R" + current.row + " selected" : selected.length ? selected.length + " selected" : "no selection")};
   }
   function prompts(title) {
+    if (containers) return ["What needs attention first?", "Explain the warnings", "What should I check next?"];
     if (!report) return ["What is missing from the TAP?", "Summarize the discussion"];
     if (/log analysis|logs/i.test(title)) return ["Summarize the errors", "Which hosts are related?", "Draft a ticket"];
     if (/vmware|storage|netapp/i.test(title)) return ["Where is capacity tight?", "Explain storage alarms", "Which cluster needs review?"];
@@ -191,7 +200,7 @@
     if (e.altKey && e.code === "KeyA") {
       e.preventDefault();
       if (current.panel.hidden) current.open(); else close();
-    } else if (e.key === "Escape" && !current.panel.hidden) close();
+    } else if (e.key === "Escape" && !current.panel.hidden) { e.preventDefault(); close(); }
   });
 
   async function stream(response, onEvent) {
@@ -289,18 +298,19 @@
     return {update, finish, words};
   }
 
-  function attach(key, title, quote) {
+  function attach(key, title, quote, container) {
     if (current && current.key !== key) {
       current.cancel();
       current.panel.remove();
+      current.trigger.remove();
       current = null;
     }
     if (!key) return;
     if (current) {
-      $(".dm-coverintro .dm-tools")?.prepend(current.trigger);
+      if (!container) $(".dm-coverintro .dm-tools")?.prepend(current.trigger);
       return;
     }
-    const page = {kind: report ? "report" : "demand", key};
+    const page = {kind: container ? "container" : report ? "report" : "demand", key};
     const panel = el("aside", "ask-panel");
     panel.hidden = true;
     panel.id = "ask-panel";
@@ -332,16 +342,17 @@
     saved.hidden = true;
     trigger.setAttribute("aria-controls", panel.id);
     trigger.setAttribute("aria-expanded", "false");
-    const chat = current = {key, open, panel, trigger, cancel() {
+    const chat = current = {key, open, panel, trigger, container, cancel() {
       clearTimeout(previewTimer);
       stopRequest();
     }};
-    if (report) {
+    if (container) container.tools.append(trigger);
+    else if (report) {
       const h1 = $("h1");
       if (h1) h1.after(trigger, saved);
       else ($("header") || document.body).prepend(trigger);
     } else $(".dm-coverintro .dm-tools").prepend(trigger);
-    document.body.append(panel);
+    (container?.dialog || document.body).append(panel);
     get(".ask-icon").append(icon("ai"));
     get(".ask-about").textContent = "About " + title;
     get(".ask-head").append(button("Conversation history", toggleHistory, "", "clock", true),
@@ -379,6 +390,11 @@
       return false;
     }
     function displayContext() {
+      if (container) {
+        const {description, ...selectors} = container.scope();
+        get(".ask-context span").textContent = description;
+        return selectors;
+      }
       const {description, filters, selection} = scope();
       get(".ask-context span").textContent = description;
       if (chat.row) {
@@ -590,6 +606,14 @@
     }
   }
 
+  if (containers) {
+    Object.assign(sections, {
+      "S:container": ["Container", "#pc-title"], "S:logs": ["Logs", "#pc-status"],
+      "S:inspect": ["Inspect", "#pc-status"]
+    });
+    window.askActContainer = (key, title, view) => attach(key, title, null, view);
+    return;
+  }
   if (!report) {
     window.askActDemand = attach;
     window.askActStream = {stream, progress};

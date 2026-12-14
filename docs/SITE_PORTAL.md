@@ -523,7 +523,7 @@ Step 101 sets these up, after step 100 (the portal itself).
 
 | Workflow | Its steps | Prompt on launch |
 |---|---|---|
-| 44 *ACT - triage finding* | *ACT - triage finding*, then (**Run always**) *Windows ACT - triage finding* | Variables, Limit |
+| 44 *ACT - triage finding* | *Triage - Windows target check* selects Windows triage on success and Linux triage on failure | Variables, Limit |
 | 45 *STIG - recheck one host* | *STIG recheck*, then (**Run always**) *Windows STIG recheck* | Variables, Limit |
 | 40 *Checklists imported into STIG Manager* | as it is | Variables |
 | 49 *Disk - clean up (approved)* | *Disk - plan a clean up*, the gate, the approval, *Disk - clean up one mount* | Variables, Limit |

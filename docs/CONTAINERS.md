@@ -4,7 +4,7 @@
 
 1. Run **AAP - set up job templates**. **Podman - container inventory** needs a Linux Machine credential with become and the Report database credential. The EE needs PyMySQL. Set its Limit to the Podman fleet, and schedule it every five minutes (Europe/Berlin).
 2. **Podman - container action** needs the same Machine credential. Its survey takes one inventory host, owner, container, action and log line count. Keep Variables and Limit prompted. Grant the portal account Execute on the template. Restrict direct AAP Execute to trusted operators.
-3. Run **AAP - set up portal actions** to install the ACT triage workflow. Configure ACT's model and AAP credentials as for other findings.
+3. For live questions, attach the ACT model key credential to **Site portal - deploy**. See [Ask ACT](PORTAL_ASK_ACT.md#container-evidence).
 4. Run **Site portal - deploy** with the Report database reader. Open **Operations > Containers** after the first inventory finishes. Readers can browse. Portal administrators with the applicable template run permission can launch actions.
 
 The writer creates InnoDB tables podman_run, podman_owner, podman_container, podman_image, podman_volume and podman_event. Grant the writer CREATE, ALTER, REFERENCES, SELECT, UPDATE, INSERT and DELETE and the reader SELECT. Child rows expire with their run. Default retention is seven days. The Events tab reads up to 500 retained events for the exact host, owner and container ID. The fleet table represents the latest completed snapshot. Use a single schedule covering the whole fleet.
@@ -18,13 +18,17 @@ The collector reads root, active rootless Podman owners and any extra users list
 | Start | Start a stopped, exited or created container by ID | No |
 | Logs | Read the last 100 lines by default, up to 1000 | No |
 | Inspect | Read selected inspect fields, including environment names | No |
-| Ask ACT | Explain evidence from the selected inventory job and container | No |
+| Ask ACT | Ask live about visible containers or the open container and its current pane | No |
 
 Stop, restart and image cleanup come in a later release (they need an approval AAP itself verifies).
 
 Logs shows the container's log lines (scrubbed for common secret forms, best-effort). They are in that AAP job's output like any job's output: give the Logs action and the AAP job read access only to people allowed to see the application's logs.
 
-Check mode previews the requested command. Each launch has a job link. Logs and inspect return the podman_result job artifact. ACT retrieves the finding from the inventory job in AAP. Keep reporting jobs long enough for triage.
+Check mode previews the requested command. Each launch has a job link. Logs and inspect return the podman_result job artifact.
+
+**Ask ACT** or **Alt+A** opens the live panel for any Containers reader. With a container open, choose Logs or Inspect and wait for output before asking about it. Those buttons run their own jobs. Asking starts no job. Review **What is sent** before sending. With the container closed, ACT sees the visible host summaries and container cards.
+
+The separate **ACT - triage finding** workflow remains available from Actions. Run **AAP - set up portal actions** to update [workflow 44](WORKFLOWS_AND_SCHEDULES.md#44-act---triage-finding-on-demand-from-the-site-portal).
 
 ## Performance (PCP)
 

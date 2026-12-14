@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import time
 import unittest
+from unittest.mock import Mock, patch
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -71,6 +72,103 @@ class Ask(unittest.TestCase):
                          request_id="q1", selection=[1], filters="phone (202) 555-0142")
         self.history = BASE + "/history?" + urlencode(dict(kind="report", key=self.key))
 
+    def test_container_evidence(self):
+        c = dict(name="api-main", owner="root", id="a" * 64, image="example", state="running", health="unhealthy",
+                 restarts=0, ports={"80/tcp": []}, created="yesterday", started="today", reasons=["timeout"],
+                 warnings=["slow"], pod="worker", labels={"com.docker.compose.project": "tools"})
+        doc = dict(hosts=[dict(name=HOST, containers=[c, dict(c, name="other", id="b" * 64)])])
+        identity = [HOST, "root", c["id"]]
+        key = json.dumps(identity)
+        read = Mock(return_value="oldest\n" + "middle\n" * 200 + "password=secret\nnewest")
+        cfg = self.cfg.ask_act
+        cfg.max_chars = 600
+        context = engine.container_context(doc, key, None, "logs", 42, read)
+        read.assert_called_once_with(42, tuple(identity), "logs")
+        sent = engine.preview(cfg, "", context)
+        self.assertIn("api-main", context[1][0])
+        for word in ("S:container", "name: person-", "tools", "timeout", "slow", "worker", "yesterday", "today",
+                     "restarts: 0", "80/tcp", "S:logs", "newest", "[removed]"):
+            self.assertIn(word, sent["text"])
+        for word in ("oldest", "secret", HOST, "other"):
+            self.assertNotIn(word, sent["text"])
+        self.assertIn("newest", sent["notice"])
+        self.assertLessEqual(len(sent["text"].split("\n\n", 1)[1]), 600)
+        cfg.max_chars = 150
+        small = engine.preview(cfg, "", context)
+        self.assertIn("newest", small["text"])
+        self.assertIn("facts shortened", small["notice"])
+        cfg.max_chars = 600
+        read.return_value = {"unit": "api.service"}
+        inspect = engine.container_context(doc, key, None, "inspect", 43, read)
+        self.assertIn("S:inspect", inspect[1][1])
+        self.assertIn("api.service", inspect[1][1])
+        self.assertEqual(engine.citations("[S:container] [S:logs] [S:inspect]"), ["S:container", "S:logs", "S:inspect"])
+        fleet = engine.container_context(doc, "fleet", [1, 2], "logs", 42, read)
+        self.assertIn("R2 Host", fleet[1][1])
+        self.assertNotIn("other", str(fleet))
+        self.assertIsNone(engine.container_context(doc, '["other","root","id"]', None, "logs", 42, read))
+        self.assertEqual(read.call_count, 2)
+        with patch.dict(c, name="logs"):
+            context = engine.container_context(doc, key, None, "logs", 42, read)
+            self.assertIn("S:logs", engine.preview(cfg, "", context)["text"])
+
+    def test_container_permissions_and_output(self):
+        import containers_page
+        c = dict(name="worker", owner="root", id="abc")
+        page = dict(kind="container", key=json.dumps([HOST, "root", "abc"]), pane="logs",
+                    job_id=42, question="Why?", request_id="q2", output="forged")
+        history = BASE + "/history?" + urlencode(dict(kind="container", key=page["key"]))
+        for url, body in [(BASE, page), (BASE + "/preview", page), (history, None)]:
+            self.assertEqual(self.http(url, body=body, cn=fixture.PERSON)[0], 403)
+        self.save_pages({"containers": {"View": {"person": [fixture.PERSON], "group": []}}})
+        self.assertIn('id="ask-act"', self.http("/containers", cn=fixture.PERSON)[1])
+        template = "Podman - container action"
+        values = dict(target=HOST, podman_user="root", podman_container="abc", podman_action="logs")
+        rec = dict(action="podman_action", kind="job", template_name=template, limit=HOST, values=values)
+        job = dict(id=42, name=template, limit=HOST, extra_vars=json.dumps(values), artifacts=dict(podman_result="verified"))
+        self.portal.launched = Mock(return_value={42: rec})
+        self.portal.may_see = Mock(return_value=False)
+        self.portal.aap.call = Mock(return_value=(200, job))
+        self.cfg.report_db = True
+
+        def preview(**changes):
+            code, data, _ = self.http(BASE + "/preview", cn=fixture.PERSON, body=dict(page, **changes))
+            self.assertEqual(code, 200, data)
+            self.assertNotIn("forged", data)
+            return json.loads(data)["text"]
+
+        missing = "logs not loaded - open Logs first"
+        with patch.object(containers_page, "read", return_value={"hosts": [dict(name=HOST, containers=[c])]}):
+            stale = dict(page, read_at="old")
+            self.assertEqual(self.http(BASE + "/preview", cn=fixture.PERSON, body=stale)[0], 409)
+            self.assertIn(missing, preview())
+            self.portal.may_see.assert_called_once_with(fixture.PERSON, rec)
+            self.portal.may_see.return_value = True
+            self.assertIn(missing, preview(job_id=41))
+            self.assertIn(missing, preview(pane="inspect"))
+            for k in values:
+                with patch.dict(values, {k: "other"}):
+                    self.assertIn(missing, preview())
+            self.portal.aap.call.assert_not_called()
+            self.assertIn("verified", preview())
+            self.portal.aap.call.assert_called_once_with("GET", "jobs/42/")
+            with patch.dict(job, extra_vars=dict(values, podman_container="different")):
+                self.assertIn(missing, preview())
+            job["name"] = "Other"
+            self.assertIn(missing, preview())
+            self.assertIn("event: answer", self.http(BASE, body=page, cn=fixture.PERSON)[1])
+            self.assertIn("Why?", self.http(history, cn=fixture.PERSON)[1])
+        self.cfg.operations = False
+        self.assertEqual(self.http(history, cn=fixture.PERSON)[0], 403)
+        self.cfg.operations, self.cfg.act_enabled = True, False
+        self.assertNotIn('id="ask-act"', self.http("/containers", cn=fixture.PERSON)[1])
+        self.assertEqual(self.http(BASE, body=page, cn=fixture.PERSON)[0], 403)
+
+    def test_container_button(self):
+        script = (Path(engine.__file__).parent / "static/containers.js").read_text()
+        self.assertNotIn("act_triage", script)
+        self.assertIn("window.askActContainer(", script)
+
     def test_roundtrip_citations_and_cut(self):
         masker = engine.Masker()
         text = f"{HOST} {IP} Jane Example {HOST}"
@@ -94,7 +192,7 @@ const $ = () => true, clicks = [], showSource = ref => clicks.push(ref);
 const title = "A".repeat(45);
 const cell = {cloneNode: () => ({textContent: title, querySelectorAll: () => []})};
 const rows = [() => ({cells: [cell]}), () => ({cells: [cell]})];
-let report = true;
+let report = true, current;
 """ + renderer + """
 const reply = el(), links = citations(reply, "Report\\nR1 example");
 links.append("See [R1], ");
@@ -124,7 +222,7 @@ assert.deepEqual(sectionsInHistory.refs.map(x => x.label), ["Fields", "TAP", "Di
         js = (Path(engine.__file__).parent / "static/ask-act.js").read_text()
         show = js[js.index("  function showSource"):js.index("  function scope")]
         subprocess.run(["node", "-e", """
-const assert = require("assert").strict, report = false, actions = [];
+const assert = require("assert").strict, report = false, actions = [], current = null;
 const close = () => actions.push("closed"), setTimeout = () => {};
 const $ = selector => selector.startsWith("#") ? {
   classList: {add: name => actions.push(name)}, scrollIntoView: () => actions.push(selector)

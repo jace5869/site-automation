@@ -97,6 +97,7 @@ LAUNCH_DOCS = {
     "Report website - copy": {"ask_limit": False},                    # docs/SETUP_AAP.md: runs on the AAP side, no Limit
     "Security - Java4Shell check (Keycloak)": {"ask_variables": True},  # docs/JAVA4SHELL.md: j4s_fix / j4s_restart at launch (1.91.0)
     # 1.83.0: a workflow's gate takes its node's Variables (workflow_gate_var) - docs/WORKFLOWS_AND_SCHEDULES.md, the gate
+    "Triage - Windows target check": {"ask_variables": True},
     "Workflow gate - has a plan": {"ask_variables": True},
     # 1.107.0: the workflow steps whose node sets their Job type (Check, then Run), as each guide says to tick it
     "Windows patch": {"ask_job_type": True},                          # docs/WINDOWS.md, the job template: Job type prompted

@@ -1,0 +1,25 @@
+---
+# Workflow 44. No machine credential or Limit prompt. A failed check selects
+# the Linux branch. Both triage jobs still verify their OS and finding.
+- name: Route a Windows event-log finding
+  hosts: >-
+    {{ 'localhost' if not ansible_limit | default('')
+       else query('ansible.builtin.inventory_hostnames', ansible_limit) | first | default('localhost') }}
+  gather_facts: false
+  connection: local
+  become: false
+  run_once: true
+  vars:
+    ansible_connection: local
+    candidate: "{{ hostvars.get(target | default(''), {}) }}"
+  tasks:
+    - name: Select Windows only for an event log on a Windows inventory host
+      ansible.builtin.assert:
+        that:
+          - (finding_id | default('')).startswith('eventlog:')
+          - target | default('') in groups['all']
+          - >-
+            candidate.ansible_connection | default('ssh') in
+            ['winrm', 'psrp', 'ansible.builtin.winrm', 'ansible.builtin.psrp']
+            or candidate.ansible_shell_type | default('sh') in ['powershell', 'cmd']
+        fail_msg: Linux branch selected

@@ -94,6 +94,7 @@ def summary(raw):
     command = [scrub(os.path.basename(args[0]), values), "+%d args" % (len(args) - 1)] if args else []
     out = dict(name=str(raw.get("Name", "")).lstrip("/"), image=raw.get("ImageName"),
                digest=raw.get("ImageDigest") or raw.get("Image"), state=state.get("Status"), health=health.get("Status"),
+               created=raw.get("Created"), pod=raw.get("Pod"),
                started=state.get("StartedAt"), restarts=raw.get("RestartCount"), ports=(raw.get("NetworkSettings") or {}).get("Ports"),
                command=command if args is not None else None,
                mounts=[{k: scrub(x.get(k), values, path=k in ("Source", "Destination")) for k in ("Type", "Source", "Destination", "RW")}

@@ -21,6 +21,13 @@
 
 templates:
   # ---- 40, 44, 45 (1.67.0 parts A and B)
+  - name: Triage - Windows target check
+    playbook: playbooks/triage_windows_target.yml
+    credentials: []
+    inventory: windows
+    prompts: {variables: true}
+    description: Workflow 44 routes Windows event logs on success and Linux findings on failure
+
   - name: ACT - triage finding
     playbook: playbooks/act_triage_finding.yml
     credentials: [machine, act_model_key, aap]
@@ -196,7 +203,8 @@ workflows:
     description: The site portal's Ask ACT - one finding explained by ACT, read only
     prompts: {variables: true, limit: true}
     nodes:
-      - {id: linux, template: "ACT - triage finding", always: [windows]}
+      - {id: route, template: "Triage - Windows target check", success: [windows], failure: [linux]}
+      - {id: linux, template: "ACT - triage finding"}
       - {id: windows, template: "Windows ACT - triage finding"}
 
   - number: 45

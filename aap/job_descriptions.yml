@@ -160,8 +160,13 @@ templates:
     targets: "Linux test hosts of target and the Limit (Machine credential); answer files from a file share (credential) or a folder on the AAP side"
     produces: "A per-rule, per-host comparison (status without and with, the AnswerKey used) by email and on the report website when set"
     supports: "Run constraint=Runs your answer files' ValidationCode on target hosts (keeps nothing); STIG Manager, share untouched; writes report email/website"
+  "Triage - Windows target check":
+    does: "Routes workflow 44 to Windows only for an event-log finding on a Windows target."
+    targets: "The Windows inventory on the controller. No machine connection or Limit prompt."
+    produces: "Success selects Windows. Failure selects Linux."
+    supports: "Run constraint=Read-only inventory lookup on the controller."
   "ACT - triage finding":
-    does: "Workflow 44, the portal's Ask ACT: ACT explains one Linux fapolicyd finding of an earlier job - likely cause, fix and confidence."
+    does: "Workflow 44 explains a Linux container or fapolicyd finding from an earlier job and suggests a fix."
     targets: "The one Linux host of target/Limit (Machine credential); AAP API to read the earlier job; ACT model on the AAP side"
     produces: "ACT's answer in the job artifact act_triage_finding and a report, emailed and on the report website when set"
     supports: "Run constraint=Read-only on target hosts; reads AAP job artifacts; writes report email/website when set; a proposed fix is a separate approved job"
@@ -1113,9 +1118,9 @@ workflows:
     supports: "Run constraint=Writes STIG Manager (reviews, new assets) after an approval; writes email, report website. Watcher setup also moves share files."
   - name: "ACT - triage finding"
     source: "workflows.yml (44); docs/WORKFLOWS_AND_SCHEDULES.md 44; docs/SITE_PORTAL.md AAP workflows"
-    playbooks: [playbooks/act_triage_finding.yml, playbooks/act_triage_finding.yml]
-    does: "The site portal's Ask ACT: one fapolicyd or event-log finding from an earlier job explained by ACT (GenAI), likely cause and fix."
-    targets: "One Linux or Windows host (the Limit); each step skips hosts of the other OS. ACT runs on the AAP side."
+    playbooks: [playbooks/triage_windows_target.yml, playbooks/act_triage_finding.yml, playbooks/act_triage_finding.yml]
+    does: "The Actions page sends one container, fapolicyd or event-log finding from an earlier job to ACT for a likely cause and fix."
+    targets: "One host (the Limit). Only Windows event logs go to the Windows step. ACT runs on the AAP side."
     produces: "ACT's explanation in the job, its report (emailed, on the report website) and the portal's job page."
     supports: "Run constraint=Read-only on hosts; applies no fix; writes email, report website."
   - name: "STIG - recheck one host"

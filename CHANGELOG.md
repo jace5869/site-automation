@@ -2,6 +2,8 @@
 
 ## 1.176.0 — unreleased
 
+- Ask ACT on Containers runs live, no job. Workflow 44 on Actions now routes only Windows event logs to Windows triage.
+- To set up, run **Site portal - deploy** and **AAP - set up portal actions**. The next Podman inventory adds creation times and pod IDs.
 - Ask ACT on a demand includes the full ServiceNow snapshot and text from synced and portal attachments. What is sent shows the status of each file. File citations open the matching artifact.
 - To set up: grant SELECT, INSERT, UPDATE, CREATE and DELETE on `site_reports.demand_attachment_text` to the job login and SELECT to the portal login. Run **Site portal - deploy**. Text appears after the next **ServiceNow - demand sync** (up to 50 files per run by default). The AAP job template is unchanged.
 

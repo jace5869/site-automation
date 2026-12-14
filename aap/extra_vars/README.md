@@ -149,6 +149,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | STIG Manager - update | `playbooks/stigman_update.yml` | [stigman_update.yml](stigman_update.yml) |
 | STIG recheck | `playbooks/stig_recheck.yml` | [stig_recheck.yml](stig_recheck.yml) |
 | Tenable.sc - scan | `playbooks/tenable_scan.yml` | [tenable_scan.yml](tenable_scan.yml) |
+| Triage - Windows target check | `playbooks/triage_windows_target.yml` | [triage_windows_target.yml](triage_windows_target.yml) |
 | Troubleshoot | `playbooks/troubleshoot.yml` | [troubleshoot.yml](troubleshoot.yml) |
 | Trust store report | `playbooks/trust_report.yml` | [trust_report.yml](trust_report.yml) |
 | VM - alarms ACT analysis | `playbooks/vm_alarm_act_analysis.yml` | [vm_alarm_act_analysis.yml](vm_alarm_act_analysis.yml) |

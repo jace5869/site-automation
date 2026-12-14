@@ -498,7 +498,8 @@ def _step_labels(inv_steps):
 # 1.79.9b: playbooks that run on the AAP side only (hosts: localhost) - a workflow step of one needs no Limit
 # the AAP side only (hosts: localhost): a workflow's Limit has nothing to narrow there - the gate (1.79.9b), and the STIG
 # workflows' update step (1.87.1: it writes the approved plan to STIG Manager's API and must not take a Limit)
-LOCAL_ONLY_PLAYBOOKS = frozenset(["playbooks/workflow_gate.yml", "playbooks/stigman_update.yml"])
+LOCAL_ONLY_PLAYBOOKS = frozenset(["playbooks/workflow_gate.yml", "playbooks/stigman_update.yml",
+                                  "playbooks/triage_windows_target.yml"])
 
 
 def step_ids(nodes):
@@ -4830,6 +4831,31 @@ class Portal(object):
         rec = mine.get(jid) or self._workflow_record(mine, via if via is not None else jid)
         return rec if self.may_see(cn, rec) else None
 
+    def container_output(self, cn, jid, identity, pane):
+        host, owner, container = identity
+        rec = self.launched().get(jid)
+        template = "Podman - container action"
+        if (not rec or rec.get("action") != "podman_action" or rec.get("kind") != "job"
+                or rec.get("template_name") != template or rec.get("limit") != host
+                or rec.get("ignored_fields") or not self.may_see(cn, rec)):
+            return None
+        values = rec.get("values") or {}
+        expected = dict(target=host, podman_user=owner, podman_container=container, podman_action=pane)
+        if any(values.get(k) != v for k, v in expected.items()) or not self.poll_ok(cn):
+            return None
+        code, job = self.aap.call("GET", "jobs/%d/" % jid)
+        if code != 200 or job.get("id") != jid or job.get("name") != template or job.get("limit") != host:
+            return None
+        actual = job.get("extra_vars")
+        if isinstance(actual, str):
+            try:
+                actual = json.loads(actual)
+            except ValueError:
+                return None
+        if not isinstance(actual, dict) or any(actual.get(k) != v for k, v in expected.items()):
+            return None
+        return (job.get("artifacts") or {}).get("podman_result")
+
     def job(self, jid, via=None, cn=None):
         """The job or a verified workflow step, visible to the people who may see the portal launch."""
         mine = self.launched()
@@ -8965,7 +8991,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path in ("/access", "/my-access", "/api/access") and getattr(cfg, "my_access", False):
                 return True                              # 1.138.0: any authenticated user may inspect their own access (read-only)
             if path == "/api/ask-act" or path.startswith("/api/ask-act/"):
-                return cfg.demands and cfg.demands_read_allowed(cn)
+                return (cfg.demands and cfg.demands_read_allowed(cn)) or self._can_ask_containers(cn)
             if not cfg.page_access_enforce:
                 if path in ("/containers", "/api/containers", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"):
                     return cfg.admin_allowed(cn)
@@ -9542,6 +9568,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return self._send(404, {"error": "Operations is disabled."})
                 if path == "/containers":
                     body, head = containers_page.page(cfg.path, statics)
+                    head += ask_assets(cfg, statics, portal.token(cn))
                     return self._send(200, shell(cfg, "Containers", body, cn, token=portal.token(cn),
                                                  page="containers", head=head), "text/html; charset=utf-8")
                 try:
@@ -9566,7 +9593,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if any((host.get("pcp") or {}).get("note") == "PCP not on this host" for host in doc["hosts"]):
                     doc["pcp_template_url"] = portal.pcp_template_link()
                 doc["act_enabled"] = cfg.act_enabled
-                doc["allowed"] = [name for name in ("podman_action", "act_triage")
+                doc["allowed"] = [name for name in ("podman_action",)
                                   if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]
                 doc["templates"] = {name: portal.actions[name]["aap"]["name"] for name in doc["allowed"]}
                 return self._send(200, doc, cache="no-store")
@@ -9844,6 +9871,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             return self._send(404, {"error": "not found"} if api else message_page(cfg, "Not here", "There is nothing at this address.", cn),
                               "application/json" if api else "text/html; charset=utf-8")
 
+        def _can_ask_containers(self, cn):
+            return cfg.operations and (cfg.page_allowed(cn, "containers") if cfg.page_access_enforce else
+                                       (not cfg.readers_restricted or cfg.viewer_133(cn) or cfg.admin_allowed(cn)))
+
         def _ask_page(self, cn, body, action):
             if not cfg.act_enabled:
                 return self._send(403, {"error": ACT_OFF_ERROR})
@@ -9862,6 +9893,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return self._send(403, {"error": "Demands access required."})
                 if not demands or not re.fullmatch(r"DMNDN[0-9]{7}", key):
                     return self._send(404, {"error": "Demand unavailable."})
+            elif kind == "container":
+                if not self._can_ask_containers(cn):
+                    return self._send(403, {"error": "Containers access required."})
             elif kind == "report":
                 # Demand-only readers are allowed through _limited_ok for this API.
                 if cfg.readers_restricted and not cfg.viewer_133(cn):
@@ -9882,7 +9916,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if action != "stop" and revision != report_revision(st):
                     return self._send(409, {"error": "SA-ASK-07: Report changed. Reload the page."})
             else:
-                return self._send(400, {"error": "Choose a report or demand."})
+                return self._send(400, {"error": "Choose a report, demand or container."})
 
             if kind == "report":
                 name, run, key = ask_act.publication(root, rel, revision, self.date_time_string(st.st_mtime))
@@ -9930,6 +9964,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             if report_revision(os.fstat(fh.fileno())) != revision:
                                 return self._send(409, {"error": "SA-ASK-07: Report changed. Reload the page."})
                             context = ask_act.report_context(fh.read(), name, run, filters, selection)
+                    elif kind == "container":
+                        import containers_page
+                        doc = containers_page.read(AdDb(cfg).connect) if cfg.report_db else {"hosts": []}
+                        if body.get("read_at") != doc.get("read_at"):
+                            return self._send(409, {"error": "Container inventory changed. Reload the page."})
+                        context = ask_act.container_context(
+                            doc, key, selection, body.get("pane"), body.get("job_id"),
+                            lambda *args: portal.container_output(cn, *args))
+                        if context is None:
+                            return self._send(409, {"error": "Container inventory changed. Reload the page."})
                     else:
                         detail = demands.get_demand(key, user_cn=cn, can_write=portal.can_write_demands(cn))
                         if not detail:

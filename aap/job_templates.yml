@@ -610,6 +610,23 @@ job_templates:
         when set
       supports: Run constraint=Runs your answer files' ValidationCode on target hosts (keeps nothing); STIG Manager, share
         untouched; writes report email/website
+  - name: Triage - Windows target check
+    playbook: playbooks/triage_windows_target.yml
+    credentials: []
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: true
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/triage_windows_target.yml
+    area: Linux
+    made_by: AAP - set up portal actions
+    portal: true
+    description:
+      does: Routes workflow 44 to Windows only for an event-log finding on a Windows target.
+      targets: The Windows inventory on the controller. No machine connection or Limit prompt.
+      produces: Success selects Windows. Failure selects Linux.
+      supports: Run constraint=Read-only inventory lookup on the controller.
   - name: ACT - triage finding
     playbook: playbooks/act_triage_finding.yml
     credentials: [machine, act_model_key, aap]
@@ -623,8 +640,7 @@ job_templates:
     made_by: AAP - set up portal actions
     portal: true
     description:
-      does: 'Workflow 44, the portal''s Ask ACT: ACT explains one Linux fapolicyd finding of an earlier job - likely cause,
-        fix and confidence.'
+      does: Workflow 44 explains a Linux container or fapolicyd finding from an earlier job and suggests a fix.
       targets: The one Linux host of target/Limit (Machine credential); AAP API to read the earlier job; ACT model on the
         AAP side
       produces: ACT's answer in the job artifact act_triage_finding and a report, emailed and on the report website when set
@@ -4697,13 +4713,14 @@ workflows:
     made_by: AAP - set up portal actions
   - name: ACT - triage finding
     playbooks:
+      - playbooks/triage_windows_target.yml
       - playbooks/act_triage_finding.yml
       - playbooks/act_triage_finding.yml
     area: ACT
     description:
-      does: 'The site portal''s Ask ACT: one fapolicyd or event-log finding from an earlier job explained by ACT (GenAI),
-        likely cause and fix.'
-      targets: One Linux or Windows host (the Limit); each step skips hosts of the other OS. ACT runs on the AAP side.
+      does: The Actions page sends one container, fapolicyd or event-log finding from an earlier job to ACT for a likely cause
+        and fix.
+      targets: One host (the Limit). Only Windows event logs go to the Windows step. ACT runs on the AAP side.
       produces: ACT's explanation in the job, its report (emailed, on the report website) and the portal's job page.
       supports: Run constraint=Read-only on hosts; applies no fix; writes email, report website.
     made_by: AAP - set up portal actions

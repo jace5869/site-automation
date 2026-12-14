@@ -1047,26 +1047,20 @@ own template's inventory, so leave the workflow's Inventory empty:
 
 ### 44. ACT - triage finding (on demand, from the site portal)
 
-The site portal's **Ask ACT** button: one fapolicyd or event-log finding of a report, explained by ACT. Read only.
-
-```workflow
-[ACT - triage finding]
-   |  Run always
-   v
-[Windows ACT - triage finding]
-```
+On Actions, **Ask ACT about a finding** explains a container, fapolicyd or event-log finding. The live Containers panel runs independently.
 
 | Step | Template | Link |
 |---|---|---|
-| 1 | ACT - triage finding: `playbooks/act_triage_finding.yml`, the Linux machine credential | (start) |
-| 2 | Windows ACT - triage finding: the same playbook, the Windows machine credential, Variables `portal_triage_os: windows` | **Run always**, from 1 |
+| 1 | Triage - Windows target check, `playbooks/triage_windows_target.yml` on the controller, Windows inventory, Variables prompted, no Limit prompt or credential | Start |
+| 2 | ACT - triage finding, `playbooks/act_triage_finding.yml` with the Linux machine credential | On failure of 1 |
+| 3 | Windows ACT - triage finding, the same playbook with the Windows machine credential and `portal_triage_os: windows` | On success of 1 |
+
+The check succeeds for an event-log finding whose target uses a Windows connection or shell in the Windows inventory. A failed check is expected for Linux findings. Both triage templates retain their OS and finding checks.
 
 - **Both templates and the workflow:** **Prompt on launch** for **Variables** and **Limit**. Both templates have the
   *ACT model key* credential and a *Red Hat Ansible Automation Platform* credential (to read the reporting job).
 - **What the portal sends:** `target` (also the Limit), `report_job`, `finding_id` and `portal_requested_by`. Never
   the finding's text: the job reads it back from `report_job`'s artifact `site_findings` (`roles/finding_ref`: this host's, of its kinds).
-- **Each step takes its own kind:** fapolicyd findings (Linux) or event-log findings (Windows). The other step says
-  "Nothing to do here" and stays green, without connecting.
 - **Never applies a fix.** A fix ACT proposes stays a separate, approved job.
 - [SITE_PORTAL.md](SITE_PORTAL.md#aap-workflows).
 

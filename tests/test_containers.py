@@ -88,6 +88,38 @@ class ScrubPathsAndTokens(unittest.TestCase):
 
 
 class Containers(unittest.TestCase):
+    def test_workflow_44_routes_windows_only(self):
+        from jinja2.nativetypes import NativeEnvironment
+        spec = yaml.safe_load((FILES / "workflows.yml").read_text())
+        workflow = next(w for w in spec["workflows"] if w["number"] == 44)
+        route, linux, windows = workflow["nodes"]
+        self.assertEqual(linux, {"id": "linux", "template": "ACT - triage finding"})
+        self.assertEqual(windows, {"id": "windows", "template": "Windows ACT - triage finding"})
+        self.assertNotIn("always", route)
+        template = next(t for t in spec["templates"] if t["name"] == route["template"])
+        self.assertIn(template["playbook"], sp.LOCAL_ONLY_PLAYBOOKS)
+        self.assertEqual(template["inventory"], "windows")
+        self.assertEqual(template["prompts"], {"variables": True})
+        play = yaml.safe_load((ROOT / template["playbook"]).read_text())[0]
+        env = NativeEnvironment()
+        hosts = {"app01": {"ansible_connection": "ssh"}, "win01": {"ansible_connection": "winrm"},
+                 "win02": {"ansible_shell_type": "powershell"}}
+        for target, finding, expected in (("app01", "container:root:abc", "linux"),
+                                          ("win01", "container:root:abc", "linux"),
+                                          ("app01", "eventlog:test", "linux"),
+                                          ("unknown", "eventlog:test", "linux"),
+                                          ("win01", "eventlog:test", "windows"),
+                                          ("win02", "eventlog:test", "windows")):
+            data = dict(hostvars=hosts, target=target, finding_id=finding, groups={"all": list(hosts)})
+            data["candidate"] = env.from_string(play["vars"]["candidate"]).render(data)
+            checks = play["tasks"][0]["ansible.builtin.assert"]["that"]
+            passed = all(env.compile_expression(expr)(**data) for expr in checks)
+            self.assertEqual(route["success" if passed else "failure"], [expected])
+
+    def test_created_and_pod(self):
+        row = site_podman.summary({"Created": "2026-01-01", "Pod": "abc"})
+        self.assertEqual((row["created"], row["pod"]), ("2026-01-01", "abc"))
+
     def test_owner_projection(self):
         snapshot = sample("ansible", 1)
         row = snapshot["containers"][0]
