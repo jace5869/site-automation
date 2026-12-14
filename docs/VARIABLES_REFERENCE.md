@@ -2449,8 +2449,20 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_after_check_ca` | (empty) | optional CA bundle path override for live TLS after-checks (empty = host trust store / trust.pem) |
 | `portal_ready_retries` | `30` | How long to wait after (re)starting for the service to answer |
 | `portal_ready_delay` | `4` | seconds between those tries |
-| `portal_solarwinds_url` | `"{{ lookup('ansible.builtin.env', 'SOLARWINDS_URL') or netmap_solarwinds_url \| default(''…` | shared SolarWinds settings (name kept from the removed Network map) |
-| `portal_solarwinds_validate_certs` | (worked out by the role; see its file) |  |
+| `netmap_timeout` | `60` | SolarWinds reads for the wall and AD site placement seconds per SolarWinds request in the portal (also used by VM watch when set in all.yml) |
+| `netmap_page_size` | `1000` | rows per request for the wall feed |
+| `netmap_max_nodes` | `5000` | maximum nodes for the wall and AD report |
+| `netmap_site_by` | `auto` | Site placement for the AD report and portal. Set shared overrides in all.yml. discover the site or use Location or a named node property |
+| `netmap_site_split` | `","` | separator for Location fields (empty keeps the whole value) |
+| `netmap_site_pattern` | (empty) | first regex group in the node name gives the site code for AD and the wall |
+| `netmap_hierarchy` | `[]` | rules for assigning sites, buildings and closets |
+| `netmap_roles` | `{}` | node name patterns that override detected device roles |
+| `netmap_discover` | `true` | read all node custom properties for site discovery |
+| `netmap_properties` | `[]` | node properties to read when discovery is off |
+| `netmap_lat_property` | (empty) | node property holding the site latitude |
+| `netmap_lon_property` | (empty) | node property holding the site longitude |
+| `portal_solarwinds_url` | `"{{ lookup('ansible.builtin.env', 'SOLARWINDS_URL') or netmap_solarwinds_url \| default(''…` | SolarWinds connection for the portal |
+| `portal_solarwinds_validate_certs` | (worked out by the role; see its file) | Check the HTTPS certificate for portal SolarWinds reads, including the Site map and wall. |
 | `portal_solarwinds_ca_file` | (empty) | the CA that signed SolarWinds' certificate, a file ON THE PORTAL SERVER (PEM), added to what the service trusts; "" = the server's own CAs (portal_trust_host_cas) only |
 | `portal_ad` | `true` | ---- 1.101.2: the live AD page (docs/SITE_PORTAL.md, "Active Directory") ----------------------------------------------------- /portal/ad: the AD job's runs from the report database - each DC now and since when, its last 48 runs, the replication links that need a look, the last 7 days - and the link to the newest run'… (all of it: the role file) |
 | `portal_ad_seconds` | `600` | the SolarWinds read: how often (120 at least); nothing is read while nobody has the page open |
@@ -2648,7 +2660,11 @@ File: `roles/solarwinds_snapshot/defaults/main.yml`
 
 | Setting | Default | What it does |
 |---|---|---|
-| `solarwinds_url` | `"{{ netmap_solarwinds_url \| default('') }}"` | The SolarWinds credential takes precedence. shared SolarWinds settings (name kept from the removed Network map) |
+| `netmap_solarwinds_url` | (empty) | Shared SolarWinds settings for the snapshot, portal and VM watch. SolarWinds address when the credential supplies no URL |
+| `netmap_validate_certs` | `true` | check the SolarWinds HTTPS certificate |
+| `netmap_ca_path` | (empty) | CA file for the SolarWinds snapshot and VM watch (empty uses system trust) |
+| `solarwinds_db_max_age` | `20` | oldest usable snapshot in minutes for reports and AD site placement (0 disables reuse) |
+| `solarwinds_url` | `"{{ netmap_solarwinds_url \| default('') }}"` | The SolarWinds credential takes precedence. |
 | `solarwinds_validate_certs` | `"{{ netmap_validate_certs \| default(true) }}"` | check SolarWinds' certificate (the credential's SOLARWINDS_VERIFY wins) |
 | `solarwinds_ca_path` | `"{{ netmap_ca_path \| default('') }}"` | the CA file (PEM) SolarWinds' certificate is checked with |
 | `solarwinds_timeout` | `60` | seconds for one request (no answer: asked once more) |

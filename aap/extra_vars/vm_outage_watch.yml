@@ -316,6 +316,17 @@
 ## the SOP attachment's first part
 # incident_docs_sop_file: SOP
 
+# ---- solarwinds_snapshot -------------------------------------------------------------------------
+## Shared SolarWinds settings for the snapshot, portal and VM watch. SolarWinds address when the
+## credential supplies no URL
+# netmap_solarwinds_url: ""
+
+## check the SolarWinds HTTPS certificate
+# netmap_validate_certs: true
+
+## CA file for the SolarWinds snapshot and VM watch (empty uses system trust)
+# netmap_ca_path: ""
+
 # ---- site_portal_stack ---------------------------------------------------------------------------
 ## the portal's path on the proxy
 # portal_path: /portal/
@@ -324,6 +335,10 @@
 ## Contour: atlas | contour-lite; Metro: metro-atlas | metro-calm | metro-wall | metro; Others:
 ## atlas-clean | atlas-night | strata
 # portal_look: metro-atlas
+
+## SolarWinds reads for the wall and AD site placement seconds per SolarWinds request in the portal
+## (also used by VM watch when set in all.yml)
+# netmap_timeout: 60
 
 # ---- servicenow ----------------------------------------------------------------------------------
 ## Findings at or above this severity get a ticket: critical | warning. A ticket already open stays

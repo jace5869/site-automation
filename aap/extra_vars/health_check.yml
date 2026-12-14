@@ -1127,6 +1127,10 @@
 ## either way (web01 = web01.example.mil); * and ?; any case
 # site_exclude_hosts: []
 
+# ---- solarwinds_snapshot -------------------------------------------------------------------------
+## oldest usable snapshot in minutes for reports and AD site placement (0 disables reuse)
+# solarwinds_db_max_age: 20
+
 # ---- win_check_certs -----------------------------------------------------------------------------
 ## a certificate expiring within this many days -> warning (amber in the certificate report)
 # win_check_certs_warn_days: 30

@@ -3,8 +3,13 @@
 # database (docs/REPORT_DATABASE.md, "The SolarWinds snapshot"). The SolarWinds login is a "SolarWinds (read-only)"
 # credential, the database's a "Report database" credential (the writer).
 
+# Shared SolarWinds settings for the snapshot, portal and VM watch.
+netmap_solarwinds_url: ""                # SolarWinds address when the credential supplies no URL
+netmap_validate_certs: true              # check the SolarWinds HTTPS certificate
+netmap_ca_path: ""                       # CA file for the SolarWinds snapshot and VM watch (empty uses system trust)
+solarwinds_db_max_age: 20                # oldest usable snapshot in minutes for reports and AD site placement (0 disables reuse)
+
 # The SolarWinds credential takes precedence.
-# shared SolarWinds settings (name kept from the removed Network map)
 solarwinds_url: "{{ netmap_solarwinds_url | default('') }}"
 solarwinds_validate_certs: "{{ netmap_validate_certs | default(true) }}"   # check SolarWinds' certificate (the credential's SOLARWINDS_VERIFY wins)
 solarwinds_ca_path: "{{ netmap_ca_path | default('') }}"      # the CA file (PEM) SolarWinds' certificate is checked with

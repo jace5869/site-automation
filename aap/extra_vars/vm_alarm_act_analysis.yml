@@ -121,6 +121,10 @@
 ## atlas-clean | atlas-night | strata
 # portal_look: metro-atlas
 
+# ---- solarwinds_snapshot -------------------------------------------------------------------------
+## oldest usable snapshot in minutes for reports and AD site placement (0 disables reuse)
+# solarwinds_db_max_age: 20
+
 # ---- site_email - usually in all.yml -------------------------------------------------------------
 ## Who gets it: a list, or text with commas / spaces / one per line (a survey answer). Empty = no
 ## email. Set it on each TEMPLATE (its Variables, or a survey): in all.yml every report job emails.

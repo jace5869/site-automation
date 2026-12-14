@@ -266,6 +266,10 @@
 ## either way (web01 = web01.example.mil); * and ?; any case
 # site_exclude_hosts: []
 
+# ---- solarwinds_snapshot -------------------------------------------------------------------------
+## oldest usable snapshot in minutes for reports and AD site placement (0 disables reuse)
+# solarwinds_db_max_age: 20
+
 # ---- win_troubleshoot ----------------------------------------------------------------------------
 ## WINDOWS TROUBLESHOOT: the PowerShell commands an experienced Windows admin runs first for a kind
 ## of problem, run for you (read-only), each with a line saying what it shows. The matching health

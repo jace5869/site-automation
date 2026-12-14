@@ -21,6 +21,19 @@
 # solarwinds_snapshot_skip_properties: [Contact]
 
 # ---- solarwinds_snapshot -------------------------------------------------------------------------
+## Shared SolarWinds settings for the snapshot, portal and VM watch. SolarWinds address when the
+## credential supplies no URL
+# netmap_solarwinds_url: ""
+
+## check the SolarWinds HTTPS certificate
+# netmap_validate_certs: true
+
+## CA file for the SolarWinds snapshot and VM watch (empty uses system trust)
+# netmap_ca_path: ""
+
+## oldest usable snapshot in minutes for reports and AD site placement (0 disables reuse)
+# solarwinds_db_max_age: 20
+
 ## check SolarWinds' certificate (the credential's SOLARWINDS_VERIFY wins)
 # solarwinds_validate_certs: "{{ netmap_validate_certs | default(true) }}"
 

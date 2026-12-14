@@ -2168,7 +2168,8 @@ class Doc(unittest.TestCase):
     def test_nothing_to_add(self):
         # 1.116.1: a review whose time line could not be made says so on every What else saw it card (as reviewed in r7)
         missing = ot.outage_timeline_doc(WATCH, {}, True, True)["sections"][-2]
-        self.assertEqual(len(missing["cards"]), 7)
+        # 1.174.0 removed the Network map card from What else saw it.
+        self.assertEqual(len(missing["cards"]), 6)
         self.assertTrue(all("not read: the outage timeline could not be made" in c["title"] for c in missing["cards"]))
         self.assertEqual(ot.outage_timeline_doc(WATCH, None), WATCH)
         self.assertEqual(ot.outage_timeline_doc({}, made()), {})

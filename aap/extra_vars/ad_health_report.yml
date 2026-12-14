@@ -267,6 +267,37 @@
 ## atlas-clean | atlas-night | strata
 # portal_look: metro-atlas
 
+## maximum nodes for the wall and AD report
+# netmap_max_nodes: 5000
+
+## Site placement for the AD report and portal. Set shared overrides in all.yml. discover the site
+## or use Location or a named node property
+# netmap_site_by: auto
+
+## separator for Location fields (empty keeps the whole value)
+# netmap_site_split: ","
+
+## first regex group in the node name gives the site code for AD and the wall
+# netmap_site_pattern: ""
+
+## rules for assigning sites, buildings and closets
+# netmap_hierarchy: []
+
+## node name patterns that override detected device roles
+# netmap_roles: {}
+
+## read all node custom properties for site discovery
+# netmap_discover: true
+
+## node properties to read when discovery is off
+# netmap_properties: []
+
+## node property holding the site latitude
+# netmap_lat_property: ""
+
+## node property holding the site longitude
+# netmap_lon_property: ""
+
 # ---- site_exclude --------------------------------------------------------------------------------
 ## ---- Leave hosts out of every job (1.67.0; playbooks/site_exclude.yml, README "Leave hosts out of
 ## every job") Hosts no job runs on or connects to, whatever its template, Limit or target: the
@@ -276,6 +307,10 @@
 ## ESXi hosts named here (and keep their own lists). Set them in all.yml. names: whole, or short
 ## either way (web01 = web01.example.mil); * and ?; any case
 # site_exclude_hosts: []
+
+# ---- solarwinds_snapshot -------------------------------------------------------------------------
+## oldest usable snapshot in minutes for reports and AD site placement (0 disables reuse)
+# solarwinds_db_max_age: 20
 
 # ---- site_email - usually in all.yml -------------------------------------------------------------
 ## Who gets it: a list, or text with commas / spaces / one per line (a survey answer). Empty = no

@@ -430,9 +430,48 @@ portal_public_url: https://stigman.example.mil/portal/
 ## seconds between those tries
 # portal_ready_delay: 4
 
-## shared SolarWinds settings (name kept from the removed Network map)
+## SolarWinds reads for the wall and AD site placement seconds per SolarWinds request in the portal
+## (also used by VM watch when set in all.yml)
+# netmap_timeout: 60
+
+## rows per request for the wall feed
+# netmap_page_size: 1000
+
+## maximum nodes for the wall and AD report
+# netmap_max_nodes: 5000
+
+## Site placement for the AD report and portal. Set shared overrides in all.yml. discover the site
+## or use Location or a named node property
+# netmap_site_by: auto
+
+## separator for Location fields (empty keeps the whole value)
+# netmap_site_split: ","
+
+## first regex group in the node name gives the site code for AD and the wall
+# netmap_site_pattern: ""
+
+## rules for assigning sites, buildings and closets
+# netmap_hierarchy: []
+
+## node name patterns that override detected device roles
+# netmap_roles: {}
+
+## read all node custom properties for site discovery
+# netmap_discover: true
+
+## node properties to read when discovery is off
+# netmap_properties: []
+
+## node property holding the site latitude
+# netmap_lat_property: ""
+
+## node property holding the site longitude
+# netmap_lon_property: ""
+
+## SolarWinds connection for the portal
 # portal_solarwinds_url: "{{ lookup('ansible.builtin.env', 'SOLARWINDS_URL') or netmap_solarwinds_url | default('') }}"
 
+## Check the HTTPS certificate for portal SolarWinds reads, including the Site map and wall.
 # portal_solarwinds_validate_certs: >-
 #   {{ (lookup('ansible.builtin.env', 'SOLARWINDS_VERIFY') or (netmap_validate_certs | default(true) | string)) | lower not in ['0', 'false', 'no', 'off'] }}
 
@@ -988,6 +1027,14 @@ portal_public_url: https://stigman.example.mil/portal/
 
 ## Maximum snapshots selected per job. Set between 1 and 50.
 # netapp_snapshot_max_picks: 50
+
+# ---- solarwinds_snapshot -------------------------------------------------------------------------
+## Shared SolarWinds settings for the snapshot, portal and VM watch. SolarWinds address when the
+## credential supplies no URL
+# netmap_solarwinds_url: ""
+
+## check the SolarWinds HTTPS certificate
+# netmap_validate_certs: true
 
 # ---- vmware_vm -----------------------------------------------------------------------------------
 ## Check vCenter's certificate. false only if the execution environment does not trust your CA yet.

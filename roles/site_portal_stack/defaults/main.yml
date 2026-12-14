@@ -217,8 +217,25 @@ portal_after_check_ca: ""                           # optional CA bundle path ov
 portal_ready_retries: 30
 portal_ready_delay: 4                               # seconds between those tries
 
-# shared SolarWinds settings (name kept from the removed Network map)
+# SolarWinds reads for the wall and AD site placement
+netmap_timeout: 60                       # seconds per SolarWinds request in the portal (also used by VM watch when set in all.yml)
+netmap_page_size: 1000                   # rows per request for the wall feed
+netmap_max_nodes: 5000                   # maximum nodes for the wall and AD report
+
+# Site placement for the AD report and portal. Set shared overrides in all.yml.
+netmap_site_by: auto                     # discover the site or use Location or a named node property
+netmap_site_split: ","                   # separator for Location fields (empty keeps the whole value)
+netmap_site_pattern: ""                  # first regex group in the node name gives the site code for AD and the wall
+netmap_hierarchy: []                     # rules for assigning sites, buildings and closets
+netmap_roles: {}                         # node name patterns that override detected device roles
+netmap_discover: true                    # read all node custom properties for site discovery
+netmap_properties: []                    # node properties to read when discovery is off
+netmap_lat_property: ""                  # node property holding the site latitude
+netmap_lon_property: ""                  # node property holding the site longitude
+
+# SolarWinds connection for the portal
 portal_solarwinds_url: "{{ lookup('ansible.builtin.env', 'SOLARWINDS_URL') or netmap_solarwinds_url | default('') }}"
+# Check the HTTPS certificate for portal SolarWinds reads, including the Site map and wall.
 portal_solarwinds_validate_certs: >-
   {{ (lookup('ansible.builtin.env', 'SOLARWINDS_VERIFY') or (netmap_validate_certs | default(true) | string)) | lower not in ['0', 'false', 'no', 'off'] }}
 # the CA that signed SolarWinds' certificate, a file ON THE PORTAL SERVER (PEM), added to what the service trusts; "" = the
