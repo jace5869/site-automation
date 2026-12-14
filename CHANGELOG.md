@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.176.0 — unreleased
+## 1.176.0 — 2026-12-14
 
 - Ask ACT on Containers runs live, no job. Workflow 44 on Actions now routes only Windows event logs to Windows triage.
 - To set up, run **Site portal - deploy** and **AAP - set up portal actions**. The next Podman inventory adds creation times and pod IDs.
