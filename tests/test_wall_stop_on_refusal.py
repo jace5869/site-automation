@@ -605,6 +605,37 @@ class R7(Base):
         self.assertEqual(self.wire.logins("vc1"), 1)
         self.assertEqual(self.journal()["inflight"], [])
 
+    def test_deploy_interrupted_poll_with_truncated_token(self):
+        src = self.vc()
+        marked = dict(self.journal(), inflight=[self.h(src)])
+        self.raw(json.dumps(marked).encode())
+        self.deploy("abc")
+        with mock.patch("builtins.print") as warning:
+            token = self.deploy()
+        self.assertEqual(self.journal(), marked)
+        warning.assert_called_once()
+        col = self.coll(src)
+        col.cycle()
+        self.assertEqual(self.wire.logins(), 0)
+        self.assertEqual(self.journal()["token"], token)
+        self.deploy()
+        col.cycle()
+        self.assertEqual(self.wire.logins(), 1)
+
+    def test_deploy_interrupted_poll_with_lock_directory(self):
+        src = self.vc()
+        marked = dict(self.journal(), inflight=[self.h(src)])
+        self.raw(json.dumps(marked).encode())
+        os.mkdir(os.path.join(self.d, "wall-collector.lock"))
+        with mock.patch("builtins.print") as warning:
+            token = self.deploy()
+        warning.assert_called_once()
+        self.assertEqual(self.journal(), marked)
+        col = self.coll(src)
+        self.assertEqual(col._token(), token)
+        col.cycle()
+        self.assertEqual(self.wire.logins(), 0)
+
     def test_refused_after_interrupted_poll_waits_for_another_deploy(self):
         src = self.vc(pw="wrong")
         self.raw(json.dumps(dict(self.journal(), inflight=[self.h(src)])).encode())

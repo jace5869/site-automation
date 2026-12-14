@@ -10636,25 +10636,29 @@ def write_wall_token(data_dir, text):
     # record is never touched: the new token below is what starts it, once)
     if wall_live is not None:
         jp = os.path.join(data_dir, "wall-backoff.json")
+        skipped = None
         try:
-            journal = wall_live._parse_journal(wall_live._read_regular(jp, wall_live.JOURNAL_MAX))
-        except (OSError, ValueError):
             try:
+                journal = wall_live._parse_journal(wall_live._read_regular(jp, wall_live.JOURNAL_MAX))
+            except (OSError, ValueError) as e:
+                if not isinstance(e, FileNotFoundError):
+                    skipped = "invalid or unreadable journal"
                 put("wall-backoff.json", json.dumps({"v": 5, "stopped": False, "at": None, "why": "", "token": "", "inflight": []}).encode("ascii"))
-            except OSError:
-                pass                                    # left in doubt: the collector stays stopped (fails closed)
-        else:
-            if journal["inflight"] and not journal["stopped"]:
-                # Use the normal startup check under the collector lock, with no sources.
-                # An interrupted poll becomes a stop against the OLD token. A live
-                # collector owns the lock on a no-restart deploy, so leave its poll alone.
-                check = wall_live.Collector([], state_file=jp)
-                try:
-                    if not check.lock_busy and (check.lock_fd is None or not check.journal or
-                                                (check.journal["inflight"] and not check.journal["stopped"])):
-                        raise OSError("could not settle the interrupted wall poll")
-                finally:
-                    check.stop()
+            else:
+                if journal["inflight"] and not journal["stopped"]:
+                    # Startup settles an interrupted poll against the old token under the collector lock.
+                    check = wall_live.Collector([], state_file=jp)
+                    try:
+                        if check.lock_fd is None:
+                            skipped = "collector lock unavailable"
+                        elif not check.journal or (check.journal["inflight"] and not check.journal["stopped"]):
+                            skipped = "old token or journal unavailable"
+                    finally:
+                        check.stop()
+        except Exception as e:                           # journal trouble must never prevent token publication
+            skipped = type(e).__name__
+        if skipped:
+            print("Skipped in-flight wall poll conversion (%s)" % skipped, file=sys.stderr)
     put("wall-reset-token", (tok + "\n").encode("ascii"))
 
 if __name__ == "__main__":

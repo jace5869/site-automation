@@ -974,7 +974,7 @@ def _parse_journal(raw):
         raise ValueError("holds a value that is not valid")
     # Codex r7 #6: a record that contradicts itself is in doubt - a clear one has no stop time, reason or token; a stop has all
     if d["stopped"]:
-        if d["at"] is None or not d["why"] or not (d["token"] in ("", UNREADABLE) or TOKEN_RX.match(d["token"])):
+        if d["at"] is None or not d["why"] or not (d["token"] == "" or TOKEN_RX.match(d["token"])):
             raise ValueError("a stop record without its time, reason or token")
     elif d["at"] is not None or d["why"] or d["token"]:
         raise ValueError("a clear record that still holds a stop's time, reason or token")
@@ -1332,7 +1332,8 @@ class Collector(object):
             for k in self.st:
                 src_why = text if (src is None or k == src.key) else other_text
                 self.st[k].update(state="auth", why=src_why, next_try=None, fail_since=self.st[k]["fail_since"] or self.clock())
-        if persist and self.journal is not None:
+        # Leave the poll marked if the previous token is in doubt. Never save a placeholder as a stop token.
+        if persist and self.journal is not None and (not self.stop_token or TOKEN_RX.match(self.stop_token)):
             h = self._hkey(src.key) if src is not None else None
 
             def m(d):
