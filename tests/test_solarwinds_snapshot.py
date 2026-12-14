@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for SolarWinds in the report database (1.96.0): plugins/module_utils/site_swis_db.py against the fake SWIS
-(tests/netmap/fake_swis.py over tests/solarwinds/fixture_more.py) - what one snapshot reads, the rows it writes, the dict
+(tests/solarwinds/fake_swis.py over tests/solarwinds/fixture_more.py) - what one snapshot reads, the rows it writes, the dict
 it gives back (exactly site_swis.collect()'s), a module this Orion lacks, events read incrementally, the reader's
 choice between the snapshot and SolarWinds itself, the other reports' readers, the job's lines and the doc's statements.
 The real database: tests/solarwinds/run_snapshot_test.sh (MySQL 8.4 and MariaDB 10.11)."""
@@ -48,7 +48,7 @@ def certs():
 def fixtures():
     plain, more = os.path.join(TMP, "fx0.json"), os.path.join(TMP, "fx.json")
     if not os.path.exists(more):
-        subprocess.check_call([sys.executable, os.path.join(ROOT, "tests", "netmap", "fixture.py"), plain, "600", "svc_swis_ro", PW],
+        subprocess.check_call([sys.executable, os.path.join(ROOT, "tests", "solarwinds", "fixture.py"), plain, "600", "svc_swis_ro", PW],
                               stdout=subprocess.DEVNULL)
         subprocess.check_call([sys.executable, os.path.join(ROOT, "tests", "solarwinds", "fixture_more.py"), plain, more],
                               stdout=subprocess.DEVNULL)
@@ -70,7 +70,7 @@ class Fake(object):
         self.port = free_port()
         self.log = os.path.join(TMP, "swis-%d.log" % self.port)
         self.ca, crt, key = certs()
-        self.p = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "netmap", "fake_swis.py"), str(self.port), fx, self.log, crt, key],
+        self.p = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "solarwinds", "fake_swis.py"), str(self.port), fx, self.log, crt, key],
                                   env=dict(os.environ, **(env or {})))
         for _ in range(100):
             try:
@@ -246,7 +246,7 @@ class Snapshot(unittest.TestCase):
         db = back(self.snap, {"properties": ["Nope"]})
         self.assertIn("not among the node custom properties in the snapshot", db["not_read"][0]["why"])
 
-    def test_and_the_network_map_draws_the_same(self):
+    def test_live_and_snapshot_site_models_agree(self):
         o = {"site_by": "Location", "lat_property": "Lat", "lon_property": "Lon", "properties": ["Region"]}
         a = sw.model(sw.collect(self.fake.client(), o), dict(o, warn_util=90))
         b = sw.model(back(self.snap, o), dict(o, warn_util=90))
@@ -704,7 +704,7 @@ class Answer(unittest.TestCase):
         why = []
         self.assertIsNone(sd.answer({}, conn=self.snaps(4), now=self.NOW, orion="https://orion2.example.mil:17774", why=why))
         self.assertEqual(why, ["the newest SolarWinds snapshot is of orion.example.mil:17774, not orion2.example.mil:17774 (the address "
-                               "of this template's credential or netmap_solarwinds_url)"])
+                               "of this template's credential or solarwinds_url)"])
         self.assertEqual(sd.answer({}, conn=self.snaps(4), now=self.NOW, orion="")["source"], "db-snapshot")     # no address: any
 
     def test_a_snapshot_without_the_site_property_is_not_served(self):
@@ -721,7 +721,7 @@ class Answer(unittest.TestCase):
         for kw, max_age, o, want in (({}, 0, {}, "solarwinds_db_max_age is 0: SolarWinds itself every time"),
                                      ({"core": {"cut": True}}, 1200, {}, "the newest SolarWinds snapshot was cut at solarwinds_snapshot_max_nodes"),
                                      ({"links": 2001}, 1200, {"max_nodes": 100},
-                                      "the newest SolarWinds snapshot has more links (2001) than netmap_max_nodes x 20 (2000)")):
+                                      "the newest SolarWinds snapshot has more links (2001) than max_nodes x 20 (2000)")):
             why = []
             self.assertIsNone(sd.answer(o, conn=self.snaps(4, **kw), max_age=max_age, now=self.NOW, why=why), kw)
             self.assertEqual(why, [want])
@@ -949,7 +949,7 @@ class Answer(unittest.TestCase):
         self.assertEqual((why, conn.sql), (["solarwinds_db_max_age is 0: SolarWinds itself every time"], []))
 
     def test_a_snapshot_without_a_hierarchy_property_is_not_served(self):
-        # 1.96.2 (review P1-5): netmap_hierarchy's properties too - else every node "Not placed"
+        # 1.96.2 (review P1-5): hierarchy's properties too - else every node "Not placed"
         why = []
         self.assertIsNone(sd.answer({"site_by": "Site", "hierarchy_properties": ["Region", "Site"]}, conn=self.snaps(4), now=self.NOW, why=why))
         self.assertEqual(why, ["the newest SolarWinds snapshot has no node custom property Region (solarwinds_snapshot_properties or "

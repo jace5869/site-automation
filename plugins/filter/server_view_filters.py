@@ -4,7 +4,7 @@
 Turns per-host findings (site_findings / hostvars), health metadata (site_health), missing hosts with
 reasons ({host: reason} or legacy [host, ...]), capped counts (site_findings_capped), and report-specific
 data (STIG, fapolicyd, sw_inventory, SolarWinds, cert_inventory, AD, STIG Manager, and chrome-only
-ONTAP / UCS / Netmap) into section dicts for report_servers.html.j2 across atlas, brief, ops and glass.
+ONTAP / UCS) into section dicts for report_servers.html.j2 across atlas, brief, ops and glass.
 
 Design rules (plan-reports-by-server.md + vdi-design-check.txt):
 - One severity normalizer for all five vocabularies + cert/network/storage words (expired, down, degraded, etc.).
@@ -3230,10 +3230,10 @@ def ad_web_doc(doc, ad_result, opts=None):
     return dict(doc, sections=secs + list(doc.get("sections") or []))
 
 
-# ---- Chrome-only reports (ONTAP, UCS, Netmap) ------------------------------------------------------
+# ---- Chrome-only reports (ONTAP, UCS) ------------------------------------------------------
 
 def _row_sev(sec, ri):
-    """Derive canonical severity for row ri of a native report table (ONTAP, UCS, Netmap)."""
+    """Derive canonical severity for row ri of a native report table (ONTAP, UCS)."""
     rs = sec.get("row_status") or []
     if ri < len(rs) and rs[ri]:
         return normalize_severity(rs[ri], default="ok")
@@ -3251,7 +3251,7 @@ def _row_sev(sec, ri):
 
 
 def chrome_report_view(doc, opts=None):
-    """1.139.0: Chrome-only enhancement for native non-server reports (ONTAP, UCS, Netmap).
+    """1.139.0: Chrome-only enhancement for native non-server reports (ONTAP, UCS).
     Keeps EVERY native section, column, key and row intact; adds a top 4-tile 'At a glance' chrome
     section (chrome_view: True) and normalized row_tags[i].data.sev on native tables so unified
     search, severity chips and sidebar counts/select work across all four looks."""

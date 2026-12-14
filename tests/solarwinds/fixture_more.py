@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The fake SolarWinds for the snapshot's tests (1.96.0): the network map's fixture (tests/netmap/fixture.py) plus what
+"""The fake SolarWinds for the snapshot's tests (1.96.0): the shared fixture (tests/solarwinds/fixture.py) plus what
 the snapshot reads besides - the nodes' poll, CPU and memory, their other IPs, the links' interface errors, active alerts,
 events, SAM applications and components, volumes, VIM's clusters, hosts and VMs. Entity and column names from
 SolarWinds' OrionSDK schema, the values made up (placeholders only).

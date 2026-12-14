@@ -890,18 +890,8 @@ def site_portal_title_label(label, prefix):
     return t if 0 < len(t) <= TITLE_MAX else ""
 
 
-def _lonlat_ok(v):
-    try:
-        lat, lon = float(v.get("lat")), float(v.get("lon"))
-    except (AttributeError, TypeError, ValueError, OverflowError):
-        return False
-    return -90 <= lat <= 90 and -180 <= lon <= 180
-
-
 def site_portal_wall_summary(w):
-    """1.131.0: the deploy summary's wall line - 'Wall: VMware on|off (why), Storage on|off (why), Map places from
-    netmap_sites: N'. w: {wall, vc_on, vc_mode, vc_host, vcenters, vc_user, vc_pass, ontap_on, ontap_mode, clusters,
-    ontap_user, ontap_pass, netmap_sites}. The why of an "off": the first missing piece, as the deploy decides."""
+    """Show the first missing setting for each disabled wall source."""
     w = w if isinstance(w, dict) else {}
 
     def on(x):
@@ -909,7 +899,6 @@ def site_portal_wall_summary(w):
 
     if not on(w.get("wall", True)):
         return "Wall: off (portal_wall: false)"
-    places = sum(1 for v in (w.get("netmap_sites") or {}).values() if _lonlat_ok(v)) if isinstance(w.get("netmap_sites"), dict) else 0
     if on(w.get("vc_on")):
         vc = "VMware on"
         # 1.131.1 (field): the credential's short name and an FQDN of the list whose first label is that name - one vCenter
@@ -950,7 +939,7 @@ def site_portal_wall_summary(w):
         st = "Storage off (no NetApp password (ONTAP_PASSWORD empty))"
     else:
         st = "Storage off"
-    out = "Wall: %s, %s, Map places from netmap_sites: %d" % (vc, st, places)
+    out = "Wall: %s, %s" % (vc, st)
     if w.get("monitor_on") is True:
         out += ", Ops monitor on (by %s)" % (w.get("monitor_group_by") or "groups")
     return out

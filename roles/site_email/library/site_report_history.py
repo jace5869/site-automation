@@ -29,7 +29,7 @@ options:
   runs: {description: How many past runs (at most 50)., type: int, default: 13}
   window: {description: Read all earlier runs overlapping this time range (begin and end in UTC epoch seconds)., type: dict}
   artifacts: {description: "Other job artifacts to return with each run, by name (1.61.0: patch_age, vm_versions) - in its artifacts.", type: list, elements: str, default: []}
-  template_name: {description: "1.102.0: another job template's runs instead, by its name (the network map reads the AD job's ad_repl) - its successful and failed runs before this job.", type: str, default: ''}
+  template_name: {description: "1.102.0: another job template's runs instead, by its name - its successful and failed runs before this job.", type: str, default: ''}
   ca_path: {description: A CA file for AAP's HTTPS certificate ("" = what the execution environment trusts)., type: str, default: ''}
   timeout: {description: Seconds per request., type: int, default: 15}
 author: site automation

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The fake SolarWinds Orion for tests/netmap/run_netmap_test.sh, tests/test_netmap.py and the portal's live map tests:
+"""Fake SolarWinds Orion data for snapshot and portal tests:
 the entity and column names of SolarWinds' OrionSDK schema (Orion.Nodes, Orion.NPM.Interfaces, Orion.TopologyConnections,
 Orion.WorldMap.Point, Orion.InstalledModule, Orion.Engines), the values made up - placeholders only.
 
@@ -8,11 +8,11 @@ Orion.WorldMap.Point, Orion.InstalledModule, Orion.Engines), the values made up 
 NODES (1500) nodes in nine sites, Site A to Site J (no Site I), plus a few nodes without a location:
   Site A, Site B, Site C   placed by SolarWinds' Worldwide Map (Orion.WorldMap.Point)
   Site D, Site E           by the custom properties Lat and Lon
-  Site F, Site G, Site H   by netmap_sites (the test's settings)
+  Site F, Site G, Site H   by site coordinates (the test's settings)
   Site J                   nowhere: the Unplaced tray
 Each site: two cores (the WAN), two firewalls, distribution switches, a wireless controller, access switches under the
 distribution. Location is "Site X, building N, ..." (the site is the text before the first comma); the custom property
-Site holds "SITE-X" too (netmap_site_by: Site). WAN links between the cores, one down (Site F - Site G), one busy (Site A -
+Site holds "SITE-X" too (site_by: Site). WAN links between the cores, one down (Site F - Site G), one busy (Site A -
 Site H, 91 %). Some nodes down and warning, one unmanaged. Custom properties: Site, Lat, Lon, Region."""
 import json
 import os

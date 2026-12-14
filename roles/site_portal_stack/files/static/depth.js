@@ -70,7 +70,7 @@
   reduce.addEventListener('change',motion);
   new MutationObserver(motion).observe(root,{attributeFilter:['class']});
   // Move only the cast shadow or header highlight, never the glyphs.
-  const blocks = '.ft,button.zta-kpi,.vn-tile,.ok-tile:not(.static),.nm-tile';
+  const blocks = '.ft,button.zta-kpi,.vn-tile,.ok-tile:not(.static)';
   document.addEventListener('pointermove',e => {
     if (root.dataset.depth !== '3' || !moving() || e.pointerType === 'touch') return;
     const block = e.target.closest(blocks);
@@ -171,7 +171,7 @@
       }
     });
     if (performance.now() < until)
-      document.querySelectorAll('.vn-tile-big,.ok-tile .v,.zta-kpi-num,.dm-count,.nm-tm,.dm-foot > span:first-child').forEach(count);
+      document.querySelectorAll('.vn-tile-big,.ok-tile .v,.zta-kpi-num,.dm-count,.dm-foot > span:first-child').forEach(count);
   }
   document.addEventListener('keydown',e => {
     if (root.dataset.depth && e.target.matches('.vn-tile') && ['Enter',' '].includes(e.key)) {

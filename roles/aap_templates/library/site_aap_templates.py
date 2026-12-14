@@ -123,7 +123,7 @@ def stale_area_labels(have, prefix, area):
 
 def areas_of(e):
     """A catalog entry's areas for aap_templates_rename_skip_areas: its own, and Network for the Network EE's (as the renames). Network is only
-    ever the Network EE's: the catalog's own Network area (Network map, SolarWinds, Cisco UCS on the default EE) is never skipped by it."""
+    ever the Network EE's: the catalog's own Network area (SolarWinds, Cisco UCS on the default EE) is never skipped by it."""
     # skip_areas: its area before one section per platform and its area now (a site's [Reports] still leaves Log analysis out)
     out = set(str(x or "") for x in (e.get("skip_areas") or [])) | set([str(e.get("area") or "")])
     out = set(x for x in out if x.casefold() != "network")

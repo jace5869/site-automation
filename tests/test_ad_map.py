@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""1.101.0: the AD report's replication map - plugins/filter/ad_map_filters.py (AD sites matched to network-map sites, the
-replication between and inside sites, the sections, the page piece) and site_ad_swis.netmap_place (the network map's own
-read and model, through tests/netmap/fake_swis.py). Placeholders only.
+"""1.101.0: the AD report's replication map - plugins/filter/ad_map_filters.py (AD sites matched to SolarWinds sites, the
+replication between and inside sites, the sections, the page piece) and site_ad_swis.site_placement (the shared
+read and model, through tests/solarwinds/fake_swis.py). Placeholders only.
   python tests/test_ad_map.py"""
 import datetime
 import json
@@ -44,7 +44,7 @@ def repl():
 
 def swis(ok=True):
     return {"dcs": [{"dc": "DC01", "node_id": 1}, {"dc": "DC02", "node_id": 2}, {"dc": "BR1-DC1", "node_id": 3}, {"dc": "S5-DC1", "node_id": 9}],
-            "netmap": {"ok": ok, "source": "db-snapshot", "names": ["HUBA0001", "SITB0201", "SITC0301", "SITE0501", "SITE-0501", "Not placed"],
+            "placement": {"ok": ok, "source": "db-snapshot", "names": ["HUBA0001", "SITB0201", "SITC0301", "SITE0501", "SITE-0501", "Not placed"],
                        "places": {"HUBA0001": [38.9, -77.0], "SITB0201": [40.7, -74.0], "SITC0301": [41.9, -87.6]},
                        "node_site": {"1": "HUBA0001", "2": "HUBA0001", "3": "SITB0201", "9": "Not placed"}, "no_site": "Not placed",
                        "wan": [{"a": "HUBA0001", "b": "SITB0201", "n": 2, "bps": 2e8, "util": 77, "status": "Up", "ifs": ["x"]}]}}
@@ -77,7 +77,7 @@ class Map1101(unittest.TestCase):
         ln = dict(((x["a"], x["b"]), x) for x in self.d["links"])
         be = ln[("Branch-East", "HQ")]
         self.assertEqual((be["h"], be["cls"], sorted(be["parts"])), (9.0, "warning", ["Configuration", "corp.test"]))   # its worst
-        self.assertEqual(be["wan"]["bps"], 2e8)                                       # the WAN between their network-map sites
+        self.assertEqual(be["wan"]["bps"], 2e8)                                       # the WAN between their SolarWinds sites
         self.assertEqual(ln[("HQ", "SITC-0301")]["cls"], "critical")
         self.assertEqual(ln[("HQ", "SITC-0301")]["err"], "8524")
         self.assertEqual(ln[("HQ", "site0501")]["cls"], "low")
@@ -96,7 +96,7 @@ class Map1101(unittest.TestCase):
         self.assertEqual([x["title"] for x in am.ad_map_sections(self.v["sections"], False)], ["How AD sites were matched"])
         self.assertIn("1 not (set ad_site_map)", self.v["lines"][0])
 
-    def test_4_no_netmap_read(self):
+    def test_4_no_placement_read(self):
         v = am.ad_repl_map(repl(), swis(ok=False), O)
         self.assertTrue(all(x["p"] is None for x in v["extra"]["data"]["sites"]))  # a ring: nothing placed
         self.assertIn("Not placed", [x for x in v["sections"] if x["title"] == "Replication map"][0]["note"])
@@ -104,7 +104,7 @@ class Map1101(unittest.TestCase):
         self.assertEqual(len(v["sections"]), 2)
 
     def test_5_never_raises(self):
-        v = am.ad_repl_map({"dcs": [{"name": "X", "site": "S"}], "links": "not a list", "now": "x"}, {"netmap": "bad"}, O)
+        v = am.ad_repl_map({"dcs": [{"name": "X", "site": "S"}], "links": "not a list", "now": "x"}, {"placement": "bad"}, O)
         self.assertEqual(v["sections"], [])
         self.assertIn("not made", v["lines"][0])
 
@@ -134,14 +134,14 @@ class Map1101(unittest.TestCase):
 
     def test_8_code_before_name_and_two_domains_dc01(self):
         sw2 = swis()
-        sw2["netmap"]["names"] = ["SITC0301", "SITD0401"]
+        sw2["placement"]["names"] = ["SITC0301", "SITD0401"]
         v = am.ad_repl_map({"dcs": [{"name": "X1", "site": "SITC0301"}, {"name": "X2", "site": "sitd-0401"}], "links": [], "now": "2026-10-15T09:30:00Z"}, sw2, O)
         s = dict((x["n"], x) for x in v["extra"]["data"]["sites"])
         self.assertEqual((s["SITC0301"]["nm"], s["SITC0301"]["by"]), ("SITC0301", "code"))   # the site code first ("we use site codes")
         self.assertEqual((s["sitd-0401"]["nm"], s["sitd-0401"]["by"]), ("SITD0401", "code"))
         # the review's case: two domains' DC01 - SolarWinds has both, the replication data one DC01 (short names only)
         sw3 = {"dcs": [{"dc": "DC01", "domain": "alpha.test", "node_id": 1}, {"dc": "DC01", "domain": "beta.test", "node_id": 2}],
-               "netmap": {"ok": True, "names": ["SITA0101", "SITB0201"], "places": {}, "node_site": {"1": "SITA0101", "2": "SITB0201"}, "wan": []}}
+               "placement": {"ok": True, "names": ["SITA0101", "SITB0201"], "places": {}, "node_site": {"1": "SITA0101", "2": "SITB0201"}, "wan": []}}
         v = am.ad_repl_map({"dcs": [{"name": "DC01", "site": "Alpha"}], "links": [], "now": "2026-10-15T09:30:00Z"}, sw3, O)
         s = v["extra"]["data"]["sites"][0]
         self.assertNotEqual(s["by"], "the DCs' nodes")                              # never "1 of 1 DC is a node in SITB0201"
@@ -158,7 +158,7 @@ def free_port():
 
 
 class Place1101(unittest.TestCase):
-    """netmap_place: the network map's own read and model place the DCs' nodes (live, the fake SolarWinds over HTTPS)."""
+    """site_placement: the shared read and model place the DCs' nodes (live, the fake SolarWinds over HTTPS)."""
 
     def test_1_live(self):
         tmp = tempfile.mkdtemp()
@@ -167,7 +167,7 @@ class Place1101(unittest.TestCase):
         subprocess.check_call(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt, "-days", "2",
                                "-subj", "/CN=127.0.0.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         fx = os.path.join(ROOT, "tests", "ad", "swis_fixture.json")
-        p = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "netmap", "fake_swis.py"), str(port), fx, os.path.join(tmp, "log"), crt, key],
+        p = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "solarwinds", "fake_swis.py"), str(port), fx, os.path.join(tmp, "log"), crt, key],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(p.kill)
         for _ in range(50):
@@ -178,13 +178,13 @@ class Place1101(unittest.TestCase):
                 time.sleep(0.1)
         f = json.load(open(fx))
         c = sw.Client("https://127.0.0.1:%d" % port, f["user"], f["password"], verify=False, timeout=10)
-        r = ad.netmap_place({"site_by": "auto", "sites": {"DC*": {"lat": 38.9, "lon": -77.0}}, "max_age": 20}, [{"node_id": 11}, {"node_id": 12}], client=c)
+        r = ad.site_placement({"site_by": "auto", "sites": {"DC*": {"lat": 38.9, "lon": -77.0}}, "max_age": 20}, [{"node_id": 11}, {"node_id": 12}], client=c)
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["source"], "swis-live")
         self.assertEqual(set(r["node_site"]), {"11", "12"})
-        bad = ad.netmap_place({"site_pattern": "(["}, [], client=c)                  # a setting that cannot work: said, nothing read
+        bad = ad.site_placement({"site_pattern": "(["}, [], client=c)                  # a setting that cannot work: said, nothing read
         self.assertFalse(bad["ok"])
-        self.assertIn("netmap settings", bad["why"])
+        self.assertIn("placement settings", bad["why"])
 
 
 def _browser():

@@ -28,7 +28,7 @@ import threading
 import time
 
 try:
-    import site_swis                       # the network map's SolarWinds reader (plugins/module_utils): SWQL SELECTs only
+    import site_swis                       # the shared SolarWinds reader (plugins/module_utils): SWQL SELECTs only
 except ImportError:                        # pragma: no cover - the portal image has it
     site_swis = None
 

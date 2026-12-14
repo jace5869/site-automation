@@ -42,9 +42,8 @@ JDOE_CN = "DOE.JANE.Q.1234567890"
 
 def copy_ad_static(dest):
     """The same shared assets as Site portal - deploy, for the browser tests and demo."""
-    for role, names in (("ad_report", ("admap.css", "admap.js")), ("netmap_report", ("world-land.js", "maplabel.js"))):
-        for name in names:
-            shutil.copy(os.path.join(ROOT, "roles", role, "files", "web", name), dest)
+    for name in ("admap.css", "admap.js", "world-land.js", "maplabel.js"):
+        shutil.copy(os.path.join(ROOT, "roles", "ad_report", "files", "web", name), dest)
     for name in ("wall-land.js", "wall-cards.js", "ad-page.js", "ad-page.css", "portal.css", "portal-theme.js", "portal.js"):
         shutil.copy(os.path.join(FILES, "static", name), dest)
 
@@ -265,7 +264,7 @@ class ReplicationPage(unittest.TestCase):
         self.links.append(dict(frm=src, to=dst, nc=nc, nc_dn=nc, last_success=last, failures=failures, error=error))
 
     def read(self, **opts):
-        self.cfg.netmap_opts = opts
+        self.cfg.ad_opts = opts
         repl = {"now": self.at.isoformat(), "dcs": [dict(d, name=d["dc"], read=d["dc"] != "DC04") for d in self.dcs],
                 "links": self.links}
         problems = [{"dc": "DC02", "object": "DC02", "text": "DC problem <recorded>", "severity": "warning"}]
@@ -465,7 +464,7 @@ class NoTables11123(unittest.TestCase):
         self.assertTrue(sp.missing_table(RuntimeError("Table 'site_reports.ad_run' doesn't exist (MySQL error 1146)")))   # short_error's text
         self.assertFalse(sp.missing_table(RuntimeError("Can't connect to MySQL server (MySQL error 2003)")))
         self.assertFalse(sp.missing_table(MySQLError(1932, "Table 'site_reports.ad_run' doesn't exist in engine")))
-        self.assertIs(sp._missing_table, sp.missing_table)            # the map's AD layer: the same rule
+        self.assertIs(sp._missing_table, sp.missing_table)
 
     def test_4_said_once_in_the_log(self):
         logged = []
@@ -1617,36 +1616,6 @@ class CodexD1012(unittest.TestCase):
                 self.assertEqual(str(err.exception), "the AD tables are version %d, from a build before 1.101.2 shipped: drop ad_run, ad_dc and ad_link "
                                  "(and its schema_version row) and the next run makes them again" % version)
                 conn.commit.assert_not_called()
-
-
-class Joint11012(unittest.TestCase):
-    """1.101.2 + 1.102.0: the network map's AD layer (ad_repl_from_db) read from 1.101.2's tables (schema 4)."""
-
-    def test_1_the_layer_reads_portal_ad_templates_run(self):
-        def other_forest(ad):
-            ad["repl"]["dcs"] = [dict(d, site="SITC0301") for d in ad["repl"]["dcs"]]
-        db = one_run(template_id=12, minutes_ago=30)
-        one_run(other_forest, template_id=34, db=db, job=9001)          # newer, another AD template
-        c12, why12 = sp.ad_repl_from_db(lambda: db, mark="?", template_id=12)
-        cnew, _ = sp.ad_repl_from_db(lambda: db, mark="?")
-        self.assertEqual(why12, "")
-        self.assertEqual(sorted(c12["dcs"]), ["SITEA0101", "SITEB0201"])  # portal_ad_template's run, as /portal/ad reads it
-        self.assertEqual(sorted(cnew["dcs"]), ["SITC0301"])             # none named: the newest run (any template)
-
-    def test_2_no_dc_replication_read_draws_no_layer(self):
-        import site_ad_layer as al
-
-        def unread(ad):
-            ad["repl"]["dcs"] = [dict(d, read=False) for d in ad["repl"]["dcs"]]
-            ad["repl"]["links"] = []
-        db = one_run(unread)
-        c, why = sp.ad_repl_from_db(lambda: db, mark="?", template_id=12)
-        self.assertEqual((why, c["read"]), ("", 0))
-        lay = al.layer(c, {"sites": ["SITEA0101", "SITEB0201"], "nodes": []}, source="db")
-        self.assertTrue(lay["why"].startswith("no DC's replication could be read"), lay)
-        self.assertNotIn("links", lay)                                  # nothing drawn as "good" when nothing was read
-        ok, _ = sp.ad_repl_from_db(lambda: one_run(), mark="?", template_id=12)
-        self.assertEqual(ok["read"], 3)                                 # read: the layer as before
 
 
 class FableP2_11012(unittest.TestCase):

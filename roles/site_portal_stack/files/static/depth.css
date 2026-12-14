@@ -48,14 +48,14 @@ html[data-depth] body :is(.btn.pri,.zta-btn,.share-teams,.copy-split.pri>button)
   text-underline-offset:3px;
 }
 html[data-depth] :is(.card,.tcard,.tile,.zta-card,.ok-card,.dm-sheet,.dm-card,.vn-panel,.vn-host-card,.vn-cl-card,
-    .nm-side,.nm-device,.nm-drawbox,.vn-spark-box,.ft,.zta-kpi,.vn-tile,.ok-tile,.nm-tile) {
+    .vn-spark-box,.ft,.zta-kpi,.vn-tile,.ok-tile) {
   --d-cast:var(--d-shadow);
   --d-rim:transparent;
   box-shadow:inset 0 0 0 1px var(--d-rim),var(--d-cast)!important;
   transition:var(--d-transition,none);
 }
 html[data-depth] :is(.card,.tcard,.tile,.zta-card,.ok-card,.dm-sheet,.dm-card,.vn-panel,.vn-host-card,.vn-cl-card,
-    .nm-side,.nm-device,.nm-drawbox,.vn-spark-box,.ft,button.zta-kpi,.vn-tile,.ok-tile:not(.static),.nm-tile):is(:hover,:focus-within) {
+    .vn-spark-box,.ft,button.zta-kpi,.vn-tile,.ok-tile:not(.static)):is(:hover,:focus-within) {
   --d-cast:var(--d-high);
   --d-rim:var(--accent);
   border-block-color:var(--accent);
@@ -78,7 +78,7 @@ html[data-depth] body :is(.vn-tile-hd,.vn-tile-foot) { flex-wrap:wrap }
 html[data-depth] body :is(.vn-tile-big,.vn-tile-sub,.vn-tile .vn-btn[data-aggr]) { overflow-wrap:normal }
 html[data-depth] body :is(.ok-tile .k,.ok-tile .s,.ok-tile .f) { white-space:normal; overflow-wrap:normal }
 html[data-depth] body :is(.ft .v,.zta-kpi-num,.vn-tile-big,.ok-tile .v) { white-space:nowrap }
-html[data-depth] body :is(.ft .v,.zta-kpi-num,.vn-tile-big,.ok-tile .v,.nm-tm) { font-variant-numeric:tabular-nums }
+html[data-depth] body :is(.ft .v,.zta-kpi-num,.vn-tile-big,.ok-tile .v) { font-variant-numeric:tabular-nums }
 html[data-depth] body :is(.vn-metro,.ok-tiles) { align-items:stretch }
 html[data-depth] body :is(.vn-tile,.ok-tile) { align-self:stretch; box-sizing:border-box }
 
@@ -93,7 +93,7 @@ html[data-depth="3"] {
     0 13px 20px -5px var(--d-contact),0 28px 42px -10px var(--d-shade);
 }
 /* A receding back edge and a solid front lip give the empty tray its slope. */
-html[data-depth="3"] :is(.vn-metro,.ok-tiles,.ftiles,.zta-kpis,.nm-tiles) {
+html[data-depth="3"] :is(.vn-metro,.ok-tiles,.ftiles,.zta-kpis) {
   position:relative;
   isolation:isolate;
   box-sizing:border-box;
@@ -101,7 +101,7 @@ html[data-depth="3"] :is(.vn-metro,.ok-tiles,.ftiles,.zta-kpis,.nm-tiles) {
   padding:26px 6px 12px;
   row-gap:26px;
 }
-html[data-depth="3"] :is(.vn-metro,.ok-tiles,.ftiles,.zta-kpis,.nm-tiles)::before {
+html[data-depth="3"] :is(.vn-metro,.ok-tiles,.ftiles,.zta-kpis)::before {
   content:"";
   position:absolute;
   inset:0;
@@ -113,9 +113,6 @@ html[data-depth="3"] :is(.vn-metro,.ok-tiles,.ftiles,.zta-kpis,.nm-tiles)::befor
   box-shadow:inset 0 2px var(--edge),inset 0 -4px var(--d-shade),inset 0 -6px var(--card);
 }
 html[data-depth="3"] #sn-tiles { row-gap:26px }
-html[data-depth="3"] .nm-tiles {
-  grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr));
-}
 /* Match the face tokens in ops-kit and vi-netapp. Snapshots use neutral cards. */
 html[data-depth="3"] .ok-tile.t-blue { --d-face:var(--ok-t-blue) }
 html[data-depth="3"] .ok-tile.t-violet { --d-face:var(--ok-t-violet) }
@@ -131,13 +128,13 @@ html[data-depth="3"] .vn-tile.t-teal { --d-face:var(--vn-tile-teal) }
 html[data-depth="3"] .vn-tile.t-red { --d-face:var(--vn-tile-red) }
 html[data-depth="3"] .vn-tile.t-amber { --d-face:var(--vn-tile-amber) }
 html[data-depth="3"] .vn-tile.t-slate { --d-face:var(--vn-tile-slate) }
-html[data-depth="3"] :is(.vn-tile[data-severity=warn],.ok-tile.t-amber,.nm-tile.k-warning) {
+html[data-depth="3"] :is(.vn-tile[data-severity=warn],.ok-tile.t-amber) {
   --d-tone:var(--warning);
 }
-html[data-depth="3"] :is(.vn-tile[data-severity=crit],.ok-tile.t-red,.ft.bad,.nm-tile.k-down) {
+html[data-depth="3"] :is(.vn-tile[data-severity=crit],.ok-tile.t-red,.ft.bad) {
   --d-tone:var(--critical);
 }
-html[data-depth="3"] :is(.vn-tile,.ok-tile,.ft,.zta-kpi,.nm-tile):not(:has(table)) {
+html[data-depth="3"] :is(.vn-tile,.ok-tile,.ft,.zta-kpi):not(:has(table)) {
   --d-x:0px;
   --d-y:0px;
   --d-base:var(--d-face,oklch(from var(--accent) min(l,.62) c h));
@@ -152,40 +149,23 @@ html[data-depth="3"] :is(.vn-tile,.ok-tile,.ft,.zta-kpi,.nm-tile):not(:has(table
     0 calc(var(--d-h) - 2px) var(--d-wall),0 var(--d-h) var(--d-foot),
     var(--d-x) calc(var(--d-h) + 6px + var(--d-y)) 9px -3px var(--d-contact)!important;
 }
-html[data-depth="3"] :is(.ft,.zta-kpi,.nm-tile) {
+html[data-depth="3"] :is(.ft,.zta-kpi) {
   background:color-mix(in srgb,var(--d-tone,var(--accent)) 6%,var(--card));
 }
 html[data-depth="3"] :is(.vn-tile,.ok-tile):is(:hover,:focus-within) { --d-rim:currentColor }
-html[data-depth="3"] :is(.vn-tile,.ok-tile,.ft,button.zta-kpi,.nm-tile):is(:hover,:focus-within) {
+html[data-depth="3"] :is(.vn-tile,.ok-tile,.ft,button.zta-kpi):is(:hover,:focus-within) {
   --d-contact:color-mix(in srgb,var(--d-dark) 55%,transparent);
 }
 html[data-depth]:not([data-skin="metro"]) .ft .k,
-html[data-depth] body :is(.zta-kpi-title,.zta-kpi-sub,.zta-lvl-meta span,.nm-tm,.nm-wan,#sn-tiles .s) {
+html[data-depth] body :is(.zta-kpi-title,.zta-kpi-sub,.zta-lvl-meta span,#sn-tiles .s) {
   color:color-mix(in srgb,var(--ink) 84%,var(--muted));
 }
 html[data-depth] body .zta-kpi-cue { color:color-mix(in srgb,var(--ink) 25%,var(--accent)) }
-html[data-depth] body .nm-tile .nm-st.down { color:color-mix(in srgb,var(--ink) 20%,var(--critical)) }
-html[data-depth] body .nm-tile .nm-st.warning { color:color-mix(in srgb,var(--ink) 20%,var(--warning)) }
-html[data-depth] body .nm-tile .nm-st.up { color:color-mix(in srgb,var(--ink) 20%,var(--ok)) }
-html[data-depth="3"] :is(.vn-tile,.ok-tile,.ft,.zta-kpi,.nm-tile):is(.on,.pinned,.active,.selected,[aria-current=true],[aria-selected=true],[aria-pressed=true],:active,:focus) {
+html[data-depth="3"] :is(.vn-tile,.ok-tile,.ft,.zta-kpi):is(.on,.pinned,.active,.selected,[aria-current=true],[aria-selected=true],[aria-pressed=true],:active,:focus) {
   outline:2px solid currentColor!important;
   outline-offset:-4px!important;
 }
 html[data-depth="3"] .ok-tile.on { border-color:transparent }
-html[data-depth] .nm-tn { flex-wrap:wrap }
-html[data-depth] #nm { margin-bottom:24px }
-/* The SVG contains labels. Project only the dotted floor behind it. */
-html[data-depth="3"] .nm-drawbox { position:relative; isolation:isolate; padding-block:8px }
-html[data-depth="3"] .nm-drawbox::before {
-  content:"";
-  position:absolute;
-  inset:0;
-  z-index:-1;
-  pointer-events:none;
-  transform-origin:center bottom;
-  transform:perspective(1450px) rotateX(28deg);
-  background:radial-gradient(circle,var(--muted) .8px,transparent 1px) 0 0/18px 18px,var(--bg);
-}
 html[data-depth="3"] :is(.hero,.dm-heading,.vn-cmdbar) {
   background-image:radial-gradient(ellipse 48% 140% at var(--d-x,76%) var(--d-y,35%),var(--accent-soft),transparent);
 }
@@ -199,7 +179,7 @@ html[data-depth="3"] :is(.dm-tabs button,.dm-switch a).dm-active {
   html[data-depth]:not(.motion-off) {
     --d-transition:box-shadow .2s ease,border-color .16s ease;
   }
-  html[data-depth]:not(.motion-off) :is(.vn-aw-dot.crit,.vn-aw-dot.warn,.vn-aw-sev.crit .vn-aw-dot,.vn-aw-sev.warn .vn-aw-dot,.nm-live.stale .nm-dotlive,.t-bad .tdot,.t-warn .tdot) {
+  html[data-depth]:not(.motion-off) :is(.vn-aw-dot.crit,.vn-aw-dot.warn,.vn-aw-sev.crit .vn-aw-dot,.vn-aw-sev.warn .vn-aw-dot,.t-bad .tdot,.t-warn .tdot) {
     animation:depth-alert 2.8s ease-in-out infinite;
   }
 }

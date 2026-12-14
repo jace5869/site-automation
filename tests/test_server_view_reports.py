@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """1.139.0: Unit and template tests for steps 9-16 of plan-reports-by-server.md, all 24 items of
-vdi-design-check.txt, chrome-only reports (ONTAP, UCS, Netmap), the glass web look, and the shared
+vdi-design-check.txt, chrome-only reports (ONTAP, UCS), the glass web look, and the shared
 section-kind dispatcher across all seven top-level report templates.
 Placeholders only: SITEA, corp.example.mil, 192.0.2.x.
 """
@@ -440,9 +440,9 @@ class DesignCheckAndSteps9To14Tests(unittest.TestCase):
 
 
 class ChromeOnlyGlassAndDispatcherTests(unittest.TestCase):
-    """1.139.0: Chrome-only ONTAP/UCS/Netmap, Glass web vs email, byte-identical off-mode, Step 15 dispatcher."""
+    """1.139.0: Chrome-only ONTAP/UCS, Glass web vs email, byte-identical off-mode, Step 15 dispatcher."""
 
-    def test_chrome_only_preserves_native_keys_for_ontap_ucs_netmap(self):
+    def test_chrome_only_preserves_native_keys_for_ontap_ucs(self):
         doc = {
             "title": "ONTAP health: 1 cluster",
             "status": "critical",

@@ -395,26 +395,22 @@
       portal_ldap_domain: "<domain>" in all.yml (the groups would lock everyone out)
     quiet: true
 
-# 1.85.0: the live Network map - on with a SolarWinds credential (auto), or as portal_netmap says
-- name: Settings | the live Network map (portal_netmap)
-  ansible.builtin.set_fact:
-    _portal_netmap: >-
-      {{ (portal_netmap | string | lower in ['true', 'yes', 'on', '1'])
-         or (portal_netmap | string | lower == 'auto' and portal_solarwinds_username | length > 0 and portal_solarwinds_password | length > 0) }}
-
 - name: Settings | the SolarWinds wall feed (portal_wall_monitor)
   ansible.builtin.set_fact:
     _portal_wall_monitor: "{{ portal_wall | bool and (portal_wall_monitor | default(false) | string | lower) in ['true', 'yes', 'on', '1'] }}"
 
-- name: Settings | SolarWinds login for the map, health wall, site map or monitor
+- name: Settings | SolarWinds login for AD, health wall, site map or monitor
   ansible.builtin.set_fact:
+    _portal_swis_ad: >-
+      {{ portal_ad | bool and portal_solarwinds_url | trim | length > 0
+         and portal_solarwinds_username | length > 0 and portal_solarwinds_password | length > 0 }}
     _portal_swis_health: >-
       {{ ((portal_wall | bool and portal_wall_health | bool) or portal_site_map | bool)
          and portal_solarwinds_url | trim | length > 0
          and portal_solarwinds_username | length > 0 and portal_solarwinds_password | length > 0 }}
     _portal_swis: >-
-      {{ _portal_netmap | bool or _portal_wall_monitor | bool
-         or (((portal_wall | bool and portal_wall_health | bool) or portal_site_map | bool)
+      {{ _portal_wall_monitor | bool
+         or ((portal_ad | bool or (portal_wall | bool and portal_wall_health | bool) or portal_site_map | bool)
              and portal_solarwinds_url | trim | length > 0
              and portal_solarwinds_username | length > 0 and portal_solarwinds_password | length > 0) }}
 
@@ -512,7 +508,7 @@
       # 1.141.1: Site map coordinate overrides mapping (individual entries are validated at runtime with valid_coord)
       - portal_site_map_coords is mapping
       # Accept legacy ANCC view settings on upgrade. The portal sends retired views to the Ops board.
-      - (portal_wall_view | default('opsboard') | string | lower | trim) in ['opsboard', 'services', 'lights', 'cockpit', 'monitor', 'network', 'ad', 'health', 'sitemap', 'netmap', 'vmware', 'capacity']
+      - (portal_wall_view | default('opsboard') | string | lower | trim) in ['opsboard', 'services', 'lights', 'cockpit', 'monitor', 'network', 'ad', 'health', 'sitemap', 'vmware', 'capacity']
       - (portal_wall_service_from | default('group:svc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
       - (portal_wall_site_from | default('group:loc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
       - portal_wall_service_priority is mapping
@@ -535,31 +531,6 @@
       portal_wall_service_from / portal_wall_site_from as group:<glob> or property:<name>; portal_wall_tile_shape square or hex; portal_ops_board_area country or site; portal_ops_board_owner_property empty or a custom property identifier; portal_ops_groups a mapping (name: [words]) or a list of {name, words}; portal_wall_vcenter: true needs the "VMware vCenter" credential on this deploy (or
       portal_wall_vcenter_host / _username / _password), portal_wall_ontap: true the "NetApp ONTAP" one and ontap_clusters - nothing was changed.
     quiet: true
-
-- name: Settings | the live Network map has SolarWinds' address and login
-  ansible.builtin.assert:
-    that:
-      - portal_solarwinds_url | trim | length > 0
-      - portal_solarwinds_username | length > 0 and portal_solarwinds_password | length > 0
-      - netmap_live_seconds | int >= 30
-    fail_msg: >-
-      portal_netmap is on: attach a "SolarWinds (read-only)" credential (aap/credential_types/solarwinds.yml) with SolarWinds'
-      address to this job template (or set netmap_solarwinds_url), and netmap_live_seconds 30 or more - nothing was changed.
-      docs/NETWORK_MAP.md
-    quiet: true
-  when: _portal_netmap | bool
-
-# 1.95.0: the discovery settings the live map reads - one that cannot work stops the deploy, with the reason
-- name: Settings | the live Network map's discovery settings
-  ansible.builtin.assert:
-    that: _netmap_bad | length == 0
-    fail_msg: "{{ _netmap_bad | join('; ') }} - nothing was changed. docs/NETWORK_MAP.md"
-    quiet: true
-  vars:
-    _netmap_bad: >-
-      {{ {'site_pattern': netmap_site_pattern | default(''), 'hierarchy': netmap_hierarchy | default([], true),
-          'roles': netmap_roles | default({}, true)} | netmap_check_opts }}
-  when: _portal_netmap | bool
 
 # 1.78.2: the caps are settings; one outside its range stops the deploy, naming the setting
 - name: Settings | {{ item.name }} is in its range
@@ -748,18 +719,10 @@
     - {src: "{{ role_path }}/../../plugins/module_utils/site_aap.py", dest: site_aap.py}
     - {src: "{{ role_path }}/../../plugins/module_utils/site_time.py", dest: site_time.py}
     - {src: "{{ role_path }}/../../plugins/module_utils/site_festive.py", dest: site_festive.py}   # 1.115.0: the Christmas theme
-    # 1.85.0: the live Network map - SolarWinds' reader (the report job's) and the map's page files (the report's)
     - {src: "{{ role_path }}/../../plugins/module_utils/site_swis.py", dest: site_swis.py}
-    - {src: "{{ role_path }}/../netmap_report/files/web/netmap-map.html", dest: static/netmap-map.html}
-    - {src: "{{ role_path }}/../netmap_report/files/web/netmap.css", dest: static/netmap.css}
-    - {src: "{{ role_path }}/../netmap_report/files/web/netmap.js", dest: static/netmap.js}
-    - {src: "{{ role_path }}/../netmap_report/files/web/netglobe.js", dest: static/netglobe.js}
-    # 1.102.0: the Region view and its labels (shared with the AD report's map); the AD layer's matching
-    - {src: "{{ role_path }}/../netmap_report/files/web/maplabel.js", dest: static/maplabel.js}
-    - {src: "{{ role_path }}/../netmap_report/files/web/netregion.js", dest: static/netregion.js}
+    - {src: "{{ role_path }}/../ad_report/files/web/maplabel.js", dest: static/maplabel.js}
     - {src: "{{ role_path }}/../../plugins/module_utils/site_ad_layer.py", dest: site_ad_layer.py}
-    - {src: "{{ role_path }}/../netmap_report/files/web/world-land.js", dest: static/world-land.js}
-    - {src: "{{ role_path }}/../netmap_report/files/web/netmap-live.js", dest: static/netmap-live.js}
+    - {src: "{{ role_path }}/../ad_report/files/web/world-land.js", dest: static/world-land.js}
     # 1.101.2: the live AD page - the AD report's SolarWinds reader and its section (the job's own), the page's live part
     - {src: "{{ role_path }}/../../plugins/module_utils/site_swis_db.py", dest: site_swis_db.py}
     - {src: "{{ role_path }}/../../plugins/module_utils/site_ad_swis.py", dest: site_ad_swis.py}
@@ -769,9 +732,6 @@
     # 1.120.0: approvers and requesters from AD groups - the reader and the AD report's LDAP connection
     - {src: "{{ role_path }}/../../plugins/module_utils/site_ldap.py", dest: site_ldap.py}
     - {src: "{{ role_path }}/../../plugins/module_utils/site_ad_groups.py", dest: site_ad_groups.py}
-    - {src: netmap_history.py, dest: netmap_history.py}
-    - {src: static/netmap-history.js, dest: static/netmap-history.js}
-    - {src: static/netmap-history.css, dest: static/netmap-history.css}
     - {src: ad_replication.py, dest: ad_replication.py}
     - {src: "{{ role_path }}/../../plugins/filter/ad_filters.py", dest: ad_filters.py}
     - {src: "{{ role_path }}/../../plugins/filter/ad_repl_filters.py", dest: ad_repl_filters.py}
@@ -906,19 +866,19 @@
     portal_trust_host_cas | bool and _portal_host_bundle.stat.exists | default(false)
     and not (ansible_check_mode and _portal_dirs.results[-1] is changed)
 
-- name: Trust | SolarWinds' CA (portal_solarwinds_ca_file), for the live Network map
+- name: Trust | SolarWinds' CA (portal_solarwinds_ca_file)
   ansible.builtin.copy:
     src: "{{ portal_solarwinds_ca_file }}"
     dest: "{{ portal_config_dir }}/trust.d/20-solarwinds.pem"
     remote_src: true
     mode: "0644"
-  when: _portal_netmap | bool and portal_solarwinds_ca_file | length > 0 and not (ansible_check_mode and _portal_dirs.results[-1] is changed)
+  when: _portal_swis_ad | bool and portal_solarwinds_ca_file | length > 0 and not (ansible_check_mode and _portal_dirs.results[-1] is changed)
 
 - name: Trust | no SolarWinds CA any more
   ansible.builtin.file:
     path: "{{ portal_config_dir }}/trust.d/20-solarwinds.pem"
     state: absent
-  when: not (_portal_netmap | bool and portal_solarwinds_ca_file | length > 0)
+  when: not (_portal_swis_ad | bool and portal_solarwinds_ca_file | length > 0)
 
 # 1.138.0: only the health and site map reader uses this CA.
 - name: Trust | CA for the health and site map reader
@@ -1071,7 +1031,7 @@
   no_log: true
   when: _portal_swis | default(false) | bool
 
-- name: Secret | SolarWinds' login - the old value removed first (podman before 4.7), or the map turned off
+- name: Secret | SolarWinds' login - the old value removed first (podman before 4.7), or the login no longer needed
   ansible.builtin.command:
     argv: [podman, secret, rm, site-portal-swis]
   when: >-
@@ -1544,7 +1504,6 @@
         network_never: "{{ portal_wall_network_never | default([], true) }}"
         network_class: "{{ portal_wall_network_class | default({}, true) }}"
         site_places: "{{ portal_wall_site_places | default({}, true) }}"
-        netmap_sites: "{{ netmap_sites | default({}, true) }}"     # 1.131.0: the Map's places when portal_wall_site_places has none
       # 1.138.0: Network & AD health wall area, offline Site map, and read-only My access
       PORTAL_WALL_HEALTH: "{{ '1' if portal_wall_health | bool else '0' }}"
       PORTAL_SITE_MAP: "{{ '1' if portal_site_map | bool else '0' }}"
@@ -1591,41 +1550,18 @@
         down_polls: "{{ portal_wall_down_polls | int }}"
         poll_stale_minutes: "{{ portal_wall_monitor_poll_stale_minutes | int }}"
         site_order: "{{ portal_wall_site_order | default([], true) }}"
-        max_nodes: "{{ netmap_max_nodes | default(5000) | int }}"
-        page: "{{ netmap_page_size | default(1000) | int }}"
       # the NetApp page (its runs from the report database; the tab only once there is one)
       PORTAL_NETAPP: "{{ '1' if portal_netapp | bool else '0' }}"
       PORTAL_SNAPSHOT_MIN_AGE_DAYS: "{{ [30, netapp_snapshot_min_age_days | default(30) | int] | max | string }}"
       PORTAL_SNAPSHOT_MAX_PICKS: "{{ netapp_snapshot_max_picks | default(50) | int | string }}"
       PORTAL_NETAPP_OLD_MINUTES: "{{ portal_netapp_old_minutes | string }}"
-      # 1.85.0: the live Network map (its login: the secret site-portal-swis)
-      PORTAL_NETMAP: "{{ '1' if _portal_netmap | bool else '0' }}"
-      PORTAL_NETMAP_SECONDS: "{{ netmap_live_seconds | string }}"
-      PORTAL_SWIS_URL: "{{ portal_solarwinds_url | trim if _portal_netmap | bool else '' }}"
+      PORTAL_SWIS_URL: "{{ portal_solarwinds_url | trim if _portal_swis_ad | bool else '' }}"
       PORTAL_SWIS_VERIFY: "{{ '1' if portal_solarwinds_validate_certs | bool else '0' }}"
-      PORTAL_SWIS_TIMEOUT: "{{ netmap_timeout | default(60) | string }}"
-      PORTAL_NETMAP_OPTS:
-        site_by: "{{ netmap_site_by | default('auto') }}"
-        site_split: "{{ netmap_site_split | default(',') }}"
-        site_pattern: "{{ netmap_site_pattern | default('') }}"
-        hierarchy: "{{ netmap_hierarchy | default([], true) }}"
-        roles: "{{ netmap_roles | default({}, true) }}"
-        discover: "{{ netmap_discover | default(true) | bool }}"
-        full_seconds: "{{ netmap_full_seconds | default(1800) | int }}"
-        sites: "{{ netmap_sites | default({}, true) }}"
-        lat_property: "{{ netmap_lat_property | default('') }}"
-        lon_property: "{{ netmap_lon_property | default('') }}"
-        properties: "{{ netmap_properties | default([], true) }}"
-        view: "{{ netmap_view | default('region') }}"
-        warn_util: "{{ netmap_link_warn_percent | default(90) | int }}"
-        max_nodes: "{{ netmap_max_nodes | default(5000) | int }}"
-        # 1.102.0: the AD layer - the report database's AD replication (1.101.2), matched as the AD report matches
-        ad_layer: "{{ netmap_ad_layer | default(true) | bool }}"
+      PORTAL_AD_OPTS:
         ad_site_map: "{{ ad_site_map | default({}, true) }}"
         ad_repl_matrix_max_dcs: "{{ ad_repl_matrix_max_dcs | default(12) | int }}"
         ad_scale: {low_hours: "{{ ad_repl_low_hours | default(4) | float }}", warn_hours: "{{ ad_repl_warn_hours | default(6) | float }}",
                    crit_hours: "{{ ad_repl_crit_hours | default(24) | float }}"}
-        page: "{{ netmap_page_size | default(1000) | int }}"
   register: _portal_settings_file
 
 - name: Config | the actions (the file, or portal_actions - as written, the service checks them again)
@@ -2049,14 +1985,14 @@
          ~ '; groups searched under ' ~ ((_group_bases | join('; ')) if (_group_bases | length > 0) else _default_root_label)
          ~ (' via Global Catalog (3269/3268)' if (portal_ldap_global_catalog | default(false) | bool) else '')
          ~ '. One domain only; the LDAP Bind Account must be able to read every user object in it.' }}
-    # 1.131.0: the wall's on/off and why, and how many network-map places the Map uses (no secret: only whether one is set)
+    # Wall sources and reasons for any disabled source (no secrets)
     _wall_line: >-
       {{ {'wall': portal_wall | bool, 'vc_on': _portal_wall_vc | bool, 'vc_mode': portal_wall_vcenter | string,
           'vc_host': portal_wall_vcenter_host | default(''), 'vcenters': _portal_wall_vc_list,
           'vc_user': portal_wall_vcenter_username | default(''), 'vc_pass': portal_wall_vcenter_password | default('') | length > 0,
           'ontap_on': _portal_wall_ontap | bool, 'ontap_mode': portal_wall_ontap | string,
           'clusters': portal_wall_ontap_clusters | default([], true), 'ontap_user': portal_wall_ontap_username | default(''),
-          'ontap_pass': portal_wall_ontap_password | default('') | length > 0, 'netmap_sites': netmap_sites | default({}, true)}
+          'ontap_pass': portal_wall_ontap_password | default('') | length > 0}
          | combine({'monitor_on': true, 'monitor_group_by': portal_wall_monitor_group_by} if _portal_wall_monitor | bool else {})
          | site_portal_wall_summary }}
     _logo: "{{ (_portal_ready.stdout | default('{}') | from_json).logo | default('') }}"

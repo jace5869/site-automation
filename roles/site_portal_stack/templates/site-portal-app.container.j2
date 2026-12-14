@@ -38,7 +38,7 @@ Secret=site-portal-aap-token,type=env,target=PORTAL_AAP_TOKEN
 Secret=site-portal-act-key,type=env,target={{ _portal_act_key_env }}
 {% endif %}
 {% if _portal_has_swis | default(false) | bool %}
-# 1.85.0: SolarWinds' read-only login for the live Network map, a podman secret too
+# SolarWinds read-only login for portal health checks
 Secret=site-portal-swis,type=env,target=PORTAL_SWIS_LOGIN
 {% endif %}
 {% if _portal_has_ldap | default(false) | bool %}

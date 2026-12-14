@@ -81,7 +81,7 @@ class Catalog(unittest.TestCase):
                            ("VM - deploy from ServiceNow ticket", "VMware"), ("Horizon - user help", "Horizon"), ("AAP - set up job templates", "Admin"),
                            ("fapolicyd denials", "Linux"), ("Service - restart", "Linux"), ("Windows certificate report", "Certificates"),
                            ("Weekly compliance", "STIG"), ("Daily health", "Linux"), ("ServiceNow tickets", "Tickets & incidents"),
-                           ("Network map", "Network"), ("Windows health check", "Windows")):
+                           ("Windows health check", "Windows")):
             self.assertEqual(area[name], want, name)
 
     def test_the_credential_wordings(self):

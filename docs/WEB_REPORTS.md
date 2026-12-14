@@ -450,7 +450,7 @@ The default lives in `roles/site_findings/defaults/main.yml` and `roles/site_ema
   - **Click any server row** to open its findings in place: severity chip, summary, evidence, *What to do* prose (`fix`, NEVER given a Copy button), read-only check command (`hint`, with the Copy button), and Site portal action buttons. Capped hosts show an *and N more not listed* pill and detail note. STIG hosts open to per-rule `drift`/`new`/`disagree`/`fixed_open` cards with DISA check commands and fix text. AD folds DC-scoped findings (including `low`) under their lower-case inventory host and puts non-DC objects into *Domain & forest objects*.
 - **Software inventory and SolarWinds (`sw_inventory`, `solarwinds_report`)**: list-only server view (no severity count columns; *Read* / *Not read* / *Not certain* / *Changed* chips). Skipped hosts note *N left out on purpose*; uncertain SolarWinds matches show *Not certain* (`unknown`, never green) and are kept out of matched counts.
 - **Certificates (`cert_report`, `win_cert_report`, `net_certs`, `vmware_cert_report`)**: host rollup on top (*N certificates, worst D days*); clicking a host filters the certificate table below.
-- **ONTAP, Cisco UCS, and Network map**: chrome only — native cluster/volume/SVM, domain/chassis/blade/fault, and site/node/WAN link tables and maps stay untouched, wrapped with *At a glance* tiles on top, unified search, severity chips, Expand/Collapse all, and sidebar counts/select.
+- **ONTAP and Cisco UCS**: chrome only — native cluster/volume/SVM and domain/chassis/blade/fault tables stay untouched, wrapped with *At a glance* tiles on top, unified search, severity chips, Expand/Collapse all, and sidebar counts/select.
 - **Controls & no-script fallback**: search filter, severity chips, **Expand all / Collapse all**, **CSV**, sidebar section counts, and a narrow-screen jump `<select>` (`<= 900 px`). With scripts blocked, every server's findings remain openable by hand (`<details>`).
 
 ## Motion (1.86.0)
@@ -1096,9 +1096,9 @@ then writes those pages - the same pages, at the same address. So:
   top and the bottom (**Open the full report**) - the page is there once the copy job has run, so a
   link opened before that answers *not found*.
 
-**A report's own piece of its page** (1.85.0, the network map): the copy job writes it too. The report job keeps
+**A report's own piece of its page** (the AD replication map): the copy job writes it too. The report job keeps
 the map's data with its report (the map's script and style are read again from the copy job's own repository) and
-the copied page has the map and `site-netmap.js` beside the index. A map that does not fit `report_web_copy_max_kb`
+the copied page has the map and `site-admap.js` beside the index. A map that does not fit `report_web_copy_max_kb`
 is left out, and the report job says so.
 
 ### Setting it up

@@ -237,8 +237,8 @@ if says_paste "$work/out.txt" && grep -q 'proxy_pass $site_portal_app;' "$work/e
     && grep -q '^location /portal/ {' "$work/etc/nginx-portal.conf"; then
     pass "the deploy says what to add to the proxy's nginx (the file in Next step), and the file has the lines"
 else fail "the deploy says what to add" "$(grep -E 'Next step:|Used:' "$work/out.txt")"; fi
-# 1.131.0: the summary ends with the wall's line (VMware / Storage on or off and why, the Map's places from netmap_sites)
-if grep -qE "Wall: (VMware (on|off)[^,]*, Storage (on|off)[^,]*, Map places from netmap_sites: [0-9]+|off \(portal_wall: false\))" "$work/out.txt"; then
+# 1.131.0: the summary ends with the wall's line (VMware / Storage on or off and why)
+if grep -qE "Wall: (VMware (on|off)[^,]*, Storage (on|off)[^,]*|off \(portal_wall: false\))" "$work/out.txt"; then
     pass "the deploy summary says the wall's state"
 else fail "the deploy summary says the wall's state" "$(grep -A40 'Verify | summary' "$work/out.txt" | head -60)"; fi
 if grep -q "Wall: VMware off (no vCenter credential attached (VMWARE_HOST empty))" "$work/out.txt"; then

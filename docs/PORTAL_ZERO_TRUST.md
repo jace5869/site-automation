@@ -34,7 +34,7 @@ GRANT SELECT, INSERT, UPDATE, CREATE ON site_reports.zta_items TO 'portal_zta'@'
 GRANT SELECT, INSERT, UPDATE, CREATE ON site_reports.zta_technology_owners TO 'portal_zta'@'%';
 GRANT SELECT, INSERT, UPDATE, CREATE ON site_reports.zta_item_notes TO 'portal_zta'@'%';
 GRANT SELECT, INSERT, CREATE ON site_reports.zta_audit_log TO 'portal_zta'@'%';
--- Keep read access to existing report tables (AD, NetApp, network map history):
+-- Keep read access to existing report tables (AD, NetApp):
 GRANT SELECT, SHOW VIEW ON site_reports.* TO 'portal_zta'@'%';
 FLUSH PRIVILEGES;
 ```

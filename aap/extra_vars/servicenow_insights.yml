@@ -805,8 +805,7 @@ servicenow_insights_months: 6
 ## in and bars grow, a line chart gets a crosshair, rows a filter brings back fade in, a slim header
 ## with the title, the status and the first tiles stays on top once the top has scrolled away. auto
 ## = on unless the viewer's system asks for less motion; always = even then; off = still (the slim
-## header and the team picker stay; nothing moves). Print is always still. The network map (1.85.0)
-## reads it too.
+## header and the team picker stay; nothing moves). Print is always still.
 # report_motion: auto
 
 ## The Christmas theme of the report website and the Site portal (1.115.0, docs/WEB_REPORTS.md):

@@ -6,8 +6,8 @@ import ipaddress
 import json
 import re
 
-EVENTS, ALERTS, MAP, AD, SYSLOG, TRAPS, APPS = SOURCES = (
-    "SolarWinds events", "SolarWinds alerts", "Network map", "Active Directory", "Syslog", "SNMP traps", "SolarWinds applications")
+EVENTS, ALERTS, AD, SYSLOG, TRAPS, APPS = SOURCES = (
+    "SolarWinds events", "SolarWinds alerts", "Active Directory", "Syslog", "SNMP traps", "SolarWinds applications")
 TITLE = "What else saw it (same time, not cause)"
 DB_ERROR = "the report database could not be read"
 EMPTY = "no data for that window"
@@ -302,33 +302,6 @@ def network_issues(cur, sid, nodes, events, alerts, capped, neighbours, clean):
     return issues
 
 
-def network_map(cur, window, stamp, clean):
-    reads = select(cur, "SELECT COUNT(*) FROM netmap_read WHERE ok = 1 AND read_at BETWEEN %s AND %s", window, 1)[0][0]
-    good = " JOIN netmap_read r ON r.read_at = x.read_at WHERE r.ok = 1 AND x.read_at BETWEEN %s AND %s"
-    links = select(cur, "SELECT site_a, site_b, MIN(CASE WHEN LOWER(status) = 'down' THEN x.read_at END), "
-                   "MAX(CASE WHEN LOWER(status) = 'down' THEN x.read_at END), MAX(CASE WHEN LOWER(status) = 'up' THEN x.read_at END) "
-                   "FROM netmap_link x" + good + " GROUP BY r.source, site_a, site_b, link_key HAVING MIN(CASE WHEN LOWER(status) = 'down' "
-                   "THEN x.read_at END) IS NOT NULL ORDER BY site_a, site_b, link_key", window, ROW_LIMIT + 1)
-    sites = select(cur, "SELECT site, MAX(down), MIN(x.read_at), MAX(x.read_at) FROM netmap_site x" + good +
-                   " AND (down > 0 OR LOWER(status) = 'down') GROUP BY r.source, site, site_key ORDER BY site, site_key", window, ROW_LIMIT + 1)
-    link_reads = select(cur, "SELECT COUNT(*) FROM netmap_link x" + good, window, 1)[0][0]
-    names, times, issues = [], [], []
-    for a, b, first, last, up in links[:ROW_LIMIT]:
-        name = "%s - %s" % (clean(a), clean(b))
-        back = up and up > last
-        names.append(name)
-        times.extend([first, up if back else last])
-        issues.append(issue("net", "Network map", name, "Recovered" if back else "Not judged",
-                            "WAN link seen down" + ("; seen up again" if back else ""), "", []))
-    for site, down, first, last in sites[:ROW_LIMIT]:
-        names.append(clean(site) + (" (%d node%s down)" % (down, "" if down == 1 else "s") if down else " (site down)"))
-        times.extend([first, last])
-    title = ("%d WAN link%s seen down" % (min(len(links), ROW_LIMIT), "" if len(links) == 1 else "s") if links else
-             "No WAN link seen down" if link_reads else "No WAN link readings")
-    return card(MAP, title if reads else EMPTY, "critical" if links else "warning" if sites else "info",
-                "%d successful map reads" % reads, observed(names, times, stamp, max(len(links), len(sites)) > ROW_LIMIT)), issues
-
-
 def directory(cur, window, stamp, clean):
     # One observation for each failure, even when several subsequent runs retain the same last_failure.
     rows = select(cur, "SELECT l.frm, l.to_dc, l.nc, l.last_failure, l.last_success, l.failures, l.error, r.read_at, l.domain, l.link_key, "
@@ -515,12 +488,11 @@ def read(conn, scope, minutes=15, storage_nodes=(), live=None, tz=None, clean=No
                 judged = "SolarWinds topology: " + str(e)
                 for source in (EVENTS, ALERTS, SYSLOG):
                     cards[source] = card(source, str(e))
-            for source, reader in ((MAP, network_map), (AD, directory)):
-                try:
-                    cards[source], rows = reader(conn.cursor(), window, stamp, clean)
-                    issues.extend(rows)
-                except NoData as e:
-                    cards[source] = card(source, str(e))
+            try:
+                cards[AD], rows = directory(conn.cursor(), window, stamp, clean)
+                issues.extend(rows)
+            except NoData as e:
+                cards[AD] = card(AD, str(e))
             try:
                 select(conn.cursor(), "SELECT 1 FROM sw_app", limit=1)
                 cards[APPS] = card(APPS, EMPTY, subject="sw_app keeps the newest snapshot only.")
@@ -538,8 +510,5 @@ def read(conn, scope, minutes=15, storage_nodes=(), live=None, tz=None, clean=No
     elif not cards[SYSLOG]["title"].startswith("not read"):
         cards[SYSLOG] = card(SYSLOG, "not read: " + cards[SYSLOG]["title"])
     cards[TRAPS] = card(TRAPS, "not read: SNMP traps are unavailable")
-    net_note = [cards[MAP]["title"] + " (" + cards[MAP]["subject"] + ")."] if cards[MAP]["subject"] else []
-    if elsewhere:
-        net_note.append(elsewhere)
-    return dict(cards=[cards[s] for s in SOURCES], issues=issues, judged=judged, network_note=" ".join(net_note),
+    return dict(cards=[cards[s] for s in SOURCES], issues=issues, judged=judged, network_note=elsewhere or "",
                 window="Outage context from %s to %s." % (stamp(window[0]), stamp(window[1])))

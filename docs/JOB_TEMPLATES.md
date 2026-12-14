@@ -229,7 +229,6 @@ read only or acting ([HORIZON.md](HORIZON.md#step-3-the-job-templates)).
 | NetApp - snapshot reclaim estimate | `playbooks/ontap_snapshot_estimate.yml` | On demand (read only) | [NETAPP_SNAPSHOTS.md](NETAPP_SNAPSHOTS.md) |
 | NetApp - expand a volume | `playbooks/ontap_volume_expand.yml` | On demand (the survey's list; Check = the plan) | [NETAPP.md](NETAPP.md#expand-a-volume) |
 | Cisco UCS inventory | `playbooks/ucs_inventory_report.yml` | Report | [UCS.md](UCS.md#set-it-up) |
-| Network map | `playbooks/netmap_report.yml` | Report | [NETWORK_MAP.md](NETWORK_MAP.md#set-it-up) |
 | SolarWinds - snapshot | `playbooks/solarwinds_snapshot.yml` | Watch (every 10 minutes) | [REPORT_DATABASE.md](REPORT_DATABASE.md#the-solarwinds-snapshot-1960) |
 
 ## Tenable.sc (ACAS)

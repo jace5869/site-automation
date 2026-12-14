@@ -3748,13 +3748,6 @@ class Speed1990(unittest.TestCase):
                 self.assertFalse(restarted.restored)
                 self.assertFalse(sp.Portal(self.cfg).restored)
 
-    def test_netmap_weak_etag_in_list(self):
-        from unittest import mock
-        live = sp.NetLive(self.cfg, sp.Log(None), source=mock.Mock(kind="example"))
-        live.map_json, live.etag = "{}", '"example"'
-        self.assertEqual(live.answer('"older", W/"example"'), (304, "", live.etag))
-        self.assertEqual(live.answer('W/"older"')[0], 200)
-
     def test_cached_forms_still_check_inventory_access(self):
         inventories = {31: "First inventory", 32: "Second inventory"}
         for row, iid in zip(self.rows, inventories):
@@ -4379,7 +4372,7 @@ class Look(unittest.TestCase):
         pages = [sp.shell(cfg, "T", "", page=name) for name in
                  ("home", "actions", "action", "jobs", "job", "approvals", "message", "docs", "admin",
                   "containers", "snapshots", "snapmirror", "wall", "wall-feedback", "ops-feedback")]
-        pages.extend([sp.netmap_page(cfg, "viewer", os.path.join(FILES, "static"), {}),
+        pages.extend([
                       sp.ad_page(cfg, "viewer", {}), sp.vi_netapp_page(cfg, "viewer", {}),
                       sp.vi_netapp_page(cfg, "viewer", {}, netapp_only=True), sp.my_access_page(cfg, "viewer", {}),
                       sp.sitemap_page(cfg, "viewer", {}), sp.zta_page(cfg, "viewer", {}, ""),

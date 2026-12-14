@@ -176,7 +176,7 @@ class Areas(unittest.TestCase):
     def test_the_rename_skip_is_the_network_ee_only(self):
         import site_aap_rename as R
         for f in (T.areas_of, R.areas_of):
-            self.assertEqual(f({"area": "Network", "ee": "all"}), set())                     # Network map, SolarWinds, Cisco UCS: not skipped
+            self.assertEqual(f({"area": "Network", "ee": "all"}), set())                     # SolarWinds, Cisco UCS: not skipped
             self.assertEqual(f({"area": "Network", "ee": "network"}), {"network"})
             self.assertEqual(f({"area": "VMware", "ee": "all"}), {"vmware"})
             self.assertEqual(f({"area": "Tickets & incidents", "ee": "network"}), {"tickets & incidents", "network"})
@@ -193,7 +193,6 @@ class Areas(unittest.TestCase):
         self.assertIn("reports", R.areas_of(cat["Log analysis"]))
         self.assertIn("disk & services", T.areas_of(cat["Disk - clean up one mount"]))
         self.assertIn("vmware", T.areas_of(cat["Horizon - health report"]))
-        self.assertEqual(T.areas_of(cat["Network map"]), {"reports"})                           # Network: only the Network EE
         self.assertNotIn("skip_areas", cat["Health check"])                                    # the same area: none
 
     def test_a_stale_label_is_never_an_already_right_row(self):

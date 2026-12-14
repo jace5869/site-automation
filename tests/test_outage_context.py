@@ -9,7 +9,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 from test_portal_ad import Lite, ROOT, adb, sqlite_schema
-from test_netmap_db import ndb
 from test_solarwinds_reports import Client
 from test_outage_timeline import WATCH, director_outage, ot, watch_run
 import incident_doc_filters as docs
@@ -40,7 +39,7 @@ def epoch(clock):
 class ReportDB(Lite):
     def __init__(self):
         super().__init__()
-        for ddl in list(swdb.CREATE) + list(ndb.CREATE.values()):
+        for ddl in list(swdb.CREATE):
             self.db.execute(sqlite_schema(ddl).replace("snap_id BIGINT NOT NULL AUTO_INCREMENT", "snap_id INTEGER"))
         self.guard_queries = False
         self.statements = []
@@ -109,9 +108,6 @@ def snapshot(db):
 
 
 def history(db):
-    for i, (t, status) in enumerate([("21:54:59", "Down"), ("22:10:00", "Down"), ("22:15:00", "Up")]):
-        ndb.write(db, at(t), i + 1, True, [dict(site="SITEA", nodes=5, down=int(status == "Down"), status="Warning")],
-                  [dict(key="wan", site_a="SITEA", site_b="HUB", status=status)], source=ORION)
     link = dict(frm="dc-sitea-01", to="dc-hub-01", nc="DomainDnsZones", last_failure=at("22:14:30"),
                 error="The RPC server is unavailable.", failures=1)
     run = dict(status="warning", dcs=[dict(dc="dc-sitea-01", site="SITEA")], links=[link])
@@ -146,12 +142,10 @@ class OutageContext(unittest.TestCase):
         self.assertIn("23:05:00 UTC", c[ctx.EVENTS]["next"])
         self.assertIn("acknowledged", c[ctx.ALERTS]["title"])
         self.assertIn("Only alerts still active", c[ctx.ALERTS]["next"])
-        self.assertIn("2 successful map reads", str(c[ctx.MAP]))
-        self.assertIn("SITEA - HUB", c[ctx.MAP]["next"])
         self.assertEqual(c[ctx.AD]["title"], "1 replication failure. Worked again on 1 link.")
         self.assertEqual([(v["group"], v["state"]) for v in r["issues"] if v["kind"] == "dc"], [("AD site SITEA", "Recovered")])
         self.assertEqual({(v["name"], v["state"]) for v in r["issues"] if v["kind"] == "net"},
-                         {("sitea-array01", "At risk"), ("sitea-fc-sw01 · Ethernet1/29", "Recovered"), ("SITEA - HUB", "Recovered")})
+                         {("sitea-array01", "At risk"), ("sitea-fc-sw01 · Ethernet1/29", "Recovered")})
         self.assertEqual(self.db.rollbacks, 1)
         narrow = cards(ctx.read(self.db, self.scope, minutes=0))
         self.assertIn("2 events on the storage path", narrow[ctx.EVENTS]["title"])
@@ -295,7 +289,7 @@ class OutageContext(unittest.TestCase):
         self.db.commit()
         r = ctx.read(self.db, dict(self.scope, begin=epoch("22:29:00"), end=epoch("22:31:00")), minutes=0)
         self.assertEqual(r["issues"], [])
-        for source in (ctx.EVENTS, ctx.ALERTS, ctx.MAP, ctx.AD, ctx.APPS):
+        for source in (ctx.EVENTS, ctx.ALERTS, ctx.AD, ctx.APPS):
             self.assertEqual(cards(r)[source]["title"], ctx.EMPTY)
         self.assertNotIn("another Orion", str(r))
         self.assertIn("0 events elsewhere", cards(r)[ctx.EVENTS]["subject"])
@@ -303,7 +297,7 @@ class OutageContext(unittest.TestCase):
         self.assertIn("snapshot only", cards(r)[ctx.APPS]["subject"])
 
     def test_missing_table_only_affects_its_source(self):
-        for table, source in (("sw_alert_active", ctx.ALERTS), ("netmap_link", ctx.MAP), ("ad_run", ctx.AD)):
+        for table, source in (("sw_alert_active", ctx.ALERTS), ("ad_run", ctx.AD)):
             self.db.db.execute("DROP TABLE " + table)
             r = ctx.read(self.db, self.scope)
             self.assertEqual(cards(r)[source]["title"], "no data yet")
@@ -317,12 +311,11 @@ class OutageContext(unittest.TestCase):
             ctx.select(cur, "SELECT 1")
 
     def test_later_source_fault_keeps_successful_cards(self):
-        self.db.db.execute("ALTER TABLE netmap_link RENAME COLUMN status TO missing_status")
+        self.db.db.execute("ALTER TABLE ad_run RENAME COLUMN read_at TO missing_status")
         result = cards(ctx.read(self.db, self.scope))
-        self.assertEqual(result[ctx.MAP]["title"], "not read: " + ctx.DB_ERROR)
+        self.assertEqual(result[ctx.AD]["title"], "not read: " + ctx.DB_ERROR)
         self.assertIn("4 events on the storage path", result[ctx.EVENTS]["title"])
         self.assertIn("Controller fault", result[ctx.ALERTS]["title"])
-        self.assertIn("Worked again", result[ctx.AD]["title"])
 
     def test_database_fault_is_fixed_and_the_review_continues(self):
         secret = "placeholder-password"
@@ -338,7 +331,7 @@ class OutageContext(unittest.TestCase):
         for reason in (ctx.DB_ERROR, "no Report database credential", "vm_watch_review_context is off"):
             enriched = ot.outage_review_context(review, r if reason == ctx.DB_ERROR else None, reason)
             self.assertEqual(enriched["title"], review["title"])
-            self.assertEqual(len(enriched["draft"]["what_else"]), 7)
+            self.assertEqual(len(enriched["draft"]["what_else"]), len(ctx.SOURCES))
             self.assertEqual({c["title"] for c in enriched["draft"]["what_else"]}, {"not read: " + reason})
             self.assertIn("not read: " + reason, str(ot.outage_timeline_doc(WATCH, enriched, False, True)))
 

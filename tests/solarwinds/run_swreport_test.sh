@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SolarWinds in the health checks, troubleshoot and the VMware alarms reports (1.97.0, roles/solarwinds_report) against a
 # real report database (MySQL 8.4 and MariaDB 10.11, one after the other: SWREPORT_DB_TEST_IMAGES) filled by the job
-# "SolarWinds - snapshot" from a fake SolarWinds (tests/netmap/fake_swis.py over tests/solarwinds/fixture_hosts.py).
+# "SolarWinds - snapshot" from a fake SolarWinds (tests/solarwinds/fake_swis.py over tests/solarwinds/fixture_hosts.py).
 # The reports read with the reader account (report_reader: SELECT only), and Log Analyzer's syslog in one query.
 # Health: SolarWinds says, the two disagree, Not in SolarWinds (solarwinds_report_skip_hosts), right under Findings, the
 # tile, the syslog counted (a warning and an older error never). Without the SolarWinds credential, or without Log
@@ -52,7 +52,7 @@ cat > "$work/fs.json" <<'EOF'
                               {"id": "services:httpd", "check": "services", "severity": "warning", "summary": "httpd restarted 4 times", "hint": "journalctl -u httpd"}],
         "db01.example.mil": [{"id": "performance:iowait", "check": "performance", "severity": "warning", "summary": "I/O wait 31 %", "hint": "iostat -x 5 3"}]}}
 EOF
-{ "$py" "$repo/tests/netmap/fixture.py" "$work/fx0.json" 600 > /dev/null \
+{ "$py" "$repo/tests/solarwinds/fixture.py" "$work/fx0.json" 600 > /dev/null \
     && "$py" "$here/fixture_more.py" "$work/fx0.json" "$work/fx1.json" > /dev/null \
     && "$py" "$here/fixture_hosts.py" "$work/fx1.json" "$work/fx.json" > /dev/null; } || { echo "ABORT - the fixture"; exit 1; }
 switch="$("$py" -c 'import json,sys; f=json.load(open(sys.argv[1])); print(next(n["Caption"] for n in f["nodes"] if n["NodeID"] == next(c["SrcNodeID"] for c in f["connections"] if c["SrcInterfaceID"] == 990001)))' "$work/fx.json")"
@@ -67,13 +67,13 @@ swpid=""
 fake_up() {
     if [ -n "$swpid" ]; then kill "$swpid" 2>/dev/null; wait "$swpid" 2>/dev/null; fi
     for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || break; sleep 0.1; done
-    FAKE_SWIS_HIDE="${1:-}" FAKE_SWIS_ECHO=1 "$py" "$repo/tests/netmap/fake_swis.py" "$port" "$work/fx.json" "$work/swis.log" "$work/srv.pem" "$work/srv.key" &
+    FAKE_SWIS_HIDE="${1:-}" FAKE_SWIS_ECHO=1 "$py" "$repo/tests/solarwinds/fake_swis.py" "$port" "$work/fx.json" "$work/swis.log" "$work/srv.pem" "$work/srv.key" &
     swpid=$!; pids+=($swpid)
     wait_port "$port"
 }
 fake_up
 # another SolarWinds (another address): its snapshot is not this one's
-"$py" "$repo/tests/netmap/fake_swis.py" $((port + 1)) "$work/fx.json" "$work/swis2.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
+"$py" "$repo/tests/solarwinds/fake_swis.py" $((port + 1)) "$work/fx.json" "$work/swis2.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
 wait_port $((port + 1))
 SW="SOLARWINDS_URL=https://127.0.0.1:$port SOLARWINDS_USERNAME=svc_swis_ro SOLARWINDS_CA_PATH=$work/ca.pem"
 

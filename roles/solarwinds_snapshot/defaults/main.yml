@@ -3,10 +3,10 @@
 # database (docs/REPORT_DATABASE.md, "The SolarWinds snapshot"). The SolarWinds login is a "SolarWinds (read-only)"
 # credential, the database's a "Report database" credential (the writer).
 
-# SolarWinds' address and its certificate: the credential's, else these (the network map's settings when they are set)
-solarwinds_url: "{{ netmap_solarwinds_url | default('') }}"
-solarwinds_validate_certs: "{{ netmap_validate_certs | default(true) }}"   # check SolarWinds' certificate (the credential's SOLARWINDS_VERIFY wins)
-solarwinds_ca_path: "{{ netmap_ca_path | default('') }}"      # the CA file (PEM) SolarWinds' certificate is checked with
+# The SolarWinds credential takes precedence.
+solarwinds_url: ""
+solarwinds_validate_certs: true
+solarwinds_ca_path: ""
 solarwinds_timeout: 60                   # seconds for one request (no answer: asked once more)
 
 # ---- What a snapshot keeps --------------------------------------------------------------------------------------------

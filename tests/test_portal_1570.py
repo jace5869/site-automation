@@ -281,7 +281,7 @@ class GateCutsAndAnccTests(unittest.TestCase):
             "PORTAL_AAP_URL": "http://127.0.0.1:9", "PORTAL_AAP_TOKEN": "tok",
             "PORTAL_PATH": "/portal/", "PORTAL_WALL": "1", "PORTAL_WALL_TITLE": "ANCC",
             "PORTAL_OPERATIONS": "1", "PORTAL_NETAPP": "1", "PORTAL_AD": "1",
-            "PORTAL_SITE_MAP": "1", "PORTAL_NETMAP": "1", "PORTAL_SWIS_URL": "https://sw.example.mil",
+            "PORTAL_SITE_MAP": "1", "PORTAL_SWIS_URL": "https://sw.example.mil",
             "PORTAL_SWIS_LOGIN": '{"user":"u","password":"p"}',
             "PORTAL_ADMINS": json.dumps([ADMIN_CN]), "PORTAL_READERS": json.dumps([ADMIN_CN, VIEWER_CN]),
         })
@@ -308,7 +308,7 @@ class GateCutsAndAnccTests(unittest.TestCase):
 
         pages = [
             "/", "/jobs", "/approvals", "/ops", "/ops/feedback",
-            "/ad", "/sitemap", "/netmap", "/access", "/admin",
+            "/ad", "/sitemap", "/access", "/admin",
         ]
         for p in pages:
             with self.subTest(page=p):

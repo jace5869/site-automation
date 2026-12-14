@@ -148,13 +148,6 @@
     "area": "Portal"
   },
   {
-    "slug": "network-map",
-    "file": "NETWORK_MAP.md",
-    "title": "Network map",
-    "lead": "Build the SolarWinds network map and inspect its sites and links.",
-    "area": "Portal"
-  },
-  {
     "slug": "portal-zero-trust",
     "file": "PORTAL_ZERO_TRUST.md",
     "title": "Zero Trust Tracker",

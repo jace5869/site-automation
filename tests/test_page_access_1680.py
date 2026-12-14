@@ -27,8 +27,7 @@ class PageAccess(unittest.TestCase):
         cfg.page_access_enforce = True
         cfg.admin_groups = []
         cfg.ad_groups.want["admins"] = []
-        cfg.wall = cfg.wall_health = cfg.site_map = cfg.ad = cfg.netmap = cfg.zero_trust = cfg.demands = True
-        cfg.netmap_why = ""
+        cfg.wall = cfg.wall_health = cfg.site_map = cfg.ad = cfg.zero_trust = cfg.demands = True
         cfg.approvers.extend([ADMIN, PERSON])
         self.static = self.root / "static"
         self.static.mkdir()
@@ -56,13 +55,24 @@ class PageAccess(unittest.TestCase):
         self.zta, self.demands = zta, demands
         self.portal.aap.inventory_items = Mock(return_value={"items": []})
         self.portal.snapshot_inventory = lambda: {"rows": []}
-        with patch.object(sp, "AdLive", return_value=feed), patch.object(sp, "NetLive", return_value=feed), \
-                patch.object(sp, "NetmapHistoryLive", return_value=feed):
+        with patch.object(sp, "AdLive", return_value=feed):
             self.handler = sp.make_handler(cfg, self.portal, self.static, wall=wall, nal=nal, zta_store=zta, demands_db=demands)
 
     def save_pages(self, pages, **kwargs):
         form = {"op": "page-access", "pages": json.dumps(pages), "revision": self.cfg.access.revision(*self.cfg.access.read())}
         return self.http("/admin", form=form, **kwargs)
+
+    def test_retired_page_does_not_invalidate_other_grants(self):
+        grant = {"View": {"group": [], "person": [PERSON]}}
+        self.save_pages({"ad": grant})
+        path = Path(self.cfg.access.path)
+        saved = json.loads(path.read_text())
+        saved["portal_page_access"]["netmap"] = grant
+        saved["last_change"]["pages"]["netmap"] = {"before": {}, "after": grant}
+        path.write_text(json.dumps(saved))
+        doc, error = self.cfg.access.read()
+        self.assertFalse(error)
+        self.assertEqual(doc["portal_page_access"], {"ad": grant})
 
     def test_enforcement_settings_file(self):
         settings = self.root / "settings.json"
@@ -112,7 +122,7 @@ class PageAccess(unittest.TestCase):
             self.assertEqual(self.http("/api/zta/items/1", ADMIN, body={})[0], 403)
             self.assertEqual(self.http(dm + "/stage", ADMIN, body={})[0], 200)
             nav = self.http("/ops", "reader")[1]
-            for href in ("ops", "ops/snapmirror", "ops/snapshots", "containers", "ad", "sitemap", "netmap", "zta", "demands"):
+            for href in ("ops", "ops/snapmirror", "ops/snapshots", "containers", "ad", "sitemap", "zta", "demands"):
                 self.assertIn('href="/portal/%s"' % href, nav)
             self.assertNotIn('href="/portal/demands"', self.http("/ops", "viewer")[1])
             self.assertNotIn('data-ops-view="wall"', nav)
@@ -174,7 +184,7 @@ class PageAccess(unittest.TestCase):
         self.cfg.reports = str(self.root)
         (self.root / "index.json").write_text(json.dumps({"reports": [
             {"live": "ad", "page": "custom/run.html", "latest": "custom/latest.html"}]}))
-        for folder, key in (("custom", "ad"), ("network-map", "netmap"), ("netapp-refresh-volume-list", "ops")):
+        for folder, key in (("custom", "ad"), ("netapp-refresh-volume-list", "ops")):
             directory = self.root / folder
             directory.mkdir()
             (directory / "run-files").mkdir()
@@ -189,11 +199,11 @@ class PageAccess(unittest.TestCase):
 
     def test_retained_custom_report_after_it_leaves_index(self):
         self.cfg.reports = str(self.root)
-        (self.root / "archive.html").write_text("<html><head><title>Network map: 2 down</title></head></html>")
+        (self.root / "archive.html").write_text("<html><head><title>Active Directory: 2 down</title></head></html>")
         (self.root / "archive-files").mkdir()
         (self.root / "archive-files/map.xlsx").write_bytes(b"report")
         self.assertEqual(self.http("/reports/archive-files/map.xlsx", cn=PERSON)[0], 403)
-        self.save_pages({"netmap": {"View": {"group": [], "person": [PERSON]}}})
+        self.save_pages({"ad": {"View": {"group": [], "person": [PERSON]}}})
         self.assertEqual(self.http("/reports/archive-files/map.xlsx", cn=PERSON)[0], 200)
 
     def test_volume_choices_require_view(self):

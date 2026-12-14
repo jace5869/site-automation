@@ -11,7 +11,7 @@ short_description: Read SolarWinds (SWIS REST, queries only) and keep it as a sn
 description:
   - Takes the writers' lock (GET_LOCK) so two runs never write together. Another run holding it - this one stops, said.
   - Makes the tables when they are not there (create).
-  - Reads SolarWinds - the network map's read (nodes with every custom property, links, the links' interfaces, the
+  - Reads SolarWinds - the shared read (nodes with every custom property, links, the links' interfaces, the
     version) and the nodes' poll, CPU and memory, their IPs, the links' interface errors, the active alerts, the events
     since the newest kept, SAM's applications and its components not up, the volumes, VIM's hosts and VMs. Each with
     only the columns this Orion has (Metadata.Property). A part this Orion lacks (no SAM, no VIM) is said, not an error.

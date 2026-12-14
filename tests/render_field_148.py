@@ -315,9 +315,9 @@ class FixtureFleetReader(object):
 class FixtureSwisHealthReader(wall_health.SwisHealthReader):
     """Real SwisHealthReader wired to FakeSwisClient."""
 
-    def __init__(self, swis_client, netmap_opts=None, opts=None):
+    def __init__(self, swis_client, site_opts=None, opts=None):
         super().__init__("https://swis.corp.example.mil:17774", "svc_swis_ro", "x",
-                         verify=False, netmap_opts=netmap_opts, opts=opts)
+                         verify=False, site_opts=site_opts, opts=opts)
         self._fake_client = swis_client
 
     def _client(self):
@@ -464,7 +464,7 @@ def start_field_portal(fixture_dir=FIXTURE_DIR, fail_alerts=False, fail_temps=Fa
     swis_client = FakeSwisClient(fx["solarwinds"], now_fn=clock, fail_alerts=fail_alerts, fail_temps=fail_temps)
     fleet_reader = FixtureFleetReader(swis_client, cfg.wall_fleet_opts, now_fn=clock)
     collector = FixtureCollector(fx["vcenters"], now_fn=clock)
-    health_reader = FixtureSwisHealthReader(swis_client, netmap_opts=getattr(cfg, "netmap_opts", None), opts=cfg.wall_health_opts)
+    health_reader = FixtureSwisHealthReader(swis_client, opts=cfg.wall_health_opts)
     ad_db = FixtureAdDb(fx["ad"], now_fn=clock)
     health_board = wall_health.HealthBoard(cfg, lambda _d: None, ad_db=ad_db, reader=health_reader)
 

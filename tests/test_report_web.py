@@ -1749,7 +1749,7 @@ class Back1872(unittest.TestCase):
 
     def test_e_no_step_in_the_history(self):
         files = [os.path.join(REPO, "roles", "site_email", "templates", "site_report.js"), os.path.join(REPO, "plugins", "filter", "servicenow_insights_page.py")]
-        files += [os.path.join(REPO, "roles", "netmap_report", "files", "web", f) for f in os.listdir(os.path.join(REPO, "roles", "netmap_report", "files", "web")) if f.endswith(".js")]
+        files += [os.path.join(REPO, "roles", "ad_report", "files", "web", f) for f in os.listdir(os.path.join(REPO, "roles", "ad_report", "files", "web")) if f.endswith(".js")]
         for f in files:
             with open(f) as fh:
                 t = fh.read()

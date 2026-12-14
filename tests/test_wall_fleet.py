@@ -640,10 +640,10 @@ class Reader(unittest.TestCase):
 
 
 class LiveSwql(unittest.TestCase):
-    """the reader against the fake SWIS (tests/netmap/fake_swis.py, HTTPS) with the fleet's fixture"""
+    """the reader against the fake SWIS (tests/solarwinds/fake_swis.py, HTTPS) with the fleet's fixture"""
 
     def test_read_through_the_fake(self):
-        from test_netmap import Fake, PW
+        from swis_fake import Fake, PW
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
         fx = fd.fixture(1, "svc_swis_ro", PW)
@@ -857,7 +857,7 @@ class Gate3(unittest.TestCase):
     def test_gate3_10_monitor_only_ad_reader_off(self):
         from test_netapp_live import cfg_for
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = cfg_for(tmp, PORTAL_NETMAP="0", PORTAL_AD="1", PORTAL_WALL_MONITOR_OPTS={"swis_url": "https://swis.corp.example.mil"},
+            cfg = cfg_for(tmp, PORTAL_AD="1", PORTAL_WALL_MONITOR_OPTS={"swis_url": "https://swis.corp.example.mil"},
                           PORTAL_SWIS_LOGIN=json.dumps({"user": "viewer", "password": "example"}))
             self.assertTrue(cfg.ad_swis_why)
             self.assertEqual(cfg.wall_fleet_why, "")
@@ -1088,7 +1088,7 @@ class Gate5(unittest.TestCase):
         from unittest.mock import patch
         from test_netapp_live import cfg_for
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = cfg_for(tmp, PORTAL_NETMAP="0", PORTAL_WALL_MONITOR_OPTS={"swis_url":"https://swis.corp.example.mil", "ca":"/app/solarwinds-monitor.pem"},
+            cfg = cfg_for(tmp, PORTAL_WALL_MONITOR_OPTS={"swis_url":"https://swis.corp.example.mil", "ca":"/app/solarwinds-monitor.pem"},
                           PORTAL_SWIS_LOGIN=json.dumps({"user": "reader", "password": "example"}))
             with patch.object(sp.site_aap, "Api") as aap, patch.object(site_swis, "Client") as swis:
                 sp.Aap(cfg)
@@ -1199,13 +1199,13 @@ class Gate7(unittest.TestCase):
     model = Gate3.model
     delivered = Gate4.delivered
 
-    def test_map_ca_source_survives_monitor_cleanup(self):
+    def test_ad_ca_source_survives_monitor_cleanup(self):
         import yaml
         from jinja2 import Environment
         env = Environment()
         env.filters["bool"] = bool
         tasks = yaml.safe_load((Path(FILES).parent / "tasks/main.yml").read_text())
-        cfg = dict(portal_config_dir="/etc/site-portal", _portal_netmap=True, _portal_wall_monitor=False)
+        cfg = dict(portal_config_dir="/etc/site-portal", _portal_swis_ad=True, _portal_wall_monitor=False)
         source = cfg["portal_solarwinds_ca_file"] = cfg["portal_config_dir"] + "/app/solarwinds-monitor.pem"
         for task in tasks:
             file = task.get("ansible.builtin.file", {})
@@ -1344,12 +1344,12 @@ class Deploy(unittest.TestCase):
         t = open(os.path.join(ROOT, "roles", "site_portal_stack", "tasks", "main.yml")).read()
         self.assertIn("PORTAL_WALL_MONITOR_OPTS", t)
         self.assertIn('_portal_has_swis: "{{ _portal_swis | bool }}"', t)                       # the login deployed for the Ops monitor area too
-        self.assertIn("PORTAL_SWIS_URL: \"{{ portal_solarwinds_url | trim if _portal_netmap | bool else '' }}\"", t)
+        self.assertIn("PORTAL_SWIS_URL: \"{{ portal_solarwinds_url | trim if _portal_swis_ad | bool else '' }}\"", t)
         import site_portal_filters as F
-        base = {"wall": True, "vc_on": True, "ontap_on": True, "netmap_sites": {}}
-        self.assertEqual(F.site_portal_wall_summary(base), "Wall: VMware on, Storage on, Map places from netmap_sites: 0")
+        base = {"wall": True, "vc_on": True, "ontap_on": True}
+        self.assertEqual(F.site_portal_wall_summary(base), "Wall: VMware on, Storage on")
         self.assertEqual(F.site_portal_wall_summary(dict(base, monitor_on=True, monitor_group_by="custom:ServiceGroup")),
-                         "Wall: VMware on, Storage on, Map places from netmap_sites: 0, Ops monitor on (by custom:ServiceGroup)")
+                         "Wall: VMware on, Storage on, Ops monitor on (by custom:ServiceGroup)")
         self.assertEqual(F.site_portal_wall_summary(dict(base, monitor_on=False)), F.site_portal_wall_summary(base))
 
     def test_the_service_settings(self):

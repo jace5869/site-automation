@@ -50,7 +50,6 @@ DOCS = [  # (file, chapter title)
     ("docs/SITE_PORTAL.md", "The site portal: the reports, the actions, the live job view and the approvals at /portal/"),
     ("docs/LOG_ANALYSIS.md", "Log analysis: the patterns in a group of servers' logs, explained by ACT"),
     ("docs/NETAPP.md", "NetApp ONTAP health report"),
-    ("docs/NETWORK_MAP.md", "Network map: SolarWinds' sites, WAN links and nodes on a globe, and live on the portal"),
     ("docs/SOLARWINDS_REPORTS.md", "SolarWinds in the health checks, troubleshoot and the VMware alarms reports"),
     ("docs/JAVA4SHELL.md", "Java4Shell (CVE-2026-114938): check Keycloak's running Java, add the JVM flag, recreate it"),
     ("docs/NETWORK_CERTS.md", "Network device certificates: report and renewal"),

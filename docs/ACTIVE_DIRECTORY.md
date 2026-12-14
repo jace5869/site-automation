@@ -95,36 +95,31 @@ The matrix and the trend are on the report website only (the atlas and brief loo
 
 ### The replication map (1.101.0)
 
-On the report website, before the matrix: the AD sites and their replication connections, placed where the network map
-places their sites.
+The report website shows AD sites and their replication connections before the matrix.
 
-1. **The sites' places** come from the network map's own read (the SolarWinds snapshot, else SolarWinds itself) and its
-   own model with the `netmap_*` settings - keep those in all.yml, as the Network map template has them, so the two maps
-   agree. No place: the sites in a ring around the one with the most DCs.
-2. **Each AD site is matched to a network-map site** - the section *How AD sites were matched* (website, email, workbook)
+1. **Site positions** come from the SolarWinds snapshot or a live SolarWinds read. Without coordinates,
+   the sites form a ring around the one with the most DCs.
+2. **Each AD site is matched to a SolarWinds site** - the section *How AD sites were matched* (website, email, workbook)
    says how for each: `ad_site_map` (set by hand), then **the DCs' own nodes** (each DC found in SolarWinds by From
-   SolarWinds, all of the site's in one network-map site - no naming luck needed), then the same site code without
+   SolarWinds, all of the site's in one SolarWinds site - no naming luck needed), then the same site code without
    separators, then the same name in any case. The rest: *none*, "set ad_site_map". A DC name two domains share is not
    used for its node (the replication data has no domain).
 3. **The lines:** colour = time since the last success (the matrix's scale: `ad_repl_low_hours`, `ad_repl_warn_hours`,
-   `ad_repl_crit_hours`); between sites curved and as wide as the WAN traffic between their network-map sites, the dashes
+   `ad_repl_crit_hours`); between sites curved and as wide as the WAN traffic between their SolarWinds sites, the dashes
    moving with it (`report_motion`); no WAN link in SolarWinds: dotted. Point at a line or tab to it: the partitions, the
    last success and failure, the WAN link's speed and %.
 4. **A site with several DCs** (its number on the dot) opens in place into its DCs and the connections inside it (thin,
    straight - no WAN); its label closes it.
-5. **AD sites in one place** (1.101.1: one network-map site, within 30 px, or a busy main location) are one bubble -
+5. **AD sites in one place** (1.101.1: one SolarWinds site, within 30 px, or a busy main location) are one bubble -
    "SITA0101 · 5 AD sites", its DC total, the worst colour of its lines - that opens in place into its AD sites; one of them
    with several DCs opens again from there. Every AD site in one place: a ring, no map. Labels never sit on a dot or another
    label; one that fits nowhere is left off, and every dot names itself on hover and keyboard focus.
 6. Shown, never counted: the report's counts, status, headline and run history stay AD's.
-7. **For the network map (1.102.0):** each run keeps its replication in its job artifact `ad_repl` (its `layer`: each AD
-   site's DCs, their SolarWinds nodes when read, the replication between AD sites). The Network map job reads the newest
-   one for its **AD replication** layer and matches the AD sites with the same rules (docs/NETWORK_MAP.md, "Region").
 
 | Setting | Default | What |
 |---|---|---|
 | `ad_repl_map_web` | `true` | the map and *How AD sites were matched*; `false` = neither |
-| `ad_site_map` | `{}` | an AD site -> its network-map site by hand, e.g. `{HQ: SITA0101}` |
+| `ad_site_map` | `{}` | an AD site -> its SolarWinds site by hand, e.g. `{HQ: SITA0101}` |
 
 ### From SolarWinds (1.94.0)
 

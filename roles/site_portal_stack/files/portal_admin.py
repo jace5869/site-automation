@@ -1502,6 +1502,8 @@ def changed_templates(rec):
                 detail.append("%s %s" % (label, "on" if after[field] else "off"))
         yield name, " · ".join(detail)
     for key, change in rec.get("pages", {}).items():
+        if key not in access.PAGES:
+            continue
         detail = []
         for level in access.PAGES[key]["levels"]:
             for kind in ("group", "person"):

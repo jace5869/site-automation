@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""A fake SolarWinds SWIS REST API for the network map's tests (HTTP or HTTPS, standard library only).
+"""A fake SolarWinds SWIS REST API for the shared tests (HTTP or HTTPS, standard library only).
 
   fake_swis.py PORT FIXTURE.json LOG [CERT KEY]
 
-FIXTURE: tests/netmap/fixture.py. Like SWIS: POST /SolarWinds/InformationService/v3/Json/Query with {"query", "parameters"},
+FIXTURE: tests/solarwinds/fixture.py. Like SWIS: POST /SolarWinds/InformationService/v3/Json/Query with {"query", "parameters"},
 HTTP Basic login (401 with {"Message"} when wrong), the answer {"results": [...]}; a SWQL error is HTTP 400 with
 {"Message": ...}. It understands the SELECTs site_swis.py sends: Metadata.Entity, Metadata.Property, Orion.InstalledModule, Orion.Engines,
 Orion.Nodes N (named columns, N.CustomProperties.X, N.WorldMapPoint.Latitude/Longitude), Orion.TopologyConnections,

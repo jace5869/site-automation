@@ -830,11 +830,6 @@ templates:
     targets: "Cisco UCS Manager domains (ucs_domains) via the XML API over HTTPS (Cisco UCS Manager credential); the AAP side, no Limit."
     produces: "The inventory emailed with an Excel workbook (report_email_to) and on the report website (report_web_dest) when set."
     supports: "Run constraint=Reads only (no hosts); UCS Manager is only read; writes the report email and the report website when set"
-  "Network map":
-    does: "Maps the sites, WAN links, nodes and links SolarWinds knows, and what is down or changed since the last run, as a globe and site views."
-    targets: "SolarWinds Orion via its SWIS REST API (SolarWinds (read-only) credential); the AAP side, no Limit; AAP for the last run's copy."
-    produces: "A plain summary email with a workbook (report_email_to), the map on the report website (report_web_dest), artifacts netmap."
-    supports: "Run constraint=Reads only (no hosts); SolarWinds is only read (SWQL queries); writes the report email and the report website when set"
   "VMware - VM placement snapshot":
     does: "Every 60 minutes: keeps every VM's host, cluster, datastores and power state in the report database, for the outage review's VMs."
     targets: "vCenter (VMware vCenter credential, read-only is enough); the report database (Report database credential); no Limit."

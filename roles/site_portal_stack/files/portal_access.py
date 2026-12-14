@@ -33,7 +33,6 @@ PAGES = {
     "ad": _page("Active Directory", "/ad /api/ad /static/world-land.js /static/wall-land.js",
                  reports=("active-directory-health-report",)),
     "sitemap": _page("Site map", "/sitemap /wall/map /api/sitemap /static/wall-land.js"),
-    "netmap": _page("Network map", "/netmap /api/netmap /api/netmap-history /static/world-land.js"),
     "wall": _page("Ops wall", "/wall /api/wall /api/wall/summary /api/wall/health /wall/feedback /wall/feedback.csv /api/wall/feedback"),
     "zta": _page("Zero Trust tracker", "/zta /zero-trust /api/zta /api/zta/*", True, nav_label="Zero Trust"),
     "demands": _page("Demands", "/demands /api/demands /api/demands/*", True),
@@ -385,6 +384,9 @@ class Store:
                     raise ValueError("access file too large")
                 doc = json.loads(raw, object_pairs_hook=unique)
                 audit = doc.pop("last_change", None) if isinstance(doc, dict) else None
+                # Retired page grants in older access files must not invalidate other pages.
+                if isinstance(doc, dict) and isinstance(doc.get("portal_page_access"), dict):
+                    doc["portal_page_access"].pop("netmap", None)
                 validate(doc)
                 if audit is not None:
                     if (not isinstance(audit, dict) or audit.get("event") != "access_changed"
@@ -407,6 +409,7 @@ class Store:
                     page_changes = audit.get("pages", {})
                     if not isinstance(page_changes, dict):
                         raise ValueError("Invalid page change.")
+                    page_changes.pop("netmap", None)
                     for key, change in page_changes.items():
                         if not isinstance(change, dict) or set(change) != {"before", "after"}:
                             raise ValueError("Invalid page change.")

@@ -1,5 +1,5 @@
-/* maplabel.js (1.102.0) - shared by the AD report's replication map (roles/ad_report/files/web/admap.js) and the network
-   map's Region view (netregion.js): the curve between two places, and the labels - right of the dot, else left, below,
+/* maplabel.js (1.102.0) - the AD replication map (admap.js).
+   The curve between two places and the labels - right of the dot, else left, below,
    above, then further out all round it; never on a dot or on another label, never out of the drawing; a label that finds
    no free place is left off (its name on hover and focus), unless forced - then it may cover another label, never a dot;
    a thin leader when it lands away from its dot. A label's width as this browser draws it (a wider font than ours must not

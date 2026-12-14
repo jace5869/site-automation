@@ -48,7 +48,7 @@ a{color:var(--accent);text-underline-offset:2px}
 .home{display:flex;align-items:center;gap:10px;flex:none;max-width:100%;text-decoration:none;color:var(--ink);font-size:13.5px;font-weight:700;overflow-wrap:anywhere}
 .home .mark{width:28px;height:28px;border-radius:8px;background:var(--btn);color:var(--btn-ink);display:grid;place-items:center;font-weight:800;font-size:13px}
 /* 1.112.3: the tabs take the room the name and the switch leave, and wrap to a second row there: the switch never covers a tab
-   (Network map and Active Directory on, at 800 px). Less room than 24rem (a logo and a long portal name): the tabs and the switch
+   (Active Directory on, at 800 px). Less room than 24rem (a logo and a long portal name): the tabs and the switch
    go to a row under the name. 640 px and narrower the tabs have a row of their own */
 .nav{flex:1 1 0;min-width:min(100%,24rem);display:flex;flex-wrap:wrap;gap:4px;padding:10px 0}
 .nav a{flex:none;display:inline-flex;align-items:center;text-decoration:none;color:var(--muted);font-size:13px;font-weight:600;border-radius:8px;padding:5px 10px;white-space:nowrap}

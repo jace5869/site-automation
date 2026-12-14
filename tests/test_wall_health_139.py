@@ -288,13 +288,13 @@ class SettingsAndAssetsTests(unittest.TestCase):
         base.update(env)
         return sp.Config(base)
 
-    def test_health_ca_is_private_with_network_map_disabled(self):
+    def test_health_ca_is_private_without_shared_trust(self):
         # 1.138.0: evaluate the actual deployment gates and container reader setting.
         tasks = yaml.safe_load(read(ROLE, "tasks", "main.yml"))
         env = Environment()
         env.filters["bool"] = bool
         env.tests["changed"] = lambda result: result.get("changed", False)
-        values = dict(_portal_swis_health=True, _portal_netmap=False, portal_solarwinds_ca_file="ca.pem",
+        values = dict(_portal_swis_health=True, _portal_swis_ad=False, portal_solarwinds_ca_file="ca.pem",
                       ansible_check_mode=False)
         for action, field, suffix, enabled in (
                 ("copy", "dest", "/trust.d/20-solarwinds.pem", False),

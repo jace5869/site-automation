@@ -20,7 +20,6 @@ from wall_model import site_code_of  # noqa: E402
 
 NOW = 1_800_000_000
 COORDS = {"XB02": [39.4, -93.2], "xa01": {"lat": 50.1, "lon": 8.7}, "ms01": [35.0, -80.0]}
-CUE = "Coming later - networking is being rebuilt"
 
 
 def node(nid, name, status=1, **fields):
@@ -117,59 +116,31 @@ class SiteCodeTests(unittest.TestCase):
 
 
 class NetworkViewsTests(unittest.TestCase):
-    def test_disabled_routes_never_start_map_reader_and_ad_health_remains_available(self):
-        c = config(PORTAL_NETMAP="1", PORTAL_SWIS_URL="https://swis.corp.example.mil",
+    def test_disabled_network_views_keep_ad_health_available(self):
+        c = config(PORTAL_SWIS_URL="https://swis.corp.example.mil",
                    PORTAL_SWIS_LOGIN='{"user":"SITEA","password":"x"}', PORTAL_NETAPP="0",
                    PORTAL_ADMINS=json.dumps(["SITEA"]))
         self.assertFalse(c.wall_network_views)
         self.assertTrue(c.wall_health)
         portal = mock.Mock()
-        board = mock.Mock(netlive=None)
+        board = mock.Mock()
         board.answer_health.return_value = (200, "{}", "")
         wall = mock.Mock(health=board)
-        with mock.patch.object(sp, "NetLive") as live, mock.patch.object(sp, "NetmapHistoryLive") as history:
-            handler_cls = sp.make_handler(c, portal, str(STATIC), wall=wall)
-        live.assert_not_called()
-        history.assert_not_called()
+        handler_cls = sp.make_handler(c, portal, str(STATIC), wall=wall)
         handler = object.__new__(handler_cls)
         handler._who = mock.Mock(return_value="SITEA")
         handler._send = mock.Mock()
         handler.headers = {}
-        handler.path = "/netmap"
+        handler.path = "/retired-page"
         handler.do_GET()
         code, html = handler._send.call_args.args[:2]
-        self.assertEqual(code, 200)
-        self.assertIn(CUE, html)
-        self.assertNotIn("netmap.js", html)
-        for path in ("/api/netmap", "/api/netmap-history"):
-            handler.path = path
-            handler.do_GET()
-            self.assertEqual(handler._send.call_args.args[0], 404)
+        self.assertEqual(code, 404)
+        self.assertIn('href="%s"' % c.path, html)
         board.viewed.assert_not_called()
         handler.path = "/api/wall/health"
         handler.do_GET()
         self.assertEqual(handler._send.call_args.args[0], 200)
         board.viewed.assert_called_once_with(force=False, swis=False)
-        for content in (sp.vi_netapp_page(c, "SITEA", {}), sp.sitemap_page(c, "SITEA", {})):
-            self.assertIn(CUE, content)
-            self.assertIn('aria-disabled="true">Network map', content)
-            self.assertNotIn('href="/portal/netmap"', content)
-
-    def test_disabled_network_map_not_clickable_in_ops_menu(self):
-        c = sp.Config({
-            "PORTAL_WALL": "1",
-            "PORTAL_OPERATIONS": "1",
-            "PORTAL_AD": "1",
-            "PORTAL_SITE_MAP": "1",
-            "PORTAL_NETMAP": "1",
-            "PORTAL_WALL_NETWORK_VIEWS": "0",
-            "PORTAL_ADMINS": json.dumps(["SITEA"]),
-        })
-        c.page_access_enforce = True
-        for page in (sp.vi_netapp_page(c, "SITEA", {}), sp.sitemap_page(c, "SITEA", {}), sp.ad_page(c, "SITEA", {})):
-            self.assertIn('aria-disabled="true">Network map', page)
-            self.assertNotIn('href="/portal/netmap"', page)
-        self.assertNotIn("Network map", sp.vi_netapp_page(c, "OUTSIDER", {}))
 
 
 if __name__ == "__main__":

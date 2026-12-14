@@ -15,11 +15,6 @@ import fnmatch
 import math
 import re
 
-try:
-    import site_swis                       # the network map's own matching (plugins/module_utils): one rule for both maps
-except ImportError:                        # pragma: no cover - the portal image has it
-    site_swis = None
-
 LATE_S = 180                     # amber (LATE) after 3 min
 STALE_S = 600                    # STALE (not current, never green) after 10 min
 KEEP_CLEARED_S = 4 * 3600        # cleared conditions on the Map's timeline
@@ -72,7 +67,7 @@ DEFAULT_SITE_ORDER = []
 DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97.0, "high_pct": 90.0, "high_minutes": 15,
             "exclude": {}, "ds_ignore": ["iso", "isos", "iso-*", "iso_*", "*-iso", "*_iso", "*-isos", "*content-library*"], "snapmirror_lag_warn_hours": 24.0, "snapmirror_lag_crit_hours": 72.0,
             "seconds": 60, "maintenance_expected": [], "vm_heartbeat": True, "site_pattern": "", "site_places": {},
-            "netmap_sites": {}, "hw_alarms": list(HW_ALARMS), "alarm_info": [], "late": LATE_S, "stale": STALE_S,
+            "hw_alarms": list(HW_ALARMS), "alarm_info": [], "late": LATE_S, "stale": STALE_S,
             # 1.138.0: AD & Network health wall thresholds (reusing old-wallad.diff + health-wall limits)
             "ad_repl_warn_hours": 6.0, "ad_repl_crit_hours": 24.0, "ad_old_minutes": 90,
             "volume_warn": 85.0, "volume_crit": 95.0,
@@ -596,46 +591,8 @@ def site_rule(pattern):
     return rx if rx.groups >= 1 else None
 
 
-def _lonlat(v):
-    """a netmap_sites value {lat, lon} -> [lon, lat] (the wall's order); anything else (not a number, NaN, inf, too big,
-    out of range): None"""
-    try:
-        lat, lon = float(v.get("lat")), float(v.get("lon"))
-    except (AttributeError, TypeError, ValueError, OverflowError):
-        return None
-    return [lon, lat] if -90 <= lat <= 90 and -180 <= lon <= 180 else None
-
-
-def _glob(pattern, name):
-    rx = "^" + re.escape(str(pattern).casefold()).replace(r"\*", ".*").replace(r"\?", ".") + "$"
-    return re.match(rx, str(name).casefold()) is not None
-
-
-def _netmap_place(conf, name):
-    """the network map's own rule (site_swis.place): the site's name first (any case), else the MOST specific pattern"""
-    if site_swis is not None:
-        return site_swis.place(conf, name)
-    for k, v in conf.items():
-        if not re.search(r"[*?]", k) and k.casefold() == str(name).casefold():
-            return v
-    best = None
-    for k, v in conf.items():
-        if re.search(r"[*?]", k) and _glob(k, name):
-            n = len(re.sub(r"[*?]", "", k))
-            if best is None or n > best[0]:
-                best = (n, v)
-    return best[1] if best else None
-
-
-def netmap_ignored(o):
-    """the netmap_sites keys the wall cannot use (lat / lon not a number in range) - logged once by the portal"""
-    nm = o.get("netmap_sites") if isinstance(o.get("netmap_sites"), dict) else {}
-    return sorted(str(k) for k, v in nm.items() if _lonlat(v) is None)
-
-
 def place_of(site, o):
-    """1.131.0: where the Map puts a site - portal_wall_site_places first (its own key, any case), else the network map's
-    netmap_sites ({lat, lon}; a name in any case first, then a pattern with * and ?, as the network map matches), else None"""
+    """Look up a wall site by name, ignoring case."""
     s = str(site or "")
     own = o.get("site_places") or {}
     if s in own:
@@ -643,18 +600,7 @@ def place_of(site, o):
     for k, v in own.items():
         if str(k).casefold() == s.casefold():
             return v
-    nm = o.get("netmap_sites") if isinstance(o.get("netmap_sites"), dict) else {}
-    conf = {}
-    for k, v in nm.items():
-        p = _lonlat(v)
-        if p is not None:                  # an entry that is no place is left out (the network map does the same)
-            conf[re.sub(r"\s+", " ", str(k).strip())] = p
-    return _netmap_place(conf, s)
-
-
-def netmap_places(o):
-    """how many netmap_sites entries the wall can use (valid {lat, lon}) - the deploy summary's count"""
-    return sum(1 for v in (o.get("netmap_sites") or {}).values() if _lonlat(v) is not None)
+    return None
 
 
 

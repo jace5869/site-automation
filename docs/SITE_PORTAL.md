@@ -104,7 +104,7 @@ portal_admins: []  # Optional exact card CNs for access during an LDAP outage
 
 Either list grants admin access. With both empty, nobody may open the Admin page.
 
-**Template access** lists the job templates and workflows visible to the portal account, including those without Execute or the portal label. The default groups shown at the top come from `all.yml`. Save additional run groups on individual templates and additional approval groups on workflows with approval nodes. People on the default run and approve lists retain access when you edit or remove a template group. An empty template group list adds nobody. If the existing default Run rule allows anyone with view access, adding a group preserves that access. That open default, an action's `who` list, and seeing your own or others' runs as 1.133.0 did count only for people the view, run and approve lists let in - someone who gets in only as an admin or through a template's saved group gets exactly that: the Admin page, or that template (its form and launch, its jobs, its approvals) - the reports, AD, NetApp, wall, network map and host search stay for the view lists. Configure a default run group in `all.yml` to limit Run to named cards and granted groups. A failed directory read never substitutes “anyone with view access” for an unreadable grant. The same template ID applies to built-in actions, discovery cards and direct form submissions. Approval uses the ID of the waiting workflow, including a run started in AAP. Existing self-approval and AAP permission checks still apply. A placement change also checks the helper job’s run permission.
+**Template access** lists the job templates and workflows visible to the portal account, including those without Execute or the portal label. The default groups shown at the top come from `all.yml`. Save additional run groups on individual templates and additional approval groups on workflows with approval nodes. People on the default run and approve lists retain access when you edit or remove a template group. An empty template group list adds nobody. If the existing default Run rule allows anyone with view access, adding a group preserves that access. That open default, an action's `who` list, and seeing your own or others' runs as 1.133.0 did count only for people the view, run and approve lists let in - someone who gets in only as an admin or through a template's saved group gets exactly that: the Admin page, or that template (its form and launch, its jobs, its approvals) - the reports, AD, NetApp, wall and host search stay for the view lists. Configure a default run group in `all.yml` to limit Run to named cards and granted groups. A failed directory read never substitutes “anyone with view access” for an unreadable grant. The same template ID applies to built-in actions, discovery cards and direct form submissions. Approval uses the ID of the waiting workflow, including a run started in AAP. Existing self-approval and AAP permission checks still apply. A placement change also checks the helper job’s run permission.
 
 Type a group name or choose an LDAP suggestion. Untick a group to remove it and select **Save access**. New groups take effect after the next AD read. **Ask once more before launch** requests a second confirmation for the submitted values. Reading, filtering, editing and pasting an import all work with JavaScript disabled.
 
@@ -1117,54 +1117,6 @@ portal_area_rules:
   - {match: "Site - patch *", area: Patching}
 ```
 
-## The live Network map
-
-Set `portal_wall_network_views: true` to enable this view while networking is being rebuilt.
-
-The portal can show the [NETWORK_MAP.md](NETWORK_MAP.md) map live in its menu, level by level. Every viewer shares one server-side read.
-
-**Set it up:**
-
-1. Attach the **SolarWinds (read-only)** credential to **Site portal - deploy**.
-2. Keep `portal_netmap: auto` (default) and set your map settings in `all.yml`.
-3. Run **Site portal - deploy**. The page loads the last saved map at once (*as of HH:MM · refreshing*) and updates in the background.
-4. Watch live status: down nodes pulse red, dropped links turn red, toasts announce changes, and *updated N s ago* shows freshness.
-
-| Setting | Default | What it does |
-|---|---|---|
-| `portal_netmap` | `auto` | `auto` enables with the SolarWinds credential; `false` turns the page off |
-| `netmap_live_seconds` | `60` | Status poll interval in seconds while open (minimum `30`; 2-3 queries) |
-| `netmap_full_seconds` | `1800` | Full map refresh interval in seconds (minimum `300`) |
-
-**If a read or deploy fails:**
-
-- If a read fails, the portal keeps the last saved map and shows why. A failed full read falls back to a status read of the kept map.
-- If a deploy changes SolarWinds' address, the old saved map is not shown. Changing a map setting keeps it until the next full read.
-- An invalid `netmap_site_pattern`, `netmap_hierarchy`, or `netmap_roles` stops the deploy with the reason.
-- Clients poll `/portal/api/netmap` with an ETag, so an unchanged map transfers nothing.
-
-- The login is one podman secret on the server (`site-portal-swis`), as the AAP token: never in a file, the unit or
-  the logs. The service's log says each read that fails (once) and when it reads again.
-- Set `portal_solarwinds_ca_file` to use a dedicated CA file for SolarWinds readers. With that setting empty, the readers use the service's usual trust roots.
-- The map's settings are the report's (`netmap_site_by`, `netmap_site_pattern`, `netmap_hierarchy`, `netmap_sites` ... in all.yml);
-  `portal_motion` applies.
-- No credential (or `portal_netmap: false`): no page and no menu entry; `/portal/netmap` says why.
-- 1.102.0: the map opens on **Region** with the **WAN traffic** and **AD replication** layers. The AD layer reads the AD
-  job's newest run from the report database (the AD job's tables, 1.101.2) with the portal's read-only login, at most
-  every 5 minutes, and matches it as the AD report does (`ad_site_map` in all.yml). Without those tables the layer is off
-  and says *AD replication not in the report database yet*. `netmap_ad_layer: false` turns it off.
-
-### Network map history (1.111.0)
-
-Above the map, the portal shows the Network map job’s reads for each WAN link and site. Focus or hover the bars for a read’s
-details. Open a link for its two-hour peaks and outages over seven days. The whole-map chart and outage table follow the site rows.
-
-The authenticated `/portal/api/netmap-history` uses the existing `portal_report_db` credential (`PORTAL_REPORT_DB`,
-`report_reader`). One read-only transaction supplies all viewers about once a minute while the page is open. An unchanged
-answer returns HTTP 304. Times use `report_time_zone`. A stale or missed read dates the last observed rows. A database error
-replaces them with a message. The live SolarWinds map below continues with its own refresh interval. See
-[Network map history](NETWORK_MAP.md#history-11110) for the streak and gap rules.
-
 ## The Active Directory page
 
 The portal's **Active Directory** page (`/portal/ad`) shows the AD health job's runs from the report database
@@ -1184,7 +1136,7 @@ no static page behind it.
 - **Links, worst first** lists every recorded directional pair. Above `ad_repl_matrix_max_dcs` (default and maximum
   12), the grid shows source site × destination site. Opening a site cell shows its worst pair.
 - **Replication map** uses the domain report’s map renderer. Lines show the worst replication between two sites.
-  As in the report map, a failing connection is red. Sites use the portal deploy’s `netmap_sites` coordinates and `ad_site_map` aliases. With no positions or a single
+  As in the report map, a failing connection is red. Sites use the portal deploy’s `portal_site_map_coords` coordinates and `ad_site_map` aliases. With no positions or a single
   shared location, sites form a ring. Select a site to inspect replication between its DCs.
 - **Domain controllers** lists each DC worst first with its current status, time in that state, 24-hour run strip,
   SolarWinds status and worst problem. Open a DC for its saved identity, read coverage and problem texts from that run.
@@ -1207,7 +1159,7 @@ Each state is said, never shown as current:
 | The database could not be read | the last answer, "not read just now (why)", with its time |
 | No AD run kept yet | "No AD run in the report database yet" |
 | The newest run is older than `portal_ad_old_minutes` (90) | "N h old: the AD job has not run since" |
-| No SolarWinds login (the Network map's) | the SolarWinds column says "not read" |
+| No SolarWinds login | the SolarWinds column says "not read" |
 | SolarWinds' last read is older than its interval (nobody looked for a while) | the last known, "not read now", read again at once |
 | The portal does not answer, or not within 20 s | "Not live", the last answer said as not now, its ages growing |
 | Replication was not read (no rights, not reached) | "Replication was not read", never "all links fine"; only some DCs: said |
@@ -1301,7 +1253,7 @@ legacy Services, Cockpit, and Ops monitor links redirect to the Ops board. This 
 `?view=cockpit`, `?view=monitor`, `?area=monitor`, and `?area=fleet`. The portal also maps saved defaults
 for the retired views to the Ops board.
 
-**Where it comes from:** SolarWinds, read by the portal itself with the network map's "SolarWinds (read-only)" login,
+**Where it comes from:** SolarWinds, read by the portal itself with the portal's "SolarWinds (read-only)" login,
 SWQL SELECTs only (`Orion.Nodes`: NodeID, Caption, DNS, IPAddress, Status, StatusDescription, Vendor, MachineType,
 ResponseTime, PercentLoss, UnManaged, LastSync; `Orion.Container` and `Orion.ContainerMembers` for the groups, every
 15 min), every `portal_wall_monitor_seconds` while the wall is open, in a thread of its own (a refused
@@ -1351,7 +1303,7 @@ The monitor's CA goes to its reader only. The shared trust bundle stays the same
 | `portal_site_map_coords` | `{}` | Latitude and longitude by site code for `/portal/sitemap` |
 | `portal_site_map_links` | `[]` | WAN links to draw between configured sites |
 | `portal_wall_network_match` | `["*Cisco*", "*Juniper*", "*Palo Alto*", "*F5*", "*Riverbed*"]` | Case-insensitive MachineType or Vendor globs for network device status on WAN links |
-| `portal_wall_network_views` | `false` | Enable the Network and Network map views |
+| `portal_wall_network_views` | `false` | Enable the Network view |
 | `portal_my_access` | `true` | Enable the read-only My access page (`/portal/access`, alias `/portal/my-access`) |
 | `portal_zero_trust` | `false` | Enable the Zero Trust tracker tab (`/portal/zta`, alias `/portal/zero-trust`; see [docs/PORTAL_ZERO_TRUST.md](PORTAL_ZERO_TRUST.md)) |
 
@@ -1373,7 +1325,7 @@ Each valid coordinate entry gets a pin. Use `[lat, lon]`, `{lat: ..., lon: ...}`
 
 The map draws only the WAN pairs listed in `portal_site_map_links`. It warns and skips a pair if either endpoint lacks valid coordinates. At each end it checks the network devices and SolarWinds interfaces on inter-site topology connections. A down device or WAN interface at either end makes the link red. A warning makes it amber. It is green when both ends are up and grey when status is unknown.
 
-With `portal_wall_network_views: false`, **Network** and **Network map** show **Coming later - networking is being rebuilt** and their views do not fetch data. **Active Directory health** and the **Site map** remain available through their own settings.
+With `portal_wall_network_views: false`, **Network** shows **Coming later - networking is being rebuilt** and its view does not fetch data. **Active Directory health** and the **Site map** remain available through their own settings.
 
 ### Make a screen the ops wall (1.135.0)
 
@@ -1564,11 +1516,9 @@ in force.
 | `portal_wall_seconds` | 60 | how often vCenter and ONTAP are read | VMware and Storage |
 | `portal_wall_auth_retry_minutes` | 15 | after a refused login, the next try no sooner than this | VMware and Storage |
 
-Map style: the sites go where the network map's `netmap_sites` puts them (`{lat, lon}` by site name or a `*`/`?` pattern,
-any case - usually already in all.yml); `portal_wall_site_places` places a site itself and wins (`{SITA01: DE}` or
-`{SITA01: [10.4, 51.2]}`, longitude first). The site of a cluster, host or datastore is `portal_wall_site_pattern`'s first
-group (default: `netmap_site_pattern` when set, else a 4-letter, 2-digit prefix). The deploy's summary ends with one line
-on the wall: `Wall: VMware on|off (why), Storage on|off (why), Map places from netmap_sites: N`.
+Use `portal_wall_site_places` to place a site by country code or by longitude and latitude, for example
+`{SITA01: DE}` or `{SITA01: [10.4, 51.2]}`. The first group in `portal_wall_site_pattern` identifies the site
+of a cluster, host or datastore. The default matches a four-letter, two-digit prefix.
 
 ### Wall feedback: how to open it and who sees it
 
@@ -2438,14 +2388,14 @@ A SnapMirror history link contains an invalid run ID, the run has expired, or th
 
 In 1.144.0, the portal top bar consolidates ops and infrastructure pages under two remembered dropdown tabs (alongside `Actions`, `Jobs`, `Reports`, `Approvals`, `My access`, and `Admin`):
 
-1. **ANCC (`portal_wall_title`)** remembers your last view across **Ops board**, **Network**, **Active Directory**, **Site map**, **Network map**, **VMware / ESXi**, and **Capacity**. **VI & NetApp Ops** opens the Operations dashboard at `/portal/ops`. The **Report nodes down** button opens the live down-node list.
+1. **ANCC (`portal_wall_title`)** remembers your last view across **Ops board**, **Network**, **Active Directory**, **Site map**, **VMware / ESXi**, and **Capacity**. **VI & NetApp Ops** opens the Operations dashboard at `/portal/ops`. The **Report nodes down** button opens the live down-node list.
 2. **Operations (`portal_operations: true`)**: remembers your last Operations page across **NetApp** (`/portal/netapp`, adding a `Used by` datastore + protocol column and row checkboxes / toolbar **`Share to Teams`**), **ESXi / VMware** (`/portal/esxi`, report-by-server hosts -> `▸ N datastores` -> `▸ N VMs` with `Backed by` and **`Expand…`** for matched backing volumes/LUNs), and **Active Directory** (`/portal/ad`). Every Operations page and Network & AD health uses the unified **`Share to Teams`** control (picture card + text together) with automatic **Save picture** / **Select text** copy fallbacks when clipboard access is denied, missing `ClipboardItem`, or over plain HTTP.
    - **Matching rules:** NFS matches datastore `remoteHost` / `remoteHostNames` + `remotePath` against ONTAP SVM data LIF IP + volume `nas.path`; VMFS matches extent `naa.600a0980...` against ONTAP LUN `serial_number`; unmatched datastores stay grey **`not matched`** with a short reason.
    - **Expand…** on both NetApp and ESXi opens `NetApp - expand a volume` (`playbooks/ontap_volume_expand.yml`) with `choice` and **Job type Check** preselected (greyed with reason when unmatched, aggregate exceeds `portal_wall_aggr_crit`, or user lacks run/approve role). Missing or stale feeds always render grey **`not read`**, never green.
 
 ### Settings (1.144.0)
 
-- `portal_wall_view` defaults to `opsboard`. Other supported values are `network`, `ad`, `health`, `sitemap`, `netmap`, `vmware`, and `capacity`. Legacy Lights retains its redirect notice.
+- `portal_wall_view` defaults to `opsboard`. Other supported values are `network`, `ad`, `health`, `sitemap`, `vmware`, and `capacity`. Legacy Lights retains its redirect notice.
 - `portal_operations`: enable the Operations dropdown tab and `/portal/esxi` page (`true | false`; default `true`).
 
 ### Settings (1.147.0)
@@ -2502,7 +2452,7 @@ The redesigned **ANCC Operations** page (`/portal/ops`, alias `/portal/ancc-ops`
 
 ### Operations — VI & NetApp tabbed workspace (1.157.0)
 
-The legacy **ANCC** top-bar dropdown and wall views (Ops board / service lights, Cockpit, Capacity, wall VMware/ESXi view, and Network/AD wall views) are retired and replaced by one unified **Operations** dropdown menu containing **VI & NetApp | Active Directory | Site map | Network map** (Site map and Network map move unchanged). No user-visible portal pages or menus display `"ANCC"`.
+The legacy **ANCC** top-bar dropdown and wall views (Ops board / service lights, Cockpit, Capacity, wall VMware/ESXi view, and Network/AD wall views) are retired and replaced by one unified **Operations** dropdown menu containing **VI & NetApp | Active Directory | Site map**. No user-visible portal pages or menus display `"ANCC"`.
 
 - **URL consolidation & redirects (302, never 404):**
   - `/portal/ops` is the canonical **VI & NetApp** workspace (`static/vi-netapp.js`, `static/vi-netapp.css`, `/portal/api/ops`).
@@ -2563,8 +2513,8 @@ Hosts (Overview gauges, VMware hosts table) and datastores (Days-to-Full forecas
 **Fix:** Enable the view setting in `playbooks/group_vars/all.yml`, attach the required credential, and re-run **Site portal - deploy**.
 
 ### SA-ANCC-02
-**Cause:** The Network map is disabled (`portal_netmap: false`) or SolarWinds SWIS credentials/URL are missing.  
-**Fix:** Set `portal_netmap: true`, attach the **SolarWinds (read-only)** credential to **Site portal - deploy**, and redeploy.
+**Cause:** The SolarWinds address or login is missing.
+**Fix:** Attach the **SolarWinds (read-only)** credential to **Site portal - deploy** and redeploy.
 
 ### SA-ANCC-03
 **Cause:** Invalid `portal_wall_service_from` or `portal_wall_site_from` rule syntax (must be `group:<glob>` or `property:<name>`).  

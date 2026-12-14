@@ -55,7 +55,7 @@ def realistic():
         add(a, b, .6)
     wan = [{"a": "HUBA0001", "b": l, "n": 1, "bps": r.choice([1e7, 5e7, 1e8, 1e9]), "util": r.randint(3, 92), "status": "Up",
             "ifs": ["HUBA0001-RT01 Gi0/%d - %s-RT01 Gi0/0" % (k, l)]} for k, l in enumerate(locs[1:])]
-    swis = {"dcs": swdcs, "netmap": {"ok": True, "source": "db-snapshot", "names": sorted(places), "places": places,
+    swis = {"dcs": swdcs, "placement": {"ok": True, "source": "db-snapshot", "names": sorted(places), "places": places,
                                      "node_site": node_site, "wan": wan, "no_site": "Not placed"}}
     return {"dcs": dcs, "links": links, "now": now.strftime("%Y-%m-%dT%H:%M:%SZ")}, swis
 
@@ -70,7 +70,7 @@ def one_place(n=8):
         dcs.append({"name": dc, "site": s, "read": True}); swdcs.append({"dc": dc, "node_id": 200 + i}); node_site[str(200 + i)] = "HUBA0001"
     for i in range(n):
         links.append({"to": "HQB%02d-DC1" % (i + 1), "frm": "HQB%02d-DC1" % ((i + 1) % n + 1), "nc": "corp.test", "last_success": iso(.3), "failures": 0})
-    swis = {"dcs": swdcs, "netmap": {"ok": True, "source": "db-snapshot", "names": ["HUBA0001"], "places": {"HUBA0001": [38.9, -77.0]},
+    swis = {"dcs": swdcs, "placement": {"ok": True, "source": "db-snapshot", "names": ["HUBA0001"], "places": {"HUBA0001": [38.9, -77.0]},
                                      "node_site": node_site, "wan": [], "no_site": "Not placed"}}
     return {"dcs": dcs, "links": links, "now": now.strftime("%Y-%m-%dT%H:%M:%SZ")}, swis
 
@@ -91,6 +91,6 @@ def inside_fail():
         links.append({"to": b, "frm": a, "nc": "corp.test", "last_success": iso(.2), "failures": 0})
     links.append({"to": "SITAA1-DC2", "frm": "SITAA1-DC1", "nc": "corp.test", "last_success": iso(40), "failures": 3,
                   "error": "1722 (the RPC server is unavailable)", "last_failure": iso(.1)})
-    swis = {"dcs": swdcs, "netmap": {"ok": True, "source": "db-snapshot", "names": sorted(places), "places": places,
+    swis = {"dcs": swdcs, "placement": {"ok": True, "source": "db-snapshot", "names": sorted(places), "places": places,
                                      "node_site": node_site, "wan": [], "no_site": "Not placed"}}
     return {"dcs": dcs, "links": links, "now": now.strftime("%Y-%m-%dT%H:%M:%SZ")}, swis

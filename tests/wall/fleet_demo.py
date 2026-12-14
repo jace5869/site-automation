@@ -3,7 +3,7 @@
 VMs vCenter has of the same names, for tests/test_wall_fleet.py, the page tests and the screenshots. Placeholders only (names
 SITEA..., addresses from the documentation and benchmark ranges).
 
-  fixture(scale)         the fake SWIS's fixture (tests/netmap/fake_swis.py reads it: nodes, properties, tables)
+  fixture(scale)         the fake SWIS's fixture (tests/solarwinds/fake_swis.py reads it: nodes, properties, tables)
   vms(fx)                the VMs a vCenter read has for it (wall_live.shape's VM shape)
   view(now, fx)          tests/wall/demo.py's collector view with those VMs in vc01
   FakeReader(fx)         a wall_fleet.Reader stand-in: snapshot() as if SolarWinds had just been read

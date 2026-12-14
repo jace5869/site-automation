@@ -2,7 +2,7 @@
 """1.153.0: Comprehensive tests for Operations VI & NetApp tabbed workspace (/portal/ops).
 
 Verifies:
-- ANCC tab retirement (_ancc_nav removed) & unified Operations menu (VI & NetApp | Active Directory | Site map | Network map)
+- ANCC tab retirement (_ancc_nav removed) & unified Operations menu (VI & NetApp | Active Directory | Site map)
 - 302 redirects (never 404) for /wall, ?view=..., /ancc, /ancc-ops, /vi-netapp, /esxi -> #vmware, /netapp -> #netapp
 - Every panel fed from existing-data fixtures:
     * Overview: Metro tiles, P1/P2/P3 rail, per-host CPU/MEM gauges + 24h sparklines, per-source freshness
@@ -360,7 +360,6 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
             "PORTAL_NETAPP": "1",
             "PORTAL_AD": "1",
             "PORTAL_SITE_MAP": "1",
-            "PORTAL_NETMAP": "1",
             "PORTAL_WALL_NETWORK_VIEWS": "1",
             "PORTAL_SWIS_URL": "https://swis.corp.example.mil",
             "PORTAL_SWIS_LOGIN": json.dumps({"user": "ro", "password": "x"}),
@@ -370,7 +369,7 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
         }
         self.cfg = sp.Config(self.env)
         self.portal = sp.Portal(self.cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
-        grant_pages(self.cfg, ["ops", "snapmirror", "ad", "sitemap", "netmap", "wall"], [VIEWER_CN])
+        grant_pages(self.cfg, ["ops", "snapmirror", "ad", "sitemap", "wall"], [VIEWER_CN])
         view, fleet, nal_shown = make_rich_fixture()
 
         class _Col(object):
@@ -566,12 +565,11 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
         self.assertNotIn("wall-share.js", html)
         self.assertNotIn("ANCC", html)
         self.assertNotIn("<script>", html)
-        # Menu order: VI & NetApp | Active Directory | Site map | Network map
+        # Menu order: VI & NetApp | Active Directory | Site map
         idx_vn = html.index(">VI &amp; NetApp<")
         idx_ad = html.index(">Active Directory<")
         idx_sm = html.index(">Site map<")
-        idx_nm = html.index(">Network map<")
-        self.assertTrue(idx_vn < idx_ad < idx_sm < idx_nm)
+        self.assertTrue(idx_vn < idx_ad < idx_sm)
 
     def test_sitemap_operations_href(self):
         html = sp.sitemap_page(self.cfg, VIEWER_CN, {})

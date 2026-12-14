@@ -135,10 +135,10 @@
     ]
   },
   "deploy": [
-    "Wall: VMware off (no vCenter credential attached (VMWARE_HOST empty)), Storage off (ontap_clusters empty), Map places from netmap_sites: 0",
+    "Wall: VMware off (no vCenter credential attached (VMWARE_HOST empty)), Storage off (ontap_clusters empty)",
     "Wall: off (portal_wall: false)",
-    "Wall: VMware on, Storage on, Map places from netmap_sites: 0",
-    "Wall: VMware off (portal_wall_vcenter: false), Storage off (ontap_clusters empty), Map places from netmap_sites: 0"
+    "Wall: VMware on, Storage on",
+    "Wall: VMware off (portal_wall_vcenter: false), Storage off (ontap_clusters empty)"
   ],
   "hashes": {
     "wall-share.js": "2d0502cf61612554b7dd88029bd971e02673347a0a47547d3232e02d15aaf577",

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""1.85.0: a report's own piece in its website page (roles/site_email, _report_page_extra) - the network map's map. The
+"""1.85.0: a report's own piece in its website page (roles/site_email, _report_page_extra) - the AD replication map. The
 page is made in report_web_theme's look as any other; this puts the report's markup where its section says MARKER, its
 style in the head, and its script after the look's own (site-report.js) in one file of its own (data-file: written at
-the website's top as e.g. site-netmap.js, as the ticket insights' site-insights.js), so a Content-Security-Policy without
+the website's top as e.g. site-admap.js, as the ticket insights' site-insights.js), so a Content-Security-Policy without
 inline script still runs it. Without _report_page_extra the page is as it was."""
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
@@ -63,15 +63,9 @@ def report_page_extend(page, extra=None):
 # The pieces a report may put into its page, by kind: everything but the data comes from this repository, never from
 # what a report job kept (the copy job publishes under the report website's own address)
 PIECES = {
-    "netmap": {"marker": "@@NETMAP@@", "data_id": "netmap-data", "script_file": "site-netmap.js",
-               "markup": "roles/netmap_report/files/web/netmap-map.html", "css": "roles/netmap_report/files/web/netmap.css",
-               "script": ["roles/netmap_report/files/web/world-land.js", "roles/netmap_report/files/web/netmap.js",
-                          "roles/netmap_report/files/web/netglobe.js", "roles/netmap_report/files/web/maplabel.js",
-                          "roles/netmap_report/files/web/netregion.js"]},
-    # 1.101.0: the AD report's replication map (the land: the network map's own)
     "admap": {"marker": "@@ADMAP@@", "data_id": "admap-data", "script_file": "site-admap.js",
               "markup": "roles/ad_report/files/web/admap.html", "css": "roles/ad_report/files/web/admap.css",
-              "script": ["roles/netmap_report/files/web/world-land.js", "roles/netmap_report/files/web/maplabel.js",
+              "script": ["roles/ad_report/files/web/world-land.js", "roles/ad_report/files/web/maplabel.js",
                          "roles/ad_report/files/web/admap.js"]},
 }
 DATA_MAX = 8 * 1024 * 1024              # a piece's data, as JSON, at most

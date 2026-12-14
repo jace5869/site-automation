@@ -173,7 +173,6 @@ jobs:
           python tests/test_ontap_expand.py
           python tests/test_ucs_inventory.py
           python tests/test_sw_inventory.py
-          python tests/test_netmap.py
           python tests/test_java4shell.py
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook python tests/test_java4shell.py
           python tests/test_report_teams.py
@@ -487,10 +486,6 @@ jobs:
         run: |
           bash tests/ucs/run_ucs_test.sh
           ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/ucs/run_ucs_test.sh
-      - name: Network map against a fake SolarWinds SWIS API and a fake AAP, the copy job too (current ansible-core and 2.16)
-        run: |
-          bash tests/netmap/run_netmap_test.sh
-          ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/netmap/run_netmap_test.sh
       - name: Outage AAR and SOP Word documents, emailed, with a scripted GenAI model (current ansible-core and 2.16)
         run: |
           bash tests/incident/run_incident_test.sh
@@ -506,7 +501,7 @@ jobs:
           docker pull -q mysql:8.4
           CAPACITY_DB_TEST_RUNTIME=docker CAPACITY_DB_TEST_IMAGE=mysql:8.4 bash tests/netapp/run_capacity_db_test.sh
           CAPACITY_DB_TEST_RUNTIME=docker CAPACITY_DB_TEST_IMAGE=mysql:8.4 ANSIBLE_PLAYBOOK=/tmp/ac216/bin/ansible-playbook bash tests/netapp/run_capacity_db_test.sh
-      - name: SolarWinds snapshot in a real MySQL 8.4 and MariaDB 10.11 (docker), a fake SWIS, the network map reading it (current ansible-core and 2.16)
+      - name: SolarWinds snapshot in a real MySQL 8.4 and MariaDB 10.11 (docker), a fake SWIS (current ansible-core and 2.16)
         run: |
           pip install PyMySQL cryptography
           /tmp/ac216/bin/pip -q install PyMySQL cryptography

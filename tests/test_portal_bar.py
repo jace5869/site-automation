@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """1.112.3: the portal's bar never covers a page tab. The bar is the real one (site_portal.shell) with the real stylesheets
-(static/portal.css, netmap.css), measured in headless Chrome at 360 to 1280 px, in the ops, atlas and brief looks, light and
-dark. Four bars each: every tab (Network map and Active Directory on) with both counts and a long user name, the usual portal
+(static/portal.css), measured in headless Chrome at 360 to 1280 px, in the ops, atlas and brief looks, light and
+dark. Four bars each: every tab (Active Directory on) with both counts and a long user name, the usual portal
 name and a long one; four tabs; and the worst case - a logo, a long portal name, a long marking banner, a 150-character user
-name and a map toast showing. In every bar: each tab, count, the portal's name and the Auto/Light/Dark switch is shown, whole,
-inside the window and over nothing else in the bar; the map's toast is under the bar; the page does not scroll sideways. At
+name. In every bar: each tab, count, the portal's name and the Auto/Light/Dark switch is shown, whole,
+inside the window and over nothing else in the bar; the page does not scroll sideways. At
 800 px the tabs take at most two rows; at 1280 px with the usual name the bar is one row. Each frame posts its own measures to
 the host page (file:// frames are not same-origin). Needs the portal's own Python (3.7+: site_portal is imported).
   python tests/test_portal_bar.py          (skips without google-chrome or chromium - in CI it fails instead)"""
@@ -32,12 +32,11 @@ USER = "WILLIAMS-JOHNSON.ALEXANDRA.Q.1234567890"                      # test dat
 LONG_USER = "WILLIAMS-JOHNSON-" * 7 + "ALEXANDRA.Q.1234567890"           # 141 + ...: the longest the portal takes is 200
 LONG_USER = LONG_USER + "9" * (150 - len(LONG_USER))
 BANNER = "W" * 92                                                       # one 92-character word (no hyphen to break at)
-HOST_NAME = "SITEC" + "W" * 58 + ".example.mil"                          # a 63-character DNS label, unbroken
-# the bars: (name, portal name, all tabs, logo, banner, user, a map toast)
-BARS = (("usual", "Site portal", True, False, False, USER, False),
-        ("long", "Site automation portal", True, False, False, USER, False),
-        ("four", "Site portal", False, False, False, USER, False),
-        ("worst", "Enterprise Network Operations Portal", True, True, True, LONG_USER, True))
+# the bars: (name, portal name, all tabs, logo, banner, user)
+BARS = (("usual", "Site portal", True, False, False, USER),
+        ("long", "Site automation portal", True, False, False, USER),
+        ("four", "Site portal", False, False, False, USER),
+        ("worst", "Enterprise Network Operations Portal", True, True, True, LONG_USER))
 
 MEASURE = """<script>
 (function () {
@@ -47,27 +46,21 @@ MEASURE = """<script>
   function over(a, b) { return a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5; }
   function inside(a, b) { return a.l >= b.l - 0.5 && a.r <= b.r + 0.5 && a.t >= b.t - 0.5 && a.b <= b.b + 0.5; }
   addEventListener("load", function () {
-    // the toast measured where it stays: its slide-in ended at once (frames out of view do not run animations)
-    var t = document.querySelector(".nm-toast");
-    if (t && t.getAnimations) t.getAnimations().forEach(function (a) { a.finish(); });
-    scrollTo(0, 400);                     // past the banner: the bar stays at the top (sticky), the toast under it
+    scrollTo(0, 400);                     // past the banner: the bar stays at the top (sticky)
     measure();
   });
   function measure() {
     var de = document.documentElement, w = de.clientWidth, bad = [];
     var q = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
-    var who = document.querySelector(".who"), seg = document.getElementById("theme"), toast = document.querySelector(".nm-toast");
+    var who = document.querySelector(".who"), seg = document.getElementById("theme");
     var parts = [document.querySelector(".home"), who, seg].concat(q(".nav > a, .nav > .nav-dd")).filter(function (e) { return e && shown(e); });
     parts.forEach(function (e, i) {
       var a = box(e);
       if (a.l < -0.5 || a.r > w + 0.5) bad.push(name(e) + " is cut by the window: " + Math.round(a.l) + ".." + Math.round(a.r) + " of " + w);
       if (e !== who && e.scrollWidth > e.clientWidth + 1) bad.push(name(e) + " cuts its text: " + e.scrollWidth + " > " + e.clientWidth);
       parts.slice(i + 1).forEach(function (f) { if (over(a, box(f))) bad.push(name(e) + " overlaps " + name(f)); });
-      if (toast && over(a, box(toast))) bad.push("the map toast overlaps " + name(e));
     });
     q(".nav a .bdg").forEach(function (b) { if (!shown(b) || !inside(box(b), box(b.parentNode))) bad.push("a count is not in its tab: " + b.parentNode.textContent); });
-    if (toast && box(toast).t < box(document.querySelector(".appbar")).b - 0.5) bad.push("the map toast is over the bar");
-    if (toast && (box(toast).l < -0.5 || box(toast).r > w + 0.5)) bad.push("the map toast is cut by the window");
     if (de.scrollWidth > w + 1) bad.push("the page scrolls sideways: " + de.scrollWidth + " > " + w);
     var home = document.querySelector(".home"), bar = document.querySelector(".appbar");
     if (Math.abs(box(bar).t) > 0.5) bad.push("the bar left the top of the window: " + box(bar).t);
@@ -77,18 +70,13 @@ MEASURE = """<script>
     if (!shown(home) || !tr.length) bad.push("the portal's name is not shown");
     Array.prototype.forEach.call(tr, function (r) { if (!inside({l: r.left, r: r.right, t: r.top, b: r.bottom}, box(home))) bad.push("the portal's name is outside its box"); });
     q(".banner").forEach(function (b) { if (b.scrollWidth > b.clientWidth + 1) bad.push("the banner cuts its text: " + b.scrollWidth + " > " + b.clientWidth); });
-    if (toast) {
-      var tb = box(toast), hit = document.elementFromPoint((tb.l + tb.r) / 2, (tb.t + tb.b) / 2), msg = toast.querySelector("span");
-      if (!hit || !toast.contains(hit)) bad.push("the map toast is covered or clipped (" + (hit ? name(hit) : "nothing") + " at its centre)");
-      if (msg.scrollWidth > msg.clientWidth + 1 || !inside(box(msg), tb)) bad.push("the map toast cuts its text: " + msg.scrollWidth + " > " + msg.clientWidth);
-    }
     var logo = document.querySelector(".home img.logo");
     parent.postMessage({frame: document.body.getAttribute("data-frame"), width: innerWidth, bad: bad,
                         tabs: q(".nav > a, .nav > .nav-dd > a").map(function (a) { return {text: a.firstChild.textContent, shown: shown(a), box: box(a)}; }),
                         counts: q(".nav a .bdg").map(function (b) { return b.textContent; }),
                         labels: q("#theme label").filter(shown).map(function (l) { return l.textContent; }),
                         seg: box(seg), bar: box(document.querySelector(".appbar")), who: shown(who), whoTitle: who.title,
-                        logo: logo ? (shown(logo) ? logo.naturalWidth : 0) : null, toast: toast ? shown(toast) : null,
+                        logo: logo ? (shown(logo) ? logo.naturalWidth : 0) : null,
                         banner: q(".banner").map(function (b) { return b.textContent; }), title: title.textContent,
                         logoIn: logo ? inside(box(logo), box(home)) && box(logo).l >= -0.5 && box(logo).r <= w + 0.5 : null}, "*");
   }
@@ -121,17 +109,13 @@ def png(path, w, h):
 def page(tmp, look, theme, bar):
     """One portal page with the real bar: the counts on Jobs and Approvals showing (portal.js adds them), a long main."""
     import site_portal as sp
-    kind, title, tabs, logo, banner, user, toast = bar
+    kind, title, tabs, logo, banner, user = bar
     cfg = types.SimpleNamespace(banner={"on": banner, "text": BANNER}, path="", wall=tabs, wall_title="Ops center", site_map=tabs,
-                                netmap=tabs, netmap_why="", ad=tabs, netapp=tabs, netapp_tab=tabs, operations=tabs, logo=logo, logo_v=1,
-                                title=title, look=look, motion="auto", netmap_seconds=60, netmap_opts={},
+                                ad=tabs, netapp=tabs, netapp_tab=tabs, operations=tabs, logo=logo, logo_v=1,
+                                title=title, look=look, motion="auto",
                                 page_allowed=lambda *_: tabs,
                                 report_db=None, season="none", season_style="16bit", season_parts={}, tz=None)   # 1.111.0 history, 1.115.0 season: off
-    html = sp.netmap_page(cfg, user, os.path.join(tmp, "no-map"), {})        # the live Network map page itself (no map: its stand-in)
-    assert html.count(sp.NETMAP_TOASTS) == 1 and html.index('<div class="appbar">') < html.index(sp.NETMAP_TOASTS) < html.index("<main>")
-    if toast:                                                             # a toast as netmap-live.js draws it
-        html = html.replace(sp.NETMAP_TOASTS, sp.NETMAP_TOASTS.replace("></div>", '><div class="nm-toast down" role="status"><b aria-hidden="true">'
-                            '&#215;</b><span>Link down: %s &#8596; SITEE-RTR01.example.mil</span></div></div>' % HOST_NAME), 1)
+    html = sp.shell(cfg, "Active Directory", "", user, page="ad")
     html = html.replace("</main>", "<p>Test data.</p>" * 120 + "</main>", 1)
     html = re.sub(r"<script [^>]*></script>", "", html)                   # no portal.js: no calls; the counts are drawn here
     for href, n in (("jobs", 12), ("approvals", 3)):
@@ -139,7 +123,7 @@ def page(tmp, look, theme, bar):
         assert done == 1, href
     html = html.replace('<html lang="en"', '<html data-theme="%s" lang="en"' % theme, 1)
     frame = "%s-%s-%s" % (look, theme, kind)
-    html = html.replace('<body data-page="netmap">', '<body data-page="netmap" data-frame="%s">' % frame, 1)
+    html = html.replace('<body data-page="ad">', '<body data-page="ad" data-frame="%s">' % frame, 1)
     html = html.replace("</body>", MEASURE + "</body>", 1)
     with open(os.path.join(tmp, frame + ".html"), "w") as fh:
         fh.write(html)
@@ -154,7 +138,6 @@ class Bar(unittest.TestCase):
         st = os.path.join(cls.tmp, "static")
         os.makedirs(st)
         shutil.copy(os.path.join(FILES, "static", "portal.css"), os.path.join(st, "portal.css"))
-        shutil.copy(os.path.join(REPO, "roles", "netmap_report", "files", "web", "netmap.css"), os.path.join(st, "netmap.css"))
         with open(os.path.join(st, "banner.css"), "w") as fh:
             fh.write("")
         png(os.path.join(st, "logo"), 160, 40)                              # the widest logo the bar shows (max-width 160px)
@@ -199,7 +182,7 @@ class Bar(unittest.TestCase):
                 self.assertEqual(r["who"], w > 1000, f)                               # the user name: hidden at 1000 px and narrower
                 worst = r["frame"].endswith("-worst")
                 self.assertEqual(r["whoTitle"], LONG_USER if worst else USER, f)       # a cut name is whole in its title
-                self.assertEqual((r["logo"], r["logoIn"], r["toast"], r["banner"]), (160, True, True, [BANNER, BANNER]) if worst else (None, None, None, []), f)
+                self.assertEqual((r["logo"], r["logoIn"], r["banner"]), (160, True, [BANNER, BANNER]) if worst else (None, None, []), f)
                 self.assertEqual(r["title"], dict((b[0], b[1]) for b in BARS)[r["frame"].rsplit("-", 1)[1]], f)
 
     def test_the_last_tab_and_the_switch_at_800(self):

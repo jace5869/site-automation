@@ -584,7 +584,7 @@ class PortalServerHarness(object):
                     "counts": {1: 1, 2: 1, 3: 0, 4: 0, 5: 0, 6: 0}, "cmp": {"vc_only": 0, "not_in_vc": 0, "ambiguous": 0}, "notes": [], "incomplete": [], "complete": True,
                 }
             self.fleet = types.SimpleNamespace(viewed=lambda: None, model=_fleet_model, answer=lambda _c: (200, json.dumps(_fleet_model())))
-            self.health = types.SimpleNamespace(netlive=None, viewed=lambda force=False: None, answer_health=lambda _e="": (200, json.dumps({
+            self.health = types.SimpleNamespace(viewed=lambda force=False: None, answer_health=lambda _e="": (200, json.dumps({
                 "now": time.time(), "version": "1.144.0", "state": "crit", "counts": {"crit": 1, "warn": 0, "ok": 4},
                 "kpis": [], "feeds": [{"id": "swis", "name": "SolarWinds SWIS", "fresh": "ok", "state": "ok", "asof": time.time() - 10}],
                 "conds": [], "ad": {}, "net": {}, "sites": [{"id": "SITA01", "status": "ok"}], "links": {}
@@ -635,7 +635,7 @@ class RoutesAndAccessTests(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         hdrs = {"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": DN}
 
-        # 1.153.0: ANCC dropdown retired; unified Operations dropdown hosts VI & NetApp | Active Directory | Site map | Network map
+        # 1.153.0: ANCC dropdown retired; unified Operations dropdown hosts VI & NetApp | Active Directory | Site map
         code, _, html = self._req(port, "/portal/ops", hdrs)
         self.assertEqual(code, 200)
         self.assertNotIn('data-nav-dd="ancc"', html)

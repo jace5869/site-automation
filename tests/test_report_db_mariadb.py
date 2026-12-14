@@ -237,7 +237,7 @@ REPORT_DB_CODE = (
     ["plugins/module_utils/" + f for f in ("site_report_db.py", "site_swis_db.py", "site_act_cache.py", "site_vm_placement.py",
                                           "site_outage_context.py", "site_host_swis.py", "site_ad_swis.py")]
     + ["roles/%s/library/%s" % rf for rf in (
-        ("ad_report", "site_ad_db.py"), ("ad_report", "site_ad_repl_db.py"), ("netmap_report", "site_netmap_db.py"),
+        ("ad_report", "site_ad_db.py"), ("ad_report", "site_ad_repl_db.py"),
         ("ontap_report", "site_ontap_capacity_db.py"), ("ontap_report", "site_ontap_live_db.py"),
         ("podman_inventory", "site_podman_db.py"),
         ("servicenow", "site_servicenow_demand_sync.py"),

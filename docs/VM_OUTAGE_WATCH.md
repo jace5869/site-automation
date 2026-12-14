@@ -86,7 +86,7 @@ A VM without VMware Tools is never judged on its heartbeat: vCenter has none to 
 
 Before reporting a hung VM, a heartbeat warning, a VM waiting on a question, or an inaccessible VM,
 the watch queries Orion.Nodes with the outage review's **SolarWinds (read-only)** credential and
-`netmap_solarwinds_url`. It matches the VM name to the full Caption or the short DNS or SysName
+`solarwinds_url`. It matches the VM name to the full Caption or the short DNS or SysName
 (case-insensitive), or the primary guest IP to IPAddress. DNS and SysName must be hostnames.
 Exactly one node must match, and that node must match just one VM in the inventory.
 
@@ -381,7 +381,7 @@ missing credential or database failure gives a reason on the cards and the revie
 The review matches their VIM nodes and follows links in both directions for two hops. If no links establish a path, set
 `vm_watch_review_storage_nodes`, for example `[sitea-fc-sw01, sitea-array01]`. The event card counts
 events elsewhere and leaves them out. The alert card can show only alerts still active at the snapshot.
-The network map reports WAN links and sites seen down in successful reads. AD supplies the last failure
+AD supplies the last failure
 stored for each replication link in a run and any subsequent success that run recorded.
 
 Attach the **SolarWinds (read-only)** credential for syslog. Log Analyzer reads up to 100 entries across
@@ -526,7 +526,7 @@ type wins over the review. See [INCIDENT_DOCS.md](INCIDENT_DOCS.md#the-aar-from-
 
 | Setting | Default | What |
 |---|---|---|
-| `vm_watch_solarwinds_unmanaged` | true | check for VM maintenance using the review's `netmap_solarwinds_url`, `netmap_validate_certs`, `netmap_ca_path` and `netmap_timeout` settings |
+| `vm_watch_solarwinds_unmanaged` | true | check for VM maintenance using the review's `solarwinds_url`, `solarwinds_validate_certs`, `solarwinds_ca_path` and `solarwinds_timeout` settings |
 | `vm_watch_window_minutes` | 15 | how far back HA and storage events are read; the schedule's interval |
 | `vm_watch_min_up_minutes` | 15 | a VM up for less than this is not judged |
 | `vm_watch_confirm_checks` | 3 | checks of a suspect in one run (1 = once, no waiting) |

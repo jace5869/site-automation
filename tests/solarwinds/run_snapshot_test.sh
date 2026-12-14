@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SolarWinds - snapshot (1.96.0, playbooks/solarwinds_snapshot.yml) against a fake SolarWinds (tests/netmap/fake_swis.py over
+# SolarWinds - snapshot (1.96.0, playbooks/solarwinds_snapshot.yml) against a fake SolarWinds (tests/solarwinds/fake_swis.py over
 # tests/solarwinds/fixture_more.py: ~1500 nodes, links, alerts, events, SAM, volumes, VIM) and a real report database set
 # up as docs/REPORT_DATABASE.md says (site_reports, report_writer and report_reader with their grants, plain TCP): MySQL 8.4
 # and MariaDB 10.11, one after the other (SNAPSHOT_DB_TEST_IMAGES).
@@ -9,8 +9,6 @@
 # does not have (no SAM, no VIM): said, green. Skipped properties are not kept. Red, with a row saying so: SolarWinds not
 # reached (the password never printed). Red: the database not reached, a read-only account, no credential, no tables with
 # solarwinds_db_create false. Another run holding the lock: nothing written, green. A dry run: nothing written.
-# The network map reads the snapshot (even with no SolarWinds login), and SolarWinds itself when the snapshot is too old,
-# when the last snapshot run failed, or when the database is not reached - each said.
 # Containers by name, removed by name; ports from variables. Skipped (exit 0) without a container runtime, an image or PyMySQL.
 #   bash tests/solarwinds/run_snapshot_test.sh   (ANSIBLE_PLAYBOOK=..., SNAPSHOT_DB_TEST_IMAGES="...", SNAPSHOT_DB_TEST_RUNTIME=docker,
 #   SNAPSHOT_DB_TEST_PORT=18560: the database; the fakes on the ports after it; SNAPSHOT_DB_TEST_NAME=..., SNAPSHOT_DB_TEST_PYTHON=...)
@@ -41,7 +39,7 @@ ok() { echo "ok   - $1"; }
 bad() { echo "FAIL - $1"; fails=$((fails + 1)); }
 
 printf 'all:\n  hosts:\n    localhost: {ansible_connection: local, ansible_python_interpreter: %s}\n' "$py" > "$work/inv.yml"
-"$py" "$repo/tests/netmap/fixture.py" "$work/fx0.json" 1500 svc_swis_ro "$pw" > /dev/null
+"$py" "$repo/tests/solarwinds/fixture.py" "$work/fx0.json" 1500 svc_swis_ro "$pw" > /dev/null
 "$py" "$here/fixture_more.py" "$work/fx0.json" "$work/fx.json" > /dev/null
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Test CA" -keyout "$work/ca.key" -out "$work/ca.pem" \
     -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" 2>/dev/null
@@ -49,15 +47,15 @@ openssl req -newkey rsa:2048 -nodes -subj "/CN=127.0.0.1" -keyout "$work/srv.key
 printf 'subjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\n' > "$work/ext.cnf"
 openssl x509 -req -in "$work/srv.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial -days 2 -out "$work/srv.pem" -extfile "$work/ext.cnf" 2>/dev/null
 wait_port() { for _ in $(seq 1 100); do (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && return; sleep 0.1; done; echo "ABORT - port $1"; exit 1; }
-FAKE_SWIS_ECHO=1 "$py" "$repo/tests/netmap/fake_swis.py" "$port" "$work/fx.json" "$work/swis.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
+FAKE_SWIS_ECHO=1 "$py" "$repo/tests/solarwinds/fake_swis.py" "$port" "$work/fx.json" "$work/swis.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
 FAKE_SWIS_HIDE=Orion.APM.Application,Orion.APM.Component,Orion.VIM.Hosts,Orion.VIM.VirtualMachines,Orion.VIM.Clusters,Orion.VIM.DataCenters,Orion.VIM.VCenters \
-    "$py" "$repo/tests/netmap/fake_swis.py" $((port + 1)) "$work/fx.json" "$work/swis2.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
+    "$py" "$repo/tests/solarwinds/fake_swis.py" $((port + 1)) "$work/fx.json" "$work/swis2.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
 echo '[]' > "$work/jobs.json"
 "$py" "$repo/tests/email/fake_aap.py" $((port + 3)) "$work/jobs.json" 2>"$work/aap.err" & pids+=($!)
-FAKE_SWIS_HIDE=Metadata.Property "$py" "$repo/tests/netmap/fake_swis.py" $((port + 4)) "$work/fx.json" "$work/swis4.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
+FAKE_SWIS_HIDE=Metadata.Property "$py" "$repo/tests/solarwinds/fake_swis.py" $((port + 4)) "$work/fx.json" "$work/swis4.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
 # 1.96.2: +5 Metadata.Property answers with no rows; +6 every answer 2 s late (a run whose session is closed while it reads)
-FAKE_SWIS_EMPTY=Metadata.Property "$py" "$repo/tests/netmap/fake_swis.py" $((port + 5)) "$work/fx.json" "$work/swis5.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
-FAKE_SWIS_DELAY=2 "$py" "$repo/tests/netmap/fake_swis.py" $((port + 6)) "$work/fx.json" "$work/swis6.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
+FAKE_SWIS_EMPTY=Metadata.Property "$py" "$repo/tests/solarwinds/fake_swis.py" $((port + 5)) "$work/fx.json" "$work/swis5.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
+FAKE_SWIS_DELAY=2 "$py" "$repo/tests/solarwinds/fake_swis.py" $((port + 6)) "$work/fx.json" "$work/swis6.log" "$work/srv.pem" "$work/srv.key" & pids+=($!)
 wait_port "$port"; wait_port $((port + 1)); wait_port $((port + 3)); wait_port $((port + 4)); wait_port $((port + 5)); wait_port $((port + 6))
 SW="SOLARWINDS_URL=https://127.0.0.1:$port SOLARWINDS_USERNAME=svc_swis_ro SOLARWINDS_CA_PATH=$work/ca.pem"
 AAP="CONTROLLER_HOST=http://127.0.0.1:$((port + 3)) CONTROLLER_USERNAME=audit CONTROLLER_PASSWORD=pw"
@@ -340,34 +338,12 @@ EOPY
     DB_ENV="$DBW" run "a dry run (Check): SolarWinds read, nothing written" ok solarwinds_snapshot --check -- "Check: SolarWinds read, nothing written." "nodes ("
     [ "$(qr "SELECT MAX(snap_id) FROM sw_snapshot")" = 5 ] && ok "  ...no snapshot row added by either" || bad "  ...rows added"
 
-    # ---- the network map reads the snapshot
     # 1.96.1 (review P1-3): Metadata.Property refused - not a whole snapshot (the sites and points would be lost): red, ok 0
     SW_ENV="${SW/:$port /:$((port + 4)) }" DB_ENV="$DBW" run "Metadata.Property refused: red, a row with ok 0, the reports keep the last whole one" fail \
         solarwinds_snapshot -- "SolarWinds could not be read: which columns this Orion has could not be read (Metadata.Property)"
     [ "$(qr "SELECT CONCAT(ok, '/', error LIKE '%Metadata.Property%') FROM sw_snapshot WHERE snap_id = 6")" = "0/1" ] \
         && [ "$(qr "SELECT COUNT(*) FROM sw_node WHERE snap_id = 6")" = 0 ] && ok "  ...snapshot 6: ok 0, its reason, no rows" || bad "  ...snapshot 6"
     DB_ENV="$DBW" run "a whole snapshot again" ok solarwinds_snapshot -- "Snapshot 7 kept."
-    : > "$work/swis.log"
-    SW_ENV= DB_ENV="$DBR" run "the network map from the snapshot, with no SolarWinds login at all" ok netmap_report \
-        -e '{"netmap_lat_property": "Lat", "netmap_lon_property": "Lon", "netmap_properties": ["Region"], "netmap_site_by": "Location"}' \
-        -- "From the report database: the SolarWinds snapshot of" " UTC (" "min old)." "SolarWinds 2025.4.1 at https://127.0.0.1:$port:" \
-           "Site A:" "!From SolarWinds itself" "!Z ("
-    [ ! -s "$work/swis.log" ] && ok "  ...SolarWinds not asked" || bad "  ...SolarWinds was asked $(wc -l < "$work/swis.log") times"
-    # 1.96.1 (review P1-2): a template reading another SolarWinds is never given this one's snapshot
-    SW_ENV="${SW/:$port /:$((port + 1)) }" DB_ENV="$DBR" run "a template of another SolarWinds: SolarWinds itself, said" ok netmap_report \
-        -e "{\"netmap_ca_path\": \"$work/ca.pem\"}" -- "From SolarWinds itself: the newest SolarWinds snapshot is of 127.0.0.1:$port, not 127.0.0.1:$((port + 1))"
-    q report_writer "$wpw" "UPDATE sw_snapshot SET read_at = read_at - INTERVAL 2 HOUR WHERE snap_id = 7" >/dev/null
-    DB_ENV="$DBR" run "a snapshot older than solarwinds_db_max_age: SolarWinds itself, said" ok netmap_report \
-        -e "{\"netmap_ca_path\": \"$work/ca.pem\"}" -- "From SolarWinds itself: the newest SolarWinds snapshot is 12" "(solarwinds_db_max_age: 20 min)" \
-           "SolarWinds 2025.4.1 at https://127.0.0.1:$port:"
-    [ -s "$work/swis.log" ] && ok "  ...SolarWinds asked" || bad "  ...SolarWinds not asked"
-    q report_writer "$wpw" "INSERT INTO sw_snapshot (read_at, ok, error) VALUES (UTC_TIMESTAMP(), 0, 'no answer in time')" >/dev/null
-    DB_ENV="$DBR" run "and the last snapshot run failed: said with its reason" ok netmap_report -e "{\"netmap_ca_path\": \"$work/ca.pem\"}" \
-        -- "the last snapshot run failed: no answer in time"
-    DB_ENV="${DBR/PORT=$dbport/PORT=$((port + 2))}" run "the database not reached: SolarWinds itself, said, green" ok netmap_report \
-        -e "{\"netmap_ca_path\": \"$work/ca.pem\"}" -- "From SolarWinds itself: the report database could not be reached" "!$rpw"
-    DB_ENV="$DBR" run "netmap_from_db: false - SolarWinds itself" ok netmap_report -e "{\"netmap_ca_path\": \"$work/ca.pem\", \"netmap_from_db\": false}" \
-        -- "From SolarWinds itself: the report database is not used"
 
     # ---- 1.96.2 (the final review of 1.96.1)
     # P1-4: Metadata.Property answers with no rows - not a whole snapshot either
@@ -419,18 +395,6 @@ EOPY
             && ok "  ...the slow run keeps nothing - snapshot $newest stays the newest; said, green" \
             || { bad "  ...the slow run: rc $rcs, newest $(qr "SELECT MAX(snap_id) FROM sw_snapshot") (was $newest)"; grep -E 'WARNING|"msg"|fatal' "$work/out-slow.txt" | head -4 | cut -c1-300; }
     fi
-    # P1-6: an address with a login in it - refused, no piece of it printed
-    SW_ENV="SOLARWINDS_URL=https://svc_leak:Leak9pw/ss@127.0.0.1:$port SOLARWINDS_USERNAME=svc_swis_ro SOLARWINDS_CA_PATH=$work/ca.pem" DB_ENV="$DBR" \
-        run "the network map: an address with a login in it - refused, never repeated" fail netmap_report \
-        -- "netmap_solarwinds_url / the credential's address: the SolarWinds address is not a server name" "!Leak9pw" "!svc_leak"
-    # P1-5: a snapshot without a property netmap_hierarchy places by is not served
-    DB_ENV="$DBR" run "the network map: netmap_hierarchy by a property the snapshot lacks - SolarWinds itself, said" ok netmap_report \
-        -e "{\"netmap_ca_path\": \"$work/ca.pem\", \"netmap_hierarchy\": [{\"level\": \"building\", \"from\": \"property\", \"value\": \"Nope\"}]}" \
-        -- "From SolarWinds itself: the newest SolarWinds snapshot has no node custom property Nope"
-    # P2-10: solarwinds_db_max_age 0 asks the database nothing
-    DB_ENV="${DBR/PORT=$dbport/PORT=$((port + 2))}" run "the network map: solarwinds_db_max_age 0 - the database not asked" ok netmap_report \
-        -e "{\"netmap_ca_path\": \"$work/ca.pem\", \"solarwinds_db_max_age\": 0}" \
-        -- "From SolarWinds itself: solarwinds_db_max_age is 0: SolarWinds itself every time" "!could not be reached"
 
     # ---- 1.113.0: an older release's tables (schema 1, no sw_vim_host.vcenter) brought up in place
     local colq="SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'site_reports' AND table_name = 'sw_vim_host' AND column_name = 'vcenter'"

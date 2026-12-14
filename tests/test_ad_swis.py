@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """1.94.0: the AD health report's "From SolarWinds" - plugins/module_utils/site_ad_swis.py (the snapshot in the report
 database, else SolarWinds itself) and plugins/filter/ad_swis_filters.py (the section, its tile, Not read). The snapshot's
-reader (1.96.0 site_swis_db) is a stand-in with its shapes; SolarWinds is tests/netmap/fake_swis.py over HTTPS with
+reader (1.96.0 site_swis_db) is a stand-in with its shapes; SolarWinds is tests/solarwinds/fake_swis.py over HTTPS with
 tests/ad/swis_fixture.json. Placeholders only.
   python tests/test_ad_swis.py"""
 import copy
@@ -116,7 +116,7 @@ def free_port():
 
 
 class Live(object):
-    """tests/netmap/fake_swis.py over HTTPS with the AD fixture."""
+    """tests/solarwinds/fake_swis.py over HTTPS with the AD fixture."""
 
     def __init__(self, tmp, hide=""):
         self.port, self.log = free_port(), os.path.join(tmp, "swis-%s.log" % hide.replace(",", "_"))
@@ -124,7 +124,7 @@ class Live(object):
         if not os.path.exists(self.crt):
             subprocess.check_call(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", self.key, "-out", self.crt, "-days", "2",
                                    "-subj", "/CN=127.0.0.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.p = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "netmap", "fake_swis.py"), str(self.port), FX, self.log, self.crt, self.key],
+        self.p = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "solarwinds", "fake_swis.py"), str(self.port), FX, self.log, self.crt, self.key],
                                   env=dict(os.environ, FAKE_SWIS_HIDE=hide), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(50):
             try:

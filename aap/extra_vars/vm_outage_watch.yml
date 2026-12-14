@@ -316,24 +316,6 @@
 ## the SOP attachment's first part
 # incident_docs_sop_file: SOP
 
-# ---- netmap_report -------------------------------------------------------------------------------
-## SolarWinds' address, e.g. orion.yoursite.mil (https:// and the SWIS port 17774 are added; an
-## Orion older than 2023.1: https://orion.yoursite.mil:17778). The credential's SolarWinds URL, when
-## set, wins.
-# netmap_solarwinds_url: ""
-
-## Check SolarWinds' HTTPS certificate. Orion's own is self-signed: put the CA that signed yours in
-## netmap_ca_path (a file in the project, e.g. "{{ playbook_dir }}/files/ca/orion-ca.pem"), or set
-## false. The credential's own settings win.
-# netmap_validate_certs: true
-
-## the CA file (PEM) SolarWinds' certificate is checked with; "" = the execution environment's own
-## trust
-# netmap_ca_path: ""
-
-## seconds for one request (no answer: asked once more)
-# netmap_timeout: 60
-
 # ---- site_portal_stack ---------------------------------------------------------------------------
 ## the portal's path on the proxy
 # portal_path: /portal/
@@ -380,6 +362,17 @@
 
 ## inventory groups: every host in them (* and ?; never all or ungrouped)
 # site_exclude_groups: []
+
+# ---- solarwinds_snapshot -------------------------------------------------------------------------
+## The SolarWinds credential takes precedence.
+# solarwinds_url: ""
+
+# solarwinds_validate_certs: true
+
+# solarwinds_ca_path: ""
+
+## seconds for one request (no answer: asked once more)
+# solarwinds_timeout: 60
 
 # ---- site_email - usually in all.yml -------------------------------------------------------------
 ## Who gets it: a list, or text with commas / spaces / one per line (a survey answer). Empty = no
@@ -554,8 +547,7 @@
 ## in and bars grow, a line chart gets a crosshair, rows a filter brings back fade in, a slim header
 ## with the title, the status and the first tiles stays on top once the top has scrolled away. auto
 ## = on unless the viewer's system asks for less motion; always = even then; off = still (the slim
-## header and the team picker stay; nothing moves). Print is always still. The network map (1.85.0)
-## reads it too.
+## header and the team picker stay; nothing moves). Print is always still.
 # report_motion: auto
 
 ## The Christmas theme of the report website and the Site portal (1.115.0, docs/WEB_REPORTS.md):

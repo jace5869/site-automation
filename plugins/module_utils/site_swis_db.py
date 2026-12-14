@@ -13,7 +13,7 @@ Orion per UTC day for link_days (400).
 
 Read only on SolarWinds' side: every query goes through site_swis.Client (one SWQL SELECT, every column named). The
 core read is site_swis.collect() itself, with every node custom property, so answer() gives back exactly the dict
-collect() gives (the contract with the network map and the portal: the same keys, plus snapshot_at, age_seconds and
+collect() gives (the contract with the AD replication map and the portal: the same keys, plus snapshot_at, age_seconds and
 source). The other tables ask only for the columns this Orion has (Metadata.Property, one query).
 
 Standard library only, apart from the database session (site_report_db, PyMySQL). MySQL 8.4 and MariaDB 10.11."""
@@ -380,13 +380,13 @@ def read_swis(client, opts=None):
     started = time.time()
     page, chunk = max(50, int(o.get("page") or 1000)), max(10, int(o.get("chunk") or 500))
     max_rows = max(100, int(o.get("max_rows") or 50000))
-    parts = set(PARTS if o.get("parts") is None else o["parts"])         # [] = the network map's read only
+    parts = set(PARTS if o.get("parts") is None else o["parts"])         # [] = nodes and topology only
     skip = set(str(x) for x in o.get("skip") or [])
     not_read, extra = [], {}
     ents = [CUSTOM] + [v[0] for v in WANT.values()]
     try:
         have = _have(client, ents)
-    except _swis_errors() as e:              # not reached at all: collect() below says it the network map's way
+    except _swis_errors() as e:              # not reached at all: collect() below reports the error
         have = None
         not_read.append({"what": "which columns this Orion has (Metadata.Property)",
                          "why": "%s - the other tables are not read, the node custom properties are only the ones named" % e})
@@ -396,10 +396,10 @@ def read_swis(client, opts=None):
         props = sorted(p for p in (have or {}).get(CUSTOM, set()) if p not in CP_SYSTEM)
     else:
         props = [str(p).strip() for p in (want or []) if str(p).strip()]
-    # never one named Location or Auto: collect() takes those for netmap_site_by's words (review b: the snapshot then
+    # never one named Location or Auto: collect() takes those for site_by's words (review b: the snapshot then
     # listed a property it had not read)
     props = [p for p in props if p not in skip and site_swis.IDENT.match(p) and p.lower() not in ("location", "auto")]
-    before, client.calls = client.calls, 0      # collect()'s own count of queries, as the network map's read has it
+    before, client.calls = client.calls, 0      # collect()'s own count of queries, as the shared read has it
     # discover off: collect() reads exactly these (1.95.0's discovery would add the ones in skip)
     raw = site_swis.collect(client, {"site_by": "Location", "properties": props, "discover": False, "page": page, "chunk": chunk,
                                      "max_nodes": o.get("max_nodes") or 5000})
@@ -905,7 +905,7 @@ def whole_topology(raw, why=False):
     and the links' interfaces read (an Orion without NPM has none to read: that is whole). why: the reason it is not."""
     raw = raw or {}
     no = ("the links were not all read" if not raw.get("topology_ok") else
-          "nodes were left out (netmap_max_nodes)" if raw.get("cut") else
+          "nodes were left out (max_nodes)" if raw.get("cut") else
           "the links' interfaces were not read" if any(isinstance(x, dict) and x.get("what") == IFACE_FAILED for x in raw.get("not_read") or [])
           else "")
     return no if why else not no
@@ -1153,14 +1153,14 @@ def end_read(conn):
 
 
 def answer(opts=None, conn=None, client=None, max_age=1200, why=None, now=None, orion=""):
-    """The network map's read: collect()'s dict, from the newest snapshot when it is at most max_age seconds old (None =
+    """The AD replication map's read: collect()'s dict, from the newest snapshot when it is at most max_age seconds old (None =
     any age; 0 = never: SolarWinds itself every time), else
     from SolarWinds itself (client: a site_swis.Client, or a function that makes one; None = no live read). Always
     adds snapshot_at, age_seconds and source (db-snapshot or swis-live). why (a list): the reason it was not the
     snapshot is appended. Raises nothing for the database's sake: a database that fails is a reason in why.
     orion (1.96.1, review P1-2): the SolarWinds address the caller would read - a snapshot of another is not served.
     A snapshot without the custom property site_by, lat_property or lon_property names is not served either (P1-3), nor
-    one without a property opts' hierarchy_properties names (netmap_hierarchy's, 1.96.2 review P1-5)."""
+    one without a property opts' hierarchy_properties names (hierarchy's, 1.96.2 review P1-5)."""
     why = why if why is not None else []
     o = dict(opts or {})
     if conn is not None and max_age is not None and max_age <= 0:
@@ -1181,7 +1181,7 @@ def answer(opts=None, conn=None, client=None, max_age=1200, why=None, now=None, 
                 why.append("the report database has no SolarWinds snapshot yet (the job SolarWinds - snapshot)")
             elif orion and orion_key(orion) and s.get("orion") and orion_key(orion) != s["orion"]:
                 why.append("the newest SolarWinds snapshot is of %s, not %s (the address of this template's credential or "
-                           "netmap_solarwinds_url)" % (s["orion"], orion_key(orion)))
+                           "solarwinds_url)" % (s["orion"], orion_key(orion)))
             elif lacks:
                 why.append("the newest SolarWinds snapshot has no node custom property %s (solarwinds_snapshot_properties or "
                            "solarwinds_snapshot_skip_properties)" % ", ".join(lacks))
@@ -1194,7 +1194,7 @@ def answer(opts=None, conn=None, client=None, max_age=1200, why=None, now=None, 
                 # review b: the snapshot's own read stopped at solarwinds_snapshot_max_nodes - not what collect() reads
                 why.append("the newest SolarWinds snapshot was cut at solarwinds_snapshot_max_nodes")
             elif (s.get("links") or 0) > cap * 20:
-                why.append("the newest SolarWinds snapshot has more links (%d) than netmap_max_nodes x 20 (%d)" % (s["links"], cap * 20))
+                why.append("the newest SolarWinds snapshot has more links (%d) than max_nodes x 20 (%d)" % (s["links"], cap * 20))
             else:
                 raw = raw_from_db(conn, s, opts)
                 end_read(conn)
@@ -1573,7 +1573,7 @@ def alerts_live(client, node_ids, not_read=None):
 def interfaces_for(conn, snap_id, node_ids):
     """The interfaces the snapshot has on these nodes: {node_id: [{interface_id, name, caption, status, status_code, speed,
     in_pct, out_pct, errors, discards}]} by name. errors and discards: in + out in the last hour (None when not read).
-    The snapshot keeps only the interfaces on NPM's links (the network map's), so a server's network card is often not
+    The snapshot keeps only the interfaces on NPM's links, so a server's network card is often not
     there: []. One query."""
     ids = _ids_of(node_ids)
     out = dict((i, []) for i in ids)

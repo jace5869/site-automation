@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
-"""SolarWinds Orion's SWIS REST API, read only, for the network map (roles/netmap_report, docs/NETWORK_MAP.md): the
-report job's collector (site_swis_collect) and the site portal's live Network map page read through this same file.
+"""Read-only SolarWinds Orion SWIS client for snapshots, reports and portal health.
 
 Read only by construction: the one call this client makes is SWIS's Query endpoint (POST
 /SolarWinds/InformationService/v3/Json/Query) with a SWQL SELECT; Create, Update, Delete and Invoke are never called,
@@ -126,16 +125,16 @@ def explain(e, url, timeout):
         hint = ("check the SolarWinds (read-only) credential: the account exists in the Orion web console (Settings > Manage "
                 "Accounts), its password, not locked; a Windows account as DOMAIN\\user")
     elif k == "tls":
-        hint = ("SolarWinds' certificate is not trusted (Orion's own is self-signed): set netmap_ca_path to the CA file that "
-                "signed it, or netmap_validate_certs: false; or the TLS versions do not match")
+        hint = ("SolarWinds' certificate is not trusted (Orion's own is self-signed): set solarwinds_ca_path to the CA file that "
+                "signed it, or solarwinds_validate_certs: false; or the TLS versions do not match")
     elif k == "dns":
         hint = "the name does not resolve where this runs (the AAP execution node's container, or the portal's): use the name DNS knows there, or the IP"
     elif k == "timeout":
         hint = ("no answer within %s s, asked twice: a firewall between here and SolarWinds' port %d (the SWIS REST API), or "
-                "a slow Orion (netmap_timeout)" % (timeout, PORT))
+                "a slow Orion (solarwinds_timeout)" % (timeout, PORT))
     elif k == "refused":
         hint = ("nothing answered on SolarWinds' SWIS port (%d since Orion 2023.1; 17778 on older ones - then give it in "
-                "netmap_solarwinds_url as https://orion.example.mil:17778)" % PORT)
+                "solarwinds_url as https://orion.example.mil:17778)" % PORT)
     try:
         proxy = getproxies().get("https", "") if getproxies else ""
         host = url.split("://", 1)[-1].split("/", 1)[0].split(":")[0]
@@ -173,7 +172,7 @@ class Client(object):
                 r = self.opener.open(req, timeout=self.timeout)
                 text = r.read(MAX_BYTES + 1)
                 if len(text) > MAX_BYTES:
-                    raise SwisError("an answer bigger than %d MB - not read (netmap_page_size smaller?)" % (MAX_BYTES // 1048576), "http")
+                    raise SwisError("an answer bigger than %d MB - not read (page size smaller?)" % (MAX_BYTES // 1048576), "http")
                 break
             except HTTPError as e:
                 e.close()
@@ -340,7 +339,7 @@ def collect(client, opts=None):
             res["connections"] = [[c.get("SrcNodeID"), c.get("SrcInterfaceID"), c.get("DestNodeID"), c.get("DestInterfaceID")] for c in crow]
             res["topology_ok"] = not tcut
             if tcut:
-                res["not_read"].append({"what": "the links past %d" % len(crow), "why": "only the first were read (netmap_max_nodes x 20)"})
+                res["not_read"].append({"what": "the links past %d" % len(crow), "why": "only the first were read (max_nodes x 20)"})
         except SwisError as e:
             res["not_read"].append({"what": "the links (%s)" % ent, "why": str(e)})
     # the interfaces on those links: speed, utilization, status - in chunks of ids
@@ -358,45 +357,6 @@ def collect(client, opts=None):
     res["seconds"] = round(time.time() - started, 1)
     res["queries"] = client.calls
     return res
-
-
-def status(client, raw, opts=None):
-    """1.95.0: the quick read between whole reads (the portal's live map): each node's status (one paged query) and the
-    interfaces on the links (in chunks) -> a copy of raw with them, read_at, seconds and queries; the nodes, sites, links and
-    properties stay as the last whole read found them. Raises SwisError when a read fails (the caller keeps the map it has)."""
-    o = dict(opts or {})
-    page, chunk = max(50, int(o.get("page") or 1000)), max(10, int(o.get("chunk") or 500))
-    started, calls0 = time.time(), client.calls
-    try:
-        rows, cut = client.paged("SELECT N.NodeID, N.Status, N.StatusDescription, N.ResponseTime, N.PercentLoss, N.UnManaged FROM Orion.Nodes N",
-                                  "N.NodeID", None, page, max(1, int(o.get("max_nodes") or 5000)))
-    except SwisError as e:
-        raise SwisError("Orion.Nodes: %s" % e, getattr(e, "kind", "other"))
-    by = dict((r.get("NodeID"), r) for r in rows)
-    new = dict(raw)
-    new["nodes"] = []
-    for n in raw.get("nodes") or []:
-        r = by.get(n["id"])
-        if r is not None:
-            n = dict(n, status_code=r.get("Status"), status_text=str(r.get("StatusDescription") or ""), resp=r.get("ResponseTime"),
-                     loss=r.get("PercentLoss"), unmanaged=bool(r.get("UnManaged")), stale=False)
-        else:                                            # 1.95.1: not in this read (removed, not visible, past the cut): not known
-            n = dict(n, status_code=None, status_text="not in the last status read", resp=None, loss=None, unmanaged=False, stale=True)
-        new["nodes"].append(n)
-    new["status_cut"] = bool(cut)
-    ids = sorted(set(i.get("InterfaceID") for i in raw.get("interfaces") or [] if isinstance(i.get("InterfaceID"), int)))
-    if ids:
-        fresh = {}
-        for i in range(0, len(ids), chunk):
-            for r in client.query("SELECT InterfaceID, InPercentUtil, OutPercentUtil, Inbps, Outbps, Status, OperStatus "
-                                  "FROM Orion.NPM.Interfaces WHERE InterfaceID IN @ids", {"ids": ids[i:i + chunk]}):
-                fresh[r.get("InterfaceID")] = r
-        gone = {"InPercentUtil": None, "OutPercentUtil": None, "Inbps": None, "Outbps": None, "Status": None, "OperStatus": None, "stale": True}
-        new["interfaces"] = [dict(i, stale=False, **fresh[i.get("InterfaceID")]) if i.get("InterfaceID") in fresh else dict(i, **gone)
-                             for i in raw.get("interfaces") or []]
-    new["read_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started))
-    new["seconds"], new["queries"] = round(time.time() - started, 1), client.calls - calls0
-    return new
 
 
 # ---------------------------------------------------------------------------------------------- the model: sites, nodes, links
@@ -494,7 +454,7 @@ def _roles(nodes, links):
 # 1.95.0. Where a node belongs is read from signals that should agree - its name's parts, its Location, its custom properties,
 # its IPv4 subnet and the links (a site, a building holds together on its own links; a hub joins sites). Each level takes the
 # reading that covers the most nodes with a sane number of groups where the links stay inside a group; all.yml can name it
-# instead (netmap_hierarchy, netmap_site_pattern, netmap_site_by). What was read and why is said (the Discovery section).
+# instead (hierarchy, site_pattern, site_by). What was read and why is said (the Discovery section).
 
 LEVELS = ("site", "building", "closet")
 FROM = ("pattern", "property", "location", "subnet", "topology", "part", "none")
@@ -655,7 +615,7 @@ def _decided(best, second):
 
 
 def _rule_fn(rule, nodes_by_id, split, subnet_default=24):
-    """An override (netmap_hierarchy / netmap_site_pattern) -> fn(node) -> group or None. rule: {from, value}."""
+    """An override (hierarchy / site_pattern) -> fn(node) -> group or None. rule: {from, value}."""
     f, v = rule.get("from"), rule.get("value")
     if f == "pattern":
         rx = re.compile(str(v))
@@ -694,31 +654,31 @@ def check_opts(o):
     if pat:
         try:
             if re.compile(pat).groups < 1:
-                bad.append("netmap_site_pattern %r has no group: put the site's part in ( ), e.g. '^([A-Z]{4})'" % pat[:60])
+                bad.append("site_pattern %r has no group: put the site's part in ( ), e.g. '^([A-Z]{4})'" % pat[:60])
         except re.error as e:
-            bad.append("netmap_site_pattern %r is not a regular expression: %s" % (pat[:60], e))
+            bad.append("site_pattern %r is not a regular expression: %s" % (pat[:60], e))
     h = o.get("hierarchy") or []
     if not isinstance(h, list):
-        bad.append("netmap_hierarchy is a list of {level, from, value}")
+        bad.append("hierarchy is a list of {level, from, value}")
         h = []
     for r in h:
         if not isinstance(r, dict) or r.get("level") not in LEVELS or r.get("from") not in FROM:
-            bad.append("netmap_hierarchy: %r - level is one of %s, from one of %s" % (r, ", ".join(LEVELS), ", ".join(FROM)))
+            bad.append("hierarchy: %r - level is one of %s, from one of %s" % (r, ", ".join(LEVELS), ", ".join(FROM)))
             continue
         if r["from"] == "pattern":
             try:
                 re.compile(str(r.get("value") or ""))
             except re.error as e:
-                bad.append("netmap_hierarchy (%s): %r is not a regular expression: %s" % (r["level"], str(r.get("value"))[:60], e))
+                bad.append("hierarchy (%s): %r is not a regular expression: %s" % (r["level"], str(r.get("value"))[:60], e))
         if r["from"] == "property" and not IDENT.match(str(r.get("value") or "")):
-            bad.append("netmap_hierarchy (%s): %r is not a property name" % (r["level"], r.get("value")))
+            bad.append("hierarchy (%s): %r is not a property name" % (r["level"], r.get("value")))
         if r["from"] in ("location", "part") and not re.match(r"^(-?[1-9]|all)$" if r["from"] == "location" else r"^-?[1-9]$", str(r.get("value") or "")):
-            bad.append("netmap_hierarchy (%s): value is the part's number (1, 2 ... or -1 for the last)%s" % (r["level"], ", or all" if r["from"] == "location" else ""))
+            bad.append("hierarchy (%s): value is the part's number (1, 2 ... or -1 for the last)%s" % (r["level"], ", or all" if r["from"] == "location" else ""))
         if r["from"] == "subnet" and str(r.get("value") or "24") not in ("8", "16", "24"):
-            bad.append("netmap_hierarchy (%s): a subnet is 8, 16 or 24" % r["level"])
+            bad.append("hierarchy (%s): a subnet is 8, 16 or 24" % r["level"])
     roles = o.get("roles") or {}
     if not isinstance(roles, dict) or any(str(v) not in ROLES for v in roles.values()):
-        bad.append("netmap_roles: {name pattern: role}, the role one of %s" % ", ".join(ROLES))
+        bad.append("roles: {name pattern: role}, the role one of %s" % ", ".join(ROLES))
     return bad
 
 
@@ -731,7 +691,7 @@ def _role(n, deg, roles_conf):
     nm = short_name(n)
     for pat, role in (roles_conf or {}).items():
         if _globmatch(pat, nm) or _globmatch(pat, n.get("name") or ""):
-            return str(role), "netmap_roles"
+            return str(role), "roles"
     for p in name_parts(n)[1:] + name_parts(n)[:1]:
         t = re.sub(r"[0-9]+$", "", p)
         for role, rx in ROLE_TOKEN:
@@ -759,11 +719,11 @@ def discover(raw_nodes, pairs, o):
     cands = readings(raw_nodes, props, split)
     over = dict((r["level"], r) for r in (o.get("hierarchy") or []) if isinstance(r, dict) and r.get("level") in LEVELS)
     if o.get("site_pattern") and "site" not in over:
-        over["site"] = {"level": "site", "from": "pattern", "value": o["site_pattern"], "by": "netmap_site_pattern"}
+        over["site"] = {"level": "site", "from": "pattern", "value": o["site_pattern"], "by": "site_pattern"}
     sb = str(o.get("site_by") or "auto").strip()
     if "site" not in over and sb.lower() not in ("", "auto"):
-        over["site"] = ({"level": "site", "from": "location", "value": 1, "by": "netmap_site_by"} if sb.lower() == "location"
-                        else {"level": "site", "from": "property", "value": sb, "by": "netmap_site_by"})
+        over["site"] = ({"level": "site", "from": "location", "value": 1, "by": "site_by"} if sb.lower() == "location"
+                        else {"level": "site", "from": "property", "value": sb, "by": "site_by"})
     out = {"levels": [], "fields": []}
     # the fields themselves: how many nodes have a value, how many different values, five of them (the first look)
     for label, f, v, fn in cands:
@@ -848,8 +808,8 @@ def discover(raw_nodes, pairs, o):
             else:
                 vals = dict((n["id"], scoped(fn)(n)) for n in raw_nodes)
             m = _measure(vals, pairs, linked)
-            chosen = dict(m, label="%s %s" % (r["from"], r.get("value", "")), rule="%s: %s %s" % (r.get("by") or "netmap_hierarchy", r["from"], r.get("value", "")),
-                          **{"from": r["from"], "value": r.get("value"), "score": None, "f": {}, "vals": vals, "decided": "set in all.yml (%s)" % (r.get("by") or "netmap_hierarchy")})
+            chosen = dict(m, label="%s %s" % (r["from"], r.get("value", "")), rule="%s: %s %s" % (r.get("by") or "hierarchy", r["from"], r.get("value", "")),
+                          **{"from": r["from"], "value": r.get("value"), "score": None, "f": {}, "vals": vals, "decided": "set in all.yml (%s)" % (r.get("by") or "hierarchy")})
         else:
             chosen = rows[0] if rows and rows[0]["score"] > (0.05 if lv == "site" else 0.2) else None
             pf = str(o.get("prev_fingerprint") or "")
@@ -897,7 +857,7 @@ def discover(raw_nodes, pairs, o):
         out[lv] = dict((i, (_own(v) if v else None)) for i, v in result[lv].items())
     s = out["levels"][0]
     out["best"] = ("Sites read from %s: %d of %d nodes in %d sites (%s)." % (s["rule"], round(s["coverage"] * N), N, s["groups"], s["decided"])
-                   if s["groups"] else "No reading gives the nodes a site: set netmap_site_pattern or netmap_hierarchy (docs/NETWORK_MAP.md).")
+                   if s["groups"] else "No reading gives the nodes a site: set site_pattern or hierarchy.")
     out["fingerprint"] = "site:%s:%s" % (s["from"], s.get("value"))
     return out
 
@@ -960,7 +920,7 @@ def _agree(a, b):
 
 
 def place(conf, name):
-    """netmap_sites: the site's own name first (any case), else the most specific pattern (* and ?) that matches it."""
+    """site coordinates: the site's own name first (any case), else the most specific pattern (* and ?) that matches it."""
     for k, v in conf.items():
         if not re.search(r"[*?]", k) and k.casefold() == str(name).casefold():
             return v
@@ -975,7 +935,7 @@ def place(conf, name):
 
 def model(raw, opts=None):
     """What collect() read -> the map: {sites: [{name, lat, lon, from, nodes, down, warning, worst}], nodes, links, unplaced,
-    counts, ...}. opts: site_by, site_split, sites ({name: {lat, lon}} - netmap_sites), lat_property, lon_property,
+    counts, ...}. opts: site_by, site_split, sites ({name: {lat, lon}} - site coordinates), lat_property, lon_property,
     properties, warn_util (a link this busy, in or out, % -> Warning), no_site (the name of nodes without a site)."""
     o = dict(opts or {})
     warn_util = _num(o.get("warn_util"))
@@ -1015,7 +975,7 @@ def model(raw, opts=None):
             n["props"] = dict((k, str(v)) for k, v in extra.items())
         nodes.append(n)
     ids = dict((n["id"], n) for n in nodes)
-    # sites and where they are: the Worldwide Map, else the lat / long custom properties, else netmap_sites
+    # sites and where they are: the Worldwide Map, else the lat / long custom properties, else site coordinates
     pts = {"worldmap": {}, "property": {}}
     lat_p, lon_p = str(o.get("lat_property") or ""), str(o.get("lon_property") or "")
     for r in raw.get("nodes") or []:
@@ -1053,7 +1013,7 @@ def model(raw, opts=None):
         if a == b:
             continue
         if a not in ids or b not in ids:
-            hidden += 1                   # a node the account may not see (its limitation), or past netmap_max_nodes
+            hidden += 1                   # a node the account may not see (its limitation), or past max_nodes
             continue
         k = tuple(sorted([(str(a), str(ia)), (str(b), str(ib))]))
         if k in seen:
@@ -1085,7 +1045,7 @@ def model(raw, opts=None):
         elif any(f and f.get("Status") == 3 for f in (fa, fb)):
             l["status"], l["why"] = WARNING, "interface warning in SolarWinds"
         elif warn_util and max(l.get("in", 0), l.get("out", 0)) >= warn_util:
-            l["status"], l["why"] = WARNING, "%d%% busy (netmap_link_warn_percent %d)" % (max(l["in"], l["out"]), warn_util)
+            l["status"], l["why"] = WARNING, "%d%% busy (warn_util %d)" % (max(l["in"], l["out"]), warn_util)
         if l["status"] == DOWN:
             l.pop("in", None)
             l.pop("out", None)
@@ -1102,160 +1062,13 @@ def model(raw, opts=None):
             "topology_ok": bool(raw.get("topology_ok")), "no_site": no_site,
             "discovery": {"levels": found["levels"], "fields": found["fields"], "best": found["best"],
                           "roles": _role_counts(nodes), "unplaced_nodes": sorted(n["name"] for n in nodes if n["site"] == no_site)},
-            "fingerprint": found["fingerprint"], "legacy_fingerprint": _legacy_fingerprint(o)}
-
-
-def _legacy_fingerprint(o):
-    """What a 1.85 copy (no "h") was read by: its netmap_site_by - Location by default, else that property."""
-    sb = str(o.get("site_by") or "").strip()
-    return "site:property:%s" % sb if sb and sb.lower() not in ("auto", "location") else "site:location:1"
+            "fingerprint": found["fingerprint"]}
 
 
 def _role_counts(nodes):
     out = {}
     for n in nodes:
-        x = out.setdefault(n["role"], {"role": n["role"], "n": 0, "name": 0, "model": 0, "links": 0, "netmap_roles": 0})
+        x = out.setdefault(n["role"], {"role": n["role"], "n": 0, "name": 0, "model": 0, "links": 0, "roles": 0})
         x["n"] += 1
         x[n.get("role_from") or "links"] = x.get(n.get("role_from") or "links", 0) + 1
     return sorted(out.values(), key=lambda x: (ROLES.index(x["role"]) if x["role"] in ROLES else 99))
-
-
-# ------------------------------------------------------------------------------------- the kept copy: what changed since then
-def link_key(l):
-    """A link's identity: its two nodes and the ids of their interfaces (never the captions, which may change)."""
-    return "|".join(sorted(["%s/%s" % (l["a"], l.get("ka", l.get("ia"))), "%s/%s" % (l["b"], l.get("kb", l.get("ib")))]))
-
-
-def _old_links(snap):
-    """{key: label} of a kept copy: [[key, label]], or [key] (netmap_snapshot_links false)."""
-    out = {}
-    for x in snap.get("l") or []:
-        if isinstance(x, (list, tuple)) and len(x) == 2:
-            out[str(x[0])] = str(x[1])
-        elif isinstance(x, str):
-            out[x] = ""
-    return out
-
-
-def snapshot(m, prev=None, labels=True):
-    """The compact copy kept for the next run (job artifact netmap_snapshot): each node's status, name and site, each link
-    (its identity and its interfaces' names). A read that was not whole keeps what the copy before had: the links when the
-    topology was not read whole, the nodes not read when netmap_max_nodes cut them - never a removal it did not see."""
-    prev = prev if isinstance(prev, dict) and prev.get("v") == 2 and isinstance(prev.get("n"), dict) else {}
-    n = dict((str(x["id"]), [LETTER.get(x["status"], "?"), x["name"], x["site"]]) for x in m.get("nodes") or [] if not x.get("gone"))
-    if m.get("cut") and prev:
-        n = dict(prev["n"], **n)
-    links = [[link_key(l), "%s ↔ %s" % (l.get("ia", ""), l.get("ib", ""))] for l in m.get("links") or [] if not l.get("gone")]
-    if not m.get("topology_ok") and prev:
-        links = [[k, v] for k, v in sorted(_old_links(prev).items())]
-    elif m.get("cut") and prev:         # nodes cut by netmap_max_nodes: their links were not seen either - the ones before stay
-        read = set(str(x["id"]) for x in m.get("nodes") or [] if not x.get("gone"))
-        have = set(k for k, _ in links)
-        for k, v in sorted(_old_links(prev).items()):
-            ends = [e.split("/", 1)[0] for e in k.split("|")]
-            if k not in have and any(e not in read for e in ends):
-                links.append([k, v])
-    if not labels:                      # netmap_snapshot_links false: the ids only (a smaller artifact; a missing link then
-        links = [k for k, _ in links]   # shows its interfaces' ids)
-    return {"v": 2, "at": m.get("read_at") or "", "n": n, "l": sorted(links), "h": m.get("fingerprint") or ""}
-
-
-def compare(m, snap):
-    """This run's map against the kept copy: marks new nodes and links (new), adds the missing ones (gone: drawn faded)
-    and the status changes. -> the list of changes [{kind, what, site, detail, sort}] (m is changed in place)."""
-    if not isinstance(snap, dict) or snap.get("v") != 2 or not isinstance(snap.get("n"), dict):
-        return []                       # only a copy this version wrote (v2) is compared
-    old_n, old_lab = snap["n"], _old_links(snap)
-    old_l = set(old_lab)
-    # 1.95.0: the copy's sites were read another way (an older version: Location; another rule): said once, and a missing
-    # node's site is read again from its name by today's rule - never a site of the old reading
-    new_way = (snap.get("h") or m.get("legacy_fingerprint") or "site:location:1") != (m.get("fingerprint") or "")
-    resite = _resite(m) if new_way else None
-    links_whole, nodes_whole = bool(m.get("topology_ok")), not m.get("cut")   # removals only from a whole read
-    ids = dict((str(n["id"]), n) for n in m["nodes"])
-    out = []
-    for i, n in ids.items():
-        o = old_n.get(i)
-        if not o:
-            n["new"] = True
-            out.append({"kind": "New node", "what": n["name"], "site": n["site"], "detail": ("%s %s" % (n["vendor"], n["model"])).strip(), "sort": 3})
-        elif WORD.get(o[0], UNKNOWN) != n["status"]:
-            was = WORD.get(o[0], UNKNOWN)
-            n["was"] = was
-            out.append({"kind": "%s → %s" % (was, n["status"]), "what": n["name"], "site": n["site"], "detail": n.get("why") or "",
-                        "sort": 0 if n["status"] == DOWN else 1 if RANK[n["status"]] < RANK[was] else 2})
-    for i, o in old_n.items():
-        if i not in ids and nodes_whole and isinstance(o, list) and len(o) == 3:
-            gid = int(i) if i.isdigit() else i
-            st = resite({"name": str(o[1])}) if resite else str(o[2])
-            m["nodes"].append({"id": gid, "name": str(o[1]), "ip": "", "site": st, "status": UNKNOWN, "vendor": "", "model": "",
-                               "loc": "", "why": "", "resp": "", "role": "other", "building": "", "closet": "", "gone": True})
-            out.append({"kind": "Missing node", "what": str(o[1]), "site": st, "detail": "in the last run, not in this one", "sort": 1})
-    names = dict((str(n["id"]), n["name"]) for n in m["nodes"])
-    site = dict((str(n["id"]), n["site"]) for n in m["nodes"])
-    now = set()
-    for l in m["links"]:
-        k = link_key(l)
-        now.add(k)
-        if links_whole and k not in old_l and str(l["a"]) in old_n and str(l["b"]) in old_n:
-            l["new"] = True
-            out.append({"kind": "New link", "what": "%s ↔ %s" % (names[str(l["a"])], names[str(l["b"])]), "site": site[str(l["a"])],
-                        "detail": "%s ↔ %s" % (l["ia"], l["ib"]), "sort": 3})
-    for k in sorted(old_l - now) if links_whole else []:          # a topology not read whole removes nothing
-        ends = [e.split("/", 1) for e in k.split("|")]
-        if len(ends) != 2 or not all(len(e) == 2 for e in ends):
-            continue
-        (a, ka), (b, kb) = ends
-        if a in names and b in names:
-            ga, gb = (int(a) if a.isdigit() else a), (int(b) if b.isdigit() else b)
-            lab = old_lab.get(k) or "%s ↔ %s" % (ka, kb)
-            ia, _, ib = lab.partition(" ↔ ")
-            m["links"].append({"a": ga, "b": gb, "ia": ia, "ib": ib, "ka": ka, "kb": kb, "speed": "", "status": UNKNOWN, "why": "",
-                               "gone": True, "wan": site[a] != site[b] or None})
-            out.append({"kind": "Missing link", "what": "%s ↔ %s" % (names[a], names[b]), "site": site[a], "detail": lab, "sort": 2})
-    known = set(s["name"] for s in m["sites"])
-    for n in m["nodes"]:
-        if n.get("gone") and n["site"] not in known:          # a site whose every node is missing: still drawn
-            known.add(n["site"])
-            m["sites"].append({"name": n["site"], "lat": None, "lon": None, "from": "", "nodes": 0, "down": 0, "warning": 0,
-                               "unknown": 0, "worst": UNKNOWN})
-            m["unplaced"].append(n["site"])
-    if new_way:
-        out.append({"kind": "Sites read a new way", "what": "the sites are read a new way now: %s" % (m.get("discovery", {}).get("best") or ""),
-                    "site": "", "detail": "node and link changes are still compared; a site's own changes start with the next run", "sort": -1})
-        m["new_way"] = True
-    out.sort(key=lambda c: (c["sort"], c["site"].lower(), c["what"].lower()))
-    return out
-
-
-def _resite(m):
-    """fn({name}) -> the site today's rule gives a node known only by its name (a missing node), else the no-site name."""
-    lv = ((m.get("discovery") or {}).get("levels") or [{}])[0]
-    no_site = m.get("no_site") or "Not placed"
-    if lv.get("from") in ("pattern", "part") and lv.get("value"):
-        auto = [fn for label, f, v, fn in readings([], []) if label == lv.get("rule")]
-        if auto:                                           # a reading discovery found: the same function (the name in capitals)
-            fn = auto[0]
-        else:                                              # netmap_site_pattern / netmap_hierarchy: as the job applied it
-            try:
-                fn = _rule_fn({"from": lv["from"], "value": lv["value"]}, {}, ",")
-            except (re.error, ValueError):
-                return lambda n: no_site
-        fn = _safe(fn)
-        return lambda n: fn(n) or no_site
-    return lambda n: no_site
-
-
-def page_data(m, last="", run="", source="SolarWinds (SWIS, read-only)", view="region"):
-    """The map's data for the page's script (the report page's netmap-data, the portal's /api/netmap)."""
-    return {"run": run, "last": last, "source": source, "view": view if view in ("region", "globe", "flat") else "region",   # 1.102.0: region
-            "sites": [s["name"] for s in m["sites"]],
-            "geo": dict((s["name"], [s["lat"], s["lon"]]) for s in m["sites"] if s["lat"] is not None),
-            "unplaced": list(m.get("unplaced") or []),
-            "nodes": [dict((k, v) for k, v in n.items() if _keep(v) or k in ("name", "site", "status")) for n in m["nodes"]],
-            "links": [dict((k, v) for k, v in l.items() if _keep(v) or k in ("a", "b", "status")) for l in m["links"]]}
-
-
-def _keep(v):
-    """A value worth sending to the page: not empty, not False - a 0 (no traffic) is kept."""
-    return v is not None and v is not False and v != ""

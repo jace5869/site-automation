@@ -2531,7 +2531,7 @@ function portalNavDropdowns() {
       }
       if (kind === "ops") {
         const page = document.body.dataset.page || "";
-        if (page === "ops" || page === "ad" || page === "sitemap" || page === "netmap") {
+        if (page === "ops" || page === "ad" || page === "sitemap") {
           try { localStorage.setItem(KEY_OPS, page); } catch (e) {}
         }
       }

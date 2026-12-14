@@ -308,14 +308,14 @@ class SwisHealthReader(object):
         "Orion.ContainerMembers",
     )
 
-    def __init__(self, url, user, password, verify=True, ca=None, timeout=60, netmap_opts=None, opts=None):
+    def __init__(self, url, user, password, verify=True, ca=None, timeout=60, site_opts=None, opts=None):
         self.url = str(url or "").strip()
         self.user = str(user or "")
         self.password = str(password or "")
         self.verify = bool(verify)
         self.ca = ca or None
         self.timeout = max(5, int(timeout or 60))
-        self.netmap_opts = dict(netmap_opts or {})
+        self.site_opts = dict(site_opts or {})
         self.opts = health_opts(opts)
         self._groups_at = 0.0
         self._groups_cache = {}
@@ -333,7 +333,7 @@ class SwisHealthReader(object):
         now = time.time() if now is None else float(now)
         cl = self._client()
         o = self.opts
-        nm = self.netmap_opts
+        nm = self.site_opts
         page = o["page"]
         cap = o["max_nodes"]
         not_read = {}
@@ -662,9 +662,9 @@ class HealthTracker(object):
 
 
 # ---- 1.138.0 / 1.141.1: Pure model builders (deterministic, easily unit-tested) -------------------------------
-def _assign_sites(nodes, connections, netmap_opts):
+def _assign_sites(nodes, connections, site_opts):
     """Map each node id to its discovered site for Network health."""
-    nm = dict(netmap_opts or {"site_by": "location"})
+    nm = dict(site_opts or {"site_by": "location"})
     no_site = str(nm.get("no_site") or "Unassigned")
     node_site = {}
     if site_swis is not None and nodes:
@@ -987,7 +987,7 @@ def _if_err_rate(ifc):
 
 
 def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now,
-                       netmap_opts=None, enclave="", title="", full_links=None,
+                       site_opts=None, enclave="", title="", full_links=None,
                        site_map_coords=None):
     """1.138.0: Build the Network & AD health wall model from live SolarWinds + AD report DB snapshots.
     Strict rules:
@@ -1058,7 +1058,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
     volumes = list((swis_snap or {}).get("volumes") or [])
     interfaces = list((swis_snap or {}).get("interfaces") or [])
     node_groups = dict((swis_snap or {}).get("groups") or {})
-    node_site, no_site = _assign_sites(nodes, conns, netmap_opts)
+    node_site, no_site = _assign_sites(nodes, conns, site_opts)
     node_by = {n["id"]: n for n in nodes if n.get("id") is not None}
 
     # Pre-compute confirmed down nodes + parent/child dependency suppression via topology
@@ -2046,11 +2046,10 @@ class HealthBoard(object):
     """1.138.0: Background reader serving both /api/wall/health and /api/sitemap without double-polling SolarWinds.
     Runs while viewed (stops after IDLE_STOP), backs off on auth failure, never blocks the HTTP thread."""
 
-    def __init__(self, cfg, log, ad_db=None, reader=None, netlive=None, collector=None):
+    def __init__(self, cfg, log, ad_db=None, reader=None, collector=None):
         self.cfg = cfg
         self.log = log
         self.ad_db = ad_db
-        self.netlive = netlive
         self.collector = collector
         self.opts = health_opts(getattr(cfg, "wall_health_opts", None) or getattr(cfg, "wall_opts", None))
         self.tracker = HealthTracker()
@@ -2077,7 +2076,6 @@ class HealthBoard(object):
                 verify=getattr(cfg, "swis_verify", True),
                 ca=getattr(cfg, "swis_ca", None),
                 timeout=getattr(cfg, "swis_timeout", 60),
-                netmap_opts=getattr(cfg, "netmap_opts", None),
                 opts=self.opts,
             )
         else:
@@ -2181,56 +2179,21 @@ class HealthBoard(object):
             self.wake.wait(timeout=min(15.0, float(self.opts["seconds"])))
             self.wake.clear()
 
-    def _swis_fallback(self):
-        """If NetLive already has a cached raw SolarWinds snapshot and HealthBoard hasn't completed its first poll, reuse it as cached-only (never green)."""
-        if self.swis_snap is not None or self.netlive is None or self.swis_meta["state"] != "never":
-            return self.swis_snap, self.swis_meta
-        with self.netlive.lock:
-            if self.netlive.stale:
-                return self.swis_snap, self.swis_meta
-            raw = self.netlive.raw
-            at = self.netlive.read_at
-        if isinstance(raw, dict) and raw.get("nodes"):
-            snap = {
-                "read_at": at or parse_ts(raw.get("read_at")),
-                "url": raw.get("url") or "",
-                "nodes": [dict(n, last_sync=None) for n in raw.get("nodes") or []],
-                "cut": bool(raw.get("cut")),
-                "cached": True,
-                "volumes": [], "volumes_read": False,
-                "interfaces": [{"id": i.get("InterfaceID"), "node_id": i.get("NodeID"),
-                                "name": str(i.get("Caption") or i.get("Name") or ""),
-                                "speed": _num(i.get("Speed")), "status": i.get("Status"), "oper_status": i.get("OperStatus"),
-                                "in_util": _num(i.get("InPercentUtil")), "out_util": _num(i.get("OutPercentUtil"))}
-                               for i in raw.get("interfaces") or []],
-                "interfaces_read": bool(raw.get("interfaces")),
-                "connections": raw.get("connections") or [],
-                "topology": raw.get("topology") or "",
-                "topology_ok": bool(raw.get("topology_ok")),
-                "groups": {},
-                "not_read": {"volumes": "waiting for health collector read (Orion.Volumes)"},
-            }
-            return snap, {"state": "cached", "asof": snap["read_at"], "cached": True,
-                          "why": "cached network map snapshot — waiting for first Health poll"}
-        return self.swis_snap, self.swis_meta
-
     def health_model(self, now=None):
         now = time.time() if now is None else float(now)
         with self.lock:
             if getattr(self.cfg, "wall_network_views", True):
-                snap, sw_meta = self._swis_fallback()
+                snap, sw_meta = self.swis_snap, self.swis_meta
             else:
                 snap, sw_meta = None, {"state": "off"}
             ad_run, ad_meta = self.ad_run, dict(self.ad_meta)
             links = {
                 "ad": (self.cfg.path + "ad") if getattr(self.cfg, "ad", False) else "",
-                "netmap": (self.cfg.path + "netmap") if (getattr(self.cfg, "netmap", False) and not getattr(self.cfg, "netmap_why", "")) else "",
                 "sitemap": (self.cfg.path + "sitemap") if getattr(self.cfg, "site_map", True) else "",
                 "wall": (self.cfg.path + "wall") if getattr(self.cfg, "wall", False) else "",
             }
             return build_health_model(
                 snap, sw_meta, ad_run, ad_meta, self.opts, self.tracker, now,
-                netmap_opts=getattr(self.cfg, "netmap_opts", None),
                 enclave=getattr(self.cfg, "wall_enclave", ""),
                 title=getattr(self.cfg, "wall_title", "Ops center"),
                 full_links=links,
@@ -2240,7 +2203,7 @@ class HealthBoard(object):
     def sitemap_model(self, now=None):
         now = time.time() if now is None else float(now)
         with self.lock:
-            snap, sw_meta = self._swis_fallback()
+            snap, sw_meta = self.swis_snap, self.swis_meta
             view = self.collector.view() if (getattr(self, "collector", None) is not None and hasattr(self.collector, "view")) else None
             ctx = wall_model.extract_network_context(view=view, ad_run=self.ad_run, swis_snap=snap)
             return build_sitemap(

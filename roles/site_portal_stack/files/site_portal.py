@@ -15,8 +15,6 @@ only (no port on the server). No SUCCESS, or no CN: refused. As roles/vmware_ask
                                workflow or job template launched with them, portal_requested_by and the limit
   /portal/jobs/<id>            what was started: its status and output, live (the server asks AAP), then the result
   /portal/approvals            the pending approvals of the listed workflows: approve or deny, for the approvers
-  /portal/netmap               1.85.0: the live network map - SolarWinds read by this server every netmap_live_seconds into
-                               one cache that every viewer shares (/portal/api/netmap, its JSON, with an ETag)
 
 AAP is asked with the portal's own account (its token: a podman secret, PORTAL_AAP_TOKEN); SolarWinds with the read-only
 account of the deploy's "SolarWinds (read-only)" credential (a podman secret too, PORTAL_SWIS_LOGIN). The browser never gets them,
@@ -49,7 +47,6 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-NETWORK_COMING_LATER = "Coming later - networking is being rebuilt"
 
 APP = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP)
@@ -63,20 +60,15 @@ import portal_admin  # noqa: E402
 import portal_grants  # noqa: E402
 import site_aap  # noqa: E402  AAP's API (the same client as the jobs' modules)
 import ad_replication  # noqa: E402
-import netmap_history  # noqa: E402
 import snapshot_inventory  # noqa: E402  the snapshot inventory and AAP survey guard
 import netapp_live  # noqa: E402  the NetApp page's reader (the refresh volume list job's runs in the report database)
 import site_time  # noqa: E402  the reports' times in report_time_zone (the same as the report pages)
 import site_festive  # noqa: E402  1.115.0: the Christmas theme (the same decor and files as the report website's)
 from site_time import local as in_zone  # noqa: E402
 try:
-    import site_swis  # noqa: E402  1.85.0: SolarWinds' SWIS, read only (the network map; the same reader as the report job's)
-except ImportError:                     # an older deploy's files: no live map
+    import site_swis  # noqa: E402  1.85.0: SolarWinds' SWIS, read only
+except ImportError:                     # an older deploy's files: no SolarWinds reader
     site_swis = None
-try:
-    import site_ad_layer  # noqa: E402  1.102.0: the network map's AD layer (the AD report's own matching)
-except ImportError:                     # an older deploy's files: no AD layer
-    site_ad_layer = None
 try:
     import site_ad_swis  # noqa: E402  1.101.2: each DC as SolarWinds sees it (the AD report's own reader) - the live AD page
     import ad_swis_filters  # noqa: E402  its From SolarWinds section and tile, as the AD job makes them
@@ -809,11 +801,7 @@ class Config(object):
             self.requesters = NamedOnly(self.requesters, bool(self.requester_groups))
         self.ad_groups_why = ("" if not any(groups.values()) else card_why or ("" if site_ad_groups else
                               "The portal's AD groups reader (site_ad_groups.py) is not in the service's files - deploy again; the named lists only."))
-        # 1.85.0: the live network map - SolarWinds' address and its read-only login (the secret PORTAL_SWIS_LOGIN: JSON
-        # {user, password}), read every netmap_live_seconds (30 at least) while someone has the page open
         self.wall_network_views = flag(g("PORTAL_WALL_NETWORK_VIEWS", "0"))
-        self.netmap = flag(g("PORTAL_NETMAP", "0"))
-        self.netmap_seconds = max(30, min(3600, int(g("PORTAL_NETMAP_SECONDS", "60"))))
         self.swis_url = g("PORTAL_SWIS_URL").strip()
         self.swis_verify = flag(g("PORTAL_SWIS_VERIFY", "1"))
         self.swis_timeout = max(5, min(300, int(g("PORTAL_SWIS_TIMEOUT", "60"))))
@@ -824,19 +812,13 @@ class Config(object):
         login = login if isinstance(login, dict) else {}
         self.swis_user, self.swis_password = str(login.get("user") or ""), str(login.get("password") or "")
         try:
-            nm = g("PORTAL_NETMAP_OPTS", "{}")
-            nm = json.loads(nm) if isinstance(nm, str) else nm
+            opts = g("PORTAL_AD_OPTS", "{}")
+            opts = json.loads(opts) if isinstance(opts, str) else opts
         except ValueError:
-            nm = {}
-        self.netmap_opts = nm if isinstance(nm, dict) else {}
-        self.netmap_why = (NETWORK_COMING_LATER if not self.wall_network_views else
-                           "" if self.netmap and self.swis_url and self.swis_user and self.swis_password and site_swis else
-                           "portal_netmap is off" if not self.netmap else
-                           "the site_swis.py reader is not in the service's files - deploy again" if not site_swis else
-                           "no SolarWinds address (a \"SolarWinds (read-only)\" credential on the deploy, or netmap_solarwinds_url)" if not self.swis_url else
-                           "no SolarWinds login (a \"SolarWinds (read-only)\" credential on the deploy)")
+            opts = {}
+        self.ad_opts = opts if isinstance(opts, dict) else {}
         # 1.101.2: the Active Directory page (/portal/ad) - the AD job's runs from the report database, each DC's SolarWinds status read
-        # by this server every portal_ad_seconds while someone has it open (the network map's SolarWinds login)
+        # by this server every portal_ad_seconds while someone has it open
         self.tz_name = str(g("PORTAL_TIME_ZONE") or "")
         # 1.101.2: the report database's read-only login (the secret site-portal-reportdb: JSON) - the live AD page's runs
         try:
@@ -865,7 +847,7 @@ class Config(object):
         self.wall_style = requested_wall_style if requested_wall_style in WALL_STYLES else "cockpit"
         # 1.144.0 / 1.149.0: ANCC remembered default view (opsboard replaces lights; legacy "lights" redirects with notice)
         _wv = str(g("PORTAL_WALL_VIEW", "opsboard")).strip().lower()
-        self.wall_view = _wv if _wv in ("opsboard", "lights", "network", "ad", "health", "sitemap", "netmap", "vmware", "capacity") else "opsboard"
+        self.wall_view = _wv if _wv in ("opsboard", "lights", "network", "ad", "health", "sitemap", "vmware", "capacity") else "opsboard"
         try:
             _cs = int(g("PORTAL_WALL_COCKPIT_SECONDS", "20"))
         except (TypeError, ValueError):
@@ -986,8 +968,7 @@ class Config(object):
         self.ad_template = int(tid) if tid.isdigit() else 0
         self.ad_swis_why = ("" if self.swis_url and self.swis_user and self.swis_password and site_swis and site_ad_swis and ad_swis_filters else
                             "the portal's SolarWinds reader is not in the service's files - deploy again" if not (site_swis and site_ad_swis and ad_swis_filters) else
-                            "the portal has no SolarWinds login (the \"SolarWinds (read-only)\" credential on the portal's deploy turns on the "
-                            "Network map and these)")
+                            'the portal has no SolarWinds login (attach the "SolarWinds (read-only)" credential on deploy)')
         self.aap_ui = g("PORTAL_AAP_UI", self.aap_url)                          # AAP's own pages, for the links
         # 1.68.1: where STIG Manager's page is on this site (the go page goes on to it): a path of this host only
         raw_sp = g("PORTAL_STIGMAN_PATH", "/").strip()
@@ -5820,11 +5801,10 @@ def visible_operations(cfg, user, page=""):
         return []
     allowed = getattr(cfg, "page_allowed", lambda *_: False)
     enabled = {"ops": True, "snapmirror": snapmirror_page is not None, "snapshots": True, "containers": True,
-               "ad": cfg.ad, "sitemap": cfg.site_map, "netmap": cfg.netmap and not cfg.netmap_why, "wall": cfg.wall}
+               "ad": cfg.ad, "sitemap": cfg.site_map, "wall": cfg.wall}
     if not getattr(cfg, "page_access_enforce", False):
         vi = cfg.wall or cfg.netapp or page == "ops"
-        enabled.update(ops=vi, snapmirror=vi and snapmirror_page is not None, snapshots=vi, wall=False,
-                       netmap=enabled["netmap"] and getattr(cfg, "wall_network_views", False))
+        enabled.update(ops=vi, snapmirror=vi and snapmirror_page is not None, snapshots=vi, wall=False)
         return [(key, entry) for key, entry in portal_access.PAGES.items() if enabled.get(key)]
     if not user:
         return []
@@ -5835,21 +5815,12 @@ def _ops_nav(cfg, page, user=""):
     entries = visible_operations(cfg, user, page)
     if not entries:
         return ""
-    allowed = getattr(cfg, "page_allowed", lambda *_: False)
-    show_nmap_disabled = (not getattr(cfg, "wall_network_views", False)
-                          and (getattr(cfg, "netmap", False) or getattr(cfg, "site_map", False) or getattr(cfg, "wall", False))
-                          and allowed(user, "netmap"))
     items = []
     for key, entry in entries:
-        if show_nmap_disabled and key == "wall":
-            items.append('<span role="menuitem" aria-disabled="true">Network map · %s</span>' % NETWORK_COMING_LATER)
-            show_nmap_disabled = False
         href = entry["routes"][0][1:]
         remember = key != "containers" or getattr(cfg, "page_access_enforce", False)
         items.append('<a href="%s%s" role="menuitem"%s%s>%s</a>'
                      % (cfg.path, href, ' data-ops-view="%s"' % key if remember else "", ' aria-current="page"' if key == page else "", esc(entry["nav_label"])))
-    if show_nmap_disabled:
-        items.append('<span role="menuitem" aria-disabled="true">Network map · %s</span>' % NETWORK_COMING_LATER)
     default_href = entries[0][1]["routes"][0][1:]
     if not getattr(cfg, "page_access_enforce", False):
         default_href = next((key for key, _ in entries if key != "containers"), "containers")
@@ -5860,10 +5831,9 @@ def _ops_nav(cfg, page, user=""):
         " is-cur" if cur_any else "", trig, btn, "".join(items))
 
 
-def shell(cfg, title, body, user="", token="", page="", data=None, head="", bar_end="", preview_denied=False):
+def shell(cfg, title, body, user="", token="", page="", data=None, head="", preview_denied=False):
     """A page in the report website's look: the banner, the bar (the portal's pages, who, the colours switch), the body; its
-    scripts are static/portal-theme.js (the colours chosen last time) and static/portal.js (no inline script, no inline style).
-    bar_end (1.112.3): markup at the end of the bar, under it whatever its height (the network map's toasts: NETMAP_TOASTS)."""
+    scripts are static/portal-theme.js (the colours chosen last time) and static/portal.js (no inline script, no inline style)."""
     banner = ('<div class="banner">%s</div>' % esc(cfg.banner["text"])) if cfg.banner["on"] else ""
     nav_parts = ['<a href="%s%s"%s>%s</a>' % (cfg.path, href, ' aria-current="page"' if page in keys else "", esc(text))
                  for keys, href, text in ((("home", "action"), "", "Actions"), (("jobs", "job"), "jobs", "Jobs"), (("reports",), "reports/", "Reports"),
@@ -5912,11 +5882,11 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", bar_
         body = body.replace("</h1>", site_festive.snowman(st) + "</h1>", 1)
     bar = ('<div class="appbar">%s<div class="appbar-in"><a class="home" href="%s">%s%s%s</a>'
            '<nav class="nav" aria-label="Portal">%s</nav><div class="tools"><span class="who" title="%s">%s</span>%s%s'
-           '<div class="seg" id="theme" role="group" aria-label="Colours">%s</div></div></div>%s%s</div>'
+           '<div class="seg" id="theme" role="group" aria-label="Colours">%s</div></div></div>%s</div>'
            % (CONTOUR_SVG, cfg.path, ('<img class="logo" src="%sstatic/logo?v=%d" alt="%s">' % (cfg.path, cfg.logo_v, esc(cfg.title))) if cfg.logo
               else '<span class="mark" aria-hidden="true">%s</span>' % esc((cfg.title[:1] or "S").upper()), esc(cfg.title),
               fz(until and site_festive.tree(st)), nav, esc(user), esc(user), fz(until and site_festive.menu(st, cfg.season_parts)), looks, seg,
-              fz(until and site_festive.lights(st, "sleigh" in site_festive.parts_of(st, cfg.season_parts))), bar_end))
+              fz(until and site_festive.lights(st, "sleigh" in site_festive.parts_of(st, cfg.season_parts)))))
     festive_head = ('<link rel="stylesheet" href="%sstatic/festive.css?v=%s"><script src="%sstatic/festive.js?v=%s"></script>'
                     % (cfg.path, site_festive.version(site_festive.CSS), cfg.path, site_festive.version(site_festive.JS))) if until else ""
     return ('<!doctype html><html lang="en" data-look="%s" data-skin="%s" data-skin-default="%s" data-depth-default="%s"%s%s><head><meta charset="utf-8">'
@@ -7343,47 +7313,6 @@ def approvals_page(cfg, portal, cn):
     return shell(cfg, "Approvals", body, cn, token=portal.token(cn), page="approvals")
 
 
-# ---- 1.85.0: the live network map ----------------------------------------------------------------------------------------
-NETMAP_FULL_MIN = 300           # 1.95.0: the whole read at most this often, whatever netmap_full_seconds says (tests lower it)
-NETMAP_IDLE = 300               # seconds without a viewer after which SolarWinds is no longer read (read again at the next view)
-NETMAP_STATIC = ("world-land.js", "netmap.js", "netglobe.js", "maplabel.js", "netregion.js", "netmap-live.js", "netmap.css",
-                 "netmap-history.js", "netmap-history.css")
-
-
-class SwisSource(object):
-    """1.95.0: where the live map comes from - the seam. A source gives collect()'s raw dict: read_full() (the nodes, their
-    custom properties, the links, ~15 SWQL queries) and read_status(raw) (only the status of the nodes and the links'
-    interfaces, 2 or 3 queries). This one reads SolarWinds itself (SWQL only); the report database's snapshot (1.96.0,
-    site_swis_db) is meant to be another source with the same two calls."""
-    kind = "swis-live"
-
-    def __init__(self, cfg):
-        self.cfg, self.client = cfg, None
-
-    def _client(self):
-        c = self.cfg
-        if self.client is None or self.client.url != site_swis.base_url(c.swis_url):     # https only, no login in it (else: said, stale)
-            self.client = site_swis.Client(c.swis_url, c.swis_user, c.swis_password, verify=c.swis_verify, timeout=c.swis_timeout)
-        return self.client
-
-    def read_full(self):
-        o = self.cfg.netmap_opts
-        hier = [h.get("value") for h in o.get("hierarchy") or [] if isinstance(h, dict) and h.get("from") == "property"]
-        raw = site_swis.collect(self._client(), {"site_by": "" if str(o.get("site_by") or "auto").lower() in ("auto", "location") else o.get("site_by"),
-                                                 "lat_property": o.get("lat_property") or "", "lon_property": o.get("lon_property") or "",
-                                                 "properties": list(o.get("properties") or []) + hier, "discover": o.get("discover", True),
-                                                 "page": o.get("page") or 1000, "max_nodes": o.get("max_nodes") or 5000})
-        if not raw.get("reachable"):
-            raise site_swis.SwisError(raw.get("error") or "SolarWinds did not answer")
-        if raw.get("topology") and not raw.get("topology_ok"):        # the links could not be read whole: the last whole map stays
-            raise site_swis.SwisError("the links were not refreshed (%s could not be read whole)" % raw["topology"])
-        return raw
-
-    def read_status(self, raw):
-        o = self.cfg.netmap_opts
-        return site_swis.status(self._client(), raw, {"page": o.get("page") or 1000, "max_nodes": o.get("max_nodes") or 5000})
-
-
 def etag_matches(header, tag):
     return any(item.strip() in (tag, "W/" + tag, "*") for item in header.split(","))
 
@@ -7409,302 +7338,9 @@ def missing_table(e):
 _missing_table = missing_table
 
 
-def ad_repl_from_db(connect, mark="%s", opts=None, log=None, template_id=None):
-    """1.102.0: the network map's AD layer from the report database - 1.101.2's tables as roles/ad_report/library/site_ad_db.py
-    makes them (its schema_version 4): ad_run (run_id, read_at, template_id), ad_dc (run_id, dc, site, repl_read), ad_link (run_id,
-    frm, to_dc, nc, last_success, failures, error, last_failure). The newest run (of template_id when given) with
-    every one of its links, in one read-only transaction (MySQL: START TRANSACTION READ ONLY - one moment of the database).
-    -> (compact (site_ad_layer.compact), why). Never raises; why is fixed text (it goes to the browser): a database's own
-    error goes to log only. A change of those tables is fixed here, and only here. connect: a function giving a DB-API
-    session; mark: its parameter mark ("%s": MySQL; "?": the tests' SQLite); template_id: portal_ad_template's (the AD job
-    of one forest, as /portal/ad reads it), else the newest run's."""
-    conn = None
-    try:
-        if site_ad_layer is None:
-            return None, "the AD layer's reader (site_ad_layer.py) is not in the service's files - deploy again"
-        conn = connect()
-        if mark == "%s":
-            try:
-                conn.rollback()
-            except Exception:  # pylint: disable=broad-except
-                pass
-            conn.cursor().execute("START TRANSACTION READ ONLY")
-        cur = conn.cursor()
-
-        def q(sql, args=()):
-            cur.execute(sql.replace("%s", mark), tuple(args))
-            return cur.fetchall()
-        tid = int(template_id) if str(template_id or "").isdigit() else 0
-        top = (q("SELECT run_id, read_at FROM ad_run WHERE template_id = %s ORDER BY read_at DESC, run_id DESC LIMIT 1", [tid]) if tid
-               else q("SELECT run_id, read_at FROM ad_run ORDER BY read_at DESC, run_id DESC LIMIT 1"))
-        if not top:
-            return None, AD_NOT_YET + " (no AD run kept there)"
-        rid, at = top[0][0], top[0][1]
-        dcs = q("SELECT dc, site, repl_read FROM ad_dc WHERE run_id = %s", [rid])      # repl_read: the DC's replication was read
-        links = q("SELECT frm, to_dc, nc, last_success, failures, error, last_failure FROM ad_link WHERE run_id = %s", [rid])
-        return site_ad_layer.from_rows(at, dcs, links, opts), ""
-    except Exception as e:  # pylint: disable=broad-except
-        if _missing_table(e):
-            return None, AD_NOT_YET
-        if log is not None:
-            try:
-                log({"event": "netmap", "ad": "not read", "error": e.__class__.__name__, "detail": clean(str(e), 300)})
-            except Exception:  # pylint: disable=broad-except
-                pass
-        return None, AD_NOT_READ
-    finally:
-        try:
-            if conn is not None:
-                conn.rollback()
-                conn.close()
-        except Exception:  # pylint: disable=broad-except
-            pass
-
-
-def ad_db_connect(cfg):
-    """(connect, why): the report database's read-only login as the portal's live AD page has it (1.101.2: cfg.report_db and
-    its AdDb reader); without it the AD layer stays off, said."""
-    rdb, reader = getattr(cfg, "report_db", None), globals().get("AdDb")
-    if not rdb or reader is None:
-        return None, AD_NOT_YET + " (no report database login on the portal)"
-    return reader(cfg).connect, ""
-
-
-class NetLive(object):
-    """SolarWinds, read by this server alone (plugins/module_utils/site_swis.py: SWQL queries only) while someone has the
-    Network map open - one cache every viewer shares, never a read per viewer. 1.95.0: the last good map is kept on disk
-    (PORTAL_DATA/netmap-cache.json) and shown at once, "as of" its time, also after a restart; behind it, the whole map is
-    read at most every netmap_full_seconds and only the status (node and link) every netmap_live_seconds. A read that fails
-    keeps the last map (said: stale, with the reason, the password never in it) and waits longer before the next (15, 30, 60
-    ... s, never more than netmap_live_seconds x 4)."""
-
-    def __init__(self, cfg, log, source=None):
-        self.cfg, self.log = cfg, log
-        self.lock = threading.Lock()
-        self.wake = threading.Event()
-        self.map_json, self.etag, self.read_at, self.next_at = "", "", 0.0, 0.0
-        self.stale, self.fails, self.seen, self.thread, self.reads = "", 0, 0.0, None, 0
-        self.source = source or SwisSource(cfg)
-        self.raw, self.full_at, self.kind, self.from_disk = None, 0.0, "", False
-        self.full_retry_at, self.topology_at = 0.0, 0.0
-        self.cache = os.path.join(cfg.data, "netmap-cache.json")
-        o = cfg.netmap_opts
-        self.bad = site_swis.check_opts(o)                   # a setting that cannot work: said as the reason, never read
-        self.fp = ""                                         # the last read's site reading (auto keeps it on a near tie)
-        self.ad_at, self.ad_c, self.ad_why, self.ad_connect, self.ad_mark = 0.0, None, "", None, "%s"   # 1.102.0: the AD layer's last read
-        self._load()
-
-    def _ad(self, data):
-        """1.102.0: the AD layer for this map - the report database read at most every AD_LAYER_EVERY s, matched to this map."""
-        o = self.cfg.netmap_opts
-        if site_ad_layer is None:
-            return {"why": "the AD layer's reader (site_ad_layer.py) is not in the service's files - deploy again", "source": "db"}
-        if str(o.get("ad_layer", True)).lower() in ("false", "0", "no", "off"):
-            return {"why": "netmap_ad_layer is false", "source": "db"}
-        if time.time() - self.ad_at >= AD_LAYER_EVERY:
-            self.ad_at = time.time()
-            try:                                             # 1.102.0 review: a database set-up error turns off the layer, never the map
-                conn, why = (self.ad_connect, "") if self.ad_connect else ad_db_connect(self.cfg)
-            except Exception as e:  # pylint: disable=broad-except
-                self.log.add({"event": "netmap", "ad": "no connection", "error": e.__class__.__name__, "detail": clean(str(e), 300)})
-                conn, why = None, AD_NOT_READ
-            try:
-                c, why = (ad_repl_from_db(conn, mark=self.ad_mark, opts=o.get("ad_scale") or {}, log=self.log.add,
-                                          template_id=getattr(self.cfg, "ad_template", None)) if conn else (None, why))
-            except Exception as e:  # pylint: disable=broad-except   never half a read: off, said, read again next time
-                self.log.add({"event": "netmap", "ad": "failed", "error": e.__class__.__name__, "detail": clean(str(e), 300)})
-                c, why = None, AD_NOT_READ
-            if why != self.ad_why:
-                self.log.add({"event": "netmap", "ad": "read" if c else "not read", "why": why})
-            self.ad_c, self.ad_why = c, why
-        lay = site_ad_layer.layer(self.ad_c, data, site_map=o.get("ad_site_map") or {}, no_site=o.get("no_site") or "Not placed",
-                                  why=self.ad_why, source="db")
-        if lay.get("as_of"):
-            lay["as_of"] = shown(self.cfg, self.ad_c.get("read_at"))
-        return lay
-
-    def _sig(self):
-        """(SolarWinds' address, the netmap settings) as two short hashes: a kept map read elsewhere or by other settings."""
-        try:
-            url = site_swis.base_url(self.cfg.swis_url)
-        except Exception:  # pylint: disable=broad-except
-            url = str(self.cfg.swis_url or "")
-        return (hashlib.sha1(url.encode("utf-8")).hexdigest()[:16],
-                hashlib.sha1(json.dumps(self.cfg.netmap_opts, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16])
-
-    def _load(self):
-        """The map kept on disk (the last good one): shown at once, as of its time - the next read replaces it."""
-        try:
-            with open(self.cache, encoding="utf-8") as fh:
-                d = json.load(fh)
-            sig_url, sig_opts = self._sig()
-            if d.get("v") == 1 and isinstance(d.get("map"), str) and d["map"] and d.get("url") == sig_url:
-                self.map_json, self.read_at, self.full_at = d["map"], float(d.get("read_at") or 0), float(d.get("full_at") or 0)
-                self.topology_at = float(d.get("topology_at") or 0)  # legacy full_at could have moved on a failed read
-                self.raw = d.get("raw") if isinstance(d.get("raw"), dict) else None
-                self.fp = str(d.get("fp") or "")
-                if d.get("opts") != sig_opts:           # the settings changed since: shown as it was, the next read is whole
-                    self.raw, self.full_at, self.fp = None, 0.0, ""
-                self.etag = '"%s"' % hashlib.sha1(self.map_json.encode("utf-8")).hexdigest()[:20]
-                self.from_disk, self.kind = True, d.get("kind") or "full"
-        except (OSError, ValueError, TypeError):
-            pass                                             # none yet, or unreadable: the first read makes it
-
-    def _save(self, body, raw):
-        tmp = self.cache + ".tmp"
-        sig_url, sig_opts = self._sig()
-        try:
-            try:
-                os.unlink(tmp)                               # a leftover (any mode): gone, then made new 0600
-            except FileNotFoundError:
-                pass
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({"v": 1, "read_at": self.read_at, "full_at": self.full_at, "topology_at": self.topology_at, "kind": self.kind, "map": body, "raw": raw,
-                           "url": sig_url, "opts": sig_opts, "fp": self.fp}, fh, separators=(",", ":"), ensure_ascii=False)
-            os.replace(tmp, self.cache)                          # whole or not at all
-        except OSError as e:
-            self.log.add({"event": "netmap", "cache": "not kept", "why": clean(str(e), 200)})
-
-    def viewed(self):
-        """A viewer asked: the reader runs (started now, or woken after a quiet spell)."""
-        now = time.time()
-        with self.lock:
-            idle = now - self.seen > NETMAP_IDLE
-            self.seen = now
-            if self.thread is None:
-                self.thread = threading.Thread(target=self._run, name="netmap", daemon=True)
-                self.thread.start()
-            elif idle:
-                self.wake.set()
-
-    def read_once(self):
-        """One read: the whole map when there is none or it is netmap_full_seconds old, else the status only -> (data, raw)."""
-        c, o = self.cfg, self.cfg.netmap_opts
-        full_every = max(NETMAP_FULL_MIN, int(o.get("full_seconds") if o.get("full_seconds") is not None else 1800))
-        if self.bad:
-            raise ValueError("a netmap setting cannot work: " + "; ".join(self.bad))
-        if self.raw is None or time.time() >= max(self.full_at + full_every, self.full_retry_at):
-            try:
-                raw, kind = self.source.read_full(), "full"
-            except Exception as e:  # pylint: disable=broad-except
-                if self.raw is None:
-                    raise
-                self.log.add({"event": "netmap", "read": "whole map failed, status read on the kept one", "why": clean(str(e), 200)})
-                raw, kind = self.source.read_status(self.raw), "fallback"     # the whole map failed: the kept one, its status fresh
-                self.full_retry_at = time.time() + max(NETMAP_FULL_MIN // 2, self.cfg.netmap_seconds)   # whole again soon
-        else:
-            raw, kind = self.source.read_status(self.raw), "fallback" if self.kind == "fallback" else "status"
-        m = site_swis.model(raw, {"site_by": o.get("site_by") or "auto", "site_split": o.get("site_split", ","), "sites": o.get("sites") or {},
-                                  "lat_property": o.get("lat_property") or "", "lon_property": o.get("lon_property") or "",
-                                  "properties": o.get("properties") or [], "warn_util": o.get("warn_util", 90), "no_site": o.get("no_site") or "Not placed",
-                                  "site_pattern": o.get("site_pattern") or "", "hierarchy": o.get("hierarchy") or [], "roles": o.get("roles") or {},
-                                  "prev_fingerprint": self.fp})
-        self.fp = m.get("fingerprint") or self.fp
-        ver = (raw.get("version") or {}).get("platform")
-        data = site_swis.page_data(m, run=shown(c, raw.get("read_at") or now_iso()), view=o.get("view") or "region",
-                                   source="SolarWinds%s (SWIS, read-only, live)" % ((" " + ver) if ver else ""))
-        try:                                                 # 1.102.0: in the map's JSON, so its ETag changes with it
-            data["ad"] = self._ad(data)
-        except Exception as e:  # pylint: disable=broad-except   1.102.0 review: never the map's failure
-            self.log.add({"event": "netmap", "ad": "failed", "error": e.__class__.__name__, "detail": clean(str(e), 300)})
-            data["ad"] = {"why": AD_NOT_READ, "source": "db"}
-        return data, raw, kind
-
-    def _run(self):
-        while True:
-            if time.time() - self.seen > NETMAP_IDLE:              # nobody looking: wait for the next viewer
-                self.wake.wait(NETMAP_IDLE)
-                self.wake.clear()
-                continue
-            started = time.time()
-            try:
-                data, raw, kind = self.read_once()
-                body = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
-                with self.lock:
-                    self.map_json, self.etag = body, '"%s"' % hashlib.sha1(body.encode("utf-8")).hexdigest()[:20]
-                    self.read_at, was = started, self.stale
-                    self.stale, self.fails, self.reads, self.kind, self.from_disk, self.raw = "", 0, self.reads + 1, kind, False, raw
-                    if kind == "full":
-                        self.full_at = started
-                        self.topology_at = started if raw.get("topology_ok") else 0.0
-                self._save(body, raw)
-                if was or self.reads == 1 or kind == "full":
-                    self.log.add({"event": "netmap", "read": "ok", "kind": kind, "nodes": len(data["nodes"]), "seconds": raw.get("seconds"),
-                                  "queries": raw.get("queries"), "not_read": [x.get("what") for x in raw.get("not_read") or []][:10]})
-                wait = self.cfg.netmap_seconds
-            except Exception as e:  # pylint: disable=broad-except
-                why = clean(str(e), 300) or e.__class__.__name__
-                with self.lock:
-                    first, self.stale, self.fails = not self.stale, why, self.fails + 1
-                if first:                                            # said once, not at every try
-                    self.log.add({"event": "netmap", "read": "failed", "why": why})
-                wait = backoff(self.fails, self.cfg.netmap_seconds * 4)
-            with self.lock:
-                self.next_at = time.time() + wait
-            self.wake.wait(wait)
-            self.wake.clear()
-
-    def answer(self, etag_in=""):
-        """(code, body, etag) for /api/netmap: 304 when the viewer's map is the newest; the age of the read and when the
-        next is due, said every time."""
-        now = time.time()
-        with self.lock:
-            m, etag, read_at, stale, nxt = self.map_json, self.etag, self.read_at, self.stale, self.next_at
-            links_at = self.topology_at
-            show_links = self.kind == "fallback" or self.from_disk or (self.kind == "status" and not links_at)
-            kind = "status" if self.kind == "fallback" else self.kind
-            from_disk, cut = self.from_disk, bool((self.raw or {}).get("status_cut"))
-        head = {"ok": bool(m), "age": int(now - read_at) if read_at else None, "next": max(0, int(nxt - now)) if nxt else self.cfg.netmap_seconds,
-                "poll": self.cfg.netmap_seconds, "stale": stale, "kind": kind, "from_disk": from_disk, "cut": cut,
-                "as_of": shown(self.cfg, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(read_at))) if read_at else "", "source": self.source.kind}
-        if show_links:
-            head["links_as_of"] = shown(self.cfg, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(links_at))) if links_at else "unknown"
-            etag = '%s-f%d"' % (etag[:-1], links_at)
-        if not m:
-            head["why"] = ("SolarWinds could not be read: " + stale) if stale else ""
-            return 200, json.dumps(head), ""
-        if stale:                       # the same map, now stale: another tag, so a viewer who has the map hears that too
-            etag = '%s-%s"' % (etag[:-1], hashlib.sha1(stale.encode("utf-8")).hexdigest()[:8])
-        if from_disk and etag:          # the kept map: its own tag, so the first fresh read of the same map is still sent
-            etag = '%s-d"' % etag[:-1]
-        if cut and etag:                # a cut status read: its own tag too (the head says so)
-            etag = '%s-c"' % etag[:-1]
-        if etag and etag_matches(etag_in, etag):
-            return 304, "", etag
-        return 200, json.dumps(head)[:-1] + ',"map":' + m + "}", etag
-
-
-# 1.112.3: the map's toasts sit in the bar (shell bar_end), just under it: the bar is taller when its tabs wrap, and a toast at a
-# fixed height covered the second row of tabs (netmap.css .nm-toasts)
-NETMAP_TOASTS = '<div class="nm-toasts" id="nm-toasts" aria-live="polite"></div>'
-
-
-def netmap_page(cfg, cn, static_dir, statics):
-    """The live Network map: the map (the report's own markup and script), the "updated N s ago" line, the toasts."""
-    try:
-        with open(os.path.join(static_dir, "netmap-map.html"), encoding="utf-8") as fh:
-            markup = fh.read()
-    except OSError:
-        markup = '<div class="nm" id="nm"></div>'
-    v = lambda n: statics.get(n, "")
-    poll = max(5, min(30, cfg.netmap_seconds // 4))
-    message = "Reading network map history…" if cfg.report_db else netmap_history.NO_LOGIN
-    body = ('<div class="hero"><p class="eyebrow">Operations · Network map</p><h1>Network map</h1>'
-            '<p class="lede">Now and the last 7 days, from the netmap job’s reads in the report database. The map is below the history.</p></div>'
-            '<section id="netmap-history" aria-label="Network map history" data-src="%sapi/netmap-history">'
-            '<p class="nmh-muted">%s</p></section>'
-            '<p class="nm-live" id="nm-live" data-src="%sapi/netmap" data-poll="%d"><i class="nm-dotlive" aria-hidden="true"></i>'
-            '<span class="nm-tick" aria-live="off">reading SolarWinds…</span></p>'
-            '<p class="note" id="nm-why" hidden></p>%s'
-            % (cfg.path, esc(message), cfg.path, poll, markup))
-    body += "".join('<script src="%sstatic/%s?v=%s"></script>' % (cfg.path, n, v(n)) for n in ("world-land.js", "netmap.js", "netglobe.js", "maplabel.js", "netregion.js", "netmap-live.js", "netmap-history.js"))
-    return shell(cfg, "Network map", body, cn, page="netmap", bar_end=NETMAP_TOASTS,
-                 head="".join('<link rel="stylesheet" href="%sstatic/%s?v=%s">' % (cfg.path, n, v(n)) for n in ("netmap.css", "netmap-history.css")))
-
-
 # ---- 1.101.2: the live AD page --------------------------------------------------------------------------------------------
-AD_STATIC = ("ad-page.js", "ad-page.css", "admap.js", "admap.css")
+AD_IDLE = 300
+AD_STATIC = ("world-land.js", "maplabel.js", "ad-page.js", "ad-page.css", "admap.js", "admap.css")
 AD_POLL = 60                    # the page asks this server every this many seconds (an ETag: a 304 when nothing changed)
 AD_SCHEDULE_EVERY = 600         # the AD template's next scheduled run, asked of AAP at most this often
 
@@ -7750,7 +7386,7 @@ class AdDb(object):
             except OSError:
                 same = False
             if not same:                                       # a new CA on the credential (a deploy since): written again, whole
-                # The AD and network map readers can initialize this CA concurrently.
+                # Two readers can initialize this CA at the same time.
                 with tempfile.NamedTemporaryFile(mode="w", dir=self.cfg.data, delete=False, encoding="utf-8") as fh:
                     try:
                         fh.write(p["ca_pem"])
@@ -7980,7 +7616,7 @@ class ReportIndex:
 class AdLive(ReportIndex):
     """The portal's Active Directory page (/portal/ad): the AD job's runs from the report database (AdDb, read every AD_POLL s
     while someone has the page open), each DC's SolarWinds status for the newest run (read every portal_ad_seconds with the
-    Network map's login), the AD template's next scheduled run (AAP), and the link to the newest run's full report (the
+    portal login), the AD template's next scheduled run (AAP), and the link to the newest run's full report (the
     report website's index.json: its line marked live: ad). One read of each that every viewer shares; a read that fails
     keeps the last answer, said as stale with its own time - never as the current one."""
 
@@ -8007,8 +7643,7 @@ class AdLive(ReportIndex):
         c = self.cfg
         if self.client is None or self.client.url != site_swis.base_url(c.swis_url):
             self.client = site_swis.Client(c.swis_url, c.swis_user, c.swis_password, verify=c.swis_verify, timeout=c.swis_timeout)
-        mx = (c.netmap_opts or {}).get("max_nodes") or 20000
-        return site_ad_swis.from_live(live.get("dcs") or [], {"page": 1000, "max_nodes": mx, "by_node_id": True}, self.client)
+        return site_ad_swis.from_live(live.get("dcs") or [], {"page": 1000, "max_nodes": 20000, "by_node_id": True}, self.client)
 
     def sw_source(self):
         """(key, live, template_id, job) SolarWinds is read for: the database's newest run (key: its run_id - a job ID can be
@@ -8025,7 +7660,7 @@ class AdLive(ReportIndex):
         if m.get("run"):
             m["replication"] = ad_replication.shape(
                 m["dcs"], m.pop("partitions"), AdDb._dt(m["run"]["read_at"]),
-                self.cfg.netmap_opts, self.cfg.tz or datetime.timezone.utc,
+                self.cfg.ad_opts, self.cfg.tz or datetime.timezone.utc,
                 site_map_coords=getattr(self.cfg, "site_map_coords", None),
                 site_order=(getattr(self.cfg, "wall_opts", None) or {}).get("site_order"),
             )
@@ -8096,7 +7731,7 @@ class AdLive(ReportIndex):
     def viewed(self):
         now = time.time()
         with self.lock:
-            idle = now - self.seen > NETMAP_IDLE
+            idle = now - self.seen > AD_IDLE
             self.seen = now
             if self.thread is None:
                 self.thread = threading.Thread(target=self._run, name="ad", daemon=True)
@@ -8108,8 +7743,8 @@ class AdLive(ReportIndex):
         """While someone has the page open: the database every AD_POLL s, SolarWinds every portal_ad_seconds (and at once for a
         new run's DCs), AAP's schedule every AD_SCHEDULE_EVERY s; a read that fails waits longer (15, 30, 60 ... s)."""
         while True:
-            if time.time() - self.seen > NETMAP_IDLE:              # nobody looking: wait for the next viewer
-                self.wake.wait(NETMAP_IDLE)
+            if time.time() - self.seen > AD_IDLE:              # nobody looking: wait for the next viewer
+                self.wake.wait(AD_IDLE)
                 self.wake.clear()
                 continue
             now = time.time()
@@ -8243,61 +7878,6 @@ def ad_page(cfg, cn, statics, initial=""):
     head = "".join('<link rel="stylesheet" href="%sstatic/%s?v=%s">' % (cfg.path, n, statics.get(n, ""))
                    for n in ("ops-common.css", "admap.css", "ad-page.css"))
     return shell(cfg, "Active Directory", body, cn, page="ad", head=head)
-
-
-class NetmapHistoryLive(ReportIndex):
-    """A viewer starts at most one refresh per minute. An idle page schedules no reads."""
-
-    def __init__(self, cfg, db=None):
-        self.cfg = cfg
-        self.idx_sig, self.link_lines = None, []
-        self.db = db or (netmap_history.Database(AdDb(cfg).connect, cfg.swis_url) if cfg.report_db else None)
-        self.lock = threading.Condition()
-        self.reading = False
-        self.updated = self.stale_at = None
-        self.cached = self.encode({"message": netmap_history.NO_LOGIN} if not self.db else {"loading": True})
-        self.waiting = self.encode({"loading": True})
-
-    @staticmethod
-    def encode(model):
-        body = json.dumps(model, separators=(",", ":"), ensure_ascii=False)
-        return body, '"%s"' % hashlib.sha256(body.encode()).hexdigest()[:20]
-
-    def refresh(self):
-        stale_at = None
-        try:
-            model = self.db.read(int(time.time()))
-            if model.get("read"):
-                if not model["stale"]:
-                    stale_at = model["read"]["read_at"] + model["stale_after"]
-                model["report"] = self.report_link(model["read"]["job"])
-                model["zone"] = self.cfg.tz_name if self.cfg.tz else "UTC"
-            answer = self.encode(model)
-        except Exception:
-            answer, stale_at = self.encode({"message": netmap_history.DB_ERROR}), None
-        with self.lock:
-            self.cached, self.updated, self.reading = answer, time.monotonic(), False
-            self.stale_at = stale_at
-            self.lock.notify_all()
-
-    def viewed(self):
-        with self.lock:
-            if self.db and not self.reading and (self.updated is None or time.monotonic() - self.updated >= AD_POLL):
-                self.reading = True
-                threading.Thread(target=self.refresh, name="netmap-history", daemon=True).start()
-
-    def answer(self, etag_in=""):
-        with self.lock:
-            self.lock.wait_for(lambda: not self.reading, timeout=1)
-            if self.stale_at is not None and time.time() > self.stale_at:
-                model = json.loads(self.cached[0])
-                model["stale"] = True
-                for outage in model.get("outages", []):
-                    if outage["end"] == "Still down":
-                        outage["end"] = "Last seen down"
-                self.cached, self.stale_at = self.encode(model), None
-            body, tag = self.waiting if self.reading else self.cached
-        return (304, "", tag) if etag_matches(etag_in, tag) else (200, body, tag)
 
 
 # ---- NetApp report DB reader (feeds VI & NetApp tab and /api/netapp) -------------------------------------------------------
@@ -8740,13 +8320,6 @@ class WallLive(object):
             why = "the %s login secret is not JSON - run Site portal - deploy again" % k
             self.no_source["vmware" if k == "vcenter" else "storage"] = why
             _safe_add(log, {"event": "wall", "source": k, "state": "login not readable", "why": why})
-        try:
-            bad_places = wall_model.netmap_ignored(cfg.wall_opts)
-        except Exception:  # pylint: disable=broad-except
-            bad_places = []
-        if bad_places:                      # said once; the Map leaves them out (Codex 1.131.0 new #4)
-            _safe_add(log, {"event": "wall", "map": "netmap_sites entries left out", "sites": bad_places[:20],
-                            "why": "lat / lon not a number in range"})
         if self.collector is None and wall_live is not None:
             src = wall_sources(cfg, log, self.no_source)
             if src:
@@ -9036,8 +8609,6 @@ def demands_page(cfg, cn, statics, token, schema_error=""):
 
 
 def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, demands_db=None):
-    live = NetLive(cfg, portal.log) if not cfg.netmap_why else None
-    history = NetmapHistoryLive(cfg) if live else None
     adl = AdLive(cfg, portal.log, getattr(portal, "aap", None)) if cfg.ad else None      # 1.101.2: the live AD page
     nal = nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.netapp else None)   # NetApp DB reader
     app_dir = os.path.dirname(os.path.abspath(static_dir))
@@ -9089,9 +8660,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
     health_board = getattr(wall, "health", None)
     if health_board is None and wall_health is not None and (getattr(cfg, "wall_health", False) is True or getattr(cfg, "site_map", False) is True):
         health_board = wall_health.HealthBoard(cfg, lambda d: _safe_add(portal.log, d),
-                                               ad_db=AdDb(cfg) if getattr(cfg, "report_db", None) else None, netlive=live)
-    elif health_board is not None and health_board.netlive is None and live is not None:
-        health_board.netlive = live
+                                               ad_db=AdDb(cfg) if getattr(cfg, "report_db", None) else None)
     if health_board is not None and wall is not None and getattr(health_board, "collector", None) is None:
         health_board.collector = getattr(wall, "collector", None)
 
@@ -9240,8 +8809,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             out["matches"] = max(0, int(out.get("matches") or 0) - removed)
             out["hosts"] = max(0, int(out.get("hosts") or 0) - removed)
         return out
-    statics = {}                        # 1.85.0: the map's files, by a short hash of each (a browser that keeps a copy takes the new one)
-    for n in (NETMAP_STATIC + AD_STATIC + NETAPP_STATIC + OPS_STATIC + WALL_STATIC + (FLEET_STATIC if cfg.wall_fleet else ())
+    statics = {}                        # 1.85.0: static files, by a short hash of each (a browser that keeps a copy takes the new one)
+    for n in (AD_STATIC + NETAPP_STATIC + OPS_STATIC + WALL_STATIC + (FLEET_STATIC if cfg.wall_fleet else ())
               + (HEALTH_STATIC if getattr(cfg, "wall_health", False) else ())
               + (SITEMAP_STATIC if getattr(cfg, "site_map", False) else ())
               + (ACCESS_STATIC if getattr(cfg, "my_access", False) else ())
@@ -9467,7 +9036,6 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path == "/healthz":
                 health = {"ok": True, "actions": len(portal.actions), "aap": portal.aap.ready or "ok",
                           "logo": ("on" if cfg.logo else cfg.logo_why) if (cfg.logo or cfg.logo_why) else "",
-                          "netmap": "on" if live else ("off" if not cfg.netmap else cfg.netmap_why),
                           "ad": ("on" + ((": SolarWinds off - " + cfg.ad_swis_why) if cfg.ad_swis_why else "")) if adl else "off"}
                 if local_probe:
                     ag = cfg.ad_groups
@@ -9545,7 +9113,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         return self._static(fh.read(), "font/woff2")
                 except OSError:
                     return self._send(404, b"", "text/plain")
-            if path.startswith("/static/") and path[8:] in statics:          # 1.85.0: the network map's files
+            if path.startswith("/static/") and path[8:] in statics:
                 with open(os.path.join(static_dir, path[8:]), "rb") as fh:
                     return self._static(fh.read(), TYPES[os.path.splitext(path)[1]])
             if path.startswith("/static/"):
@@ -9646,15 +9214,6 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             # 1.79.9: the report website's files need nothing of AAP - served before the actions are looked at
             if path == "/reports" or path.startswith("/reports/"):
                 return self._report(path[len("/reports"):] or "/", cn)
-            # 1.85.0: the live network map - nothing of AAP: served before the actions are looked at
-            if path == "/netmap":
-                if not cfg.wall_network_views:
-                    return self._send(200, message_page(cfg, "Network map", NETWORK_COMING_LATER, cn), "text/html; charset=utf-8")
-                if not live:
-                    return self._send(404, message_page(cfg, "Network map off", "The network map is off here: %s (docs/NETWORK_MAP.md)." % cfg.netmap_why, cn),
-                                      "text/html; charset=utf-8")
-                live.viewed()
-                return self._send(200, netmap_page(cfg, cn, static_dir, statics), "text/html; charset=utf-8")
             # 1.101.2: the Active Directory page - the AD job's runs from the report database, SolarWinds read here
             if path == "/ad":
                 if not adl:
@@ -9948,7 +9507,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if not getattr(cfg, "operations", True):
                     return self._send(404, message_page(cfg, "Operations off", "The Operations tab is off here (portal_operations: false).", cn), "text/html; charset=utf-8")
                 if not cfg.page_access_enforce:
-                    dst = "ops" if (wall or nal) else "ad" if adl else "sitemap" if cfg.site_map else "netmap" if live else "ops"
+                    dst = "ops" if (wall or nal) else "ad" if adl else "sitemap" if cfg.site_map else "ops"
                 else:
                     entries = visible_operations(cfg, cn)
                     if not entries:
@@ -10144,13 +9703,6 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return self._send(404, {"error": "The live AD page is off here (portal_ad: false)."})
                 adl.viewed()
                 code, body, etag = adl.answer((self.headers.get("If-None-Match") or "").strip())
-                return self._send(code, body if code == 200 else b"", "application/json", [("ETag", etag)] if etag else None)
-            if path in ("/api/netmap", "/api/netmap-history"):
-                if not live:
-                    return self._send(404, {"error": "The network map is off here: %s." % cfg.netmap_why})
-                reader = history if path == "/api/netmap-history" else live
-                reader.viewed()
-                code, body, etag = reader.answer((self.headers.get("If-None-Match") or "").strip())
                 return self._send(code, body if code == 200 else b"", "application/json", [("ETag", etag)] if etag else None)
             if nal is not None:
                 nal.tab_soon()                              # the bar's NetApp tab: whether the database has a run (asked every 5 min)

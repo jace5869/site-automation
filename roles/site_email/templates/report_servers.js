@@ -424,7 +424,7 @@
       }
     });
 
-    /* Chrome-only unified search, severity chips & expand/collapse (ONTAP, UCS, Netmap) */
+    /* Chrome-only unified search, severity chips & expand/collapse (ONTAP, UCS) */
     toList(document.querySelectorAll('[data-chrome-bar]')).forEach(function(bar){
       bar.hidden=false;
       var qInp=bar.querySelector('.srv-chrome-q');

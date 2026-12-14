@@ -455,7 +455,7 @@ def area_before_platforms(name, playbook):
         return "Windows"
     if n.startswith("aap - ") and "report" not in n:
         return "Linux"
-    if "report" in n or "inventory" in n or "analysis" in n or n in ("network map", "solarwinds - snapshot"):
+    if "report" in n or "inventory" in n or "analysis" in n or n == "solarwinds - snapshot":
         return "Reports"
     return "Linux"
 

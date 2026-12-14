@@ -3679,26 +3679,6 @@ job_templates:
         when set.
       supports: Run constraint=Reads only (no hosts); UCS Manager is only read; writes the report email and the report website
         when set
-  - name: Network map
-    playbook: playbooks/netmap_report.yml
-    credentials: [solarwinds]
-    optional_credentials: [aap, report_db]
-    ask_limit: false
-    ask_variables: false
-    ask_inventory: false
-    ee: all
-    variables_file: aap/extra_vars/netmap_report.yml
-    area: Network
-    skip_areas: [Reports, Network]
-    description:
-      does: Maps the sites, WAN links, nodes and links SolarWinds knows, and what is down or changed since the last run, as
-        a globe and site views.
-      targets: SolarWinds Orion via its SWIS REST API (SolarWinds (read-only) credential); the AAP side, no Limit; AAP for
-        the last run's copy.
-      produces: A plain summary email with a workbook (report_email_to), the map on the report website (report_web_dest),
-        artifacts netmap.
-      supports: Run constraint=Reads only (no hosts); SolarWinds is only read (SWQL queries); writes the report email and
-        the report website when set
   - name: SolarWinds - snapshot
     playbook: playbooks/solarwinds_snapshot.yml
     credentials: [solarwinds, report_db]

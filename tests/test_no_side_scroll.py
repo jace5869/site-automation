@@ -287,7 +287,7 @@ def start_full_portal():
     swis_client = rf.FakeSwisClient(fx["solarwinds"], now_fn=clock)
     fleet_reader = rf.FixtureFleetReader(swis_client, cfg.wall_fleet_opts, now_fn=clock)
     collector = rf.FixtureCollector(fx["vcenters"], now_fn=clock)
-    health_reader = rf.FixtureSwisHealthReader(swis_client, netmap_opts=getattr(cfg, "netmap_opts", None), opts=cfg.wall_health_opts)
+    health_reader = rf.FixtureSwisHealthReader(swis_client, opts=cfg.wall_health_opts)
     ad_db_wall = rf.FixtureAdDb(fx["ad"], now_fn=clock)
     health_board = wall_health.HealthBoard(cfg, lambda _d: None, ad_db=ad_db_wall, reader=health_reader)
     health_board._poll_swis(fixed_now - 70.0)
@@ -329,11 +329,8 @@ def start_full_portal():
                 zta_store.add_note(it_z["id"], "Weekly review note: policy export confirmed with %s." % (it_z["service_org"] or "Org A"), rf.CN)
     static_dir = os.path.join(tmp, "static")
     shutil.copytree(os.path.join(FILES, "static"), static_dir)
-    for role, names in (("ad_report", ("admap.css", "admap.js")), ("netmap_report", ("world-land.js", "maplabel.js"))):
-        for nm in names:
-            src_f = os.path.join(ROOT, "roles", role, "files", "web", nm)
-            if os.path.exists(src_f):
-                shutil.copy(src_f, static_dir)
+    for name in ("admap.css", "admap.js", "world-land.js", "maplabel.js"):
+        shutil.copy(os.path.join(ROOT, "roles", "ad_report", "files", "web", name), static_dir)
 
     # Patch AdDb._connect so AdLive & NetappLive use the in-memory 28-DC SQLite DB until stop()
     orig_ad_connect = sp.AdDb._connect

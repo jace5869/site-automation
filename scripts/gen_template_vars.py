@@ -457,15 +457,9 @@ net_perf_targets: [{name: Gateway, host: GATEWAY-ADDRESS}, {name: DC01, host: DC
 ucs_domains: [ucs01.yoursite.mil]
 # ucs_validate_certs: false                    # UCS Manager's own self-signed certificate (or ucs_ca_path: its CA file)
 """),
-    "netmap_report.yml": ("Network map", "SolarWinds (read-only), Red Hat Ansible Automation Platform (optional: for what changed), "
-                          "Report database (optional: the SolarWinds snapshot, 1.96.0)", "", """\
-## SolarWinds' address, when the credential has none (orion.yoursite.mil); sites' coordinates and the rest: all.yml
-# netmap_solarwinds_url: orion.yoursite.mil
-# netmap_validate_certs: false                 # Orion's own self-signed certificate (or netmap_ca_path: its CA file)
-"""),
     "solarwinds_snapshot.yml": ("SolarWinds - snapshot", "SolarWinds (read-only), Report database", "", """\
 ## Schedule it every 10 minutes, Concurrent jobs off (docs/REPORT_DATABASE.md, "The SolarWinds snapshot")
-## SolarWinds' address, when the credential has none (the network map's netmap_solarwinds_url is used too)
+## SolarWinds' address, when the credential has none
 # solarwinds_url: orion.yoursite.mil
 ## A node custom property that names a person: never kept
 # solarwinds_snapshot_skip_properties: [Contact]
@@ -1239,7 +1233,7 @@ ONLY.update(dict((k, ("health_check.yml", "win_health_check.yml")) for k in (
     "solarwinds_report_syslog", "solarwinds_report_syslog_hours", "solarwinds_report_syslog_levels", "solarwinds_report_syslog_max_rows",
     "solarwinds_report_timeout")))
 ONLY["solarwinds_report_events_shown"] = ("troubleshoot.yml", "win_troubleshoot.yml")
-ONLY["solarwinds_db_max_age"] = ("ad_health_report.yml", "netmap_report.yml", "solarwinds_snapshot.yml", "health_check.yml", "win_health_check.yml",
+ONLY["solarwinds_db_max_age"] = ("ad_health_report.yml", "solarwinds_snapshot.yml", "health_check.yml", "win_health_check.yml",
                                  "troubleshoot.yml", "win_troubleshoot.yml", "vm_alarm_report.yml", "vm_alarm_act_analysis.yml")
 
 # a setting a job reads in one task file only: what it is for THERE, in place of the role's general words

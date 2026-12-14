@@ -15,17 +15,15 @@
 # ==================================================================================================
 ---
 ## Schedule it every 10 minutes, Concurrent jobs off (docs/REPORT_DATABASE.md, "The SolarWinds snapshot")
-## SolarWinds' address, when the credential has none (the network map's netmap_solarwinds_url is used too)
+## SolarWinds' address, when the credential has none
 # solarwinds_url: orion.yoursite.mil
 ## A node custom property that names a person: never kept
 # solarwinds_snapshot_skip_properties: [Contact]
 
 # ---- solarwinds_snapshot -------------------------------------------------------------------------
-## check SolarWinds' certificate (the credential's SOLARWINDS_VERIFY wins)
-# solarwinds_validate_certs: "{{ netmap_validate_certs | default(true) }}"
+# solarwinds_validate_certs: true
 
-## the CA file (PEM) SolarWinds' certificate is checked with
-# solarwinds_ca_path: "{{ netmap_ca_path | default('') }}"
+# solarwinds_ca_path: ""
 
 ## seconds for one request (no answer: asked once more)
 # solarwinds_timeout: 60
@@ -73,22 +71,3 @@
 
 ## 1.118.7: daily topology kept this many days; 0 = always
 # solarwinds_db_link_days: 400
-
-# ---- netmap_report -------------------------------------------------------------------------------
-## SolarWinds' address, e.g. orion.yoursite.mil (https:// and the SWIS port 17774 are added; an
-## Orion older than 2023.1: https://orion.yoursite.mil:17778). The credential's SolarWinds URL, when
-## set, wins.
-# netmap_solarwinds_url: ""
-
-## Check SolarWinds' HTTPS certificate. Orion's own is self-signed: put the CA that signed yours in
-## netmap_ca_path (a file in the project, e.g. "{{ playbook_dir }}/files/ca/orion-ca.pem"), or set
-## false. The credential's own settings win.
-# netmap_validate_certs: true
-
-## the CA file (PEM) SolarWinds' certificate is checked with; "" = the execution environment's own
-## trust
-# netmap_ca_path: ""
-
-## minutes a snapshot may be old for a report (all.yml: every report reads it); 0 = never the
-## snapshot
-# solarwinds_db_max_age: 20

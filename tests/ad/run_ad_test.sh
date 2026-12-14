@@ -71,15 +71,11 @@ if [ -z "$page" ] || ! grep -q '<table class="rm rm-dc"' "$page" || ! grep -q 'd
     echo "FAIL - the matrix is not on the website's page ($page)"; fails=$((fails + 1))
 else echo "ok   - the matrix on the website's page"; fi
 if grep -l 'class="rm rm-' "$work"/mail/*.eml >/dev/null 2>&1; then echo "FAIL - the matrix is in the email"; fails=$((fails + 1)); fi
-# 1.102.0: the artifact ad_repl keeps the matrix's points and, for the network map's AD layer, its "layer"
 "$py" - "$work/out.txt" <<'PY' || fails=$((fails + 1))
 import json, sys
 run = [x for x in open(sys.argv[1]).read().splitlines() if x.startswith("\tRUN: ")]
 a = (json.loads(run[-1][6:]) if run else {}).get("ad_repl") or {}
-lay = a.get("layer") or {}
-if not (a.get("sites") and lay.get("v") == 1 and lay.get("dcs") and isinstance(lay.get("pairs"), list) and lay.get("scale", {}).get("crit") == 24):
-    print("FAIL - the artifact ad_repl has no layer for the network map: %s" % json.dumps(a)[:300]); sys.exit(1)
-print("ok   - the artifact ad_repl: the matrix's points and the network map's layer (%d AD sites, %d pairs)" % (len(lay["dcs"]), len(lay["pairs"])))
+assert a.get("sites"), "missing ad_repl matrix points"
 PY
 "$py" - "$work/mail" <<'PY' || fails=$((fails + 1))
 import email, glob, io, sys, zipfile
@@ -105,7 +101,7 @@ LIMIT=dc01.corp.test run "a healthy domain is green, also with ad_report_fail" o
 run "From SolarWinds: no credential, one line under Not read" fail '{}' 'SolarWinds: not read - this job has no SolarWinds credential'
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/sw.key" -out "$work/sw.crt" -days 2 -subj /CN=127.0.0.1 >/dev/null 2>&1
 swport="${SWIS_TEST_PORT:-18027}"
-"$py" "$repo/tests/netmap/fake_swis.py" "$swport" "$here/swis_fixture.json" "$work/swis.log" "$work/sw.crt" "$work/sw.key" 2>"$work/swis.err" &
+"$py" "$repo/tests/solarwinds/fake_swis.py" "$swport" "$here/swis_fixture.json" "$work/swis.log" "$work/sw.crt" "$work/sw.key" 2>"$work/swis.err" &
 swpid=$!
 for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$swport") 2>/dev/null && break; sleep 0.1; done
 export SOLARWINDS_URL="https://127.0.0.1:$swport" SOLARWINDS_USERNAME=svc_swis_ro SOLARWINDS_PASSWORD='ro&"<test>9' SOLARWINDS_VERIFY=false
@@ -118,7 +114,7 @@ grep -q 'SECRET-COLUMN-ASKED' "$work/swis.log" && { echo "FAIL - a secret column
 # 1.101.0: the replication map - on the website (its piece: markup, data, script), How AD sites were matched in the email too
 mkdir -p "$work/web2"; rm -f "$work"/mail/*.eml
 run "the replication map on the website, How AD sites were matched in the email" fail \
-    "$(echo "$mail" | sed 's/}$//'), \"report_web_dest\": \"$work/web2\", \"netmap_sites\": {\"DC*\": {\"lat\": 38.9, \"lon\": -77.0}}}" \
+    "$(echo "$mail" | sed 's/}$//'), \"report_web_dest\": \"$work/web2\"}" \
     'Replication map: ' 'How AD sites were matched'
 page2="$(find "$work/web2" -name latest.html | head -1)"
 if [ -z "$page2" ] || ! grep -q 'id="admap-data"' "$page2" || ! grep -q 'class="am"' "$page2" || grep -q '@@ADMAP@@' "$page2"; then

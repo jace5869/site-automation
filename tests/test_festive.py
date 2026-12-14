@@ -705,7 +705,7 @@ class SleighAndSnowman(unittest.TestCase):
         off = "'off' if report_motion | default('auto') is sameas false else"
         for f in (("roles", "site_email", "templates", "report_atlas.html.j2"), ("roles", "site_email", "templates", "report_brief.html.j2"),
                   ("roles", "site_email", "templates", "report_ops.html.j2"), ("roles", "ad_report", "tasks", "main.yml"),
-                  ("roles", "netmap_report", "tasks", "main.yml"), ("roles", "servicenow_insights", "tasks", "main.yml")):
+                  ("roles", "servicenow_insights", "tasks", "main.yml")):
             self.assertIn(off, rd(*f), f)
         for f in ("main.yml", "copy_page.yml", "pages.yml"):
             self.assertIn('motion: "{{ %s' % off, rd("roles", "site_email", "tasks", f), f)

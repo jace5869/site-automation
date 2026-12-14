@@ -1966,7 +1966,7 @@ _TIDY_CONTENT = ("rows", "lines", "text", "cards", "board", "squares", "matrix",
                  "team_view",              # 1.86.0 review: the team view has no rows of its own - an all-clear run keeps it
                  "server_view",            # 1.139.0: the server-first view (report_servers.html.j2)
                  "cert_rollup",            # 1.139.0: certificate host rollup (report_servers.html.j2)
-                 "chrome_view")            # 1.139.0: chrome-only At a glance bar (ONTAP, UCS, Netmap)
+                 "chrome_view")            # 1.139.0: chrome-only At a glance bar (ONTAP, UCS)
 _ALL_CLEAR = re.compile(r"^Every [^.]{3,100} (?:is|are) (?:OK|up|online|healthy|fine|clear|reachable|connected|running|answering|in sync|available|on|at|below|within|under|in)\b[^.]*\.?$", re.I)
 _NOTHING = re.compile(r"^(none|nothing|nothing found|nothing is [a-z ]{1,40}|-)\.?$", re.I)
 

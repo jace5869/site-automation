@@ -2,8 +2,7 @@
 """1.135.0: one portal with every live page filled with placeholder data, for the looks' screenshots and contact sheet: the
 actions and their jobs and approvals (the stand-in AAP, tests/site_portal/fake_aap.py), the Reports index, the Ops center
 wall and the Actions page's Ops center (tests/wall/demo.py's collector and NetApp run), the NetApp page (the same run), the
-Active Directory page (tests/site_portal/ad_demo.py's report database), the live Network map and its history (the fake
-SolarWinds of tests/netmap) and the Admin page (the viewer is a portal admin). Test data only.
+Active Directory and Admin pages. Test data only.
   python tests/site_portal/looks_demo.py PORT          prints READY {ids} when it listens
 A front adds the card's headers (nginx's job); ?__who=appr is the approver, ?__theme=light|dark the colours; ?look= is the
 page's own (the look)."""
@@ -36,7 +35,6 @@ import ad_db_filters as dbf  # noqa: E402
 import fake_aap  # noqa: E402
 import demo as wall_demo  # noqa: E402  (tests/wall/demo.py)
 from test_portal_ad import Lite  # noqa: E402
-from test_netmap import Fake, PW  # noqa: E402
 
 JDOE = "CN=DOE.JANE.Q.1234567890,OU=CONTRACTOR,OU=PKI,O=U.S. Government,C=US"
 APPR = "CN=SMITH.JOHN.A.1234567891,OU=USA,OU=PKI,O=U.S. Government,C=US"
@@ -80,18 +78,13 @@ idx[0]["live"] = "ad"
 with open(os.path.join(reports, "index.json"), "w") as fh:
     json.dump({"reports": idx}, fh)
 
-# ---- the static files as the deploy lays them out (the portal's, the map's, the AD map's)
+# ---- the static files as the deploy lays them out (the portal's and the AD map's)
 static = os.path.join(tmp, "static")
 shutil.copytree(os.path.join(wt, "roles/site_portal_stack/files/static"), static)
-for role in ("netmap_report", "ad_report"):
-    web = os.path.join(wt, "roles", role, "files", "web")
-    for n in os.listdir(web):
-        if os.path.isfile(os.path.join(web, n)):
-            shutil.copy(os.path.join(web, n), static)
-
-# ---- the fake SolarWinds (the live map) - an HTTPS process with its own certificate
-swis = Fake(tmp)
-sites = {"site f": {"lat": 2.4, "lon": 102.3}, "Site G": {"lat": -31.8, "lon": 147.6}, "SITE H": {"lat": -22.6, "lon": -47.8}}
+web = os.path.join(wt, "roles/ad_report/files/web")
+for n in os.listdir(web):
+    if os.path.isfile(os.path.join(web, n)):
+        shutil.copy(os.path.join(web, n), static)
 
 cfg = sp.Config({
     "PORTAL_DATA": os.path.join(tmp, "data"), "PORTAL_REPORTS": reports, "PORTAL_ACTIONS": os.path.join(tmp, "actions.json"),
@@ -100,11 +93,7 @@ cfg = sp.Config({
     "PORTAL_TIME_ZONE": "Europe/Berlin", "PORTAL_THEME": "atlas", "PORTAL_TITLE": "Site portal", "PORTAL_BANNER": {"on": False},
     "PORTAL_FINDING_PLAYBOOKS": '["health_check.yml", "disk_report.yml"]',
     "PORTAL_WALL_OPTS": json.dumps(wall_demo.OPTS), "PORTAL_WALL_TITLE": "Ops center", "PORTAL_WALL_ENCLAVE": "SITEA-UNCLASS",
-    "PORTAL_NETMAP": "1", "PORTAL_SWIS_URL": swis.url, "PORTAL_SWIS_VERIFY": "0",
-    "PORTAL_SWIS_LOGIN": json.dumps({"user": "svc_swis_ro", "password": PW}),
-    "PORTAL_NETMAP_OPTS": {"site_by": "Location", "lat_property": "Lat", "lon_property": "Lon", "properties": ["Region"], "sites": sites,
-                           "view": "region", "warn_util": 90}})
-cfg.netmap_seconds = 30
+    "PORTAL_SWIS_URL": "https://swis.corp.example.mil", "PORTAL_SWIS_LOGIN": json.dumps({"user": "test", "password": "test"})})
 
 # ---- the NetApp page and the wall: the wall demo's NetApp run (SQLite) and collector
 DB = wall_demo.netapp_db(11)
@@ -175,23 +164,6 @@ def ad_init(self, c, log, aap=None, source=None, db=None):
 
 sp.AdLive.__init__ = ad_init
 cfg.ad = True
-
-# ---- the map's history: a week of reads of one WAN link that went down and came back (tests/test_netmap_history.py's fixture)
-from test_netmap_history import fixture as nh_fixture  # noqa: E402
-_nh_init = sp.NetmapHistoryLive.__init__
-_NH = "UUUUUWWUUUUDDDUUUUUHHUUUUUUUUWUUUUUUUUUUUU" * 6
-
-
-class _History(object):
-    def read(self, now):
-        return nh_fixture(_NH, base=int(now) - (len(_NH) - 1) * 1800 - 120, age=120)      # the newest read 2 min ago
-
-
-def nh_init(self, c, db=None):
-    _nh_init(self, c, _History())
-
-
-sp.NetmapHistoryLive.__init__ = nh_init
 
 sys.stdout = open(os.devnull, "w")
 portal = sp.Portal(cfg)

@@ -10,7 +10,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLE = ROOT / "roles/site_portal_stack"
-BASE = "Wall: VMware on, Storage on, Map places from netmap_sites: 0"
+BASE = "Wall: VMware on, Storage on"
 
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook unavailable")
@@ -67,7 +67,7 @@ class Deploy(unittest.TestCase):
             return subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(path)],
                                   cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
-    def check_disabled_monitor_ca(self, map_ca):
+    def check_disabled_monitor_ca(self, ad_ca):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
         names = [task["name"] for task in tasks]
         steps = tasks[names.index("Settings | prepare the SolarWinds wall feed"):
@@ -75,9 +75,9 @@ class Deploy(unittest.TestCase):
         from ansible.parsing.dataloader import DataLoader
         from ansible.template import Templar, trust_as_template
         ca = "/etc/site-portal/app/solarwinds-monitor.pem"
-        values = dict(portal_own_nginx=True, portal_netmap=False, _portal_netmap=False,
+        values = dict(portal_own_nginx=True, _portal_swis_ad=False,
                       _portal_wall_monitor=False, portal_config_dir="/etc/site-portal",
-                      portal_ca_file=ca, portal_solarwinds_ca_file=trust_as_template(map_ca))
+                      portal_ca_file=ca, portal_solarwinds_ca_file=trust_as_template(ad_ca))
         for task in steps:
             for item in task.get("loop", [None]):
                 templar = Templar(loader=DataLoader(), variables=dict(values, item=item))
@@ -89,7 +89,7 @@ class Deploy(unittest.TestCase):
     def test_disabled_monitor_preserves_nginx_ca(self):
         self.check_disabled_monitor_ca("")
 
-    def test_disabled_monitor_allows_undefined_map_ca(self):
+    def test_disabled_monitor_allows_undefined_ad_ca(self):
         self.check_disabled_monitor_ca("{{ sitea_swis_ca }}")
 
     def test_switch_settings_and_summary(self):

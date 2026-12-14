@@ -1,5 +1,5 @@
 /* 1.101.0: the AD report's replication map (roles/ad_report/files/web; plugins/filter/ad_map_filters.py makes its data).
-   The AD sites where the network map places their sites (else a ring around the site with the most DCs), the replication
+   The AD sites where SolarWinds places their sites (else a ring around the site with the most DCs), the replication
    connections between them - colour: time since the last success (the matrix's scale), width: the WAN traffic between the
    two sites in SolarWinds, dashes moving with it - and a site with several DCs opening in place into its DCs and the
    connections inside it. No inline script or style in the page; motion: report_motion and the system's wish. */
@@ -22,10 +22,10 @@ function drawAdMap(box, D, portal, stale) {
   function ago(h) { return h == null ? 'never' : h < 1 ? Math.round(h * 60) + ' min ago' : h < 48 ? (Math.round(h * 10) / 10) + ' h ago' : Math.round(h / 24) + ' days ago'; }
   function bpsText(b) { if (!b) return ''; var u = [[1e12, 'Tbps'], [1e9, 'Gbps'], [1e6, 'Mbps'], [1e3, 'kbps']]; for (var i = 0; i < u.length; i++) if (b >= u[i][0]) return (Math.round(b / u[i][0] * 10) / 10) + ' ' + u[i][1]; return b + ' bps'; }
   var placedN = sites.filter(function (s) { return s.p; }).length;
-  note.textContent = placedN ? '' : (D.placed_by ? 'No AD site has a place on the network map (netmap_sites): the sites in a ring.' :
-    'Not placed (no network-map sites read): the sites in a ring around the one with the most DCs.');
+  note.textContent = placedN ? '' : (D.placed_by ? 'No AD site has a place in SolarWinds (site coordinates): the sites in a ring.' :
+    'Not placed (no SolarWinds sites read): the sites in a ring around the one with the most DCs.');
 
-  /* 1.101.1: co-located AD sites - the same network-map site, or within 30 px - are ONE location bubble
+  /* 1.101.1: co-located AD sites - the same SolarWinds site, or within 30 px - are ONE location bubble
      "<site> · N AD sites" (the worst colour); it opens in place into its AD sites and the lines between them; an AD site with
      several DCs opens again from there. Lines from elsewhere go to the bubble, one a pair while it is closed. Everything in
      one place: no geography, the ring. Labels: the worst and the bubbles first, the rest only where they fit - every dot names
@@ -47,7 +47,7 @@ function drawAdMap(box, D, portal, stale) {
       pj = function (lat, lon) { return [ox + (lon - lon0) * kx * sc, oy + (lat1 - lat) * sc]; };
       placed.forEach(function (s) { pos[s.n] = pj(s.p[0], s.p[1]); });
     }
-    /* the locations: AD sites on one network-map site, or within 30 px */
+    /* the locations: AD sites on one SolarWinds site, or within 30 px */
     var loc = Object.create(null), locs = [];
     placed.forEach(function (s) {
       var hit = locs.filter(function (L) { return L.nm === s.nm || Math.hypot(L.x - pos[s.n][0], L.y - pos[s.n][1]) < 30; })[0];
@@ -134,7 +134,7 @@ function drawAdMap(box, D, portal, stale) {
         el('div', '', [w ? 'WAN: ' + (w.bps ? bpsText(w.bps) : 'speed not known') + (w.util != null ? ', busiest ' + w.util + '%' : '') + (w.n > 1 ? ' (' + w.n + ' links)' : '') + (w.status && w.status !== 'Up' ? ' - ' + w.status : '')
           : D.wan_read ? 'WAN: no link between these sites in SolarWinds' : 'WAN: not read']),
         w && w.ifs && w.ifs.length ? el('div', 'm', [w.ifs[0]]) : null,
-        el('div', 'm', [(l.nma || l.nmb) ? 'Network map: ' + (l.nma || '-') + ' - ' + (l.nmb || '-') : 'Not on the network map'])];
+        el('div', 'm', [(l.nma || l.nmb) ? 'SolarWinds: ' + (l.nma || '-') + ' - ' + (l.nmb || '-') : 'Not in SolarWinds'])];
     }
     Object.keys(agg).forEach(function (k) {
       var g = agg[k], a = g.a.p, b = g.b.p, ls = g.ls, cls = worstOf(ls.map(function (l) { return l.cls; }));
@@ -159,7 +159,7 @@ function drawAdMap(box, D, portal, stale) {
       }, cx, cy, ls.length === 1 ? ls[0].a + ' to ' + ls[0].b + ', last success ' + ago(ls[0].h) : ls.length + ' connections', straight ? gI : gL, straight ? 8 : w + 6);
     });
     /* labels: the worst and the bubbles first, the rest where they fit (all names on hover and focus) - 1.102.0: the
-       placement shared with the network map's Region view (roles/netmap_report/files/web/maplabel.js) */
+       label placement shared with other site diagrams */
     var LB = window.SiteMap.labels(svg, W, H, { probe: 'am-s', sub: 'sub', lead: 'am-lead', line: 13 }), taken = LB.taken;
     if (O) taken.push([O.x - R - 40, O.y - R - 50, O.x + R + 40, O.y + R + 40]);
     function label(g, x, y, lines, force, end, r) { return LB.place(g, x, y, lines, force, end, r); }
@@ -182,7 +182,7 @@ function drawAdMap(box, D, portal, stale) {
       g.appendChild(sv('circle', { cx: L.x, cy: L.y, r: r }));
       g.appendChild(sv('text', { x: L.x, y: L.y + 4, 'text-anchor': 'middle', 'class': 'cnt' }, [String(bub ? L.m.length : s.dcs.length)]));
       var where = (L.nm || 'here') + ((L.places || []).length > 1 ? ' +' + (L.places.length - 1) : '');
-      var lines = bub ? [where + ' · ' + L.m.length + ' AD sites', dcsN + ' DCs'] : [s.n, s.dcs.length + (s.dcs.length === 1 ? ' DC' : ' DCs') + (s.nm && s.nm !== s.n ? ' · ' + s.nm : (!s.nm ? ' · no network-map site' : ''))];
+      var lines = bub ? [where + ' · ' + L.m.length + ' AD sites', dcsN + ' DCs'] : [s.n, s.dcs.length + (s.dcs.length === 1 ? ' DC' : ' DCs') + (s.nm && s.nm !== s.n ? ' · ' + s.nm : (!s.nm ? ' · no SolarWinds site' : ''))];
       label(g, L.x + r + 6, L.y - 1, lines, wst === 'critical', false, r);
       nameTip(g, lines, L.x, L.y);
       var go = bub ? function () { openLoc = L.id; openSite = ''; open = ''; draw(); } : function () { open = s.n; openLoc = ''; openSite = ''; draw(); };

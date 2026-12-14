@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.174.0 — unreleased
+
+- Removed the Network map job, portal page, live updates, seven-day history and page grants. Outage reviews no longer query its tables. SolarWinds snapshots, Site map and Active Directory remain available.
+- To set up: delete the AAP job template **Network map** by hand (the setup job never deletes templates). Optional: report-DB tables `netmap_read`, `netmap_site`, `netmap_link`, `netmap_site_day` and `netmap_link_day` can be dropped by hand. Remove `portal_netmap*` and `netmap_*` variables from `group_vars` (ignored if left).
+
 ## 1.173.0 — 2026-12-14
 
 - Portal pages start in **3D** with raised status tiles and shadows that keep text upright. The **Depth** switch at the bottom right remembers Flat, Lifted or 3D in this browser.
