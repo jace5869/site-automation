@@ -1349,7 +1349,7 @@ class CodexB1012(unittest.TestCase):
 
     def test_11_a_new_database_secret_restarts_the_portal(self):
         t = open(os.path.join(ROOT, "roles", "site_portal_stack", "tasks", "main.yml")).read()
-        when = t[t.index("- name: Units | restart"):]
+        when = t[t.index("- name: Units | stop the service for restart"):]
         when = when[:when.index("\n\n")]
         self.assertIn("_portal_rdb_set is changed", when)
         self.assertIn("_portal_rdb_gone is changed", when)
