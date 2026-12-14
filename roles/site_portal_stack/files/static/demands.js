@@ -14,6 +14,8 @@
   var TOKEN = (document.querySelector('meta[name="portal-token"]') || {}).content || "";
 
   var ICONS = {
+    search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6",
+    link: "M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2",
     chev: "m9 5 7 7-7 7",
     table: "M3 4h18v16H3z M3 9h18 M3 14h18 M9 9v11",
     board: "M3 4h18v16H3z M9 4v16 M15 4v16",
@@ -239,13 +241,50 @@
     return "dm-sncols-" + n;
   }
 
-  function pageUrl(view, id) {
+  var fields = {portfolio: "Portfolio", sn_state: "Stage", requested_by: "Requested by", ea_lead: "EA lead"};
+  var closedStages = ["Completed", "Canceled"];
+  var presets = ["", "mine", "first_look", "stale"];
+  var requestId = 0, typingTimer;
+  var searchLabel = "Search number, title, portfolio, requested by";
+
+  function queryParams(api) {
     var p = new URLSearchParams();
-    if (view && view !== "register") p.set("view", view);
-    if (state.filter && state.filter !== "All") p.set("filter", state.filter);
-    if (id) p.set("id", id);
-    var qs = p.toString();
-    return BASE + "demands" + (qs ? "?" + qs : "");
+    if (state.q) p.set("q", state.q);
+    Object.keys(fields).forEach(function (key) {
+      state.picks[key].forEach(function (value) { p.append(key, value); });
+    });
+    if (state.open || !api) p.set("open", state.open ? "1" : "0");
+    if (state.filter !== "All") {
+      if (!api) p.set("filter", state.filter);
+      else if (state.filter === "Mine") p.set("mine", "1");
+      else p.set("preset", presets[VIEWS.indexOf(state.filter)]);
+    }
+    p.set("sort", state.sort);
+    p.set("dir", state.dir === 1 ? "asc" : "desc");
+    return p;
+  }
+
+  function pageUrl(view, id) {
+    var p = queryParams(false);
+    p.set("view", view);
+    if (id) {
+      p.set("id", id);
+      if (state.view === "board" || (state.view === "detail" && state.fromBoard)) p.set("from", "board");
+    }
+    return BASE + "demands" + "?" + p;
+  }
+
+  function updateList(typing) {
+    clearTimeout(typingTimer);
+    requestId++;
+    // A previous page's cursor is invalid even during the debounce interval.
+    state.nextAfter = "";
+    state.hasMore = false;
+    history[typing ? "replaceState" : "pushState"]({view: state.view}, "", pageUrl(state.view));
+    var count = app.querySelector(".dm-matches");
+    if (count) count.textContent = "Searching…";
+    if (typing) typingTimer = setTimeout(loadList, 250);
+    else loadList();
   }
 
   function readRouteFromLocation() {
@@ -254,6 +293,14 @@
     var v = (p.get("view") || (id ? "detail" : "register")).trim().toLowerCase();
     if (v !== "register" && v !== "board" && v !== "detail") v = id ? "detail" : "register";
     var f = p.get("filter") || "All";
+    state.picks = {};
+    Object.keys(fields).forEach(function (key) { state.picks[key] = Array.from(new Set(p.getAll(key))); });
+    state.q = p.get("q") || "";
+    state.open = p.get("open") !== "0";
+    state.fromBoard = p.get("from") === "board";
+    state.sort = ["title", "portfolio", "stage", "ea_lead", "due_date"].includes(p.get("sort")) ? p.get("sort") : "number";
+    state.dir = p.get("dir") === "desc" ? -1 : 1;
+    if (presets.includes(f)) f = VIEWS[presets.indexOf(f)];
     if (VIEWS.indexOf(f) < 0) f = "All";
     state.view = v;
     state.demandId = id;
@@ -261,6 +308,7 @@
   }
 
   function navigate(view, id) {
+    if (view === "detail") state.fromBoard = state.view === "board";
     state.view = view;
     state.demandId = id || "";
     state.replyTo = null;
@@ -350,17 +398,28 @@
   }
 
   function loadList(append) {
-    if (append) {
-      if (state.loadingMore || !state.hasMore || !state.nextAfter) return;
-      state.loadingMore = true;
-      render();
-    } else {
-      state.loading = true;
-      state.error = "";
-      state.nextAfter = "";
-    }
-    var url = "api/demands?limit=" + state.pageSize + (append && state.nextAfter ? "&after=" + encodeURIComponent(state.nextAfter) : "");
-    apiGet(url).then(function (doc) {
+    if (append && (state.loadingMore || !state.hasMore || !state.nextAfter)) return;
+    clearTimeout(typingTimer);
+    var ticket = ++requestId;
+    state.loadingMore = !!append;
+    state.loading = !app.querySelector(".dm-filters");
+    state.error = "";
+    if (!append) state.nextAfter = "";
+    var params = queryParams(true);
+    params.set("limit", state.pageSize);
+    if (append) params.set("after", state.nextAfter);
+    var count = app.querySelector(".dm-matches");
+    if (count) count.textContent = "Searching…";
+
+    apiGet("api/demands?" + params).then(function (doc) {
+      if (ticket !== requestId) return;
+      state.facets = doc.facets;
+      state.lanes = doc.lanes;
+      state.facets.sn_state = state.lanes;
+      state.jump = doc.exact_number;
+      state.matched = doc.matched;
+      state.glance = doc.glance;
+      state.quick = doc.quick_counts;
       applyCommonMeta(doc);
       var incoming = doc.demands || [];
       incoming.forEach(function (r) { trackReview(r.number, r); });
@@ -378,6 +437,7 @@
       state.loadingMore = false;
       render();
     }).catch(function (err) {
+      if (ticket !== requestId) return;
       state.loading = false;
       state.loadingMore = false;
       state.error = err.message || "Could not load " + state.pageTitle + ".";
@@ -386,10 +446,13 @@
   }
 
   function loadDetail(num, allRevs) {
+    clearTimeout(typingTimer);
+    var ticket = ++requestId;
     state.loading = true;
     state.error = "";
     var url = "api/demands/" + encodeURIComponent(num) + (allRevs ? "?all_revisions=1" : "");
     apiGet(url).then(function (doc) {
+      if (ticket !== requestId) return;
       applyCommonMeta(doc);
       if (state.view !== "detail" || state.demandId !== num) return;
       if (!state.detail || state.detail.demand.number !== num) {
@@ -400,6 +463,7 @@
       state.loading = false;
       render();
     }).catch(function (err) {
+      if (ticket !== requestId) return;
       state.loading = false;
       state.error = err.message || "Could not load demand.";
       render();
@@ -701,48 +765,38 @@
   }
 
   function crumbsHtml(end) {
+    var back = state.view === "detail" && state.fromBoard ? "board" : "register";
     return '<nav class="dm-crumb" aria-label="Breadcrumb">' +
       '<a href="' + esc(pageUrl("register")) + '" data-nav="register">Enterprise architecture</a>' + ic("chev") +
-      '<a href="' + esc(pageUrl("register")) + '" data-nav="register">' + esc(state.pageTitle) + "</a>" + ic("chev") +
+      '<a href="' + esc(pageUrl(back)) + '" data-nav="' + back + '">' + esc(state.pageTitle) + "</a>" + ic("chev") +
       "<span>" + esc(end) + "</span></nav>";
   }
 
   function visibleColumns() {
     if (window.matchMedia("(max-width:720px)").matches) return state.actEnabled ? 5 : 4;
-    if (window.matchMedia("(max-width:1060px)").matches) return state.actEnabled ? 6 : 5;
+    if (window.matchMedia("(max-width:1060px)").matches) return 6;
     return state.actEnabled ? 8 : 7;
   }
 
-  function needsFirstLook(r) {
-    if (state.stageView === "both") return r.stage_index <= 1;
-    if (state.stageView === "servicenow_only") return snActiveRange()[0] >= 0 && snStateIndex(r.sn_state) === snActiveRange()[0];
-    return isActiveEaSn(r.sn_state) && (!r.ea_step || r.ea_step === state.eaSteps[0]);
+  function marked(text) {
+    var words = state.q.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return esc(text);
+    var pattern = words.map(function (w) { return w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }).join("|");
+    return String(text || "").split(new RegExp("(" + pattern + ")", "ig")).map(function (part, i) {
+      return i % 2 ? "<mark>" + esc(part) + "</mark>" : esc(part);
+    }).join("");
   }
 
-  function filteredDemands() {
-    var meLow = ME.toLowerCase();
-    var arr = state.demands.filter(function (r) {
-      if (state.filter === "Mine") return (r.ea_lead || "").toLowerCase() === meLow;
-      if (state.filter === "Needs first look") return needsFirstLook(r);
-      if (state.filter === "Stale over 14 days") return (r.stale_days || 0) > 14;
-      return true;
-    });
-    var k = state.sort;
-    var dir = state.dir;
-    return arr.sort(function (a, b) {
-      var av, bv;
-      if (k === "stage") {
-        av = state.stageView === "both" ? a.stage_index : (snStateIndex(a.sn_state) >= 0 ? snStateIndex(a.sn_state) : 99);
-        bv = state.stageView === "both" ? b.stage_index : (snStateIndex(b.sn_state) >= 0 ? snStateIndex(b.sn_state) : 99);
-      } else if (k === "ea_lead") {
-        av = displayName(a.ea_lead);
-        bv = displayName(b.ea_lead);
-      } else {
-        av = a[k] == null ? "" : a[k];
-        bv = b[k] == null ? "" : b[k];
-      }
-      return dir * String(av).localeCompare(String(bv), "en", { numeric: true });
-    });
+  function reasons(r) {
+    if (state.filter !== "Mine") return "";
+    var labels = {ea_lead: "EA lead", requested_by: "Requested", commented: "Commented", uploaded: "Uploaded"};
+    return '<div class="dm-why">' + r.mine_reasons.map(function (key) {
+      return "<span>" + esc(labels[key]) + "</span>";
+    }).join("") + "</div>";
+  }
+
+  function clipped(value) {
+    return '<span class="dm-clip" title="' + esc(value) + '">' + esc(value) + "</span>";
   }
 
   function registerTableHtml(arr) {
@@ -766,24 +820,25 @@
     var tbody = "<tbody>" + arr.map(function (r) {
       var open = state.expanded === r.number;
       var detailHref = esc(pageUrl("detail", r.number));
-      var leadShown = displayName(r.ea_lead) || "—";
+      var leadShown = facetName("ea_lead", r.ea_lead || "none");
       var row = '<tr class="' + (r.sn_changed ? "dm-changed" : "") + '">' +
         '<td title="' + esc(r.sn_changed ? r.sn_last_diff : r.number) + '"><div class="dm-idline">' +
         '<button type="button" class="dm-exp" data-act="expand/' + esc(r.number) + '" aria-expanded="' + open + '" aria-label="Preview ' + esc(r.number) + '">' + ic("chev") + "</button>" +
-        '<a href="' + detailHref + '" data-nav="detail" data-id="' + esc(r.number) + '">' + esc(r.number) + "</a></div></td>" +
-        '<td><a class="dm-title" href="' + detailHref + '" data-nav="detail" data-id="' + esc(r.number) + '">' + esc(r.title) + "</a>" +
+        '<a href="' + detailHref + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.number) + "</a></div></td>" +
+        '<td><a class="dm-title" href="' + detailHref + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.title) + "</a>" + reasons(r) +
         '<small class="dm-mobilemeta">' + esc(r.portfolio || "Pending sync") + " / " + esc(leadShown) + "</small>" +
-        '<span class="dm-compactchat">' + chatHtml(r) + "</span></td>" +
-        "<td>" + esc(r.portfolio || "—") + "</td>" +
+        '<span class="dm-compactchat">' + chatHtml(r) +
+        (state.actEnabled && r.act_status ? '<span class="dm-compactact">ACT ' + actChip(r) + "</span>" : "") + "</span></td>" +
+        "<td>" + clipped(r.portfolio || "—") + "</td>" +
         "<td>" + compactRoutingHtml(r) + "</td>" +
-        "<td>" + esc(leadShown) + "</td>" +
-        "<td>" + esc(r.next_step || "—") + "<br>" + dueHtml(r.due_date, isCompletedRecord(r)) + "</td>" +
+        "<td>" + clipped(leadShown) + "</td>" +
+        "<td>" + clipped(r.next_step || "—") + dueHtml(r.due_date, isCompletedRecord(r)) + "</td>" +
         "<td>" + chatHtml(r) + "</td>" + (state.actEnabled ? "<td>" + actChip(r) + "</td>" : "") + "</tr>";
       if (open) {
         row += '<tr class="dm-expanded"><td colspan="' + visibleColumns() + '">' +
           (r.sn_changed ? '<b class="dm-red">' + esc(r.sn_last_diff) + "</b><br>" : "") +
           esc(r.tap_summary || "No TAP summary uploaded yet.") + " " +
-          '<a class="dm-textbtn" href="' + detailHref + '" data-nav="detail" data-id="' + esc(r.number) + '">Open demand sheet</a></td></tr>';
+          '<a class="dm-textbtn" href="' + detailHref + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">Open demand sheet</a></td></tr>';
       }
       return row;
     }).join("") + "</tbody>";
@@ -803,20 +858,24 @@
       chip = exceptionChipHtml(r.sn_state || "Pending sync");
     }
     return '<article draggable="' + (canDrag ? "true" : "false") + '" data-id="' + esc(r.number) + '" class="dm-card dm-pri-' + esc(pri) + '">' +
-      '<div class="dm-topline"><small>' + esc(r.number) + "</small>" +
+      '<div class="dm-topline"><small>' + marked(r.number) + "</small>" +
       (canDrag ? '<button type="button" class="dm-handle" data-act="move-ea/' + esc(r.number) + '" aria-label="Change EA sub-step for ' + esc(r.number) + '" title="Drag to an EA sub-step or choose one">' + ic("grip") + "</button>" : "") +
       "</div>" +
-      '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" data-id="' + esc(r.number) + '">' + esc(r.title) + "</a>" +
+      '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.title) + "</a>" + reasons(r) +
       chip +
-      "<small>" + esc(displayName(r.ea_lead) || "Unassigned") + "</small>" +
+      "<small>" + clipped(facetName("ea_lead", r.ea_lead || "none")) + "</small>" +
       "<p>" + esc(r.next_step || "") + "</p>" +
       dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
   }
 
   function boardHtml(arr) {
     if (state.stageView === "both") {
+      var byStage = state.stages.map(function () { return []; });
+      arr.forEach(function (r) {
+        if (byStage[r.stage_index]) byStage[r.stage_index].push(r);
+      });
       return '<div class="dm-board">' + state.stages.map(function (st, idx) {
-        var items = arr.filter(function (r) { return r.stage_index === idx; });
+        var items = byStage[idx];
         return '<section class="dm-lane" data-stage="' + esc(st) + '">' +
           "<h2>" + esc(st) + ' <span class="dm-count">' + items.length + "</span></h2>" +
           trackHtml(idx) +
@@ -827,12 +886,12 @@
               ? (snIdx < 0 ? exceptionChipHtml(r.sn_state) : '<small class="dm-sn-state">ServiceNow: ' + esc(r.sn_state) + "</small>")
               : "";
             return '<article draggable="' + (state.canWrite ? "true" : "false") + '" data-id="' + esc(r.number) + '" class="dm-card dm-pri-' + esc(pri) + '">' +
-              '<div class="dm-topline"><small>' + esc(r.number) + "</small>" +
+              '<div class="dm-topline"><small>' + marked(r.number) + "</small>" +
               (state.canWrite ? '<button type="button" class="dm-handle" data-act="move/' + esc(r.number) + '" aria-label="Move ' + esc(r.number) + '" title="Drag or choose a stage">' + ic("grip") + "</button>" : "") +
               "</div>" +
-              '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" data-id="' + esc(r.number) + '">' + esc(r.title) + "</a>" +
+              '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.title) + "</a>" + reasons(r) +
               snBadge +
-              "<small>" + esc(displayName(r.ea_lead) || "Unassigned") + "</small>" +
+              "<small>" + clipped(facetName("ea_lead", r.ea_lead || "none")) + "</small>" +
               "<p>" + esc(r.next_step || "") + "</p>" +
               dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
           }).join("") : '<p class="dm-empty">Move a demand here.</p>') +
@@ -841,8 +900,19 @@
     }
 
     var allowEa = state.stageView === "servicenow_with_ea_steps";
+    var grouped = state.snStates.map(function () { return []; });
+    var exceptions = [];
+    arr.forEach(function (r) { (grouped[snStateIndex(r.sn_state)] || exceptions).push(r); });
     var lanes = state.snStates.map(function (snState, i) {
-      var items = arr.filter(function (r) { return snStateIndex(r.sn_state) === i; });
+      var items = grouped[i];
+      var selected = state.picks.sn_state;
+      var count = state.lanes.reduce(function (sum, f) {
+        return sum + (snStateIndex(f.value) === i && (!selected.length || selected.includes(f.value)) ? f.count : 0);
+      }, 0);
+      var heading = "<h2>" + esc(snState) + ' <span class="dm-count">' + count + "</span></h2>";
+      if (state.open && closedStages.includes(snState)) {
+        return '<section class="dm-lane dm-fold">' + heading + btn("Show", "toggle-open", "", "dm-textbtn") + "</section>";
+      }
       var isEaLane = allowEa && isActiveEaSn(snState);
       var zones = (isEaLane && state.canWrite)
         ? '<div class="dm-zones" aria-label="EA sub-step drop zones">' + state.eaSteps.map(function (step, j) {
@@ -850,31 +920,94 @@
           }).join("") + "</div>"
         : "";
       return '<section class="dm-lane" data-state="' + esc(snState) + '">' +
-        "<h2>" + esc(snState) + ' <span class="dm-count">' + items.length + "</span></h2>" +
+        heading +
         trackSnHtml(i) + zones +
-        (items.length ? items.map(function (r) { return snBoardCardHtml(r, allowEa); }).join("") : '<p class="dm-empty">No demands.</p>') +
+        (items.length ? items.map(function (r) { return snBoardCardHtml(r, allowEa); }).join("") : (count ? btn("Load more", "load-more") : '<p class="dm-empty">No demands.</p>')) +
         "</section>";
     }).join("");
 
-    var exceptions = arr.filter(function (r) { return snStateIndex(r.sn_state) < 0; });
+
     var exHtml = exceptions.length
       ? '<section class="dm-exceptions"><h2>Other ServiceNow states</h2>' +
         exceptions.map(function (r) { return snBoardCardHtml(r, false); }).join("") + "</section>"
       : "";
-    return '<div class="dm-board dm-board-sn ' + snColsClass() + '">' + lanes + "</div>" + exHtml;
+    return '<div class="dm-board dm-board-sn ' + (state.open ? "dm-folded " : "") + snColsClass() + '">' + lanes + "</div>" + exHtml;
+  }
+
+  function facetName(key, value) {
+    if (key !== "ea_lead") return value || "Unspecified";
+    return value === "none" ? "No EA lead (imported)" : displayName(value);
+  }
+
+  function facetHtml(key) {
+    var picks = state.picks[key];
+    var options = state.facets[key].map(function (item, i) {
+      var name = facetName(key, item.value);
+      return '<div class="dm-option"><label><input type="checkbox" data-field="' + key + '" value="' +
+        esc(item.value) + '"' + (picks.includes(item.value) ? " checked" : "") + '>' + clipped(name) +
+        '</label>' + btn("Only", "only/" + key + "/" + i, "", "dm-only") + '<span>' + item.count + "</span></div>";
+    }).join("");
+    return '<div class="dm-picker"><button type="button" class="dm-pick" data-act="pick/' + key +
+      '" aria-expanded="false" aria-controls="dm-options-' + key + '">' + fields[key] +
+      (picks.length ? '<b>' + picks.length + "</b>" : "") + ic("chev") + '</button>' +
+      '<div class="dm-menu" hidden id="dm-options-' + key + '"><input class="dm-find" placeholder="Find in ' +
+      fields[key] + '" aria-label="Find in ' + fields[key] + '"><div class="dm-options">' + options +
+      '<p class="dm-dim"' + (options ? " hidden" : "") + '>No matching values</p></div></div></div>';
+  }
+
+  function toolbarHtml() {
+    return '<section class="dm-filters" aria-label="Search and filters"><div class="dm-search">' +
+      ic("search") + '<input id="dm-q" autocomplete="off" aria-keyshortcuts="/" aria-label="' + searchLabel +
+      '" placeholder="' + searchLabel + '" value="' + esc(state.q) + '">' +
+      '<button data-act="clear-q" aria-label="Clear search"' + (state.q ? "" : " hidden") + '>×</button><kbd>/</kbd></div>' +
+      Object.keys(fields).map(facetHtml).join("") +
+      '<button type="button" role="switch" aria-checked="' + state.open + '" data-act="toggle-open"><i></i>Hide completed/canceled</button>' +
+      btn("Copy link", "copy-link", "link") + "</section>";
+  }
+
+  function chipsHtml() {
+    var chips = [];
+    function chip(text, action) {
+      chips.push('<button type="button" data-act="' + action + '" aria-label="Remove ' + esc(text) + '">' +
+        clipped(text) + ' <b aria-hidden="true">×</b></button>');
+    }
+    if (state.q) chip("Search: " + state.q, "clear-q");
+    Object.keys(fields).forEach(function (key) {
+      state.picks[key].forEach(function (value, i) {
+        chip(fields[key] + ": " + facetName(key, value), "remove/" + key + "/" + i);
+      });
+    });
+    if (state.open) chip("Hide completed/canceled", "toggle-open");
+    if (state.filter !== "All") chip(state.filter, "filter/0");
+    return chips.length ? '<div class="dm-chips">' + chips.join("") + btn("Clear all", "clear-all", "", "dm-textbtn") + "</div>" : "";
+  }
+
+  function quickHtml(chips) {
+    var tabs = VIEWS.map(function (v, i) {
+      var label = v + " (" + state.quick[presets[i] || "all"] + ")";
+      var button = btn(label, "filter/" + i, "", state.filter === v ? "dm-active" : "");
+      if (i !== 1) return button;
+      return '<span class="dm-mine">' + button + '<button aria-label="What counts as Mine?" aria-describedby="dm-rule">i</button>' +
+        '<span id="dm-rule" role="tooltip">You are the EA lead, Requested by matches your display name, ' +
+        'you wrote a discussion message, or you uploaded an attachment.</span></span>';
+    }).join("");
+    var count = chips ? state.matched + " of " + state.total + " demands match" : state.total + " demands";
+    var jump = state.jump ? '<a data-nav="detail" data-id="' + state.jump + '" href="' +
+      esc(pageUrl("detail", state.jump)) + '">Open ' + state.jump + "</a>" : "";
+    return '<div class="dm-controls"><div class="dm-tabs">' + tabs +
+      '</div><div class="dm-matches" role="status">' + jump + '<span>' + count + "</span>" +
+      (state.hasMore ? '<span>showing ' + state.demands.length + ' – ' + btn("Load more", "load-more", "", "dm-textbtn") + "</span>" : "") +
+      "</div></div>" + chips;
   }
 
   function listViewHtml() {
     var isBoard = state.view === "board";
-    var arr = filteredDemands();
-    var waiting = state.demands.filter(needsFirstLook).length;
-    var drafting = state.demands.filter(function (r) {
-      if (state.stageView === "both") return r.stage_index === 2;
-      return isActiveEaSn(r.sn_state) && r.ea_step === state.eaSteps[1];
-    }).length;
-    var summaryStats = state.stageView === "servicenow_only"
-      ? (state.demands.length + " items.")
-      : (state.demands.length + " items. " + waiting + " wait for a first look, " + drafting + " TAPs in drafting.");
+    var arr = state.demands;
+    var glance = state.glance;
+    var summaryStats = glance.matched + (glance.matched === 1 ? " demand." : " demands.");
+    if (state.stageView !== "servicenow_only") {
+      summaryStats += " " + glance.first_look + " wait for a first look, " + glance.drafting + " TAPs in drafting.";
+    }
     var boardHint = state.stageView === "servicenow_only"
       ? "ServiceNow states are read-only."
       : (state.stageView === "both"
@@ -890,15 +1023,13 @@
       '<div class="dm-heading"><div><h1>' + esc(state.pageTitle) + " " + (isBoard ? "board" : "register") + "</h1>" +
       "<p>" + summaryStats + "<br>" +
       esc(syncLine()) + "</p></div>" +
-      '<div class="dm-tools">' + tools + "</div></div>" +
-      '<section class="dm-sheet" id="dm-dropzone">' +
-      '<div class="dm-controls"><div class="dm-tabs">' +
-      VIEWS.map(function (v, i) { return btn(v, "filter/" + i, "", state.filter === v ? "dm-active" : ""); }).join("") +
-      '</div><nav class="dm-switch" aria-label="View switch">' + sw + "</nav></div>" +
-      (isBoard ? boardHtml(arr) : registerTableHtml(arr)) +
-      (arr.length ? "" : '<p class="dm-empty">' + (state.demands.length ? "Choose All to see other items." : "No items yet. Upload a TAP .docx or add a demand to start.") + "</p>") +
-      '<footer class="dm-foot"><span>' + arr.length + " of " + (state.total || state.demands.length) + " items" +
-      (state.hasMore ? " (" + state.demands.length + " loaded)" : "") + "</span>" +
+      '<div class="dm-tools"><nav class="dm-switch" aria-label="View switch">' + sw + "</nav>" + tools + "</div></div>" +
+      toolbarHtml() + '<section class="dm-sheet" id="dm-dropzone">' +
+      quickHtml(chipsHtml()) +
+      (arr.length ? "" : '<div class="dm-empty"><p>No demands match. Try a shorter search or clear the filters.</p>' +
+        btn("Clear all", "clear-all", "", "dm-btn") + "</div>") +
+      (isBoard ? boardHtml(arr) : (arr.length ? registerTableHtml(arr) : "")) +
+      '<footer class="dm-foot"><span>' + arr.length + " of " + state.matched + " shown</span>" +
       (state.hasMore ? btn(state.loadingMore ? "Loading…" : "Load more", "load-more", "", "dm-btn") : "") +
       (isBoard
         ? "<span>" + esc(boardHint) + "</span>"
@@ -1903,6 +2034,56 @@
       '<aside class="dm-rail">' + (state.tab === "ACT review" ? "" : recordsTabHtml(doc)) + tapPanelHtml(doc) + "</aside></div>";
   }
 
+  function showMenu(button) {
+    var menu = button.nextElementSibling;
+    menu.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    menu.style.left = Math.max(0, Math.min(button.offsetLeft, button.offsetParent.clientWidth - menu.offsetWidth)) + "px";
+  }
+
+  function closeMenu() {
+    var button = app.querySelector('.dm-pick[aria-expanded="true"]');
+    if (!button) return;
+    button.setAttribute("aria-expanded", "false");
+    button.nextElementSibling.hidden = true;
+    return button;
+  }
+
+  function narrowMenu(input) {
+    var found = false;
+    input.parentElement.querySelectorAll(".dm-option").forEach(function (row) {
+      row.hidden = !row.querySelector("label").textContent.toLowerCase().includes(input.value.toLowerCase());
+      if (!row.hidden) found = true;
+    });
+    input.parentElement.querySelector("p").hidden = found;
+  }
+
+  // Keep the search caret and the open checklist in place across async list renders.
+  function renderList() {
+    var active = document.activeElement;
+    var menu = app.querySelector(".dm-menu:not([hidden])");
+    var scroll = menu && menu.lastElementChild.scrollTop;
+    var focus = active.id;
+    var action = active.dataset.act;
+    var caret = active.selectionStart;
+    app.innerHTML = listViewHtml();
+    var target = focus && document.getElementById(focus);
+    if (menu) {
+      var next = document.getElementById(menu.id);
+      showMenu(next.previousElementSibling);
+      next.firstElementChild.value = menu.firstElementChild.value;
+      narrowMenu(next.firstElementChild);
+      next.lastElementChild.scrollTop = scroll;
+      if (active.classList.contains("dm-find")) target = next.firstElementChild;
+      if (active.dataset.field) target = Array.from(next.querySelectorAll("input")).find(function (el) { return el.value === active.value && el.dataset.field; });
+    }
+    if (action) target = Array.from(app.querySelectorAll("[data-act]")).find(function (el) { return el.dataset.act === action; });
+    if (target) {
+      target.focus({preventScroll: true});
+      if (caret != null && target.setSelectionRange) target.setSelectionRange(caret, active.selectionEnd);
+    }
+  }
+
   function render() {
     var panel = document.getElementById("dm-fz");
     if (state.fz && (state.view !== "detail" || state.demandId !== state.fz.num || state.loading || state.error)) clearFormalize();
@@ -1920,7 +2101,8 @@
       return;
     }
     var draft = document.getElementById("dm-body");
-    app.innerHTML = state.view === "detail" ? detailViewHtml() : listViewHtml();
+    if (state.view === "detail") app.innerHTML = detailViewHtml();
+    else renderList();
     if (state.view === "detail" && window.askActDemand && state.detail) {
       window.askActDemand(state.detail.demand.number, state.detail.demand.title, state.canWrite ? quoteDiscussion : null);
     }
@@ -2107,11 +2289,64 @@
       return;
     }
     if (key === "format") { applyFormat(arg); return; }
-    if (key === "filter") { state.filter = VIEWS[Number(arg)] || "All"; render(); return; }
+    if (key === "pick") {
+      var previous = closeMenu();
+      if (previous !== triggerEl) {
+        showMenu(triggerEl);
+        triggerEl.nextElementSibling.firstElementChild.focus();
+      }
+      return;
+    }
+    if (key === "copy-link") {
+      var fallback = function () {
+        var input = document.createElement("textarea");
+        input.value = location.href;
+        app.append(input);
+        input.select();
+        var copied = document.execCommand("copy");
+        input.remove();
+        triggerEl.focus();
+        notify(copied ? "Link copied" : "Copy the link from the address bar.");
+      };
+      if (navigator.clipboard) navigator.clipboard.writeText(location.href).then(function () { notify("Link copied"); }, fallback);
+      else fallback();
+      return;
+    }
+    if (key === "only" || key === "remove") {
+      var parts = arg.split("/"), field = parts[0], index = Number(parts[1]);
+      if (key === "only") {
+        state.picks[field] = [state.facets[field][index].value];
+        if (field === "sn_state" && closedStages.includes(state.picks[field][0])) state.open = false;
+        closeMenu().focus();
+      } else state.picks[field].splice(index, 1);
+      updateList();
+      return;
+    }
+    if (key === "clear-all" || key === "clear-q") {
+      state.q = "";
+      if (key === "clear-all") {
+        Object.keys(fields).forEach(function (k) { state.picks[k] = []; });
+        state.filter = "All";
+        state.open = false;
+      }
+      app.querySelector("#dm-q").value = "";
+      app.querySelector("#dm-q").focus();
+      updateList();
+      return;
+    }
+    if (key === "toggle-open") {
+      state.open = !state.open;
+      if (state.open) {
+        state.picks.sn_state = state.picks.sn_state.filter(function (stage) { return !closedStages.includes(stage); });
+      }
+      updateList();
+      return;
+    }
+    if (key === "filter") { state.filter = VIEWS[Number(arg)] || "All"; updateList(); return; }
     if (key === "sort") {
       if (state.sort === arg) state.dir = -state.dir;
       else { state.sort = arg; state.dir = 1; }
-      render();
+      updateList();
       return;
     }
     if (key === "expand") { state.expanded = state.expanded === arg ? "" : arg; render(); return; }
@@ -2283,8 +2518,8 @@
       return;
     }
     if (key === "share") {
-      var title = d ? (d.number + " / " + d.title) : (state.pageTitle + " " + state.view);
-      var shareUrl = location.origin + pageUrl(state.view, d ? d.number : "");
+      var title = state.view === "detail" && d ? (d.number + " / " + d.title) : (state.pageTitle + " " + state.view);
+      var shareUrl = location.href;
       openModal("Share to Teams",
         '<label>Copy this reference into a Teams conversation.<textarea readonly name="ref">' + esc(title + "\n" + shareUrl) + "</textarea></label>",
         "Copy for Teams",
@@ -2303,6 +2538,41 @@
         });
     }
   }
+
+  document.addEventListener("keydown", function (ev) {
+    if (state.view === "detail" || dialog && dialog.open) return;
+    if (ev.key === "/" && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.target.closest("input,textarea,select,[contenteditable]")) {
+      var search = app.querySelector("#dm-q");
+      if (search) { ev.preventDefault(); search.focus(); }
+    }
+    if (ev.key === "Escape") {
+      var button = closeMenu();
+      if (button) button.focus();
+    }
+    if (ev.key === "Enter" && ev.target.closest(".dm-menu")) {
+      if (ev.target.dataset.field) { ev.preventDefault(); ev.target.click(); }
+      if (ev.target.classList.contains("dm-find")) {
+        var first = ev.target.parentElement.querySelector(".dm-option:not([hidden]) input");
+        if (first) first.click();
+      }
+    }
+  });
+
+  ["focusin", "pointerdown"].forEach(function (event) {
+    document.addEventListener(event, function (ev) {
+      if (!ev.target.closest(".dm-picker:has(.dm-menu:not([hidden]))")) closeMenu();
+    });
+  });
+  app.addEventListener("change", function (ev) {
+    var input = ev.target, key = input.dataset.field;
+    if (!key) return;
+    var picks = state.picks[key];
+    if (input.checked) {
+      picks.push(input.value);
+      if (key === "sn_state" && closedStages.includes(input.value)) state.open = false;
+    } else picks.splice(picks.indexOf(input.value), 1);
+    updateList();
+  });
 
   app.addEventListener("mousedown", function (ev) {
     if (ev.target.closest(".dm-formatbar button")) ev.preventDefault();
@@ -2355,6 +2625,12 @@
   });
 
   app.addEventListener("input", function (ev) {
+    if (ev.target.id === "dm-q") {
+      state.q = ev.target.value;
+      ev.target.nextElementSibling.hidden = !state.q;
+      updateList(true);
+    }
+    if (ev.target.classList.contains("dm-find")) narrowMenu(ev.target);
     if (ev.target && ev.target.id === "dm-body") {
       updateMentionHint(ev.target);
     }
@@ -2594,11 +2870,14 @@
   });
 
   window.addEventListener("resize", function () {
+    var picker = app.querySelector('.dm-pick[aria-expanded="true"]');
+    if (picker) showMenu(picker);
     var exp = app.querySelector(".dm-expanded td");
     if (exp) exp.colSpan = visibleColumns();
   });
 
   window.addEventListener("popstate", function () {
+    closeMenu();
     readRouteFromLocation();
     if (state.view === "detail" && state.demandId) loadDetail(state.demandId);
     else loadList();

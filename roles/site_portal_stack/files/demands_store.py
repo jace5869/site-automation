@@ -1190,6 +1190,154 @@ def _extract_db_user(conn, exc=None):
     return ""
 
 
+SEARCH_FIELDS = ("portfolio", "sn_state", "requested_by", "ea_lead")
+SEARCH_SORTS = ("number", "title", "portfolio", "stage", "ea_lead", "due_date")
+
+
+def _age_days(updated, now):
+    try:
+        dt = datetime.datetime.fromisoformat(updated[:19])
+        return max(0, (now - dt.replace(tzinfo=datetime.timezone.utc)).days)
+    except ValueError:
+        return 0
+
+
+def _sort_key(value):
+    # Natural ordering for titles such as "Phase 2" and "Phase 10".
+    return tuple(int(v) if i % 2 else v.casefold()
+                 for i, v in enumerate(re.split(r"([0-9]+)", value)))
+
+
+def _search_cursor(after, sort, direction):
+    if not after:
+        return None
+    if sort == "number":
+        number = normalize_demand_number(after)
+        if number:
+            return number, number
+    else:
+        try:
+            field, order, value, number = json.loads(base64.b64decode(after, altchars=b"-_", validate=True))
+            if (field == sort and order == direction and isinstance(value, str)
+                    and isinstance(number, str) and number and normalize_demand_number(number) == number):
+                return _sort_key(value), number
+        except (ValueError, TypeError, RecursionError):
+            pass
+    raise ValueError("Invalid pagination cursor.")
+
+
+def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, direction,
+                 cursor, limit, stage_view, sn_states, sn_ea_states):
+    """Count in one pass over register metadata. Only hydrate the selected page."""
+    name = display_name(user)
+    states = [s.strip().casefold() for s in sn_states]
+    active = {s.strip().casefold() for s in sn_ea_states}
+    first_active = next((s for s in states if s in active), None)
+    words = set(q.casefold().split())
+    digits = re.fullmatch(r"(?:dmndn)?([0-9]{1,7})", q.strip(), re.I)
+    target = "DMNDN" + digits[1].zfill(7) if digits else ""
+    exact = ""
+    counts = {k: dict.fromkeys(values, 0) for k, values in filters.items()}
+    lanes = dict.fromkeys(filters["sn_state"], 0)
+    quick = dict(all=0, mine=0, first_look=0, stale=0)
+    glance = dict(matched=0, first_look=0, drafting=0)
+    hits = []
+    total = mine_count = 0
+    for (number, title, portfolio, requested, lead, state, stage, step, due,
+         updated, commented, uploaded) in rows:
+        total += 1
+        if number == target:
+            exact = number
+        reasons = []
+        if user:
+            if lead == user:
+                reasons.append("ea_lead")
+            if requested.casefold() == name.casefold():
+                reasons.append("requested_by")
+            if commented:
+                reasons.append("commented")
+            if uploaded:
+                reasons.append("uploaded")
+        sn = state.strip().casefold()
+        hidden = open_only and sn in ("completed", "canceled")
+        if reasons and not hidden:
+            mine_count += 1
+        if words:
+            hay = " ".join((number, title, portfolio, requested, "DMNDN" + number[5:].lstrip("0"))).casefold()
+            if not all(word in hay for word in words):
+                continue
+
+        rank = states.index(sn) if sn in states else 99
+        if stage_view == "both":
+            rank = STAGES.index(stage) if stage in STAGES else 0
+            first, drafting = rank <= 1, rank == 2
+        else:
+            first = sn in active and (step not in EA_STEPS or step == EA_STEPS[0])
+            if stage_view == "servicenow_only":
+                first = sn == first_active
+            drafting = sn in active and step == EA_STEPS[1]
+        stale = _age_days(updated, now) > 14
+        values = dict(portfolio=portfolio, requested_by=requested, ea_lead=lead or "none", sn_state=state)
+        missed = [k for k, selected in filters.items() if selected and values[k] not in selected]
+        if not missed and not hidden:
+            quick["all"] += 1
+            quick["mine"] += bool(reasons)
+            quick["first_look"] += first
+            quick["stale"] += stale
+        if (mine and not reasons) or (preset == "first_look" and not first) or (preset == "stale" and not stale):
+            continue
+        # The board can offer Show even when open=1 excludes closed lanes from facets.
+        if not missed or missed == ["sn_state"]:
+            lanes[state] = lanes.get(state, 0) + 1
+        if hidden:
+            continue
+        for key, value in values.items():
+            if not missed or missed == [key]:
+                counts[key][value] = counts[key].get(value, 0) + 1
+        if missed:
+            continue
+        glance["matched"] += 1
+        glance["first_look"] += first
+        glance["drafting"] += drafting
+        if sort == "number":
+            key = value = number  # fixed-width, zero-padded
+        else:
+            value = display_name(lead) if sort == "ea_lead" else {
+                "stage": str(rank), "title": title, "portfolio": portfolio, "due_date": due}[sort]
+            key = _sort_key(value)
+        if cursor:
+            last_key, last_number = cursor
+            if key == last_key:
+                if number <= last_number:
+                    continue
+            elif (direction == "asc" and key < last_key) or (direction == "desc" and key > last_key):
+                continue
+        hits.append((key, number, value, reasons))
+
+    # Input is number ascending, so ties stay number ascending in either direction.
+    hits.sort(key=lambda hit: hit[0], reverse=direction == "desc")
+    page = hits[:limit]
+    more = len(hits) > limit
+    token = ""
+    if more:
+        _, number, value, _ = page[-1]
+        token = number if sort == "number" else base64.urlsafe_b64encode(
+            json.dumps([sort, direction, value, number], ensure_ascii=False).encode()).decode()
+
+    def options(field, buckets):
+        def order(v):
+            if field == "sn_state":
+                return (states.index(v.casefold()) if v.casefold() in states else 99, v.casefold())
+            return (-buckets[v], v.casefold())
+        return [dict(value=v, count=buckets[v]) for v in sorted(buckets, key=order)]
+
+    return {n: reasons for _, n, _, reasons in page}, dict(
+        total=total, matched=glance["matched"], glance=glance, quick_counts=quick,
+        mine_count=mine_count, me_names=[name] if name else [], exact_number=exact,
+        lanes=options("sn_state", lanes), facets={k: options(k, c) for k, c in counts.items()},
+        has_more=more, next_after=token, limit=limit)
+
+
 class DemandsStore(object):
     """Report DB store for /portal/demands (works with PyMySQL or sqlite3)."""
 
@@ -1532,50 +1680,43 @@ class DemandsStore(object):
             "import_label": row[6] or "",
         }
 
-    def list_demands(self, user_cn="", can_write=False, limit=200, after="", act_enabled=True):
+    def list_demands(self, user_cn="", can_write=False, limit=200, after="", act_enabled=True, *,
+                     q="", portfolio=(), sn_state=(), requested_by=(), ea_lead=(), open=False,
+                     mine=False, preset="", sort="number", dir="asc",
+                     stage_view="servicenow_with_ea_steps", sn_states=DEFAULT_SN_STATES,
+                     sn_ea_states=DEFAULT_SN_EA_STATES):
         """Return keyset-paginated register/board snapshot for /api/demands."""
         lim = max(1, min(500, int(limit or 200)))
-        after_raw = str(after or "").strip()
-        after_num = ""
-        if after_raw:
-            after_num = normalize_demand_number(after_raw)
-            if not after_num:
-                raise ValueError("Invalid pagination cursor.")
+        if sort not in SEARCH_SORTS or dir not in ("asc", "desc") or preset not in ("", "first_look", "stale"):
+            raise ValueError("Invalid demand sort or preset.")
+        cursor = _search_cursor(str(after or "").strip(), sort, dir)
+        filters = {k: {v} if isinstance(v, str) else set(v)
+                   for k, v in zip(SEARCH_FIELDS, (portfolio, sn_state, requested_by, ea_lead))}
 
         def _do(conn, cur, is_sq):
             sync_meta = self._sync_meta_in_cur(cur, is_sq)
             seen_users = self._seen_users_in_cur(cur, is_sq, extra_user=user_cn)
-
-            cur.execute("SELECT COUNT(*) FROM demands")
-            total_demands = int((cur.fetchone() or (0,))[0] or 0)
-
-            if after_num:
-                cur.execute(
-                    self._q(
-                        "SELECT number, title, stage, priority, ea_lead, next_step, next_step_date, "
-                        "tags_json, stage_history_json, created_by, created_at, updated_by, updated_at, version, "
-                        "ea_step, ea_step_done, ea_step_history_json "
-                        "FROM demands WHERE number > %s ORDER BY number ASC LIMIT %s",
-                        is_sq,
-                    ),
-                    (after_num, lim + 1),
-                )
-            else:
-                cur.execute(
-                    self._q(
-                        "SELECT number, title, stage, priority, ea_lead, next_step, next_step_date, "
-                        "tags_json, stage_history_json, created_by, created_at, updated_by, updated_at, version, "
-                        "ea_step, ea_step_done, ea_step_history_json "
-                        "FROM demands ORDER BY number ASC LIMIT %s",
-                        is_sq,
-                    ),
-                    (lim + 1,),
-                )
-            fetched_rows = cur.fetchall() or ()
-            has_more = len(fetched_rows) > lim
-            demand_rows = fetched_rows[:lim]
-            next_after = demand_rows[-1][0] if (has_more and demand_rows) else ""
-            page_nums = [r[0] for r in demand_rows]
+            now_dt = datetime.datetime.now(datetime.timezone.utc)
+            # Fixed projection keeps filtering independent of DB collation. HEX compares
+            # exact CN bytes even under MySQL's default accent-insensitive collation.
+            cur.execute(self._q("""
+                SELECT d.number, TRIM(COALESCE(NULLIF(s.short_description,''), NULLIF(d.title,''), d.number)),
+                       TRIM(COALESCE(NULLIF(s.portfolio,''), s.business_unit,'')),
+                       COALESCE(s.requested_by,''), COALESCE(d.ea_lead,''), COALESCE(s.state,''),
+                       d.stage, d.ea_step, TRIM(COALESCE(NULLIF(d.next_step_date,''), s.due_date,'')),
+                       COALESCE(NULLIF(d.updated_at,''), d.created_at,''),
+                       EXISTS (SELECT 1 FROM demand_messages m
+                               WHERE m.demand_number=d.number AND HEX(m.author)=HEX(%s)),
+                       EXISTS (SELECT 1 FROM demand_attachments a
+                               WHERE a.demand_number=d.number AND HEX(a.uploaded_by)=HEX(%s))
+                FROM demands d LEFT JOIN demand_sn_snapshots s ON s.demand_number=d.number
+                ORDER BY d.number
+            """, is_sq), (user_cn, user_cn))
+            reasons, summary = _search_page(
+                iter(cur.fetchone, None), now_dt, user_cn, filters, q, open, mine, preset, sort, dir,
+                cursor, lim, stage_view, sn_states, sn_ea_states)
+            page_nums = list(reasons)
+            demand_rows = []
             sn_map = {}
             tap_map = {}
             msg_counts = {}
@@ -1585,6 +1726,13 @@ class DemandsStore(object):
             if page_nums:
                 in_clause = ", ".join(["%s"] * len(page_nums))
                 num_params = tuple(page_nums)
+                cur.execute(self._q(
+                    "SELECT number, title, stage, priority, ea_lead, next_step, next_step_date, "
+                    "tags_json, stage_history_json, created_by, created_at, updated_by, updated_at, version, "
+                    "ea_step, ea_step_done, ea_step_history_json FROM demands WHERE number IN (%s)" % in_clause,
+                    is_sq), num_params)
+                by_number = {r[0]: r for r in cur.fetchall()}
+                demand_rows = [by_number[n] for n in page_nums if n in by_number]
 
                 cur.execute(
                     self._q(
@@ -1670,7 +1818,6 @@ class DemandsStore(object):
                             unread_counts[r[0]] = unread_counts.get(r[0], 0) + int(r[2] or 0)
                     # gate5 cut: the register no longer shows an @mention badge (the discussion still marks unread mentions)
 
-            now_dt = datetime.datetime.now(datetime.timezone.utc)
             items = []
             for r in demand_rows:
                 num = r[0]
@@ -1680,15 +1827,7 @@ class DemandsStore(object):
                 portfolio = (sn.get("portfolio") or sn.get("business_unit") or "").strip()
                 due = (r[6] or sn.get("due_date") or "").strip()
                 updated_at = r[12] or r[10] or ""
-                stale_days = 0
-                if updated_at:
-                    try:
-                        dt = datetime.datetime.strptime(updated_at[:19], "%Y-%m-%dT%H:%M:%S").replace(
-                            tzinfo=datetime.timezone.utc
-                        )
-                        stale_days = max(0, (now_dt - dt).days)
-                    except ValueError:
-                        stale_days = 0
+                stale_days = _age_days(updated_at, now_dt)
                 sn_base = sn.get("sn_url") or sync_meta["sn_url"]
                 ea_step_val = r[14] if r[14] in EA_STEPS else ""
                 items.append({
@@ -1714,6 +1853,7 @@ class DemandsStore(object):
                     "updated_at": updated_at,
                     "version": int(r[13] or 1),
                     "stale_days": stale_days,
+                    "mine_reasons": reasons[num],
                     "portfolio": portfolio,
                     "requested_by": sn.get("requested_by") or "",
                     "sn_state": sn.get("state") or "",
@@ -1748,10 +1888,7 @@ class DemandsStore(object):
                 "can_write": bool(can_write),
                 "seen_users": seen_users,
                 "sync": sync_meta,
-                "total": total_demands,
-                "limit": lim,
-                "next_after": next_after,
-                "has_more": has_more,
+                **summary,
                 "demands": items,
             }
 

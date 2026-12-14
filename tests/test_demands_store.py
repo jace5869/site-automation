@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """1.167.0: Unit & API tests for demands_store.py and /portal/demands routes/access."""
 import base64
+from contextlib import closing
 import io
 import json
 import os
@@ -281,6 +282,114 @@ class TestDemandsStoreSQLite(unittest.TestCase):
             os.unlink(self.tmp.name)
         except OSError:
             pass
+
+    def test_search_contract(self):
+        # Also exercised unchanged against MySQL by run_demands_search_mysql_test.sh.
+        me = "DOE.JANE.Q.1234567890"
+        nums = ["DMNDN%07d" % n for n in range(1342, 1350)]
+        states = ["Screening", "Qualified", "Screening", "Submitted", "Draft", "Approved",
+                  "Completed", "Canceled"]
+        snapshots = []
+        for i, n in enumerate(nums):
+            code, _ = self.store.create_demand(dict(
+                number=n, title="Local", ea_lead=me if i == 0 else "Other",
+                stage="TAP drafting" if i == 1 else "First look"), "Importer")
+            self.assertEqual(code, 201)
+            snapshots.append(dict(number=n, state=states[i], portfolio="Cloud" if i < 6 else "",
+                                  business_unit="Edge", requested_by="JANE doe" if i in (0, 1) else "Alex",
+                                  short_description="Phase %d" % [2, 10, 2, 1, 10, 2, 3, 5][i],
+                                  due_date="2027-01-0%d" % (8 - i)))
+        self.store.apply_sn_snapshots(snapshots)
+        for i in [0, 2]:
+            self.assertEqual(self.store.add_message(nums[i], "Test", me)[0], 201)
+        for i in [0, 3]:
+            self.assertEqual(self.store.add_attachment(nums[i], b"test", "note.txt", me)[0], 201)
+
+        def seed(conn, cur, sq):
+            cur.execute(self.store._q("UPDATE demands SET ea_lead='', updated_at=%s WHERE number=%s", sq),
+                        ("2000-01-01T00:00:00Z", nums[4]))
+            conn.commit()
+        self.store._run(seed)
+
+        def get(**opts):
+            return self.store.list_demands(user_cn=me, **opts)
+
+        def numbers(**opts):
+            return [r["number"] for r in get(**opts)["demands"]]
+
+        doc = get(limit=1)
+        self.assertEqual(doc["glance"], dict(matched=8, first_look=2, drafting=1))
+        self.assertEqual(doc["quick_counts"], dict(all=8, mine=4, first_look=2, stale=1))
+        self.assertEqual(doc["mine_count"], 4)
+        self.assertEqual(doc["me_names"], ["Jane Doe"])
+        self.assertEqual([r["mine_reasons"] for r in get(mine=True)["demands"]], [
+            ["ea_lead", "requested_by", "commented", "uploaded"], ["requested_by"], ["commented"], ["uploaded"]])
+        self.assertEqual(self.store.list_demands(user_cn="Importer", mine=True)["matched"], 0)
+        self.assertEqual(numbers(q="342"), nums[:1])
+        self.assertEqual(numbers(q="dmndn134"), nums)
+        self.assertEqual(numbers(q="pHaSe 10"), [nums[1], nums[4]])
+        self.assertEqual(numbers(q="eDGe"), nums[6:])
+        self.assertEqual(numbers(q="jane"), nums[:2])
+        self.assertEqual(get(q="1342")["exact_number"], nums[0])
+        self.assertEqual(get(q=nums[-1].lower(), open=True)["exact_number"], nums[-1])
+        self.assertEqual(numbers(preset="first_look"), [nums[0], nums[2]])
+        self.assertEqual(numbers(preset="first_look", stage_view="both"), nums[:1] + nums[2:])
+        self.assertEqual(numbers(preset="first_look", stage_view="servicenow_only",
+                                 sn_ea_states=["Qualified", "Approved"]), nums[1:2])
+        self.assertEqual(numbers(preset="stale"), nums[4:5])
+        self.assertEqual(numbers(open=True), nums[:6])
+        self.assertEqual(numbers(ea_lead=["none"]), nums[4:5])
+        self.assertEqual(numbers(ea_lead=["none", me]), [nums[0], nums[4]])
+        self.assertEqual(numbers(portfolio=["Cloud", "Edge"], requested_by=["Alex"],
+                                 sn_state=["Draft", "Canceled"]), [nums[4], nums[7]])
+        self.assertEqual(numbers(requested_by=["Alex", "JANE doe"]), nums)
+        doc = get(portfolio=["Cloud"], requested_by=["Alex"], open=True, preset="stale")
+        self.assertEqual(doc["quick_counts"], dict(all=4, mine=2, first_look=1, stale=1))
+        self.assertEqual(doc["matched"], 1)
+        doc = get(portfolio=["Cloud"], requested_by=["Alex"])
+        facets = {k: {v["value"]: v["count"] for v in vs} for k, vs in doc["facets"].items()}
+        self.assertEqual(facets["portfolio"], {"Cloud": 4, "Edge": 2})
+        self.assertEqual(facets["requested_by"], {"Alex": 4, "JANE doe": 2})
+        self.assertEqual(facets["ea_lead"], {"Other": 3, "none": 1})
+        self.assertEqual(facets["sn_state"], dict(Screening=1, Submitted=1, Draft=1, Approved=1))
+        doc = get(open=True, sn_state=["Canceled"])
+        self.assertEqual(doc["matched"], 0)
+        self.assertIn(dict(value="Canceled", count=0), doc["facets"]["sn_state"])
+        self.assertIn(dict(value="Canceled", count=1), doc["lanes"])
+        self.assertEqual(numbers(sort="due_date"), nums[::-1])
+        self.assertEqual(numbers(sort="stage")[0], nums[4])
+        self.assertEqual(numbers(sort="portfolio", dir="desc")[:2], nums[6:])
+        self.assertEqual(numbers(sort="ea_lead")[0], nums[4])
+        for direction, order in [("desc", [1, 4, 0, 2, 5, 3]), ("asc", [3, 0, 2, 5, 1, 4])]:
+            after, seen = "", []
+            for page in range(3):
+                doc = get(sort="title", dir=direction, portfolio=["Cloud"], limit=2, after=after)
+                seen.extend(r["number"] for r in doc["demands"])
+                self.assertEqual(doc["matched"], 6)
+                self.assertEqual(doc["has_more"], page < 2)
+                after = doc["next_after"]
+            self.assertEqual(seen, [nums[i] for i in order])
+            self.assertFalse(after)
+
+        with self.assertRaises(ValueError):
+            get(sort="title", after="invalid!")
+        with self.assertRaises(ValueError):
+            get(sort="stage", after=get(sort="title", limit=1)["next_after"])
+        self.assertEqual(numbers(sort="number", dir="desc", after=nums[2]), [nums[1], nums[0]])
+        self.assertEqual(get(q="DMNDN0009999")["exact_number"], "")
+        for field in ("q", "portfolio", "requested_by", "sn_state", "ea_lead"):
+            self.assertEqual(get(**{field: "%' OR 1=1 --"})["matched"], 0)
+
+    def test_search_beyond_default_page(self):
+        with closing(sqlite3.connect(self.tmp.name)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO demands (number, title, tags_json, stage_history_json) VALUES (?, ?, '[]', '{}')",
+                [("DMNDN%07d" % i, "Late match" if i == 205 else "Other") for i in range(1, 206)])
+        first = self.store.list_demands(stage_view="both")
+        self.assertEqual(len(first["demands"]), 200)
+        self.assertEqual(first["glance"]["first_look"], 205)
+        match = self.store.list_demands(q="late MATCH")
+        self.assertEqual([r["number"] for r in match["demands"]], ["DMNDN0000205"])
 
     def test_upload_revisions_and_stage_tracking(self):
         doc1 = make_docx(paragraphs=[("Heading1", "Overview"), "Initial intake text."])

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.175.0 — unreleased
+
+- Search the Demands register and board by number, title, portfolio or requester. Filter by field, see counts across all matching demands and copy a link to the current view. Mine includes leads, requesters, discussion authors and attachment uploaders.
+- To set up: run Site portal - deploy. No new database grants are needed.
+
 ## 1.174.1 — 2026-12-14
 
 - Portal pages always use Lifted in light and dark mode. Removed the Depth switch and cleared the saved browser choice.

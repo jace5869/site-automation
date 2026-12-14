@@ -8587,6 +8587,23 @@ def ask_assets(cfg, statics, token, key="", writable=False):
                ' data-key="%s"' % esc(key) if key else "", esc(cfg.path), statics.get("ask-act.js", "")))
 
 
+def demand_search_options(qs):
+    """Keep repeated field values, including the empty (Unspecified) option."""
+    opts = {field: qs.get(field, []) for field in demands_store.SEARCH_FIELDS}
+    for key, default in (("q", ""), ("preset", ""), ("sort", "number"), ("dir", "asc"), ("after", "")):
+        opts[key] = qs.get(key, [default])[0].strip()
+    for key in ("open", "mine"):
+        value = qs.get(key, ["0"])[0]
+        if value not in ("0", "1"):
+            raise ValueError("Invalid demand filter.")
+        opts[key] = value == "1"
+    try:
+        opts["limit"] = int(qs.get("limit", ["200"])[0])
+    except (TypeError, ValueError):
+        opts["limit"] = 200
+    return opts
+
+
 def demands_page(cfg, cn, statics, token, schema_error=""):
     """1.167.0: /portal/demands - EA/engineering demand triage and TAP tracker."""
     v = lambda n: statics.get(n, "")
@@ -9413,18 +9430,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return self._send(503, {"error": demands.schema_error})
                 if path == "/api/demands":
                     try:
-                        qs = urllib.parse.parse_qs(u.query)
-                        try:
-                            lim = int(qs.get("limit", ["200"])[0])
-                        except (TypeError, ValueError):
-                            lim = 200
-                        after = str(qs.get("after", [""])[0]).strip()
+                        qs = urllib.parse.parse_qs(u.query, keep_blank_values=True)
                         if "act_status" in qs:
                             nums = qs["act_status"][0].split(",")
                             if len(nums) > 100 or not all(re.fullmatch(r"DMNDN[0-9]{7}", n) for n in nums):
                                 return self._send(400, {"error": "Invalid demand numbers."})
                             return self._send(200, demands.act_states(nums, cn), "application/json", cache="no-store")
-                        doc = demands.list_demands(user_cn=cn, can_write=portal.can_write_demands(cn), limit=lim, after=after, act_enabled=cfg.act_enabled)
+                        doc = demands.list_demands(
+                            user_cn=cn, can_write=portal.can_write_demands(cn), act_enabled=cfg.act_enabled,
+                            stage_view=cfg.demands_stage_view, sn_states=cfg.demands_sn_states,
+                            sn_ea_states=cfg.demands_sn_ea_states, **demand_search_options(qs))
                         doc["page_title"] = getattr(cfg, "demands_title", "Demands")
                         doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
                         doc["stage_colors"] = getattr(cfg, "demands_stage_colors", "portal")

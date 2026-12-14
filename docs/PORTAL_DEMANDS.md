@@ -19,6 +19,21 @@ To rename the page later (for example to *Intake* or *Review Queue*), change `po
 
 Portal administrators (`portal_admins` / `portal_admin_groups`) always have access. By default, the read and write groups above grant View and Edit respectively. Prepare additional grants for groups and card names on [Admin > Page access](SITE_PORTAL.md#page-access). To apply them, set `portal_page_access_enforce: true` and run **Site portal - deploy**. The configured groups keep their access for portal viewers. Edit includes View. View allows people to update their own read marker (`POST /api/demands/<number>/read`). All other writes require Edit and are audited in `demand_activity` and the portal log.
 
+## Search and filters
+
+Press **/** in the register or board to search every demand you can view. Search ignores case and looks for all the words across the number, title, portfolio and ServiceNow **Requested by** name. Try `342` for a partial number or `1342` for **Open DMNDN0001342**. The direct link appears even when filters hide the exact match.
+
+Choose any combination of **Portfolio**, **Stage** (ServiceNow state), **Requested by** and **EA lead**. A demand must match one selected value in each field you use. Each menu counts matches with the other filters applied. Use **Only** to replace a selection, **×** to remove a chip or **Clear all** to start over. Completed and Canceled are hidden by default. Choose **Show** on a folded board lane or turn off **Hide completed/canceled** to include them.
+
+The quick views show how many results each would give with your current search and field selections.
+
+- **All** includes every match.
+- **Mine** includes demands where your card CN is the EA lead, you posted a message or uploaded an attachment, or the ServiceNow requester matches your display name (First Last, ignoring case). People with the same name can both match. This does not grant access. The importer alone does not count.
+- **Needs first look** uses your configured EA states (normally Screening and Qualified) with no EA step or First look. The ServiceNow-only view uses the first configured active state. The combined view uses Intake and First look.
+- **Stale over 14 days** means at least 15 full days since the last update.
+
+Select a column heading to sort, then **Load more** for the next page. Counts cover all matches. **Copy link** keeps the search, filters, quick view, sort and board or register selection. Returning from a demand restores them. Recipients need their own Demands access and **Mine** uses their identity.
+
 ## Report database grants
 
 When `portal_demands: true`, the portal creates and maintains its tables idempotently at startup (`CREATE TABLE IF NOT EXISTS`):

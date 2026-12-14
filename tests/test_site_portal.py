@@ -2904,6 +2904,58 @@ class DeployPlanApproverTile(unittest.TestCase):
         self.assertNotIn("Changed during approval", plain)
 
 
+class DemandSearchApi(unittest.TestCase):
+    def test_filters_permissions_and_untrusted_parameters(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            actions = os.path.join(tmp, "actions.json")
+            with open(actions, "w") as fh:
+                json.dump({"actions": {}}, fh)
+            cfg = sp.Config({"PORTAL_DEMANDS": "1", "PORTAL_ADMINS": '["AdminUser"]',
+                             "PORTAL_ACTIONS": actions, "PORTAL_DATA": tmp, "PORTAL_REPORTS": tmp})
+            portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
+            store = sp.demands_store.DemandsStore(lambda: sqlite3.connect(os.path.join(tmp, "search.sqlite")))
+            self.assertEqual(store.ensure_schema(), (True, ""))
+            store.create_demand(dict(number="DMNDN0001342", title="Pilot"), "AdminUser")
+            handler = sp.make_handler(cfg, portal, os.path.join(FILES, "static"), demands_db=store)
+
+            def get(query, user="AdminUser"):
+                req = object.__new__(handler)
+                req.path = "/api/demands?" + query
+                req.client_address = ("127.0.0.1", 0)
+                req.headers = {sp.VERIFY_HEADER: "SUCCESS", sp.DN_HEADER: "CN=" + user + ",O=SITEA"}
+                response = []
+                req._send = lambda code, body, *args, **kwargs: response.append((code, body))
+                req.do_GET()
+                return response[0]
+
+            query = "q=1342&portfolio=Cloud&portfolio=&mine=1&open=1&sort=title&dir=desc"
+            code, denied = get(query, "Outsider")
+            self.assertEqual(code, 403)
+            self.assertNotIn("exact_number", denied)
+            code, doc = get(query)
+            self.assertEqual(code, 200, doc)
+            self.assertEqual(doc["matched"], 1)
+            self.assertEqual(doc["exact_number"], "DMNDN0001342")
+            self.assertEqual(get("portfolio=Cloud")[1]["matched"], 0)
+            for key in ("q", "portfolio", "requested_by", "sn_state", "ea_lead", "mine", "open",
+                        "preset", "sort", "dir", "limit", "after"):
+                with self.subTest(key=key):
+                    code, doc = get(urllib.parse.urlencode({key: "%' OR 1=1; DROP TABLE demands; --"}))
+                    if key in ("mine", "open", "preset", "sort", "dir", "after"):
+                        self.assertEqual(code, 400)
+                    else:
+                        self.assertEqual(code, 200, doc)
+                        self.assertEqual(doc["matched"], int(key == "limit"))
+            self.assertEqual(get("q=Pilot")[1]["total"], 1)
+            grant_pages(cfg, ["demands"], ["ReaderUser"])
+            self.assertEqual(get(query, "Outsider")[0], 403)
+            code, doc = get("q=1342", "ReaderUser")
+            self.assertEqual(code, 200, doc)
+            self.assertFalse(doc["can_write"])
+            self.assertEqual(doc["matched"], 1)
+
+
 class DeployPlanPages(unittest.TestCase):
     """Exercise both GET handlers with the fake AAP's workflow, nodes and artifacts in memory."""
 

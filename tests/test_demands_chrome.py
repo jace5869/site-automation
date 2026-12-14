@@ -324,7 +324,7 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
             overflow = cdp.js("""(() => {
               const docOver = document.documentElement.scrollWidth - window.innerWidth;
               const inner = [];
-              for (const el of document.querySelectorAll('dialog[open].dm-wide, .dm-pub, .dm-pubhist, #ask-panel, #ask-panel *, .ask-trigger, #demands-app, #demands-app section, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs, .dm-lblfilter, .dm-artifact, .dm-fzbar, .dm-fzcard, .dm-fzside, .dm-fzdiff, .dm-fzsent pre')) {
+              for (const el of document.querySelectorAll('dialog[open].dm-wide, .dm-pub, .dm-pubhist, #ask-panel, #ask-panel *, .ask-trigger, #demands-app, #demands-app section, .dm-controls, .dm-controls .dm-tabs, .dm-chips, .dm-matches, .dm-options, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs, .dm-lblfilter, .dm-artifact, .dm-fzbar, .dm-fzcard, .dm-fzside, .dm-fzdiff, .dm-fzsent pre')) {
                 if (!el.clientWidth) continue;
                 const diff = el.scrollWidth - el.clientWidth;
                 if (diff > 2) inner.push(el.className + ':' + diff);
@@ -354,6 +354,10 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         views = [
             ("register", base, "!!document.querySelector('#demands-app .dm-table tbody tr')"),
             ("board", base + "?view=board", "document.querySelectorAll('#demands-app .dm-lane').length === 6"),
+            ("search-register", base + "?q=1236&portfolio=Cybersecurity&filter=Mine&sort=title&dir=desc",
+             "!!document.querySelector('.dm-table .dm-why')"),
+            ("search-board", base + "?view=board&q=1236&portfolio=Cybersecurity&filter=Mine&sort=title&dir=desc",
+             "!!document.querySelector('.dm-board .dm-why')"),
             ("act", base + "?view=detail&id=DMNDN0001234", "!!document.querySelector('.dm-act-table')"),
             ("detail", base + "?view=detail&id=DMNDN0001236", "!!document.querySelector('#demands-app .dm-snbar')"),
         ]
@@ -372,6 +376,19 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
                     if label == "act":
                         cdp.js("document.querySelector('.dm-records').scrollIntoView()")
                     check_layout(label, width, theme)
+            if label.startswith("search-"):
+                self.assertEqual(cdp.js("document.querySelector('.dm-matches a').textContent"), "Open DMNDN0001236")
+                self.assertEqual(cdp.js("Array.from(document.querySelectorAll('.dm-controls [data-act^=filter]'), "
+                                        "b => b.textContent)"),
+                                 ["All (1)", "Mine (1)", "Needs first look (0)", "Stale over 14 days (0)"])
+                cdp.js("document.querySelector('.dm-matches a').click()")
+                self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-cover')"))
+                cdp.js("history.back()")
+                self.assertTrue(cdp.wait_js(ready_js))
+                self.assertEqual(cdp.js("location.href"), url)
+                self.assertEqual(cdp.js("document.querySelector('#dm-q').value"), "1236")
+                cdp.js("document.querySelector('.dm-chips [data-act=clear-all]').click()")
+                self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-filters') && !document.querySelector('.dm-chips')"))
             if label == "register":
                 self.assertTrue(cdp.js("[...document.querySelectorAll('.dm-table th')].some(x => x.innerText === 'ACT')"))
                 self.assertIn("Ready", cdp.js("document.querySelector('.dm-table').innerText"))
