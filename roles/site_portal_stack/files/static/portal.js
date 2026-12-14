@@ -2744,13 +2744,11 @@ function pageAccessEditor() {
     field("context").textContent = page.label + " · " + level;
     field("picktitle").textContent = "Add " + kind;
     field("fieldlabel").textContent = kind === "group" ? "AD group" : "Person’s card name";
-    field("pickhint").textContent = kind === "group" ? "Choose a known Admin group or type its name."
-      : "Choose or type the name printed on the person’s card.";
-    const entry = field("entry");
     entry.dataset.kind = kind;
-    entry.setAttribute("list", kind === "group" ? "pa-groups" : "pa-people");
+    if (kind === "group") entry.setAttribute("list", "pa-groups");
+    else entry.removeAttribute("list");
     entry.value = "";
-    entry.setCustomValidity("");
+    entry.oninput();
     field("picker").showModal();
     entry.focus();
   }
@@ -2857,7 +2855,54 @@ function pageAccessEditor() {
   }
 
   const entry = field("entry");
-  entry.oninput = () => entry.setCustomValidity("");
+  const matches = field("matches"), hint = field("pickhint");
+  let searchTimer, searchId = 0;
+  function resetSearch() {
+    clearTimeout(searchTimer);
+    searchId++;
+    matches.replaceChildren();
+  }
+  field("picker").onclose = resetSearch;
+  entry.oninput = () => {
+    entry.setCustomValidity("");
+    resetSearch();
+    if (entry.dataset.kind === "group") {
+      hint.textContent = "Choose a known Admin group or type its name.";
+      return;
+    }
+    const q = entry.value.trim(), request = searchId;
+    hint.textContent = "Search AD by name, account or email (2+ characters), or enter the exact card CN.";
+    if (q.length < 2) return;
+    searchTimer = setTimeout(async () => {
+      hint.textContent = "Searching directory…";
+      try {
+        const response = await fetch(BASE + "api/admin/ad-search?q=" + encodeURIComponent(q), {cache: "no-store"});
+        const data = await response.json();
+        if (request !== searchId) return;
+        if (!response.ok) {
+          hint.textContent = data.error || "AD search failed. Enter the exact card CN.";
+          return;
+        }
+        const people = (data.results || []).filter(x => x.target_type === "person" && x.cn);
+        hint.textContent = people.length ? "Select a person, then Add." :
+          (data.status || "No people found.") + " You can enter the exact card CN.";
+        for (const person of people) {
+          const pick = el("button", "person", [person.name, person.sam, person.cn].filter(Boolean).join(" · "));
+          pick.type = "button";
+          pick.onclick = () => {
+            resetSearch();
+            entry.value = person.cn;
+            entry.setCustomValidity("");
+            hint.textContent = "Selected " + (person.name || person.cn);
+            field("add").focus();
+          };
+          matches.append(pick);
+        }
+      } catch {
+        if (request === searchId) hint.textContent = "AD search unavailable. Enter the exact card CN.";
+      }
+    }, 240);
+  };
   field("pickform").onsubmit = event => {
     event.preventDefault();
     const name = entry.value.trim();

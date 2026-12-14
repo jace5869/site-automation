@@ -124,9 +124,15 @@
       (icon ? ic(icon) : "") + esc(label) + "</button>";
   }
 
-  function notify(msg) {
+  function notify(msg, ready) {
     if (!noticeEl) return;
     noticeEl.textContent = msg;
+    if (ready) {
+      var mark = document.createElement("span");
+      mark.className = "chip s-ok";
+      mark.textContent = "✓ ACT";
+      noticeEl.prepend(mark, " ");
+    }
     clearTimeout(notify._t);
     notify._t = setTimeout(function () { noticeEl.textContent = ""; }, 2800);
   }
@@ -883,7 +889,7 @@
       (canDrag ? '<button type="button" class="dm-handle" data-act="move-ea/' + esc(r.number) + '" aria-label="Change EA sub-step for ' + esc(r.number) + '" title="Drag to an EA sub-step or choose one">' + ic("grip") + "</button>" : "") +
       "</div>" +
       '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.title) + "</a>" + reasons(r) +
-      chip +
+      chip + boardReview(r) +
       "<small>" + clipped(leadName(r.ea_lead)) + "</small>" +
       "<p>" + esc(r.next_step || "") + "</p>" +
       dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
@@ -929,7 +935,7 @@
               (state.canWrite ? '<button type="button" class="dm-handle" data-act="move/' + esc(r.number) + '" aria-label="Move ' + esc(r.number) + '" title="Drag or choose a stage">' + ic("grip") + "</button>" : "") +
               "</div>" +
               '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.title) + "</a>" + reasons(r) +
-              snBadge +
+              snBadge + boardReview(r) +
               "<small>" + clipped(leadName(r.ea_lead)) + "</small>" +
               "<p>" + esc(r.next_step || "") + "</p>" +
               dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
@@ -1405,9 +1411,19 @@
     return '<a class="dm-file" href="' + esc(href) + '">' + ic("doc") + "<span>" + esc(att.file_name) + "</span><small>" + esc(fmtBytes(att.size_bytes)) + "</small></a>";
   }
 
+  function runningChip(label) {
+    return '<span class="chip s-run dm-running"><svg class="ic-run" viewBox="0 0 16 16" aria-hidden="true">' +
+      '<circle cx="8" cy="8" r="5.2" stroke-dasharray="20 12"/></svg>' + esc(label) + "</span>";
+  }
+
+  function boardReview(r) {
+    return state.actEnabled && (r.act_status === "Requested" || r.act_status === "Running") ?
+      runningChip("ACT " + r.act_status) : "";
+  }
+
   function actChip(r) {
-    return r.act_request || r.act_status === "Running" ?
-      '<span class="dm-tag">' + esc(r.act_status) + "</span>" : esc(r.act_status || "—");
+    return r.act_status === "Requested" || r.act_status === "Running" ?
+      runningChip(r.act_status) : esc(r.act_status || "—");
   }
 
   // Keep only notification subscriptions here. The server owns the state of the button.
@@ -1418,7 +1434,7 @@
   function trackReview(num, row) {
     if (!state.actEnabled) return;
     var job = subscriptions[num];
-    if (job && row.act_ready_job === job) notify("ACT review ready for " + num);
+    if (job && row.act_ready_job === job) notify("Your draft is ready for " + num, true);
     if (row.act_mine) subscriptions[num] = row.act_job_id;
     else delete subscriptions[num];
     if (subscriptions[num] !== job) {
@@ -1750,25 +1766,28 @@
   function reviewHtml(doc) {
     var r = doc.act_review, sn = doc.sn_snapshot || {}, pending = doc.act_request;
     var busy = pending || (r && r.status === "running");
-    var action = busy ? '<span class="dm-dim" aria-disabled="true">' +
-      (pending ? "Requested - waiting for AAP" : "Running") + "</span>" :
+    var action = busy ? '<span class="chip s-run">Running</span>' :
       (state.canWrite ? btn(r ? "Run ACT review again" : "Run ACT review", "act-run", "", "dm-primary") : "");
     var html = '<div class="dm-sectionhead"><h3>ACT review - draft, not saved to ServiceNow</h3>' + action + "</div>";
     if (busy) {
       var at = pending ? pending.at : r.created_at;
-      var line = "ACT is reading - started " + esc(fmtHHMM(at));
-      if (pending) {
-        line = "Requested " + esc(fmtHHMM(at)) + " by " + esc(pending.by) + " - " +
-          (doc.act_aap_started ? jobLink(pending.job_id) + " started, waiting for ACT" :
-            "waiting for AAP to start " + jobLink(pending.job_id));
-      }
-      return html + '<p class="dm-dim" role="status"><progress></progress> ' + line +
-        ' <span data-elapsed="' + esc(at) + '">' + elapsed(at) + "</span>" +
-        (pending ? "" : " · " + jobLink(r.job_id)) + "</p>";
+      var step = pending ? (doc.act_aap_started ? 1 : 0) : 2;
+      var steps = ["Waiting for AAP", "AAP job running", "ACT writing the draft"].map(function (label, i) {
+        if (i === step) return '<li aria-current="step">' + runningChip(label) + "</li>";
+        return '<li class="dm-dim">' + (i < step ? "✓ " : "") + label + "</li>";
+      });
+      return html + '<div><ol aria-live="polite" class="dm-review-steps" aria-label="ACT review progress">' + steps.join("") + "</ol>" +
+        '<div class="dm-review-bar" aria-hidden="true"></div>' +
+        '<p class="dm-review-meta">' + jobLink(pending ? pending.job_id : r.job_id) +
+        (pending ? " · Requested " + esc(fmtHHMM(at)) + " by " + esc(pending.by) : " · Started " + esc(fmtHHMM(at))) +
+        ' · <span data-elapsed="' + esc(at) + '">' + elapsed(at) + "</span></p></div>";
     }
     if (doc.act_ended) html += '<p class="dm-dim">' + jobLink(doc.act_ended.job_id) + " ended (" +
       esc(doc.act_ended.status) + ") before ACT started - run again</p>";
-    if (!r) return html + '<p class="dm-dim">No review yet.</p><p>' + esc((doc.act_fields || []).join(" · ")) + "</p>";
+    if (!r) return html + '<p class="dm-dim dm-review-meta">No review yet.</p>' +
+      '<p class="dm-tags dm-review-meta">Fields ACT fills:' + (doc.act_fields || []).map(function (field) {
+        return '<span class="dm-tag">' + esc(field) + "</span>";
+      }).join("") + "</p>";
     html += '<p class="dm-dim">' + esc(fmtDateTime(r.created_at)) + " · " + jobLink(r.job_id) +
       " · " + esc(r.model || "ACT") + "</p><p>" + esc((r.sources.read || []).join(" · ")) + "</p>" +
       (r.sources.unread || []).map(function (line) { return '<p class="dm-dim">' + esc(line) + "</p>"; }).join("");

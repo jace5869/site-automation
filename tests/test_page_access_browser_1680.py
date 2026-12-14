@@ -20,10 +20,21 @@ try {
   report.theme = document.documentElement.dataset.theme;
   report.rows = document.querySelectorAll('#pa-rows article').length;
   report.seed = find('#pa-rows').innerText.includes('Reviewers · from settings');
-  const person = find('[data-page-id="zta"] [data-level="Edit"] [data-kind=person]');
-  person.click();
+  const personFromRows = () => find('[data-page-id="zta"] [data-level="Edit"] [data-kind=person]');
+  personFromRows().click();
   report.dialog = find('#pa-picker').open;
-  find('#pa-entry').value = 'PAGE.READER';
+  const entry = find('#pa-entry');
+  entry.value = 'Alex Rivera';
+  entry.dispatchEvent(new Event('input'));
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const picks = document.querySelectorAll('#pa-matches button');
+  report.search = picks.length === 1 && picks[0].textContent === 'Alex Rivera · arivera · RIVERA.ALEX.M.1234567890';
+  picks[0].click();
+  find('#pa-add').click();
+  report.picked = find('[data-page-id="zta"] .tokens .person').textContent === 'RIVERA.ALEX.M.1234567890 ×';
+  personFromRows().click();
+  entry.value = 'PAGE.READER';
+  entry.dispatchEvent(new Event('input'));
   find('#pa-add').click();
   report.inherited = find('[data-page-id="zta"]').innerText.includes('Includes grants from Edit');
   find('#pa-save').click();
@@ -58,15 +69,19 @@ class PageAccessBrowser(unittest.TestCase):
         status, page, _ = harness.http("/admin?tab=page-access")
         self.assertEqual(status, 200)
         grants = json.loads(harness.http("/api/admin/page-access?q=" + support.ADMIN)[1])
-        # Serve styles/scripts from disk. Only the checker fetch is needed by the editor.
+        # Serve assets and both directory replies offline.
         page = page.replace('/portal/static/banner.css', 'data:text/css,')
         page = page.replace('/portal/static/', support.STATIC.as_uri() + '/')
-        replies = 'window.fetch = async url => new Response(JSON.stringify(String(url).includes("api/admin/page-access") ? %s : {}));' % json.dumps(grants)
+        directory = dict(results=[dict(target_type="group", cn="Reviewers"),
+                                  dict(target_type="person", name="Alex Rivera", sam="arivera", cn="RIVERA.ALEX.M.1234567890")])
+        replies = """window.fetch = async url => new Response(JSON.stringify(
+          String(url).endsWith("api/admin/ad-search?q=Alex%%20Rivera") ? %s :
+          String(url).includes("api/admin/page-access") ? %s : {}));""" % (json.dumps(directory), json.dumps(grants))
         page = page.replace('<head>', '<head><script>' + replies + '</script>')
         for width in (1280, 800):
             for theme in ("light", "dark"):
                 with self.subTest(width=width, theme=theme):
-                    driver = 'addEventListener("load", () => setTimeout(() => {' + CHECK.replace("THEME", json.dumps(theme)) + '}, 600));'
+                    driver = 'addEventListener("load", () => setTimeout(async () => {' + CHECK.replace("THEME", json.dumps(theme)) + '}, 600));'
                     source = harness.root / ("editor-%s-%s.html" % (width, theme))
                     source.write_text(page.replace("</body>", "<script>" + driver + "</script></body>"))
                     run = subprocess.run([BROWSER, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
@@ -80,11 +95,12 @@ class PageAccessBrowser(unittest.TestCase):
                     result = json.loads(html.unescape(match[1]))
                     self.assertNotIn("error", result)
                     self.assertEqual((result["width"], result["theme"], result["rows"]), (width, theme, 9))  # Network map retired in 1.174.0
-                    for key in ("seed", "dialog", "inherited", "confirm", "checked"):
+                    for key in ("seed", "dialog", "search", "picked", "inherited", "confirm", "checked"):
                         self.assertTrue(result[key], key)
                     self.assertEqual(result["overflow"], [])
         code, _, _ = harness.http("/admin", form=result["form"], csrf=False)
         self.assertEqual(code, 303)
+        self.assertTrue(harness.cfg.page_allowed("RIVERA.ALEX.M.1234567890", "zta", "Edit"))
         self.assertTrue(harness.cfg.page_allowed("PAGE.READER", "zta", "Edit"))
         self.assertIn("via Edit", harness.http("/api/admin/page-access?q=PAGE.READER")[1])
         self.assertIn("Changed by", harness.http("/admin?tab=page-access")[1])

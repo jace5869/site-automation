@@ -1368,10 +1368,6 @@
   padding: 0 16px;
 }
 
-.dm-records .dm-tabs button {
-  padding: 12px 0 9px;
-}
-
 .dm-tabcontent {
   padding: 6px 16px 14px;
   overflow-wrap: anywhere;
@@ -1774,9 +1770,6 @@
   .dm-records .dm-tabs {
     padding-inline: 12px;
   }
-  .dm-records .dm-tabs {
-    gap: 14px;
-  }
 }
 
 /* Responsive: narrow / mobile */
@@ -1875,7 +1868,32 @@
 
 .dm-records .dm-tabs,
 .dm-records .dm-sectionhead { flex-wrap: wrap; }
-.dm-records progress { width: 5em; vertical-align: middle; }
+.dm-review-steps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 0;
+  margin: 12px 0;
+  list-style: none;
+}
+.dm-tabcontent .dm-review-meta { margin: 12px 0; align-items: center; }
+.dm-review-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: repeating-linear-gradient(45deg, var(--info) 0 8px, var(--accent-soft) 8px 16px);
+  background-size: 22.63px 22.63px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.motion-off) .dm-review-bar { animation: stripe 1s linear infinite; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html .dm-running .ic-run { animation: none; }
+}
+.dm-running { max-width: 100%; white-space: normal; }
+.dm-review-meta .dm-tag { border-radius: 999px; }
+.dm-table .dm-running { gap: 2px; padding: 1px 3px; font-size: 12px; }
+.dm-table .dm-running svg { width: 12px; height: 12px; }
 .dm-act-table th:first-child { width: 14%; }
 .dm-act-table th:nth-child(4) { width: 27%; }
 .dm-act-table button { max-width: 100%; white-space: nowrap; }

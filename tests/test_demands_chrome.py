@@ -221,6 +221,7 @@ class TestDemandsChrome(unittest.TestCase):
             "PORTAL_OPERATIONS": "0",
         }
         cfg = sp.Config(env)
+        cfg.depth = "lifted"
         cfg.ask_act.act = os.path.join(tmp, "fake_act.py")
         with open(cfg.ask_act.act, "w", encoding="utf-8") as fh:
             fh.write("""import json, re, sys, time
@@ -324,7 +325,7 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
             overflow = cdp.js("""(() => {
               const docOver = document.documentElement.scrollWidth - window.innerWidth;
               const inner = [];
-              for (const el of document.querySelectorAll('dialog[open].dm-wide, .dm-pub, .dm-pubhist, #ask-panel, #ask-panel *, .ask-trigger, #demands-app, #demands-app section, .dm-pages, .dm-pages div, .dm-controls, .dm-controls .dm-tabs, .dm-chips, .dm-matches, .dm-options, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs, .dm-lblfilter, .dm-artifact, .dm-fzbar, .dm-fzcard, .dm-fzside, .dm-fzdiff, .dm-fzsent pre')) {
+              for (const el of document.querySelectorAll('dialog[open].dm-wide, .dm-pub, .dm-pubhist, #ask-panel, #ask-panel *, .ask-trigger, #demands-app, #demands-app section, .dm-pages, .dm-pages div, .dm-controls, .dm-controls .dm-tabs, .dm-switch, .dm-review-steps, .dm-card, .dm-chips, .dm-matches, .dm-options, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs, .dm-lblfilter, .dm-artifact, .dm-fzbar, .dm-fzcard, .dm-fzside, .dm-fzdiff, .dm-fzsent pre')) {
                 if (!el.clientWidth) continue;
                 const diff = el.scrollWidth - el.clientWidth;
                 if (diff > 2) inner.push(el.className + ':' + diff);
@@ -734,32 +735,53 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         store.job_states = lambda ids: {45: "waiting"}
         store.act_launch(num, actor, 45)
         cdp.go(base)
-        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('.dm-table .dm-tag')).some(t => t.textContent === 'Requested')"))
+        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('.dm-table .dm-running')).some(t => t.textContent === 'Requested')"))
         cdp.go(base + "?view=detail&id=" + num)
         self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-records .dm-tabs')"))
         cdp.js("""document.querySelector('[data-act="tab/ACT review"]').click()""")
-        requested = "document.body.innerText.includes('by Alex Rivera - waiting for AAP to start Job #45')"
+        requested = "document.querySelector('.dm-review-steps [aria-current=step]')?.textContent === 'Waiting for AAP' && document.body.innerText.includes('by Alex Rivera')"
         self.assertTrue(cdp.wait_js(requested))
         tick = cdp.js("document.querySelector('[data-elapsed]').textContent")
         self.assertTrue(cdp.wait_js("document.querySelector('[data-elapsed]').textContent !== " + json.dumps(tick)))
         cdp.js("window.beforeReload = true")
         cdp.call("Page.reload")
         self.assertTrue(cdp.wait_js("!window.beforeReload && document.body && " + requested))
+        self.assertEqual(cdp.js("document.documentElement.dataset.depth"), "2")
+        self.assertTrue(cdp.js("parseFloat(getComputedStyle(document.querySelector('.dm-records .dm-tabs button')).paddingLeft) >= 10"))
+        self.assertTrue(cdp.js("""getComputedStyle(document.querySelector('.dm-review-steps [aria-current=step] .ic-run')).animationName === 'spin' &&
+          getComputedStyle(document.querySelector('.dm-review-bar')).animationName === 'stripe'"""))
+        cdp.call("Emulation.setEmulatedMedia", features=[dict(name="prefers-reduced-motion", value="reduce")])
+        self.assertTrue(cdp.js("""[...document.querySelectorAll('.dm-running .ic-run, .dm-review-bar')]
+          .every(e => getComputedStyle(e).animationName === 'none') && document.querySelector('.dm-records .chip.s-run').innerText === 'Running' &&
+          document.querySelector('.dm-review-steps [aria-current=step]').innerText === 'Waiting for AAP'"""))
+        cdp.call("Emulation.setEmulatedMedia", features=[])
+        store.job_states = lambda ids: {45: "running"}
+        self.assertTrue(cdp.wait_js("document.querySelector('.dm-review-steps [aria-current=step]')?.textContent === 'AAP job running'"))
         for label in ("act-requested", "act-running"):
             if label == "act-running":
                 rid = store.start_review(num, 45, "hash", {}, actor)
-                self.assertTrue(cdp.wait_js("document.body.innerText.includes('ACT is reading - started')"))
+                self.assertTrue(cdp.wait_js("document.querySelector('.dm-review-steps [aria-current=step]')?.textContent === 'ACT writing the draft'"))
             self.assertFalse(cdp.js("""!!document.querySelector('[data-act="act-run"]')"""))
-            self.assertTrue(cdp.js("""!!document.querySelector('.dm-records progress') &&
+            self.assertTrue(cdp.js("""document.querySelectorAll('.dm-review-steps li')[0].innerText.startsWith('✓') &&
+                                      !!document.querySelector('.dm-records .dm-review-bar') &&
+                                      !!document.querySelector('.dm-review-steps [aria-current=step] .ic-run') &&
                                       !!document.querySelector('.dm-records a[href="/portal/jobs/45"]')"""))
             cdp.js("document.querySelector('.dm-records').scrollIntoView()")
             for width in (1280, 800):
                 for theme in ("light", "dark"):
                     check_layout(label, width, theme)
         cdp.go(base)
-        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('.dm-table .dm-tag')).some(t => t.textContent === 'Running')"))
+        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('.dm-table .dm-running')).some(t => t.textContent === 'Running')"))
+        self.assertTrue(cdp.js("!!document.querySelector('.dm-table .dm-running .ic-run')"))
+        for view in ("register", "board"):
+            if view == "board":
+                cdp.go(base + "?view=board&q=" + num)
+                self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-card .dm-running .ic-run')"))
+            for width in (1280, 800):
+                for theme in ("light", "dark"):
+                    check_layout("running-" + view, width, theme)
         store.finish_review(num, rid, "ACT", dict(summary="SITEA"))
-        self.assertTrue(cdp.wait_js("document.getElementById('dm-notice').textContent === 'ACT review ready for DMNDN0000001'"))
+        self.assertTrue(cdp.wait_js("document.getElementById('dm-notice').textContent === '✓ ACT Your draft is ready for DMNDN0000001'"))
 
         def ask(url, slow=False):
             cdp.go(url)
