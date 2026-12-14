@@ -193,6 +193,21 @@ def publish_request(doc, preview, body):
                 state_from=preview["state_from"], state_to=target, items=items, resend=body.get("resend") is True)
 
 
+# Created by the EE only. The portal login has SELECT on this table.
+TEXT_DDL = """CREATE TABLE IF NOT EXISTS demand_attachment_text (
+    attachment_id INT PRIMARY KEY, sha256 VARCHAR(64) NOT NULL,
+    demand_number VARCHAR(32) NOT NULL, file_name VARCHAR(255) NOT NULL,
+    status VARCHAR(16) NOT NULL, chars INT NOT NULL, text MEDIUMTEXT NOT NULL,
+    note TEXT NOT NULL, read_at VARCHAR(32) NOT NULL,
+    UNIQUE (demand_number, attachment_id)
+) """
+PDF_MISSING = "PDF reader missing in the EE"
+TEXT_JOIN = """ FROM demand_attachments a LEFT JOIN demand_attachment_text t
+    ON t.attachment_id=a.id AND t.demand_number=a.demand_number AND t.sha256=a.sha256
+    AND t.file_name=a.file_name AND (a.sha256<>'' OR a.sn_note='' OR t.note=a.sn_note) """
+TEXT_PENDING = "(t.attachment_id IS NULL OR (t.note=%s AND %s=1))"
+
+
 def demand_tables(sqlite):
     key = "INTEGER PRIMARY KEY AUTOINCREMENT" if sqlite else "BIGINT AUTO_INCREMENT PRIMARY KEY"
     opts = "" if sqlite else MYSQL_TABLE_OPTS
@@ -3130,7 +3145,67 @@ class DemandsStore(object):
         asks = int(sources.get("parts") or 0) + 1
         return (now - started).total_seconds() > 2 * asks * int(sources.get("model_timeout", 180)) + 600
 
-    def act_input(self, num, full=False, session=None):
+    def cache_attachment_text(self, extract, limit=None, number=None):
+        """EE only. Fetch one blob at a time and commit each completed version."""
+        def populate(conn, cur, sq):
+            cur.execute(TEXT_DDL + ("" if sq else MYSQL_TABLE_OPTS))
+            sql = "SELECT a.id" + TEXT_JOIN + "WHERE " + TEXT_PENDING
+            args = [PDF_MISSING, int(bool(shutil.which("pdftotext")))]
+            if number:
+                sql += " AND a.demand_number=%s"
+                args.append(number)
+            sql += " ORDER BY a.id"
+            if limit is not None:
+                sql += " LIMIT %s"
+                args.append(max(0, int(limit)))
+            cur.execute(self._q(sql, sq), tuple(args))
+            ids = cur.fetchall()
+            for aid, in ids:
+                cur.execute(self._q("SELECT demand_number, file_name, sha256, sn_note, size_bytes, file_bytes "
+                                    "FROM demand_attachments WHERE id=%s", sq), (aid,))
+                row = cur.fetchone()
+                if not row:
+                    continue
+                num, name, digest, note, size, raw = row
+                status, content, reason = extract(name, raw, note, size)
+                cur.execute(self._q("DELETE FROM demand_attachment_text WHERE attachment_id=%s", sq), (aid,))
+                cur.execute(self._q("INSERT INTO demand_attachment_text "
+                                    "(attachment_id,sha256,demand_number,file_name,status,chars,text,note,read_at) "
+                                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)", sq),
+                            (aid, digest, num, name, status, len(content), content, reason, utc_now()))
+                conn.commit()
+            return len(ids)
+        return self._run(populate)
+
+    def attachment_text(self, number, attachments):
+        """Attach cache metadata only to Ask evidence. Fetch text lazily, scoped to this version."""
+        def load(aid, digest):
+            def read(conn, cur, sq):
+                cur.execute(self._q("SELECT text FROM demand_attachment_text WHERE demand_number=%s "
+                                    "AND attachment_id=%s AND sha256=%s", sq), (number, aid, digest))
+                row = cur.fetchone()
+                return row[0] if row else ""
+            return self._run(read)
+
+        def metadata(conn, cur, sq):
+            cur.execute(self._q("SELECT a.id,a.sha256,t.status,t.chars,t.note" + TEXT_JOIN +
+                                "WHERE a.demand_number=%s", sq), (number,))
+            return {(aid, digest): (status, chars, note) for aid, digest, status, chars, note in cur.fetchall()}
+        try:
+            versions = self._run(metadata)
+        except Exception as exc:
+            # During rollout the first job may not have created the table yet.
+            if exc.args[:1] != (1146,) and "no such table: demand_attachment_text" not in str(exc):
+                raise
+            return
+        for item in attachments:
+            key = item["id"], item["sha256"]
+            status, chars, note = versions.get(key, (None, 0, ""))
+            item.update(text_status=status, text_chars=chars, text_note=note)
+            if status == "read":
+                item["text"] = lambda key=key: load(*key)
+
+    def act_input(self, num, full=False, session=None, cached=False):
         """Hash immutable file digests and current text in one snapshot. Poll times are not input."""
         def read(conn, cur, sq):
             if sq and not conn.in_transaction:
@@ -3147,8 +3222,14 @@ class DemandsStore(object):
                        " FROM demand_tap_revisions WHERE demand_number=%s ORDER BY rev DESC LIMIT 1")
             sn = rows("SELECT short_description, description, extra_fields_json, read_at, last_diff_at "
                       "FROM demand_sn_snapshots WHERE demand_number=%s")
-            files = rows("SELECT file_name, sha256, uploaded_at, sn_note, sn_removed_at, sn_updated_on" +
-                         (", file_bytes" if full else "") + " FROM demand_attachments WHERE demand_number=%s ORDER BY id")
+            if cached:
+                files = rows("SELECT a.file_name,a.sha256,a.uploaded_at,a.sn_note,a.sn_removed_at,a.sn_updated_on,"
+                             "t.text,t.status,t.note" + TEXT_JOIN + "WHERE a.demand_number=%s ORDER BY a.id")
+                if any(not f[7] for f in files):
+                    raise ValueError("Attachment changed during review. Retry after sync.")
+            else:
+                files = rows("SELECT file_name, sha256, uploaded_at, sn_note, sn_removed_at, sn_updated_on" +
+                             (", file_bytes" if full else "") + " FROM demand_attachments WHERE demand_number=%s ORDER BY id")
             msgs = rows("SELECT id, author, body, created_at, edited_at FROM demand_messages WHERE demand_number=%s ORDER BY id")
             last = rows("SELECT input_hash, status, created_at, sources_json FROM demand_act_reviews "
                         "WHERE demand_number=%s ORDER BY id DESC LIMIT 1")
@@ -3164,30 +3245,36 @@ class DemandsStore(object):
             digest = act_digest(key)                      # re-gate: the material only - the portal has no pdftotext
             # a review that could not read a PDF is asked again once the job's EE has the reader (not part of the hash)
             pdf_retry = bool(last and any(f[0].lower().endswith(".pdf") for f in files) and shutil.which("pdftotext")
-                             and any(str(u).endswith(" - PDF reader missing in the EE") for u in (sources.get("unread") or ())))
+                             and any(str(u).endswith((" - " + PDF_MISSING, " - not read: " + PDF_MISSING)) for u in (sources.get("unread") or ())))
             return dict(number=num, tap=tap[0] if tap else None, title=title, description=desc or "",
                         extra=extra, read_at=read_at, files=files, messages=msgs, input_hash=digest,
                         changed_at=max(t.replace(" ", "T").rstrip("Z") for t in stamps),
                         changed=expired or pdf_retry or not last or last[0][0] != digest)
         return read(*session) if session else self._run(read)
 
-    def act_queue(self, limit, only=""):
+    def act_queue(self, limit, only="", require_text=False):
         if only:
             if not re.fullmatch(r"DMNDN[0-9]{7}", only):
                 raise ValueError("Invalid demand number")
             return [only], 0
 
         def collect(conn, cur, sq):
+            waiting = set()
+            if require_text:
+                cur.execute(self._q("SELECT DISTINCT a.demand_number" + TEXT_JOIN + "WHERE " + TEXT_PENDING, sq),
+                            (PDF_MISSING, int(bool(shutil.which("pdftotext")))))
+                waiting = {row[0] for row in cur.fetchall()}
             cur.execute("SELECT number FROM demands")
             pending = []
             for num, in cur.fetchall():
                 row = self.act_input(num, session=(conn, cur, sq))
                 if row["changed"]:
                     pending.append((row["changed_at"], num))
-            return sorted(pending)
-        pending = self._run(collect)
+            return sorted(pending), waiting
+        pending, waiting = self._run(collect)
         limit = max(0, int(limit))
-        return [n for _, n in pending[:limit]], max(0, len(pending) - limit)
+        ready = [n for _, n in pending if n not in waiting][:limit]
+        return ready, len(pending) - len(ready)
 
     def review_events(self, after):
         """Forward AAP lifecycle events to the portal journal without any document text."""

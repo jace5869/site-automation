@@ -192,9 +192,35 @@ def attachment(name, raw, notes=None, tap=False):
     if ext == ".pdf":
         tool = shutil.which("pdftotext")
         if not tool:
-            raise ValueError("PDF reader missing in the EE")
+            raise ValueError(ds.PDF_MISSING)
         return pdf_text(tool, raw, notes)
     raise ValueError("picture")
+
+
+def extract_text(name, raw, note="", size=0):
+    """Persist failures too. Only missing PDF support warrants a retry on unchanged bytes."""
+    if size > ds.MAX_ATTACHMENT_BYTES or len(raw) > ds.MAX_ATTACHMENT_BYTES or note.startswith("Exceeds "):
+        return "too_big", "", note or "attachment size limit"
+    if not raw:
+        return ("unsupported" if "not allowed" in note else "no_text"), "", note or "no file"
+    ext = Path(name).suffix.lower()
+    if ext in (".png", ".jpg", ".jpeg", ".svg"):
+        return "no_text", "", "picture"
+    if ext not in (".docx", ".pdf", ".xlsx", ".pptx", ".txt", ".csv", ".eml", ".md"):
+        return "unsupported", "", "unsupported file type"
+    notes = []
+    try:
+        text = attachment(name, raw, notes)
+    except Exception as exc:
+        reason = str(exc) if type(exc) is ValueError else "invalid file or reader failure"
+        if reason == ds.PDF_MISSING:
+            return "unsupported", "", reason
+        return ("too_big" if "limit" in reason else "failed"), "", reason
+    if not text.strip():
+        return "no_text", "", "no text"
+    if len(text.encode("utf-8")) >= 2**24:  # MEDIUMTEXT byte ceiling
+        return "too_big", "", "expanded text exceeds cache limit"
+    return "read", text, " / ".join(notes)
 
 
 def material(data):
@@ -223,11 +249,20 @@ def material(data):
         lines.extend(["ServiceNow 1 Short description", data["title"] or "", "ServiceNow 2 Description", data["description"]])
         for i, field in enumerate(data["extra"], 3):
             lines.append("ServiceNow %d %s\n%s" % (i, field["label"], field["value"]))
-    for i, (name, _, _, note, removed, _, raw) in enumerate(data["files"], 1):
+    for i, (name, _, _, note, removed, _, raw, *cached) in enumerate(data["files"], 1):
         label = "Attachment %d %s" % (i, name)
         if removed:
             label += " (removed in ServiceNow)"
-        if not raw:
+        if cached:
+            status, reason = cached
+            if status == "read":
+                lines.append(label + "\n" + raw)
+                read.append(label)
+                if reason:
+                    unread.append(label + " - " + reason)
+            else:
+                unread.append(label + (" - not read (picture)" if reason == "picture" else " - not read: " + reason))
+        elif not raw:
             unread.append(label + " - not read: " + (note or "no file"))
         else:
             add(label, lambda notes: attachment(name, raw, notes))
@@ -339,11 +374,14 @@ def prompt(fields):
 
 def step(store, a):
     op = a["op"]
+    if op == "text":
+        count = store.cache_attachment_text(extract_text, limit=a["limit"])
+        return dict(changed=bool(count), processed=count)
     if op == "queue":
         ok, why = store.ensure_schema()
         if not ok:
             return dict(failed=True, msg=why)
-        numbers, waiting = store.act_queue(a["limit"], a["only"])
+        numbers, waiting = store.act_queue(a["limit"], a["only"], require_text=True)
         return dict(numbers=numbers, waiting=waiting)
     if op == "combine":
         evidence, unread = combine(a["answers"])
@@ -354,7 +392,9 @@ def step(store, a):
         return dict(changed=True)
     fields = field_names(a["fields"])
     if op == "prepare":
-        data = store.act_input(num, full=True)
+        if not a.get("scheduled"):
+            store.cache_attachment_text(extract_text, number=num)
+        data = store.act_input(num, full=True, cached=True)
         text, sources = material(data)
         sources["model_timeout"] = int(a.get("timeout", 180))
         parts = questions(text, int(a["limit"]))

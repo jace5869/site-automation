@@ -48,6 +48,14 @@ When `portal_demands: true`, the portal creates and maintains its tables idempot
 - For [Ask ACT](PORTAL_ASK_ACT.md), grant SELECT, CREATE and INSERT on `ask_act_log` and SELECT, CREATE, INSERT and UPDATE on `ask_act_history` to the portal database login.
 - `demand_activity` (immutable audit log): `SELECT, INSERT, CREATE, ALTER` only (never updated or deleted)
 
+## Attachment text for Ask ACT
+
+On MySQL 8.4 grant SELECT, INSERT, UPDATE, CREATE and DELETE on `site_reports.demand_attachment_text` to the demand sync/review job login. Grant only SELECT on this table to the portal login. The job creates the table if missing, including on SQLite where access follows database file permissions. Protect the cache and backups like the original files. The cache holds extracted text before Ask ACT scrubs it.
+
+Run **Site portal - deploy**. Text starts appearing after the next **ServiceNow - demand sync**. Each scheduled sync reads up to `demands_text_per_run` new or changed files (default 50), including portal uploads, even with `demands_act_review: false`. Extraction needs no model call. Scheduled reviews wait for outstanding files. A manually requested review fills any gaps for that demand. The job reuses cached results by attachment ID and content hash and retries missing PDF support once `pdftotext` is available. The existing upload and archive limits apply. Expanded text must also fit MySQL MEDIUMTEXT (less than 16 MiB in UTF-8).
+
+See [Ask ACT](PORTAL_ASK_ACT.md#demand-evidence) for the evidence order, per-file status and citations.
+
 ## TAP `.docx` uploads
 
 Drag and drop a `.docx` onto the Register or Board, or click **Upload TAP** / **Upload new revision**. The demand number is parsed from the start of the filename (`DMNDN0001234_...docx`, case-insensitive); if absent, the modal asks for the number.
@@ -96,6 +104,7 @@ Check each quote against the source before accepting a suggestion. **Accept** an
 4. To review changed demands after each scheduled sync, enable `demands_act_review` on the sync template. The defaults are shown below. Put shared field names in `group_vars/all.yml` to use them on both the deploy and sync jobs. A list, JSON list string or comma-separated text works.
 
 ```yaml
+demands_text_per_run: 50
 demands_act_review: false
 demands_act_per_run: 5
 demands_act_max_chars: 600000

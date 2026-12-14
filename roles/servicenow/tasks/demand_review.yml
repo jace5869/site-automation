@@ -9,6 +9,7 @@
     - name: Demand review | read attachments, TAP, snapshot and discussion
       site_demand_review:
         op: prepare
+        scheduled: "{{ demands_act_only | default('') == '' }}"
         timeout: "{{ _ea_model_timeout }}"
         number: "{{ _dm_number }}"
         job: "{{ awx_job_id | default(tower_job_id | default(0)) }}"

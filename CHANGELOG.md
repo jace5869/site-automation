@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.176.0 — unreleased
+
+- Ask ACT on a demand includes the full ServiceNow snapshot and text from synced and portal attachments. What is sent shows the status of each file. File citations open the matching artifact.
+- To set up: grant SELECT, INSERT, UPDATE, CREATE and DELETE on `site_reports.demand_attachment_text` to the job login and SELECT to the portal login. Run **Site portal - deploy**. Text appears after the next **ServiceNow - demand sync** (up to 50 files per run by default). The AAP job template is unchanged.
+
 ## 1.175.0 — 2026-12-14
 
 - Search the Demands register and board by number, title, portfolio or requester. Filter by field, see counts across all matches and copy a link to the current page. Browse numbered pages of 25, 50 or 100 demands. Each board lane shows up to 25 cards and links to the full stage in the register. Mine includes leads, requesters, discussion authors and attachment uploaders.

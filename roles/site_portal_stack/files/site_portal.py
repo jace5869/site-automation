@@ -9934,6 +9934,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         detail = demands.get_demand(key, user_cn=cn, can_write=portal.can_write_demands(cn))
                         if not detail:
                             return self._send(404, {"error": "Demand unavailable."})
+                        if not tone and detail.get("attachments"):
+                            demands.attachment_text(key, detail["attachments"])
                         context = None if tone else ask_act.demand_context(detail)
                     if action == "preview":
                         return self._send(200, ask_act.preview(options, question, context))

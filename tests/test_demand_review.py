@@ -92,6 +92,31 @@ class Review(unittest.TestCase):
         self.assertEqual(len(text.split("\n", 1)[1]), 512)
         self.assertIn("truncated at 512 chars", src["unread"][0])
 
+    def test_text_cache_reader_retry_and_manual_reuse(self):
+        self.store.add_attachment(NUM, b"pdf", "plan.pdf", WRITER)
+        self.store.add_attachment(NUM, b"Notes", "notes.txt", WRITER)
+        task = dict(op="text", limit=1)
+        with patch.object(act.shutil, "which", return_value=None):
+            self.assertEqual(act.step(self.store, task)["processed"], 1)
+            self.assertEqual(act.step(self.store, task)["processed"], 1)
+            self.assertFalse(act.step(self.store, task)["changed"])
+            self.ready()
+            self.assertFalse(self.store.act_input(NUM)["changed"])
+        with patch.object(act.shutil, "which", return_value="pdftotext"), patch.object(
+                act, "pdf_text", return_value="PDF body") as reader:
+            self.assertTrue(self.store.act_input(NUM)["changed"])
+            self.assertEqual(act.step(self.store, task)["processed"], 1)
+            self.assertFalse(act.step(self.store, task)["changed"])
+            prep = act.step(self.store, dict(self.params, op="prepare"))
+            self.assertIn("PDF body", prep["evidence"])
+            self.assertIn("Notes", prep["evidence"])
+            reader.assert_called_once()
+        self.assertEqual(act.extract_text("a.png", b"bytes")[0], "no_text")
+        self.assertEqual(act.extract_text("a.zip", b"bytes")[0], "unsupported")
+        self.assertEqual(act.extract_text("a.txt", b"", "Exceeds total limit")[0], "too_big")
+        self.assertEqual(act.extract_text("a.docx", b"broken")[0], "failed")
+        self.assertEqual(act.extract_text("a.txt", b"  ")[0], "no_text")
+
     def test_pdf_pipe(self):
         tool = self.root / "pdftotext"
         tool.write_text("#!/bin/sh\ntest -p /dev/stdout || exit 1\nexec yes x")

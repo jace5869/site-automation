@@ -41,6 +41,8 @@ if "pause" in text:
 if "fail" in text:
     sys.exit(1)
 answer = "host-01 at ip-01 [R1] [S:tap] reader@corp.example.mil"
+if "S:file-12" in text:
+    answer += " [S:file-12]"
 pathlib.Path(sys.argv[sys.argv.index("--result-file")+1]).write_text(json.dumps(
     dict(status="ok", model="example", summary={"message": answer} if "S:tap" in text else answer)))
 """
@@ -105,9 +107,32 @@ reply.find(x => x.label).click();
 links.refs[0].click();
 assert.deepEqual(clicks, ["R1", "R1"]);
 report = false;
+const files = citations(el(), "Demand\\nS:file-12\\nS:file-13", [
+  {id:"S:file-12", state:"sent"}, {id:"S:file-13", state:"left out (budget)"}
+]);
+files.append("[S:file-12] [S:file-13] [S:file-0] [S:file-1x]");
+assert.equal(files.refs.length, 1);
+files.refs[0].click();
+assert.equal(clicks.pop(), "S:file-12");
 const history = el(), sectionsInHistory = citations(history);
 sectionsInHistory.append("[S:fields] [S:tap] [S:discussion] [S:review] [R1]");
 assert.deepEqual(sectionsInHistory.refs.map(x => x.label), ["Fields", "TAP", "Discussion", "ACT review"]);
+"""], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_file_jump(self):
+        js = (Path(engine.__file__).parent / "static/ask-act.js").read_text()
+        show = js[js.index("  function showSource"):js.index("  function scope")]
+        subprocess.run(["node", "-e", """
+const assert = require("assert").strict, report = false, actions = [];
+const close = () => actions.push("closed"), setTimeout = () => {};
+const $ = selector => selector.startsWith("#") ? {
+  classList: {add: name => actions.push(name)}, scrollIntoView: () => actions.push(selector)
+} : {click: () => actions.push(selector)};
+""" + show + """
+showSource("S:file-12");
+assert.deepEqual(actions, ['[data-act="tab/Artifacts"]', '[data-act="label-filter/All labels"]',
+                           "closed", "ask-highlight", "#dm-file-12"]);
 """], check=True)
 
     def test_published_run_and_deferred_rows(self):
@@ -361,6 +386,52 @@ assert.deepEqual(sectionsInHistory.refs.map(x => x.label), ["Fields", "TAP", "Di
         reduced = css.split("@media (prefers-reduced-motion:reduce)")[1]
         self.assertIn(".ask-spinner,.ask-caption,.ask-previous{animation:none}", reduced)
         self.assertIn("prefers-reduced-motion: reduce", (static / "ask-act.js").read_text())
+
+    def test_demand_file_budget(self):
+        cfg = self.cfg.ask_act
+        cfg.pseudonymize = False
+        files = [dict(id=i, file_name=name, text_status="read", text="x"*100, uploaded_at=str(i))
+                 for i, name in enumerate(("plan.docx", "brief.pdf", "list.xlsx", "notes.md"), 1)]
+        files[1].update(source="servicenow", label="TAP")
+        for i, status in enumerate((None, "no_text", "unsupported", "too_big", "failed"), 5):
+            files.append(dict(id=i, file_name="item.txt", text_status=status))
+        detail = dict(demand=dict(title="SITEA"), sn_snapshot=dict(sys_id="record", opened_at="yesterday",
+                      extra_fields=[dict(field="custom", label="Custom", value="value here")]),
+                      tap="scope", act_review=dict(summary="draft"),
+                      messages=[dict(body="old"), dict(body="new")], attachments=files)
+        ctx = engine.demand_context(detail)
+        sent = engine.preview(cfg, "check", ctx)
+        sequence = ["S:fields", "sys_id: record", "opened_at: yesterday", "value here", "S:tap", "S:review",
+                    "S:discussion", "new", "old", "S:file-2", "brief.pdf | ServiceNow | TAP",
+                    "S:file-1", "plan.docx | portal", "S:file-4", "S:file-3"]
+        self.assertEqual(sorted(sequence, key=sent["text"].index), sequence)
+        evidence = sent["text"].split("\n\n", 1)[1]
+        cfg.max_chars = evidence.index("x"*100, evidence.index("S:file-1")) + 15
+        sent = engine.preview(cfg, "check", ctx)
+        self.assertEqual(len(sent["text"].split("\n\n", 1)[1]), cfg.max_chars)
+        self.assertCountEqual([f["state"] for f in sent["files"]], ["sent", "shortened (15 of 100 chars)",
+                              "left out (budget)", "left out (budget)", "not read yet", "no text (scanned/picture)",
+                              "unsupported", "too big", "failed"])
+        self.assertEqual(engine.citations("[S:file-2] [S:file-0] [S:file-01] [S:file-x]"), ["S:file-2"])
+        cfg.max_chars = 10
+        cut = engine.preview(cfg, "check", ctx)
+        self.assertEqual(len(cut["files"]), 9)
+        self.assertNotIn("S:file-", cut["text"])
+
+    def test_attachment_access_and_masking(self):
+        self.demands.get_demand.return_value = dict(demand=dict(title="SITEA"), attachments=[
+            dict(id=12, file_name="plan.txt", text_status="read", text=HOST + " " + SEED)])
+        body = dict(self.body, key="DMNDN0000001", kind="demand")
+        for path in (BASE, BASE + "/preview"):
+            self.assertEqual(self.http(path, body=body, cn=fixture.PERSON)[0], 403)
+        self.demands.attachment_text.assert_not_called()
+        preview = json.loads(self.http(BASE + "/preview", body=body)[1])
+        self.assertIn("S:file-12", preview["text"])
+        self.assertIn("event: answer", self.http(BASE, body=body)[1])
+        self.assertEqual(preview["text"], self.fake.with_suffix(".stdin").read_text())
+        self.assertIn("[S:file-12]", self.http(BASE + "/history?kind=demand&key=DMNDN0000001")[1])
+        for value in PII + [HOST]:
+            self.assertNotIn(value, preview["text"])
 
     def test_no_mask_still_scrubs_demand(self):
         self.cfg.ask_act.pseudonymize = False

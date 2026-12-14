@@ -1188,7 +1188,7 @@
       }
     }
     var noteHtml = (!hasBytes && a.sn_note) ? '<div class="dm-att-note">' + esc(a.sn_note) + "</div>" : "";
-    return '<div class="dm-artifact">' +
+    return '<div class="dm-artifact" id="dm-file-' + a.id + '">' +
       '<div class="dm-artifact-main"><div class="dm-artifact-head"><strong>' + esc(a.file_name) + "</strong>" + tags + "</div>" +
       "<small>" + esc(metaParts.join(" · ")) + "</small>" + noteHtml + "</div>" +
       '<div class="dm-artifact-side">' + labelControl +
@@ -1877,7 +1877,8 @@
       tabContent = factsHtml(snPairs) + descSection + snLinkBtn + publishHistoryHtml(doc);
     }
 
-    return '<section class="dm-sheet dm-records"><nav class="dm-tabs" aria-label="Demand records">' +
+    var ids = (doc.attachments || []).map(function (a) { return a.id; }).join(" ");
+    return '<section class="dm-sheet dm-records" data-files="' + esc(ids) + '"><nav class="dm-tabs" aria-label="Demand records">' +
       ["Artifacts", "Activity", "ACT review", "ServiceNow"].map(function (t) {
         if (t === "ACT review" && !state.actEnabled) return "";
         if (t === "ACT review" && (doc.act_request || doc.act_review)) {

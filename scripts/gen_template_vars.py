@@ -525,6 +525,7 @@ cert_renew_catalog_item: YOUR PKI ITEM           # its name exactly as the catal
 ## /portal/demands (plus optional import from assignment groups or a pasted ServiceNow encoded query).
 # servicenow_demand_sync_interval_minutes: 15
 # servicenow_demand_sync_batch_size: 50
+# demands_text_per_run: 50                       # cache attachment text even with reviews off
 # demands_act_review: false                       # draft reviews after sync
 # demands_act_per_run: 5
 # demands_act_max_chars: 600000

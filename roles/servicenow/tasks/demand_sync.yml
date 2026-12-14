@@ -47,3 +47,9 @@
       {{ _sn_demand_sync.changed_demands }} changed,
       {{ _sn_demand_sync.attachments_downloaded | default(0) }} attachment(s) downloaded
       (read_at={{ _sn_demand_sync.read_at }}, next_read_at={{ _sn_demand_sync.next_read_at }}){% if _sn_demand_sync.attachment_note | default('') %}. Note: {{ _sn_demand_sync.attachment_note }}{% endif %}.
+
+- name: ServiceNow demand sync | cache attachment text in the EE without calling ACT
+  site_demand_review:
+    op: text
+    limit: "{{ demands_text_per_run | int }}"
+  when: not ansible_check_mode

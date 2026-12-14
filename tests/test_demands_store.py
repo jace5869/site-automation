@@ -283,6 +283,45 @@ class TestDemandsStoreSQLite(unittest.TestCase):
         except OSError:
             pass
 
+    def test_attachment_text_contract(self):
+        num = "DMNDN0000001"
+        self.store.create_demand(dict(number=num, title="SITEA"), "Writer")
+        for name in ("notes.txt", "plan.md"):
+            self.assertEqual(self.store.add_attachment(num, b"First", name, "Writer")[0], 201)
+
+        def files():
+            items = self.store.get_demand(num)["attachments"]
+            self.store.attachment_text(num, items)
+            return items
+
+        def extract(name, raw, note, size):
+            return "read", raw.decode(), ""
+
+        self.assertNotIn("text", files()[0])
+        self.assertEqual(self.store.cache_attachment_text(extract, 1), 1)
+        first, second = files()
+        self.assertEqual(first["text"](), "First")
+        self.assertEqual(first["text_chars"], 5)
+        self.assertNotIn("text", second)
+        self.assertEqual(self.store.act_queue(5, require_text=True), ([], 1))
+        self.assertEqual(self.store.cache_attachment_text(extract, 1), 1)
+        self.assertEqual(self.store.cache_attachment_text(extract, 1), 0)
+        self.assertEqual(self.store.act_queue(5, require_text=True), ([num], 0))
+
+        def replace(conn, cur, sq):
+            cur.execute(self.store._q("UPDATE demand_attachments SET source='servicenow',sha256=%s,file_bytes=%s "
+                                      "WHERE id=%s", sq), ("a"*64, b"Other", first["id"]))
+            conn.commit()
+        self.store._run(replace)
+        self.assertNotIn("text", files()[0])
+        self.assertEqual(self.store.cache_attachment_text(extract, 2), 1)
+        self.assertEqual(files()[0]["text"](), "Other")
+        self.assertEqual(first["text"](), "")
+        wrong = dict(id=first["id"], sha256="a"*64)
+        self.store.attachment_text("DMNDN0000002", [wrong])
+        self.assertNotIn("text", wrong)
+        self.assertEqual(self.store.act_input(num, full=True, cached=True)["files"][0][6], "Other")
+
     def test_mine_cardholder_case(self):
         me = "DOE.JANE.Q.1234567890"
         nums = ["DMNDN000000%d" % i for i in range(1, 5)]

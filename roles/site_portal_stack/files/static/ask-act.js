@@ -63,11 +63,19 @@
     "S:tap": ["TAP", ".dm-tap"], "S:discussion": ["Discussion", "#discussion"],
     "S:review": ["ACT review", ".dm-records"], "S:fields": ["Fields", ".dm-cover"]
   };
-  function citations(reply, context) {
+  function citations(reply, context, files = []) {
     const refs = el("div", "ask-refs"), seen = new Map();
     // History has no original payload. Only link targets still on this page.
     const sent = context && new Set(Array.from(context.matchAll(/^(R\d+|S:[a-z]+)(?= |$)/gm), m => m[1]));
     function source(ref) {
+      if (!report && /^S:file-[1-9]\d*$/.test(ref)) {
+        const id = ref.slice(7);
+        if (!$('.dm-records[data-files~="' + id + '"]')) return;
+        const file = files.find(f => f.id === ref);
+        if (sent && !file?.state.match(/^(sent$|shortened )/)) return;
+        const label = "File " + id;
+        return {short: label, label, title: file?.name || label};
+      }
       if (sent && !sent.has(ref)) return;
       if (report) {
         if (!/^R[1-9]\d*$/.test(ref)) return;
@@ -125,6 +133,10 @@
       source.querySelector('.xb[aria-expanded="false"]')?.click();
       const evidence = source.querySelector("details");
       if (evidence) evidence.open = true;
+    } else if (ref.startsWith("S:file-")) {
+      $('[data-act="tab/Artifacts"]')?.click();
+      $('[data-act="label-filter/All labels"]')?.click();
+      source = $("#dm-file-" + ref.slice(7));
     } else {
       if (ref === "S:review") $('[data-act="tab/ACT review"]')?.click();
       source = $(sections[ref][1]);
@@ -140,7 +152,7 @@
     setTimeout(() => source.classList.remove("ask-highlight"), 5500);
   }
   function scope() {
-    if (!report) return {description: "this demand, TAP and discussion"};
+    if (!report) return {description: "this demand, TAP, review, discussion and attachments"};
     const visible = [], checked = [];
     let filtered = false;
     for (const tr of all("tr")) {
@@ -349,7 +361,7 @@
         send(box.value);
       }
     };
-    let request, items = [], blocked = false, lastText = "", previewTimer, generation = 0;
+    let request, items = [], blocked = false, lastContext, previewTimer, generation = 0;
     const disconnected = "SA-ASK-05: Connection interrupted. Try again.";
     function post(path, values) {
       return fetch(endpoint + path, {
@@ -378,12 +390,16 @@
       }
       return {filters, selection};
     }
+    function evidence(data) {
+      const files = (data.files || []).map(f => f.id + " · " + f.name + " · " + f.state);
+      return (files.length ? files.join("\n") + "\n\n" : "") + (data.text || data.error);
+    }
     function preview() {
       clearTimeout(previewTimer);
       const seq = ++generation;
       if (!sent.open || request || blocked || current !== chat) return;
-      if (lastText && !box.value) {
-        payload.textContent = lastText;
+      if (lastContext && !box.value) {
+        payload.textContent = evidence(lastContext);
         sent.querySelector("small").textContent = "Last question sent to ACT";
         return;
       }
@@ -394,7 +410,7 @@
           const res = await post("/preview", {...displayContext(), question: box.value});
           const data = await res.json();
           if (seq !== generation) return;
-          payload.textContent = data.text || data.error;
+          payload.textContent = evidence(data);
           get(".ask-cut").textContent = data.notice || "";
         } catch { if (seq === generation) payload.textContent = disconnected; }
       }, 350);
@@ -536,14 +552,15 @@
             }
           }
           if (event === "context") {
-            lastText = payload.textContent = data.text;
+            lastContext = data;
+            payload.textContent = evidence(data);
             get(".ask-cut").textContent = data.notice || "";
             sent.querySelector("small").textContent = "Last question sent to ACT";
           }
           if (event === "error" && !active.stopped) failure = data.error;
           if (event !== "answer") return;
           active.revealing = true;
-          const links = citations(reply, lastText);
+          const links = citations(reply, lastContext.text, lastContext.files);
           const words = data.text.match(/\s+|\S+\s*/g) || [];
           const step = Math.max(3, Math.ceil(words.length / 80));
           for (let i = 0; i < words.length && !active.stopped; i += step) {

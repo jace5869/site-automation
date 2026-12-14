@@ -1908,7 +1908,8 @@ File: `roles/servicenow/defaults/main.yml`
 | `cert_request_task_wait` | `120` | Seconds to wait for catalog tasks to appear before assigning the selected group. |
 | `cert_request_assign_recheck` | `10` | Seconds before verifying RITM and catalog task assignment groups. |
 | `cert_request_csr_in_work_note` | `true` | Include the PEM in a work note when ordering per CSR. |
-| `demands_act_review` | `false` | 1.168.0: EA draft reviews in the portal only. ACT reads whole documents in the EE. after scheduled GET sync, review changed demands |
+| `demands_text_per_run` | `50` | 1.168.0: EA draft reviews in the portal only. ACT reads whole documents in the EE. new or changed attachments to read per sync, even with review off |
+| `demands_act_review` | `false` | after scheduled GET sync, review changed demands |
 | `demands_act_per_run` | `5` | oldest input changes first |
 | `demands_act_max_chars` | `600000` | longer evidence goes to ACT in parts before synthesis |
 | `demands_act_model_timeout` | `180` | seconds per model request |
