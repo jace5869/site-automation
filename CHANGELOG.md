@@ -2,7 +2,7 @@
 
 ## 1.175.0 — unreleased
 
-- Search the Demands register and board by number, title, portfolio or requester. Filter by field, see counts across all matching demands and copy a link to the current view. Mine includes leads, requesters, discussion authors and attachment uploaders.
+- Search the Demands register and board by number, title, portfolio or requester. Filter by field, see counts across all matches and copy a link to the current page. Browse numbered pages of 25, 50 or 100 demands. Each board lane shows up to 25 cards and links to the full stage in the register. Mine includes leads, requesters, discussion authors and attachment uploaders.
 - To set up: run Site portal - deploy. No new database grants are needed.
 
 ## 1.174.1 — 2026-12-14

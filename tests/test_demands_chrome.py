@@ -324,7 +324,7 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
             overflow = cdp.js("""(() => {
               const docOver = document.documentElement.scrollWidth - window.innerWidth;
               const inner = [];
-              for (const el of document.querySelectorAll('dialog[open].dm-wide, .dm-pub, .dm-pubhist, #ask-panel, #ask-panel *, .ask-trigger, #demands-app, #demands-app section, .dm-controls, .dm-controls .dm-tabs, .dm-chips, .dm-matches, .dm-options, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs, .dm-lblfilter, .dm-artifact, .dm-fzbar, .dm-fzcard, .dm-fzside, .dm-fzdiff, .dm-fzsent pre')) {
+              for (const el of document.querySelectorAll('dialog[open].dm-wide, .dm-pub, .dm-pubhist, #ask-panel, #ask-panel *, .ask-trigger, #demands-app, #demands-app section, .dm-pages, .dm-pages div, .dm-controls, .dm-controls .dm-tabs, .dm-chips, .dm-matches, .dm-options, #demands-app table, #demands-app .dm-board, #demands-app .dm-lane, #demands-app .dm-cover, #demands-app .dm-workflow, #demands-app .dm-snbar, #demands-app .dm-eatrack, #demands-app .dm-routing, #demands-app .dm-bodygrid, #demands-app .dm-tabcontent, #demands-app .dm-table td:last-child, #demands-app .dm-act-table td, #demands-app .dm-records .dm-tabs, .dm-lblfilter, .dm-artifact, .dm-fzbar, .dm-fzcard, .dm-fzside, .dm-fzdiff, .dm-fzsent pre')) {
                 if (!el.clientWidth) continue;
                 const diff = el.scrollWidth - el.clientWidth;
                 if (diff > 2) inner.push(el.className + ':' + diff);
@@ -385,7 +385,7 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
                 self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-cover')"))
                 cdp.js("history.back()")
                 self.assertTrue(cdp.wait_js(ready_js))
-                self.assertEqual(cdp.js("location.href"), url)
+                self.assertEqual(cdp.js("location.href"), url + "&page=1&size=25")
                 self.assertEqual(cdp.js("document.querySelector('#dm-q').value"), "1236")
                 cdp.js("document.querySelector('.dm-chips [data-act=clear-all]').click()")
                 self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-filters') && !document.querySelector('.dm-chips')"))
@@ -823,6 +823,43 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         self.assertFalse(cdp.js("!!document.querySelector('.ask-trigger, #ask-panel')"))
         for width in (800, 1280):
             check_layout("demands-actoff", width, "light")
+
+        records = [dict(number="DMNDN%07d" % (5000 + i), short_description="Paging sample",
+                        state="Submitted" if i < 201 else "Screening") for i in range(228)]
+        with sqlite3.connect(db_path) as conn:
+            conn.executemany("INSERT INTO demands (number, title, tags_json, stage_history_json) "
+                             "VALUES (?, 'Paging sample', '[]', '{}')", [(r["number"],) for r in records])
+        store.apply_sn_snapshots(records)
+        cdp.go(base + "?q=Paging&page=5&size=25")
+        current = "document.querySelector('.dm-pages [aria-current]')?.textContent"
+        self.assertTrue(cdp.wait_js(current + " === '5'"))
+        self.assertIn("101-125 of 228", cdp.js("document.querySelector('.dm-pages').innerText"))
+        for width in (800, 1280):
+            for theme in ("light", "dark"):
+                check_layout("pager", width, theme)
+                self.assertTrue(cdp.js("document.querySelector('.dm-pages').clientHeight < 65"))
+        cdp.js("""document.querySelector('[data-act="page/Next"]').click()""")
+        self.assertTrue(cdp.wait_js(current + " === '6'"))
+        cdp.js("history.back()")
+        self.assertTrue(cdp.wait_js(current + " === '5'"))
+        cdp.js("""document.querySelector('[data-act="sort/title"]').click()""")
+        self.assertTrue(cdp.wait_js(current + " === '1'"))
+        cdp.js("""(() => {const s = document.querySelector('#dm-size'); s.value = '50';
+                  s.dispatchEvent(new Event('change', {bubbles:true}));})()""")
+        self.assertTrue(cdp.wait_js("document.querySelector('.dm-pages').innerText.includes('1-50 of 228')"))
+        cdp.go(base + "?view=board&q=Paging")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-more')"))
+        self.assertFalse(cdp.js("!!document.querySelector('.dm-pages')"))
+        self.assertEqual(cdp.js("document.querySelectorAll('.dm-lane .dm-card').length"), 50)
+        for width in (800, 1280):
+            for theme in ("light", "dark"):
+                check_layout("board-pages", width, theme)
+        link = """document.querySelector('[data-state="Submitted"] .dm-more')"""
+        self.assertEqual(cdp.js(link + ".textContent"), "+ 176 more")
+        cdp.js(link + ".click()")
+        self.assertTrue(cdp.wait_js(current + " === '1'"))
+        self.assertIn("sn_state=Submitted", cdp.js("location.search"))
+        self.assertIn("1-50 of 201", cdp.js("document.querySelector('.dm-pages').innerText"))
 
 
 if __name__ == "__main__":

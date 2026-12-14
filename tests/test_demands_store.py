@@ -391,6 +391,30 @@ class TestDemandsStoreSQLite(unittest.TestCase):
         match = self.store.list_demands(q="late MATCH")
         self.assertEqual([r["number"] for r in match["demands"]], ["DMNDN0000205"])
 
+    def test_numbered_pages_and_board(self):
+        nums = ["DMNDN%07d" % i for i in range(1, 84)]
+        with closing(sqlite3.connect(self.tmp.name)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO demands (number, title, stage, tags_json, stage_history_json) VALUES (?, ?, ?, '[]', '{}')",
+                [(num, "Batch %d" % (i % 3), "Intake" if i < 53 else "First look") for i, num in enumerate(nums)])
+        get = self.store.list_demands
+        self.assertEqual(get(page=1)["size"], 25)
+        self.assertEqual(get(size=0)["size"], 10)
+        self.assertEqual(get(size=999)["size"], 100)
+        self.assertEqual(get(page=-1)["page"], 1)
+        self.assertEqual(get(page=30, q="missing")["page"], 1)
+        opts = dict(q="batch", local_stage="Intake", stage_view="both", sort="title", dir="desc")
+        expected = nums[2:53:3] + nums[1:53:3] + nums[:53:3]
+        for n in (1, 2, 3, 999):
+            doc = get(page=n, **opts)
+            self.assertEqual((doc["page"], doc["matched"]), (min(n, 3), 53))
+            start = (min(n, 3) - 1) * 25
+            self.assertEqual([r["number"] for r in doc["demands"]], expected[start:start + 25])
+        board = get(board=True, stage_view="both", dir="desc")
+        self.assertEqual(board["lane_counts"], {0: 53, 1: 30})
+        self.assertEqual([r["number"] for r in board["demands"]], nums[82:57:-1] + nums[52:27:-1])
+        self.assertEqual(len(get(board=True)["demands"]), 25)  # Other ServiceNow states
+
     def test_upload_revisions_and_stage_tracking(self):
         doc1 = make_docx(paragraphs=[("Heading1", "Overview"), "Initial intake text."])
         doc2 = make_docx(paragraphs=[("Heading1", "Overview"), "Revised pilot scope."])

@@ -77,10 +77,10 @@
     sync: { last_read_at: "", next_read_at: "", sn_url: "", interval_minutes: 15 },
     demands: [],
     total: 0,
-    hasMore: false,
-    nextAfter: "",
-    loadingMore: false,
-    pageSize: 200,
+    page: 1,
+    pageSize: 25,
+    laneCounts: {},
+    localStage: "",
     detail: null,
     error: "",
     loading: true
@@ -247,8 +247,17 @@
   var requestId = 0, typingTimer;
   var searchLabel = "Search number, title, portfolio, requested by";
 
+  var sizes = [25, 50, 100];
+  var sizeKey = "demands.pageSize";
+
   function queryParams(api) {
     var p = new URLSearchParams();
+    if (api && state.view === "board") p.set("view", "board");
+    else {
+      p.set("page", state.page);
+      p.set("size", state.pageSize);
+    }
+    if (state.localStage) p.set("local_stage", state.localStage);
     if (state.q) p.set("q", state.q);
     Object.keys(fields).forEach(function (key) {
       state.picks[key].forEach(function (value) { p.append(key, value); });
@@ -274,17 +283,17 @@
     return BASE + "demands" + "?" + p;
   }
 
-  function updateList(typing) {
+  function updateList(typing, page) {
     clearTimeout(typingTimer);
     requestId++;
-    // A previous page's cursor is invalid even during the debounce interval.
-    state.nextAfter = "";
-    state.hasMore = false;
+    state.page = page || 1;
+    var pager = app.querySelector(".dm-pages");
+    if (pager) pager.inert = true;
     history[typing ? "replaceState" : "pushState"]({view: state.view}, "", pageUrl(state.view));
     var count = app.querySelector(".dm-matches");
     if (count) count.textContent = "Searching…";
     if (typing) typingTimer = setTimeout(loadList, 250);
-    else loadList();
+    else loadList(!!page);
   }
 
   function readRouteFromLocation() {
@@ -295,6 +304,20 @@
     var f = p.get("filter") || "All";
     state.picks = {};
     Object.keys(fields).forEach(function (key) { state.picks[key] = Array.from(new Set(p.getAll(key))); });
+    var size = Number(p.get("size"));
+    if (!sizes.includes(size)) {
+      try { size = Number(localStorage.getItem(sizeKey)); } catch (e) { /* storage disabled */ }
+    }
+    state.pageSize = sizes.includes(size) ? size : 25;
+    var page = Number(p.get("page"));
+    state.page = Number.isSafeInteger(page) && page > 0 ? page : 1;
+    // Pin browser defaults in shared links and history before a later size change.
+    if (v !== "detail" && (p.get("page") !== String(state.page) || p.get("size") !== String(state.pageSize))) {
+      p.set("page", state.page);
+      p.set("size", state.pageSize);
+      history.replaceState(history.state, "", "?" + p + location.hash);
+    }
+    state.localStage = p.get("local_stage") || "";
     state.q = p.get("q") || "";
     state.open = p.get("open") !== "0";
     state.fromBoard = p.get("from") === "board";
@@ -397,17 +420,12 @@
     if (doc.user) ME = doc.user;
   }
 
-  function loadList(append) {
-    if (append && (state.loadingMore || !state.hasMore || !state.nextAfter)) return;
+  function loadList(focusTable) {
     clearTimeout(typingTimer);
     var ticket = ++requestId;
-    state.loadingMore = !!append;
     state.loading = !app.querySelector(".dm-filters");
     state.error = "";
-    if (!append) state.nextAfter = "";
     var params = queryParams(true);
-    params.set("limit", state.pageSize);
-    if (append) params.set("after", state.nextAfter);
     var count = app.querySelector(".dm-matches");
     if (count) count.textContent = "Searching…";
 
@@ -423,23 +441,24 @@
       applyCommonMeta(doc);
       var incoming = doc.demands || [];
       incoming.forEach(function (r) { trackReview(r.number, r); });
-      if (append) {
-        var seen = {};
-        state.demands.forEach(function (x) { seen[x.number] = true; });
-        incoming.forEach(function (x) { if (!seen[x.number]) state.demands.push(x); });
-      } else {
-        state.demands = incoming;
+      state.demands = incoming;
+      state.laneCounts = doc.lane_counts || {};
+      if (doc.page && doc.page !== state.page) {
+        state.page = doc.page;
+        history.replaceState(history.state, "", pageUrl(state.view));
       }
       state.total = (doc.total != null) ? Number(doc.total) : state.demands.length;
-      state.nextAfter = doc.next_after || "";
-      state.hasMore = !!doc.has_more && !!state.nextAfter;
       state.loading = false;
-      state.loadingMore = false;
       render();
+      var table = focusTable && app.querySelector(".dm-table");
+      if (table) {
+        table.tabIndex = -1;
+        table.focus({preventScroll: true});
+        table.scrollIntoView({block: "start"});
+      }
     }).catch(function (err) {
       if (ticket !== requestId) return;
       state.loading = false;
-      state.loadingMore = false;
       state.error = err.message || "Could not load " + state.pageTitle + ".";
       render();
     });
@@ -868,6 +887,24 @@
       dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
   }
 
+  function laneLink(index, remaining) {
+    if (remaining <= 0) return "";
+    var p = queryParams(false);
+    p.set("view", "register");
+    p.set("page", "1");
+    if (state.stageView === "both") p.set("local_stage", state.stages[index]);
+    else {
+      p.delete("sn_state");
+      state.facets.sn_state.forEach(function (f) {
+        var selected = state.picks.sn_state;
+        if (snStateIndex(f.value) === index && (!selected.length || selected.includes(f.value))) {
+          p.append("sn_state", f.value);
+        }
+      });
+    }
+    return '<a class="dm-more" href="' + esc(BASE + "demands?" + p) + '">+ ' + remaining + " more</a>";
+  }
+
   function boardHtml(arr) {
     if (state.stageView === "both") {
       var byStage = state.stages.map(function () { return []; });
@@ -875,9 +912,9 @@
         if (byStage[r.stage_index]) byStage[r.stage_index].push(r);
       });
       return '<div class="dm-board">' + state.stages.map(function (st, idx) {
-        var items = byStage[idx];
+        var items = byStage[idx], count = state.laneCounts[idx] || 0;
         return '<section class="dm-lane" data-stage="' + esc(st) + '">' +
-          "<h2>" + esc(st) + ' <span class="dm-count">' + items.length + "</span></h2>" +
+          "<h2>" + esc(st) + ' <span class="dm-count">' + count + "</span></h2>" +
           trackHtml(idx) +
           (items.length ? items.map(function (r) {
             var pri = (r.priority || "Medium").toLowerCase();
@@ -895,7 +932,7 @@
               "<p>" + esc(r.next_step || "") + "</p>" +
               dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
           }).join("") : '<p class="dm-empty">Move a demand here.</p>') +
-          "</section>";
+          laneLink(idx, count - items.length) + "</section>";
       }).join("") + "</div>";
     }
 
@@ -922,14 +959,16 @@
       return '<section class="dm-lane" data-state="' + esc(snState) + '">' +
         heading +
         trackSnHtml(i) + zones +
-        (items.length ? items.map(function (r) { return snBoardCardHtml(r, allowEa); }).join("") : (count ? btn("Load more", "load-more") : '<p class="dm-empty">No demands.</p>')) +
+        (items.length ? items.map(function (r) { return snBoardCardHtml(r, allowEa); }).join("") : '<p class="dm-empty">No demands.</p>') +
+        laneLink(i, count - items.length) +
         "</section>";
     }).join("");
 
 
     var exHtml = exceptions.length
       ? '<section class="dm-exceptions"><h2>Other ServiceNow states</h2>' +
-        exceptions.map(function (r) { return snBoardCardHtml(r, false); }).join("") + "</section>"
+        exceptions.map(function (r) { return snBoardCardHtml(r, false); }).join("") +
+        laneLink(-1, (state.laneCounts[-1] || 0) - exceptions.length) + "</section>"
       : "";
     return '<div class="dm-board dm-board-sn ' + (state.open ? "dm-folded " : "") + snColsClass() + '">' + lanes + "</div>" + exHtml;
   }
@@ -971,6 +1010,7 @@
       chips.push('<button type="button" data-act="' + action + '" aria-label="Remove ' + esc(text) + '">' +
         clipped(text) + ' <b aria-hidden="true">×</b></button>');
     }
+    if (state.localStage) chip("Local stage: " + state.localStage, "clear-stage");
     if (state.q) chip("Search: " + state.q, "clear-q");
     Object.keys(fields).forEach(function (key) {
       state.picks[key].forEach(function (value, i) {
@@ -996,8 +1036,33 @@
       esc(pageUrl("detail", state.jump)) + '">Open ' + state.jump + "</a>" : "";
     return '<div class="dm-controls"><div class="dm-tabs">' + tabs +
       '</div><div class="dm-matches" role="status">' + jump + '<span>' + count + "</span>" +
-      (state.hasMore ? '<span>showing ' + state.demands.length + ' – ' + btn("Load more", "load-more", "", "dm-textbtn") + "</span>" : "") +
       "</div></div>" + chips;
+  }
+
+  function pagerHtml() {
+    var page = state.page, size = state.pageSize;
+    var last = Math.max(1, Math.ceil(state.matched / size));
+    var offset = (page - 1) * size;
+    function button(n, label, disabled) {
+      return '<button type="button" class="dm-btn" data-act="page/' + label + '"' +
+        (disabled ? " disabled" : "") + (n === page ? ' aria-current="page"' : "") + ">" + label + "</button>";
+    }
+    var numbers = "", previous = 0;
+    var start = Math.max(1, Math.min(page - 1, last - 2));
+    var visible = new Set([1, start, start + 1, start + 2, last]);
+    visible.forEach(function (n) {
+      if (n > last) return;
+      if (n === previous + 2) numbers += button(n - 1, n - 1);
+      else if (n > previous + 2) numbers += '<span aria-hidden="true">…</span>';
+      numbers += button(n, n);
+      previous = n;
+    });
+    return '<nav class="dm-pages" aria-label="Demands pages"><span aria-live="polite">' +
+      (state.matched ? offset + 1 : 0) + "-" + Math.min(offset + size, state.matched) + " of " + state.matched +
+      '</span><div>' + button(page - 1, "Prev", page === 1) + numbers + button(page + 1, "Next", page === last) +
+      '</div><label>Rows <select id="dm-size" aria-label="Rows per page">' +
+      sizes.map(function (n) { return "<option" + (n === size ? " selected" : "") + ">" + n + "</option>"; }).join("") +
+      "</select></label></nav>";
   }
 
   function listViewHtml() {
@@ -1029,8 +1094,8 @@
       (arr.length ? "" : '<div class="dm-empty"><p>No demands match. Try a shorter search or clear the filters.</p>' +
         btn("Clear all", "clear-all", "", "dm-btn") + "</div>") +
       (isBoard ? boardHtml(arr) : (arr.length ? registerTableHtml(arr) : "")) +
-      '<footer class="dm-foot"><span>' + arr.length + " of " + state.matched + " shown</span>" +
-      (state.hasMore ? btn(state.loadingMore ? "Loading…" : "Load more", "load-more", "", "dm-btn") : "") +
+      (isBoard ? "" : pagerHtml()) +
+      '<footer class="dm-foot">' +
       (isBoard
         ? "<span>" + esc(boardHint) + "</span>"
         : '<div class="dm-tools"><span class="dm-legend"><i class="dm-redrule"></i>ServiceNow change</span></div>') +
@@ -2325,6 +2390,7 @@
     if (key === "clear-all" || key === "clear-q") {
       state.q = "";
       if (key === "clear-all") {
+        state.localStage = "";
         Object.keys(fields).forEach(function (k) { state.picks[k] = []; });
         state.filter = "All";
         state.open = false;
@@ -2497,7 +2563,12 @@
       }
       return;
     }
-    if (key === "load-more") { loadList(true); return; }
+    if (key === "page") {
+      var page = arg === "Prev" ? state.page - 1 : arg === "Next" ? state.page + 1 : Number(arg);
+      if (page !== state.page) updateList(false, page);
+      return;
+    }
+    if (key === "clear-stage") { state.localStage = ""; updateList(); return; }
     if (key === "all-revisions" && d) { loadDetail(d.number, true); return; }
     if (key === "attach") {
       var inp = document.getElementById("dm-attachment");
@@ -2565,6 +2636,12 @@
   });
   app.addEventListener("change", function (ev) {
     var input = ev.target, key = input.dataset.field;
+    if (input.id === "dm-size") {
+      state.pageSize = Number(input.value);
+      try { localStorage.setItem(sizeKey, input.value); } catch (e) { /* URL still works */ }
+      updateList(false, 1);
+      return;
+    }
     if (!key) return;
     var picks = state.picks[key];
     if (input.checked) {

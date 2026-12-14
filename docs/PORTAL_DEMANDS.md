@@ -32,7 +32,11 @@ The quick views show how many results each would give with your current search a
 - **Needs first look** uses your configured EA states (normally Screening and Qualified) with no EA step or First look. The ServiceNow-only view uses the first configured active state. The combined view uses Intake and First look.
 - **Stale over 14 days** means at least 15 full days since the last update.
 
-Select a column heading to sort, then **Load more** for the next page. Counts cover all matches. **Copy link** keeps the search, filters, quick view, sort and board or register selection. Returning from a demand restores them. Recipients need their own Demands access and **Mine** uses their identity.
+The Register shows 25 demands per page by default. Choose **25**, **50** or **100** under the table. Your browser remembers the choice when storage is available. Use **Prev**, a page number or **Next** to move through the matches. Changing the search, filters, quick view, sort or page size returns to page 1. Select a column heading to sort.
+
+Each Board lane shows its first 25 cards in the current sort order. Select **+ N more** to open the Register filtered to that stage. Counts cover all matches.
+
+**Copy link** keeps the search, filters, quick view, sort, view, page and page size. The link’s `page` and `size` take precedence over browser defaults. Returning from a demand restores them. Recipients need their own Demands access and **Mine** uses their identity.
 
 ## Report database grants
 

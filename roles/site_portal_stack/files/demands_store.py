@@ -1227,7 +1227,7 @@ def _search_cursor(after, sort, direction):
 
 
 def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, direction,
-                 cursor, limit, stage_view, sn_states, sn_ea_states):
+                 cursor, limit, stage_view, sn_states, sn_ea_states, page_number, board, local_stage):
     """Count in one pass over register metadata. Only hydrate the selected page."""
     name = display_name(user)
     states = [s.strip().casefold() for s in sn_states]
@@ -1270,6 +1270,8 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
         rank = states.index(sn) if sn in states else 99
         if stage_view == "both":
             rank = STAGES.index(stage) if stage in STAGES else 0
+            if local_stage and STAGES[rank] != local_stage:
+                continue
             first, drafting = rank <= 1, rank == 2
         else:
             first = sn in active and (step not in EA_STEPS or step == EA_STEPS[0])
@@ -1312,15 +1314,35 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
                     continue
             elif (direction == "asc" and key < last_key) or (direction == "desc" and key > last_key):
                 continue
-        hits.append((key, number, value, reasons))
+        lane = rank if stage_view == "both" or sn in states else -1
+        hits.append((key, number, value, reasons, lane))
 
     # Input is number ascending, so ties stay number ascending in either direction.
     hits.sort(key=lambda hit: hit[0], reverse=direction == "desc")
-    page = hits[:limit]
-    more = len(hits) > limit
+    paging = {}
+    if board:
+        # Apply the cap independently after sorting, including the Other states lane.
+        lane_counts = {}
+        page = []
+        for hit in hits:
+            lane = hit[4]
+            lane_counts[lane] = lane_counts.get(lane, 0) + 1
+            if lane_counts[lane] <= limit:
+                page.append(hit)
+        paging["lane_counts"] = lane_counts
+        more = False
+    else:
+        offset = 0
+        if page_number is not None:
+            last = max(1, (len(hits) + limit - 1) // limit)
+            page_number = max(1, min(last, page_number))
+            paging.update(page=page_number, size=limit)
+            offset = (page_number - 1) * limit
+        page = hits[offset:offset + limit]
+        more = len(hits) > offset + limit
     token = ""
     if more:
-        _, number, value, _ = page[-1]
+        _, number, value, _, _ = page[-1]
         token = number if sort == "number" else base64.urlsafe_b64encode(
             json.dumps([sort, direction, value, number], ensure_ascii=False).encode()).decode()
 
@@ -1331,11 +1353,11 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
             return (-buckets[v], v.casefold())
         return [dict(value=v, count=buckets[v]) for v in sorted(buckets, key=order)]
 
-    return {n: reasons for _, n, _, reasons in page}, dict(
+    return {n: reasons for _, n, _, reasons, _ in page}, dict(
         total=total, matched=glance["matched"], glance=glance, quick_counts=quick,
         mine_count=mine_count, me_names=[name] if name else [], exact_number=exact,
         lanes=options("sn_state", lanes), facets={k: options(k, c) for k, c in counts.items()},
-        has_more=more, next_after=token, limit=limit)
+        has_more=more, next_after=token, limit=limit, **paging)
 
 
 class DemandsStore(object):
@@ -1684,12 +1706,22 @@ class DemandsStore(object):
                      q="", portfolio=(), sn_state=(), requested_by=(), ea_lead=(), open=False,
                      mine=False, preset="", sort="number", dir="asc",
                      stage_view="servicenow_with_ea_steps", sn_states=DEFAULT_SN_STATES,
-                     sn_ea_states=DEFAULT_SN_EA_STATES):
-        """Return keyset-paginated register/board snapshot for /api/demands."""
+                     sn_ea_states=DEFAULT_SN_EA_STATES, page=None, size=None, board=False, local_stage=""):
+        """Return a numbered page, board lanes or the legacy keyset snapshot."""
+        if local_stage and (stage_view != "both" or local_stage not in STAGES):
+            raise ValueError("Invalid local stage.")
         lim = max(1, min(500, int(limit or 200)))
         if sort not in SEARCH_SORTS or dir not in ("asc", "desc") or preset not in ("", "first_look", "stale"):
             raise ValueError("Invalid demand sort or preset.")
         cursor = _search_cursor(str(after or "").strip(), sort, dir)
+        if cursor:
+            board = False
+            page = None
+        elif board:
+            lim = 25
+        elif page is not None or size is not None:
+            page = int(page or 1)
+            lim = max(10, min(100, int(25 if size is None else size)))
         filters = {k: {v} if isinstance(v, str) else set(v)
                    for k, v in zip(SEARCH_FIELDS, (portfolio, sn_state, requested_by, ea_lead))}
 
@@ -1714,7 +1746,7 @@ class DemandsStore(object):
             """, is_sq), (user_cn, user_cn))
             reasons, summary = _search_page(
                 iter(cur.fetchone, None), now_dt, user_cn, filters, q, open, mine, preset, sort, dir,
-                cursor, lim, stage_view, sn_states, sn_ea_states)
+                cursor, lim, stage_view, sn_states, sn_ea_states, page, board, local_stage)
             page_nums = list(reasons)
             demand_rows = []
             sn_map = {}

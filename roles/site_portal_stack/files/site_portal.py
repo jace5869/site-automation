@@ -8592,6 +8592,14 @@ def demand_search_options(qs):
     opts = {field: qs.get(field, []) for field in demands_store.SEARCH_FIELDS}
     for key, default in (("q", ""), ("preset", ""), ("sort", "number"), ("dir", "asc"), ("after", "")):
         opts[key] = qs.get(key, [default])[0].strip()
+    opts["board"] = qs.get("view", [""])[0] == "board"
+    opts["local_stage"] = qs.get("local_stage", [""])[0]
+    for key in ("page", "size"):
+        if key in qs:
+            try:
+                opts[key] = int(qs[key][0])
+            except ValueError:
+                raise ValueError("Invalid demand %s." % key) from None
     for key in ("open", "mine"):
         value = qs.get(key, ["0"])[0]
         if value not in ("0", "1"):
