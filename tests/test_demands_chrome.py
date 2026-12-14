@@ -395,7 +395,7 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
                 self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-filters') && !document.querySelector('.dm-chips')"))
             if label == "register":
                 self.assertTrue(cdp.js("[...document.querySelectorAll('.dm-table th')].some(x => x.innerText === 'ACT')"))
-                self.assertIn("Ready", cdp.js("document.querySelector('.dm-table').innerText"))
+                self.assertTrue(cdp.js("!!document.querySelector('.dm-table .dm-act-ok .dm-actb svg')"))
             if label == "act":
                 self.assertTrue(cdp.js("""(() => {
                   if (document.querySelector('.ar-fields').open) return false;
@@ -759,6 +759,11 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
                 check_layout("act-running", width, theme)
         cdp.js("""document.querySelector('[data-act="act-stop"]').click()""")
         self.assertTrue(cdp.wait_js("document.querySelector('.ar-head')?.innerText.includes('Stopped by you')"))
+        cdp.go(base)   # 1.177.0: the register's ACT column shows the review's state as a tile with a badge
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-table .dm-act-bad .dm-actb svg')"))
+        self.assertTrue(cdp.js("document.querySelector('.dm-table .dm-act-bad').title.startsWith('Last ACT review')"))
+        for width, theme in ((1280, "light"), (1280, "dark"), (800, "light")):
+            check_layout("act-column", width, theme)
 
         def ask(url, slow=False):
             cdp.go(url)

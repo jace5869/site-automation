@@ -1421,9 +1421,26 @@
       runningChip("ACT " + r.act_status) : "";
   }
 
+  // 1.177.0: the ACT column - the ACT spark in a tile coloured by state, a corner badge for what happened (mockup A)
+  var ACT_MARK = {
+    spark: '<path fill="currentColor" d="M8 1.5l1.6 4.2 4.4 1.3-4.4 1.3L8 12.5 6.4 8.3 2 7l4.4-1.3z"/><circle cx="13" cy="12.5" r="1.4" fill="currentColor"/>',
+    ok: '<path d="M1.5 4.2l1.7 1.7 3.3-3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>',
+    old: '<path d="M6.3 3.2A2.5 2.5 0 1 0 6.4 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>' +
+         '<path d="M6.6 1.4v2H4.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
+    bad: '<path d="M2.2 2.2l3.6 3.6M5.8 2.2L2.2 5.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+    run: '<circle cx="1.8" cy="4" r=".9" fill="currentColor"/><circle cx="4" cy="4" r=".9" fill="currentColor"/><circle cx="6.2" cy="4" r=".9" fill="currentColor"/>'
+  };
   function actChip(r) {
-    return r.act_status === "Requested" || r.act_status === "Running" ?
-      runningChip(r.act_status) : esc(r.act_status || "—");
+    var st = r.act_status || "", when = r.act_ran_at ? fmtDateTime(r.act_ran_at) : "", day = r.act_ran_at ? fmtDate(r.act_ran_at) : "";
+    var by = r.act_ran_by ? " by " + r.act_ran_by : "";
+    var kind = {Ready: "ok", Outdated: "old", Failed: "bad", Stopped: "bad", Running: "run", Requested: "run"}[st] || "none";
+    var text = {ok: day || "Reviewed", old: "Outdated" + (day ? " · " + day : ""), run: st, bad: st, none: st || "—"}[kind];
+    var tip = {ok: "ACT review ran " + when + by, old: "ACT review ran " + when + by + " - the demand changed since: run it again",
+               run: st === "Requested" ? "ACT review requested" : "ACT is writing the review", bad: "Last ACT review " + st.toLowerCase() + (when ? " " + when : "") + " - open the demand to run it again",
+               none: "No ACT review yet"}[kind];
+    var badge = kind === "none" ? "" : '<span class="dm-actb"><svg viewBox="0 0 8 8" aria-hidden="true">' + ACT_MARK[kind] + "</svg></span>";
+    return '<span class="dm-act dm-act-' + kind + '" title="' + esc(tip) + '"><span class="dm-actm"><svg viewBox="0 0 16 16" aria-hidden="true"' +
+      ">" + ACT_MARK.spark + "</svg>" + badge + '</span><span class="dm-actt">' + esc(text) + "</span></span>";
   }
 
   // Keep only notification subscriptions here. The server owns the state of the button.

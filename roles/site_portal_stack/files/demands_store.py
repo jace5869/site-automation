@@ -3400,7 +3400,8 @@ class DemandsStore(object):
             active = pending["job_id"] if pending else (job if status == "running" else None)
             mine = bool(active and req.get("job_id") == active and req["cn"] == user)
             states[num] = dict(act_review_id=rid, act_outdated=outdated, act_request=pending, act_ended=ended, act_status=label, act_job_id=active or job,
-                               act_mine=mine, act_ready_job=job if status == "ready" else None)
+                               act_mine=mine, act_ready_job=job if status == "ready" else None,
+                               act_ran_at=created or "", act_ran_by=display_name(src.get("by")) if src.get("by") else "")
         return states
 
     def act_states(self, numbers, user):

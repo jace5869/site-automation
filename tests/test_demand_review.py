@@ -646,6 +646,8 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
         cfg, portal, request = self.fake_portal()
         self.assertIn(b"event: result", request(WRITER, "/act-review", {})[1])
         self.assertEqual(self.store.list_demands()["demands"][0]["act_status"], "Ready")
+        ran = self.store.list_demands()["demands"][0]
+        self.assertRegex(ran["act_ran_at"], r"^\d{4}-\d{2}-\d{2}T")       # the ACT column's date and tooltip
         self.store.add_message(NUM, "New information", WRITER)
         self.assertTrue(json.loads(request(WRITER)[1])["act_outdated"])
         self.assertEqual(self.store.list_demands()["demands"][0]["act_status"], "Outdated")
