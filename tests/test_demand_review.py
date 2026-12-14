@@ -63,7 +63,7 @@ class Review(unittest.TestCase):
                             ("SN_HOST", "SN_USERNAME", "SN_PASSWORD", "REPORT_DB_HOST", "REPORT_DB_USER", "REPORT_DB_PASSWORD")):
             self.assertIn("lookup('ansible.builtin.env', '%s')" % key, args[arg])
 
-    def test_tap_secret_table(self):
+    def test_word_secret_table(self):
         raw = make_docx(["Pilot prose"], [[["account", "password"], ["service", "swordfish"]], [["Region", "North"]]])
         withheld = "[table withheld: it mentions a password, token, key or other secret]"
         text = act.attachment("TAP", raw, tap=True)
