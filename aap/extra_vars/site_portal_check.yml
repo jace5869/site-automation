@@ -442,10 +442,11 @@
 ## seconds between those tries
 # portal_ready_delay: 4
 
-# portal_solarwinds_url: "{{ lookup('ansible.builtin.env', 'SOLARWINDS_URL') }}"
+## shared SolarWinds settings (name kept from the removed Network map)
+# portal_solarwinds_url: "{{ lookup('ansible.builtin.env', 'SOLARWINDS_URL') or netmap_solarwinds_url | default('') }}"
 
 # portal_solarwinds_validate_certs: >-
-#   {{ (lookup('ansible.builtin.env', 'SOLARWINDS_VERIFY') or 'true') | lower not in ['0', 'false', 'no', 'off'] }}
+#   {{ (lookup('ansible.builtin.env', 'SOLARWINDS_VERIFY') or (netmap_validate_certs | default(true) | string)) | lower not in ['0', 'false', 'no', 'off'] }}
 
 ## the CA that signed SolarWinds' certificate, a file ON THE PORTAL SERVER (PEM), added to what the
 ## service trusts; "" = the server's own CAs (portal_trust_host_cas) only
@@ -668,7 +669,7 @@
 # portal_wall_vm_heartbeat: true
 
 ## regex first group on the name, default a 4-letter, 2-digit prefix (SITA01)
-# portal_wall_site_pattern: ""
+# portal_wall_site_pattern: "{{ netmap_site_pattern | default('', true) }}"
 
 ## site to country code or [longitude, latitude]
 # portal_wall_site_places: {}

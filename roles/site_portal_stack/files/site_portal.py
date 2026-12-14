@@ -7643,7 +7643,8 @@ class AdLive(ReportIndex):
         c = self.cfg
         if self.client is None or self.client.url != site_swis.base_url(c.swis_url):
             self.client = site_swis.Client(c.swis_url, c.swis_user, c.swis_password, verify=c.swis_verify, timeout=c.swis_timeout)
-        return site_ad_swis.from_live(live.get("dcs") or [], {"page": 1000, "max_nodes": 20000, "by_node_id": True}, self.client)
+        mx = c.ad_opts.get("max_nodes") or 20000
+        return site_ad_swis.from_live(live.get("dcs") or [], {"page": 1000, "max_nodes": mx, "by_node_id": True}, self.client)
 
     def sw_source(self):
         """(key, live, template_id, job) SolarWinds is read for: the database's newest run (key: its run_id - a job ID can be

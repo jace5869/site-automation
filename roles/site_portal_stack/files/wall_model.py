@@ -67,7 +67,7 @@ DEFAULT_SITE_ORDER = []
 DEFAULTS = {"ds_warn": 85.0, "ds_crit": 95.0, "aggr_warn": 85.0, "aggr_crit": 97.0, "high_pct": 90.0, "high_minutes": 15,
             "exclude": {}, "ds_ignore": ["iso", "isos", "iso-*", "iso_*", "*-iso", "*_iso", "*-isos", "*content-library*"], "snapmirror_lag_warn_hours": 24.0, "snapmirror_lag_crit_hours": 72.0,
             "seconds": 60, "maintenance_expected": [], "vm_heartbeat": True, "site_pattern": "", "site_places": {},
-            "hw_alarms": list(HW_ALARMS), "alarm_info": [], "late": LATE_S, "stale": STALE_S,
+            "netmap_sites": {}, "hw_alarms": list(HW_ALARMS), "alarm_info": [], "late": LATE_S, "stale": STALE_S,
             # 1.138.0: AD & Network health wall thresholds (reusing old-wallad.diff + health-wall limits)
             "ad_repl_warn_hours": 6.0, "ad_repl_crit_hours": 24.0, "ad_old_minutes": 90,
             "volume_warn": 85.0, "volume_crit": 95.0,
@@ -591,6 +591,16 @@ def site_rule(pattern):
     return rx if rx.groups >= 1 else None
 
 
+def _lonlat(v):
+    """a netmap_sites value {lat, lon} -> [lon, lat] (the wall's order); anything else (not a number, NaN, inf, too big,
+    out of range): None"""
+    try:
+        lat, lon = float(v.get("lat")), float(v.get("lon"))
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+    return [lon, lat] if -90 <= lat <= 90 and -180 <= lon <= 180 else None
+
+
 def place_of(site, o):
     """Look up a wall site by name, ignoring case."""
     s = str(site or "")
@@ -600,7 +610,16 @@ def place_of(site, o):
     for k, v in own.items():
         if str(k).casefold() == s.casefold():
             return v
-    return None
+    nm = o.get("netmap_sites")
+    if not isinstance(nm, dict) or not nm:
+        return None
+    import site_swis
+    conf = {}
+    for key, value in nm.items():
+        point = _lonlat(value)
+        if point is not None:
+            conf[re.sub(r"\s+", " ", str(key).strip())] = point
+    return site_swis.place(conf, s)
 
 
 

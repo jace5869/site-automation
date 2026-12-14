@@ -508,7 +508,7 @@
       # 1.141.1: Site map coordinate overrides mapping (individual entries are validated at runtime with valid_coord)
       - portal_site_map_coords is mapping
       # Accept legacy ANCC view settings on upgrade. The portal sends retired views to the Ops board.
-      - (portal_wall_view | default('opsboard') | string | lower | trim) in ['opsboard', 'services', 'lights', 'cockpit', 'monitor', 'network', 'ad', 'health', 'sitemap', 'vmware', 'capacity']
+      - (portal_wall_view | default('opsboard') | string | lower | trim) in ['opsboard', 'services', 'lights', 'cockpit', 'monitor', 'network', 'ad', 'health', 'sitemap', 'netmap', 'vmware', 'capacity']
       - (portal_wall_service_from | default('group:svc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
       - (portal_wall_site_from | default('group:loc_*', true) | string | trim) is match('^(group:.+|property:[A-Za-z_][A-Za-z0-9_]{0,63})$')
       - portal_wall_service_priority is mapping
@@ -1454,7 +1454,7 @@
       PORTAL_WALL_TITLE: "{{ portal_wall_title | string | trim }}"
       PORTAL_WALL_PREVIEW: "{{ '1' if portal_wall_preview | bool else '0' }}"
       PORTAL_WALL_STYLE: "{{ _portal_wall_style }}"    # 1.135.0
-      PORTAL_WALL_VIEW: "{{ portal_wall_view | default('opsboard') | string | lower | trim }}"      # 1.149.0
+      PORTAL_WALL_VIEW: "{{ portal_wall_view | default('opsboard') | string | lower | trim | regex_replace('^netmap$', 'opsboard') }}"      # 1.149.0
       PORTAL_WALL_COCKPIT_SECONDS: "{{ portal_wall_cockpit_seconds | default(20) | int | string }}"  # 1.144.0
       PORTAL_OPERATIONS: "{{ '1' if portal_operations | default(true) | bool else '0' }}"            # 1.144.0
       PORTAL_OPS_UNMANAGE_TEMPLATE: "{{ portal_ops_unmanage_template | default('SolarWinds - unmanage / re-manage hosts', true) | string | trim }}"   # 1.150.0
@@ -1504,6 +1504,7 @@
         network_never: "{{ portal_wall_network_never | default([], true) }}"
         network_class: "{{ portal_wall_network_class | default({}, true) }}"
         site_places: "{{ portal_wall_site_places | default({}, true) }}"
+        netmap_sites: "{{ netmap_sites | default({}, true) }}"
       # 1.138.0: Network & AD health wall area, offline Site map, and read-only My access
       PORTAL_WALL_HEALTH: "{{ '1' if portal_wall_health | bool else '0' }}"
       PORTAL_SITE_MAP: "{{ '1' if portal_site_map | bool else '0' }}"
@@ -1550,6 +1551,8 @@
         down_polls: "{{ portal_wall_down_polls | int }}"
         poll_stale_minutes: "{{ portal_wall_monitor_poll_stale_minutes | int }}"
         site_order: "{{ portal_wall_site_order | default([], true) }}"
+        max_nodes: "{{ netmap_max_nodes | default(5000) | int }}"
+        page: "{{ netmap_page_size | default(1000) | int }}"
       # the NetApp page (its runs from the report database; the tab only once there is one)
       PORTAL_NETAPP: "{{ '1' if portal_netapp | bool else '0' }}"
       PORTAL_SNAPSHOT_MIN_AGE_DAYS: "{{ [30, netapp_snapshot_min_age_days | default(30) | int] | max | string }}"
@@ -1557,7 +1560,20 @@
       PORTAL_NETAPP_OLD_MINUTES: "{{ portal_netapp_old_minutes | string }}"
       PORTAL_SWIS_URL: "{{ portal_solarwinds_url | trim if _portal_swis_ad | bool else '' }}"
       PORTAL_SWIS_VERIFY: "{{ '1' if portal_solarwinds_validate_certs | bool else '0' }}"
+      # shared SolarWinds settings (name kept from the removed Network map)
+      PORTAL_SWIS_TIMEOUT: "{{ netmap_timeout | default(60) | string }}"
       PORTAL_AD_OPTS:
+        site_by: "{{ netmap_site_by | default('auto') }}"
+        site_split: "{{ netmap_site_split | default(',') }}"
+        site_pattern: "{{ netmap_site_pattern | default('') }}"
+        hierarchy: "{{ netmap_hierarchy | default([], true) }}"
+        roles: "{{ netmap_roles | default({}, true) }}"
+        discover: "{{ netmap_discover | default(true) | bool }}"
+        sites: "{{ netmap_sites | default({}, true) }}"
+        lat_property: "{{ netmap_lat_property | default('') }}"
+        lon_property: "{{ netmap_lon_property | default('') }}"
+        properties: "{{ netmap_properties | default([], true) }}"
+        max_nodes: "{{ netmap_max_nodes | default(5000) | int }}"
         ad_site_map: "{{ ad_site_map | default({}, true) }}"
         ad_repl_matrix_max_dcs: "{{ ad_repl_matrix_max_dcs | default(12) | int }}"
         ad_scale: {low_hours: "{{ ad_repl_low_hours | default(4) | float }}", warn_hours: "{{ ad_repl_warn_hours | default(6) | float }}",

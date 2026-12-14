@@ -18,10 +18,11 @@
     datacenter: "{{ vmware_datacenter | default(omit, true) }}"
     vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
     validate_certs: "{{ vmware_validate_certs | bool }}"
+    # shared SolarWinds settings (name kept from the removed Network map)
     solarwinds: >-
-      {{ {'enabled': vm_watch_solarwinds_unmanaged | bool, 'url': solarwinds_url | default(''),
-          'validate_certs': (solarwinds_validate_certs | bool if solarwinds_validate_certs | default(none) not in [none, ''] else true), 'ca_path': solarwinds_ca_path | default(''),
-          'timeout': solarwinds_timeout | default(30, true) | int} }}
+      {{ {'enabled': vm_watch_solarwinds_unmanaged | bool, 'url': netmap_solarwinds_url | default(''),
+          'validate_certs': (netmap_validate_certs | bool if netmap_validate_certs | default(none) not in [none, ''] else true), 'ca_path': netmap_ca_path | default(''),
+          'timeout': netmap_timeout | default(30, true) | int} }}
     window_minutes: "{{ vm_watch_window_minutes | float }}"
     usage_alarms: "{{ vm_watch_usage_alarms | name_list }}"
     min_up_minutes: "{{ vm_watch_min_up_minutes | float }}"
@@ -299,9 +300,9 @@
         password: "{{ lookup('ansible.builtin.env', 'REPORT_DB_PASSWORD') }}"
         tls: "{{ lookup('ansible.builtin.env', 'REPORT_DB_TLS') | default('false', true) | bool }}"
         ca_file: "{{ lookup('ansible.builtin.env', 'REPORT_DB_CA_FILE') | trim }}"
-        url: "{{ solarwinds_url | default('') }}"
-        validate_certs: "{{ (solarwinds_validate_certs | bool if solarwinds_validate_certs | default(none) not in [none, ''] else true) }}"
-        ca_path: "{{ solarwinds_ca_path | default('') }}"
+        url: "{{ netmap_solarwinds_url | default('') }}"
+        validate_certs: "{{ (netmap_validate_certs | bool if netmap_validate_certs | default(none) not in [none, ''] else true) }}"
+        ca_path: "{{ netmap_ca_path | default('') }}"
       register: _vm_w_context
       when: vm_watch_review_context | bool and _vm_w_db_host | length > 0 and _vm_w_tl.context_scope | length > 0
       check_mode: false

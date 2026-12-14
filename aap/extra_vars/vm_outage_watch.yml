@@ -363,17 +363,6 @@
 ## inventory groups: every host in them (* and ?; never all or ungrouped)
 # site_exclude_groups: []
 
-# ---- solarwinds_snapshot -------------------------------------------------------------------------
-## The SolarWinds credential takes precedence.
-# solarwinds_url: ""
-
-# solarwinds_validate_certs: true
-
-# solarwinds_ca_path: ""
-
-## seconds for one request (no answer: asked once more)
-# solarwinds_timeout: 60
-
 # ---- site_email - usually in all.yml -------------------------------------------------------------
 ## Who gets it: a list, or text with commas / spaces / one per line (a survey answer). Empty = no
 ## email. Set it on each TEMPLATE (its Variables, or a survey): in all.yml every report job emails.

@@ -103,5 +103,72 @@ class Deploy(unittest.TestCase):
         self.assertIn("portal_wall_monitor_seconds | string", result.stdout)
 
 
+class SharedSolarWinds(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from ansible.plugins.loader import init_plugin_loader
+        init_plugin_loader()
+        cls.tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        cls.settings = next(t["vars"]["_settings"] for t in cls.tasks if "_settings" in t.get("vars", {}))
+        cls.defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+
+    def render(self, expr, **values):
+        if not isinstance(expr, str):
+            return expr
+        from ansible.parsing.dataloader import DataLoader
+        from ansible.template import Templar, trust_as_template
+        return Templar(loader=DataLoader(), variables=values).template(trust_as_template(expr))
+
+    def test_retired_view(self):
+        check = next(c for t in self.tasks for c in t.get("ansible.builtin.assert", {}).get("that", [])
+                     if "portal_wall_view" in c)
+        self.assertTrue(self.render("{{ " + check + " }}", portal_wall_view="netmap"))
+        self.assertEqual(self.render(self.settings["PORTAL_WALL_VIEW"], portal_wall_view="netmap"), "opsboard")
+
+    def test_wall_connection(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, SOLARWINDS_URL="", SOLARWINDS_VERIFY=""):
+            url = self.defaults["portal_solarwinds_url"]
+            verify = self.defaults["portal_solarwinds_validate_certs"]
+            self.assertEqual(self.render(url, netmap_solarwinds_url="https://sw.corp.example.mil"), "https://sw.corp.example.mil")
+            self.assertIs(self.render(verify, netmap_validate_certs=False), False)
+            self.assertIs(self.render(verify), True)
+
+    def test_snapshot_and_watch(self):
+        snapshot = yaml.safe_load((ROLE.parent / "solarwinds_snapshot/defaults/main.yml").read_text())
+        tasks = yaml.safe_load((ROLE.parent / "vmware_vm/tasks/watch.yml").read_text())
+        watch = next(t["site_vmware_watch"]["solarwinds"] for t in tasks if "site_vmware_watch" in t)
+        context = next(b["site_vm_outage_context"] for t in tasks for b in t.get("block", []) if "site_vm_outage_context" in b)
+        for values, expected in [({}, dict(url="", validate_certs=True, ca_path="")),
+                                 (dict(netmap_solarwinds_url="sw", netmap_validate_certs=False, netmap_ca_path="ca.pem",
+                                       netmap_timeout=45), dict(url="sw", validate_certs=False, ca_path="ca.pem"))]:
+            for key, value in expected.items():
+                self.assertEqual(self.render(snapshot["solarwinds_" + key], **values), value)
+                self.assertEqual(self.render(context[key], **values), value)
+            self.assertEqual(self.render(watch, vm_watch_solarwinds_unmanaged=True, **values),
+                             dict(expected, enabled=True, timeout=values.get("netmap_timeout", 30)))
+
+    def test_ad_placement(self):
+        tasks = yaml.safe_load((ROLE.parent / "ad_report/tasks/swis.yml").read_text())
+        expr = next(t["site_ad_swis"]["placement"] for t in tasks if "site_ad_swis" in t)
+        expected = dict(site_by="Office", site_split="/", sites={"SITEA": {"lat": 51, "lon": 10}},
+                        site_pattern="^(SITE.)", hierarchy=[{"from": "location"}], roles={"router": "R*"},
+                        properties=["Office"], lat_property="Lat", lon_property="Lon", discover=False, max_nodes=8000)
+        values = {"netmap_" + k: v for k, v in expected.items()}
+        self.assertEqual(self.render(expr, ad_repl_map_web=True, **values), dict(expected, max_age=20))
+        for key, value in expected.items():
+            self.assertEqual(self.render(self.settings["PORTAL_AD_OPTS"][key], **values), value)
+        self.assertEqual(self.render(self.defaults["portal_wall_site_pattern"], **values), expected["site_pattern"])
+        self.assertEqual(self.render(self.settings["PORTAL_WALL_OPTS"]["netmap_sites"], **values), expected["sites"])
+
+    def test_health_limits(self):
+        health = self.settings["PORTAL_WALL_HEALTH_OPTS"]
+        for expr, key, default in [(health["max_nodes"], "netmap_max_nodes", 5000),
+                                   (health["page"], "netmap_page_size", 1000),
+                                   (self.settings["PORTAL_SWIS_TIMEOUT"], "netmap_timeout", 60)]:
+            self.assertEqual(int(self.render(expr)), default)
+            self.assertEqual(int(self.render(expr, **{key: default * 2})), default * 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,9 +21,11 @@
 # solarwinds_snapshot_skip_properties: [Contact]
 
 # ---- solarwinds_snapshot -------------------------------------------------------------------------
-# solarwinds_validate_certs: true
+## check SolarWinds' certificate (the credential's SOLARWINDS_VERIFY wins)
+# solarwinds_validate_certs: "{{ netmap_validate_certs | default(true) }}"
 
-# solarwinds_ca_path: ""
+## the CA file (PEM) SolarWinds' certificate is checked with
+# solarwinds_ca_path: "{{ netmap_ca_path | default('') }}"
 
 ## seconds for one request (no answer: asked once more)
 # solarwinds_timeout: 60

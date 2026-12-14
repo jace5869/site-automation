@@ -2076,6 +2076,7 @@ class HealthBoard(object):
                 verify=getattr(cfg, "swis_verify", True),
                 ca=getattr(cfg, "swis_ca", None),
                 timeout=getattr(cfg, "swis_timeout", 60),
+                site_opts=getattr(cfg, "ad_opts", None),
                 opts=self.opts,
             )
         else:
@@ -2194,6 +2195,7 @@ class HealthBoard(object):
             }
             return build_health_model(
                 snap, sw_meta, ad_run, ad_meta, self.opts, self.tracker, now,
+                site_opts=getattr(self.cfg, "ad_opts", None),
                 enclave=getattr(self.cfg, "wall_enclave", ""),
                 title=getattr(self.cfg, "wall_title", "Ops center"),
                 full_links=links,

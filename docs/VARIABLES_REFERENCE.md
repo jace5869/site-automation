@@ -2449,7 +2449,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_after_check_ca` | (empty) | optional CA bundle path override for live TLS after-checks (empty = host trust store / trust.pem) |
 | `portal_ready_retries` | `30` | How long to wait after (re)starting for the service to answer |
 | `portal_ready_delay` | `4` | seconds between those tries |
-| `portal_solarwinds_url` | `"{{ lookup('ansible.builtin.env', 'SOLARWINDS_URL') }}"` |  |
+| `portal_solarwinds_url` | `"{{ lookup('ansible.builtin.env', 'SOLARWINDS_URL') or netmap_solarwinds_url \| default(''…` | shared SolarWinds settings (name kept from the removed Network map) |
 | `portal_solarwinds_validate_certs` | (worked out by the role; see its file) |  |
 | `portal_solarwinds_ca_file` | (empty) | the CA that signed SolarWinds' certificate, a file ON THE PORTAL SERVER (PEM), added to what the service trusts; "" = the server's own CAs (portal_trust_host_cas) only |
 | `portal_ad` | `true` | ---- 1.101.2: the live AD page (docs/SITE_PORTAL.md, "Active Directory") ----------------------------------------------------- /portal/ad: the AD job's runs from the report database - each DC now and since when, its last 48 runs, the replication links that need a look, the last 7 days - and the link to the newest run'… (all of it: the role file) |
@@ -2505,7 +2505,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_wall_planned_reboot_minutes` | `30` | 1.141.0: minutes after a vCenter reboot/maintenance task during which a down host counts as a planned reboot (5 to 1440) |
 | `portal_wall_capacity_trend_days` | `7` | 1.141.0: lookback window in days for the Capacity card's Days to full trend (1 to 90) |
 | `portal_wall_vm_heartbeat` | `true` | previously running Tools stop or heartbeat turns red on a powered-on workload VM |
-| `portal_wall_site_pattern` | (empty) | regex first group on the name, default a 4-letter, 2-digit prefix (SITA01) |
+| `portal_wall_site_pattern` | `"{{ netmap_site_pattern \| default('', true) }}"` | regex first group on the name, default a 4-letter, 2-digit prefix (SITA01) |
 | `portal_wall_site_places` | `{}` | site to country code or [longitude, latitude] |
 | `portal_wall_monitor` | `true` | SolarWinds wall feed used by the Ops board and the down-node report (read-only). set false to disable the SolarWinds wall feed and Ops board |
 | `portal_wall_monitor_seconds` | `60` | SolarWinds is read every this many seconds while the wall is open (60 to 3600); LATE / STALE stretch with it |
@@ -2648,9 +2648,9 @@ File: `roles/solarwinds_snapshot/defaults/main.yml`
 
 | Setting | Default | What it does |
 |---|---|---|
-| `solarwinds_url` | (empty) | The SolarWinds credential takes precedence. |
-| `solarwinds_validate_certs` | `true` |  |
-| `solarwinds_ca_path` | (empty) |  |
+| `solarwinds_url` | `"{{ netmap_solarwinds_url \| default('') }}"` | The SolarWinds credential takes precedence. shared SolarWinds settings (name kept from the removed Network map) |
+| `solarwinds_validate_certs` | `"{{ netmap_validate_certs \| default(true) }}"` | check SolarWinds' certificate (the credential's SOLARWINDS_VERIFY wins) |
+| `solarwinds_ca_path` | `"{{ netmap_ca_path \| default('') }}"` | the CA file (PEM) SolarWinds' certificate is checked with |
 | `solarwinds_timeout` | `60` | seconds for one request (no answer: asked once more) |
 | `solarwinds_snapshot_properties` | `all` | ---- What a snapshot keeps -------------------------------------------------------------------------------------------- The node custom properties kept with each node: all (every one SolarWinds has), or a list of names. The database then holds what they hold: leave out any that names a person (solarwinds_snapshot_skip… (all of it: the role file) |
 | `solarwinds_snapshot_skip_properties` | `[]` | e.g. [Contact, Owner] |
