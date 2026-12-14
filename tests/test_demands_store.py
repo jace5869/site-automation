@@ -283,6 +283,40 @@ class TestDemandsStoreSQLite(unittest.TestCase):
         except OSError:
             pass
 
+    def test_mine_cardholder_case(self):
+        me = "DOE.JANE.Q.1234567890"
+        nums = ["DMNDN000000%d" % i for i in range(1, 5)]
+        for n in nums:
+            lead = me.lower() if n == nums[0] else "Other"
+            self.store.create_demand(dict(number=n, title="Local", ea_lead=lead), "Importer")
+        self.store.add_message(nums[1], "Test", me.lower())
+        self.store.add_attachment(nums[2], b"test", "note.txt", me.lower())
+        self.store.add_message(nums[3], "Test", "doé.jane.q.1234567890")
+        doc = self.store.list_demands(user_cn=me, mine=True, open=True)
+        self.assertEqual([r["mine_reasons"] for r in doc["demands"]],
+                         [["ea_lead"], ["commented"], ["uploaded"]])
+
+    def test_closed_state_case(self):
+        n = "DMNDN0000001"
+        self.store.create_demand(dict(number=n, title="Local"), "Importer")
+        self.store.apply_sn_snapshots([dict(number=n, state="COMPLETED")])
+        for stage in ("COMPLETED", "Completed", "completed"):
+            for hidden in (True, False):
+                doc = self.store.list_demands(sn_state=[stage], open=hidden)
+                self.assertEqual(doc["matched"], 0 if hidden else 1)
+                self.assertEqual(doc["lanes"], [dict(value=stage, count=1)])
+
+    def test_literal_none_lead(self):
+        for i, lead in enumerate(("none", "", "__none__"), 1):
+            n = "DMNDN000000%d" % i
+            self.store.create_demand(dict(number=n, title="Local", ea_lead=lead), "Importer")
+            if not lead:
+                self.store.update_demand(n, dict(ea_lead=""), "Importer")
+        for i, value in enumerate(("none", "__none__", "__none____none__"), 1):
+            doc = self.store.list_demands(ea_lead=[value])
+            self.assertEqual([r["number"] for r in doc["demands"]], ["DMNDN000000%d" % i])
+            self.assertIn(dict(value=value, count=1), doc["facets"]["ea_lead"])
+
     def test_search_contract(self):
         # Also exercised unchanged against MySQL by run_demands_search_mysql_test.sh.
         me = "DOE.JANE.Q.1234567890"
@@ -338,8 +372,8 @@ class TestDemandsStoreSQLite(unittest.TestCase):
                                  sn_ea_states=["Qualified", "Approved"]), nums[1:2])
         self.assertEqual(numbers(preset="stale"), nums[4:5])
         self.assertEqual(numbers(open=True), nums[:6])
-        self.assertEqual(numbers(ea_lead=["none"]), nums[4:5])
-        self.assertEqual(numbers(ea_lead=["none", me]), [nums[0], nums[4]])
+        self.assertEqual(numbers(ea_lead=["__none__"]), nums[4:5])
+        self.assertEqual(numbers(ea_lead=["__none__", me]), [nums[0], nums[4]])
         self.assertEqual(numbers(portfolio=["Cloud", "Edge"], requested_by=["Alex"],
                                  sn_state=["Draft", "Canceled"]), [nums[4], nums[7]])
         self.assertEqual(numbers(requested_by=["Alex", "JANE doe"]), nums)
@@ -350,7 +384,7 @@ class TestDemandsStoreSQLite(unittest.TestCase):
         facets = {k: {v["value"]: v["count"] for v in vs} for k, vs in doc["facets"].items()}
         self.assertEqual(facets["portfolio"], {"Cloud": 4, "Edge": 2})
         self.assertEqual(facets["requested_by"], {"Alex": 4, "JANE doe": 2})
-        self.assertEqual(facets["ea_lead"], {"Other": 3, "none": 1})
+        self.assertEqual(facets["ea_lead"], {"Other": 3, "__none__": 1})
         self.assertEqual(facets["sn_state"], dict(Screening=1, Submitted=1, Draft=1, Approved=1))
         doc = get(open=True, sn_state=["Canceled"])
         self.assertEqual(doc["matched"], 0)

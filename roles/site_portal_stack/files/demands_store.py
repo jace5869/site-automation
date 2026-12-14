@@ -1237,6 +1237,9 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
     digits = re.fullmatch(r"(?:dmndn)?([0-9]{1,7})", q.strip(), re.I)
     target = "DMNDN" + digits[1].zfill(7) if digits else ""
     exact = ""
+    # Keep one label per state, preferring the spelling selected in the URL.
+    state_labels = {v.strip().casefold(): v for v in sorted(filters["sn_state"])}
+    filters["sn_state"] = set(state_labels.values())
     counts = {k: dict.fromkeys(values, 0) for k, values in filters.items()}
     lanes = dict.fromkeys(filters["sn_state"], 0)
     quick = dict(all=0, mine=0, first_look=0, stale=0)
@@ -1250,7 +1253,7 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
             exact = number
         reasons = []
         if user:
-            if lead == user:
+            if _same_user(lead, user):
                 reasons.append("ea_lead")
             if requested.casefold() == name.casefold():
                 reasons.append("requested_by")
@@ -1279,7 +1282,10 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
                 first = sn == first_active
             drafting = sn in active and step == EA_STEPS[1]
         stale = _age_days(updated, now) > 14
-        values = dict(portfolio=portfolio, requested_by=requested, ea_lead=lead or "none", sn_state=state)
+        # Escape real free-text leads beginning with the reserved facet marker.
+        lead_key = "__none__" + lead if not lead or lead.startswith("__none__") else lead
+        values = dict(portfolio=portfolio, requested_by=requested, ea_lead=lead_key,
+                      sn_state=state_labels.setdefault(sn, state))
         missed = [k for k, selected in filters.items() if selected and values[k] not in selected]
         if not missed and not hidden:
             quick["all"] += 1
@@ -1290,7 +1296,7 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
             continue
         # The board can offer Show even when open=1 excludes closed lanes from facets.
         if not missed or missed == ["sn_state"]:
-            lanes[state] = lanes.get(state, 0) + 1
+            lanes[values["sn_state"]] = lanes.get(values["sn_state"], 0) + 1
         if hidden:
             continue
         for key, value in values.items():
@@ -1729,8 +1735,10 @@ class DemandsStore(object):
             sync_meta = self._sync_meta_in_cur(cur, is_sq)
             seen_users = self._seen_users_in_cur(cur, is_sq, extra_user=user_cn)
             now_dt = datetime.datetime.now(datetime.timezone.utc)
-            # Fixed projection keeps filtering independent of DB collation. HEX compares
-            # exact CN bytes even under MySQL's default accent-insensitive collation.
+            # Compare lowercased bytes so MySQL cannot fold accents. SQLite LOWER is ASCII-only.
+            if is_sq:
+                conn.create_function("cn_lower", 1, lambda cn: (cn or "").strip().lower())
+            lower = "cn_lower" if is_sq else "LOWER"
             cur.execute(self._q("""
                 SELECT d.number, TRIM(COALESCE(NULLIF(s.short_description,''), NULLIF(d.title,''), d.number)),
                        TRIM(COALESCE(NULLIF(s.portfolio,''), s.business_unit,'')),
@@ -1738,12 +1746,12 @@ class DemandsStore(object):
                        d.stage, d.ea_step, TRIM(COALESCE(NULLIF(d.next_step_date,''), s.due_date,'')),
                        COALESCE(NULLIF(d.updated_at,''), d.created_at,''),
                        EXISTS (SELECT 1 FROM demand_messages m
-                               WHERE m.demand_number=d.number AND HEX(m.author)=HEX(%s)),
+                               WHERE m.demand_number=d.number AND HEX({lower}(TRIM(m.author)))=HEX({lower}(TRIM(%s)))),
                        EXISTS (SELECT 1 FROM demand_attachments a
-                               WHERE a.demand_number=d.number AND HEX(a.uploaded_by)=HEX(%s))
+                               WHERE a.demand_number=d.number AND HEX({lower}(TRIM(a.uploaded_by)))=HEX({lower}(TRIM(%s))))
                 FROM demands d LEFT JOIN demand_sn_snapshots s ON s.demand_number=d.number
                 ORDER BY d.number
-            """, is_sq), (user_cn, user_cn))
+            """.format(lower=lower), is_sq), (user_cn, user_cn))
             reasons, summary = _search_page(
                 iter(cur.fetchone, None), now_dt, user_cn, filters, q, open, mine, preset, sort, dir,
                 cursor, lim, stage_view, sn_states, sn_ea_states, page, board, local_stage)

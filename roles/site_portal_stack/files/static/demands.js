@@ -242,7 +242,9 @@
   }
 
   var fields = {portfolio: "Portfolio", sn_state: "Stage", requested_by: "Requested by", ea_lead: "EA lead"};
-  var closedStages = ["Completed", "Canceled"];
+  function isClosedStage(stage) {
+    return ["completed", "canceled"].includes(stage.trim().toLowerCase());
+  }
   var presets = ["", "mine", "first_look", "stale"];
   var requestId = 0, typingTimer;
   var searchLabel = "Search number, title, portfolio, requested by";
@@ -319,7 +321,7 @@
     }
     state.localStage = p.get("local_stage") || "";
     state.q = p.get("q") || "";
-    state.open = p.get("open") !== "0";
+    state.open = p.get("open") !== "0" && !state.picks.sn_state.some(isClosedStage);
     state.fromBoard = p.get("from") === "board";
     state.sort = ["title", "portfolio", "stage", "ea_lead", "due_date"].includes(p.get("sort")) ? p.get("sort") : "number";
     state.dir = p.get("dir") === "desc" ? -1 : 1;
@@ -839,7 +841,7 @@
     var tbody = "<tbody>" + arr.map(function (r) {
       var open = state.expanded === r.number;
       var detailHref = esc(pageUrl("detail", r.number));
-      var leadShown = facetName("ea_lead", r.ea_lead || "none");
+      var leadShown = leadName(r.ea_lead);
       var row = '<tr class="' + (r.sn_changed ? "dm-changed" : "") + '">' +
         '<td title="' + esc(r.sn_changed ? r.sn_last_diff : r.number) + '"><div class="dm-idline">' +
         '<button type="button" class="dm-exp" data-act="expand/' + esc(r.number) + '" aria-expanded="' + open + '" aria-label="Preview ' + esc(r.number) + '">' + ic("chev") + "</button>" +
@@ -882,7 +884,7 @@
       "</div>" +
       '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.title) + "</a>" + reasons(r) +
       chip +
-      "<small>" + clipped(facetName("ea_lead", r.ea_lead || "none")) + "</small>" +
+      "<small>" + clipped(leadName(r.ea_lead)) + "</small>" +
       "<p>" + esc(r.next_step || "") + "</p>" +
       dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
   }
@@ -928,7 +930,7 @@
               "</div>" +
               '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.title) + "</a>" + reasons(r) +
               snBadge +
-              "<small>" + clipped(facetName("ea_lead", r.ea_lead || "none")) + "</small>" +
+              "<small>" + clipped(leadName(r.ea_lead)) + "</small>" +
               "<p>" + esc(r.next_step || "") + "</p>" +
               dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
           }).join("") : '<p class="dm-empty">Move a demand here.</p>') +
@@ -947,7 +949,7 @@
         return sum + (snStateIndex(f.value) === i && (!selected.length || selected.includes(f.value)) ? f.count : 0);
       }, 0);
       var heading = "<h2>" + esc(snState) + ' <span class="dm-count">' + count + "</span></h2>";
-      if (state.open && closedStages.includes(snState)) {
+      if (state.open && isClosedStage(snState)) {
         return '<section class="dm-lane dm-fold">' + heading + btn("Show", "toggle-open", "", "dm-textbtn") + "</section>";
       }
       var isEaLane = allowEa && isActiveEaSn(snState);
@@ -973,9 +975,13 @@
     return '<div class="dm-board dm-board-sn ' + (state.open ? "dm-folded " : "") + snColsClass() + '">' + lanes + "</div>" + exHtml;
   }
 
+  function leadName(lead) {
+    return lead ? displayName(lead) : "No EA lead";
+  }
+
   function facetName(key, value) {
     if (key !== "ea_lead") return value || "Unspecified";
-    return value === "none" ? "No EA lead (imported)" : displayName(value);
+    return leadName(value.replace(/^__none__/, ""));
   }
 
   function facetHtml(key) {
@@ -2381,7 +2387,7 @@
       var parts = arg.split("/"), field = parts[0], index = Number(parts[1]);
       if (key === "only") {
         state.picks[field] = [state.facets[field][index].value];
-        if (field === "sn_state" && closedStages.includes(state.picks[field][0])) state.open = false;
+        if (field === "sn_state" && isClosedStage(state.picks[field][0])) state.open = false;
         closeMenu().focus();
       } else state.picks[field].splice(index, 1);
       updateList();
@@ -2403,7 +2409,7 @@
     if (key === "toggle-open") {
       state.open = !state.open;
       if (state.open) {
-        state.picks.sn_state = state.picks.sn_state.filter(function (stage) { return !closedStages.includes(stage); });
+        state.picks.sn_state = state.picks.sn_state.filter(function (stage) { return !isClosedStage(stage); });
       }
       updateList();
       return;
@@ -2646,7 +2652,7 @@
     var picks = state.picks[key];
     if (input.checked) {
       picks.push(input.value);
-      if (key === "sn_state" && closedStages.includes(input.value)) state.open = false;
+      if (key === "sn_state" && isClosedStage(input.value)) state.open = false;
     } else picks.splice(picks.indexOf(input.value), 1);
     updateList();
   });
