@@ -28,6 +28,8 @@ By default it also substitutes aliases for recognized hosts, FQDNs, IP addresses
 
 History shows masked questions and answers for your account and this page, plus saved notes for the report. It shows the latest 50 entries. The portal stores the masked question, hashed viewer and page identifiers, time, model, outcome, duration and answer length in the audit table. The history table holds masked answers, votes and saved flags. Neither table retains page evidence or alias maps.
 
+Tables get a stricter rule. A Word table (the TAP or any .docx attachment) that mentions a password, token, key or other secret is withheld whole, and the rest of the document is sent. A spreadsheet, CSV or TSV attachment with such a column (for example `Password`, `Key`, `Encryption Key` or `apiKey`) is withheld whole. **What is sent** shows the file as withheld.
+
 ### What the scrub does not catch
 
 The scrub is pattern-based and best effort. It can miss
