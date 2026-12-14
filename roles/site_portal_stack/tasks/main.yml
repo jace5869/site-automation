@@ -789,6 +789,7 @@
     - {src: static/demands.css, dest: static/demands.css}
     # Ask ACT runs in the portal with the ACT evidence reader
     - {src: ask_act.py, dest: ask_act.py}
+    - {src: "{{ role_path }}/../../plugins/module_utils/site_redact.py", dest: site_redact.py}
     - {src: ask_store.py, dest: ask_store.py}
     - {src: static/ask-act.js, dest: static/ask-act.js}
     - {src: static/ask-act.css, dest: static/ask-act.css}

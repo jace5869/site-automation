@@ -24,6 +24,7 @@ def load(name, path):
     return module
 
 
+ask = load("ask_act", "roles/site_portal_stack/files/ask_act.py")
 ds = load("demands_store", "roles/site_portal_stack/files/demands_store.py")
 db = load("site_report_db", "plugins/module_utils/site_report_db.py")
 
@@ -210,7 +211,7 @@ def extract_text(name, raw, note="", size=0):
         return "unsupported", "", "unsupported file type"
     notes = []
     try:
-        text = attachment(name, raw, notes)
+        text = ask.scrub_attachment(name, attachment(name, raw, notes))
     except Exception as exc:
         reason = str(exc) if type(exc) is ValueError else "invalid file or reader failure"
         if reason == ds.PDF_MISSING:
@@ -248,7 +249,7 @@ def material(data):
         read.append("ServiceNow description read " + data["read_at"])
         lines.extend(["ServiceNow 1 Short description", data["title"] or "", "ServiceNow 2 Description", data["description"]])
         for i, field in enumerate(data["extra"], 3):
-            lines.append("ServiceNow %d %s\n%s" % (i, field["label"], field["value"]))
+            lines.append("ServiceNow %d %s" % (i, ask.scrub(ask.sn_field(field))))
     for i, (name, _, _, note, removed, _, raw, *cached) in enumerate(data["files"], 1):
         label = "Attachment %d %s" % (i, name)
         if removed:
@@ -256,7 +257,7 @@ def material(data):
         if cached:
             status, reason = cached
             if status == "read":
-                lines.append(label + "\n" + raw)
+                lines.append(label + "\n" + ask.scrub_attachment(name, raw))
                 read.append(label)
                 if reason:
                     unread.append(label + " - " + reason)
@@ -265,7 +266,7 @@ def material(data):
         elif not raw:
             unread.append(label + " - not read: " + (note or "no file"))
         else:
-            add(label, lambda notes: attachment(name, raw, notes))
+            add(label, lambda notes: ask.scrub_attachment(name, attachment(name, raw, notes)))
     for mid, author, body, _, _ in data["messages"]:
         lines.append("Discussion %s by %s\n%s" % (mid, ds.display_name(author), body))
     if data["messages"]:

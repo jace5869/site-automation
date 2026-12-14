@@ -1,6 +1,9 @@
 """One portal question, one ephemeral alias map and one non-interactive ACT process."""
 
 import ast
+import csv
+import importlib.util
+import io
 import ipaddress
 import json
 import os
@@ -12,6 +15,16 @@ import threading
 import time
 import unicodedata
 from html.parser import HTMLParser
+from pathlib import Path
+
+
+# Deployed alongside the portal, or loaded from the repository by the review action.
+_redact_path = Path(__file__).with_name("site_redact.py")
+if not _redact_path.exists():
+    _redact_path = Path(__file__).resolve().parents[3] / "plugins/module_utils/site_redact.py"
+_spec = importlib.util.spec_from_file_location("site_redact", _redact_path)
+site_redact = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(site_redact)
 
 
 class Config:
@@ -170,6 +183,31 @@ def scrub(text):
         parts.extend((_NUMBER.sub(_hide_number, text[pos:log.start()]), log[0]))
         pos = log.end()
     return "".join(parts) + _NUMBER.sub(_hide_number, text[pos:])
+
+
+def scrub_attachment(name, text):
+    # Apply the same key rules to CSV columns before line redaction loses the header.
+    if name.lower().endswith(".csv"):
+        rows = csv.reader(io.StringIO(text, newline=""), strict=True)
+        try:
+            header = next((row for row in rows if row), [])
+            hidden = {i for i, key in enumerate(header)
+                      if site_redact._NAME_WORD.fullmatch(key.strip()) or _FIELD.fullmatch(key.strip() + ":")}
+            if hidden:
+                out = io.StringIO(newline="")
+                writer = csv.writer(out)
+                writer.writerow(header)
+                for row in rows:
+                    writer.writerow(_REMOVED if i in hidden else cell for i, cell in enumerate(row))
+                text = out.getvalue()
+        except csv.Error:
+            return _REMOVED
+    return scrub(site_redact.redact(text))
+
+
+def sn_field(field):
+    label = field.get("label") or field.get("field") or ""
+    return "%s: %s" % (" ".join(label.splitlines()), " ".join(str(field.get("value", "")).splitlines()))
 
 
 _ALIAS = re.compile(r"\b(?:person|host|ip)-\d{2,}\b")
@@ -452,7 +490,9 @@ def demand_context(detail, tap=""):
               if demand.get(k)}
     snapshot = detail.get("sn_snapshot") or {}
     if snapshot:
-        fields["ServiceNow"] = snapshot
+        lines = [sn_field(dict(label=k, value=v)) for k, v in snapshot.items() if k != "extra_fields" and v]
+        lines.extend(sn_field(field) for field in snapshot.get("extra_fields") or [])
+        fields["ServiceNow"] = "\n" + "\n".join(lines)
     if detail.get("ea_fields"):
         fields["EA fields"] = detail["ea_fields"]
     draft = detail.get("act_review") or {}
@@ -487,8 +527,8 @@ def _prepare(cfg, question, context):
     files = context[3] if len(context) > 3 else []
     masker = Masker()
 
-    def clean(raw):
-        safe = scrub(raw)
+    def clean(raw, attachment=None):
+        safe = scrub(raw) if attachment is None else scrub_attachment(attachment, raw)
         masked = masker.mask(safe)  # learn column names for history even when upload masking is off
         return masked if cfg.pseudonymize else safe
 
@@ -527,7 +567,7 @@ def _prepare(cfg, question, context):
             budget = 0
             continue
         raw = item["text"]
-        body = clean(raw() if callable(raw) else raw)
+        body = clean(raw() if callable(raw) else raw, item["file_name"])
         if not body:
             entry["state"] = "not read yet"
             continue

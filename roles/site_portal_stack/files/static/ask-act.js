@@ -60,11 +60,13 @@
     }
   }
   let current;
+  // Only this page knows the original fleet selection for each answer.
+  const fleetIds = new Map();
   const sections = {
     "S:tap": ["TAP", ".dm-tap"], "S:discussion": ["Discussion", "#discussion"],
     "S:review": ["ACT review", ".dm-records"], "S:fields": ["Fields", ".dm-cover"]
   };
-  function citations(reply, context, files = []) {
+  function citations(reply, context, files = [], ids) {
     const refs = el("div", "ask-refs"), seen = new Map();
     // History has no original payload. Only link targets still on this page.
     const sent = context && new Set(Array.from(context.matchAll(/^(R\d+|S:[a-z]+)(?= |$)/gm), m => m[1]));
@@ -79,9 +81,10 @@
       }
       if (sent && !sent.has(ref)) return;
       if (/^R[1-9]\d*$/.test(ref) && !report && current?.container) {
-        const node = current.container.row(ref);
-        if (node) return {short: ref, label: "Row " + ref.slice(1), title: node.textContent.trim().slice(0, 100)};
-        return;
+        const id = ids?.get(ref);
+        if (!id) return;
+        const node = current.container.row(id);
+        return {short: ref, label: "Row " + ref.slice(1), title: node?.textContent.trim().slice(0, 100) || ref};
       }
       if (report) {
         if (!/^R[1-9]\d*$/.test(ref)) return;
@@ -107,7 +110,7 @@
           const info = source(ref);
           seen.set(ref, info);
           if (info) {
-            const chip = button(info.label, () => showSource(ref));
+            const chip = button(info.label, () => showSource(ref, ids?.get(ref)));
             chip.title = info.title;
             refs.append(chip);
           }
@@ -115,7 +118,7 @@
         const info = seen.get(ref);
         if (!info) reply.append(id);
         else {
-          const pill = button(info.short, () => showSource(ref), "ask-cite");
+          const pill = button(info.short, () => showSource(ref, ids?.get(ref)), "ask-cite");
           pill.title = info.title;
           reply.append(pill);
         }
@@ -124,10 +127,10 @@
     }
     return {refs, append};
   }
-  function showSource(ref) {
+  function showSource(ref, id) {
     let source;
     if (current?.container) {
-      source = current.container.source(ref);
+      source = current.container.source(ref, id);
     } else if (report) {
       source = rows[Number(ref.slice(1)) - 1]?.();
       if (!source) return;
@@ -389,9 +392,9 @@
       } catch { error.textContent = disconnected; }
       return false;
     }
-    function displayContext() {
+    function displayContext(ids) {
       if (container) {
-        const {description, ...selectors} = container.scope();
+        const {description, ...selectors} = container.scope(ids);
         get(".ask-context span").textContent = description;
         return selectors;
       }
@@ -472,7 +475,7 @@
         const entry = el("details", "ask-entry"), reply = el("div", "ask-reply");
         entry.append(el("summary", "", item.question), el("small", "", (item.saved ? "Saved to this run · " : "") + item.at),
           reply);
-        const links = citations(reply);
+        const links = citations(reply, null, [], fleetIds.get(item.id));
         links.append(item.answer);
         actions(entry, item, links.refs);
         history.append(entry);
@@ -553,7 +556,8 @@
       box.value = "";
       let done = false, failure;
       try {
-        const res = await post("", {...displayContext(), question, request_id: active.request_id});
+        const ids = container && key === "fleet" ? new Map() : undefined;
+        const res = await post("", {...displayContext(ids), question, request_id: active.request_id});
         if (!res.ok) {
           failure = (await res.json()).error;
           return;
@@ -576,7 +580,8 @@
           if (event === "error" && !active.stopped) failure = data.error;
           if (event !== "answer") return;
           active.revealing = true;
-          const links = citations(reply, lastContext.text, lastContext.files);
+          if (ids && data.id) fleetIds.set(data.id, ids);
+          const links = citations(reply, lastContext.text, lastContext.files, ids);
           const words = data.text.match(/\s+|\S+\s*/g) || [];
           const step = Math.max(3, Math.ceil(words.length / 80));
           for (let i = 0; i < words.length && !active.stopped; i += step) {

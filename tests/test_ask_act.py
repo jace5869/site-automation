@@ -485,6 +485,15 @@ assert.deepEqual(actions, ['[data-act="tab/Artifacts"]', '[data-act="label-filte
         self.assertIn(".ask-spinner,.ask-caption,.ask-previous{animation:none}", reduced)
         self.assertIn("prefers-reduced-motion: reduce", (static / "ask-act.js").read_text())
 
+    def test_servicenow_field_labels(self):
+        extra = [dict(field="u_dob", label="DOB", value="2001-02-28"),
+                 dict(field="u_scope", label="Scope", value="Pilot")]
+        ctx = engine.demand_context(dict(sn_snapshot=dict(extra_fields=extra)))
+        text = engine.preview(self.cfg.ask_act, "check", ctx)["text"]
+        self.assertNotIn("2001-02-28", text)
+        self.assertIn("DOB: [removed]", text)
+        self.assertIn("Scope: Pilot", text)
+
     def test_demand_file_budget(self):
         cfg = self.cfg.ask_act
         cfg.pseudonymize = False

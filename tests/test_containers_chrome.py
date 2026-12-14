@@ -70,6 +70,31 @@ class Browser(unittest.TestCase):
           assert.equal(view.scope().job_id,undefined);
           assert.equal(view.scope().pane,"inspect");
         """
+        self.run_inventory(script, fixture)
+
+    def test_fleet_citation_after_collapse(self):
+        script = (FILES / "static/containers.js").read_text()
+        self.run_inventory(script, """
+          const item = {owner:"root",id:"abc"};
+          doc = {hosts:["one","two"].map(name => ({name, containers:[item]}))};
+          const rows = doc.hosts.flatMap(h => [{dataset:{section:h.name}}, {dataset:{open:key(h.name,item)}}]);
+          let visible = rows, view;
+          root.querySelectorAll = () => visible;
+          window.askActContainer = (k,t,v) => { view = v; };
+          attachAsk();
+          const ids = new Map();
+          assert.deepEqual(view.scope(ids).selection,[1,2,3,4]);
+          setOpen("one", false);
+          visible = [rows[0],rows[2],rows[3]];
+          draw = () => { if (hostOpen(doc.hosts[0])) visible = rows; };
+          assert.equal(view.source("R2", ids.get("R2")), rows[1]);
+          visible = rows.slice(2);
+          view.scope(new Map());
+          assert.equal(view.source("R2", ids.get("R2")), undefined);
+          assert.equal(view.source("R2"), undefined);
+        """)
+
+    def run_inventory(self, script, fixture):
         setup = """
           const assert = require("node:assert/strict");
           const node = {dataset:{},value:"",addEventListener(){},querySelector(){return node;}};

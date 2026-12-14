@@ -389,26 +389,41 @@
     if (!window.askActContainer) return;
     const c = dlg.open && current()[1];
     const visible = () => [...root.querySelectorAll("[data-section], [data-open]")];
-    function selection() {
+    function selection(ids) {
       const positions = new Map();
       for (const host of doc.hosts) {
         positions.set(host.name, positions.size + 1);
         for (const item of host.containers) positions.set(key(host.name, item), positions.size + 1);
       }
-      return visible().map(node => positions.get(node.dataset.open || node.dataset.section));
+      return visible().map((node, i) => {
+        const id = node.dataset.open || node.dataset.section;
+        ids?.set("R" + (i + 1), id);
+        return positions.get(id);
+      });
     }
-    const row = ref => visible()[Number(ref.slice(1)) - 1];
+    const row = id => id && visible().find(node => (node.dataset.open || node.dataset.section) === id);
     window.askActContainer(dlg.open ? (c ? focusKey : null) : "fleet", c?.name || "Containers", {
       tools: dlg.open ? dlg.querySelector("header") : root.querySelector(".pc-tools"),
       dialog: dlg.open ? dlg : null, row,
-      scope() {
-        if (!c) return {description:"visible hosts and containers", read_at:doc.read_at, selection:selection()};
+      scope(ids) {
+        if (!c) return {description:"visible hosts and containers", read_at:doc.read_at, selection:selection(ids)};
         const action = pane.toLowerCase(), job = jobs.get(focusKey + "/" + action);
         return {description:"this container" + (job?.output ? " and " + pane : ""),
           read_at:doc.read_at, pane:action, job_id:job?.output ? job.id : undefined};
       },
-      source(ref) {
-        if (!c) return row(ref);
+      source(ref, id) {
+        if (!c) {
+          const target = row(id);
+          if (target || !id?.startsWith("[")) return target;
+          const [host] = JSON.parse(id);
+          const h = doc.hosts.find(h => h.name === host);
+          if (h && row(host) && !hostOpen(h)) {
+            setOpen(host, true);
+            draw();
+            return row(id);
+          }
+          return;
+        }
         // Citation navigation must never auto-launch Logs.
         pane = ({"S:logs":"Logs","S:inspect":"Inspect"})[ref] || "Overview";
         fly();

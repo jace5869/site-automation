@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import unittest
 import zipfile
 import yaml
@@ -116,6 +117,31 @@ class Review(unittest.TestCase):
         self.assertEqual(act.extract_text("a.txt", b"", "Exceeds total limit")[0], "too_big")
         self.assertEqual(act.extract_text("a.docx", b"broken")[0], "failed")
         self.assertEqual(act.extract_text("a.txt", b"  ")[0], "no_text")
+
+    def test_attachment_redaction_before_cache_and_send(self):
+        files = {"sample.csv": "account,password\nservice,swordfish",
+                 "notes.txt": "DB_PASSWORD=swordfish\npostgresql://user:swordfish@db/test\nDOB: 2001-02-28",
+                 "keys.csv": 'account,secret,token\nservice,"swordfish,1",swordfish'}
+        for name, body in files.items():
+            self.assertEqual(self.store.add_attachment(NUM, body.encode(), name, WRITER)[0], 201)
+        self.assertEqual(self.store.cache_attachment_text(act.extract_text), len(files))
+        with closing(sqlite3.connect(self.root / "report.db")) as db, db:
+            cached = dict(db.execute("SELECT file_name,text FROM demand_attachment_text WHERE status='read'"))
+            self.assertEqual(set(cached), set(files))
+            self.assertIn("service", cached["sample.csv"])
+            self.assertNotIn("swordfish", str(cached))
+            self.assertNotIn("2001-02-28", str(cached))
+            db.executemany("UPDATE demand_attachment_text SET text=? WHERE file_name=?",
+                           [(body, name) for name, body in files.items()])
+        detail = self.store.get_demand(NUM)
+        self.store.attachment_text(NUM, detail["attachments"])
+        ask = sp.ask_act
+        preview = ask.preview(ask.Config({}), "check", ask.demand_context(detail))
+        review, _ = act.material(self.store.act_input(NUM, full=True, cached=True))
+        for text in (preview["text"], review):
+            self.assertIn("service", text)
+            self.assertNotIn("swordfish", text)
+            self.assertNotIn("2001-02-28", text)
 
     def test_pdf_pipe(self):
         tool = self.root / "pdftotext"
