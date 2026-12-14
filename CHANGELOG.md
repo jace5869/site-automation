@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.173.0 — unreleased
+## 1.173.0 — 2026-12-14
 
 - Portal pages start in **3D** with raised status tiles and shadows that keep text upright. The **Depth** switch at the bottom right remembers Flat, Lifted or 3D in this browser.
 - To set up: nothing (optional portal_depth: flat | lifted | 3d)
