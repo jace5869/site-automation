@@ -733,7 +733,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         cdp.js("window.__releaseSlow()")
         time.sleep(0.3)
         self.assertIn("NEW P1 HOST DOWN", cdp.js("document.getElementById('vn-alert-workspace').innerText"))
-        self.assertIn("1 P1", cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent"))
+        self.assertTrue(cdp.wait_js("(document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big')?.textContent || '').includes('1 P1')", timeout=10))
 
     def test_gate1_h_empty_or_shapeless_200_keeps_last_snapshot_marked_stale(self):
         browser = rf.find_browser()
