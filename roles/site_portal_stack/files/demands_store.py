@@ -361,6 +361,7 @@ MYSQL_DDL = demand_tables(False) + (
         interval_minutes INT NOT NULL DEFAULT 15,
         last_count INT NOT NULL DEFAULT 0,
         last_error VARCHAR(500) NOT NULL DEFAULT '',
+        review_limit INT,
         import_label VARCHAR(500) NOT NULL DEFAULT ''
     ) """ + MYSQL_TABLE_OPTS,
 )
@@ -489,6 +490,7 @@ SQLITE_DDL = demand_tables(True) + (
         interval_minutes INTEGER NOT NULL DEFAULT 15,
         last_count INTEGER NOT NULL DEFAULT 0,
         last_error TEXT NOT NULL DEFAULT '',
+        review_limit INT,
         import_label TEXT NOT NULL DEFAULT ''
     )""",
 )
@@ -1381,6 +1383,12 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
         has_more=more, next_after=token, limit=limit, **paging)
 
 
+def review_blocked(state):
+    if (state or "").strip().casefold() in ("completed", "canceled", "cancelled"):
+        return "Review disabled because this demand is %s." % state.strip()
+    return ""
+
+
 class DemandsStore(object):
     """Report DB store for /portal/demands (works with PyMySQL or sqlite3)."""
 
@@ -1523,6 +1531,11 @@ class DemandsStore(object):
                             "SELECT version FROM demands LIMIT 1",
                             "ALTER TABLE demands ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
                             "ALTER TABLE demands ADD COLUMN version INT NOT NULL DEFAULT 1",
+                        ),
+                        (
+                            "SELECT review_limit FROM demand_sync_meta LIMIT 1",
+                            "ALTER TABLE demand_sync_meta ADD COLUMN review_limit INT",
+                            "ALTER TABLE demand_sync_meta ADD COLUMN review_limit INT",
                         ),
                         (
                             "SELECT import_label FROM demand_sync_meta LIMIT 1",
@@ -1689,6 +1702,7 @@ class DemandsStore(object):
             "SELECT DISTINCT author FROM demand_messages WHERE author <> ''",
             "SELECT DISTINCT user_cn FROM demand_user_reads WHERE user_cn <> ''",
             "SELECT DISTINCT uploaded_by FROM demand_tap_revisions WHERE uploaded_by <> ''",
+            "SELECT DISTINCT uploaded_by FROM demand_attachments WHERE uploaded_by <> ''",
         ):
             cur.execute(sql)
             for row in cur.fetchall() or ():
@@ -2188,6 +2202,13 @@ class DemandsStore(object):
 
             cur.execute(self._q("SELECT ea_fields_json FROM demands WHERE number=%s", is_sq), (num,))
             ea_fields = _parse_json(cur.fetchone()[0], {})
+            cur.execute(self._q("SELECT uploaded_by FROM demand_tap_revisions WHERE demand_number=%s "
+                                "UNION ALL SELECT uploaded_by FROM demand_attachments WHERE demand_number=%s "
+                                "UNION ALL SELECT author FROM demand_messages WHERE demand_number=%s", is_sq),
+                        (num, num, num))
+            people = {str(person or "").strip() for person, in cur.fetchall()}
+            people.add((r[4] or "").strip())
+            mentions = [u for u in seen_users if u in people and u.casefold() != (user_cn or "").strip().casefold()]
             title = ((sn or {}).get("short_description") or r[1] or num).strip()
             portfolio = ((sn or {}).get("portfolio") or (sn or {}).get("business_unit") or "").strip()
             stage = r[2] if r[2] in STAGES else STAGES[0]
@@ -2232,6 +2253,7 @@ class DemandsStore(object):
                 },
                 "act_enabled": act_enabled,
                 **(self._act_states(cur, is_sq, [num], user_cn)[num] if act_enabled else {}),
+                "mention_users": mentions,
                 "act_review": self._act_detail(cur, is_sq, num) if act_enabled else None,
                 "ea_fields": ea_fields,
                 "sn_snapshot": sn,
@@ -3205,7 +3227,27 @@ class DemandsStore(object):
             if status == "read":
                 item["text"] = lambda key=key: load(*key)
 
-    def act_input(self, num, full=False, session=None, cached=False):
+    def signal_reviews(self, limit):
+        """Publish the batch only after the EE has finished caching attachments."""
+        def write(conn, cur, sq):
+            cur.execute(self._q("UPDATE demand_sync_meta SET review_limit=%s WHERE id=1", sq), (max(0, limit),))
+            conn.commit()
+        self._run(write)
+
+    def claim_reviews(self):
+        def claim(conn, cur, sq):
+            if sq:
+                cur.execute("BEGIN IMMEDIATE")
+            cur.execute("SELECT review_limit FROM demand_sync_meta WHERE id=1" + ("" if sq else " FOR UPDATE"))
+            row = cur.fetchone()
+            if not row or not row[0]:
+                return 0
+            cur.execute("UPDATE demand_sync_meta SET review_limit=NULL WHERE id=1")
+            conn.commit()
+            return row[0]
+        return self._run(claim)
+
+    def act_input(self, num, full=False, session=None, cached=False, live=False):
         """Hash immutable file digests and current text in one snapshot. Poll times are not input."""
         def read(conn, cur, sq):
             if sq and not conn.in_transaction:
@@ -3222,7 +3264,25 @@ class DemandsStore(object):
                        " FROM demand_tap_revisions WHERE demand_number=%s ORDER BY rev DESC LIMIT 1")
             sn = rows("SELECT short_description, description, extra_fields_json, read_at, last_diff_at "
                       "FROM demand_sn_snapshots WHERE demand_number=%s")
-            if cached:
+            fields, snapshot = {}, {}
+            if live:
+                keys = "title,stage,priority,ea_lead,next_step,next_step_date,tags_json,ea_step,ea_step_done,ea_fields_json"
+                fields = dict(zip(keys.split(","), rows("SELECT " + keys + " FROM demands WHERE number=%s")[0]))
+                fields["number"] = num
+                keys = "state,requested_by,portfolio,business_unit,opened_at,due_date,assignment_group,sys_id,sys_updated_on,sn_url"
+                if sn:
+                    snapshot = dict(zip(keys.split(","), rows("SELECT " + keys +
+                                    " FROM demand_sn_snapshots WHERE demand_number=%s")[0]))
+                try:
+                    files = rows("SELECT a.file_name,a.sha256,a.uploaded_at,a.sn_note,a.sn_removed_at,a.sn_updated_on,"
+                                 + ("t.text" if full else "NULL") + ",t.status,t.note" + TEXT_JOIN +
+                                 "WHERE a.demand_number=%s ORDER BY a.id")
+                except Exception as exc:
+                    if exc.args[:1] != (1146,) and "no such table: demand_attachment_text" not in str(exc):
+                        raise
+                    files = rows("SELECT file_name,sha256,uploaded_at,sn_note,sn_removed_at,sn_updated_on,NULL,NULL,NULL "
+                                 "FROM demand_attachments WHERE demand_number=%s ORDER BY id")
+            elif cached:
                 files = rows("SELECT a.file_name,a.sha256,a.uploaded_at,a.sn_note,a.sn_removed_at,a.sn_updated_on,"
                              "t.text,t.status,t.note" + TEXT_JOIN + "WHERE a.demand_number=%s ORDER BY a.id")
                 if any(not f[7] for f in files):
@@ -3242,17 +3302,23 @@ class DemandsStore(object):
             stamps.extend(max(f[2], f[4] or "", f[5] or "") for f in files)
             key = [tap[0][:4] if tap else [], title, desc, extra,
                    [(f[0], f[1], f[3], bool(f[4])) for f in files], [m[:3] for m in msgs]]
+            if live:
+                # Accepted suggestions are outputs. Accepting one must leave the others actionable.
+                key.extend([snapshot, {k: v for k, v in fields.items() if k != "ea_fields_json"},
+                            [f[7:] for f in files]])
+                fields["tags"] = _parse_json(fields.pop("tags_json"), [])
+                fields["EA fields"] = {k: v.get("value") for k, v in _parse_json(fields.pop("ea_fields_json"), {}).items()}
             digest = act_digest(key)                      # re-gate: the material only - the portal has no pdftotext
             # a review that could not read a PDF is asked again once the job's EE has the reader (not part of the hash)
             pdf_retry = bool(last and any(f[0].lower().endswith(".pdf") for f in files) and shutil.which("pdftotext")
                              and any(str(u).endswith((" - " + PDF_MISSING, " - not read: " + PDF_MISSING)) for u in (sources.get("unread") or ())))
-            return dict(number=num, tap=tap[0] if tap else None, title=title, description=desc or "",
+            return dict(number=num, fields=fields, snapshot=snapshot, tap=tap[0] if tap else None, title=title, description=desc or "",
                         extra=extra, read_at=read_at, files=files, messages=msgs, input_hash=digest,
                         changed_at=max(t.replace(" ", "T").rstrip("Z") for t in stamps),
                         changed=expired or pdf_retry or not last or last[0][0] != digest)
         return read(*session) if session else self._run(read)
 
-    def act_queue(self, limit, only="", require_text=False):
+    def act_queue(self, limit, only="", require_text=False, live=False):
         if only:
             if not re.fullmatch(r"DMNDN[0-9]{7}", only):
                 raise ValueError("Invalid demand number")
@@ -3267,7 +3333,9 @@ class DemandsStore(object):
             cur.execute("SELECT number FROM demands")
             pending = []
             for num, in cur.fetchall():
-                row = self.act_input(num, session=(conn, cur, sq))
+                row = self.act_input(num, session=(conn, cur, sq), live=live)
+                if live and (review_blocked(row["snapshot"].get("state")) or any(not f[7] for f in row["files"])):
+                    continue
                 if row["changed"]:
                     pending.append((row["changed_at"], num))
             return sorted(pending), waiting
@@ -3277,7 +3345,7 @@ class DemandsStore(object):
         return ready, len(pending) - len(ready)
 
     def review_events(self, after):
-        """Forward AAP lifecycle events to the portal journal without any document text."""
+        """Forward review lifecycle events to the portal journal without any document text."""
         def read(conn, cur, sq):
             cur.execute(self._q("SELECT id, demand_number, created_at, actor, kind, details_json FROM demand_activity "
                                 "WHERE id>%s AND kind IN ('act_running','act_ready','act_failed') ORDER BY id LIMIT 200", sq),
@@ -3291,7 +3359,7 @@ class DemandsStore(object):
             return {}
         marks = ",".join(["%s"] * len(numbers))
         cur.execute(self._q(
-            "SELECT d.number,d.act_request_json,a.job_id,a.status,a.created_at,a.sources_json,"
+            "SELECT d.number,d.act_request_json,a.job_id,a.status,a.created_at,a.sources_json,a.id,"
             "s.short_description,CASE WHEN a.status='ready' THEN s.description END,"
             "(SELECT MAX(t.rev) FROM demand_tap_revisions t WHERE t.demand_number=d.number) "
             "FROM demands d LEFT JOIN demand_sn_snapshots s ON s.demand_number=d.number "
@@ -3299,7 +3367,7 @@ class DemandsStore(object):
             "(SELECT MAX(b.id) FROM demand_act_reviews b WHERE b.demand_number=d.number) "
             "WHERE d.number IN (%s)" % marks, sq), tuple(numbers))
         states = {}
-        for num, raw, job, status, created, sources, title, desc, rev in cur.fetchall():
+        for num, raw, job, status, created, sources, rid, title, desc, rev in cur.fetchall():
             req = _parse_json(raw, {})
             src = _parse_json(sources, {})
             pending = ended = None
@@ -3318,7 +3386,7 @@ class DemandsStore(object):
                 label = "Requested"
             active = pending["job_id"] if pending else (job if status == "running" else None)
             mine = bool(active and req.get("job_id") == active and req["cn"] == user)
-            states[num] = dict(act_request=pending, act_ended=ended, act_status=label, act_job_id=active or job,
+            states[num] = dict(act_review_id=rid, act_request=pending, act_ended=ended, act_status=label, act_job_id=active or job,
                                act_mine=mine, act_ready_job=job if status == "ready" else None)
         return states
 
@@ -3330,7 +3398,7 @@ class DemandsStore(object):
 
     def _refresh_act(self, states):
         """Check open jobs in batches, outside the read transaction. Reread after a terminal result."""
-        active = {num: s["act_job_id"] for num, s in states.items() if s["act_status"] in ("Requested", "Running")}
+        active = {num: s["act_job_id"] for num, s in states.items() if s["act_job_id"] and s["act_status"] in ("Requested", "Running")}
         if not active:
             return False
         jobs = self.job_states(set(active.values()))
@@ -3537,6 +3605,28 @@ class DemandsStore(object):
             row = self._lock_demand_row(conn, cur, sq, num, "act_request_json")
             if not row:
                 raise ValueError("Unknown demand")
+            if sources.get("trigger"):
+                if sources["trigger"] == "auto":
+                    # Serialize automatic starts across portal processes, including overlapping sync batches.
+                    cur.execute("SELECT id FROM demand_sync_meta WHERE id=1" + ("" if sq else " FOR UPDATE"))
+                    cur.fetchone()
+                    cur.execute("SELECT created_at,sources_json FROM demand_act_reviews WHERE status='running' AND job_id=0")
+                    for at, raw in cur.fetchall():
+                        src = json.loads(raw)
+                        if src.get("trigger") == "auto" and not self._review_expired(at, src):
+                            raise ValueError("Automatic ACT review already running.")
+                cur.execute(self._q("SELECT state FROM demand_sn_snapshots WHERE demand_number=%s", sq), (num,))
+                reason = review_blocked((cur.fetchone() or [""])[0])
+                if reason:
+                    raise ValueError(reason)
+                cur.execute(self._q("SELECT created_at,sources_json FROM demand_act_reviews "
+                                    "WHERE demand_number=%s AND status='running'", sq), (num,))
+                if any(not self._review_expired(t, json.loads(src)) for t, src in cur.fetchall()):
+                    raise ValueError("ACT review already running.")
+                if sources["trigger"] == "auto":
+                    current = self.act_input(num, session=(conn, cur, sq), live=True)
+                    if not current["changed"] or current["input_hash"] != digest or any(not f[7] for f in current["files"]):
+                        raise ValueError("Already reviewed or waiting for the next sync.")
             if _parse_json(row[0], {}).get("ended"):
                 cur.execute(self._q("UPDATE demands SET act_request_json=NULL WHERE number=%s", sq), (num,))
             cur.execute(self._q(
@@ -3544,8 +3634,15 @@ class DemandsStore(object):
                 "VALUES (%s,%s,%s,%s,%s,'running')", sq),
                 (num, utc_now(), job, digest, json.dumps(dict(sources, by=display_name(actor)))))
             rid = cur.lastrowid
-            cur.execute(self._q("SELECT id FROM demand_act_reviews WHERE demand_number=%s ORDER BY id DESC", sq), (num,))
-            for old, in cur.fetchall()[5:]:
+            cur.execute(self._q("SELECT id,status FROM demand_act_reviews WHERE demand_number=%s ORDER BY id DESC", sq), (num,))
+            history = cur.fetchall()
+            if sources.get("trigger"):
+                # Repeated failures must never evict the last usable draft.
+                ready = next((r for r in history if r[1] == "ready"), None)
+                if ready and ready not in history[:5]:
+                    history.remove(ready)
+                    history.insert(1, ready)
+            for old, _ in history[5:]:
                 cur.execute(self._q("DELETE FROM demand_act_decisions WHERE review_id=%s", sq), (old,))
                 cur.execute(self._q("DELETE FROM demand_act_reviews WHERE id=%s", sq), (old,))
             self._log_activity(cur, sq, num, actor, "act_running", "ACT review started", {"job_id": job, "review_id": rid})
@@ -3553,7 +3650,7 @@ class DemandsStore(object):
             return rid
         return self._run(write)
 
-    def finish_review(self, num, rid, model, answer, error="", unread=()):
+    def finish_review(self, num, rid, model, answer, error="", unread=(), coverage=None):
         def write(conn, cur, sq):
             req = self._lock_demand_row(conn, cur, sq, num, "act_request_json")
             cur.execute(self._q("SELECT sources_json,job_id FROM demand_act_reviews WHERE demand_number=%s AND id=%s "
@@ -3564,6 +3661,7 @@ class DemandsStore(object):
             if req and _parse_json(req[0], {}).get("job_id") == row[1]:
                 cur.execute(self._q("UPDATE demands SET act_request_json=NULL WHERE number=%s", sq), (num,))
             sources = json.loads(row[0])
+            sources.update(coverage or {})
             sources.setdefault("unread", []).extend(unread)
             status = "failed" if error else "ready"
             cur.execute(self._q(
@@ -3576,10 +3674,24 @@ class DemandsStore(object):
             conn.commit()
         self._run(write)
 
-    def _act_detail(self, cur, sq, num):
+    def ready_review(self, num):
+        return self._run(lambda conn, cur, sq: self._act_detail(cur, sq, num, ready=True))
+
+    def review_parts(self, num, rid, count):
+        def write(conn, cur, sq):
+            self._lock_demand_row(conn, cur, sq, num)
+            cur.execute(self._q("SELECT sources_json FROM demand_act_reviews WHERE id=%s AND demand_number=%s", sq),
+                        (rid, num))
+            src = json.loads(cur.fetchone()[0])
+            src["parts"] = count
+            cur.execute(self._q("UPDATE demand_act_reviews SET sources_json=%s WHERE id=%s", sq), (json.dumps(src), rid))
+            conn.commit()
+        self._run(write)
+
+    def _act_detail(self, cur, sq, num, ready=False):
         cur.execute(self._q("SELECT id, created_at, job_id, model, sources_json, status, error, summary, "
-                            "fields_json, gaps_json, risks_json FROM demand_act_reviews WHERE demand_number=%s "
-                            "ORDER BY id DESC LIMIT 1", sq), (num,))
+                            "fields_json, gaps_json, risks_json, input_hash FROM demand_act_reviews WHERE demand_number=%s "
+                            + ("AND status='ready' " if ready else "") + "ORDER BY id DESC LIMIT 1", sq), (num,))
         r = cur.fetchone()
         if not r:
             return None
@@ -3587,8 +3699,9 @@ class DemandsStore(object):
         sources = json.loads(r[4])
         status, error = r[5], r[6]
         if status == "running" and self._review_expired(r[1], sources):
-            status, error = "failed", "The job stopped before ACT answered"
-        return dict(id=r[0], created_at=r[1], job_id=r[2], model=r[3], sources=sources, status=status,
+            status = "failed"
+            error = "Review interrupted. Retry." if sources.get("trigger") else "The job stopped before ACT answered"
+        return dict(id=r[0], created_at=r[1], job_id=r[2], model=r[3], input_hash=r[11], sources=sources, status=status,
                     error=error, summary=r[7], fields=_parse_json(r[8], []), gaps=_parse_json(r[9], []),
                     risks=_parse_json(r[10], []), decisions={f: dict(decision=d, by=display_name(c), at=t)
                                                           for f, d, c, t in cur.fetchall()})
@@ -3603,12 +3716,12 @@ class DemandsStore(object):
             row = self._lock_demand_row(conn, cur, sq, num, "ea_fields_json")
             if not row:
                 return 404, {"error": "Unknown demand"}
-            review = self._act_detail(cur, sq, num)
+            review = self._act_detail(cur, sq, num, ready=True)
             if not review or review["id"] != body.get("review_id") or review["status"] != "ready":
                 return 409, {"error": "Reload the latest review."}
             if choice == "accept":
-                current = self.act_input(num, session=(conn, cur, sq))
-                if current["changed"]:
+                current = self.act_input(num, session=(conn, cur, sq), live=bool(review["sources"].get("trigger")))
+                if current["input_hash"] != review["input_hash"]:
                     return 409, {"error": "The TAP or ServiceNow description changed since this review - run ACT review again."}
             values = {s["field"]: s["suggest"] for s in review["fields"]}
             if any(f not in values or f in review["decisions"] for f in fields):

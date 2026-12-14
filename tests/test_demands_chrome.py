@@ -231,6 +231,9 @@ if "slow" in text.partition("\\n\\n")[0].lower():
 sections = re.findall(r"(?m)^S:(fields|tap|discussion|review)$", text)
 answer = ("The TAP needs a rollback owner [S:%s]. Review the acceptance criteria with the team." % sections[0]
           if sections else "Review the failed job first [R1]. Check the execution environment before retrying.")
+if "Write a draft EA demand review" in sys.argv[-1]:
+    time.sleep(6)
+    answer = json.dumps(dict(summary="SITEA", fields=[], gaps=[], risks=[]))
 if "Rewrite the supplied EA comment" in sys.argv[-1]:
     answer = "Please review the two services."
 with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
@@ -395,10 +398,14 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
                 self.assertIn("Ready", cdp.js("document.querySelector('.dm-table').innerText"))
             if label == "act":
                 self.assertTrue(cdp.js("""(() => {
+                  if (document.querySelector('.ar-fields').open) return false;
+                  document.querySelector('[data-act="act-filter/High"]').click();
+                  if (document.querySelector('.ar-item:not([hidden])')) return false;
+                  document.querySelector('[data-act="act-filter/All"]').click();
                   document.querySelector('[data-act="act-ask/0"]').click();
                   const box = document.getElementById('dm-body'), sel = getSelection();
                   return document.activeElement === box && box.querySelector('blockquote').textContent ===
-                    'ACT review - TAP 3.2: Date When does the pilot start?' &&
+                    'ACT review - Date. When does the pilot start? TAP 3.2' &&
                     box.lastChild.innerHTML === '<br>' && sel.anchorNode === box.lastChild &&
                     sel.anchorOffset === 0 && sel.isCollapsed;
                 })()"""))
@@ -732,55 +739,26 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         num = "DMNDN0000001"
         actor = "RIVERA.ALEX.M.1234567890"
         store.create_demand(dict(number=num, title="SITEA"), actor)
-        store.job_states = lambda ids: {45: "waiting"}
-        store.act_launch(num, actor, 45)
-        cdp.go(base)
-        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('.dm-table .dm-running')).some(t => t.textContent === 'Requested')"))
         cdp.go(base + "?view=detail&id=" + num)
         self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-records .dm-tabs')"))
-        cdp.js("""document.querySelector('[data-act="tab/ACT review"]').click()""")
-        requested = "document.querySelector('.dm-review-steps [aria-current=step]')?.textContent === 'Waiting for AAP' && document.body.innerText.includes('by Alex Rivera')"
-        self.assertTrue(cdp.wait_js(requested))
-        tick = cdp.js("document.querySelector('[data-elapsed]').textContent")
-        self.assertTrue(cdp.wait_js("document.querySelector('[data-elapsed]').textContent !== " + json.dumps(tick)))
+        self.assertFalse(cdp.js("!!document.querySelector('.dm-mention-bar')"))
+        cdp.js("""document.querySelector('[data-act="tab/ACT review"]').click();
+                  document.querySelector('[data-act="act-run"]').click()""")
+        writing = "document.querySelector('.dm-review-steps [aria-current=step]')?.textContent === 'Writing the review'"
+        self.assertTrue(cdp.wait_js(writing))
         cdp.js("window.beforeReload = true")
         cdp.call("Page.reload")
-        self.assertTrue(cdp.wait_js("!window.beforeReload && document.body && " + requested))
-        self.assertTrue(cdp.js("parseFloat(getComputedStyle(document.querySelector('.dm-records .dm-tabs button')).paddingLeft) >= 10"))
-        self.assertTrue(cdp.js("""getComputedStyle(document.querySelector('.dm-review-steps [aria-current=step] .ic-run')).animationName === 'spin' &&
-          getComputedStyle(document.querySelector('.dm-review-bar')).animationName === 'stripe'"""))
-        cdp.call("Emulation.setEmulatedMedia", features=[dict(name="prefers-reduced-motion", value="reduce")])
-        self.assertTrue(cdp.js("""[...document.querySelectorAll('.dm-running .ic-run, .dm-review-bar')]
-          .every(e => getComputedStyle(e).animationName === 'none') && document.querySelector('.dm-records .chip.s-run').innerText === 'Running' &&
-          document.querySelector('.dm-review-steps [aria-current=step]').innerText === 'Waiting for AAP'"""))
-        cdp.call("Emulation.setEmulatedMedia", features=[])
-        store.job_states = lambda ids: {45: "running"}
-        self.assertTrue(cdp.wait_js("document.querySelector('.dm-review-steps [aria-current=step]')?.textContent === 'AAP job running'"))
-        for label in ("act-requested", "act-running"):
-            if label == "act-running":
-                rid = store.start_review(num, 45, "hash", {}, actor)
-                self.assertTrue(cdp.wait_js("document.querySelector('.dm-review-steps [aria-current=step]')?.textContent === 'ACT writing the draft'"))
-            self.assertFalse(cdp.js("""!!document.querySelector('[data-act="act-run"]')"""))
-            self.assertTrue(cdp.js("""document.querySelectorAll('.dm-review-steps li')[0].innerText.startsWith('✓') &&
-                                      !!document.querySelector('.dm-records .dm-review-bar') &&
-                                      !!document.querySelector('.dm-review-steps [aria-current=step] .ic-run') &&
-                                      !!document.querySelector('.dm-records a[href="/portal/jobs/45"]')"""))
-            cdp.js("document.querySelector('.dm-records').scrollIntoView()")
-            for width in (1280, 800):
-                for theme in ("light", "dark"):
-                    check_layout(label, width, theme)
-        cdp.go(base)
-        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('.dm-table .dm-running')).some(t => t.textContent === 'Running')"))
-        self.assertTrue(cdp.js("!!document.querySelector('.dm-table .dm-running .ic-run')"))
-        for view in ("register", "board"):
-            if view == "board":
-                cdp.go(base + "?view=board&q=" + num)
-                self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-card .dm-running .ic-run')"))
-            for width in (1280, 800):
-                for theme in ("light", "dark"):
-                    check_layout("running-" + view, width, theme)
-        store.finish_review(num, rid, "ACT", dict(summary="SITEA"))
-        self.assertTrue(cdp.wait_js("document.getElementById('dm-notice').textContent === '✓ ACT Your draft is ready for DMNDN0000001'"))
+        self.assertTrue(cdp.wait_js("!window.beforeReload && document.body && " + writing))
+        self.assertTrue(cdp.js("""!!document.querySelector('.dm-review-steps .ar-skip-step') &&
+                                  !!document.querySelector('.dm-records .dm-review-bar') &&
+                                  !!document.querySelector('.dm-review-steps [aria-current=step] .ic-run') &&
+                                  !document.querySelector('[data-act="act-run"]')"""))
+        cdp.js("document.querySelector('.dm-records').scrollIntoView()")
+        for width in (1280, 800):
+            for theme in ("light", "dark"):
+                check_layout("act-running", width, theme)
+        cdp.js("""document.querySelector('[data-act="act-stop"]').click()""")
+        self.assertTrue(cdp.wait_js("document.querySelector('.ar-head')?.innerText.includes('Stopped by you')"))
 
         def ask(url, slow=False):
             cdp.go(url)

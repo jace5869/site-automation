@@ -1020,6 +1020,12 @@
 # ad_site_map: {}
 
 # ---- servicenow ----------------------------------------------------------------------------------
+## longer evidence goes to ACT in parts before synthesis
+# demands_act_max_chars: 600000
+
+## seconds per model request
+# demands_act_model_timeout: 180
+
 ## Suggested field names on the ACT review tab. Accepting them changes the portal only.
 # demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
 

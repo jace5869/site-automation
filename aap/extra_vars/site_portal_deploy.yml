@@ -21,6 +21,9 @@
 # portal_ask_act_per_user: 2
 # portal_ask_act_max_chars: 120000
 # portal_ask_act_timeout: 180
+# demands_act_max_chars: 600000
+# demands_act_model_timeout: 180
+# demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
 ## 1.143.0: 3-way proxy wiring (auto = A include -> B own_nginx -> C manual) with preflight checks (SA-PORTAL-01..29) and auto-rollback.
 portal_proxy_mode: auto
 ## The podman network of STIG Manager's nginx container (docs/SITE_PORTAL.md, step 1: sudo podman ps): the portal joins
@@ -991,10 +994,6 @@ portal_public_url: https://stigman.example.mil/portal/
 
 ## an AD site -> its SolarWinds site, by hand, e.g. {HQ: SITA0101, Branch-East: SITC0301}
 # ad_site_map: {}
-
-# ---- servicenow ----------------------------------------------------------------------------------
-## Suggested field names on the ACT review tab. Accepting them changes the portal only.
-# demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
 
 # ---- finding_ref ---------------------------------------------------------------------------------
 ## The report jobs a finding is taken from, by their playbook's file name (* and ?): a finding of

@@ -116,6 +116,7 @@ try:
 except ImportError:
     zta_tracker = None
 try:
+    import live_review
     import demands_store  # noqa: E402  1.167.0: Demands tracker model, MySQL store, and .docx TAP extractor
 except ImportError:
     demands_store = None
@@ -763,6 +764,8 @@ class Config(object):
         self.demands_stage_colors = "servicenow" if str(g("PORTAL_DEMANDS_STAGE_COLORS", "portal")).strip().lower() == "servicenow" else "portal"
         _raw_stage_view = g("PORTAL_DEMANDS_STAGE_VIEW", "servicenow_with_ea_steps")
         self.demands_stage_view = demands_store.normalize_stage_view(_raw_stage_view) if demands_store else "servicenow_with_ea_steps"
+        self.demands_act_max_chars = max(1, int(g("PORTAL_DEMANDS_ACT_MAX_CHARS", 600000)))
+        self.demands_act_model_timeout = max(1, int(g("PORTAL_DEMANDS_ACT_MODEL_TIMEOUT", 180)))
         self.demands_act_fields = names(g("PORTAL_DEMANDS_ACT_FIELDS", "Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders"))
         _raw_sn_states = names(g("PORTAL_DEMANDS_SN_STATES", "[]"))
         self.demands_sn_states = demands_store.normalize_sn_states(_raw_sn_states) if (demands_store and _raw_sn_states) else _default_sn_states
@@ -1417,8 +1420,8 @@ class Aap(object):
             self.ids = dict(self.ids, **out)
         return out
 
-    def demand_survey_error(self, kind, tid, info, publish=False):
-        variable, limit = ("demands_publish_id", 19) if publish else ("demands_act_only", 12)
+    def demand_survey_error(self, kind, tid, info):
+        variable, limit = "demands_publish_id", 19
         if info.get("ask_variables_on_launch") is False and info.get("survey_enabled"):
             code, spec = self.call("GET", "%s/%d/survey_spec/" % (kind, tid))
             questions = spec.get("spec") if code == 200 and isinstance(spec, dict) else None
@@ -1436,8 +1439,8 @@ class Aap(object):
             return "its launch settings could not be read: %s" % site_aap.error_text(info)
         snapshot = snapshot_inventory.action_id(a)
         want = snapshot_inventory.launch_variables(snapshot) if snapshot else sorted(list(a["vars"]) + ["portal_requested_by"])
-        if a.get("name") in ("demand_act_review", "demand_publish"):
-            why = self.demand_survey_error(kind, tid, info, a["name"] == "demand_publish")
+        if a.get("name") == "demand_publish":
+            why = self.demand_survey_error(kind, tid, info)
             if why:
                 return why
         elif not info.get("ask_variables_on_launch"):
@@ -4254,26 +4257,13 @@ class Portal(object):
                 if (action.get("name") != "demand_publish" or not action.get("publish_request")
                         or not self.cfg.demands_sn_publish or not self.can_write_demands(cn)):
                     return 403, {"error": "Confirm the publish from Demands as a writer."}
-                why = self.aap.demand_survey_error(kind, int(key[3:]), data, publish=True)
+                why = self.aap.demand_survey_error(kind, int(key[3:]), data)
                 if why or data.get("job_type") == "check":
                     return 409, {"error": "SA-SNPUB-01: " + (why or "Set the publish template job type to Run.")}
             elif action.get("name") == "demand_publish":
                 return 409, {"error": "SA-SNPUB-01: Check the demand publish playbook on this template."}
             if live_name and str(data.get("playbook") or "").endswith("servicenow_demand_sync.yml"):
-                number = body.get("extra_vars", {}).get("demands_act_only", "")
-                if not self.can_write_demands(cn) or not re.fullmatch(r"DMNDN[0-9]{7}", str(number)):
-                    return 403, {"error": "Select one demand as a Demands writer."}
-                why = self.aap.demand_survey_error(kind, int(key.split("_", 1)[1]), data)
-                if why:
-                    return 409, {"error": why}
-                body["extra_vars"] = {"demands_act_only": number}
-                store = getattr(self, "demands_db", None)
-                if not store or store.schema_error:
-                    return 503, {"error": "Demands report database is unavailable."}
-                if not store.has_demand(number):
-                    return 404, {"error": "Unknown demand."}
-            elif action.get("name") == "demand_act_review":
-                return 409, {"error": "Check the demand sync playbook on this template."}
+                return 403, {"error": "Demand sync runs on its schedule. Start ACT reviews in Demands."}
             live_snapshot = snapshot_inventory.playbook_action(data.get("playbook")) if live_name and kind == "job_templates" else ""
             if code == 200 and snapshot != live_snapshot:
                 return 403, {"error": "SA-SNAP-02: Select snapshots on the NetApp snapshots page."}
@@ -4405,7 +4395,7 @@ class Portal(object):
             body = {"extra_vars": dict(values, portal_requested_by=cn)}
         if name == "demand_publish":
             body = {"extra_vars": {"request_digest": portal_access.digest(a["publish_request"])}}
-        elif name == "demand_act_review" or snapshot_inventory.action_id(a):
+        elif snapshot_inventory.action_id(a):
             body = {"extra_vars": values}
         if a["limit_from"]:
             lim = values[a["limit_from"]]
@@ -4465,19 +4455,12 @@ class Portal(object):
                 return 502, {"error": "AAP did not start it (HTTP %s): %s." % (code, rules.launch_failure_reason(code))}
             return code, data
 
-        act_number = (body.get("extra_vars") or {}).get("demands_act_only") if isinstance(body.get("extra_vars"), dict) else None
         if name == "demand_publish":
             def start_publish(pid):
                 body["extra_vars"] = {"demands_publish_id": pid}
                 shown_values.update(body["extra_vars"])
                 return submit()
             code, data = self.demands_db.publish_launch(a["publish_request"], cn, start_publish)
-        elif name == "demand_act_review":
-            code, data = self.demands_db.act_launch(values["demands_act_only"], cn, submit)
-        elif (act_number and re.fullmatch(r"DMNDN[0-9]{7}", str(act_number)) and getattr(self, "demands_db", None)
-              and str(a.get("playbook") or "").endswith("servicenow_demand_sync.yml")):   # gate 2: only the demand sync
-            # gate 12/12: the discovered jt_<id> demand sync with one number takes the same duplicate guard
-            code, data = self.demands_db.act_launch(act_number, cn, submit)
         else:
             code, data = submit()
         if code not in (200, 201):
@@ -8700,6 +8683,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             _safe_add(portal.log, {"event": "demands_schema", "ok": False, "why": str(err_d)[:300]})
     if demands is not None:
         portal.demands_db = demands
+        portal.reviews = live_review.Reviews(cfg, demands)
         demands.job_states = portal.demand_job_states
         demands.job_done = DONE
     if cfg.wall and wall is None:                                                         # 1.130.0: the ops-center wall (a test hands its own)
@@ -9462,6 +9446,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return self._send(503, {"error": "Report database is not configured (portal_report_db). Attach the Report database credential and redeploy (docs/PORTAL_DEMANDS.md)."})
                 if getattr(demands, "schema_error", ""):
                     return self._send(503, {"error": demands.schema_error})
+                live = re.fullmatch(r"/api/demands/(DMNDN[0-9]{7})/act-review/live", path)
+                if live:
+                    if not cfg.act_enabled:
+                        return self._send(403, {"error": ACT_OFF_ERROR})
+                    run = portal.reviews.attach(live[1])
+                    if not run:
+                        return self._send(404, {"error": "Review ended. Reload the demand."})
+                    return run.stream(self._event_stream())
                 if path == "/api/demands":
                     try:
                         qs = urllib.parse.parse_qs(u.query, keep_blank_values=True)
@@ -9546,6 +9538,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
                     doc["stage_colors"] = getattr(cfg, "demands_stage_colors", "portal")
                     if cfg.act_enabled:
+                        portal.reviews.detail(doc)
                         doc["act_fields"] = getattr(cfg, "demands_act_fields", [])
                     doc["sn_states"] = list(getattr(cfg, "demands_sn_states", demands_store.DEFAULT_SN_STATES))
                     doc["sn_ea_states"] = list(getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES))
@@ -9989,7 +9982,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             finally:
                 ask_act.release(cn, rid)
 
-        def _ask_stream(self, cn, rid, scope, question, context, tone):
+        def _event_stream(self):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -10003,6 +9996,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 self.wfile.write(("event: %s\ndata: %s\n\n" % (event, json.dumps(data))).encode())
                 self.wfile.flush()
 
+            return emit
+
+        def _ask_stream(self, cn, rid, scope, question, context, tone):
+            emit = self._event_stream()
             started = time.monotonic()
             options = cfg.ask_act
             result, status, error = {}, "ok", ""
@@ -10277,7 +10274,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_dm_root = path == "/api/demands"
             m_dm_tap_any = path == "/api/demands/tap"
             m_dm_one = re.match(r"^/api/demands/(DMNDN[0-9]{7})$", path, re.IGNORECASE | re.ASCII)
-            m_dm_sub = re.match(r"^/api/demands/(DMNDN[0-9]{7})/(stage|ea-step|tap|messages|decisions|attachments|read|act-run|act-decide|publish)$", path, re.IGNORECASE | re.ASCII)
+            m_dm_sub = re.match(r"^/api/demands/(DMNDN[0-9]{7})/(stage|ea-step|tap|messages|decisions|attachments|read|act-review|act-review/stop|act-decide|publish)$", path, re.IGNORECASE | re.ASCII)
             m_dm_msg_edit = re.match(r"^/api/demands/(DMNDN[0-9]{7})/messages/([0-9]{1,12})/edit$", path, re.IGNORECASE | re.ASCII)
             m_dm_att_tap = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/use-as-tap$", path, re.IGNORECASE | re.ASCII)
             m_dm_att_lbl = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/label$", path, re.IGNORECASE | re.ASCII)
@@ -10358,7 +10355,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if code == 200:
                     portal.log.add({"event": "zta_import", "user": cn, "file": fname[:80], "new": out.get("new", 0), "changed": out.get("changed", 0)})
                 return self._send(code, out)
-            if m_dm_sub and m_dm_sub.group(2).lower() in ("act-run", "act-decide") and not cfg.act_enabled:
+            if m_dm_sub and m_dm_sub.group(2).lower() in ("act-review", "act-review/stop", "act-decide") and not cfg.act_enabled:
                 return self._send(403, {"error": ACT_OFF_ERROR})
             if m_dm_sub and m_dm_sub.group(2).lower() == "publish" and (
                     not cfg.demands_sn_publish or not portal.can_write_demands(cn)):
@@ -10454,13 +10451,21 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         code, out = portal.launch(cn, self._ip(), "demand_publish", {}, publish=request,
                                                   confirmation=body.get("confirmation"))
                         return self._send(code, out)
-                    if action in ("act-run", "act-decide"):
+                    if action == "act-review/stop":
+                        if not portal.reviews.stop(num.upper(), body.get("run_id"), cn):
+                            return self._send(409, {"error": "Review already ended."})
+                        return self._send(200, {"ok": True, "stopped": True})
+                    if action == "act-review":
+                        try:
+                            code, run = portal.reviews.start(num.upper(), cn)
+                        except Exception:
+                            return self._send(503, {"error": "Could not start the review."})
+                        if code != 200:
+                            return self._send(code, run)
+                        return run.stream(self._event_stream())
+                    if action == "act-decide":
                         num = num.upper()
-                        if action == "act-run":
-                            code, out = portal.launch(cn, self._ip(), "demand_act_review", {"demands_act_only": num},
-                                                      confirmation=body.get("confirmation"))
-                        else:
-                            code, out = demands.decide_review(num, body, cn)
+                        code, out = demands.decide_review(num, body, cn)
                         if code in (200, 201):
                             portal.log.add({"event": "demand_" + action, "user": cn, "number": num,
                                             "job_id": out.get("job_id"), "review_id": body.get("review_id"),
@@ -10580,7 +10585,7 @@ class PortalServer(ThreadingHTTPServer):
 
 
 def follow_demand_reviews(portal):
-    """AAP has DB access only. Resume copying its audit events from the portal log after restart."""
+    """Resume copying demand review events to the portal journal after restart."""
     after = None
     while True:
         try:
@@ -10611,6 +10616,7 @@ def serve(cfg):
     host, _, port = cfg.listen.rpartition(":")
     httpd = PortalServer((host or "0.0.0.0", int(port)), make_handler(cfg, portal, os.path.join(APP, "static")))
     if cfg.act_enabled and getattr(portal, "demands_db", None) is not None:
+        threading.Thread(target=portal.reviews.follow, name="demand-reviews", daemon=True).start()
         threading.Thread(target=follow_demand_reviews, args=(portal,), name="demand-audit", daemon=True).start()
     httpd.serve_forever()
 

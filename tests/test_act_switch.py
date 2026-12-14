@@ -224,12 +224,12 @@ class EveryCaller(unittest.TestCase):
         env = Environment()
         env.filters.update(bool=bool, portal_format_error_line=str, portal_redact_text=str)
         env.filters["regex_replace"] = lambda s, pat, val: re.sub(pat, val, s)
-        review, summary = load(os.path.join(REPO, "roles/servicenow/tasks/demand_reviews.yml"))
+        sync = load(os.path.join(REPO, "roles/servicenow/tasks/demand_sync.yml"))
+        signal = sync[-1]["site_demand_review"]
+        self.assertEqual(signal["op"], "text")
         for enabled in (False, True):
-            ctx = dict(site_act_enabled=enabled, demands_act_review=True)
-            self.assertEqual(all(env.compile_expression(c)(**ctx) for c in review["when"]), enabled)
-            self.assertEqual(env.compile_expression(summary["when"])(**ctx), not enabled)
-            self.assertIn("ACT is off (site_act_enabled false)", summary["ansible.builtin.debug"]["msg"])
+            ctx = dict(site_act_enabled=enabled, demands_act_review=True, demands_act_per_run=5)
+            self.assertEqual(env.from_string(signal["review_limit"]).render(**ctx), "5" if enabled else "0")
             readiness = load(os.path.join(REPO, "roles/site_readiness/tasks/main.yml"))
             source = next(t["ansible.builtin.set_fact"]["_ready_summary_text"] for t in readiness
                           if "_ready_summary_text" in t.get("ansible.builtin.set_fact", {}))

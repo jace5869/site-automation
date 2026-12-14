@@ -520,7 +520,7 @@ cert_renew_catalog_item: YOUR PKI ITEM           # its name exactly as the catal
     "servicenow_demand_publish.yml": ("ServiceNow - demand publish", "ServiceNow API (writer), Report database", "", """\
 ## The portal supplies demands_publish_id through the optional text survey. Do not schedule.
 """),
-    "servicenow_demand_sync.yml": ("ServiceNow - demand sync", "ServiceNow API, Report database, ACT model key", "", """\
+    "servicenow_demand_sync.yml": ("ServiceNow - demand sync", "ServiceNow API, Report database", "", """\
 ## Every 15 minutes (Concurrent jobs off). Strictly read-only GET on ServiceNow dmn_demand for demands tracked in
 ## /portal/demands (plus optional import from assignment groups or a pasted ServiceNow encoded query).
 # servicenow_demand_sync_interval_minutes: 15
@@ -528,9 +528,6 @@ cert_renew_catalog_item: YOUR PKI ITEM           # its name exactly as the catal
 # demands_text_per_run: 50                       # cache attachment text even with reviews off
 # demands_act_review: false                       # draft reviews after sync
 # demands_act_per_run: 5
-# demands_act_max_chars: 600000
-# demands_act_model_timeout: 180
-# demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
 ## Optional import (both empty = refresh only demands the portal already knows):
 # demands_sn_import_groups: []                     # assignment group names or 32-hex sys_ids
 # demands_sn_import_query: ""                      # encoded query pasted from a ServiceNow dmn_demand list filter
@@ -850,6 +847,9 @@ vmware_ask_public_url: https://stigman.example.mil/ask/
 # portal_ask_act_per_user: 2
 # portal_ask_act_max_chars: 120000
 # portal_ask_act_timeout: 180
+# demands_act_max_chars: 600000
+# demands_act_model_timeout: 180
+# demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
 ## 1.143.0: 3-way proxy wiring (auto = A include -> B own_nginx -> C manual) with preflight checks (SA-PORTAL-01..29) and auto-rollback.
 portal_proxy_mode: auto
 ## The podman network of STIG Manager's nginx container (docs/SITE_PORTAL.md, step 1: sudo podman ps): the portal joins

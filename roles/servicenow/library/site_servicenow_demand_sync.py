@@ -256,6 +256,7 @@ MYSQL_SYNC_DDL = (
         interval_minutes INT NOT NULL DEFAULT 15,
         last_count INT NOT NULL DEFAULT 0,
         last_error VARCHAR(500) NOT NULL DEFAULT '',
+        review_limit INT,
         import_label VARCHAR(500) NOT NULL DEFAULT ''
     ) """ + MYSQL_TABLE_OPTS,
 )
@@ -337,6 +338,7 @@ SQLITE_SYNC_DDL = (
         interval_minutes INTEGER NOT NULL DEFAULT 15,
         last_count INTEGER NOT NULL DEFAULT 0,
         last_error TEXT NOT NULL DEFAULT '',
+        review_limit INT,
         import_label TEXT NOT NULL DEFAULT ''
     )""",
 )
@@ -1113,6 +1115,11 @@ def sync_demands(conn, sn_url, username, password, sn_table="dmn_demand",
                 cur.execute(stmt)
             # Safe migrations for pre-existing tables lacking newer columns
             migrations = (
+                (
+                    "SELECT review_limit FROM demand_sync_meta LIMIT 1",
+                    "ALTER TABLE demand_sync_meta ADD COLUMN review_limit INT",
+                    "ALTER TABLE demand_sync_meta ADD COLUMN review_limit INT",
+                ),
                 (
                     "SELECT import_label FROM demand_sync_meta LIMIT 1",
                     "ALTER TABLE demand_sync_meta ADD COLUMN import_label TEXT NOT NULL DEFAULT ''",

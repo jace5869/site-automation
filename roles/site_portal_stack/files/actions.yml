@@ -210,15 +210,6 @@ actions:
     limit_from: target
     approval: true
 
-  demand_act_review:
-    title: Run ACT review
-    summary: Draft a review of one demand for the EA team in the portal.
-    area: Demands
-    aap: {type: job, name: "ServiceNow - demand sync"}
-    fixes: false
-    vars:
-      demands_act_only: {kind: text, label: Demand number, max: 12, pattern: "DMNDN[0-9]{7}"}
-
   demand_publish:
     title: Publish to ServiceNow
     summary: Send a confirmed work note, mapped state and selected files from Demands.

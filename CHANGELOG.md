@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.177.0 — unreleased
+
+- ACT reviews run live in Demands with a source checklist and Stop. Automatic reviews follow sync. Completed and Canceled demands are excluded.
+- Review gaps and risks first, filter findings, ask in Discussion and expand Suggested fields to copy values into the portal. Mention buttons now show this demand’s people. Typed @ search stays site-wide.
+- To set up: run Site portal - deploy; the ServiceNow - demand sync template keeps its schedule; the demands_act_only survey is no longer used (may be removed).
+
 ## 1.176.0 — 2026-12-14
 
 - Ask ACT on Containers runs live, no job. Workflow 44 on Actions now routes only Windows event logs to Windows triage.

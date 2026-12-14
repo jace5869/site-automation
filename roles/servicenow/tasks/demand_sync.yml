@@ -51,5 +51,6 @@
 - name: ServiceNow demand sync | cache attachment text in the EE without calling ACT
   site_demand_review:
     op: text
+    review_limit: "{{ (demands_act_per_run | int) if demands_act_review | bool and site_act_enabled | default(true) | bool else 0 }}"
     limit: "{{ demands_text_per_run | int }}"
   when: not ansible_check_mode

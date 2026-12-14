@@ -128,11 +128,9 @@ class Catalog(unittest.TestCase):
         self.assertFalse(by["Network device certificate renewal"]["ask_limit"])
         self.assertTrue(by["AAP - move templates to another inventory"].get("ask_job_type"))   # "Check first"
         demand = by["ServiceNow - demand sync"]
-        self.assertIn("act_model_key", demand["credentials"])
+        self.assertEqual(demand["credentials"], ["servicenow", "report_db"])
         self.assertFalse(demand["ask_variables"])
-        question, = demand["survey"]
-        self.assertEqual((question["variable"], question["type"], question["required"], question["max"]),
-                         ("demands_act_only", "text", False, 12))
+        self.assertFalse(demand.get("survey"))
         self.assertFalse(demand["allow_simultaneous"])
         publish = by["ServiceNow - demand publish"]
         self.assertEqual(publish["credentials"], ["servicenow_api_writer", "report_db"])
@@ -142,7 +140,7 @@ class Catalog(unittest.TestCase):
                          ("demands_publish_id", "text", False, 19))
         self.assertEqual([e["name"] for e in self.catalog() if e.get("portal_actions")],
                          ["Disk - space request", "Site portal - open ticket", "Podman - container action",
-                          "NetApp - delete snapshots", "NetApp - snapshot reclaim estimate", "ServiceNow - demand publish", "ServiceNow - demand sync"])
+                          "NetApp - delete snapshots", "NetApp - snapshot reclaim estimate", "ServiceNow - demand publish"])
         for template, action, credential in (("NetApp - delete snapshots", "delete", "ontap_write"),
                                              ("NetApp - snapshot reclaim estimate", "estimate", "ontap")):
             entry = by[template]

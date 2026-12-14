@@ -90,7 +90,7 @@ LAUNCH_DOCS = {
     "Active Directory health report": {"ask_variables": True},        # docs/ACTIVE_DIRECTORY.md, Set it up
     "NetApp ONTAP health report": {"ask_variables": True},            # docs/NETAPP.md, Set it up (one cluster first)
     "ServiceNow - demand publish": {"ask_variables": False, "portal": True, "allow_simultaneous": True},
-    "ServiceNow - demand sync": {"ask_variables": False, "portal": True, "allow_simultaneous": False},
+    "ServiceNow - demand sync": {"ask_variables": False, "portal": False, "allow_simultaneous": False},
     "ServiceNow - weekly activity report": {"ask_variables": True},   # docs/SERVICENOW_WAR.md, Step 2
     "ServiceNow - ticket insights": {"ask_variables": True},          # docs/SERVICENOW_INSIGHTS.md, every hour
     "Network device certificate renewal": {"ask_limit": False},       # docs/SETUP_AAP.md: runs on the controller
@@ -204,9 +204,6 @@ SURVEYS = {
     "ServiceNow - demand publish": [
         {"question_name": "Confirmed publish request ID", "variable": "demands_publish_id",
          "type": "text", "required": False, "min": 0, "max": 19}],
-    "ServiceNow - demand sync": [
-        {"question_name": "Review one demand (leave blank to sync)", "variable": "demands_act_only",
-         "type": "text", "required": False, "min": 0, "max": 12}],
     "Linux - PCP enable": [
         {"question_name": label, "variable": key, "type": "multiplechoice", "required": True,
          "choices": ["No", "Yes"], "default": default}
@@ -345,7 +342,7 @@ SURVEYS["NetApp - delete snapshots"].append({
 # client is the writer (the same kind as portal_setup_credentials')
 CREDS = {"Podman - container inventory": ["machine", "report_db"], "Podman - container action": ["machine"],
          "ServiceNow - demand publish": ["servicenow_api_writer", "report_db"],
-         "ServiceNow - demand sync": ["servicenow", "report_db", "act_model_key"],
+         "ServiceNow - demand sync": ["servicenow", "report_db"],
          "STIG Manager - update": ["stigman_api_writer"],
          # 1.123.0: the expand changes volumes - its own credential kind, never the reports' read-only one by mistake
          "NetApp - expand a volume": ["ontap_write"], "NetApp - delete snapshots": ["ontap_write"],

@@ -1443,10 +1443,10 @@
   }
 
   function actTab() {
-    // gate 12/12: poll an open ACT tab only while its review is Requested or Running
+    // Live reviews use the event stream. Keep legacy register subscriptions separate.
     var d = state.detail;
     return state.view === "detail" && state.tab === "ACT review" && d && d.demand.number === state.demandId &&
-      (d.act_request || d.act_status === "Requested" || d.act_status === "Running") ? state.demandId : "";
+      d.act_live ? state.demandId : "";
   }
 
   function saveSubscriptions() {
@@ -1455,13 +1455,18 @@
 
   function watchReview() {
     clearTimeout(reviewTimer);
-    if (state.actEnabled && (actTab() || Object.keys(subscriptions).length)) reviewTimer = setTimeout(pollReviews, 5000);
+    if (state.actEnabled && (Object.keys(subscriptions).length || reviewWaiting())) reviewTimer = setTimeout(pollReviews, 5000);
+  }
+
+  function reviewWaiting() {
+    return state.view === "detail" && state.tab === "ACT review" && state.detail?.demand.number === state.demandId &&
+      !state.reviewRun && !state.detail.act_blocked && !state.loading && !state.error;
   }
 
   function pollReviews() {
     if (!state.actEnabled) return;
-    var nums = Object.keys(subscriptions).slice(-50), tab = actTab();   // the API takes at most 100 numbers
-    if (tab && !nums.includes(tab)) nums.push(tab);
+    var nums = Object.keys(subscriptions).slice(-50);
+    if (reviewWaiting() && !nums.includes(state.demandId)) nums.push(state.demandId);
     if (!nums.length) return;
     var before = Object.assign({}, subscriptions);
     apiGet("api/demands?act_status=" + nums.join(",")).then(function (rows) {
@@ -1480,9 +1485,8 @@
             Object.assign(item, row);
             redraw = true;
           }
-        } else if (state.demandId === num && state.detail && state.detail.demand.number === num &&
-                   (state.detail.act_status !== row.act_status || state.detail.act_job_id !== row.act_job_id ||
-                    state.detail.act_aap_started !== row.act_aap_started)) {
+        } else if (state.demandId === num && reviewWaiting() &&
+                   ((row.act_status === "Running") !== (state.detail.act_status === "Running") || row.act_review_id !== state.detail.act_review_id)) {
           loadDetail(num);
         }
       });
@@ -1750,79 +1754,284 @@
     return "(" + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") + ")";
   }
 
-  function runReview(num, confirmation) {
-    apiPost("api/demands/" + num + "/act-run", {confirmation: confirmation}).then(function (job) {
-      trackReview(num, {act_mine: true, act_job_id: job.job_id});
-      watchReview();
-      if (state.demandId === num && state.view === "detail") loadDetail(num);
-    }).catch(function (err) {
-      if (err.data && err.data.confirmation && window.confirm(err.message)) return runReview(num, err.data.confirmation);
-      if (err.status === 409 && state.demandId === num && state.view === "detail") loadDetail(num);
-      else render();
-      notify(err.message);
-    });
+  function reviewState(doc) {
+    if (doc.act_live) return "Running";
+    if (doc.act_last_run && doc.act_last_run.status === "failed") return "Failed";
+    if (doc.act_outdated) return "Outdated";
+    return doc.act_review ? "Ready" : "";
   }
 
-  function reviewHtml(doc) {
-    var r = doc.act_review, sn = doc.sn_snapshot || {}, pending = doc.act_request;
-    var busy = pending || (r && r.status === "running");
-    var action = busy ? '<span class="chip s-run">Running</span>' :
-      (state.canWrite ? btn(r ? "Run ACT review again" : "Run ACT review", "act-run", "", "dm-primary") : "");
-    var html = '<div class="dm-sectionhead"><h3>ACT review - draft, not saved to ServiceNow</h3>' + action + "</div>";
-    if (busy) {
-      var at = pending ? pending.at : r.created_at;
-      var step = pending ? (doc.act_aap_started ? 1 : 0) : 2;
-      var steps = ["Waiting for AAP", "AAP job running", "ACT writing the draft"].map(function (label, i) {
-        if (i === step) return '<li aria-current="step">' + runningChip(label) + "</li>";
-        return '<li class="dm-dim">' + (i < step ? "✓ " : "") + label + "</li>";
-      });
-      return html + '<div><ol aria-live="polite" class="dm-review-steps" aria-label="ACT review progress">' + steps.join("") + "</ol>" +
-        '<div class="dm-review-bar" aria-hidden="true"></div>' +
-        '<p class="dm-review-meta">' + jobLink(pending ? pending.job_id : r.job_id) +
-        (pending ? " · Requested " + esc(fmtHHMM(at)) + " by " + esc(pending.by) : " · Started " + esc(fmtHHMM(at))) +
-        ' · <span data-elapsed="' + esc(at) + '">' + elapsed(at) + "</span></p></div>";
+  function reviewTally(run) {
+    return run && (run.read || run.skipped) ? "Read: " + run.read + " · Not read: " + run.skipped : "";
+  }
+
+  function progressHtml(run) {
+    var status = run?.status || {step: "tap"}, sources = run?.sources || [];
+    var steps = [{step: "tap", name: "TAP"}].concat((state.detail.attachments || []).map(function (a, i) {
+      return {step: "files", name: a.file_name, i: i + 1};
+    }), [{step: "servicenow", name: "ServiceNow fields"}, {step: "discussion", name: "Discussion"}]);
+    var html = steps.map(function (step, i) {
+      var item = sources[i];
+      if (item && item.state === "read") return '<li class="ar-done">✓ ' + esc(item.name) + "</li>";
+      if (item) return '<li class="ar-skip-step">– ' + esc(item.name) + ' <span class="ar-pill">' +
+        esc(item.reason.replaceAll("_", " ")) + "</span></li>";
+      if (step.step === status.step && step.i === status.i) return '<li aria-current="step">' +
+        runningChip("Reading") + " " + esc(status.name || step.name) + "</li>";
+      return "<li>○ " + esc(step.name) + "</li>";
+    }).join("");
+    return html + (status.step === "writing" ? '<li aria-current="step">' + runningChip(status.text) +
+      "</li>" : "<li>○ Writing the review</li>");
+  }
+
+  function reviewTabLabel(doc) {
+    var tag = reviewState(doc);
+    if (!tag) return "ACT review";
+    return "ACT review " + (tag === "Running" ? runningChip(tag) :
+      '<span class="ar-pill ar-' + tag + '">' + tag + "</span>");
+  }
+
+  function reviewClock() {
+    clearInterval(tickTimer);
+    var clock = app.querySelector("[data-elapsed]");
+    if (clock) tickTimer = setInterval(function () { clock.textContent = elapsed(clock.dataset.elapsed); }, 1000);
+  }
+
+  // Update just the tab and report, preserving selections and the Discussion editor.
+  function refreshReview(fresh) {
+    var tab = app.querySelector('[data-act="tab/ACT review"]');
+    if (tab) tab.innerHTML = reviewTabLabel(state.detail);
+    var panel = app.querySelector(".ar");
+    if (!panel) return;
+    var old = panel.querySelector(".ar-report");
+    panel.outerHTML = reviewHtml(state.detail);
+    var report = app.querySelector(".ar-report");
+    if (fresh && report) report.parentElement.classList.add("ar-new");
+    else if (old && report) report.replaceWith(old);
+    reviewClock();
+  }
+
+  function finishReview(run, review, last) {
+    if (state.reviewRun !== run) return;
+    var doc = state.detail;
+    state.reviewRun = null;
+    doc.act_live = null;
+    doc.act_last_run = last;
+    if (review) {
+      doc.act_review_id = review.id;
+      doc.act_review = review;
+      doc.act_outdated = null;
     }
-    if (doc.act_ended) html += '<p class="dm-dim">' + jobLink(doc.act_ended.job_id) + " ended (" +
-      esc(doc.act_ended.status) + ") before ACT started - run again</p>";
-    if (!r) return html + '<p class="dm-dim dm-review-meta">No review yet.</p>' +
-      '<p class="dm-tags dm-review-meta">Fields ACT fills:' + (doc.act_fields || []).map(function (field) {
-        return '<span class="dm-tag">' + esc(field) + "</span>";
-      }).join("") + "</p>";
-    html += '<p class="dm-dim">' + esc(fmtDateTime(r.created_at)) + " · " + jobLink(r.job_id) +
-      " · " + esc(r.model || "ACT") + "</p><p>" + esc((r.sources.read || []).join(" · ")) + "</p>" +
-      (r.sources.unread || []).map(function (line) { return '<p class="dm-dim">' + esc(line) + "</p>"; }).join("");
-    if (r.status !== "ready") return html + (r.error ? '<p class="dm-error">' + esc(r.error) + "</p>" : "");
-    html += '<div class="dm-sectionhead"><h3>Summary</h3>' + btn("Copy", "act-copy") + "</div><p>" + esc(r.summary) +
-      '</p><p><strong>ACT can be wrong - check the evidence before accepting.</strong></p><h3>Suggested fields</h3>' +
-      '<p class="dm-dim">Accepted values update PORTAL fields only - never ServiceNow</p>' +
+    doc.act_status = reviewState(doc);
+    refreshReview(!!review);
+    watchReview();
+    if (review && state.tab !== "ACT review") notify("Review ready for " + run.num, true);
+  }
+
+  async function runReview(num, attach) {
+    var doc = state.detail;
+    if (state.reviewRun || (!attach && (!state.canWrite || doc.act_blocked))) return;
+    var live = doc.act_live || {started_at: new Date().toISOString(), by: ME};
+    var run = state.reviewRun = {num: num, live: live, read: 0, skipped: 0, sources: []};
+    doc.act_live = live;
+    doc.act_status = "Running";
+    if (!attach) refreshReview();
+    var url = BASE + "api/demands/" + num + "/act-review";
+    try {
+      var res = attach ? await fetch(url + "/live") : await fetch(url, {
+        method: "POST", headers: {"Content-Type": "application/json", "X-Portal-Token": TOKEN}, body: "{}"
+      });
+      if (state.reviewRun !== run) return;
+      if (!attach && res.status === 409) {
+        var conflict = await res.json();
+        if (conflict.code === "ACT-R09") {
+          doc.act_blocked = {reason: conflict.error};
+          return finishReview(run, null, doc.act_last_run);
+        }
+        res = await fetch(url + "/live");
+      }
+      if (res.status === 404 && (attach || res.url?.endsWith("/live"))) {
+        // The worker can finish between fetching the demand and opening its stream.
+        if (state.reviewRun === run) { state.reviewRun = null; loadDetail(num); }
+        return;
+      }
+      if (!res.ok) throw new Error((await res.json()).error || "HTTP " + res.status);
+      await window.askActStream.stream(res, function (event, data) {
+        if (state.reviewRun !== run || run.stopping) return;
+        if (event === "started") {
+          Object.assign(live, data);
+          refreshReview();
+        } else if (event === "status") {
+          run.status = data;
+          var steps = app.querySelector(".ar .dm-review-steps");
+          if (steps) steps.innerHTML = progressHtml(run);
+        } else if (event === "source") {
+          run.sources.push(data);
+          var list = app.querySelector(".ar .dm-review-steps");
+          if (list) list.innerHTML = progressHtml(run);
+          if (data.state === "read") run.read++;
+          else run.skipped++;
+          var tally = app.querySelector(".ar-tally");
+          if (tally) tally.textContent = reviewTally(run);
+        } else if (event === "result") finishReview(run, data.review, null);
+        else if (event === "error") finishReview(run, null, {status: data.stopped ? "stopped" : "failed",
+          code: data.code, error: data.error, by: data.by, at: new Date().toISOString()});
+      });
+      if (state.reviewRun === run && !run.stopping) throw new Error("Review connection interrupted.");
+    } catch (err) {
+      if (!run.stopping) finishReview(run, null, {status: "failed", code: "ACT", error: err.message});
+    }
+  }
+
+  async function stopReview() {
+    var run = state.reviewRun;
+    if (!run || !run.live.run_id || !state.canWrite) return;
+    run.stopping = true;
+    try {
+      await apiPost("api/demands/" + run.num + "/act-review/stop", {run_id: run.live.run_id});
+      finishReview(run, null, {status: "stopped", by: ME, at: new Date().toISOString()});
+    } catch (err) {
+      if (state.reviewRun === run) { state.reviewRun = null; loadDetail(run.num); notify(err.message); }
+    }
+  }
+
+  function reviewSources(doc) {
+    var r = doc.act_review;
+    if (!r) {
+      var files = doc.attachments || [];
+      return "ACT will check " + (doc.tap?.rev ? "TAP v" + esc(doc.tap.rev) + ", " : "") + files.length +
+        " files, ServiceNow fields and Discussion (" + (doc.messages || []).length + " messages).";
+    }
+    if (!r.sources) return "Source list unavailable for this review.";
+    if (!r.sources.not_read) return esc((r.sources.read || []).concat(r.sources.unread || []).join(" · "));
+    var read = r.sources.read, skipped = r.sources.not_read;
+    var count = read.filter(function (s) { return s.kind === "file"; }).length, listed = false;
+    var names = read.map(function (s) {
+      if (s.kind === "file") {
+        if (listed) return "";
+        listed = true;
+        return count + (count === 1 ? " file" : " files");
+      }
+      if (s.kind === "tap") return "TAP v" + r.tap_rev;
+      if (s.kind === "discussion") return s.name + " (" + parseInt(s.detail, 10) + ")";
+      return s.name;
+    }).filter(Boolean);
+    if (!count) names.splice(names[0]?.startsWith("TAP") ? 1 : 0, 0, "0 files");
+    var reasons = {withheld: "Withheld", no_text: "No text", not_read_yet: "Not read yet"};
+    return '<span><b>Read in ' + esc(r.duration_s) + ' s:</b> ' + esc(names.join(", ")) + "</span>" +
+      (skipped.length ? '<details class="ar-skip"><summary>Not read: ' + skipped.length + "</summary>" +
+      skipped.map(function (s) {
+        return '<div><span class="ar-file" title="' + esc(s.name) + '">' + esc(s.name) +
+          '</span><span class="ar-pill">' + esc(reasons[s.reason]) + "</span><span>" +
+          esc(s.detail.replace(/^.*? - /, "")) + "</span></div>";
+      }).join("") + "</details>" : "");
+  }
+
+  function citation(cite) {
+    if (!cite) return "";
+    return [cite.source, cite.where].filter(Boolean).join(" · ");
+  }
+
+  function reviewText(value) {
+    return esc(value).replace(/\b\d{4}-\d{2}-\d{2}\b/g, "<time>$&</time>");
+  }
+
+  function evidenceHtml(quote, cite, conflict) {
+    return '<div class="ar-proof">' + (quote ? "<blockquote>" +
+      (conflict ? "<b>" + esc(cite?.source) + " says </b>" : "") + "“" + reviewText(quote) + "”</blockquote>" : "") +
+      '<span class="ar-cite" title="' + esc(citation(cite)) + '">' + esc(citation(cite)) + "</span></div>";
+  }
+
+  function findingsHtml(items, risk) {
+    return '<h3 data-group="' + (risk ? 'Risks' : 'Gaps') + '">' + (risk ? "Risks" : "Gaps <span>– What the documents do not answer</span>") + " (" + items.length + ")</h3>" +
+      items.map(function (item, i) {
+        var conflict = item.kind === "conflict";
+        return '<article class="ar-item' + (risk ? " ar-risk ar-" + esc(item.severity) : "") + '"><div><h4>' +
+          (risk ? '<span class="ar-pill">' + esc(item.severity) + "</span>" +
+            (conflict ? '<span class="ar-pill ar-conflict">Conflict</span>' : "") :
+            '<span class="ar-index">' + (i + 1) + "</span>") + esc(item.title) + "</h4><p>" + reviewText(item.detail) + "</p>" +
+          evidenceHtml(item.quote, item.cite || {source: item.ref}, conflict) + (item.quote2 ? evidenceHtml(item.quote2, item.cite2, true) : "") +
+          "</div>" + (state.canWrite ? btn("Ask in Discussion", (risk ? "act-risk/" : "act-ask/") + i, "chat") : "") + "</article>";
+      }).join("");
+  }
+
+  function reviewFields(doc) {
+    var r = doc.act_review, sn = doc.sn_snapshot || {}, writable = state.canWrite && !doc.act_blocked;
+    var accepted = r.fields.filter(function (f) { return r.decisions[f.field]?.decision === "accept"; }).length;
+    var html = '<details class="ar-fields"><summary>Suggested fields – Copy into fields <span>' +
+      r.fields.length + ", " + accepted + " accepted</span></summary>" +
+      "<p>Accepted values update PORTAL fields only - never ServiceNow</p>" +
       '<table class="dm-taptbl dm-act-table"><thead><tr><th>Field</th><th>Today (ServiceNow / portal)</th>' +
       '<th>ACT suggests (GenAI)</th><th>Evidence (quote + ref)</th><th>Accept / Dismiss</th></tr></thead><tbody>';
     html += r.fields.map(function (item, i) {
-      var ea = doc.ea_fields[item.field], decision = r.decisions[item.field];
+      var ea = (doc.ea_fields || {})[item.field], decision = r.decisions[item.field];
       var match = (sn.extra_fields || []).find(function (f) { return f.label.toLowerCase() === item.field.toLowerCase(); });
       var today = match ? match.value : (item.field === "Target date" ? sn.due_date : "");
-      var controls = decision ? esc((decision.decision === "accept" ? "Accepted" : "Dismissed") + " by " + decision.by + " " + fmtDate(decision.at)) :
-        (state.canWrite ? '<span class="dm-act-choice">' + btn("Accept", "act-accept/" + i) + btn("Dismiss", "act-dismiss/" + i) + "</span>" : "Read only");
-      var select = state.canWrite && !decision ? '<input type="checkbox" class="dm-act-pick" value="' + i + '"> ' : "";
-      return "<tr><td><label>" + select + esc(item.field) + "</label></td><td>" + esc(today || "—") +
-        (ea ? "<br>Portal " + esc(ea.value) : "") + "</td><td>" + esc(item.suggest) +
-        '</td><td class="dm-rich"><blockquote>' + esc(item.evidence_quote) + '</blockquote><span class="dm-tag">' +
+      var controls = decision ? esc((decision.decision === "accept" ? "Accepted" : "Dismissed") + " by " + displayName(decision.by) + " ") + "<time>" + esc(fmtDate(decision.at)) + "</time>" :
+        (writable ? '<span class="dm-act-choice">' + btn("Accept", "act-accept/" + i) + btn("Dismiss", "act-dismiss/" + i) + "</span>" : "Read only");
+      var select = writable && !decision ? '<input type="checkbox" class="dm-act-pick" value="' + i + '"> ' : "";
+      return "<tr><td><label>" + select + esc(item.field) + "</label></td><td>" + reviewText(today || "—") +
+        (ea ? "<br>Portal " + reviewText(ea.value) : "") + "</td><td>" + reviewText(item.suggest) +
+        '</td><td class="dm-rich"><blockquote>' + reviewText(item.evidence_quote) + '</blockquote><span class="ar-cite" title="' + esc(item.evidence_ref) + '">' +
         esc(item.evidence_ref) + "</span></td><td>" + controls + "</td></tr>";
     }).join("") + "</tbody></table>";
-    if (state.canWrite && r.fields.some(function (f) { return !r.decisions[f.field]; })) html += btn("Accept selected", "act-selected");
-    html += "<h3>Gaps and questions</h3>" + (r.gaps.map(function (g, i) {
-      return '<div class="dm-artifact"><div class="dm-artifact-main"><strong>' + esc(g.title) + '</strong> <span class="dm-tag">' +
-        esc(g.ref) + "</span><p>" + esc(g.detail) + "</p></div>" + (state.canWrite ? btn("Ask in Discussion", "act-ask/" + i) : "") + "</div>";
-    }).join("") || "None reported.");
-    return html + "<h3>Risks</h3>" + (r.risks.map(function (risk) {
-      return '<div class="dm-artifact"><div class="dm-artifact-main"><strong>' + esc(risk.title) +
-        '</strong> <span class="dm-tag dm-sev dm-sev-' + (["high", "medium", "low"].indexOf(risk.severity) >= 0 ? risk.severity : "low") + '">' + esc(risk.severity) + "</span><p>" + esc(risk.detail) + "</p><small>" +
-        esc(risk.ref) + "</small></div></div>";
-    }).join("") || "None reported.");
+    if (writable && r.fields.some(function (f) { return !r.decisions[f.field]; })) html += btn("Accept selected", "act-selected");
+    return html + "</details>";
   }
 
-  function askGap(gap) {
-    quoteDiscussion("ACT review - " + gap.ref + ": " + gap.title + " " + gap.detail);
+  function reviewHtml(doc) {
+    var r = doc.act_review, live = doc.act_live, last = doc.act_last_run, stale = doc.act_outdated;
+    var status = reviewState(doc), failed = status === "Failed";
+    var scope = "Never reviewed", action = "Read only", banner = "", counts = "";
+    if (r) {
+      scope = (last || live || stale ? "Last review" : "Ready") + " · <time>" + esc(fmtDateTime(r.created_at)) +
+        "</time> by " + esc(displayName(r.by)) + (r.tap_rev ? " · from TAP v" + esc(r.tap_rev) : "");
+      var pending = r.fields.filter(function (f) { return !r.decisions[f.field]; }).length;
+      counts = '<div class="ar-counts"><span>Gaps ' + r.gaps.length + "</span><span>Risks " + r.risks.length +
+        "</span><span>Fields " + pending + " to check</span></div>";
+    }
+    if (stale?.changed) banner = '<div class="ar-warning">Outdated · The demand changed after this review.</div>';
+    else if (stale) banner = '<div class="ar-warning">Outdated · TAP changed after this review (v' + esc(stale.reviewed_rev) +
+      " → v" + esc(stale.tap_rev_now) + ") · Uploaded by " + esc(displayName(stale.by)) +
+      " <time>" + esc(fmtDateTime(stale.changed_at)) + "</time></div>";
+    if (live) {
+      scope = "Live · " + (live.trigger === "auto" || /^automatic/.test(live.by) ?
+        "Started automatically after sync" :
+        "Started by " + esc(displayName(live.by))) + ' <time data-elapsed="' + esc(live.started_at) + '">' + elapsed(live.started_at) + "</time>";
+    } else if (failed) {
+      banner += '<div class="ar-error" role="alert">' + esc(last.code) + " " + esc((last.error || "Review failed.").split(". Retry")[0]) + "</div>";
+    } else if (last) {
+      banner += '<div role="status">Stopped by ' + (last.by === ME ? "you" : esc(displayName(last.by))) +
+        " " + esc(fmtHHMM(last.at)) + (r ? " - last review kept" : "") + "</div>";
+    }
+    if (state.canWrite) {
+      action = live ? btn("Stop", "act-stop") : btn(failed ? "Retry" : r ? "Run again" : "Run ACT review", "act-run", "", "dm-primary");
+      if ((!live && doc.act_blocked) || (live && !live.run_id)) action = action.replace("<button ", "<button disabled ");
+    }
+    return '<div class="ar"><section class="ar-head ar-' + status + '"><div class="ar-top"><div><h3>ACT review</h3>' +
+      '<div class="ar-scope">' + scope + "</div>" + banner + "</div>" + counts +
+      '<div class="ar-action">' + (doc.act_blocked ? "<span>" + esc(doc.act_blocked.reason) + "</span>" : "") + action + "</div></div>" +
+      (live ? '<ol class="dm-review-steps" aria-live="polite" aria-label="ACT review progress">' +
+        progressHtml(state.reviewRun) + '</ol><div class="ar-tally">' + reviewTally(state.reviewRun) +
+        '</div><div class="dm-review-bar" aria-hidden="true"></div>' :
+        '<div class="ar-sources">' + reviewSources(doc) + "</div>") + "</section>" +
+      (r ? (live ? '<p>Last review · ' + "<time>" + esc(fmtDateTime(r.created_at)) + "</time> · TAP v" + esc(r.tap_rev) + "</p>" : "") +
+        '<div class="ar-report' + (stale ? " ar-stale" : "") + '"><div class="ar-note">ACT can be wrong - check the quote before acting.</div>' +
+        '<div class="ar-filters" role="group" aria-label="Filter findings">' +
+        ["All", "Gaps", "Risks", "High"].map(function (label, i) {
+          var count = [r.gaps.length + r.risks.length, r.gaps.length, r.risks.length,
+            r.risks.filter(function (risk) { return risk.severity === "high"; }).length][i];
+          return btn(label + " (" + count + ")", "act-filter/" + label).replace("<button ", '<button aria-pressed="' + (!i) + '" ');
+        }).join("") + "</div>" + findingsHtml(r.gaps, false) + findingsHtml(r.risks, true) + reviewFields(doc) +
+        '<details><summary>Summary · ' + esc(r.model) + "</summary><p>" + esc(r.summary) + "</p>" + btn("Copy", "act-copy") + "</details>" + "</div>" : "") + "</div>";
+  }
+
+  function askGap(item) {
+    function evidence(quote, cite) {
+      return citation(cite) + (quote ? ': “' + quote + '”' : "");
+    }
+    quoteDiscussion("ACT review - " + item.title + ". " + item.detail + " " + evidence(item.quote, item.cite || {source: item.ref}) +
+      (item.quote2 ? " / " + evidence(item.quote2, item.cite2) : ""));
+    notify("Added to your message");
   }
 
   function quoteDiscussion(text) {
@@ -1900,12 +2109,8 @@
     return '<section class="dm-sheet dm-records" data-files="' + esc(ids) + '"><nav class="dm-tabs" aria-label="Demand records">' +
       ["Artifacts", "Activity", "ACT review", "ServiceNow"].map(function (t) {
         if (t === "ACT review" && !state.actEnabled) return "";
-        if (t === "ACT review" && (doc.act_request || doc.act_review)) {
-          var tag = doc.act_request ? "Requested" : doc.act_status === "Running" ? "Running" : "Draft";
-          return btn(t, "tab/" + t, "", t === state.tab ? "dm-active" : "")
-            .replace("</button>", ' <span class="dm-tag">' + tag + "</span></button>");
-        }
-        return btn(t, "tab/" + t, "", t === state.tab ? "dm-active" : "");
+        var button = btn(t, "tab/" + t, "", t === state.tab ? "dm-active" : "");
+        return t === "ACT review" ? button.replace(">ACT review<", function () { return ">" + reviewTabLabel(doc) + "<"; }) : button;
       }).join("") + '</nav><div class="dm-tabcontent">' + tabContent + "</div></section>";
   }
 
@@ -2052,11 +2257,7 @@
       var k = displayName(u).toLowerCase();
       dnCounts[k] = (dnCounts[k] || 0) + 1;
     });
-    // re-gate: every person who shares a display name is offered, so an ambiguity hint always has its choice in the list
-    var chipUsers = state.seenUsers.slice(0, 8);
-    state.seenUsers.forEach(function (u) {
-      if ((dnCounts[displayName(u).toLowerCase()] || 0) > 1 && chipUsers.indexOf(u) < 0) chipUsers.push(u);
-    });
+    var chipUsers = doc.mention_users || [];
     var mentionChips = chipUsers.map(function (u) {
       var dn = displayName(u);
       var dup = (dnCounts[dn.toLowerCase()] || 0) > 1;
@@ -2178,6 +2379,8 @@
   function render() {
     var panel = document.getElementById("dm-fz");
     if (state.fz && (state.view !== "detail" || state.demandId !== state.fz.num || state.loading || state.error)) clearFormalize();
+    if (state.reviewRun && (state.view !== "detail" || state.demandId !== state.reviewRun.num ||
+        state.detail?.act_live !== state.reviewRun.live)) state.reviewRun = null;
     watchReview();
     clearInterval(tickTimer);
     if (window.askActDemand && (state.view !== "detail" || state.error || state.loading)) window.askActDemand(null);
@@ -2197,8 +2400,8 @@
     if (state.view === "detail" && window.askActDemand && state.detail) {
       window.askActDemand(state.detail.demand.number, state.detail.demand.title, state.canWrite ? quoteDiscussion : null);
     }
-    var clock = app.querySelector("[data-elapsed]");
-    if (clock) tickTimer = setInterval(function () { clock.textContent = elapsed(clock.dataset.elapsed); }, 1000);
+    if (actTab() && !state.reviewRun) runReview(state.demandId, true);
+    reviewClock();
     var next = document.getElementById("dm-body");
     if (next && draft && draft.dataset.number === state.demandId && draft.dataset.edit === String(state.editingId)) {
       next.replaceWith(draft);
@@ -2334,6 +2537,26 @@
       }
     });
     hintEl.textContent = hints.join(" · ");
+    var sel = window.getSelection(), node = sel?.anchorNode;
+    if (!sel?.isCollapsed || node?.nodeType !== 3 || !editor.contains(node) || node.parentElement.closest("[data-cn]")) return;
+    var typed = /(?:^|\s)(@[^@\n]{0,80})$/.exec(node.data.slice(0, sel.anchorOffset));
+    if (!typed) return;
+    var query = typed[1].slice(1).toLowerCase();
+    var range = sel.getRangeAt(0).cloneRange();
+    range.setStart(node, sel.anchorOffset - typed[1].length);
+    state.seenUsers.filter(function (cn) {
+      return (displayName(cn) + " " + cn).toLowerCase().includes(query);
+    }).slice(0, 12).forEach(function (cn) {
+      var pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "dm-mention-chip";
+      pick.dataset.act = "mention";
+      pick.dataset.cn = cn;
+      pick.title = cn;
+      pick.textContent = "@" + displayName(cn) + (groups[displayName(cn).toLowerCase()].cns.length > 1 ? " (" + cn.slice(-4) + ")" : "");
+      pick.mentionRange = range;
+      hintEl.appendChild(pick);
+    });
   }
 
   function handleAction(act, triggerEl) {
@@ -2349,6 +2572,7 @@
       return;
     }
     if (key === "pub-history") { if (dialog && dialog.open) dialog.close(); state.tab = "ServiceNow"; render(); var ph = app.querySelector(".dm-pubhist"); if (ph) ph.scrollIntoView({block: "center"}); return; }
+    if (key === "act-stop") { triggerEl.disabled = true; stopReview(); return; }
     if (key === "act-run") { triggerEl.disabled = true; runReview(d.number); return; }
     if (key === "act-copy") {
       if (!navigator.clipboard) return notify("Clipboard unavailable.");
@@ -2356,6 +2580,20 @@
         .catch(function () { notify("Clipboard unavailable."); });
       return;
     }
+    if (key === "act-filter") {
+      app.querySelectorAll(".ar-filters button").forEach(function (b) { b.setAttribute("aria-pressed", String(b === triggerEl)); });
+      app.querySelectorAll(".ar-report [data-group], .ar-item").forEach(function (el) {
+        var risk = el.dataset.group === "Risks" || el.classList.contains("ar-risk");
+        if (el.dataset.group === "Risks") {
+          var count = state.detail.act_review.risks.filter(function (r) { return arg !== "High" || r.severity === "high"; }).length;
+          el.textContent = (arg === "High" ? "High risks" : "Risks") + " (" + count + ")";
+        }
+        el.hidden = arg === "High" ? !(el.dataset.group === "Risks" || el.classList.contains("ar-high")) :
+          arg !== "All" && risk !== (arg === "Risks");
+      });
+      return;
+    }
+    if (key === "act-risk") { askGap(state.detail.act_review.risks[Number(arg)]); return; }
     if (key === "act-ask") { askGap(state.detail.act_review.gaps[Number(arg)]); return; }
     if (key === "act-accept" || key === "act-dismiss" || key === "act-selected") {
       var review = state.detail.act_review;
@@ -2364,7 +2602,9 @@
       apiPost("api/demands/" + d.number + "/act-decide", {
         review_id: review.id, decision: key === "act-dismiss" ? "dismiss" : "accept",
         fields: indices.map(function (idx) { return review.fields[Number(idx)].field; })
-      }).then(function () { loadDetail(d.number); }).catch(function (err) { notify(err.message); });
+      }).then(function () {
+        if (state.detail?.act_review === review) loadDetail(d.number);
+      }).catch(function (err) { notify(err.message); });
       return;
     }
     if (key === "close") { if (dialog && dialog.open) dialog.close(); return; }
@@ -2447,10 +2687,10 @@
       var refreshPublish = arg === "ServiceNow" && d && publishInfo(state.detail).history.some(function (r) {
         return r.status === "queued" || r.status === "running";
       });
-      history.replaceState(Object.assign({}, history.state, {actTab: actTab()}), "");
+      history.replaceState(Object.assign({}, history.state, {actTab: arg === "ACT review" ? d.number : ""}), "");
       render();
       if (refreshPublish) loadDetail(d.number);
-      if (actTab()) pollReviews();
+
       return;
     }
     if (key === "more") { state.allMessages = !state.allMessages; render(); return; }
@@ -2568,8 +2808,9 @@
         chip.setAttribute("data-cn", cn);
         chip.textContent = "@" + dn;
         var sel = window.getSelection();
-        if (sel && sel.rangeCount && box.contains(sel.anchorNode)) {
-          var range = sel.getRangeAt(0);
+        if (sel && (triggerEl.mentionRange || (sel.rangeCount && box.contains(sel.anchorNode)))) {
+          var range = triggerEl.mentionRange || sel.getRangeAt(0);
+          if (triggerEl.mentionRange) prefix = "";
           range.deleteContents();
           if (prefix) range.insertNode(document.createTextNode(prefix));
           range.collapse(false);

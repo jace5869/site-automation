@@ -12,8 +12,7 @@ from contextlib import closing
 import unittest
 import zipfile
 import yaml
-from ansible.plugins.test.core import match
-from jinja2 import Environment
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -53,16 +52,9 @@ class Review(unittest.TestCase):
 
     def test_launch_selector(self):
         tasks = yaml.safe_load((Path(ROOT) / "playbooks/servicenow_demand_sync.yml").read_text())[0]["tasks"]
-        env = Environment()
-        env.tests["match"] = match
-        valid = env.compile_expression(tasks[0]["ansible.builtin.assert"]["that"])
-        sync_run = env.compile_expression(tasks[1]["when"])
-        self.assertTrue(valid() and sync_run())
-        self.assertTrue(valid(demands_act_only="") and sync_run(demands_act_only=""))
-        self.assertTrue(valid(demands_act_only=NUM))
-        self.assertFalse(sync_run(demands_act_only=NUM))
-        for bad in (NUM + "\n", NUM + "0", "dmndn0000001", "DMNDN123", [], None, 0):
-            self.assertFalse(valid(demands_act_only=bad))
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["ansible.builtin.include_role"]["tasks_from"], "demand_sync.yml")
+        self.assertNotIn("when", tasks[0])
 
     def test_sync_credentials(self):
         tasks = yaml.safe_load((Path(ROOT) / "roles/servicenow/tasks/demand_sync.yml").read_text())
@@ -230,10 +222,6 @@ class Review(unittest.TestCase):
         item = filters.act_analysis_parse(raw)["by_id"][NUM]
         self.assertIsNone(item["estimate_days"])
         self.assertIsNone(item["confidence"])
-        tasks = yaml.safe_load((Path(ROOT) / "roles/servicenow/tasks/demand_review.yml").read_text())
-        for task in tasks[0]["rescue"]:
-            if "ansible.builtin.fail" in task:
-                self.assertEqual(task.get("when"), "_dm_input.rid is not defined")
         rid = act.step(self.store, dict(self.params, op="prepare"))["rid"]
         for retry in (False, True):
             act.step(self.store, dict(self.params, op="answer", rid=rid, ran=True, raw=raw, retry=retry, model="", unread=[]))
@@ -481,7 +469,7 @@ class Review(unittest.TestCase):
         def request(user, suffix="", payload=None):
             req = object.__new__(handler)
             req.path = "/api/demands" + (suffix if suffix.startswith("?") else "/" + NUM + suffix)
-            req.command = "POST" if suffix.startswith("/") and (suffix != "/publish" or payload is not None) else "GET"
+            req.command = "POST" if suffix.startswith("/") and not suffix.endswith("/live") and (suffix != "/publish" or payload is not None) else "GET"
             data = json.dumps(payload or {}).encode()
             req.headers = {"X-Forwarded-Proto": "https", sp.VERIFY_HEADER: "SUCCESS", sp.DN_HEADER: "CN=" + user,
                            "Host": "corp.example.mil", "Origin": "https://corp.example.mil", "Content-Type": "application/json",
@@ -620,63 +608,168 @@ class Review(unittest.TestCase):
             self.assertIn("Plan.docx was already uploaded", out["error"])
             self.assertEqual(self.store.publish_launch(dict(again, resend=True), WRITER, lambda pid: (201, {"job": 55}))[0], 201)
 
+    def fake_portal(self, delay=0, invalid=False):
+        cfg, portal, request = self.portal_requests()
+        cfg.ask_act.has_key = True
+        cfg.ask_act.act = str(self.root / "fake_act.py")
+        answer = json.loads(json.dumps(ANSWER))
+        answer["gaps"][0]["quote"] = "Pilot"
+        Path(cfg.ask_act.act).write_text(f"""import json, sys, time
+from pathlib import Path
+text = sys.stdin.read()
+with Path(__file__).with_suffix('.calls').open('a') as calls:
+    calls.write(json.dumps([sys.argv[-1], text]) + '\\n')
+time.sleep({delay})
+answer = {'"invalid"' if invalid else repr(answer)} if 'draft EA demand' in sys.argv[-1] else 'Part facts'
+with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
+    json.dump(dict(summary=json.dumps(answer), model='fake'), result)
+""")
+        return cfg, portal, request
+
+    def test_live_review(self):
+        cfg, portal, request = self.fake_portal()
+        self.store.upload_tap(make_docx(["Pilot", "password: neverTap"]), NUM + ".docx", WRITER)
+        self.store.apply_sn_snapshots([dict(number=NUM, state="Draft", assignment_group="SITEA",
+            description="Project overview", extra_fields=[dict(field="u_token", label="Code", value="neverField"),
+                                                         dict(field="scope", label="Scope", value="Extension")])])
+        self.store.add_message(NUM, "Confirm timing for host.corp.example.mil", WRITER)
+        for name, body in (("scope.txt", b"Estimate"), ("keys.csv", b"password,user\nneverSend,hidden"),
+                           ("diagram.png", b"picture")):
+            self.store.add_attachment(NUM, body, name, WRITER)
+        self.store.cache_attachment_text(act.extract_text)
+        # Also defend against an older cache that holds unsanitized text.
+        with closing(sqlite3.connect(self.root / "report.db")) as db:
+            db.execute("UPDATE demand_attachment_text SET text=? WHERE file_name='keys.csv'", ("password,user\nneverSend,hidden",))
+            db.commit()
+        self.store.add_attachment(NUM, b"neverRaw", "new.txt", WRITER)
+        cfg.demands_act_max_chars = 150
+        with patch.object(portal, "launch", side_effect=AssertionError):
+            code, stream = request(WRITER, "/act-review", {})
+        self.assertEqual(code, 200, stream)
+        self.assertIn(b"event: started", stream)
+        self.assertIn(b"event: source", stream)
+        self.assertIn(b"event: result", stream)
+        row = json.loads(request(WRITER)[1])["act_review"]
+        self.assertEqual(row["model"], "fake")
+        self.assertEqual(row["gaps"][0]["quote"], "Pilot")
+        self.assertEqual({i["reason"] for i in row["sources"]["not_read"]}, {"withheld", "no_text", "not_read_yet"})
+        calls = [json.loads(line) for line in (self.root / "fake_act.calls").read_text().splitlines()]
+        self.assertGreater(len(calls), 2)
+        self.assertTrue(all(len(text) <= 150 for task, text in calls[:-1]))
+        self.assertIn("Part facts", calls[-1][1])
+        text = "".join(t for _, t in calls)
+        for value in ("neverTap", "neverField", "neverSend", "neverRaw", "host.corp.example.mil", "Alex Rivera"):
+            self.assertNotIn(value, text)
+        for value in ("Pilot", "assignment_group", "Extension", "Estimate", "Confirm timing", "priority"):
+            self.assertIn(value, text)
+        decision = dict(review_id=row["id"], fields=["Scope"], decision="accept")
+        self.assertEqual(request(WRITER, "/act-decide", decision)[0], 200)
+        self.store.add_message(NUM, "New information", WRITER)
+        self.assertTrue(json.loads(request(WRITER)[1])["act_outdated"])
+
+    def test_live_stop_duplicate_and_retry(self):
+        rid = self.ready()
+        cfg, portal, request = self.fake_portal(delay=10)
+        with ThreadPoolExecutor(2) as pool:
+            future = pool.submit(request, WRITER, "/act-review", {})
+            for _ in range(150):
+                if (self.root / "fake_act.calls").exists():
+                    break
+                time.sleep(.02)
+            live = json.loads(request(WRITER)[1])["act_live"]
+            self.assertTrue(live)
+            self.assertEqual(request(WRITER, "/act-review", {})[0], 409)
+            self.assertEqual(sp.live_review.Reviews(cfg, self.store).start(NUM, "Other")[0], 409)
+            self.assertEqual(request(WRITER, "/act-review/stop", {"run_id": "wrong"})[0], 409)
+            self.assertEqual(request("Jo Chen", "/act-review/stop", live)[0], 403)
+            replay = pool.submit(request, "Jo Chen", "/act-review/live")
+            time.sleep(.1)
+            self.assertEqual(request(WRITER, "/act-review/stop", live)[0], 200)
+            for stream in (future, replay):
+                body = stream.result(timeout=3)[1]
+                self.assertIn(b"event: started", body)
+                self.assertIn(b"event: error", body)
+        doc = json.loads(request(WRITER)[1])
+        self.assertEqual(doc["act_last_run"]["status"], "stopped")
+        self.assertEqual(doc["act_review"]["id"], rid)
+        _, _, request = self.fake_portal(invalid=True)
+        self.assertIn(b"event: error", request(WRITER, "/act-review", {})[1])
+        doc = json.loads(request(WRITER)[1])
+        self.assertEqual(doc["act_last_run"]["status"], "failed")
+        self.assertEqual(doc["act_review"]["id"], rid)
+        _, _, request = self.fake_portal()
+        self.assertIn(b"event: result", request(WRITER, "/act-review", {})[1])
+
+    def test_automatic_cap_and_closed(self):
+        cfg, portal, request = self.fake_portal()
+        for state in ("Completed", "Canceled", "Cancelled"):
+            self.store.apply_sn_snapshots([dict(number=NUM, state=state)])
+            self.assertEqual(request(WRITER, "/act-review", {})[0], 409)
+            self.assertIn(state, json.loads(request(WRITER)[1])["act_blocked"]["reason"])
+        for n in range(2, 5):
+            self.store.create_demand(dict(number="DMNDN%07d" % n, title="SITEA"), WRITER)
+        act.step(self.store, dict(op="text", limit=1, review_limit=2))
+        cfg.act_enabled = False
+        portal.reviews.automatic()
+        self.assertFalse(self.store.review_events(0))
+        cfg.act_enabled = True
+        portal.reviews.automatic()
+        portal.reviews.automatic()
+        events = self.store.review_events(0)
+        self.assertEqual([e["status"] for e in events], ["act_running", "act_ready"] * 2)
+        self.assertFalse(self.store.ready_review(NUM))
+        self.store.signal_reviews(2)
+        portal.reviews.automatic()
+        self.assertEqual(len(self.store.review_events(0)), 6)
+
+    def test_auto_lock_and_migration(self):
+        with closing(sqlite3.connect(self.root / "report.db")) as db:
+            db.execute("ALTER TABLE demand_sync_meta DROP COLUMN review_limit")
+            db.commit()
+        other = ds.DemandsStore(lambda: sqlite3.connect(self.root / "report.db"))
+        self.assertEqual(other.ensure_schema(), (True, ""))
+        self.store.apply_sn_snapshots([])
+        self.store.signal_reviews(3)
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sorted(pool.map(lambda s: s.claim_reviews(), [other, self.store])), [0, 3])
+        second = "DMNDN0000002"
+        self.store.create_demand(dict(number=second, title="SITEA"), WRITER)
+        src = dict(trigger="auto")
+        self.store.start_review(NUM, 0, self.store.act_input(NUM, live=True)["input_hash"], src)
+        with self.assertRaisesRegex(ValueError, "already running"):
+            other.start_review(second, 0, other.act_input(second, live=True)["input_hash"], src)
+
+    def test_failed_attempts_preserve_draft(self):
+        rid = self.ready()
+        digest = self.store.act_input(NUM, live=True)["input_hash"]
+        for _ in range(6):
+            failed = self.store.start_review(NUM, 0, digest, dict(trigger="manual"))
+            self.store.finish_review(NUM, failed, "", {}, "Failed")
+        self.assertEqual(self.store.ready_review(NUM)["id"], rid)
+        self.assertEqual(self.store.decide_review(NUM, dict(review_id=rid, fields=["Scope"], decision="accept"), WRITER)[0], 200)
+
+    def test_mention_scope(self):
+        self.store.create_demand(dict(number="DMNDN0000002", title="SITEA", ea_lead="Other"), "Other")
+        self.assertEqual(self.store.get_demand(NUM, WRITER)["mention_users"], [])
+        self.store.update_demand(NUM, dict(ea_lead="Lead"), WRITER)
+        self.store.add_attachment(NUM, b"text", "scope.txt", "Uploader")
+        self.store.upload_tap(make_docx(["Pilot"]), NUM + ".docx", "TAP author")
+        self.store.add_message(NUM, "Discussion", "Author")
+        self.store.add_message(NUM, "Discussion", WRITER)
+        doc = self.store.get_demand(NUM, WRITER)
+        self.assertEqual(set(doc["mention_users"]), {"Author", "Lead", "TAP author", "Uploader"})
+        self.assertIn("Other", doc["seen_users"])
+
     def test_portal(self):
         rid = self.ready()
         cfg, portal, request = self.portal_requests()
         self.assertEqual(request("Outsider")[0], 403)
         self.assertFalse(json.loads(request("Jo Chen")[1])["can_write"])
         for user in ("Jo Chen", "Outsider"):
-            for action in ("/act-run", "/act-decide"):
+            for action in ("/act-review", "/act-review/stop", "/act-decide"):
                 self.assertEqual(request(user, action, {})[0], 403)
-        launches = []
-        job_status = "waiting"
-
-        def aap(method, path, body=None):
-            if path.startswith("unified_jobs/"):
-                return 200, {"results": [{"id": 45, "status": job_status}]}
-
-            if method == "POST":
-                launches.append(path)
-                self.assertEqual(path, "job_templates/10/launch/")
-                self.assertEqual(body["extra_vars"], {"demands_act_only": NUM})
-                return 201, {"job": 45}
-            if path.endswith("survey_spec/"):
-                return 200, {"spec": [dict(variable="demands_act_only", type="text", required=False, max=12)]}
-            return 200, dict(name="ServiceNow - demand sync", playbook="playbooks/servicenow_demand_sync.yml",
-                             ask_variables_on_launch=False, survey_enabled=True, inventory=1,
-                             summary_fields={"labels": {"results": [{"name": "portal"}]}})
-        portal.aap.ids["demand_act_review"] = (10, "")
-        with patch.object(portal.aap, "call", side_effect=aap), patch.object(portal, "refresh"):
-            action = dict(name="demand_act_review", vars={"demands_act_only": {}}, limit_from="")
-            self.assertEqual(portal.aap._takes("job_templates", 10, action), "")
-            self.assertTrue(portal.aap.demand_survey_error("job_templates", 10, {"ask_variables_on_launch": True}))
-            self.assertEqual(portal.launch("Jo Chen", "192.0.2.1", "demand_act_review", {"demands_act_only": NUM})[0], 403)
-            code, result = request(WRITER, "/act-run", {})
-            self.assertEqual(code, 201, result)
-            self.assertEqual(json.loads(result)["job_id"], 45)
-            self.assertEqual(json.loads(request("Jo Chen")[1])["act_request"]["by"], "Alex Rivera")
-            code, result = request("Jo Chen", "?act_status=" + NUM)
-            self.assertEqual(code, 200)
-            self.assertEqual(json.loads(result)[NUM]["act_status"], "Requested")
-            self.assertFalse(json.loads(result)[NUM]["act_mine"])
-            self.assertEqual(request("Outsider", "?act_status=" + NUM)[0], 403)
-            job_status = "running"
-            self.assertTrue(json.loads(request("Jo Chen")[1])["act_aap_started"])
-            code, result = request(WRITER, "/act-run", {})
-            self.assertEqual(code, 409)
-            self.assertEqual(json.loads(result)["error"], "ACT review already requested by Alex Rivera - job #45.")   # no UTC clock time in the text
-            self.assertEqual(len(launches), 1)
-            # gate 12/12: the same template discovered as jt_<id> takes the same duplicate guard
-            portal.actions["jt_10"] = dict(portal.actions["demand_act_review"], name="jt_10", discovered=True, tid=10, kind="job_templates",
-                                           playbook="playbooks/servicenow_demand_sync.yml")
-            portal.aap.ids["jt_10"] = (10, "")
-            with patch.object(portal, "same_template", return_value=""):        # the signature check has its own tests
-                code, result = portal.launch(WRITER, "192.0.2.1", "jt_10", {"demands_act_only": NUM})
-            self.assertEqual(code, 409, result)
-            self.assertIn("already requested", result["error"])
-            self.assertEqual(len(launches), 1)
-            job_status = "failed"
-            self.assertEqual(json.loads(request("Jo Chen")[1])["act_ended"]["status"], "failed")
+        self.assertNotIn("demand_act_review", portal.actions)
+        self.assertEqual(request("Outsider", "?act_status=" + NUM)[0], 403)
         decision = dict(review_id=rid, fields=["Scope"], decision="accept", value="forged")
         self.assertEqual(request(WRITER, "/act-decide", decision)[0], 200)
         self.assertEqual(request(WRITER, "/act-decide", decision)[0], 409)
@@ -712,7 +805,7 @@ class Review(unittest.TestCase):
                 self.assertFalse(doc["act_enabled"])
                 self.assertIsNone(doc["act_review"])
                 self.assertNotIn("act_status", doc)
-                for suffix in ("/act-run", "/act-decide", "?act_status=" + NUM):
+                for suffix in ("/act-review", "/act-review/stop", "/act-decide", "/act-review/live", "?act_status=" + NUM):
                     code, body = request(user, suffix)
                     self.assertEqual(code, 403)
                     self.assertEqual(json.loads(body), {"error": "ACT is off on this site (site_act_enabled: false)."})

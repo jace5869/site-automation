@@ -54,4 +54,29 @@ case.store = ds.DemandsStore(connect)
 case.assertEqual(case.store.ensure_schema(), (True, ""))
 case.test_search_contract()
 print("PASS - demands search on MySQL")
+
+# Exercise the review SQL with the same disposable database and strict mode.
+store = case.store
+num = "DMNDN9999998"
+case.assertEqual(store.create_demand(dict(number=num, title="SITEA", ea_lead="Lead"), "Viewer")[0], 201)
+store.apply_sn_snapshots([dict(number=num, state="Draft", assignment_group="SITEA")])
+store.add_attachment(num, b"Pilot", "pilot.txt", "Uploader")
+store.cache_attachment_text(lambda *args: ("read", "Pilot", ""), number=num)
+store.signal_reviews(2)
+case.assertEqual((store.claim_reviews(), store.claim_reviews()), (2, 0))
+case.assertIn(num, store.act_queue(10000, live=True)[0])
+data = store.act_input(num, full=True, live=True)
+case.assertEqual(data["files"][0][6], "Pilot")
+src = dict(trigger="auto", model_timeout=180)
+rid = store.start_review(num, 0, data["input_hash"], src)
+with case.assertRaisesRegex(ValueError, "already running"):
+    store.start_review(num, 0, data["input_hash"], dict(trigger="manual"))
+store.review_parts(num, rid, 2)
+store.finish_review(num, rid, "fake", dict(summary="Pilot", fields=[dict(field="Scope", suggest="Pilot")]),
+                    coverage=dict(read=[], not_read=[]))
+case.assertEqual(store.ready_review(num)["sources"]["parts"], 2)
+case.assertEqual(set(store.get_demand(num, "Viewer")["mention_users"]), {"Lead", "Uploader"})
+case.assertEqual(store.decide_review(num, dict(review_id=rid, fields=["Scope"], decision="accept"), "Viewer")[0], 200)
+case.assertFalse(store.act_input(num, live=True)["changed"])
+print("PASS - live demand review on MySQL")
 PY

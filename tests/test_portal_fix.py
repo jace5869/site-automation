@@ -141,7 +141,7 @@ class Buttons(unittest.TestCase):
     def test_act_off_keeps_other_finding_buttons(self):
         self.assertEqual(spf.site_portal_act_actions(ACTIONS), ACTIONS)
         self.assertEqual(set(ACTIONS) - set(spf.site_portal_act_actions(ACTIONS, False)),
-                         {"act_triage", "stig_fix_rule", "demand_act_review"})
+                         {"act_triage", "stig_fix_rule"})
 
     def test_act_off_filters_discovered_survey_and_launch_values(self):
         with open(os.path.join(REPO, "aap/job_templates.yml")) as fh:

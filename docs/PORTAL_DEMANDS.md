@@ -50,9 +50,9 @@ When `portal_demands: true`, the portal creates and maintains its tables idempot
 
 ## Attachment text for Ask ACT
 
-On MySQL 8.4 grant SELECT, INSERT, UPDATE, CREATE and DELETE on `site_reports.demand_attachment_text` to the demand sync/review job login. Grant only SELECT on this table to the portal login. The job creates the table if missing, including on SQLite where access follows database file permissions. Protect the cache and backups like the original files. The cache holds extracted text before Ask ACT scrubs it.
+On MySQL 8.4 grant SELECT, INSERT, UPDATE, CREATE and DELETE on `site_reports.demand_attachment_text` to the demand sync job login. Grant only SELECT on this table to the portal login. The job creates the table if missing, including on SQLite where access follows database file permissions. Protect the cache and backups like the original files. The job scrubs text before caching it. The portal scrubs it again before use.
 
-Run **Site portal - deploy**. Text starts appearing after the next **ServiceNow - demand sync**. Each scheduled sync reads up to `demands_text_per_run` new or changed files (default 50), including portal uploads, even with `demands_act_review: false`. Extraction needs no model call. Scheduled reviews wait for outstanding files. A manually requested review fills any gaps for that demand. The job reuses cached results by attachment ID and content hash and retries missing PDF support once `pdftotext` is available. The existing upload and archive limits apply. Expanded text must also fit MySQL MEDIUMTEXT (less than 16 MiB in UTF-8).
+Run **Site portal - deploy**. Text starts appearing after the next **ServiceNow - demand sync**. Each scheduled sync reads up to `demands_text_per_run` new or changed files (default 50), including portal uploads, even with `demands_act_review: false`. Extraction needs no model call. Scheduled reviews wait for outstanding files. A manual review lists pending files as **Not read yet**. Run it again after sync to include them. The job reuses cached results by attachment ID and content hash and retries missing PDF support once `pdftotext` is available. The existing upload and archive limits apply. Expanded text must also fit MySQL MEDIUMTEXT (less than 16 MiB in UTF-8).
 
 See [Ask ACT](PORTAL_ASK_ACT.md#demand-evidence) for the evidence order, per-file status and citations.
 
@@ -78,6 +78,8 @@ Keep **Auto (from the rules)** when attaching a file in Discussion or uploading 
 
 Hover over an **auto** chip to see the rule. Select a label above the list to filter by it. Counts cover all artifacts. Writers can change a file’s label to remove the auto marker and keep that choice on later syncs. Existing labels are preserved during upgrade.
 
+Discussion offers @mention buttons for this demand’s EA lead, message authors and TAP or attachment uploaders, excluding you. Type `@` and a name to search everyone seen on the site.
+
 ## Formalize with ACT
 
 In **Discussion**, write a draft and choose **Formal**, **Concise** or **Executive summary**. Click **Formalize with ACT** or press **Alt+F** in the composer. This feature is available to Demands writers when ACT is enabled.
@@ -88,39 +90,34 @@ Review the changes inline or side by side. Removed words appear struck through a
 
 ## ACT review
 
-**ACT writes a draft for the EA team. Accepting a suggestion changes only the portal.** In the register, **Ready** means a draft is available. **Outdated** means that the TAP revision or ServiceNow description changed. A dash means there is no ready draft. Open the sheet to see the review first, including its sources, unread material, model and AAP job.
+Open **ACT review** on a demand and choose **Run ACT review**. The portal streams progress as it checks the latest TAP including tables, cached files, demand fields, all synced ServiceNow fields and Discussion. Open the tab during a run to follow it. A demand can have one running review. Completed and Canceled demands show why Run is disabled.
 
-**Requested** shows who asked for the review while AAP queues the job. **Running** means ACT is reading. Open the ACT review tab for elapsed time and the job link.
-Everyone sees the same status. A second request is blocked until the review finishes, the job ends or the request expires. If the job ends before ACT starts, you can run it again.
-When your draft is ready, a notice appears even if you are viewing another demand or the register.
+Check **Gaps** and **Risks** against their source quotes. Filter by **All**, **Gaps**, **Risks** or **High** severity. **Ask in Discussion** inserts a draft question with the evidence for you to edit and post. Expand **Suggested fields** to check current values and evidence. **Accept** and **Accept selected** copy suggestions into portal fields only, with your name and date. **Dismiss** leaves values alone. Readers can inspect results and copy the summary. Only Demands writers can start or stop reviews, decide fields and post questions.
 
-Check each quote against the source before accepting a suggestion. **Accept** and **Accept selected** copy the suggested values into the portal field block with your name and the date. **Dismiss** leaves the current value alone. **Ask in Discussion** inserts a quote and places the cursor on the next line. Edit the message and post it when ready. Readers can inspect and copy the summary. Only Demands writers can run a review, decide fields or post a question.
+**Stop** and failures keep the last finished draft. Choose **Retry** after a failure. The portal retries malformed JSON once. **Outdated** means the reviewed input changed. Run again before accepting further suggestions. Check the source list for withheld tables, unavailable text and files awaiting extraction. The report DB retains five attempts per demand, protecting the last finished draft and its decisions. Accepted portal fields survive rotation. Activity and the portal journal record review events.
 
 ### Set up
 
-1. Grant the report DB accounts the table privileges above. Run **Site portal - deploy** to create the tables and add `demands.ea_fields_json`. SA-DEM-01 identifies a missing ALTER grant. SA-DEM-02 lists missing review table grants. Only the two review tables need DELETE for retention.
-2. Run **AAP - set up job templates** with `aap_templates_credentials.act_model_key` set to the **ACT model key** credential name. For an existing template, match credentials and prompts or update it in AAP. Check **ServiceNow - demand sync** has **ServiceNow API**, **Report database** and **ACT model key**, Prompt on launch for Variables **off**, Concurrent jobs off, and Execute for the portal account. Enable a survey with exactly one optional Text question named `demands_act_only` (minimum 0, maximum 12 characters, blank default). Remove any other survey questions from an existing template. The setup job prefers the template organization, then a single matching organization where it has Use.
-3. Use the all-in-one EE with `poppler-utils` for PDF text. The site's ACT provider must be approved for whole documents. Reviews use shared ACT evidence mode, including the site's pseudonymization and name settings. `site_act_enabled: false` stops model calls.
-4. To review changed demands after each scheduled sync, enable `demands_act_review` on the sync template. The defaults are shown below. Put shared field names in `group_vars/all.yml` to use them on both the deploy and sync jobs. A list, JSON list string or comma-separated text works.
+1. Check the grants above. Run **Site portal - deploy** with the same **ACT model key** used by Ask ACT. The schema upgrade adds `demand_sync_meta.review_limit`. SA-DEM-01 identifies a missing ALTER grant and SA-DEM-02 lists missing review table grants.
+2. Keep the **ServiceNow - demand sync** schedule. No new template or survey is needed. The old optional `demands_act_only` survey is harmless and may be removed. The sync only imports and extracts text. It needs no ACT credential. Use the all-in-one EE with `poppler-utils` for PDF text.
+3. Approve the ACT provider for whole documents. Reviews share Ask ACT redaction, pseudonymization and concurrency limits. `site_act_enabled: false` disables manual and automatic reviews. Long inputs go to ACT in parts for facts and quotes, then one combined review.
+4. To enable automatic reviews, set `demands_act_review: true` on sync. After extraction the portal picks up one batch, compares input hashes and processes the oldest changed demands sequentially, up to `demands_act_per_run`. Remaining work waits for the next sync. Put the following defaults in shared inventory or set them on the indicated templates.
 
 ```yaml
+# ServiceNow - demand sync
 demands_text_per_run: 50
 demands_act_review: false
 demands_act_per_run: 5
+
+# Site portal - deploy
 demands_act_max_chars: 600000
 demands_act_model_timeout: 180
 demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
 ```
 
-ACT reads the latest TAP including tables, the ServiceNow description and synced extra fields, attachments, then Discussion. DOCX, XLSX, PPTX, plain TXT, CSV, EML and Markdown are read in the EE. PDF needs a text layer and `pdftotext`. Check the unread list for pictures, unavailable files, unsupported formats, failed parts or missing PDF support. Long inputs go to ACT in parts for facts and references, followed by one combined review.
-
-The job compares input hashes, ignores unchanged reads and processes the oldest changes first. Remaining demands wait for the next run. **Run ACT review** or **Run ACT review again** launches the same template with only the selected number in `demands_act_only` (for example `DMNDN0000001`). This skips the ServiceNow import and bypasses the hash check, even when automatic review is off. Leave this variable blank or unset on schedules. If ACT returns unreadable JSON twice, the tab shows the failure. Use the button to retry unchanged material.
-
-The report DB keeps the last five reviews per demand and their decisions. Accepted portal fields survive rotation. The activity log records launches, review status and decisions. The portal also copies AAP status events from the report DB into its journal.
-
 ## ServiceNow sync
 
-The AAP job template **ServiceNow - demand sync** (`playbooks/servicenow_demand_sync.yml`, created by **AAP - set up job templates**) runs on a 15-minute schedule with **Concurrent jobs** off and uses the **ServiceNow API**, **Report database** and **ACT model key** credentials.
+The AAP job template **ServiceNow - demand sync** (`playbooks/servicenow_demand_sync.yml`, created by **AAP - set up job templates**) runs on a 15-minute schedule with **Concurrent jobs** off and uses the **ServiceNow API** and **Report database** credentials.
 
 - **Strictly read-only against ServiceNow:** issues HTTP `GET` requests only against `/api/now/table/dmn_demand` (for tracked demand numbers and optional import filters) and `/api/now/attachment` (when `demands_sn_attachments: true`). The sync job never writes to ServiceNow.
 - Writes `demand_sn_snapshots`, field-change diffs to `demand_activity`, and sync timestamps to `demand_sync_meta`.

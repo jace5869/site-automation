@@ -788,6 +788,8 @@
     - {src: static/demands.js, dest: static/demands.js}
     - {src: static/demands.css, dest: static/demands.css}
     # Ask ACT runs in the portal with the ACT evidence reader
+    - {src: review_schema.py, dest: review_schema.py}
+    - {src: live_review.py, dest: live_review.py}
     - {src: ask_act.py, dest: ask_act.py}
     - {src: "{{ role_path }}/../../plugins/module_utils/site_redact.py", dest: site_redact.py}
     - {src: ask_store.py, dest: ask_store.py}
@@ -1523,6 +1525,8 @@
       PORTAL_DEMANDS_READ_GROUPS: "{{ portal_demands_read_groups | default([], true) }}"
       PORTAL_DEMANDS_WRITE_GROUPS: "{{ portal_demands_write_groups | default([], true) }}"
       PORTAL_DEMANDS_SERVICENOW_URL: "{{ portal_demands_servicenow_url | default('', true) | trim }}"
+      PORTAL_DEMANDS_ACT_MAX_CHARS: "{{ demands_act_max_chars | default(600000) | int }}"
+      PORTAL_DEMANDS_ACT_MODEL_TIMEOUT: "{{ demands_act_model_timeout | default(180) | int }}"
       PORTAL_DEMANDS_ACT_FIELDS: "{{ demands_act_fields | default(['Business need', 'Scope', 'In scope sites', 'Out of scope', 'Dependencies', 'Target date', 'Security impact', 'Stakeholders']) }}"
       PORTAL_DEMANDS_STAGE_COLORS: "{{ demands_stage_colors | default('portal', true) | string | trim }}"
       PORTAL_DEMANDS_STAGE_VIEW: "{{ demands_stage_view | default('servicenow_with_ea_steps', true) | trim }}"

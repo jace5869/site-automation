@@ -620,15 +620,19 @@ def demand_context(detail, tap=""):
     return "Demand", rows, "sections", sorted(files, key=priority)
 
 
+def clean_evidence(cfg, masker, raw, attachment=None):
+    safe = scrub(raw) if attachment is None else scrub_attachment(attachment, raw)
+    masked = masker.mask(safe)
+    return masked if cfg.pseudonymize else safe
+
+
 def _prepare(cfg, question, context):
     header, rows, unit = context[:3]
     files = context[3] if len(context) > 3 else []
     masker = Masker()
 
     def clean(raw, attachment=None):
-        safe = scrub(raw) if attachment is None else scrub_attachment(attachment, raw)
-        masked = masker.mask(safe)  # learn column names for history even when upload masking is off
-        return masked if cfg.pseudonymize else safe
+        return clean_evidence(cfg, masker, raw, attachment)
 
     q = scrub(question)
     hidden = masker.mask(q)
@@ -788,7 +792,13 @@ _REWRITE = ("Rewrite the supplied EA comment in this tone: %s. Preserve facts, n
             "Return only the rewritten comment in plain text with simple lists where useful.")
 
 
-def _run(cfg, job, text, status, task=_TASK):
+def review_call(cfg, user, request_id, text, task, status, structured=False):
+    with _lock:
+        job = _active[user, request_id]
+    return _run(cfg, job, text, status, task, structured=structured)
+
+
+def _run(cfg, job, text, status, task=_TASK, structured=False):
     # ACT_STREAM=1 only updates a spinner count (ACT stream_progress).
     # ACT's result file is authoritative. Never forward diagnostics to the page.
     with tempfile.TemporaryDirectory(prefix="portal-ask-") as home:
@@ -840,11 +850,14 @@ def _run(cfg, job, text, status, task=_TASK):
                         break
             if not isinstance(value, dict):
                 break
+            if structured and ("fields" in value or not any(value.get(k) for k in ("message", "summary", "answer", "text", "content", "response"))):
+                return value, str(obj.get("model") or cfg.model)
             answer = next((value[k] for k in ("message", "summary", "answer", "text", "content", "response")
                            if value.get(k)), None)
         if not isinstance(answer, str) or not answer.strip():
             raise AskError("error")
-        return scrub(answer), str(obj.get("model") or cfg.model)
+        # Scrub structured values after parsing so redaction cannot damage JSON syntax.
+        return (answer if structured else scrub(answer)), str(obj.get("model") or cfg.model)
 
 
 def ask(cfg, user, request_id, question, context, emit, audit=None, tone=None):
