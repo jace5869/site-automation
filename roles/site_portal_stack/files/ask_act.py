@@ -227,9 +227,11 @@ def scrub_attachment(name, text):
         text = _mask_sheet_columns(text)
     elif name.lower().endswith((".csv", ".tsv", ".txt")):
         # gate 4: no delimiter guessing - a table whose first line names a secret column is withheld whole
-        first = next((line for line in text.splitlines() if line.strip()), "")
+        # gate 5: the head of the file, not only its first line (a quoted header cell can span lines)
+        head = text[:2000]
+        first = next((line for line in head.splitlines() if line.strip()), "")
         tabular = name.lower().endswith((".csv", ".tsv")) or any(d in first for d in (",", ";", "\t", "|"))
-        if tabular and any(_secret_header(cell) for cell in re.split(r"[,;\t|]", first)):
+        if tabular and any(_secret_header(cell.strip('"\' ')) for cell in re.split(r"[,;\t|\r\n]", head)):
             return WITHHELD
     return scrub(site_redact.redact(text))
 

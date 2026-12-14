@@ -129,7 +129,8 @@ class Review(unittest.TestCase):
                  "mixed.tsv": "account\tpassword\tnotes, detail\nservice, Alex\tswordfish\tpilot",   # gate 3
                  "single.csv": "password\nswordfish", "single.tsv": "password\nswordfish",              # gate 4
                  "odd.csv": "notes, detail;account;password\npilot;Alex;swordfish",
-                 "plain.csv": '"account","notes"\n"service","pilot"'}
+                 "plain.csv": '"account","notes"\n"service","pilot"',
+                 "multi.csv": '"account\nname",password\nservice,swordfish'}   # gate 5
         for name, body in files.items():
             self.assertEqual(self.store.add_attachment(NUM, body.encode(), name, WRITER)[0], 201)
         self.assertEqual(self.store.cache_attachment_text(act.extract_text), len(files))
