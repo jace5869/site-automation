@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.174.1 — unreleased
+## 1.174.1 — 2026-12-14
 
 - Portal pages always use Lifted in light and dark mode. Removed the Depth switch and cleared the saved browser choice.
 - A deploy that interrupts a live poll resumes vCenter and ONTAP reads on the same deploy. A refused login still stops all wall logins until the next deploy.
