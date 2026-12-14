@@ -2892,6 +2892,7 @@ function pageAccessEditor() {
           pick.onclick = () => {
             resetSearch();
             entry.value = person.cn;
+            entry.dataset.picked = person.cn;   // gate 11: a CN picked from AD is kept exactly as AD has it
             entry.setCustomValidity("");
             hint.textContent = "Selected " + (person.name || person.cn);
             field("add").focus();
@@ -2911,7 +2912,9 @@ function pageAccessEditor() {
       entry.reportValidity();
       return;
     }
-    target.push(entry.dataset.kind === "person" ? name.toUpperCase() : name);
+    const picked = entry.dataset.picked === name;
+    delete entry.dataset.picked;
+    target.push(entry.dataset.kind === "person" && !picked ? name.toUpperCase() : name);
     field("picker").close();
     render();
   };
