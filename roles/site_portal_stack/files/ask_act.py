@@ -246,8 +246,15 @@ def scrub_attachment(name, text):
     return scrub(site_redact.redact(text))
 
 
+# 1.176.0 gate 3: a field named for a secret or a personal detail is hidden whole, every line of it.
+_SENSITIVE_LABEL = re.compile(r"pass(?:word|wd)?|pwd|secret|token|api[ _-]?key|credential|private[ _-]?key|ssn|social[ _-]?security|"
+                              r"birth|\bdob\b|phone|mobile|\bcell\b|address|e-?mail", re.I)
+
+
 def sn_field(field):
     label = field.get("label") or field.get("field") or ""
+    if any(_SENSITIVE_LABEL.search(str(v or "")) for v in (field.get("label"), field.get("field"))):
+        return "%s: %s" % (" ".join(str(label).splitlines()), _REMOVED)
     # Preserve the existing block redaction before splitting a multiline private key.
     lines = _PRIVATE_KEY.sub(_REMOVED, str(field.get("value", ""))).splitlines()
     return "%s: %s" % (" ".join(label.splitlines()), "\n  ".join(scrub(line) for line in lines))

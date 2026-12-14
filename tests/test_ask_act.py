@@ -502,6 +502,15 @@ assert.deepEqual(actions, ['[data-act="tab/Artifacts"]', '[data-act="label-filte
         self.assertIn("description: [removed]\n  100 users", text)
         self.assertIn("Contacts: [removed]\n  [removed]", text)
 
+    def test_servicenow_sensitive_label_hides_every_line(self):
+        snapshot = dict(extra_fields=[dict(label="Password", value="\nswordfish"),
+                                      dict(label="Date of birth", value="note\n1980-12-31"),
+                                      dict(field="u_home_phone", label="Contact", value="x\n202-555-0101")])
+        text = engine.preview(self.cfg.ask_act, "check", engine.demand_context(dict(sn_snapshot=snapshot)))["text"]
+        for secret in ("swordfish", "1980-12-31", "202-555-0101"):
+            self.assertNotIn(secret, text)
+        self.assertIn("Contact: [removed]", text)
+
     def test_demand_file_budget(self):
         cfg = self.cfg.ask_act
         cfg.pseudonymize = False
