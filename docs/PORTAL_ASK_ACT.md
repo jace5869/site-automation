@@ -1,10 +1,10 @@
 # Ask ACT
 
-Open Containers, a report run or a Demands sheet and choose **Ask ACT** or press **Alt+A**. Choose a prompt or type a question. Enter sends it and Shift+Enter adds a line. The portal runs ACT directly without launching an AAP job. Stop ends the current request.
+Open Containers or a report run and choose **Ask ACT** or press **Alt+A**. Choose a prompt or type a question. Enter sends it and Shift+Enter adds a line. The portal runs ACT directly without launching an AAP job. Stop ends the current request.
 
 Open **What is sent** to check the question and evidence. The portal reads the published HTML, applying your selected row numbers and filters. A notice identifies shortened evidence. Each question uses the current page independently. ACT reports progress while it works. The panel reveals the completed answer in chunks.
 
-ACT can be wrong. Check a citation such as [R12] or [S:tap] to jump to the source. Readers can ask about pages they can open. A demand writer can quote an answer into Discussion, edit it and post it. Report writers can save a masked note to the run for other readers. The portal checks Edit on owning pages that support it. For reports with no such grant it checks portal runner or administrator rights.
+ACT can be wrong. Check a citation such as [R12] or [S:tap] to jump to the source. Readers can ask about pages they can open. Report writers can save a masked note to the run for other readers. The portal checks Edit on owning pages that support it. For reports with no such grant it checks portal runner or administrator rights.
 
 ## Container evidence
 
@@ -12,13 +12,9 @@ With no container open, ACT reads the visible host summaries and container rows 
 
 For [S:logs] or [S:inspect], keep that pane open. The portal retrieves the displayed job’s artifact only after checking job visibility, template, action, host, owner and container ID. If the panel says “logs not loaded - open Logs first”, load the output and wait for the job to finish. **What is sent** shows the cleaned evidence and a notice when older log lines are dropped to fit the budget. The same masking, Stop and history controls apply. Disabling ACT or denying Containers access also blocks questions and history.
 
-## Demand evidence
+## Demands
 
-The portal uses the same access check as the demand sheet. Within the configured character limit it sends portal fields and the entire ServiceNow snapshot (including extra fields), extracted TAP text, the latest review draft, Discussion from newest to oldest, then attachment text. TAP-like files, Word documents and PDFs come first, followed by other files and then spreadsheets. Within each group the newest uploads come first.
-
-**What is sent** lists every ServiceNow and portal attachment, including Discussion uploads. Check for **sent**, **shortened** (characters included out of the cleaned text), **left out (budget)**, **not read yet**, **no text (scanned/picture)**, **unsupported**, **too big** or **failed**. The list is for you. Only the evidence below it goes to ACT. Each included file has a source ID, name, origin and label. Click a citation such as [S:file-12] to open Artifacts, clear the label filter and highlight that attachment.
-
-The [demand sync job](PORTAL_DEMANDS.md#attachment-text-for-ask-act) extracts text in the execution environment. Give the job login SELECT, INSERT, UPDATE, CREATE and DELETE on `site_reports.demand_attachment_text` and the portal login SELECT. New uploads wait for sync, which processes up to `demands_text_per_run` files (default 50). The portal scrubs and masks cached text the same way it handles other evidence.
+Demands has no Ask ACT panel (1.177.0): use **ACT review** on the demand instead. It reads the demand's fields, ServiceNow snapshot, TAP, Discussion and attachment text with the same scrubbing and masking - see [ACT review](PORTAL_DEMANDS.md#attachment-text-for-act-review).
 
 ## Data handling
 

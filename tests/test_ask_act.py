@@ -542,36 +542,16 @@ assert.deepEqual(actions, ['[data-act="tab/Artifacts"]', '[data-act="label-filte
         self.assertEqual(len(cut["files"]), 9)
         self.assertNotIn("S:file-", cut["text"])
 
-    def test_attachment_access_and_masking(self):
-        self.demands.get_demand.return_value = dict(demand=dict(title="SITEA"), attachments=[
-            dict(id=12, file_name="plan.txt", text_status="read", text=HOST + " " + SEED)])
+    def test_no_ask_act_on_demands(self):
+        # 1.177.0: Demands has ACT review only; Ask ACT on a demand is closed (Formalize keeps working)
+        self.demands.get_demand.return_value = dict(demand=dict(title="SITEA"))
         body = dict(self.body, key="DMNDN0000001", kind="demand")
         for path in (BASE, BASE + "/preview"):
-            self.assertEqual(self.http(path, body=body, cn=fixture.PERSON)[0], 403)
-        self.demands.attachment_text.assert_not_called()
-        preview = json.loads(self.http(BASE + "/preview", body=body)[1])
-        self.assertIn("S:file-12", preview["text"])
-        self.assertIn("event: answer", self.http(BASE, body=body)[1])
-        self.assertEqual(preview["text"], self.fake.with_suffix(".stdin").read_text())
-        self.assertIn("[S:file-12]", self.http(BASE + "/history?kind=demand&key=DMNDN0000001")[1])
-        for value in PII + [HOST]:
-            self.assertNotIn(value, preview["text"])
-
-    def test_no_mask_still_scrubs_demand(self):
-        self.cfg.ask_act.pseudonymize = False
-        self.demands.get_demand.return_value = dict(demand=dict(title=HOST), tap=dict(summary=SEED),
-            messages=[dict(author="Jane Example", body="DOB: 12 June 2003")], act_review=dict(summary="draft"))
-        body = dict(self.body, key="DMNDN0000001", kind="demand")
-        stream = self.http(BASE, body=body)[1]
-        self.assertIn("event: answer", stream)
-        self.assertIn("Name masking off, 4 sections", stream)
-        sent = self.fake.with_suffix(".stdin").read_text()
-        self.assertIn(HOST, sent)
-        for part in ("S:fields", "S:tap", "S:discussion", "S:review", "draft"):
-            self.assertIn(part, sent)
-        for value in PII + ["12 June 2003"]:
-            self.assertNotIn(value, sent)
-        self.assertNotIn(HOST, self.http(BASE + "/history?kind=demand&key=DMNDN0000001")[1])
+            code, out, _ = self.http(path, body=body)
+            self.assertEqual((code, json.loads(out)["error"]), (404, "Ask ACT is not on Demands - use ACT review."))
+        self.assertFalse(self.fake.with_suffix(".stdin").exists())
+        js = (Path(sp.__file__).parent / "static" / "ask-act.js").read_text()
+        self.assertNotIn("window.askActDemand =", js)
 
     def test_formalize_draft_only(self):
         path = BASE + "/formalize"
@@ -607,8 +587,7 @@ assert.deepEqual(actions, ['[data-act="tab/Artifacts"]', '[data-act="label-filte
 
     def test_access_csrf_and_stale_page(self):
         self.assertEqual(self.http(BASE, body=self.body, csrf=False)[0], 403)
-        for path, body in [(self.history, None), (BASE, self.body), (BASE + "/preview", self.body),
-                           (BASE, dict(self.body, kind="demand", key="DMNDN0000001"))]:
+        for path, body in [(self.history, None), (BASE, self.body), (BASE + "/preview", self.body)]:
             self.assertEqual(self.http(path, body=body, cn=fixture.PERSON)[0], 403)
         self.assertEqual(self.save_pages({"ad": {"View": {"person": [fixture.PERSON], "group": []}}})[0], 303)
         self.assertIn("event: answer", self.http(BASE, body=self.body, cn=fixture.PERSON)[1])

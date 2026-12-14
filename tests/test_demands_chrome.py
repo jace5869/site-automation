@@ -801,10 +801,9 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         self.assertTrue(cdp.wait_js("!!document.querySelector('.ask-row')"))
         cdp.js("document.querySelector('.ask-row').click()")
         self.assertTrue(cdp.js("document.querySelector('#ask-panel textarea').value.includes('R1')"))
-        ask(base + "?view=detail&id=DMNDN0001234")
-        check_layout("askact-demand", 800, "light")
-        cdp.js("document.querySelector('.ask-actions .ask-link').click()")
-        self.assertTrue(cdp.js("document.querySelector('#dm-body').innerText.includes('Ask ACT')"))
+        cdp.go(base + "?view=detail&id=DMNDN0001234")   # 1.177.0: Demands has ACT review only, no Ask ACT panel
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-records .dm-tabs')"))
+        self.assertFalse(cdp.js("!!document.querySelector('.ask-trigger, #ask-panel')"))
 
         cfg.act_enabled = False
         cdp.go(report_url)

@@ -620,7 +620,7 @@
     return;
   }
   if (!report) {
-    window.askActDemand = attach;
+    // 1.177.0: no Ask ACT panel on Demands (ACT review is the one ACT button there); Formalize keeps the stream
     window.askActStream = {stream, progress};
     return;
   }

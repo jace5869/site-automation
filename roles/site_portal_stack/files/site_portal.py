@@ -9884,6 +9884,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 tone = body.get("tone", "formal")
                 if not isinstance(tone, str) or tone not in ask_act.TONES:
                     return self._send(400, {"error": "Choose a tone."})
+            if kind == "demand" and action != "formalize":
+                return self._send(404, {"error": "Ask ACT is not on Demands - use ACT review."})
             if not isinstance(key, str) or not key or len(key) > 1024 or "\x00" in key:
                 return self._send(400, {"error": "Choose a page."})
             if kind == "demand":
