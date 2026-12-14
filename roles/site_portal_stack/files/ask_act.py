@@ -2,6 +2,7 @@
 
 import ast
 import importlib.util
+import csv
 import io
 import ipaddress
 import json
@@ -77,7 +78,7 @@ class AskError(Exception):
 # at the context limit. Normalize common presentation forms and report word breaks.
 _BIRTH = r"d\.?o\.?b|born|date[ _-]*of[ _-]*birth|birth[ _-]*date"
 _REMOVED = "[removed]"
-WITHHELD = "[file withheld: its first line names a secret column]"
+WITHHELD = "[file withheld: its header names a secret column, or it could not be read safely]"
 _KEYS = """
 password passwd pwd secret token accesstoken refreshtoken apikey xapikey clientsecret
 authorization proxyauthorization cookie setcookie privatekey dob dateofbirth birthdate
@@ -227,12 +228,23 @@ def scrub_attachment(name, text):
         text = _mask_sheet_columns(text)
     elif name.lower().endswith((".csv", ".tsv", ".txt")):
         # gate 4: no delimiter guessing - a table whose first line names a secret column is withheld whole
-        # gate 5: the head of the file, not only its first line (a quoted header cell can span lines)
-        head = text[:2000]
-        first = next((line for line in head.splitlines() if line.strip()), "")
+        # gate 6: the complete first record (csv handles quoted multi-line cells and any width), under every
+        # delimiter; withheld when any header cell names a secret or the first record cannot be read safely
+        first = next((line for line in text.splitlines() if line.strip()), "")
         tabular = name.lower().endswith((".csv", ".tsv")) or any(d in first for d in (",", ";", "\t", "|"))
-        if tabular and any(_secret_header(cell.strip('"\' ')) for cell in re.split(r"[,;\t|\r\n]", head)):
-            return WITHHELD
+        if tabular:
+            parsed = 0
+            for delimiter in (",", ";", "\t", "|"):
+                try:
+                    header = next((row for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter,
+                                                             strict=True) if any(c.strip() for c in row)), [])
+                except csv.Error:
+                    continue                                    # not this delimiter
+                parsed += 1
+                if any(_secret_header(cell) for cell in header):
+                    return WITHHELD
+            if not parsed:
+                return WITHHELD                                 # no delimiter reads its header: not sent
     return scrub(site_redact.redact(text))
 
 
