@@ -190,8 +190,10 @@ _SECRET_HEADERS = ("password", "passwd", "pwd", "secret", "token", "apikey", "ap
 
 
 # gate 8: one word list over the whole table text (cell addresses like "B1 API Key" never hide a word)
-_TABLE_SECRET = re.compile(r"pass\s*-?\s*(?:word|wd|phrase)|\bpwd\b|secret|token|api\s*[-_]?\s*key|authori[sz]ation|cookie|"
-                           r"private\s*[-_]?\s*key|credential|bearer|session\s*[-_]?\s*id|connection\s*string", re.I)
+_SEP = r"[\W_]*"   # gate 9: any punctuation or spaces between the parts (api.key, pass_word, private-key)
+_TABLE_SECRET = re.compile(r"pass" + _SEP + r"(?:word|wd|phrase)|\bpwd\b|secret|token|api" + _SEP + r"key|authori[sz]ation|"
+                           r"cookie|private" + _SEP + r"key|credential|bearer|session" + _SEP + r"id|connection" + _SEP + r"string",
+                           re.I)
 
 
 def _secret_header(key):
@@ -235,7 +237,8 @@ def scrub_attachment(name, text):
         first = next((line for line in text.splitlines() if line.strip()), "")
         tabular = lower.endswith((".xlsx", ".csv", ".tsv")) or any(d in first for d in (",", ";", "\t", "|"))
         if tabular and (_TABLE_SECRET.search(text) or
-                        any(_secret_header(cell) for cell in re.split(r"[,;\t|\r\n\"]", text) if cell.strip())):
+                        any(_secret_header(re.sub(r"^\s*[A-Z]{1,3}[0-9]+\s+", "", cell))   # gate 9: no xlsx cell address
+                            for cell in re.split(r"[,;\t|\r\n\"]", text) if cell.strip())):
             return WITHHELD
     return scrub(site_redact.redact(text))
 

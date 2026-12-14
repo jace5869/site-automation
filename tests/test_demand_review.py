@@ -172,7 +172,7 @@ class Review(unittest.TestCase):
             self.assertNotIn("swordfish", text)
 
     def test_xlsx_spelled_secret_headers(self):                     # gate 8
-        for header in ("API Key", "Authorization", "Cookie", "PrivateKey"):
+        for header in ("API Key", "Authorization", "Cookie", "PrivateKey", "api.key", "pass_word", "Pass-Word", "x-api_key"):
             sheet = ('<worksheet><row><c r="A1"><t>account</t></c><c r="B1"><t>%s</t></c></row>'
                      '<row><c r="A2"><t>Alex</t></c><c r="B2"><t>swordfish</t></c></row></worksheet>' % header)
             raw = archive({"xl/worksheets/sheet1.xml": sheet})
