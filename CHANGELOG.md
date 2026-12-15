@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.179.0 — unreleased
+## 1.179.0 — 2026-12-15
 
 - Demands: new artifact label **Business case** (pink) for business case analyses. Files named with BCA, CBA, justification or "business case" get it on their own (before Quote). It replaces the Email label: files labelled Email become Other.
 - Grow a Linux volume from Actions or a Linux disk finding. The check shows shared room and space added in vCenter.
