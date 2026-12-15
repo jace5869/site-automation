@@ -1071,7 +1071,11 @@
   function grpSave() { writeLs(LS_GRP, {mode: GRP.mode, order: GRP.order, fold: GRP.fold}); }
   function grpActive() { return GRP.on && GRP.loaded && GRP.mode !== "none"; }
   function grpRotating() { return grpActive() && ST.tv && !FREEZE && !!GRP.rot; }
-  function hostState(h) { return h.maint ? "maint" : h.state === "down" ? "critical" : h.state === "warn" ? "warning" : h.state === "ok" ? "ok" : "unknown"; }
+  function hostState(h) {
+    var st = h.maint ? "maint" : h.state === "down" ? "critical" : h.state === "warn" ? "warning" : h.state === "ok" ? "ok" : "unknown";
+    // 1.177.0 gate 14: an expiring or expired host certificate (a P3 / P2 alert) raises a folded group too - never above warning
+    return st === "ok" && (h.cert_state === "crit" || h.cert_state === "warn") ? "warning" : st;
+  }
   function dsState(ds) { return ds.maint ? "maint" : ({crit: "critical", warn: "warning", ok: "ok"})[ds.sev] || "unknown"; }
   /* 1.177.0: automatic bands. Name: the name without its domain and the number at the end ("esx-prod01.corp" -> "esx-prod").
      Cluster: the host's cluster; a datastore takes its hosts' cluster when they are all in one. */
@@ -1079,20 +1083,32 @@
     var n = String(name || "").split(".")[0].replace(/[-_ ]*\d+[a-z]?$/i, "").replace(/[-_ ]+$/, "");
     return n && n.length < String(name || "").split(".")[0].length ? n.toLowerCase() : "";
   }
-  var grpHostCluster = {};
+  var grpHostCluster = {}, grpDupCluster = {};
+  function grpClusterName(cluster, vc) {
+    // gate 14: the same cluster name in two vCenters stays two bands
+    return cluster ? cluster + (grpDupCluster[cluster] ? " · " + String(vc || "").split(".")[0] : "") : "";
+  }
   function grpCluster(x, kind) {
-    if (kind === "host") return x.cluster || "";
+    if (kind === "host") return grpClusterName(x.cluster, x.vc);
     var cl = {};
-    (x.hosts || []).forEach(function (hn) { var c = grpHostCluster[String(hn).toLowerCase()]; cl[c || ""] = 1; });
+    (x.hosts || []).forEach(function (hn) { var c = grpHostCluster[JSON.stringify([x.vc, String(hn).toLowerCase()])]; cl[c || ""] = 1; });
     var keys = Object.keys(cl);
     return keys.length === 1 ? keys[0] : "";
   }
   function grpOf(items, kind) {
     if (!grpActive()) return null;
-    if (kind !== "host" && GRP.mode === "cluster") {
+    if (GRP.mode === "cluster") {
+      var vcOf = {};
       grpHostCluster = {};
+      grpDupCluster = {};
       allHosts().forEach(function (h) {
-        [h.name, h.short].forEach(function (n) { if (n) grpHostCluster[String(n).toLowerCase()] = h.cluster || ""; });
+        if (h.cluster) {
+          if (vcOf[h.cluster] !== undefined && vcOf[h.cluster] !== h.vc) grpDupCluster[h.cluster] = 1;
+          vcOf[h.cluster] = h.vc;
+        }
+      });
+      allHosts().forEach(function (h) {
+        if (h.name) grpHostCluster[JSON.stringify([h.vc, String(h.name).toLowerCase()])] = grpClusterName(h.cluster, h.vc);
       });
     }
     return KIT.groupItems(items, {

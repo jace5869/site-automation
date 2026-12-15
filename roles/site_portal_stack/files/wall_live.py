@@ -263,7 +263,7 @@ class VcenterSource(object):
         self._skip_paths = set()                               # per-vCenter unsupported PropertyCollector paths (InvalidProperty)
 
     # -- the wire --------------------------------------------------------------------------------------------------------
-    def _send(self, method, args=""):
+    def _send(self, method, args="", optional=False):
         """the one SOAP sender: <method>args</method> to vCenter, its answer's element; only VIM_ALLOWED methods"""
         if method not in VIM_ALLOWED:
             raise NotAllowed("vCenter method %s is not on the wall's read-only list" % method)
@@ -306,6 +306,9 @@ class VcenterSource(object):
             if kind == "InvalidProperty" and det is not None and len(det):
                 prop = next((c.text.strip() for c in det[0].iter()
                              if c.tag.rsplit("}", 1)[-1] == "name" and c.text and c.text.strip()), "")
+            if optional and kind in ("NoPermission", "NotAuthorized"):
+                # 1.177.0: an optional extra read the role may not do (host certificates) - not a refused login: the session stays
+                raise SoapFault(kind, (f.findtext("faultstring") or "").strip(), prop=prop)
             if kind in ("NoPermission", "SecurityError", "InvalidLogin", "NotAuthorized"):   # whatever the call: a refusal
                 self.cookie, self.view = "", ""
                 if kind == "InvalidLogin":
@@ -457,7 +460,7 @@ class VcenterSource(object):
                 # the inventory already read (the red host and the disconnected ones are in it); the name is just not shown
                 pass
         managers = set()
-        for typ, _, v in objs:
+        for typ, _, v in objs if not getattr(self, "_cert_denied", False) else ():
             if typ == "HostSystem" and v.get("runtime.connectionState") == "connected":
                 ref = v.get("configManager.certificateManager")
                 if isinstance(ref, tuple) and ref[0] == "HostCertificateManager":
@@ -467,11 +470,16 @@ class VcenterSource(object):
             cert_spec = ("<specSet><propSet><type>HostCertificateManager</type>"
                          "<pathSet>certificateInfo.notAfter</pathSet></propSet>%s</specSet>" % refs)
             try:
-                objs.extend(self._properties(cert_spec))
-            except (NotSent, AuthError):
+                objs.extend(self._properties(cert_spec, optional=True))
+            except AuthError:
                 raise
+            except SoapFault as e:
+                # 1.177.0 gate 14: the role may not read host certificates - Cert days says "Not read" and this source
+                # stops asking (until the portal restarts); never a refused login, never the inventory lost
+                if e.kind in ("NoPermission", "NotAuthorized"):
+                    self._cert_denied = True
             except Exception:  # pylint: disable=broad-except
-                # Certificate expiry is optional. Keep the inventory already read.
+                # certificate expiry is optional (NotSent included): keep the inventory already read
                 pass
         # 1.141.0: read recentTask info ONLY for down hosts so planned reboots / maintenance tasks are distinguished from unexpected outages
         tasks = sorted({ref[1] for typ, _, v in objs if typ == "HostSystem"
@@ -491,10 +499,10 @@ class VcenterSource(object):
                 pass
         return objs
 
-    def _properties(self, spec):
+    def _properties(self, spec, optional=False):
         pc = _mor("_this", "PropertyCollector", self.sc["propertyCollector"])
         r = self._send("RetrievePropertiesEx", '%s%s<options><maxObjects>%d</maxObjects></options>'
-                       % (pc, spec, PAGE))
+                       % (pc, spec, PAGE), optional=optional)
         objs, toks, pages = [], set(), 0
         while True:
             rv = r.find("v:returnval", NS)
@@ -515,7 +523,7 @@ class VcenterSource(object):
             if tok in toks or pages >= PAGES_MAX:
                 raise RuntimeError("vCenter %s - the read is not whole" % ("repeated a page token" if tok in toks else "had more than %d pages" % PAGES_MAX))
             toks.add(tok)
-            r = self._send("ContinueRetrievePropertiesEx", '%s<token>%s</token>' % (pc, _xesc(tok)))
+            r = self._send("ContinueRetrievePropertiesEx", '%s<token>%s</token>' % (pc, _xesc(tok)), optional=optional)
         return objs
 
     def _snapshot(self, objs):

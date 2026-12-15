@@ -243,6 +243,20 @@ class Vcenter(unittest.TestCase):
                 self.assertEqual(snap["hosts"][0]["cert_not_after"], "")
                 self.assertEqual(len(vim.cert_requests), 0 if fault == "InvalidProperty" else 1)
 
+    def test_certificate_read_refused_keeps_the_session_and_stops_asking(self):
+        # gate 14: a role that may not read host certificates is not a refused login - inventory kept, same session,
+        # no new login, and the source stops asking
+        vim, port = vim_stub(self)
+        vim.cert_fault = "NoPermission"
+        s = self.src(port)
+        snap = s.poll()
+        self.assertEqual(len(snap["hosts"]), 2)
+        self.assertEqual(snap["hosts"][0]["cert_not_after"], "")
+        snap = s.poll()
+        self.assertEqual(len(snap["hosts"]), 2)
+        self.assertEqual(vim.logins, 1)
+        self.assertEqual(len(vim.cert_requests), 1)
+
     def test_one_login_kept_and_one_relogin_when_the_session_is_gone(self):
         vim, port = vim_stub(self)
         s = self.src(port)
@@ -729,9 +743,9 @@ class Vcsim(unittest.TestCase):
         seen = []
         orig = s._send
 
-        def send(method, args=""):
+        def send(method, args="", **kw):
             seen.append(method)
-            return orig(method, args)
+            return orig(method, args, **kw)
         s._send = send
         return seen
 
