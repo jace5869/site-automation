@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.178.0 — unreleased
+## 1.178.0 — 2026-12-15
 
 - VMware health groups Temperature by cluster. Open a host to see every sensor and its ESXi state.
 - NetApp ONTAP health groups Temperature by shelves and controllers. Gauges show each sensor’s warning and critical limits.
