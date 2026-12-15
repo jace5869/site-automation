@@ -1700,7 +1700,9 @@
           type: "button", "aria-expanded": String(isOpen), "data-act": "toggle-host", "data-host-id": h.id,
           title: "Show mounted datastores and workloads"}), sub2("Uptime " + (h.uptime || "not read"))]),
         el("td", "", buildCell(h, vmw)),
-        el("td", "", "Not read"), el("td", "", String((h.alarms || []).length))
+        el("td", "", chip(h.cert_state || "unknown", h.cert_days == null ? "Not read" : h.cert_days < 0 ? "Expired" : h.cert_days + "d",
+          {title: h.cert_note || "Not read"})),
+        el("td", "", String((h.alarms || []).length))
       ], {"data-vn-key": "hrow:" + h.id}));
       if (isOpen) {
         var dsSubRows = [];

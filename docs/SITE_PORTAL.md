@@ -2481,7 +2481,7 @@ The alert list on **Operations → VI & NetApp** (`#overview`) is read-only in t
 
 ### VMware hosts and aggregate dependencies (1.161.0)
 
-The VMware tab starts with vCenters, clusters and ESXi hosts. N+1 checks whether the active hosts can lose one host and stay below both critical load limits.
+The VMware tab starts with vCenters, clusters and ESXi hosts. **Cert days** comes live from each host's certificate manager and turns amber at `cert_warn_days` and red at `cert_crit_days`. N+1 checks whether the active hosts can lose one host and stay below both critical load limits.
 Open an aggregate from a VMware datastore chip, a NetApp aggregate row or the Overview hottest aggregate tile. The drawer lists its volumes, verified datastores and VMs ranked by committed disk space on each datastore.
 Use **Copy list** for the full dependency list or **NetApp - expand** to open the existing expansion template. The drawer survives refresh and its `#aggr=` link reopens it.
 Press **Esc**, select **Close**, or click outside the drawer to return.

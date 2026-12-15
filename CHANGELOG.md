@@ -2,6 +2,7 @@
 
 ## 1.177.0 — unreleased
 
+- VI & NetApp shows each ESXi host's certificate days left (read live); expiring host certificates raise P3 / P2 alerts.
 - ACT reviews run live in Demands with a source checklist and Stop. Automatic reviews follow sync. Completed, Canceled and Rejected demands are excluded.
 - Review gaps and risks first, filter findings, ask in Discussion and expand Suggested fields to copy values into the portal. Mention buttons now show this demand’s people. Typed @ search stays site-wide.
 - VI & NetApp groups hosts and datastores by vSphere cluster on its own (or by name without the trailing number; pick in *Group by*). The separate ESXi Build Drift table is gone: each host row already says whether it matches most hosts, and the build most hosts run is shown in the ESXi Hosts header.

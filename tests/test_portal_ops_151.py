@@ -164,6 +164,29 @@ def _make_sample_fleet(now=NOW):
 
 
 class OpsModelTests(unittest.TestCase):
+    def test_host_certificate_days_and_alerts(self):
+        hosts = []
+        for i, days in enumerate((76, 40, 18, -3, None, 2, 1, 0), 1):
+            host = {"name": "esx%02d.corp.example.mil" % i, "state": "disconnected" if i == 6 else "connected",
+                    "maint": i == 7}
+            if days is not None:
+                host["cert_not_after"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW + (days + 0.75) * 86400))
+            hosts.append(host)
+        vc = {"kind": "vcenter", "name": "vc01.corp.example.mil", "state": "ok", "at": NOW, "snap": {"hosts": hosts}}
+        doc = ops_model.build_ops_model({"sources": {"vc": vc}}, now=NOW, opts={"cert_warn_days": 40, "cert_crit_days": 18})
+        rows = {h["short"]: h for c in doc["vcenters"][0]["clusters"] for h in c["hosts"]}
+        self.assertEqual([(h["cert_days"], h["cert_state"]) for _, h in sorted(rows.items())], [
+            (76, "ok"), (40, "warn"), (18, "crit"), (-3, "crit"), (None, "unknown"), (None, "unknown"), (1, "crit"), (0, "crit")])
+        self.assertEqual(rows["esx04"]["cert_note"], "Expired 3d ago")
+        for name in ("esx05", "esx06"):
+            self.assertEqual(rows[name]["cert_note"], "Not read")
+        alerts = [a for level in ("p1", "p2", "p3") for a in doc["alerts"][level] if a["condition"] == "cert_expiry"]
+        self.assertCountEqual([(a["pri"], a["title"]) for a in alerts], [
+            ("P3", "esx02 SSL Cert: 40d left"), ("P2", "esx03 SSL Cert: 18d left"),
+            ("P2", "esx04 SSL Cert: expired"), ("P2", "esx08 SSL Cert: 0d left")])
+        for a in alerts:
+            self.assertEqual(a["key"], ops_model._alert_key("host", a["object_id"], "cert_expiry"))
+
     def test_host_ids_use_full_host_and_vcenter_names(self):
         sources = {}
         for vc in ("vc01.corp.example.mil", "vc01.lab.example.mil"):

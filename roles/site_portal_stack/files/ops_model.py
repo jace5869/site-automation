@@ -491,6 +491,18 @@ def _vc_cert_info(snap, cert_warn, cert_crit):
     return None, "unknown", "Cert expiry not read"
 
 
+def _host_cert_info(host, now, cert_warn, cert_crit):
+    expiry = _iso_epoch(host.get("cert_not_after")) if host.get("state") == "connected" else None
+    if expiry is None:
+        return None, "unknown", "Not read"
+    days = math.floor((expiry - now) / 86400)
+    if days < 0:
+        return days, "crit", "Expired %dd ago" % -days
+    state = "crit" if days <= cert_crit else "warn" if days <= cert_warn else "ok"
+    date = datetime.datetime.fromtimestamp(expiry, datetime.timezone.utc).date()
+    return days, state, "Expires %s (in %dd)" % (date, days)
+
+
 def _vc_svc_info(snap, up, why):
     if not up:
         return "Unreachable", "crit", why or "vCenter not answering"
@@ -1122,6 +1134,7 @@ def build_ops_model(
             h_site = _site_of_name(hname, site_pat, site_lbl)
             build_number = re.search(r"\bbuild[- ]+(\d+)\b", h_ver, re.IGNORECASE)
             boot = _iso_epoch(h.get("boot_time")) if raw_state == "connected" else None
+            h_days, h_cert_state, h_cert_note = _host_cert_info(h, now, cert_warn, cert_crit)
             host_obj = {
                 "id": hid,
                 "name": hname,
@@ -1137,6 +1150,9 @@ def build_ops_model(
                 "uptime": _fmt_dur(at - boot) if boot and isinstance(at, (int, float)) and at >= boot else None,
                 "build": h_ver,
                 "build_drift": False,
+                "cert_days": h_days,
+                "cert_state": h_cert_state,
+                "cert_note": h_cert_note,
                 "raw_state": raw_state,
                 "state": h_state,
                 "maint": maint,
@@ -1186,6 +1202,18 @@ def build_ops_model(
                     "target_slide": 0, "item_type": "alert",
                 })
             else:
+                if h_cert_state in ("crit", "warn"):
+                    k_cert = _alert_key("host", hid, "cert_expiry")
+                    critical = h_cert_state == "crit"
+                    (p2_alerts if critical else p3_alerts).append({
+                        "id": k_cert, "key": k_cert, "source": "host", "object_id": hid, "condition": "cert_expiry",
+                        "pri": "P2" if critical else "P3", "site": h_site, "asset": hname,
+                        "title": "%s SSL Cert: %s" % (hshort, "expired" if h_days < 0 else "%dd left" % h_days),
+                        "desc": "%s · %s%s" % (hname, h_cert_note, (" · " + vc_stale_lbl) if vc_stale_lbl else ""),
+                        "age": "%dd" % abs(h_days), "since": now, "ad_impact": False, "ad_dc": "",
+                        "stale": fresh == "stale", "stale_label": vc_stale_lbl,
+                        "share_host": hid, "target_slide": 0, "item_type": "alert",
+                    })
                 if down:
                     k_dn = _alert_key("vcenter", hid, "host_down")
                     p1_alerts.append({

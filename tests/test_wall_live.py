@@ -101,6 +101,8 @@ class Vim(object):
 
     def __init__(self, password="pass"):
         self.password, self.methods, self.logins, self.session, self.n = password, [], 0, "", 0
+        self.cert_requests = []
+        self.cert_fault = ""
         self.drop_next = False                    # the next RetrievePropertiesEx answers NotAuthenticated (the session is gone)
         self.view_fault = ""                      # CreateContainerView answers this fault, its xsi:type as given (e.g. vim25:NoPermission)
         self.http401 = False                      # every call answers a plain HTTP 401 (a proxy in front of vCenter)
@@ -151,12 +153,25 @@ def vim_handler(vim):
                                       '</NoPermissionFault></detail></soapenv:Fault>' % vim.view_fault)
             elif m == "CreateContainerView":
                 out = '<returnval type="ContainerView">session[%s]view-1</returnval>' % vim.n
+            elif m == "RetrievePropertiesEx" and b"<type>HostCertificateManager</type>" in body:
+                refs = [obj.text for obj in call.findall(".//{urn:vim25}objectSet/{urn:vim25}obj")]
+                vim.cert_requests.append((refs, call.findtext(".//{urn:vim25}pathSet")))
+                if vim.cert_fault:
+                    return self.fault(vim.cert_fault, "Certificate read failed")
+                out = "<returnval>%s</returnval>" % "".join(obj_xml(("HostCertificateManager", ref, [
+                    ("certificateInfo.notAfter", "xsd:dateTime", "2027-03-01T12:00:00Z", "")])) for ref in refs)
             elif m in ("RetrievePropertiesEx", "ContinueRetrievePropertiesEx"):
                 if vim.drop_next:
                     vim.drop_next, vim.session = False, ""
                     return self.fault("NotAuthenticated", "The session is not authenticated.")
                 objs = objects()
                 first = m == "RetrievePropertiesEx"
+                if b"<pathSet>configManager.certificateManager</pathSet>" in body:
+                    if vim.cert_fault == "InvalidProperty":
+                        return self.fault("InvalidProperty", "Invalid property configManager.certificateManager")
+                    for _, host_id, props in objs[:2]:
+                        props.append(("configManager.certificateManager", "ManagedObjectReference", "cert-" + host_id,
+                                      ' type="HostCertificateManager"'))
                 part = objs[:4] if first else objs[4:]
                 out = "<returnval>%s%s</returnval>" % ("<token>tok1</token>" if first else "", "".join(obj_xml(o) for o in part))
             elif m == "Logout":
@@ -198,6 +213,9 @@ class Vcenter(unittest.TestCase):
         _vim, port = vim_stub(self)
         snap = self.src(port).poll()
         h = dict((x["name"], x) for x in snap["hosts"])
+        self.assertEqual(_vim.cert_requests, [(["cert-host-1"], "certificateInfo.notAfter")])
+        self.assertEqual(h["esx01.corp.example.mil"]["cert_not_after"], "2027-03-01T12:00:00Z")
+        self.assertEqual(h["esx02.corp.example.mil"]["cert_not_after"], "")
         self.assertEqual(h["esx01.corp.example.mil"]["cluster"], "SITA01-CL01")
         self.assertEqual((h["esx01.corp.example.mil"]["cpu_pct"], h["esx01.corp.example.mil"]["mem_pct"]), (90.0, 50.0))
         self.assertEqual(h["esx01.corp.example.mil"]["vms"], ["app07", "db02"])
@@ -215,13 +233,23 @@ class Vcenter(unittest.TestCase):
         self.assertEqual((a["cpu_pct"], a["mem_pct"], a["host"], a["heartbeat"]), (97.0, 50.0, "esx01.corp.example.mil", "green"))
         self.assertIsNone(v["db02"]["cpu_pct"])                                       # powered off: no load
 
+    def test_optional_certificate_read(self):
+        for fault in ("RuntimeFault", "InvalidProperty"):
+            with self.subTest(fault=fault):
+                vim, port = vim_stub(self)
+                vim.cert_fault = fault
+                snap = self.src(port).poll()
+                self.assertEqual(len(snap["hosts"]), 2)
+                self.assertEqual(snap["hosts"][0]["cert_not_after"], "")
+                self.assertEqual(len(vim.cert_requests), 0 if fault == "InvalidProperty" else 1)
+
     def test_one_login_kept_and_one_relogin_when_the_session_is_gone(self):
         vim, port = vim_stub(self)
         s = self.src(port)
         for _ in range(4):
             s.poll()
         self.assertEqual((vim.logins, s.logins), (1, 1))
-        self.assertEqual(vim.methods.count("RetrievePropertiesEx"), 4)
+        self.assertEqual(vim.methods.count("RetrievePropertiesEx"), 8)
         self.assertEqual(vim.methods.count("ContinueRetrievePropertiesEx"), 4)        # the second page, by its token
         self.assertEqual(vim.methods.count("CreateContainerView"), 1)
         vim.drop_next = True

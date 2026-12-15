@@ -5,7 +5,7 @@ portal itself - not by AAP jobs - so the wall's "as of" is a minute old, not an 
                  poll; a new login only when vCenter says the session is gone. Each poll uses a PropertyCollector read
                  (RetrievePropertiesEx, then ContinueRetrievePropertiesEx for the next pages) of a container view made
                  once per session: hosts, clusters, datastores and VMs, their state and quick stats. No performance
-                 manager queries (only triggered alarm names need a separate property lookup): "sustained for 15 min" comes from the collector's own history of those quick stats.
+                 manager queries (only triggered alarm names and host certificate dates need a separate property lookup): "sustained for 15 min" comes from the collector's own history of those quick stats.
   OntapSource    one ONTAP cluster over its REST API: GETs with fields= naming only what the wall shows, page by page.
   Collector      polls every source in turn, in ONE thread, every `seconds` (never two polls at once); a login refused,
                  or one whose answer did not come, stops every source of that account for auth_retry seconds (900: an
@@ -47,7 +47,7 @@ VIM_ALLOWED = ("RetrieveServiceContent", "Login", "Logout", "CreateContainerView
 HTTP_ALLOWED = ("GET",)
 PAGE = 1000                         # objects per RetrievePropertiesEx page
 
-HOST_PATHS = ("name", "parent", "runtime.connectionState", "runtime.powerState", "runtime.inMaintenanceMode",
+HOST_PATHS = ("name", "parent", "configManager.certificateManager", "runtime.connectionState", "runtime.powerState", "runtime.inMaintenanceMode",
               "runtime.standbyMode", "runtime.inQuarantineMode", "runtime.bootTime", "runtime.dasHostState.state", "recentTask",
               "config.product.fullName",
               "summary.quickStats.overallCpuUsage", "summary.quickStats.overallMemoryUsage", "summary.hardware.cpuMhz",
@@ -456,6 +456,23 @@ class VcenterSource(object):
                 # 1.131.1 (Codex #10): the alarm's display name is optional - a timeout or a vanished definition never costs
                 # the inventory already read (the red host and the disconnected ones are in it); the name is just not shown
                 pass
+        managers = set()
+        for typ, _, v in objs:
+            if typ == "HostSystem" and v.get("runtime.connectionState") == "connected":
+                ref = v.get("configManager.certificateManager")
+                if isinstance(ref, tuple) and ref[0] == "HostCertificateManager":
+                    managers.add(ref[1])
+        if managers:
+            refs = "".join("<objectSet>%s</objectSet>" % _mor("obj", "HostCertificateManager", mid) for mid in sorted(managers))
+            cert_spec = ("<specSet><propSet><type>HostCertificateManager</type>"
+                         "<pathSet>certificateInfo.notAfter</pathSet></propSet>%s</specSet>" % refs)
+            try:
+                objs.extend(self._properties(cert_spec))
+            except (NotSent, AuthError):
+                raise
+            except Exception:  # pylint: disable=broad-except
+                # Certificate expiry is optional. Keep the inventory already read.
+                pass
         # 1.141.0: read recentTask info ONLY for down hosts so planned reboots / maintenance tasks are distinguished from unexpected outages
         tasks = sorted({ref[1] for typ, _, v in objs if typ == "HostSystem"
                         and v.get("runtime.connectionState") in ("notResponding", "disconnected")
@@ -560,6 +577,7 @@ def shape(objs, fleet=False):
     names = dict(((t, i), v.get("name", i)) for t, i, v in objs)
     nm = lambda ref: names.get(tuple(ref), ref[1]) if isinstance(ref, tuple) else ""     # noqa: E731
     alarms = {i: v["info.name"] for t, i, v in objs if t == "Alarm" and v.get("info.name")}
+    certs = {(t, i): v.get("certificateInfo.notAfter") or "" for t, i, v in objs if t == "HostCertificateManager"}
     # 1.141.0: recent Task details for down hosts (planned reboot / maintenance detection)
     tasks = {i: {"name": v.get("info.name") or "", "desc": v.get("info.descriptionId") or "",
                  "state": v.get("info.state") or "", "start": v.get("info.startTime") or "",
@@ -589,6 +607,7 @@ def shape(objs, fleet=False):
                    "cluster_ref": par[1] if isinstance(par, tuple) and par[0] == "ClusterComputeResource" else "",
                    "version": str(v.get("config.product.fullName") or ""),
                    "overall": v.get("overallStatus"),
+                   "cert_not_after": certs.get(v.get("configManager.certificateManager"), "") if ok else "",
                    # 1.131.1 (Codex #11): the triggered alarms by name (None: its name not read) and color - the model
                    # lights Host hardware from the hardware alarms only, never from overallStatus
                    "triggered": [[alarms.get(ref[1]), ref[2] if len(ref) > 2 else ""] for ref in v.get("triggeredAlarmState") or []

@@ -13,7 +13,7 @@ Verifies:
       top-10 latency/IOPS when perf exists (and hidden when absent)
     * What breaks: aggregate -> volume -> datastore -> VMs/services chain with AD DC impact
 - Read-only enforcement (portal_ops_actions stays false; no maintenance/unmanage launch buttons)
-- Excluded panels (VM snapshots, powered-off age, vCenter-wide alarms, host TLS expiry, LIF home port) NOT shown
+- Excluded panels (VM snapshots, powered-off age, vCenter-wide alarms, LIF home port) NOT shown
 - Headless Chrome interactive verification (tabs, hash, remembered tab, search, Pin, Share to Teams, feedback, TV mode, zero JS errors)
 
 Placeholder data only (SITEA, SITEB, corp.example.mil, 192.0.2.x, 198.51.100.x).
@@ -1226,6 +1226,8 @@ class ViNetAppChromeTests(unittest.TestCase):
         now = time.time()
         view, fleet, nal_shown = make_rich_fixture(now=now, include_perf=True)
         snap = view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]
+        for host, days in zip(snap["hosts"], (76, 25, 4, -3, 7)):
+            host["cert_not_after"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + (days + 0.5) * 86400))
         snap["datastores"].append(dict(snap["datastores"][2], name="ds_local_unread", accessible=False, capacity=None, free=None))
         snap["datastores"][0]["ref"] = "datastore-1"
         for i, vm in enumerate(snap["vms"]):
@@ -1372,6 +1374,15 @@ class ViNetAppChromeTests(unittest.TestCase):
         # 2. Switch to VMware tab via click, check hash & remembered tab + panels
         cdp.js("document.querySelector('button[data-tab=\"vmware\"]').click()")
         self.assertTrue(cdp.wait_js("location.hash === '#vmware' && document.getElementById('vi-netapp').innerText.includes('Most hosts: ') && !document.getElementById('vi-netapp').innerText.includes('ESXi Build Drift')", timeout=10))
+        certs = cdp.js("""Array.from(document.querySelectorAll('tr[data-vn-key^="hrow:"]'), row => {
+          const chip = row.cells[5].querySelector('.vn-chip');
+          return [row.querySelector('strong').textContent.split('.')[0], chip.textContent, chip.className, chip.title];
+        })""")
+        cells = {name: (label, cls, title) for name, label, cls, title in certs}
+        for name, label, state in (("esx01", "76d", "ok"), ("esx02", "25d", "warn"), ("esx03", "Not read", "unknown"),
+                                   ("esx04", "Expired", "crit"), ("esx05", "7d", "crit")):
+            self.assertEqual(cells[name][:2], (label, "vn-chip " + state))
+        self.assertEqual(cells["esx04"][2], "Expired 3d ago")
         # 1.177.0: the page starts grouped by cluster; this part checks the word rules and page groups
         self.assertTrue(cdp.wait_js("!!document.querySelector('[data-act=grp-mode][data-v=cluster][aria-pressed=true]')"))
         cdp.js("document.querySelector('[data-act=grp-mode][data-v=all]').click()")
