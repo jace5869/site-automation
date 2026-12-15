@@ -27,12 +27,14 @@ class TestArtifactLabels(unittest.TestCase):
     def test_label_rules_match_portal(self):
         cases = {
             "TAP": ["DMNDN0001236_Pilot_TAP_v3.docx", "TAP_Diagram.png", "tap-quote.msg", "plan.tap.pdf"],
+            "Business case": ["Business_Case_Analysis.docx", "BCA_ROM_estimate.xlsx", "cba.pdf", "Justification-v2.docx",
+                              "BusinessCase.pptx", "Business Case Analysis v2.pdf"],
             "Quote": [word + "_v2.PDF" for word in ("quote", "quotation", "pricing", "price", "estimate", "BOM", "ROM")],
             "Diagram": ["design.vsd", "design.VSDX", "design.drawio", "diagram.png", "topology.jpg",
                         "Architecture.jpeg", "network_flow.SVG", "flow.pdf"],
-            "Email": ["mail.msg", "meeting.EML"],
             "Other": ["tapir.docx", "staple.pdf", "tap2.png", "quoted.xlsx", "priceless.pdf", "chromium.txt",
-                      "from.docx", "flowchart.png", "diagram.docx", "site.pdf", "meeting_notes.docx"],
+                      "from.docx", "flowchart.png", "diagram.docx", "site.pdf", "meeting_notes.docx",
+                      "business.docx", "case_study.pdf", "bcas.docx", "mail.msg", "meeting.EML"],
         }
         for label, files in cases.items():
             for name in files:

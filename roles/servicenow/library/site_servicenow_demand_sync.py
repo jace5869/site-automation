@@ -382,6 +382,10 @@ def infer_artifact_label(filename):
     words = re.split("[^a-z0-9]+", stem)
     if "tap" in words:
         return "TAP", "file name has 'TAP'"
+    # 1.179.0: a business case analysis (BCA) is the justification, not the price - checked before Quote
+    for i, word in enumerate(words):
+        if word in ("bca", "cba", "justification", "businesscase") or (word == "business" and words[i + 1:i + 2] == ["case"]):
+            return "Business case", "file name has '%s'" % ("business case" if word == "business" else word)
     for word in words:
         if word in ("quote", "quotation", "pricing", "price", "estimate", "bom", "rom"):
             return "Quote", "file name has '%s'" % word
@@ -391,8 +395,6 @@ def infer_artifact_label(filename):
         for word in words:
             if word in ("diagram", "topology", "architecture", "flow"):
                 return "Diagram", ext + " named '" + word + "'"
-    if ext in (".msg", ".eml"):
-        return "Email", ext + " file"
     return "Other", "no rule matched"
 
 

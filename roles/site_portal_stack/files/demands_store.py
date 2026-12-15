@@ -60,7 +60,7 @@ STAGE_VIEWS = (
 
 PRIORITIES = ("Low", "Medium", "High")
 
-ARTIFACT_LABELS = ("TAP", "Quote", "Diagram", "Email", "Other")
+ARTIFACT_LABELS = ("TAP", "Business case", "Quote", "Diagram", "Other")  # 1.179.0: Business case replaces Email
 
 CARD_CN_RE = re.compile(
     r"^([A-Za-z][A-Za-z'-]*)\.([A-Za-z][A-Za-z'-]*)(?:\.[A-Za-z][A-Za-z'-]*)?\.([0-9]{6,20})$",
@@ -639,6 +639,10 @@ def infer_artifact_label(filename):
     words = re.split("[^a-z0-9]+", stem)
     if "tap" in words:
         return "TAP", "file name has 'TAP'"
+    # 1.179.0: a business case analysis (BCA) is the justification, not the price - checked before Quote
+    for i, word in enumerate(words):
+        if word in ("bca", "cba", "justification", "businesscase") or (word == "business" and words[i + 1:i + 2] == ["case"]):
+            return "Business case", "file name has '%s'" % ("business case" if word == "business" else word)
     for word in words:
         if word in ("quote", "quotation", "pricing", "price", "estimate", "bom", "rom"):
             return "Quote", "file name has '%s'" % word
@@ -648,8 +652,6 @@ def infer_artifact_label(filename):
         for word in words:
             if word in ("diagram", "topology", "architecture", "flow"):
                 return "Diagram", ext + " named '" + word + "'"
-    if ext in (".msg", ".eml"):
-        return "Email", ext + " file"
     return "Other", "no rule matched"
 
 
@@ -1669,6 +1671,10 @@ class DemandsStore(object):
                             ),
                             (ea_step_val, ea_done_val, json.dumps(ea_hist_val, ensure_ascii=False), lnum, lstage),
                         )
+                    # 1.179.0: the Email label is retired (Business case took its place); its files become Other
+                    cur.execute(
+                        "UPDATE demand_attachments SET label='Other', label_rule='Email label retired' WHERE label='Email'"
+                    )
                     conn.commit()
                 self._run(_do)
                 self._schema_ok = True

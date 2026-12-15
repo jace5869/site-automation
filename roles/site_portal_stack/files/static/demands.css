@@ -1918,8 +1918,8 @@
 .dm-lbl { --lh: var(--hu0); }
 .dm-lbl-tap { --lh: var(--hu7); }
 .dm-lbl-quote { --lh: var(--hu3); }
+.dm-lbl-business-case { --lh: var(--hu5); }
 .dm-lbl-diagram { --lh: var(--hu1); }
-.dm-lbl-email { --lh: var(--hu2); }
 .dm-lbl-other { --lh: var(--hu0); }
 .dm-root .chip.dm-lbl,
 .dm-dialog .chip.dm-lbl {

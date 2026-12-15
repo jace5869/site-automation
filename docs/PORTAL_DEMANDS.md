@@ -70,12 +70,12 @@ Keep **Auto (from the rules)** when attaching a file in Discussion or uploading 
 | Label | First matching rule |
 | --- | --- |
 | TAP · violet | The name contains the word `TAP`, with any extension. |
+| Business case · pink | A whole word matches `bca`, `cba`, `justification` or `businesscase`, or the name has `business` followed by `case`. Checked before Quote, so `BCA_ROM_estimate.xlsx` is a Business case. |
 | Quote · teal | A whole word matches `quote`, `quotation`, `pricing`, `price`, `estimate`, `bom` or `rom`. |
 | Diagram · blue | The extension is `.vsd`, `.vsdx` or `.drawio`, or a PNG, JPG, JPEG, SVG or PDF has the word `diagram`, `topology`, `architecture` or `flow` in its name. |
-| Email · orange | The extension is `.msg` or `.eml`. |
 | Other · grey | No rule matched. |
 
-Hover over an **auto** chip to see the rule. Select a label above the list to filter by it. Counts cover all artifacts. Writers can change a file’s label to remove the auto marker and keep that choice on later syncs. Existing labels are preserved during upgrade.
+Hover over an **auto** chip to see the rule. Select a label above the list to filter by it. Counts cover all artifacts. Writers can change a file’s label to remove the auto marker and keep that choice on later syncs. Existing labels are preserved during upgrade. 1.179.0 retired the Email label: files labelled Email became Other (change them by hand if needed).
 
 Discussion offers @mention buttons for this demand’s EA lead, message authors and TAP or attachment uploaders, excluding you. Type `@` and a name to search everyone seen on the site.
 

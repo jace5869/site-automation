@@ -2,6 +2,7 @@
 
 ## 1.179.0 — unreleased
 
+- Demands: new artifact label **Business case** (pink) for business case analyses. Files named with BCA, CBA, justification or "business case" get it on their own (before Quote). It replaces the Email label: files labelled Email become Other.
 - Grow a Linux volume from Actions or a Linux disk finding. The check shows shared room and space added in vCenter.
 - Workflow 54 waits up to eight hours for approval, verifies room again, grows the selected filesystem and rechecks it.
 - To set up: run AAP - set up job templates with aap_templates_only: [Linux - volume layout check, Linux - grow volume, Grow a Linux volume (approved)]; then Site portal - deploy.

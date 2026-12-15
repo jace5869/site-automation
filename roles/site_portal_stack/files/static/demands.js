@@ -30,7 +30,7 @@
   };
 
   var VIEWS = ["All", "Mine", "Needs first look", "Stale over 14 days"];
-  var DEFAULT_LABELS = ["TAP", "Quote", "Diagram", "Email", "Other"];
+  var DEFAULT_LABELS = ["TAP", "Business case", "Quote", "Diagram", "Other"];  // 1.179.0: Business case replaces Email
   var FORMATS = [
     ["bold", "Bold", "B", "Ctrl+B", "dm-fmt-bold"],
     ["italic", "Italic", "I", "Ctrl+I", "dm-fmt-italic"],
@@ -1208,16 +1208,19 @@
     var ext = dot > 0 ? base.slice(dot) : "";
     var words = base.slice(0, base.length - ext.length).split(/[^a-z0-9]+/);
     if (words.includes("tap")) return ["TAP", "file name has 'TAP'"];
+    for (var i = 0; i < words.length; i++) {
+      if (/^(bca|cba|justification|businesscase)$/.test(words[i])) return ["Business case", "file name has '" + words[i] + "'"];
+      if (words[i] === "business" && words[i + 1] === "case") return ["Business case", "file name has 'business case'"];
+    }
     var quote = words.find(function (w) { return /^(quote|quotation|pricing|price|estimate|bom|rom)$/.test(w); });
     if (quote) return ["Quote", "file name has '" + quote + "'"];
     if ([".vsd", ".vsdx", ".drawio"].includes(ext)) return ["Diagram", ext + " file"];
     var diagram = words.find(function (w) { return /^(diagram|topology|architecture|flow)$/.test(w); });
     if (diagram && /^\.(png|jpe?g|svg|pdf)$/.test(ext)) return ["Diagram", ext + " named '" + diagram + "'"];
-    if (ext === ".msg" || ext === ".eml") return ["Email", ext + " file"];
     return ["Other", "no rule matched"];
   }
   function labelKey(lbl) {
-    return DEFAULT_LABELS.indexOf(lbl) >= 0 ? lbl.toLowerCase() : "other";
+    return DEFAULT_LABELS.indexOf(lbl) >= 0 ? lbl.toLowerCase().replace(/[^a-z0-9]+/g, "-") : "other";
   }
   function labelTip(a) {
     if (a.label_auto) return "auto: " + (a.label_rule || "rule matched") + " - pick another label to change it";
