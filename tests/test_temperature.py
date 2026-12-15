@@ -46,10 +46,13 @@ class Temperature(unittest.TestCase):
         self.assertEqual(table["rows"][0][1:3], ["unnamed host", "Critical"])
 
     def test_failed_without_limit(self):
-        dot, = dots(dict(node="n1", name="CPU", state="failed", units="C", value=56))
-        self.assertEqual(dot[0], "critical")
-        self.assertTrue(0 < float(dot[1]) < 150)
-        self.assertIn("no limit", dot[2])
+        # 1.178.0 gate: no critical limit = no place on the % strip; a "no limit" chip counts it instead
+        failed = dict(node="n1", name="CPU", state="failed", units="C", value=56)
+        page = render(of._temp.section({"Controllers": [("n1", [of._sensor(failed, 5)]),
+                                                        ("n2", [of._sensor(dict(failed, node="n2", state="normal", value=40, crit_high=80), 5)])]}, ontap=True))
+        strip = re.findall(r'<circle class="d (\w+)"', page)
+        self.assertEqual(strip, ["ok"])
+        self.assertIn("1 no limit", page)
 
     def test_failed_painted_last_at_same_percentage(self):
         probe = dict(node="n1", name="CPU", state="failed", units="C", value=40, crit_high=80)

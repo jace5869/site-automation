@@ -43,7 +43,8 @@
 {%- set has_servers = server_features and ((r.sections | default([]) | selectattr('server_view', 'defined') | selectattr('server_view') | list | length > 0) or (r.sections | default([]) | selectattr('cert_rollup', 'defined') | selectattr('cert_rollup') | list | length > 0) or (r.sections | default([]) | selectattr('chrome_view', 'defined') | selectattr('chrome_view') | list | length > 0)) -%}
 {%- set _kind_web = true -%}
 {#- 1.139.0: shared macros extracted to report_macros.html.j2 (pure refactor) -#}
-{%- from 'report_macros.html.j2' import icon, copyicons, nbw, keep, dw, chip, breakable, xmini, temp_fold, temp_gauge with context -%}
+{%- from 'report_macros.html.j2' import icon, copyicons, nbw, keep, dw, chip, breakable, xmini with context -%}
+{%- from 'report_macros.html.j2' import temp_fold, temp_gauge with context -%}
 {%- from 'report_macros.html.j2' import section_count with context -%}
 <!DOCTYPE html>
 {%- set _motion = 'off' if report_motion | default('auto') is sameas false else (report_motion | default('auto') | string | trim | lower) %}{# YAML: an unquoted off is false #}
