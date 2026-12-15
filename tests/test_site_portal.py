@@ -4481,7 +4481,7 @@ class Look(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(sorted(acts), sorted(["stig_recheck", "ckl_import", "act_triage", "disk_cleanup", "service_restart", "fapolicyd_allow",
                                                "disk_space_request", "open_ticket", "stig_recheck_update", "stig_fix_rule", "stigman_create_asset", "podman_action",
-                                           "demand_publish", "netapp_snapshot_delete", "netapp_snapshot_estimate"]))   # 1.164.0
+                                           "demand_publish", "netapp_snapshot_delete", "netapp_snapshot_estimate", "lvm_grow"]))   # 1.164.0, 1.179.0 lvm_grow
         for n, a in acts.items():
             self.assertTrue(a["summary"] and len(a["summary"]) <= 160, n)
             self.assertTrue(a["area"], n)

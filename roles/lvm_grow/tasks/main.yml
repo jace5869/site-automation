@@ -50,7 +50,7 @@
     workflow: "{{ awx_workflow_job_id | default('') | string }}"
     mount: "{{ lvm_mount | default('') }}"
     amount: "{{ lvm_grow_gib | default('') | string }}"
-    room: "{{ lvm_room | default((lvm_binding | default([]) | last) | default('')) }}"
+    room: "{{ lvm_room | default((lvm_binding | default([]) | last) | default(''), true) }}"
     approved: "{{ lvm_binding | default([]) }}"
   register: _lvm
 

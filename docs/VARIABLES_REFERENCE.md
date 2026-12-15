@@ -1329,6 +1329,7 @@ File: `roles/lvm_grow/defaults/main.yml`
 |---|---|---|
 | `lvm_mount` | (empty) | Exact mounted xfs or ext4 filesystem selected on the host. Empty for a layout check without a plan. |
 | `lvm_grow_gib` | (empty) | Whole GiB to add. The explicit value 0 uses all available extents. Empty requests no growth. |
+| `lvm_room` | (empty) | Layout fingerprint the portal read from the check job (64 hex). Empty = use the fingerprint this run just took. |
 
 ## mail_relay
 

@@ -197,6 +197,13 @@
     "area": "Reports"
   },
   {
+    "slug": "lvm-grow",
+    "file": "LVM_GROW.md",
+    "title": "Grow a Linux volume",
+    "lead": "Check a Linux host's volume layout and grow one filesystem after approval.",
+    "area": "Portal"
+  },
+  {
     "slug": "email-reports",
     "file": "EMAIL_REPORTS.md",
     "title": "Emailed reports",

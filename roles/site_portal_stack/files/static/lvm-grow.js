@@ -120,11 +120,11 @@
       const vols = layout.lvs.filter(l => l.vg === vg.name && l.offered);
       if (!vols.length) continue;
       const line = el("div", "lvg-line"), grid = el("div", "lvg-cards");
-      line.append(el("b", "", vg.name), el("span", "mono", "on " + vg.pvs.map(p => p.dev).join(", ")), gib(vg.free_bytes) + " free");
+      line.append(el("b", "", vg.name), el("span", "mono", "on " + vg.pvs.map(pv => pv["dev"]).join(", ")), gib(vg.free_bytes) + " free");
       for (const pv of vg.pvs.filter(p => p.disk_grown_bytes)) {
         const chip = el("span", "chip s-info lvg-chip", "+" + gib(pv.disk_grown_bytes) + " added in vCenter · " +
           (pv.growpart ? "growpart + " : "") + "pvresize first");
-        chip.title = pv.dev + " · needed only when group free space is insufficient";
+        chip.title = pv["dev"] + " · needed only when group free space is insufficient";
         line.append(chip);
       }
       line.append(el("span", "", "= " + gib(vg.can_grow_bytes) + " can grow" +
@@ -180,7 +180,7 @@
       const needed = p.disk_grown_bytes > 0 && gain > available;
       if (p.part_no) command("growpart " + p.disk + " " + p.part_no, needed && p.growpart);
       else if (p.disk) command("growpart · whole-disk PV", false);
-      command("pvresize " + p.dev, needed);
+      command("pvresize " + p["dev"], needed);
       available += p.disk_grown_bytes;
     }
     command("lvextend -r " + (amount === "0" ? "-l +100%FREE" : "-l +" + gain / vg.extent) + " /dev/" + vg.name + "/" + v.lv);

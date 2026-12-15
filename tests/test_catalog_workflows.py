@@ -240,7 +240,7 @@ class Catalog(unittest.TestCase):
                         self.assertIn(q["default"], q["choices"], w["name"])
 
     def test_portal_workflow_labels(self):
-        self.assertEqual(sorted(w["name"] for w in WFS if w.get("portal")), ["Grow a Linux volume (approved)", "STIG - drift scan and upload", "STIG - full scan and upload"])
+        self.assertEqual(sorted(w["name"] for w in WFS if w.get("portal")), ["STIG - drift scan and upload", "STIG - full scan and upload"])
 
     def test_generated(self):
         """aap/job_templates.yml is what scripts/gen_job_catalog.py writes from aap/job_descriptions.yml."""
@@ -586,11 +586,9 @@ class Builder(unittest.TestCase):
         self.assertEqual(w.step_why("Horizon - desktops check", "Horizon - desktops check"), "")
 
     def test_layout_workflow_label_and_approval(self):
-        w, _ = self.wf(check=True)
-        w.p.update(labels=["portal"], area_prefix="area:")
+        # 1.179.0: the portal's own action runs workflow 54 by name (like workflow 49) - no portal label, no discovered twin
         grow = next(x for x in WFS if x["name"] == "Grow a Linux volume (approved)")
-        w.label(None, grow["name"], grow["portal"], grow["area"])
-        self.assertIn("area:Linux", w.results[-1]["why"])
+        self.assertFalse(grow.get("portal"))
         self.assertEqual([n["id"] for n in grow["nodes"]], ["check", "approve", "grow", "recheck"])
         self.assertEqual(grow["nodes"][1]["approval"]["timeout"], 28800)
 

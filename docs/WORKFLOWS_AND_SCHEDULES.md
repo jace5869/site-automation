@@ -1428,6 +1428,7 @@ missing question, e.g. *Turn lockdown off for the run?*).
 
 **Linux - volume layout check** → **Grow the selected Linux volume?** (approval, 8 hours)
 → **Linux - grow volume** → **Linux - volume layout check**. Each link runs on success.
+The approval's description: Review the check job's host, mount, shared space and commands before approving.
 The portal fills the survey from one host and its selected volume. The grow step verifies
 the workflow's `lvm_binding` before making changes. See [Grow a Linux volume](LVM_GROW.md).
 

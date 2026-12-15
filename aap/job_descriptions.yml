@@ -1877,7 +1877,6 @@ workflows:
     source: "docs/WORKFLOWS_AND_SCHEDULES.md 54; docs/LVM_GROW.md"
     playbooks: [playbooks/lvm_layout.yml, playbooks/lvm_grow.yml, playbooks/lvm_layout.yml]
     prompts: {limit: true}
-    portal: true
     survey:
       - {question_name: "Inventory host", variable: target, type: text, required: true}
       - {question_name: "Mount from the check", variable: lvm_mount, type: text, required: true, max: 512}

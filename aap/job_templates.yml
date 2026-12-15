@@ -6186,7 +6186,6 @@ workflows:
         variable: portal_requested_by
         type: text
         required: false
-    portal: true
     nodes:
       - id: check
         template: Linux - volume layout check

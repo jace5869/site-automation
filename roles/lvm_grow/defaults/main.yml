@@ -5,3 +5,5 @@
 lvm_mount: ""
 # Whole GiB to add. The explicit value 0 uses all available extents. Empty requests no growth.
 lvm_grow_gib: ""
+# Layout fingerprint the portal read from the check job (64 hex). Empty = use the fingerprint this run just took.
+lvm_room: ""
