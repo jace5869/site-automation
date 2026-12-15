@@ -32,6 +32,7 @@ options:
   renamed_workflows: {description: "1.107.0: Check mode - {old name: new name} of the workflows the renames of this run rename.", type: dict, default: {}}
   overwrite: {description: "Bring a workflow made by hand, or changed since, to the catalog's (its nodes made again).", type: bool, default: false}
   labels: {description: "The labels a workflow the catalog marks portal gets (the portal's label and its area's) - 1.107.0: the others none.", type: list, elements: str, default: []}
+  area_prefix: {description: "Prefix for the portal area label of each catalog workflow.", type: str, default: ""}
   alone_label: {description: "1.92.0: the label that keeps a step template on the portal as a card of its own (portal_label_alone).", type: str, default: portal-alone}
   describe: {description: "{workflow: {name: {does, targets, produces, supports}}, owner, contact} - the description written.", type: dict, default: {}}
   known: {description: Fingerprints keyed by organization ID/kind/name from the latest setup Run with a map., type: dict}
@@ -97,13 +98,16 @@ class Workflows(Sync):
         pats = [str(x).casefold() for x in self.p["only"] or []]
         return not pats or any(fnmatch.fnmatchcase(name.casefold(), x) for x in pats)
 
-    def label(self, oid, name, portal=True):
+    def label(self, oid, name, portal=True, area=""):
         """The portal's labels on the workflow - added, never one taken off. 1.107.0: only on a workflow the catalog marks
-        portal (the STIG jobs); the others are published with AAP - set up portal actions (portal_publish) when wanted."""
+        portal; the others are published with AAP - set up portal actions (portal_publish) when wanted."""
         if not self.p["labels"] or not portal:
             return
         have = set() if oid is None or oid < 0 else set(r.get("name") for r in self.all("workflow_job_templates/%d/labels/" % oid))
-        missing = [n for n in self.p["labels"] if n not in have]
+        labels = list(self.p["labels"])
+        if area and self.p.get("area_prefix"):
+            labels.append(self.p["area_prefix"] + area)
+        missing = [n for n in labels if n not in have]
         if not missing:
             return
         if self.check or oid is None or oid < 0:
@@ -391,7 +395,7 @@ class Workflows(Sync):
         if last.get("action") in ("update", "hand-edited", "not ours") and last.get("diff"):
             last["diff_lines"] = diff_lines(last["diff"])     # 1.107.0: field by field, node by node
         if oid is not None and last.get("action") not in ("skipped", "hand-edited", "not ours"):
-            self.label(oid, w["name"], bool(w.get("portal")))
+            self.label(oid, w["name"], bool(w.get("portal")), w.get("area"))
 
     def retire(self):
         """Delete retired workflow job templates and retired schedules by exact name in the organization if present."""
@@ -471,7 +475,7 @@ def main():
                            uses=dict(type="dict", default={}), renamed=dict(type="list", elements="str", default=[]),
                            refused=dict(type="list", elements="str", default=[]), project=dict(type="str", required=True),
                            overwrite=dict(type="bool", default=False), labels=dict(type="list", elements="str", default=[]),
-                           alone_label=dict(type="str", default="portal-alone"),
+                           area_prefix=dict(type="str", default=""), alone_label=dict(type="str", default="portal-alone"),
                            create_missing=dict(type="bool", default=True), create_alias=dict(type="bool", default=False),
                            describe=dict(type="dict", default={}), known=dict(type="dict", default=None), only=dict(type="list", elements="str", default=[]),
                            ca_path=dict(type="str", default=""), timeout=dict(type="int", default=30)),

@@ -230,8 +230,9 @@
     overwrite: "{{ aap_templates_overwrite | bool }}"
     create_missing: "{{ aap_templates_create_missing | bool }}"
     create_alias: "{{ aap_templates_create_alias | bool }}"
-    # the workflows the catalog marks portal (the STIG jobs) only
-    labels: "{{ [aap_templates_portal_label, aap_templates_portal_label_area ~ 'STIG'] if aap_templates_portal_label else [] }}"
+    # Only the workflows marked portal. The catalog supplies each area.
+    labels: "{{ [aap_templates_portal_label] if aap_templates_portal_label else [] }}"
+    area_prefix: "{{ aap_templates_portal_label_area }}"
     alone_label: "{{ portal_label_alone | default('portal-alone', true) }}"
     describe:
       workflow: "{{ dict(_at_workflows | map(attribute='name') | zip(_at_workflows | map(attribute='description', default={}))) }}"

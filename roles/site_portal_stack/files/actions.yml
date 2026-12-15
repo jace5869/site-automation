@@ -9,6 +9,7 @@
 #   aap         {type: workflow | job, name: the template's exact name in AAP}
 #   vars        each extra variable: kind inventory_host (a host of portal_inventory), choice (values), text (max,
 #               pattern: the whole value must match). The portal adds portal_requested_by (the person's certificate name).
+#   from_check  lvm_grow only: choose from the layout artifact, checked again by job id on Run.
 #   limit_from  the inventory_host variable that is also the job's Limit
 #   approval    true when the workflow waits for a person (its approval node decides; the page only says so)
 #   who         any, or a list of certificate names; left out = portal_runners
@@ -103,6 +104,23 @@ actions:
       target: {kind: inventory_host, label: Host}
       report_job: {kind: text, label: AAP job of the report, max: 12, pattern: "[0-9]{1,12}"}
       finding_id: {kind: text, label: Finding, max: 200, pattern: "disk_full:[A-Za-z0-9_.:/@-]{1,180}"}
+    limit_from: target
+    approval: true
+
+  lvm_grow:
+    title: Grow a Linux volume
+    summary: Check one host, pick a volume and add space after approval.
+    area: Linux
+    aap: {type: workflow, name: "Grow a Linux volume (approved)"}
+    kinds: [disk_full]
+    when: {os: linux}
+    button: Grow volume
+    vars:
+      target: {kind: inventory_host, label: Host}
+      report_job: {kind: text, required: false, label: Report job, max: 12, pattern: "[0-9]{1,12}"}
+      finding_id: {kind: text, required: false, label: Finding, max: 200, pattern: "disk_full:[A-Za-z0-9_.:/@-]{1,180}"}
+      lvm_mount: {kind: from_check, label: Mount, max: 512, pattern: "/.*"}
+      lvm_grow_gib: {kind: from_check, label: GiB to add, max: 10, pattern: "0|[1-9][0-9]{0,9}"}
     limit_from: target
     approval: true
 

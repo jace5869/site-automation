@@ -1443,6 +1443,8 @@ class Aap(object):
             return "its launch settings could not be read: %s" % site_aap.error_text(info)
         snapshot = snapshot_inventory.action_id(a)
         want = snapshot_inventory.launch_variables(snapshot) if snapshot else sorted(list(a["vars"]) + ["portal_requested_by"])
+        if a.get("name") == "lvm_grow":
+            want = ["target", "lvm_mount", "lvm_grow_gib", "lvm_room", "portal_requested_by"]
         if a.get("name") == "demand_publish":
             why = self.demand_survey_error(kind, tid, info)
             if why:
@@ -3111,7 +3113,11 @@ def approval_summary(v):
               "warning": num("warning", len([i for i in items if i["level"] == "warning"]))}
     if not items and not counts["changes"]:
         return None
-    return {"title": " ".join(clean(v.get("title") or "").split())[:160], "counts": counts, "hosts": hosts,
+    usage = v.get("lvm_usage")
+    preview = {}
+    if isinstance(usage, list) and len(usage) == 2 and all(type(n) is int and 0 <= n <= 100 for n in usage):
+        preview["lvm_usage"] = usage
+    return {**preview, "title": " ".join(clean(v.get("title") or "").split())[:160], "counts": counts, "hosts": hosts,
             "shown": len(items), "left_out": max(0, counts["changes"] - len(items))}
 
 
@@ -3982,7 +3988,7 @@ class Portal(object):
             return a["tid"], ""
         hit = self.aap.ids.get(name)
         if hit is None or hit[0] is None or hit[1]:
-            self.aap.resolve({name: self.actions[name]})
+            self.aap.resolve({name: a})
             hit = self.aap.ids.get(name, (None, "not looked up"))
         return hit
 
@@ -4098,6 +4104,82 @@ class Portal(object):
         except (ValueError, RecursionError) as exc:
             return {}, "SA-SNAP-02: " + str(exc)
 
+    def lvm_request(self, cn, ip, action, sent, confirmation):
+        """One signed check receipt per request. Never accept layout data from the form."""
+        name = "lvm_grow"
+        if not isinstance(sent, dict):
+            return 400, {"error": "Select a host first."}
+        sent = dict(sent)
+
+        def receipt_for(job, host):
+            payload = [self.cfg.aap_url, action["tid"], action["limit_inv"], job, host]
+            return self.proof(name, cn, payload, "layout")
+
+        phase = sent.pop("phase", "run")
+        if phase == "check":
+            check_name = "lvm_layout"
+            spec = {k: v for k, v in action["vars"].items() if v["kind"] != "from_check"}
+            check = dict(self.actions[name], name=check_name, title="Linux - volume layout check",
+                         aap={"type": "job", "name": "Linux - volume layout check"}, approval=False, vars=spec)
+            tid, why = self.aap.resolve({check_name: check})[check_name]
+            if not tid or why:
+                return 503, {"error": why or "Layout check unavailable."}
+            check, why = self._action_inventory(check_name, check)
+            if why or check["limit_inv"] != action["limit_inv"]:
+                return 409, {"error": why or "The check and workflow must use the same inventory."}
+            if "report_job" in sent or "finding_id" in sent:
+                job, fid = sent.get("report_job"), sent.get("finding_id")
+                if not re.fullmatch(r"[0-9]{1,12}", str(job)) or not isinstance(fid, str):
+                    return 400, {"error": "Incomplete finding reference."}
+                code, report = self.aap.call("GET", "jobs/%d/" % int(job))
+                items = (report.get("artifacts") or {}).get("site_findings") if code == 200 else None
+                hosts = [h for h, rows in (items.items() if isinstance(items, dict) else []) if isinstance(rows, list)
+                         for e in rows if isinstance(e, dict) and e.get("host") == h and e.get("id") == fid and finding_fits(action, e)]
+                if len(hosts) != 1 or not self.aap._allowed(os.path.basename(str(report.get("playbook") or ""))):
+                    return 400, {"error": "Cannot find this Linux disk finding. Run the report again."}
+                sent["target"] = hosts[0]  # finding_ref verifies the reference and supplies the mount in the job
+            values, problems = self.check(check_name, sent, check)
+            if problems:
+                return 400, {"error": "Check the host and finding.", "problems": problems}
+            code, out = self._launch(cn, ip, check_name, check, values, confirmation=confirmation)
+            if code == 201:
+                out["target"] = values["target"]
+                out["receipt"] = receipt_for(out["job_id"], out["target"])
+            return code, out
+
+        job, receipt = sent.pop("check_job", None), sent.pop("receipt", "")
+        host = sent.get("target")
+        if (type(job) is not int or not isinstance(host, str) or not isinstance(receipt, str)
+                or not hmac.compare_digest(receipt.encode(), receipt_for(job, host).encode())):
+            return 403, {"error": "Start a layout check for this host first."}
+        if phase == "poll" and not self.poll_ok(cn):
+            return 429, {"error": "Too many status requests. Try again shortly."}
+        code, row = self.aap.call("GET", "jobs/%d/" % job)
+        if code != 200:
+            return 503, {"error": "Unable to read the layout job."}
+        if phase == "poll" and row.get("status") not in DONE:
+            return 200, {"status": row.get("status")}
+        layout = (row.get("artifacts") or {}).get("lvm_layout")
+        if (row.get("status") != "successful" or not isinstance(layout, dict) or layout.get("host") != host
+                or not isinstance(layout.get("vgs"), list) or not isinstance(layout.get("lvs"), list)
+                or any(not isinstance(item, dict) for item in layout["vgs"] + layout["lvs"])):
+            return 409, {"error": "No usable layout. Open the check job for details."}
+        if phase == "poll":
+            return 200, {"layout": layout}
+        values, problems = self.check(name, sent, action)
+        if (phase != "run" or problems or set(values) != {"target", "lvm_mount", "lvm_grow_gib"}
+                or not re.fullmatch(r"0|[1-9][0-9]{0,9}", str(values["lvm_grow_gib"]))):
+            return 400, {"error": "Choose a volume and size from the check."}
+        hits = [v for v in layout["lvs"] if v.get("mount") == values["lvm_mount"]]
+        lv = hits[0] if len(hits) == 1 else {}
+        groups = [g for g in layout["vgs"] if g.get("name") == lv.get("vg")]
+        room = groups[0].get("can_grow_bytes") if len(groups) == 1 else None
+        if (lv.get("offered") is not True or not re.fullmatch("[0-9a-f]{64}", str(lv.get("room")))
+                or type(room) is not int or room <= 0 or int(values["lvm_grow_gib"]) * 1024 ** 3 > room):
+            return 400, {"error": "The check did not offer this mount or size."}
+        values["lvm_room"] = lv["room"]
+        return self._launch(cn, ip, name, action, values, confirmation=confirmation)
+
     def launch(self, cn, ip, name, sent, sig=None, job_type=None, expand=None, confirmation=None, publish=None):
         """-> (HTTP code, answer). sig: the fingerprint of the template the form was drawn from (a found template): a different one is not started."""
         # Refuse stale or crafted picks before discovery, inventory resolution or any AAP request.
@@ -4161,6 +4243,8 @@ class Portal(object):
         if why:
             self.log.add({"event": "refused", "user": cn, "ip": ip, "action": name, "why": why})
             return 503, {"error": "Not started: %s." % why}
+        if name == "lvm_grow":
+            return self.lvm_request(cn, ip, a, sent, confirmation)
         if name == "demand_publish":
             # Bind any second confirmation to this selection. Only the generated ID goes to AAP.
             a = dict(a, publish_request=publish)
@@ -4255,6 +4339,8 @@ class Portal(object):
             if code == 200 and isinstance(data, dict) and str(data.get("playbook") or "").endswith("linux_pcp_enable.yml"):
                 self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Linux - PCP enable runs in AAP only"})
                 return 403, {"error": PCP_REFUSAL}      # 1.163.0 gate: also renamed, by its playbook
+            if action.get("name") == "lvm_layout" and (not live_name or data.get("playbook") != "playbooks/lvm_layout.yml"):
+                return 409, {"error": "The layout check playbook changed. Check the template in AAP."}
             if live_name and not self.cfg.act_enabled and rules.act_action(dict(data, aap={"name": live_name})):
                 return 403, {"error": ACT_OFF_ERROR}
             if live_name and str(data.get("playbook") or "").endswith("servicenow_demand_publish.yml"):
@@ -4414,6 +4500,8 @@ class Portal(object):
         if job_type:                    # the Run dialog's Job type (a template that asks it at launch)
             body["job_type"] = job_type
         shown_values = rules.mask(a, values)
+        if name == "lvm_grow":
+            shown_values.pop("lvm_room", None)
         kind = "workflow_job_templates" if a["aap"]["type"] == "workflow" else "job_templates"
         if "template_inventory" in a:
             raw_inventory = a["template_inventory"]
@@ -6282,6 +6370,20 @@ def action_page(cfg, portal, cn, name, query, embed=False):
     allowed = template_allowed(cfg, cn, a)
     fresh = bool(a.get("discovered")) and not sent               # a form opened empty: no "is required" before the person typed
     a, inventory_error = portal._action_inventory(name, a) if allowed else (a, "")
+    if name == "lvm_grow":
+        if not allowed or inventory_error:
+            return message_page(cfg, a["title"], inventory_error or run_refusal(cfg, cn), cn)
+        picker = picker_html(portal, "target", [], 1, inv=a["limit_inv"], inv_name=a["limit_inv_name"], action=name)
+        head = ('<link rel="stylesheet" href="%sstatic/lvm-grow.css">'
+                '<script defer src="%sstatic/lvm-grow.js"></script>') % (cfg.path, cfg.path)
+        body = ('<section id="lvg" data-report="%s" data-finding="%s">'
+                '<div class="hero"><p class="crumb"><a href="%s">Actions</a> / Linux</p>'
+                '<h1>%s</h1><p class="lede">%s</p><ol class="steps" id="lvg-steps"></ol></div>'
+                '<div class="card panel field" id="lvg-host"><h2>Pick one Linux host</h2>%s'
+                '<button type="button" class="btn pri" id="lvg-start">Next · Check layout →</button></div>'
+                '<div id="lvg-body"></div><p role="alert" class="lvg-error" id="lvg-error"></p></section>'
+                % (esc(sent.get("report_job", "")), esc(sent.get("finding_id", "")), cfg.path, esc(a["title"]), esc(a["summary"]), picker))
+        return shell(cfg, a["title"], body, cn, token=portal.token(cn), page="action", head=head)
     # Refresh-volume-list can populate a site's own templates and question names.
     survey = {}
     for field, var in a["vars"].items():
@@ -6572,7 +6674,7 @@ def picker_route(cfg, portal, cn, name, query):
     confirm page: it has its values, or the action is not one that picks)."""
     a = portal.actions[name]
     hv = picker_vars(a)
-    if not hv or not template_allowed(cfg, cn, a):
+    if name == "lvm_grow" or not hv or not template_allowed(cfg, cn, a):
         return None
     q = {k: v[-1].strip() for k, v in query.items()}
     if q.get("report_job") or q.get("finding_id"):
@@ -6906,6 +7008,13 @@ def decide_box_html(cfg, a):
     if vm_plan:
         return deploy_card(cfg, vm_plan, left, act, editable_vms)
     plan = plan_html(a.get("plan"))
+    usage = (a.get("plan") or {}).get("lvm_usage")
+    if usage:
+        bars = "".join('<div class="lvg-row">%s <span class="lvg-bar"><progress max="100" value="%d" '
+                       'aria-label="%s usage" class="%s"></progress></span>%d%%</div>' %
+                       (word, n, word, "lvg-critical" if n >= 95 else "lvg-warning" if n >= 85 else "", n)
+                       for word, n in zip(("Before", "Expected"), usage))
+        plan = bars + plan.replace("<details ", "<details open ", 1)
     nothing = "" if plan or rep else '<p class="muted-line">The check left no summary and no report: open the check\'s job below.</p>'
     return ('<div class="decide" id="decide"><div class="dtop"><span class="eyebrow2">The check\'s plan</span>%s</div>%s%s%s</div>'
             % (left, ('<div>%s</div>' % plan) if plan else "", nothing, act))
@@ -7263,7 +7372,8 @@ def jobs_page(cfg, portal, cn, sel=None, scope="mine", via=None, raw=False):
     right = job_pane_html(cfg, portal, cn, sel, via, raw, scope) if sel is not None else '<section class="card jd" id="jd" data-done="1"><p class="empty">Nothing started yet. Run an action from the Actions page.</p></section>'
     body = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal</span></p><h1>Jobs</h1><p class="lede">What the portal started, and what AAP says about it now.</p></div>'
             '<div class="two-pane">%s%s</div>' % (job_list_html(cfg, portal, cn, items, sel, scope), right))
-    return shell(cfg, "Jobs", body, cn, token=portal.token(cn), page="jobs")      # 1.92.0 review: the job page's Approve / Deny post
+    return shell(cfg, "Jobs", body, cn, token=portal.token(cn), page="jobs",
+                 head='<link rel="stylesheet" href="%sstatic/lvm-grow.css">' % cfg.path)      # 1.92.0 review: the job page's Approve / Deny post
 
 
 def job_page(cfg, portal, cn, jid, via, scope="mine", raw=False):
@@ -9142,7 +9252,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                             cache="no-cache" if cfg.readers_restricted else "max-age=3600")
                 except OSError:
                     return self._send(404, b"", "text/plain")
-            if path in ("/static/portal.js", "/static/portal.css", "/static/portal-theme.js", "/static/stigman-go.js", "/static/stigman-open.js",
+            if path in ("/static/lvm-grow.css", "/static/lvm-grow.js", "/static/portal.js", "/static/portal.css", "/static/portal-theme.js", "/static/stigman-go.js", "/static/stigman-open.js",
                         "/static/portal-looks.css", "/static/depth.css", "/static/depth.js", "/static/teams-share.css"):
                 name = path.rsplit("/", 1)[1]
                 with open(os.path.join(static_dir, name), "rb") as fh:

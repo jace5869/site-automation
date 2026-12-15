@@ -425,6 +425,7 @@ function hostPickers() {
     const field = box.dataset.picker, cap = parseInt(box.dataset.max, 10) || 50, src = box.dataset.src, setting = box.dataset.setting || "portal_action_max_hosts";
     // name -> {c: the hosts it stands for, m: its hosts when known (a host; a group opened in the Group drop-down)} - 1.129.0: the
     // count is the distinct union of the known ones (a host inside a picked group is not counted twice); the server counts again
+    const single = box.dataset.action === "lvm_grow";
     const picked = new Map();
     for (const o of sel.selectedOptions) { const m = /\((\d+) hosts?\)$/.exec(o.textContent); picked.set(o.value, m ? {c: parseInt(m[1], 10), m: null} : {c: 1, m: [o.value]}); }
     sel.disabled = true;
@@ -442,7 +443,7 @@ function hostPickers() {
     q.type = "search"; q.placeholder = "Search hosts and groups"; q.autocomplete = "off"; q.spellcheck = false;
     q.setAttribute("role", "combobox"); q.setAttribute("aria-expanded", "true"); q.setAttribute("aria-controls", "pk-" + field);
     q.setAttribute("aria-label", "Search the inventory's hosts and groups");
-    list.id = "pk-" + field; list.setAttribute("role", "listbox"); list.setAttribute("aria-multiselectable", "true");
+    list.id = "pk-" + field; list.setAttribute("role", "listbox"); list.setAttribute("aria-multiselectable", String(!single));
     all.type = "button";
     const bar = el("div", "pk-bar"); bar.append(all, note);
     box.append(chips, gwrap, q, list, foot, bar, hid);
@@ -516,6 +517,7 @@ function hostPickers() {
       all.disabled = !rows.some((r) => !picked.has(r.name) && fits(r) && total(entry(r)) <= cap);
     }
     function toggle(r) {
+      if (single && !picked.has(r.name) && fits(r)) picked.clear();
       if (picked.has(r.name)) picked.delete(r.name); else if (fits(r)) picked.set(r.name, entry(r));
       sync(); draw();
     }
@@ -565,9 +567,31 @@ function hostPickers() {
         for (const g of r.groups) gsel.append(new Option(g.name + " (" + g.count + ")", g.name));
         if (r.groups_more) { const o = new Option(r.groups_more + " more groups - type a group's name in the search", ""); o.disabled = true; gsel.append(o); }
         gwrap.hidden = !r.groups.length;
+        if (single && r.groups.length && !r.groups_more && r.groups.length <= 8) {
+          const filters = el("div", "lvg-filters");
+          gwrap.hidden = true;
+          for (const opt of gsel.options) {
+            const filter = el("button", "btn sm2", opt.value || "All hosts");
+            filter.type = "button";
+            filter.setAttribute("aria-pressed", String(!opt.value));
+            filter.onclick = () => {
+              for (const b of filters.children) b.setAttribute("aria-pressed", String(b === filter));
+              gsel.value = opt.value;
+              gsel.dispatchEvent(new Event("change"));
+            };
+            filters.append(filter);
+          }
+          gwrap.after(filters);
+        }
       }
       rows = r.items || []; matches = r.matches || rows.length; stale = r.stale || ""; on = 0;
       nHosts = r.hosts || 0; nGroups = r.groups_n || 0; gInfo = r.group || null;
+      if (single) {
+        rows = rows.filter(r => r.kind !== "group");
+        gInfo = null;
+        all.hidden = true;
+        gsel.options[0].text = "All hosts";
+      }
       draw();
       if (r.error && !rows.length) { foot.textContent = r.error; all.disabled = true; }
     }

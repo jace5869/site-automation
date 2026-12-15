@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.179.0 — unreleased
+
+- Grow a Linux volume from Actions or a Linux disk finding. The check shows shared room and space added in vCenter.
+- Workflow 54 waits up to eight hours for approval, verifies room again, grows the selected filesystem and rechecks it.
+- To set up: run AAP - set up job templates with aap_templates_only: [Linux - volume layout check, Linux - grow volume, Grow a Linux volume (approved)]; then Site portal - deploy.
+
 ## 1.178.0 — 2026-12-15
 
 - VMware health groups Temperature by cluster. Open a host to see every sensor and its ESXi state.

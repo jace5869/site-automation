@@ -1424,6 +1424,13 @@ certificates come from the share's inbox, matched to the hosts by public key - n
 **AAP - set up job templates** makes the workflow with the gate and the survey (on a workflow already there it adds a
 missing question, e.g. *Turn lockdown off for the run?*).
 
+### 54. Grow a Linux volume (approved)
+
+**Linux - volume layout check** → **Grow the selected Linux volume?** (approval, 8 hours)
+→ **Linux - grow volume** → **Linux - volume layout check**. Each link runs on success.
+The portal fills the survey from one host and its selected volume. The grow step verifies
+the workflow's `lvm_binding` before making changes. See [Grow a Linux volume](LVM_GROW.md).
+
 ### 21. NetApp ONTAP health (daily)
 
 No workflow needed: a schedule on the `NetApp ONTAP health report` template, e.g. every day at

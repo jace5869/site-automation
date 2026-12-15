@@ -46,6 +46,14 @@ TEMPLATES = {
 ## The portal sends target, report_job, finding_id and portal_requested_by; the playbook checks them again.
 # portal_triage_os: windows        # on the Windows template only (event-log findings); linux (the default) = fapolicyd
 """),
+    "lvm_layout.yml": ("Linux - volume layout check", "Machine, Red Hat Ansible Automation Platform", "", """\
+## One Linux host (target and Limit). Read only. Workflow 54 also supplies its volume selection.
+## The portal supplies report_job and finding_id together when opened from a finding.
+"""),
+    "lvm_grow.yml": ("Linux - grow volume", "Machine", "", """\
+## Workflow 54 only, after approval. target and Limit name one host. lvm_mount comes from the check.
+## lvm_grow_gib is a whole number of GiB to add (0 takes all available extents).
+"""),
     "disk_cleanup_plan.yml": ("Disk - plan a clean up", "Machine, Red Hat Ansible Automation Platform", "", """\
 ## Workflow 49 (the site portal's "Clean up"), step 1 - read only. Prompt on launch: Variables and Limit.
 ## The portal sends target, report_job, finding_id and portal_requested_by; the playbook checks them again.

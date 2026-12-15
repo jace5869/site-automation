@@ -127,7 +127,7 @@ class Setup(unittest.TestCase):
 
 class Buttons(unittest.TestCase):
     def test_each_kind_gets_its_buttons(self):
-        self.assertEqual(labels(finding("disk_full", mount="/var", os="linux")), ["Clean up", "Space request", "Ticket (dry run)"])
+        self.assertEqual(labels(finding("disk_full", mount="/var", os="linux")), ["Clean up", "Space request", "Grow volume", "Ticket (dry run)"])
         self.assertEqual(labels(finding("disk_full", mount="C:", os="windows")), ["Space request", "Ticket (dry run)"])   # no clean up on Windows
         self.assertEqual(labels(finding("service_down", service="httpd", state="failed", os="linux")), ["Ticket (dry run)", "Restart"])      # in the order of the action names
         self.assertEqual(labels(finding("fapolicyd_deny", program="/usr/bin/x", path="/opt/y")), ["Ask ACT", "Allow this", "Ticket (dry run)"])
@@ -170,11 +170,11 @@ class Buttons(unittest.TestCase):
 
     def test_the_ticket_button_follows_the_mode(self):
         f = finding("disk_full", mount="/var", os="linux")
-        self.assertEqual(labels(f, ptf.portal_action_modes(ACTIONS)), ["Clean up", "Space request", "Ticket (dry run)"])      # the default
+        self.assertEqual(labels(f, ptf.portal_action_modes(ACTIONS)), ["Clean up", "Space request", "Grow volume", "Ticket (dry run)"])      # the default
         self.assertEqual(labels(f, ptf.portal_action_modes(ACTIONS, "dry_run"))[-1], "Ticket (dry run)")
         self.assertEqual(labels(f, ptf.portal_action_modes(ACTIONS, "live"))[-1], "Open ticket")
-        self.assertEqual(labels(f, ptf.portal_action_modes(ACTIONS, "off")), ["Clean up", "Space request"])                    # no button at all
-        self.assertEqual(labels(f, ptf.portal_action_modes(ACTIONS, False)), ["Clean up", "Space request"])                   # a bare off in YAML
+        self.assertEqual(labels(f, ptf.portal_action_modes(ACTIONS, "off")), ["Clean up", "Space request", "Grow volume"])                    # no button at all
+        self.assertEqual(labels(f, ptf.portal_action_modes(ACTIONS, False)), ["Clean up", "Space request", "Grow volume"])                   # a bare off in YAML
         self.assertEqual(labels(finding("cert"), ptf.portal_action_modes(ACTIONS, "off")), [])
         self.assertEqual(ptf.portal_action_modes({"a": {"button": "A"}}, "off"), {"a": {"button": "A"}})                        # no modes: as it was
 

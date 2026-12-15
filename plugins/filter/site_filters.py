@@ -3541,6 +3541,20 @@ def findings_report(by_host, title, missing=None, checks=None, extra=None, porta
     by_host = by_host or {}
     sv_mod = server_view_module()
     ask = _portal_buttons(portal)
+    # The disk report's web copy also puts the two fixes beside the filesystem.
+    if ask and extra:
+        extra = list(extra)
+        for i, section in enumerate(extra):
+            if section.get("columns", [])[:4] != ["Host", "Mounted on", "Device", "Type"]:
+                continue
+            fixes = {}
+            for host, findings in by_host.items():
+                for finding in findings or []:
+                    if str(finding.get("id", "")).startswith("disk:"):
+                        mount = (finding.get("data") or {}).get("mount") or finding["id"][5:]
+                        fixes[host, mount] = [b for b in ask(host, finding) if b["action"] in ("disk_cleanup", "lvm_grow")]
+            buttons = [fixes.get((r[0], r[1]), []) for r in section["rows"]]
+            extra[i] = finding_module().add_buttons_column(dict(section), buttons, "Fix")
     first = [s for s in extra or [] if s.get("first")]
     under = [s for s in extra or [] if s.get("under_findings") and not s.get("first")]
     extra = [s for s in extra or [] if s not in first and s not in under]

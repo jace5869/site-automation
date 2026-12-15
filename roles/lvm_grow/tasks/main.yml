@@ -1,0 +1,86 @@
+---
+- name: Volume | require exactly one inventory host
+  ansible.builtin.assert:
+    that:
+      - ansible_play_hosts_all == [target]
+      - inventory_hostname == target
+      - (finding_id is defined) == (report_job is defined)
+    fail_msg: "SA-LVM-01: Select one Linux host and use it as the Limit. See LVM_GROW.md#sa-lvm-01"
+
+- name: Volume | validate the request
+  ansible.builtin.include_role:
+    name: portal_request
+  vars:
+    portal_request_action: lvm_grow
+    portal_request_limit_from: target
+    portal_request_spec: "{{ _lvm_inputs | combine(_lvm_ref if finding_id is defined or report_job is defined else {}) }}"
+    _lvm_inputs:
+      target: {kind: inventory_host}
+      lvm_mount: {kind: text, required: false, max: 512}
+      lvm_grow_gib: {kind: text, required: false, max: 20}
+    _lvm_ref:
+      report_job: {kind: text, required: false, max: 12, pattern: "[0-9]{1,12}"}
+      finding_id: {kind: text, required: false, max: 200, pattern: "disk_full:[A-Za-z0-9_.:/@-]{1,180}"}
+
+- name: Volume | read the original finding on the controller
+  ansible.builtin.include_role:
+    name: finding_ref
+    apply:
+      delegate_to: localhost
+      become: false
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    finding_ref_host: "{{ inventory_hostname }}"
+    finding_ref_kinds: [disk_full]
+  when: report_job is defined or finding_id is defined
+
+- name: Volume | a finding must name a Linux mount
+  ansible.builtin.assert:
+    that:
+      - finding.data.os == 'linux'
+      - finding.data.mount is match('^/')
+    fail_msg: "SA-LVM-02: Pick a Linux disk finding. See LVM_GROW.md#sa-lvm-02"
+  when: report_job is defined or finding_id is defined
+
+- name: Volume | read the layout and carry out only an approved grow
+  site_lvm_grow:
+    phase: "{{ 'recheck' if _lvm_phase == 'check' and lvm_completed is defined and lvm_completed | string == awx_workflow_job_id | default('') | string else _lvm_phase }}"
+    host: "{{ inventory_hostname }}"
+    workflow: "{{ awx_workflow_job_id | default('') | string }}"
+    mount: "{{ lvm_mount | default('') }}"
+    amount: "{{ lvm_grow_gib | default('') | string }}"
+    room: "{{ lvm_room | default((lvm_binding | default([]) | last) | default('')) }}"
+    approved: "{{ lvm_binding | default([]) }}"
+  register: _lvm
+
+- name: Volume | the plan or final usage
+  ansible.builtin.debug:
+    msg: "{{ _lvm.output | default(_lvm.summary | default('Layout ready')) }}"
+
+- name: Volume | publish the layout with its request and verified preselection
+  ansible.builtin.set_stats:
+    data:
+      lvm_layout: >-
+        {{ _lvm.layout | combine({'host': inventory_hostname,
+          'prefill': (finding.data.mount if finding_id is defined else '')}) }}
+    per_host: false
+    aggregate: false
+  when: _lvm_phase == 'check'
+
+- name: Volume | bind the plan to this workflow and show it to the approver
+  ansible.builtin.set_stats:
+    data:
+      lvm_binding: "{{ _lvm.binding }}"
+      site_approval_summary: "{{ _lvm.summary }}"
+    per_host: false
+    aggregate: false
+  when: _lvm_phase == 'check' and _lvm.binding is defined
+
+- name: Volume | the final check reads the new state without planning another grow
+  ansible.builtin.set_stats:
+    data:
+      lvm_completed: "{{ awx_workflow_job_id | string }}"
+    per_host: false
+    aggregate: false
+  when: _lvm_phase == 'grow' and not ansible_check_mode

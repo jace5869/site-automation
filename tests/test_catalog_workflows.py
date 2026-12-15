@@ -87,8 +87,8 @@ class Catalog(unittest.TestCase):
             else:
                 self.assertIn(w["name"], REPLACED, "%s: no nodes, not the portal's, not replaced - say why" % w["name"])
                 left.append(w["name"])
-        self.assertEqual(len(WFS), 55)
-        self.assertEqual(len(built), 43)
+        self.assertEqual(len(WFS), 56)
+        self.assertEqual(len(built), 44)
         self.assertNotIn("AAP - backup and bundle", built)
         self.assertEqual(deferred, ["VM - deploy from ServiceNow ticket (workflow)"])
         self.assertEqual(sorted(REPLACED & set(left)), ["STIG Manager updated, with an approval",
@@ -239,8 +239,8 @@ class Catalog(unittest.TestCase):
                     if q.get("default"):
                         self.assertIn(q["default"], q["choices"], w["name"])
 
-    def test_portal_label_only_on_the_stig_jobs(self):
-        self.assertEqual(sorted(w["name"] for w in WFS if w.get("portal")), ["STIG - drift scan and upload", "STIG - full scan and upload"])
+    def test_portal_workflow_labels(self):
+        self.assertEqual(sorted(w["name"] for w in WFS if w.get("portal")), ["Grow a Linux volume (approved)", "STIG - drift scan and upload", "STIG - full scan and upload"])
 
     def test_generated(self):
         """aap/job_templates.yml is what scripts/gen_job_catalog.py writes from aap/job_descriptions.yml."""
@@ -584,6 +584,15 @@ class Builder(unittest.TestCase):
         w.cache = {}
         api.call.return_value = (200, {"results": [dict(hd, extra_vars="---\nhorizon_desktops_mode: approval\nmine: 1\n")]})
         self.assertEqual(w.step_why("Horizon - desktops check", "Horizon - desktops check"), "")
+
+    def test_layout_workflow_label_and_approval(self):
+        w, _ = self.wf(check=True)
+        w.p.update(labels=["portal"], area_prefix="area:")
+        grow = next(x for x in WFS if x["name"] == "Grow a Linux volume (approved)")
+        w.label(None, grow["name"], grow["portal"], grow["area"])
+        self.assertIn("area:Linux", w.results[-1]["why"])
+        self.assertEqual([n["id"] for n in grow["nodes"]], ["check", "approve", "grow", "recheck"])
+        self.assertEqual(grow["nodes"][1]["approval"]["timeout"], 28800)
 
     def test_review_renamed_workflow_read_in_check(self):
         """Review P2: Check reads a workflow the renames of this run give the catalog's name under that name."""

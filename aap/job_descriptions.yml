@@ -170,6 +170,16 @@ templates:
     targets: "The one Linux host of target/Limit (Machine credential); AAP API to read the earlier job; ACT model on the AAP side"
     produces: "ACT's answer in the job artifact act_triage_finding and a report, emailed and on the report website when set"
     supports: "Run constraint=Read-only on target hosts; reads AAP job artifacts; writes report email/website when set; a proposed fix is a separate approved job"
+  "Linux - volume layout check":
+    does: "Reads mounts, logical volumes, volume groups and space added to disks. Workflow 54 checks the selected size again."
+    targets: "One Linux inventory host (target and Limit). Reads the report job in AAP when opened from a finding."
+    produces: "The lvm_layout artifact with shared room, eligible mounts and reasons. Workflow 54 also gets the approval plan."
+    supports: "Run constraint=Read-only on the host. Uses Machine and AAP credentials."
+  "Linux - grow volume":
+    does: "Checks the approved room again, expands a last partition and PV if needed, then extends the LV and filesystem."
+    targets: "One mounted xfs or ext4 logical volume on one Linux host (target and Limit)."
+    produces: "The command plan and df output for the chosen mount."
+    supports: "Run constraint=Changes one host after approval in workflow 54. Check mode previews the commands."
   "Disk - plan a clean up":
     does: "Workflow 49 step 1, the portal's Clean up: for one full Linux filesystem, lists the old files in its tmp folders and the space to gain."
     targets: "The one Linux host of target/Limit (Machine credential); AAP API to read the earlier health check's finding"
@@ -1863,6 +1873,31 @@ workflows:
     targets: "The share's inbox, vCenter and the ESXi hosts over SSH (Machine credential: root), from the AAP side."
     produces: "Check output (READY/HELD/UNMATCHED lines), approval, the install and its verification, request.json marked installed."
     supports: "Run constraint=Writes ESXi hosts' rui.crt/rui.key (hostd, vpxa restarted) and vCenter's trusted roots after approval; no ServiceNow."
+  - name: "Grow a Linux volume (approved)"
+    source: "docs/WORKFLOWS_AND_SCHEDULES.md 54; docs/LVM_GROW.md"
+    playbooks: [playbooks/lvm_layout.yml, playbooks/lvm_grow.yml, playbooks/lvm_layout.yml]
+    prompts: {limit: true}
+    portal: true
+    survey:
+      - {question_name: "Inventory host", variable: target, type: text, required: true}
+      - {question_name: "Mount from the check", variable: lvm_mount, type: text, required: true, max: 512}
+      - {question_name: "GiB to add (0 for all)", variable: lvm_grow_gib, type: text, required: true, max: 10}
+      - {question_name: "Layout fingerprint from the portal", variable: lvm_room, type: text, required: true, min: 64, max: 64}
+      - {question_name: "Requested through the portal by", variable: portal_requested_by, type: text, required: false}
+    nodes:
+      - {id: check, template: "Linux - volume layout check", success: [approve]}
+      - id: approve
+        approval:
+          name: "Grow the selected Linux volume?"
+          timeout: 28800
+          description: "Review the check job's host, mount, shared space and commands before approving."
+        success: [grow]
+      - {id: grow, template: "Linux - grow volume", success: [recheck]}
+      - {id: recheck, template: "Linux - volume layout check"}
+    does: "Checks available room, waits up to eight hours for approval, grows the selected volume and checks again."
+    targets: "One Linux host (target and Limit) and one xfs or ext4 mount selected in the portal."
+    produces: "The plan, approval decision, df output and updated layout on the Jobs page."
+    supports: "Run constraint=Changes the host only after approval. Stops when the checked space changes."
   - name: "ServiceNow - clone PROD to DEV"
     source: "docs/SERVICENOW_CLONE.md"
     playbooks:

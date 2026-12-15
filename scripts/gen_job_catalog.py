@@ -84,6 +84,8 @@ OPTIONAL = re.compile(r"optional|\bwith\b|\bonly\b", re.I)
 # The launch prompts a template's own guide gives in its words, not in a SETUP_AAP.md table (Codex): Prompt on launch for
 # Variables (a schedule or a first try gives them), or none for Limit (it runs on the controller)
 LAUNCH_DOCS = {
+    "Linux - volume layout check": {"ask_variables": True},
+    "Linux - grow volume": {"ask_variables": True, "ask_job_type": True},
     "Linux - PCP enable": {"ask_variables": True, "ask_job_type": True},
     "Podman - container inventory": {"ask_variables": True, "allow_simultaneous": False},
     "Podman - container action": {"ask_variables": True, "ask_job_type": True},

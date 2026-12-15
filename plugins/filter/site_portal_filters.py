@@ -27,7 +27,7 @@ import unicodedata
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
-KINDS = ("inventory_host", "choice", "text")
+KINDS = ("inventory_host", "choice", "text", "from_check")
 TYPES = ("workflow", "job")
 TEXT_MAX = 4000                    # a text var's max when it names none
 TEXT_CEILING = 20000               # no text var may allow more (the request's size limit holds the rest)
@@ -137,7 +137,10 @@ def check_actions(actions):
                 if bad:
                     problems.append("%s: a choice %s" % (vwhere, templating(bad[0])))
                     continue
-            if v["kind"] == "text":
+            if v["kind"] == "from_check" and (name != "lvm_grow" or vn not in ("lvm_mount", "lvm_grow_gib")):
+                problems.append("%s: from_check needs the Linux volume layout check" % vwhere)
+                continue
+            if v["kind"] in ("text", "from_check"):
                 mx = v.get("max", TEXT_MAX)
                 if not isinstance(mx, int) or isinstance(mx, bool) or mx < 1 or mx > TEXT_CEILING:
                     problems.append("%s: max must be a number from 1 to %d" % (vwhere, TEXT_CEILING))
@@ -244,7 +247,7 @@ def value_problem(var, value):
     k = var["kind"]
     if k == "choice":
         return "" if value in var["values"] else "must be one of: %s" % ", ".join(var["values"])
-    if k == "text":
+    if k in ("text", "from_check"):
         if len(value) > var["max"]:
             return "is longer than %d characters" % var["max"]
         if len(value) < var.get("min", 0):

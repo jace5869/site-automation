@@ -16,6 +16,10 @@ The health check's `disk` check is the same check with its own limits (85% and 9
 for what it finds, so a workflow can open a ticket. This report never fails, and adds the old tmp
 files and the volume groups.
 
+On the web report, **Grow volume** beside a full Linux filesystem opens the
+[layout check and approved grow](LVM_GROW.md). The volume cards show the free space
+shared by each group and usable disk space added in vCenter.
+
 ## What the report shows
 
 | Table | What is in it |

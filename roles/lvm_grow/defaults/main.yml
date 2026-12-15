@@ -1,0 +1,7 @@
+---
+# Grow a Linux volume (workflow 54). The portal fills both values from a read-only layout check.
+
+# Exact mounted xfs or ext4 filesystem selected on the host. Empty for a layout check without a plan.
+lvm_mount: ""
+# Whole GiB to add. The explicit value 0 uses all available extents. Empty requests no growth.
+lvm_grow_gib: ""

@@ -710,6 +710,8 @@
     - {src: static/admin.js, dest: static/admin.js}
     - {src: site_portal.py, dest: site_portal.py}
     - {src: start.sh, dest: start.sh}
+    - {src: static/lvm-grow.js, dest: static/lvm-grow.js}
+    - {src: static/lvm-grow.css, dest: static/lvm-grow.css}
     - {src: static/portal.js, dest: static/portal.js}
     - {src: static/teams-share.css, dest: static/teams-share.css}
     - {src: static/portal.css, dest: static/portal.css}

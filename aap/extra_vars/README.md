@@ -72,9 +72,11 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | Horizon - user help | `playbooks/horizon_user_help.yml` | [horizon_user_help.yml](horizon_user_help.yml) |
 | Linux - auditd tuning | `playbooks/auditd_tuning.yml` | [auditd_tuning.yml](auditd_tuning.yml) |
 | Linux - disk space report | `playbooks/disk_report.yml` | [disk_report.yml](disk_report.yml) |
+| Linux - grow volume | `playbooks/lvm_grow.yml` | [lvm_grow.yml](lvm_grow.yml) |
 | Linux - PCP enable | `playbooks/linux_pcp_enable.yml` | [linux_pcp_enable.yml](linux_pcp_enable.yml) |
 | Linux - software inventory | `playbooks/linux_sw_inventory.yml` | [linux_sw_inventory.yml](linux_sw_inventory.yml) |
 | Linux - tmp cleanup | `playbooks/tmp_cleanup.yml` | [tmp_cleanup.yml](tmp_cleanup.yml) |
+| Linux - volume layout check | `playbooks/lvm_layout.yml` | [lvm_layout.yml](lvm_layout.yml) |
 | Log analysis | `playbooks/log_analysis.yml` | [log_analysis.yml](log_analysis.yml) |
 | Mail relay - apply the approved whitelist change | `playbooks/mail_relay_approved.yml` | [mail_relay_approved.yml](mail_relay_approved.yml) |
 | Mail relay - format the whitelist | `playbooks/mail_relay_format.yml` | [mail_relay_format.yml](mail_relay_format.yml) |

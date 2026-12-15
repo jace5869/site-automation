@@ -1032,6 +1032,11 @@ account **Execute**); the deploy then says *Off* with the reason until it is the
 The Actions page (`/portal/`) is the portal's front door. It shows every job from AAP that the account may run and that carries the
 label, and the portal's own actions.
 
+**Grow a Linux volume** under Linux checks one host and shows the volumes that can grow.
+**Grow volume** on a disk finding preselects its mount. Choose **Max available** or **Less**
+in whole GiB and review the commands. [Workflow 54](LVM_GROW.md) waits up to eight hours
+for approval and stops if the available room changes.
+
 1. **The strip** says *Connected - AAP: 25 jobs found* (or why AAP could not be asked) and when it was last read. **Refresh** reads AAP again now.
 2. **The four tiles** are filters: All, Job templates, Workflows, and *Last run failed*. They are links, so they work without scripts.
 3. **The search** looks in the name, the description and the labels. Press **/** to jump to it; *13 of 13* says how many cards show.
