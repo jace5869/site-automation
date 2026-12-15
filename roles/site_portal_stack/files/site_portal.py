@@ -4174,8 +4174,11 @@ class Portal(object):
         lv = hits[0] if len(hits) == 1 else {}
         groups = [g for g in layout["vgs"] if g.get("name") == lv.get("vg")]
         room = groups[0].get("can_grow_bytes") if len(groups) == 1 else None
+        extent = groups[0].get("extent") if len(groups) == 1 else None
+        requested = int(values["lvm_grow_gib"]) * 1024 ** 3
         if (lv.get("offered") is not True or not re.fullmatch("[0-9a-f]{64}", str(lv.get("room")))
-                or type(room) is not int or room <= 0 or int(values["lvm_grow_gib"]) * 1024 ** 3 > room):
+                or type(room) is not int or room <= 0 or requested > room
+                or type(extent) is not int or extent <= 0 or 0 < requested < extent):
             return 400, {"error": "The check did not offer this mount or size."}
         values["lvm_room"] = lv["room"]
         return self._launch(cn, ip, name, action, values, confirmation=confirmation)

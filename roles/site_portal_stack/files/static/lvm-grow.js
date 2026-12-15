@@ -4,6 +4,7 @@
   if (!root) return;
   const unit = 1024 ** 3, api = "api/actions/lvm_grow";
   const gib = bytes => Number((bytes / unit).toFixed(3)) + " GiB";
+  const quote = value => /^[a-zA-Z0-9_@%+=:,./-]+$/.test(value) ? value : "'" + value.replaceAll("'", `'"'"'`) + "'";
   const pct = (used, size) => Math.round(100 * used / size);
   const panel = title => {
     const box = el("div", "card panel");
@@ -122,7 +123,7 @@
       line.append(el("b", "", vg.name), el("span", "mono", "on " + vg.pvs.map(p => p.dev).join(", ")), gib(vg.free_bytes) + " free");
       for (const pv of vg.pvs.filter(p => p.disk_grown_bytes)) {
         const chip = el("span", "chip s-info lvg-chip", "+" + gib(pv.disk_grown_bytes) + " added in vCenter · " +
-          (pv.part_no ? "growpart + " : "") + "pvresize first");
+          (pv.growpart ? "growpart + " : "") + "pvresize first");
         chip.title = pv.dev + " · needed only when group free space is insufficient";
         line.append(chip);
       }
@@ -155,8 +156,12 @@
     pick(selected);
   }
   const group = () => layout.vgs.find(vg => vg.name === selected.vg);
+  function growth(vg) {
+    const bytes = amount === "0" ? vg.can_grow_bytes : Number(amount) * unit;
+    return bytes - bytes % vg.extent;
+  }
   function preview(box) {
-    const vg = group(), v = selected, gain = Number(amount) * unit || vg.can_grow_bytes;
+    const vg = group(), v = selected, gain = growth(vg);
     box.replaceChildren(el("h2", "", "Before and after"));
     for (const [word, size] of [["Now", v.size], ["After", v.size + gain]]) {
       const use = pct(v.used, size), row = el("div", "lvg-row");
@@ -173,17 +178,18 @@
     let available = vg.free_bytes;
     for (const p of vg.pvs) {
       const needed = p.disk_grown_bytes > 0 && gain > available;
-      if (p.part_no) command("growpart " + p.disk + " " + p.part_no, needed);
+      if (p.part_no) command("growpart " + p.disk + " " + p.part_no, needed && p.growpart);
       else if (p.disk) command("growpart · whole-disk PV", false);
       command("pvresize " + p.dev, needed);
       available += p.disk_grown_bytes;
     }
-    command("lvextend -r " + (amount === "0" ? "-l +100%FREE" : "-L +" + amount + "G") + " /dev/" + vg.name + "/" + v.lv);
-    command("df -h -- " + v.mount);
+    command("lvextend -r " + (amount === "0" ? "-l +100%FREE" : "-l +" + gain / vg.extent) + " /dev/" + vg.name + "/" + v.lv);
+    command("df -h -- " + quote(v.mount));
     box.append(plan, el("p", "muted-line", "-r grows " + v.mount + " with " + (v.fs === "xfs" ? "xfs_growfs" : "resize2fs") + "."));
   }
   function sizePanel(sizes, foot) {
     const vg = group(), max = Math.floor(vg.can_grow_bytes / unit);
+    const min = Math.ceil(vg.extent / unit);
     const opts = panel("How much for " + selected.mount + "?"), plan = panel("Before and after");
     const input = el("input"), warning = el("p", "lvg-error"), next = button("Next · Confirm →", confirmPlan, "btn pri");
     const summary = el("b");
@@ -197,9 +203,9 @@
       return radio;
     }
     option("Max available", "+" + gib(vg.can_grow_bytes) + " · all of " + vg.name + "’s room", amount === "0");
-    const less = option("Less", max ? "Whole GiB, 1 to " + max : "Less than one GiB available", amount !== "0");
+    const less = option("Less", max ? "Whole GiB, " + min + " to " + max : "Less than one GiB available", amount !== "0");
     less.disabled = !max;
-    Object.assign(input, {type: "number", min: 1, step: 1, max, value: amount === "0" ? Math.min(5, max) : amount, disabled: !max});
+    Object.assign(input, {type: "number", min, step: 1, max, value: amount === "0" ? Math.min(Math.max(5, min), max) : amount, disabled: !max});
     input.setAttribute("aria-label", "GiB to add");
     input.oninput = input.onfocus = () => { less.checked = true; update(); };
     opts.append(input, " GiB", warning, el("p", "help", "Room used here will no longer be available to other volumes in " + vg.name + "."));
@@ -207,11 +213,11 @@
     foot.append(summary, next);
     function update() {
       amount = less.checked ? input.value : "0";
-      const bad = less.checked && (!/^[1-9][0-9]*$/.test(amount) || Number(amount) > max);
-      warning.textContent = bad ? "Pick a whole number from 1 to " + max + " GiB." : "";
+      const bad = less.checked && (!/^[1-9][0-9]*$/.test(amount) || Number(amount) < min || Number(amount) > max);
+      warning.textContent = bad ? "Pick a whole number from " + min + " to " + max + " GiB." : "";
       input.setAttribute("aria-invalid", String(bad));
       next.disabled = bad;
-      summary.textContent = selected.mount + (bad ? "" : " +" + gib(Number(amount) * unit || vg.can_grow_bytes));
+      summary.textContent = selected.mount + (bad ? "" : " +" + gib(growth(vg)));
       plan.hidden = bad;
       if (!bad) preview(plan);
     }
@@ -223,7 +229,7 @@
     const cols = el("div", "two"), values = panel("Values"), plan = panel("What happens");
     const dl = el("dl", "facts");
     facts(dl, [["Host", layout.host], ["Mount", selected.mount], ["Volume", selected.vg + "/" + selected.lv],
-      ["Add", amount === "0" ? "Max available · " + gib(group().can_grow_bytes) : amount + " GiB"]]);
+      ["Add", amount === "0" ? "Max available · " + gib(group().can_grow_bytes) : gib(growth(group()))]]);
     const previewBox = el("div");
     preview(previewBox);
     values.append(dl);

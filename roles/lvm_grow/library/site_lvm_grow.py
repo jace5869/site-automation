@@ -1,5 +1,6 @@
 #!/usr/bin/python
 """Read the device tree on the host. Only execute a plan bound to this workflow."""
+from collections import Counter
 import fcntl
 import hashlib
 import json
@@ -23,7 +24,7 @@ def walk(rows):
         yield from walk(row.get("children", []))
 
 
-def layout(read):
+def layout(read, selected=""):
     def report(tool, columns):
         data = read(tool, "--reportformat", "json", "--units", "b", "--nosuffix", "-o", columns)
         return data["report"][0][tool[:-1]]
@@ -32,7 +33,14 @@ def layout(read):
     pvs = report("pvs", "pv_name,vg_name,pv_size,pe_start,pv_uuid")
     vgs = report("vgs", "vg_name,vg_free,vg_extent_size")
     lvs = report("lvs", "vg_name,lv_name,lv_path,lv_size,lv_uuid,lv_attr")
-    mounts = read("findmnt", "-J", "-b", "-o", "TARGET,SOURCE,FSTYPE,SIZE,USED")["filesystems"]
+    columns = "TARGET,SOURCE,FSTYPE,UUID,SIZE,USED"
+    mounts = read("findmnt", "-J", "-b", "-o", columns)["filesystems"]
+    targets = Counter(m["target"] for m in walk(mounts))
+    if selected:
+        # A mount over a parent directory can hide even a unique target.
+        visible = read("findmnt", "-J", "-b", "-o", columns, "--first-only", "--target", selected)["filesystems"]
+        if len(visible) != 1 or visible[0]["target"] != selected:
+            stop(2, "Mount missing or hidden - check the host again")
     groups = {}
     for row in vgs:
         name, free, extent = row["vg_name"], int(row["vg_free"]), int(row["vg_extent_size"])
@@ -40,6 +48,7 @@ def layout(read):
             stop(6, "Invalid or duplicate volume group - check vgs")
         groups[name] = dict(name=name, pvs=[], free_bytes=free, can_grow_bytes=free, extent=extent)
     devices = {}
+    growpart = set()
     for disk in disks:
         if disk["type"] != "disk":
             continue
@@ -59,9 +68,13 @@ def layout(read):
             if not number:
                 continue
             capacity = end - int(part["start"]) * 512
-            if part is not last or capacity - int(part["size"]) < 1024 ** 2:
-                capacity = 0
-            devices["/dev/" + part["name"]] = (path, int(number[1]), capacity)
+            dev = "/dev/" + part["name"]
+            if part is last and capacity - int(part["size"]) >= 1024 ** 2:
+                growpart.add(dev)
+            else:
+                # A previous growpart may have finished before pvresize ran.
+                capacity = int(part["size"])
+            devices[dev] = (path, int(number[1]), capacity)
     for pv in sorted(pvs, key=lambda p: p["pv_name"]):
         vg = groups.get(pv["vg_name"])
         if not vg:
@@ -70,7 +83,8 @@ def layout(read):
         disk, part, capacity = devices.get(dev, (None, None, 0))
         extent = vg["extent"]
         gain = max(0, (capacity - int(pv["pe_start"]) - int(pv["pv_size"])) // extent * extent)
-        vg["pvs"].append(dict(dev=dev, disk=disk, part_no=part, disk_grown_bytes=gain, uuid=pv["pv_uuid"]))
+        vg["pvs"].append(dict(dev=dev, disk=disk, part_no=part, growpart=dev in growpart,
+                              disk_grown_bytes=gain, uuid=pv["pv_uuid"]))
         vg["can_grow_bytes"] += gain
 
     by_device = {os.path.realpath(l["lv_path"]): l for l in lvs if l["lv_path"]}
@@ -84,6 +98,8 @@ def layout(read):
         mount, fs, source = m["target"], m["fstype"], m["source"]
         if not source.startswith("/dev/") and fs not in ("nfs", "nfs4", "cifs"):
             continue
+        if selected and mount == selected and any(m.get(k) != visible[0].get(k) for k in ("source", "fstype", "uuid", "size")):
+            stop(3, "Mounted filesystem changed - start a new check")
         lv = by_device.get(os.path.realpath(source), {})
         vg = groups.get(lv.get("vg_name"), {})
         size, used = int(m.get("size") or 0), int(m.get("used") or 0)
@@ -91,19 +107,23 @@ def layout(read):
             reason = "Boot filesystem"
         elif not lv:
             reason = "Not on LVM"
+        elif targets[mount] != 1:
+            reason = "Ambiguous mount"
         elif fs not in ("xfs", "ext4"):
             reason = "Only xfs and ext4 can grow here"
+        elif not lv.get("lv_uuid") or not m.get("uuid"):
+            reason = "Missing LV or filesystem UUID"
         elif not lv["lv_attr"].startswith("-w") or not size:
             reason = "Needs a writable standard LV with a known size"
         elif not vg.get("can_grow_bytes"):
             reason = "Nothing to gain"
         else:
             reason = ""
-        # Usage changes during approval. Bind the plan to device identity and capacity only.
-        identity = [vg, lv.get("lv_name"), lv.get("lv_uuid"), lv.get("lv_size"), mount, fs]
-        room = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-        volumes.append(dict(mount=mount, vg=vg.get("name", ""), lv=lv.get("lv_name", ""), fs=fs,
-                            size=size, used=used, offered=not reason, reason=reason, room=room))
+        # Only usage and VG capacity may change during the resize.
+        target = dict(mount=mount, vg=vg.get("name", ""), lv=lv.get("lv_name", ""), lv_uuid=lv.get("lv_uuid"),
+                      lv_size=lv.get("lv_size"), fs=fs, fs_uuid=m.get("uuid"), size=size)
+        room = hashlib.sha256(json.dumps([vg, target], sort_keys=True).encode()).hexdigest()
+        volumes.append(dict(target, used=used, offered=not reason, reason=reason, room=room))
     return dict(vgs=list(groups.values()), lvs=volumes)
 
 
@@ -120,18 +140,21 @@ def plan(data, mount, amount, room):
     if not re.fullmatch(r"0|[1-9][0-9]{0,9}", amount) or int(amount) * GIB > vg["can_grow_bytes"]:
         stop(4, "Size outside available space - choose Max or whole GiB in range")
     gain = int(amount) * GIB or vg["can_grow_bytes"]
+    gain -= gain % vg["extent"]
+    if not gain:
+        stop(4, "Size below one physical extent - choose a larger size")
     commands = []
     available = vg["free_bytes"]
     if gain > available:
         for pv in vg["pvs"]:
             if pv["disk_grown_bytes"]:
-                if pv["part_no"]:
+                if pv["growpart"]:
                     commands.append(["growpart", pv["disk"], str(pv["part_no"])])
                 commands.append(["pvresize", pv["dev"]])
                 available += pv["disk_grown_bytes"]
                 if available >= gain:
                     break
-    size = ["-l", "+100%FREE"] if amount == "0" else ["-L", "+" + amount + "G"]
+    size = ["-l", "+100%FREE"] if amount == "0" else ["-l", "+%d" % (gain // vg["extent"])]
     commands.append(["lvextend", "-r"] + size + ["/dev/%s/%s" % (lv["vg"], lv["lv"])])
     commands.append(["df", "-h", "--", mount])
     return lv, gain, commands
@@ -150,7 +173,7 @@ def run(module):
     def read(*args):
         return json.loads(execute(list(args)))
 
-    data = layout(read)
+    data = layout(read, p["mount"] if p["phase"] == "grow" else "")
     result = dict(changed=False, layout=data)
     if p["phase"] == "recheck" or (p["phase"] == "check" and not p["mount"] and not p["workflow"]):
         return result
@@ -173,13 +196,17 @@ def run(module):
                 if not module.get_bin_path(tool):
                     stop(5, "%s unavailable - install the growth tools" % tool)
             for cmd in commands:
-                if cmd[0] == "lvextend" and len(commands) > 2:
-                    current = layout(read)
+                if cmd[0] == "lvextend":
+                    current = layout(read, lv["mount"])
+                    matches = [v for v in current["lvs"] if v.get("lv_uuid") == lv["lv_uuid"] and v["mount"] == lv["mount"]]
+                    if len(matches) != 1 or not matches[0]["offered"] or any(
+                            matches[0][k] != lv[k] for k in ("vg", "lv", "lv_size", "fs", "fs_uuid", "size")):
+                        stop(3, "Mount or device changed - start a new check")
                     group = next(g for g in current["vgs"] if g["name"] == lv["vg"])
                     before = next(g for g in data["vgs"] if g["name"] == lv["vg"])
                     resized = {c[1] for c in commands if c[0] == "pvresize"}
                     expected = before["free_bytes"] + sum(pv["disk_grown_bytes"] for pv in before["pvs"] if pv["dev"] in resized)
-                    if group["free_bytes"] != expected:
+                    if group["free_bytes"] != expected or group["extent"] != before["extent"]:
                         stop(3, "Resized space differs from the plan - check again before extending")
                 result["output"] = execute(cmd)
     return result

@@ -1,6 +1,7 @@
 """The portal's check receipt, report reference and card flow, offline."""
 import json
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -8,6 +9,8 @@ import tempfile
 import unittest
 
 import yaml
+from jinja2.nativetypes import NativeEnvironment
+import test_findings_artifact as findings
 from test_lvm_grow import Fake, HOST, ROOT, lvm
 
 FILES = ROOT / "roles/site_portal_stack/files"
@@ -38,14 +41,34 @@ class Portal(unittest.TestCase):
         self.portal.aap.host_known = lambda host, inv: host == HOST
         self.portal.aap.inventory_items = lambda *a, **kw: {"items": [], "matches": 0}
         self.portal.aap.ids[ACTION] = (54, "")
-        self.layout = dict(lvm.run(Fake())["layout"], host=HOST, prefill="/var")
+        self.layout = self.check_layout(dict(report_job="907", finding_id=FID, target=HOST))
         self.sent = []
+
+    def check_layout(self, values):
+        tasks = yaml.safe_load((ROOT / "roles/lvm_grow/tasks/main.yml").read_text())
+        ref = next(t for t in tasks if t.get("ansible.builtin.include_role", {}).get("name") == "finding_ref")
+        module = findings._module()
+        job_id = int(values["report_job"])
+        api = findings.FakeApi({job_id: self.call("GET", "jobs/%d/" % job_id)[1]})
+        finding, _, why = module.find(api, job_id, values["finding_id"], values["target"],
+                                      ref["vars"]["finding_ref_kinds"], playbooks=["disk_report.yml"],
+                                      now=module._time("2026-12-15T12:00:00Z"))
+        self.assertEqual(why, "")
+        # Render the role's actual set_stats expression with the verified finding.
+        artifact = next(t["ansible.builtin.set_stats"]["data"]["lvm_layout"] for t in tasks
+                        if "lvm_layout" in t.get("ansible.builtin.set_stats", {}).get("data", {}))
+        env = NativeEnvironment()
+        env.filters["combine"] = lambda left, right: dict(left, **right)
+        return env.from_string(artifact).render(_lvm=lvm.run(Fake()), inventory_hostname=values["target"],
+                                                finding=finding, **values)
 
     def call(self, method, path, body=None):
         job = dict(id=10, name="Linux - volume layout check", inventory=3, ask_limit_on_launch=True,
                    ask_variables_on_launch=True, playbook="playbooks/lvm_layout.yml")
         if method == "POST":
             self.sent.append(body)
+            if "finding_id" in body["extra_vars"]:
+                self.layout = self.check_layout(body["extra_vars"])
             return 201, {"id": 908}
         if path.startswith("job_templates/?name="):
             return 200, {"results": [job]}
@@ -55,7 +78,8 @@ class Portal(unittest.TestCase):
             return 200, dict(job, name="Grow a Linux volume (approved)", id=54, results=[], count=0)
         if path == "jobs/907/":
             entry = dict(host=HOST, kind="disk_full", id=FID, data=dict(os="linux", mount="/var"))
-            return 200, dict(playbook="playbooks/disk_report.yml", artifacts={"site_findings": {HOST: [entry]}})
+            return 200, dict(playbook="playbooks/disk_report.yml", status="successful",
+                             finished="2026-12-15T11:00:00Z", artifacts={"site_findings": {HOST: [entry]}})
         if path == "jobs/908/":
             return 200, dict(status="successful", artifacts=dict(lvm_layout=self.layout))
         raise AssertionError(path)
@@ -79,6 +103,13 @@ class Portal(unittest.TestCase):
         code, result = self.launch(valid)
         self.assertEqual(code, 201, result)
         self.assertEqual(self.sent[-1]["extra_vars"]["lvm_room"], self.layout["lvs"][2]["room"])
+
+    def test_request_below_one_extent(self):
+        self.layout["vgs"][0]["extent"] = 2 * lvm.GIB
+        code, result = self.launch(dict(phase="check", target=HOST))
+        self.assertEqual(code, 201, result)
+        request = dict(target=HOST, check_job=908, receipt=result["receipt"], lvm_mount="/home", lvm_grow_gib="1")
+        self.assertEqual(self.launch(request)[0], 400)
 
     def test_disk_row(self):
         row = dict(mount="/var", pct=94)
@@ -109,8 +140,12 @@ class Portal(unittest.TestCase):
     @unittest.skipUnless(shutil.which("google-chrome") or shutil.which("chromium"), "Chrome not installed")
     def test_chrome(self):
         # Use the real rendered page and assets with a file-local fake transport.
+        mount = "/data; id 'quoted'"
+        next(v for v in self.layout["lvs"] if v["mount"] == "/data")["mount"] = mount
+        self.layout["vgs"][0].update(extent=2 * lvm.GIB, free_bytes=4 * lvm.GIB, can_grow_bytes=24 * lvm.GIB)
         page = self.page().replace("/portal/static/", (FILES / "static").as_uri() + "/")
-        (self.tmp / "fixture.js").write_text("const layout=" + json.dumps(self.layout) + ";\n" + """
+        (self.tmp / "fixture.js").write_text("const expectedDf=" + json.dumps("df -h -- " + shlex.quote(mount)) +
+                                             "; const layout=" + json.dumps(self.layout) + ";\n" + """
 window.fetch = async (url, opts) => {
   const values = JSON.parse(opts?.body || "{}").vars || {};
   const data = values.phase === "check" ? {target:layout.host, job_id:908, url:"jobs/908", receipt:"signed"} :
@@ -133,11 +168,16 @@ window.addEventListener("load", () => setTimeout(() => {
     const input = q("#lvg input[type=number]");
     input.value = 99; input.oninput();
     if (!q(".lvg-foot button").disabled || !q(".lvg-size .lvg-error").textContent) throw Error("range");
+    input.value = 1; input.oninput();
+    if (!q(".lvg-foot button").disabled) throw Error("extent");
     input.value = 3; input.oninput();
+    if (!q(".lvg-foot").textContent.includes("+2 GiB")) throw Error("rounded");
     q(".lvg-foot button").click();
-    if (!q(".lvg-plan").textContent.includes("+3G") || !q(".lvg-plan s")) throw Error("commands");
+    if (!q(".lvg-plan").textContent.includes("-l +1 ") || !q(".lvg-plan s")) throw Error("commands");
     fit();
     q(".lvg-foot button").click();
+    [...document.querySelectorAll(".lvg-card")].find(b => b.textContent.includes("/data;")).click();
+    if (q(".lvg-plan li:last-child code").textContent !== expectedDf) throw Error("quoting");
     [...document.querySelectorAll(".lvg-card")].find(b => b.textContent.includes("/var")).click();
   }
   document.body.dataset.checked = "passed";

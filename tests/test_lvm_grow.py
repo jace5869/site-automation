@@ -26,7 +26,7 @@ def outputs():
                          ("data", "datavg", "ext4"), ("legacy", "rootvg", "ext3")):
         path = "/dev/" + vg + "/" + name
         lvs.append(dict(lv_name=name, vg_name=vg, lv_path=path, lv_size=10 * G, lv_uuid=name, lv_attr="-wi-ao----"))
-        mounts.append(dict(target="/" + name, source=path, fstype=fs, size=10 * G, used=9 * G))
+        mounts.append(dict(target="/" + name, source=path, fstype=fs, uuid="fs-" + name, size=10 * G, used=9 * G))
     mounts.extend([dict(target="/boot", source="/dev/sda1", fstype="ext4"),
                    dict(target="/share", source="app01:/share", fstype="nfs")])
     return {"lsblk": dict(blockdevices=disks), "findmnt": dict(filesystems=mounts),
@@ -42,11 +42,27 @@ class Fake:
         return "/usr/bin/" + tool
 
     def run_command(self, cmd, **kw):
+        if cmd[0] == "findmnt" and "--target" in cmd:
+            rows = [m for m in self.data["findmnt"]["filesystems"] if m["target"] == cmd[-1]]
+            return 0, json.dumps(dict(filesystems=rows[-1:])), ""
         if cmd[0] in self.data:
             return 0, json.dumps(self.data[cmd[0]]), ""
         self.commands.append(cmd)
+        groups = {g["vg_name"]: g for g in self.data["vgs"]["report"][0]["vg"]}
+        if cmd[0] == "growpart":
+            self.data["lsblk"]["blockdevices"][0]["children"][1]["size"] = 63 * G
         if cmd[0] == "pvresize":
-            self.data["vgs"]["report"][0]["vg"][0]["vg_free"] = 23 * G
+            pv = next(row for row in self.data["pvs"]["report"][0]["pv"] if row["pv_name"] == cmd[1])
+            nodes = lvm.walk(self.data["lsblk"]["blockdevices"])
+            capacity = next(n["size"] for n in nodes if "/dev/" + n["name"] == cmd[1])
+            groups[pv["vg_name"]]["vg_free"] += capacity - pv["pv_size"]
+            pv["pv_size"] = capacity
+        if cmd[0] == "lvextend":
+            lv = next(row for row in self.data["lvs"]["report"][0]["lv"] if row["lv_path"] == cmd[-1])
+            vg = groups[lv["vg_name"]]
+            gain = vg["vg_free"] if cmd[3] == "+100%FREE" else int(cmd[3]) * vg["vg_extent_size"]
+            lv["lv_size"] += gain
+            vg["vg_free"] -= gain
         return 0, "ok", ""
 
 
@@ -92,7 +108,7 @@ class Layout(unittest.TestCase):
             commands = lvm.plan(self.layout, mount, amount, "")[2]
             self.assertEqual([cmd[0] for cmd in commands], expected)
             if amount != "0":
-                self.assertEqual(commands[-2][2:4], ["-L", "+" + amount + "G"])
+                self.assertEqual(commands[-2][2:4], ["-l", "+%d" % (int(amount) * 256)])
 
     def test_read_only_preview_apply_and_replay(self):
         self.fake.check_mode = True
@@ -105,6 +121,90 @@ class Layout(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SA-LVM-03"):
             lvm.run(self.fake)
         self.assertEqual(len(self.fake.commands), 4)
+
+    def approve(self, mount, amount):
+        self.fake.params.update(phase="check", mount=mount, amount=amount, room="")
+        result = lvm.run(self.fake)
+        self.fake.params.update(phase="grow", approved=result["binding"], room=result["binding"][-1])
+        return result
+
+    def test_free_space_replay(self):
+        self.approve("/home", "3")
+        lvm.run(self.fake)
+        self.assertEqual(self.fake.data["lvs"]["report"][0]["lv"][1]["lv_size"], 13 * G)
+        # Replenish the free space so only the LV size invalidates the plan.
+        self.fake.data["vgs"]["report"][0]["vg"][0]["vg_free"] = 3 * G
+        with self.assertRaisesRegex(ValueError, "SA-LVM-03"):
+            lvm.run(self.fake)
+        self.assertEqual([cmd[0] for cmd in self.fake.commands], ["lvextend", "df"])
+
+    def test_hidden_mount(self):
+        self.fake.data["findmnt"]["filesystems"].append(dict(target="/var", source="tmpfs", fstype="tmpfs"))
+        layout = lvm.layout(lambda tool, *args: self.fake.data[tool])
+        self.assertFalse(any(v["offered"] for v in layout["lvs"] if v["mount"] == "/var"))
+        with self.assertRaisesRegex(ValueError, "SA-LVM-0[23]"):
+            lvm.run(self.fake)
+        self.assertFalse(self.fake.commands)
+
+    def test_hidden_before_free_space_extend(self):
+        self.approve("/home", "3")
+        run = self.fake.run_command
+        reads = []
+
+        def hide(cmd, **kw):
+            if "--target" in cmd:
+                reads.append(cmd)
+                if len(reads) == 2:
+                    return 0, json.dumps(dict(filesystems=[dict(target="/", source="tmpfs", fstype="tmpfs")])), ""
+            return run(cmd, **kw)
+
+        self.fake.run_command = hide
+        with self.assertRaisesRegex(ValueError, "SA-LVM-02"):
+            lvm.run(self.fake)
+        self.assertFalse(self.fake.commands)
+
+    def test_replaced_lv_during_growpart(self):
+        run = self.fake.run_command
+
+        def rename(cmd, **kw):
+            if cmd[0] == "growpart":
+                var, home = self.fake.data["lvs"]["report"][0]["lv"][:2]
+                for key in ("lv_name", "lv_path"):
+                    var[key], home[key] = home[key], var[key]
+            return run(cmd, **kw)
+
+        self.fake.run_command = rename
+        with self.assertRaisesRegex(ValueError, "SA-LVM-03"):
+            lvm.run(self.fake)
+        self.assertEqual([cmd[0] for cmd in self.fake.commands], ["growpart", "pvresize"])
+
+    def test_filesystem_binding(self):
+        self.approve("/home", "3")
+        home = self.fake.data["findmnt"]["filesystems"][1]
+        for key, value in (("uuid", "new"), ("size", 8 * G)):
+            old = home[key]
+            home[key] = value
+            with self.assertRaisesRegex(ValueError, "SA-LVM-03"):
+                lvm.run(self.fake)
+            home[key] = old
+        self.assertFalse(self.fake.commands)
+
+    def test_resume_after_growpart(self):
+        self.fake.data["lsblk"]["blockdevices"][0]["children"][1]["size"] = 63 * G
+        self.fake.data["vgs"]["report"][0]["vg"][0]["vg_free"] = 0
+        result = self.approve("/var", "0")
+        self.assertIn("+20.000 GiB", result["summary"]["title"])
+        lvm.run(self.fake)
+        self.assertEqual([cmd[0] for cmd in self.fake.commands], ["pvresize", "lvextend", "df"])
+
+    def test_whole_extents(self):
+        self.fake.data["vgs"]["report"][0]["vg"][0].update(vg_free=4 * G, vg_extent_size=2 * G)
+        with self.assertRaisesRegex(ValueError, "SA-LVM-04"):
+            self.approve("/home", "1")
+        result = self.approve("/home", "3")
+        self.assertIn("+2.000 GiB", result["summary"]["title"])
+        lvm.run(self.fake)
+        self.assertEqual(self.fake.commands[0], ["lvextend", "-r", "-l", "+1", "/dev/rootvg/home"])
 
     def test_freshness_and_workflow(self):
         self.fake.data["lsblk"]["blockdevices"][0]["size"] += G
