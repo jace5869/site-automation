@@ -256,6 +256,46 @@ class Fit(unittest.TestCase):
                     self.assertEqual(result["page"], 0, (name, width, result))
                     self.assertTrue(result["stigFits"], (name, width, result))
 
+    def test_temperature_atlas_markup(self):
+        sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
+        import ontap_filters as of
+        probe = dict(value=56, units="C", name="CPU", state="ok", warn_high=50, crit_high=55, node="n1")
+        data = {"sensors": {"records": [probe, dict(probe, value=20, node="n2")]}}
+        doc = of.ontap_report({"clusters": [{"address": "cluster1", "reachable": True, "data": data}]})["report"]
+        html = render("atlas", doc).split("<table data-temperature", 1)[1].split("</details>", 1)[0]
+        self.assertIn('class="pt-fold tg-ok"', html)
+        self.assertIn('class="tg-bar"', html)
+        self.assertIn('class="lw" x=', html)
+        self.assertIn('class="lc" x=', html)
+        self.assertIn('102%', html)
+        self.assertIn('class="chip s-critical', html)
+
+    def test_temperature_and_hosts_fit(self):
+        browser = _browser()
+        if not browser:
+            self.skipTest("no headless browser here")
+        sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
+        import vmware_health_filters as hf
+        from test_report_web import rw
+        host = dict(name="esx01.corp.example.mil", cluster="cluster1", datacenter="SITEA", connection="connected",
+                    power="poweredOn", status="green", uptime_days=123, version="8.0.3", build="12345678",
+                    cpu_mhz=100, cpu_used_mhz=54, mem_mb=100, mem_used_mb=42,
+                    temp_sensors=[dict(name="CPU temperature", celsius=80, state="yellow")])
+        page = hf.vm_health_report({"hosts": [host, dict(host, name="esx02.corp.example.mil", connection="notResponding")]})
+        page["sections"] = [s for s in page["sections"] if s["title"] in ("Hosts", "Temperature")]
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copyfile(os.path.join(REPO, "roles", "site_email", "templates", "site_report.js"),
+                            os.path.join(folder, "site-report.js"))
+            html, css_name, css = rw.review_page_assets(render("atlas", page), "review.html")
+            self.assertIn('class="tg-gb"', html)
+            for name, content in ((css_name, css), ("review.html", html)):
+                with open(os.path.join(folder, name), "w") as output:
+                    output.write(content)
+            results = measure(browser, folder, ["review.html"], 800)
+            self.assertEqual(len(results), 2)
+            for result in results.values():
+                self.assertEqual(result, dict(page=0, inner=[], last=[], split=[], torn=[]))
+
     def test_outage_review_issue_rows_fit(self):
         browser = _browser()
         if not browser:

@@ -89,7 +89,7 @@
 {%- set xl = (t.links[loop.index0] if t.links is defined and t.links | length > loop.index0 else '') | default('', true) %}{#- 1.69.2: a second link column (links2, at link2_col: a host's Collection opens the collection) #}{%- set xl2 = (t.links2[loop.index0] if t.links2 is defined and t.links2 | length > loop.index0 else '') | default('', true) %}
 {%- set xt = (t.link_titles[loop.index0] if t.link_titles is defined and t.link_titles | length > loop.index0 else '') | default('', true) %}{%- set xt2 = (t.link2_titles[loop.index0] if t.link2_titles is defined and t.link2_titles | length > loop.index0 else '') | default('', true) %}
 {%- set gr = (t.row_status[loop.index0] if t.row_status is defined and t.row_status | length > loop.index0 else '') | default('', true) %}
-<tr{% if gr in words %} class="r-{{ gr }}"{% endif %}>{% for cell in row %}{% set kd = t.kinds[loop.index0] | default('') %}{% set cu = xl if loop.first else (xl2 if loop.index0 == t.link2_col | default(1) else '') %}{% set ct = xt if loop.first else xt2 %}{% set tx = ('' if cell is none else cell) | string %}<td class="{{ 'k-num' if kd in ['num', 'cat1', 'cat2', 'cat3'] else ('k-wrap' if kd == 'wrap' else 'nw') }}" data-l="{{ t.columns[loop.index0] | e }}">{% if cu %}<a class="hl" href="{{ cu | e }}" target="_blank" rel="noopener" title="{{ ct | e }}">{% endif %}{% if tx in {'CAT I': 1, 'CAT II': 2, 'CAT III': 3} %}<span class="catc k{{ {'CAT I': 1, 'CAT II': 2, 'CAT III': 3}[tx] }}"><i aria-hidden="true"></i>{{ tx }}</span>{% elif kd in ['cat1', 'cat2', 'cat3'] and tx not in ['0', '', '-'] %}<span class="cn"><i class="cq k{{ kd[3] }}" aria-hidden="true"></i>{{ tx | e }}</span>{% elif kd == 'wrap' %}<span class="cv">{% for w in tx.split(' ') %}{{ ' ' if not loop.first else '' }}{% if w.isascii() and w.isalpha() and w | length <= 12 %}{{ w | e }}{% elif w | length <= 16 %}<span class="w">{{ nbw(w) }}</span>{% else %}{{ w | e }}{% endif %}{% endfor %}</span>{% else %}{{ tx | e }}{% endif %}{% if cu %}<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.2 2.8 7.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{% endif %}</td>{% endfor %}</tr>
+<tr{% if gr in words %} class="r-{{ gr }}"{% endif %}>{% for cell in row %}{% set kd = t.kinds[loop.index0] | default('') %}{% set cu = xl if loop.first else (xl2 if loop.index0 == t.link2_col | default(1) else '') %}{% set ct = xt if loop.first else xt2 %}{% set tx = ('' if cell is none else cell) | string %}<td class="{{ 'k-num' if kd in ['num', 'cat1', 'cat2', 'cat3'] else ('k-wrap' if kd == 'wrap' else 'nw') }}" data-l="{{ t.columns[loop.index0] | e }}">{% if cu %}<a class="hl" href="{{ cu | e }}" target="_blank" rel="noopener" title="{{ ct | e }}">{% endif %}{% if kd == 'state' %}{{ chip(gr, 'OK' if gr == 'ok' else gr | capitalize) }}{% elif tx in {'CAT I': 1, 'CAT II': 2, 'CAT III': 3} %}<span class="catc k{{ {'CAT I': 1, 'CAT II': 2, 'CAT III': 3}[tx] }}"><i aria-hidden="true"></i>{{ tx }}</span>{% elif kd in ['cat1', 'cat2', 'cat3'] and tx not in ['0', '', '-'] %}<span class="cn"><i class="cq k{{ kd[3] }}" aria-hidden="true"></i>{{ tx | e }}</span>{% elif kd == 'wrap' %}<span class="cv">{% for w in tx.split(' ') %}{{ ' ' if not loop.first else '' }}{% if w.isascii() and w.isalpha() and w | length <= 12 %}{{ w | e }}{% elif w | length <= 16 %}<span class="w">{{ nbw(w) }}</span>{% else %}{{ w | e }}{% endif %}{% endfor %}</span>{% else %}{{ tx | e }}{% endif %}{% if cu %}<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3M9.5 2.5h4v4M13.2 2.8 7.5 8.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>{% endif %}</td>{% endfor %}</tr>
 {%- endfor %}
 {%- if t.rows | length > 100 %}<!--/defer-mini-->{% endif %}
 </tbody>
@@ -183,3 +183,38 @@
 </table>
 {%- endif %}
 {%- endmacro -%}
+
+{% macro temp_fold(tag, cols, limits) -%}
+{% set h = tag.head | default(none) %}
+{% set opened = h and h.open %}
+<tr class="pt-fold {{ 'tg-grp' if h else 'tg-ok' }}"><td colspan="{{ cols }}">
+<button type="button" class="{{ 'tg-gb' if h else 'tg-okb' }}" aria-expanded="{{ 'true' if opened else 'false' }}">
+<svg class="tg-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+{% if h %}
+<strong class="tg-gn">{{ h.name | e }}</strong><span class="tg-gw">{{ h.label | e }}</span>
+<span class="tg-chips">{% for state in ['critical', 'warning', 'unknown', 'ok'] if h.counts.get(state) %}{{ chip(state, h.counts[state] ~ ' ' ~ ('OK' if state == 'ok' else state)) }}{% endfor %}</span>
+<svg class="tg-strip" viewBox="0 0 150 16" width="150" height="16" role="img" aria-label="{{ 'Percentage of critical limit' if limits else 'Worst state per host' }}">
+{% if limits and h.dots | selectattr('pct', 'ne', none) | list %}
+<rect class="tk" x="3" y="7" width="144" height="2"/><rect class="lc" x="{{ 2 + 14400 / h.scale }}" y="1" width="2" height="14"/>
+{% for d in h.dots if d.warning is not none %}<rect class="lw" x="{{ 2 + [0, d.warning] | max * 144 / h.scale }}" y="1" width="2" height="14"/>{% endfor %}
+{% endif %}
+{% for d in h.dots if not limits or d.pct is not none %}
+{% set x = 3 + [h.scale, [0, d.pct] | max] | min * 144 / h.scale if limits else 150 * (loop.index0 + 0.5) / loop.length %}
+<circle class="d {{ d.state | e }}" cx="{{ x }}" cy="8" r="4"><title>{{ d.title | e }} ({{ d.state | e }}){% if limits %} · {{ d.title_limit | e }}{% endif %}</title></circle>
+{% endfor %}
+</svg>
+<span class="tg-gh">{{ 'Closest' if limits else 'Worst' }} · {{ h.dots[0].title | e }}</span>
+{% else %}{{ tag.fold | e }}{% endif %}
+<span class="tg-gs">{{ 'Hide' if opened else 'Show' }}</span></button></td></tr>
+{%- endmacro %}
+
+{% macro temp_gauge(bar, state, text) -%}
+<span class="tg-g st-{{ state | e }}" title="{{ bar.title_limit | e }}">
+{% if bar.pct is not none %}
+<svg class="tg-bar" width="112" height="16" viewBox="0 0 112 16" aria-hidden="true">
+<rect class="tk" y="4" width="112" height="8" rx="4"/>
+<rect class="fl" y="4" width="{{ [bar.scale, [0, bar.pct] | max] | min * 112 / bar.scale }}" height="8" rx="4"/>
+{% if bar.warning is not none %}<rect class="lw" x="{{ [0, bar.warning] | max * 112 / bar.scale - 1 }}" width="2" height="16"/>{% endif %}
+<rect class="lc" x="{{ 11200 / bar.scale - 1 }}" width="2" height="16"/></svg>
+{% endif %}<span class="tg-v">{{ text | e }}</span></span>
+{%- endmacro %}

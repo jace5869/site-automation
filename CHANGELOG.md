@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.178.0 — unreleased
+
+- VMware health groups Temperature by cluster. Open a host to see every sensor and its ESXi state.
+- NetApp ONTAP health groups Temperature by shelves and controllers. Gauges show each sensor’s warning and critical limits.
+- VMware health hides less-used Hosts columns at 800 px to avoid sideways scrolling.
+- NetApp’s Hottest sensor tile now shows the worst reading and its state, so a critical shelf takes priority over a warmer, healthy controller.
+- To set up: nothing (next report run shows it).
+
 ## 1.177.0 — 2026-12-15
 
 - VI & NetApp shows each ESXi host's certificate days left (read live); expiring host certificates raise P3 / P2 alerts.

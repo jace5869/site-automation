@@ -899,7 +899,12 @@ class HealthFacts(unittest.TestCase):
                        currentReading=value, unitModifier=modifier, baseUnits=units)
         sensors = [probe("CPU1 Temp", "red", 9200, -2, "degrees C"),
                    probe("inlet", "yellow", 140, 0, "Fahrenheit"), probe("CPU2 Temp", "green", 935, -1, "Celsius")]
-        faults, hottest = hl.sensor_facts(_NS(systemHealthInfo=_NS(numericSensorInfo=sensors)))
+        sensors.append(probe("Unknown", "gray", None, 0, "C"))
+        temperatures = []
+        faults, hottest = hl.sensor_facts(_NS(systemHealthInfo=_NS(numericSensorInfo=sensors)), temperatures)
+        self.assertEqual(len(temperatures), 4)
+        self.assertEqual(temperatures[1], dict(name="inlet", state="yellow", celsius=60.0, reading="140 F"))
+        self.assertEqual(temperatures[-1], dict(name="Unknown", state="unknown", celsius=None, reading=""))
         self.assertEqual([s["reading"] for s in faults], ["92 C", "140 F"])
         self.assertEqual((hottest["name"], hottest["reading"]), ("CPU2 Temp", "93.5 C"))
 
@@ -1000,6 +1005,26 @@ class HealthReadSpeed(unittest.TestCase):
         t = {"vcenter": "vc01", "total_s": 41.0, "hosts_s": 3.2, "clocks_s": 22.0, "events_s": 15.0, "alarms_s": 0.8}
         self.assertEqual(hl.timing_line([t]), "read in 41 s: hosts 3.2 s, clocks 22 s, events 15 s, alarms 0.8 s")
         self.assertEqual(hl.timing_line([t, dict(t, vcenter="vc02")]).count("read in 41 s"), 2)
+
+    def test_temperature_groups(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugins", "filter"))
+        import vmware_health_filters as hf
+        def section(hosts):
+            report = hf.vm_health_report({"hosts": hosts})
+            return next(s for s in report["sections"] if s["title"] == "Temperature")
+        self.assertEqual(section([])["text"], "No temperature sensors read")
+        host = dict(name="esx01.corp.example.mil", cluster="cluster1", connection="connected",
+                    temp_sensors=[dict(name="CPU", celsius=88, state="green")])
+        bad = dict(host, name="esx02.corp.example.mil", temp_sensors=host["temp_sensors"] + [
+            dict(name="Air", celsius=33, state="yellow")])
+        table = section([host, bad, dict(host, name="esx03.corp.example.mil", cluster="")])
+        self.assertEqual(table["rows"][0][3:], ["Air", "33"])
+        self.assertEqual(len(table["details"][0]["rows"]), 2)
+        first, second, last = table["row_tags"]
+        self.assertEqual(first["head"]["counts"], {"warning": 1, "ok": 1})
+        self.assertEqual(second["fold"], "1 more host all OK, hottest 88 C")
+        self.assertEqual(last["head"]["name"], "No cluster")
+        self.assertFalse(last["head"]["open"])
 
     def test_the_report_says_what_was_not_read(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugins", "filter"))

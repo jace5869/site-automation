@@ -17,6 +17,11 @@ _spec = importlib.util.spec_from_file_location(
 _tm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_tm)
 
+_spec = importlib.util.spec_from_file_location(
+    "report_temperature", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils", "report_temperature.py"))
+_temp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_temp)
+
 RANK = {"critical": 0, "warning": 1, "unknown": 2, "low": 3, "info": 4, "ok": 5, "": 6}     # low: 1.56.0
 
 
@@ -256,6 +261,8 @@ def _sensor(record, margin, shelf=False):
     """Normalize native, CLI (hyphen or underscore keys), and shelf sensor readings."""
     r = {k.replace("-", "_"): v for k, v in record.items()}
     name = str(r.get("name") or r.get("id", "unnamed"))
+    if shelf:
+        name = "Sensor %s" % r.get("id", name)
     statuses = {}
     for key in ("threshold_state", "state", "discrete_state"):
         if r.get(key):
@@ -292,15 +299,17 @@ def _sensor(record, margin, shelf=False):
             reading = original
     cell = reading + (" max" if shelf and value is not None else "")
     limits = []
+    thresholds = {}
     for side, direction in (("high", "above"), ("low", "below")):
         for severity, short in (("warning", "warn"), ("critical", "crit")):
             limit = _number(g(r, "threshold.%s.%s" % (side, severity)) if shelf else
                             r.get("%s_%s_threshold" % (severity, side), r.get(short + "_" + side)))
             if limit is None and side == "high" and not shelf:
                 limit = _number(r.get(short + "_hi"))
+            limit = celsius(limit) if limit is not None else None
+            thresholds[short + "_" + side] = limit
             if limit is None:
                 continue
-            limit = celsius(limit)
             limits.append("%s %s %g" % (severity, direction, limit))
             cell += ", %s%s %g" % (short, " low" if side == "low" else "", limit)
             if thermal and value is not None:
@@ -313,7 +322,8 @@ def _sensor(record, margin, shelf=False):
     elif sev in ("critical", "warning"):
         text += " (" + state + ")"
     unknown = [key for key, status in statuses.items() if status == "unknown"]
-    return {"unknown_states": unknown, "name": name, "value": value if thermal else None, "status": sev, "cell": cell, "text": text}
+    return {"unknown_states": unknown, "name": name,
+            "value": value if thermal else None, "status": sev, "cell": cell, "text": text, **thresholds}
 
 
 def _hottest(sensors):
@@ -569,7 +579,8 @@ def ontap_report(collected, opts=None):
             "No such event.", left_out + _notes(cs, SECTION_KEYS["ems"]))
 
     # ---- 6. controllers and shelves --------------------------------------------------------------------
-    rows, thermal_readings = [], []
+    rows = []
+    temperature_groups = {"Shelves": [], "Controllers": []}
     sensor_notes = []
     margin = max(0, float(o.get("temp_margin_c", 5)))
     for c in up:
@@ -586,9 +597,11 @@ def ontap_report(collected, opts=None):
                 sensor_notes.append("%s: node %s sensor %s reported unknown state (%s)" % (
                     c["_name"], node, sensor["name"], ", ".join(sensor["unknown_states"])))
             by_node.setdefault(node, []).append(sensor)
-            thermal_readings.append(sensor)
             R.problem(c["_name"], "hardware", "node %s sensor %s" % (node, sensor["name"]),
                       sensor["status"], sensor["text"])
+        prefix = c["_name"] + " / " if len(cs) > 1 else ""
+        for node, probes in by_node.items():
+            temperature_groups["Controllers"].append((prefix + node, [t for t in probes if t["value"] is not None]))
         for n in _recs(c, "nodes"):
             frus = g(n, "controller.frus") or []
             bad = ["%s %s" % (f.get("type", ""), f.get("id", "")) for f in frus if str(f.get("state", "ok")) != "ok"]
@@ -626,13 +639,14 @@ def ontap_report(collected, opts=None):
             bp, tp = okn(psus)
             bm, tm = okn(mods)
             bf, tf = okn(fans)
-            shelf_sensors = [_sensor(t, margin, shelf=True) for t in temps]
-            thermal_readings.extend(shelf_sensors)
+            shelf_sensors = [_sensor(t if "id" in t else dict(t, id=i), margin, shelf=True)
+                             for i, t in enumerate(temps, 1)]
             hot = _hottest(shelf_sensors)
             temp_status = worst([t["status"] for t in shelf_sensors])
             shelf_name = "shelf " + str(s.get("name") or s.get("id"))
+            temperature_groups["Shelves"].append((prefix + shelf_name, [t for t in shelf_sensors if t["value"] is not None]))
             for sensor in shelf_sensors:
-                R.problem(c["_name"], "hardware", shelf_name + " sensor " + sensor["name"], sensor["status"], sensor["text"])
+                R.problem(c["_name"], "hardware", shelf_name + " " + sensor["name"].lower(), sensor["status"], sensor["text"])
             errs = [g(e, "reason.message") or str(e) for e in (s.get("errors") or [])]
             probs = (["PSU %s" % f.get("id") for f in bp] + ["module %s" % f.get("id") for f in bm] +
                      ["fan %s" % f.get("id") for f in bf] + errs)
@@ -648,6 +662,8 @@ def ontap_report(collected, opts=None):
             "part (FRU). Problems first.", ["Cluster", "Component", "Model", "State", "Power supplies", "Fans", "Temperature", "Details"],
             rows, "No controller or shelf was read.", _notes(cs, SECTION_KEYS["hardware"]) + sensor_notes,
             wrap=("Component", "Model", "Power supplies", "Fans", "Temperature", "Details"))
+
+    R.sections.append(_temp.section(temperature_groups, ontap=True))
 
     # ---- 7. disks + 8. spares --------------------------------------------------------------------------
     rows, spares = [], []
@@ -1102,7 +1118,8 @@ def ontap_report(collected, opts=None):
     rest = [s for s in R.sections if s not in vols]
     at = next((i + 1 for i, s in enumerate(rest) if s["title"] == "Nodes"), 0)
     R.sections = rest[:at] + vols + rest[at:]
-    hot = _hottest(thermal_readings)
+    thermal_readings = (s for members in temperature_groups.values() for _, probes in members for s in probes)
+    hot = min(thermal_readings, key=_temp.priority, default=None)
     summary.insert(1, {"label": "Hottest sensor", "value": hot["cell"] if hot else "No reading",
                        "status": hot["status"] if hot else "unknown"})
     actions = {"hardware": "Check the sensor and component in System Manager.",

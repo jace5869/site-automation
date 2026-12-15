@@ -1560,7 +1560,39 @@
     }
     register(0);
     var modern=document.documentElement.hasAttribute('data-row-window'),limit=modern?100:CAP;
-    var capOn=!!pending||(!modern&&rows.length>CAP+5);
+    // A grouped table folds at its own boundaries. Keep the detail rows lazy.
+    var groups=[],grouped=tb.hasAttribute('data-temperature');
+    if(grouped){
+      var group;
+      [].forEach.call(body.rows,function(r){
+        if(r.classList.contains('tg-grp')){group={head:r,rows:[]};groups.push(group)}
+        else if(r.classList.contains('tg-ok'))group.fold=r;
+        else if(!r.classList.contains('xr')){group.rows.push(r);r._group=group}
+      });
+      groups.forEach(function(g){
+        function expanded(row){return row.querySelector('button').getAttribute('aria-expanded')==='true'}
+        function show(row,open){
+          var b=row.querySelector('button');b.setAttribute('aria-expanded',String(open));
+          b.querySelector('.tg-gs').textContent=open?'Hide':'Show'
+        }
+        g.apply=function(){
+          var searching=capFree(tb);
+          if(searching&&!g.searching){g.wasOpen=expanded(g.head);show(g.head,true)}
+          if(!searching&&g.searching)show(g.head,g.wasOpen);
+          g.searching=searching;
+          var open=expanded(g.head),ok=searching||!g.fold||expanded(g.fold);
+          if(g.fold)g.fold.classList.toggle('tg-hide',searching||!open);
+          g.rows.forEach(function(r){r.classList.toggle('tg-hide',!open||(!ok&&r.hasAttribute('data-temp-ok')))})
+        };
+        [g.head,g.fold].forEach(function(row){if(!row)return;
+          row.querySelector('button').addEventListener('click',function(){
+            show(row,!expanded(row));g.apply();fitRows(tb)
+          })
+        });
+        g.apply()
+      })
+    }
+    var capOn=!grouped&&(!!pending||(!modern&&rows.length>CAP+5));
     var capBtn=null,capTxt=null,capAll_=null;tb._capApply=capApply;
     if(pending){
       var countAll=pending.getAttribute('data-count'),ids=JSON.parse(pending.getAttribute('data-ids'));
@@ -1573,7 +1605,9 @@
       };
     }
     /* The older fold always includes severe rows. Both limits count only rows that pass the active filters. */
-    function capApply(){if(!capOn)return;
+    function capApply(){
+      if(grouped)groups.forEach(function(g){g.apply()});
+      if(!capOn)return;
       if(pending){if(!(tb._open||capFree(tb)))return;tb._expand()}
       var k=0,fr=capFree(tb),open=!!tb._open||fr,folded=0,left=0;
       [].forEach.call(body.rows,function(r){if(r.classList.contains('xr')||r.classList.contains('pt-fold'))return;var off=!!(r._f||r._s||r._p||r._d||r._ot||r._tm||r._sv),
@@ -1601,12 +1635,21 @@
       var by=rows.map(function(r){return [r,skey(cval(r.cells[i]))]}),
           order=function(asc){return by.slice().sort(function(a,b){return scmp(a[1],b[1],asc)}).map(function(x){return x[0]})},
           s=th.getAttribute('aria-sort'),asc=s!=='ascending',
-          now=[].filter.call(body.rows,function(r){return !r.classList.contains('pt-fold')}).map(function(r){return skey(cval(r.cells[i]))}),inc=true,diff=false;
+          now=[].filter.call(body.rows,function(r){return !r.classList.contains('pt-fold')&&!r.classList.contains('xr')}).map(function(r){return skey(cval(r.cells[i]))}),inc=true,diff=false;
       for(var j=1;j<now.length;j++){var c=scmp(now[j-1],now[j],true);if(c>0)inc=false;if(c<0&&now[j]!==null)diff=true}
       if(!s&&inc&&diff)asc=false;
       theadCells.forEach(function(h){var a=h.querySelector('.sort');h.removeAttribute('aria-sort');if(a)a.textContent='\u2195'});
       th.setAttribute('aria-sort',asc?'ascending':'descending');btn.querySelector('.sort').textContent=asc?'\u25b2':'\u25bc';
-      order(asc).forEach(function(r){body.appendChild(r);if(r._x||r._detail)body.appendChild(r._x||r._detail)});capApply();if(tb._expand)fitRows(tb)})});
+      function append(r){body.appendChild(r);if(r._x||r._detail)body.appendChild(r._x||r._detail)}
+      var sorted=order(asc);
+      if(grouped){
+        groups.forEach(function(g){g.rows=[]});
+        sorted.forEach(function(r){r._group.rows.push(r)});
+        groups.forEach(function(g){
+          body.appendChild(g.head);g.rows.forEach(append);if(g.fold)body.appendChild(g.fold)
+        })
+      }else sorted.forEach(append);
+      capApply();if(tb._expand)fitRows(tb)})});
     var tools=tb.parentNode.previousElementSibling;
     if(tools&&tools.classList.contains('tools2')){var f=tools.querySelector('.filter'),n=tools.querySelector('.shown'),
         dd=[].slice.call(tools.querySelectorAll('select[data-f]'));

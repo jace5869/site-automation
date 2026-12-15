@@ -23,11 +23,18 @@ __metaclass__ = type
 
 import datetime
 import fnmatch
+import importlib.util
+import os
 
 try:
     import zoneinfo
 except ImportError:                             # Python before 3.9: UTC only
     zoneinfo = None
+
+_spec = importlib.util.spec_from_file_location(
+    "report_temperature", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils", "report_temperature.py"))
+_temp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_temp)
 
 # 1.56.0 low: worth knowing, nothing to do now - listed (with the word), never a cluster's, host's or the report's status by itself
 RANK = {"critical": 0, "warning": 1, "unknown": 2, "low": 3, "info": 4, "ok": 5, "": 6}
@@ -611,6 +618,22 @@ def vm_health_report(data, opts=None):
                              "Every host, by datacenter and cluster. Hardware: the sensors and hardware status that are not green. "
                              "Clock: the host's clock against vCenter's (+ ahead, - behind; ? = vCenter would not say; not read = "
                              "no answer in time) - the host writes its own logs by it." if rows else "No host.", o["max_rows"]))
+
+    groups = {}
+    locations = {}
+    for host in hosts:
+        cluster = "No cluster" if host.get("standalone") else host.get("cluster") or "No cluster"
+        sensors = [{"name": t["name"], "value": t.get("celsius"),
+                    "status": {"green": "ok", "yellow": "warning", "red": "critical"}.get(t.get("state"), "unknown")}
+                   for t in host.get("temp_sensors") or []]
+        if sensors:
+            location = _where(host, multi, host.get("datacenter")) if cluster != "No cluster" else ""
+            locations.setdefault(cluster, set()).add(location)
+            groups.setdefault((cluster, location), []).append((host["name"], sensors))
+    # Qualify only names that occur in more than one datacenter or vCenter.
+    sections.append(_temp.section({
+        ("%s / %s" % (location, cluster) if location and len(locations[cluster]) > 1 else cluster): members
+        for (cluster, location), members in groups.items()}))
 
     rows = []
     for v, ps in vres:

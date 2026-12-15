@@ -16,7 +16,7 @@ the VMware jobs: no inventory of the clusters is needed, no SSH, no Limit.
 
 At the top: the title with the number of critical and warning findings, then boxes with the main
 counts (nodes down, health alerts, hardware, full volumes and aggregates, SnapMirror, network,
-certificates) and the hottest sensor reading. The sections follow in this order:
+certificates) and the worst temperature reading. The sections follow in this order:
 
 | Section | What it shows | Colours |
 |---|---|---|
@@ -26,6 +26,7 @@ certificates) and the hottest sensor reading. The sections follow in this order:
 | **Volumes** | volumes 85 % full or more, and volumes offline or restricted, with their aggregate, state, type, size, available, used %. Volumes under 50 GB (`ontap_volume_min_gb`) are left out, full or not online - root volumes and other small ones run full by design; the table says how many | amber 85 %, red 90 %, red offline |
 | **System health** | ONTAP's health monitors (`system health subsystem show`) that are not OK | amber degraded |
 | **Hardware: controllers and shelves** | power supplies, fans, failed parts and the hottest sensor on each controller or shelf, with its available limits | red critical, amber warning |
+| **Temperature** | shelves and controllers grouped separately, with the sensor closest to its limit on each | red critical, amber warning, green OK |
 | **Disks** | broken disks; disks rebuilding, copying or in maintenance; unassigned disks | red / amber / Low |
 | **Spare disks** | spare disks per node (a failed disk is rebuilt onto a spare) | red none, amber few |
 | **Network interfaces (LIFs)** | LIFs down, not on their home port (the home port under the one it is on), or disabled | red / amber / blue |
@@ -50,6 +51,11 @@ certificates) and the hottest sensor reading. The sections follow in this order:
 The health alerts and the error events come last (since 0.31.1): the tables above them say what is
 wrong, these say what ONTAP raised about it - often the same thing again, and many lines.
 The volumes come third, after the nodes (since 0.34.0): the table most often acted on.
+
+On the website, **Temperature** shows each reading as a percentage of its critical limit.
+Amber marks the warning limit and red marks the critical limit. Select **Show** for healthy
+items or open a row for all sensors and their limits. **Hottest sensor** shows the worst state
+first, then the smallest margin to warning, then the highest temperature.
 
 A thermal reading within `ontap_temp_margin_c` (default 5 C) of a reported limit raises a warning
 even if ONTAP reports normal. The hardware table shows each component's hottest reading.

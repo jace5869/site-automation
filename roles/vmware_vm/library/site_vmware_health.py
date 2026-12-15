@@ -188,7 +188,7 @@ def _temperature(s):
     return {"reading": "%g %s" % (value, unit), "celsius": celsius}
 
 
-def sensor_facts(health_runtime):
+def sensor_facts(health_runtime, temperatures=None):
     """Return red/yellow faults and the hottest measured temperature, including healthy sensors."""
     out, hottest = [], None
     shi = getattr(health_runtime, "systemHealthInfo", None)
@@ -197,6 +197,9 @@ def sensor_facts(health_runtime):
         item = {"name": " ".join(str(s.name or "").split()), "state": st, "type": _s(getattr(s, "sensorType", ""))}
         if item["type"].lower() == "temperature":
             item.update(_temperature(s))
+            if temperatures is not None:
+                temperatures.append({"name": item["name"], "state": st if st in ("green", "yellow", "red") else "unknown",
+                                     "celsius": item.get("celsius"), "reading": item.get("reading", "")})
             if "celsius" in item and (hottest is None or item["celsius"] > hottest["celsius"]):
                 hottest = item
         if st in ("red", "yellow"):
@@ -564,7 +567,8 @@ def _read(si, content, p, now, host):
         since, why = got[1] if got[0] == "ok" else ("", "")
         if p["sensors"] and pr.get("sensor_error"):
             res["notes"].append("hardware sensors not read on %s: %s" % (pr.get("name") or m, pr["sensor_error"]))
-        faults, hottest = sensor_facts(pr.get(SENSOR_PATH) if p["sensors"] and live else None)
+        temperatures = []
+        faults, hottest = sensor_facts(pr.get(SENSOR_PATH) if p["sensors"] and live else None, temperatures)
         res["hosts"].append({
             "name": pr.get("name", ""), "moid": m, "cluster": cl, "standalone": not isinstance(parent, vim.ClusterComputeResource),
             "datacenter": dc, "connection": conn, "power": _s(pr.get("runtime.powerState")),
@@ -576,7 +580,7 @@ def _read(si, content, p, now, host):
             "reboot_required": bool(pr.get("summary.rebootRequired")),
             "version": _s(getattr(prod, "version", "")) if prod is not None else "", "build": _s(getattr(prod, "build", "")) if prod is not None else "",
             "vendor": _s(getattr(hw, "vendor", "")) if hw is not None else "", "model": _s(getattr(hw, "model", "")) if hw is not None else "",
-            "sensors_bad": faults, "hottest_sensor": hottest,
+            "sensors_bad": faults, "hottest_sensor": hottest, "temp_sensors": temperatures,
             "down_since": since, "down_event": why,
             "down_note": "down time not read (no answer in %s s)" % _g(limit) if got[0] == "late" else "",
             "config_issues": _issues(pr.get("configIssue")), "alarms": own_alarms})

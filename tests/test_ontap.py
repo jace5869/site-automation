@@ -256,6 +256,28 @@ class Report(unittest.TestCase):
         self.assertEqual((tile["value"], tile["status"]), ("71 C, warn 65, crit 75", "warning"))
         self.assertFalse(any(p["object"] == "node n1 sensor CPU" for p in of.ontap_report(col, {"temp_margin_c": 1})["problems"]))
 
+    def test_temperature_groups_and_worst_tile(self):
+        col = self.one([])
+        data = col["clusters"][0]["data"]
+        probe = dict(value=83, units="C", state="normal", name="CPU", node="n1",
+                     warn_high="90", crit_high="100", warn_low="5", crit_low="1")
+        sensor = of._sensor(probe, 5)
+        self.assertEqual([sensor[k] for k in ("warn_high", "crit_high", "warn_low", "crit_low")], [90, 100, 5, 1])
+        data["sensors"] = {"records": [probe, dict(probe, units="rpm", name="fan")]}
+        shelf = dict(id=1, temperature=56, state="ok", threshold={"high": {"warning": 50, "critical": 55}})
+        data["shelves"] = {"records": [dict(name="1.3", temperature_sensors=[shelf]),
+                                       dict(name="1.4", temperature_sensors=[dict(shelf, temperature=30)])]}
+        report = of.ontap_report(col)["report"]
+        tile = next(x for x in report["summary"] if x["label"] == "Hottest sensor")
+        self.assertEqual(tile["status"], "critical")
+        self.assertTrue(tile["value"].startswith("56 C"))
+        table = next(x for x in report["sections"] if x["title"] == "Temperature")
+        self.assertEqual(table["rows"][0][3], "Sensor 1")
+        self.assertAlmostEqual(table["gauges"][0]["warning"], 100 * 50 / 55)
+        self.assertEqual(table["row_tags"][1]["fold"], "1 more shelf all OK, hottest 30 C")
+        self.assertFalse(table["row_tags"][2]["head"]["open"])
+        self.assertEqual(len(table["details"][2]["rows"]), 1)
+
     def test_temperature_margin_boundaries_and_cli_states(self):
         for state, severity in (("failed", "critical"), ("crit-low", "critical"), ("warn-low", "warning"), ("normal", "ok")):
             sensor = of._sensor({"state": state, "units": "rpm", "value": "1400"}, 5)

@@ -923,10 +923,16 @@ in [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md)).
 | Datacenters | each datacenter with everything in it: clusters, hosts, hosts running VMs, in maintenance, not connected, its problems |
 | Clusters | each cluster: hosts running VMs, **vSphere HA** (on or OFF, what admission control reserves, host agents not OK), **DRS** (on or OFF, automation level, score, recommendations waiting), **vCLS** (normal or RETREAT MODE), CPU and memory used, alarms, problems |
 | Hosts | every host, by datacenter and cluster (standalone hosts too): connection, maintenance mode, the **HA agent** (primary, secondary, isolated, partitioned ...), **hardware** (sensors and hardware status not green), CPU and memory used, days up, the **clock** against vCenter's, ESXi version and build, alarms |
+| Temperature | each host’s worst temperature sensor, grouped by cluster |
 | vCenter | each vCenter's version and the alarms on vCenter itself |
 | Single sign-on and OCSP | below |
 | Network drops and errors | each ESXi host and powered-on VM that dropped packets or had network errors, by NIC - below |
 | How it was read | how long each stage of the read took, and any host that gave no answer in time ("Read speed", below) |
+
+On the website, **Temperature** shows one dot per host, coloured by the worst sensor state
+ESXi reports. Standalone hosts appear under **No cluster**. Select **Show** for healthy hosts
+or clusters, then open a host to see every sensor, its state and its reading in Celsius.
+ESXi supplies no temperature limits.
 
 On top: the counts in coloured boxes (hosts not connected, HA problems, DRS problems, hosts with
 hardware faults, triggered alarms). **Hottest sensor** identifies the host, sensor and reading.

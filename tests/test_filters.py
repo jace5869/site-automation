@@ -1672,7 +1672,8 @@ class VmHealth(unittest.TestCase):
         self.assertEqual(summ["Triggered alarms"], (1, "warning"))
         self.assertEqual(summ["Datacenters"], (2, "critical"))
         sec = {s["title"]: s for s in r["sections"]}
-        self.assertEqual(list(sec), ["Needs attention", "Datacenters", "Clusters", "Hosts", "vCenter"])
+        self.assertEqual(list(sec), ["Needs attention", "Datacenters", "Clusters", "Hosts", "Temperature", "vCenter"])
+        self.assertEqual(sec["Temperature"]["text"], "No temperature sensors read")
         need = sec["Needs attention"]
         self.assertEqual(need["columns"], ["Severity", "Object", "Problem", "What to do", "Where"])
         self.assertEqual(need["rows"][0][0], "CRITICAL")

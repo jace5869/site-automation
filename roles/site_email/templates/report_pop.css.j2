@@ -143,3 +143,43 @@ html.motion-off,html.pop-still{scroll-behavior:auto}
 /* 1.86.0 review: long host names and paths wrap inside the cards; a change since the last run wraps in a narrow tile */
 .pt-todo li>div{overflow-wrap:anywhere;min-width:0}
 .pt-tile .v .delta{white-space:normal}
+
+/* Temperature groups and their OK rows in the Atlas health reports. */
+.tg-g{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.tg-v{min-width:2.4em;text-align:right;font-weight:600}
+.tg-bar,.tg-strip{display:block;overflow:visible;flex:none}
+.tg-bar .tk,.tg-strip .tk{fill:var(--line)}
+.tg-g.st-ok .fl{fill:var(--ok)}.tg-g.st-warning .fl{fill:var(--warning)}.tg-g.st-critical .fl{fill:var(--critical)}
+.tg-g.st-unknown .fl{fill:var(--muted)}
+.tg-strip .lw,.tg-bar .lw{fill:var(--warning)}.tg-strip .lc,.tg-bar .lc{fill:var(--critical)}
+.tg-strip .d{stroke:var(--card-solid,#fff);stroke-width:1.5}
+.tg-strip .d.ok{fill:var(--ok)}.tg-strip .d.warning{fill:var(--warning)}.tg-strip .d.critical{fill:var(--critical)}
+tr.tg-grp>td,tr.tg-ok>td{padding:0!important;background:var(--card-strong)!important;border-top:1px solid var(--line)}
+tr.tg-ok>td{background:transparent!important}
+.tg-gb,.tg-okb{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;cursor:pointer;
+  color:var(--ink);font-size:13px;flex-wrap:wrap;row-gap:4px;transition:background .15s,transform .15s}
+.tg-gb:hover,.tg-okb:hover{background:var(--hover)}
+.tg-gb:focus-visible,.tg-okb:focus-visible{outline:2px solid var(--info);outline-offset:-2px}
+.tg-okb{color:var(--muted);padding-left:40px}
+.tg-chev{width:14px;height:14px;flex:none;transition:transform .15s}
+[aria-expanded="true"]>.tg-chev{transform:rotate(90deg)}
+.tg-gn{font-size:14px;white-space:nowrap}
+.tg-gw,.tg-gh{color:var(--muted);overflow-wrap:normal}
+.tg-chips{display:inline-flex;flex-wrap:wrap;gap:6px;white-space:nowrap}
+.tg-gs{margin-left:auto;font-weight:600;color:var(--info);white-space:nowrap}
+.tg-gs::after{content:" \25BE"}
+[aria-expanded="true"] .tg-gs::after{content:" \25B4"}
+
+.tg-strip .d.unknown{fill:var(--muted)}
+table[data-temperature] td .chip,table[data-vm-hosts] td .chip,table[data-temperature]>tbody>tr:not(.xr)>td:nth-child(2),table[data-vm-hosts] td:nth-child(2){white-space:nowrap}
+table[data-temperature] .pt-fold>td{text-align:left;white-space:normal}
+table[data-temperature] td.k-wrap .cv .lw{overflow-wrap:normal}
+table[data-vm-hosts] td:nth-child(2){min-width:0;overflow-wrap:normal}
+@media screen{
+  tr.tg-hide,tr.tg-hide+tr.xr{display:none!important}
+}
+@media screen and (min-width:641px) and (max-width:960px){
+  table[data-vm-hosts]>:is(thead,tbody)>tr>:is(:nth-child(3),:nth-child(11),:nth-child(13)),
+  table[data-temperature]>:is(thead,tbody)>tr>:nth-child(4){display:none}
+}
+@media (prefers-reduced-motion:reduce){.tg-gb,.tg-okb,.tg-chev{transition:none}}
