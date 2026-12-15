@@ -21,6 +21,8 @@
         OpsKit.groupItems(items, {keyOf, nameOf, stateOf, rules, pageGroups, mode, order})
                                                               -> [{name, key, source: page|rule|none, items, worst, counts, also, rule, group}]
                                                               mode none | words | all (words + groups made on the page); order worst | settings.
+                                                              1.177.0: mode cluster | name = automatic bands from autoOf(item, mode) (a name or
+                                                              ""); no settings needed; what fits no band goes to "Other".
                                                               A page group wins over a word rule; the first word rule wins (also: the
                                                               others it matched); stateOf -> critical | warning | unknown | ok | maint
                                                               (maint = planned: grey, never raises a group); the rest: "Not grouped".
@@ -467,12 +469,14 @@
   K.groupItems = function (items, o) {
     var mode = o.mode || "all", rules = o.rules || [], pgs = mode === "all" ? (o.pageGroups || []) : [];
     if (mode === "none") { return null; }
+    var auto = (mode === "cluster" || mode === "name") && typeof o.autoOf === "function";
+    if (auto) { rules = []; pgs = []; }
     var byName = {}, order = [];
     function bucket(name, source, extra) {
       var k = source + ":" + name;
       if (!byName[k]) {
         byName[k] = {name: name, key: k, source: source, items: [], counts: {critical: 0, warning: 0, unknown: 0, ok: 0, maint: 0}, also: {},
-                     rule: extra && extra.rule, group: extra && extra.group, worst: "ok", idx: order.length};
+                     rule: extra && extra.rule, group: extra && extra.group, by: auto ? mode : "", worst: "ok", idx: order.length};
         order.push(byName[k]);
       }
       return byName[k];
@@ -483,8 +487,9 @@
       var key = o.keyOf(it), name = o.nameOf(it), st = o.stateOf(it) || "unknown";
       if (!(st in GRANK)) { st = "unknown"; }
       var pg = pgs.filter(function (g) { return (g.members || []).indexOf(key) >= 0; })[0];
-      var b, hits = [];
-      if (pg) { b = bucket(pg.name, "page", {group: pg}); }
+      var b, hits = [], an = auto ? String(o.autoOf(it, mode) || "") : "";
+      if (auto) { b = an ? bucket(an, "auto") : bucket("Other", "none"); }
+      else if (pg) { b = bucket(pg.name, "page", {group: pg}); }
       else {
         hits = ruleHits(name, rules);
         b = hits.length ? bucket(hits[0].name, "rule", {rule: hits[0]}) : bucket("Not grouped", "none");
@@ -494,6 +499,25 @@
       if (hits.length > 1) { b.also[key] = hits.slice(1).map(function (r) { return r.name; }); }
     });
     var out = order.filter(function (b) { return b.items.length; });
+    out.forEach(function (b) {
+      var w = "maint";
+      ["critical", "warning", "unknown", "ok"].some(function (s) { if (b.counts[s]) { w = s; return true; } return false; });
+      if (w === "maint" && !b.counts.maint) { w = "ok"; }
+      b.worst = w;
+    });
+    if (auto) {                                    // name: a band of one is no group - it joins Other
+      var other = null;
+      out = out.filter(function (b) {
+        if (mode !== "name" || b.source !== "auto" || b.items.length > 1) { return true; }
+        other = other || byName["none:Other"] || bucket("Other", "none");
+        b.items.forEach(function (it) { other.items.push(it); });
+        Object.keys(b.counts).forEach(function (s) { other.counts[s] += b.counts[s]; });
+        return false;
+      });
+      if (other && out.indexOf(other) < 0) { out.push(other); }
+      out.sort(function (a, b) { return a.source === "auto" && b.source === "auto" ? String(a.name).localeCompare(String(b.name)) : 0; });
+      out.forEach(function (b, i) { b.idx = i; });
+    }
     out.forEach(function (b) {
       var w = "maint";
       ["critical", "warning", "unknown", "ok"].some(function (s) { if (b.counts[s]) { w = s; return true; } return false; });
@@ -514,9 +538,13 @@
     var nouns = o.nouns || ["item", "items"], n = g.items.length;
     var parts = [n + " " + nouns[n === 1 ? 0 : 1]];
     ["critical", "warning", "unknown", "ok", "maint"].forEach(function (s) { if (g.counts[s]) { parts.push(g.counts[s] + " " + words[s]); } });
-    var src = g.source === "page" ? (o.sharedText || "your group · shared") :
+    var AUTO_SRC = {cluster: ["by cluster", "no cluster"], name: ["by name", "name fits no group"]};
+    var src = g.by && AUTO_SRC[g.by] ? AUTO_SRC[g.by][g.source === "auto" ? 0 : 1] :
+      g.source === "page" ? (o.sharedText || "your group · shared") :
       g.source === "rule" ? "settings · words " + (g.rule.words || []).slice(0, 4).join(", ") + ((g.rule.words || []).length > 4 ? "…" : "") : "no rule matched";
-    var srcTitle = g.source === "page" ? "Made on this page by " + ((g.group && g.group.by) || "an admin") + " - shared: everyone (and the wall TV) sees it" :
+    var srcTitle = g.by === "cluster" ? (g.source === "auto" ? "The vSphere cluster (a datastore: the cluster of the hosts that mount it)" : "Not in one cluster") :
+      g.by === "name" ? (g.source === "auto" ? "Names that are the same without the number at the end" : "No other name shares this one without its number") :
+      g.source === "page" ? "Made on this page by " + ((g.group && g.group.by) || "an admin") + " - shared: everyone (and the wall TV) sees it" :
       g.source === "rule" ? "From the settings (portal_ops_groups): names holding " + (g.rule.words || []).join(", ") : "No settings word and no page group matched these names";
     var worstN = g.worst === "maint" ? g.counts.maint : g.counts[g.worst];
     var worstTxt = (WORST_TXT[g.worst] || "") + worstN + " " + (g.worst === "ok" ? "OK" : (words[g.worst] || g.worst).toUpperCase());

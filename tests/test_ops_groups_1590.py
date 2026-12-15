@@ -80,6 +80,14 @@ class StoreTests(unittest.TestCase):
         self.assertIn("Groups changed", page)
         self.assertIn("New group SQL cluster", page)
 
+    def test_default_mode_from_settings(self):
+        self.cfg.admins.append(T.CAROL)
+        code, body, _ = self.http("/api/ops/groups", T.CAROL)
+        self.assertEqual(json.loads(body)["default_mode"], "cluster")
+        self.cfg.ops_group_default = "name"
+        code, body, _ = self.http("/api/ops/groups", T.CAROL)
+        self.assertEqual(json.loads(body)["default_mode"], "name")
+
     def test_damaged_file_reads_as_no_page_groups(self):
         grant_pages(self.cfg, ["ops"], [T.BOB])
         (self.root / "ops-groups.json").write_text("{nope")
@@ -135,6 +143,37 @@ console.log(K.groupItems(items, {keyOf:x=>x.id, nameOf:x=>x.n, stateOf:x=>x.s, r
         self.assertNotIn("page:SQL", rot)
         self.assertEqual(len(opened), 2)
         self.assertEqual(lines[2], "null")
+
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_automatic_cluster_and_name_bands(self):
+        # 1.177.0: cluster / name bands need no settings; rules and page groups are ignored there; a name band of one joins Other
+        script = """
+global.window = {addEventListener(){}, matchMedia(){return {matches:false}}}; global.localStorage = {getItem(){return null}, setItem(){}};
+require(%s);
+const K = window.OpsKit;
+const items = [{id:'a', n:'esx-prod01', c:'Prod', s:'ok'}, {id:'b', n:'esx-prod02', c:'Prod', s:'critical'},
+               {id:'c', n:'esx-dev01', c:'Dev', s:'ok'}, {id:'d', n:'mgmt', c:'', s:'warning'}];
+const stem = x => x.n.replace(/[-_ ]*\\d+$/, '') === x.n ? '' : x.n.replace(/[-_ ]*\\d+$/, '');
+const o = {keyOf:x=>'host:'+x.id, nameOf:x=>x.n, stateOf:x=>x.s, rules:[{name:'Testing', words:['prod']}],
+           pageGroups:[{name:'Mine', members:['host:a']}], order:'worst'};
+for (const mode of ['cluster', 'name']) {
+  const g = K.groupItems(o.items = items, Object.assign({}, o, {mode, autoOf: (x, m) => m === 'cluster' ? x.c : stem(x)}));
+  console.log(JSON.stringify(g.map(x=>[x.name, x.source, x.by, x.worst, x.items.map(i=>i.id)])));
+  console.log(JSON.stringify(K.groupHeader(g[0], (t, c, k) => typeof k === 'string' ? k : '', {open: true}).filter(Boolean)));
+}
+""" % json.dumps(str(STATIC / "ops-kit.js"))
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stdout.strip().splitlines()
+        cluster = json.loads(lines[0])
+        self.assertEqual(cluster, [["Prod", "auto", "cluster", "critical", ["a", "b"]], ["Dev", "auto", "cluster", "ok", ["c"]],
+                                   ["Other", "none", "cluster", "warning", ["d"]]])
+        self.assertIn("by cluster", json.loads(lines[1]))
+        name = json.loads(lines[2])
+        # esx-dev alone joins Other; mgmt has no number
+        self.assertEqual(name, [["esx-prod", "auto", "name", "critical", ["a", "b"]], ["Other", "none", "name", "warning", ["d", "c"]]])
+        self.assertIn("by name", json.loads(lines[3]))
 
 
 if __name__ == "__main__":

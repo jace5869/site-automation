@@ -298,6 +298,9 @@ portal_ops_unmanage_flag_hours: 8                   # hours after which an unman
 #   portal_ops_groups: {Testing: [test, tst], Backup: [bkp, backup]}
 # Groups made on the page (admins) are shared on the portal (ops-groups.json, each change in Activity) and win over these.
 portal_ops_groups: {}
+# 1.177.0: how VI & NetApp groups hosts and datastores until a viewer picks another (remembered per browser):
+#   cluster (default: one band per vSphere cluster) | name (same name without the number at the end) | words | all | none
+portal_ops_group_default: cluster
 # 1.157.0: vCenter / host alarms the site expects (name patterns, * and ?, any case) show as info "expected" on VI & NetApp - never P1/P2,
 # never a tile colour. Same list as the VMware health report (vm_health_alarm_info, 1.156.1).
 portal_ops_alarm_info: "{{ vm_health_alarm_info | default(['When ESXi Certificate Mode is set to custom*']) }}"

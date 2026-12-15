@@ -1371,7 +1371,10 @@ class ViNetAppChromeTests(unittest.TestCase):
 
         # 2. Switch to VMware tab via click, check hash & remembered tab + panels
         cdp.js("document.querySelector('button[data-tab=\"vmware\"]').click()")
-        self.assertTrue(cdp.wait_js("location.hash === '#vmware' && document.getElementById('vi-netapp').innerText.includes('ESXi Build Drift')", timeout=10))
+        self.assertTrue(cdp.wait_js("location.hash === '#vmware' && document.getElementById('vi-netapp').innerText.includes('Most hosts: ') && !document.getElementById('vi-netapp').innerText.includes('ESXi Build Drift')", timeout=10))
+        # 1.177.0: the page starts grouped by cluster; this part checks the word rules and page groups
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-act=grp-mode][data-v=cluster][aria-pressed=true]')"))
+        cdp.js("document.querySelector('[data-act=grp-mode][data-v=all]').click()")
         group = "[data-vn-key='vi:dsf'] [aria-label='Local stores group']"
         toggle = "document.querySelector(%s).click()" % json.dumps(group + " [data-act=grp-toggle]")
         self.assertTrue(cdp.wait_js("!!document.querySelector(%s)" % json.dumps(group)))

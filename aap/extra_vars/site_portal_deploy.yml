@@ -602,6 +602,11 @@ portal_public_url: https://stigman.example.mil/portal/
 ## change in Activity) and win over these.
 # portal_ops_groups: {}
 
+## 1.177.0: how VI & NetApp groups hosts and datastores until a viewer picks another (remembered per
+## browser): cluster (default: one band per vSphere cluster) | name (same name without the number at
+## the end) | words | all | none
+# portal_ops_group_default: cluster
+
 ## 1.157.0: vCenter / host alarms the site expects (name patterns, * and ?, any case) show as info
 ## "expected" on VI & NetApp - never P1/P2, never a tile colour. Same list as the VMware health
 ## report (vm_health_alarm_info, 1.156.1).

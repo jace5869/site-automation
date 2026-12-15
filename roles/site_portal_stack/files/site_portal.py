@@ -860,6 +860,10 @@ class Config(object):
         # 1.159.0: portal_ops_groups - word rules for the dashboard groups (a bad value: a warning on the page, never a crash)
         self.ops_groups, self.ops_groups_warnings = (ops_groups.parse_rules(e.get("PORTAL_OPS_GROUPS"))
                                                      if ops_groups is not None else ([], []))
+        # 1.177.0: the Group by choice a viewer starts with on VI & NetApp
+        self.ops_group_default = str(g("PORTAL_OPS_GROUP_DEFAULT", "cluster")).strip().lower()
+        if self.ops_group_default not in ("none", "cluster", "name", "words", "all"):
+            self.ops_group_default = "cluster"
         # 1.150.0: ANCC Operations (VI & NetApp) AAP action templates & unmanaged governance flag hours
         self.ops_unmanage_template = str(g("PORTAL_OPS_UNMANAGE_TEMPLATE", "SolarWinds - unmanage / re-manage hosts")).strip() or "SolarWinds - unmanage / re-manage hosts"
         self.ops_maint_template = str(g("PORTAL_OPS_MAINT_TEMPLATE", "VMware - host maintenance mode")).strip() or "VMware - host maintenance mode"
@@ -9649,6 +9653,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
                 gdoc = ops_group_store.read()
                 return self._send(200, {"rules": cfg.ops_groups, "groups": gdoc["groups"], "revision": gdoc["saves"], "shared": True,
+                                        "default_mode": getattr(cfg, "ops_group_default", "cluster"),
                                         "can_edit": bool(cfg.admin_allowed(cn)),
                                         "warnings": list(cfg.ops_groups_warnings) + ([ops_group_store.error] if ops_group_store.error else [])},
                                   "application/json", cache="no-store")

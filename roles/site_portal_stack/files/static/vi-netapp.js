@@ -1052,12 +1052,14 @@
   var KIT = window.OpsKit || null;
   var GROUPS_SRC = ROOT.getAttribute("data-groups-src") || "";
   var LS_GRP = "sa.vinetapp.grp";
+  var GRP_MODES = ["none", "cluster", "name", "words", "all"];
   var GRP = (function () {
     var saved = readLsJson(LS_GRP, {});
     var every = parseInt(QS.get("every") || "", 10);
     return {
       on: !!(KIT && GROUPS_SRC),
-      mode: ["none", "words", "all"].indexOf(saved.mode) >= 0 ? saved.mode : "all",
+      mode: GRP_MODES.indexOf(saved.mode) >= 0 ? saved.mode : "cluster",   // 1.177.0: the site default (portal_ops_group_default) replaces it once read
+      savedMode: GRP_MODES.indexOf(saved.mode) >= 0,
       order: saved.order === "settings" ? "settings" : "worst",
       fold: saved.fold && typeof saved.fold === "object" ? saved.fold : {},
       rules: [], groups: [], revision: 0, canEdit: false, warnings: [], loaded: false, err: "",
@@ -1071,12 +1073,33 @@
   function grpRotating() { return grpActive() && ST.tv && !FREEZE && !!GRP.rot; }
   function hostState(h) { return h.maint ? "maint" : h.state === "down" ? "critical" : h.state === "warn" ? "warning" : h.state === "ok" ? "ok" : "unknown"; }
   function dsState(ds) { return ds.maint ? "maint" : ({crit: "critical", warn: "warning", ok: "ok"})[ds.sev] || "unknown"; }
+  /* 1.177.0: automatic bands. Name: the name without its domain and the number at the end ("esx-prod01.corp" -> "esx-prod").
+     Cluster: the host's cluster; a datastore takes its hosts' cluster when they are all in one. */
+  function grpStem(name) {
+    var n = String(name || "").split(".")[0].replace(/[-_ ]*\d+[a-z]?$/i, "").replace(/[-_ ]+$/, "");
+    return n && n.length < String(name || "").split(".")[0].length ? n.toLowerCase() : "";
+  }
+  var grpHostCluster = {};
+  function grpCluster(x, kind) {
+    if (kind === "host") return x.cluster || "";
+    var cl = {};
+    (x.hosts || []).forEach(function (hn) { var c = grpHostCluster[String(hn).toLowerCase()]; cl[c || ""] = 1; });
+    var keys = Object.keys(cl);
+    return keys.length === 1 ? keys[0] : "";
+  }
   function grpOf(items, kind) {
     if (!grpActive()) return null;
+    if (kind !== "host" && GRP.mode === "cluster") {
+      grpHostCluster = {};
+      allHosts().forEach(function (h) {
+        [h.name, h.short].forEach(function (n) { if (n) grpHostCluster[String(n).toLowerCase()] = h.cluster || ""; });
+      });
+    }
     return KIT.groupItems(items, {
       keyOf: function (x) { return kind + ":" + x.id; },
       nameOf: function (x) { return kind === "host" ? (x.short || x.name) : x.name; },
       stateOf: kind === "host" ? hostState : dsState,
+      autoOf: function (x, mode) { return mode === "cluster" ? grpCluster(x, kind) : grpStem(kind === "host" ? (x.short || x.name) : x.name); },
       rules: GRP.rules, pageGroups: GRP.groups, mode: GRP.mode, order: GRP.order
     });
   }
@@ -1138,7 +1161,10 @@
     };
     var kids = [
       el("span", "lb", "Group by"),
-      seg("grp-mode", GRP.mode, [["none", "None", "No groups: the page as before"], ["words", "Name words", "Only the settings' word rules (portal_ops_groups)"],
+      seg("grp-mode", GRP.mode, [["none", "None", "No groups: the page as before"],
+        ["cluster", "Cluster", "Automatic: one band per vSphere cluster (a datastore: its hosts' cluster, or Other when they are in several)"],
+        ["name", "Name", "Automatic: names that are the same without the number at the end (esx-prod01, esx-prod02 -> esx-prod)"],
+        ["words", "Name words", "Only the settings' word rules (portal_ops_groups)"],
         ["all", "Words + your groups", "Groups made on this page (shared) first, then the word rules"]]),
       el("span", "lb", "Order"),
       seg("grp-order", GRP.order, [["worst", "Worst first", "Groups with the worst state on top"], ["settings", "Settings order", "As listed: page groups, then the settings' rules"]]),
@@ -1196,6 +1222,7 @@
       GRP.revision = d.revision || 0;
       GRP.canEdit = !!d.can_edit;
       GRP.warnings = Array.isArray(d.warnings) ? d.warnings : [];
+      if (!GRP.savedMode && GRP_MODES.indexOf(d.default_mode) >= 0) GRP.mode = d.default_mode;
       GRP.loaded = true;
       GRP.err = "";
       if (!GRP.canEdit) GRP.select = false;
@@ -1302,7 +1329,7 @@
 
   function grpAct(act, b) {
     var v = b.getAttribute("data-v");
-    if (act === "grp-mode" && v) { GRP.mode = v; grpSave(); if (v === "none") { GRP.select = false; GRP.picked = {}; } }
+    if (act === "grp-mode" && v) { GRP.mode = v; GRP.savedMode = true; grpSave(); if (v === "none") { GRP.select = false; GRP.picked = {}; } }
     else if (act === "grp-order" && v) { GRP.order = v; grpSave(); }
     else if (act === "grp-toggle") {
       var k = b.getAttribute("data-grp");
@@ -1748,6 +1775,11 @@
       el("div", "vn-panel-hd", [
         el("h2", "", 'ESXi Hosts'),
         el("div", "vn-panel-meta", [
+          /* 1.177.0: the separate "ESXi Build Drift vs Majority" table repeated every host's row - only its baseline stays, here */
+          chip(vmw.build_drift_count ? "warn" : (vmw.build_baseline ? "ok" : "unknown"),
+            vmw.build_baseline ? ("Most hosts: " + vmw.build_baseline + " (" + vmw.build_majority_count + "/" + vmw.build_total_with_ver + ")" +
+              (vmw.build_drift_count ? " · " + vmw.build_drift_count + " differ" : "")) : "No build baseline read",
+            {title: "The ESXi build most hosts run; a host on another build says \"Differs from most\" in its row"}),
           makeExpandLink("vi"),
           chip("", "Click ▸ to expand"),
           el("button", "vn-btn sm", "Expand / Collapse All", {type: "button", "data-act": "toggle-all-hosts", title: "Expand or collapse all ESXi host rows"})
@@ -1803,31 +1835,6 @@
       ] : []) : [sub2("No datastores read.")])
     ], {"data-vn-key": "vi:dsf"});
 
-    var buildBaseTxt = vmw.build_baseline ? ("Majority: " + vmw.build_baseline + " (" + vmw.build_majority_count + "/" + vmw.build_total_with_ver + ")") : "No build baseline read";
-    var driftPanel = el("div", "vn-panel", [
-      el("div", "vn-panel-hd", [
-        el("h2", "", "ESXi Build Drift vs Majority"),
-        el("div", "vn-panel-meta", [chip(vmw.build_drift_count ? "warn" : "ok", buildBaseTxt)])
-      ]),
-      el("div", "vn-panel-bd", [
-        hosts.length
-          ? el("table", "vn-tbl", [
-              el("thead", "", el("tr", "", [
-                el("th", "vn-w-30", "Host"),
-                el("th", "vn-w-42", "ESXi Build"),
-                el("th", "vn-w-28", "Drift")
-              ])),
-              el("tbody", "", hosts.map(function (h) {
-                return el("tr", h.build_drift ? "r-warn" : "", [
-                  el("td", "", [el("strong", "vn-mono", h.short), sub2(h.cluster)]),
-                  el("td", "vn-mono", h.build || "—"),
-                  el("td", "", chip(h.build_drift ? "warn" : (vmw.build_baseline ? "ok" : "unknown"), h.build_drift ? "Differs from most" : (vmw.build_baseline ? "Same as most" : "Not read")))
-                ], {"data-vn-key": "drift:" + h.id});
-              }))
-            ])
-          : el("p", "vn-muted", "No hosts read.")
-      ])
-    ], {"data-vn-key": "vi:drift"});
 
     /* 4. Host Alarms + Orphaned VMs */
     var alarmsPanel = el("div", "vn-panel", [
@@ -1889,7 +1896,6 @@
       grpBar(),
       hierPanel,
       grpSelBar(),
-      driftPanel,
       el("div", "vn-grid2", [alarmsPanel, orphanPanel], {"data-vn-key": "vi:g2"}), dsForecastPanel
     ], {"data-vn-key": "tab:vmware"});
   }

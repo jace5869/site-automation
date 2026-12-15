@@ -4,6 +4,7 @@
 
 - ACT reviews run live in Demands with a source checklist and Stop. Automatic reviews follow sync. Completed, Canceled and Rejected demands are excluded.
 - Review gaps and risks first, filter findings, ask in Discussion and expand Suggested fields to copy values into the portal. Mention buttons now show this demand’s people. Typed @ search stays site-wide.
+- VI & NetApp groups hosts and datastores by vSphere cluster on its own (or by name without the trailing number; pick in *Group by*). The separate ESXi Build Drift table is gone: each host row already says whether it matches most hosts, and the build most hosts run is shown in the ESXi Hosts header.
 - To set up: run Site portal - deploy; the ServiceNow - demand sync template keeps its schedule; the demands_act_only survey is no longer used (may be removed).
 - Demands: Rejected demands are hidden by default too, with Completed and Canceled (the switch is now **Hide completed/canceled/rejected**; the Rejected board lane folds).
 - Demands: the Ask ACT panel is gone from Demands so there is one ACT button there - **ACT review** (Formalize in Discussion stays). Ask ACT stays on reports and Containers.
