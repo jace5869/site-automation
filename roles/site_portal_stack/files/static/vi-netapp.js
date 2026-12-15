@@ -1086,7 +1086,7 @@
   var grpHostCluster = {}, grpDupCluster = {};
   function grpClusterName(cluster, vc) {
     // gate 14: the same cluster name in two vCenters stays two bands
-    return cluster ? cluster + (grpDupCluster[cluster] ? " · " + String(vc || "").split(".")[0] : "") : "";
+    return cluster ? cluster + (grpDupCluster[cluster] ? " · " + String(vc || "") : "") : "";
   }
   function grpCluster(x, kind) {
     if (kind === "host") return grpClusterName(x.cluster, x.vc);

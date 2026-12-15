@@ -460,7 +460,7 @@ class VcenterSource(object):
                 # the inventory already read (the red host and the disconnected ones are in it); the name is just not shown
                 pass
         managers = set()
-        for typ, _, v in objs if not getattr(self, "_cert_denied", False) else ():
+        for typ, _, v in objs if time.time() >= getattr(self, "_cert_denied_until", 0) else ():
             if typ == "HostSystem" and v.get("runtime.connectionState") == "connected":
                 ref = v.get("configManager.certificateManager")
                 if isinstance(ref, tuple) and ref[0] == "HostCertificateManager":
@@ -475,9 +475,9 @@ class VcenterSource(object):
                 raise
             except SoapFault as e:
                 # 1.177.0 gate 14: the role may not read host certificates - Cert days says "Not read" and this source
-                # stops asking (until the portal restarts); never a refused login, never the inventory lost
+                # asks again after an hour (a role fixed later is picked up); never a refused login, never the inventory lost
                 if e.kind in ("NoPermission", "NotAuthorized"):
-                    self._cert_denied = True
+                    self._cert_denied_until = time.time() + 3600
             except Exception:  # pylint: disable=broad-except
                 # certificate expiry is optional (NotSent included): keep the inventory already read
                 pass

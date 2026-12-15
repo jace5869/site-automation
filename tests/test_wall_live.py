@@ -256,6 +256,11 @@ class Vcenter(unittest.TestCase):
         self.assertEqual(len(snap["hosts"]), 2)
         self.assertEqual(vim.logins, 1)
         self.assertEqual(len(vim.cert_requests), 1)
+        s._cert_denied_until = 0                      # an hour later it asks again (a fixed role is picked up)
+        vim.cert_fault = ""
+        snap = s.poll()
+        self.assertEqual(len(vim.cert_requests), 2)
+        self.assertEqual(snap["hosts"][0]["cert_not_after"], "2027-03-01T12:00:00Z")
 
     def test_one_login_kept_and_one_relogin_when_the_session_is_gone(self):
         vim, port = vim_stub(self)
