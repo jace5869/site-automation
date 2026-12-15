@@ -622,18 +622,27 @@ def vm_health_report(data, opts=None):
     groups = {}
     locations = {}
     for host in hosts:
-        cluster = "No cluster" if host.get("standalone") else host.get("cluster") or "No cluster"
-        sensors = [{"name": t["name"], "value": t.get("celsius"),
+        cluster = "" if host.get("standalone") else host.get("cluster") or ""
+        sensors = [{"name": t.get("name") or "unnamed sensor", "value": t.get("celsius"),
                     "status": {"green": "ok", "yellow": "warning", "red": "critical"}.get(t.get("state"), "unknown")}
                    for t in host.get("temp_sensors") or []]
         if sensors:
-            location = _where(host, multi, host.get("datacenter")) if cluster != "No cluster" else ""
-            locations.setdefault(cluster, set()).add(location)
-            groups.setdefault((cluster, location), []).append((host["name"], sensors))
-    # Qualify only names that occur in more than one datacenter or vCenter.
-    sections.append(_temp.section({
-        ("%s / %s" % (location, cluster) if location and len(locations[cluster]) > 1 else cluster): members
-        for (cluster, location), members in groups.items()}))
+            key = (host.get("vcenter") or "", host.get("datacenter") or "", cluster)
+            locations.setdefault(cluster, set()).add(key[:2])
+            groups.setdefault(key, []).append((host.get("name") or "unnamed host", sensors))
+    # A literal cluster name can match another group's qualified label.
+    labeled = {}
+    for (vc, dc, cluster), members in groups.items():
+        base = cluster or "No cluster"
+        if len(locations[cluster]) > 1:
+            base = _where({"vcenter": vc}, multi, dc, base)
+        label = base
+        suffix = 2
+        while label in labeled:
+            label = "%s (%d)" % (base, suffix)
+            suffix += 1
+        labeled[label] = members
+    sections.append(_temp.section(labeled))
 
     rows = []
     for v, ps in vres:

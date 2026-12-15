@@ -1622,10 +1622,9 @@
       var cb=document.createElement('button');cb.type='button';cb.className='btn';cb.textContent='Show all '+(countAll||rows.length)+(modern?' rows':'');capAll_=cb;
       cb.addEventListener('click',function(){tb._open=true;capApply();fitRows(tb)});capBtn.appendChild(cb);tb.parentNode.parentNode.insertBefore(capBtn,tb.parentNode.nextSibling)}
     /* a header's click sorts by its column, the next one the other way; the arrows as characters (textContent: a page
-       under Trusted Types sorts too). A first click on a column whose values are already in order as the rows stand
-       now (the VM tables come sorted by VM), not all the same (empty cells aside), sorts it the other way, so the click
-       always shows. The
-       whole header cell is the target, not only its button */
+       under Trusted Types sorts too). Grouped tables always start ascending. For other tables, a first click on an
+       already ascending column with distinct values sorts descending so the click shows (VM tables arrive sorted by VM).
+       The whole header cell is the target, not only its button. */
     var theadBtns=tb.tHead?all('th button',tb.tHead):[];
     var theadCells=tb.tHead?all('th',tb.tHead):[];
     theadBtns.forEach(function(btn){var th=btn.parentNode,i=th.cellIndex;   /* 1.68.0: a column may have no button */
@@ -1634,10 +1633,12 @@
       if(tb._expand)tb._expand();
       var by=rows.map(function(r){return [r,skey(cval(r.cells[i]))]}),
           order=function(asc){return by.slice().sort(function(a,b){return scmp(a[1],b[1],asc)}).map(function(x){return x[0]})},
-          s=th.getAttribute('aria-sort'),asc=s!=='ascending',
-          now=[].filter.call(body.rows,function(r){return !r.classList.contains('pt-fold')&&!r.classList.contains('xr')}).map(function(r){return skey(cval(r.cells[i]))}),inc=true,diff=false;
-      for(var j=1;j<now.length;j++){var c=scmp(now[j-1],now[j],true);if(c>0)inc=false;if(c<0&&now[j]!==null)diff=true}
-      if(!s&&inc&&diff)asc=false;
+          s=th.getAttribute('aria-sort'),asc=s!=='ascending';
+      if(!grouped&&!s){
+        var now=[].filter.call(body.rows,function(r){return !r.classList.contains('pt-fold')&&!r.classList.contains('xr')}).map(function(r){return skey(cval(r.cells[i]))}),inc=true,diff=false;
+        for(var j=1;j<now.length;j++){var c=scmp(now[j-1],now[j],true);if(c>0)inc=false;if(c<0&&now[j]!==null)diff=true}
+        if(inc&&diff)asc=false
+      }
       theadCells.forEach(function(h){var a=h.querySelector('.sort');h.removeAttribute('aria-sort');if(a)a.textContent='\u2195'});
       th.setAttribute('aria-sort',asc?'ascending':'descending');btn.querySelector('.sort').textContent=asc?'\u25b2':'\u25bc';
       function append(r){body.appendChild(r);if(r._x||r._detail)body.appendChild(r._x||r._detail)}

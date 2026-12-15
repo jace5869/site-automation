@@ -198,9 +198,14 @@
 <rect class="tk" x="3" y="7" width="144" height="2"/><rect class="lc" x="{{ 2 + 14400 / h.scale }}" y="1" width="2" height="14"/>
 {% for d in h.dots if d.warning is not none %}<rect class="lw" x="{{ 2 + [0, d.warning] | max * 144 / h.scale }}" y="1" width="2" height="14"/>{% endfor %}
 {% endif %}
-{% for d in h.dots if not limits or d.pct is not none %}
+{# ONTAP dots are ranked worst first. Paint the most severe last. #}
+{% for d in (h.dots | reverse if limits else h.dots) %}
+{% if limits and d.pct is none %}
+{% set x = {'ok': 15, 'unknown': 55, 'warning': 105, 'critical': 145}[d.state] %}
+{% else %}
 {% set x = 3 + [h.scale, [0, d.pct] | max] | min * 144 / h.scale if limits else 150 * (loop.index0 + 0.5) / loop.length %}
-<circle class="d {{ d.state | e }}" cx="{{ x }}" cy="8" r="4"><title>{{ d.title | e }} ({{ d.state | e }}){% if limits %} · {{ d.title_limit | e }}{% endif %}</title></circle>
+{% endif %}
+<circle class="d {{ d.state | e }}" cx="{{ x }}" cy="8" r="4"><title>{{ d.title | e }} ({{ d.state | e }}){% if limits %} · {{ d.title_limit | e if d.pct is not none else 'no limit' }}{% endif %}</title></circle>
 {% endfor %}
 </svg>
 <span class="tg-gh">{{ 'Closest' if limits else 'Worst' }} · {{ h.dots[0].title | e }}</span>
