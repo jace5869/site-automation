@@ -113,6 +113,8 @@ class Reviews:
         self.runs = {}
 
     def detail(self, doc):
+        if not isinstance(doc.get("demand"), dict):      # no demand row (a page-access probe, a stub): nothing to add
+            return
         num = doc["demand"]["number"]
         reason = ds.review_blocked(doc["demand"]["sn_state"])
         doc.update(act_blocked=dict(reason=reason) if reason else None, act_live=None, act_last_run=None)
