@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.177.0 — unreleased
+## 1.177.0 — 2026-12-15
 
 - VI & NetApp shows each ESXi host's certificate days left (read live); expiring host certificates raise P3 / P2 alerts.
 - ACT reviews run live in Demands with a source checklist and Stop. Automatic reviews follow sync. Completed, Canceled and Rejected demands are excluded.
