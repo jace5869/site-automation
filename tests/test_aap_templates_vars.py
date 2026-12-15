@@ -31,7 +31,7 @@ class ActCredentials(unittest.TestCase):
         with open(os.path.join(REPO, "aap/job_templates.yml")) as fh:
             catalog = yaml.safe_load(fh)["job_templates"]
         entries = [e for e in catalog if "act_model_key" in (e.get("credentials") or [])]
-        self.assertEqual(len(entries), 10)
+        self.assertEqual(len(entries), 9)  # 1.177.0: demand sync no longer takes the ACT key (review runs live in the portal)
         kinds = sorted({k for e in entries for k in e["credentials"]})
 
         from jinja2.nativetypes import NativeEnvironment
@@ -80,28 +80,28 @@ class ActCredentials(unittest.TestCase):
             self.assertFalse(t.problems, t.problems)
             if enabled is False:
                 attached = [(path, body["id"]) for _, path, body in writes if path.endswith("/credentials/")]
-                self.assertEqual(len(set(path for path, _ in attached)), 10)
+                self.assertEqual(len(set(path for path, _ in attached)), 9)
                 self.assertNotIn(kinds.index("act_model_key") + 1, [i for _, i in attached])
             return t, steps
 
         for key in (False, True):
             off, steps = plan(False, key)
-            self.assertEqual(off.act_off_count(), 10, off.results)
-            self.assertEqual(len(steps), 10)
-            self.assertEqual(lines(off, site_act_enabled=False)[0], "ACT off: 10 templates set up without the ACT model key")
+            self.assertEqual(off.act_off_count(), 9, off.results)
+            self.assertEqual(len(steps), 9)
+            self.assertEqual(lines(off, site_act_enabled=False)[0], "ACT off: 9 templates set up without the ACT model key")
             existing = []
             for i, (_, entry, fields, creds, _, _) in enumerate(steps):
                 expected = entries[i]["credentials"] + entries[i].get("optional_credentials", [])
                 self.assertEqual([c[1] for c in creds], [k for k in expected if k != "act_model_key" and k in kinds])
                 existing.append(dict(fields, id=i + 1, organization=1, inventory=1, name=entry["name"]))
             updated, fixes = plan(False, key, existing)
-            self.assertEqual(updated.act_off_count(), 10)
-            self.assertEqual([s[0] for s in fixes], ["fix"] * 10)
+            self.assertEqual(updated.act_off_count(), 9)
+            self.assertEqual([s[0] for s in fixes], ["fix"] * 9)
             default, original = plan(None, key)
             on, current = plan(True, key)
             self.assertEqual((on.results, current), (default.results, original))
             self.assertEqual(lines(on, site_act_enabled=True), lines(default))
-            self.assertEqual(len(current), 8 if key else 0)  # two portal-owned workflow steps
+            self.assertEqual(len(current), 7 if key else 0)  # two portal-owned workflow steps
             for step in current:
                 expected = step[1]["credentials"] + [k for k in step[1].get("optional_credentials", []) if k in kinds]
                 self.assertEqual([c[1] for c in step[3]], expected)

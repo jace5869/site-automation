@@ -344,7 +344,7 @@ class CollectorReads(unittest.TestCase):
         self.assertFalse([x for x in log if x.get("state") == "duplicate short name"])
         # Read the UUID via the real login path. The other port represents a distinct instance.
         for source in sources:
-            def reply(method, args, s=source):
+            def reply(method, args, s=source, **kw):
                 uuid = "instance-1" if s.port == 443 else "instance-2"
                 if method == "RetrieveServiceContent":
                     content = "<about><instanceUuid>%s</instanceUuid></about>" % uuid
