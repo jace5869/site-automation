@@ -68,7 +68,9 @@ def layout(read, selected="", start=sys_start, table=None):
                     stop(5, "Start of /dev/%s unreadable in /sys/class/block - check the disk and reread the layout" % part["name"])
         path = "/dev/" + disk["name"]
         if "pttype" not in disk:
-            disk["pttype"] = table(path) if table else ""
+            # only disks that hold a PV: an unrelated disk blkid cannot read never stops the check
+            used = {path} | {"/dev/" + p["name"] for p in parts}
+            disk["pttype"] = table(path) if table and used & {pv["pv_name"] for pv in pvs} else ""
         if not parts and not disk.get("pttype"):
             devices[path] = (path, None, int(disk["size"]))
         if not parts:

@@ -122,6 +122,7 @@ class Layout(unittest.TestCase):
 
     def test_rhel8_lsblk_without_pttype_column(self):
         # 1.179.2 field: RHEL 8 lsblk (util-linux 2.32) has no PTTYPE column ("unknown column: PTTYPE,LOG-SEC") - blkid reads it
+        self.fake.data["lsblk"]["blockdevices"].append(dict(name="sdc", type="disk", size=G))
         self.fake.params.update(phase="check", room="")
         argv = []
         run = self.fake.run_command
@@ -130,6 +131,7 @@ class Layout(unittest.TestCase):
         lsblk = next(a for a in argv if a[0] == "lsblk")
         self.assertNotIn("PTTYPE", lsblk[lsblk.index("-o") + 1].split(","))
         self.assertIn(["blkid", "-p", "-o", "value", "-s", "PTTYPE", "/dev/sda"], argv)
+        self.assertNotIn(["blkid", "-p", "-o", "value", "-s", "PTTYPE", "/dev/sdc"], argv)   # no PV on it: never asked
         self.assertEqual(data["vgs"][1]["can_grow_bytes"], 10 * G)   # sdb: no table (blkid rc 2) = whole-disk PV
         self.fake.run_command = lambda cmd, **kw: (4, "", "blkid: error: /dev/sda: Permission denied") if cmd[0] == "blkid" else run(cmd, **kw)
         with self.assertRaises(ValueError) as ctx:
