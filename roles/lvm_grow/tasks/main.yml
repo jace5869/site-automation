@@ -43,6 +43,23 @@
     fail_msg: "SA-LVM-02: Pick a Linux disk finding. See LVM_GROW.md#sa-lvm-02"
   when: report_job is defined or finding_id is defined
 
+# 1.179.3: a field host had no growpart (SA-LVM-05). Install it from the host's own repos; failing that, SA-LVM-05 says so.
+- name: Volume | is growpart there
+  ansible.builtin.command: sh -c 'command -v growpart'
+  register: _lvm_growpart
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: _lvm_phase == 'grow' and lvm_install_growpart | bool
+
+- name: Volume | install growpart (cloud-utils-growpart) from the host's repos
+  ansible.builtin.package:
+    name: cloud-utils-growpart
+    state: present
+  register: _lvm_growpart_install
+  failed_when: false                      # no repo: the grow stops with SA-LVM-05 only when it needs growpart
+  when: _lvm_phase == 'grow' and lvm_install_growpart | bool and _lvm_growpart.rc | default(0) != 0
+
 - name: Volume | read the layout and carry out only an approved grow
   site_lvm_grow:
     phase: "{{ 'recheck' if _lvm_phase == 'check' and lvm_completed is defined and lvm_completed | string == awx_workflow_job_id | default('') | string else _lvm_phase }}"

@@ -1330,6 +1330,7 @@ File: `roles/lvm_grow/defaults/main.yml`
 | `lvm_mount` | (empty) | Exact mounted xfs or ext4 filesystem selected on the host. Empty for a layout check without a plan. |
 | `lvm_grow_gib` | (empty) | Whole GiB to add. The explicit value 0 uses all available extents. Empty requests no growth. |
 | `lvm_room` | (empty) | Layout fingerprint the portal read from the check job (64 hex). Empty = use the fingerprint this run just took. |
+| `lvm_install_growpart` | `true` | Install cloud-utils-growpart from the host's own repos when the grow finds no growpart (it is needed only when the disk was grown in vCenter). false = never install; a grow that needs it then stops with SA-LVM-05. |
 
 ## mail_relay
 

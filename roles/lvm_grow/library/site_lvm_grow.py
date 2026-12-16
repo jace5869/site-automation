@@ -11,6 +11,9 @@ import shlex
 from ansible.module_utils.basic import AnsibleModule
 
 GIB = 1024 ** 3
+MBR_MAX = 2 ** 32 - 1
+PACKAGES = {"growpart": "cloud-utils-growpart", "pvresize": "lvm2", "lvextend": "lvm2", "xfs_growfs": "xfsprogs",
+            "resize2fs": "e2fsprogs", "df": "coreutils"}
 
 
 def stop(number, message):
@@ -54,7 +57,7 @@ def layout(read, selected="", start=sys_start, table=None):
         if name in groups or extent <= 0 or free < 0:
             stop(6, "Invalid or duplicate volume group - check vgs")
         groups[name] = dict(name=name, pvs=[], free_bytes=free, can_grow_bytes=free, extent=extent)
-    devices = {}
+    devices, tables = {}, {}
     growpart = set()
     for disk in disks:
         if disk["type"] != "disk":
@@ -76,14 +79,18 @@ def layout(read, selected="", start=sys_start, table=None):
         if not parts:
             continue
         last = max(parts, key=lambda p: int(p["start"]))
-        # Linux partition starts are in 512-byte sectors. Leave space for the backup GPT.
+        # Linux partition starts are in 512-byte sectors. 1.179.3: end where growpart ends, on GPT and MBR alike - 33 sectors
+        # before the disk end (the backup GPT), and an MBR partition no further than 2^32 - 1 sectors.
         sector = int(disk.get("log-sec") or 512)
-        reserved = 16384 + sector if disk.get("pttype") == "gpt" else 0
-        end = int(disk["size"]) - reserved
+        end = int(disk["size"]) - 33 * sector
+        if disk.get("pttype") == "dos":
+            end = min(end, MBR_MAX * 512)
+        tables[path] = dict(sector=sector, end=end, starts={})
         for part in parts:
             number = re.fullmatch(re.escape(disk["name"]) + r"p?(\d+)", part["name"])
             if not number:
                 continue
+            tables[path]["starts"][int(number[1])] = int(part["start"])
             capacity = end - int(part["start"]) * 512
             dev = "/dev/" + part["name"]
             if part is last and capacity - int(part["size"]) >= 1024 ** 2:
@@ -141,7 +148,7 @@ def layout(read, selected="", start=sys_start, table=None):
                       lv_size=lv.get("lv_size"), fs=fs, fs_uuid=m.get("uuid"), size=size)
         room = hashlib.sha256(json.dumps([vg, target], sort_keys=True).encode()).hexdigest()
         volumes.append(dict(target, used=used, offered=not reason, reason=reason, room=room))
-    return dict(vgs=list(groups.values()), lvs=volumes)
+    return dict(vgs=list(groups.values()), lvs=volumes, disks=tables)
 
 
 def plan(data, mount, amount, room):
@@ -180,8 +187,9 @@ def plan(data, mount, amount, room):
 def run(module):
     p = module.params
 
-    def execute(argv):
-        rc, output, error = module.run_command(argv, environ_update={"LC_ALL": "C"}, expand_user_and_vars=False)
+    def execute(argv, data=None):
+        rc, output, error = module.run_command(argv, data=data, binary_data=data is not None,
+                                               environ_update={"LC_ALL": "C"}, expand_user_and_vars=False)
         if rc:
             stop(5, "%s failed - check its output and reread the layout (%s)" %
                  (argv[0], " ".join((error or output).split())[:100]))
@@ -218,9 +226,13 @@ def run(module):
     if p["phase"] == "grow":
         result["changed"] = True
         if not module.check_mode:
+            builtin = not module.get_bin_path("growpart") and module.get_bin_path("sfdisk") and module.get_bin_path("partx")
             for tool in [cmd[0] for cmd in commands] + ["xfs_growfs" if lv["fs"] == "xfs" else "resize2fs"]:
+                if tool == "growpart" and builtin:
+                    continue
                 if not module.get_bin_path(tool):
-                    stop(5, "%s unavailable - install the growth tools" % tool)
+                    stop(5, "%s unavailable - install %s (dnf install %s)" % (tool, PACKAGES.get(tool, "the growth tools"),
+                                                                        PACKAGES.get(tool, tool)))
             for cmd in commands:
                 if cmd[0] == "lvextend":
                     current = layout(read, lv["mount"], table=table)
@@ -234,8 +246,27 @@ def run(module):
                     expected = before["free_bytes"] + sum(pv["disk_grown_bytes"] for pv in before["pvs"] if pv["dev"] in resized)
                     if group["free_bytes"] != expected or group["extent"] != before["extent"]:
                         stop(3, "Resized space differs from the plan - check again before extending")
+                if cmd[0] == "growpart" and builtin:
+                    result["output"] = grow_partition(execute, data, cmd[1], int(cmd[2]))
+                    continue
                 result["output"] = execute(cmd)
     return result
+
+
+def grow_partition(execute, data, disk, number):
+    """growpart DISK N without growpart: what it does with util-linux alone (1.179.3, a host without cloud-utils-growpart).
+    One partition's table entry moves its end (sfdisk -N, start and type kept), then the kernel learns the new size (partx)."""
+    row = data["disks"][disk]
+    sector, start = row["sector"], row["starts"][number] * 512 // row["sector"]
+    size = row["end"] // sector - start
+    before = execute(["sfdisk", "--unit", "S", "--dump", disk])
+    line = next((ln for ln in before.splitlines() if re.match(r"\S+ : start=\s*%d," % start, ln)), "")
+    if not line or not re.search(r"\bsize=\s*\d+", line):
+        stop(5, "Partition %d of %s not found in sfdisk --dump - check the disk and reread the layout" % (number, disk))
+    execute(["sfdisk", "--no-reread", "--force", "-N", str(number), disk], "%d,%d\n" % (start, size))
+    execute(["partx", "--update", "--nr", str(number), disk])
+    return "growpart not installed: sfdisk -N %d %s (start %d, size %d sectors), partx --update. Before: %s" % (
+        number, disk, start, size, line.strip())
 
 
 def main():

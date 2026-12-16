@@ -37,10 +37,11 @@ class Fake:
     def __init__(self):
         self.data, self.commands, self.check_mode = outputs(), [], False
         self.tables = {"/dev/sda": "dos"}   # blkid -p PTTYPE; rc 2 = no partition table
+        self.missing, self.stdin = set(), []
         self.params = dict(phase="check", mount="/var", amount="0", workflow="54", host=HOST, room="", approved=[])
 
     def get_bin_path(self, tool):
-        return "/usr/bin/" + tool
+        return None if tool in self.missing else "/usr/bin/" + tool
 
     def run_command(self, cmd, **kw):
         if cmd[0] == "findmnt" and "--target" in cmd:
@@ -51,10 +52,19 @@ class Fake:
         if cmd[0] == "blkid":
             return (0, self.tables[cmd[-1]] + "\n", "") if cmd[-1] in self.tables else (2, "", "")
         self.commands.append(cmd)
+        if cmd[0] == "sfdisk" and "--dump" in cmd:
+            return 0, "".join("/dev/%s : start=%12d, size=%12d, type=8e\n" % (p["name"], p["start"], p["size"] // 512)
+                              for p in self.data["lsblk"]["blockdevices"][0]["children"]), ""
+        if cmd[0] == "sfdisk":
+            self.stdin.append(kw.get("data"))
+            start, size = map(int, kw["data"].split(","))
+            part = self.data["lsblk"]["blockdevices"][0]["children"][int(cmd[cmd.index("-N") + 1]) - 1]
+            assert start == part["start"]
+            part["size"] = size * 512
         groups = {g["vg_name"]: g for g in self.data["vgs"]["report"][0]["vg"]}
         if cmd[0] == "growpart":
             # like growpart: up to the disk end, the backup GPT kept
-            reserve = 16384 + 512 if self.tables.get("/dev/sda") == "gpt" else 0
+            reserve = 33 * 512                                   # growpart pads 33 sectors on GPT and MBR
             self.data["lsblk"]["blockdevices"][0]["children"][1]["size"] = 63 * G - reserve
         if cmd[0] == "pvresize":
             pv = next(row for row in self.data["pvs"]["report"][0]["pv"] if row["pv_name"] == cmd[1])
@@ -82,7 +92,7 @@ class Layout(unittest.TestCase):
 
     def test_room_and_reasons(self):
         root, data, log = self.layout["vgs"]
-        self.assertEqual(root["can_grow_bytes"], 23 * G)
+        self.assertEqual(root["can_grow_bytes"], 23 * G - 4194304)   # growpart stops 33 sectors short, MBR too
         self.assertEqual(root["pvs"][0]["part_no"], 2)
         self.assertEqual(log["can_grow_bytes"], 0)  # sda1 is not last
         self.assertEqual(data["can_grow_bytes"], 10 * G)
@@ -157,7 +167,7 @@ class Layout(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SA-LVM-%02d" % code):
                 lvm.plan(self.layout, mount, amount, "")
         for mount, amount, expected in (("/data", "0", ["pvresize", "lvextend", "df"]),
-                                        ("/home", "3", ["lvextend", "df"]), ("/var", "23", ["growpart", "pvresize", "lvextend", "df"])):
+                                        ("/home", "3", ["lvextend", "df"]), ("/var", "22", ["growpart", "pvresize", "lvextend", "df"])):
             commands = lvm.plan(self.layout, mount, amount, "")[2]
             self.assertEqual([cmd[0] for cmd in commands], expected)
             if amount != "0":
@@ -182,6 +192,24 @@ class Layout(unittest.TestCase):
         self.approve("/var", "0")
         lvm.run(self.fake)
         self.assertEqual([c[0] for c in self.fake.commands], ["growpart", "pvresize", "lvextend", "df"])
+
+    def test_no_growpart_util_linux_does_it(self):
+        # 1.179.3 field: "SA-LVM-05: growpart unavailable" - without cloud-utils-growpart, sfdisk -N + partx do what it does
+        self.fake.missing.add("growpart")
+        result = lvm.run(self.fake)
+        self.assertEqual([c[:3] for c in self.fake.commands],
+                         [["sfdisk", "--unit", "S"], ["sfdisk", "--no-reread", "--force"], ["partx", "--update", "--nr"],
+                          ["pvresize", "/dev/sda2"], ["lvextend", "-r", "-l"], ["df", "-h", "--"]])
+        self.assertEqual(self.fake.commands[1], ["sfdisk", "--no-reread", "--force", "-N", "2", "/dev/sda"])
+        # the same end growpart picks: 33 sectors before the disk end
+        self.assertEqual(self.fake.stdin, ["%d,%d\n" % (G // 512, (64 * G - 33 * 512) // 512 - G // 512)])
+        self.assertEqual(result["output"], "ok")                  # df's output, the last command
+        self.fake.__init__()
+        self.fake.missing.update({"growpart", "partx"})
+        self.approve("/var", "0")
+        with self.assertRaisesRegex(ValueError, "SA-LVM-05: growpart unavailable - install cloud-utils-growpart"):
+            lvm.run(self.fake)
+        self.assertEqual(self.fake.commands, [])
 
     def approve(self, mount, amount):
         self.fake.params.update(phase="check", mount=mount, amount=amount, room="")

@@ -7,3 +7,6 @@ lvm_mount: ""
 lvm_grow_gib: ""
 # Layout fingerprint the portal read from the check job (64 hex). Empty = use the fingerprint this run just took.
 lvm_room: ""
+# Install cloud-utils-growpart from the host's own repos when the grow finds no growpart (it is needed only when the
+# disk was grown in vCenter). false = never install; a grow that needs it then stops with SA-LVM-05.
+lvm_install_growpart: true
