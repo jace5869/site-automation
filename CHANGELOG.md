@@ -1,9 +1,10 @@
 # Changelog
 
-## 1.179.3 — unreleased
+## 1.179.3 — 2026-12-16
 
 - Grow a Linux volume: the grow stopped with `SA-LVM-05: growpart unavailable` on a host without cloud-utils-growpart. It now installs that package from the host's own repos when missing (`lvm_install_growpart`, default true). With no repo it grows the partition with util-linux (`sfdisk -N`, then `partx --update`), which every RHEL has. Tested for real on mounted LVM + XFS disks on RHEL 8, 9 and 10 (Alma), MBR and GPT, with and without growpart.
 - The planned partition end now matches growpart on MBR disks too (33 sectors before the disk end). Before, the plan could expect one extent more than growpart gave and stop with SA-LVM-03 after the partition grew.
+- Without growpart the grow never shrinks a partition (it stops with SA-LVM-05 if the table on disk is already larger), and an MBR logical partition (5 and up) is not offered partition growth (only free space in its volume group).
 - The layout check asks blkid only about disks that hold a PV, so an unrelated disk it cannot read never stops the check.
 - To set up: nothing (project sync). Run workflow 54 again for the host that stopped; nothing was changed on it.
 
