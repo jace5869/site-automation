@@ -84,7 +84,7 @@ def layout(read, selected="", start=sys_start, table=None):
         sector = int(disk.get("log-sec") or 512)
         end = int(disk["size"]) - 33 * sector
         if disk.get("pttype") == "dos":
-            end = min(end, MBR_MAX * 512)
+            end = min(end, MBR_MAX * sector)
         tables[path] = dict(sector=sector, end=end, starts={})
         for part in parts:
             number = re.fullmatch(re.escape(disk["name"]) + r"p?(\d+)", part["name"])
@@ -93,7 +93,9 @@ def layout(read, selected="", start=sys_start, table=None):
             tables[path]["starts"][int(number[1])] = int(part["start"])
             capacity = end - int(part["start"]) * 512
             dev = "/dev/" + part["name"]
-            if part is last and capacity - int(part["size"]) >= 1024 ** 2:
+            # an MBR logical partition (5+) sits inside its extended one: growpart cannot move that end either
+            logical = disk.get("pttype") == "dos" and int(number[1]) > 4
+            if part is last and not logical and capacity - int(part["size"]) >= 1024 ** 2:
                 growpart.add(dev)
             else:
                 # A previous growpart may have finished before pvresize ran.
@@ -261,8 +263,12 @@ def grow_partition(execute, data, disk, number):
     size = row["end"] // sector - start
     before = execute(["sfdisk", "--unit", "S", "--dump", disk])
     line = next((ln for ln in before.splitlines() if re.match(r"\S+ : start=\s*%d," % start, ln)), "")
-    if not line or not re.search(r"\bsize=\s*\d+", line):
+    old = re.search(r"\bsize=\s*(\d+)", line)
+    if not line or not old:
         stop(5, "Partition %d of %s not found in sfdisk --dump - check the disk and reread the layout" % (number, disk))
+    if size <= int(old[1]):
+        # never shrink: the table on disk is not what the kernel reported
+        stop(5, "Partition %d of %s is already %s sectors, the plan gives %d - reread the layout" % (number, disk, old[1], size))
     execute(["sfdisk", "--no-reread", "--force", "-N", str(number), disk], "%d,%d\n" % (start, size))
     execute(["partx", "--update", "--nr", str(number), disk])
     return "growpart not installed: sfdisk -N %d %s (start %d, size %d sectors), partx --update. Before: %s" % (

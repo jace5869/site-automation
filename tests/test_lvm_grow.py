@@ -211,6 +211,21 @@ class Layout(unittest.TestCase):
             lvm.run(self.fake)
         self.assertEqual(self.fake.commands, [])
 
+    def test_fallback_never_shrinks_and_mbr_logical(self):
+        # 1.179.3 gate: a table on disk larger than the kernel said stops before sfdisk writes; logical MBR parts never grow
+        self.fake.missing.add("growpart")
+        run = self.fake.run_command
+        self.fake.run_command = lambda cmd, **kw: ((0, "/dev/sda2 : start=%12d, size=%12d, type=8e\n" % (G // 512, 63 * G // 512), "")
+                                                   if cmd[:2] == ["sfdisk", "--unit"] else run(cmd, **kw))
+        with self.assertRaisesRegex(ValueError, "SA-LVM-05: Partition 2 of /dev/sda is already"):
+            lvm.run(self.fake)
+        self.assertFalse([c for c in self.fake.commands if c[:2] == ["sfdisk", "--no-reread"]])
+        self.fake.__init__()
+        self.fake.data["lsblk"]["blockdevices"][0]["children"][1]["name"] = "sda5"
+        self.fake.data["pvs"]["report"][0]["pv"][1]["pv_name"] = "/dev/sda5"
+        self.fake.params.update(phase="check", room="")
+        self.assertEqual(lvm.run(self.fake)["layout"]["vgs"][0]["can_grow_bytes"], 3 * G)   # free space only
+
     def approve(self, mount, amount):
         self.fake.params.update(phase="check", mount=mount, amount=amount, room="")
         result = lvm.run(self.fake)
