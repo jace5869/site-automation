@@ -67,6 +67,9 @@ installed tools and the partition table. Compare LV and filesystem sizes before 
 especially if the filesystem resize failed after the LV grew. No step shrinks or rolls back a disk.
 Since 1.179.1 the partition start comes from `/sys/class/block/<partition>/start`, because `lsblk` before
 util-linux 2.38 (RHEL 8 and 9) has no START column (`lsblk: unknown column: START,...`).
+Since 1.179.2 the partition table type comes from `blkid -p -o value -s PTTYPE /dev/<disk>`, because `lsblk` on RHEL 8
+(util-linux 2.32) has no PTTYPE column (`lsblk: unknown column: PTTYPE,...`). Works on RHEL 8, 9 and 10. RHEL 7 is not
+supported: its `lsblk` and `findmnt` have no JSON output (`lsblk: invalid option -- 'J'`).
 
 ### SA-LVM-06
 

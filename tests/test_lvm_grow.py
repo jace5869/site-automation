@@ -36,6 +36,7 @@ def outputs():
 class Fake:
     def __init__(self):
         self.data, self.commands, self.check_mode = outputs(), [], False
+        self.tables = {"/dev/sda": "dos"}   # blkid -p PTTYPE; rc 2 = no partition table
         self.params = dict(phase="check", mount="/var", amount="0", workflow="54", host=HOST, room="", approved=[])
 
     def get_bin_path(self, tool):
@@ -47,14 +48,20 @@ class Fake:
             return 0, json.dumps(dict(filesystems=rows[-1:])), ""
         if cmd[0] in self.data:
             return 0, json.dumps(self.data[cmd[0]]), ""
+        if cmd[0] == "blkid":
+            return (0, self.tables[cmd[-1]] + "\n", "") if cmd[-1] in self.tables else (2, "", "")
         self.commands.append(cmd)
         groups = {g["vg_name"]: g for g in self.data["vgs"]["report"][0]["vg"]}
         if cmd[0] == "growpart":
-            self.data["lsblk"]["blockdevices"][0]["children"][1]["size"] = 63 * G
+            # like growpart: up to the disk end, the backup GPT kept
+            reserve = 16384 + 512 if self.tables.get("/dev/sda") == "gpt" else 0
+            self.data["lsblk"]["blockdevices"][0]["children"][1]["size"] = 63 * G - reserve
         if cmd[0] == "pvresize":
             pv = next(row for row in self.data["pvs"]["report"][0]["pv"] if row["pv_name"] == cmd[1])
             nodes = lvm.walk(self.data["lsblk"]["blockdevices"])
             capacity = next(n["size"] for n in nodes if "/dev/" + n["name"] == cmd[1])
+            extent = groups[pv["vg_name"]]["vg_extent_size"]
+            capacity = pv["pv_size"] + (capacity - pv["pe_start"] - pv["pv_size"]) // extent * extent   # whole extents
             groups[pv["vg_name"]]["vg_free"] += capacity - pv["pv_size"]
             pv["pv_size"] = capacity
         if cmd[0] == "lvextend":
@@ -85,7 +92,8 @@ class Layout(unittest.TestCase):
 
     def test_last_partition_only_and_gpt(self):
         disk = self.fake.data["lsblk"]["blockdevices"][0]
-        disk.update(pttype="gpt", **{"log-sec": 512})
+        disk["log-sec"] = 512
+        self.fake.tables["/dev/sda"] = "gpt"
         disk["children"].reverse()
         self.fake.params.update(phase="check", room="")
         data = lvm.run(self.fake)["layout"]
@@ -111,6 +119,22 @@ class Layout(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             lvm.layout(lambda tool, *args: self.fake.data[tool], start=unreadable)
         self.assertIn("SA-LVM-05", str(ctx.exception))
+
+    def test_rhel8_lsblk_without_pttype_column(self):
+        # 1.179.2 field: RHEL 8 lsblk (util-linux 2.32) has no PTTYPE column ("unknown column: PTTYPE,LOG-SEC") - blkid reads it
+        self.fake.params.update(phase="check", room="")
+        argv = []
+        run = self.fake.run_command
+        self.fake.run_command = lambda cmd, **kw: argv.append(cmd) or run(cmd, **kw)
+        data = lvm.run(self.fake)["layout"]
+        lsblk = next(a for a in argv if a[0] == "lsblk")
+        self.assertNotIn("PTTYPE", lsblk[lsblk.index("-o") + 1].split(","))
+        self.assertIn(["blkid", "-p", "-o", "value", "-s", "PTTYPE", "/dev/sda"], argv)
+        self.assertEqual(data["vgs"][1]["can_grow_bytes"], 10 * G)   # sdb: no table (blkid rc 2) = whole-disk PV
+        self.fake.run_command = lambda cmd, **kw: (4, "", "blkid: error: /dev/sda: Permission denied") if cmd[0] == "blkid" else run(cmd, **kw)
+        with self.assertRaises(ValueError) as ctx:
+            lvm.run(self.fake)
+        self.assertIn("SA-LVM-05: blkid failed", str(ctx.exception))
 
     def test_grow_template_never_alone(self):
         # 1.179.1 field: "Linux - grow volume" got the portal label - the grow playbook is never a label or a card alone
@@ -148,6 +172,14 @@ class Layout(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SA-LVM-03"):
             lvm.run(self.fake)
         self.assertEqual(len(self.fake.commands), 4)
+
+    def test_gpt_grow_via_blkid(self):
+        # 1.179.2: the reread before lvextend asks blkid too - the same table type, so the same room
+        self.fake.tables["/dev/sda"] = "gpt"
+        self.fake.data["lsblk"]["blockdevices"][0]["log-sec"] = 512
+        self.approve("/var", "0")
+        lvm.run(self.fake)
+        self.assertEqual([c[0] for c in self.fake.commands], ["growpart", "pvresize", "lvextend", "df"])
 
     def approve(self, mount, amount):
         self.fake.params.update(phase="check", mount=mount, amount=amount, room="")

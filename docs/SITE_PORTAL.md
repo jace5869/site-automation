@@ -2347,6 +2347,7 @@ redacted `Cause:` line and `FULL LOG:` path.
 ### SA-PORTAL-40
 **Cause:** `http://127.0.0.1:8080/healthz` inside `site-portal-app` did not return HTTP 200.  
 **Fix:** Inspect `journalctl -u site-portal-app -n 50` and `podman ps -a --filter name=site-portal`.
+Since 1.179.2 the deploy waits for the restarted app (up to `portal_ready_retries` x `portal_ready_delay`, 2 min) before these checks; before that, a slow start failed 40, 42 (HTTP 502) and 48 on a working portal.
 
 ### SA-PORTAL-41
 **Cause:** HTTPS request to `portal_public_url` failed TLS trust, Podman DNS resolution, or proxy routing.  

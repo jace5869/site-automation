@@ -85,6 +85,20 @@ class SyntaxAndSchema(unittest.TestCase):
             self.assertTrue(c["what"] and c["fix"])
             self.assertIn("### %s" % c["code"], doc, "Missing troubleshooting anchor for %s" % c["code"])
 
+    def test_after_checks_wait_for_restarted_app(self):
+        # 1.179.2: right after the restart the app did not listen yet -> SA-PORTAL-40/42/48 failed on a working deploy
+        with open(os.path.join(REPO, "roles/site_portal_stack/tasks/main.yml"), encoding="utf-8") as fh:
+            tasks = yaml.safe_load(fh)
+        names = [t.get("name", "") for t in tasks]
+        wait = names.index("After | wait for the restarted app to answer before the live checks")
+        self.assertEqual(names[wait + 1], "After | run read-only live verification checks")
+        self.assertGreater(wait, names.index("Proxy | apply Way A/B/C wiring, auto-rollback, and backup manifest"))
+        t = tasks[wait]
+        self.assertIn("/healthz", " ".join(t["ansible.builtin.command"]["argv"]))
+        self.assertEqual(t["until"], "_portal_after_wait.rc == 0")
+        self.assertEqual(t["retries"], "{{ portal_ready_retries }}")
+        self.assertFalse(t["failed_when"])
+
     def test_after_checks_use_refresh_result_and_superuser_role(self):
         with open(os.path.join(REPO, "roles/site_portal_stack/tasks/check_after.yml"), encoding="utf-8") as fh:
             tasks = yaml.safe_load(fh)[-1]["block"]

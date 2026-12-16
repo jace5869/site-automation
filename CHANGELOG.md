@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.179.2 — 2026-12-16
+
+- Site portal - deploy: ended red with `FAIL - 3 blocking failures` (SA-PORTAL-40, 42 with HTTP 502, 48) while the portal worked. The live checks ran the moment the app restarted, before it listened. The deploy now waits for the app to answer (as its Verify step does) before checking.
+- Grow a Linux volume: the layout check failed on RHEL 8 with `SA-LVM-05: lsblk failed ... unknown column: PTTYPE,LOG-SEC`. RHEL 8 `lsblk` has no PTTYPE column; the partition table type now comes from `blkid`. Checked on RHEL 8, 9 and 10 images. RHEL 7 is not supported (no JSON output from `lsblk`).
+- To set up: Site portal - deploy (nothing else; the grow jobs use the new files from the project sync).
+
 ## 1.179.1 — 2026-12-16
 
 - Grow a Linux volume: the layout check failed on RHEL 8/9 with `SA-LVM-05: lsblk failed ... unknown column: START`. Older `lsblk` has no START column; the partition start now comes from `/sys/class/block/<partition>/start`.

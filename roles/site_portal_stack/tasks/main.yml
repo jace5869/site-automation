@@ -1846,6 +1846,21 @@
   ansible.builtin.include_tasks: deploy_proxy.yml
   when: _portal_preflight_done | default(false) | bool
 
+# 1.179.2: the units above restart the app; checked at once, it had not started to listen yet, so /healthz (SA-PORTAL-40),
+# the card login (42, nginx 502) and the reports (48) failed while the portal came up seconds later. Wait as Verify does.
+- name: After | wait for the restarted app to answer before the live checks
+  ansible.builtin.command:
+    argv: [podman, exec, site-portal-app, /bin/sh, -c,
+           "for p in python3.13 python3.12 python3.11 python3.9 python3; do command -v $p >/dev/null 2>&1 && exec $p -c 'import urllib.request;
+           print(urllib.request.urlopen(\"http://127.0.0.1:8080/healthz\", timeout=5).read().decode())'; done; exit 1"]
+  register: _portal_after_wait
+  until: _portal_after_wait.rc == 0
+  retries: "{{ portal_ready_retries }}"
+  delay: "{{ portal_ready_delay }}"
+  changed_when: false
+  failed_when: false                      # still down after the wait: SA-PORTAL-40 says so
+  when: (_portal_preflight_done | default(false) | bool) and not ansible_check_mode
+
 - name: After | run read-only live verification checks
   ansible.builtin.include_tasks: check_after.yml
   when: _portal_preflight_done | default(false) | bool

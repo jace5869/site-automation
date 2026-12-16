@@ -30,12 +30,13 @@ def sys_start(name):
         return int(fh.read().strip())
 
 
-def layout(read, selected="", start=sys_start):
+def layout(read, selected="", start=sys_start, table=None):
     def report(tool, columns):
         data = read(tool, "--reportformat", "json", "--units", "b", "--nosuffix", "-o", columns)
         return data["report"][0][tool[:-1]]
 
-    disks = read("lsblk", "-J", "-b", "-o", "NAME,TYPE,SIZE,FSTYPE,PTTYPE,LOG-SEC")["blockdevices"]
+    # 1.179.2: lsblk before util-linux 2.33 (RHEL 8) has no PTTYPE column - blkid reads the partition table type
+    disks = read("lsblk", "-J", "-b", "-o", "NAME,TYPE,SIZE,FSTYPE,LOG-SEC")["blockdevices"]
     pvs = report("pvs", "pv_name,vg_name,pv_size,pe_start,pv_uuid")
     vgs = report("vgs", "vg_name,vg_free,vg_extent_size")
     lvs = report("lvs", "vg_name,lv_name,lv_path,lv_size,lv_uuid,lv_attr")
@@ -66,6 +67,8 @@ def layout(read, selected="", start=sys_start):
                 except (OSError, ValueError):
                     stop(5, "Start of /dev/%s unreadable in /sys/class/block - check the disk and reread the layout" % part["name"])
         path = "/dev/" + disk["name"]
+        if "pttype" not in disk:
+            disk["pttype"] = table(path) if table else ""
         if not parts and not disk.get("pttype"):
             devices[path] = (path, None, int(disk["size"]))
         if not parts:
@@ -185,7 +188,16 @@ def run(module):
     def read(*args):
         return json.loads(execute(list(args)))
 
-    data = layout(read, p["mount"] if p["phase"] == "grow" else "")
+    def table(path):
+        rc, output, error = module.run_command(["blkid", "-p", "-o", "value", "-s", "PTTYPE", path],
+                                               environ_update={"LC_ALL": "C"}, expand_user_and_vars=False)
+        if rc == 2:                       # nothing found: no partition table
+            return ""
+        if rc:
+            stop(5, "blkid failed - check its output and reread the layout (%s)" % " ".join((error or output).split())[:100])
+        return output.strip()
+
+    data = layout(read, p["mount"] if p["phase"] == "grow" else "", table=table)
     result = dict(changed=False, layout=data)
     if p["phase"] == "recheck" or (p["phase"] == "check" and not p["mount"] and not p["workflow"]):
         return result
@@ -209,7 +221,7 @@ def run(module):
                     stop(5, "%s unavailable - install the growth tools" % tool)
             for cmd in commands:
                 if cmd[0] == "lvextend":
-                    current = layout(read, lv["mount"])
+                    current = layout(read, lv["mount"], table=table)
                     matches = [v for v in current["lvs"] if v.get("lv_uuid") == lv["lv_uuid"] and v["mount"] == lv["mount"]]
                     if len(matches) != 1 or not matches[0]["offered"] or any(
                             matches[0][k] != lv[k] for k in ("vg", "lv", "lv_size", "fs", "fs_uuid", "size")):
