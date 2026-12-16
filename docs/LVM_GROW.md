@@ -34,8 +34,10 @@ under a host lock. If existing free space suffices it skips disk changes. Otherw
 A completed extension invalidates the plan, so replay cannot add the same amount twice.
 
 The host needs privilege escalation, util-linux, lvm2, the growth tools for xfs or ext4
-and cloud-utils-growpart for partition growth (since 1.179.3 the grow installs it from the host's own repos when it is
-missing; `lvm_install_growpart: false` turns that off). The portal account needs Execute on the
+and, for partition growth, growpart. Since 1.179.3 the grow installs cloud-utils-growpart from the host's own repos when it is
+missing (`lvm_install_growpart: false` turns that off). With no repo it does what growpart does with util-linux alone:
+`sfdisk --no-reread --force -N N DISK` moves that one partition's end (start, type and ID kept), then `partx --update`
+tells the kernel. Either way the partition ends 33 sectors before the disk end, where growpart ends it. The portal account needs Execute on the
 check and workflow and Approve on the workflow to decide there. The check uses the AAP
 credential to read a referenced finding. Both templates must use the same inventory.
 
@@ -71,9 +73,9 @@ util-linux 2.38 (RHEL 8 and 9) has no START column (`lsblk: unknown column: STAR
 Since 1.179.2 the partition table type comes from `blkid -p -o value -s PTTYPE /dev/<disk>`, because `lsblk` on RHEL 8
 (util-linux 2.32) has no PTTYPE column (`lsblk: unknown column: PTTYPE,...`). Works on RHEL 8, 9 and 10. RHEL 7 is not
 supported: its `lsblk` and `findmnt` have no JSON output (`lsblk: invalid option -- 'J'`).
-`growpart unavailable - install cloud-utils-growpart`: the host's repos could not give it (or `lvm_install_growpart` is
-false). Run `dnf install cloud-utils-growpart` on the host, then run the workflow again. Nothing was changed: the tools are
-checked before the first command.
+`growpart unavailable - install cloud-utils-growpart`: no growpart, and no sfdisk or partx either. Run
+`dnf install cloud-utils-growpart` on the host, then run the workflow again. Nothing was changed: the tools are checked
+before the first command.
 
 ### SA-LVM-06
 

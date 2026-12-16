@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.179.3 — unreleased
+
+- Grow a Linux volume: the grow stopped with `SA-LVM-05: growpart unavailable` on a host without cloud-utils-growpart. It now installs that package from the host's own repos when missing (`lvm_install_growpart`, default true). With no repo it grows the partition with util-linux (`sfdisk -N`, then `partx --update`), which every RHEL has. Tested for real on mounted LVM + XFS disks on RHEL 8, 9 and 10 (Alma), MBR and GPT, with and without growpart.
+- The planned partition end now matches growpart on MBR disks too (33 sectors before the disk end). Before, the plan could expect one extent more than growpart gave and stop with SA-LVM-03 after the partition grew.
+- The layout check asks blkid only about disks that hold a PV, so an unrelated disk it cannot read never stops the check.
+- To set up: nothing (project sync). Run workflow 54 again for the host that stopped; nothing was changed on it.
+
 ## 1.179.2 — 2026-12-16
 
 - Site portal - deploy: ended red with `FAIL - 3 blocking failures` (SA-PORTAL-40, 42 with HTTP 502, 48) while the portal worked. The live checks ran the moment the app restarted, before it listened. The deploy now waits for the app to answer (as its Verify step does) before checking.
