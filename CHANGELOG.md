@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.179.1 — unreleased
+## 1.179.1 — 2026-12-16
 
 - Grow a Linux volume: the layout check failed on RHEL 8/9 with `SA-LVM-05: lsblk failed ... unknown column: START`. Older `lsblk` has no START column; the partition start now comes from `/sys/class/block/<partition>/start`.
 - **Linux - grow volume** is no longer given the `portal` label and never shows as a portal card of its own (it only grows inside workflow 54). If it has the label, remove it by hand; nothing else changes.
