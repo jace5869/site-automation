@@ -24,12 +24,18 @@ def walk(rows):
         yield from walk(row.get("children", []))
 
 
-def layout(read, selected=""):
+def sys_start(name):
+    # 1.179.1: lsblk before util-linux 2.38 (RHEL 8/9) has no START column; the kernel has the start on every release
+    with open("/sys/class/block/%s/start" % name) as fh:
+        return int(fh.read().strip())
+
+
+def layout(read, selected="", start=sys_start):
     def report(tool, columns):
         data = read(tool, "--reportformat", "json", "--units", "b", "--nosuffix", "-o", columns)
         return data["report"][0][tool[:-1]]
 
-    disks = read("lsblk", "-J", "-b", "-o", "NAME,TYPE,START,SIZE,FSTYPE,PTTYPE,LOG-SEC")["blockdevices"]
+    disks = read("lsblk", "-J", "-b", "-o", "NAME,TYPE,SIZE,FSTYPE,PTTYPE,LOG-SEC")["blockdevices"]
     pvs = report("pvs", "pv_name,vg_name,pv_size,pe_start,pv_uuid")
     vgs = report("vgs", "vg_name,vg_free,vg_extent_size")
     lvs = report("lvs", "vg_name,lv_name,lv_path,lv_size,lv_uuid,lv_attr")
@@ -53,6 +59,12 @@ def layout(read, selected=""):
         if disk["type"] != "disk":
             continue
         parts = [p for p in disk.get("children", []) if p["type"] == "part"]
+        for part in parts:
+            if part.get("start") is None:
+                try:
+                    part["start"] = start(part["name"])
+                except (OSError, ValueError):
+                    stop(5, "Start of /dev/%s unreadable in /sys/class/block - check the disk and reread the layout" % part["name"])
         path = "/dev/" + disk["name"]
         if not parts and not disk.get("pttype"):
             devices[path] = (path, None, int(disk["size"]))

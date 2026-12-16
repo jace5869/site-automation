@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.179.1 — unreleased
+
+- Grow a Linux volume: the layout check failed on RHEL 8/9 with `SA-LVM-05: lsblk failed ... unknown column: START`. Older `lsblk` has no START column; the partition start now comes from `/sys/class/block/<partition>/start`.
+- **Linux - grow volume** is no longer given the `portal` label and never shows as a portal card of its own (it only grows inside workflow 54). If it has the label, remove it by hand; nothing else changes.
+- To set up: Site portal - deploy (the portal's list of never-alone playbooks). Remove the `portal` label from **Linux - grow volume** in AAP if it carries one.
+
 ## 1.179.0 — 2026-12-15
 
 - Demands: new artifact label **Business case** (pink) for business case analyses. Files named with BCA, CBA, justification or "business case" get it on their own (before Quote). It replaces the Email label: files labelled Email become Other.

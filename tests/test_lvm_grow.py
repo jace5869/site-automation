@@ -93,6 +93,33 @@ class Layout(unittest.TestCase):
         self.assertEqual(data["vgs"][2]["pvs"][0]["part_no"], 1)
         self.assertEqual(data["vgs"][2]["can_grow_bytes"], 0)
 
+    def test_lsblk_without_start_column(self):
+        # 1.179.1 field: RHEL 8/9 lsblk has no START column ("unknown column: START,...") - starts come from sysfs
+        want = lvm.layout(lambda tool, *args: self.fake.data[tool])
+        argv = []
+        for part in self.fake.data["lsblk"]["blockdevices"][0]["children"]:
+            del part["start"]
+        starts = {"sda1": 2048, "sda2": G // 512}
+        got = lvm.layout(lambda tool, *args: argv.append((tool,) + args) or self.fake.data[tool], start=starts.__getitem__)
+        self.assertEqual(got, want)
+        self.assertNotIn("START", ",".join(next(a for a in argv if a[0] == "lsblk")).split(","))
+
+        def unreadable(name):
+            raise OSError(2, "No such file")
+        for part in self.fake.data["lsblk"]["blockdevices"][0]["children"]:
+            part.pop("start", None)
+        with self.assertRaises(ValueError) as ctx:
+            lvm.layout(lambda tool, *args: self.fake.data[tool], start=unreadable)
+        self.assertIn("SA-LVM-05", str(ctx.exception))
+
+    def test_grow_template_never_alone(self):
+        # 1.179.1 field: "Linux - grow volume" got the portal label - the grow playbook is never a label or a card alone
+        root = Path(__file__).resolve().parents[1]
+        for rel in ("plugins/module_utils/site_aap_workflows.py", "roles/site_portal_stack/files/site_portal.py"):
+            src = (root / rel).read_text()
+            block = src[src.index("NEVER_ALONE = (" if "module_utils" in rel else "LOCAL_ONLY_PLAYBOOKS = "):][:400]
+            self.assertIn('"playbooks/lvm_grow.yml"', block, rel)
+
     def test_missing_tool_stops_before_writes(self):
         self.fake.get_bin_path = lambda tool: None if tool == "lvextend" else tool
         with self.assertRaisesRegex(ValueError, "SA-LVM-05"):

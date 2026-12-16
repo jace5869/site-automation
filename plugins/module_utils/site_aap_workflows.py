@@ -19,7 +19,8 @@ from ansible.module_utils.site_aap import error_text, setup_description
 
 # 1.92.0: the playbooks that do nothing without a workflow's plan - never a portal card of their own, whatever their labels
 # (the same list as the portal's LOCAL_ONLY_PLAYBOOKS)
-NEVER_ALONE = ("playbooks/stigman_update.yml", "playbooks/workflow_gate.yml", "playbooks/triage_windows_target.yml")
+NEVER_ALONE = ("playbooks/stigman_update.yml", "playbooks/workflow_gate.yml", "playbooks/triage_windows_target.yml",
+               "playbooks/lvm_grow.yml")   # 1.179.1: it grows only with workflow 54's approved plan
 
 
 def _q(name):

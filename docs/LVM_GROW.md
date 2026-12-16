@@ -65,6 +65,8 @@ the displayed range.
 A command or the host lock failed. Read the failed task in the AAP job output. Check privileges,
 installed tools and the partition table. Compare LV and filesystem sizes before retrying,
 especially if the filesystem resize failed after the LV grew. No step shrinks or rolls back a disk.
+Since 1.179.1 the partition start comes from `/sys/class/block/<partition>/start`, because `lsblk` before
+util-linux 2.38 (RHEL 8 and 9) has no START column (`lsblk: unknown column: START,...`).
 
 ### SA-LVM-06
 
