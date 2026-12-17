@@ -1,14 +1,12 @@
 # Changelog
 
-## Unreleased (EDA)
+## 1.182.0 — unreleased
 
-- Optional ServiceNow events start **VM - pick up deploy tickets** for one number.
-  The schedule, claim check and approval workflow stay in place.
-- **To set up** sync the project, run **AAP - set up job templates**, turn off
-  Concurrent jobs on the pickup and follow the optional webhook section of the
-  [VM deploy guide](docs/VM_DEPLOY_GUIDE.md#12-optional-start-the-pickup-from-a-servicenow-webhook-eda).
-  Mirror the DE and prepare EDA credentials before running **AAP - set up Event-Driven Ansible**.
-  The activation starts disabled by default.
+- **VM deploy: optional ServiceNow webhook (Event-Driven Ansible).** A ServiceNow webhook can start **VM - pick up deploy tickets** for one ticket at once, instead of waiting for the schedule. The pickup still checks the group, the request words and the state, notes the ticket once, and starts the approval workflow - the approval stays. The schedule stays as the safety net.
+- New job **AAP - set up Event-Driven Ansible**: makes the EDA project, decision environment, event stream and rulebook activation (off until you turn it on). Credentials are used by name and never made; a Check run changes nothing. Codes SA-EDA-01 to SA-EDA-08 in the VM deploy guide.
+- The pickup refuses to start when its AAP user sees more than one workflow of that name. New `vm_deploy_poll_workflow_organization` limits the lookup to one AAP organization.
+- ServiceNow Business Rule sample for the webhook: `docs/servicenow/vm_deploy_eda_business_rule.txt`.
+- To set up (only if you use the webhook): run **AAP - set up job templates** with `aap_templates_only: ["VM - pick up deploy tickets", "AAP - set up Event-Driven Ansible"]`; put the decision environment image in your registry; make the EDA credentials; run **AAP - set up Event-Driven Ansible** (Check, then Run); give the ServiceNow team the event stream URL and the Business Rule file; turn the activation on. Nothing to do if you keep the schedule only.
 
 ## 1.181.1 — 2026-12-17
 
