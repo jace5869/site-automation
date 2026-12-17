@@ -380,15 +380,8 @@
 
   function matchesSiteOnly(obj) {
     if (!ST.site || ST.site === "ALL") return true;
-    var s = obj && obj.site ? String(obj.site).toUpperCase() : "";
-    return !s || s === "VI" || s === ST.site;
-  }
-
-  /* The site preview (Overview tiles + blast-radius) admits only datastores ASSIGNED to the selected site:
-     unassigned and VI-labelled ones are left out. */
-  function matchesSiteStrict(obj) {
-    if (!ST.site || ST.site === "ALL") return true;
-    return !!(obj && obj.site && String(obj.site).toUpperCase() === ST.site);
+    if (obj.src_site === ST.site) return true;
+    return siteOf(obj) === ST.site;
   }
 
   function matchesFilter(obj, extraHay) {
@@ -704,6 +697,12 @@
     var bodyHost = el("div", "vn-stack", null, {id: "vn-body"});
 
     /* Delegated interactions on ROOT (survive in-place DOM patching) */
+    siteSeg.addEventListener("change", function (ev) {
+      ST.site = ev.target.value;
+      ST.siteResetNote = "";
+      renderShellState(false);
+      renderContent(false);
+    });
     siteSeg.addEventListener("click", function (ev) {
       var btn = ev.target.closest("button[data-site]");
       if (!btn) return;
@@ -726,6 +725,43 @@
       var actEl = target.closest("[data-act]");
       if (actEl) {
         var act = actEl.getAttribute("data-act");
+        if (act === "center") {
+          ST.site = ST.site === actEl.dataset.site ? "ALL" : actEl.dataset.site;
+          ST.siteResetNote = "";
+          renderShellState(false);
+          renderContent(false);
+          return;
+        }
+        if (act === "wbs-risk" || act === "wbs-all") {
+          if (act === "wbs-risk") {
+            expanded["wbs:risk"] = !isOpen("wbs:risk");
+          } else {
+            const open = actEl.dataset.open === "true";
+            priorities.forEach(pri => { expanded["wbs:"+pri] = open; });
+            for (const row of serviceRows((ST.data.datastores || []).filter(matchesSiteOnly))) {
+              const sub = "wbs:"+row.pri+":"+row.site;
+              expanded[sub] = expanded[row.key] = open;
+            }
+          }
+          writeLs(foldStore,expanded);
+          renderContent(false);
+          return;
+        }
+        if (act === "tree-all" || act === "fold") {
+          if (act === "fold") expanded[actEl.dataset.fold] = actEl.getAttribute("aria-expanded") !== "true";
+          else {
+            const open = actEl.dataset.open === "true";
+            expanded["aw:more"] = open;
+            priorities.forEach(pri => { expanded["aw:"+pri] = open; });
+            alertChains().forEach(row => {
+              expanded["aw:"+row.pri+":"+row.site] = open;
+              expanded["aw:chain:"+row.id] = open;
+            });
+          }
+          writeLs(foldStore,expanded);
+          renderContent(false);
+          return;
+        }
         if (act === "aggr") { openAggregate(actEl.dataset.aggr, actEl.closest("tr")?.querySelector("button") || actEl); return; }
         if (act === "retry-fetch") { fetchData(true); return; }
         if (act === "goto-tab") {
@@ -786,7 +822,17 @@
         if (act === "wb") {
           var wk = actEl.getAttribute("data-wb-kind");
           var wi = actEl.getAttribute("data-wb-id");
+          const trace = actEl.dataset.trace;
+          if (trace) {
+            for (const panel of ["aggrs","vols","dss","impact"]) expanded["wb:"+panel+":"+trace] = true;
+            writeLs(foldStore,expanded);
+          }
           if (wk && wi) selectWhatBreaks(wk, wi);
+          if (trace) {
+            const target = UI.bodyHost.querySelector(".vn-wb-node.selected");
+            target?.focus({preventScroll:true});
+            target?.scrollIntoView({block:"center"});
+          }
           return;
         }
         if (act === "toggle-all-hosts") {
@@ -873,24 +919,32 @@
 
     /* Patch Site Filter Buttons In Place (if a selected site disappears, reset to All and tell the operator) */
     var wb = (d && d.what_breaks) || {};
-    var sites = (wb && wb.sites) || [];
+    var sites = d?.centers?.map(c => c.code) || (wb?.sites || []).slice();
+    if (d?.has_no_site) sites.push(NO_SITE);
     var siteGone = false;
     if (d && ST.site && ST.site !== "ALL" && sites.indexOf(ST.site) < 0) {
       var prevSite = ST.site;
       ST.site = "ALL";
-      ST.siteResetNote = "Selected site " + prevSite + " is no longer present — showing all sites.";
+      ST.siteResetNote = "Selected site " + siteName(prevSite) + " is no longer present — showing all sites.";
       siteGone = true;
     }
-    if (sites.length >= 2) {
+    if (sites.length > 4) {
+      UI.siteSeg.classList.remove("vn-hidden");
+      const picker = el("select","vn-btn",["ALL",...sites].map(code =>
+        el("option","",code === "ALL" ? "All centers" : siteName(code),{value:code,"data-vn-key":"option:"+code})
+      ),{"aria-label":"Filter by center","data-vn-key":"site:picker"});
+      patchChildrenByKey(UI.siteSeg,el("div","",picker),false);
+      UI.siteSeg.querySelector("select").value = ST.site;
+    } else if (sites.length >= 2 || ST.site !== "ALL") {
       UI.siteSeg.classList.remove("vn-hidden");
       var opts = ["ALL"].concat(sites);
       var nextSites = el("div", "", opts.map(function (sc) {
-        return el("button", "", sc === "ALL" ? "All" : sc, {
+        return el("button", "", sc === "ALL" ? "All" : siteName(sc), {
           type: "button",
           "aria-pressed": ST.site === sc ? "true" : "false",
           "data-site": sc,
           "data-vn-key": "site:" + sc,
-          title: sc === "ALL" ? "Show all sites" : ("Filter to site " + sc)
+          title: sc === "ALL" ? "Show all sites" : ("Filter to " + siteName(sc))
         });
       }));
       patchChildrenByKey(UI.siteSeg, nextSites, false);
@@ -904,7 +958,7 @@
     var siteAlerts = allAlertsList().filter(function (a) { return matchesSiteOnly(a); });
     var siteP1 = siteAlerts.filter(function (a) { return a.pri === "P1"; }).length;
     var siteP2 = siteAlerts.filter(function (a) { return a.pri === "P2"; }).length;
-    var siteDss = ((d && d.datastores) || []).filter(function (x) { return matchesSiteStrict(x); });
+    var siteDss = ((d && d.datastores) || []).filter(function (x) { return matchesSiteOnly(x); });
     var siteHot = siteDss.find(function (ds) { return ds.backed_by && ds.backed_by.matched; }) || siteDss[0] || null;
     var tabSpecs = {
       overview: ["⊞ Overview", [
@@ -919,12 +973,30 @@
           : el("span", "vn-tab-cnt", siteDss.length + " chains", {"data-vn-key": "tab-cnt:wb"})
       ]]
     };
+    if (d && (sites.length > 1 || ST.site !== "ALL")) {
+      const codes = ST.site === "ALL" ? sites : [ST.site];
+      const bySite = list => new Map(buckets(list || [], siteOf));
+      const alerts = bySite(siteAlerts), stores = bySite(siteDss), hosts = bySite(allHosts());
+      const aggregates = bySite(d.netapp.aggregates), volumes = bySite(d.netapp.volumes);
+      for (const spec of Object.values(tabSpecs)) spec[1] = [];
+      for (const code of codes) {
+        const here = alerts.get(code) || [], ds = stores.get(code) || [];
+        const p1 = here.filter(a => a.pri === "P1").length, p2 = here.filter(a => a.pri === "P2").length;
+        const ad = ds.some(x => x.ad_dcs?.length);
+        const badge = (tab,label,color = "") => tabSpecs[tab][1].push(
+          el("span","vn-tab-cnt"+color,siteName(code)+" · "+label,{"data-vn-key":"tab:"+tab+":"+code}));
+        badge("overview",p1+" P1 · "+p2+" P2",p1 ? " c" : p2 ? " w" : "");
+        badge("vmware",(hosts.get(code) || []).length+" hosts · "+ds.length+" DS");
+        badge("netapp",(aggregates.get(code) || []).length+" aggr · "+(volumes.get(code) || []).length+" vol");
+        badge("whatbreaks",countText(ds.length,"chain")+(ad ? " · AD Impact" : ""),ad ? " c" : "");
+      }
+    }
     var tab = tabSpecs[ST.tab], tabName = tab[0].replace(/^\S+\s*/, "");
     var summary = tab[1].filter(Boolean).map(function (node) { return node.textContent; });
     if (!d) summary = [ST.err ? "Telemetry not read - see the page" : "Waiting for telemetry"];   /* 1.162.4 gate: never the raw error */
     else if (!summary.length) summary = ["0 P1 and P2 alerts"];
     var grp = ROOT.querySelector(".vn-title-grp");
-    var nextShare = share(tabName, summary.concat(ST.site !== "ALL" ? [ST.site] : []));
+    var nextShare = share(tabName, summary.concat(ST.site !== "ALL" ? [siteName(ST.site)] : []));
     var prevShare = grp.querySelector(".share-teams");
     if (prevShare) patchNode(prevShare, nextShare, false); else grp.append(nextShare);
     TABS.forEach(function (t) {
@@ -962,16 +1034,171 @@
   }
 
   /* ---- Alert list (read-only: no acknowledge, no snooze in 1.157.0) ---- */
-  function alertSevBadge(a) {
-    var css = a.sev_css || (a.pri === "P1" ? "crit" : a.pri === "P2" ? "warn" : "info");
-    var word = a.sev_word || (a.pri === "P1" ? "Critical" : a.pri === "P2" ? "Warning" : "Info");
-    return el("span", "vn-aw-sev " + css, [
-      el("i", "vn-aw-dot", "", {"aria-hidden": "true"}),
-      word
-    ]);
+  const NO_SITE = "__NO_SITE__";
+  const noSiteLabel = "No site";
+  const priorities = ["P1", "P2", "P3"];
+  const priorityClass = {P1:"crit", P2:"warn", P3:"info"};
+  const foldStore = "sa.vinetapp.bands";
+  const expanded = readLsJson(foldStore, {});
+  const siteOf = x => !x?.site || ["VI","unknown"].includes(x.site) ? NO_SITE : x.site;
+  const siteName = code => code === NO_SITE ? "No site" : code;
+  const multi = () => (ST.data?.centers || []).length > 1;
+  const countText = (n, noun) => n + " " + noun + (n === 1 ? "" : "s");
+  const isOpen = (key, initial = true) => expanded[key] ?? initial;
+
+  function buckets(items, keyOf) {
+    const groups = new Map();
+    for (const item of items) {
+      const key = keyOf(item);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    }
+    return Array.from(groups);
   }
 
-  function buildAlertWorkspace(filteredAlerts) {
+  function ageMinutes(age) {
+    return Array.from(String(age).matchAll(/(\d+(?:\.\d+)?)\s*([wdhms])/gi))
+      .reduce((n, m) => n + Number(m[1]) * ({w:10080,d:1440,h:60,m:1,s:1/60})[m[2].toLowerCase()], 0) || Number(age) || 0;
+  }
+
+  function alertChains() {
+    return buckets(allAlertsList(), a => a.chain_id || JSON.stringify([siteOf(a), a.asset])).map(([id, alerts]) => {
+      alerts.sort((a,b) => a.pri.localeCompare(b.pri) || b.sev_rank - a.sev_rank || ageMinutes(b.age) - ageMinutes(a.age));
+      const first = alerts[0];
+      const hits = buckets(alerts.flatMap(a => a.services_hit || []).filter(s => s.pri === "P1"), s => s.name)
+        .map(([, list]) => list.sort((a,b) => b.vms - a.vms)[0]);
+      return {id, alerts, hits, first, site:siteOf(first), pri:first.pri};
+    }).sort((a,b) => b.first.sev_rank - a.first.sev_rank || b.hits.length - a.hits.length ||
+      ageMinutes(b.first.age) - ageMinutes(a.first.age));
+  }
+
+  function centerOrder(chains) {
+    const counts = new Map();
+    for (const row of chains) {
+      if (!counts.has(row.site)) counts.set(row.site, {P1:0,P2:0,P3:0});
+      counts.get(row.site)[row.pri]++;
+    }
+    return (a,b) => Number(a === NO_SITE) - Number(b === NO_SITE) ||
+      (counts.get(b)?.P1 || 0) - (counts.get(a)?.P1 || 0) ||
+      (counts.get(b)?.P2 || 0) - (counts.get(a)?.P2 || 0) || a.localeCompare(b);
+  }
+
+  function foldButton(key, label, counts, initial = true, cls = "") {
+    const open = isOpen(key, initial);
+    return el("button", "vn-band " + cls, [
+      el("span", "vn-chevron", open ? "⌄" : "›", {"aria-hidden":"true"}),
+      el("strong", "vn-cut", label, {title:label}),
+      ...counts.map(c => c?.nodeType === 1 ? c : chip("", c)),
+      cls === "vn-more" || key === "svc:more" ? null : el("span", "vn-band-action", open ? "Hide" : "Show")
+    ], {type:"button", "data-vn-key":"toggle:"+key, "data-act":"fold", "data-fold":key, "aria-expanded":String(open)});
+  }
+
+  function renderCenters(chains) {
+    const d = ST.data, na = d.netapp || {}, vi = d.vmware || {};
+    const centers = (d.centers || []).slice();
+    const hosts = allHosts();
+    if (d.has_no_site) centers.push({code:NO_SITE, place:"Unmatched names"});
+    const compare = centerOrder(chains);
+    centers.sort((a,b) => compare(a.code,b.code));
+    const cards = centers.map(({code, place}) => {
+      const here = x => siteOf(x) === code;
+      const rows = chains.filter(here), localHosts = hosts.filter(here);
+      const up = localHosts.filter(h => ["ok","warn"].includes(h.state)).length;
+      const lag = (na.snapmirror || []).filter(s => s.dst_site === code).sort((a,b) => b.lag_min - a.lag_min)[0];
+      function peak(label, items, field, warn, crit) {
+        const worst = (items || []).filter(here).filter(x => x[field] != null).sort((a,b) => b[field]-a[field])[0];
+        return el("div", "vn-peak", [label, worst ? meterBox(worst[field], worst.warn ?? warn, worst.crit ?? crit, worst.sev) : "—"],
+          {title:worst?.name, "data-vn-key":"peak:"+code+":"+field});
+      }
+      return el("button", "vn-center", [
+        el("span", "vn-center-name", [chip("",siteName(code)), el("strong","vn-cut",place,{title:place})]),
+        el("span","vn-row", priorities.slice(0,2).map(pri => {
+          const n = rows.filter(r => r.pri === pri).length;
+          return chip(n ? priorityClass[pri] : "", pri+" · "+n, {title:countText(n,"chain")});
+        })),
+        code === NO_SITE ? el("span","vn-muted",noSiteLabel) : [
+          el("span","vn-between",["Hosts up",el("b","",up+"/"+localHosts.length)]),
+          peak("Datastore",d.datastores,"used_pct",vi.ds_warn || 85,vi.ds_crit || 95),
+          peak("Aggregate",na.aggregates,"pct",na.aggr_warn || 85,na.aggr_crit || 97),
+          el("span","vn-between",["SnapMirror lag",chip(lag?.sev,lag?.lag_text || "—",{title:lag?.src})])
+        ],
+        el("span","vn-center-link",ST.site === code ? "Show all →" : "Filter to "+siteName(code)+" →")
+      ].flat(), {type:"button","data-act":"center","data-site":code,"aria-pressed":String(ST.site === code),"data-vn-key":"center:"+code});
+    });
+    return el("section","vn-centers",[
+      el("h2","","Centers"), el("div","vn-center-grid",cards)
+    ],{"data-vn-key":"ov:centers"});
+  }
+
+  function chainRow(row) {
+    const {first, alerts, hits, id} = row;
+    const key = "aw:chain:"+id, open = isOpen(key,false);
+    function line(a, member) {
+      const tab = ["vmware","netapp","whatbreaks"][a.target_slide] || "vmware";
+      const title = member ? a.title : alerts.find(x => x.chain_label)?.chain_label || first.title;
+      const detail = [...new Set([a.title !== title && a.title,a.asset,a.desc].filter(Boolean))].join(" · ");
+      const tags = [];
+      if (a.ad_impact) tags.push(chip("ad","AD IMPACT"));
+      if (!member) {
+        hits.forEach(s => tags.push(chip("crit",s.name+" "+countText(s.vms,"VM"),{"data-vn-key":key+":svc:"+s.name})));
+        if (alerts.length > 1) tags.push(foldButton(key, open ? "On this chain" : "+"+(alerts.length-1)+" on this chain",[],false,"vn-inline"));
+      }
+      if (a.pri !== "P3") {
+        const copy = share(title,[a.pri,a.title !== title ? a.title : "",a.asset,a.age || "Active"].filter(Boolean));
+        copy.dataset.vnKey = "aw:copy:"+a.key;
+        tags.push(copy);
+      }
+      return el("div","vn-aw-row vn-chain-line"+(member ? " vn-member":""),[
+        chip(priorityClass[a.pri],a.pri),
+        el("div","vn-chain-text",[
+          el("h3","vn-cut",title,{title}),
+          el("span","vn-cut vn-muted",detail,{title:detail}),
+          tags.length ? el("div","vn-row",tags) : null
+        ]),
+        el("span","vn-muted",a.age || "Active"),
+        el("button","vn-btn sm",({vmware:"VMware",netapp:"NetApp",whatbreaks:"What breaks"})[tab]+" →",{
+          type:"button","data-act":"alert-jump","data-jump-tab":tab,"data-jump-ds":a.share_ds || "",
+          "data-jump-host":a.share_host || "", title:"Jump to the affected infrastructure tab", "aria-label":"Open "+a.title+" in "+tab
+        })
+      ],{"data-vn-key":member ? "aw:line:"+a.key : key+":primary","data-alert-key":a.key});
+    }
+    return el("article","vn-alert-chain",[line(first,false),...(open ? alerts.slice(1).map(a => line(a,true)) : [])],{"data-vn-key":key});
+  }
+
+  function alertTree(rows) {
+    const compare = centerOrder(rows);
+    const counts = list => [countText(list.length,"chain"), countText(list.reduce((n,r) => n+r.alerts.length,0),"alert")];
+    const controls = el("div","vn-tree-tools",[
+      el("strong","",multi() ? "Group: Priority > Center > Chain" : "Group: Priority > Chain"),
+      el("span","vn-muted",ST.site === "ALL" ? "All centers" : siteName(ST.site)),
+      ...["Expand","Collapse"].map(action => el("button","vn-btn sm",action+" all",{
+        type:"button","data-vn-key":"aw:"+action,"data-act":"tree-all","data-open":String(action === "Expand")
+      }))
+    ],{"data-vn-key":"aw:tools"});
+    const tree = [controls];
+    if (!rows.length) return [el("div","vn-aw-empty","No active alerts match the current filter.",{"data-vn-key":"aw:empty"})];
+    for (const pri of priorities) {
+      const list = rows.filter(r => r.pri === pri), key = "aw:"+pri;
+      if (!list.length) continue;
+      tree.push(foldButton(key,pri+" · "+({P1:"Critical",P2:"Warning",P3:"Info"})[pri],counts(list),pri !== "P3","vn-priority "+pri));
+      if (!isOpen(key,pri !== "P3")) continue;
+      const more = pri === "P2" && list.length > 8;
+      let left = more && !isOpen("aw:more",false) ? 5 : list.length;
+      const groups = buckets(list,r => !multi() && r.site !== NO_SITE ? "" : r.site)
+        .sort(([a],[b]) => compare(a,b));
+      for (const [site,group] of groups) {
+        if (!left) break;
+        const sub = key+":"+site, visible = group.slice(0,left);
+        left -= visible.length;
+        if (site) tree.push(foldButton(sub,site === NO_SITE ? noSiteLabel : site,counts(group),true,"vn-sub-band"));
+        if (!site || isOpen(sub)) tree.push(...visible.map(chainRow));
+      }
+      if (more) tree.push(foldButton("aw:more",isOpen("aw:more",false) ? "Show first 5" : "Show "+(list.length-5)+" more",[],false,"vn-more"));
+    }
+    return tree;
+  }
+
+  function buildAlertWorkspace(filteredAlerts, rows) {
     var openP1 = filteredAlerts.filter(function (a) { return a.pri === "P1"; });
     var openP2 = filteredAlerts.filter(function (a) { return a.pri === "P2"; });
     var openP3 = filteredAlerts.filter(function (a) { return a.pri === "P3"; });
@@ -994,44 +1221,7 @@
       ])
     ], {"data-vn-key": "aw:head"});
 
-    var listKids = [
-      el("div", "vn-aw-row vn-aw-coltitle", [
-        el("span", "vn-aw-sevcol", "SEVERITY"),
-        el("span", "vn-aw-titlecol", "ALERT / RESOURCE"),
-        el("span", "vn-aw-statecol", "SINCE"),
-        el("span", "vn-aw-drcol", "")
-      ], {"data-vn-key": "aw:coltitle"})
-    ];
-    if (filteredAlerts.length) {
-      filteredAlerts.forEach(function (a) {
-        var metaTxt = [a.asset, a.desc].filter(Boolean).join(" · ");
-        var targetTab = a.target_slide === 1 ? "netapp" : (a.target_slide === 2 ? "whatbreaks" : "vmware");
-        var jumpLabel = targetTab === "netapp" ? "NetApp →" : (targetTab === "whatbreaks" ? "What breaks →" : "VMware →");
-        listKids.push(el("article", "vn-aw-row", [
-          el("div", "vn-aw-sevcol", [alertSevBadge(a)]),
-          el("div", "vn-aw-titlecol", [
-            el("h3", "", [
-              a.title,
-              a.ad_impact ? el("span", "", [" ", chip("ad", "AD IMPACT")]) : null
-            ]),
-            el("div", "vn-aw-meta", metaTxt),
-            a.pri === "P1" || a.pri === "P2" ? share(a.title, [a.pri, a.asset, a.age || "Active"]) /* 1.162.4 gate: never a.desc (an EMS message may hold a token) */ : null
-          ]),
-          el("div", "vn-aw-statecol", [el("span", "vn-muted", a.age || "Active")]),
-          el("button", "vn-btn sm vn-aw-drbtn", jumpLabel, {
-            type: "button",
-            "data-act": "alert-jump",
-            "data-jump-tab": targetTab,
-            "data-jump-ds": a.share_ds || "",
-            "data-jump-host": a.share_host || "",
-            "aria-label": "Open " + a.title + " in the " + targetTab + " tab",
-            title: "Jump to the affected infrastructure tab"
-          })
-        ], {"data-vn-key": "aw-row:" + a.key, "data-alert-key": a.key}));
-      });
-    } else {
-      listKids.push(el("div", "vn-aw-empty", "No active alerts match the current filter.", {"data-vn-key": "aw:empty"}));
-    }
+    var listKids = alertTree(rows);
     var listEl = el("div", "vn-aw-list", listKids, {id: "vn-alert-list", "data-vn-key": "aw:list"});
     var footEl = el("div", "vn-aw-foot", [
       el("span", "vn-muted", "Read-only alert list · acknowledge comes in a later release · Refreshes in place every 45s")
@@ -1052,7 +1242,7 @@
   var KIT = window.OpsKit || null;
   var GROUPS_SRC = ROOT.getAttribute("data-groups-src") || "";
   var LS_GRP = "sa.vinetapp.grp";
-  var GRP_MODES = ["none", "cluster", "name", "words", "all"];
+  var GRP_MODES = ["none", "center", "cluster", "name", "words", "all"];
   var GRP = (function () {
     var saved = readLsJson(LS_GRP, {});
     var every = parseInt(QS.get("every") || "", 10);
@@ -1069,7 +1259,7 @@
     };
   })();
   function grpSave() { writeLs(LS_GRP, {mode: GRP.mode, order: GRP.order, fold: GRP.fold}); }
-  function grpActive() { return GRP.on && GRP.loaded && GRP.mode !== "none"; }
+  function grpActive() { return GRP.on && (GRP.loaded || GRP.mode === "center") && GRP.mode !== "none"; }
   function grpRotating() { return grpActive() && ST.tv && !FREEZE && !!GRP.rot; }
   function hostState(h) {
     var st = h.maint ? "maint" : h.state === "down" ? "critical" : h.state === "warn" ? "warning" : h.state === "ok" ? "ok" : "unknown";
@@ -1111,13 +1301,20 @@
         if (h.name) grpHostCluster[JSON.stringify([h.vc, String(h.name).toLowerCase()])] = grpClusterName(h.cluster, h.vc);
       });
     }
-    return KIT.groupItems(items, {
+    // OpsKit uses its cluster mode for automatic groups that retain singletons.
+    const groups = KIT.groupItems(items, {
       keyOf: function (x) { return kind + ":" + x.id; },
       nameOf: function (x) { return kind === "host" ? (x.short || x.name) : x.name; },
       stateOf: kind === "host" ? hostState : dsState,
-      autoOf: function (x, mode) { return mode === "cluster" ? grpCluster(x, kind) : grpStem(kind === "host" ? (x.short || x.name) : x.name); },
-      rules: GRP.rules, pageGroups: GRP.groups, mode: GRP.mode, order: GRP.order
+      autoOf: function (x, mode) { if (GRP.mode === "center") return siteOf(x) === NO_SITE ? noSiteLabel : x.site; return mode === "cluster" ? grpCluster(x, kind) : grpStem(kind === "host" ? (x.short || x.name) : x.name); },
+      rules: GRP.rules, pageGroups: GRP.groups, mode: GRP.mode === "center" ? "cluster" : GRP.mode, order: GRP.order
     });
+    if (GRP.mode === "center") {
+      const compare = centerOrder(alertChains());
+      groups.forEach(g => { g.key = "center:"+g.name; });
+      if (GRP.order === "worst") groups.sort((a,b) => compare(siteOf(a.items[0]),siteOf(b.items[0])));
+    }
+    return groups;
   }
   var grpOpenSet = null;
   function grpTrack(groups, stateFn) {
@@ -1153,20 +1350,34 @@
   }
   var HOST_WORDS = {critical: "down", warning: "warn", unknown: "not read", ok: "ok", maint: "planned"};
   var DS_WORDS = {critical: "over crit", warning: "over warn", unknown: "not read", ok: "ok", maint: "planned"};
+  function centerGroupHeader(panel, g, nouns, words, open) {
+    const n = g.items.length, fresh = grpNewText(g,open);
+    const counts = [n+" "+nouns[n === 1 ? 0 : 1]];
+    Object.keys(g.counts).forEach(state => {
+      if (g.counts[state]) counts.push(g.counts[state]+" "+words[state]);
+    });
+    if (fresh) counts.push("NEW critical · "+fresh);
+    const header = foldButton(panel+":"+g.key,g.name,counts,open);
+    header.disabled = grpRotating();
+    header.removeAttribute("data-fold");
+    header.setAttribute("data-act","grp-toggle");
+    header.setAttribute("data-grp",g.key);
+    return header;
+  }
   function grpBand(panel, g, nouns, words, body) {
     var open = grpIsOpen(g);
-    var hdr = KIT.groupHeader(g, el, {open: open, nouns: nouns, words: words, isNew: grpNewText(g, open), canFold: !grpRotating(),
+    var hdr = GRP.mode === "center" ? centerGroupHeader(panel, g, nouns, words, open) : KIT.groupHeader(g, el, {open: open, nouns: nouns, words: words, isNew: grpNewText(g, open), canFold: !grpRotating(),
       sharedText: "your group · shared"});
     return el("section", "ok-band w-" + g.worst + (open ? "" : " folded"), [
       el("div", "ok-band-hd", hdr),
       open ? el("div", "ok-band-bd", body(g), {"data-vn-key": panel + ":bd:" + g.key}) : null
-    ], {"data-vn-key": panel + ":band:" + g.key + ":" + (open ? 1 : 0), "aria-label": g.name + " group"});
+    ], {"data-vn-key": panel + ":band:" + g.key, "aria-label": g.name + " group"});
   }
   function grpBandRow(panel, g, nouns, words, cols) {
     var open = grpIsOpen(g);
-    var hdr = KIT.groupHeader(g, el, {open: open, nouns: nouns, words: words, isNew: grpNewText(g, open), canFold: !grpRotating()});
+    var hdr = GRP.mode === "center" ? centerGroupHeader(panel, g, nouns, words, open) : KIT.groupHeader(g, el, {open: open, nouns: nouns, words: words, isNew: grpNewText(g, open), canFold: !grpRotating()});
     return el("tr", "ok-band-tr w-" + g.worst + (open ? "" : " folded"), [el("td", "", [el("div", "ok-band-hd", hdr)], {colSpan: String(cols)})],
-      {"data-vn-key": panel + ":bandrow:" + g.key + ":" + (open ? 1 : 0)});
+      {"data-vn-key": panel + ":bandrow:" + g.key});
   }
   function grpBar() {
     if (!GRP.on) return null;
@@ -1178,6 +1389,7 @@
     var kids = [
       el("span", "lb", "Group by"),
       seg("grp-mode", GRP.mode, [["none", "None", "No groups: the page as before"],
+        ...(multi() ? [["center","Center","Group hosts and datastores by center"]] : []),
         ["cluster", "Cluster", "Automatic: one band per vSphere cluster (a datastore: its hosts' cluster, or Other when they are in several)"],
         ["name", "Name", "Automatic: names that are the same without the number at the end (esx-prod01, esx-prod02 -> esx-prod)"],
         ["words", "Name words", "Only the settings' word rules (portal_ops_groups)"],
@@ -1190,7 +1402,7 @@
       el("button", "ok-btn", "Edit groups…", {type: "button", "data-act": "grp-edit", title: "The settings' numbered rules, Try a name, and the groups made here"}),
       el("button", "ok-btn", "Fold all", {type: "button", "data-act": "grp-foldall", title: "Fold or open every group (remembered in this browser)", disabled: grpActive() && !grpRotating() ? null : true})
     ];
-    if (GRP.err) kids.push(el("span", "ok-gwarn", GRP.err));
+    if (GRP.err) kids.push(el("span", "ok-gwarn", GRP.mode === "center" ? "Shared groups unavailable" : GRP.err));
     else if (GRP.warnings.length) kids.push(el("span", "ok-gwarn", "⚠ " + GRP.warnings[0] + (GRP.warnings.length > 1 ? " (+" + (GRP.warnings.length - 1) + ")" : ""), {title: GRP.warnings.join("\n")}));
     if (grpRotating()) {
       var R = GRP.rot, nxt = R.next(), nm = grpNameOf(nxt);
@@ -1238,7 +1450,7 @@
       GRP.revision = d.revision || 0;
       GRP.canEdit = !!d.can_edit;
       GRP.warnings = Array.isArray(d.warnings) ? d.warnings : [];
-      if (!GRP.savedMode && GRP_MODES.indexOf(d.default_mode) >= 0) GRP.mode = d.default_mode;
+      if (!GRP.savedMode && !(ST.data && multi()) && GRP_MODES.indexOf(d.default_mode) >= 0) GRP.mode = d.default_mode;
       GRP.loaded = true;
       GRP.err = "";
       if (!GRP.canEdit) GRP.select = false;
@@ -1336,7 +1548,7 @@
     else {
       var bar = grpBar();
       var cur = document.querySelector('[data-vn-key="grp:bar"]');
-      if (bar && cur) patchNode(cur, bar, false);
+      if (bar && cur) { keyParts(bar); patchNode(cur, bar, false); }
     }
   }
   document.addEventListener("mousemove", function () { if (grpRotating()) GRP.rot.touch(); }, {passive: true});
@@ -1381,11 +1593,13 @@
     var d = ST.data;
     var sum = d.summary || {};
     var hosts = allHosts().filter(function (h) { return matchesFilter(h); });
-    var dss = (d.datastores || []).filter(function (x) { return matchesSiteStrict(x) && matchesFilter(x); });
+    var dss = (d.datastores || []).filter(function (x) { return matchesFilter(x); });
     var na = d.netapp || {};
     var aggrs = (na.aggregates || []).filter(function (x) { return matchesFilter(x); });
     var sm = (na.snapmirror || []).filter(function (x) { return matchesFilter(x); });
-    var filteredAlerts = allAlertsList().filter(function (x) { return matchesFilter(x); });
+    const chains = alertChains();
+    const rows = chains.filter(row => row.alerts.some(a => matchesFilter(a)));
+    var filteredAlerts = rows.flatMap(row => row.alerts);
     var openP1 = filteredAlerts.filter(function (x) { return x.pri === "P1"; });
     var openP2 = filteredAlerts.filter(function (x) { return x.pri === "P2"; });
     var openP3 = filteredAlerts.filter(function (x) { return x.pri === "P3"; });
@@ -1482,7 +1696,7 @@
     }), {"data-vn-key": "ov:metro"});
 
     /* Combined v2 + v3 Alert Workspace */
-    var alertPanel = buildAlertWorkspace(filteredAlerts);
+    var alertPanel = buildAlertWorkspace(filteredAlerts, rows);
 
     /* ESXi host load (Read-Only); 1.159.0: folded into group bands */
     var hostGroups = grpOf(hosts, "host");
@@ -1508,7 +1722,7 @@
       return el("article", "vn-host-card st-" + (h.state || "unknown") + (GRP.picked[pk] ? " ok-picked" : ""), [
         el("div", "vn-between", [
           el("div", "", [
-            el("div", "vn-host-name", [el("span", "", h.short), stChip, grpAlso(hostGroupOf[h.id], pk)]),
+            el("div", "vn-host-name", [el("span", "vn-cut", h.short, {title:h.name}), stChip, grpAlso(hostGroupOf[h.id], pk)]),
             el("div", "vn-host-sub", [h.cluster, h.ip, h.vm_count + " VMs", h.build].filter(Boolean).join(" · "))
           ]),
           grpPick(pk, h.short || h.name)
@@ -1615,6 +1829,7 @@
 
     return el("div", "vn-stack", [
       metro,
+      multi() ? renderCenters(chains) : null,
       alertPanel,
       grpBar(),
       hostsPanel,
@@ -1635,17 +1850,17 @@
     var hostAlarms = (vmw.host_alarms || []).filter(function (a) { return matchesFilter(a); });
     var orphans = (vmw.orphaned_vms || []).filter(function (v) { return matchesFilter(v); });
 
-    var centers = (d.vcenters || []).filter(function (vc) { return matchesFilter(vc); });
+    const centers = d.vcenters.filter(vc => matchesFilter(vc));
     var vcPanel = el("section", "vn-panel", [
       el("div", "vn-panel-hd", el("h2", "", "vCenters")),
       el("div", "vn-panel-bd vn-grid3", centers.length ? centers.map(function (vc) {
         return el("article", "vn-cl-card", [
-          el("div", "vn-between", [el("strong", "vn-mono", vc.name),
+          el("div", "vn-between", [chip("",siteName(siteOf(vc))), el("strong", "vn-mono vn-cut", vc.name),
             chip(vc.up ? "ok" : "unknown", vc.up ? "Reachable" : (vc.state === "error" ? "Unreachable" : "Not read"), {title: vc.why})]),
           sub2("Version " + (vc.version || "not read") + " · Build " + (vc.build || "not read")),
           chip(vc.cert_state, "Cert " + (vc.cert_days == null ? "not read" : vc.cert_days + "d"), {title: vc.cert_note}),
           sub2("Alarms " + (vc.alarms_read ? vc.alarms.length : "not read") + " · Read " + vc.age_text)
-        ], {"data-vn-key": "vc:" + vc.id});
+        ], {"data-vn-key": "vc:" + (vc.id || vc.name)});
       }) : [sub2("No vCenters read.")])
     ], {"data-vn-key": "vi:vcenters"});
 
@@ -1831,7 +2046,7 @@
         el("tbody", "", items.map(function (ds) {
           var a = aggregates.get(ds.aggr_id), pk = "ds:" + ds.id;
           return el("tr", "", [
-            el("td", "", [el("strong", "", ds.name), sub2(ds.type), storeShare(ds),
+            el("td", "", [el("strong", "vn-mono", ds.name), sub2(ds.type), storeShare(ds),
               ds.accessible === false ? chip(ds.sev, "Inaccessible") : null, grpAlso(dsGroupOf[ds.id], pk), grpPick(pk, ds.name)]),
             el("td", "", [meterBox(ds.used_pct, ds.warn, ds.crit, ds.sev), sub2(ds.free_text + " free / " + ds.size_text)]),
             el("td", "", [ds.days_text, sub2(ds.growth_text)]), el("td", "", ds.vm_count),
@@ -1910,7 +2125,7 @@
     ], {"data-vn-key": "vi:orphans"});
 
     return el("div", "vn-stack", [
-      el("div", "vn-grid2 vn-vi-health", [vcPanel, clPanel]),
+      el("div", (d.vcenters.length >= 3 ? "vn-stack" : "vn-grid2")+" vn-vi-health", [vcPanel, clPanel], {"data-vn-key":"vi:health"}),
       grpBar(),
       hierPanel,
       grpSelBar(),
@@ -1924,7 +2139,7 @@
   function aggregateButton(a, label) {
     return el("button", "vn-btn sm", label || (a.cluster + ":" + a.name + " " +
       (a.pct == null ? "not read" : Math.round(a.pct) + "%") + " ›"),
-      {type: "button", "data-act": "aggr", "data-aggr": a.id, title: "Inspect aggregate storage dependencies"});
+      {type: "button", "data-act": "aggr", "data-aggr": a.id, title: "Inspect aggregate storage dependencies for " + (a.name || a.id)});
   }
 
   function openAggregate(id, opener) {
@@ -2050,12 +2265,220 @@
     return chip("unknown", lbl, {title: errors.join("; ")});
   }
 
+  function bandRows(items, panel, render, selected) {
+    const route = panel === "mirror";
+    const columns = route ? 4 : selected == null ? 5 : 0;
+    const broken = s => /broken/i.test(s.state+" "+s.health_label) || s.healthy === false;
+    const severity = x => route && broken(x) ? 4 : ({crit:3,warn:2,ok:0})[x.sev] ?? 1;
+    const worst = (a,b) => severity(b)-severity(a) ||
+      (b.lag_min ?? b.pct ?? b.used_pct ?? 0) - (a.lag_min ?? a.pct ?? a.used_pct ?? 0);
+    if (!multi() && !route && !items.some(x => siteOf(x) === NO_SITE)) return items.slice().sort(worst).map(render);
+    const groups = buckets(items, route ? s => (s.src_site || noSiteLabel)+" → "+(s.dst_site || noSiteLabel) : siteOf);
+    const compare = centerOrder(alertChains());
+    groups.forEach(([,list]) => list.sort(worst));
+    groups.sort(([a,x],[b,y]) => route ? worst(x[0],y[0]) || a.localeCompare(b) :
+      Number(b === selected)-Number(a === selected) || compare(a,b));
+    return groups.flatMap(([label,list]) => {
+      const key = panel+":"+label;
+      const counts = route ? [list.length+" · "+list.filter(broken).length+" broken"] : [String(list.length)];
+      if (columns && !route) {
+        const peak = list.reduce((max,x) => Math.max(max,x.pct ?? -1),-1);
+        if (peak >= 0) counts.push("Peak "+peak.toFixed(1)+"%");
+      }
+      if (!multi() && !route && label !== NO_SITE) return list.map(render);
+      const button = foldButton(key,label === NO_SITE ? noSiteLabel : label,counts);
+      const header = columns ? el("tr","vn-band-row",el("td","",button,{colspan:columns}),{"data-vn-key":"band:"+key}) : button;
+      return [header,...(isOpen(key) ? list.map(render) : [])];
+    });
+  }
+
+  function cascade(s, links) {
+    const before = s.src_cluster && links.inbound.get(JSON.stringify([s.src_cluster,s.src]));
+    const after = s.dst_cluster && links.outbound.get(JSON.stringify([s.dst_cluster,s.dst]));
+    return before || after ? sub2([before?.src_site,s.src_site,s.dst_site,after?.dst_site].filter(Boolean).join(" → ")) : null;
+  }
+
+  function serviceRows(datastores) {
+    const byId = new Map(datastores.map(ds => [ds.id,ds]));
+    const rows = [];
+    for (const svc of ST.data.what_breaks?.services || []) {
+      if (!matchesSiteOnly(svc)) continue;
+      const chains = svc.chains.map(id => byId.get(id)).filter(Boolean);
+      if (!chains.length) continue;
+      if (ST.q && !matchesFilter({name:svc.name,pri:svc.pri,site:svc.site}) && !chains.some(ds => {
+        const {vms,services,...storage} = ds;
+        return matchesFilter(storage) || vms.some(vm => (vm.svc === svc.name || vm.memberships?.some(m => m.name === svc.name)) && matchesFilter({...vm,site:ds.site}));
+      })) continue;
+      const site = siteOf(svc);
+      rows.push({...svc,site,chains,p1:svc.pri === "P1" ? svc.vms : 0,key:"wbs:"+svc.pri+":"+site+":"+svc.name});
+    }
+    return rows;
+  }
+
+  function serviceTree(datastores) {
+    const rows = serviceRows(datastores);
+    const riskOnly = isOpen("wbs:risk");
+    const worst = (a,b) => b.rank-a.rank || b.p1-a.p1 || a.name.localeCompare(b.name);
+    const states = ["ok","warn","crit"];
+    const places = new Map((ST.data?.centers || []).map(c => [c.code,c.place]));
+    function summary(list) {
+      const chains = new Set(list.flatMap(r => r.chains));
+      return [countText(new Set(list.flatMap(r => r.vm_ids)).size,"VM"),countText(chains.size,"chain")];
+    }
+    function counts(list) {
+      return [list.filter(r => r.rank).length+" at risk",...summary(list)];
+    }
+    const na = ST.data.netapp;
+    const aggregates = new Map((na.aggregates || []).map(a => [a.id,a]));
+    const volumes = new Map((na.volumes || []).map(v => [v.id,v]));
+    const alerts = new Map(allAlertsList().map(a => [a.key,a.title]));
+    const words = {ok:"OK",warn:"Warning",crit:"Critical",unknown:"Unknown"};
+    function chainCard(row,ds) {
+      const key = row.key+":ds:"+ds.id;
+      const parts = [
+        ["Aggr",aggregates.get(ds.chain_aggr_id),ds.aggr_name,na.aggr_warn,na.aggr_crit],
+        ["Vol",volumes.get(ds.vol_id),ds.vol_name,na.vol_warn,na.vol_crit],
+        ["DS",ds,ds.name,ds.warn,ds.crit]
+      ];
+      const hits = ds.chain_alerts.map(id => alerts.get(id)).filter(Boolean);
+      const summary = countText(hits.length,"alert")+(hits.length ? ": "+hits.join(" · ") : "");
+      const sev = ["crit","warn","unknown","ok"].find(state => ds.chain_states.includes(state));
+      return el("article","vn-chain "+sev,[
+        el("div","vn-chain-head",[
+          chip(sev,words[sev]),el("strong","vn-cut",ds.name,{title:ds.name}),
+          el("button","vn-btn sm","Trace →",{
+            type:"button","data-act":"wb","data-wb-kind":"ds","data-wb-id":ds.id,
+            "data-trace":row.site,"aria-label":"Trace "+ds.name,"data-vn-key":key+":trace"
+          })
+        ]),
+        ...parts.map(([label,item,fallback,w,c],i) => {
+          const name = item?.name || fallback || "Unmatched";
+          const state = ds.chain_states[i], warn = item?.warn ?? w, crit = item?.crit ?? c;
+          const bar = meterBox(i === 2 ? ds.used_pct : item?.pct,warn,crit,state,"W "+warn+" · C "+crit+"%");
+          bar.title = "Warning "+warn+"% · Critical "+crit+"%";
+          return el("div","vn-part",[
+            el("span","vn-kind",(i ? "↳ " : "")+label),el("span","vn-cut",name,{title:name}),
+            bar,chip(state,words[state])
+          ],{"data-vn-key":key+":"+label});
+        }),
+        el("span","vn-cut",summary,{title:summary})
+      ],{"data-vn-key":key});
+    }
+    function service(row) {
+      const state = row.rank ? states[row.rank] : row.chains.some(ds => ds.chain_states.includes("unknown")) ? "unknown" : "ok";
+      const button = foldButton(row.key,row.name,[countText(row.vms,"VM"),
+        chip(state,words[state]),"on "+countText(row.chains.length,"chain")],false,"vn-wbs-service");
+      return [button,isOpen(row.key,false) ? el("div","vn-chains",row.chains.map(ds => chainCard(row,ds)),
+        {"data-vn-key":row.key+":cards"}) : null];
+    }
+    const tree = [el("div","vn-tree-tools",[
+      el("strong","",multi() ? "Group: Priority > Center > Service" : "Group: Priority > Service"),
+      el("span","vn-muted",ST.site === "ALL" ? "All centers" : siteName(ST.site)),
+      ...["Expand","Collapse"].map(action => el("button","vn-btn sm",action+" all",{
+        type:"button","data-act":"wbs-all","data-open":String(action === "Expand"),"data-vn-key":"wbs:"+action
+      })),
+      el("button","vn-btn sm vn-risk-toggle",[el("span","vn-switch"),"Only at risk"],{
+        type:"button","data-act":"wbs-risk","aria-pressed":String(riskOnly),"data-vn-key":"wbs:risk"
+      })
+    ],{"data-vn-key":"wbs:tools"})];
+    for (const pri of priorities) {
+      const list = rows.filter(r => r.pri === pri), key = "wbs:"+pri;
+      const visible = list.filter(r => !riskOnly || r.rank);
+      const totals = counts(visible);
+      if (multi()) totals.push(countText(new Set(visible.map(r => r.site).filter(s => s !== NO_SITE)).size,"center"));
+      tree.push(foldButton(key,pri+" services",totals,pri !== "P3","vn-priority "+pri));
+      if (!isOpen(key,pri !== "P3")) continue;
+      const groups = buckets(visible,r => r.site).map(([name,items]) => ({
+        name,items:items.sort(worst),rank:items[0].rank,p1:items.reduce((n,r) => n+r.p1,0)
+      })).sort((a,b) => Number(a.name === NO_SITE)-Number(b.name === NO_SITE) || worst(a,b));
+      for (const {name,items} of groups) {
+        const sub = key+":"+name;
+        if (multi() || name === NO_SITE) {
+          const label = name === NO_SITE ? noSiteLabel : [name,places.get(name)].filter(Boolean).join(" ");
+          tree.push(foldButton(sub,label,counts(items),true,"vn-sub-band"));
+          if (!isOpen(sub)) continue;
+        }
+        tree.push(...items.flatMap(service));
+      }
+      if (!visible.length) tree.push(el("div","vn-aw-empty","No matching "+pri+" services.",{"data-vn-key":key+":empty"}));
+    }
+    return el("section","vn-panel vn-wbs",[
+      el("div","vn-panel-hd",el("h2","","P1 and P2 services at risk")), ...tree
+    ],{"data-vn-key":"wbs:panel"});
+  }
+
+  function collectServices(datastores) {
+    const services = new Map();
+    function add(name, pri, vm) {
+      if (!name) return;
+      name = name.replace(/\s*\(P[123]\)$/,"");
+      const key = name.trim().toLowerCase();
+      if (!services.has(key)) services.set(key,{name,pri:pri || "P3",vms:new Set()});
+      const svc = services.get(key);
+      if (pri && pri < svc.pri) svc.pri = pri;
+      if (vm) svc.vms.add(vm);
+    }
+    datastores.forEach(ds => {
+      (ds.services || []).forEach(label => add(label,label.match(/P[123](?=\)$)/)?.[0]));
+      (ds.vms || []).forEach(v => {
+        const id = JSON.stringify([ds.vc,v.id || v.name]);
+        add(v.svc,v.pri,id);
+        (v.memberships || []).forEach(m => add(m.name,m.pri,id));
+      });
+    });
+    return services;
+  }
+
+  function serviceGroups(datastores) {
+    const services = collectServices(datastores);
+    if (!services.size) return sub2("Non-VMware / Unmatched");
+    return el("div","vn-services",priorities.map(pri => {
+      const rows = Array.from(services.values()).filter(s => s.pri === pri)
+        .sort((a,b) => b.vms.size-a.vms.size || a.name.localeCompare(b.name));
+      if (!rows.length) return null;
+      const key = "svc:"+pri;
+      const limited = pri === "P2" && rows.length > 8;
+      const initial = pri !== "P3";
+      const label = !initial && !isOpen(key,false) ? "+"+rows.length+" P3" : pri+" services";
+      const visible = limited && !isOpen("svc:more",false) ? rows.slice(0,5) : rows;
+      return el("div","vn-row",[
+        foldButton(key,label,[countText(new Set(rows.flatMap(r => Array.from(r.vms))).size,"VM")],initial,"vn-inline"),
+        ...(isOpen(key,initial) ? visible.map(s => chip(priorityClass[pri],s.name+" · "+countText(s.vms.size,"VM"),
+          {"data-vn-key":key+":"+s.name})) : []),
+        limited && isOpen(key) ? foldButton("svc:more",isOpen("svc:more",false) ? "Show first 5" : "Show "+(rows.length-5)+" more",[],false,"vn-inline") : null
+      ],{"data-vn-key":key});
+    }),{"data-vn-key":"wb:services"});
+  }
+
+  // Supply scoped keys for the fixed parts of a row, including nested meter SVGs.
+  function keyParts(node) {
+    const slots = new Map();
+    for (const child of node.children) {
+      if (!child.hasAttribute("data-vn-key")) {
+        const slot = child.localName+"."+(child.classList[0] || "")+":"+(child.dataset.act || "");
+        const n = slots.get(slot) || 0;
+        slots.set(slot,n+1);
+        child.dataset.vnKey = node.dataset.vnKey+"/"+slot+n;
+      }
+      if (!child.title && child.matches(".vn-chip,.vn-mono,.vn-sub2,.vn-host-sub,.vn-disc-btn,.vn-meter-legend span,.vn-tbl td,.vn-tile-sub,.vn-tile-foot")) {
+        child.title = child.textContent;
+      }
+      keyParts(child);
+    }
+  }
+
   function renderNetApp() {
     var d = ST.data;
     var na = d.netapp || {};
     var aggrs = (na.aggregates || []).filter(function (a) { return matchesFilter(a); });
     var allVols = (na.volumes || []).filter(function (v) { return matchesFilter(v); });
     var sm = (na.snapmirror || []).filter(function (s) { return matchesFilter(s); });
+    const links = {inbound:new Map(),outbound:new Map()};
+    for (const rel of na.snapmirror || []) {
+      if (rel.src_cluster === rel.dst_cluster && rel.src === rel.dst) continue;
+      links.inbound.set(JSON.stringify([rel.dst_cluster,rel.dst]),rel);
+      links.outbound.set(JSON.stringify([rel.src_cluster,rel.src]),rel);
+    }
     var nodes = (na.nodes || []).filter(function (n) { return matchesFilter(n); });
     var disks = na.disks || {available: false, rows: [], min_spares: 2, errors: []};
     var diskRows = (disks.rows || []).filter(function (r) { return matchesFilter(r); });
@@ -2089,7 +2512,7 @@
                 el("th", "vn-w-14 num vn-hide-800", "Growth"),
                 el("th", "vn-w-16", "Days to Full")
               ])),
-              el("tbody", "", aggrs.map(function (a) {
+              el("tbody", "", bandRows(aggrs, "aggregates", function (a) {
                 var aWarn = a.warn != null ? a.warn : (na.aggr_warn || 85);
                 var aCrit = a.crit != null ? a.crit : (na.aggr_crit || na.aggr_max_pct || 97);
                 var aMax = a.expand_max_pct != null ? a.expand_max_pct : (na.aggr_max_pct || 97);
@@ -2138,7 +2561,7 @@
                 el("th", "vn-w-16", "Snap Reserve"),
                 el("th", "vn-w-22", "Verified Datastores / Aggr")
               ])),
-              el("tbody", "", shownVols.map(function (v) {
+              el("tbody", "", bandRows(shownVols, "volumes", function (v) {
                 var vDss = (Array.isArray(v.datastores) && v.datastores.length)
                   ? v.datastores
                   : (v.ds_id ? [{id: v.ds_id, name: v.ds_name}] : []);
@@ -2199,7 +2622,7 @@
                 el("th", "vn-w-20 num", "Lag / Limit"),
                 el("th", "vn-w-18", "Health")
               ])),
-              el("tbody", "", sm.map(function (s) {
+              el("tbody", "", bandRows(sm, "mirror", function (s) {
                 var smHealthLbl = s.health_label || (
                   s.healthy === false || /broken/i.test(s.state || "") ? "BROKEN" :
                   s.sev === "crit" ? "Lagging (crit)" :
@@ -2207,11 +2630,11 @@
                   (s.sev === "ok" && s.healthy === true) ? "Healthy" : "Unknown"
                 );
                 return el("tr", "r-" + (s.sev || "unknown"), [
-                  el("td", "vn-mono", [s.src, sub2("→ " + s.dst)]),
+                  el("td", "vn-mono", [(s.src_site || noSiteLabel)+" · "+s.src, sub2("→ " + (s.dst_site || noSiteLabel)+" · "+s.dst),cascade(s,links)]),
                   el("td", "", [s.state, s.why ? sub2(s.why) : null]),
                   el("td", "num", [el("strong", "", s.lag_text || "—", {"data-vn-flash": "1"}), sub2("lim " + (s.limit_text || "24h"))]),
                   el("td", "", chip(s.sev || "unknown", smHealthLbl))
-                ], {"data-vn-key": "sm:" + s.id});
+                ], {"data-vn-key": "sm:" + (s.id || JSON.stringify([s.src_cluster,s.src,s.dst_cluster,s.dst]))});
               }))
             ])
           : el("p", "vn-muted", "No SnapMirror relationships reported.")
@@ -2439,6 +2862,7 @@
       ], {"data-vn-key": "tab:whatbreaks"});
     }
 
+    const tree = serviceTree(dss);
     var selValid = ST.wbSel && (
       (ST.wbSel.kind === "ds" && dss.some(function (x) { return x.id === ST.wbSel.id; })) ||
       (ST.wbSel.kind === "vol" && vols.some(function (x) { return x.id === ST.wbSel.id; })) ||
@@ -2525,25 +2949,21 @@
     var partialP1 = incomplete || linkedDsList.some(function (ds) { return ds.unread_vm_ids?.length; });
     var totP1 = (partialP1 ? "at least " : "") + Math.max(Array.from(uniqVms.values()).filter(Boolean).length, maxP1);
     var adHit = [];
-    var svcs = [];
     linkedDsList.forEach(function (ds) {
       (ds.ad_dcs || []).forEach(function (dc) { if (adHit.indexOf(dc) < 0) adHit.push(dc); });
-      (ds.services || []).forEach(function (sv) { if (svcs.indexOf(sv) < 0) svcs.push(sv); });
     });
 
-    var selLabel = sel.id;
-    if (sel.kind === "aggr") { var a0 = aggrs.find(function (x) { return x.id === sel.id; }); if (a0) selLabel = a0.name; }
-    if (sel.kind === "vol") { var v0 = vols.find(function (x) { return x.id === sel.id; }); if (v0) selLabel = v0.name; }
-    if (sel.kind === "ds") { var d0 = dss.find(function (x) { return x.id === sel.id; }); if (d0) selLabel = d0.name; }
-
-    var siteTag = (ST.site && ST.site !== "ALL") ? (" [" + ST.site + "]") : "";
+    const selectedItem = agObj || vObj || dObj;
+    const selLabel = selectedItem?.name || sel.id;
+    const selected = siteOf(selectedItem);
+    var siteTag = (ST.site && ST.site !== "ALL") ? (" [" + siteName(ST.site) + "]") : "";
     var banner = el("div", "vn-wb-summary" + (adHit.length ? " has-ad" : ""), [
       el("div", "", [
         el("strong", "", "Blast Radius" + siteTag + " for "),
-        el("span", "vn-mono", selLabel),
-        ": " + totVms + " VMs (" + totP1 + " P1) · Services: " + (svcs.join(", ") || "Non-VMware / Unmatched"),
+        el("span", "vn-mono vn-cut", selLabel),
+        ": " + totVms + " VMs (" + totP1 + " P1)",
         adHit.length ? el("span", "", [" ", chip("ad", "AD IMPACT: " + adHit.join(", "))]) : null
-      ])
+      ]), serviceGroups(linkedDsList)
     ], {"data-vn-key": "wb:banner"});
 
     function nodeBtn(kind, item, topRight, subText, isSel, isLink) {
@@ -2566,26 +2986,26 @@
 
     var col1 = el("div", "vn-wb-col", [
       el("div", "vn-wb-col-hd", [el("span", "", "1. NetApp Aggregate"), el("span", "", String(aggrs.length))])
-    ].concat(aggrs.length ? aggrs.map(function (a) {
+    ].concat(aggrs.length ? bandRows(aggrs, "wb:aggrs", function (a) {
       return nodeBtn("aggr", a, a.pct != null ? a.pct.toFixed(1) + "%" : "Unknown", a.node + " · " + (a.days_text || "—"), sel.kind === "aggr" && sel.id === a.id, !!activeAggrs[a.id]);
-    }) : [el("div", "vn-muted", "No aggregates read.")]), {"data-vn-key": "wb:c1"});
+    }, selected) : [el("div", "vn-muted", "No aggregates read.")]), {"data-vn-key": "wb:c1"});
 
     var col2 = el("div", "vn-wb-col", [
       el("div", "vn-wb-col-hd", [el("span", "", "2. Volume"), el("span", "", String(vols.length))])
-    ].concat(vols.length ? vols.map(function (v) {
+    ].concat(vols.length ? bandRows(vols, "wb:vols", function (v) {
       var sub = [v.proto, v.lun_label || null, v.snap_pct != null ? ("Snap " + Math.round(v.snap_pct) + "%") : null, v.days_text].filter(Boolean).join(" · ");
       return nodeBtn("vol", v, v.pct != null ? v.pct.toFixed(1) + "%" : "Unknown", sub, sel.kind === "vol" && sel.id === v.id, !!activeVols[v.id]);
-    }) : [el("div", "vn-muted", "No volumes read.")]), {"data-vn-key": "wb:c2"});
+    }, selected) : [el("div", "vn-muted", "No volumes read.")]), {"data-vn-key": "wb:c2"});
 
     var col3 = el("div", "vn-wb-col", [
       el("div", "vn-wb-col-hd", [el("span", "", "3. VMware Datastore"), el("span", "", String(dss.length))])
-    ].concat(dss.length ? dss.map(function (ds) {
+    ].concat(dss.length ? bandRows(dss, "wb:dss", function (ds) {
       return nodeBtn("ds", ds, ds.used_pct != null ? ds.used_pct.toFixed(1) + "%" : "Unknown", ds.vm_count + " VMs (" + ds.p1_count + " P1) · " + (ds.days_text || "—"), sel.kind === "ds" && sel.id === ds.id, !!activeDs[ds.id]);
-    }) : [el("div", "vn-muted", "No datastores read.")]), {"data-vn-key": "wb:c3"});
+    }, selected) : [el("div", "vn-muted", "No datastores read.")]), {"data-vn-key": "wb:c3"});
 
     var col4Kids = [el("div", "vn-wb-col-hd", [el("span", "", "4. Impacted VMs & Services"), el("span", "", totVms + " VMs")])];
     if (linkedDsList.length) {
-      linkedDsList.forEach(function (ds) {
+      col4Kids.push(...bandRows(linkedDsList, "wb:impact", function (ds) {
         var mounted = hosts.filter(function (h) { return h.vc === ds.vc && (h.datastores || []).indexOf(ds.name) >= 0; }).map(function (h) { return h.short; });
         var svcRow = el("div", "vn-row", (ds.services || []).map(function (s) {
           return chip(s.indexOf("P1") >= 0 ? "crit" : "info", s);
@@ -2593,24 +3013,25 @@
         var vmRow = el("div", "vn-row", (ds.vms || []).slice(0, 12).map(function (v) {
           return chip(v.ad_dc ? "ad" : (v.pri === "P1" ? "crit" : ""), v.name + " (" + v.power + ")");
         }));
-        col4Kids.push(el("div", "vn-wb-node linked static-node", [
+        return el("div", "vn-wb-node linked static-node", [
           el("strong", "vn-mono", ds.name),
           svcRow.childNodes.length ? svcRow : null,
           vmRow.childNodes.length ? vmRow : sub2("No VM list recorded"),
           sub2("Mounted on: " + (mounted.join(", ") || (ds.hosts || []).join(", ") || "—"))
-        ], {"data-vn-key": "wb4:" + ds.id}));
-      });
+        ], {"data-vn-key": "wb4:" + ds.id});
+      }, selected));
     } else {
       col4Kids.push(el("div", "vn-muted", "No verified VMware datastore matched to this volume (CIFS / SMB or not verified)."));
     }
     var col4 = el("div", "vn-wb-col", col4Kids, {"data-vn-key": "wb:c4"});
 
-    return el("div", "vn-panel", [
+    return el("div", "vn-stack", [tree, el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
         el("h2", "", '⚡ "What Breaks" Chain: Aggregate → Volume → Datastore → VMs & Services'),
         el("div", "vn-panel-meta", [chip("info", "Click any card to trace upstream & downstream")])
       ]),
       el("div", "vn-panel-bd", [banner, el("div", "vn-wb-grid", [col1, col2, col3, col4])])
+    ], {"data-vn-key":"wb:chain"})
     ], {"data-vn-key": "tab:whatbreaks"});
   }
 
@@ -2653,6 +3074,7 @@
       else if (ST.tab === "netapp") content = renderNetApp();
       else if (ST.tab === "whatbreaks") content = renderWhatBreaks();
       else content = renderOverview();
+      keyParts(content);
       bodyItems.push(content);
     }
 
@@ -2693,8 +3115,10 @@
       .then(function (doc) {
         if (seq <= ST.appliedSeq) { done(); return; }
         var prevData = ST.data, prevErr = ST.err, prevAt = ST.dataAtHm, prevSite = ST.site, prevNote = ST.siteResetNote;
-        var isLive = ST.hasRendered;
+        var isLive = ST.hasRendered, prevMode = GRP.mode, prevPick = ST.wbSel;
         ST.data = doc;
+        if (multi() && !GRP.savedMode) GRP.mode = "center";
+        if (!multi() && GRP.mode === "center") GRP.mode = "cluster";
         ST.err = "";
         ST.dataAtHm = hmNow();
         try {
@@ -2702,6 +3126,8 @@
           renderContent(isLive);
         } catch (e) {
           ST.data = prevData;
+          GRP.mode = prevMode;
+          ST.wbSel = prevPick;
           ST.err = prevErr;
           ST.dataAtHm = prevAt;
           ST.site = prevSite;             /* a response that dropped the selected site must not reset it when it is thrown away */

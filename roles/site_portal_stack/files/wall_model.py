@@ -668,6 +668,12 @@ def site_of(rx, *names):
     return ""
 
 
+def center_code(name, pattern=""):
+    """Use only the owning vCenter or ONTAP cluster for Operations center assignment."""
+    code = site_of(site_rule(pattern), str(name or "").strip())
+    return "" if code in ("VI", "UNKNOWN") else code
+
+
 # ---- sustained high: from the collector's own samples ------------------------------------------------------------------
 def run_of(samples, thr, seconds):
     """samples [(t, pct)], oldest first -> (now value, start of the run at or over thr that reaches the newest sample, or None).
@@ -802,6 +808,7 @@ def vmware_part(view, o, now):
     thr, win, sec = o["high_pct"], o["high_minutes"] * 60, o["seconds"]
     for src in sorted(srcs, key=lambda s: str(s.get("name"))):
         name, fk = str(src.get("name") or ""), _vc_feed(src)
+        owner = center_code(name, o["site_pattern"])
         state = src.get("state") or "never"
         feeds[fk] = {"name": "vCenter " + name, "asof": src.get("at"), "state": state, "why": src.get("why") or "",
                      "src": "live, read every %d s" % sec, "fail_since": src.get("fail_since"), "next_try": src.get("next_try")}
@@ -829,14 +836,14 @@ def vmware_part(view, o, now):
                                      "mem": round(sum(mems) / len(mems), 1) if mems else None,
                                      "down": [h["name"] for h in hs if h.get("state") in DOWN_STATES],
                                      "unknown": [h["name"] for h in hs if h.get("state") not in DOWN_STATES + ("connected",)],
-                                     "maint": [h["name"] for h in hs if h.get("maint") is True], "site": site_of(rx, cn, hs[0].get("name"))})
+                                     "maint": [h["name"] for h in hs if h.get("maint") is True], "site": owner if owner or o["site_pattern"] else site_of(rx, cn, hs[0].get("name"))})
         for h in hosts:
             hn, st = h.get("name") or "", h.get("state") or ""
             down = st in DOWN_STATES
             maint = h.get("maint") if isinstance(h.get("maint"), bool) else None
             row = {"n": hn, "vc": name, "cluster": h.get("cluster") or "", "state": st, "maint": maint, "feed": fk,
                    "cpu": h.get("cpu_pct"), "mem": h.get("mem_pct"), "vms": sorted(h.get("vms") or [])[:200], "nvms": len(h.get("vms") or []),
-                   "ds": sorted(h.get("datastores") or []), "power": h.get("power") or "", "site": site_of(rx, h.get("cluster"), hn), "st": "ok"}
+                   "ds": sorted(h.get("datastores") or []), "power": h.get("power") or "", "site": owner if owner or o["site_pattern"] else site_of(rx, h.get("cluster"), hn), "st": "ok"}
             if down:
                 row["st"] = "crit"
                 c_host = {"id": "host:%s:%s" % (name, hn), "kind": "host", "t": "%s %s" % (hn, "not responding" if st == "notResponding" else "disconnected"),
@@ -905,7 +912,7 @@ def vmware_part(view, o, now):
             acc = d.get("accessible") if isinstance(d.get("accessible"), bool) else None
             r = {"n": d.get("name") or "", "vc": name, "feed": fk, "type": d.get("type") or "", "size": cap, "free": free, "v": pct,
                  "accessible": acc, "capacity_watched": capacity_watched, "sharing_unknown": capacity_watched and shared is not True, "hosts": sorted(d.get("hosts") or []), "nvms": int(d.get("vms") or 0)}
-            r["site"] = site_of(rx, r["n"], (r["hosts"] or [""])[0])
+            r["site"] = owner if owner or o["site_pattern"] else site_of(rx, r["n"], (r["hosts"] or [""])[0])
             if not capacity_watched:
                 r["watch_reason"] = "local - not watched" if local else "portal_wall_ds_ignore - not watched"
             dsrows.append(r)
@@ -968,7 +975,7 @@ def vmware_part(view, o, now):
                 if hb == "red" or tools == "guestToolsNotRunning":
                     conds.append({"id": heartbeat_id, "kind": "vmhung", "t": "VM %s no heartbeat" % vn,
                                   "obj": ("VMware Tools heartbeat red" if hb == "red" else "VMware Tools stopped") + " · host " + (v.get("host") or "-"),
-                                  "feed": fk, "vc": name, "vm": vn, "host": vm_host[vn], "site": site_of(rx, vm_host[vn])})
+                                  "feed": fk, "vc": name, "vm": vn, "host": vm_host[vn], "site": owner if owner or o["site_pattern"] else site_of(rx, vm_host[vn])})
                 elif hb == "green":
                     ok.append((fk, heartbeat_id))
                 else:
@@ -993,7 +1000,7 @@ def vmware_part(view, o, now):
                 cid = "%s:%s:%s:%s" % (metric, kind, name, oname)
                 conds.append({"id": cid, "kind": metric, "t": "%s %s %s %s %%" % (label, oname, m.lower() if kind == "host" else m, _n(round(v_now))),
                               "obj": ("host %s" % host if kind == "vm" else "cluster %s" % (host_cluster.get(oname) or "-")) + " · sustained, not a blip",
-                              "start": start, "feed": fk, "vc": name, "v": round(v_now, 1), "site": site_of(rx, host_cluster.get(host), host, oname),
+                              "start": start, "feed": fk, "vc": name, "v": round(v_now, 1), "site": owner if owner or o["site_pattern"] else site_of(rx, host_cluster.get(host), host, oname),
                               "obj_kind": kind, "obj_name": oname, "metric": metric, "host": host})
                 part["hot"].append({"cond": cid, "n": oname, "k": label, "m": m, "v": round(v_now, 1), "spark": spark(samples, now),
                                     "host": host, "vc": name, "feed": fk})
@@ -2501,7 +2508,7 @@ def resolve_node_service_site(
             })
 
     return {
-        "site": sites[0],
+        "site": ", ".join(sites),
         "sites": sites,
         "services": services,
         "naming": naming,
@@ -3411,7 +3418,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC", con
             "svcName": svc_name,
             "pri": eff_pri if eff_pri is not None else (0 if (svc_id == "unknown" or svc_unassigned) else 3),
             "is_unassigned": bool(svc_unassigned),
-            "site": n["sites"][0] if n["sites"] else "??",
+            "site": ", ".join(n["sites"]) or "??", "sites": n["sites"],
             "name": n["name"],
             "ip": n["ip"],
             "status": n["status"],
@@ -3492,7 +3499,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC", con
                 "nid": n["nid"],
                 "name": n["name"],
                 "ip": n["ip"],
-                "site": n["sites"][0] if n["sites"] else "??",
+                "site": ", ".join(n["sites"]) or "??", "sites": n["sites"],
                 "status": n["status"],
                 "svc": svc_lbl,
                 "device_class": n.get("network_class") or "Other network",
@@ -3522,7 +3529,7 @@ def build_services_board(fleet, opts, now, enclave="", title="", zone="UTC", con
             nd["pri"] = b["pri"]
         b["nodes"].sort(key=lambda x: (rank_node.get(x["status"], 9), -(x["mins_ago"] or 0), x["name"].casefold()))
         c = _counts_of(b["nodes"])
-        svc_sites = order_sites({x["site"] for x in b["nodes"]}, site_order)
+        svc_sites = order_sites({site for x in b["nodes"] for site in x["sites"]}, site_order)
         sw_grp_n = sum(1 for x in b["nodes"] if x.get("source_kind") == "sw_group")
         name_pref_n = sum(1 for x in b["nodes"] if x.get("source_kind") == "name")
         host_glob_n = sum(1 for x in b["nodes"] if x.get("source_kind") == "service_hosts")

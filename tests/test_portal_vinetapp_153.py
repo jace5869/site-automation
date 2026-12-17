@@ -342,6 +342,91 @@ def make_rich_fixture(now=NOW, include_perf=True):
     return view, fleet, nal_shown
 
 
+def center_view(count, now=NOW, unassigned=False):
+    """Same VM ids and child names in different vCenters, two paths per service."""
+    sources = {}
+    for i in range(count + int(unassigned)):
+        code = ("SITEA", "SITEB", "SITEC", "SITEA1", "SITEB1")[i] if i < count else "unassigned"
+        name = code + "-vc.corp.example.mil"
+        vms = [{"id": "vm-%d" % p, "name": "app%d" % p, "svc": "Service %d" % p,
+                "pri": "P%d" % p, "power": "poweredOn"} for p in (3, 2, 1)]
+        snap = {"site": "SITEC", "hosts": [], "clusters": [], "vms": vms, "datastores": [
+            {"name": "SITEB-store%d" % j, "type": "VMFS", "capacity": TB, "free": TB // 100,
+             "accessible": True, "vm_ids": ["vm-1", "vm-2", "vm-3"]} for j in (1, 2)]}
+        sources["vc:" + name] = {"kind": "vcenter", "name": name, "snap": snap, "state": "ok", "at": now}
+        cluster = code + "-na"
+        sources["ontap:" + cluster] = {"kind": "ontap", "name": cluster, "state": "ok", "at": now,
+            "snap": {"cluster": cluster, "aggrs": [{"name": "SITEC-aggr", "size": TB, "used": TB // 2}]}}
+    return {"sources": sources, "history": {}, "cap_history": {}}
+
+
+CENTER_PATTERN = r"^(SITE[ABC][0-9]*)-"
+
+
+class CenterTests(unittest.TestCase):
+    def test_owner_centers_priorities_and_distinct_counts(self):
+        for count in (1, 3, 5):
+            with self.subTest(count=count):
+                doc = ops_model.build_ops_model(center_view(count), opts={"site_pattern": CENTER_PATTERN}, now=NOW)
+                self.assertEqual(len(doc["centers"]), count)
+                self.assertFalse(doc["has_no_site"])
+                self.assertEqual(len(doc["tiles"]["split"][2]["faces"]), count)
+                self.assertEqual(len(doc["tiles"]["split"][3]["faces"]), count)
+                self.assertEqual(len(doc["tiles"]["grid"][2]["faces"]), count)
+                rows = doc["what_breaks"]["services"]
+                self.assertEqual([r["pri"] for r in rows], sorted(["P1", "P2", "P3"] * count))
+                self.assertEqual(len({(r["site"], r["name"]) for r in rows}), 3 * count)
+                for row in rows:
+                    self.assertEqual((row["vms"], len(set(row["chains"])), row["rank"]), (1, 2, 2))
+
+    def test_volume_alert_does_not_spread_to_a_sibling(self):
+        view, fleet, nal = make_rich_fixture()
+        snap = view["sources"]["ontap:na-sitea-01"]["snap"]
+        for vol in snap["volumes"]:
+            vol["aggr"] = "aggr1_ssd_a01"
+        snap["luns"][0]["aggr"] = "aggr1_ssd_a01"
+        nal["parts"]["perf"]["rows"] = [
+            {"cluster": snap["cluster"], "svm": "svm_sitea_vi", "vol": "vol_prod_sql01",
+             "lun": "lun1", "lat": 99, "st": "critical"}]
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW)
+        stores = {d["name"]: d for d in doc["datastores"]}
+        hit = next(a for a in doc["alerts"]["items"] if a["condition"] == "perf_latency")
+        self.assertTrue(stores["ds_sitea_prod01"]["aggr_id"])
+        self.assertEqual(stores["ds_sitea_prod01"]["aggr_id"], stores["ds_sitea_app02"]["aggr_id"])
+        self.assertIn(hit["key"], stores["ds_sitea_prod01"]["chain_alerts"])
+        self.assertNotIn(hit["key"], stores["ds_sitea_app02"]["chain_alerts"])
+
+    def test_fleet_priorities_and_shared_vm(self):
+        view = center_view(1)
+        vm = view["sources"]["vc:SITEA-vc.corp.example.mil"]["snap"]["vms"][0]
+        del vm["svc"], vm["pri"]
+        fleet = {"nodes": [{"caption": vm["name"], "groups": ["svc_Reporting", "svc_Billing", "svc_Billing"]}]}
+        opts = {"site_pattern": CENTER_PATTERN, "service_priority": {"Billing": 1, "Reporting": 2}}
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, opts=opts, now=NOW)
+        rows = {r["name"]: r for r in doc["what_breaks"]["services"]}
+        self.assertEqual((rows["Billing"]["pri"], rows["Reporting"]["pri"]), ("P1", "P2"))
+        self.assertEqual(rows["Billing"]["vm_ids"], rows["Reporting"]["vm_ids"])
+        self.assertEqual((rows["Billing"]["vms"], len(rows["Billing"]["chains"])), (1, 2))
+
+    def test_no_site_once_and_live_saved_mirror_destinations(self):
+        view = center_view(3, unassigned=True)
+        view["sources"]["ontap:SITEA-na"]["snap"]["snapmirror"] = [
+            {"src_cluster": "SITEA-na", "dst_cluster": "SITEB-na", "src": "svm:a", "dst": "svm:b",
+             "state": "broken_off", "healthy": False}]
+        _, _, nal = make_rich_fixture()
+        nal["parts"]["snapmirror"] = {"rows": [
+            {"sc": "SITEB-na", "dc": "SITEC-na", "src": "svm:b", "dst": "svm:c", "site": "SITEA",
+             "st": "critical", "healthy": False, "word": "Broken off"}]}
+        doc = ops_model.build_ops_model(view, nal_shown=nal, opts={"site_pattern": CENTER_PATTERN}, now=NOW)
+        self.assertTrue(doc["has_no_site"])
+        self.assertEqual(doc["what_breaks"]["sites"], ["SITEA", "SITEB", "SITEC"])
+        self.assertEqual([r["pri"] for r in doc["what_breaks"]["services"] if not r["site"]], ["P1", "P2", "P3"])
+        self.assertCountEqual([(r["src_site"], r["dst_site"]) for r in doc["netapp"]["snapmirror"]],
+                              [("SITEA", "SITEB"), ("SITEB", "SITEC")])
+        self.assertCountEqual([a["site"] for a in doc["alerts"]["items"] if a["condition"] == "snapmirror"],
+                              ["SITEB", "SITEC"])
+
+
 class ViNetAppModelAndRoutesTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="vinetapp153-", dir=os.environ.get("TMPDIR"))
@@ -1219,6 +1304,7 @@ class ViNetAppChromeTests(unittest.TestCase):
             "PORTAL_NETAPP": "1", "PORTAL_AD": "1", "PORTAL_SITE_MAP": "1", "PORTAL_WALL_FEEDBACK": "1",
             "PORTAL_ADMINS": json.dumps([ADMIN_CN]), "PORTAL_READERS": json.dumps([ADMIN_CN, VIEWER_CN]),
         }
+        env["PORTAL_WALL_OPTS"] = json.dumps({"site_pattern": "(?i)(SITE[ABC])"})
         env["PORTAL_OPS_GROUPS"] = json.dumps({"Local stores": ["local"]})
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
@@ -1383,8 +1469,8 @@ class ViNetAppChromeTests(unittest.TestCase):
                                    ("esx04", "Expired", "crit"), ("esx05", "7d", "crit")):
             self.assertEqual(cells[name][:2], (label, "vn-chip " + state))
         self.assertEqual(cells["esx04"][2], "Expired 3d ago")
-        # 1.177.0: the page starts grouped by cluster; this part checks the word rules and page groups
-        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-act=grp-mode][data-v=cluster][aria-pressed=true]')"))
+        # Multiple centers start grouped by center; this part checks the word rules and page groups
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-act=grp-mode][data-v=center][aria-pressed=true]')"))
         cdp.js("document.querySelector('[data-act=grp-mode][data-v=all]').click()")
         group = "[data-vn-key='vi:dsf'] [aria-label='Local stores group']"
         toggle = "document.querySelector(%s).click()" % json.dumps(group + " [data-act=grp-toggle]")

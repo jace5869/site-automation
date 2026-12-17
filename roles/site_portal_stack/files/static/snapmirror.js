@@ -63,7 +63,7 @@
     var vol = r[side + "_vol"], cl = r[side + "_cluster"], svm = r[side + "_svm"], site = r[side + "_site"];
     return {main: vol || (svm ? "(SVM)" : "?"), href: OPS && vol ? volLink(svm, vol) : "", linkTitle: "Open " + (vol || "") + " on the VI & NetApp page (information)",
             title: (cl ? cl + "://" : "") + (svm || "?") + ":" + (vol || ""),
-            sub: (cl || "cluster ?") + (svm ? " · " + svm : "") + (site ? " · " + site : ""), subTitle: [cl || "cluster not read", svm, site].filter(Boolean).join(" · ")};
+            sub: (site || "No site") + " · " + (cl || "cluster ?") + (svm ? " · " + svm : ""), subTitle: [site || "No site", cl || "cluster not read", svm].filter(Boolean).join(" · ")};
   }
 
   // ---------- filters ----------

@@ -257,19 +257,14 @@
   };
 
   // ---------- the flow map strip ----------
-  // A two-column flow at a 1:1 scale: SOURCE clusters in the left column, DESTINATION clusters in the right one (a cluster that
-  // is both stands once per side), each column grouped by site as a labelled band; nodes a fixed 44 px high with 16 px gaps,
-  // the card grows with the count (never squeezed). One S-curve per cluster pair from the source node's right edge to the
-  // destination node's left edge - the middle lane holds no node, so no line crosses one; width by count, colour by worst
-  // state. One badge per line at its midpoint, pushed down the middle lane until it is clear of the others (never over a
-  // node, never outside the card); a badge that finds no room shows on hover only and is listed in the summary. Drawn again
-  // on resize. Node config: {name, site, sub?, cls?}.
+  // One node per cluster, grouped by site. Route downward edges on the right
+  // and return paths on the left so cascades and fan-in share their endpoints.
   var NODE_H = 44, GAP_Y = 16, BAND_HEAD = 24, BAND_GAP = 14, PAD_Y = 8, BADGE_H = 20, BADGE_STEP = 24;
   function mapColumn(names, cfgOf, x, w, y0) {
-    var bySite = {}, order = [];
+    var bySite = Object.create(null), order = [];
     names.forEach(function (n) { var sName = (cfgOf[n] && cfgOf[n].site) || "No site"; if (!bySite[sName]) { bySite[sName] = []; order.push(sName); } bySite[sName].push(n); });
     order.sort(function (a, b) { return (a === "?") - (b === "?") || (a === "No site") - (b === "No site") || a.localeCompare(b); });
-    var y = y0, bands = [], nodes = {};
+    var y = y0, bands = [], nodes = Object.create(null);
     order.forEach(function (site) {
       var list = bySite[site].slice().sort(), top = y;
       y += BAND_HEAD;
@@ -281,50 +276,50 @@
   }
   K.flowMap = function (svg, pop, o) {
     var width = Math.max(360, ((svg.parentNode && svg.parentNode.clientWidth) || 1200) - 16);
-    var cfgOf = {};
+    var cfgOf = Object.create(null);
     o.nodes.forEach(function (c) { cfgOf[c.name] = c; });
-    var srcs = {}, dsts = {};
-    o.edges.forEach(function (e) { srcs[e.src] = 1; dsts[e.dst] = 1; });
-    o.nodes.forEach(function (c) { if (!srcs[c.name] && !dsts[c.name]) { srcs[c.name] = 1; } });     // a cluster without a line: left
-    if (dsts["?"] || srcs["?"]) { cfgOf["?"] = {name: "?", site: "?", sub: o.unknownSub || "", cls: "unknown"}; }
-    var nodeW = Math.max(150, Math.min(240, Math.floor((width - 180) / 2))), lane = width - 2 * nodeW - 16;
-    var left = mapColumn(Object.keys(srcs), cfgOf, 8, nodeW, PAD_Y), right = mapColumn(Object.keys(dsts), cfgOf, width - nodeW - 8, nodeW, PAD_Y);
-    var H = Math.max(left.h, right.h) + PAD_Y, s = "", gid = Math.random().toString(36).slice(2, 8);
+    o.edges.forEach(function (e) {
+      [e.src, e.dst].forEach(function (name) {
+        if (!cfgOf[name]) cfgOf[name] = {name: name, site: "?", sub: o.unknownSub || "", cls: "unknown"};
+      });
+    });
+    var nodeW = Math.min(250, Math.floor(width * 0.46)), lane = (width - nodeW) / 2;
+    var column = mapColumn(Object.keys(cfgOf), cfgOf, lane, nodeW, PAD_Y);
+    var H = column.h + PAD_Y, s = "", gid = Math.random().toString(36).slice(2, 8);
     s += "<defs>" + ["ok", "warning", "critical", "unknown"].map(function (c) {
-      var col = {ok: "#3f9b62", warning: "#d97706", critical: "#c0262d", unknown: "#566079"}[c];
+      var col = {ok: "var(--ok-ok)", warning: "var(--ok-warn-bar)", critical: "var(--ok-crit)", unknown: "var(--ok-unk)"}[c];
       return '<marker id="ok-ar-' + c + '-' + gid + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L10 5L0 10z" fill="' + col + '"/></marker>';
     }).join("") + "</defs>";
-    var nodeBoxes = [];
     // 1.159.2: a picked node puts the map in focus - the nodes and lines it has no transfer with fade, the rest stays bright
     // (a picked site: its clusters are the focus - a site's name is never taken for a cluster's)
     var focus = o.selected && o.selected !== "all" ? o.selected : null, near = {};
     var inFocus = function (n) { return cfgOf[focus] ? n === focus : !!(cfgOf[n] && cfgOf[n].site === focus); };
     if (focus) {
       Object.keys(cfgOf).forEach(function (n) { if (inFocus(n)) { near[n] = true; } });
-      o.edges.forEach(function (e) { if (inFocus(e.src) || inFocus(e.dst)) { near[e.src] = near[e.dst] = true; if (!left.nodes[e.dst] && !right.nodes[e.dst]) { near["?"] = true; } } });
+      o.edges.forEach(function (e) { if (inFocus(e.src) || inFocus(e.dst)) { near[e.src] = near[e.dst] = true; } });
     }
-    [[left, "Sources"], [right, "Destinations"]].forEach(function (col) {
-      col[0].bands.forEach(function (b) {
-        var label = b.site === "?" ? (o.unknownLabel || "Not read") : b.site === "No site" ? (o.noSiteLabel || "Systems") : (o.siteLabel || "Site ") + b.site;
-        s += '<rect class="ok-site" x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="8"/><text class="ok-site-l" x="' + (b.x + 8) + '" y="' + (b.y + 15) + '">' + K.esc(label + " · " + b.n + " " + col[1].toLowerCase().slice(0, b.n === 1 ? -1 : undefined)) + '</text>';
-      });
-      Object.keys(col[0].nodes).forEach(function (name) {
-        var p = col[0].nodes[name], cfg = cfgOf[name] || {}, maxC = Math.max(12, Math.floor((p.w - 14) / 6.8)), short = name.length > maxC ? name.slice(0, maxC - 1) + "…" : name;
-        nodeBoxes.push([p.x, p.y, p.x + p.w, p.y + p.h]);
-        s += '<g class="ok-node' + (o.selected === name ? " sel" : "") + (focus && !near[name] ? " fade" : "") + (cfg.cls ? " " + K.esc(cfg.cls) : "") + '" data-node="' + K.esc(name) + '" tabindex="0" role="button" aria-label="Filter by ' + K.esc(name) + '"><title>' + K.esc(name === "?" ? (o.unknownTitle || "not read") : name + (o.selected === name ? " · click again to show all" : " · click to focus on its transfers")) + '</title>' +
-          '<rect x="' + p.x + '" y="' + p.y + '" width="' + p.w + '" height="' + p.h + '" rx="8"/><text x="' + p.cx + '" y="' + (p.cy - 3) + '" text-anchor="middle">' + K.esc(name === "?" ? "not read" : short) + '</text>' +
-          '<text class="nsub" x="' + p.cx + '" y="' + (p.cy + 12) + '" text-anchor="middle">' + K.esc(name === "?" ? (o.unknownSub || "") : cfg.sub ? cfg.sub : (cfg.site || o.nodeWord || "")) + '</text></g>';
-      });
+    column.bands.forEach(function (b) {
+      var label = b.site === "?" ? (o.unknownLabel || "Not read") : b.site === "No site" ? (o.noSiteLabel || "Systems") : (o.siteLabel || "Site ") + b.site;
+      s += '<rect class="ok-site" x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="8"/><text class="ok-site-l" x="' + (b.x + 8) + '" y="' + (b.y + 15) + '">' + K.esc(label + " · " + b.n + " " + (b.n === 1 ? "cluster" : "clusters")) + '</text>';
+    });
+    Object.keys(column.nodes).forEach(function (name) {
+      var p = column.nodes[name], cfg = cfgOf[name] || {}, maxC = Math.max(12, Math.floor((p.w - 14) / 6.8)), short = name.length > maxC ? name.slice(0, maxC - 1) + "…" : name;
+      s += '<g class="ok-node' + (o.selected === name ? " sel" : "") + (focus && !near[name] ? " fade" : "") + (cfg.cls ? " " + K.esc(cfg.cls) : "") + '" data-node="' + K.esc(name) + '" tabindex="0" role="button" aria-label="Filter by ' + K.esc(name) + '"><title>' + K.esc(name === "?" ? (o.unknownTitle || "not read") : name + (o.selected === name ? " · click again to show all" : " · click to focus on its transfers")) + '</title>' +
+        '<rect x="' + p.x + '" y="' + p.y + '" width="' + p.w + '" height="' + p.h + '" rx="8"/><text x="' + p.cx + '" y="' + (p.cy - 3) + '" text-anchor="middle">' + K.esc(name === "?" ? "not read" : short) + '</text>' +
+        '<text class="nsub" x="' + p.cx + '" y="' + (p.cy + 12) + '" text-anchor="middle">' + K.esc(name === "?" ? (o.unknownSub || "") : cfg.sub ? cfg.sub : (cfg.site || o.nodeWord || "")) + '</text></g>';
     });
     var lines = "", placed = [], hidden = [], maxN = 1, legRows = [];
     o.edges.forEach(function (e) { maxN = Math.max(maxN, e.n || 1); });
-    var edges = o.edges.slice().sort(function (a, b) { var A = left.nodes[a.src] || left.nodes["?"], B = left.nodes[b.src] || left.nodes["?"]; return (A ? A.cy : 0) - (B ? B.cy : 0) || ((right.nodes[a.dst] || {cy: 0}).cy - (right.nodes[b.dst] || {cy: 0}).cy); });
+    var nodes = column.nodes;
+    var edges = o.edges.slice().sort(function (a, b) { return nodes[a.src].cy - nodes[b.src].cy || nodes[a.dst].cy - nodes[b.dst].cy; });
     var fits = function (box) { return box[1] >= 0 && box[3] <= H && !placed.some(function (p) { return box[0] < p[2] + 4 && p[0] < box[2] + 4 && box[1] < p[3] + 4 && p[1] < box[3] + 4; }); };
     edges.forEach(function (e) {
-      var A = left.nodes[e.src] || left.nodes["?"], B = right.nodes[e.dst] || right.nodes["?"];
-      if (!A || !B) { return; }
-      var x1 = A.x + A.w + 2, y1 = A.cy, x2 = B.x - 2, y2 = B.cy, mx = (x1 + x2) / 2;
-      var d = "M" + x1.toFixed(1) + " " + y1.toFixed(1) + " C" + mx.toFixed(1) + " " + y1.toFixed(1) + " " + mx.toFixed(1) + " " + y2.toFixed(1) + " " + x2.toFixed(1) + " " + y2.toFixed(1);
+      var A = nodes[e.src], B = nodes[e.dst], side = A.cy <= B.cy ? 1 : -1;
+      var x = A.cx + side * (nodeW / 2 + 3), y1 = A.cy - 9, y2 = B.cy + 9;
+      var span = Math.abs(y2 - y1);
+      var bend = x + side * (lane - 12) * (0.25 + 0.75 * Math.sqrt(span / H));
+      var mx = x + side * (lane - 6) / 2;
+      var d = "M" + x + " " + y1 + " C" + bend + " " + y1 + " " + bend + " " + y2 + " " + x + " " + y2;
       var sw = (2 + 6 * ((e.n || 1) / maxN)).toFixed(1);
       var txt = e.label || (e.n + (e.critical ? " · " + e.critical + " failed" : e.warning ? " · " + e.warning + " warn" : e.unknown === e.n ? " · not read" : " · ok") + (e.transferring ? " · " + e.transferring + "⇄" : ""));
       var fade = focus && !inFocus(e.src) && !inFocus(e.dst);

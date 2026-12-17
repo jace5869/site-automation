@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.183.0 — unreleased
+
+- **Operations → VI & NetApp** groups What breaks by priority, center and service. Open a service to compare aggregate, volume and datastore usage with the warning and critical limits. **Trace** selects the datastore below.
+- Overview shows each center's capacity and alerts. VMware can group by center. SnapMirror shows both ends of each route and assigns alerts to the destination.
+- Works with any number of centers (vCenter + its NetApp cluster, same site code in the names); the vCenter health tile shows every vCenter, items with no site show once under "No site".
+- To set up: nothing new to configure. Run **Site portal - deploy**.
+
 ## 1.182.0 — 2026-12-17
 
 - **VM deploy: optional ServiceNow webhook (Event-Driven Ansible).** A ServiceNow webhook can start **VM - pick up deploy tickets** for one ticket at once, instead of waiting for the schedule. The pickup still checks the group, the request words and the state, notes the ticket once, and starts the approval workflow - the approval stays. The schedule stays as the safety net.

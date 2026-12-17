@@ -5,6 +5,7 @@ Standard library only."""
 import datetime
 import re
 
+from wall_model import center_code
 from ontap_keys import lun_rel      # 1.157.0: the one LUN identity rule
 
 NETAPP_NAA = "naa.600a0980"
@@ -385,15 +386,6 @@ def _fmt_age(sec):
     return "%dh %dm ago" % (s // 3600, (s % 3600) // 60)
 
 
-def _site_of(name, pattern=""):
-    try:
-        rx = re.compile(str(pattern or "").strip() or r"^([A-Za-z]{4}[0-9]{2})")
-    except re.error:
-        rx = re.compile(r"^([A-Za-z]{4}[0-9]{2})")
-    m = rx.search(str(name or ""))
-    return m.group(1).upper() if m and m.groups() and m.group(1) else ""
-
-
 def _build_nal_indexes(nal_shown, default_aggr_max=97.0):
     """Index NetappLive.shown_model volumes and aggregates for Expand... lookup (exact cluster only)."""
     by_vol = {}
@@ -522,7 +514,7 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
             # Unknown placeholder host row so missing feed stays visibly grey, never hidden/green
             hosts_out.append({
                 "id": "vc:" + vc_name, "name": vc_name, "vc": vc_name, "cluster": "Not read",
-                "site": _site_of(vc_name, site_pat), "ip": "", "version": "Not read",
+                "site": center_code(vc_name, site_pat), "ip": "", "version": "Not read",
                 "sev": "unknown", "cpu": "Not read", "mem": "Not read",
                 "vm_summary": "Not read", "alarm_summary": "Not read",
                 "checked": _fmt_age(age), "checked_utc": _fmt_utc(at, zone),
@@ -726,7 +718,7 @@ def build_esxi_operations(view, wall_m, nal_shown, opts, now, zone="UTC", enclav
                 "name": hname,
                 "vc": vc_name,
                 "cluster": h.get("cluster") or "—",
-                "site": _site_of(h.get("cluster") or hname, site_pat),
+                "site": center_code(vc_name, site_pat),
                 "ip": eh_out.get("ip") or "",
                 "version": h.get("version") or "ESXi",
                 "sev": hsev,

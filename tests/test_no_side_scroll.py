@@ -145,7 +145,7 @@ def _iso_dt(delta_s=0):
     return datetime.datetime.fromtimestamp(time.time() + delta_s, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def start_full_portal():
+def start_full_portal(centers=None):
     """Start full site_portal HTTP server against field_148 with all portal & wall routes enabled."""
     fx = rf.load_fixture(rf.FIXTURE_DIR)
     pcfg = fx["portal_config"]
@@ -336,6 +336,10 @@ def start_full_portal():
     orig_ad_connect = sp.AdDb._connect
     sp.AdDb._connect = lambda self: ad_sqlite
     import test_portal_vinetapp_153 as _vn_fx
+    if centers:
+        cfg.wall_opts["site_pattern"] = _vn_fx.CENTER_PATTERN
+        view = _vn_fx.center_view(centers, fixed_now, unassigned=True)
+        collector = type("Collector", (), {"view": lambda self: view})()
     _, _, _nal_shown = _vn_fx.make_rich_fixture(now=fixed_now, include_perf=True)
 
     class _FakeNal(object):
@@ -665,6 +669,36 @@ class SiteWideNoSideScroll(unittest.TestCase):
                         o["kind"], o["sel"], o["scrollW"], o["clientW"], o["overflowX"], o["text"]
                     ))
             self.fail("\n".join(lines))
+
+    def test_vi_center_drill_down(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        base, stop = start_full_portal(centers=5)
+        self.addCleanup(stop)
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+        for width in (1280, 800):
+            for theme in ("light", "dark"):
+                cdp.set_viewport(width, 900)
+                cdp.go(base + "/portal/ops?freeze=1#whatbreaks")
+                cdp.js("document.documentElement.setAttribute('data-theme', %s)" % json.dumps(theme))
+                self.assertTrue(cdp.wait_js("!!document.querySelector('.vn-wbs-service')"))
+                self.assertEqual(cdp.js("document.querySelectorAll('.vn-wbs .vn-sub-band').length"), 12)
+                self.assertEqual(cdp.js("document.querySelector('.vn-wbs .P3').getAttribute('aria-expanded')"), "false")
+                cdp.js("document.querySelector('[data-act=wbs-all][data-open=true]').click()")
+                self.assertEqual(cdp.js("document.querySelectorAll('.vn-wbs-service').length"), 18)
+                self.assertEqual(cdp.js("document.querySelectorAll('.vn-chain .vn-meter-mc').length"), 108)
+                cdp.js("""var trace = document.querySelectorAll('[data-trace]')[1];
+                    window.picked = trace.dataset.wbId; trace.click();
+                    document.getElementById('vn-now-btn').click()""")
+                self.assertTrue(cdp.wait_js("document.querySelector('.vn-toast')?.textContent.includes('Refreshed VI')"))
+                self.assertTrue(cdp.js("document.querySelector('.vn-wb-node.selected').dataset.wbId === window.picked"))
+                self.assertEqual(cdp.js("document.querySelectorAll('.vn-chain').length"), 36)
+                self.assertEqual(cdp.js("%s(%d)" % (CHECK_JS, width))["offenders"], [], (width, theme))
+                cdp.js("document.querySelector('[data-act=wbs-all][data-open=false]').click()")
+                self.assertFalse(cdp.js("!!document.querySelector('.vn-chain')"))
+                cdp.js("localStorage.removeItem('sa.vinetapp.bands')")
 
     def test_no_side_scroll_vi_netapp_all_5_sizes(self):
         """1.153.0: Cover /portal/ops (all 4 VI & NetApp tabs) at all 5 sizes: 800, 1280, 1920, 2560, 3840."""

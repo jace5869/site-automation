@@ -507,6 +507,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
             "PORTAL_REQUESTERS": json.dumps([RUNNER_CN]),
             "PORTAL_READERS": json.dumps([ADMIN_CN, RUNNER_CN, VIEWER_CN]),
         }
+        env["PORTAL_WALL_OPTS"] = json.dumps({"site_pattern": "(?i)(SITE[ABC])"})
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
         grant_pages(cfg, ["ops"], [RUNNER_CN, VIEWER_CN])
@@ -788,7 +789,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         # Find a P2 alert row (after P1 rows), focus its checkbox, then escalate its underlying aggregate to P1
         focused_key = cdp.js("""(function(){
           var rows = Array.prototype.slice.call(document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]'));
-          var p2 = rows.find(function(r){ return r.innerText.includes('aggr2_ssd_a02') || r.innerText.includes('Warning'); });
+          var p2 = rows.find(function(r){ return r.innerText.includes('ds_sitea_app02') && r.querySelector('.vn-chip.warn'); });
           if (!p2) return '';
           var cb = p2.querySelector('[data-act="alert-jump"]');
           cb.focus();
@@ -1005,39 +1006,38 @@ class Gate1SafetyRulesTests(unittest.TestCase):
             },
             "history": {}, "cap_history": {},
         }
-        # Use custom site_pattern via config? Make host/ds names match default site_code_of (chars 3-6 = xa01 / xb02)
-        view_str = json.dumps(view).replace("esx01-sitea", "npxa01esx01").replace("esx01-siteb", "npxb02esx01").replace("ds_sitea_ok", "npxa01ds01").replace("ds_siteb_hot", "npxb02ds01").replace("vol_sitea", "npxa01vol01").replace("vol_siteb", "npxb02vol01").replace("svm_sitea", "npxa01svm").replace("svm_siteb", "npxb02svm").replace("aggr_a", "npxa01aggr").replace('"site": "SITEA"', '"site": ""')
-        view_box = [json.loads(view_str)]
+        # Centers follow the owner, even when child names have unrelated prefixes.
+        source = view["sources"].pop("vc:vc01.corp.example.mil")
+        for idx, code in enumerate(("SITEA", "SITEB", "unassigned")):
+            snap = dict(source["snap"], hosts=source["snap"]["hosts"][idx:idx+1],
+                        datastores=[source["snap"]["datastores"][idx]])
+            view["sources"]["vc:" + code] = dict(source, name=code + "-vc", snap=snap)
+        view_box = [view]
         base = self._start_chrome_server([RUNNER_CN], view_box, [None], [None], self.tmp)
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
         cdp.go(base + "/portal/ops?freeze=1#overview")
         self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-site-filter button[data-site]').length >= 3", timeout=15))
 
-        # Select XA01 -> Overview blast-radius preview MUST show ONLY npxa01ds01, NOT XB02's npxb02ds01!
-        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"XA01\"]').click()")
-        self.assertTrue(cdp.wait_js("document.querySelector('[data-vn-key=\"panel:wb-prev\"]').innerText.includes('npxa01ds01')", timeout=5))
+        # Select SITEA -> Overview blast-radius preview MUST show ONLY ds_sitea_ok, NOT SITEB's ds_siteb_hot!
+        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"SITEA\"]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('[data-vn-key=\"panel:wb-prev\"]').innerText.includes('ds_sitea_ok')", timeout=5))
         prev_txt = cdp.js("document.querySelector('[data-vn-key=\"panel:wb-prev\"]').innerText")
-        self.assertNotIn("npxb02ds01", prev_txt)
-        # gate-2 o: the hotter "VI"-labelled (unassigned) datastore is NOT admitted to XA01's preview or its DATASTORES tile
+        self.assertNotIn("ds_siteb_hot", prev_txt)
+        # gate-2 o: the hotter "VI"-labelled (unassigned) datastore is NOT admitted to SITEA's preview or its DATASTORES tile
         self.assertNotIn("sharedds01", prev_txt)
         self.assertNotIn("sharedds01", cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-ds\"]').innerText"))
         cdp.js("document.querySelector('#vn-site-filter button[data-site=\"ALL\"]').click()")
         self.assertTrue(cdp.wait_js("document.querySelector('.vn-tile[data-tile-id=\"t-ds\"]').innerText.includes('sharedds01')", timeout=5))
-        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"XA01\"]').click()")
+        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"SITEA\"]').click()")
         self.assertTrue(cdp.wait_js("!document.querySelector('.vn-tile[data-tile-id=\"t-ds\"]').innerText.includes('sharedds01')", timeout=5))
 
-        # Now XA01 disappears, leaving only XB02 -> refresh resets to All sites, says so, and shows XB02's P1!
-        snap = view_box[0]["sources"]["vc:vc01.corp.example.mil"]["snap"]
-        snap["site"] = "XB02"
-        snap["hosts"] = [h for h in snap["hosts"] if "xb02" in h["name"]]
-        snap["datastores"] = [d for d in snap["datastores"] if "xb02" in d["name"]]
-        view_box[0]["sources"]["ontap:na-01"]["snap"]["aggrs"] = [{"name": "npxb02aggr", "node": "n1", "size": 10 * TB, "used": 5 * TB}]
-        view_box[0]["sources"]["ontap:na-01"]["snap"]["volumes"] = [v for v in view_box[0]["sources"]["ontap:na-01"]["snap"]["volumes"] if "xb02" in v["name"]]
+        # A disappearing center resets the filter even with unassigned inventory.
+        del view["sources"]["vc:SITEA"]
         cdp.js("document.getElementById('vn-now-btn').click()")
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-site-reset-note')", timeout=10))
-        self.assertIn("XA01", cdp.js("document.getElementById('vn-site-reset-note').innerText"))
-        self.assertIn("npxb02esx01", cdp.js("document.getElementById('vn-alert-workspace').innerText"))
+        self.assertIn("SITEA", cdp.js("document.getElementById('vn-site-reset-note').innerText"))
+        self.assertIn("esx01-siteb", cdp.js("document.getElementById('vn-alert-workspace').innerText"))
 
     def test_gate1_p_sa_portal_47_warns_when_reader_groups_differ(self):
         # 1. /healthz local probe reports configured_groups from cfg.ad_groups.want

@@ -6,7 +6,7 @@
 .ok-root { --ok-sans: var(--sans, "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif);
   --ok-mono: var(--mono, ui-monospace, "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace);
   --ok-ok: var(--ok, #137a3a); --ok-ok-bg: var(--ok-bg, #e6f6ec); --ok-ok-bd: var(--ok-bd, #94d2ad);
-  --ok-warn: var(--warning, #995200); --ok-warn-bar: #d97706; --ok-warn-bg: var(--warning-bg, #fff8e7); --ok-warn-bd: var(--warning-bd, #e6b86a);
+  --ok-warn: var(--warning, #995200); --ok-warn-bar: var(--ok-warn); --ok-warn-bg: var(--warning-bg, #fff8e7); --ok-warn-bd: var(--warning-bd, #e6b86a);
   --ok-crit: var(--critical, #c0262d); --ok-crit-bg: var(--critical-bg, #fdecec); --ok-crit-bd: var(--critical-bd, #eb9fa3);
   --ok-unk: var(--unknown, #566079); --ok-unk-bg: var(--unknown-bg, #eef1f5); --ok-unk-bd: var(--unknown-bd, #c6ceda);
   --ok-live: #0ea5e9; --ok-track: var(--line, #e2e8f0);
@@ -48,22 +48,22 @@
 .ok-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--muted); margin-left: auto; }
 .ok-legend span { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .ok-sw { width: 18px; height: 4px; border-radius: 2px; display: inline-block; }
-.ok-sw.ok { background: #3f9b62; } .ok-sw.warn { background: var(--ok-warn-bar); } .ok-sw.crit { background: var(--ok-crit); } .ok-sw.unk { background: var(--ok-unk); }
+.ok-sw.ok { background: var(--ok-ok); } .ok-sw.warn { background: var(--ok-warn-bar); } .ok-sw.crit { background: var(--ok-crit); } .ok-sw.unk { background: var(--ok-unk); }
 .ok-sw.flow { background: repeating-linear-gradient(90deg, var(--ok-live) 0 3px, transparent 3px 6px); }
 .ok-mapbox { position: relative; padding: 6px 8px; overflow: hidden; }
 .ok-map { display: block; max-width: 100%; height: auto; overflow: visible; }
 .ok-site { fill: var(--card-strong); stroke: var(--edge); stroke-dasharray: 4 3; }
 .ok-site-l { font: 700 11px var(--ok-mono); fill: var(--label); letter-spacing: .06em; }
-.ok-node rect { fill: var(--card); stroke: #94a3b8; stroke-width: 1.5; }
+.ok-node rect { fill: var(--card); stroke: var(--ok-unk-bd); stroke-width: 1.5; }
 .ok-node { cursor: pointer; }
 .ok-node:hover rect, .ok-node:focus rect { stroke: var(--accent); stroke-width: 2.5; }
 .ok-node.sel rect { stroke: var(--accent); stroke-width: 3; fill: var(--accent-soft); }
 .ok-node text { font: 700 11px var(--ok-mono); fill: var(--ink); }
 .ok-node .nsub { font: 500 9.5px var(--ok-sans); fill: var(--muted); }
 .ok-ln { fill: none; stroke-width: 3.5; stroke-linecap: round; cursor: pointer; transition: opacity .15s, stroke-width .15s; }
-.ok-ln.ok { stroke: #3f9b62; } .ok-ln.warning { stroke: var(--ok-warn-bar); } .ok-ln.critical { stroke: var(--ok-crit); } .ok-ln.unknown { stroke: var(--ok-unk); stroke-dasharray: 6 4; }
+.ok-ln.ok { stroke: var(--ok-ok); } .ok-ln.warning { stroke: var(--ok-warn-bar); } .ok-ln.critical { stroke: var(--ok-crit); } .ok-ln.unknown { stroke: var(--ok-unk); stroke-dasharray: 6 4; }
 .ok-ln-hit { fill: none; stroke: transparent; stroke-width: 16; cursor: pointer; }
-.ok-flow { fill: none; stroke: #fff; stroke-width: 2; stroke-dasharray: 3 9; pointer-events: none; animation: ok-dash 1s linear infinite; }
+.ok-flow { fill: none; stroke: var(--card); stroke-width: 2; stroke-dasharray: 3 9; pointer-events: none; animation: ok-dash 1s linear infinite; }
 @keyframes ok-dash { to { stroke-dashoffset: -12; } }
 .ok-motion-off .ok-flow, .ok-motion-off .ok-pbar i::after, .ok-motion-off .ok-live b { animation: none; }
 @media (prefers-reduced-motion: reduce) { .ok-flow, .ok-pbar i::after, .ok-live b { animation: none !important; } }
@@ -96,7 +96,7 @@
 .ok-leg-nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 360px; }
 .ok-leg-row .ok-pill { white-space: nowrap; flex: none; }
 .ok-leg-sw { width: 16px; height: 4px; border-radius: 2px; flex: none; background: var(--ok-unk); }
-.ok-leg-sw.ok { background: #3f9b62; } .ok-leg-sw.warning { background: var(--ok-warn-bar); } .ok-leg-sw.critical { background: var(--ok-crit); }
+.ok-leg-sw.ok { background: var(--ok-ok); } .ok-leg-sw.warning { background: var(--ok-warn-bar); } .ok-leg-sw.critical { background: var(--ok-crit); }
 .ok-leg-sw.unknown { background: repeating-linear-gradient(90deg, var(--ok-unk) 0 5px, transparent 5px 8px); }
 .ok-flow-legend.dim .ok-leg-row { opacity: .35; } .ok-flow-legend.dim .ok-leg-row.hl { opacity: 1; } .ok-leg-row.fade { opacity: .35; }
 .ok-motion-off .ok-leg-row { transition: none; }
@@ -152,8 +152,8 @@ table.ok-t { width: 100%; border-collapse: collapse; table-layout: fixed; font-s
 @keyframes ok-stripe { to { background-position: 14px 0; } }
 .ok-lag { position: relative; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--ok-ok-bg) 0 33.33%, var(--ok-warn-bg) 33.33% 66.66%, var(--ok-crit-bg) 66.66%); margin: 3px 0 2px; }
 .ok-lag i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; }
-.ok-lag i.ok { background: #3f9b62; } .ok-lag i.warning { background: var(--ok-warn-bar); } .ok-lag i.critical { background: var(--ok-crit); }
-.ok-lag .tk { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 1.5px dashed #475569; }
+.ok-lag i.ok { background: var(--ok-ok); } .ok-lag i.warning { background: var(--ok-warn-bar); } .ok-lag i.critical { background: var(--ok-crit); }
+.ok-lag .tk { position: absolute; top: -3px; bottom: -3px; width: 0; border-left: 1.5px dashed var(--ok-unk); }
 .ok-lag .tk.w { left: 33.33%; } .ok-lag .tk.c { left: 66.66%; }
 .ok-lagv { font: 700 11.5px var(--ok-mono); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ok-lagv.warning { color: var(--ok-warn); } .ok-lagv.critical { color: var(--ok-crit); } .ok-lagv.unknown { color: var(--ok-unk); }
@@ -267,7 +267,7 @@ table.ok-t { width: 100%; border-collapse: collapse; table-layout: fixed; font-s
 .ok-vars { --ok-sans: var(--sans, "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif);
   --ok-mono: var(--mono, ui-monospace, "Cascadia Mono", Consolas, Menlo, "DejaVu Sans Mono", monospace);
   --ok-ok: var(--ok, #137a3a); --ok-ok-bg: var(--ok-bg, #e6f6ec); --ok-ok-bd: var(--ok-bd, #94d2ad);
-  --ok-warn: var(--warning, #995200); --ok-warn-bar: #d97706; --ok-warn-bg: var(--warning-bg, #fff8e7); --ok-warn-bd: var(--warning-bd, #e6b86a);
+  --ok-warn: var(--warning, #995200); --ok-warn-bar: var(--ok-warn); --ok-warn-bg: var(--warning-bg, #fff8e7); --ok-warn-bd: var(--warning-bd, #e6b86a);
   --ok-crit: var(--critical, #c0262d); --ok-crit-bg: var(--critical-bg, #fdecec); --ok-crit-bd: var(--critical-bd, #eb9fa3);
   --ok-unk: var(--unknown, #566079); --ok-unk-bg: var(--unknown-bg, #eef1f5); --ok-unk-bd: var(--unknown-bd, #c6ceda);
   --ok-live: #0ea5e9; --ok-track: var(--line, #e2e8f0);

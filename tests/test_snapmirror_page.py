@@ -822,7 +822,7 @@ class ChromeTests(unittest.TestCase):
                 self.assertTrue(cdp.wait_js("document.querySelectorAll('#sm-t tbody[data-edge]').length === %d" % FIELD_ROWS, timeout=20), "%s %d" % (scheme, w))
                 out = json.loads(cdp.js(self.CHECK_JS))
                 self.assertEqual(out["bad"], [], "%s %d: %s" % (scheme, w, out["bad"][:12]))
-                self.assertEqual((out["lines"], out["nodesN"]), (12, 10 + 7), "%s %d" % (scheme, w))     # 12 lines; 17 nodes: sources (A x7 + B x3) + destinations (B x3 + C x2 + A x2)
+                self.assertEqual((out["lines"], out["nodesN"]), (12, 12), "%s %d" % (scheme, w))     # 12 routes and 12 distinct clusters across three sites
                 self.assertLessEqual(out["pageScroll"], w + 1)
                 self.assertGreaterEqual(out["mapText"], 9.4)
                 self.assertEqual(out["hiddenLabels"], 0, "%s %d: every badge found room" % (scheme, w))

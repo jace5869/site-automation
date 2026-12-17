@@ -3,8 +3,9 @@ It includes destination and best-effort source records, cluster schedules and re
 Saved views read the refresh job's archived SnapMirror part using its read time and lag limits. Both views
 use the same table, cluster map, capacity calculation and counts."""
 import datetime
-import re
 import time
+
+from wall_model import center_code
 
 REFRESH_S = 45                                   # the page asks again this often (the dashboard's pace)
 LATE_S, STALE_S = 180, 600                       # a live read older than this is late / stale (ops_model's _fresh_state)
@@ -63,18 +64,6 @@ def kind_of(src, dst, typ, ptype):
     return "Mirror"
 
 
-def site_of(name, pattern):
-    """the site of a cluster's name by the wall's site pattern (first group), '' when none"""
-    s = str(name or "")
-    if not s or not pattern:
-        return ""
-    try:
-        m = re.search(pattern, s)
-    except re.error:
-        return ""
-    return (m.group(1) if m and m.groups() and m.group(1) else (m.group(0) if m else "")).upper()
-
-
 def judge(state, healthy, lag_s, status, per_s, warn_s, crit_s):
     """THE SnapMirror health rule (this page, the VI & NetApp dashboard's live rows; plugins/filter/ontap_live_filters._sm_row
     keeps the same text for the report rows) -> (st, word):
@@ -119,11 +108,13 @@ def _row_live(m, cluster, scheds, warn_s, crit_s, src_side=False):
     else:
         st, word = judge(m.get("state"), m.get("healthy"), m.get("lag_s"), m.get("status"), per, warn_s, crit_s)
         why = str(m.get("why") or "")
+    dst_cluster = str(m.get("dst_cluster") or "") or pc_d or ("" if src_side else cluster)
+    local_source = cluster if src_side or dst_cluster.casefold() != cluster.casefold() else ""
     return {
         "st": st, "word": word, "kind": kind_of(src, dst, typ, ptype), "type": typ.upper() if len(typ) <= 4 else typ,
         "src": src, "dst": dst,
-        "src_cluster": str(m.get("src_cluster") or "") or pc_s or cluster, "src_svm": str(m.get("src_svm") or "") or ps, "src_vol": pv,   # REST leaves the local side's cluster out: the reader
-        "dst_cluster": str(m.get("dst_cluster") or "") or pc_d or ("" if src_side else cluster), "dst_svm": str(m.get("dst_svm") or "") or pd, "dst_vol": pvd,
+        "src_cluster": str(m.get("src_cluster") or "") or pc_s or local_source, "src_svm": str(m.get("src_svm") or "") or ps, "src_vol": pv,   # REST leaves the local side's cluster out: the reader
+        "dst_cluster": dst_cluster, "dst_svm": str(m.get("dst_svm") or "") or pd, "dst_vol": pvd,
         "state": str(m.get("state") or ""), "status": str(m.get("status") or ""), "prog": _f(m.get("prog")),
         "lag": _f(m.get("lag_s")), "per": _f(per), "sched": sched, "policy": str(m.get("policy") or ""), "ptype": ptype,
         "last": str(m.get("last") or ""), "last_size": _f(m.get("prog")) if not (src_side or _running_no_end(m, word)) else None, "last_dur": _f(m.get("last_dur_s")),
@@ -138,6 +129,8 @@ def _merge(keep, new):
     better = (0 if new["seen"] == "destination" else 1, RANK.get(new["st"], 3), 1 if new.get("stale") else 0) < \
              (0 if keep["seen"] == "destination" else 1, RANK.get(keep["st"], 3), 1 if keep.get("stale") else 0)
     win, other = (new, keep) if better else (keep, new)
+    if not win["src_cluster"] and other["seen"] == "source":
+        win["src_cluster"] = other["src_cluster"]
     win["reported_by"] = sorted(set(win.get("reported_by", []) + other.get("reported_by", [])))
     if len(win["reported_by"]) > 1 or win["seen"] != other["seen"]:
         note = "reported by both %s" % " and ".join(win["reported_by"]) if len(win["reported_by"]) > 1 else "reported by the source and the destination"
@@ -302,14 +295,14 @@ def build_saved_doc(run, opts=None, zone="UTC", base="/portal/"):
         r.update(last_size=_f(m.get("last_size")),
                  stale=False, retained=False, read_at=at, age_s=0)
         r["from"] = "history"
-        if "src_cluster" in m:
-            r["src_cluster"] = m["src_cluster"] or ""
+        if m.get("sc") and not r["src_cluster"]:
+            r["src_cluster"] = m["sc"]
         _add_row(rows, seen, r)
     reads = [{"source": "history", "name": "ONTAP " + name, "cluster": name, "state": "error" if why else "ok",
               "fresh": "stale" if why else "ok", "retained": False, "at": "" if why else at,
               "age_s": None if why else 0, "why": why} for name, why in sorted(clusters.items())]
     doc = _document(rows, reads, errors, [c for c in clusters if clusters[c]], int(incomplete), "history", now, zone, base,
-                    (opts or {}).get("site_pattern") or settings.get("site_pattern"), warn_h, crit_h,
+                    (opts or {}).get("site_pattern", settings.get("site_pattern")), warn_h, crit_h,
                     LIMITS_SOURCE)
     doc.update(at=at, run_id=run["run_id"])
     return doc
@@ -327,7 +320,7 @@ def _document(rows, reads, errors, not_read, incomplete, source, now, zone, base
 
     def add_cluster(c):
         if c and c not in clusters:
-            clusters[c] = {"name": c, "site": site_of(c, site_pat), "read": c not in not_read, "retained": c in retained_cl}
+            clusters[c] = {"name": c, "site": center_code(c, site_pat), "read": c not in not_read, "retained": c in retained_cl}
     for r in rows:
         add_cluster(r["src_cluster"])
         add_cluster(r["dst_cluster"])

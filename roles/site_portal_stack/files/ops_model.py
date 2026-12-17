@@ -281,10 +281,11 @@ def _build_fleet_lookup(fleet_snap, opts):
     group_names = all_groups.get("names") or []
     groups_by_node = all_groups.get("by_node") or {}
     by_short = {}
-    svc_from = (opts or {}).get("service_from", "group:svc_*")
-    pri_map = (opts or {}).get("service_priority") or {}
-    svc_names = (opts or {}).get("service_names") or {}
+    if wall_model:
+        svc_rule = wall_model.parse_source_rule(opts.get("service_from"))[:2]
+        pri_map = wall_model.parse_service_priority(opts.get("service_priority"))[0]
     for n in nodes:
+        props = None
         if isinstance(n, (list, tuple)) and len(n) >= 15:
             # wall_fleet.ROW: use its freshness-aware verdict for status.
             if "v" in (n[12] or ""):       # VMware-only entry
@@ -296,6 +297,7 @@ def _build_fleet_lookup(fleet_snap, opts):
             else:
                 groups = [fleet_groups[i][0] for i in [n[0], *(n[14] or ())]
                           if isinstance(i, int) and 0 <= i < len(fleet_groups) and fleet_groups[i][1] in ("g", "c")]
+            props = (fleet_snap.get("node_props") or {}).get(nid)
             meta = node_meta.get(nid) or {}
             verdict = n[18] if len(n) > 18 else "unk"
             n = dict(meta, caption=n[1], ip=n[2], status=verdict, since=n[6], groups=groups)
@@ -307,32 +309,18 @@ def _build_fleet_lookup(fleet_snap, opts):
         if not cap and not dns:
             continue
         groups = list(n.get("groups") or ())
-        svc_name = ""
-        svc_pri = 3
-        if wall_model is not None and hasattr(wall_model, "resolve_node_service_site"):
-            try:
-                res = wall_model.resolve_node_service_site(
-                    n,
-                    service_from=svc_from,
-                    site_from=(opts or {}).get("site_from", "group:loc_*"),
-                    pri_map=pri_map,
-                    service_names=svc_names,
-                )
-                if isinstance(res, dict):
-                    s = str(res.get("service") or "").strip()
-                    if s and s.lower() not in ("unassigned", "service unknown"):
-                        svc_name = s
-                    p = res.get("priority")
-                    if p in (1, 2, 3):
-                        svc_pri = int(p)
-            except Exception:  # pylint: disable=broad-except
-                pass
-        if not svc_name:
-            for g in groups:
-                gs = str(g or "").strip()
-                if gs.lower().startswith("svc_"):
-                    svc_name = gs[4:].replace("_", " ").strip()
-                    break
+        memberships = []
+        if wall_model:
+            resolved = wall_model.resolve_node_service_site(
+                cap or dns, groups=groups, svc_rule=svc_rule, pri_map=pri_map,
+                service_names=opts.get("service_names"), service_hosts=opts.get("service_hosts"),
+                node_props=props or n, fleet_gb=fleet_snap.get("group_by"), c_groups=groups,
+            )
+            memberships = sorted((item["pri"], item["name"]) for item in resolved["services"] if item["pri"])
+        else:
+            memberships = [(3, g[4:].replace("_", " ").strip()) for g in groups
+                           if isinstance(g, str) and g.lower().startswith("svc_")]
+        svc_pri, svc_name = memberships[0] if memberships else (3, "")
         is_dc = False
         low_cap = _short(cap or dns).lower()
         if any("directory" in str(g or "").lower() or "active directory" in str(g or "").lower() for g in groups):
@@ -361,6 +349,7 @@ def _build_fleet_lookup(fleet_snap, opts):
             "unmanage_reason": str(n.get("unmanage_reason") or n.get("CustomComment") or n.get("Comments") or "").strip(),
             "since": n.get("since") if n.get("since") is not None else n.get("down_since"),
             "service": svc_name or "",
+            "memberships": [{"name": name, "pri": _pri_label(pri)} for pri, name in memberships[1:]],
             "pri": svc_pri,
             "is_dc": is_dc,
         }
@@ -678,19 +667,119 @@ def _majority_baseline(values):
 
 
 def _site_of_name(name, site_pattern="", fallback=""):
-    s = str(name or "").strip()
-    if s and site_pattern:
-        try:
-            m = re.search(site_pattern, s)
-            if m and m.groups() and m.group(1):
-                return m.group(1).upper()
-        except re.error:
-            pass
-    if s and wall_model is not None and hasattr(wall_model, "site_code_of"):
-        sc = wall_model.site_code_of(s)
-        if sc:
-            return sc.upper()
-    return fallback
+    return (wall_model.center_code(name, site_pattern) if wall_model else "") or fallback
+
+
+def _mirror_route(row, reader, pattern):
+    """The live destination read may omit its local cluster. A saved row has no reader."""
+    def endpoint(side, alias, default):
+        cluster = row.get(side + "_cluster") or row.get(alias)
+        if not cluster:
+            path = str(row.get(side) or "")
+            if "://" in path or path.count(":") > 1:
+                cluster = path.split(":", 1)[0]
+        return str(cluster or default)
+
+    dst = endpoint("dst", "dc", reader)
+    # ONTAP can omit the local endpoint on either side of the transfer.
+    src = endpoint("src", "sc", reader if reader.casefold() != dst.casefold() else "")
+    return {"src_cluster": src, "dst_cluster": dst,
+            "src_site": _site_of_name(src, pattern), "dst_site": _site_of_name(dst, pattern)}
+
+
+def _memberships(vm):
+    yield {"name": vm["svc"], "pri": vm["pri"]}
+    yield from vm.get("memberships") or ()
+
+
+def _storage_services(datastores, volumes, aggregates, alerts):
+    """Index verified objects once. Shared storage affects every dependent chain,
+    but a volume alert must never propagate to a sibling on the same aggregate.
+    """
+    vols = {v["id"]: v for v in volumes}
+    aggrs = {a["id"]: a for a in aggregates}
+    by_object = collections.defaultdict(list)
+    kinds = {"aggr_capacity": "aggr", "vol_health": "vol", "perf_latency": "vol",
+             "lun_state": "vol", "ds_capacity": "ds", "ds_inaccessible": "ds"}
+    for alert in alerts:
+        kind = kinds.get(alert["condition"])
+        obj = alert.get("volume_id") or alert["object_id"]
+        if alert["condition"] == "lun_state":
+            obj = obj.rsplit(":", 1)[0]
+        if kind:
+            by_object[kind, obj].append(alert)
+        elif alert["condition"] == "ems":
+            obj = obj.rsplit(":", 1)[0]
+        alert["chain_id"] = _chain_id(alert["site"], kind or alert["source"], obj)
+
+    rows = {}
+    vm_ids = {}
+    paths = collections.defaultdict(list)
+    levels = {"crit": 3, "warn": 2, "unknown": 1, "ok": 0}
+    for ds in datastores:
+        site = ds["site"] if ds["site"] not in ("VI", "unknown") else ""
+        hits = []
+        states = []
+        volume = vols.get(ds["vol_id"])
+        # A FlexGroup has multiple constituent aggregates. Show the worst on
+        # its single card and include alerts on all its verified constituents.
+        aids = (volume or {}).get("aggr_ids") or [ds["aggr_id"]]
+        for kind, objects in (("aggr", [aggrs.get(aid) for aid in dict.fromkeys(aids)]),
+                              ("vol", [volume]), ("ds", [ds])):
+            candidates = []
+            for obj in objects:
+                state = (obj or {}).get("sev") or "unknown"
+                if obj:
+                    for alert in by_object[kind, obj["id"]]:
+                        hits.append(alert["key"])
+                        if alert["pri"] == "P1":
+                            state = "crit"
+                        elif state != "crit" and alert["pri"] == "P2":
+                            state = "warn"
+                candidates.append((levels[state], (obj or {}).get("pct") or 0, (obj or {}).get("id", ""), state))
+            _, _, worst_id, state = max(candidates)
+            if kind == "aggr":
+                ds["chain_aggr_id"] = worst_id
+            states.append(state)
+        ds["chain_states"] = states
+        ds["chain_alerts"] = hits
+        rank = max({"crit": 2, "warn": 1}.get(x, 0) for x in states)
+        for key in hits:
+            paths[key].append(ds)
+        for vm in ds["vms"]:
+            identity = (ds["vc_id"], vm["id"] or vm["name"])
+            vm_index = vm_ids.setdefault(identity, len(vm_ids))
+            for member in _memberships(vm):
+                name = member["name"].strip()
+                pri = member["pri"] if member["pri"] in ALERT_SEV_RANK else "P3"
+                row = rows.setdefault((site, name.casefold()), {
+                    "site": site, "name": name, "pri": pri, "chains": {}, "vm_ids": set(), "rank": 0,
+                })
+                row["pri"] = min(pri, row["pri"])
+                row["rank"] = max(rank, row["rank"])
+                row["chains"][ds["id"]] = rank
+                row["vm_ids"].add(vm_index)
+    # Only roll an alert into a single path when its owner is unambiguous.
+    # Shared objects keep one independent row in the Overview alert list.
+    for alert in alerts:
+        stores = paths.get(alert["key"])
+        if stores and len(stores) == 1 and stores[0]["site"] == alert["site"]:
+            alert["chain_id"] = _chain_id(alert["site"], "ds", stores[0]["id"])
+            alert["chain_label"] = stores[0]["name"]
+        if stores:
+            affected = collections.defaultdict(set)
+            for store in stores:
+                for vm in store["vms"]:
+                    for member in _memberships(vm):
+                        if member["pri"] == "P1":
+                            affected[member["name"]].add((store["vc_id"], vm["id"] or vm["name"]))
+            alert["services_hit"] = [{"name": name, "pri": "P1", "vms": len(ids)}
+                                     for name, ids in affected.items()]
+    for row in rows.values():
+        row["vm_ids"] = sorted(row["vm_ids"])
+        row["vms"] = len(row["vm_ids"])
+        row["chains"] = sorted(row["chains"], key=row["chains"].get, reverse=True)
+    return sorted(rows.values(), key=lambda r: (r["pri"], -r["rank"], -r["vms"], r["site"], r["name"]))
 
 
 def _sm_judge(state, healthy, lag_s, status, per_s, warn_s, crit_s):
@@ -746,6 +835,7 @@ def build_ops_model(
     aggr_crit = float(opts.get("aggr_crit", 97))
     cap_trend_days = int(opts.get("cap_trend_days", 7))
     site_pat = str(opts.get("site_pattern") or "")
+    cluster_sites = set()
     sm_warn_h = float(opts.get("snapmirror_lag_warn_hours", 24))
     sm_crit_h = float(opts.get("snapmirror_lag_crit_hours", 72))
     unmanage_flag_hours = float(opts.get("unmanage_flag_hours", 8))
@@ -847,11 +937,8 @@ def build_ops_model(
         mapping_available = mapping_available and up and fresh != "stale"
         cert_days, cert_state, cert_note = _vc_cert_info(snap, cert_warn, cert_crit)
         svc_health, svc_state, svc_note = _vc_svc_info(snap, up, why)
-        site_lbl = str(snap.get("site") or "").strip()
-        if not up and not site_lbl and site_pat and wall_model:
-            site_lbl = wall_model.site_of(wall_model.site_rule(site_pat), vc_name) or "unknown"
-        else:
-            site_lbl = site_lbl.upper() or _site_of_name(vc_name, site_pat, "VI" if up else "unknown")
+        # Child names can contain another site's prefix. Only the owner identifies a center.
+        site_lbl = _site_of_name(vc_name, site_pat, "" if up else "unknown")
 
         if not up:
             fail_since_raw = _iso_epoch(src.get("fail_since"))
@@ -1131,7 +1218,7 @@ def build_ops_model(
                 vm_cnt = 0
             h_ver = str(h.get("version") or "ESXi")
             h_ds_names = sorted(str(dn) for dn in (h.get("datastores") or ()) if dn)
-            h_site = _site_of_name(hname, site_pat, site_lbl)
+            h_site = site_lbl
             build_number = re.search(r"\bbuild[- ]+(\d+)\b", h_ver, re.IGNORECASE)
             boot = _iso_epoch(h.get("boot_time")) if raw_state == "connected" else None
             h_days, h_cert_state, h_cert_note = _host_cert_info(h, now, cert_warn, cert_crit)
@@ -1368,7 +1455,7 @@ def build_ops_model(
                 )
             )
             cl_sev = _stale_sev(raw_cl_sev, fresh == "stale")
-            cl_site = _site_of_name(cl_name, site_pat, site_lbl)
+            cl_site = site_lbl
             vmware_clusters_out.append({
                 "id": cl_id,
                 "name": cl_name,
@@ -1412,7 +1499,7 @@ def build_ops_model(
                     "host": _short(vh) if vh else "—",
                     "cluster": host_cl_by_name.get(vh, "—"),
                     "vc": vc_name,
-                    "site": _site_of_name(vname, site_pat, site_lbl),
+                    "site": site_lbl,
                     "datastores": sorted(set(vm_dss.get(vname, []))),
                     "sev": "crit",
                 })
@@ -1448,6 +1535,8 @@ def build_ops_model(
                 "%s:%s:%s" % (vc_id, quote(ds_dc, safe=""), quote(dname, safe=""))
                 if ds_dc else ("%s:%s" % (vc_id, quote(dname, safe="")))
             )
+            if ds_id in ds_by_id:
+                continue
             cap = d.get("capacity")
             free = d.get("free")
             used = (cap - free) if (isinstance(cap, (int, float)) and isinstance(free, (int, float)) and cap > 0 and 0 <= free <= cap) else None
@@ -1536,6 +1625,7 @@ def build_ops_model(
                     "id": v.get("id"),
                     "name": vname,
                     "short": vshort,
+                    "memberships": vsw["memberships"] if vsw and not v.get("svc") else [],
                     "svc": str(v.get("svc") or (vsw["service"] if vsw and vsw.get("service") else "") or ("Active Directory" if is_dc else "VMware Workload")),
                     "pri": str(v.get("pri") or ("P1" if is_dc else _pri_label(vsw["pri"] if vsw else 3))),
                     "power": pow_lbl,
@@ -1555,11 +1645,12 @@ def build_ops_model(
             )
             ds_services = []
             for v_it in ds_vms:
-                lbl = "%s (%s)" % (v_it["svc"], v_it["pri"])
-                if lbl not in ds_services:
-                    ds_services.append(lbl)
+                for member in _memberships(v_it):
+                    lbl = "%s (%s)" % (member["name"], member["pri"])
+                    if lbl not in ds_services:
+                        ds_services.append(lbl)
             ds_ad_dcs = [v_it["name"] for v_it in ds_vms if v_it["ad_dc"]]
-            ds_site = _site_of_name(dname, site_pat, site_lbl)
+            ds_site = site_lbl
             ds_obj = {
                 "id": ds_id,
                 "name": dname,
@@ -1787,6 +1878,7 @@ def build_ops_model(
             snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
             cl = str(snap.get("cluster") or addr)
             cl_site = _site_of_name(cl, site_pat, "")
+            cluster_sites.add(cl_site)
             # A failed poll keeps the last live sample: every object live has seen shows that sample (all checks, its own
             # thresholds, its runway), marked stale with its read time; the report DB fills in only objects live never saw
             if state != "ok":
@@ -1831,7 +1923,7 @@ def build_ops_model(
                 nsev = _stale_sev(raw_nsev, fresh == "stale")
                 up_s = db_n.get("up_s")
                 na_nodes_out.append({
-                    "node": nname, "cluster": cl, "site": cl_site or _site_of_name(nname, site_pat, ""),
+                    "node": nname, "cluster": cl, "site": cl_site,
                     "partner": str(db_n.get("partner") or "—"),
                     "model": str(db_n.get("model") or ""),
                     "state": nst.capitalize() if nst else "Unknown",
@@ -1855,7 +1947,7 @@ def build_ops_model(
                 ag_days = db_ag.get("full")
                 ag_d97 = db_ag.get("d97")
                 ag_days_txt = _fmt_days(ag_days) if ag_days is not None else (db_ag.get("rate_why") or "—")
-                ag_site = str(db_ag.get("site") or "") or cl_site or _site_of_name(aname, site_pat, "")
+                ag_site = cl_site
                 ag_id = _chain_id(cl, aname)
                 aggrs_out.append({
                     "id": ag_id, "age_text": _fmt_dur(age_s) + " ago" if age_s is not None else "Not read",
@@ -1891,7 +1983,7 @@ def build_ops_model(
                 if l_full:
                     seen_luns.add((cl, l_svm, l_vol, l_full))        # a LUN live has seen: the DB row never adds a second alert
                 if bad_st:
-                    l_site = cl_site or _site_of_name(l_svm or l_vol or l_name, site_pat, "")
+                    l_site = cl_site
                     l_obj = _vol_id(cl, l_svm, l_vol or l_name, l_full)
                     k_lun = _alert_key("ontap", l_obj, "lun_state")
                     p1_alerts.append({
@@ -1945,7 +2037,7 @@ def build_ops_model(
                     vol_own_sev = _worst_sev(vol_own_sev, v_days_sev)
                 vsev = _worst_sev(vol_own_sev, lun_sev) if lun_sev in ("crit", "warn") else vol_own_sev
                 proto = "VMFS LUN" if (lun_names or any((ld.get("backed_by") or {}).get("is_san") for ld in linked_dss)) else ("NFS" if (v.get("junction") or linked_dss) else "Volume")
-                v_site = str(db_v.get("site") or "") or cl_site or _site_of_name(svm or vname, site_pat, "")
+                v_site = cl_site
                 vols_out.append({
                     "id": vid, "name": vname, "svm": svm, "node": cl, "cluster": cl, "site": v_site,
                     "aggr": ag_n, "aggr_id": _chain_id(cl, ag_n) if ag_n else "",
@@ -1987,7 +2079,11 @@ def build_ops_model(
                     continue
                 src_p = str(sm.get("src") or "")
                 dst_p = str(sm.get("dst") or "")
-                seen_sm.add((cl.lower(), dst_p.lower()))
+                route = _mirror_route(sm, cl, site_pat)
+                sm_cl = route["dst_cluster"]
+                if (sm_cl.lower(), dst_p.lower()) in seen_sm:
+                    continue
+                seen_sm.add((sm_cl.lower(), dst_p.lower()))
                 lag_s = sm.get("lag_s")
                 lag_min = round(float(lag_s) / 60.0, 1) if isinstance(lag_s, (int, float)) and lag_s >= 0 else None
                 healthy = sm.get("healthy")
@@ -2002,10 +2098,10 @@ def build_ops_model(
                 if fresh == "stale" and sm_sev == "ok":
                     sm_sev, sm_health = "unknown", "Not read"
                 lag_txt = _fmt_dur(lag_s) if isinstance(lag_s, (int, float)) else "Unknown"
-                sm_id = _slug("sm-%s-%s" % (cl, dst_p), "sm")
+                sm_id = _chain_id("sm", sm_cl, dst_p)
                 sm_obj = {
                     "id": sm_id,
-                    "src": src_p, "dst": dst_p, "cluster": cl, "site": cl_site,
+                    **route, "src": src_p, "dst": dst_p, "cluster": sm_cl, "site": route["dst_site"],
                     "lag_text": lag_txt, "lag_min": lag_min,
                     "limit_min": int(round(sm_warn_h * 60.0)),
                     "limit_text": "%gh" % sm_warn_h,
@@ -2016,11 +2112,11 @@ def build_ops_model(
                 sm_out.append(sm_obj)
                 if sm_sev in ("crit", "warn"):
                     is_p1 = sm_sev == "crit"
-                    sm_full_obj = "%s|%s" % (cl.casefold(), dst_p)
+                    sm_full_obj = "%s|%s" % (sm_cl.casefold(), dst_p)
                     k_sm = _alert_key("ontap", sm_full_obj, "snapmirror")
                     (p1_alerts if is_p1 else p2_alerts).append({
                         "id": k_sm, "key": k_sm, "source": "ontap", "object_id": sm_full_obj, "condition": "snapmirror",
-                        "pri": "P1" if is_p1 else "P2", "site": cl_site, "asset": dst_p or cl,
+                        "pri": "P1" if is_p1 else "P2", "site": route["dst_site"], "asset": dst_p or sm_cl,
                         "title": "SnapMirror %s %s (%s)" % (sm_health, lag_txt, dst_p.split(":")[-1] if ":" in dst_p else dst_p),
                         "desc": "%s → %s · %s%s" % (src_p, dst_p, sm_obj["why"] or st_s, (" · " + na_stale_lbl) if na_stale_lbl else ""),
                         "age": lag_txt, "since": now,
@@ -2038,7 +2134,7 @@ def build_ops_model(
             db_lst = str((db_lr or {}).get("state") or "").strip().lower()
             if db_lst in LUN_BAD_STATES:
                 seen_luns.add((l_cl, l_svm, l_vol, l_name))
-                l_site = str((db_lr or {}).get("site") or "") or _site_of_name(l_cl or l_svm, site_pat, "")
+                l_site = _site_of_name(l_cl, site_pat)
                 l_obj = _vol_id(l_cl, l_svm, l_vol or l_name, l_name)
                 k_lun = _alert_key("ontap", l_obj, "lun_state")
                 p1_alerts.append({
@@ -2064,7 +2160,7 @@ def build_ops_model(
             aggrs_out.append({
                 "id": _chain_id(cl, aname), "age_text": _fmt_dur(db_age_s) + " ago" if db_age_s is not None else "Not read",
                 "name": aname, "node": str(a.get("node") or cl), "cluster": cl,
-                "site": str(a.get("site") or "") or _site_of_name(cl, site_pat, ""),
+                "site": _site_of_name(cl, site_pat),
                 "pct": pct, "cap_text": ("%s free" % _fmt_tb(a.get("free"))) if (pct is not None and isinstance(a.get("free"), (int, float))) else "Unknown",
                 "free_text": _fmt_tb(a.get("free")) if isinstance(a.get("free"), (int, float)) else "Unknown",
                 "size_text": _fmt_tb(a.get("size")) if isinstance(a.get("size"), (int, float)) and a.get("size") > 0 else "Unknown",
@@ -2116,7 +2212,7 @@ def build_ops_model(
             vols_out.append({
                 "id": _vol_id(cl, svm, vname), "name": vname,
                 "svm": svm, "node": cl, "cluster": cl,
-                "site": str(v.get("site") or "") or _site_of_name(cl or svm, site_pat, ""),
+                "site": _site_of_name(cl, site_pat),
                 "aggr": ag_n, "aggr_id": _chain_id(cl, ag_n) if ag_n else "",
                 "proto": "VMFS LUN" if (lun_names or any((ld.get("backed_by") or {}).get("is_san") for ld in linked_dss)) else ("NFS" if (v.get("ds") or linked_dss) else "Volume"),
                 "luns": lun_names, "lun_count": lun_count, "lun_label": lun_label,
@@ -2147,7 +2243,8 @@ def build_ops_model(
                     continue
                 for side, owner, role in (("src", "sc", "source"), ("dst", "dc", "destination")):
                     mirror_roles.setdefault((s.get(side + "_cluster") or s.get(owner), s.get(side)), set()).add(role)
-                sm_cl = str(s.get("dst_cluster") or s.get("dc") or "")
+                route = _mirror_route(s, "", site_pat)
+                sm_cl = route["dst_cluster"]
                 sm_dst = str(s.get("dst") or "")
                 if (sm_cl.lower(), sm_dst.lower()) in seen_sm:
                     continue
@@ -2173,13 +2270,13 @@ def build_ops_model(
                 if (s.get("healthy") is None and lag_s is None
                         and (sm_word.lower() == "healthy" or sm_sev not in ("crit", "warn"))):
                     sm_word, sm_sev, sm_healthy = "Unknown", "unknown", None
-                sm_site = str(s.get("site") or "") or _site_of_name(sm_cl, site_pat, "")
+                sm_site = route["dst_site"]
                 lag_txt = _fmt_dur(lag_s) if isinstance(lag_s, (int, float)) else "Unknown"
-                sm_id = _slug("sm-%s-%s" % (sm_cl, sm_dst), "sm")
+                sm_id = _chain_id("sm", sm_cl, sm_dst)
                 sm_obj = {
                     "id": sm_id,
                     "src": str(s.get("src") or ""), "dst": sm_dst,
-                    "cluster": sm_cl, "site": sm_site,
+                    **route, "cluster": sm_cl, "site": sm_site,
                     "lag_text": lag_txt,
                     "lag_min": round(float(lag_s) / 60.0, 1) if isinstance(lag_s, (int, float)) else None,
                     "limit_min": int(round(sm_warn_h * 60.0)),
@@ -2217,7 +2314,7 @@ def build_ops_model(
             if n_sev == "ok" and tk_bad:
                 n_sev = "warn"
             na_nodes_out.append({
-                "node": nname, "cluster": cl, "site": str(nr.get("site") or "") or _site_of_name(cl or nname, site_pat, ""),
+                "node": nname, "cluster": cl, "site": _site_of_name(cl, site_pat),
                 "partner": str(nr.get("partner") or "—"), "model": str(nr.get("model") or ""),
                 "state": str(nr.get("state") or "Unknown").capitalize(),
                 "takeover": tk_txt,
@@ -2236,7 +2333,7 @@ def build_ops_model(
             if ver_s:
                 seen_clusters_ver.add(cl)
                 na_versions_raw.append({
-                    "cluster": cl, "site": str(cr.get("site") or "") or _site_of_name(cl, site_pat, ""),
+                    "cluster": cl, "site": _site_of_name(cl, site_pat),
                     "nodes": ", ".join(n["node"] for n in na_nodes_out if n["cluster"] == cl) or cl,
                     "version": ver_s,
                 })
@@ -2276,7 +2373,7 @@ def build_ops_model(
             continue
         disk_rows_out.append({
             "node": str(dr.get("node") or ""), "cluster": str(dr.get("cluster") or ""),
-            "site": str(dr.get("site") or "") or _site_of_name(dr.get("cluster") or dr.get("node"), site_pat, ""),
+            "site": _site_of_name(dr.get("cluster"), site_pat),
             "failed": int(dr.get("failed") or 0), "rebuild": int(dr.get("rebuild") or 0),
             "spares": int(dr.get("spares") or 0), "shared": bool(dr.get("shared")),
             "why": str(dr.get("why") or ""), "sev": st_map_d.get(str(dr.get("st") or ""), "unknown"),
@@ -2307,7 +2404,7 @@ def build_ops_model(
             "shown": str(er.get("shown") or er.get("t") or ""),
             "cluster": str(er.get("cluster") or ""),
             "node": str(er.get("node") or ""),
-            "site": str(er.get("site") or "") or _site_of_name(er.get("cluster") or er.get("node"), site_pat, ""),
+            "site": _site_of_name(er.get("cluster"), site_pat),
             "ev": str(er.get("ev") or ""),
             "n": int(er.get("n") or 1),
             "sev_label": er_lbl,
@@ -2351,8 +2448,9 @@ def build_ops_model(
             psev = st_map_d.get(str(pr.get("st") or ""), "crit" if lat_v >= lat_c_ms else ("warn" if lat_v >= lat_w_ms else "ok"))
         vol_lbl = str(pr.get("vol") or "") + (("/" + str(pr["lun"])) if pr.get("lun") else "")
         perf_rows_out.append({
+            "volume_id": _vol_id(pr.get("cluster") or "", pr.get("svm") or "", pr.get("vol") or ""),
             "vol": vol_lbl, "svm": str(pr.get("svm") or ""), "cluster": str(pr.get("cluster") or ""),
-            "site": str(pr.get("site") or "") or _site_of_name(pr.get("cluster") or pr.get("svm"), site_pat, ""),
+            "site": _site_of_name(pr.get("cluster"), site_pat),
             "ds": str(pr.get("ds") or "—"), "lat": lat_v, "iops": iops_v, "mbs": mbs_v, "sev": psev,
         })
     perf_errors = list(db_perf_part.get("errors") or ())
@@ -2528,23 +2626,13 @@ def build_ops_model(
             lat_txt = ("%.1f ms" % pr["lat"]) if pr["lat"] is not None else "high latency"
             (p1_alerts if is_c else p2_alerts).append({
                 "id": k_pr, "key": k_pr, "source": "ontap", "object_id": pr_id, "condition": "perf_latency",
+                "volume_id": pr["volume_id"],
                 "pri": "P1" if is_c else "P2", "site": pr["site"], "asset": "%s · %s" % (pr["vol"], pr["cluster"]),
                 "title": "%s latency %s" % (pr["vol"], lat_txt),
                 "desc": "%s/%s · %s IOPS%s" % (pr["cluster"], pr["svm"], pr["iops"] if pr["iops"] is not None else "—", st_suf),
                 "age": "Active", "since": now, "stale": db_stale, "stale_label": db_stale_lbl,
                 "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
             })
-
-    # Collect distinct sites across VI & NetApp for the site filter bar
-    all_sites = sorted({
-        s for s in (
-            [h["site"] for h in all_hosts_flat]
-            + [d["site"] for d in datastores_out]
-            + [a["site"] for a in aggrs_out]
-            + [v["site"] for v in vols_out]
-        )
-        if s and s not in ("VI", "unknown")
-    })
 
     # Top "What Breaks" chain summary (hottest matched datastore -> volume -> aggregate)
     hottest_ds = next((d for d in datastores_out if (d.get("backed_by") or {}).get("matched")), datastores_out[0] if datastores_out else None)
@@ -2626,11 +2714,40 @@ def build_ops_model(
     unmg_flagged = [h for h in unmg_hosts if h["unmanaged"]["flagged"]]
     peak_host = max((h for h in online_hosts if h["cpu"] is not None), key=lambda h: h["cpu"], default=None)
     worst_snap = max((h for h in all_hosts_flat if not h["maint"] and h["snaps"]["count"] > 0), key=lambda h: (h["snaps"]["oldest_days"], h["snaps"]["size_gb"]), default=None)
-    top_aggr = aggrs_out[0] if aggrs_out else None
-    top_sm = sm_out[0] if sm_out else None
-    top_ds = datastores_out[0] if datastores_out else None
-    vc0 = vcenters_out[0] if vcenters_out else None
-    vc1 = vcenters_out[1] if len(vcenters_out) > 1 else None
+    services = _storage_services(datastores_out, vols_out, aggrs_out, all_alerts)
+    for items in (vcenters_out, aggrs_out, vols_out, sm_out, na_nodes_out, na_versions_out,
+                  disk_rows_out, ems_rows_out, perf_rows_out, all_alerts):
+        cluster_sites.update(x["site"] for x in items)
+    cluster_sites.update(x["src_site"] for x in sm_out if x["src_site"])
+    all_sites = sorted(cluster_sites - {"", "VI", "unknown"})
+    places = opts.get("site_places") if isinstance(opts.get("site_places"), dict) else {}
+    centers = [{"code": code, "place": places.get(code, "")} for code in all_sites]
+
+    def by_center(items):
+        # Inputs are already sorted worst first.
+        first = {}
+        for item in items:
+            first.setdefault(item["site"], item)
+        return first.values()
+
+    vc_faces = [{"big": ("%d DAYS" % v["cert_days"]) if v["cert_days"] is not None else v["svc_health"],
+                 "sub": v["short"] + " · " + v["cert_note"], "foot": v["svc_health"], "site": v["site"]}
+                for v in vcenters_out]
+    na_faces = [{"big": "%.0f%%" % a["pct"] if a["pct"] is not None else "—",
+                 "sub": a["name"] + " · " + a["cap_text"], "foot": a["cluster"], "site": a["site"]}
+                for a in by_center(aggrs_out)]
+    na_faces.extend({"big": sm["lag_text"], "sub": "SnapMirror " + sm["dst"],
+                     "foot": (sm["src_site"] or "No site") + " → " + (sm["dst_site"] or "No site"),
+                     "site": sm["site"]} for sm in by_center(sm_out))
+    na_faces.extend({"big": "%.0f%%" % v["pct"] if v["pct"] is not None else "—",
+                     "sub": v["name"] + " → " + v["ds_name"], "foot": v["cluster"], "site": v["site"]}
+                    for v in by_center(sorted(vols_out, key=lambda x: -(x["pct"] or 0))))
+    wb_faces = [{"big": "%.0f%%" % d["used_pct"] if d["used_pct"] is not None else "—",
+                 "sub": "%s · %d VMs (%d P1)" % (d["name"], d["vm_count"], d["p1_count"]),
+                 "foot": d["vol_name"][:34], "ds_id": d["id"], "site": d["site"]}
+                for d in by_center(datastores_out)]
+    if not wb_faces:
+        wb_faces.append({"big": "0 DS", "sub": "No datastores read yet", "foot": "Awaiting vCenter feed", "ds_id": ""})
     ad_p1 = next((a for a in active_p1 if a.get("ad_impact")), None)
     p1_tile_color = "t-red" if active_p1 else ("t-amber" if active_p2 else "t-teal")
     p1_foot = ("AD impact: " + _short(ad_p1["ad_dc"])) if ad_p1 else ("Click to inspect" if active_p1 else "All clear")
@@ -2668,50 +2785,15 @@ def build_ops_model(
         },
         {
             "id": "tile-vc", "color": "t-amber", "label": "VCENTER HEALTH", "slide": 0, "pulse": False,
-            "faces": [
-                {
-                    "big": ("%d DAYS" % vc0["cert_days"]) if (vc0 and vc0["cert_days"] is not None) else (vc0["svc_health"] if vc0 else "NOT READ"),
-                    "sub": ("%s · %s" % (vc0["short"], vc0["cert_note"])) if vc0 else "No vCenter configured",
-                    "foot": (vc0["svc_health"] if vc0 else "—"),
-                },
-                {
-                    "big": (vc1["svc_health"] if vc1 else (vc0["svc_health"] if vc0 else "—")),
-                    "sub": ("%s · %s" % (vc1["short"], vc1["svc_note"])) if vc1 else (vc0["svc_note"] if vc0 else "Single vCenter"),
-                    "foot": ("Cert: %dd left" % vc1["cert_days"]) if (vc1 and vc1["cert_days"] is not None) else ("%d vCenter(s) up" % sum(1 for v in vcenters_out if v["up"])),
-                },
-            ],
+            "faces": vc_faces or [{"big": "NOT READ", "sub": "No vCenter configured", "foot": "—"}],
         },
         {
             "id": "tile-na", "color": "t-teal", "label": "NETAPP STORAGE", "slide": 1, "pulse": False,
-            "faces": [
-                {
-                    "big": ("%.0f%%" % top_aggr["pct"]) if (top_aggr and top_aggr["pct"] is not None) else ("NONE" if na_source == "none" else "—"),
-                    "sub": ("%s (%s)" % (top_aggr["name"], top_aggr["cap_text"])) if top_aggr else (na_why or "No aggregates read"),
-                    "foot": ("%s · crit %.0f%%" % (top_aggr["cluster"], aggr_crit)) if top_aggr else "NetApp capacity",
-                },
-                {
-                    "big": top_sm["lag_text"] if top_sm else ("%d VOLS" % len(vols_out)),
-                    "sub": ("SnapMirror %s" % (top_sm["dst"].split(":")[-1] if ":" in top_sm["dst"] else top_sm["dst"])) if top_sm else "No SnapMirror relationships",
-                    "foot": ("RPO limit: %dm" % top_sm["limit_min"]) if top_sm else ("Source: " + na_source),
-                },
-            ],
+            "faces": na_faces or [{"big": "—", "sub": na_why or "No aggregates read", "foot": "NetApp capacity"}],
         },
         {
             "id": "tile-wb", "color": "t-slate", "label": "WHAT BREAKS", "slide": 2, "pulse": False,
-            "faces": [
-                {
-                    "big": ("%.0f%%" % top_ds["used_pct"]) if (top_ds and top_ds["used_pct"] is not None) else ("%d DS" % len(datastores_out)),
-                    "sub": ("%s · %d VMs (%d P1)" % (top_ds["name"], top_ds["vm_count"], top_ds["p1_count"])) if top_ds else "No datastores read",
-                    "foot": (top_ds["vol_name"][:32] if top_ds else "Click to trace"),
-                    "ds_id": top_ds["id"] if top_ds else "",
-                },
-                {
-                    "big": ("%.0f%%" % datastores_out[1]["used_pct"]) if (len(datastores_out) > 1 and datastores_out[1]["used_pct"] is not None) else ("%d VMs" % sum(d["vm_count"] for d in datastores_out)),
-                    "sub": ("%s · %d VMs (%d P1)" % (datastores_out[1]["name"], datastores_out[1]["vm_count"], datastores_out[1]["p1_count"])) if len(datastores_out) > 1 else "Datastore VM blast radius",
-                    "foot": "Click to trace chain",
-                    "ds_id": datastores_out[1]["id"] if len(datastores_out) > 1 else (top_ds["id"] if top_ds else ""),
-                },
-            ],
+            "faces": wb_faces,
         },
         {
             "id": "tile-gov", "color": "t-violet", "label": "GOVERNANCE", "slide": 0, "pulse": False,
@@ -2730,18 +2812,6 @@ def build_ops_model(
         },
     ]
 
-    wb_faces = []
-    for ds_item in datastores_out[:3]:
-        pct_s = ("%.0f%%" % ds_item["used_pct"]) if ds_item["used_pct"] is not None else "—"
-        wb_faces.append({
-            "big": "%s · %s" % (ds_item["name"][:14], pct_s),
-            "sub": "%d VMs affected (%d P1)" % (ds_item["vm_count"], ds_item["p1_count"]),
-            "foot": ds_item["vol_name"][:34],
-            "ds_id": ds_item["id"],
-        })
-    if not wb_faces:
-        wb_faces.append({"big": "0 DS", "sub": "No datastores read yet", "foot": "Awaiting vCenter feed", "ds_id": ""})
-
     tiles_grid = [
         {
             "id": "grid-vc", "color": "c-amber", "label": "VCENTER CERTS & SERVICES",
@@ -2749,11 +2819,7 @@ def build_ops_model(
         },
         {
             "id": "grid-na", "color": "c-teal", "label": "NETAPP CAPACITY & LAG",
-            "faces": tiles_split[3]["faces"] + ([{
-                "big": ("%.0f%%" % vols_out[0]["pct"]) if (vols_out and vols_out[0]["pct"] is not None) else ("%d VOLS" % len(vols_out)),
-                "sub": ("%s → %s" % (vols_out[0]["name"], vols_out[0]["ds_name"])) if vols_out else "Volume lineage",
-                "foot": ("%d VMs in blast radius" % vols_out[0]["vm_count"]) if vols_out else "NetApp lineage",
-            }] if vols_out else []),
+            "faces": tiles_split[3]["faces"],
         },
         {
             "id": "grid-wb", "color": "c-slate", "label": 'DATASTORE "WHAT BREAKS"',
@@ -2802,6 +2868,8 @@ def build_ops_model(
             "aggregates": len(aggrs_out),
             "volumes": len(vols_out),
         },
+        "centers": centers,
+        "has_no_site": bool(cluster_sites - set(all_sites)),
         "vcenters": vcenters_out,
         "vmware": {
             "clusters": vmware_clusters_out,
@@ -2848,6 +2916,7 @@ def build_ops_model(
             "perf": na_perf_out,
         },
         "what_breaks": {
+            "services": services,
             "hottest": wb_hottest,
             "sites": all_sites,
         },
