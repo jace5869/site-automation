@@ -94,7 +94,7 @@ class PageAccessBrowser(unittest.TestCase):
                     self.assertIsNotNone(match, "Chromium did not complete the editor exercise")
                     result = json.loads(html.unescape(match[1]))
                     self.assertNotIn("error", result)
-                    self.assertEqual((result["width"], result["theme"], result["rows"]), (width, theme, 9))  # Network map retired in 1.174.0
+                    self.assertEqual((result["width"], result["theme"], result["rows"]), (width, theme, 10))  # Network map retired in 1.174.0; Ticket insights added in 1.181.0
                     for key in ("seed", "dialog", "search", "picked", "inherited", "confirm", "checked"):
                         self.assertTrue(result[key], key)
                     self.assertEqual(result["overflow"], [])

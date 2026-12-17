@@ -55,7 +55,11 @@ class PageAccess(unittest.TestCase):
         self.zta, self.demands = zta, demands
         self.portal.aap.inventory_items = Mock(return_value={"items": []})
         self.portal.snapshot_inventory = lambda: {"rows": []}
-        with patch.object(sp, "AdLive", return_value=feed):
+        import insights_page
+        cfg.insights = True     # 1.181.0: the Ticket insights page, its report DB reader mocked
+        reader = Mock()
+        reader.available.return_value, reader.read.return_value = True, {}
+        with patch.object(sp, "AdLive", return_value=feed), patch.object(insights_page, "Reader", return_value=reader):
             self.handler = sp.make_handler(cfg, self.portal, self.static, wall=wall, nal=nal, zta_store=zta, demands_db=demands)
 
     def save_pages(self, pages, **kwargs):
@@ -108,7 +112,8 @@ class PageAccess(unittest.TestCase):
                 for key, page in access.PAGES.items():
                     view = cn != OUTSIDER and (key != "demands" or cn != "viewer")
                     routes = page["routes"]
-                    for path in (routes[0], next(route for route in routes if route.startswith("/api/"))):
+                    api = next(route for route in routes if route.startswith("/api/"))
+                    for path in (routes[0], api.replace("/*", "/view") if key == "insights" else api):
                         with self.subTest(cn=cn, path=path):
                             expected = (302 if path == "/wall" else 200) if view else 403
                             self.assertEqual(self.http(path, cn)[0], expected)
@@ -316,6 +321,7 @@ class PageAccess(unittest.TestCase):
             "/api/zta/*": ["items/1", "audit", "export?format=csv"],
             "/api/ops/snapmirror/*": ["days", "runs?day=2026-01-02", "run?at=1"],
             "/api/demands/*": ["DMNDN0000001", "DMNDN0000001/revisions/1/download", "DMNDN0000001/attachments/1/download"],
+            "/api/insights/*": ["view"],
         }
         redirects = {"/operations", "/ancc", "/ancc-ops", "/vi-netapp", "/esxi", "/netapp"}
         moderation = {"/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"}
