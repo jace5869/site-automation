@@ -1445,7 +1445,7 @@ def custom_rows(items, since, until, groups, opts=None, base=None, tz=None, spec
     unable = set(str(u).lower() for u in name_list(o.get("unable_outcomes") or ["Known Error", "No Resolution Provided"]))
     plan = period_plan(since, until, base, tz, o)
     return {"groups": list(groups), "n": len(flow), "until": int((until - since).total_seconds()), "cols": cols,
-            "hop_limit": int(_o(o, "hop_limit", 3)), "outcomes": names, "unable": [i for i, n_ in enumerate(names) if n_.lower() in unable],
+            "hop_limit": int(_o(o, "hop_limit", 3)), "outcomes": names, "unable": [i for i, n_ in enumerate(names) if n_.lower() in unable and n_ != "Unclassified"],
             "calendar": {"d0": cal["d0"], "mid": cal["mid"], "bo": cal["bo"],
                          "first": since.astimezone(tz).date().isoformat(), "last": (until - datetime.timedelta(seconds=1)).astimezone(tz).date().isoformat()},
             "periods": [dict(p, a=int((p["a"] - since).total_seconds()), b=int((p["b"] - since).total_seconds()),
@@ -1922,6 +1922,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
     open_slas = (r.get("sla") or {}).get("open") or {}
     omap = dict((" ".join(str(k).split()).lower(), str(v)) for k, v in (o.get("outcome_map") or OUTCOME_MAP).items())
     unable = [str(x) for x in name_list(o.get("unable_outcomes") or ["Known Error", "No Resolution Provided"])]
+    unable = [u for u in unable if u.lower() != "unclassified"]
     desk = set(name_list(o.get("service_desk_groups") or []))
     # 1.9.0: the life cycle and the flow
     core_spec = business_hours_spec(o.get("core_hours") or o.get("business_hours") or CORE_HOURS)
@@ -1973,7 +1974,8 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
                     tis[k_] = tis.get(k_, 0.0) + max(0.0, ((_t(b_) or until) - _t(a_)).total_seconds() / 3600.0)
             it["_tis"] = tis
             it["_holds"] = sum(1 for x in states[it["sys_id"]] if state_kind(x[0]) == "hold")
-        it["_outcome"] = omap.get(" ".join(str(it.get("close_code") or "").split()).lower(), "Fixed") if it.get("done_at") else ""
+        code = " ".join(str(it.get("close_code") or "").split()).lower()
+        it["_outcome"] = (omap.get(code, "Fixed") if code else "Unclassified") if it.get("done_at") else ""
         st_ = states.get(it["sys_id"]) or []
         res_t = [_t(x[1]) for x in st_ if str(x[0]).lower() == "resolved" and _t(x[1])]
         it["_reopen7"] = (any(_t(y[1]) and t_ < _t(y[1]) <= t_ + datetime.timedelta(days=7) and str(y[0]).lower() not in ("resolved", "closed", "canceled", "cancelled")
@@ -2080,6 +2082,8 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
     # changes and the incidents that followed them
     fhours = datetime.timedelta(hours=float(_o(o, "change_follow_hours", 72)))
     failed_codes = set(str(c).strip().lower() for c in (o.get("change_failed_codes") or ["unsuccessful"]))
+    success_codes = {str(c).strip().lower() for c in o.get("change_success_codes", ["successful", "successful_issues", "successful with issues"])
+                     if str(c).strip()}
     backout = [str(w).strip().lower() for w in (o.get("change_backout_words") or []) if str(w).strip()]
     by_ci = {}
     for it in inc_all:
@@ -2113,7 +2117,12 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
     for c in chg_win:
         code = str(c.get("close_code") or "").strip().lower()
         text = (code + " " + str(c.get("close_notes") or "")).lower()
-        c["_outcome"] = "Failed" if code in failed_codes else ("Backed out" if any(w in text for w in backout) else "Successful")
+        if code in failed_codes:
+            c["_outcome"] = "Failed"
+        elif any(w in text for w in backout):
+            c["_outcome"] = "Backed out"
+        else:
+            c["_outcome"] = "Successful" if code in success_codes else "Unknown"
         c["_emergency"] = "emergency" in (str(c.get("change_type_value") or "") + " " + str(c.get("change_type") or "")).lower()
         fol = [[x.get("number"), "link"] for x in caused.get(c.get("number"), [])]
         end = _t(c.get("end_date")) or _t(c.get("closed_at"))
@@ -2215,11 +2224,19 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
         ritm_now = [x for x in ritm if _in(_t(x.get("opened_at")), since, until)]
         tasks = [x for x in by_table.get("sc_task", []) if mine(x)]
         flow = inc + ritm
-        sla_now = [x for x in flow if _in(_t(x.get("done_at")), since, until) and x.get("made_sla") is not None]
-        sla_prev = [x for x in flow if _in(_t(x.get("done_at")), prev, since) and x.get("made_sla") is not None]
-        resp_now = [x for x in flow if _in(_t(x.get("done_at")), since, until) and x.get("_resp") is not None]
-        resp_prev = [x for x in flow if _in(_t(x.get("done_at")), prev, since) and x.get("_resp") is not None]
         done_now = [x for x in flow if _in(_t(x.get("done_at")), since, until)]
+        sla_now = [x for x in done_now if x.get("made_sla") is not None]
+        sla_prev = [x for x in flow if _in(_t(x.get("done_at")), prev, since) and x.get("made_sla") is not None]
+        resp_now = [x for x in done_now if x.get("_resp") is not None]
+        resp_prev = [x for x in flow if _in(_t(x.get("done_at")), prev, since) and x.get("_resp") is not None]
+        resp_met = sum(1 for x in resp_now if x["_resp"])
+        sla_met = sum(1 for x in sla_now if x["made_sla"])
+        resp_note = "met {:,} of {:,}".format(resp_met, len(resp_now))
+        if len(done_now) > len(resp_now):
+            resp_note += " · {:,} without a response SLA, not counted".format(len(done_now) - len(resp_now))
+        sla_note = "met {:,} of {:,}".format(sla_met, len(sla_now))
+        if len(done_now) > len(sla_now):
+            sla_note += " · {:,} with no SLA, not counted".format(len(done_now) - len(sla_now))
         notes_now = [x.get("close_notes") for x in res_now] + [x.get("close_notes") for x in tasks if _in(_t(x.get("done_at")), since, until)]
         notes_prev = [x.get("close_notes") for x in res_prev] + [x.get("close_notes") for x in tasks if _in(_t(x.get("done_at")), prev, since)]
         q_now, q_n = _quality(notes_now, o)
@@ -2405,7 +2422,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
         chg = [c for c in chg_win if mine(c)]
         failed_rows = [{"number": c.get("number"), "closed": _t(c.get("closed_at") or c.get("done_at")).astimezone(tz).strftime("%Y-%m-%d"),
                         "what": c.get("short_description"), "group": c.get("group"), "outcome": c["_outcome"], "followed": c["_followed"]}
-                       for c in sorted(chg, key=lambda c: c.get("closed_at") or "") if c["_outcome"] != "Successful"]
+                       for c in sorted(chg, key=lambda c: c.get("closed_at") or "") if c["_outcome"] in ("Failed", "Backed out")]
         em = {}
         for c in chg_win:
             e = em.setdefault(c.get("group") or "(no group)", [0, 0])
@@ -2413,7 +2430,12 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
             e[0] += 1 if c["_emergency"] else 0
         em_rows = sorted([{"group": g, "emergency": v[0], "changes": v[1], "pct": _r1(_pct(v[0], v[1]))} for g, v in em.items()],
                          key=lambda e: (-e["changes"], e["group"]))[:8]
-        changes = {"count": len(chg), "successful": sum(1 for c in chg if c["_outcome"] == "Successful"),
+        unknown = {}
+        for c in chg:
+            if c["_outcome"] == "Unknown":
+                _count(unknown, str(c.get("close_code") or "").strip() or "(empty)")
+        changes = {"unknown": sum(unknown.values()), "unknown_codes": unknown,
+                   "count": len(chg), "successful": sum(1 for c in chg if c["_outcome"] == "Successful"),
                    "failed": sum(1 for c in chg if c["_outcome"] == "Failed"), "backed_out": sum(1 for c in chg if c["_outcome"] == "Backed out"),
                    "followed": sum(1 for c in chg if c["_followed"]), "emergency": sum(1 for c in chg if c["_emergency"]),
                    "rows": failed_rows, "by_group": em_rows}
@@ -2580,15 +2602,21 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
         def mix(lst):
             c_ = {}
             for x in lst:
-                _count(c_, x.get("_outcome") or "Fixed")
+                _count(c_, x["_outcome"])
             return c_
         mo_now, mo_prev = mix(res_now), mix(res_prev)
-        ogrp = {}
+        ogrp, code_counts = {}, {}
         for x in res_now:
-            _count(ogrp.setdefault(x.get("group") or "(no group)", {}), x.get("_outcome") or "Fixed")
+            code = str(x.get("close_code") or "").strip()
+            rule = "mapped" if " ".join(code.split()).lower() in omap else "Fixed by default"
+            _count(code_counts, (code or "(empty)", x["_outcome"], rule if code else "Unclassified"))
+            _count(ogrp.setdefault(x.get("group") or "(no group)", {}), x["_outcome"])
         names_ = ["Fixed"] + [v for v in dict.fromkeys(omap.values()) if v != "Fixed"]
+        if "Unclassified" not in names_:
+            names_.append("Unclassified")
         un = lambda c_, n_: _r1(_pct(sum(c_.get(u, 0) for u in unable), n_))             # noqa: E731
-        outcomes = {"names": names_, "now": mo_now, "prev": mo_prev, "unable": [un(mo_now, len(res_now)), un(mo_prev, len(res_prev))], "unable_names": unable,
+        outcomes = {"codes": [[code, count, outcome, rule] for (code, outcome, rule), count in sorted(code_counts.items())],
+                    "names": names_, "now": mo_now, "prev": mo_prev, "unable": [un(mo_now, len(res_now)), un(mo_prev, len(res_prev))], "unable_names": unable,
                     "by_group": sorted([{"group": g, "resolved": sum(v.values()), "counts": v, "unable": un(v, sum(v.values()))} for g, v in ogrp.items()],
                                        key=lambda e: (-e["resolved"], e["group"]))[:12]}
         # reopened: at least once (reopen_count), and within 7 days of being resolved (the state metric, where read)
@@ -2720,8 +2748,9 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
                                                               (_in(_t(p.get("opened_at")), since, until) or p.get("active"))),
                          "resolved": len(res_now)},
               "median_h": [_r1(_median([_hours(x) for x in res_now])), _r1(_median([_hours(x) for x in res_prev]))],
-              "sla": [_r1(_pct(sum(1 for x in sla_now if x["made_sla"]), len(sla_now))), _r1(_pct(sum(1 for x in sla_prev if x["made_sla"]), len(sla_prev)))],
-              "resp": [_r1(_pct(sum(1 for x in resp_now if x["_resp"]), len(resp_now))), _r1(_pct(sum(1 for x in resp_prev if x["_resp"]), len(resp_prev)))],
+              "resp_note": resp_note, "sla_note": sla_note, "resp_missing": len(done_now) - len(resp_now),
+              "sla": [_r1(_pct(sla_met, len(sla_now))), _r1(_pct(sum(1 for x in sla_prev if x["made_sla"]), len(sla_prev)))],
+              "resp": [_r1(_pct(resp_met, len(resp_now))), _r1(_pct(sum(1 for x in resp_prev if x["_resp"]), len(resp_prev)))],
               # 1.67.0 part F: done tickets whose response SLAs servicenow_insights_response_skip_groups left out (None: not set)
               "resp_skip": sum(1 for x in done_now if x.get("_resp_skipped")) if resp_skipped else None,
               "no_slo": [sum(1 for x in done_now if x.get("_no_slo")), len(done_now)], "matrix": matrix, "categories": categories,
@@ -4013,8 +4042,8 @@ def servicenow_insights_doc(model, key="all", opts=None):
                {"label": "Open now", "value": b[0], "status": "low" if behind else "",
                 "note": ("Low: grew from %d at the start" if behind else "was %d at the start") % b[1]},
                {"label": "Median time to resolve", "value": fmt_hours(s["median_h"][0])},
-               ] + ([{"label": "Response met", "value": pf(s["resp"][0])}, {"label": "Resolution met", "value": pf(s["sla"][0])}] if two else
-                    [{"label": "SLAs met", "value": pf(s["sla"][0])}]) + [
+               ] + ([{"label": "Response met", "value": pf(s["resp"][0]), "note": s["resp_note"]}, {"label": "Resolution met", "value": pf(s["sla"][0]), "note": s["sla_note"]}] if two else
+                    [{"label": "SLAs met", "value": pf(s["sla"][0]), "note": s["sla_note"]}]) + [
                {"label": "Close notes that say what was done", "value": "%d%%" % s["quality"][0]}]
     sv = s.get("survey") or {}
     if sv.get("n") and sv.get("avg") is not None:          # 1.16.0: the headline survey on its scale, graded - the word always there
@@ -4385,6 +4414,8 @@ def servicenow_insights_xlsx(model, r=None, state=None, mask=None, opts=None):
                                                      "Resolution target (hours)", "Resolution met %", "No SLA"],
                    "rows": [[p["label"], p["count"], p["median_h"], p.get("resp_target_h"), p.get("resp"), p.get("target_h"), p["sla"], p.get("no_slo")]
                             for p in pr]})
+    sheets.append({"name": "Incident outcomes", "columns": ["Close code", "Resolved", "Outcome", "Rule"],
+                   "rows": s["outcomes"]["codes"]})
     sheets.append({"name": "Changes failed", "columns": ["Change", "Closed", "What", "Group", "Outcome", "Followed by"],
                    "rows": [[x["number"], x["closed"], x["what"], x["group"], x["outcome"], ", ".join(f[0] + (" (caused by)" if f[1] == "link" else " (same CI)") for f in x["followed"])]
                             for x in s["changes"]["rows"]]})

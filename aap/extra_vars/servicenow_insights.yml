@@ -308,8 +308,8 @@ servicenow_insights_months: 6
 ## and not closed is listed.
 # servicenow_insights_close_after_days: 7
 
-## How incidents ended: a close code (as shown, any case) -> its outcome; any other code is Fixed.
-## Unable to resolve = these outcomes, of those resolved.
+## How incidents ended: match the close code as shown, any case. Other non-empty codes are Fixed.
+## Empty codes are Unclassified and count toward resolved, never toward unable to resolve.
 # servicenow_insights_outcome_map:
 #   Workaround: Workaround
 #   Workaround provided: Workaround
@@ -420,6 +420,10 @@ servicenow_insights_months: 6
 ## it ("Same CI"; a Caused by link is always shown). A failed change: its close code is one of these
 ## (any case).
 # servicenow_insights_change_follow_hours: 72
+
+## Check failed codes first, then back-out words, then success codes (as read, any case). Other
+## codes are Unknown and left out of the success rate.
+# servicenow_insights_change_success_codes: [successful, successful_issues, successful with issues]
 
 ## a change closed with one of these codes failed
 # servicenow_insights_change_failed_codes: [unsuccessful]

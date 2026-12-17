@@ -820,6 +820,10 @@ function r1(x){return x===null||x===undefined?null:Math.round(x*10)/10}
 function fh(h){return h===null?"\u2014":(h>=48?(h/24).toFixed(1)+" days":h.toFixed(1)+" h")}
 function pc(x){return x===null?"\u2014":x.toFixed(1)+"%"}
 function nf(x){return x.toLocaleString("en-US")}
+function slaNote(f,response){
+ var total=response?f.rn:f.sn,missing=f.done-total;
+ return "met "+nf(response?f.ro:f.so)+" of "+nf(total)+" \u00b7 "+(missing?nf(missing)+(response?" without a response SLA":" with no SLA")+", not counted":"incidents and requests")
+}
 /* the change against the period before, as the page's tiles: % for counts, points for shares; lg = lower is good */
 function dl(v,p,lg,pts){if(v===null||v===undefined||p===null||p===undefined)return null;var d=pts?v-p:(p?(v-p)/p*100:0);
  if(Math.abs(d)<0.05)return["no change","flat"];var up=d>0;return[(up?"\u25b2 ":"\u25bc ")+Math.abs(d).toFixed(pts?1:0)+(pts?" pts":"%"),(up?!lg:lg)?"good":"bad"]}
@@ -833,10 +837,10 @@ function eng(CV){var C=CV.cols,W=CV.until,LIM=CV.hop_limit||3,UN={},VF=null;(CV.
  function kof(s){return /^\d{4}-\d{2}-\d{2}$/.test(s||"")?Math.round((Date.UTC(+s.slice(0,4),+s.slice(5,7)-1,+s.slice(8,10))-D0)/864e5):NaN}
  function kidx(x){var lo=0,hi=MID.length-1,k=-1;while(lo<=hi){var m=(lo+hi)>>1;if(MID[m]<=x){k=m;lo=m+1}else hi=m-1}return Math.max(k,0)}
  function figs(sel,a,b){if(a===undefined){a=0;b=W}
-  var f={inc:0,req:0,res:0,bl:0,bl0:0,sn:0,so:0,h:[],rn:0,ro:0,ns:0,hop:0,hres:0,hold:0,una:0,fcr:0,tn:0,ts:[0,0,0,0],age:[0,0,0,0],now:b===W},eb=(MID.length&&C.ob)?BO[kidx(b)]:null;
+  var f={inc:0,req:0,res:0,bl:0,bl0:0,done:0,sn:0,so:0,h:[],rn:0,ro:0,ns:0,hop:0,hres:0,hold:0,una:0,fcr:0,tn:0,ts:[0,0,0,0],age:[0,0,0,0],now:b===W},eb=(MID.length&&C.ob)?BO[kidx(b)]:null;
   for(var i=0;i<C.g.length;i++){if(!sel[C.g[i]]||!vok(i))continue;var o=C.o[i],d=C.d[i],t=C.t[i],din=d!==null&&d>=a&&d<b,on=o<=b&&(d===null||d>b);
    if(o>=a&&o<b){if(t===0)f.inc++;else f.req++}if(t===0&&din){f.res++;if(d>=o)f.h.push((d-o)/3600)}if(on)f.bl++;if(o<=a&&(d===null||d>a))f.bl0++;
-   if(din&&(C.s[i]===0||C.s[i]===1)){f.sn++;f.so+=C.s[i]}
+   if(din)f.done++;if(din&&(C.s[i]===0||C.s[i]===1)){f.sn++;f.so+=C.s[i]}
    /* the 1.7.0 figures, as scope_model: response met of what was done (no SLA left out), open over the hop limit, on hold now, unable, first contact */
    if(din&&C.resp&&(C.resp[i]===0||C.resp[i]===1)){f.rn++;f.ro+=C.resp[i]}if(din&&C.noslo&&C.noslo[i]===1)f.ns++;
    if(t===0&&C.hops){var ov=C.hops[i]>LIM+1;if(on&&ov)f.hop++;if(din){if(ov)f.hres++;if(C.hops[i]===0)f.fcr++}}
@@ -942,8 +946,8 @@ if(cvd&&cvt){var E=eng(JSON.parse(cvd.textContent)),CV=E.CV,C=E.C,figs=E.figs,al
   set("resolved",nf(f.res),c?"was "+nf(c.res):"");setx("resolved",c&&dl(f.res,c.res,false,false));
   setl("backlog",f.now?"Open now":"Open at the period's end");set("backlog",nf(f.bl),"was "+nf(f.bl0)+" at the start");setx("backlog",dl(f.bl,f.bl0,true,false));
   set("median",fh(rr(f.med)),c&&c.med!==null?"was "+fh(rr(c.med)):"");setx("median",c&&dl(rr(f.med),rr(c.med),true,false));
-  set("sla",pc(rr(f.sla)),"incidents and requests"+(C.noslo&&f.ns?" \u00b7 "+nf(f.ns)+" with no SLA":""));setx("sla",c&&dl(rr(f.sla),rr(c.sla),false,true));
-  if(C.resp){set("resp",pc(rr(f.resp)),"incidents and requests");setx("resp",c&&dl(rr(f.resp),rr(c.resp),false,true))}
+  set("sla",pc(rr(f.sla)),slaNote(f,false));setx("sla",c&&dl(rr(f.sla),rr(c.sla),false,true));
+  if(C.resp){set("resp",pc(rr(f.resp)),slaNote(f,true));setx("resp",c&&dl(rr(f.resp),rr(c.resp),false,true))}
   if(C.hops){var went=f.hres?pp(f.hres,f.res)+" of those resolved went over":"none of those resolved went over";
    set("hops",f.now?nf(f.hop):"\u2014",f.now?went:"known now only \u00b7 "+went);
    set("fcr",pp(f.fcr,f.res),"resolved by the first group, never reassigned");setx("fcr",c&&dl(rr(sh(f.fcr,f.res)),rr(sh(c.fcr,c.res)),false,true))}
@@ -1013,8 +1017,8 @@ if(ppb&&ppd){var PE=eng(JSON.parse(ppd.textContent)),PC=PE.C,PS={};PE.CV.groups.
     if(k==="opened")tile(t,L,nf(f.inc+f.req),c&&dl(f.inc+f.req,c.inc+c.req,true,false),nf(f.inc)+" incidents \u00b7 "+nf(f.req)+" requests");
     else if(k==="backlog")tile(t,f.now?"Open now":"Open at the period's end",nf(f.bl),dl(f.bl,f.bl0,true,false),"was "+nf(f.bl0)+" at the start");
     else if(k==="median")tile(t,L,fh(r1(f.med)),c&&dl(r1(f.med),r1(c.med),true,false),c&&c.med!==null?"was "+fh(r1(c.med)):"");
-    else if(k==="resp"&&PC.resp)tile(t,L,pc(r1(f.resp)),c&&dl(r1(f.resp),r1(c.resp),false,true),"incidents and requests");
-    else if(k==="sla")tile(t,L,pc(r1(f.sla)),c&&dl(r1(f.sla),r1(c.sla),false,true),PC.noslo&&f.ns?nf(f.ns)+" with no SLA, not counted":"incidents and requests");
+    else if(k==="resp"&&PC.resp)tile(t,L,pc(r1(f.resp)),c&&dl(r1(f.resp),r1(c.resp),false,true),slaNote(f,true));
+    else if(k==="sla")tile(t,L,pc(r1(f.sla)),c&&dl(r1(f.sla),r1(c.sla),false,true),slaNote(f,false));
     else if(k==="fcr"&&PC.hops)tile(t,L,pp(f.fcr,f.res),c&&dl(r1(sh(f.fcr,f.res)),r1(sh(c.fcr,c.res)),false,true),"resolved by the first group it was assigned to");
     else if(k==="unable"&&PC.out)tile(t,L,pp(f.una,f.res),c&&dl(r1(sh(f.una,f.res)),r1(sh(c.una,c.res)),true,true),"of the incidents resolved");
     else tile(t,L,"",null,"",true)});
@@ -2145,7 +2149,7 @@ def servicenow_insights_page(model, key="all", opts=None):
         '<div class="sub">%s · %s (%s) · generated %s%s</div>%s</div></div>'
         '<div class="tools">%s<label class="search" for="q"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="5" '
         'fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M11 11l3.5 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'
-        '<input id="q" type="search" placeholder="Search issues, tickets, CIs…" aria-label="Search the report"></label>'
+        '<input id="q" type="search" placeholder="Find in the rows shown…" aria-label="Find in the rows shown"></label>'
         '<span class="hits" id="hits" aria-live="polite"></span><button class="btn js" id="expand" type="button">Expand all</button></div></div></header>' % (
             logo, e(s["name"]), e(win.get("label") or ""), e(span), e(o.get("generated") or ""),
             (" · AAP job %s" % e(o["job"])) if o.get("job") and str(o["job"]) != "local" else "",
@@ -2219,18 +2223,23 @@ def servicenow_insights_page(model, key="all", opts=None):
     rep = s["reopen"] if reopen_used else s["came_back"]
     q = s["quality"]
     ch = s["changes"]
-    tl = [{"pp": "opened", "label": "Tickets", "value": n(c["incidents"] + c["requests"]), "note": "%s incidents · %s requests · %s changes · %s problems" % (
-              n(c["incidents"]), n(c["requests"]), n(c["changes"]), n(c["problems"]))},
+    known = ch["count"] - ch["unknown"]
+    change_note = ("%d failed · %d backed out · %d followed by an incident" % (ch["failed"], ch["backed_out"], ch["followed"])
+                   if ch["count"] else "no changes closed")
+    if ch["unknown"]:
+        change_note += " · %s with an unknown close code, not counted" % n(ch["unknown"])
+    tl = [{"pp": "opened", "label": "Incidents and requests opened", "value": n(c["incidents"] + c["requests"]), "note": "%s incidents · %s requests" % (
+              n(c["incidents"]), n(c["requests"]))},
           {"pp": "backlog", "label": "Open now", "value": n(b[0]), "delta": delta(b[0], b[1]), "note": "was %s at the start · %s older than %d days" % (n(b[1]), n(s["age"][3]), old_days),
            "flag": behind},
           {"pp": "median", "label": "Median time to resolve an incident", "value": fh(s["median_h"][0]), "delta": delta(s["median_h"][0], s["median_h"][1]),
            "note": "was %s" % fh(s["median_h"][1]) if win.get("compare") else ""},
           ] + ([{"pp": "resp", "label": "Response met", "value": pct(s["resp"][0]), "delta": delta(s["resp"][0], s["resp"][1], False, True),
-                 "note": "incidents and requests · " + src_note},
+                 "note": s["resp_note"] + ("" if s["resp_missing"] else " · incidents and requests · " + src_note)},
                 {"pp": "sla", "label": "Resolution met", "value": pct(s["sla"][0]), "delta": delta(s["sla"][0], s["sla"][1], False, True),
-                 "note": ("%s with no SLA, not counted" % n(s["no_slo"][0])) if s["no_slo"][0] else "every ticket done had an SLA"}] if two else
+                 "note": s["sla_note"]}] if two else
                [{"pp": "sla", "label": "SLAs met", "value": pct(s["sla"][0]), "delta": delta(s["sla"][0], s["sla"][1], False, True),
-                 "note": "incidents and requests · " + src_note}]) + [
+                 "note": s["sla_note"] + " · incidents and requests · " + src_note}]) + [
           {"pp": "-", "label": "Incidents reopened" if reopen_used else "Came back within %d days" % int(o.get("repeat_days") or 14),
            "value": pct(rep[0]), "delta": delta(rep[0], rep[1], True, True),
            "note": ("reopened%s · %s came back as a new ticket" % (
@@ -2243,8 +2252,8 @@ def servicenow_insights_page(model, key="all", opts=None):
           {"pp": "unable", "label": "Unable to resolve", "value": pct(((s.get("outcomes") or {}).get("unable") or [None])[0]),
            "delta": delta(s["outcomes"]["unable"][0], s["outcomes"]["unable"][1], True, True) if win.get("compare") and s.get("outcomes") else "",
            "note": " + ".join(e(x) for x in (s.get("outcomes") or {}).get("unable_names") or []) + " · of those resolved"},
-          {"pp": "-", "label": "Changes successful", "value": pct(_p(ch["successful"], ch["count"])) if ch["count"] else "—",
-           "note": ("%d failed · %d backed out · %d followed by an incident" % (ch["failed"], ch["backed_out"], ch["followed"])) if ch["count"] else "no changes closed"},
+          {"pp": "-", "label": "Changes successful", "value": pct(_p(ch["successful"], known)) if ch["count"] else "—",
+           "note": change_note},
           {"pp": "-", "label": "Reassigned %d+ times" % int(o.get("handoff_min") or 3), "value": n(s["handoffs"]["count"]), "note": "%s of incidents" % pct(s["handoffs"]["pct"])},
           {"pp": "-", "label": "Close notes that say what was done", "value": "%d%%" % q[0],
            "delta": delta(q[0], s["quality_prev"][0], False, True) if win.get("compare") and s.get("notes_graded") else "",
@@ -2319,10 +2328,10 @@ def servicenow_insights_page(model, key="all", opts=None):
     lim = int(hp.get("limit") or 3)
     cdays = hd.get("caller_days") or 6
     rk = s.get("at_risk") or {}
+    unread = "not measured: running SLAs (task_sla) not read"
     act_tiles = [
-        {"label": "SLA at risk now", "value": n(rk.get("count") or 0), "flag": bool(rk.get("count")),
-         "note": ("%s breached and still open · past %g%% of the time" % (n(rk.get("breached") or 0), rk.get("pct") or 75)) if rk.get("read") else
-         "no running SLA read (task_sla)"},
+        {"label": "SLA at risk now", "value": n(rk.get("count") or 0) if rk.get("read") else "-", "flag": bool(rk.get("read") and rk.get("count")),
+         "note": ("%s breached and still open · past %g%% of the time" % (n(rk.get("breached") or 0), rk.get("pct") or 75)) if rk.get("read") else unread},
         {"label": "Open over %d hops" % lim, "value": n(hp.get("open") or 0), "flag": bool(hp.get("open")),
          "note": ("%s of those resolved went over" % pct(hp["done_pct"]) if hp.get("done_pct") else "none of those resolved went over") +
                  ((" · most hops: " + e(sh(hp["most"]))) if hp.get("most") else "")},
@@ -2359,7 +2368,7 @@ def servicenow_insights_page(model, key="all", opts=None):
                                   td(('<b class="c-crit">%s</b>' % pct(x["pct"], 0)) if x["breached"] else pct(x["pct"], 0), "n", x["pct"] or 0),
                                   td("breached" if x["breached"] else fh(x["left_h"]), "n nw", x["left_h"] if x["left_h"] is not None else -1),
                                   td(glink(x["group"]), "nw"), td(e(x["assignee"]), "nw")]) for x in rk.get("rows") or []],
-                              "No open incident's SLA is at risk.") +
+                              "No open incident's SLA is at risk." if rk.get("read") else unread) +
                         block("Open incidents over %d hops" % lim, "Transferred more than %d times after the first assignment, a leading sign of an SLA breach. "
                               "For leadership, oldest first." % lim,
                               [("Incident", "", ""), ("Short description", "", ""), ("Hops", "n", ""), ("Group now", "", ""), ("Age, days", "n", ""), ("Priority", "", "")],
@@ -2817,11 +2826,14 @@ def servicenow_insights_page(model, key="all", opts=None):
     # ---- changes
     cht = [{"label": "Changes", "value": n(ch["count"]), "note": "closed in the period"}]
     if ch["count"]:
-        cht += [{"label": "Successful", "value": pct(_p(ch["successful"], ch["count"])), "note": "%s of %s" % (n(ch["successful"]), n(ch["count"]))},
+        cht += [{"label": "Successful", "value": pct(_p(ch["successful"], known)), "note": "%s of %s" % (n(ch["successful"]), n(known))},
                 {"label": "Failed or backed out", "value": n(ch["failed"] + ch["backed_out"]), "note": "%d failed · %d backed out" % (ch["failed"], ch["backed_out"]),
                  "flag": ch["failed"] + ch["backed_out"] > 0},
                 {"label": "Followed by an incident", "value": n(ch["followed"]), "note": "caused by, or on the same CI within %dh" % int(o.get("change_follow_hours") or 72)},
                 {"label": "Emergency", "value": pct(_p(ch["emergency"], ch["count"])), "note": "%d changes" % ch["emergency"]}]
+    if ch["unknown"]:
+        cht.append({"label": "Unknown", "value": n(ch["unknown"]),
+                    "note": " · ".join("%s (%s)" % (e(code), n(count)) for code, count in sorted(ch["unknown_codes"].items()))})
     crow = []
     for x in ch["rows"]:
         fol = "<br>".join("%s %s" % (tk(f[0], url, pre), '<span class="chip info">Caused by</span>' if f[1] == "link" else '<span class="chip">Same CI</span>') for f in x["followed"][:6])
@@ -3003,6 +3015,12 @@ def servicenow_insights_page(model, key="all", opts=None):
                % e(dbs.get("page") or "")) if dbs.get("page") else ""
     if o.get("store_line"):               # the ticket store (1.17.0): how many came from ServiceNow, how many from the database
         db_html += '<p class="dbline"><b>Tickets.</b> %s</p>' % e(o["store_line"])
+    codes_html = ""
+    if oc.get("codes"):
+        codes_html = '<h3>Incident close codes in the period</h3>' + table(
+            [("Close code", "", ""), ("Resolved", "n", ""), ("Outcome", "", ""), ("Rule", "", "")],
+            [(search_attr(code, outcome, rule), [td(e(code)), td(n(count), "n", count), td(e(outcome)), td(e(rule))])
+             for code, count, outcome, rule in oc["codes"]])
     body.append(section("method", "How this was made", "", '<div class="method"><div><div class="eyebrow">Read from ServiceNow (read only)</div><dl class="kv">%s'
                         '<dt>Window</dt><dd>%s (%s)</dd><dt>Compared with</dt><dd>%s</dd><dt>Reopen</dt><dd>%s</dd></dl></div>'
                         '<div><div class="eyebrow">Replaced before GenAI, put back after</div><dl class="kv">%s</dl></div>'
@@ -3020,7 +3038,7 @@ def servicenow_insights_page(model, key="all", opts=None):
                             e(("%d, grouped by ACT" % a.get("issues", 0)) if a.get("ran") else "the incidents' category / subcategory"),
                             e(str(a.get("fixes", 0)) if a.get("ran") else "none: the most common close notes are shown"),
                             e("by ACT" if s.get("summary_by") == "act" else "from the numbers"),
-                            (('<div class="callout"><b>Not read.</b> %s</div>' % e("; ".join(nr))) if nr else "") + db_html + place_html + slo_html + survey_html + time_html)))
+                            (('<div class="callout"><b>Not read.</b> %s</div>' % e("; ".join(nr))) if nr else "") + codes_html + db_html + place_html + slo_html + survey_html + time_html)))
 
     # the script: loaded from the website (site-insights.js beside the index, written by site_report_web, the address made relative to
     # this page there) and carried in the page too; whichever runs first does the work
@@ -3356,7 +3374,7 @@ def custom_view(m, o):
            '<button type="button" id="cvall">Select all</button><button type="button" id="cvnone">Clear</button>'
            '<span class="cvn" id="cvn" aria-live="polite">0 of %d groups</span><button type="button" class="pri" id="cvgo">Apply</button></div>') % len(groups)
     cols = c["cols"]
-    tl = ([("opened", "Tickets opened"), ("resolved", "Incidents resolved"), ("backlog", "Open now"), ("median", "Median time to resolve an incident")] +
+    tl = ([("opened", "Incidents and requests opened"), ("resolved", "Incidents resolved"), ("backlog", "Open now"), ("median", "Median time to resolve an incident")] +
           [("resp", "Response met")] * ("resp" in cols) + [("sla", "Resolution met" if "resp" in cols else "SLAs met")] +
           [(k, lab) for k, lab, col in (("hops", "Open over %d hops" % int(c.get("hop_limit", 3)), "hops"), ("hold", "On hold now", "hold"),
                                         ("unable", "Unable to resolve", "out"), ("fcr", "First-contact resolution", "hops"),

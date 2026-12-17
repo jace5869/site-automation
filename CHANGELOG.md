@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.180.0 — 2026-12-17
+
+### ServiceNow insights: trustworthy numbers
+
+- Resolved incidents with blank close codes now count as Unclassified. The stored `outcome` figure for Fixed previously included them. *How this was made* and the workbook show how each close code was counted.
+- Changes successful now counts only known outcomes in the denominator. The tile gives the number excluded and *Changes* lists the unknown codes. Trends and database metric names stay the same. Earlier runs keep their original figures.
+- Response and resolution tiles show how many met each SLA and how many tickets were left out. SLA at risk shows a dash when running SLAs were not read.
+- The opening count names incidents and requests. Search hides rows without recalculating the figures.
+- To set up: nothing. Sites with other successful change codes can set `servicenow_insights_change_success_codes`.
+
 ## 1.179.3 — 2026-12-16
 
 - Grow a Linux volume: the grow stopped with `SA-LVM-05: growpart unavailable` on a host without cloud-utils-growpart. It now installs that package from the host's own repos when missing (`lvm_install_growpart`, default true). With no repo it grows the partition with util-linux (`sfdisk -N`, then `partx --update`), which every RHEL has. Tested for real on mounted LVM + XFS disks on RHEL 8, 9 and 10 (Alma), MBR and GPT, with and without growpart.

@@ -11,16 +11,18 @@ The report is a **web page** (the report website, `report_web_dest`) with collap
 copy buttons and charts - one for the whole site and one for each team, linked to each other. The **email** is optional
 and simpler: the tiles and the main tables, a link to the page, and an Excel workbook with every incident.
 
+**Find in the rows shown** hides rows that do not match. It does not recalculate figures.
+
 ## What the page has
 
 | Section | What it shows |
 |---|---|
 | **About to breach** (1.59.0) | first on every page: the tickets whose SLA breaches within 8 business hours, least time left first, and the breaches of the last 30 days. See *About to breach* below |
-| **At a glance** | the tickets read, open now (and at the start), the median time to resolve an incident, SLAs met, reopened (or *came back*, below), bare close notes, changes successful, incidents reassigned 3+ times - each against the window before; then **What the period says**: three or four sentences, written by ACT from the tables (or made from the numbers without it) |
+| **At a glance** | incidents and requests opened in the window, open now (and at the start), the median time to resolve an incident, SLAs met, reopened (or *came back*, below), bare close notes, changes successful, incidents reassigned 3+ times - each against the window before; then **What the period says**: three or four sentences, written by ACT from the tables (or made from the numbers without it) |
 | **Teams side by side** (the site's page) | one row per team: its backlog over the period (Keeping up / Falling behind), open now with what it was, open over 30 days, median fix, SLA met, its close notes, its change tasks closed / open (1.2.0), its top issue - the team's name opens its own page |
 | **Act on first** (1.7.0) | what the process says to look at, as tiles and lists (the first 10 rows, the rest folded): **SLA at risk now** (open incidents past 75% of their SLA, or breached and still open - worst first), **open over 3 hops**, **Awaiting Caller over 6 business days**, **No Resolution Provided** in the period (each for leadership's review, the close note's start with names and numbers replaced; as written with `servicenow_insights_excerpt_mask: false`), **resolved, not closed after 7 days** - below |
 | **Hops, on hold and resolution codes** (1.7.0) | per group: over the hop limit and the hops each group took, on hold now (no reason, Awaiting Caller too long), on hold by reason and business days, the resolution codes to look at and reopened |
-| **How incidents ended** (1.7.0) | the outcome mix (Fixed, Workaround, Duplicate, Known Error, No Resolution Provided) per group against the window before, **unable to resolve**, reopened within 7 days; first-contact resolution (and the service desk's) with `servicenow_insights_first_contact: true` |
+| **How incidents ended** (1.7.0) | the outcome mix (Fixed, Workaround, Duplicate, Known Error, No Resolution Provided, Unclassified) per group against the window before, **unable to resolve**, reopened within 7 days; first-contact resolution (and the service desk's) with `servicenow_insights_first_contact: true` |
 | **Time in each state** (1.9.0) | stacked bars per group: the average hours waiting to start, in progress and on hold, for the incidents resolved in the period. A table view adds resolved to closed. On hold: its share of the time, repeat holds, the reasons |
 | **Backlog age and flow** (1.9.0) | what is open now per group, by business days since opened (0-1, 2-5, 6-10, over 10). Each week's net: opened minus resolved |
 | **Ticket quality and hot spots** (1.9.0) | per group: no real category, no CI, a short description. The CIs with the most incidents and repeats. Problem links and ping-pong |
@@ -41,6 +43,20 @@ and simpler: the tiles and the main tables, a link to the page, and an Excel wor
 | **Close notes** (after the All-stars) | one line: how many close notes say what was done, are vague, or are a stock phrase or empty; open it for Good / Thin / Bare per group and the most common bare notes word for word |
 | **Knowledge article drafts** | for the issues with enough incidents and a fix the close notes agree on: symptoms, cause, resolution, with a Copy button - drafts to review, never written to ServiceNow |
 | **How this was made** | what was read, the window, what was replaced before GenAI, how ACT did |
+
+### Changes successful (1.180.0)
+
+For each change closed in the window, the first match wins. Close codes match as read, ignoring case.
+
+1. **Failed** if the code is in `servicenow_insights_change_failed_codes`.
+2. **Backed out** if the code or notes contain a word or phrase in `servicenow_insights_change_backout_words`.
+3. **Successful** if the code is in `servicenow_insights_change_success_codes`. The defaults are
+   `successful`, `successful_issues` and `successful with issues`.
+4. **Unknown** for everything else, including a missing code.
+
+The success rate divides successful changes by the sum of successful, failed and backed-out changes.
+The tile says how many it left out. *Changes* lists the unknown codes and their counts. If all codes
+are unknown and no back-out words match, the rate is a dash.
 
 ### Change tasks (1.2.0)
 
@@ -807,7 +823,8 @@ With `task_sla`, each SLA definition is a Response or a Resolution by its name:
 
 Met or missed counts the incidents and requested items **done in the window**. The tiles show **Response met** and
 **Resolution met** (with `task_sla`, or a response target), else one *SLAs met*. Severity has them per priority, the
-side by side per team, and Categories per category.
+side by side per team, and Categories per category. Each tile shows how many met the SLA out of those
+measured. The page and email give the number left out for each SLA, including tickets without a response SLA.
 
 ### A group whose response SLA is never stopped (1.67.0)
 
@@ -990,7 +1007,7 @@ The *Act on first* section (in the email: **Act on**) lists what the process say
 
 | What | Setting | What is listed |
 |---|---|---|
-| **SLA at risk now** | `servicenow_insights_sla_risk_pct: 75` | open incidents past 75% of their running SLA, or breached and open. Worst first, with the time left. |
+| **SLA at risk now** | `servicenow_insights_sla_risk_pct: 75` | open incidents past 75% of their running SLA, or breached and open. Worst first, with the time left. A dash means the running SLAs were not read. Zero means they were read and none were at risk. |
 | **Over 3 hops** | `servicenow_insights_hop_limit: 3` | open incidents transferred more than 3 times after the first assignment. Oldest first. |
 | **Awaiting Caller over 6 business days** | `servicenow_insights_awaiting_caller_days: 6` | incidents on hold with the reason Awaiting Caller for longer |
 | **No Resolution Provided** | `servicenow_insights_review_code` | each incident of the period resolved with that code, for review |
@@ -1009,7 +1026,10 @@ How each is read:
 - **Resolution codes**: `close_code` as shown, counted per group for each of `servicenow_insights_scrutiny_codes`.
   The listed incidents show the close note's start, with names, phone numbers, addresses and hosts replaced.
 
-*How incidents ended* groups the close codes by `servicenow_insights_outcome_map` (any other code is Fixed):
+*How incidents ended* groups resolved incidents by `servicenow_insights_outcome_map`. Other non-empty
+codes count as **Fixed**. Missing or blank codes count as **Unclassified**. They stay in the resolved total
+and count toward neither Fixed nor Unable to resolve. *How this was made* and the workbook's *Incident outcomes*
+sheet show each code in the window, its count, its outcome and whether a mapping or the default applied.
 
 - **Unable to resolve**: `servicenow_insights_unable_outcomes` (Known Error + No Resolution Provided), of those
   resolved.

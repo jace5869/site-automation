@@ -99,6 +99,7 @@
       reopen_min_percent: "{{ servicenow_insights_reopen_min_percent | float }}"
       change_follow_hours: "{{ servicenow_insights_change_follow_hours | int }}"
       change_failed_codes: "{{ servicenow_insights_change_failed_codes | servicenow_insights_name_list }}"
+      change_success_codes: "{{ servicenow_insights_change_success_codes | servicenow_insights_name_list }}"
       change_backout_words: "{{ servicenow_insights_change_backout_words | servicenow_insights_name_list }}"
       bare_chars: "{{ servicenow_insights_bare_chars | int }}"
       bare_phrases: "{{ servicenow_insights_bare_phrases | servicenow_insights_name_list }}"

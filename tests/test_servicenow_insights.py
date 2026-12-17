@@ -760,7 +760,7 @@ class Hierarchy(unittest.TestCase):
         self.assertIn('<nav class="split" aria-label="Which groups"><a href="latest.html">All</a><a href="latest-blue.html" aria-current="page">BLUE</a>'
                       '<a href="latest-non-blue.html">non-BLUE</a></nav>', h)
         n_in = m["variants"]["in"]["all"]["counts"]["incidents"] + m["variants"]["in"]["all"]["counts"]["requests"]
-        self.assertIn('<span class="eyebrow">Tickets</span><span class="v">%s' % "{:,}".format(n_in), h)
+        self.assertIn('<span class="eyebrow">Incidents and requests opened</span><span class="v">%s' % "{:,}".format(n_in), h)
         self.assertNotIn('class="split"', P.servicenow_insights_page(m, "all", {"links": links}))      # no links given: no switch
         xl = F.servicenow_insights_xlsx(m, x["r"], None, x["mask"], o)
         self.assertEqual(xl[0]["columns"][10], "BLUE")
@@ -1039,6 +1039,10 @@ class YourSlos(unittest.TestCase):
             self.assertIn(t, html)
         doc = F.servicenow_insights_doc(m, "all", OPTS)
         self.assertEqual([x["label"] for x in doc["summary"]][4:6], ["Response met", "Resolution met"])
+        for tile in doc["summary"][4:6]:
+            self.assertRegex(tile["note"], r"met [\d,]+ of [\d,]+")
+            self.assertIn(tile["note"], html)
+        self.assertIn("without a response SLA, not counted", doc["summary"][4]["note"])
 
 
 class MatrixAndCategories(unittest.TestCase):
@@ -1146,7 +1150,7 @@ class LeadingIndicators(unittest.TestCase):
         doc = F.servicenow_insights_doc(m, "all", OPTS)
         self.assertTrue(any(x["title"] == "How incidents ended" for x in doc["sections"]))
         self.assertEqual(F.servicenow_insights_model(r, None, mask, dict(OPTS, outcome_map={"Duplicate": "Duplicate"}))["scopes"]["all"]["outcomes"]["names"],
-                         ["Fixed", "Duplicate"])
+                         ["Fixed", "Duplicate", "Unclassified"])
 
 
 class LifeCycle(unittest.TestCase):
@@ -1411,6 +1415,51 @@ class ChangeTasks(unittest.TestCase):
 
     def model(self, r, **o):
         return F.servicenow_insights_model(r, None, {"pairs": [], "counts": {}}, dict(OPTS, groups=[self.WIN, self.NWK, self.LNX], **o))
+
+    def test_incident_close_codes_and_unread_risk(self):
+        r = self.r(False)
+        inc = r["items"][0]
+        inc.pop("close_code", None)
+        for i, code in enumerate(("  ", "Local fix", "Local fix", "duplicate")):
+            r["items"].append(dict(inc, number="INC%d" % (i + 2), sys_id="i%d" % i, close_code=code))
+        m = self.model(r)
+        s = m["scopes"]["all"]
+        oc = s["outcomes"]
+        self.assertEqual(oc["now"], {"Fixed": 2, "Unclassified": 2, "Duplicate": 1})
+        self.assertEqual(oc["unable"][0], 0)
+        self.assertEqual(oc["codes"], [["(empty)", 2, "Unclassified", "Unclassified"],
+                                        ["Local fix", 2, "Fixed", "Fixed by default"], ["duplicate", 1, "Duplicate", "mapped"]])
+        sheets = F.servicenow_insights_xlsx(m, r, None, {"pairs": [], "counts": {}}, OPTS)
+        self.assertEqual(next(x["rows"] for x in sheets if x["name"] == "Incident outcomes"), oc["codes"])
+        h = P.servicenow_insights_page(m, "all", OPTS)
+        self.assertIn("Fixed by default", h.split('id="method"')[1])
+        self.assertIn('placeholder="Find in the rows shown…" aria-label="Find in the rows shown"', h)
+        self.assertIn('class="tile"><span class="eyebrow">SLA at risk now</span><span class="v">-</span>', h)
+        self.assertEqual(h.count("not measured: running SLAs (task_sla) not read"), 2)
+        s["at_risk"]["read"] = True
+        h = P.servicenow_insights_page(m, "all", OPTS)
+        self.assertIn('SLA at risk now</span><span class="v">0</span>', h)
+        self.assertIn("No open incident", h)
+
+    def test_change_close_codes(self):
+        r = self.r(False)
+        ch = r["items"][1]
+        r["items"] = r["items"][:1]
+        for i, code in enumerate(("Successful", "SUCCESSFUL_ISSUES", "Successful with issues", "unsuccessful", "successful", "", "<local>")):
+            r["items"].append(dict(ch, number="CHG%d" % i, sys_id="c%d" % i, close_code=code,
+                                   close_notes="Rollback" if i in (3, 4) else ""))
+        m = self.model(r, change_backout_words=["rollback"])
+        c = m["scopes"]["all"]["changes"]
+        self.assertEqual((c["successful"], c["failed"], c["backed_out"], c["unknown"]), (3, 1, 1, 2))
+        self.assertEqual(len(c["rows"]), 2)
+        h = P.servicenow_insights_page(m, "all", OPTS)
+        self.assertIn('Changes successful</span><span class="v">60.0%', h)
+        self.assertIn("2 with an unknown close code, not counted", h)
+        self.assertIn("&lt;local&gt; (1)", h)
+        self.assertIn("(empty) (1)", h)
+        self.assertEqual(self.model(r, change_success_codes=["<LOCAL>"])["scopes"]["all"]["changes"]["successful"], 1)
+        r["items"] = r["items"][-2:]
+        self.assertIn('Changes successful</span><span class="v">—', P.servicenow_insights_page(self.model(r), "all", OPTS))
 
     def test_read_get_only(self):
         self.assertIn("change_task", rd.TABLE_FIELDS)
@@ -2046,7 +2095,7 @@ class PagePeriods(unittest.TestCase):
             self.assertEqual((got["act"], got["acta"]), (1, 0), got)       # What the period says: the window's sentences, said so
             self.assertEqual((got["h3"], got["t3"]), ("#p=3m", self.want(m, key, "3m")[0]))
             self.assertEqual(got["steps"], 0, got)                              # 1.87.2: the period replaces the address - Back leaves the report
-            w = re.search(r'<div class="tile" data-pp="opened"><span class="eyebrow">Tickets</span><span class="v">([\d,]+)', P.servicenow_insights_page(m, key, OPTS)).group(1)
+            w = re.search(r'<div class="tile" data-pp="opened"><span class="eyebrow">Incidents and requests opened</span><span class="v">([\d,]+)', P.servicenow_insights_page(m, key, OPTS)).group(1)
             self.assertEqual((got["ta"], got["ha"]), (w, ""))               # the window: the page as written
         # without a hash: the window, nothing marked
         got = json.loads(self.chrome(P.servicenow_insights_page(m, "all", OPTS)))

@@ -2071,7 +2071,7 @@ File: `roles/servicenow_insights/defaults/main.yml`
 | `servicenow_insights_scrutiny_codes` | `[Duplicate, Known Error, No Resolution Provided]` | The resolution codes counted per group, and the one each of whose tickets is listed for leadership's review. |
 | `servicenow_insights_review_code` | `No Resolution Provided` | each incident resolved with it is listed for review |
 | `servicenow_insights_close_after_days` | `7` | Resolved tickets close by themselves after this many days: a resolved incident older than that and not closed is listed. |
-| `servicenow_insights_outcome_map` | `Workaround: Workaround Workaround provided: Workaround Duplicate: Duplicate Known Error:…` | How incidents ended: a close code (as shown, any case) -> its outcome; any other code is Fixed. Unable to resolve = these outcomes, of those resolved. |
+| `servicenow_insights_outcome_map` | `Workaround: Workaround Workaround provided: Workaround Duplicate: Duplicate Known Error:…` | How incidents ended: match the close code as shown, any case. Other non-empty codes are Fixed. Empty codes are Unclassified and count toward resolved, never toward unable to resolve. |
 | `servicenow_insights_unable_outcomes` | `[Known Error, No Resolution Provided]` | the outcomes counted as unable to resolve |
 | `servicenow_insights_service_desk_groups` | `[]` | The service desk's assignment groups (exact names), for its own first-contact resolution; [] = the site's only. |
 | `servicenow_insights_first_contact` | `false` | First-contact resolution (resolved by the first group, never reassigned) on the pages, in the email and on the trend (1.68.2). Off by default: reassignment is not first contact on every desk. The figure is still worked out and written to the report database, so turning it on shows its history too. |
@@ -2098,6 +2098,7 @@ File: `roles/servicenow_insights/defaults/main.yml`
 | `servicenow_insights_repeat_days` | `14` | reopened, or came back (a new incident of the same caller and issue), within this many days |
 | `servicenow_insights_reopen_min_percent` | `0.2` | Reopen is "not used" when fewer than this share (%) of the incidents were ever reopened: the report then counts the incidents that came back instead (the same person, the same issue, a new ticket). |
 | `servicenow_insights_change_follow_hours` | `72` | Changes: an incident on the change's CI within this many hours of its end is shown as following it ("Same CI"; a Caused by link is always shown). A failed change: its close code is one of these (any case). |
+| `servicenow_insights_change_success_codes` | `[successful, successful_issues, successful with issues]` | Check failed codes first, then back-out words, then success codes (as read, any case). Other codes are Unknown and left out of the success rate. |
 | `servicenow_insights_change_failed_codes` | `[unsuccessful]` | a change closed with one of these codes failed |
 | `servicenow_insights_change_backout_words` | `[back out, backed out, backout, rolled back, rollback, roll back]` | in its close code or notes: backed out |
 | `servicenow_insights_bare_chars` | `20` | CLOSE NOTES. Bare: shorter than servicenow_insights_bare_chars, or only one of servicenow_insights_bare_phrases (any case, the punctuation ignored). Thin: longer, but no action word. Good: says what was done. |
