@@ -9,7 +9,8 @@
   *Workflow end - nothing to approve*). Include *Mail relay - remove unused addresses* in the same run if used.
   For **needs update: run with aap_templates_overwrite**, review the differences and rerun with
   `aap_templates_only` limited to those workflows and `aap_templates_overwrite: true`. This replaces manual edits.
-  Until then, an old workflow may still ask for approval. Apply refuses without a current plan.
+  Until then, an old workflow ends red as before, with the hint to run the setup job. Apply refuses a plan that is not
+  this workflow run's own.
 
 ## 1.180.0 — 2026-12-17
 
