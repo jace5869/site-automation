@@ -341,6 +341,10 @@ vm_deploy_poll_workflow:
   level: rarely
   example: "VM - deploy (workflow, test)"
   when: your deploy workflow has another name
+vm_deploy_poll_workflow_organization:
+  level: rarely
+  example: "SITEA-org"
+  when: another AAP organization has a workflow of the same name
 vm_deploy_poll_dry_run:
   level: often
   example: true

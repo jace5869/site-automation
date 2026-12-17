@@ -3448,6 +3448,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_deploy_poll_max` | `3` | the most tickets started per run; the rest wait for the next run |
 | `vm_deploy_poll_scan` | `100` | the most tickets read per table and run, oldest first (tickets AAP already has count too) |
 | `vm_deploy_poll_workflow` | `"VM - deploy from ServiceNow ticket (workflow)"` | the workflow job template started per ticket |
+| `vm_deploy_poll_workflow_organization` | (empty) | the AAP organization of that workflow (and of the approval workflow); set it when another organization has a workflow of the same name |
 | `vm_deploy_poll_dry_run` | `false` | true = only list what it would pick up: no note, no workflow (Check does the same) |
 | `vm_deploy_poll_claim_fields` | `{}` | Fields set on the ticket together with the "Picked up" note, e.g. {state: "2"} (In Progress) - so the ticket leaves the states picked up as well ({} = only the note). |
 | `vm_deploy_poll_aap_ca_path` | (empty) | a CA file for AAP's own HTTPS certificate ("" = what the execution environment trusts) |

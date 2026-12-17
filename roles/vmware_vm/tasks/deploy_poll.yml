@@ -63,6 +63,7 @@
   ansible.builtin.include_tasks: deploy_workflow_find.yml
   vars:
     _vp_workflow: "{{ vm_deploy_poll_workflow }}"
+    _vp_workflow_org: "{{ vm_deploy_poll_workflow_organization | default('') }}"
     _vp_workflow_setting: vm_deploy_poll_workflow
 
 - name: VMware | AAP can start the workflow (nothing is picked up otherwise)

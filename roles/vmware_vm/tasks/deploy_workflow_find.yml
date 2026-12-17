@@ -14,7 +14,7 @@
   block:
     - name: VMware | find the workflow in AAP ({{ _vp_aap_api }})
       ansible.builtin.uri:
-        url: "{{ _vp_aap_host }}/{{ _vp_aap_api }}workflow_job_templates/?name={{ _vp_workflow | urlencode }}"
+        url: "{{ _vp_aap_host }}/{{ _vp_aap_api }}workflow_job_templates/?name={{ _vp_workflow | urlencode }}{{ ('&organization__name=' ~ (_vp_workflow_org | urlencode)) if _vp_workflow_org | default('') | length > 0 else '' }}"
         method: GET
         status_code: [200, 401, 403, 404]
       vars:
@@ -27,7 +27,7 @@
 
     - name: VMware | find the workflow in AAP ({{ _vp_aap_api }}, before AAP 2.5)
       ansible.builtin.uri:
-        url: "{{ _vp_aap_host }}/{{ _vp_aap_api }}workflow_job_templates/?name={{ _vp_workflow | urlencode }}"
+        url: "{{ _vp_aap_host }}/{{ _vp_aap_api }}workflow_job_templates/?name={{ _vp_workflow | urlencode }}{{ ('&organization__name=' ~ (_vp_workflow_org | urlencode)) if _vp_workflow_org | default('') | length > 0 else '' }}"
         method: GET
         status_code: [200, 401, 403, 404]
       vars:

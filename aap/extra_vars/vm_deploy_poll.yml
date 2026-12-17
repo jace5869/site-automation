@@ -65,6 +65,10 @@ vm_deploy_assignment_group: YOUR GROUP NAME       # REQUIRED: only this group's 
 ## the workflow job template started per ticket
 # vm_deploy_poll_workflow: "VM - deploy from ServiceNow ticket (workflow)"
 
+## the AAP organization of that workflow (and of the approval workflow); set it when another
+## organization has a workflow of the same name
+# vm_deploy_poll_workflow_organization: ""
+
 ## Fields set on the ticket together with the "Picked up" note, e.g. {state: "2"} (In Progress) - so
 ## the ticket leaves the states picked up as well ({} = only the note).
 # vm_deploy_poll_claim_fields: {}

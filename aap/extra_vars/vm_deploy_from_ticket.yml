@@ -352,6 +352,10 @@ report_email_to: approvers@yoursite.mil           # the approver reads the plan 
 ## seconds the model may take for its answer
 # vm_deploy_genai_model_timeout: "{{ site_act_model_timeout | default(600) }}"
 
+## the AAP organization of that workflow (and of the approval workflow); set it when another
+## organization has a workflow of the same name
+# vm_deploy_poll_workflow_organization: ""
+
 ## a CA file for AAP's own HTTPS certificate ("" = what the execution environment trusts)
 # vm_deploy_poll_aap_ca_path: ""
 
