@@ -4098,8 +4098,8 @@ def servicenow_insights_doc(model, key="all", opts=None):
                 "count": cnt,
                 "lines": first + (["... and %d more" % (cnt - len(first))] if cnt > len(first) else []),
             })
-        status = "warning" if any(cnt for _, cnt, _ in acts) else ("ok" if rk.get("read") else "info")
-        secs.append({"title": "Act on", "status": status,
+        act_status = "warning" if any(cnt for _, cnt, _ in acts) else ("ok" if rk.get("read") else "info")
+        secs.append({"title": "Act on", "status": act_status,
                      "role": "summary", "collapsed": False, "grouped_items": grouped, "lines": lines})
     side = (s.get("side") or {}).get("rows") or (s.get("teams") if key in (None, "all") else None)
     if side:
