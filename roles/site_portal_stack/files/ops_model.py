@@ -1105,7 +1105,7 @@ def build_ops_model(
                     or bool(v.get("ad_dc"))
                 )
                 svc_lbl = str(v.get("svc") or (vsw["service"] if vsw and vsw.get("service") else "") or ("Active Directory" if is_dc else "VMware Workload"))
-                pri_lbl = str(v.get("pri") or (_pri_label(vsw["pri"]) if vsw and vsw["service"] else "P1" if is_dc else "P3"))
+                pri_lbl = str(v.get("pri") or ("P1" if is_dc else _pri_label(vsw["pri"]) if vsw and vsw["service"] else "P3"))
                 locked, pow_lbl = _vm_locked_info(v, host_down=down)
                 if is_dc:
                     host_ad_dcs.append(vname)
@@ -1637,7 +1637,7 @@ def build_ops_model(
                     "short": vshort,
                     "memberships": vsw["memberships"] if vsw and not v.get("svc") else [],
                     "svc": str(v.get("svc") or (vsw["service"] if vsw and vsw.get("service") else "") or ("Active Directory" if is_dc else "VMware Workload")),
-                    "pri": str(v.get("pri") or (_pri_label(vsw["pri"]) if vsw and vsw["service"] else "P1" if is_dc else "P3")),
+                    "pri": str(v.get("pri") or ("P1" if is_dc else _pri_label(vsw["pri"]) if vsw and vsw["service"] else "P3")),
                     "power": pow_lbl,
                     "conn": str(v.get("conn") or ""),
                     "ha": ha_str,

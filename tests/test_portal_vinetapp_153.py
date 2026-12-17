@@ -1407,6 +1407,20 @@ class ViNetAppChromeTests(unittest.TestCase):
         open_share(self, cdp, alert + " .share-teams", cdp.js("document.querySelector(%s).firstChild.textContent" %
                                                               json.dumps(alert + " h3")))
 
+        # What breaks (P1/P2 > center > service): no side scroll at 1280 and 800, light and dark.
+        cdp.js("document.querySelector('[data-tab=whatbreaks]').click()")
+        for width in (1280, 800):
+            cdp.set_viewport(width, 900)
+            for theme in ("light", "dark"):
+                cdp.js("document.documentElement.dataset.theme=" + json.dumps(theme))
+                bad = cdp.js("Array.from(document.querySelectorAll('#vi-netapp table, #vi-netapp td, .vn-panel, html')).filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>n.tagName+'.'+n.className+' '+n.scrollWidth+'/'+n.clientWidth).join(' | ')")
+                self.assertFalse(bad, "what breaks %d %s: %s" % (width, theme, bad))
+                if os.environ.get("VI_NETAPP_SHOTS"):
+                    time.sleep(1)   # theme transitions settle before the picture
+                    cdp.screenshot(os.path.join(os.environ["VI_NETAPP_SHOTS"], "whatbreaks-%d-%s.png" % (width, theme)))
+        cdp.set_viewport(1280, 900)
+        cdp.js("document.querySelector('[data-tab=overview]').click()")
+
         # Aggregate drawer has three entry points, restores focus, and patches expanded details in place.
         for tab, selector in (("overview", ".vn-tile[data-hot-aggr]"), ("netapp", ".vn-aggr-row"),
                               ("vmware", "[data-vn-key='vi:dsf'] button[data-aggr]")):
