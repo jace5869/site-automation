@@ -1274,7 +1274,8 @@ class Poll(unittest.TestCase):
             self.assertIn("SA-EDA-06", result["problems"][0])
 
     def test_webhook_repeat_and_schedule(self):
-        from servicenow import snmock
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "servicenow"))
+        import snmock
         target = dict(_t("INC1234"), state="1")
         records = [dict(_t("INC1235"), state="1"), target, dict(_t("INC1236", group="Other"), state="1")]
 
