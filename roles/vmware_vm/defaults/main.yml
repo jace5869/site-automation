@@ -1027,6 +1027,7 @@ vm_deploy_genai_model_timeout: "{{ site_act_model_timeout | default(600) }}"   #
 # Needs the "ServiceNow API" credential and a "Red Hat Ansible Automation Platform" credential (an
 # AAP user that may only start that workflow). docs/VM_DEPLOY_GUIDE.md, "The scheduled pickup"
 vm_deploy_poll_enabled: true             # false = the job runs, picks up nothing and says so (the off switch)
+vm_deploy_poll_ticket: ""                # one ticket number (EDA), empty keeps the scheduled scan
 vm_deploy_poll_tables: [incident]        # the ServiceNow tables to look in: incident, sc_task, task ...
 vm_deploy_poll_prefix: "VM request"      # a VM request's short description starts with this ("" = mark them by vm_deploy_poll_query)
 # An extra ServiceNow encoded query, ANDed with the rest, e.g. "category=vm_request" or

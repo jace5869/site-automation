@@ -1,0 +1,34 @@
+---
+- name: ServiceNow VM requests
+  hosts: all
+  sources:
+    - name: ServiceNow
+      ansible.eda.webhook:
+        host: 0.0.0.0
+        port: 5000
+  rules:
+    - name: Ask the serialized pickup to check one ticket
+      condition: >-
+        event.payload.number is defined and
+        event.payload.number is match("^[A-Z]{2,8}[0-9]{4,}$") and
+        event.payload.table is defined and event.payload.table in vars.vm_deploy_eda_tables
+      throttle:
+        once_within: 2 minutes
+        group_by_attributes:
+          - event.payload.number
+      action:
+        run_job_template:
+          name: "{{ vm_deploy_eda_template }}"
+          organization: "{{ vm_deploy_eda_organization }}"
+          include_events: false
+          job_args:
+            extra_vars:
+              vm_deploy_poll_ticket: "{{ event.payload.number }}"
+    - name: Ignore malformed or out-of-scope events
+      condition: >-
+        event.payload.number is not defined or
+        event.payload.number is not match("^[A-Z]{2,8}[0-9]{4,}$") or
+        event.payload.table is not defined or event.payload.table not in vars.vm_deploy_eda_tables
+      action:
+        debug:
+          msg: "SA-EDA-08: ignored event. Check the number and table."

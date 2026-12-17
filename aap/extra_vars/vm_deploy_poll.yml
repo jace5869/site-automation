@@ -15,6 +15,7 @@
 # ==================================================================================================
 ---
 vm_deploy_assignment_group: YOUR GROUP NAME       # REQUIRED: only this group's tickets are picked up
+# vm_deploy_poll_ticket: ""                       # supplied by EDA only, blank keeps the scan
 # vm_deploy_poll_dry_run: true                    # the first week: list what it would start, start nothing
 
 # ---- vmware_vm -----------------------------------------------------------------------------------

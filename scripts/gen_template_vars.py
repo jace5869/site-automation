@@ -219,6 +219,18 @@ aap_inventory_replace:
 # aap_template_audit_project: "Site automation"   # only your project's job templates (workflows are all read)
 # report_email_to: [ops@yoursite.mil]
 """),
+    "aap_eda_setup.yml": ("AAP - set up Event-Driven Ansible", "Red Hat Ansible Automation Platform", "", """\
+## Check first. Existing EDA credential names only. VM deployment guide, optional webhook.
+aap_eda_organization: SITEA
+aap_eda_de_image: registry.corp.example.mil/ansible/de-supported:2.7
+aap_eda_controller_credential: "VM pickup only"
+aap_eda_stream_credential: "ServiceNow VM requests"
+# aap_eda_git_credential: "Site Git"
+# aap_eda_registry_credential: "Enclave registry"
+# aap_eda_tables: [incident]
+# aap_eda_activation_enabled: false
+# aap_eda_overwrite: false
+"""),
     "aap_ee.yml": ("AAP - set execution environment", "Red Hat Ansible Automation Platform", "", """\
 ## The execution environment, and which templates: run it with Check first - it lists every template it would
 ## change, from which EE to which; jobs that need another EE go in aap_ee_exclude
@@ -1081,6 +1093,7 @@ report_email_to: approvers@yoursite.mil           # the approver reads the plan 
 """),
     "vm_deploy_poll.yml": ("VM - pick up deploy tickets", "ServiceNow API, Red Hat Ansible Automation Platform", "", """\
 vm_deploy_assignment_group: YOUR GROUP NAME       # REQUIRED: only this group's tickets are picked up
+# vm_deploy_poll_ticket: ""                       # supplied by EDA only, blank keeps the scan
 # vm_deploy_poll_dry_run: true                    # the first week: list what it would start, start nothing
 """),
     "vm_notes.yml": ("VM - notes", "VMware vCenter", "", ""),

@@ -1,0 +1,9 @@
+---
+- name: AAP - set up Event-Driven Ansible
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Set up the optional ServiceNow trigger through the gateway
+      ansible.builtin.include_role:
+        name: aap_eda

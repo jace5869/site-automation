@@ -638,6 +638,17 @@ again when you add one): it adds the optional box **Also email the report to** t
 survey and to the workflows that run them. What it does and what people can type:
 [EMAIL_REPORTS.md](EMAIL_REPORTS.md), "Also email the report to".
 
+### AAP - set up Event-Driven Ansible
+
+Optional on AAP 2.7 with EDA installed. Keep the VM pickup schedule and disable
+Concurrent jobs on the pickup. Sync Git and run **AAP - set up job templates**
+to add the pickup survey and this setup job (`playbooks/aap_eda_setup.yml`).
+Attach the Red Hat Ansible Automation Platform credential with Controller read
+and EDA setup access. Set the organization, mirrored DE image and existing EDA
+credential names in `aap/extra_vars/aap_eda_setup.yml`. Check first, then Run.
+Verify the disabled activation and use the printed event stream URL in the
+[ServiceNow webhook setup](VM_DEPLOY_GUIDE.md#12-optional-start-the-pickup-from-a-servicenow-webhook-eda).
+
 ### AAP - set execution environment
 
 One template - `AAP - set execution environment` (`playbooks/aap_ee.yml`), with only the **Red Hat Ansible

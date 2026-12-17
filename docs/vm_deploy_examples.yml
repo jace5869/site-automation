@@ -309,6 +309,10 @@ vm_deploy_poll_enabled:
   level: rarely
   example: false
   when: the pickup's off switch - the schedule runs and picks up nothing
+vm_deploy_poll_ticket:
+  level: rarely
+  example: INC0012345
+  when: supplied by the webhook for one ticket, leave blank on the schedule
 vm_deploy_poll_tables:
   level: often
   example: [change_task]

@@ -995,6 +995,11 @@ templates:
     targets: "AAP via its API (AAP credential, Admin on the report templates and their workflows); the AAP side only, no Limit."
     produces: "Changed surveys in AAP; the job output lists each template and workflow changed or left as it is."
     supports: "Run constraint=Reads only (no hosts); writes AAP surveys (adds; removes with aap_email_question_state: absent); Check = dry run"
+  "AAP - set up Event-Driven Ansible":
+    does: "Connects a ServiceNow event stream to the scheduled VM ticket pickup through Event-Driven Ansible."
+    targets: "AAP gateway (AAP credential with Controller read and EDA setup rights), no Limit."
+    produces: "EDA project, decision environment, stream URL and activation (disabled by default). Lists differences."
+    supports: "Run constraint=Reads only (no hosts); writes EDA objects using existing credentials; Check = dry run"
   "AAP - set execution environment":
     does: "Puts one execution environment on many job templates at once (picked by project, current EE or name), e.g. after a new EE is added."
     targets: "AAP via its API (AAP credential: Admin on the job templates, Use on the EE); the AAP side only, no Limit."

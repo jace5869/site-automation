@@ -23,7 +23,7 @@
           if vm_deploy_poll_tables is string else vm_deploy_poll_tables) | map('trim') | select | map('vm_deploy_table_name') | list }}
     _vp_q: >-
       {{ {'assignment_group': vm_deploy_assignment_group, 'prefix': vm_deploy_poll_prefix, 'query': vm_deploy_poll_query,
-          'states': vm_deploy_poll_states} | vm_deploy_poll_query }}
+          'states': vm_deploy_poll_states, 'number': vm_deploy_poll_ticket} | vm_deploy_poll_query }}
 
 - name: VMware | the off switch (vm_deploy_poll_enabled)
   ansible.builtin.debug:
@@ -33,6 +33,11 @@
 - name: VMware | off - end here
   ansible.builtin.meta: end_play
   when: not vm_deploy_poll_enabled | bool
+
+- name: VMware | refuse a malformed ticket before reading either service
+  ansible.builtin.fail:
+    msg: "{{ _vp_q.problems | first }}"
+  when: not _vp_q.query
 
 - name: VMware | read the AAP connection
   ansible.builtin.include_tasks: deploy_workflow_connection.yml
@@ -105,10 +110,15 @@
   ansible.builtin.set_fact:
     _vp: >-
       {{ (_vp_get.results | map(attribute='json') | map(attribute='result') | flatten(1))
-         | vm_deploy_poll_pick({'assignment_group': vm_deploy_assignment_group, 'prefix': vm_deploy_poll_prefix, 'max': vm_deploy_poll_max | int}) }}
+         | vm_deploy_poll_pick({'assignment_group': vm_deploy_assignment_group, 'prefix': vm_deploy_poll_prefix, 'number': vm_deploy_poll_ticket, 'max': vm_deploy_poll_max | int}) }}
     _vp_full: "{{ _vp_get.results | map(attribute='json') | map(attribute='result') | map('length') | select('ge', vm_deploy_poll_scan | int) | list | length > 0 }}"
     _vp_done: []
     _vp_blind: false
+
+- name: VMware | single ticket has no eligible match
+  ansible.builtin.debug:
+    msg: "SA-EDA-07: {{ vm_deploy_poll_ticket }} is outside the pickup query or already handled. Nothing started."
+  when: vm_deploy_poll_ticket != '' and not _vp.pick
 
 - name: VMware | pick up each ticket - "Picked up" on it, read back, start the workflow, its job on the ticket
   ansible.builtin.include_tasks: deploy_poll_one.yml

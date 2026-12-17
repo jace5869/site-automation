@@ -121,6 +121,7 @@ LAUNCH_DOCS = {
     # 1.132.0: docs/LINUX_SW_INVENTORY.md - nightly with a Limit; one run at a time (two would write the same files and runs)
     "Linux - software inventory": {"ask_limit": True, "ask_job_type": True, "allow_simultaneous": False},
     # 1.142.0: docs/AAP_BACKUP.md - serialized AAP 2.7 containerized backup & air-gap bundle, plus read-only target mount scan
+    "AAP - set up Event-Driven Ansible": {"ask_job_type": True, "allow_simultaneous": False},
     "AAP - backup": {"ask_job_type": True, "ask_variables": True, "allow_simultaneous": False},
     "AAP - list backup targets": {"ask_variables": True},
     "AAP - bundle for air-gap": {"ask_job_type": True, "ask_variables": True, "allow_simultaneous": False},
@@ -229,6 +230,9 @@ SURVEYS = {
     "SolarWinds - unmanage / re-manage hosts": host_action_survey("sw_node", ("unmanage", "remanage"),
                                                                   ("1h", "4h", "8h", "until_remanage")),
     "VMware - host maintenance mode": host_action_survey("vmware_host_maint", ("enter", "exit")),
+    "VM - pick up deploy tickets": [
+        {"question_name": "Ticket number (blank scans all eligible requests)", "variable": "vm_deploy_poll_ticket",
+         "type": "text", "required": False, "min": 0}],
     "VM - deploy from ServiceNow ticket": [
         {"question_name": "Ticket number", "variable": "vm_deploy_ticket", "type": "text", "required": True},
         {"question_name": "Workflow phase (leave empty for a plain run)", "variable": "vm_deploy_phase",

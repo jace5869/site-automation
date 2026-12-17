@@ -1,0 +1,48 @@
+ServiceNow Business Rule sample for one pickup table (start with incident)
+When = async, Advanced = true, Insert and Update checked.
+Place the following in the Condition field. Check changes here, before the async
+worker loses the previous record. Set the integration username to the account
+that writes the pickup and workflow notes. Optionally narrow the filter to the
+pickup group and request marker.
+
+gs.getUserName() != gs.getProperty('site.vm_pickup.user') && (current.operation() == 'insert' || current.assignment_group.changes() || current.state.changes())
+
+Set these system properties with restricted access.
+  site.vm_pickup.user    ServiceNow AAP integration username
+  site.vm_pickup.url     HTTPS event stream URL printed by setup
+  site.vm_pickup.token   password2, the matching event stream bearer token
+Restrict changes to the URL as tightly as the token. Trust the gateway CA.
+Use the instance's password2 decryption API in a global Business Rule.
+Script:
+
+(function executeRule(current, previous) {
+    var user = gs.getProperty('site.vm_pickup.user', '');
+    var url = gs.getProperty('site.vm_pickup.url', '');
+    var encrypted = gs.getProperty('site.vm_pickup.token', '');
+    if (!user || !encrypted || !/^https:\/\//.test(url) ||
+        current.getValue('sys_updated_by') == user)
+        return;
+
+    try {
+        var token = new GlideEncrypter().decrypt(encrypted);
+        if (!token)
+            return;
+        var request = new sn_ws.RESTMessageV2();
+        request.setEndpoint(url);
+        request.setHttpMethod('post');
+        request.setHttpTimeout(10000);
+        request.setLogLevel('basic');
+        request.setRequestHeader('Content-Type', 'application/json');
+        request.setRequestHeader('Authorization', 'Bearer ' + token);
+        request.setRequestBody(JSON.stringify({
+            number: current.getValue('number'),
+            table: current.getTableName(),
+            sys_id: current.getUniqueValue()
+        }));
+        var status = request.execute().getStatusCode();
+        if (status < 200 || status >= 300)
+            gs.warn('VM pickup event delivery failed (HTTP ' + status + '). Check the scheduled pickup.');
+    } catch (ignored) {
+        gs.warn('VM pickup event delivery failed. Check the scheduled pickup.');
+    }
+})(current, previous);

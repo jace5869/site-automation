@@ -1,0 +1,22 @@
+---
+- name: EDA | check or configure the VM pickup
+  site_aap_eda:
+    organization: "{{ aap_eda_organization }}"
+    project: "{{ aap_eda_project }}"
+    de_name: "{{ aap_eda_de_name }}"
+    de_image: "{{ aap_eda_de_image }}"
+    stream: "{{ aap_eda_stream }}"
+    activation: "{{ aap_eda_activation }}"
+    tables: "{{ aap_eda_tables }}"
+    git_credential: "{{ aap_eda_git_credential }}"
+    registry_credential: "{{ aap_eda_registry_credential }}"
+    stream_credential: "{{ aap_eda_stream_credential }}"
+    controller_credential: "{{ aap_eda_controller_credential }}"
+    activation_enabled: "{{ aap_eda_activation_enabled }}"
+    overwrite: "{{ aap_eda_overwrite }}"
+    ca_path: "{{ aap_eda_ca_path }}"
+  register: _eda
+
+- name: EDA | changes and event stream URL
+  ansible.builtin.debug:
+    msg: "{{ _eda.report }}"

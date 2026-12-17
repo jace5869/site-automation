@@ -4,6 +4,7 @@
 
 readiness_required_images:                        # images checked with podman image exists (default: site EE + portal/stack images when set)
   - "{{ portal_image | default('aap.example.mil/site-ee-all:1') }}"
+# For optional EDA, include the exact aap_eda_de_image, e.g. [registry.corp.example.mil/ansible/de-supported:2.7].
 readiness_extra_images: []                        # additional images (e.g. nginx:stable, stig-manager:1.6.17, mysql:8.4)
 readiness_required_collections:                   # collections verified locally on the controller / EE
   - community.general

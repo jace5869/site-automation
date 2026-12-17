@@ -2406,7 +2406,7 @@ PICKED = "[AAP] Picked up"          # the polling job's claim note: a ticket wit
 
 def vm_deploy_poll_query(opts=None):
     """The ServiceNow encoded query for new VM requests -> {'query', 'problems'}. opts:
-    assignment_group (required: without it, anyone's tickets could be picked up), prefix (short
+    number (optional single ticket), assignment_group (required to restrict ownership), prefix (short
     description starts with it), query (an extra encoded query, ANDed in), states (e.g. ["1"]). A VM
     request must be marked - by the prefix or the extra query - so an ordinary ticket of the group
     is never picked up. The extra query comes first, so an ^OR in it stays inside it; ^NQ (a second,
@@ -2433,7 +2433,12 @@ def vm_deploy_poll_query(opts=None):
     if len(groups) > 1 and any("," in g for g in groups):
         problems.append("with several groups in vm_deploy_assignment_group, no name may contain a comma: %r" % groups)
     gq = ("assignment_group.name=" + groups[0]) if len(groups) == 1 else ("assignment_group.nameIN" + ",".join(groups))
+    number = o.get("number", "")
+    if number != "" and (not isinstance(number, str) or not re.fullmatch(r"^[A-Z]{2,8}[0-9]{4,}$", number)):
+        return {"query": "", "problems": ["SA-EDA-06: invalid vm_deploy_poll_ticket - give a number like INC0012345. Nothing read."]}
     parts = ([extra] if extra else []) + ["active=true", gq]
+    if number:
+        parts.append("number=" + number)
     parts += ["short_descriptionSTARTSWITH" + prefix] if prefix else []
     parts += ["stateIN" + ",".join(states)] if states else []
     return {"query": "^".join(parts + ["ORDERBYsys_created_on"]), "problems": problems}
@@ -2479,7 +2484,7 @@ def vm_deploy_poll_pick(records, opts=None):
         num = str(r.get("number") or "").strip().upper()
         why = ""
         own = _own_notes(r)
-        if not num or num in seen:
+        if not num or num in seen or (o.get("number") and num != o["number"]):
             continue
         seen.add(num)
         if str(r.get("active", "true")).lower() not in ("true", "1"):

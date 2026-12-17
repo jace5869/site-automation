@@ -1263,6 +1263,34 @@ class Poll(unittest.TestCase):
         self.assertEqual(q, {"query": "active=true^assignment_group.name=Linux Operations^short_descriptionSTARTSWITHVM request"
                                       "^stateIN1^ORDERBYsys_created_on", "problems": []})
 
+    def test_single_ticket(self):
+        opts = dict(assignment_group="G", prefix="VM request", states=["1"], query="category=vm", number="INC1234")
+        self.assertEqual(d.vm_deploy_poll_query(opts), {"problems": [], "query":
+            "category=vm^active=true^assignment_group.name=G^number=INC1234^short_descriptionSTARTSWITHVM request^stateIN1^ORDERBYsys_created_on"})
+        self.assertFalse(d.vm_deploy_poll_pick([dict(number="INC5678", assignment_group="G", short_description="VM request")], opts)["pick"])
+        for bad in ["INC1^NQactive=true", "INC1234^ORactive=true", "INC1234\n", " ", None, False, 0]:
+            result = d.vm_deploy_poll_query(dict(opts, number=bad))
+            self.assertFalse(result["query"])
+            self.assertIn("SA-EDA-06", result["problems"][0])
+
+    def test_webhook_repeat_and_schedule(self):
+        from servicenow import snmock
+        target = dict(_t("INC1234"), state="1")
+        records = [dict(_t("INC1235"), state="1"), target, dict(_t("INC1236", group="Other"), state="1")]
+
+        def eligible(number):
+            opts = dict(POLL, number=number, states=["1"])
+            query = d.vm_deploy_poll_query(opts)["query"]
+            rows = [snmock.show(r, True, False) for r in records if snmock.matches(r, query)]
+            return [r["number"] for r in d.vm_deploy_poll_pick(rows, opts)["pick"]]
+
+        self.assertEqual(eligible("INC1234"), ["INC1234"])
+        snmock.journal_add(target, {"work_notes": "[AAP] Picked up by AAP job 5"}, "api")
+        self.assertTrue(d.vm_deploy_poll_claimed(snmock.show(target, True, False)))
+        self.assertEqual(eligible("INC1234"), [])
+        self.assertEqual(eligible("INC1236"), [])
+        self.assertEqual(eligible(""), ["INC1235"])
+
     def test_extra_query_first_so_its_or_stays_inside_it(self):
         q = d.vm_deploy_poll_query({"assignment_group": "G", "query": "^category=vm^ORsubcategory=vm", "states": []})["query"]
         self.assertEqual(q, "category=vm^ORsubcategory=vm^active=true^assignment_group.name=G^ORDERBYsys_created_on")

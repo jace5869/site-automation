@@ -22,6 +22,7 @@ to do when something goes wrong - and every setting with its default, an example
 | tell requesters what to write | *What the requester writes* |
 | change where VMs go | *Where the VM goes* |
 | copy a whole configuration | *Ready-made configurations* |
+| start the pickup from a webhook | *Set it up in AAP*, step 12 |
 | fix a message | *When something goes wrong* |
 | look up one setting | the last chapter of the PDF (*Every VM deploy setting*), or [VARIABLES_REFERENCE.md](VARIABLES_REFERENCE.md#vmware_vm) |
 
@@ -602,6 +603,85 @@ The ticket's work notes stay the record (with `vm_deploy_notes_also: [parent, ta
 its task). A request the rules refuse fails its job with the reason in the output (*Not deployed: ...*)
 and on the ticket. A workflow cannot run as Check: for a preview, launch the job template
 `VM - deploy from ServiceNow ticket` with `"job_type": "check"` (Prompt on launch for Job type).
+
+## 12. Optional: start the pickup from a ServiceNow webhook (EDA)
+
+Keep the schedule. A missed event can wait for the next scan. Both paths queue on
+**VM - pick up deploy tickets** with **Concurrent jobs off**. Only this job checks
+for an earlier AAP note, writes the claim and reads it back before starting the
+approval workflow. Never point a webhook at the workflow or the deploy job.
+
+### Set up in AAP 2.7
+
+1. Test the scheduled pickup and its hand-built approval workflow first. Sync the
+   Controller Git project. Run **AAP - set up job templates** for both the pickup
+   and **AAP - set up Event-Driven Ansible**. Confirm the pickup survey is on and
+   has the optional text question `vm_deploy_poll_ticket`. A missing survey is
+   added. A previously disabled survey can stay off. Leave the answer blank on
+   the schedule and keep Variables prompting off.
+2. Mirror a compatible decision environment (DE) with ansible-rulebook and
+   ansible.eda into the enclave. Set `aap_eda_de_image` to its full tagged path
+   and add the same image to `readiness_extra_images`. Check the rootless EDA
+   workers can pull it and trust the registry, Git and gateway certificates.
+   No host port or container restart is needed.
+3. Give `svc_eda_pickup` Execute on the pickup only. In EDA prepare its AAP
+   credential, a token-based event stream credential for the Authorization
+   Bearer header, and any Git and registry credentials. Setup accepts existing
+   names only. It prefers the EDA organization, then a unique visible match.
+   Keep the pickup job's own ServiceNow and workflow credentials on that job.
+4. Attach a separate Red Hat Ansible Automation Platform credential to the setup
+   job with Controller read and EDA management rights. Copy the example from
+   `aap/extra_vars/aap_eda_setup.yml`. Set the organization shared by Controller
+   and EDA, credential names, image and `aap_eda_tables` (same list as
+   `vm_deploy_poll_tables`, initially incident). Use dedicated EDA objects.
+5. Launch **Check** to list missing objects and differing fields, then **Run**.
+   The EDA project follows the pickup project's Git URL and branch. Wait for
+   import and rerun if necessary. Review differences before using
+   `aap_eda_overwrite: true` on the project, DE or stream. Setup never deletes.
+   For an activation with different settings, review it, disable and delete it
+   yourself if replacing it, then rerun. The enable flag applies on creation only.
+6. Verify the disabled activation uses `vm_deploy_servicenow.yml`, the ServiceNow
+   source mapped to the event stream, the DE and the restricted AAP credential.
+   Check its Variables name the pickup, organization and allowed tables.
+   Copy the **event stream URL** from job output into ServiceNow. Use the async
+   sample in `docs/servicenow/vm_deploy_eda_business_rule.txt`. Set the integration
+   username and password2 property there. Test password decryption in the
+   instance's script scope. Keep headers and payloads out of diagnostic logs.
+7. For the first week set `vm_deploy_poll_dry_run: true` on the pickup. This
+   also pauses starts from the schedule. Enable the activation in EDA when
+   ready (or explicitly create enabled with `aap_eda_activation_enabled: true`).
+   Insert a marked test request and change its group or state. Look for one
+   pickup with the correct number and a WOULD START line. Clear dry run only
+   after checking the backlog. Repeat an event after two minutes and verify
+   one claim and one approval. To fall back to the schedule, disable the
+   activation. `vm_deploy_poll_enabled: false` stops both paths.
+
+### What crosses the gateway
+
+Only number, table and sys_id leave ServiceNow. The rulebook checks the table
+and number and throttles by number for two minutes. It passes only the number
+to the pickup. The pickup reads ServiceNow again with the same active, group,
+marker and state filters. A valid number cannot override them. The claim
+guards against repeats after the throttle expires. Dry runs never claim.
+
+### Troubleshooting
+
+| Code | Meaning and next check |
+| --- | --- |
+| SA-EDA-01 | Check configuration, gateway login, CA, EDA API access, object names and image path. |
+| SA-EDA-02 | Missing or ambiguous credential. Check the EDA name, organization and Use rights. |
+| SA-EDA-03 | Check the pickup playbook, survey and Controller Git project. Keep credentials out of Git URLs. |
+| SA-EDA-04 | Check Git import, branch and rulebook path, sync the EDA project and rerun. |
+| SA-EDA-05 | Turn off Concurrent jobs on the pickup before enabling either trigger. |
+| SA-EDA-06 | Invalid number. Send 2–8 uppercase letters followed by at least four digits. Nothing read. |
+| SA-EDA-07 | Green. Check the group, marker, active state and previous AAP notes. Nothing eligible. |
+| SA-EDA-08 | Ignored event. Check JSON keys, allowed tables and ticket format in the rulebook. |
+
+No events received? Check the async condition, outbound HTTP status, token
+and TLS proxy forwarding of the stream path and Authorization header. Events
+received but no job? Check activation logs, DE pull access, source mapping,
+survey and Execute rights. If a token leaks, disable delivery and rotate it
+on both sides. A sender can queue pickups. The workflow approval still applies.
 
 # How a run works
 

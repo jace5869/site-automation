@@ -2807,6 +2807,12 @@ job_templates:
     ee: all
     variables_file: aap/extra_vars/vm_deploy_poll.yml
     area: VMware
+    survey:
+      - question_name: Ticket number (blank scans all eligible requests)
+        variable: vm_deploy_poll_ticket
+        type: text
+        required: false
+        min: 0
     description:
       does: On a schedule, finds new VM request tickets in ServiceNow, notes '[AAP] Picked up' on each, and starts the deploy
         workflow for it.
@@ -4387,6 +4393,24 @@ job_templates:
       produces: Changed surveys in AAP; the job output lists each template and workflow changed or left as it is.
       supports: 'Run constraint=Reads only (no hosts); writes AAP surveys (adds; removes with aap_email_question_state: absent);
         Check = dry run'
+  - name: AAP - set up Event-Driven Ansible
+    playbook: playbooks/aap_eda_setup.yml
+    credentials: [aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/aap_eda_setup.yml
+    area: Admin
+    skip_areas: [Linux, Admin]
+    ask_job_type: true
+    allow_simultaneous: false
+    description:
+      does: Connects a ServiceNow event stream to the scheduled VM ticket pickup through Event-Driven Ansible.
+      targets: AAP gateway (AAP credential with Controller read and EDA setup rights), no Limit.
+      produces: EDA project, decision environment, stream URL and activation (disabled by default). Lists differences.
+      supports: Run constraint=Reads only (no hosts); writes EDA objects using existing credentials; Check = dry run
   - name: AAP - set execution environment
     playbook: playbooks/aap_ee.yml
     credentials: [aap]

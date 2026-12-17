@@ -251,6 +251,22 @@ poll "pickup after a refused start: not picked up again (a person starts it by h
 expect "pickup after refused: skipped" "skipped $p4: AAP has it already ([AAP] Picked up, but the workflow was not started"
 poll "pickup: off (vm_deploy_poll_enabled false)" 0 "$aapp" -e vm_deploy_poll_enabled=false
 expect "pickup off: says so" "Picking up VM request tickets is off"
+# A second eligible incident must wait even if older than the one in the event.
+waiting="$(newinc $snp 'VM request: waiting')"
+target="$(newinc $snp 'VM request: from webhook')"
+other="$(newinc $snp 'VM request: other group' 'Network Operations')"
+before="$(wc -l < "$work/requests-$snp.jsonl")"
+poll "EDA: malformed number" 2 "$aapl" -e 'vm_deploy_poll_ticket=INC1^NQactive=true'
+expect "EDA: refused" "SA-EDA-06"
+[ "$(wc -l < "$work/requests-$snp.jsonl")" = "$before" ] || { echo "FAIL - EDA read"; fails=$((fails + 1)); }
+poll "EDA: one ticket" 0 "$aapl" -e "vm_deploy_poll_ticket=$target"
+expect "EDA: started" "STARTED: $target"
+deny "EDA: other ticket waits" "$waiting"
+for ticket in "$target" "$other"; do
+    poll "EDA: repeat or other group" 0 "$aapl" -e "vm_deploy_poll_ticket=$ticket"
+    expect "EDA: no match" "SA-EDA-07"
+done
+[ "$(launches $aapl)" = 2 ] && echo "ok   - EDA: one additional launch" || { echo "FAIL - EDA launches"; fails=$((fails + 1)); }
 # change tasks: picked up only once their change is approved and in Implement (a query that dot-walks to the change)
 newrec() {   # newrec PORT TABLE JSON-BODY -> the new record's number
     python3 - "$1" "$2" "$3" <<'EOPY'

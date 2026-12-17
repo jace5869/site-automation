@@ -196,6 +196,10 @@ class Api(object):
         except http.client.HTTPException as e:          # IncompleteRead: the answer cut off on its way (a large job's artifacts)
             return -1, {"detail": "the answer was cut off: %s" % (e.__class__.__name__ if isinstance(e, http.client.IncompleteRead) else e)}
 
+    def eda(self, method, path, body=None):
+        """EDA through the platform gateway, leaving the Controller base unchanged."""
+        return self.call(method, path, body, base="api/eda/v1/")
+
     def probe(self):
         """Find the API path (api/controller/v2/ first) and check the login: '' or why not."""
         self.probe_status = None

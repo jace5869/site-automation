@@ -1,0 +1,17 @@
+---
+# EDA and Controller organization. The pickup template selects the Controller Git project.
+aap_eda_organization: ""
+aap_eda_project: "Site automation - EDA"  # EDA project name for the pickup repository
+aap_eda_de_name: "VM pickup"  # Decision environment name in EDA
+aap_eda_de_image: ""  # fully qualified image in the enclave registry
+aap_eda_stream: "ServiceNow VM requests"  # Name of the authenticated ServiceNow event stream
+aap_eda_activation: "VM deploy ticket pickup"  # Rulebook activation name
+aap_eda_tables: [incident]  # match vm_deploy_poll_tables
+# Names of existing EDA credentials. Leave Git or registry empty for anonymous reads.
+aap_eda_git_credential: ""
+aap_eda_registry_credential: ""  # Container registry credential name for the DE pull
+aap_eda_stream_credential: "ServiceNow VM requests"  # Event stream bearer token credential name
+aap_eda_controller_credential: "VM pickup only"  # AAP credential name for the pickup-only user
+aap_eda_activation_enabled: false  # only on creation
+aap_eda_overwrite: false           # update differing fields except on activations
+aap_eda_ca_path: ""  # Gateway CA file in the setup execution environment, blank uses system trust

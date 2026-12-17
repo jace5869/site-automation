@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (EDA)
+
+- Optional ServiceNow events start **VM - pick up deploy tickets** for one number.
+  The schedule, claim check and approval workflow stay in place.
+- **To set up** sync the project, run **AAP - set up job templates**, turn off
+  Concurrent jobs on the pickup and follow the optional webhook section of the
+  [VM deploy guide](docs/VM_DEPLOY_GUIDE.md#12-optional-start-the-pickup-from-a-servicenow-webhook-eda).
+  Mirror the DE and prepare EDA credentials before running **AAP - set up Event-Driven Ansible**.
+  The activation starts disabled by default.
+
 ## 1.181.1 — 2026-12-17
 
 - **Admin > Page access** applies each page's first saved grant immediately. The editor shows which pages follow grants and warns before the first grant takes effect.
