@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.183.0 — unreleased
+## 1.183.0 — 2026-12-17
 
 - **Operations → VI & NetApp** groups What breaks by priority, center and service. Open a service to compare aggregate, volume and datastore usage with the warning and critical limits. **Trace** selects the datastore below.
 - Overview shows each center's capacity and alerts. VMware can group by center. SnapMirror shows both ends of each route and assigns alerts to the destination.
