@@ -394,6 +394,9 @@ class Workflows(Sync):
             last["nodes"] = w["nodes"]                  # every node and link, in the job's output
         if last.get("action") in ("update", "hand-edited", "not ours") and last.get("diff"):
             last["diff_lines"] = diff_lines(last["diff"])     # 1.107.0: field by field, node by node
+        if last.get("action") in ("hand-edited", "not ours") and "(its parts)" in last.get("diff", {}) and any(
+                (n.get("extra_data") or {}).get("workflow_gate_var") == "mail_relay_plan" for n in w["nodes"]):
+            last["why"] += " - needs update: run with aap_templates_overwrite"
         if oid is not None and last.get("action") not in ("skipped", "hand-edited", "not ours"):
             self.label(oid, w["name"], bool(w.get("portal")), w.get("area"))
 

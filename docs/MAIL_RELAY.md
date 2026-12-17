@@ -16,7 +16,7 @@ Both workflows use the same approval steps.
 [Mail relay - whitelist plan]
    |  Run on success
    v
-[Workflow gate - has a plan] -- Run on fail --> [Workflow end - nothing to approve]
+[Workflow gate - has a plan]
    |  Run on success
    v
 [Approval]
@@ -25,9 +25,13 @@ Both workflows use the same approval steps.
 [Mail relay - apply the approved whitelist change]
 ```
 
+On gate failure, **Workflow end - nothing to approve** succeeds only if the plan reported
+`mail_relay_outcome: nothing`. For any other result, open the failed gate job.
+
 1. The **plan** checks the request, reads the list on every relay and emails the result. If changes are needed,
    the "waiting for approval" email shows the exact lines. It changes nothing.
-2. The **gate** checks for `mail_relay_plan`. If every address is already listed for an add or absent for a
+2. The **gate** and **apply** require `mail_relay_outcome: changes` and a `mail_relay_plan` whose job ID
+   matches `mail_relay_plan_job`. If every address is already listed for an add or absent for a
    removal, the plan emails **Nothing to change** and ends green without a plan. The gate shows red, then
    **Workflow end - nothing to approve** ends the workflow green. No approval or apply job runs.
    For a mixed request, only the changes go to approval. The email lists skipped addresses and any covering subnets.
@@ -129,7 +133,7 @@ through any relay in the last six months, and removes them after an approval:
 [Mail relay - unused addresses plan]
    |  Run on success
    v
-[Workflow gate - has a plan] -- Run on fail --> [Workflow end - nothing to approve]
+[Workflow gate - has a plan]
    |  Run on success
    v
 [Approval]
@@ -137,6 +141,9 @@ through any relay in the last six months, and removes them after an approval:
    v
 [Mail relay - apply the approved whitelist change]
 ```
+
+On gate failure, **Workflow end - nothing to approve** succeeds only if the plan reported
+`mail_relay_outcome: nothing`. For any other result, open the failed gate job.
 
 1. **The plan** (`playbooks/mail_relay_unused.yml`, read-only) reads on each relay its list and its **mail logs** -
    `/var/log/maillog` and every rotated copy next to it (`maillog-20260501`, `maillog.1`, gzipped or not), and an
@@ -260,6 +267,10 @@ this: it is inside 198.51.100.0/24`), and which listed addresses sit inside a su
    templates instead (*Mail relay - whitelist plan*, *Mail relay - unused addresses plan* and *Mail relay - apply the
    approved whitelist change*): the job never changes a template's Variables, and a workflow you change is listed as
    changed by hand. Update all three workflows together with the new end template before using the green plans.
+   If the report says **needs update: run with aap_templates_overwrite**, review the differences and rerun
+   setup with `aap_templates_only` limited to the affected workflows and `aap_templates_overwrite: true`.
+   This replaces manual edits. An old workflow can still ask for approval with nothing to change.
+   Apply refuses with **no current plan**.
    For manual setup, give each gate node `workflow_gate_var: mail_relay_plan` and `workflow_gate_no_change: true`.
    Link the gate on failure to *Workflow end - nothing to approve*. Leave plan failure unlinked.
 

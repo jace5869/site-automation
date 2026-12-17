@@ -6,5 +6,7 @@
   become: false
   tasks:
     - name: End without approval
-      ansible.builtin.debug:
-        msg: "Nothing to approve: the check found nothing to change - see step 1."
+      ansible.builtin.assert:
+        that: mail_relay_outcome | default('') == 'nothing'
+        fail_msg: "Cannot end the workflow: the gate failed for another reason - open the gate job."
+        success_msg: "Nothing to approve: the check found nothing to change - see step 1."

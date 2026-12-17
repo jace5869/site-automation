@@ -1,0 +1,10 @@
+---
+# Clear any inherited plan even if input validation or a later read fails.
+- name: Mail relay | no current plan until the checks finish
+  ansible.builtin.set_stats:
+    aggregate: false
+    per_host: false
+    data:
+      mail_relay_plan: {}
+      mail_relay_outcome: problem
+      mail_relay_plan_job: "{{ awx_job_id | default('') | string }}"

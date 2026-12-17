@@ -100,3 +100,10 @@
       ansible.builtin.fail:
         msg: "Nothing goes to the approval: {{ _mr_unused_why }}."
       when: _mr_unused.problems | length > 0 or (not _mr_unused.covered and not mail_relay_unused_accept_short_logs | bool)
+
+    - name: Mail relay | no unused addresses to remove
+      ansible.builtin.set_stats:
+        aggregate: false
+        per_host: false
+        data:
+          mail_relay_outcome: nothing

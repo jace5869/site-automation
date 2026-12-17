@@ -95,12 +95,14 @@
 
 - name: Mail relay | hand the plan to the approval step and the approved job (set_stats)
   ansible.builtin.set_stats:
+    aggregate: false
     data:
+      mail_relay_outcome: "{{ 'changes' if _mr_ready | bool else 'nothing' }}"
       mail_relay_plan: >-
         {{ _mr_req | combine({'relays': _mr_changes, 'planned': now(utc=true).strftime('%Y-%m-%d %H:%M UTC'),
-                              'job': awx_job_id | default('') | string, 'kind': _mr_kind | default('request')}) }}
+                              'job': awx_job_id | default('') | string, 'kind': _mr_kind | default('request')}) if _mr_ready | bool else {} }}
     per_host: false
-  when: _mr_ready | bool
+  when: _mr_problems | length == 0
 
 - name: Mail relay | waiting for approval
   ansible.builtin.debug:

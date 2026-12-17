@@ -12,6 +12,20 @@
   ansible.builtin.set_fact:
     _wg_plan: "{{ lookup('ansible.builtin.vars', workflow_gate_var, default='') }}"
 
+- name: Gate | only the current mail relay plan can go to approval
+  ansible.builtin.assert:
+    that:
+      - mail_relay_outcome | default('') == 'changes'
+      - _wg_plan is mapping
+      - mail_relay_plan_job | default('', true) | string is match('^[1-9][0-9]*$')
+      - _wg_plan.job | default('') | string == mail_relay_plan_job | string
+    fail_msg: >-
+      {{ 'Nothing to approve: the check found nothing to change - see step 1. (no current plan)'
+         if workflow_gate_no_change | bool and mail_relay_outcome | default('') == 'nothing'
+         else 'Nothing to approve: no current plan - open the plan job.' }}
+    quiet: true
+  when: workflow_gate_var == 'mail_relay_plan'
+
 - name: Gate | a plan to approve - {{ workflow_gate_var }}
   ansible.builtin.assert:
     that:
@@ -19,10 +33,8 @@
       - _wg_plan is iterable
       - _wg_plan | length > 0
     fail_msg: >-
-      {{ 'Nothing to approve: the check found nothing to change - see step 1.'
-         if workflow_gate_no_change | default(false) | bool else
-         'The check failed for another reason - open the check job; nothing to approve. ('
-         ~ workflow_gate_var ~ ' was not handed on, or is empty.)' }}
+      The check failed for another reason - open the check job; nothing to approve.
+      ({{ workflow_gate_var }} was not handed on, or is empty.)
     success_msg: >-
       The check handed on a plan: {{ _wg_plan | length }} item(s) in {{ workflow_gate_var }} - on to the approval.
     quiet: false

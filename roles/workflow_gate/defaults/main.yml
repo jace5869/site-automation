@@ -5,3 +5,5 @@
 # The name of the check's artifact (the workflow node's extra data, or the template's Variables), e.g.
 # stigman_update_plan (workflows 37, 40), fapolicyd_workflow_plan (36), cert_install_plan (29). Required.
 workflow_gate_var: ""
+# Show the no-change message when the mail relay plan explicitly found nothing to do.
+workflow_gate_no_change: false

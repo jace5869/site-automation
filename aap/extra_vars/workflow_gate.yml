@@ -17,3 +17,7 @@
 ## The step between a check and its approval (1.67.0): it goes on only when the check handed on a plan. Give each
 ## workflow's gate step its own Variables line (the check's artifact) - docs/WORKFLOWS_AND_SCHEDULES.md, "The gate"
 # workflow_gate_var: stigman_update_plan
+
+# ---- workflow_gate -------------------------------------------------------------------------------
+## Show the no-change message when the mail relay plan explicitly found nothing to do.
+# workflow_gate_no_change: false

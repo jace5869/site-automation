@@ -1,5 +1,8 @@
 ---
 # On localhost, before any relay is read (unused job): which relays, and the settings. Sets _mr_targets and _mr_by.
+- name: Mail relay | start the plan
+  ansible.builtin.import_tasks: plan_start.yml
+
 - name: Mail relay | the relay servers this job reads
   ansible.builtin.set_fact:
     _mr_targets: >-

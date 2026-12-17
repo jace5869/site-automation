@@ -3742,6 +3742,7 @@ File: `roles/workflow_gate/defaults/main.yml`
 | Setting | Default | What it does |
 |---|---|---|
 | `workflow_gate_var` | (empty) | The gate between a check and its approval (1.67.0): the check fails on purpose when something waits for the approval, and hands its plan on (set_stats). A check can also fail on an error - an empty folder, a share refused, a host down - with no plan. The gate goes on to the approval only when the plan is there: a list… (all of it: the role file) |
+| `workflow_gate_no_change` | `false` | Show the no-change message when the mail relay plan explicitly found nothing to do. |
 
 ## Settings of one host
 

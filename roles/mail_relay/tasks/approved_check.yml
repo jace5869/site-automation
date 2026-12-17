@@ -9,11 +9,14 @@
     that:
       - mail_relay_plan is defined
       - mail_relay_plan is mapping
+      - mail_relay_outcome | default('') == 'changes'
+      - mail_relay_plan_job | default('', true) | string is match('^[1-9][0-9]*$')
+      - mail_relay_plan.job | default('') | string == mail_relay_plan_job | string
       - mail_relay_plan.action | default('') in ['add', 'remove']
       - mail_relay_plan.relays | default([]) | length > 0
     fail_msg: >-
-      Nothing to change: no approved plan (mail_relay_plan) reached this job. It runs only in the mail relay
-      workflow, after the plan job and the approval. docs/MAIL_RELAY.md
+      Nothing changed: no current plan. Check the plan job and run the mail relay workflow again.
+      If approval opened with nothing to change, update the workflow with AAP - set up job templates. docs/MAIL_RELAY.md
     quiet: true
 
 - name: Mail relay | the plan is one this repository's plan job makes

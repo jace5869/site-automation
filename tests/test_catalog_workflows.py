@@ -550,6 +550,23 @@ class Builder(unittest.TestCase):
         w.catalog = TPL
         return w, api
 
+    def test_setup_flags_old_mail_relay_links_left_in_place(self):
+        for workflow in (x for x in WFS if x["name"].startswith("Mail relay - ") and x.get("nodes")):
+            for action in ("hand-edited", "not ours"):
+                w, api = self.wf()
+                w.by_name = Mock(return_value=[{"id": 7, "organization": 1}])
+                api.call.return_value = (200, {})
+                w.step_why = Mock(return_value="")
+                if action == "hand-edited":
+                    w.known = {"1/workflow/" + workflow["name"]: "old-fingerprint"}
+                plan = next(n["template"] for n in workflow["nodes"] if n["id"] == "plan")
+                w.all = Mock(return_value=[
+                    {"id": 1, "success_nodes": [2], "summary_fields": {"unified_job_template": {"name": plan}}},
+                    {"id": 2, "summary_fields": {"unified_job_template": {"unified_job_type": "workflow_approval"}}}])
+                w.one(workflow, {}, {"org": 1}, {})
+                self.assertEqual(w.results[-1]["action"], action)
+                self.assertIn("needs update: run with aap_templates_overwrite", w.results[-1]["why"])
+
     def test_setup_adds_the_handoff_question_to_the_existing_survey(self):
         w, api = self.wf(check=False)
         workflow = next(entry for entry in WFS if entry["name"] == "VM - deploy from ServiceNow ticket (workflow)")

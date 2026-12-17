@@ -764,7 +764,7 @@ on its own with the group they use: the report shows where. [NETWORK_PERF.md](NE
 [Mail relay - whitelist plan]
    |  Run on success
    v
-[Workflow gate - has a plan] -- Run on fail --> [Workflow end - nothing to approve]
+[Workflow gate - has a plan]
    |  Run on success
    v
 [Approval]
@@ -772,6 +772,9 @@ on its own with the group they use: the report shows where. [NETWORK_PERF.md](NE
    v
 [Mail relay - apply the approved whitelist change]
 ```
+
+On gate failure, **Workflow end - nothing to approve** succeeds only if the plan reported
+`mail_relay_outcome: nothing`. For any other result, open the failed gate job.
 
 Two workflows with these steps: *Mail relay - add an IP* (Variables `mail_relay_action: add`, a survey with the IP
 addresses - one, a subnet or several separated by commas - and the required comment) and *Mail relay - remove an IP*

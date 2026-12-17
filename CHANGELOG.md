@@ -7,6 +7,9 @@
   when there is nothing to remove. Invalid requests and relay errors still fail.
 - To set up: run **AAP - set up job templates** (`aap_templates_only`: the two mail relay workflows + the new template
   *Workflow end - nothing to approve*). Include *Mail relay - remove unused addresses* in the same run if used.
+  For **needs update: run with aap_templates_overwrite**, review the differences and rerun with
+  `aap_templates_only` limited to those workflows and `aap_templates_overwrite: true`. This replaces manual edits.
+  Until then, an old workflow may still ask for approval. Apply refuses without a current plan.
 
 ## 1.180.0 — 2026-12-17
 

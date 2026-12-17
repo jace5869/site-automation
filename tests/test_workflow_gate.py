@@ -42,23 +42,38 @@ NOT_A_PLAN = "The check failed for another reason - open the check job; nothing 
 class Gate(unittest.TestCase):
     """The gate's playbook: a non-empty list or mapping goes on; nothing, empty or a word ends the workflow."""
 
-    def run_gate(self, extra):
+    def run_gate(self, extra, playbook="playbooks/workflow_gate.yml"):
         ap = os.environ.get("ANSIBLE_PLAYBOOK") or shutil.which("ansible-playbook")
         if not ap:
             self.skipTest("no ansible-playbook")
         env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_STDOUT_CALLBACK="default", ANSIBLE_ROLES_PATH="roles",
                    ANSIBLE_LOCALHOST_WARNING="False")
-        p = subprocess.run([ap, "-i", "localhost,", "playbooks/workflow_gate.yml", "-e", json.dumps(extra)], cwd=REPO, env=env,
+        p = subprocess.run([ap, "-i", "localhost,", playbook, "-e", json.dumps(extra)], cwd=REPO, env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         return p.returncode, p.stdout
 
     def test_mail_relay_no_change(self):
-        extra = {"workflow_gate_var": "mail_relay_plan", "workflow_gate_no_change": True}
+        extra = {"workflow_gate_var": "mail_relay_plan", "workflow_gate_no_change": True, "mail_relay_outcome": "nothing"}
         rc, out = self.run_gate(extra)
         self.assertNotEqual(rc, 0)
         self.assertIn("Nothing to approve: the check found nothing to change - see step 1.", out)
         self.assertNotIn(NOT_A_PLAN, out)
-        rc, out = self.run_gate(dict(extra, mail_relay_plan={"action": "add"}))
+        plan = dict(extra, mail_relay_plan={"action": "add", "job": "42"}, mail_relay_plan_job=42)
+        for stale in (plan, dict(plan, mail_relay_outcome="changes", mail_relay_plan_job=43),
+                      dict(extra, mail_relay_outcome="changes", mail_relay_plan={"action": "add"}),
+                      {"workflow_gate_var": "mail_relay_plan", "mail_relay_plan": plan["mail_relay_plan"]}):
+            rc, out = self.run_gate(stale)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("no current plan", out)
+        rc, out = self.run_gate(dict(plan, mail_relay_outcome="changes"))
+        self.assertEqual(rc, 0, out[-800:])
+
+    def test_end_requires_explicit_nothing(self):
+        for extra in ({}, {"mail_relay_outcome": "changes"}, {"mail_relay_outcome": "problem"}):
+            rc, out = self.run_gate(extra, "playbooks/workflow_end.yml")
+            self.assertNotEqual(rc, 0)
+            self.assertIn("the gate failed for another reason - open the gate job", out)
+        rc, out = self.run_gate({"mail_relay_outcome": "nothing"}, "playbooks/workflow_end.yml")
         self.assertEqual(rc, 0, out[-800:])
 
     def test_a_plan_goes_on(self):

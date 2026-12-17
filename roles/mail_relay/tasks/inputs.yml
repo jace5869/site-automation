@@ -4,6 +4,9 @@
 # several, IP_address - the older playbook's name - works too), _comment, _requested_by. Sets _mr_targets (the
 # relay servers) and _mr_req: {action, ips, comment, by, date}.
 
+- name: Mail relay | start the plan
+  ansible.builtin.import_tasks: plan_start.yml
+
 - name: Mail relay | add or remove
   ansible.builtin.assert:
     that: mail_relay_action in ['add', 'remove']
