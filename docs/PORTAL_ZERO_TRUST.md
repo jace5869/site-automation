@@ -54,7 +54,7 @@ Zero Trust reuses the existing Site portal card-login roles (`X-SSL-Client-Verif
 
 By default, portal viewers can read the tracker. Portal Users (Run) can edit, post notes and import. When both Run lists are empty, viewers can edit. Portal Approvers can validate or revoke independently of Run.
 
-Prepare grants on [Admin > Page access](SITE_PORTAL.md#page-access). To apply the following rules, set `portal_page_access_enforce: true` and run **Site portal - deploy**.
+The following rules apply as soon as you save the first tracker grant on [Admin > Page access](SITE_PORTAL.md#page-access). They also apply whenever `portal_page_access_enforce: true`.
 
 | Capability | Portal role | Settings |
 |---|---|---|

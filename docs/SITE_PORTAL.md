@@ -125,9 +125,12 @@ another organization; templates in more than one organization cannot be exported
 
 ### Page access
 
-By default, `portal_page_access_enforce: false` keeps everyone's existing access. You can prepare grants for the eight Operations pages, [Zero Trust](PORTAL_ZERO_TRUST.md) and [Demands](PORTAL_DEMANDS.md) on **Admin > Page access**. **Who can see what** previews the saved grants. Saving them leaves current permissions unchanged.
+In **Admin > Page access**, add a group or card name to **View** or **Edit**, then save. Edit includes View. The first grant applies immediately to that page, including its navigation link, direct links, API and associated report files. Check **Who can see what** for saved grants. Use **Admin > Access** for portal entry and template permissions.
 
-To apply the grants, set `portal_page_access_enforce: true` and run **Site portal - deploy**. Portal admins then have every page. Other users need View or Edit through a card name, an AD group or the configured Zero Trust or Demands groups. Edit includes View. The portal checks navigation, direct links and API requests. Existing portal entry and job permissions still apply.
+- **Applied** means only portal admins and people with a matching grant can open the page. Existing [Zero Trust](PORTAL_ZERO_TRUST.md) and [Demands](PORTAL_DEMANDS.md) settings groups still count for portal viewers.
+- **Not set - today's access** means the page keeps its previous rules. Operations pages and Zero Trust are readable by portal readers. Demands starts with admins only unless legacy groups are configured. Removing the last grant restores these rules by default.
+
+With `portal_page_access_enforce: true`, every page follows its grants even when empty. Without grants or settings groups, only admins have access. Before upgrading to 1.181.1, review saved grants. Previously staged grants apply after **Site portal - deploy**.
 
 ### Access tab (`/portal/admin?tab=grants`, 1.154.0)
 

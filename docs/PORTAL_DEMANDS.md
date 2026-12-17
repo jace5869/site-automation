@@ -11,13 +11,11 @@ In the Variables of **Site portal - deploy** (or `group_vars/all.yml`):
 ```yaml
 portal_demands: true
 portal_demands_title: "Demands"                      # optional one-line rename (nav tab, page headings, Share to Teams)
-portal_demands_read_groups: ["EA-Demands-Read"]      # [] = portal admins only
-portal_demands_write_groups: ["EA-Demands-Write"]    # [] = portal admins only
 ```
 
 To rename the page later (for example to *Intake* or *Review Queue*), change `portal_demands_title` in one line and redeploy. Card CNs such as `LAST.FIRST.MI.1234567890` display as `First Last` across messages, decisions, activity, EA lead, and uploads while keeping the full CN for identity and permission checks (`@First Last` mentions map back to the full CN).
 
-Portal administrators (`portal_admins` / `portal_admin_groups`) always have access. By default, the read and write groups above grant View and Edit respectively. Prepare additional grants for groups and card names on [Admin > Page access](SITE_PORTAL.md#page-access). To apply them, set `portal_page_access_enforce: true` and run **Site portal - deploy**. The configured groups keep their access for portal viewers. Edit includes View. View allows people to update their own read marker (`POST /api/demands/<number>/read`). All other writes require Edit and are audited in `demand_activity` and the portal log.
+Open [Admin > Page access](SITE_PORTAL.md#page-access), choose **Demands**, add a group or card name under **View** or **Edit**, and save. Access applies immediately. Portal admins always have access. Existing `portal_demands_read_groups` and `portal_demands_write_groups` seed View and Edit for portal viewers. Without grants or seeds, only admins can open Demands. Edit includes View. View allows people to update their own read marker (`POST /api/demands/<number>/read`). All other writes require Edit and are audited in `demand_activity` and the portal log.
 
 ## Search and filters
 

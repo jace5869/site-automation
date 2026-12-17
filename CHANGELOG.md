@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.181.1 — 2026-12-17
+
+- **Admin > Page access** applies each page's first saved grant immediately. The editor shows which pages follow grants and warns before the first grant takes effect.
+- **Ticket insights** breach jobs show the queue count and a short failure message to keep ticket details out of job output.
+- To set up: check Admin > Page access first - every page with a saved grant follows it after Site portal - deploy.
+
 ## 1.181.0 — 2026-12-17
 
 - **Operations → Ticket insights** adds a read-only Overview and Action queue with scoped filters,

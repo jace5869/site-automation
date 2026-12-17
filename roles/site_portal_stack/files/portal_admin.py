@@ -1565,10 +1565,15 @@ def button(fields, op, title):
 
 
 def page_access_tab(cfg, cn, nav, doc, fields, groups):
-    notice = "" if cfg.page_access_enforce else (
-        "Not enforced yet - everyone keeps today's access. Set portal_page_access_enforce: true to apply these grants.")
+    notice = ("Every page follows its grants. Portal admins always have access." if cfg.page_access_enforce else
+              "A page follows its grants as soon as it has one. Pages with none keep today's access.")
+    legacy = {"demands": "Portal admins and configured groups" if any(cfg.page_seeds.get("demands", {}).values())
+              else "Portal admins only",
+              "zta": "Portal readers can view. " + ("Runners can edit." if cfg.requesters or cfg.requester_groups
+                                                   else "Readers can edit.")}
     audit = doc.get("page_audit", {})
-    data = {"pages": [{"id": key, "label": page["label"], "levels": page["levels"], "category": page["category"]}
+    data = {"pages": [{"id": key, "label": page["label"], "levels": page["levels"], "category": page["category"],
+                       "applied": cfg.page_enforced(key), "legacy": legacy.get(key, "Portal readers")}
                       for key, page in access.PAGES.items()],
             "saved": doc.get("portal_page_access", {}), "seeds": cfg.page_seeds, "groups": groups,
             "people": sorted({n for n in [cn, *cfg.admins, *cfg.approvers, *cfg.requesters, *cfg.readers] if access.label(n)}),
@@ -1583,8 +1588,7 @@ def page_access_tab(cfg, cn, nav, doc, fields, groups):
 <dialog id="pa-confirm" aria-labelledby="pa-confirm-title"><p class="eyebrow">Admin · Page access</p><h2 id="pa-confirm-title">Save page access?</h2><p id="pa-changes"></p><div class="actions"><button class="dismiss">Cancel</button><button class="pri" id="pa-commit">Confirm save</button></div></dialog>
 <form method="post" id="pa-submit">%s<input type="hidden" name="op" value="page-access"><input type="hidden" name="pages"></form>
 </div>''' % (e(json.dumps(data)), nav,
-              notice or "Portal admins always have every page. For everyone else, access starts off. Edit includes View.",
-              "<small>%s</small>" % notice if notice else "", e(cn), e(cfg.path), e(access.denied_message(cfg, "demands")), fields))
+              notice, "<small>Portal admins always have access. Edit includes View.</small>", e(cn), e(cfg.path), e(access.denied_message(cfg, "demands")), fields))
 
 
 def render(portal, cn, query, metadata):

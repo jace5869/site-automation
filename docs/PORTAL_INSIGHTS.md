@@ -8,7 +8,7 @@ Open **Operations → Ticket insights** at `/portal/insights`. The page reads th
 2. Run the job once in full mode. Schedule full runs daily. A backfill supplies monthly history only.
 3. Schedule the same job hourly with `servicenow_insights_mode: breach` and the same groups and database settings. Use `report_time_zone: Europe/Berlin` for both schedules.
 4. Run **Site portal - deploy** with the **Report database** reader credential. The default `portal_insights: true` enables the page when the reader can see the insights tables. Set it to false to disable the page and API.
-5. In **Admin → Page access**, grant **Ticket insights → View** to the intended groups. With `portal_page_access_enforce: true` this grant covers both the page and its JSON. With enforcement off, regular portal readers have access. Scope is a filter, not an access boundary.
+5. In **Admin → Page access**, grant **Ticket insights → View** to the intended groups. The first saved grant restricts both the page and its JSON immediately. Without grants, portal readers retain access unless all pages are enforced. Scope is a filter, not an access boundary.
 
 **Refresh now** appears for people who can run the labelled **ServiceNow - ticket insights** template. It opens the usual confirmation form. The page checks again each minute while visible and idle. Reload after the job finishes to check immediately.
 

@@ -1011,13 +1011,34 @@ class Config(object):
             return True
         return self.grant_has("admin", cn)
 
+    def _page_policy(self):
+        # Keep restrictions from the last good file during a restore, without granting stale access.
+        pinned = getattr(_ACCESS_PIN, "cfg", None) is self
+        if pinned and _ACCESS_PIN.pages is not None:
+            return _ACCESS_PIN.pages
+        store = getattr(self, "access", None)
+        if store and hasattr(store, "snapshot"):
+            doc, error, missing, good = store.snapshot()
+            rows = doc.get("portal_page_access", {})
+            policy = ((good or {}).get("portal_page_access", {}), {}) if error or missing else (rows, rows)
+        else:
+            rows = portal_access.page_grants(self)
+            policy = (rows, rows)
+        if pinned:
+            _ACCESS_PIN.pages = policy
+        return policy
+
+    def page_enforced(self, key):
+        return self.page_access_enforce or any(row["group"] or row["person"]
+                                               for row in self._page_policy()[0].get(key, {}).values())
+
     def page_allowed(self, cn, key, level="View"):
-        # The additional page gate is independent of portal entry and template checks.
-        # Admin previews always use page_reason directly, even while staging grants.
-        if self.page_access_enforce:
-            return bool(portal_access.page_reason(self, cn, key, level))
+        # Portal entry and template permissions are separate checks.
+        with access_pinned(self):
+            if self.page_enforced(key):
+                return bool(portal_access.page_reason(self, cn, key, level, self._page_policy()[1]))
         if key == "demands":
-            # The AD cache also contains staged groups. Only match the configured lists.
+            # Only match the configured lists in legacy mode.
             if not cn:
                 return False
             if self.admin_allowed(cn):
@@ -3415,11 +3436,11 @@ def access_pinned(cfg):
     groups = getattr(cfg, "ad_groups", None)
     ad = groups.pinned() if groups is not None and hasattr(groups, "pinned") else contextlib.nullcontext()
     with ad:
-        _ACCESS_PIN.depth, _ACCESS_PIN.cfg, _ACCESS_PIN.value = 1, cfg, None
+        _ACCESS_PIN.depth, _ACCESS_PIN.cfg, _ACCESS_PIN.value, _ACCESS_PIN.pages = 1, cfg, None, None
         try:
             yield
         finally:
-            _ACCESS_PIN.depth, _ACCESS_PIN.cfg, _ACCESS_PIN.value = 0, None, None
+            _ACCESS_PIN.depth, _ACCESS_PIN.cfg, _ACCESS_PIN.value, _ACCESS_PIN.pages = 0, None, None, None
 
 
 def access_rows(cfg):
@@ -5530,7 +5551,7 @@ class Portal(object):
         if not cn:
             return False
         with access_pinned(self.cfg):
-            if not self.cfg.page_access_enforce:
+            if not self.cfg.page_enforced("zta"):
                 return bool(self.cfg.has_approver(cn))
             return self.can_edit_zta(cn) and (self.cfg.admin_allowed(cn) or self.cfg.has_approver(cn))
 
@@ -5913,13 +5934,14 @@ def visible_operations(cfg, user, page=""):
     allowed = getattr(cfg, "page_allowed", lambda *_: False)
     enabled = {"ops": True, "snapmirror": snapmirror_page is not None, "snapshots": True, "containers": True,
                "insights": getattr(cfg, "insights", False), "ad": cfg.ad, "sitemap": cfg.site_map, "wall": cfg.wall}
-    if not getattr(cfg, "page_access_enforce", False):
-        vi = cfg.wall or cfg.netapp or page == "ops"
-        enabled.update(ops=vi, snapmirror=vi and snapmirror_page is not None, snapshots=vi, wall=False)
-        return [(key, entry) for key, entry in portal_access.PAGES.items() if enabled.get(key)]
-    if not user:
-        return []
-    return [(key, entry) for key, entry in portal_access.PAGES.items() if enabled.get(key) and allowed(user, key)]
+    vi = cfg.wall or cfg.netapp or page == "ops"
+    legacy = dict(enabled, ops=vi, snapmirror=vi and snapmirror_page is not None, snapshots=vi, wall=False)
+    enforced = getattr(cfg, "page_enforced", lambda _: False)
+    with access_pinned(cfg):
+        if user and getattr(cfg, "readers_restricted", False) and not cfg.viewer_133(user):
+            legacy = {"containers": cfg.admin_allowed(user)}
+        return [(key, entry) for key, entry in portal_access.PAGES.items() if key in enabled
+                and (enabled[key] and user and allowed(user, key) if enforced(key) else legacy.get(key))]
 
 
 def _ops_nav(cfg, page, user=""):
@@ -5929,11 +5951,11 @@ def _ops_nav(cfg, page, user=""):
     items = []
     for key, entry in entries:
         href = entry["routes"][0][1:]
-        remember = key != "containers" or getattr(cfg, "page_access_enforce", False)
+        remember = key != "containers" or getattr(cfg, "page_enforced", lambda _: False)(key)
         items.append('<a href="%s%s" role="menuitem"%s%s>%s</a>'
                      % (cfg.path, href, ' data-ops-view="%s"' % key if remember else "", ' aria-current="page"' if key == page else "", esc(entry["nav_label"])))
     default_href = entries[0][1]["routes"][0][1:]
-    if not getattr(cfg, "page_access_enforce", False):
+    if not getattr(cfg, "page_enforced", lambda _: False)("containers"):
         default_href = next((key for key, _ in entries if key != "containers"), "containers")
     cur_any = any(key == page for key, _ in entries)
     trig = '<a href="%s%s"%s>Operations</a>' % (cfg.path, default_href, ' data-parent-cur="1"' if cur_any else "")
@@ -5960,7 +5982,7 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
     if not getattr(cfg, "operations", True) and getattr(cfg, "netapp", False) and getattr(cfg, "netapp_tab", False) and page_allowed(nav_user, "ops"):
         nav_parts.append('<a href="%snetapp"%s>NetApp</a>' % (cfg.path, ' aria-current="page"' if page == "netapp" else ""))
     for key, enabled in (("zta", getattr(cfg, "zero_trust", False)), ("demands", getattr(cfg, "demands", False))):
-        if enabled and (page_allowed(nav_user, key) or (not user and not getattr(cfg, "page_access_enforce", False))):
+        if enabled and (page_allowed(nav_user, key) or (not user and not getattr(cfg, "page_enforced", lambda _: False)(key))):
             entry = portal_access.PAGES[key]
             label = getattr(cfg, "demands_title", entry["nav_label"]) if key == "demands" else entry["nav_label"]
             nav_parts.append('<a href="%s%s"%s>%s</a>' % (cfg.path, entry["routes"][0][1:],
@@ -8717,7 +8739,7 @@ def zta_page(cfg, cn, statics, token):
             '<p class="note" id="zta-wait">Loading Zero Trust tracker\u2026</p></div>'
             '<noscript><p class="note warn">Zero Trust tracker requires JavaScript enabled for this site.</p></noscript>'
             '<script src="%sstatic/zta.js?v=%s" defer></script>'
-            % (cfg.path, esc(cn), cfg.page_access_enforce, cfg.path, v("zta.js")))
+            % (cfg.path, esc(cn), cfg.page_enforced("zta"), cfg.path, v("zta.js")))
     return shell(cfg, "Zero Trust", body, cn, token=token, page="zta",
                  head='<link rel="stylesheet" href="%sstatic/zta.css?v=%s">' % (cfg.path, v("zta.css")))
 
@@ -9024,7 +9046,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
 
     def report_access(cn, root, rel):
         with access_pinned(cfg):
-            owners = portal_access.report_pages(root, rel) if cfg.page_access_enforce else ()
+            restricted = {key for key in portal_access.PAGES if cfg.page_enforced(key)}
+            owners = restricted.intersection(portal_access.report_pages(root, rel)) if restricted else ()
             for owner in owners:
                 if not cfg.page_allowed(cn, owner):
                     return owner, False
@@ -9085,10 +9108,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 path = urllib.parse.urlsplit(self.path).path
                 matches = portal_access.page_routes(path, getattr(self, "command", "GET"))
                 may = portal.may_use(user)
-                if cfg.page_access_enforce and may and matches:
-                    if any(cfg.page_allowed(user, key, level) for key, level in matches):
+                # Shared assets and /operations accept any owner. A legacy owner
+                # must not extend full reader access to template-only users.
+                applied = [(key, level) for key, level in matches if cfg.page_enforced(key)]
+                self.applied_pages = {key for key, _ in applied}
+                if may and applied:
+                    if len(applied) < len(matches) and cfg.viewer_133(user):
                         return user
-                    key = matches[0][0]
+                    if any(cfg.page_allowed(user, key, level) for key, level in applied):
+                        return user
+                    key = applied[0][0]
                     msg = portal_access.denied_message(cfg, key)
                     portal.log.add({"event": "refused", "user": user, "ip": self._ip(), "path": path[:200], "why": msg})
                     if api or path.startswith("/static/"):
@@ -9136,16 +9165,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return True                              # 1.138.0: any authenticated user may inspect their own access (read-only)
             if path == "/api/ask-act" or path.startswith("/api/ask-act/"):
                 return (cfg.demands and cfg.demands_read_allowed(cn)) or self._can_ask_containers(cn)
-            if not cfg.page_access_enforce:
-                if path in ("/containers", "/api/containers", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"):
-                    return cfg.admin_allowed(cn)
-                if (path in ("/demands", "/api/demands") or path.startswith("/api/demands/")) and cfg.demands:
-                    return cfg.demands_read_allowed(cn)
+            # Applied routes have already returned from _who.
+            if path in ("/containers", "/api/containers", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"):
+                return cfg.admin_allowed(cn)
+            if (path in ("/demands", "/api/demands") or path.startswith("/api/demands/")) and cfg.demands:
+                return cfg.demands_read_allowed(cn)
             if path == "/admin" or path.startswith("/api/admin/"):
                 return cfg.admin_allowed(cn)
             if not cfg.template_member(cn):
                 return False
-            if not cfg.page_access_enforce and path in ("/ops/snapshots", "/api/ops/snapshots"):
+            if path in ("/ops/snapshots", "/api/ops/snapshots"):
                 return any(k in portal.actions and template_allowed(cfg, cn, portal.actions[k])
                            for k in snapshot_inventory.ACTIONS)
             m = re.match(r"^/(?:api/)?actions/([A-Za-z0-9_]{1,64})(?:/details)?$", path)
@@ -9222,7 +9251,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             # nginx sets X-Forwarded-Proto. Only the in-container probe sees the AD cache.
             local_probe = (path == "/healthz" and self.client_address[0] == "127.0.0.1"
                            and "X-Forwarded-Proto" not in self.headers and VERIFY_HEADER not in self.headers)
-            if cfg.readers_restricted or (cfg.page_access_enforce and portal_access.page_routes(path, getattr(self, "command", "GET"))):
+            if cfg.readers_restricted or any(cfg.page_enforced(key) for key, _ in
+                                             portal_access.page_routes(path, getattr(self, "command", "GET"))):
                 refusal_asset = path == "/static/portal.css" or (cfg.banner["on"] and path == "/static/banner.css")
                 if not refusal_asset and not local_probe:
                     cn = self._who(api)
@@ -9346,7 +9376,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     article, headings = library.read(slug)
                 except OSError:
                     return self._send(503, "Document unavailable. Run Site portal - deploy.", "text/plain")
-                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.181.0")
+                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.181.1")
                 return self._send(200, shell(cfg, entry["title"], body, cn, token=portal.token(cn), page="docs",
                                              head=docs_view.page_head(cfg.path)), "text/html; charset=utf-8")
             if path == "/admin":
@@ -9449,10 +9479,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 frag = ("#" + tab) if tab else ""
                 return self._send(302, b"", "text/plain", [("Location", cfg.path + "ops" + qs_out + frag)])
 
-            if path == "/wall" and not cfg.page_access_enforce:
+            if path == "/wall" and not cfg.page_enforced("wall") and not cfg.page_enforced("ops"):
                 return _ops_redirect("")
             if path == "/wall":
-                if getattr(cfg, "operations", True) and cfg.page_allowed(cn, "ops"):   # gate: /ops is 404 when Operations is off
+                if getattr(cfg, "operations", True) and (cfg.page_allowed(cn, "ops") if cfg.page_enforced("ops")
+                                                         else cfg.viewer_133(cn)):
                     return _ops_redirect("")
                 if not wall:
                     return self._send(404, message_page(cfg, "Ops wall", "The wall is off here.", cn), "text/html; charset=utf-8")
@@ -9598,7 +9629,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     msg = "Demands tracker is off here (portal_demands: false)."
                     return self._send(404, {"error": msg}) if path.startswith("/api/") else self._send(
                         404, message_page(cfg, "Demands off", msg, cn), "text/html; charset=utf-8")
-                if not cfg.page_access_enforce and not portal.can_read_demands(cn):
+                if "demands" not in self.applied_pages and not portal.can_read_demands(cn):
                     msg = "Demands access requires portal_demands_read_groups, portal_demands_write_groups, or portal admin access."
                     return self._send(403, {"error": msg}) if path.startswith("/api/") else self._send(
                         403, message_page(cfg, "Demands access denied", msg, cn), "text/html; charset=utf-8")
@@ -9718,7 +9749,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path == "/operations":
                 if not getattr(cfg, "operations", True):
                     return self._send(404, message_page(cfg, "Operations off", "The Operations tab is off here (portal_operations: false).", cn), "text/html; charset=utf-8")
-                if not cfg.page_access_enforce:
+                if not self.applied_pages:
                     dst = "ops" if (wall or nal) else "ad" if adl else "sitemap" if cfg.site_map else "ops"
                 else:
                     entries = visible_operations(cfg, cn)
@@ -10037,7 +10068,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                               "application/json" if api else "text/html; charset=utf-8")
 
         def _can_ask_containers(self, cn):
-            return cfg.operations and (cfg.page_allowed(cn, "containers") if cfg.page_access_enforce else
+            return cfg.operations and (cfg.page_allowed(cn, "containers") if cfg.page_enforced("containers") else
                                        (not cfg.readers_restricted or cfg.viewer_133(cn) or cfg.admin_allowed(cn)))
 
         def _ask_page(self, cn, body, action):
@@ -10419,7 +10450,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 self.command = "POST"
             path = urllib.parse.urlsplit(self.path).path
             actions_off = path == "/api/ops/action" and not cfg.ops_actions
-            if actions_off and not cfg.page_access_enforce:
+            if actions_off and not cfg.page_enforced("ops"):
                 return self._send(404, {"error": "Actions off (portal_ops_actions)"})
             cn = self._who(api=path.lower().startswith("/api/"))
             if not cn:
@@ -10506,7 +10537,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         portal.log.add({"event": "zta_validation_revoked", "user": cn, "item_id": iid})
                     return self._send(code, out)
                 # Edit, Note, and Import all require Portal User (Run) role
-                if not cfg.page_access_enforce and not portal.can_edit_zta(cn):
+                if "zta" not in self.applied_pages and not portal.can_edit_zta(cn):
                     portal.log.add({"event": "zta_refused", "user": cn, "ip": self._ip(), "path": path, "why": "not portal user"})
                     return self._send(403, {"error": "Editing Zero Trust outcomes requires the Portal User role (portal_runners, portal_run_groups)."})
                 if m_zta_item:
@@ -10548,11 +10579,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 # One intentional read-group exception: a reader may update only their OWN read marker
                 # (demand_user_reads for their authenticated CN); every other POST route requires demands_write.
                 if m_dm_sub and m_dm_sub.group(2).lower() == "read":
-                    if not cfg.page_access_enforce and not portal.can_read_demands(cn):
+                    if "demands" not in self.applied_pages and not portal.can_read_demands(cn):
                         return self._send(403, {"error": "Demands read access denied."})
                     code, out = demands.mark_read(m_dm_sub.group(1), cn, up_to_message_id=body.get("up_to_message_id"))
                     return self._send(code, out)
-                if not cfg.page_access_enforce and not portal.can_write_demands(cn):
+                if "demands" not in self.applied_pages and not portal.can_write_demands(cn):
                     portal.log.add({"event": "demands_refused", "user": cn, "ip": self._ip(), "path": path, "why": "not demands writer"})
                     return self._send(403, {"error": "Editing demands requires portal_demands_write_groups or portal admin access."})
                 if m_dm_root:

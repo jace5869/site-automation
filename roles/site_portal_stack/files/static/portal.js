@@ -2783,7 +2783,7 @@ function pageAccessEditor() {
     const count = counts(page, level);
     block.dataset.level = level;
     state.append(el("span", "badgelevel", level), el("span", count ? "stateword on" : "stateword",
-      count ? "On for " + count : "Off - only portal admins"));
+      count ? "On for " + count : "No grants"));
     line.append(state, controls);
     block.append(line, tokens);
     for (const kind of kinds) {
@@ -2822,13 +2822,14 @@ function pageAccessEditor() {
         if (!response.ok) throw new Error();
         const grants = await response.json();
         if (sequence !== request) return;
-        field("checking").textContent = "Current saved access";
+        field("checking").textContent = "Saved grants";
         for (const page of config.pages) {
           const result = el("div", "result");
           result.append(el("strong", "", page.label));
+          if (!page.applied) result.append(el("small", "", page.legacy));
           for (const level of page.levels) {
             const reason = grants[page.id][level], verdict = el("div", "verdict");
-            verdict.append(el("b", reason ? "yes" : "", level + (reason ? " · Yes" : " · No")),
+            verdict.append(el("b", reason ? "yes" : "", level + (reason ? " · Yes" : page.applied ? " · No" : " · Default")),
               el("span", "", reason || "not granted"));
             result.append(verdict);
           }
@@ -2858,20 +2859,24 @@ function pageAccessEditor() {
       }
       const article = el("article", "page");
       article.dataset.pageId = page.id;
-      article.append(el("h3", "", page.label));
+      const heading = el("h3", "", page.label + " ");
+      heading.append(el("span", page.applied ? "chip s-plan" : "chip n",
+        page.applied ? "Applied" : "Not set - today's access"));
+      article.append(heading);
+      if (!page.applied) article.append(el("small", "", page.legacy));
       for (const level of page.levels) {
         article.append(levelRow(page, level));
         for (const name of [...rows[page.id][level].group, ...seeds(page, level)]) groups.add(name);
         for (const name of rows[page.id][level].person) people.add(name);
       }
       list.append(article);
-      if (counts(page, "View")) on++;
+      if (page.applied) on++;
     }
     for (const [id, values] of [["groups", groups], ["people", people]]) {
       field(id).replaceChildren(...Array.from(values).sort().map(value => new Option(value, value)));
     }
     const dirty = changed().length > 0;
-    field("counts").textContent = on + " on · " + (config.pages.length - on) + " off";
+    field("counts").textContent = on + " applied · " + (config.pages.length - on) + " not set";
     field("save").disabled = !dirty;
     field("cancel").hidden = !dirty;
     field("status").textContent = dirty ? "Unsaved changes" : config.audit ? "Saved" : "Using defaults";
@@ -2945,6 +2950,10 @@ function pageAccessEditor() {
   field("cancel").onclick = () => { rows = structuredClone(saved); render(); };
   field("save").onclick = () => {
     field("changes").textContent = "Apply the access changes for " + changed().map(page => page.label).join(", ") + "?";
+    const first = changed().filter(page => !page.applied && page.levels.some(level =>
+      kinds.some(kind => rows[page.id][level][kind].length)));
+    if (first.length) field("changes").textContent += " " + first.map(page => page.label).join(", ") +
+      " — Applies now: only these people and portal admins.";
     field("confirm").showModal();
   };
   field("commit").onclick = () => {

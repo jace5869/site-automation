@@ -19,6 +19,8 @@ try {
   report.width = window.innerWidth;
   report.theme = document.documentElement.dataset.theme;
   report.rows = document.querySelectorAll('#pa-rows article').length;
+  report.chips = find('[data-page-id="zta"] .chip').textContent === "Not set - today's access" &&
+    find('[data-page-id="ops"] .chip').textContent === "Applied";
   report.seed = find('#pa-rows').innerText.includes('Reviewers · from settings');
   const personFromRows = () => find('[data-page-id="zta"] [data-level="Edit"] [data-kind=person]');
   personFromRows().click();
@@ -38,7 +40,8 @@ try {
   find('#pa-add').click();
   report.inherited = find('[data-page-id="zta"]').innerText.includes('Includes grants from Edit');
   find('#pa-save').click();
-  report.confirm = find('#pa-confirm').open;
+  report.confirm = find('#pa-confirm').open &&
+    find('#pa-changes').textContent.includes('Applies now: only these people and portal admins');
   find('#pa-submit').addEventListener('submit', event => {
     event.preventDefault();
     report.form = Object.fromEntries(new FormData(event.target));
@@ -65,6 +68,8 @@ class PageAccessBrowser(unittest.TestCase):
         harness = support.PageAccess()
         harness.setUp()
         self.addCleanup(harness.doCleanups)
+        harness.cfg.page_access_enforce = False
+        harness.save_pages({"ops": {"View": {"person": [support.PERSON], "group": []}}})
         harness.cfg.page_seeds = {"demands": {"View": ["Reviewers"]}}
         status, page, _ = harness.http("/admin?tab=page-access")
         self.assertEqual(status, 200)
@@ -95,7 +100,7 @@ class PageAccessBrowser(unittest.TestCase):
                     result = json.loads(html.unescape(match[1]))
                     self.assertNotIn("error", result)
                     self.assertEqual((result["width"], result["theme"], result["rows"]), (width, theme, 10))  # Network map retired in 1.174.0; Ticket insights added in 1.181.0
-                    for key in ("seed", "dialog", "search", "picked", "inherited", "confirm", "checked"):
+                    for key in ("chips", "seed", "dialog", "search", "picked", "inherited", "confirm", "checked"):
                         self.assertTrue(result[key], key)
                     self.assertEqual(result["overflow"], [])
         code, _, _ = harness.http("/admin", form=result["form"], csrf=False)

@@ -833,7 +833,7 @@ portal_public_url: https://stigman.example.mil/portal/
 ## report DB write grants on zta_* tables; true | false)
 # portal_zero_trust: false
 
-## Apply Admin > Page access grants. Leave false to keep existing portal permissions.
+## Admin > Page access applies on first grant. True also restricts pages with no grants.
 # portal_page_access_enforce: false
 
 ## 1.169.0: AD groups with read access to the Zero Trust tracker
@@ -850,11 +850,10 @@ portal_public_url: https://stigman.example.mil/portal/
 ## rename)
 # portal_demands_title: "Demands"
 
-## 1.167.0: AD groups allowed to view /portal/demands ([] = portal admins only)
+## View seed only: Admin > Page access is the place to manage Demands access.
 # portal_demands_read_groups: []
 
-## 1.167.0: AD groups allowed to edit demands, upload TAPs, post messages and record decisions ([] =
-## portal admins only)
+## Edit seed only: Admin > Page access is the place to manage Demands access.
 # portal_demands_write_groups: []
 
 ## 1.167.0: optional fallback ServiceNow base URL for Open in ServiceNow links before the first sync

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise page permissions through the portal's actual GET, POST and Admin handlers."""
+import html
 import io
 import json
 from pathlib import Path
@@ -86,7 +87,7 @@ class PageAccess(unittest.TestCase):
                 cfg = sp.Config({"PORTAL_SETTINGS": str(settings), "PORTAL_DATA": str(self.root)})
                 self.assertIs(cfg.page_access_enforce, expected)
 
-    def test_staged_access_preserves_reader_writer_and_outsider_routes(self):
+    def test_empty_grants_preserve_reader_writer_and_outsider_routes(self):
         from test_portal_readers import OUTSIDER
         cfg = self.cfg
         cfg.page_access_enforce = False
@@ -95,11 +96,12 @@ class PageAccess(unittest.TestCase):
         cfg.requesters.append("writer")
         cfg.demands_read_groups = ["Readers"]
         cfg.demands_write_groups = ["Writers"]
-        staged = {key: {"Edit": {"person": ["reader", "viewer", OUTSIDER], "group": []}} for key in ("zta", "demands")}
-        self.assertEqual(self.save_pages(staged)[0], 303)
-        notice = "Not enforced yet - everyone keeps today's access. Set portal_page_access_enforce: true to apply these grants."
-        self.assertEqual(self.http("/admin?tab=page-access")[1].count(notice), 2)
-        self.assertEqual(json.loads(self.http("/api/admin/page-access?q=reader")[1])["zta"]["Edit"], "card name")
+        empty = {key: {"Edit": {"person": [], "group": []}} for key in ("zta", "demands")}
+        self.assertEqual(self.save_pages(empty)[0], 303)
+        notice = "A page follows its grants as soon as it has one. Pages with none keep today's access."
+        self.assertEqual(self.http("/admin?tab=page-access")[1].count(notice), 1)
+        self.assertFalse(cfg.page_enforced("zta"))
+        self.assertFalse(cfg.page_enforced("demands"))
         self.zta.update_item.return_value = self.zta.validate_item.return_value = (200, {})
         self.demands.move_stage.return_value = self.demands.mark_read.return_value = (200, {})
         dm = "/api/demands/DMNDN0000001"
@@ -135,7 +137,43 @@ class PageAccess(unittest.TestCase):
             self.assertTrue(self.portal.can_edit_zta("reader"))
             self.assertFalse(self.portal.can_edit_zta(OUTSIDER))
 
-    def test_staged_groups_do_not_extend_configured_permissions(self):
+    def test_first_grant_applies_only_to_its_page(self):
+        cfg = self.cfg
+        cfg.page_access_enforce = False
+        self.assertIn("portal_demands_read_groups", self.http("/demands", PERSON)[1])
+        self.assertIn('href="/portal/insights"', self.http("/ad", PERSON)[1])
+        pages = {key: {"Edit" if key in ("demands", "zta") else "View":
+                       {"person": [PERSON], "group": [fixture.GROUP] if key == "demands" else []}}
+                 for key in ("demands", "zta", "insights", "ops")}
+        self.assertEqual(self.save_pages(pages)[0], 303)
+        cfg.ad_groups.refresh()
+        self.assertEqual(json.loads(self.http("/api/admin/page-access?q=" + PERSON)[1])["zta"]["Edit"], "card name")
+        self.demands.move_stage.return_value = self.zta.update_item.return_value = (200, {})
+        for cn in (ADMIN, PERSON, fixture.RUN):
+            self.assertEqual(self.http("/api/demands/DMNDN0000001/stage", cn, body={})[0], 200)
+        for key in pages:
+            api = next(r for r in access.PAGES[key]["routes"] if r.startswith("/api/")).replace("/*", "/view")
+            for cn in (ADMIN, PERSON, fixture.APPROVE):
+                with self.subTest(key=key, cn=cn):
+                    allowed = cn != fixture.APPROVE
+                    self.assertEqual(self.http("/ad", cn)[0], 200)
+                    self.assertEqual('href="/portal/%s"' % key in self.http("/ad", cn)[1], allowed)
+                    for path in ("/" + key, api):
+                        code, body, _ = self.http(path, cn)
+                        self.assertEqual(code, 200 if allowed else 403)
+                        if not allowed:
+                            self.assertIn(access.denied_message(cfg, key), html.unescape(body))
+        self.assertEqual(json.loads(self.http("/api/demands", fixture.APPROVE)[1])["error"],
+                         "You do not have access to Demands. Ask %s to add you on the Admin page (Page access)." % cfg.access_contact)
+        self.assertEqual(self.http("/api/zta/items/1", PERSON, body={})[0], 200)
+        self.assertEqual(self.http("/api/zta/items/1", fixture.APPROVE, body={})[0], 403)
+        self.assertEqual(self.http("/operations", fixture.APPROVE)[0], 302)
+        self.assertNotIn("Location: /portal/ops\r", self.http("/operations", fixture.APPROVE)[2])
+        self.assertEqual(self.save_pages({})[0], 303)
+        self.assertEqual(self.http("/ops", fixture.APPROVE)[0], 200)
+        self.assertIn("portal_demands_read_groups", self.http("/demands", PERSON)[1])
+
+    def test_saved_groups_extend_configured_permissions(self):
         cfg = self.cfg
         cfg.page_access_enforce = False
         cfg.demands_write_groups = [fixture.APP_GROUP]
@@ -144,26 +182,29 @@ class PageAccess(unittest.TestCase):
         cfg.ad_groups.refresh()
         self.assertTrue(cfg.ad_groups.has("demands_write", fixture.RUN))
         self.assertTrue(self.portal.can_write_demands(fixture.APPROVE))
-        self.assertFalse(self.portal.can_read_demands(fixture.RUN))
+        self.assertTrue(self.portal.can_read_demands(fixture.RUN))
         self.assertFalse(self.portal.can_edit_zta(fixture.RUN))
         cfg.page_access_enforce = True
         self.assertTrue(self.portal.can_write_demands(fixture.RUN))
         self.assertTrue(self.portal.can_edit_zta(fixture.RUN))
 
-    def test_staged_wall_grant_does_not_expand_template_picker(self):
+    def test_wall_grant_adds_detail_only_to_permitted_picker(self):
         self.cfg.page_access_enforce = False
         self.cfg.readers = ["READ"]
         fixture.Admin.save(self, "jt_1", add_run_groups=fixture.GROUP)
         self.assertEqual(self.save_pages({"wall": {"View": {"person": [fixture.RUN], "group": []}}})[0], 303)
         self.portal.actions["example"]["limit_inv"] = 42
-        for path in ("/wall", "/ops", "/api/wall", "/api/hosts?q=sw", "/api/inventory"):
+        for path in ("/wall", "/api/wall"):
+            self.assertEqual(self.http(path, fixture.RUN)[0], 200)
+        for path in ("/ops", "/api/hosts?q=sw", "/api/inventory"):
             self.assertEqual(self.http(path, fixture.RUN)[0], 403)
         self.portal.aap.inventory_items.return_value = {"items": [{"kind": "host", "name": "sw01"}]}
         node = {"nodes": [{"name": "sw01", "is_network": True, "network_class": "Switch", "network_summary": "LLDP evidence"}]}
         with patch.object(sp.wall_model, "classify_fleet_nodes", return_value=node):
             code, body, _ = self.http("/api/inventory?inv=42", fixture.RUN)
             self.assertEqual(code, 200)
-            self.assertEqual(json.loads(body)["items"][0], {"kind": "host", "name": "sw01", "network_equipment": True})
+            self.assertEqual(json.loads(body)["items"][0], {"kind": "host", "name": "sw01", "network_equipment": True,
+                                                      "network_class": "Switch", "network_summary": "LLDP evidence"})
 
     def test_seed_requires_portal_entry(self):
         self.cfg.readers.append("OTHER")
@@ -184,6 +225,30 @@ class PageAccess(unittest.TestCase):
         self.cfg.readers.append(fixture.RUN)
         for key in self.cfg.page_seeds:
             self.assertEqual(self.http("/api/" + key, cn=fixture.RUN)[0], 200)
+
+    def test_mixed_report_and_shared_asset_owners(self):
+        self.cfg.page_access_enforce = False
+        self.cfg.reports = str(self.root)
+        for key in ("ops", "ad"):
+            (self.root / key).mkdir()
+            (self.root / key / "run.html").write_text("report")
+        grant = {"View": {"group": [], "person": [PERSON]}}
+        self.assertEqual(self.save_pages({"ad": grant})[0], 303)
+        self.assertEqual(self.http("/reports/ad/run.html", fixture.RUN)[0], 403)
+        self.assertEqual(self.http("/reports/ad/run.html", PERSON)[0], 200)
+        self.assertEqual(self.http("/reports/ops/run.html", fixture.RUN)[0], 200)
+        self.assertEqual(self.http("/static/wall-land.js", fixture.RUN)[0], 200)
+        self.assertEqual(self.save_pages({"ad": grant, "sitemap": grant})[0], 303)
+        self.assertEqual(self.http("/static/wall-land.js", fixture.RUN)[0], 403)
+
+    def test_damaged_file_keeps_previous_restriction(self):
+        self.cfg.page_access_enforce = False
+        self.assertEqual(self.save_pages({"ad": {"View": {"group": [], "person": [PERSON]}}})[0], 303)
+        self.assertEqual(self.http("/ad", PERSON)[0], 200)
+        Path(self.cfg.access.path).write_text("{")
+        self.assertEqual(self.http("/ad", PERSON)[0], 403)
+        self.assertEqual(self.http("/ad", ADMIN)[0], 200)
+        self.assertEqual(self.http("/ops", PERSON)[0], 200)
 
     def test_report_run_files(self):
         self.cfg.reports = str(self.root)
