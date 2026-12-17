@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.182.0 — unreleased
+## 1.182.0 — 2026-12-17
 
 - **VM deploy: optional ServiceNow webhook (Event-Driven Ansible).** A ServiceNow webhook can start **VM - pick up deploy tickets** for one ticket at once, instead of waiting for the schedule. The pickup still checks the group, the request words and the state, notes the ticket once, and starts the approval workflow - the approval stays. The schedule stays as the safety net.
 - New job **AAP - set up Event-Driven Ansible**: makes the EDA project, decision environment, event stream and rulebook activation (off until you turn it on). Credentials are used by name and never made; a Check run changes nothing. Codes SA-EDA-01 to SA-EDA-08 in the VM deploy guide.
