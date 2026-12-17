@@ -125,7 +125,9 @@ another organization; templates in more than one organization cannot be exported
 
 ### Page access
 
-In **Admin > Page access**, add a group or card name to **View** or **Edit**, then save. Edit includes View. The first grant applies immediately to that page, including its navigation link, direct links, API and associated report files. Check **Who can see what** for saved grants. Use **Admin > Access** for portal entry and template permissions.
+In **Admin > Page access**, add a group or card name to **View** or **Edit**, then save. Edit includes View. The first grant applies immediately to that page, including its navigation link, direct links, and API. Check **Who can see what** for saved grants. Use **Admin > Access** for portal entry and template permissions.
+
+A page's grant also covers its reports on the report website (Ticket insights: `servicenow-ticket-insights`). If the access file cannot be read, only admins and seeded groups get in until it is fixed.
 
 - **Applied** means only portal admins and people with a matching grant can open the page. Existing [Zero Trust](PORTAL_ZERO_TRUST.md) and [Demands](PORTAL_DEMANDS.md) settings groups still count for portal viewers.
 - **Not set - today's access** means the page keeps its previous rules. Operations pages and Zero Trust are readable by portal readers. Demands starts with admins only unless legacy groups are configured. Removing the last grant restores these rules by default.

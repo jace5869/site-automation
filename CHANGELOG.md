@@ -4,6 +4,8 @@
 
 - **Admin > Page access** applies each page's first saved grant immediately. The editor shows which pages follow grants and warns before the first grant takes effect.
 - Demands, Zero Trust and the other pages no longer need `portal_page_access_enforce` or `portal_demands_read_groups` / `portal_demands_write_groups`: those are seeds only. A page without grants keeps today's access.
+- If the portal cannot read `access.json`, only admins and seeded groups can open pages until the file is fixed, even after a restart.
+- Ticket insights grants also protect `servicenow-ticket-insights` reports, including run history, team pages and workbooks.
 - To set up: check Admin > Page access first - every page with a saved grant follows it after Site portal - deploy.
 
 ## 1.181.0 — 2026-12-17

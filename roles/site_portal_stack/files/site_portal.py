@@ -1012,7 +1012,7 @@ class Config(object):
         return self.grant_has("admin", cn)
 
     def _page_policy(self):
-        # Keep restrictions from the last good file during a restore, without granting stale access.
+        # A read error restricts every page. A missing file keeps only the last known restrictions.
         pinned = getattr(_ACCESS_PIN, "cfg", None) is self
         if pinned and _ACCESS_PIN.pages is not None:
             return _ACCESS_PIN.pages
@@ -1020,7 +1020,12 @@ class Config(object):
         if store and hasattr(store, "snapshot"):
             doc, error, missing, good = store.snapshot()
             rows = doc.get("portal_page_access", {})
-            policy = ((good or {}).get("portal_page_access", {}), {}) if error or missing else (rows, rows)
+            if error:
+                policy = (None, {})
+            elif missing:
+                policy = ((good or {}).get("portal_page_access", {}), {})
+            else:
+                policy = (rows, rows)
         else:
             rows = portal_access.page_grants(self)
             policy = (rows, rows)
@@ -1029,8 +1034,10 @@ class Config(object):
         return policy
 
     def page_enforced(self, key):
-        return self.page_access_enforce or any(row["group"] or row["person"]
-                                               for row in self._page_policy()[0].get(key, {}).values())
+        if self.page_access_enforce:
+            return True
+        restrictions = self._page_policy()[0]
+        return restrictions is None or any(row["group"] or row["person"] for row in restrictions.get(key, {}).values())
 
     def page_allowed(self, cn, key, level="View"):
         # Portal entry and template permissions are separate checks.
@@ -5956,7 +5963,7 @@ def _ops_nav(cfg, page, user=""):
                      % (cfg.path, href, ' data-ops-view="%s"' % key if remember else "", ' aria-current="page"' if key == page else "", esc(entry["nav_label"])))
     default_href = entries[0][1]["routes"][0][1:]
     if not getattr(cfg, "page_enforced", lambda _: False)("containers"):
-        default_href = next((key for key, _ in entries if key != "containers"), "containers")
+        default_href = next((entry["routes"][0][1:] for key, entry in entries if key != "containers"), default_href)
     cur_any = any(key == page for key, _ in entries)
     trig = '<a href="%s%s"%s>Operations</a>' % (cfg.path, default_href, ' data-parent-cur="1"' if cur_any else "")
     btn = '<button type="button" class="nav-dd-btn" aria-haspopup="menu" aria-expanded="false" aria-label="Operations views">&#9662;</button>'

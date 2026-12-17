@@ -248,7 +248,48 @@ class PageAccess(unittest.TestCase):
         Path(self.cfg.access.path).write_text("{")
         self.assertEqual(self.http("/ad", PERSON)[0], 403)
         self.assertEqual(self.http("/ad", ADMIN)[0], 200)
-        self.assertEqual(self.http("/ops", PERSON)[0], 200)
+        self.assertEqual(self.http("/ops", PERSON)[0], 403)
+
+    def test_damaged_file_at_startup(self):
+        path = Path(self.cfg.access.path)
+        path.write_text("{")
+        cfg = sp.Config({"PORTAL_ACTIONS": str(self.root / "actions.json"), "PORTAL_DATA": str(self.root),
+                         "PORTAL_ADMINS": [ADMIN], "PORTAL_READERS": [PERSON], "PORTAL_AD": "1"})
+        portal = sp.Portal(cfg, sp.Aap(cfg, self.api), start_ad=False)
+        with patch.object(sp, "AdLive") as feed:
+            feed.return_value.answer.return_value = (200, b"{}", "")
+            self.handler = sp.make_handler(cfg, portal, self.static)
+        self.assertIn("Cannot read access.json", self.http("/admin")[1])
+        for url in ("/ad", "/api/ad"):
+            self.assertEqual(self.http(url, PERSON)[0], 403)
+            self.assertEqual(self.http(url, ADMIN)[0], 200)
+        path.unlink()
+        for url in ("/ad", "/api/ad"):
+            self.assertEqual(self.http(url, PERSON)[0], 200)
+        path.write_text(json.dumps(access.empty()))
+        self.assertEqual(self.http("/ad", PERSON)[0], 200)
+
+    def test_insights_reports(self):
+        self.cfg.page_access_enforce = False
+        self.cfg.reports = str(self.root)
+        for name in ("latest.html", "runs/run.html", "teams/sitea/index.html",
+                     "about-to-breach/index.html", "run-files/tickets.xlsx"):
+            rel = "servicenow-ticket-insights/" + name
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text("report")
+            url = "/reports/" + rel
+            for pages in ({}, {"insights": {"View": {"group": [], "person": [PERSON]}}}):
+                self.assertEqual(self.save_pages(pages)[0], 303)
+                for cn in (PERSON, fixture.RUN, ADMIN):
+                    with self.subTest(url=url, cn=cn, granted=bool(pages)):
+                        expected = 403 if pages and cn == fixture.RUN else 200
+                        self.assertEqual(self.http(url, cn)[0], expected)
+                        self.assertEqual(self.head_status(url, cn), expected)
+
+    def test_operations_trigger_uses_first_visible_route(self):
+        self.cfg.page_access_enforce = False
+        self.assertEqual(self.save_pages({"ops": {"View": {"group": [], "person": [PERSON]}}})[0], 303)
+        self.assertIn('<a href="/portal/ops/snapmirror">Operations</a>', sp._ops_nav(self.cfg, "", fixture.RUN))
 
     def test_report_run_files(self):
         self.cfg.reports = str(self.root)
@@ -443,15 +484,20 @@ class PageAccess(unittest.TestCase):
         self.assertEqual(self.save_pages({})[0], 303)
         status, _, _ = self.http("/admin", form={"op": "page-access", "pages": "{}", "revision": old_revision})
         self.assertEqual(status, 400)
+        self.assertEqual(self.head_status(path, PERSON, tag), 403)
+
+    def head_status(self, path, cn, tag=None):
         request = object.__new__(self.handler)
-        request.headers = {sp.VERIFY_HEADER: "SUCCESS", sp.DN_HEADER: "CN=" + PERSON, "If-None-Match": tag}
+        request.headers = {sp.VERIFY_HEADER: "SUCCESS", sp.DN_HEADER: "CN=" + cn}
+        if tag:
+            request.headers["If-None-Match"] = tag
         request.command, request.path = "HEAD", path
         request.requestline, request.request_version = "HEAD " + path, "HTTP/1.1"
         request.client_address, request.wfile = ("192.0.2.1", 1), io.BytesIO()
         request.do_HEAD()
         headers, body = request.wfile.getvalue().split(b"\r\n\r\n")
-        self.assertIn(b"403", headers.splitlines()[0])
         self.assertEqual(body, b"")
+        return int(headers.split()[1])
 
     def test_config_seeds_and_preview(self):
         cfg = sp.Config({"PORTAL_ZTA_READ_GROUPS": '["Zero Trust readers"]', "PORTAL_ZTA_WRITE_GROUPS": ["Zero Trust editors"],
