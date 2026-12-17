@@ -54,7 +54,7 @@ import re
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.site_aap import Api, connection
-from ansible.module_utils.site_aap import WORKFLOW_GATE, vars_have, vars_of, workflow_steps
+from ansible.module_utils.site_aap import WORKFLOW_HELPERS, vars_have, vars_of, workflow_steps
 from ansible.module_utils.site_aap_workflows import Sync, _q, diff_lines, limit_misses_localhost
 
 MARK = re.compile(r" \[set up by AAP - set up job templates, fingerprint ([0-9a-f]{12})\]\Z")
@@ -302,7 +302,7 @@ class Workflows(Sync):
                                if t.get("organization") == self.org_id and (self.project_id is None or t.get("project") == self.project_id))
             self._steps = {}
         import collections
-        want = collections.Counter(x for x in w.get("playbooks") or [] if x != WORKFLOW_GATE)
+        want = collections.Counter(x for x in w.get("playbooks") or [] if x not in WORKFLOW_HELPERS)
         approval = any(n.get("approval") for n in w.get("nodes") or [])
         out = []
         for r in self._site_wfs:

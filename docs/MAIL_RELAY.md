@@ -10,10 +10,13 @@ removes the ones that sent no mail in six months: [Remove the addresses that sen
 The IP field takes one address, a subnet, or several separated by commas: `198.51.100.3`,
 `198.51.100.0/24`, `198.51.100.3, 198.51.100.4, 203.0.113.0/28` (spaces, semicolons or one per line work too).
 
-Each workflow has three steps:
+Both workflows use the same approval steps.
 
 ```workflow
 [Mail relay - whitelist plan]
+   |  Run on success
+   v
+[Workflow gate - has a plan] -- Run on fail --> [Workflow end - nothing to approve]
    |  Run on success
    v
 [Approval]
@@ -22,10 +25,14 @@ Each workflow has three steps:
 [Mail relay - apply the approved whitelist change]
 ```
 
-1. The **plan** checks the request, reads the list on every relay and emails "waiting for approval" with the exact
-   lines. It changes nothing.
-2. A person **approves** or denies it.
-3. The **apply** step writes exactly the lines the email showed, checks the configuration, reads the list back as
+1. The **plan** checks the request, reads the list on every relay and emails the result. If changes are needed,
+   the "waiting for approval" email shows the exact lines. It changes nothing.
+2. The **gate** checks for `mail_relay_plan`. If every address is already listed for an add or absent for a
+   removal, the plan emails **Nothing to change** and ends green without a plan. The gate shows red, then
+   **Workflow end - nothing to approve** ends the workflow green. No approval or apply job runs.
+   For a mixed request, only the changes go to approval. The email lists skipped addresses and any covering subnets.
+3. A person **approves** or denies the plan.
+4. The **apply** step writes exactly the lines the email showed, checks the configuration, reads the list back as
    Postfix does, reloads Postfix and emails the result.
 
 By default the list is the `mynetworks` line of `/etc/postfix/main.cf`, kept as it is: an add puts `, 198.51.100.3`
@@ -122,6 +129,9 @@ through any relay in the last six months, and removes them after an approval:
 [Mail relay - unused addresses plan]
    |  Run on success
    v
+[Workflow gate - has a plan] -- Run on fail --> [Workflow end - nothing to approve]
+   |  Run on success
+   v
 [Approval]
    |  Run on success
    v
@@ -155,8 +165,8 @@ through any relay in the last six months, and removes them after an approval:
    remove an IP*: the file backed up, `postfix check`, the read-back, the reload, the result emailed.
 5. Then run **Mail relay - format the whitelist** to put the list in order and name what has no name yet.
 
-Nothing unused, logs too short, or a relay that could not be read: the email says so, the job fails, and nothing
-waits for approval.
+When there is nothing to remove, the workflow ends green without approval. An unreadable relay fails the plan.
+Short logs also fail the plan unless you explicitly accept them.
 
 The email's tables:
 
@@ -168,7 +178,7 @@ The email's tables:
 **Set it up:** a job template **Mail relay - unused addresses plan**, playbook `playbooks/mail_relay_unused.yml`,
 credential **Machine** (sudo on the relays: the logs are root's), Variables `mail_relay_group: <your group>`. Then the
 workflow **Mail relay - remove unused addresses**: Variables `report_email_to: [mail-team@yoursite.mil]` (and
-`mail_relay_group`); steps *Mail relay - unused addresses plan* -> **Run on success** -> *Approval* (`Remove these
+`mail_relay_group`); steps *Mail relay - unused addresses plan* -> **Run on success** -> *Workflow gate - has a plan* -> **Run on success** -> *Approval* (`Remove these
 unused addresses from the mail relay whitelist?`) -> **Run on success** -> *Mail relay - apply the approved
 whitelist change*. No survey. Try the plan template alone with Job type **Check** first: it reads the logs and prints
 the same report (`DRY RUN: would email`) - the plan itself changes nothing either way.
@@ -190,9 +200,6 @@ the same report (`DRY RUN: would email`) - the plan itself changes nothing eithe
   names it. More than 20 at once (`mail_relay_max_ips`).
 - An add without a comment, or a comment with characters other than letters, digits, spaces and
   `. _ , : ; ( ) / @ & ' + -` (no `#`, no `[ ]`, no line breaks: the comment goes into `main.cf`).
-- Nothing to do: an add of addresses all already on the list, a removal of ones not on it - the plan says so in its
-  email (with who added them, when it knows) and stops; nothing waits for approval. Some already there: the others go
-  on and the email's *Note* says which were skipped.
 - A removal that would leave `mynetworks` empty.
 - A relay that cannot be read (unreachable, the file is missing, no `mynetworks =` line): nothing waits for approval.
 - The apply job on its own: it changes only what an approved plan says.
@@ -240,6 +247,8 @@ this: it is inside 198.51.100.0/24`), and which listed addresses sit inside a su
    |---|---|---|---|
    | Mail relay - whitelist plan | `playbooks/mail_relay_plan.yml` | Machine | |
    | Mail relay - apply the approved whitelist change | `playbooks/mail_relay_approved.yml` | Machine | do **not** tick *Prompt on launch* for Variables |
+   | Workflow gate - has a plan | `playbooks/workflow_gate.yml` | None | Prompt on launch for Variables |
+   | Workflow end - nothing to approve | `playbooks/workflow_end.yml` | None | No prompts |
    | Mail relay - format the whitelist | `playbooks/mail_relay_format.yml` | Machine, VMware vCenter | [above](#format-the-list-one-address-per-line); no workflow |
 
    Both workflows use the first two templates. Leave *Concurrent jobs* off on the apply template (the
@@ -250,7 +259,11 @@ this: it is inside 198.51.100.0/24`), and which listed addresses sit inside a su
    (`mail_relay_action`) and its survey. Put `report_email_to` (and `mail_relay_group`) in the Variables of the job
    templates instead (*Mail relay - whitelist plan*, *Mail relay - unused addresses plan* and *Mail relay - apply the
    approved whitelist change*): the job never changes a template's Variables, and a workflow you change is listed as
-   changed by hand. By hand: **Two workflows** (Create template > Create workflow job template), see
+   changed by hand. Update all three workflows together with the new end template before using the green plans.
+   For manual setup, give each gate node `workflow_gate_var: mail_relay_plan` and `workflow_gate_no_change: true`.
+   Link the gate on failure to *Workflow end - nothing to approve*. Leave plan failure unlinked.
+
+   By hand: **Two workflows** (Create template > Create workflow job template), see
    [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#38-add-or-remove-an-smtp-relay-whitelist-address-with-an-approval)
    for the editor:
 
@@ -259,7 +272,7 @@ this: it is inside 198.51.100.0/24`), and which listed addresses sit inside a su
      mail_relay_action: add
      report_email_to: [mail-team@yoursite.mil]
      ```
-     Steps: *Mail relay - whitelist plan* -> **Run on success** -> *Approval* (name `Add this address to the mail
+     Steps: *Mail relay - whitelist plan* -> **Run on success** -> *Workflow gate - has a plan* -> **Run on success** -> *Approval* (name `Add this address to the mail
      relay whitelist?`, Timeout e.g. 24 hours) -> **Run on success** -> *Mail relay - apply the approved whitelist
      change*. Survey:
 
@@ -292,13 +305,13 @@ POST https://<aap>/api/controller/v2/workflow_job_templates/<id>/launch/
 
 Without `mail_relay_requested_by` the comment names the AAP user that launched it (Orchestrator's account).
 A value with a trailing line break is fine (it is trimmed). The launch answers with the workflow job's id: its
-status is `successful` once applied, `failed` when the plan refused or the change failed, and the approval shows
+status is `successful` once applied or when nothing needs changing, `failed` when the plan refused or the change failed, and the approval shows
 in the workflow job while it waits.
 
 ## Try it without changing anything
 
-Launch the add workflow with an address that is already on the list: the plan emails *nothing to approve* and
-stops. Or set the apply step's *Job type* to **Check** (and *Show changes* on): after the approval it shows the
+Launch the add workflow with an address that is already on the list: the plan emails *Nothing to change* and
+the workflow finishes green. Try removing an absent address for the same result. Or set the apply step's *Job type* to **Check** (and *Show changes* on): after the approval it shows the
 lines it would write and changes nothing.
 
 ## When something goes wrong
@@ -309,7 +322,7 @@ lines it would write and changes nothing.
 | `No relay server to change: the inventory has no host in 'mail_relays'` | no such group in the inventory | name the group, or put `mail_relay_group: <your group>` in both workflows' Variables |
 | `mail_relay_ip '...': ...` | an address is not usable; the message names it and says why | launch it again with IPv4 addresses or subnets, separated by commas |
 | `mail_relay_comment is required: ...` | empty, too short, or a character that is not allowed | the name and/or service, letters and digits |
-| `nothing to approve: ... is already on the list` | an add of addresses already there (the email says who added them) | nothing to do |
+| `Nothing to change: ... already on the whitelist` or `... not on the whitelist` | the requested state already holds | nothing to do |
 | `... is not on <relay>: set mail_relay_file` / `no 'mynetworks =' line in it` | the list is elsewhere | `mail_relay_file` (or `mail_relay_style: file`) in `all.yml` or the relay's `host_vars` |
 | `would leave mynetworks empty` | a removal of every address on the list | keep at least one (`127.0.0.0/8`) |
 | `Nothing to change: no approved plan (mail_relay_plan) reached this job` | the apply template was launched by itself | launch the workflow |

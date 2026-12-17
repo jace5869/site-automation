@@ -6,9 +6,9 @@
 # back each relay's logs go: when that is less than the days asked, nothing is proposed (a quiet address could not be
 # told from an unused one). The single addresses that sent nothing (not 127.0.0.0/8, not mail_relay_unused_keep; at
 # most mail_relay_unused_max) go into the removal plan of the remove workflow, emailed "waiting for approval" with the
-# tables (report_email_to) -> approval -> mail_relay_approved.yml removes exactly them. Subnets that sent nothing are
-# listed, never removed. Nothing unused, logs too short or a relay not read: emailed, the job fails here and nothing
-# waits for approval. Then run "Mail relay - format the whitelist". docs/MAIL_RELAY.md
+# tables (report_email_to) -> gate -> approval -> mail_relay_approved.yml removes exactly them. Subnets that sent nothing are
+# listed, never removed. Nothing unused ends green without a plan. A relay not read or insufficient logs fail the job.
+# Then run "Mail relay - format the whitelist". docs/MAIL_RELAY.md
 #   ansible-playbook playbooks/mail_relay_unused.yml
 - name: Leave out the hosts of site_exclude_hosts (1.67.0)
   ansible.builtin.import_playbook: site_exclude.yml
@@ -69,3 +69,4 @@
       ansible.builtin.include_role:
         name: mail_relay
         tasks_from: plan_report.yml
+      when: _mr_unused_go | bool

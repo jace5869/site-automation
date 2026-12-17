@@ -55,7 +55,7 @@ import fnmatch
 import re
 
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.site_aap import Api, catalog_entry, connection, workflow_fits, workflow_steps
+from ansible.module_utils.site_aap import WORKFLOW_HELPERS, Api, catalog_entry, connection, workflow_fits, workflow_steps
 
 NO_CREDENTIAL = ('No AAP connection: attach a credential of type "Red Hat Ansible Automation Platform" to this job template '
                  '(an AAP user with Admin on the organization - it renames job templates)')
@@ -227,7 +227,7 @@ class Rename(object):
                         continue
                     entry = fits[0]
                 # a workflow's areas: those of every step's playbook - all of them skipped, it is skipped
-                areas = [entry_area.get(pb, set()) for pb in entry.get("playbooks") or [] if pb != "playbooks/workflow_gate.yml"]
+                areas = [entry_area.get(pb, set()) for pb in entry.get("playbooks") or [] if pb not in WORKFLOW_HELPERS]
                 e = dict(entry, _areas=set.intersection(*areas) if areas else set())
                 wgroups.setdefault(entry["name"], (e, []))[1].append(w)
             for name, (e, ws) in sorted(wgroups.items()):

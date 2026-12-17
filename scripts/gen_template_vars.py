@@ -830,6 +830,7 @@ stigman_ckl_import_collection: VMware
 # target: ""                       # set by workflow 44: the finding's inventory host
 # finding_id: ""                   # set by workflow 44: eventlog:... selects the Windows branch
 """),
+    "workflow_end.yml": ("Workflow end - nothing to approve", "none", "", ""),
     "workflow_gate.yml": ("Workflow gate - has a plan", "none", "", """\
 ## The step between a check and its approval (1.67.0): it goes on only when the check handed on a plan. Give each
 ## workflow's gate step its own Variables line (the check's artifact) - docs/WORKFLOWS_AND_SCHEDULES.md, "The gate"

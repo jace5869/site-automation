@@ -176,9 +176,30 @@ class Catalog(unittest.TestCase):
                 for k in ("failure", "always"):
                     self.assertFalse(n.get(k), "%s: approval %s has a %s link" % (w["name"], n["id"], k))
 
+    def test_mail_relay_approval_paths(self):
+        end = "Workflow end - nothing to approve"
+        self.assertEqual(TPL[end]["credentials"], [])
+        self.assertEqual(TPL[end]["playbook"], "playbooks/workflow_end.yml")
+        for action in ("add an IP", "remove an IP", "remove unused addresses"):
+            w = next(w for w in WFS if w["name"] == "Mail relay - " + action)
+            nodes = {n["id"]: n for n in w["nodes"]}
+            self.assertEqual(nodes["plan"]["success"], ["gate"])
+            self.assertFalse(nodes["plan"].get("failure") or nodes["plan"].get("always"))
+            self.assertEqual(nodes["gate"], {"id": "gate", "template": GATE, "success": ["approve"], "failure": ["end"],
+                                             "extra_data": {"workflow_gate_var": "mail_relay_plan", "workflow_gate_no_change": True}})
+            self.assertEqual(nodes["end"], {"id": "end", "template": end})
+            self.assertEqual(nodes["approve"]["success"], ["apply"])
+            self.assertEqual(nodes["apply"]["template"], "Mail relay - apply the approved whitelist change")
+            # A pre-upgrade workflow still matches by its original steps.
+            old = collections.Counter(TPL[nodes[k]["template"]]["playbook"] for k in ("plan", "apply"))
+            self.assertEqual(site_aap.workflow_fits(old, True, [w]), [w])
+            books = dict(enumerate(w["playbooks"], 1))
+            jobs = [{"summary_fields": {"unified_job_template": {"id": i, "unified_job_type": "job"}}} for i in books]
+            self.assertEqual(site_aap.workflow_steps(jobs, books)[0], old)
+
     def test_the_gates(self):
         """The gate's variable is what its check hands on (set_stats) and what the approved step reads; its check reaches it
-        on failure (a check that fails on purpose)."""
+        on failure for checks that fail on purpose, on success for mail relay plans."""
         docs = docs_text()
         n_gates = 0
         for w in (w for w in WFS if w.get("nodes")):
@@ -187,11 +208,13 @@ class Catalog(unittest.TestCase):
                 n_gates += 1
                 var = (g.get("extra_data") or {}).get("workflow_gate_var")
                 self.assertTrue(var and re.match(r"^[a-z_]+$", var), w["name"])
-                self.assertEqual(set(g["extra_data"]), {"workflow_gate_var"}, w["name"])
+                relay = w["name"].startswith("Mail relay - ")
+                if not relay:
+                    self.assertEqual(set(g["extra_data"]), {"workflow_gate_var"}, w["name"])
                 parents = [(p, k) for p in w["nodes"] for k in ("success", "failure", "always") if g["id"] in (p.get(k) or [])]
                 self.assertEqual(len(parents), 1, w["name"])
                 check, link = parents[0]
-                self.assertEqual(link, "failure", "%s: the gate after its check's failure" % w["name"])
+                self.assertEqual(link, "success" if relay else "failure", w["name"])
                 src = role_text(TPL[check["template"]]["playbook"])
                 self.assertTrue(re.search(r"\b%s\b" % var, src), "%s: %s does not hand on %s" % (w["name"], check["template"], var))
                 self.assertEqual(g.get("success"), [g["success"][0]], w["name"])

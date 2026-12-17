@@ -52,6 +52,15 @@ class Gate(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         return p.returncode, p.stdout
 
+    def test_mail_relay_no_change(self):
+        extra = {"workflow_gate_var": "mail_relay_plan", "workflow_gate_no_change": True}
+        rc, out = self.run_gate(extra)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Nothing to approve: the check found nothing to change - see step 1.", out)
+        self.assertNotIn(NOT_A_PLAN, out)
+        rc, out = self.run_gate(dict(extra, mail_relay_plan={"action": "add"}))
+        self.assertEqual(rc, 0, out[-800:])
+
     def test_a_plan_goes_on(self):
         for var, plan in (("stigman_update_plan", [{"asset": "web01", "rule": "SV-1"}]), ("fapolicyd_workflow_plan", {"h1": ["start"]}),
                           ("cert_install_plan", [{"ritm": "RITM0001"}])):

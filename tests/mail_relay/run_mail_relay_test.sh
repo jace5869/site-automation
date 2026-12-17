@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The mail relay whitelist workflows (roles/mail_relay: playbooks/mail_relay_plan.yml -> approval ->
+# The mail relay whitelist workflows (roles/mail_relay: playbooks/mail_relay_plan.yml -> gate -> approval ->
 # mail_relay_approved.yml) against main.cf files in a temporary folder (two relays: one long mynetworks line, and a
 # mynetworks line over two lines) and a fake mail relay (tests/email/fake_smtp.py): the plan and its "waiting for
 # approval" email with the exact lines, the plan handed on as AAP does (set_stats), the approved job writing exactly
@@ -20,7 +20,7 @@ repo="$(cd "$here/../.." && pwd)"
 ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 py="$(command -v python3)"
 pc="$(command -v postconf || true)"
-work="$(mktemp -d)"
+work="$(mktemp -d)" || exit 1
 smtp="${SMTP_TEST_PORT:-18029}"
 spid=""
 fails=0
@@ -152,9 +152,9 @@ check "  ...a backup was made" sh -c "ls '$work'/r1/main.cf.*~ >/dev/null"
 run "approved again (the same plan): already on the list now - nothing changed, green" ok mail_relay_approved.yml "$plan" \
     'Mail relay whitelist - nothing changed: add 198.51.100.3' '198.51.100.3 already on the list now (changed since the plan) - left as it is'
 check "  ...still once" test "$(grep -o '198\.51\.100\.3\b' "$work/r1/main.cf" | wc -l)" = 2
-run "plan add again: already on the list - nothing to approve, red, says who added it" fail mail_relay_plan.yml \
+run "plan add again: already on the list - nothing to approve, green, says who added it" ok mail_relay_plan.yml \
     '{"mail_relay_action": "add", "mail_relay_ip": "198.51.100.3", "mail_relay_comment": "Payroll again"}' \
-    'Mail relay whitelist - nothing to approve: add 198.51.100.3 (Payroll again)' '198.51.100.3 is already on the list.' \
+    'Subject: [AAP] Nothing to change: 198.51.100.3 already on the whitelist' '198.51.100.3 is already on the list.' \
     '198.51.100.3 is on the list already (Payroll app (svc-payroll), added 2026-01-02 by jdoe) - left as it is.' '!"mail_relay_plan": {'
 
 # ---- several at once, subnets, one already listed ----------------------------------------------------------------
@@ -190,12 +190,13 @@ run "plan remove 198.51.100.3: its comment line and the address, never 198.51.10
 run "approved remove 198.51.100.3" ok mail_relay_approved.yml "$(stats mail_relay_plan)" 'removed 198.51.100.3' 'The lines removed'
 check "  ...gone with its comment; 198.51.100.30 and its comment stay" sh -c \
     "! grep -q 'Payroll' '$work/r1/main.cf' && grep -qxF 'mynetworks = 127.0.0.0/8, 192.0.2.10, 192.0.2.11, 198.51.100.30, 203.0.113.0/24' '$work/r1/main.cf' && grep -q '198.51.100.30 .*Scanners' '$work/r1/main.cf'"
-run "plan remove 198.51.100.3 again: not on the list - nothing to approve, red" fail mail_relay_plan.yml \
-    '{"mail_relay_action": "remove", "mail_relay_ip": "198.51.100.3"}' '198.51.100.3 is not on the list.' 'nothing to approve: remove 198.51.100.3'
-run "plan remove 203.0.113.9 (no line of its own, inside the subnet): nothing to approve, the note says it can relay" fail mail_relay_plan.yml \
+run "plan remove 198.51.100.3 again: not on the list - nothing to approve, green" ok mail_relay_plan.yml \
+    '{"mail_relay_action": "remove", "mail_relay_ip": "198.51.100.3"}' '198.51.100.3 is not on the list.' \
+    'Subject: [AAP] Nothing to change: 198.51.100.3 not on the whitelist' '!"mail_relay_plan": {'
+run "plan remove 203.0.113.9 (no line of its own, inside the subnet): nothing to approve, the note says it can relay" ok mail_relay_plan.yml \
     '{"mail_relay_action": "remove", "mail_relay_ip": "203.0.113.9"}' '203.0.113.9 is not on the list. See the note.' \
     'has no line of its own, but it can relay: it is inside 203.0.113.0/24' '!"mail_relay_plan": {'
-run "plan remove 192.0.2.25 (relayhost's address): not on the list" fail mail_relay_plan.yml \
+run "plan remove 192.0.2.25 (relayhost's address): not on the list" ok mail_relay_plan.yml \
     '{"mail_relay_action": "remove", "mail_relay_ip": "192.0.2.25"}' '192.0.2.25 is not on the list.'
 run "plan add the address 203.0.113.0 (not the subnet)" ok mail_relay_plan.yml \
     '{"mail_relay_action": "add", "mail_relay_ip": "203.0.113.0", "mail_relay_comment": "Host zero"}' 'waiting for approval: add 203.0.113.0 (Host zero)'
@@ -359,7 +360,7 @@ run "a main.cf without the parameter: nothing to approve, says so" fail mail_rel
     '{"mail_relay_action": "add", "mail_relay_ip": "203.0.113.9", "mail_relay_comment": "No line", "mail_relay_parameter": "no_such"}' \
     "no 'no_such =' line in it"
 
-# ---- the addresses that sent nothing (playbooks/mail_relay_unused.yml -> approval -> mail_relay_approved.yml) ------------
+# ---- the addresses that sent nothing (playbooks/mail_relay_unused.yml -> gate -> approval -> mail_relay_approved.yml) ------------
 # the mail logs as rsyslog writes them (no year; the rotated one gzipped, its file dated by its last line): relay1 -
 # 192.0.2.10 sent 10 days ago, 192.0.2.11 sent 190 days ago and only connected since (a monitor); relay2 - 192.0.2.10
 # sent 3 days ago; both go back 200 days
@@ -391,7 +392,7 @@ check "  ...the plan changed no file" cmp -s "$work/orig/r1" "$work/r1/main.cf"
 INV="$work/inv-unused.yml" run "unused: approved - 192.0.2.11 removed from relay1" ok mail_relay_approved.yml "$(stats mail_relay_plan)" \
     'removed 192.0.2.11'
 check "  ...relay1's list without it" grep -q '^mynetworks = 127.0.0.0/8, 192.0.2.10$' "$work/r1/main.cf"
-INV="$work/inv-unused.yml" run "unused again: every address sent mail - nothing to approve" fail mail_relay_unused.yml '{}' \
+INV="$work/inv-unused.yml" run "unused again: every address sent mail - nothing to approve" ok mail_relay_unused.yml '{}' \
     'Subject: [AAP] Mail relay whitelist - unused addresses: none' 'every address on the list sent mail in the last 183 days' \
     '!"mail_relay_plan": {'
 reset
@@ -402,7 +403,7 @@ INV="$work/inv-unused.yml" run "unused, 400 days asked: the logs go back 200 - n
 INV="$work/inv-unused.yml" run "unused, logs of 30 days with mail_relay_unused_accept_short_logs: proposed anyway, the note says so" ok \
     mail_relay_unused.yml "{\"mail_relay_unused_logs\": [\"$work/log1/maillog\"], \"mail_relay_unused_accept_short_logs\": true}" \
     'waiting for approval: unused - remove 192.0.2.11' 'The logs do not go back 183 days' '(30 days)'
-INV="$work/inv-unused.yml" run "unused, 192.0.2.11 in mail_relay_unused_keep: nothing to approve" fail mail_relay_unused.yml \
+INV="$work/inv-unused.yml" run "unused, 192.0.2.11 in mail_relay_unused_keep: nothing to approve" ok mail_relay_unused.yml \
     '{"mail_relay_unused_keep": ["192.0.2.0/28"]}' 'kept: mail_relay_unused_keep' '!"mail_relay_plan": {'
 INV="$work/inv-unused.yml" run "unused, no log file and no journal: the relay not read, nothing to approve" fail mail_relay_unused.yml \
     "{\"mail_relay_unused_logs\": [\"$work/nope*\"], \"mail_relay_unused_journal\": \"false\"}" 'No mail log line was read on relay1' \

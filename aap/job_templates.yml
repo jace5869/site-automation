@@ -922,6 +922,21 @@ job_templates:
         one was not written
       supports: Run constraint=Reads only (no hosts); writes STIG Manager (reviews; an import's assets, moves, STIGs) and
         report email/website; Check = dry run
+  - name: Workflow end - nothing to approve
+    playbook: playbooks/workflow_end.yml
+    credentials: []
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/workflow_end.yml
+    area: Linux
+    description:
+      does: Ends the workflow successfully when the check found nothing to change.
+      targets: The AAP side only (localhost), no credential
+      produces: One line in the job output pointing to the check in step 1
+      supports: Run constraint=Reads nothing and writes nothing
   - name: Workflow gate - has a plan
     playbook: playbooks/workflow_gate.yml
     credentials: []
@@ -937,7 +952,7 @@ job_templates:
     description:
       does: 'Sits between a check and its approval: the workflow goes on only when the check handed on a plan (workflow_gate_var).'
       targets: The AAP side only (localhost); no inventory host, no credential
-      produces: 'Nothing but the job output: green when the plan is there, red when the check failed for another reason'
+      produces: 'Nothing but the job output: green when the plan is there, red when there is no plan'
       supports: Run constraint=Reads only (no hosts); writes nothing
   - name: STIG Manager - import checklists
     playbook: playbooks/stigman_ckl_import.yml
@@ -5213,7 +5228,9 @@ workflows:
   - name: Mail relay - add an IP
     playbooks:
       - playbooks/mail_relay_plan.yml
+      - playbooks/workflow_gate.yml
       - playbooks/mail_relay_approved.yml
+      - playbooks/workflow_end.yml
     area: Linux
     description:
       does: 'Adds the IP addresses in the survey to the SMTP relay whitelist: the plan is emailed, a person approves, the
@@ -5241,7 +5258,13 @@ workflows:
     nodes:
       - id: plan
         template: Mail relay - whitelist plan
+        success: [gate]
+      - id: gate
+        template: Workflow gate - has a plan
+        extra_data: {workflow_gate_var: mail_relay_plan, workflow_gate_no_change: true}
         success: [approve]
+        failure: [end]
+      - {id: end, template: Workflow end - nothing to approve}
       - id: approve
         approval:
           name: Add this address to the mail relay whitelist?
@@ -5252,7 +5275,9 @@ workflows:
   - name: Mail relay - remove an IP
     playbooks:
       - playbooks/mail_relay_plan.yml
+      - playbooks/workflow_gate.yml
       - playbooks/mail_relay_approved.yml
+      - playbooks/workflow_end.yml
     area: Linux
     description:
       does: 'Removes the IP addresses in the survey from the SMTP relay whitelist: the plan is emailed, a person approves,
@@ -5270,7 +5295,13 @@ workflows:
     nodes:
       - id: plan
         template: Mail relay - whitelist plan
+        success: [gate]
+      - id: gate
+        template: Workflow gate - has a plan
+        extra_data: {workflow_gate_var: mail_relay_plan, workflow_gate_no_change: true}
         success: [approve]
+        failure: [end]
+      - {id: end, template: Workflow end - nothing to approve}
       - id: approve
         approval:
           name: Remove this address from the mail relay whitelist?
@@ -5281,7 +5312,9 @@ workflows:
   - name: Mail relay - remove unused addresses
     playbooks:
       - playbooks/mail_relay_unused.yml
+      - playbooks/workflow_gate.yml
       - playbooks/mail_relay_approved.yml
+      - playbooks/workflow_end.yml
     area: Linux
     description:
       does: Finds whitelist addresses that sent no mail through any relay in six months and removes them once a person approves.
@@ -5292,7 +5325,13 @@ workflows:
     nodes:
       - id: plan
         template: Mail relay - unused addresses plan
+        success: [gate]
+      - id: gate
+        template: Workflow gate - has a plan
+        extra_data: {workflow_gate_var: mail_relay_plan, workflow_gate_no_change: true}
         success: [approve]
+        failure: [end]
+      - {id: end, template: Workflow end - nothing to approve}
       - id: approve
         approval:
           name: Remove these unused addresses from the mail relay whitelist?

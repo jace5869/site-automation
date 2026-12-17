@@ -19,8 +19,10 @@
       - _wg_plan is iterable
       - _wg_plan | length > 0
     fail_msg: >-
-      The check failed for another reason - open the check job; nothing to approve. ({{ workflow_gate_var }} was not
-      handed on, or is empty.)
+      {{ 'Nothing to approve: the check found nothing to change - see step 1.'
+         if workflow_gate_no_change | default(false) | bool else
+         'The check failed for another reason - open the check job; nothing to approve. ('
+         ~ workflow_gate_var ~ ' was not handed on, or is empty.)' }}
     success_msg: >-
       The check handed on a plan: {{ _wg_plan | length }} item(s) in {{ workflow_gate_var }} - on to the approval.
     quiet: false

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.180.1 — 2026-12-17
+
+- Mail relay add and remove now finish green when every address is already in the requested state.
+  The email says which addresses needed no change. The unused-address workflow also skips approval
+  when there is nothing to remove. Invalid requests and relay errors still fail.
+- To set up: run **AAP - set up job templates** (`aap_templates_only`: the two mail relay workflows + the new template
+  *Workflow end - nothing to approve*). Include *Mail relay - remove unused addresses* in the same run if used.
+
 ## 1.180.0 — 2026-12-17
 
 ### ServiceNow insights: trustworthy numbers

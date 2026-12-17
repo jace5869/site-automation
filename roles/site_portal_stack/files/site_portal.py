@@ -499,7 +499,7 @@ def _step_labels(inv_steps):
 # 1.79.9b: playbooks that run on the AAP side only (hosts: localhost) - a workflow step of one needs no Limit
 # the AAP side only (hosts: localhost): a workflow's Limit has nothing to narrow there - the gate (1.79.9b), and the STIG
 # workflows' update step (1.87.1: it writes the approved plan to STIG Manager's API and must not take a Limit)
-LOCAL_ONLY_PLAYBOOKS = frozenset(["playbooks/workflow_gate.yml", "playbooks/stigman_update.yml",
+LOCAL_ONLY_PLAYBOOKS = frozenset(["playbooks/workflow_gate.yml", "playbooks/workflow_end.yml", "playbooks/stigman_update.yml",
                                   "playbooks/triage_windows_target.yml",
                                   "playbooks/lvm_grow.yml"])          # 1.179.1: grows only inside workflow 54
 

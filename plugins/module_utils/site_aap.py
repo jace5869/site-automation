@@ -304,6 +304,7 @@ def setup_description(describe, kind, spec):
 # (site_aap_rename) both go by: a job template of the project by its playbook, a workflow by its name, else by the
 # playbooks of its steps
 WORKFLOW_GATE = "playbooks/workflow_gate.yml"            # in many workflows: never what tells them apart
+WORKFLOW_HELPERS = (WORKFLOW_GATE, "playbooks/workflow_end.yml")
 
 
 def vars_of(text):
@@ -342,7 +343,7 @@ def catalog_entry(t, entries):
 
 
 def workflow_steps(nodes, pb_of):
-    """A workflow's nodes -> (Counter of its steps' playbooks - the gate aside, the number of steps of a template not of the
+    """A workflow's nodes -> (Counter of its steps' playbooks - the gate and end step aside, the number of steps of a template not of the
     project (pb_of: {template id: playbook}), whether it has an approval)."""
     import collections
     steps, foreign, approval = collections.Counter(), 0, False
@@ -356,16 +357,17 @@ def workflow_steps(nodes, pb_of):
                 foreign += 1                         # a template of another project: not the site-automation workflow
             else:
                 steps[pb] += 1
-    steps.pop(WORKFLOW_GATE, None)
+    for helper in WORKFLOW_HELPERS:
+        steps.pop(helper, None)
     return steps, foreign, approval
 
 
 def workflow_fits(steps, approval, workflows, wants_approval=None):
-    """The catalog workflows with these steps (the gate aside) - one that promises an approval only on one that has one.
+    """The catalog workflows with these steps (the gate and end step aside) - one that promises an approval only on one that has one.
     wants_approval(entry): whether it promises one (the descriptions: "approv" in its Supports line)."""
     import collections
     if wants_approval is None:
         def wants_approval(c):
             return "approv" in str((c.get("description") or {}).get("supports") or "").lower()
-    fits = [c for c in workflows or [] if steps == collections.Counter(x for x in c.get("playbooks") or [] if x != WORKFLOW_GATE)]
+    fits = [c for c in workflows or [] if steps == collections.Counter(x for x in c.get("playbooks") or [] if x not in WORKFLOW_HELPERS)]
     return [c for c in fits if approval or not wants_approval(c)]

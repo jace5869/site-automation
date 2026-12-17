@@ -240,10 +240,15 @@ templates:
     targets: "The AAP side only (localhost): the STIG Manager API, with a client that may write reviews"
     produces: "A report of what became of each review, by email/website when set; portal_result for the portal; fails if one was not written"
     supports: "Run constraint=Reads only (no hosts); writes STIG Manager (reviews; an import's assets, moves, STIGs) and report email/website; Check = dry run"
+  "Workflow end - nothing to approve":
+    does: "Ends the workflow successfully when the check found nothing to change."
+    targets: "The AAP side only (localhost), no credential"
+    produces: "One line in the job output pointing to the check in step 1"
+    supports: "Run constraint=Reads nothing and writes nothing"
   "Workflow gate - has a plan":
     does: "Sits between a check and its approval: the workflow goes on only when the check handed on a plan (workflow_gate_var)."
     targets: "The AAP side only (localhost); no inventory host, no credential"
-    produces: "Nothing but the job output: green when the plan is there, red when the check failed for another reason"
+    produces: "Nothing but the job output: green when the plan is there, red when there is no plan"
     supports: "Run constraint=Reads only (no hosts); writes nothing"
   "STIG Manager - import checklists":
     does: "Reads CKL/CKLB checklists from your share, matches them to STIG Manager assets and STIGs, lists reviews to write; or the STIG scorecard."
@@ -1378,7 +1383,7 @@ workflows:
     supports: "Run constraint=Changes device configs (save or commit) after an approval; writes ServiceNow change, config backup, email."
   - name: "Mail relay - add an IP"
     source: "docs/MAIL_RELAY.md step 5; docs/WORKFLOWS_AND_SCHEDULES.md 38"
-    playbooks: [playbooks/mail_relay_plan.yml, playbooks/mail_relay_approved.yml]
+    playbooks: [playbooks/mail_relay_plan.yml, playbooks/workflow_gate.yml, playbooks/mail_relay_approved.yml, playbooks/workflow_end.yml]
     extra_vars: {mail_relay_action: add}
     survey:
       - {question_name: "IP address(es) - one, a subnet, or several separated by commas", variable: mail_relay_ip,
@@ -1387,7 +1392,13 @@ workflows:
          required: true}
       - {question_name: "Requested by (optional)", variable: mail_relay_requested_by, type: text, required: false}
     nodes:
-      - {id: plan, template: "Mail relay - whitelist plan", success: [approve]}
+      - {id: plan, template: "Mail relay - whitelist plan", success: [gate]}
+      - id: gate
+        template: "Workflow gate - has a plan"
+        extra_data: {workflow_gate_var: mail_relay_plan, workflow_gate_no_change: true}
+        success: [approve]
+        failure: [end]
+      - {id: end, template: "Workflow end - nothing to approve"}
       - id: approve
         approval: {name: "Add this address to the mail relay whitelist?", timeout: 86400, description: ""}
         success: [apply]
@@ -1398,13 +1409,19 @@ workflows:
     supports: "Run constraint=Changes relay hosts (main.cf, Postfix reload; backed up first) after an approval; writes email."
   - name: "Mail relay - remove an IP"
     source: "docs/MAIL_RELAY.md step 5; docs/WORKFLOWS_AND_SCHEDULES.md 38"
-    playbooks: [playbooks/mail_relay_plan.yml, playbooks/mail_relay_approved.yml]
+    playbooks: [playbooks/mail_relay_plan.yml, playbooks/workflow_gate.yml, playbooks/mail_relay_approved.yml, playbooks/workflow_end.yml]
     extra_vars: {mail_relay_action: remove}
     survey:
       - {question_name: "IP address(es) - one, a subnet, or several separated by commas", variable: mail_relay_ip,
          type: textarea, max: 400, required: true}
     nodes:
-      - {id: plan, template: "Mail relay - whitelist plan", success: [approve]}
+      - {id: plan, template: "Mail relay - whitelist plan", success: [gate]}
+      - id: gate
+        template: "Workflow gate - has a plan"
+        extra_data: {workflow_gate_var: mail_relay_plan, workflow_gate_no_change: true}
+        success: [approve]
+        failure: [end]
+      - {id: end, template: "Workflow end - nothing to approve"}
       - id: approve
         approval: {name: "Remove this address from the mail relay whitelist?", timeout: 86400, description: ""}
         success: [apply]
@@ -1415,9 +1432,15 @@ workflows:
     supports: "Run constraint=Changes relay hosts (main.cf, Postfix reload; backed up first) after an approval; writes email."
   - name: "Mail relay - remove unused addresses"
     source: "docs/MAIL_RELAY.md Remove the addresses that sent no mail; docs/WORKFLOWS_AND_SCHEDULES.md 38"
-    playbooks: [playbooks/mail_relay_unused.yml, playbooks/mail_relay_approved.yml]
+    playbooks: [playbooks/mail_relay_unused.yml, playbooks/workflow_gate.yml, playbooks/mail_relay_approved.yml, playbooks/workflow_end.yml]
     nodes:
-      - {id: plan, template: "Mail relay - unused addresses plan", success: [approve]}
+      - {id: plan, template: "Mail relay - unused addresses plan", success: [gate]}
+      - id: gate
+        template: "Workflow gate - has a plan"
+        extra_data: {workflow_gate_var: mail_relay_plan, workflow_gate_no_change: true}
+        success: [approve]
+        failure: [end]
+      - {id: end, template: "Workflow end - nothing to approve"}
       - id: approve
         approval: {name: "Remove these unused addresses from the mail relay whitelist?", timeout: 86400, description: ""}
         success: [apply]

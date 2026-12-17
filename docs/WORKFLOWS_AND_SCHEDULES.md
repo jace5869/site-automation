@@ -193,6 +193,12 @@ too, and Approve then ran the apply step with nothing to do. The gate step tells
 - **No plan:** the gate ends red with `The check failed for another reason - open the check job; nothing to approve.`
   The workflow ends there. Open the check job for the error.
 
+**Mail relay (38, version 1.180.1)** uses a gate after a successful plan. *AAP - set up job templates*
+sets `workflow_gate_var: mail_relay_plan` and `workflow_gate_no_change: true` on all three gate nodes.
+An empty result sends the red gate to *Workflow end - nothing to approve* on failure. It prints
+`Nothing to approve: the check found nothing to change - see step 1.` and ends the workflow green.
+A failed plan has no outgoing failure link and leaves the workflow red.
+
 **Your own workflows: the job does it (step 103).** The job *AAP - add workflow gates*
 (`playbooks/aap_workflow_gates.yml`) puts the gate into the workflows you built by hand, whatever their names.
 
@@ -248,7 +254,7 @@ aap_gates_workflows: ["Linux - fapolicyd*", "STIG Manager*"]   # names, ids or p
 - *AAP - set up portal actions* builds 40 (and the portal's workflows) with the gate already in place.
 - **Workflow 5 (ACT's fix) has no gate.** Its check hands on ACT's analysis for every host, a plan or not. Its apply
   step skips every host with nothing approved, so Approve does no harm there.
-- The workflows whose approval follows a **Run on success** link (19, 26, 27, 31, 38, 41, 42) need no gate: a plan with
+- The workflows whose approval follows a **Run on success** link (19, 26, 27, 31, 41, 42) need no gate: a plan with
   an error fails, and the approval never comes.
 
 ## Linux workflows
@@ -758,6 +764,9 @@ on its own with the group they use: the report shows where. [NETWORK_PERF.md](NE
 [Mail relay - whitelist plan]
    |  Run on success
    v
+[Workflow gate - has a plan] -- Run on fail --> [Workflow end - nothing to approve]
+   |  Run on success
+   v
 [Approval]
    |  Run on success
    v
@@ -767,7 +776,7 @@ on its own with the group they use: the report shows where. [NETWORK_PERF.md](NE
 Two workflows with these steps: *Mail relay - add an IP* (Variables `mail_relay_action: add`, a survey with the IP
 addresses - one, a subnet or several separated by commas - and the required comment) and *Mail relay - remove an IP*
 (`mail_relay_action: remove`, the IP addresses). The plan emails the exact lines "waiting for approval"; nothing to
-change stops it before the approval. Started from Orchestrator: launch the workflow ([MAIL_RELAY.md](MAIL_RELAY.md)).
+change ends the workflow green before approval. Started from Orchestrator: launch the workflow ([MAIL_RELAY.md](MAIL_RELAY.md)).
 No schedule.
 
 A third, *Mail relay - remove unused addresses*, has *Mail relay - unused addresses plan*

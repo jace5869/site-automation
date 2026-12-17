@@ -1,0 +1,10 @@
+---
+- name: Workflow end - nothing to approve
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  tasks:
+    - name: End without approval
+      ansible.builtin.debug:
+        msg: "Nothing to approve: the check found nothing to change - see step 1."

@@ -3,7 +3,7 @@
 # mail_relay_unused_days days, by every relay's logs together (mail_relay_unused). When every relay was read, its logs
 # go back that far (or mail_relay_unused_accept_short_logs) and there are such addresses: the removal of them goes on
 # to the plan of the remove workflow (read.yml on each relay, then plan_report.yml: "waiting for approval"), with this
-# job's tables in its email. Else the report is printed and emailed, and the job fails here: nothing waits for approval.
+# job's tables in its email. Else the report is printed and emailed, and only read or coverage problems fail the job.
 - name: Mail relay | what each relay gave
   ansible.builtin.set_fact:
     _mr_unused_relays: >-
@@ -99,3 +99,4 @@
     - name: Mail relay | nothing goes to the approval
       ansible.builtin.fail:
         msg: "Nothing goes to the approval: {{ _mr_unused_why }}."
+      when: _mr_unused.problems | length > 0 or (not _mr_unused.covered and not mail_relay_unused_accept_short_logs | bool)
