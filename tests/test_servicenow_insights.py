@@ -2403,7 +2403,7 @@ class StoreTables(unittest.TestCase):
             v, made, store = self.D.schema(c, True, ro)
             self.assertEqual((v, made), (1, False))
             self.assertEqual(store["missing"], list(self.D.STORE_TABLES))
-            self.assertIn("CREATE command denied", store["error"])
+            self.assertEqual(store["error"], "MySQL error 1142")
             say = self.D.store_tables_say(store, True)
             self.assertIn("insights_ticket, insights_act_issue and insights_act_class", say)
             self.assertIn("grant the writer CREATE", say)

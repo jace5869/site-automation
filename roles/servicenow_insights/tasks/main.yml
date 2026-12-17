@@ -190,6 +190,7 @@
       when: servicenow_insights_db | bool and servicenow_insights_incremental | bool
 
     - name: Insights | read the window ({{ servicenow_insights_days ~ " days" if servicenow_insights_days | float > 0 else servicenow_insights_months ~ " months" }}) of {{ _sni_tables | join(", ") }} from ServiceNow
+      no_log: true
       site_servicenow_insights:
         url: "{{ _sni_url }}"
         username: "{{ lookup('ansible.builtin.env', 'SN_USERNAME') }}"
@@ -293,6 +294,7 @@
       when: servicenow_insights_act_work_notes | bool and _sni_fix_batches | length > 0
       block:
         - name: Insights | read the work notes of {{ _sni_fix_batches | default([]) | servicenow_insights_fix_ids | length }} incidents
+          no_log: true
           site_servicenow_insights:
             url: "{{ _sni_url }}"
             username: "{{ lookup('ansible.builtin.env', 'SN_USERNAME') }}"
@@ -360,6 +362,7 @@
     _sni_t: "{{ _sni_t | default({}) | combine({'act_a': now().timestamp()}) }}"
 
 - name: Insights | the report, worked out (the site and each team)
+  no_log: true
   ansible.builtin.set_fact:
     _sni_model: >-
       {{ _sni | servicenow_insights_model(_sni_state, _sni_mask, _sni_opts | combine({'_portal': servicenow_insights_db | bool, 'act_reason':
@@ -400,6 +403,7 @@
         _ea_model_timeout: "{{ servicenow_insights_act_model_timeout }}"
 
     - name: Insights | ACT's summaries in the report
+      no_log: true
       ansible.builtin.set_fact:
         _sni_model: >-
           {{ _sni_model | servicenow_insights_summary_merge(_ea_raw | default(''), _sni_mask, _ea_ran | default(false) | bool,
@@ -410,6 +414,7 @@
     _sni_t: "{{ _sni_t | default({}) | combine({'act_b': now().timestamp()}) }}"
 
 - name: Insights | ACT's words with the replaced names put back
+  no_log: true
   ansible.builtin.set_fact:
     _sni_model: "{{ _sni_model | servicenow_insights_finish(_sni_mask_wn | default(_sni_mask)) }}"
     _sni_doc: "{{ _sni_model | servicenow_insights_doc('all', _sni_opts) }}"

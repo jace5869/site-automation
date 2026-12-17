@@ -1,16 +1,13 @@
 """Read-only Ticket insights. Each response sees one consistent report DB transaction."""
-import bisect
 import datetime as dt
 import json
-import math
 import threading
 import time
-from collections import Counter, defaultdict, namedtuple
+from collections import Counter, defaultdict
 from contextlib import closing
 
 import servicenow_insights_filters as report
 
-Ticket = namedtuple("Ticket", "node kind priority opened done response resolution respond_h resolve_h came_back outcome")
 FILTERS = {"type": "ticket_type", "priority": "priority", "state": "state_code", "category": "category"}
 EMPTY = {"empty": "SA-PINS-01 · No full snapshot yet. Run ServiceNow - ticket insights in full mode with database reporting enabled."}
 
@@ -22,33 +19,94 @@ def freshness(end, zone, hours, now):
             "stale": (now - when).total_seconds() > hours * 3600}
 
 
-def figures(rows, a, b, now):
-    flow = [t for t in rows if t.kind != "change"]
-    done = [t for t in flow if report._in(t.done, a, b)]
-    inc = [t for t in done if t.kind == "incident"]
-    opened = Counter(t.kind for t in flow if report._in(t.opened, a, b))
-    changes = Counter(t.outcome for t in rows if t.kind == "change" and report._in(t.done, a, b))
+def sql_time(seconds):
+    return dt.datetime.fromtimestamp(seconds, report.UTC).strftime("%Y-%m-%d %H:%M:%S")
 
-    def backlog(end):
-        return sum(1 for t in flow if t.opened and t.opened <= end and (not t.done or t.done > end))
 
-    def percentage(n, total):
-        return report._r1(report._pct(n, total))
+def percentage(n, total):
+    return report._r1(report._pct(int(n), int(total)))
 
-    out = {"incidents": opened["incident"], "requests": opened["request"], "opened": sum(opened.values()),
-           "completed": len(done), "open": backlog(now), "backlog": backlog(b), "resolved": len(inc),
-           "repeat": percentage(sum(t.came_back for t in inc), len(inc)),
-           "outcomes": Counter(t.outcome or "Unclassified" for t in inc), "changes": changes,
-           "success": percentage(changes["Successful"], sum(changes.values()))}
-    for key in ("response", "resolution"):
-        values = [getattr(t, key) for t in done if getattr(t, key) is not None]
-        out[key] = percentage(sum(values), len(values))
-        out[key + "_counts"] = [sum(values), len(values), len(done) - len(values)]
-    for key in ("respond_h", "resolve_h"):
-        values = sorted(getattr(t, key) for t in done if getattr(t, key) is not None)
-        out[key] = report._r1(report._median(values))
-        out[key + "_p90"] = report._r1(values[math.ceil(.9 * len(values)) - 1]) if values else None
-    return out
+
+def summaries(fetch, rid, scope, where, args, a, b, end, compare=None, breakdown=True):
+    # Rank measured times within each drill-down. NULLs sort last and never enter
+    # either percentile. Twice the rank avoids dialect-specific integer division.
+    spans = [a, b, end, end - 30 * 86400, *(compare or (a, a))]
+    params = [*map(sql_time, spans), rid, scope, rid, rid, *args]
+    # Carry the first child of the selected scope down to each assignment group.
+    slices = """WITH RECURSIVE bounds AS (SELECT %s lo, %s hi, %s asof_time, %s old_time, %s ca, %s cb),
+    tree AS (
+        SELECT node_id AS member_id, NULLIF(node_id,node_id) AS team
+        FROM insights_org WHERE run_id=%s AND node_id=%s
+        UNION ALL
+        SELECT o.node_id, COALESCE(tree.team,o.node_id)
+        FROM insights_org o JOIN tree ON o.parent=tree.member_id WHERE o.run_id=%s),
+    events AS (
+        SELECT team, priority, ticket_type, outcome, came_back,
+               snapshot_open >= lo AND snapshot_open < hi AND ticket_type <> 'change' AS arrived,
+               snapshot_open >= ca AND snapshot_open < cb AND ticket_type <> 'change' AS previous_open,
+               snapshot_done >= lo AND snapshot_done < hi AS finished,
+               snapshot_open <= hi AND (snapshot_done IS NULL OR snapshot_done > hi) AND ticket_type <> 'change' AS backlog,
+               snapshot_open <= asof_time AND (snapshot_done IS NULL OR snapshot_done > asof_time)
+                   AND ticket_type <> 'change' AS active_now,
+               snapshot_open < old_time AS old_open,
+               response, resolution, respond_h, resolve_h
+        FROM insights_ticket JOIN tree ON node_id=member_id CROSS JOIN bounds
+        WHERE portal_run=%s""" + where + """),
+    measures AS (
+        SELECT *, finished AND ticket_type <> 'change' AS completed,
+               finished AND ticket_type = 'incident' AS resolved,
+               CASE WHEN finished AND ticket_type <> 'change' THEN respond_h END AS reply,
+               CASE WHEN finished AND ticket_type = 'incident' THEN resolve_h END AS fix
+        FROM events),
+    slices AS (SELECT 'all' AS bucket, measures.* FROM measures"""
+    if breakdown:
+        slices += """
+        UNION ALL SELECT team, measures.* FROM measures WHERE team IS NOT NULL
+        UNION ALL SELECT COALESCE(CAST(priority AS CHAR),'?'), measures.* FROM measures"""
+    sql = slices + """), ranked AS (SELECT slices.*,
+        ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY reply IS NULL, reply) AS rn,
+        COUNT(reply) OVER (PARTITION BY bucket) AS nr,
+        ROW_NUMBER() OVER (PARTITION BY bucket ORDER BY fix IS NULL, fix) AS fn,
+        COUNT(fix) OVER (PARTITION BY bucket) AS nf FROM slices)
+    SELECT bucket, COUNT(CASE WHEN arrived AND ticket_type='incident' THEN 1 END),
+        COUNT(CASE WHEN arrived AND ticket_type='request' THEN 1 END),
+        COUNT(CASE WHEN completed THEN 1 END), COUNT(CASE WHEN active_now THEN 1 END),
+        COUNT(CASE WHEN backlog THEN 1 END), COUNT(CASE WHEN resolved THEN 1 END),
+        COUNT(CASE WHEN resolved AND came_back THEN 1 END),
+        COUNT(CASE WHEN active_now AND old_open THEN 1 END), COUNT(CASE WHEN previous_open THEN 1 END),
+        COUNT(CASE WHEN completed AND response THEN 1 END), COUNT(CASE WHEN completed THEN response END),
+        COUNT(CASE WHEN completed AND resolution THEN 1 END), COUNT(CASE WHEN completed THEN resolution END),
+        AVG(CASE WHEN 2*rn BETWEEN nr AND nr+2 THEN reply END),
+        MAX(CASE WHEN 10*rn < 9*nr+10 THEN reply END),
+        AVG(CASE WHEN 2*fn BETWEEN nf AND nf+2 THEN fix END),
+        MAX(CASE WHEN 10*fn < 9*nf+10 THEN fix END)
+    FROM ranked GROUP BY bucket"""
+    rows = fetch(sql, *params)
+    groups = {}
+    for bucket, inc, req, done, active, backlog, resolved, repeat, old, prev, rm, rt, sm, st, *times in (
+            rows or [("all", *([0] * 13), *([None] * 4))]):
+        f = dict(incidents=inc, requests=req, opened=inc + req, completed=done, open=active, backlog=backlog,
+                 resolved=resolved, repeat=percentage(repeat, resolved), over30=old, outcomes={}, changes={},
+                 response=percentage(rm, rt), resolution=percentage(sm, st), success=None,
+                 response_counts=[rm, rt, done - rt], resolution_counts=[sm, st, done - st])
+        if compare:
+            f["delta"] = inc + req - prev
+        for key, value in zip(("respond_h", "respond_h_p90", "resolve_h", "resolve_h_p90"), times):
+            f[key] = report._r1(float(value)) if value is not None else None
+        groups[bucket] = f
+    # Outcome labels are the report's fixed classifications.
+    mix = slices + """)
+        SELECT bucket,ticket_type,outcome,COUNT(*) FROM slices
+        WHERE finished AND ticket_type IN ('incident','change') GROUP BY bucket,ticket_type,outcome"""
+    for bucket, kind, label, count in fetch(mix, *params):
+        f = groups[bucket]
+        if kind == "incident":
+            f["outcomes"][label or "Unclassified"] = count
+        else:
+            f["changes"][label] = count
+    for f in groups.values():
+        f["success"] = percentage(f["changes"].get("Successful", 0), sum(f["changes"].values()))
+    return groups
 
 
 def conditions(query, queue=False):
@@ -117,9 +175,9 @@ class Reader:
             return EMPTY
         rid, source, end, raw, written = full[0]
         queue = fetch(fields + "AND source=%s ORDER BY window_end DESC,run_id DESC LIMIT 1", source)[0]
-        key = (rid, written, queue[0], queue[4], json.dumps(q, sort_keys=True))
+        cache_key = (rid, written, queue[0], queue[4], json.dumps(q, sort_keys=True))
         with self.lock:
-            hit = self.cache.get(key)
+            hit = self.cache.get(cache_key)
             if hit and hit[0] > time.monotonic():
                 return hit[1]
         meta, qm = json.loads(raw), json.loads(queue[3])
@@ -131,52 +189,59 @@ class Reader:
         period = next((p for p in meta["periods"] if p["name"] == one("period", "all")), meta["periods"][0])
         a, b = period["a"], period["b"]
         end = epoch(end)
-        org = fetch("SELECT node_id,label,parent,report_node FROM insights_org WHERE run_id=%s ORDER BY depth,label", rid)
+        org = fetch("SELECT node_id,label,parent,report_node FROM insights_org WHERE run_id=%s "
+                    "ORDER BY depth,label,node_id LIMIT 5001", rid)
+        if len(org) > 5000:
+            return {"empty": "Ticket insights exceeds the 5,000 group and unit picker limit."}
         paths, counts, keys = {}, Counter(), {}
         for node, label, parent, report_node in org:
             paths[node] = paths.get(parent, []) + [node]
             keys[node] = report_node
-        scope = one("scope") if one("scope") in paths else "all"
+        scope = one("scope", "all")
+        if scope not in paths:
+            return {"empty": "Unknown Ticket insights scope. Choose a current group or All assignment groups."}
         result.update(scope=scope, period=period)
-        choices = fetch("SELECT DISTINCT state_code,category FROM insights_ticket WHERE portal_run=%s", rid)
-        result["states"], result["categories"] = [sorted({r[i] for r in choices if r[i]}) for i in range(2)]
         where, args = conditions(q)
-        tickets = fetch("SELECT node_id,ticket_type,priority,snapshot_open,snapshot_done,response,resolution,"
-                        "respond_h,resolve_h,came_back,outcome FROM insights_ticket WHERE portal_run=%s" + where, rid, *args)
-        rows, teams, priorities = [], defaultdict(list), defaultdict(list)
-        for node, kind, pri, op, done, *values in tickets:
-            path = paths.get(node, ["all"])
-            if kind != "change":
-                counts.update(path)
-            if scope in path:
-                t = Ticket(node, kind, pri, epoch(op), epoch(done), *values)
-                rows.append(t)
-                priorities[str(pri or "?")].append(t)
-                if path[-1] != scope:
-                    teams[path[path.index(scope) + 1]].append(t)
+        for node, count in fetch("SELECT node_id,COUNT(*) FROM insights_ticket WHERE portal_run=%s "
+                                 "AND ticket_type<>'change'" + where + " GROUP BY node_id LIMIT 5000", rid, *args):
+            for ancestor in paths.get(node, []):
+                counts[ancestor] += count
         result["org"] = [[n, label, parent, counts[n]] for n, label, parent, _ in org]
-        result["figures"] = figures(rows, a, b, end)
-        result["teams"] = {k: figures(v, a, b, end) for k, v in teams.items()}
-        result["priorities"] = {k: figures(v, a, b, end) for k, v in priorities.items()}
-        if period["ca"] and one("cmp") != "none":
-            result["prior"] = figures(rows, period["ca"], period["cb"], period["cb"])
-        for node, team in result["teams"].items():
-            flow = [t for t in teams[node] if t.kind != "change" and t.opened]
-            team["over30"] = sum(t.opened < end - 30 * 86400 and (not t.done or t.done > end) for t in flow)
-            if "prior" in result:
-                team["delta"] = team["opened"] - sum(report._in(t.opened, period["ca"], period["cb"]) for t in flow)
+        nodes = [n for n in paths if scope in paths[n]]
+        scoped = " AND node_id IN (" + ",".join(["%s"] * len(nodes)) + ")"
+        tickets = " FROM insights_ticket WHERE portal_run=%s" + scoped
+        for key, col in (("states", "state_code"), ("categories", "category")):
+            result[key] = [r[0] for r in fetch("SELECT DISTINCT " + col + tickets +
+                                               " AND " + col + "<>'' ORDER BY 1 LIMIT 200", rid, *nodes)]
+        compare = (period["ca"], period["cb"]) if period["ca"] and one("cmp") != "none" else None
+        groups = summaries(fetch, rid, scope, where, args, a, b, end, compare)
+        result["figures"] = groups.pop("all")
+        result["teams"] = {k: v for k, v in groups.items() if k in paths}
+        result["priorities"] = {k: v for k, v in groups.items() if k not in paths}
+        if compare:
+            result["prior"] = summaries(fetch, rid, scope, where, args, *compare, compare[1], breakdown=False)["all"]
         tz = report._tz(meta["zone"])
         stamp = lambda t: dt.datetime.fromtimestamp(t, tz)  # noqa: E731
         result["trend"] = []
-        opened = sorted(t.opened for t in rows if t.kind != "change" and t.opened)
-        done = sorted(t.done for t in rows if t.kind != "change" and t.done)
+        weeks = []
         for start in report._weeks(stamp(a), stamp(b), tz):
             stop = min(start + dt.timedelta(days=7), stamp(b))
             start = max(start.astimezone(tz), stamp(a))
-            lo, hi = int(start.timestamp()), int(stop.timestamp())
-            arrivals, completions = [bisect.bisect_left(series, hi) - bisect.bisect_left(series, lo) for series in (opened, done)]
-            backlog = bisect.bisect_right(opened, hi) - bisect.bisect_right(done, hi)
-            result["trend"].append([start.strftime("%d %b"), arrivals, completions, backlog])
+            weeks.append((int(start.timestamp()), int(stop.timestamp())))
+
+        def calendar(intervals, columns):
+            if not intervals:
+                return []
+            ranges = " UNION ALL ".join(["SELECT %s lo, %s hi"] * len(intervals))
+            return fetch("SELECT lo," + columns + " FROM (" + ranges + ") periods LEFT JOIN insights_ticket ON "
+                         "portal_run=%s AND ticket_type<>'change'" + scoped + where + " GROUP BY lo ORDER BY lo",
+                         *(sql_time(t) for pair in intervals for t in pair), rid, *nodes, *args)
+
+        for lo, arrivals, completions, backlog in calendar(weeks, """
+                COUNT(CASE WHEN snapshot_open>=lo AND snapshot_open<hi THEN 1 END),
+                COUNT(CASE WHEN snapshot_done>=lo AND snapshot_done<hi THEN 1 END),
+                COUNT(CASE WHEN snapshot_open<=hi AND (snapshot_done IS NULL OR snapshot_done>hi) THEN 1 END)"""):
+            result["trend"].append([report._t(lo).astimezone(tz).strftime("%d %b"), arrivals, completions, backlog])
         history = {}
         if not where:
             hist = fetch("SELECT r.month,f.metric,f.value FROM insights_v_month_run r JOIN insights_figure f ON f.run_id=r.run_id "
@@ -184,64 +249,93 @@ class Reader:
                          "AND f.metric IN ('response_met_pct','sla_met_pct') AND r.month<=%s ORDER BY r.month DESC LIMIT 24",
                          source, keys[scope], stamp(b - 1).strftime("%Y-%m"))
             history = {(mo, metric): value for mo, metric, value in hist}
-        result["history"] = []
+        months, intervals = [], []
         for i in range(-11, 1):
             month = report._month(stamp(b - 1), i)
             lo, hi = [int(report._midnight(report._month(month, j), tz).timestamp()) for j in (0, 1)]
             name = month.strftime("%Y-%m")
-            f = {}
+            months.append(name)
             if lo >= min(p["ca"] or p["a"] for p in meta["periods"]) and not any(mo == name for mo, _ in history):
-                month_rows = [t for t in rows if report._in(t.done, lo, min(b, hi))]
-                f = figures(month_rows, lo, min(b, hi), end)
-            result["history"].append([name, history.get((name, "response_met_pct"), f.get("response")),
-                                      history.get((name, "sla_met_pct"), f.get("resolution"))])
+                intervals.append((lo, min(b, hi)))
+        for lo, rm, rt, sm, st in calendar(intervals, """
+                COUNT(CASE WHEN snapshot_done>=lo AND snapshot_done<hi AND response THEN 1 END),
+                COUNT(CASE WHEN snapshot_done>=lo AND snapshot_done<hi THEN response END),
+                COUNT(CASE WHEN snapshot_done>=lo AND snapshot_done<hi AND resolution THEN 1 END),
+                COUNT(CASE WHEN snapshot_done>=lo AND snapshot_done<hi THEN resolution END)"""):
+            name = report._t(lo).astimezone(tz).strftime("%Y-%m")
+            history[name, "response_met_pct"] = percentage(rm, rt)
+            history[name, "sla_met_pct"] = percentage(sm, st)
+        result["history"] = [[name, history.get((name, "response_met_pct")), history.get((name, "sla_met_pct"))]
+                             for name in months]
         where, args = conditions(q, True)
         details = "last_update,hold_reason" if qm.get("queue_details") else "NULL,NULL"
         order = {"age": "age_days DESC", "priority": "priority IS NULL,priority", "updated": "last_update IS NULL,last_update",
                  "ticket": "number", "sla": "sla_name", "reason": "reasons"}
         if not qm.get("queue_details"):
             del order["updated"]
+        base = " FROM insights_queue WHERE source=%s AND run_id=%s" + where
+        params = [source, queue[0], *args]
+        if scope != "all":
+            base += scoped
+            params.extend(nodes)
+        holds = []
+        if qm.get("queue_details"):
+            holds = [r[0] for r in fetch("SELECT DISTINCT hold_reason" + base +
+                                         " AND hold_reason<>'' ORDER BY 1 LIMIT 200", *params)]
+        reasons, ages = Counter(), defaultdict(lambda: [0] * 6)
+        tags = ("breached", "due", "unassigned", "idle5", "idle10", "hops", "long")
+        bucket = "CASE " + "".join("WHEN age_days < %d THEN %d " % (7 * (i + 1), i) for i in range(5)) + "ELSE 5 END"
+        sums = ",".join(["COUNT(CASE WHEN reasons LIKE %s THEN 1 END)"] * len(tags))
+        for index, *values in fetch("SELECT " + bucket + "," + sums + base + " GROUP BY 1",
+                                    *("%" + tag + "%" for tag in tags), *params):
+            for tag, count in zip(tags, values):
+                if count:
+                    reasons[tag] += count
+                    ages[tag][index] = count
+        if one("hold") and not qm.get("queue_details"):
+            base += " AND 1=0"
+        elif one("hold"):
+            base += " AND hold_reason=%s"
+            params.append(one("hold"))
+        if one("assignment") and one("assignment") not in ("assigned", "unassigned"):
+            base += " AND 1=0"
+        elif one("assignment"):
+            base += " AND reasons " + ("NOT " if one("assignment") == "assigned" else "") + "LIKE %s"
+            params.append("%unassigned%")
+        if one("reason"):
+            if one("reason") in tags:
+                base += " AND reasons LIKE %s"
+                params.append("%" + one("reason") + "%")
+            else:
+                base += " AND 1=0"
+        if one("group"):
+            base += " AND node_id=%s"
+            params.append(one("group"))
+        if one("age") in ("5", "10", "30"):
+            base += " AND age_days>=%s"
+            params.append(int(one("age")))
+        if one("left") in ("1", "4", "24"):
+            base += " AND left_h<=%s"
+            params.append(int(one("left")))
+        total = fetch("SELECT COUNT(*)" + base, *params)[0][0]
+        page = max(1, min((total + 24) // 25, int(one("page")) if one("page").isdecimal() else 1))
         sort = order.get(one("sort"), "left_h IS NULL,left_h")
-        queue_rows = fetch("SELECT node_id,number,priority,reasons,sla_name,pct,left_h,age_days,link,excerpt,assignee," + details + " "
-                           "FROM insights_queue WHERE source=%s AND run_id=%s" + where +
-                           " ORDER BY " + sort + ",priority,age_days DESC,number", source, queue[0], *args)
-        reasons, matches, holds = Counter(), [], set()
-        ages = defaultdict(lambda: [0] * 6)
-        zone = report._tz(qm["zone"])
-        for row in queue_rows:
-            if scope not in paths.get(row[0], ["all"]):
-                continue
-            why = row[3].split(",")
-            reasons.update(why)
-            for reason in why:
-                ages[reason][min(5, row[7] // 7)] += 1
-            if row[12]:
-                holds.add(row[12])
-            if one("hold") and row[12] != one("hold"):
-                continue
-            if one("assignment") and one("assignment") != ("unassigned" if "unassigned" in why else "assigned"):
-                continue
-            if one("reason") and one("reason") not in why:
-                continue
-            if one("group") and row[0] != one("group"):
-                continue
-            if one("age") in ("5", "10", "30") and row[7] < int(one("age")):
-                continue
-            if one("left") in ("1", "4", "24") and (row[6] is None or row[6] > int(one("left"))):
-                continue
-            matches.append(row)
         if one("sort") == "group":
             labels = {node: name.casefold() for node, name, _, _ in org}
-            matches.sort(key=lambda row: [labels[k] for k in paths.get(row[0], [])])
-        page = min((len(matches) - 1) // 25 + 1, int(one("page")) if one("page").isdecimal() else 1)
-        page = max(1, page)
+            ordered = sorted(nodes, key=lambda n: [labels[k] for k in paths[n]])
+            sort = "CASE node_id " + "".join("WHEN %s THEN " + str(i) + " " for i in range(len(ordered))) + "END"
+            params.extend(ordered)
+        rows = fetch("SELECT node_id,number,priority,reasons,sla_name,pct,left_h,age_days,link,excerpt,assignee," +
+                     details + base + " ORDER BY " + sort + ",priority,age_days DESC,number LIMIT %s OFFSET %s",
+                     *params, 25, (page - 1) * 25)
+        zone = report._tz(qm["zone"])
         page_rows = []
-        for row in matches[(page - 1) * 25:page * 25]:
+        for row in rows:
             updated = report._t(row[11])
             page_rows.append([*row[:11], updated.astimezone(zone).strftime("%Y-%m-%d %H:%M") if updated else None, row[12]])
-        result.update(ages=ages, holds=sorted(holds), reasons=reasons, total=len(matches), page=page, rows=page_rows)
+        result.update(ages=ages, holds=holds, reasons=reasons, total=total, page=page, rows=page_rows)
         with self.lock:
             if len(self.cache) >= 32:
                 self.cache.pop(next(iter(self.cache)))
-            self.cache[key] = (time.monotonic() + 60, result)
+            self.cache[cache_key] = (time.monotonic() + 60, result)
         return result

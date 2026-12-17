@@ -8,11 +8,13 @@
   when: _sni_db is not defined          # the ticket store logged in already (1.17.0)
 
 - name: Insights | this run's figures - the window, and each calendar month in it
+  no_log: true
   ansible.builtin.set_fact:
     _sni_db_runs: "{{ _sni | servicenow_insights_db_runs(_sni_model, _sni_opts, _sni_mask) }}"
   when: _sni_db.host | length > 0
 
-- name: Insights | read the last {{ servicenow_insights_db_months }} months back from {{ _sni_db.host }}:{{ _sni_db.port }}/{{ _sni_db.database }}
+- name: Insights | read the last {{ servicenow_insights_db_months }} months back from the report database
+  no_log: true
   site_insights_db:
     mode: read
     host: "{{ _sni_db.host }}"
@@ -45,6 +47,7 @@
   when: _sni_db.host | length > 0
 
 - name: Insights | read {{ _sni_complete }} from ServiceNow once, to complete it in the report database
+  no_log: true
   site_servicenow_insights:
     url: "{{ _sni_url }}"
     username: "{{ lookup('ansible.builtin.env', 'SN_USERNAME') }}"
@@ -78,6 +81,7 @@
   when: _sni_db.host | length > 0 and _sni_complete | default('') | length > 0 and not ansible_check_mode
 
 - name: Insights | {{ _sni_complete }} worked out and added to this run's months
+  no_log: true
   ansible.builtin.set_fact:
     _sni_db_runs: "{{ _sni_cm | servicenow_insights_complete_month(_sni_complete, _sni_opts, _sni_db_runs) }}"
   when: _sni_cm.ok | default(false) | bool
@@ -88,6 +92,7 @@
   when: _sni_cm.ok is defined and not _sni_cm.ok | bool
 
 - name: Insights | the trend on the pages ({{ (_sni_hist.months_kept | default(0)) ~ ' months kept' if _sni_hist.ok | default(false) else 'the database not read' }})
+  no_log: true
   ansible.builtin.set_fact:
     _sni_model: >-
       {{ _sni_model | servicenow_insights_trend(_sni_hist, _sni_opts | combine({'trend_months': servicenow_insights_db_months}), _sni_db_runs) }}

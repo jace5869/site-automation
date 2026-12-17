@@ -2,6 +2,7 @@
 # The report database's settings, from the "Report database" credential (aap/credential_types/report_database.yml): the
 # host, port, database, user, TLS and CA - the password stays in the environment until the module reads it.
 - name: Insights | the report database (the "Report database" credential)
+  no_log: true
   ansible.builtin.set_fact:
     _sni_db:
       host: "{{ lookup('ansible.builtin.env', 'REPORT_DB_HOST') | trim }}"

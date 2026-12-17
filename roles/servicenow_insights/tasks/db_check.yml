@@ -6,7 +6,8 @@
 - name: Insights check | the report database's login
   ansible.builtin.include_tasks: db_login.yml
 
-- name: Insights check | read {{ _sni_db.host }}:{{ _sni_db.port }}/{{ _sni_db.database }} (nothing made or written)
+- name: Insights check | read the report database (nothing made or written)
+  no_log: true
   site_insights_db:
     mode: check
     host: "{{ _sni_db.host }}"

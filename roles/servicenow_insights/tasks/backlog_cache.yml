@@ -11,6 +11,7 @@
       when: _sni_db is not defined
 
     - name: Insights | the drafts ACT wrote before (insights_act_text)
+      no_log: true
       site_insights_db:
         mode: text_load
         host: "{{ _sni_db.host }}"
@@ -47,6 +48,7 @@
   when: _sni_bk_step == 'save'
   block:
     - name: Insights | each draft into the report database
+      no_log: true
       site_insights_db:
         mode: text_save
         host: "{{ _sni_db.host }}"

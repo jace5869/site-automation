@@ -156,7 +156,7 @@ DB_ENV="" run "  ... servicenow_insights_db_required: the job fails" fail \
 # ---- 2. the backfill: 6 past calendar months, once - the tables and views made, plain TCP (a cold cache: the RSA exchange) ----
 DB_ENV="$DB" run "the backfill: 6 calendar months read once, each worked out and written, nothing else" ok \
     "{$NOWB, \"servicenow_insights_db\": true, \"servicenow_insights_backfill_months\": 6, \"report_web_dest\": \"$work/wb\"}" \
-    'The backfill wrote 6 months to 127.0.0.1:' '2026-05: ' ' incidents, ' '2026-10: ' '(item=2026-07)' '!Insights | ACT' '![WARNING]'
+    'The backfill wrote 6 months to 127.0.0.1:' '2026-05: ' ' incidents, ' '2026-10: ' '2026-07: ' '!Insights | ACT' '![WARNING]'
 [ -z "$(find "$work/wb" -name '*.html')" ] && ok "  ... no pages, no email" || bad "  ... the backfill wrote pages"
 grep -o '"msg": "Report database[^"]*"' "$work/out.txt" | tail -1 | grep -qE "Report database 127.0.0.1:$dbport/site_reports: written - run [0-9]+, 6 months \(2026-05, 2026-06, 2026-07, 2026-08, 2026-09, 2026-10\), [0-9,]+ figures; the database now holds 6 runs, first month 2026-05, last month 2026-10" \
     && ok "  ... is it writing? the backfill's last line, read back" || bad "  ... the backfill's last line: $(grep -o '"msg": "Report database[^"]*"' "$work/out.txt" | tail -1)"
@@ -228,7 +228,7 @@ def compare(query, scope, queue):
     figures = result["figures"]
     for k in ("incidents", "requests", "resolved"):
         assert figures[k] == scope["counts"][k], (k, figures[k], scope["counts"][k])
-    for k, key in (("open", "backlog"), ("response", "resp"), ("resolution", "sla")):
+    for k, key in (("open", "backlog"), ("response", "resp"), ("resolution", "sla"), ("resolve_h", "median_h")):
         assert figures[k] == scope[key][0], (k, figures[k], scope[key][0])
     assert queue and result["total"] == len(queue), (result["total"], len(queue))
     rows = list(result["rows"])
@@ -236,6 +236,7 @@ def compare(query, scope, queue):
         rows.extend(reader.read(dict(query, page=[str(page)]))["rows"])
     assert Counter((x[1], x[3]) for x in rows) == Counter((x[5], x[6]) for x in queue)
 
+assert "Unknown" in reader.read({"scope": ["unknown"]})["empty"]
 compare({"scope": ["all"]}, model["scopes"]["all"], data["queue"])
 groups = {n: key for n, _, _, depth, _, _, key in data["org"] if depth and key in model["scopes"]}
 (node, priority), _ = Counter((n, p) for n, kind, p, *_ in data["queue"]
@@ -244,6 +245,11 @@ subset = dict(facts, items=[x for x in facts["items"] if x["table"] == "incident
 filtered = report.servicenow_insights_model(subset, None, mask, opts)
 compare({"scope": [node], "type": ["incident"], "priority": [str(priority)]}, filtered["scopes"][groups[node]],
         [x for x in data["queue"] if x[:3] == [node, "incident", priority]])
+tag = data["queue"][0][6].split(",")[0]
+subset = [x for x in data["queue"] if tag in x[6].split(",")]
+queue = reader.read({"reason": [tag], "sort": ["group"]})
+assert queue["total"] == len(subset) and len(queue["rows"]) == min(len(subset), 25)
+assert all(tag in x[3].split(",") for x in queue["rows"])
 EOPY
 
 DB_ENV="$DB" run "  ... the same window again: replaced, not added" ok "{$NOW, \"servicenow_insights_db\": true}" 'older runs replaced'
@@ -259,7 +265,7 @@ report_snapshot() {
 }
 report_snapshot > "$work/before"
 DB_ENV="$DB" run "breach mode refreshes the queue" ok \
-    "{$NOWB, \"servicenow_insights_mode\": \"breach\", \"servicenow_insights_db\": true}" '![WARNING]' '!SA-PINS-04'
+    "{$NOWB, \"servicenow_insights_mode\": \"breach\", \"servicenow_insights_db\": true}" 'Portal queue refreshed' '![WARNING]' '!SA-PINS-04'
 report_snapshot > "$work/after"
 cmp -s "$work/before" "$work/after" && ok "  ... full report unchanged" || bad "  ... breach changed the report"
 [ "$(one "SELECT COUNT(*) > 0 AND COUNT(*) = SUM(r.period='queue') FROM insights_queue q LEFT JOIN insights_run r ON r.run_id=q.run_id")" = 1 ] \
@@ -291,20 +297,20 @@ last "  ... the last line" "Report database 127.0.0.1:$dbport/site_reports: NOT 
 # ---- 7. unreachable: one warning, the report whole, green; required: failed; a wrong password ----
 DB_ENV="${DB/REPORT_DB_PORT=$dbport/REPORT_DB_PORT=$((dbport + 9))}" run "the database not reached: one warning, the report whole, green" ok \
     "{$NOW, \"servicenow_insights_db\": true, \"report_web_dest\": \"$work/w3\", \"servicenow_insights_db_timeout\": 3}" \
-    '[WARNING]: The report database 127.0.0.1:' '!The report database: the window'
+    '[WARNING]: The report database: MySQL error 2003' '!The report database: the window'
 [ "$(grep -c '\[WARNING\]: The report database' "$work/out.txt")" = 1 ] && ok "  ... said once" || bad "  ... said more than once"
-last "  ... the last line: not written, why" "NOT written - not reached or refused: Can't connect to MySQL server"
+last "  ... the last line: not written, why" "NOT written - not reached or refused: MySQL error 2003"
 has "  ... How this was made: not written" "$(page "$work/w3")" 'Report database.</b> Not written this run: not reached or refused: '
 has "  ... the page says so" "$(page "$work/w3")" 'The report database was not reached this run:' 'id="glance"'
 DB_ENV="${DB/REPORT_DB_PORT=$dbport/REPORT_DB_PORT=$((dbport + 9))}" run "  ... servicenow_insights_db_required: the job fails" fail \
     "{$NOW, \"servicenow_insights_db\": true, \"servicenow_insights_db_required\": true, \"servicenow_insights_db_timeout\": 3}" \
     'servicenow_insights_db_required: true'
 DB_ENV="${DB/REPORT_DB_PASSWORD=$wpw/REPORT_DB_PASSWORD=wrong}" run "a wrong password: one warning, green" ok \
-    "{$NOW, \"servicenow_insights_db\": true}" 'Access denied for'
-last "  ... the last line" "NOT written - not reached or refused: Access denied for user"
+    "{$NOW, \"servicenow_insights_db\": true}" 'MySQL error 1045' '!Access denied for'
+last "  ... the last line" "NOT written - not reached or refused: MySQL error 1045"
 DB_ENV="${DB/REPORT_DB_PORT=$dbport/REPORT_DB_PORT=$((dbport + 9))}" run "the backfill, the database not reached: failed" fail \
     "{$NOWB, \"servicenow_insights_db\": true, \"servicenow_insights_backfill_months\": 2, \"servicenow_insights_db_timeout\": 3}" \
-    "Can't connect to MySQL server"
+    "MySQL error 2003"
 
 # ---- 9. is it writing? the check launch (1.15.0): read only, no ServiceNow read, no pages - the writer and the reader ----
 before=$(wc -l < "$work/snmock.jsonl")
@@ -322,7 +328,7 @@ RDB="${RDB/REPORT_DB_PASSWORD=$wpw/REPORT_DB_PASSWORD=$rpw}"
 DB_ENV="$RDB" run "  ... as report_reader: the same, reads only" ok "{\"servicenow_insights_db_check\": true}" 'as report_reader@% (reads only)' \
     'Tables and views: all 15 there, schema version 1; portal tables: 2 of 2' ', period month - 7 runs'
 DB_ENV="${DB/REPORT_DB_PORT=$dbport/REPORT_DB_PORT=$((dbport + 9))}" run "  ... not reached: the job fails" fail \
-    "{\"servicenow_insights_db_check\": true, \"servicenow_insights_db_timeout\": 3}" "Can't connect to MySQL server"
+    "{\"servicenow_insights_db_check\": true, \"servicenow_insights_db_timeout\": 3}" "MySQL error 2003"
 DB_ENV="" run "  ... no credential: the job fails" fail "{\"servicenow_insights_db_check\": true}" 'servicenow_insights_db_check and the job template has no'
 
 # ---- 8. no cryptography, a cold cache: said in words (the module alone) ----
@@ -334,7 +340,7 @@ if [ "$dbcli" = mariadb ]; then      # MariaDB: mysql_native_password, no RSA st
 case "$out" in *'"ok": true'*'"auth": "mysql_native_password"'*) ok "MariaDB without cryptography: logs in (mysql_native_password)" ;;
     *) bad "MariaDB without cryptography: $out" ;; esac
 else
-case "$out" in *"the login needs the cryptography library"*) ok "without cryptography, a cold cache: the login says it needs cryptography" ;;
+case "$out" in *"Database operation failed"*) ok "without cryptography, a cold cache: the login error is sanitized" ;;
     *) bad "without cryptography: $out" ;; esac
 fi
 
@@ -609,7 +615,7 @@ DB16="REPORT_DB_HOST=127.0.0.1 REPORT_DB_PORT=$dbport REPORT_DB_NAME=site_report
 tabs="the tables insights_ticket, insights_act_issue and insights_act_class are not there"
 for dc in true false; do
     mkdir -p "$work/w16$dc"
-    case $dc in true) why="$tabs and this account cannot make them (CREATE command denied" ;; *) why="$tabs (servicenow_insights_db_create: false)" ;; esac
+    case $dc in true) why="$tabs and this account cannot make them (MySQL error 1142" ;; *) why="$tabs (servicenow_insights_db_create: false)" ;; esac
     "${rtc[@]}" exec "$name" "$dbcli" -uroot "-p$root" site_reports16 -e "DELETE FROM insights_figure" >/dev/null 2>&1 || bad "could not clear test figures"
     DB_ENV="$DB16 GENAI_KEY=test-key" run "a 1.16.0 database, a writer without CREATE, servicenow_insights_db_create $dc: the report and its figures" ok \
         "{$NOWA, \"servicenow_insights_db\": true, \"servicenow_insights_db_create\": $dc, \"report_web_dest\": \"$work/w16$dc\"}" \
@@ -638,7 +644,7 @@ assert r["ok"] and r["schema_version"] == 1 and r["store_missing"], r
 for m, extra in (("tickets_load", {"path": "/dev/null"}), ("act_load", {"cache_key": "k"})):
     r = mod(mode=m, **extra)
     assert not r["ok"] and "are not there" in r["error"] and r["store_missing"], r
-    assert "CREATE command denied" in json.dumps(r.get("warnings") or []), r      # text (2.16) or a WarningSummary (2.19+)
+    assert "MySQL error 1142" in json.dumps(r.get("warnings") or []), r      # text (2.16) or a WarningSummary (2.19+)
 EOPY
 ) && ok "  ... read, tickets_load and act_load on it: the figures read, the store's loads say why not" \
     || bad "  ... the read-only modes on a 1.16.0 database: $(echo "$ro" | tail -c 600)"
@@ -659,7 +665,7 @@ cur.execute("DELETE FROM insights_figure")
 EOPY
 DB_ENV="$DB16" run "ALTER denied on insights_ticket: the store and figures still written" ok \
     "{$NOW, \"servicenow_insights_db\": true, \"servicenow_insights_db_required\": true}" 'site_reports16: written'
-[ "$(said 'portal snapshot skipped')" = 1 ] && [ "$(said 'ALTER command denied')" = 1 ] \
+[ "$(said 'portal snapshot skipped')" = 1 ] && [ "$(said 'MySQL error 1142')" = 1 ] \
     && [ "$(q root "$root" "SELECT EXISTS(SELECT 1 FROM site_reports16.insights_ticket), EXISTS(SELECT 1 FROM site_reports16.insights_figure)")" = "[[1, 1]]" ] \
     && ok "  ... one ALTER warning, tickets and figures stored" || bad "  ... ALTER fallback"
 

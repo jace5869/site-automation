@@ -9,6 +9,7 @@
     _snb_site_index: "{{ report_web_index | default('index.html') }}"
 
 - name: Breach | read the running SLAs and the breaches of the last {{ servicenow_breach_days }} days from ServiceNow
+  no_log: true
   site_servicenow_insights:
     url: "{{ _sni_url }}"
     username: "{{ lookup('ansible.builtin.env', 'SN_USERNAME') }}"
@@ -41,6 +42,7 @@
   when: _snb.queue_error is defined
 
 - name: Breach | replace only the portal queue and its run
+  no_log: true
   site_insights_db:
     mode: write
     host: "{{ _sni_db.host }}"
@@ -54,23 +56,37 @@
     create: "{{ servicenow_insights_db_create | bool }}"
     rows: "{{ _snb | servicenow_insights_queue_run(_sni_opts) }}"
     job: "{{ awx_job_id | default(tower_job_id | default('local')) | string }}"
-    required: "{{ servicenow_insights_db_required | bool }}"
+    required: false
+    warn: false
+  register: _snb_write
   when:
     - servicenow_insights_db | bool
     - _snb.ok | bool and _snb.queue_error is not defined
     - _sni_db.host | length > 0 and not ansible_check_mode
 
+- name: Breach | portal queue status
+  ansible.builtin.assert:
+    that: _saved or not (servicenow_insights_db_required | bool)
+    success_msg: "{{ 'Portal queue refreshed' if _saved else _status }}"
+    fail_msg: "{{ _status }}"
+  vars:
+    _saved: "{{ _snb_write.ok | default(false) and not _snb_write.portal_error | default('') }}"
+    _status: "Portal queue unchanged {{ (_snb_write.portal_error | default(_snb_write.error | default(''))) | regex_search('MySQL error [0-9]+') | default('', true) }}"
+  when: _snb_write is not skipped
+
 - name: Breach | the queue, the tiles, the days
+  no_log: true
   ansible.builtin.set_fact:
     _snb_model: "{{ _snb | servicenow_insights_breach_only(_sni_opts) }}"
 
 - name: Breach | the report
+  no_log: true
   ansible.builtin.set_fact:
     _snb_doc: "{{ _snb_model | servicenow_insights_breach_doc(_sni_opts) }}"
 
-- name: Breach | {{ _snb_doc.title }}
+- name: Breach | read status
   ansible.builtin.debug:
-    msg: "{{ (_snb_doc | report_text).splitlines() }}"
+    msg: "{{ 'ServiceNow read complete' if _snb.ok | default(false) else 'ServiceNow read failed' }}"
 
 - name: Breach | the numbers as job artifacts (servicenow_insights_breach)
   ansible.builtin.set_stats:
@@ -85,6 +101,8 @@
 - name: Breach | its page on the report website, its email (servicenow_breach_email_to), the workbook
   ansible.builtin.include_role:
     name: site_email
+    apply:
+      no_log: true
   vars:
     _snb_page: "{{ (report_web_latest | default('{template}/latest.html', true) or '{template}/latest.html') | dirname }}/about-to-breach/latest.html"
     _report: "{{ _snb_doc }}"
@@ -114,7 +132,7 @@
 - name: Breach | ServiceNow read (servicenow_insights_fail)
   ansible.builtin.assert:
     that: _snb.ok | default(false) | bool
-    fail_msg: "{{ _snb.error | default('ServiceNow was not read') }} - servicenow_insights_fail: false makes this a report only."
+    fail_msg: "ServiceNow was not read - servicenow_insights_fail: false makes this a report only."
     quiet: true
   when: servicenow_insights_fail | bool
 

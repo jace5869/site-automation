@@ -1993,6 +1993,8 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
             group_names.update(x for x in e_[1:] if x)
     annotate_open(items, r, o, until, bh_spec, tz)
     for it in inc_all:
+        # One duration for the report scopes and the portal snapshot.
+        it["_resolve_h"] = business_hours(_t(it.get("opened_at")), _t(it.get("done_at")), bh_spec, tz)
         held_h = [(_t(x[2]) or until) - _t(x[1]) for x in states.get(it["sys_id"]) or [] if "hold" in str(x[0]).lower() and _t(x[1])]
         it["_hold_h"] = (sum(d.total_seconds() for d in held_h) / 3600.0) if states_read and it["sys_id"] in states else None
         it["_hops"] = it.get("reassignment_count") or 0
@@ -2297,7 +2299,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
         for x in res_now:
             k = x.get("priority_value") or "9"
             if k in prio:
-                prio[k]["hours"].append(_hours(x))
+                prio[k]["hours"].append(x["_resolve_h"])
                 for f_, kk in (("made_sla", "sla"), ("_resp", "resp")):
                     if x.get(f_) is not None:
                         prio[k][kk][1] += 1
@@ -2772,7 +2774,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
                          "changes": len(chg), "problems": sum(1 for p in by_table.get("problem", []) if mine(p) and
                                                               (_in(_t(p.get("opened_at")), since, until) or p.get("active"))),
                          "resolved": len(res_now)},
-              "median_h": [_r1(_median([_hours(x) for x in res_now])), _r1(_median([_hours(x) for x in res_prev]))],
+              "median_h": [_r1(_median([x["_resolve_h"] for x in res_now])), _r1(_median([x["_resolve_h"] for x in res_prev]))],
               "resp_note": resp_note, "sla_note": sla_note, "resp_missing": len(done_now) - len(resp_now),
               "sla": [_r1(_pct(sla_met, len(sla_now))), _r1(_pct(sum(1 for x in sla_prev if x["made_sla"]), len(sla_prev)))],
               "resp": [_r1(_pct(resp_met, len(resp_now))), _r1(_pct(sum(1 for x in resp_prev if x["_resp"]), len(resp_prev)))],
@@ -3214,7 +3216,7 @@ def portal_snapshot(r, items, hier, scopes, mask, o):
         rows.append([sid, table, x.get("number") or "", x.get("opened_at") or None, x.get("done_at") or None,
                      x.get("group_id") or "", x.get("last_update") or None] + codes +
                     [int(x.get("_vip") is not None), x.get("_resp"), x.get("_resol"), response,
-                     business_hours(op, dn, spec, tz) if op and dn else None, bool(x.get("_hold_now")), hops,
+                     x.get("_resolve_h") if table == "incident" else None, bool(x.get("_hold_now")), hops,
                      bool(x.get("_came_back")), str(x.get("_outcome") or "")[:80]])
         if dn or not op or op > end or x.get("active") is False or table == "change_request":
             continue

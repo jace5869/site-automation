@@ -3573,6 +3573,11 @@ def _template_allowed(cfg, cn, action, permission="run", key=None, entry=None):
     row, error = entry if entry is not None else access_entry(cfg, action, key)
     if not cn:
         return False
+    aap = action.get("aap") or {}
+    if permission == "run" and (str(aap.get("name") or "").strip().lower() == "servicenow - ticket insights"
+                                or str(action.get("playbook") or aap.get("playbook") or "").endswith("servicenow_insights.yml")):
+        if not cfg.page_allowed(cn, "insights", "View"):
+            return False
     if permission == "run" and (action.get("name") == "demand_publish" or
                                 action.get("playbook") == "playbooks/servicenow_demand_publish.yml" or
                                 (action.get("aap") or {}).get("name") == "ServiceNow - demand publish"):

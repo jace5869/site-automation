@@ -1,5 +1,6 @@
 """Write the seeded report through the production SQL, then read the live portal model offline."""
 import datetime
+import io
 import json
 import re
 import shutil
@@ -90,6 +91,7 @@ class Insights(unittest.TestCase):
                 self.assertEqual(f[k], s["counts"][k])
             self.assertEqual((f["response"], f["resolution"], f["open"], f["repeat"]),
                              (s["resp"][0], s["sla"][0], s["backlog"][0], s["came_back"][0]))
+            self.assertEqual(f["resolve_h"], s["median_h"][0])
             self.assertEqual(len(answer["history"]), 12)
             self.assertEqual(f["outcomes"], s["outcomes"]["now"])
             self.assertEqual([x[1:] for x in answer["trend"]],
@@ -98,6 +100,119 @@ class Insights(unittest.TestCase):
             self.assertIs(answer, self.reader.read({"scope": [node]}))
             json.dumps(answer)
         self.assertGreaterEqual(len(seen), 3)
+
+    def test_refresh_requires_view_and_run(self):
+        sp, cn = portal.sp, portal.JDOE_CN
+        cfg = portal.Site(self).cfg()
+        app = sp.Portal(cfg, aap=mock.Mock())
+        app.refresh = mock.Mock()
+        action = {"aap": {"type": "job", "name": "ServiceNow - ticket insights"}, "vars": {}, "who": [cn]}
+        app.actions["refresh_test"] = action
+        handler = sp.make_handler(cfg, app, str(Path(portal.FILES) / "static"))
+        portal.grant_pages(cfg, ["ops"], [cn])
+        self.assertFalse(sp.template_allowed(cfg, cn, action))
+        self.assertEqual(app.launch(cn, "", "refresh_test", {})[0], 403)
+        token = app.token(cn)
+        with mock.patch.object(app, "launch", wraps=app.launch) as launch:
+            for path, mime, body in (("/actions/", "application/x-www-form-urlencoded", "portal-token=" + token),
+                                     ("/api/actions/", "application/json", "{}")):
+                req = object.__new__(handler)
+                req.path = path + "refresh_test"
+                req.client_address = ("127.0.0.1", 0)
+                req.headers = {"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": portal.JDOE,
+                               "Host": "portal.example.mil", "Origin": "https://portal.example.mil",
+                               "X-Portal-Token": token, "Content-Type": mime, "Content-Length": str(len(body))}
+                req.rfile = io.BytesIO(body.encode())
+                req._send = lambda code, *args, **kw: code
+                self.assertEqual(req.do_POST(), 403)
+            self.assertEqual(launch.call_count, 2)
+        portal.grant_pages(cfg, ["insights"], [cn])
+        self.assertTrue(sp.template_allowed(cfg, cn, action))
+        self.assertFalse(sp.template_allowed(cfg, cn, dict(action, who=[])))
+
+    def test_unknown_scope(self):
+        self.write()
+        answer = self.reader.read({"scope": ["unknown"]})
+        self.assertIn("Unknown", answer["empty"])
+        self.assertNotIn("rows", answer)
+        self.assertNotIn("figures", answer)
+        self.assertEqual(self.reader.read({})["scope"], "all")
+
+    def test_bounded_reads(self):
+        self.write()
+        self.conn.execute("UPDATE insights_ticket SET category=sys_id")
+        self.conn.execute("UPDATE insights_queue SET reasons='due,unassigned',age_days=12,left_h=2,hold_reason='Wait'")
+        self.conn.commit()
+        calls = []
+        execute = self.cur.execute
+
+        def record(sql, args):
+            calls.append((sql, args))
+            execute(sql, args)
+
+        self.cur.execute = record
+        query = dict(reason=["due"], age=["10"], left=["4"], assignment=["unassigned"], hold=["Wait"],
+                     page=["2"], sort=["group"])
+        reader = live.Reader(None)
+        result = reader.snapshot(self.cur, query)
+        self.assertEqual(len(result["categories"]), 200)
+        self.assertEqual(result["page"], 2)
+        details = [(sql, args) for sql, args in calls if "excerpt" in sql]
+        self.assertEqual(len(details), 1)
+        sql, args = details[0]
+        self.assertTrue(sql.endswith("LIMIT %s OFFSET %s"))
+        self.assertEqual(args[-2:], (25, 25))
+        for test in ("reasons LIKE %s", "age_days>=%s", "left_h<=%s", "hold_reason=%s"):
+            self.assertIn(test, sql)
+        self.assertTrue(any("GROUP BY bucket" in sql for sql, _ in calls))
+        group = result["rows"][0][0]
+        subset = reader.snapshot(self.cur, dict(query, scope=[group], group=[group]))
+        self.assertTrue(subset["rows"])
+        self.assertEqual({r[0] for r in subset["rows"]}, {group})
+        self.assertIn("node_id IN (%s)", calls[-1][0])
+        self.assertIn("node_id=%s", calls[-1][0])
+
+    def test_business_hours_median(self):
+        items = [dict(next(x for x in self.r["items"] if x["table"] == kind),
+                      opened_at="2026-10-02 16:00:00", done_at=done, active=False)
+                 for kind, done in (("incident", "2026-10-05 09:00:00"), ("sc_req_item", "2026-10-02 16:30:00"))]
+        opts = dict(self.options, business_hours={"start": "08:00", "end": "17:00"})
+        model = fixture.F.servicenow_insights_model(dict(self.r, items=items), None, self.mask, opts)
+        self.data = model["_portal"]
+        self.write()
+        self.assertEqual(model["scopes"]["all"]["median_h"][0], 2)
+        self.assertEqual(self.reader.read({})["figures"]["resolve_h"], 2)
+        self.assertIsNone(self.reader.read({"type": ["request"]})["figures"]["resolve_h"])
+
+    def test_sensitive_tasks_and_errors(self):
+        import yaml
+        tasks = Path(db.__file__).parents[1] / "tasks"
+        for path in tasks.glob("*.yml"):
+            todo = yaml.safe_load(path.read_text())
+            while todo:
+                task = todo.pop()
+                todo.extend(task.get("block", []))
+                if "site_insights_db" in task or "site_servicenow_insights" in task or "_sni_db" in task.get("ansible.builtin.set_fact", {}):
+                    self.assertTrue(task.get("no_log"), task["name"])
+        breach = (tasks / "breach.yml").read_text()
+        self.assertNotIn("_snb.error", breach)
+        self.assertNotIn("report_text", breach)
+        self.assertEqual(db.short_error(Exception(1142, "private record")), "MySQL error 1142")
+        self.assertNotIn("private", db.short_error(RuntimeError("private record")))
+
+    def test_db_failure_status(self):
+        for required in (True, False):
+            module = mock.Mock(check_mode=False, params={"mode": "write", "required": required, "warn": True,
+                                                         "host": "private", "rows": {"ticket": "private"}})
+            module.fail_json.side_effect = module.exit_json.side_effect = SystemExit
+            with mock.patch.object(db, "AnsibleModule", return_value=module) as constructor, \
+                    mock.patch.object(db, "HAS_PYMYSQL", True), \
+                    mock.patch.object(db, "connect", side_effect=Exception(1045, "private")), self.assertRaises(SystemExit):
+                db.main()
+            self.assertTrue(constructor.call_args.kwargs["no_log"])
+            self.assertNotIn("private", str(module.mock_calls))
+            result = module.fail_json if required else module.exit_json
+            self.assertEqual(result.call_args.kwargs["error"], "MySQL error 1045")
 
     def test_filters_and_parameters(self):
         self.write()
@@ -176,7 +291,7 @@ class Insights(unittest.TestCase):
         run = {"run": {"source": self.source, "period": "6m", "window_end": self.end},
                "figures": [["all", "", "incidents", "", 42]], "portal": self.data}
         result = self.save(run)
-        self.assertIn("insights_queue", result["portal_error"])
+        self.assertEqual(result["portal_error"], "Database operation failed")
         self.assertEqual(self.conn.execute("SELECT value FROM insights_figure").fetchall(), [(42,)])
         self.assertEqual(self.conn.execute("SELECT portal_meta FROM insights_run").fetchall(), [(None,)])
         self.assertFalse(self.conn.execute("SELECT * FROM insights_org").fetchall())
@@ -263,6 +378,8 @@ setImmediate(async()=>{
   location.search='?view=queue&state=2';
   await window.popstate();
   assert.match(app.text,/CSV of rows shown/);
+  assert.doesNotMatch(app.find('ifields').text,/\b(Met|Missed)\b/);
+  assert.match(app.find('ifields').text,/Due soon/);
   assert(app.text.includes('Checked 16:15 Asia/Tokyo'));
   assert(app.text.includes(model.rows[0][1]));
   assert.match(app.text,/Breached 16 d ago/);

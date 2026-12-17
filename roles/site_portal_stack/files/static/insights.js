@@ -559,7 +559,7 @@
       period:d.periods.map(p=>[p.name,p.label]),cmp:[['','Previous period'],['none','None']],
       type:all([['incident','Incident'],['request','Request']]), priority:all([1,2,3,4,5].map(n=>[String(n),'P'+n])),
       state:all(d.states.map(v=>[v,stateName(v)])),category:all(d.categories.map(v=>[v,v])),
-      sla:all([['met','Met'],['missed','Missed'],['none','None'],['breached','Breached'],['due','Due soon']]),
+      sla:all([...(view==='queue'?[]:[['met','Met'],['missed','Missed']]),['none','None'],['breached','Breached'],['due','Due soon']]),
       group:all([...org].filter(([id,n])=>id.startsWith('g')&&n.line.includes(d.scope)).map(([id,n])=>[id,pathLabel(id)])),
       assignment:all([['assigned','Assigned'],['unassigned','Unassigned']]),hold:all(d.holds.map(v=>[v,v])),
       sort:[['','Worst first'],['age','Oldest first'],['priority','Priority'],['updated','Last update'],
@@ -577,9 +577,10 @@
     request?.abort();
     const controller = request = new AbortController();
     q = new URLSearchParams(location.search);
+    if (get('view')==='queue' && ['met','missed'].includes(get('sla'))) q.delete('sla');
     app.setAttribute('aria-busy','true');
     try {
-      const response = await fetch(app.dataset.src+location.search,{signal:request.signal,cache:'no-store'});
+      const response = await fetch(app.dataset.src+'?'+q,{signal:request.signal,cache:'no-store'});
       const data = await response.json();
       if (controller!==request || (auto===true && interacting())) return;
       d = data;

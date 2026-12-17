@@ -40,6 +40,7 @@
       when: _sni_db.host | length > 0
 
     - name: Insights | the tickets the report database holds (insights_ticket), for the read
+      no_log: true
       site_insights_db:
         mode: tickets_load
         host: "{{ _sni_db.host }}"
@@ -75,6 +76,7 @@
   when: _sni_store_step == 'save'
   block:
     - name: Insights | the tickets read from ServiceNow this run into the report database (insights_ticket)
+      no_log: true
       site_insights_db:
         mode: tickets_save
         host: "{{ _sni_db.host }}"

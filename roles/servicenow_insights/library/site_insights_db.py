@@ -583,9 +583,9 @@ def read(conn, p):
 
 def short_error(e):
     a = getattr(e, "args", None) or ()
-    if len(a) >= 2 and isinstance(a[0], int):
-        return "%s (MySQL error %s)" % (str(a[1]).strip(), a[0])
-    return str(e).strip() or e.__class__.__name__
+    if len(a) >= 2 and type(a[0]) is int and 1000 <= a[0] <= 99999:
+        return "MySQL error %d" % a[0]
+    return "Database operation failed"
 
 
 # 1.17.0: a ticket done more than this long ago is out of every window a run can ask (12 months and the 12 before)
@@ -758,21 +758,23 @@ def main():
             warn=dict(type="bool", default=True), cache_key=dict(type="str", default=""), clear=dict(type="bool", default=False),
             warn_tables=dict(type="bool", default=True),
         ),
-        supports_check_mode=True)
+        no_log=True, supports_check_mode=True)
     p = module.params
-    where = "%s:%s/%s" % (p["host"], p["port"], p["database"])
     res = {"changed": False, "ok": False, "error": "", "tls": "", "auth": "", "created": False, "schema_version": 0,
-           "replaced": False, "written": {"runs": 0, "nodes": 0, "figures": 0}, "months": [], "kept": [], "tickets": "", "rows": [], "months_kept": 0, "where": where,
+           "replaced": False, "written": {"runs": 0, "nodes": 0, "figures": 0}, "months": [], "kept": [], "tickets": "", "rows": [], "months_kept": 0,
+           "invocation": {"module_args": {}},
            "run_id": 0, "held": [], "version": "", "account": {}, "objects": {}, "store": {"held": 0, "saved": 0, "pruned": 0},
            "act": {"issues": [], "classes": {}}, "texts": {}, "store_missing": []}
 
     def give_up(msg):
         res["error"] = msg
         if p["required"]:
-            module.fail_json(msg="The report database %s: %s (servicenow_insights_db_required: true)" % (where, msg), **res)
+            status = "The report database: %s (servicenow_insights_db_required: true)" % msg
+            module.warn(status)
+            module.fail_json(msg=status, **res)
         if p["warn"]:
-            module.warn("The report database %s: %s - the report is whole, the history not %s this run (servicenow_insights_db_required: false)" % (
-                where, msg, "read" if p["mode"] in ("read", "check") else "written"))
+            module.warn("The report database: %s - the report is whole, the history not %s this run (servicenow_insights_db_required: false)" % (
+                msg, "read" if p["mode"] in ("read", "check") else "written"))
         module.exit_json(**res)
 
     if not HAS_PYMYSQL:
@@ -781,6 +783,7 @@ def main():
         res.update(ok=True, error="check mode: nothing written")
         module.exit_json(**res)
     conn = None
+    msg = None
     try:
         conn, res["tls"] = connect(p)
         res["auth"] = auth_plugin(conn)
@@ -793,15 +796,15 @@ def main():
         if store["missing"] and res["schema_version"] and p["mode"] in ("tickets_load", "tickets_save", "act_load", "act_save"):
             res["error"] = store_tables_say(store, p["create"] and not module.check_mode)
             if p["warn_tables"] and p["mode"] in ("tickets_load", "act_load"):
-                module.warn("The report database %s: %s." % (where, res["error"]))
+                module.warn("The report database: %s." % res["error"])
             res["changed"] = res["created"]
             module.exit_json(**res)
         if p["mode"] == "write":
             res.update(write(conn, p))
-            if res.get("portal_error"):
-                module.warn("The report database %s: portal snapshot skipped (%s). Grant CREATE, ALTER, INDEX on the "
+            if res.get("portal_error") and p["warn"]:
+                module.warn("The report database: portal snapshot skipped (%s). Grant CREATE, ALTER, INDEX on the "
                             "database to the writer or apply the SQL in docs/REPORT_DATABASE.md (Portal upgrade)." %
-                            (where, res["portal_error"]))
+                            res["portal_error"])
         elif p["mode"] == "tickets_save":
             res.update(tickets_save(conn, p))
         elif p["mode"] == "tickets_load":
@@ -818,31 +821,22 @@ def main():
             res.update(read(conn, p))
         res["ok"] = True
         res["changed"] = p["mode"] in ("write", "tickets_save", "act_save", "text_save") or res["created"]
-    except ssl.SSLError as e:
-        give_up("TLS: %s - the server's certificate must be signed by the CA and name %s" % (short_error(e), p["host"]))
-    except Exception as e:      # unreachable, refused, a login or grant missing: one line, the job goes on
+    except Exception as e:
         msg = short_error(e)
-        if "cryptography" in msg:
-            msg = ("the login needs the cryptography library: without TLS, caching_sha2_password sends the password RSA-encrypted "
-                   "(the all-in-one EE has it; docs/REPORT_DATABASE.md, The EE)")
-        elif "secure transport" in msg.lower() and not p["tls"]:
-            msg += " - the server wants TLS: set Use TLS on the Report database credential"
-        elif p["tls"] and "support" in msg:
-            msg += " - the server does not offer TLS: clear Use TLS on the Report database credential, or give the server a certificate"
-        elif p["tls"] and ("SSL" in msg or "certificate" in msg.lower()):
-            msg += " - the server's certificate must be signed by the CA and name %s" % p["host"]
         if conn is not None:
             try:
                 conn.rollback()
             except Exception:
                 pass
-        give_up(msg)
     finally:
         if conn is not None:
             try:
                 conn.close()
             except Exception:
                 pass
+    # Leave the exception handler before fail_json can attach the driver's traceback.
+    if msg:
+        give_up(msg)
     module.exit_json(**res)
 
 

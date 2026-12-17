@@ -13,6 +13,7 @@
     quiet: true
 
 - name: Insights backfill | read {{ servicenow_insights_backfill_months }} calendar months of {{ _sni_tables | join(", ") }} from ServiceNow, once
+  no_log: true
   site_servicenow_insights:
     url: "{{ _sni_url }}"
     username: "{{ lookup('ansible.builtin.env', 'SN_USERNAME') }}"
@@ -62,7 +63,8 @@
 
 # one month at a time: worked out, written, said - a month that fails stops the backfill; run it again, the months
 # already written are replaced
-- name: Insights backfill | each month worked out and written to {{ _sni_db.host }}:{{ _sni_db.port }}/{{ _sni_db.database }}
+- name: Insights backfill | each month worked out and written to the report database
+  no_log: true
   site_insights_db:
     mode: write
     host: "{{ _sni_db.host }}"

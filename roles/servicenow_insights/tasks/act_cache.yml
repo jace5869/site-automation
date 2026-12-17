@@ -29,6 +29,7 @@
         _sni_act_source: "{{ {'url': _sni_url} | servicenow_insights_db_source(_sni_opts) }}"
 
     - name: Insights | the issues ACT gave before (insights_act_issue, insights_act_class)
+      no_log: true
       site_insights_db:
         mode: act_load
         host: "{{ _sni_db.host }}"
@@ -79,6 +80,7 @@
         - not ansible_check_mode
 
     - name: Insights | each description's issue into the report database (the keys as hashes, the issues' names masked)
+      no_log: true
       site_insights_db:
         mode: act_save
         host: "{{ _sni_db.host }}"
