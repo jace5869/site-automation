@@ -1,6 +1,6 @@
 ---
 # ABOUT TO BREACH ONLY (1.59.0, servicenow_insights_mode breach): the groups (servicenow_insights_groups), the SLAs running now
-# and those breached in the last servicenow_breach_days - nothing else read, no ACT. Its own page beside the full report's
+# and those breached in the last servicenow_breach_days. With the database on, also read open tickets for the portal. No ACT. Its own page beside the full report's
 # ({template}/about-to-breach/latest.html, written over each run, off the website's index: the full report keeps its line),
 # its email only to servicenow_breach_email_to, its workbook. Then the play ends.
 
@@ -17,16 +17,48 @@
     ca_path: "{{ servicenow_ca_path | default(omit, true) }}"
     timeout: "{{ servicenow_timeout | default(30) | int }}"
     groups: "{{ _sni_groups }}"
+    tables: "{{ _sni_tables }}"
     time_zone: "{{ report_time_zone | default('', true) | string }}"
     max_records: "{{ servicenow_insights_max_records | int }}"
     now: "{{ servicenow_insights_now | default(omit, true) }}"
     vip_fields: "{{ servicenow_insights_vip_fields | default([], true) }}"
     vip_people: "{{ servicenow_insights_vip_people | default('caller', true) | string | trim | lower }}"
+    state_metric: "{{ servicenow_insights_state_metric }}"
     breach_only: true
+    portal_queue: "{{ servicenow_insights_db | bool }}"
     breach_horizon_hours: "{{ servicenow_breach_window_hours | servicenow_insights_breach_horizon(servicenow_insights_business_hours | default({}, true)) }}"
     breach_days: "{{ servicenow_breach_days | int + 6 }}"
   register: _snb
   check_mode: false               # only reads
+
+- name: Breach | report database login
+  ansible.builtin.include_tasks: db_login.yml
+  when: servicenow_insights_db | bool
+
+- name: Breach | keep the last queue if the open ticket read failed
+  ansible.builtin.debug:
+    msg: "SA-PINS-04 - open tickets incomplete, queue unchanged"
+  when: _snb.queue_error is defined
+
+- name: Breach | replace only the portal queue and its run
+  site_insights_db:
+    mode: write
+    host: "{{ _sni_db.host }}"
+    port: "{{ _sni_db.port | int }}"
+    database: "{{ _sni_db.database }}"
+    user: "{{ _sni_db.user }}"
+    password: "{{ lookup('ansible.builtin.env', 'REPORT_DB_PASSWORD') }}"
+    tls: "{{ _sni_db.tls | bool }}"
+    ca_file: "{{ _sni_db.ca_file }}"
+    connect_timeout: "{{ servicenow_insights_db_timeout | int }}"
+    create: "{{ servicenow_insights_db_create | bool }}"
+    rows: "{{ _snb | servicenow_insights_queue_run(_sni_opts) }}"
+    job: "{{ awx_job_id | default(tower_job_id | default('local')) | string }}"
+    required: "{{ servicenow_insights_db_required | bool }}"
+  when:
+    - servicenow_insights_db | bool
+    - _snb.ok | bool and _snb.queue_error is not defined
+    - _sni_db.host | length > 0 and not ansible_check_mode
 
 - name: Breach | the queue, the tiles, the days
   ansible.builtin.set_fact:

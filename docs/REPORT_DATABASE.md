@@ -1,7 +1,7 @@
 # The report database (ticket insights' history)
 
 The report database keeps the ticket insights' figures from run to run. Each site's, unit's and team's page then shows
-how they moved, month by month, in a **Trends** section. ServiceNow stays the record: the database holds numbers only.
+how they moved, month by month, in a **Trends** section. ServiceNow remains the system of record. The [portal page](PORTAL_INSIGHTS.md) reads coded ticket data and a separate action queue.
 
 It is MySQL 8.4 LTS in its own podman container, `report-db`, on the STIG Manager host, apart from STIG Manager's own
 database. Since 1.159.1 it can be MySQL 8.0 or MariaDB 10.5 or newer instead (*On MariaDB*, below).
@@ -360,6 +360,8 @@ draws the lines into each page.
 | `insights_run` | One row per run: the instance, the period (`6m`, `30d`, or `month`), the window, the month, `partial` (the month so far) |
 | `insights_node` | One row per run and org node: its label, level, depth (0 = All), parent, and six main figures as columns |
 | `insights_figure` | Every figure: run, node, metric, item (an outcome, category, backlog-age bucket or CI; empty for a plain figure), value |
+| `insights_org` | Per full run, the group ID, short node ID, label, parent, depth, site and history key |
+| `insights_queue` | Current open tickets with reasons per source. Read time and measurement flags come from insights_run. Masked excerpt only with excerpt masking enabled. Assignee only by explicit opt-in. |
 | `insights_ticket` | 1.17.0: one row per ticket - its fields less its text, people and CI, and its follow-up reads (*The ticket store*) |
 | `insights_act_class` | 1.17.0: each description's issue, the description as a hash (*The ACT cache*) |
 | `insights_act_issue` | 1.17.0: each issue's number, name (masked), kind and self-service (*The ACT cache*) |
@@ -445,10 +447,16 @@ plus the write: 1 s or less for 2,253 tickets in the tests. The second run shows
 | The assignment group's sys_id (new in 1.17.0: per ticket) | The CI |
 | Reassignment and reopen counts, Made SLA, active | The names ServiceNow shows: the group's, the state's, the priority's, the category's ... |
 | The parent, problem and caused-by numbers | |
+| Portal run and node IDs, snapshot dates, priority, type, state code, category value, VIP flag | Ticket text, people and CI remain excluded |
+| Response and resolution met, missed or NULL, hours, hold flag, hops, repeat flag and outcome | |
 | Its SLAs (name, stage, breached, percent), state times, hand-off path, first assigned | |
 
 The hand-off path is kept as sys_audit gives it: the groups' sys_ids and times. The metric `Assignment Group` gives the
 names it recorded.
+
+For 1.181.0 the first full write adds the snapshot columns and indexes with ALTER and creates the two portal tables.
+The run row gains portal_meta for the report periods, time zone and measurement flags. Hourly queue runs use period
+`queue`. The separate queue can hold masked excerpts and optional assignees as described in [Portal privacy](PORTAL_INSIGHTS.md#data-flow-and-privacy).
 
 A row is deleted 800 days after its ticket was done. A ticket deleted in ServiceNow, or moved out of the report while
 open, has no done time: its row is deleted 800 days after its last update. Both deletes happen on a run that writes
@@ -554,6 +562,7 @@ CREATE TABLE IF NOT EXISTS insights_run (
   data_end DATETIME NULL,
   written_at DATETIME NOT NULL,
   job VARCHAR(64) NOT NULL DEFAULT '',
+  portal_meta JSON,
   UNIQUE KEY run_key (source, period, window_end)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```
@@ -605,6 +614,27 @@ CREATE TABLE IF NOT EXISTS insights_ticket (
   fields JSON NOT NULL,
   follow JSON NOT NULL,
   written_at DATETIME NOT NULL,
+  portal_run BIGINT UNSIGNED,
+  snapshot_open DATETIME,
+  snapshot_done DATETIME,
+  last_update DATETIME,
+  node_id VARCHAR(20),
+  ticket_type VARCHAR(12),
+  priority TINYINT,
+  state_code VARCHAR(40),
+  category VARCHAR(190),
+  vip TINYINT,
+  response TINYINT,
+  resolution TINYINT,
+  respond_h DOUBLE,
+  resolve_h DOUBLE,
+  on_hold TINYINT,
+  hops INT,
+  came_back TINYINT,
+  outcome VARCHAR(80),
+  KEY by_scope (portal_run, node_id),
+  KEY by_filter (portal_run, ticket_type, priority, state_code, category),
+  KEY by_sla (portal_run, response, resolution),
   PRIMARY KEY (source, sys_id),
   KEY by_done (source, done_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
@@ -631,6 +661,46 @@ CREATE TABLE IF NOT EXISTS insights_act_class (
   issue_no INT NOT NULL,
   written_at DATETIME NOT NULL,
   PRIMARY KEY (source, cache_key, key_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+```
+
+```sql
+CREATE TABLE IF NOT EXISTS insights_org (
+  run_id BIGINT UNSIGNED NOT NULL,
+  node_id VARCHAR(20) NOT NULL,
+  label VARCHAR(190),
+  parent VARCHAR(20),
+  depth INT,
+  site VARCHAR(190),
+  group_id VARCHAR(64),
+  report_node VARCHAR(255),
+  PRIMARY KEY (run_id, node_id),
+  KEY by_group (run_id, group_id),
+  KEY by_parent (run_id, parent)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+```
+
+```sql
+CREATE TABLE IF NOT EXISTS insights_queue (
+  source VARCHAR(190) NOT NULL,
+  run_id BIGINT UNSIGNED NOT NULL,
+  node_id VARCHAR(20),
+  ticket_type VARCHAR(12),
+  priority TINYINT,
+  state_code VARCHAR(40),
+  category VARCHAR(190),
+  number VARCHAR(40),
+  reasons VARCHAR(100),
+  sla_name VARCHAR(190),
+  pct DOUBLE,
+  left_h DOUBLE,
+  age_days INT,
+  link VARCHAR(1024),
+  excerpt VARCHAR(100),
+  assignee VARCHAR(190),
+  KEY by_queue (source, run_id, node_id, priority),
+  KEY by_age (run_id, age_days, left_h),
+  KEY by_number (source, number)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```
 

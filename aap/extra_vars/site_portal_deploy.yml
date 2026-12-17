@@ -478,6 +478,16 @@ portal_public_url: https://stigman.example.mil/portal/
 ## service trusts; "" = the server's own CAs (portal_trust_host_cas) only
 # portal_solarwinds_ca_file: ""
 
+## Ticket insights (docs/PORTAL_INSIGHTS.md) reads the snapshots kept by ServiceNow - ticket
+## insights.
+# portal_insights: true
+
+## Warn when the full read is older than this.
+# portal_insights_stale_hours: 26
+
+## Warn when the hourly queue is older than this.
+# portal_insights_queue_stale_hours: 2
+
 ## ---- 1.101.2: the live AD page (docs/SITE_PORTAL.md, "Active Directory")
 ## ----------------------------------------------------- /portal/ad: the AD job's runs from the
 ## report database - each DC now and since when, its last 48 runs, the replication links that need a
@@ -1086,6 +1096,15 @@ portal_public_url: https://stigman.example.mil/portal/
 ## Take templates off the portal again (the label only; the roles stay and nothing is deleted): the
 ## same shape.
 # portal_unpublish_templates: []
+
+# ---- servicenow_insights -------------------------------------------------------------------------
+## THE HISTORY (1.13.0, docs/REPORT_DATABASE.md): true = each run writes its figures to the report
+## database (MySQL 8.4, the "Report database" credential) - the window's, and each calendar month in
+## it (the month so far marked partial) - and the pages show the months as Trends, for each site,
+## unit and team. Figures only: counts, percentages and hours per org node - no caller, description,
+## note or person. A month is replaced by the newest run that holds it. The database not reached:
+## one warning, the report whole, the job green.
+# servicenow_insights_db: false
 
 # ---- site_exclude --------------------------------------------------------------------------------
 ## ---- Leave hosts out of every job (1.67.0; playbooks/site_exclude.yml, README "Leave hosts out of

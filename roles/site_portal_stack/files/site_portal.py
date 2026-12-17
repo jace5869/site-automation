@@ -830,6 +830,9 @@ class Config(object):
         except ValueError:
             rdb = {}
         self.report_db = rdb if isinstance(rdb, dict) and rdb.get("host") and rdb.get("user") else {}
+        self.insights = bool(self.report_db) and flag(g("PORTAL_INSIGHTS", "1"))
+        self.insights_hours = int(g("PORTAL_INSIGHTS_STALE_HOURS", "26"))
+        self.insights_queue_hours = int(g("PORTAL_INSIGHTS_QUEUE_STALE_HOURS", "2"))
         self.ad = flag(g("PORTAL_AD", "1"))
         # the NetApp page (/portal/netapp): NetApp - refresh volume list's runs from the report database; its tab only once there is one
         self.netapp = flag(g("PORTAL_NETAPP", "1"))
@@ -5904,7 +5907,7 @@ def visible_operations(cfg, user, page=""):
         return []
     allowed = getattr(cfg, "page_allowed", lambda *_: False)
     enabled = {"ops": True, "snapmirror": snapmirror_page is not None, "snapshots": True, "containers": True,
-               "ad": cfg.ad, "sitemap": cfg.site_map, "wall": cfg.wall}
+               "insights": getattr(cfg, "insights", False), "ad": cfg.ad, "sitemap": cfg.site_map, "wall": cfg.wall}
     if not getattr(cfg, "page_access_enforce", False):
         vi = cfg.wall or cfg.netapp or page == "ops"
         enabled.update(ops=vi, snapmirror=vi and snapmirror_page is not None, snapshots=vi, wall=False)
@@ -7990,6 +7993,19 @@ class AdLive(ReportIndex):
                  ad_replication.matrix_html(m["replication"], stale)))
 
 
+def insights_shell(portal, cn, statics):
+    cfg = portal.cfg
+    refresh = next((name for name, action in portal.found.get("actions", {}).items()
+                    if action.get("aap", {}).get("name") == "ServiceNow - ticket insights"
+                    and portal.actions.get(name) == action and template_allowed(cfg, cn, action)), "")
+    launch = cfg.path + "actions/" + refresh if refresh else ""
+    body = ('<div id="ins-app" data-src="%sapi/insights/view" data-launch="%s">Reading ticket insights…</div>'
+            '<script src="%sstatic/insights.js?v=%s"></script>'
+            % (cfg.path, esc(launch), cfg.path, statics.get("insights.js", "")))
+    head = '<link rel="stylesheet" href="%sstatic/insights.css?v=%s">' % (cfg.path, statics.get("insights.css", ""))
+    return shell(cfg, "Ticket insights", body, cn, page="insights", head=head)
+
+
 def ad_page(cfg, cn, statics, initial=""):
     """The report matrix is HTML on first load. The page script adds the map, history and polling."""
     body = ('<div class="hero"><p class="eyebrow">Operations · Active Directory</p><h1>Active Directory health</h1>'
@@ -8760,6 +8776,11 @@ def demands_page(cfg, cn, statics, token, schema_error=""):
 
 
 def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, demands_db=None):
+    insights = None
+    if getattr(cfg, "insights", False):
+        import insights_page
+        insights = insights_page.Reader(AdDb(cfg).connect, cfg.insights_hours, cfg.insights_queue_hours)
+        cfg.insights = insights.available()
     adl = AdLive(cfg, portal.log, getattr(portal, "aap", None)) if cfg.ad else None      # 1.101.2: the live AD page
     nal = nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.netapp else None)   # NetApp DB reader
     app_dir = os.path.dirname(os.path.abspath(static_dir))
@@ -8967,7 +8988,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             out["hosts"] = max(0, int(out.get("hosts") or 0) - removed)
         return out
     statics = {}                        # 1.85.0: static files, by a short hash of each (a browser that keeps a copy takes the new one)
-    for n in (AD_STATIC + NETAPP_STATIC + OPS_STATIC + WALL_STATIC + (FLEET_STATIC if cfg.wall_fleet else ())
+    for n in (("insights.js", "insights.css") + AD_STATIC + NETAPP_STATIC + OPS_STATIC + WALL_STATIC + (FLEET_STATIC if cfg.wall_fleet else ())
               + (HEALTH_STATIC if getattr(cfg, "wall_health", False) else ())
               + (SITEMAP_STATIC if getattr(cfg, "site_map", False) else ())
               + (ACCESS_STATIC if getattr(cfg, "my_access", False) else ())
@@ -9371,6 +9392,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             # 1.79.9: the report website's files need nothing of AAP - served before the actions are looked at
             if path == "/reports" or path.startswith("/reports/"):
                 return self._report(path[len("/reports"):] or "/", cn)
+            if path in ("/insights", "/api/insights/view"):
+                if not insights:
+                    return self._send(404, {"error": "Ticket insights is off."})
+                if path == "/insights":
+                    return self._send(200, insights_shell(portal, cn, statics), "text/html; charset=utf-8")
+                try:
+                    data = insights.read(urllib.parse.parse_qs(u.query, max_num_fields=128))
+                except Exception:
+                    return self._send(503, {"error": "SA-PINS-02 · Could not read the report database. Check the report_reader login and grants."})
+                return self._send(200, data)
             # 1.101.2: the Active Directory page - the AD job's runs from the report database, SolarWinds read here
             if path == "/ad":
                 if not adl:

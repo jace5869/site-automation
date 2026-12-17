@@ -770,6 +770,10 @@
     - {src: static/vi-netapp.js, dest: static/vi-netapp.js}
     - {src: static/vi-netapp.css, dest: static/vi-netapp.css}
     # 1.157.0: Operations > SnapMirror page on the ops-kit (tiles, table, live pill, flow map)
+    - {src: insights_page.py, dest: insights_page.py}
+    - {src: "{{ role_path }}/../../plugins/filter/servicenow_insights_filters.py", dest: servicenow_insights_filters.py}
+    - {src: static/insights.js, dest: static/insights.js}
+    - {src: static/insights.css, dest: static/insights.css}
     - {src: containers_page.py, dest: containers_page.py}
     - {src: static/containers.js, dest: static/containers.js}
     - {src: static/containers.css, dest: static/containers.css}
@@ -1451,6 +1455,9 @@
       PORTAL_STIGMAN_PATH: "{{ portal_stigman_path }}"
       # 1.101.2: the live AD page
       PORTAL_AD: "{{ '1' if portal_ad | bool else '0' }}"
+      PORTAL_INSIGHTS: "{{ '1' if portal_insights | bool and servicenow_insights_db | default(true) | bool else '0' }}"
+      PORTAL_INSIGHTS_STALE_HOURS: "{{ portal_insights_stale_hours | int | string }}"
+      PORTAL_INSIGHTS_QUEUE_STALE_HOURS: "{{ portal_insights_queue_stale_hours | int | string }}"
       PORTAL_AD_SECONDS: "{{ portal_ad_seconds | string }}"
       PORTAL_AD_OLD_MINUTES: "{{ portal_ad_old_minutes | string }}"
       PORTAL_AD_TEMPLATE: "{{ portal_ad_template | string }}"

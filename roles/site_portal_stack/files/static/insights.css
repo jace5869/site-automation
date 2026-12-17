@@ -1,0 +1,241 @@
+/* Ticket insights — scoped to the existing portal shell. */
+#ins-app {
+  display:flex;
+  flex-direction:column;
+  gap:16px;
+  min-width:0;
+  color:var(--ink);
+  font:13px/1.45 var(--sans);
+  font-variant-numeric:tabular-nums;
+}
+#ins-app * { min-width:0; font-variant-numeric:tabular-nums }
+#ins-app [hidden] {display:none}
+#ins-app :is(button,input,summary,a) {cursor:pointer;scroll-margin-top:calc(var(--ins-top) + 205px)}
+#ins-app button {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  border:1px solid var(--edge); border-radius:8px;
+  padding:8px 11px; background:var(--card-strong); color:var(--label);
+  font:600 12.5px/1.25 var(--sans); font-variant-numeric:tabular-nums;
+  max-width:100%;
+}
+#ins-app :is(button,a,summary):hover {color:var(--accent);background:var(--hover);border-color:var(--accent)}
+#ins-app :focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+#ins-app a {white-space:nowrap;color:var(--accent);font-weight:650}
+#ins-app .itext {background:none;border:0;color:var(--accent);padding:4px 2px}
+#ins-app .itext:hover {text-decoration:underline}
+#ins-app .cut {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;text-align:left}
+#ins-app :is(h1,h2,h3,p,ul) {margin:0;color:inherit;letter-spacing:normal}
+#ins-app h1 {font:750 clamp(24px,2vw,32px)/1.15 var(--display);letter-spacing:-.025em}
+#ins-app h2 {display:flex;align-items:center;gap:8px;font:720 18px/1.25 var(--display);letter-spacing:-.015em}
+#ins-app h3 {font-size:15px;margin:14px 0 6px}
+#ins-app p {color:var(--muted);margin-top:4px;font-size:13px}
+#ins-app small {display:block;font-size:11.5px;color:var(--muted)}
+#ins-app ul {padding-left:19px;line-height:1.9}
+#ins-app li::marker {color:var(--accent)}
+#ins-app :is(.ihead,.irow,.itabs,.iktop) {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#ins-app .ihead {justify-content:space-between;align-items:flex-start;gap:12px}
+#ins-app section>.ihead {margin-bottom:13px}
+#ins-app .crumbs {color:var(--muted);margin-top:4px;font-size:13.5px}
+#ins-app .crumbs button {padding:2px 0;font-size:inherit}
+#ins-app .crumbs>span {border-left:1px solid var(--edge);padding-left:10px}
+#ins-app .itabs {gap:4px;border-bottom:1px solid var(--edge)}
+#ins-app .itabs button {
+  padding:10px 14px; border:0; border-bottom:2.5px solid transparent;
+  margin-bottom:-1px; border-radius:8px 8px 0 0; background:none;
+  color:var(--muted); font:600 13.5px/1.2 var(--sans); white-space:nowrap;
+}
+#ins-app .itabs button:hover {color:var(--ink);background:var(--card-strong)}
+#ins-app .itabs [aria-current=page] {color:var(--accent);border-color:var(--accent);font-weight:700}
+#ins-app .icount {
+  font:600 11px/1.1 var(--mono); white-space:nowrap; border-radius:999px;
+  padding:2px 6px; background:var(--card-strong); border:1px solid var(--edge); color:var(--muted);
+}
+#ins-app :is([aria-current=page] .icount,button.chosen) {background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+#ins-app .ibox {
+  padding:18px 20px; border:1px solid var(--edge); border-radius:var(--r,14px);
+  background:var(--card); box-shadow:var(--shadow);
+}
+#ins-app .ibar {position:sticky;top:var(--ins-top,0);z-index:20;background:var(--card-solid);padding:13px 16px}
+#ins-app .ifields {display:grid;grid-template-columns:1.1fr 1fr 1.3fr 1fr .8fr 1fr 1fr 1fr;gap:10px}
+#ins-app .ifield {display:flex;flex-direction:column;gap:4px;color:var(--muted);font:600 11.5px/1.1 var(--sans)}
+#ins-app .ifield button {justify-content:space-between;text-align:left;width:100%;padding:8px 10px;color:var(--ink)}
+#ins-app .ifield b {font-size:15px;color:var(--muted);line-height:1;transform:translateY(-2px)}
+#ins-app .ifield [aria-expanded=true] {border-color:var(--accent)}
+#ins-app .iresults {color:var(--muted);margin-top:9px;font-size:12px}
+#ins-app .iresults strong {color:var(--ink);font-size:13px}
+#ins-app .iresults>span {white-space:nowrap}
+#ins-app .iresults .ipill {max-width:235px}
+#ins-app .iresults .itext {margin-left:auto}
+#ins-app .imenu {
+  position:fixed; z-index:80; width:min(295px,95vw); overflow-y:auto; overscroll-behavior:contain;
+  background:var(--card-solid); border:1px solid var(--edge); border-radius:12px; box-shadow:var(--shadow); padding:10px;
+}
+#ins-app .imenu label {display:flex;align-items:center;gap:7px;padding:7px 5px;border-radius:6px;cursor:pointer}
+#ins-app .imenu label:hover {background:var(--hover)}
+#ins-app .imenu .icount {margin-left:auto}
+#ins-app .imenu .depth1 {padding-left:15px;font-weight:700}
+#ins-app .imenu .depth2 {padding-left:30px;font-weight:600}
+#ins-app .imenu .depth3 {padding-left:48px}
+#ins-app .imenu input {accent-color:var(--accent);flex-shrink:0}
+#ins-app .imenu :is(input[type=search],input[type=date]) {border:1px solid var(--edge);border-radius:7px;padding:7px;background:var(--card-strong);color:var(--ink);font:inherit;width:100%;cursor:text}
+#ins-app .imenu input[type=date] {width:75%;margin-left:auto}
+#ins-app .imenu form {border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
+#ins-app .imenu:not(.ipicker)>button:last-child {float:right;background:var(--accent);color:var(--accent-ink)}
+#ins-app .ikpis,#ins-app .ipair {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+#ins-app .ipair {grid-template-columns:repeat(2,minmax(0,1fr))}
+#ins-app .ikpi {
+  flex-direction:column; align-items:stretch; justify-content:flex-start; gap:8px; text-align:left;
+  color:var(--muted); font-weight:450; line-height:1.35;
+  transition:border-color .15s,transform .12s;
+}
+#ins-app .iktop {justify-content:space-between;flex-wrap:nowrap;font:700 13px/1.2 var(--sans);color:var(--label)}
+#ins-app .iktop b,#ins-app .iattention b {color:var(--accent);font-size:15px}
+#ins-app .ikpi strong,#ins-app .isummary strong {
+  font:800 clamp(32px,2.8vw,42px)/1.05 var(--display);font-variant-numeric:tabular-nums;
+  color:var(--ink);letter-spacing:-.03em;white-space:nowrap;
+}
+#ins-app .ikpi>span:nth-child(3) {font-weight:600}
+#ins-app .ikpi small {margin-top:auto}
+#ins-app .ikpi:nth-child(n+5) {gap:5px;padding-block:14px}
+#ins-app .ikpi:nth-child(n+5) strong {font-size:25px}
+#ins-app .iattention {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:9px}
+#ins-app .iattention button {display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;text-align:left;padding:11px 12px;gap:4px}
+#ins-app .iattention button>span {display:flex;justify-content:space-between;align-items:center;gap:3px}
+#ins-app .iattention strong {font:760 25px/1.1 var(--display)}
+#ins-app .iattention small {font-size:11px;color:inherit}
+#ins-app .icrit {color:var(--critical);background:var(--critical-bg);border-color:var(--critical-bd)}
+#ins-app .iwarn {color:var(--warning);background:var(--warning-bg);border-color:var(--warning-bd)}
+#ins-app .igood {color:var(--ok)}
+#ins-app .ibad {color:var(--warning)}
+#ins-app :is(.ikpi,.iattention button,.ireasons button):hover {border-color:var(--accent);transform:translateY(-1px)}
+#ins-app .itrend,#ins-app .iheat {width:100%;display:block;max-height:335px}
+#ins-app svg text {font:12px var(--sans);fill:var(--muted)}
+#ins-app svg rect:hover {stroke:var(--ink)}
+#ins-app .ilegend {gap:20px;font-weight:650;color:var(--muted)}
+#ins-app .ilegend span:first-child {color:var(--accent)}
+#ins-app .iflow strong {font-size:18px}
+#ins-app table {table-layout:fixed;width:100%;font-size:12.5px}
+#ins-app :is(th,td) {padding:9px 8px;overflow-wrap:normal;line-height:1.35}
+#ins-app th {text-transform:none;letter-spacing:0;font:650 12px/1.25 var(--sans);background:var(--card-strong)}
+#ins-app td {white-space:nowrap}
+#ins-app th button {font:inherit;white-space:normal;text-align:left}
+#ins-app tr:is([data-scope],[data-ticket],[data-fold]) {cursor:pointer}
+#ins-app tr:is([data-scope],[data-ticket],[data-fold]):hover td {background:var(--hover)}
+#ins-app .igroup td {background:var(--card-strong);font-weight:650}
+#ins-app .iteams th:first-child {width:27%}
+#ins-app .iclock {display:inline-block;white-space:nowrap}
+#ins-app .iclock strong {color:var(--critical)}
+#ins-app .ipill {display:inline-flex;align-items:center;white-space:nowrap;border:1px solid var(--edge);padding:4px 8px;border-radius:99px;font:600 11.5px/1.2 var(--sans)}
+#ins-app .ipill.icrit {border-color:var(--critical-bd)}
+#ins-app .ipill.iwarn {border-color:var(--warning-bd)}
+#ins-app .ireasons {gap:6px}
+#ins-app .iempty {text-align:center;padding:24px;background:var(--card-strong)}
+#ins-app summary {font-weight:650;color:var(--accent)}
+#ins-app details p {max-width:88ch;margin-top:10px}
+#ins-app dialog {
+  position:fixed;inset:0 0 0 auto;margin:0;
+  height:100dvh;max-height:100dvh;width:560px;max-width:100%;
+  border:0;border-left:1px solid var(--edge);padding:0 22px 32px;
+  color:var(--ink);background:var(--card-solid);box-shadow:var(--shadow);
+  overflow-y:auto;overscroll-behavior:contain;
+}
+#ins-app dialog::backdrop {background:color-mix(in srgb,var(--ink) 32%,transparent)}
+#ins-app dialog[open]:not(.istill) {animation:ins-slide .18s ease-out}
+@keyframes ins-slide {from {transform:translateX(100%)}}
+#ins-app dialog .ihead {position:sticky;top:0;padding:16px 0;background:var(--card-solid);align-items:center;border-bottom:1px solid var(--line);margin-bottom:12px}
+#ins-app dialog .ihead button {font-size:20px;line-height:1}
+#ins-app dialog>p {margin:12px 0}
+#ins-app .isummary {background:var(--card-strong);padding:14px;border-radius:10px;margin-bottom:14px}
+#ins-app .isummary strong {margin-right:12px}
+#ins-app dialog table {margin:12px 0}
+#ins-app .irecord {border-top:1px solid var(--line);padding:12px 0}
+#ins-app .irecord a {margin-left:auto}
+#ins-app .itoast:empty {display:none}
+#ins-app .itoast {position:fixed;bottom:30px;left:50%;transform:translateX(-50%);z-index:85;background:var(--ink);color:var(--card-solid);padding:10px 18px;border-radius:8px}
+@media(max-width:1100px) {
+  #ins-app .ifields,#ins-app .iqueuefields {grid-template-columns:repeat(4,minmax(0,1fr))}
+  #ins-app .ikpis {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #ins-app .iattention {grid-template-columns:repeat(4,minmax(0,1fr))}
+  #ins-app .itabs button {padding:9px 7px;font-size:12px;gap:4px}
+  #ins-app .ipair {grid-template-columns:1fr}
+  #ins-app :is(td,th) {padding:8px 5px;font-size:11.5px}
+  #ins-app .icoverage th:first-child {width:21%}
+  #ins-app .icoverage th:nth-child(2) {width:12%}
+  #ins-app .icoverage th:nth-child(3) {width:13%}
+  #ins-app .icoverage th:nth-child(5) {width:17%}
+  #ins-app dialog {width:100%}
+  #ins-app .ibox {padding:14px}
+  #ins-app .itabs button {padding-inline:5px}
+}
+@media(prefers-reduced-motion:reduce) {
+  #ins-app * {transition:none!important;animation:none!important}
+  #ins-app button:hover {transform:none!important}
+}
+#ins-app .igauge {width:100%;height:10px}
+/* Scope navigation */
+#ins-app .crumbs :is(.icrumb,.imiddle) {display:flex;align-items:center;gap:5px}
+#ins-app .crumbs .imiddle {flex-wrap:wrap}
+#ins-app .crumbs .icrumb {gap:0;max-width:100%}
+#ins-app .icrumb [data-menu] {flex:none;padding:2px 6px}
+#ins-app .icrumb [aria-expanded=true] {background:var(--accent-soft)}
+#ins-app .crumbs.ireveal [data-middle],#ins-app .crumbs:not(.ireveal) .imiddle {display:none}
+#ins-app .crumbs [data-middle] {padding:2px 6px}
+#ins-app .iresults [data-clear="scope"] {max-width:100%;border-radius:14px}
+#ins-app :is(.icrumb,.ipickname,[data-clear="scope"]) .cut {white-space:normal;overflow-wrap:anywhere}
+#ins-app .imenu.ipicker {width:min(545px,94vw);padding:0 12px 12px;box-sizing:border-box}
+#ins-app .ipickhead {position:sticky;top:0;background:var(--card-solid);padding:12px 3px 8px;border-bottom:1px solid var(--line);z-index:1}
+#ins-app .ipickhead input {margin-bottom:6px;box-sizing:border-box}
+#ins-app .ipicklist h3 {font-size:13px;margin:12px 0 3px}
+#ins-app .ipickrow {display:grid;align-items:center;grid-template-columns:24px minmax(0,1fr) auto;gap:3px;padding-left:calc(14px * var(--depth));border-radius:8px}
+#ins-app .ipickrow:hover {background:var(--hover)}
+#ins-app .ipickrow button {scroll-margin:88px 0 5px}
+#ins-app .ipickrow .itext {font-size:19px;width:28px}
+#ins-app .ipickrow [data-pin][aria-pressed=false] {color:var(--muted)}
+#ins-app .ipickrow .ipickitem {width:100%;padding:7px;background:none;border-color:transparent;text-align:left;color:var(--ink)}
+#ins-app .ipickrow .ipickitem.chosen {background:var(--accent-soft);color:var(--accent)}
+#ins-app .ipickname {flex:1}
+#ins-app .ipickname small {font-weight:400;margin-top:3px}
+#ins-app .ipickrow .ilevel {flex:none;background:var(--card-strong);border-radius:5px;padding:2px 5px;font-weight:500}
+#ins-app .ipicker mark {color:var(--ink);background:var(--warning-bg);border-bottom:2px solid var(--warning)}
+#ins-app .ipicker :focus {outline:2px solid var(--accent);outline-offset:-1px}
+#ins-app .ipaging {margin-top:9px;color:var(--muted);font-size:12px}
+#ins-app .ipaging span {margin-left:auto;white-space:nowrap}
+#ins-app .ipaging [data-page] {font-size:18px;padding:2px 10px}
+#ins-app {--ins-top:var(--header-height,0px);overflow-wrap:anywhere}
+#ins-app * {box-sizing:border-box}
+#ins-app select,#ins-app input[type=search] {
+  width:100%;border:1px solid var(--edge);background:var(--card-strong);color:var(--ink);
+  padding:8px;border-radius:8px;font:600 12.5px var(--sans);cursor:pointer;text-overflow:ellipsis
+}
+#ins-app input[type=search] {cursor:text}
+#ins-app select:hover {border-color:var(--accent)}
+#ins-app :is(td,th,td a,.ipill) {white-space:normal;overflow-wrap:anywhere}
+#ins-app table {border-collapse:collapse;max-width:100%}
+#ins-app :is(td,th) {text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+#ins-app .iqueue th:first-child {width:27%}
+#ins-app .iqueue th:nth-child(2) {width:21%}
+#ins-app .iqueue th:last-child {width:15%}
+#ins-app td small {display:block;margin-top:4px;color:var(--muted)}
+#ins-app .ispark {width:100%;height:44px}
+#ins-app .ipickrow {padding-left:0;grid-template-columns:30px minmax(0,1fr)}
+#ins-app .ipickrow small {display:block;color:var(--muted)}
+#ins-app .ipickitem:hover {border-color:var(--accent);background:var(--hover)}
+#ins-app .iqueuefields {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0}
+#ins-app .iwarn {padding:8px;border-radius:8px}
+#ins-app .ikpi {padding:16px}
+#ins-app .ikpi strong {white-space:normal}
+#ins-app .itrend {height:auto}
+#ins-app dialog.ipicker {width:min(545px,95vw);max-height:75vh;margin:12vh auto auto;border-radius:12px}
+#ins-app .ipaging {justify-content:flex-end}
+#ins-app .ipaging button:disabled {opacity:.5;cursor:default}
+#ins-app .crumbs .icrumb {max-width:210px}
+#ins-app .ifield .cut {flex:1}
+#ins-app .itabs button {white-space:normal}
+#ins-app .iresults>span {white-space:normal}
+#ins-app [data-filter] {max-width:100%}
+#ins-app .ireasons {margin-bottom:10px}
+#ins-app .ikpi small {font-size:12px}
+@media(max-width:900px) {
+  #ins-app .iqueuefields {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #ins-app .ibar {position:static}
+}

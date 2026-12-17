@@ -285,6 +285,8 @@ def servicenow_insights_db_runs(r, model, opts=None, mask=None):
     partial)]}. A month is keyed by its month and node, so the newest run replaces it - a weekly, a monthly or a
     3-month window fill the same points, never counted twice."""
     runs = [servicenow_insights_db_rows(model, opts)]
+    if model.get("_portal"):
+        runs[0]["portal"] = model["_portal"]
     for mw in month_windows((r or {}).get("window")):
         runs.append(month_run(r, mw, opts, mask))
     # 1.16.0: a table cut inside the window (servicenow_insights_max_records): every figure can be short - a ticket opened
@@ -577,9 +579,20 @@ def servicenow_insights_store_line(r, w=None, check=False):
     return {"line": "Tickets: %s - %s; %s." % (n, core, tail), "page": "%s tickets - %s; %s." % (n, core, tail)}
 
 
+def queue_run(r, opts):
+    m = _model_module()
+    mask = m.servicenow_insights_mask(r, opts)
+    items = [dict(x) for x in r.get("items") or []]
+    m.annotate_open(items, r, dict(opts, _portal=True), m._window(r)[1], m.business_hours_spec(opts.get("business_hours")),
+                    m._tz(r["window"].get("time_zone")))
+    data = m.portal_snapshot(r, items, {}, {}, mask, opts)
+    return {"run": {"source": db_source(r, opts), "period": "queue", "window_end": r["window"]["until"]},
+            "portal": {"meta": data["meta"], "queue": data["queue"]}}
+
+
 class FilterModule(object):
     def filters(self):
-        return {"servicenow_insights_db_rows": servicenow_insights_db_rows, "servicenow_insights_db_runs": servicenow_insights_db_runs,
+        return {"servicenow_insights_queue_run": queue_run, "servicenow_insights_db_rows": servicenow_insights_db_rows, "servicenow_insights_db_runs": servicenow_insights_db_runs,
                 "servicenow_insights_month_run": month_run, "servicenow_insights_backfill_months": servicenow_insights_backfill_months,
                 "servicenow_insights_trend": servicenow_insights_trend, "servicenow_insights_db_status": servicenow_insights_db_status,
                 "servicenow_insights_db_check_lines": servicenow_insights_db_check_lines, "servicenow_insights_db_source": db_source,

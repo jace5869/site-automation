@@ -30,6 +30,7 @@ PAGES = {
                  reports=("netapp-delete-snapshots", "netapp-snapshot-reclaim-estimate")),
     "containers": _page("Containers", "/containers /api/containers",
                  reports=("podman-container-inventory",)),
+    "insights": _page("Ticket insights", "/insights /api/insights/*"),
     "ad": _page("Active Directory", "/ad /api/ad /static/world-land.js /static/wall-land.js",
                  reports=("active-directory-health-report",)),
     "sitemap": _page("Site map", "/sitemap /wall/map /api/sitemap /static/wall-land.js"),
@@ -44,7 +45,7 @@ def report_slug(value):
 
 
 # The publisher uses the AAP template slug as the default run directory.
-REPORT_NAMES = {key: {key, report_slug(page["label"]), report_slug(page["nav_label"]), *page["reports"]} for key, page in PAGES.items()}
+REPORT_NAMES = {key: {key, report_slug(page["label"]), report_slug(page["nav_label"]), *page["reports"]} for key, page in PAGES.items() if key != "insights"}
 
 
 def report_pages(root, rel):

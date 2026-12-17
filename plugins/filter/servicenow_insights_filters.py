@@ -1883,6 +1883,36 @@ def _backlog_mod():
     return _SIB_BACKLOG["m"]
 
 
+def annotate_open(items, r, o, until, bh_spec, tz):
+    sla = r.get("sla") or {}
+    states, paused = r.get("states") or {}, sla.get("paused") or {}
+    open_slas = dict(sla.get("open") or {})
+    open_slas.update(r.get("queue_slas") or {})
+    risk_pct = float(_o(o, "sla_risk_pct", 75))
+    for it in items:
+        if it.get("table") not in ("incident", "sc_req_item"):
+            continue
+        it["_hold_now"] = "hold" in str(it.get("state") or "").lower() and not _t(it.get("done_at")) and it.get("active") is not False
+        it["_hold_since"], it["_hold_src"] = None, ""
+        if it["_hold_now"]:
+            st = [x for x in states.get(it["sys_id"]) or [] if "hold" in str(x[0]).lower()]
+            if st and _t(st[-1][1]):
+                it["_hold_since"], it["_hold_src"] = _t(st[-1][1]), "metric"
+            elif _t(paused.get(it["sys_id"])):
+                it["_hold_since"], it["_hold_src"] = _t(paused[it["sys_id"]]), "task_sla"
+        it["_risk"] = None
+        run_ = [x for x in open_slas.get(it["sys_id"]) or [] if x.get("running")]
+        if run_ and not _t(it.get("done_at")):
+            w = max(run_, key=lambda x: (bool(x.get("breached")), x.get("percent") or 0))
+            if w.get("breached") or (w.get("percent") or 0) >= risk_pct or o.get("_portal"):
+                left = (w["left_s"] / 3600.0) if w.get("left_s") is not None else (
+                    business_hours(until, _t(w.get("planned_end")), bh_spec, tz) if _t(w.get("planned_end")) and _t(w["planned_end"]) > until else None)
+                detail = {"sla": w.get("name") or "", "pct": w.get("percent"), "breached": bool(w.get("breached")), "left_h": 0.0 if w.get("breached") else left}
+                it["_running"] = detail
+                if w.get("breached") or (w.get("percent") or 0) >= risk_pct:
+                    it["_risk"] = detail
+
+
 def servicenow_insights_model(r, state=None, mask=None, opts=None):
     """Everything the report shows, for the site (scopes.all) and each team (scopes[team]) - see docs/SERVICENOW_INSIGHTS.md."""
     o = opts or {}
@@ -1920,7 +1950,6 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
     bh_spec = business_hours_spec(o.get("business_hours"))
     states = r.get("states") or {}
     states_read = bool(states) and not r.get("states_error")
-    paused = (r.get("sla") or {}).get("paused") or {}
     caller_days = float(_o(o, "awaiting_caller_days", 6))
     close_after = float(_o(o, "close_after_days", 7))
     codes = [str(c).strip() for c in name_list(o.get("scrutiny_codes") or ["Duplicate", "Known Error", "No Resolution Provided"]) if str(c).strip()]
@@ -1960,15 +1989,8 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
     for ev in (r.get("audit") or {}).values():
         for e_ in ev or []:
             group_names.update(x for x in e_[1:] if x)
+    annotate_open(items, r, o, until, bh_spec, tz)
     for it in inc_all:
-        it["_hold_now"] = "hold" in str(it.get("state") or "").lower() and not _t(it.get("done_at")) and it.get("active") is not False
-        it["_hold_since"], it["_hold_src"] = None, ""
-        if it["_hold_now"]:
-            st = [x for x in states.get(it["sys_id"]) or [] if "hold" in str(x[0]).lower()]
-            if st and _t(st[-1][1]):
-                it["_hold_since"], it["_hold_src"] = _t(st[-1][1]), "metric"
-            elif _t(paused.get(it["sys_id"])):
-                it["_hold_since"], it["_hold_src"] = _t(paused[it["sys_id"]]), "task_sla"
         held_h = [(_t(x[2]) or until) - _t(x[1]) for x in states.get(it["sys_id"]) or [] if "hold" in str(x[0]).lower() and _t(x[1])]
         it["_hold_h"] = (sum(d.total_seconds() for d in held_h) / 3600.0) if states_read and it["sys_id"] in states else None
         it["_hops"] = it.get("reassignment_count") or 0
@@ -1988,14 +2010,6 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
         res_t = [_t(x[1]) for x in st_ if str(x[0]).lower() == "resolved" and _t(x[1])]
         it["_reopen7"] = (any(_t(y[1]) and t_ < _t(y[1]) <= t_ + datetime.timedelta(days=7) and str(y[0]).lower() not in ("resolved", "closed", "canceled", "cancelled")
                               for t_ in res_t for y in st_)) if states_read and it["sys_id"] in states else None
-        it["_risk"] = None
-        run_ = [x for x in open_slas.get(it["sys_id"]) or [] if x.get("running")]
-        if run_ and not _t(it.get("done_at")):
-            w = max(run_, key=lambda x: (bool(x.get("breached")), x.get("percent") or 0))
-            if w.get("breached") or (w.get("percent") or 0) >= risk_pct:
-                left = (w["left_s"] / 3600.0) if w.get("left_s") is not None else (
-                    business_hours(until, _t(w.get("planned_end")), bh_spec, tz) if _t(w.get("planned_end")) and _t(w["planned_end"]) > until else None)
-                it["_risk"] = {"sla": w.get("name") or "", "pct": w.get("percent"), "breached": bool(w.get("breached")), "left_h": 0.0 if w.get("breached") else left}
         it["_issue"] = issues_of.get(it["sys_id"])
         it["_grade"] = grade(it.get("close_notes"), o) if it.get("done_at") else ""
     for it in by_table.get("sc_task", []):
@@ -2122,7 +2136,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
             start = _t(done_[-2]["done_at"]) if len(done_) > 1 else _t(c.get("start_date"))
             if start and last >= start:
                 c["_held"] = [done_[-1].get("group") or "(no group)", (last - start).total_seconds() / 3600.0]
-    for c in chg_win:
+    for c in by_table.get("change_request", []):
         code = str(c.get("close_code") or "").strip().lower()
         text = (code + " " + str(c.get("close_notes") or "")).lower()
         if code in failed_codes:
@@ -2131,6 +2145,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
             c["_outcome"] = "Backed out"
         else:
             c["_outcome"] = "Successful" if code in success_codes else "Unknown"
+    for c in chg_win:
         c["_emergency"] = "emergency" in (str(c.get("change_type_value") or "") + " " + str(c.get("change_type") or "")).lower()
         fol = [[x.get("number"), "link"] for x in caused.get(c.get("number"), [])]
         end = _t(c.get("end_date")) or _t(c.get("closed_at"))
@@ -3128,7 +3143,99 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
         model["rows"] = {"max": mx, "full": "custom" if custom.get("cols") and not custom.get("no_compare") else rows_full,
                          "win": ("custom" if custom.get("no_compare") else rows_win()) if rows_full["n"] > mx and prev < since else None,
                          "why_before": why_before(True), "why_none": why_before(False)}
+    if o.get("_portal") and not fixed:
+        model["_portal"] = portal_snapshot(r, items, hier, scopes, mask, o)
     return model
+
+
+def portal_snapshot(r, items, hier, scopes, mask, o):
+    """Project the model's annotated copies through explicit allow lists. Only the queue may carry excerpts."""
+    since, end, prev = _window(r)
+    tz = _tz(r["window"].get("time_zone"))
+    spec = business_hours_spec(o.get("business_hours"))
+    sla = r.get("sla") or {}
+    meta = {"risk": sla.get("open_read", bool(sla.get("open"))) and not sla.get("open_cut") and not r.get("queue_sla_error"),
+            "zone": r["window"].get("time_zone") or "UTC", "hops": int(_o(o, "hop_limit", 3)),
+            "repeat": int(_o(o, "repeat_days", 14)), "periods": []}
+    periods = period_plan(since, end, prev or since, tz, o)[0]
+    if not any(p["name"] == "all" for p in periods):
+        periods = period_plan(since, end, prev or since, tz, {"periods": ["all"]})[0] + periods
+    for p in periods:
+        meta["periods"].append({k: int(v.timestamp()) if isinstance(v, datetime.datetime) else v for k, v in p.items()})
+    tree, groups = {}, {}
+    ids = {x.get("group"): x.get("group_id") for x in items if x.get("group_id")}
+    for k, x in (r.get("group_tree") or {}).items():
+        ids.setdefault(x.get("name"), k)
+
+    def add(key, label, parent="", group_id="", node=None):
+        node = node or ("all" if not parent else "n" + hashlib.sha256(key.encode()).hexdigest()[:16])
+        depth = tree[parent][3] + 1 if parent else 0
+        tree[node] = [node, label[:190], parent, depth, label[:190] if depth == 1 else tree.get(parent, [""] * 5)[4],
+                      group_id, key[:255]]
+        return node
+
+    add("all", "All assignment groups")
+
+    def group_node(g):
+        return "g" + hashlib.sha256((ids.get(g) or g or "(none)").encode()).hexdigest()[:16]
+
+    for g in sorted(set(hier) | {x.get("group") or "" for x in items}):
+        h = hier.get(g, {})
+        parent = "all"
+        path = h.get("path") if org_is_map(o) else [h.get("site"), h.get("dir")]
+        for i, label in enumerate(path or []):
+            if not label:
+                continue
+            key = ("org:" + ORG_SEP.join(path[:i + 1]) if org_is_map(o) else
+                   ("site:" + label if not i else "dir:%s/%s" % (path[0], label)))
+            parent = add(key, label, parent)
+        node = group_node(g)
+        groups[g] = add(g, scopes.get(g, {}).get("label") or g or UNASSIGNED, parent, ids.get(g) or "", node)
+
+    rows, queue = [], []
+    kinds = {"incident": "incident", "sc_req_item": "request", "change_request": "change"}
+    for x in items:
+        table, sid = x["table"], x["sys_id"]
+        if table not in kinds:
+            continue
+        op, dn = _t(x.get("opened_at")), _t(x.get("done_at"))
+        if table == "change_request" and not _in(dn, prev or since, end):
+            continue
+        node = groups[x.get("group") or ""]
+        priority = str(x.get("priority_value") or "")
+        codes = [node, kinds[table], int(priority) if priority in ("1", "2", "3", "4", "5") else None,
+                 str(x.get("state_code") or "")[:40], str(x.get("category_value") or "")[:190]]
+        elapsed = [a[3] for a in x.get("_sla_recs", []) if a[1] == "response" and a[3] is not None]
+        first = _t((r.get("first_assigned") or {}).get(sid))
+        response = business_hours(op, first, spec, tz) if first else (max(elapsed) if elapsed else None)
+        hops = int(x.get("_hops") or x.get("reassignment_count") or 0)
+        rows.append([sid, table, x.get("number") or "", x.get("opened_at") or None, x.get("done_at") or None,
+                     x.get("group_id") or "", x.get("last_update") or None] + codes +
+                    [int(x.get("_vip") is not None), x.get("_resp"), x.get("_resol"), response,
+                     business_hours(op, dn, spec, tz) if op and dn else None, bool(x.get("_hold_now")), hops,
+                     bool(x.get("_came_back")), str(x.get("_outcome") or "")[:80]])
+        if dn or not op or op > end or x.get("active") is False or table == "change_request":
+            continue
+        risk = x.get("_running") or {}
+        reasons = []
+        if x.get("_risk") and meta["risk"]:
+            reasons.append("breached" if risk["breached"] else "due")
+        if not x.get("assigned_to"):
+            reasons.append("unassigned")
+        idle = (end - (_t(x.get("last_update")) or op)).days
+        if idle >= 5:
+            reasons.append("idle10" if idle >= 10 else "idle5")
+        if hops > meta["hops"] + 1:
+            reasons.append("hops")
+        if x.get("_hold_since") and business_days(x["_hold_since"], end, spec, tz) > float(_o(o, "awaiting_caller_days", 6)):
+            reasons.append("long")
+        if reasons:
+            link = "%s/%s.do?sys_id=%s" % (str(r.get("url") or "").rstrip("/"), table, sid)
+            queue.append(codes + [x.get("number") or "", ",".join(reasons), risk.get("sla", "")[:190],
+                                  risk.get("pct"), risk.get("left_h"), (end - op).days, link,
+                                  masked_excerpt(x.get("short_description"), mask, 100) if o.get("excerpt_mask") and mask else None,
+                                  (x.get("assigned_to") or "")[:190] if o.get("portal_queue_assignee") else None])
+    return {"meta": meta, "org": list(tree.values()), "rows": rows, "queue": queue}
 
 
 def lead_label(m):
@@ -3742,6 +3849,11 @@ def servicenow_insights_summary_merge(model, raw, mask=None, ran=True, reason=""
 
 def servicenow_insights_finish(model, mask=None):
     """ACT's words with the masked values put back (issue names, fixes, knowledge drafts)."""
+    if mask and "_portal" in model:
+        # Keep the database projection separate from the report's restored ACT text.
+        public = dict(model)
+        snapshot = public.pop("_portal")
+        return dict(_unmask_deep(public, mask), _portal=snapshot)
     return _unmask_deep(model, mask) if mask else model
 
 

@@ -110,12 +110,18 @@ FIGURE_SETS = (
                  "after_hours_pct", "survey_avg", "survey_n")),
 )
 TABLE_OPTS = "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+# Separate snapshot dates keep the live view consistent while the incremental cache refreshes.
+PORTAL_FIELDS = ("portal_run BIGINT UNSIGNED, snapshot_open DATETIME, snapshot_done DATETIME, last_update DATETIME, "
+                 "node_id VARCHAR(20), ticket_type VARCHAR(12), priority TINYINT, state_code VARCHAR(40), category VARCHAR(190), "
+                 "vip TINYINT, response TINYINT, resolution TINYINT, respond_h DOUBLE, resolve_h DOUBLE, on_hold TINYINT, "
+                 "hops INT, came_back TINYINT, outcome VARCHAR(80), KEY by_scope (portal_run, node_id), "
+                 "KEY by_filter (portal_run, ticket_type, priority, state_code, category), KEY by_sla (portal_run, response, resolution)")
 CREATE = [
     "CREATE TABLE IF NOT EXISTS schema_version (component VARCHAR(64) NOT NULL PRIMARY KEY, version INT NOT NULL, "
     "applied_at DATETIME NOT NULL) " + TABLE_OPTS,
     "CREATE TABLE IF NOT EXISTS insights_run (run_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, "
     "source VARCHAR(190) NOT NULL, period VARCHAR(16) NOT NULL, window_start DATETIME NOT NULL, window_end DATETIME NOT NULL, "
-    "month CHAR(7) NOT NULL, partial TINYINT NOT NULL DEFAULT 0, data_end DATETIME NULL, written_at DATETIME NOT NULL, job VARCHAR(64) NOT NULL DEFAULT '', "
+    "month CHAR(7) NOT NULL, partial TINYINT NOT NULL DEFAULT 0, data_end DATETIME NULL, written_at DATETIME NOT NULL, job VARCHAR(64) NOT NULL DEFAULT '', portal_meta JSON, "
     "UNIQUE KEY run_key (source, period, window_end)) " + TABLE_OPTS,
     "CREATE TABLE IF NOT EXISTS insights_node (run_id BIGINT UNSIGNED NOT NULL, variant VARCHAR(8) NOT NULL DEFAULT '', "
     "node VARCHAR(255) NOT NULL, label VARCHAR(190) NOT NULL DEFAULT '', level VARCHAR(16) NOT NULL DEFAULT '', "
@@ -130,7 +136,7 @@ CREATE = [
     "CREATE TABLE IF NOT EXISTS insights_ticket (source VARCHAR(190) NOT NULL, sys_id VARCHAR(64) NOT NULL, tbl VARCHAR(40) NOT NULL, "
     "number VARCHAR(40) NOT NULL DEFAULT '', updated_on DATETIME NULL, active TINYINT NOT NULL DEFAULT 1, opened_at DATETIME NULL, "
     "done_at DATETIME NULL, grp VARCHAR(255) NOT NULL DEFAULT '', code VARCHAR(8) NOT NULL, fields JSON NOT NULL, follow JSON NOT NULL, "
-    "written_at DATETIME NOT NULL, PRIMARY KEY (source, sys_id), KEY by_done (source, done_at)) " + TABLE_OPTS,
+    "written_at DATETIME NOT NULL, " + PORTAL_FIELDS + ", PRIMARY KEY (source, sys_id), KEY by_done (source, done_at)) " + TABLE_OPTS,
     # 1.17.0, the ACT cache: each description's issue (its key as a SHA-256, never the words) and the issues - by ACT's short
     # name, masked (the one text the database holds); cache_key: the provider, the model and the prompt's hash
     "CREATE TABLE IF NOT EXISTS insights_act_issue (source VARCHAR(190) NOT NULL, cache_key VARCHAR(190) NOT NULL, issue_no INT NOT NULL, "
@@ -138,6 +144,14 @@ CREATE = [
     "written_at DATETIME NOT NULL, PRIMARY KEY (source, cache_key, issue_no)) " + TABLE_OPTS,
     "CREATE TABLE IF NOT EXISTS insights_act_class (source VARCHAR(190) NOT NULL, cache_key VARCHAR(190) NOT NULL, key_hash CHAR(64) NOT NULL, "
     "issue_no INT NOT NULL, written_at DATETIME NOT NULL, PRIMARY KEY (source, cache_key, key_hash)) " + TABLE_OPTS,
+    "CREATE TABLE IF NOT EXISTS insights_org (run_id BIGINT UNSIGNED NOT NULL, node_id VARCHAR(20) NOT NULL, "
+    "label VARCHAR(190), parent VARCHAR(20), depth INT, site VARCHAR(190), group_id VARCHAR(64), report_node VARCHAR(255), "
+    "PRIMARY KEY (run_id, node_id), KEY by_group (run_id, group_id), KEY by_parent (run_id, parent)) " + TABLE_OPTS,
+    "CREATE TABLE IF NOT EXISTS insights_queue (source VARCHAR(190) NOT NULL, run_id BIGINT UNSIGNED NOT NULL, "
+    "node_id VARCHAR(20), ticket_type VARCHAR(12), priority TINYINT, state_code VARCHAR(40), category VARCHAR(190), "
+    "number VARCHAR(40), reasons VARCHAR(100), sla_name VARCHAR(190), pct DOUBLE, left_h DOUBLE, age_days INT, "
+    "link VARCHAR(1024), excerpt VARCHAR(100), assignee VARCHAR(190), KEY by_queue (source, run_id, node_id, priority), "
+    "KEY by_age (run_id, age_days, left_h), KEY by_number (source, number)) " + TABLE_OPTS,
 ]
 RUN_COLS = "r.run_id, r.source, r.period, r.window_start AS period_start, r.window_end AS period_end, r.month, r.partial"
 NODE_COLS = "n.node, n.variant, n.label, n.level, n.depth, n.parent"
@@ -165,23 +179,25 @@ VIEWS = [
 # or servicenow_insights_db_create false) keeps its figures: the store and the cache are off until they are made.
 STORE_TABLES = ("insights_ticket", "insights_act_issue", "insights_act_class")
 OBJECTS = (["schema_version", "insights_run", "insights_node", "insights_figure", "insights_ticket", "insights_act_issue", "insights_act_class",
-            "insights_v_month_run", "insights_v_latest_run",
+            "insights_org", "insights_queue", "insights_v_month_run", "insights_v_latest_run",
             "insights_v_labelled"] + ["insights_v_" + name for name, _ in FIGURE_SETS])
+
+
+def split0(text, depth0=0):
+    parts, depth, cur = [], 0, ""
+    for ch in text:
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        if ch == "," and depth == depth0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    return parts + [cur.strip()]
 
 
 def pretty(sql):
     """One statement as docs/REPORT_DATABASE.md shows it (the tables made by hand): a table's column or key per line; a
     view's selected columns one per line, FROM, the joins, WHERE and GROUP BY each on its own line."""
-    def split0(text, depth0=0):
-        parts, depth, cur = [], 0, ""
-        for ch in text:
-            depth += {"(": 1, ")": -1}.get(ch, 0)
-            if ch == "," and depth == depth0:
-                parts.append(cur.strip())
-                cur = ""
-            else:
-                cur += ch
-        return parts + [cur.strip()]
     if sql.startswith("CREATE TABLE"):
         head, rest = sql.split(" (", 1)
         body, tail = rest.rsplit(") ", 1)
@@ -338,6 +354,49 @@ def store_tables_say(store, create):
             "tables by hand), or grant the writer CREATE on the database" % why)
 
 
+def upgrade_portal(cur):
+    # Each ADD is atomic with its indexes on MySQL 8.4. Resume after an interrupted upgrade.
+    for table, marker, fields in (("insights_run", "portal_meta", "portal_meta JSON"),
+                                  ("insights_ticket", "portal_run", PORTAL_FIELDS)):
+        cur.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() "
+                    "AND table_name=%s AND column_name=%s", (table, marker))
+        if not cur.fetchone():
+            additions = split0(fields)
+            cur.execute("ALTER TABLE " + table + " ADD " + ", ADD ".join(additions))
+
+
+def write_portal(cur, source, rid, data):
+    # A full read can finish after a later hourly read. Never replace a newer snapshot with an older one.
+    cur.execute("SELECT period FROM insights_run WHERE source=%s AND portal_meta IS NOT NULL AND "
+                "(window_end,run_id) > (SELECT window_end,run_id FROM insights_run WHERE run_id=%s) FOR UPDATE",
+                (source, rid))
+    newer = cur.fetchall()
+    if any(row[0] != "queue" for row in newer):
+        return
+    cur.execute("UPDATE insights_run SET portal_meta=%s WHERE run_id=%s", (json.dumps(data["meta"]), rid))
+    if "org" in data:
+        cur.execute("DELETE FROM insights_org WHERE run_id=%s", (rid,))
+        cur.executemany("INSERT INTO insights_org (run_id,node_id,label,parent,depth,site,group_id,report_node) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)", [[rid] + n for n in data["org"]])
+        cur.execute("UPDATE insights_ticket SET portal_run=NULL WHERE portal_run=%s", (rid,))
+        cols = "portal_run,snapshot_open,snapshot_done,last_update,node_id,ticket_type,priority,state_code,category," \
+               "vip,response,resolution,respond_h,resolve_h,on_hold,hops,came_back,outcome"
+        sql = ("INSERT INTO insights_ticket (source,sys_id,tbl,number,opened_at,done_at,grp,updated_on,code,fields,follow,written_at,"
+               + cols + ") VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'','{}','{}',UTC_TIMESTAMP(),"
+               + ",".join(["%s"] * len(cols.split(","))) + ") ON DUPLICATE KEY UPDATE "
+               + ",".join(k + "=VALUES(" + k + ")" for k in cols.split(",")))
+        for i in range(0, len(data["rows"]), 500):
+            cur.executemany(sql, [[source] + row[:7] + [rid, row[3], row[4]] + row[6:] for row in data["rows"][i:i + 500]])
+    if newer:
+        return
+    cur.execute("DELETE FROM insights_queue WHERE source=%s", (source,))
+    for i in range(0, len(data["queue"]), 500):
+        cur.executemany("INSERT INTO insights_queue (source,run_id,node_id,ticket_type,priority,state_code,category,number,"
+                        "reasons,sla_name,pct,left_h,age_days,link,excerpt,assignee) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        [[source, rid] + row for row in data["queue"][i:i + 500]])
+
+
 def write_run(cur, rows, job):
     """One run upserted by its key (source, period, window end): its nodes and figures replaced. A month's partial
     figures (the month so far) never replace that month's complete ones. -> (replaced, skipped, nodes, figures)."""
@@ -357,12 +416,17 @@ def write_run(cur, rows, job):
         run_id = int(r[0])
         cur.execute("UPDATE insights_run SET window_start = %s, month = %s, partial = %s, data_end = %s, written_at = UTC_TIMESTAMP(), "
                     "job = %s WHERE run_id = %s", (ws, month, partial, de, job, run_id))
+        if run["period"] == "queue":
+            write_portal(cur, run["source"], run_id, rows["portal"])
+            return True, False, 0, 0, run_id
         cur.execute("DELETE FROM insights_figure WHERE run_id = %s", (run_id,))
         cur.execute("DELETE FROM insights_node WHERE run_id = %s", (run_id,))
     else:
         cur.execute("INSERT INTO insights_run (source, period, window_start, window_end, month, partial, data_end, written_at, job) "
                     "VALUES (%s, %s, %s, %s, %s, %s, %s, UTC_TIMESTAMP(), %s)", (run["source"], run["period"], ws, we, month, partial, de, job))
         run_id = int(cur.lastrowid)
+    if rows.get("portal"):
+        write_portal(cur, run["source"], run_id, rows["portal"])
     nodes = [[run_id, str(x[1] or ""), str(x[0])] + list(x[2:5]) + [int(x[5] or 0)] + [
         None if v is None else (int(round(v)) if i < 4 else round(float(v), 2)) for i, v in enumerate(x[6:6 + len(NODE_COLUMNS)])]
         for x in rows.get("nodes") or []]
@@ -384,6 +448,8 @@ def write(conn, p):
     out = {"replaced": False, "written": {"runs": 0, "nodes": 0, "figures": 0}, "months": [], "kept": [], "tickets": "", "run_id": 0,
            "cut": []}
     said = []
+    if p.get("create") and any(one.get("portal") for one in runs or []):
+        upgrade_portal(cur)
     for one in runs or []:
         if one.get("cut"):          # 1.16.0: records cut (servicenow_insights_max_records) - incomplete, never written
             run = one.get("run") or {}

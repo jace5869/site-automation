@@ -1122,6 +1122,11 @@ portal_area_rules:
   - {match: "Site - patch *", area: Patching}
 ```
 
+## Ticket insights
+
+**Operations → [Ticket insights](PORTAL_INSIGHTS.md)** shows Overview and the Action queue at
+`/portal/insights`. It uses the same read-only report database credential as the Active Directory page.
+
 ## The Active Directory page
 
 The portal's **Active Directory** page (`/portal/ad`) shows the AD health job's runs from the report database

@@ -304,9 +304,10 @@ servicenow_insights_mask_names: []              # more words to replace before A
 servicenow_insights_mask_keep: []               # words that look like host names but are not (e.g. [win11, rhel9]): sent as they are
 # The excerpts of short descriptions and close notes in the lists of the page and the email (Act on first, the review
 # list), 1.68.2: true = names, phone numbers, addresses and hosts replaced ([person], [phone] ...); false = as written.
-# True by default, privacy first: the email leaves the site. What ACT reads stays masked and the report database holds
-# figures only, whichever you choose. (The workbook lists every ticket's own text, as before.)
+# Only true permits a masked short excerpt in the separate portal queue. False omits it from the database.
 servicenow_insights_excerpt_mask: true
+# Include assignee names only in the portal queue.
+servicenow_insights_portal_queue_assignee: false
 
 # THE HISTORY (1.13.0, docs/REPORT_DATABASE.md): true = each run writes its figures to the report database (MySQL 8.4,
 # the "Report database" credential) - the window's, and each calendar month in it (the month so far marked partial) -

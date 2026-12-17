@@ -148,6 +148,13 @@
     "area": "Portal"
   },
   {
+    "slug": "portal-insights",
+    "file": "PORTAL_INSIGHTS.md",
+    "title": "Ticket insights",
+    "lead": "Filter ticket figures, compare groups and review the current action queue.",
+    "area": "Portal"
+  },
+  {
     "slug": "portal-zero-trust",
     "file": "PORTAL_ZERO_TRUST.md",
     "title": "Zero Trust Tracker",

@@ -2124,7 +2124,8 @@ File: `roles/servicenow_insights/defaults/main.yml`
 | `servicenow_insights_act_check_url` | `true` | first check that this AAP node reaches the model's URL |
 | `servicenow_insights_mask_names` | `[]` | more words to replace before ACT (a project name, a building) |
 | `servicenow_insights_mask_keep` | `[]` | words that look like host names but are not (e.g. [win11, rhel9]): sent as they are |
-| `servicenow_insights_excerpt_mask` | `true` | The excerpts of short descriptions and close notes in the lists of the page and the email (Act on first, the review list), 1.68.2: true = names, phone numbers, addresses and hosts replaced ([person], [phone] ...); false = as written. True by default, privacy first: the email leaves the site. What ACT reads stays maske… (all of it: the role file) |
+| `servicenow_insights_excerpt_mask` | `true` | The excerpts of short descriptions and close notes in the lists of the page and the email (Act on first, the review list), 1.68.2: true = names, phone numbers, addresses and hosts replaced ([person], [phone] ...); false = as written. Only true permits a masked short excerpt in the separate portal queue. False omits it… (all of it: the role file) |
+| `servicenow_insights_portal_queue_assignee` | `false` | Include assignee names only in the portal queue. |
 | `servicenow_insights_db` | `false` | THE HISTORY (1.13.0, docs/REPORT_DATABASE.md): true = each run writes its figures to the report database (MySQL 8.4, the "Report database" credential) - the window's, and each calendar month in it (the month so far marked partial) - and the pages show the months as Trends, for each site, unit and team. Figures only: c… (all of it: the role file) |
 | `servicenow_insights_db_required` | `false` | true: the database not reached (or no credential) fails the job |
 | `servicenow_insights_db_create` | `true` | make the tables and views on the first run (false: made by hand, from the doc) |
@@ -2478,6 +2479,9 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_solarwinds_url` | `"{{ lookup('ansible.builtin.env', 'SOLARWINDS_URL') or netmap_solarwinds_url \| default(''…` | SolarWinds connection for the portal |
 | `portal_solarwinds_validate_certs` | (worked out by the role; see its file) | Check the HTTPS certificate for portal SolarWinds reads, including the Site map and wall. |
 | `portal_solarwinds_ca_file` | (empty) | the CA that signed SolarWinds' certificate, a file ON THE PORTAL SERVER (PEM), added to what the service trusts; "" = the server's own CAs (portal_trust_host_cas) only |
+| `portal_insights` | `true` | Ticket insights (docs/PORTAL_INSIGHTS.md) reads the snapshots kept by ServiceNow - ticket insights. |
+| `portal_insights_stale_hours` | `26` | Warn when the full read is older than this. |
+| `portal_insights_queue_stale_hours` | `2` | Warn when the hourly queue is older than this. |
 | `portal_ad` | `true` | ---- 1.101.2: the live AD page (docs/SITE_PORTAL.md, "Active Directory") ----------------------------------------------------- /portal/ad: the AD job's runs from the report database - each DC now and since when, its last 48 runs, the replication links that need a look, the last 7 days - and the link to the newest run'… (all of it: the role file) |
 | `portal_ad_seconds` | `600` | the SolarWinds read: how often (120 at least); nothing is read while nobody has the page open |
 | `portal_ad_old_minutes` | `90` | the AD checks older than this are said to be old on the page |

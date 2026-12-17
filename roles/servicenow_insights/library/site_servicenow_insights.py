@@ -68,6 +68,7 @@ options:
   survey_types: {description: "The surveys read, by name (asmt_metric_type; [] = every survey; 1.16.0).", type: list, elements: str, default: []}
   breach: {description: "1.59.0 - also read the about-to-breach SLAs (task_sla: running, planned end within breach_horizon_hours; and
       those breached in the last breach_days).", type: bool, default: false}
+  portal_queue: {description: Include active tickets for the portal queue., type: bool, default: false}
   breach_only: {description: "1.59.0 - read only the groups and the about-to-breach SLAs (servicenow_insights_mode breach).", type: bool, default: false}
   breach_horizon_hours: {description: "Clock hours ahead the running SLAs' planned end is read (the report keeps its business-time window).",
       type: float, default: 72}
@@ -157,7 +158,7 @@ LIGHT_COMMON = ["sys_id", "sys_updated_on", "opened_at", "sys_created_on", "shor
 LIGHT_TABLE = {"incident": ["resolved_by", "caller_id", "close_code", "category", "subcategory", "hold_reason", "impact", "urgency"],
                "sc_req_item": ["requested_for", "cat_item"], "change_request": ["type", "close_code", "category"],
                "change_task": ["close_code"], "problem": ["category"]}
-LABEL_KEYS = ("state", "priority", "priority_value", "group", "group_id", "close_code", "category", "subcategory", "hold_reason",
+LABEL_KEYS = ("last_update", "category_value", "state_code", "state", "priority", "priority_value", "group", "group_id", "close_code", "category", "subcategory", "hold_reason",
               "impact_value", "urgency_value", "cat_item", "change_type", "change_type_value")
 LIGHT_KEYS = ("short_description", "assigned_to", "opened_by", "closed_by", "close_notes", "cmdb_ci", "resolved_by", "caller",
               "caller_id", "opened_by_id") + LABEL_KEYS
@@ -320,7 +321,8 @@ def labels(rec, table):
     labels, the catalog item - read live every run, never kept in the ticket store."""
     d = lambda f: " ".join(_vd(rec, f)[1].split())          # noqa: E731
     v = lambda f: _vd(rec, f)[0]                            # noqa: E731
-    it = {"state": d("state"), "priority": d("priority"), "priority_value": _prio(v("priority") or d("priority")),
+    it = {"last_update": v("sys_updated_on"), "category_value": v("category"), "state_code": v("state"),
+          "state": d("state"), "priority": d("priority"), "priority_value": _prio(v("priority") or d("priority")),
           "group": d("assignment_group"), "group_id": v("assignment_group")}
     if table == "incident":
         it.update({"close_code": d("close_code"), "category": d("category"), "subcategory": d("subcategory"), "hold_reason": d("hold_reason"),
@@ -391,6 +393,8 @@ def normalize(rec, table):
     it["done_at"] = it.get("resolved_at") or it.get("closed_at") or ""
     if it.get("resolved_at") and it.get("closed_at") and it["closed_at"] < it["resolved_at"]:
         it["done_at"] = it["closed_at"]
+    for key in ("last_update", "state_code", "category_value"):
+        it[key] = lt[key]
     return it
 
 
@@ -1164,6 +1168,16 @@ def keep(it, since, until):
     return d is None or d >= since
 
 
+def queue_slas(api, res):
+    """Add requested items for the portal without changing the report's incident SLA measurement."""
+    ids = [x["sys_id"] for x in res.get("items", []) if x["table"] == "sc_req_item"
+           and x.get("active") is not False and not x.get("done_at")]
+    if ids:
+        records, error = read_task_sla(api, ids)
+        res["queue_slas"] = records
+        res["queue_sla_error"] = error
+
+
 def is_open(it):
     """Still open for the ticket store (1.17.0): anything not inactive and done - its follow-up reads are made every run."""
     return not (it.get("active") is False and it.get("done_at"))
@@ -1481,7 +1495,7 @@ def main():
             vip_fields=dict(type="list", elements="dict", default=[]),
             vip_people=dict(type="str", default="caller", choices=["caller", "caller_and_opened_by"]),
             store_in=dict(type="path", default=""), store_out=dict(type="path", default=""), full_refresh=dict(type="bool", default=False),
-            breach=dict(type="bool", default=False), breach_only=dict(type="bool", default=False),
+            portal_queue=dict(type="bool", default=False), breach=dict(type="bool", default=False), breach_only=dict(type="bool", default=False),
             breach_horizon_hours=dict(type="float", default=72), breach_days=dict(type="int", default=36),
             opened_by=dict(type="bool", default=True),
         ),
@@ -1525,6 +1539,27 @@ def main():
                 res["breach"] = breach_read(api, gids, gnames, breach, p["vip_fields"], p["vip_people"])
                 res["ok"] = not res["breach"]["error"]
                 res["error"] = res["breach"]["error"]
+                if p["portal_queue"] and res["ok"]:
+                    res["items"] = []
+                    query = "active=true"
+                    if gids:
+                        query += "^assignment_groupIN" + ",".join(gids)
+                    elif gnames:
+                        query += "^assignment_group.nameIN" + ",".join(gnames)
+                    try:
+                        for table in ("incident", "sc_req_item"):
+                            if table not in p["tables"]:
+                                continue
+                            records, cut = read_table(api, table, query + "^ORDERBYsys_id", p["max_records"])
+                            if cut:
+                                raise SnError("open ticket limit reached")
+                            res["items"].extend(normalize(row, table) for row in records)
+                        res["sla"] = read_slas(api, res["items"], win, max_records=p["max_records"])[0]
+                        queue_slas(api, res)
+                        held = [x["sys_id"] for x in res["items"] if "hold" in x["state"].lower()]
+                        res["states"], res["states_error"] = read_states(api, held, p["state_metric"])
+                    except SnError as exc:
+                        res["queue_error"] = str(exc)
         except SnError as e:
             res["error"] = str(e)
         module.exit_json(changed=False, **res)
@@ -1536,6 +1571,8 @@ def main():
     except SnError as e:
         res = {"ok": False, "error": str(e), "window": win, "groups": [], "tables": [], "items": [], "audit": {}, "audit_error": "",
                "members": {}, "members_error": "", "lookup_note": "", "url": url}
+    if p["portal_queue"] and res.get("ok"):
+        queue_slas(api, res)
     if store is not None:
         store_finish(res, store, why_full, p["store_out"])
     module.exit_json(changed=False, **res)

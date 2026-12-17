@@ -206,7 +206,7 @@ The same numbers are in the table "Every day's number" under the weeks.
 
 ### Every hour, with the same template
 
-`servicenow_insights_mode: breach` reads only this section: the groups and `task_sla`, not months of tickets. Its page is
+`servicenow_insights_mode: breach` reads the groups and `task_sla`. With database writing enabled it also reads active tickets for the [portal queue](PORTAL_INSIGHTS.md). Its page is
 `{template}/about-to-breach/latest.html` beside the full report's, written over each run, off the website's index. It
 links to the full report.
 
@@ -667,7 +667,7 @@ a word that looks like a host name but is not (a product, `rhel9`) goes in `serv
 **The excerpts in the lists (1.68.2).** *Act on first* and the review list show the start of each short description and
 close note. By default the names, phone numbers, addresses and hosts are replaced there too (`[person]`, `[host]` ...),
 since the email leaves the site. `servicenow_insights_excerpt_mask: false` shows them as written, on the page and in
-the email. What ACT reads stays masked, and the report database holds figures only, either way. The workbook lists
+the email. What ACT reads stays masked, and the portal queue omits the excerpt when masking is off. The workbook lists
 every ticket's own text, as before.
 
 **The work notes (0.96.0).** Only for the top issues ACT writes a fix for, only their incidents resolved in the window
@@ -1061,7 +1061,9 @@ kept*. Each person's time to resolve is shown only when `servicenow_insights_per
 
 ## Trends and the report database (1.13.0)
 
-With `servicenow_insights_db: true` and the **Report database** credential, each run writes its figures to the report
+The same job supplies [Ticket insights in the site portal](PORTAL_INSIGHTS.md).
+
+With `servicenow_insights_db: true` and the **Report database** credential, each full run writes its figures to the report
 database. Every page then has a **Trends** section after *At a glance*: the figures month by month, for that site, unit
 or team.
 

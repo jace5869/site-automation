@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.181.0 — 2026-12-17
+
+- **Operations → Ticket insights** adds a read-only Overview and Action queue with scoped filters,
+  breakdowns, freshness warnings and CSV export. See [Ticket insights](docs/PORTAL_INSIGHTS.md).
+- **To set up** enable `servicenow_insights_db`, run **ServiceNow - ticket insights** once in full mode,
+  schedule its breach launch hourly, run **Site portal - deploy** with the database reader and grant
+  **Ticket insights** under **Admin → Page access**.
+
 ## 1.180.1 — 2026-12-17
 
 - Mail relay add and remove now finish green when every address is already in the requested state.
