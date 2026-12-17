@@ -1994,7 +1994,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
     annotate_open(items, r, o, until, bh_spec, tz)
     for it in inc_all:
         # One duration for the report scopes and the portal snapshot.
-        it["_resolve_h"] = business_hours(_t(it.get("opened_at")), _t(it.get("done_at")), bh_spec, tz)
+        it["_resolve_h"] = _hours(it)          # the report's own resolve time (elapsed hours), shared with the portal page
         held_h = [(_t(x[2]) or until) - _t(x[1]) for x in states.get(it["sys_id"]) or [] if "hold" in str(x[0]).lower() and _t(x[1])]
         it["_hold_h"] = (sum(d.total_seconds() for d in held_h) / 3600.0) if states_read and it["sys_id"] in states else None
         it["_hops"] = it.get("reassignment_count") or 0

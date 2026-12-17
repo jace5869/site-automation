@@ -300,7 +300,7 @@
       const [met,n,left] = f[k+'_counts'];
       return 'Met '+fmt(met)+' of '+fmt(n)+' · '+fmt(left)+' left out';
     }
-    if (k.endsWith('_h')) return 'Median · p90 '+(f[k+'_p90']==null?'—':fixed(f[k+'_p90'])+' h')+' · business hours';
+    if (k.endsWith('_h')) return 'Median · p90 '+(f[k+'_p90']==null?'—':fixed(f[k+'_p90'])+' h')+(k.indexOf('resolve')===0?' · elapsed hours, incidents':' · business hours');
     if (k==='outcomes') return fmt(f.resolved)+' resolved · '+fmt(f.outcomes.Unclassified||0)+' unclassified';
     if (k==='success') return mix(f.changes) || 'No completed changes';
     if (k==='open') return 'Now · full snapshot';
@@ -395,7 +395,7 @@
       ['teams',side(),teams().length],
       ['method',section('How this was made','Source and timing',div('',
         el('p','','Opened counts incidents and requests created in the period. SLA rates use measured completions, including earlier arrivals. Missing measurements are left out.'),
-        el('p','','Times use business hours. Half finished within the median and 90% within p90. The full snapshot supplies Open now. The action queue may have a newer read time.')))]
+        el('p','','Time to respond uses business hours; time to resolve uses elapsed hours (incidents), as the report. Half finished within the median and 90% within p90. The full snapshot supplies Open now. The action queue may have a newer read time.')))]
     ];
     const jump = el('nav','irow',el('strong','','On this tab'));
     app.append(jump);

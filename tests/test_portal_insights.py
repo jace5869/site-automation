@@ -172,7 +172,7 @@ class Insights(unittest.TestCase):
         self.assertIn("node_id IN (%s)", calls[-1][0])
         self.assertIn("node_id=%s", calls[-1][0])
 
-    def test_business_hours_median(self):
+    def test_resolve_median_equals_the_report(self):
         items = [dict(next(x for x in self.r["items"] if x["table"] == kind),
                       opened_at="2026-10-02 16:00:00", done_at=done, active=False)
                  for kind, done in (("incident", "2026-10-05 09:00:00"), ("sc_req_item", "2026-10-02 16:30:00"))]
@@ -180,8 +180,9 @@ class Insights(unittest.TestCase):
         model = fixture.F.servicenow_insights_model(dict(self.r, items=items), None, self.mask, opts)
         self.data = model["_portal"]
         self.write()
-        self.assertEqual(model["scopes"]["all"]["median_h"][0], 2)
-        self.assertEqual(self.reader.read({})["figures"]["resolve_h"], 2)
+        # the report's own resolve time: elapsed hours, incidents only (Fri 16:00 -> Mon 09:00 = 65 h), whatever business_hours says
+        self.assertEqual(model["scopes"]["all"]["median_h"][0], 65)
+        self.assertEqual(self.reader.read({})["figures"]["resolve_h"], model["scopes"]["all"]["median_h"][0])
         self.assertIsNone(self.reader.read({"type": ["request"]})["figures"]["resolve_h"])
 
     def test_sensitive_tasks_and_errors(self):
