@@ -132,6 +132,18 @@ class Insights(unittest.TestCase):
         self.assertEqual(refreshed["total"], 0)
         self.assertEqual(answer["figures"], refreshed["figures"])
 
+    def test_queue_details(self):
+        self.write()
+        self.conn.execute("UPDATE insights_queue SET last_update='2026-10-24 10:00:00', hold_reason='Awaiting caller', "
+                          "reasons='unassigned', left_h=2")
+        self.conn.commit()
+        q = {"assignment": ["unassigned"], "hold": ["Awaiting caller"], "sort": ["updated"]}
+        result = self.reader.read(q)
+        self.assertEqual(result["rows"][0][-2:], ["2026-10-24 10:00", "Awaiting caller"])
+        self.assertEqual(result["total"], sum(result["ages"]["unassigned"]))
+        self.assertFalse(self.reader.read(dict(q, assignment=["assigned"]))["rows"])
+        self.assertFalse(self.reader.read(dict(q, hold=["Other"]))["rows"])
+
     def test_mask_and_reasons(self):
         ticket = {"table": "incident", "sys_id": "test1", "number": "INC0000001", "group": "SITEA",
                   "opened_at": "2026-10-01 10:00:00", "last_update": "2026-10-24 10:00:00",
@@ -143,6 +155,12 @@ class Insights(unittest.TestCase):
         row = fixture.H.queue_run(facts, self.options)["portal"]["queue"][0]
         self.assertEqual(set(row[6].split(",")), {"due", "idle5", "hops", "long"})
         self.assertEqual(row[9], .5)
+        self.assertEqual(row[12], ticket["last_update"])
+        running = sla["open"]["test1"][0]
+        running.update(breached=True, planned_end="2026-10-15 01:00:00")
+        late = fixture.H.queue_run(facts, self.options)["portal"]["queue"][0]
+        self.assertIn("breached", late[6])
+        self.assertLess(late[9], -24)
         self.assertIsNone(row[-1])
         self.assertNotIn("pat@", row[-2])
         opts = dict(self.options, excerpt_mask=False, portal_queue_assignee=True)
@@ -177,13 +195,14 @@ class Insights(unittest.TestCase):
     def test_migration(self):
         cur = mock.Mock()
         cur.fetchall.return_value = [(x,) for x in db.PORTAL_TABLES]
-        cur.fetchone.side_effect = [None, None, (1,), (1,)]
+        cur.fetchone.side_effect = [None, None, None, (1,), (1,), (1,)]
         db.upgrade_portal(cur)
         db.upgrade_portal(cur)
         changes = [c.args[0] for c in cur.execute.call_args_list if c.args[0].startswith("ALTER TABLE")]
-        self.assertEqual(len(changes), 2)
+        self.assertEqual(len(changes), 3)
         self.assertIn("ADD KEY by_filter", changes[1])
         self.assertIn("ADD KEY by_sla", changes[1])
+        self.assertIn("ADD last_update DATETIME, ADD hold_reason VARCHAR(190)", changes[2])
 
     @unittest.skipUnless(shutil.which("node"), "Node unavailable")
     def test_dom(self):
@@ -195,12 +214,16 @@ class Insights(unittest.TestCase):
 const assert = require('node:assert/strict');
 const model = JSON.parse(require('fs').readFileSync(0,'utf8'));
 class Element {
-  constructor(tag) { this.tag=tag; this.children=[]; this.dataset={}; }
+  constructor(tag) { this.tag=tag; this.children=[]; this.dataset={}; this.style={setProperty(){}}; this.value=""; }
   append(...args) { this.children.push(...args); }
   setAttribute(k,v) { this[k]=v; }
   removeAttribute(k) { delete this[k]; }
   replaceChildren(...args) { this.children=args; }
   addEventListener(k,v) { this[k]=v; }
+  querySelector(tag) { return this.tag===tag ? this : this.children.map(x=>x.querySelector?.(tag)).find(Boolean); }
+  get childElementCount() { return this.children.length; }
+  get textContent() { return this.text; }
+  getBoundingClientRect() { return {left:20,bottom:100}; }
   focus() {}
   showModal() { this.open=true; }
   get text() { return this.children.map(x=>x.text??x).join(' '); }
@@ -210,21 +233,59 @@ const app=new Element('div');
 global.document={createElement:t=>new Element(t), createElementNS:(_,t)=>new Element(t),
   getElementById:()=>app,addEventListener(){}};
 global.window={addEventListener(k,v){this[k]=v;}};
+global.innerWidth=800;
+global.innerHeight=900;
 global.location={search:''};
 global.fetch=async()=>({json:async()=>model});
 require(process.argv[1]);
 setImmediate(async()=>{
   assert.match(app.text,/At a glance/);
   assert.match(app.text,/Teams side by side/);
+  assert.match(app.text,/Updated \d\d:\d\d Berlin · Updates every minute/);
+  assert.match(app.text,/target 90%/);
+  assert.match(app.text,/target 95%/);
   app.find('ibox ikpi').click();
   assert.match(app.text,/Next level/);
-  location.search='?view=queue';
+  model["org"].push(['site','SITEA','all',1],['unit','Operations','site',1],['team','Hosting','unit',1],
+    ['gleaf','Service Desk','team',1]);
+  model.rows[0][0]='gleaf';
+  model.rows[0][6]=-399.9;
+  model.states=['1','2','3','6','7'];
+  location.search='?view=queue&state=2';
   await window.popstate();
   assert.match(app.text,/CSV of rows shown/);
   assert(app.text.includes(model.rows[0][1]));
+  assert.match(app.text,/Breached 16 d ago/);
+  assert(!app.text.includes('-399.9'));
+  assert.match(app.text,/New In progress On hold Resolved Closed/);
+  assert.match(app.text,/State · In progress/);
+  const group=app.find('igroupname');
+  assert.equal(group.text,'SITEA › … › Hosting › Service Desk');
+  assert.equal(group.title,'All assignment groups › SITEA › Operations › Hosting › Service Desk');
+  model.rows[0][6]=0.5;
+  model.rows[0][3]='due';
+  await window.popstate();
+  assert.match(app.text,/30 min/);
+  model.scope='gleaf';
+  await window.popstate();
+  assert(app.find('imiddle').text.includes('Operations'));
+  const scope=app.find('ifield').querySelector('button');
+  app.querySelector=tag=>tag==='.ifield button'?scope:Element.prototype.querySelector.call(app,tag);
+  scope.click();
+  const picker=app.find('ipicker istill');
+  assert.match(picker.text,/Browse by site/);
+  const input=picker.querySelector('input');
+  input.value='SITEA Hosting Desk';
+  input.oninput();
+  assert(picker.querySelector('mark'));
+  assert.match(picker.text,/Matches · 1/);
   location.search='?view=teams';
   await window.popstate();
   assert.match(app.text,/Coming in 1.182.0/);
+  app.dataset.launch='/run';
+  model.empty='No full snapshot';
+  await window.popstate();
+  assert.match(app.text,/Run now/);
 });
 """
         subprocess.run(["node", "-e", probe, str(script)], input=json.dumps(data), text=True, check=True)

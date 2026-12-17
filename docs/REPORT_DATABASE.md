@@ -476,6 +476,7 @@ absent from an existing table. Then run the full report.
 
 ```sql
 ALTER TABLE insights_run ADD portal_meta JSON;
+ALTER TABLE insights_queue ADD last_update DATETIME, ADD hold_reason VARCHAR(190);
 ALTER TABLE insights_ticket
   ADD portal_run BIGINT UNSIGNED,
   ADD snapshot_open DATETIME,
@@ -734,6 +735,8 @@ CREATE TABLE IF NOT EXISTS insights_queue (
   left_h DOUBLE,
   age_days INT,
   link VARCHAR(1024),
+  last_update DATETIME,
+  hold_reason VARCHAR(190),
   excerpt VARCHAR(100),
   assignee VARCHAR(190),
   KEY by_queue (source, run_id, node_id, priority),

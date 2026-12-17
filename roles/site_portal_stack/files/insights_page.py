@@ -12,12 +12,13 @@ import servicenow_insights_filters as report
 
 Ticket = namedtuple("Ticket", "node kind priority opened done response resolution respond_h resolve_h came_back outcome")
 FILTERS = {"type": "ticket_type", "priority": "priority", "state": "state_code", "category": "category"}
-EMPTY = {"empty": "SA-PINS-01 · Run ServiceNow - ticket insights once in full mode with servicenow_insights_db enabled."}
+EMPTY = {"empty": "SA-PINS-01 · No full snapshot yet. Run ServiceNow - ticket insights in full mode with database reporting enabled."}
 
 
 def freshness(end, zone, hours, now):
     when = report._t(end)
     return {"read": when.astimezone(report._tz(zone)).strftime("%Y-%m-%d %H:%M") + " (" + zone + ")",
+            "age": max(0, int((now - when).total_seconds() // 3600)),
             "stale": (now - when).total_seconds() > hours * 3600}
 
 
@@ -93,7 +94,7 @@ class Reader:
 
     def read(self, query):
         q = {k: [str(x)[:190] for x in v[:20]] for k, v in query.items()
-             if k in (*FILTERS, "scope", "period", "sla", "cmp", "reason", "age", "left", "page", "group") and v}
+             if k in (*FILTERS, "scope", "period", "sla", "cmp", "reason", "age", "left", "page", "group", "assignment", "hold", "sort") and v}
         try:
             with closing(self.connect()) as conn:
                 return self.snapshot(conn.cursor(), q)
@@ -159,6 +160,11 @@ class Reader:
         result["priorities"] = {k: figures(v, a, b, end) for k, v in priorities.items()}
         if period["ca"] and one("cmp") != "none":
             result["prior"] = figures(rows, period["ca"], period["cb"], period["cb"])
+        for node, team in result["teams"].items():
+            flow = [t for t in teams[node] if t.kind != "change" and t.opened]
+            team["over30"] = sum(t.opened < end - 30 * 86400 and (not t.done or t.done > end) for t in flow)
+            if "prior" in result:
+                team["delta"] = team["opened"] - sum(report._in(t.opened, period["ca"], period["cb"]) for t in flow)
         tz = report._tz(meta["zone"])
         stamp = lambda t: dt.datetime.fromtimestamp(t, tz)  # noqa: E731
         result["trend"] = []
@@ -190,15 +196,31 @@ class Reader:
             result["history"].append([name, history.get((name, "response_met_pct"), f.get("response")),
                                       history.get((name, "sla_met_pct"), f.get("resolution"))])
         where, args = conditions(q, True)
-        queue_rows = fetch("SELECT node_id,number,priority,reasons,sla_name,pct,left_h,age_days,link,excerpt,assignee "
+        details = "last_update,hold_reason" if qm.get("queue_details") else "NULL,NULL"
+        order = {"age": "age_days DESC", "priority": "priority IS NULL,priority", "updated": "last_update IS NULL,last_update",
+                 "ticket": "number", "sla": "sla_name", "reason": "reasons"}
+        if not qm.get("queue_details"):
+            del order["updated"]
+        sort = order.get(one("sort"), "left_h IS NULL,left_h")
+        queue_rows = fetch("SELECT node_id,number,priority,reasons,sla_name,pct,left_h,age_days,link,excerpt,assignee," + details + " "
                            "FROM insights_queue WHERE source=%s AND run_id=%s" + where +
-                           " ORDER BY left_h IS NULL,left_h,priority,age_days DESC,number", source, queue[0], *args)
-        reasons, matches = Counter(), []
+                           " ORDER BY " + sort + ",priority,age_days DESC,number", source, queue[0], *args)
+        reasons, matches, holds = Counter(), [], set()
+        ages = defaultdict(lambda: [0] * 6)
+        zone = report._tz(qm["zone"])
         for row in queue_rows:
             if scope not in paths.get(row[0], ["all"]):
                 continue
             why = row[3].split(",")
             reasons.update(why)
+            for reason in why:
+                ages[reason][min(5, row[7] // 7)] += 1
+            if row[12]:
+                holds.add(row[12])
+            if one("hold") and row[12] != one("hold"):
+                continue
+            if one("assignment") and one("assignment") != ("unassigned" if "unassigned" in why else "assigned"):
+                continue
             if one("reason") and one("reason") not in why:
                 continue
             if one("group") and row[0] != one("group"):
@@ -208,9 +230,16 @@ class Reader:
             if one("left") in ("1", "4", "24") and (row[6] is None or row[6] > int(one("left"))):
                 continue
             matches.append(row)
+        if one("sort") == "group":
+            labels = {node: name.casefold() for node, name, _, _ in org}
+            matches.sort(key=lambda row: [labels[k] for k in paths.get(row[0], [])])
         page = min((len(matches) - 1) // 25 + 1, int(one("page")) if one("page").isdecimal() else 1)
         page = max(1, page)
-        result.update(reasons=reasons, total=len(matches), page=page, rows=matches[(page - 1) * 25:page * 25])
+        page_rows = []
+        for row in matches[(page - 1) * 25:page * 25]:
+            updated = report._t(row[11])
+            page_rows.append([*row[:11], updated.astimezone(zone).strftime("%Y-%m-%d %H:%M") if updated else None, row[12]])
+        result.update(ages=ages, holds=sorted(holds), reasons=reasons, total=len(matches), page=page, rows=page_rows)
         with self.lock:
             if len(self.cache) >= 32:
                 self.cache.pop(next(iter(self.cache)))

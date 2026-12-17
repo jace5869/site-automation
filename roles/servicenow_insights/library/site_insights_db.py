@@ -152,7 +152,7 @@ CREATE = [
     "CREATE TABLE IF NOT EXISTS insights_queue (source VARCHAR(190) NOT NULL, run_id BIGINT UNSIGNED NOT NULL, "
     "node_id VARCHAR(20), ticket_type VARCHAR(12), priority TINYINT, state_code VARCHAR(40), category VARCHAR(190), "
     "number VARCHAR(40), reasons VARCHAR(100), sla_name VARCHAR(190), pct DOUBLE, left_h DOUBLE, age_days INT, "
-    "link VARCHAR(1024), excerpt VARCHAR(100), assignee VARCHAR(190), KEY by_queue (source, run_id, node_id, priority), "
+    "link VARCHAR(1024), last_update DATETIME, hold_reason VARCHAR(190), excerpt VARCHAR(100), assignee VARCHAR(190), KEY by_queue (source, run_id, node_id, priority), "
     "KEY by_age (run_id, age_days, left_h), KEY by_number (source, number)) " + TABLE_OPTS,
 ]
 RUN_COLS = "r.run_id, r.source, r.period, r.window_start AS period_start, r.window_end AS period_end, r.month, r.partial"
@@ -368,7 +368,8 @@ def upgrade_portal(cur, create=True):
             cur.execute(sql)
     # Each ADD is atomic with its indexes on MySQL 8.4. Resume after an interrupted upgrade.
     for table, marker, fields in (("insights_run", "portal_meta", "portal_meta JSON"),
-                                  ("insights_ticket", "portal_run", PORTAL_FIELDS)):
+                                  ("insights_ticket", "portal_run", PORTAL_FIELDS),
+                                  ("insights_queue", "last_update", "last_update DATETIME, hold_reason VARCHAR(190)")):
         cur.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() "
                     "AND table_name=%s AND column_name=%s", (table, marker))
         if not cur.fetchone():
@@ -386,7 +387,7 @@ def write_portal(cur, source, rid, data):
     newer = cur.fetchall()
     if any(row[0] != "queue" for row in newer):
         return
-    cur.execute("UPDATE insights_run SET portal_meta=%s WHERE run_id=%s", (json.dumps(data["meta"]), rid))
+    cur.execute("UPDATE insights_run SET portal_meta=%s WHERE run_id=%s", (json.dumps(dict(data["meta"], queue_details=True)), rid))
     if "org" in data:
         cur.execute("DELETE FROM insights_org WHERE run_id=%s", (rid,))
         cur.executemany("INSERT INTO insights_org (run_id,node_id,label,parent,depth,site,group_id,report_node) "
@@ -405,8 +406,8 @@ def write_portal(cur, source, rid, data):
     cur.execute("DELETE FROM insights_queue WHERE source=%s", (source,))
     for i in range(0, len(data["queue"]), 500):
         cur.executemany("INSERT INTO insights_queue (source,run_id,node_id,ticket_type,priority,state_code,category,number,"
-                        "reasons,sla_name,pct,left_h,age_days,link,excerpt,assignee) "
-                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        "reasons,sla_name,pct,left_h,age_days,link,last_update,hold_reason,excerpt,assignee) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                         [[source, rid] + row for row in data["queue"][i:i + 500]])
 
 

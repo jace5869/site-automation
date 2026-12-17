@@ -1908,7 +1908,9 @@ def annotate_open(items, r, o, until, bh_spec, tz):
                 left = (w["left_s"] / 3600.0) if w.get("left_s") is not None else (
                     business_hours(until, _t(w.get("planned_end")), bh_spec, tz) if _t(w.get("planned_end")) and _t(w["planned_end"]) > until else None)
                 detail = {"sla": w.get("name") or "", "pct": w.get("percent"), "breached": bool(w.get("breached")), "left_h": 0.0 if w.get("breached") else left}
-                it["_running"] = detail
+                deadline = _t(w.get("planned_end"))
+                remaining = (deadline - until).total_seconds() / 3600 if deadline and deadline < until else left
+                it["_running"] = dict(detail, left_h=min(0, remaining or 0)) if w.get("breached") else detail
                 if w.get("breached") or (w.get("percent") or 0) >= risk_pct:
                     it["_risk"] = detail
 
@@ -3233,6 +3235,7 @@ def portal_snapshot(r, items, hier, scopes, mask, o):
             link = "%s/%s.do?sys_id=%s" % (str(r.get("url") or "").rstrip("/"), table, sid)
             queue.append(codes + [x.get("number") or "", ",".join(reasons), risk.get("sla", "")[:190],
                                   risk.get("pct"), risk.get("left_h"), (end - op).days, link,
+                                  x.get("last_update") or None, (x.get("hold_reason") or "")[:190],
                                   masked_excerpt(x.get("short_description"), mask, 100) if o.get("excerpt_mask") and mask else None,
                                   (x.get("assigned_to") or "")[:190] if o.get("portal_queue_assignee") else None])
     return {"meta": meta, "org": list(tree.values()), "rows": rows, "queue": queue}
