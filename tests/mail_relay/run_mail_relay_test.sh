@@ -132,14 +132,17 @@ c() { printf '# %-18s %s  [added %s by %s]' "$1" "$2" "$3" "$4"; }   # c IP COMM
 # ---- add one address: plan -> approval -> approved ---------------------------------------------------------------
 reset
 run "plan add: the approval email has the IP, the exact lines, who asked, the relays" ok mail_relay_plan.yml \
-    '{"mail_relay_action": "add", "mail_relay_ip": " 198.51.100.3\r\n", "mail_relay_comment": "Payroll app (svc-payroll)\r\n"}' \
+    '{"awx_workflow_job_id": 81, "mail_relay_action": "add", "mail_relay_ip": " 198.51.100.3\r\n", "mail_relay_comment": "Payroll app (svc-payroll)\r\n"}' \
     'Subject: [AAP] Mail relay whitelist - waiting for approval: add 198.51.100.3 (Payroll app (svc-payroll))' \
     "$(c 198.51.100.3 'Payroll app (svc-payroll)' "$today" jdoe)" 'mynetworks = ..., 198.51.100.3' \
     'Requested by jdoe. Nothing changes until a person approves it in AAP.' 'Relays to change: 2 of 2' 'Workflow Approvals' \
     'READY FOR APPROVAL: add 198.51.100.3 (Payroll app (svc-payroll)) on relay1, relay2' '"mail_relay_plan": {' '!Note'
 check "  ...the plan changed no file" cmp -s "$work/orig/r1" "$work/r1/main.cf"
 plan="$(stats mail_relay_plan | sed "s/\"date\": \"$today\"/\"date\": \"2026-01-02\"/")"
-run "approved add (planned on another day): exactly the planned lines, on both relays" ok mail_relay_approved.yml "$plan" \
+run "approved with another workflow's matching plan and job: refused" fail mail_relay_approved.yml \
+    "$(echo "$plan" | sed 's/^{/{"awx_workflow_job_id": 82, /')" 'no current plan'
+run "approved add (planned on another day): exactly the planned lines, on both relays" ok mail_relay_approved.yml \
+    "$(echo "$plan" | sed 's/^{/{"awx_workflow_job_id": 81, /')" \
     'Subject: [AAP] Mail relay whitelist - added 198.51.100.3 (Payroll app (svc-payroll))' '2 of 2 relays changed' \
     'The lines added' "$(c 198.51.100.3 'Payroll app (svc-payroll)' 2026-01-02 jdoe)" "!by jdoe] $today"
 check "  ...relay1: the comment line above mynetworks, ', 198.51.100.3' at its end, every other byte as it was" same "$work/r1/main.cf" \
@@ -160,6 +163,12 @@ INV="$work/inv-stale.yml" run "plan add again: already on the list - nothing to 
     'Subject: [AAP] Nothing to change: 198.51.100.3 already on the whitelist' '198.51.100.3 is already on the list.' \
     '198.51.100.3 is on the list already (Payroll app (svc-payroll), added 2026-01-02 by jdoe) - left as it is.' '"mail_relay_plan": {}' '"mail_relay_outcome": "nothing"'
 INV="$work/inv-stale.yml" run "old workflow: approval after no change cannot apply" fail mail_relay_approved.yml "$(stats mail_relay_plan)" 'no current plan'
+run "old workflow: stop before approval when already listed" fail mail_relay_plan.yml \
+    '{"awx_workflow_job_id": 82, "mail_relay_action": "add", "mail_relay_ip": "198.51.100.3", "mail_relay_comment": "Payroll again"}' \
+    'Nothing goes to the approval:' 'run AAP - set up job templates to update this workflow'
+run "updated workflow: already listed ends green" ok mail_relay_plan.yml \
+    '{"awx_workflow_job_id": 83, "mail_relay_green_no_change": true, "mail_relay_action": "add", "mail_relay_ip": "198.51.100.3", "mail_relay_comment": "Payroll again"}' \
+    '"mail_relay_outcome": "nothing"'
 run "approved with an earlier plan job: refused" fail mail_relay_approved.yml \
     "$(echo "$plan" | sed 's/"job": "123"/"job": "122"/')" 'no current plan'
 run "approved with a stale plan and nothing to change: refused" fail mail_relay_approved.yml \
@@ -400,6 +409,10 @@ check "  ...the plan changed no file" cmp -s "$work/orig/r1" "$work/r1/main.cf"
 INV="$work/inv-unused.yml" run "unused: approved - 192.0.2.11 removed from relay1" ok mail_relay_approved.yml "$(stats mail_relay_plan)" \
     'removed 192.0.2.11'
 check "  ...relay1's list without it" grep -q '^mynetworks = 127.0.0.0/8, 192.0.2.10$' "$work/r1/main.cf"
+INV="$work/inv-unused.yml" run "old workflow: stop before approval when none unused" fail mail_relay_unused.yml \
+    '{"awx_workflow_job_id": 84}' 'Nothing goes to the approval:' 'run AAP - set up job templates to update this workflow'
+INV="$work/inv-unused.yml" run "updated workflow: none unused ends green" ok mail_relay_unused.yml \
+    '{"awx_workflow_job_id": 85, "mail_relay_green_no_change": true}' '"mail_relay_outcome": "nothing"'
 INV="$work/inv-unused.yml" run "unused again: every address sent mail - nothing to approve" ok mail_relay_unused.yml '{}' \
     'Subject: [AAP] Mail relay whitelist - unused addresses: none' 'every address on the list sent mail in the last 183 days' \
     '"mail_relay_plan": {}' '"mail_relay_outcome": "nothing"'

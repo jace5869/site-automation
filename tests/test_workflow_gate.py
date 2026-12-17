@@ -58,8 +58,11 @@ class Gate(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("Nothing to approve: the check found nothing to change - see step 1.", out)
         self.assertNotIn(NOT_A_PLAN, out)
-        plan = dict(extra, mail_relay_plan={"action": "add", "job": "42"}, mail_relay_plan_job=42)
-        for stale in (plan, dict(plan, mail_relay_outcome="changes", mail_relay_plan_job=43),
+        plan = dict(extra, awx_workflow_job_id=81, mail_relay_plan_job=42,
+                    mail_relay_plan={"action": "add", "job": "42", "workflow_job": "81"})
+        for stale in (plan, dict(plan, mail_relay_outcome="changes", awx_workflow_job_id=82),
+                      dict(plan, mail_relay_outcome="changes", mail_relay_plan={"action": "add", "job": "42"}),
+                      dict(plan, mail_relay_outcome="changes", mail_relay_plan_job=43),
                       dict(extra, mail_relay_outcome="changes", mail_relay_plan={"action": "add"}),
                       {"workflow_gate_var": "mail_relay_plan", "mail_relay_plan": plan["mail_relay_plan"]}):
             rc, out = self.run_gate(stale)

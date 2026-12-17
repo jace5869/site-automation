@@ -12,6 +12,9 @@
       - mail_relay_outcome | default('') == 'changes'
       - mail_relay_plan_job | default('', true) | string is match('^[1-9][0-9]*$')
       - mail_relay_plan.job | default('') | string == mail_relay_plan_job | string
+      - >-
+        awx_workflow_job_id | default('') | string == '' or
+        mail_relay_plan.workflow_job | default('') | string == awx_workflow_job_id | string
       - mail_relay_plan.action | default('') in ['add', 'remove']
       - mail_relay_plan.relays | default([]) | length > 0
     fail_msg: >-

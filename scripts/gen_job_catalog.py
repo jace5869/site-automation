@@ -202,7 +202,13 @@ VMWARE_FIX_DOMAIN_QUESTION = {
 }
 
 
+MAIL_RELAY_PLAN_SURVEY = [
+    {"question_name": "Workflow has a gate before approval (leave blank for a plain run)",
+     "variable": "mail_relay_green_no_change", "type": "multiplechoice", "choices": ["true", "false"], "required": False},
+]
 SURVEYS = {
+    "Mail relay - whitelist plan": MAIL_RELAY_PLAN_SURVEY,
+    "Mail relay - unused addresses plan": MAIL_RELAY_PLAN_SURVEY,
     "ServiceNow - demand publish": [
         {"question_name": "Confirmed publish request ID", "variable": "demands_publish_id",
          "type": "text", "required": False, "min": 0, "max": 19}],

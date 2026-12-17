@@ -1,7 +1,7 @@
 ---
 # On localhost, after every relay was read (plan job): the plan for the approver - printed, emailed
 # ("waiting for approval", report_email_to) and handed to the approved job (set_stats mail_relay_plan). Nothing
-# to change ends green without a plan. Relay problems fail the job. From the unused job: _mr_kind (unused) and _mr_extra_sections (its
+# to change ends green outside workflows or with an updated gate. Relay problems fail the job. From the unused job: _mr_kind (unused) and _mr_extra_sections (its
 # tables, after the plan's own) too.
 
 - name: Mail relay | what each relay would change
@@ -93,6 +93,14 @@
     report_web_dest: "{{ _mr_web_dest }}"
   when: report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0
 
+- name: Mail relay | stop before approval in an old workflow
+  ansible.builtin.fail:
+    msg: "Nothing goes to the approval: {{ _mr_doc.subtitle }} run AAP - set up job templates to update this workflow"
+  when:
+    - _mr_problems | length == 0 and not _mr_ready | bool
+    - awx_workflow_job_id | default('') | string != ''
+    - not mail_relay_green_no_change | bool
+
 - name: Mail relay | hand the plan to the approval step and the approved job (set_stats)
   ansible.builtin.set_stats:
     aggregate: false
@@ -100,6 +108,7 @@
       mail_relay_outcome: "{{ 'changes' if _mr_ready | bool else 'nothing' }}"
       mail_relay_plan: >-
         {{ _mr_req | combine({'relays': _mr_changes, 'planned': now(utc=true).strftime('%Y-%m-%d %H:%M UTC'),
+                              'workflow_job': awx_workflow_job_id | default('') | string,
                               'job': awx_job_id | default('') | string, 'kind': _mr_kind | default('request')}) if _mr_ready | bool else {} }}
     per_host: false
   when: _mr_problems | length == 0

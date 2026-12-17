@@ -3271,6 +3271,14 @@ job_templates:
     ee: all
     variables_file: aap/extra_vars/mail_relay_plan.yml
     area: Linux
+    survey:
+      - question_name: Workflow has a gate before approval (leave blank for a plain run)
+        variable: mail_relay_green_no_change
+        type: multiplechoice
+        choices:
+          - 'true'
+          - 'false'
+        required: false
     description:
       does: 'Step 1 of the mail relay add/remove workflows: checks the requested IP(s) and shows the exact whitelist lines
         to add or remove.'
@@ -3309,6 +3317,14 @@ job_templates:
     ee: all
     variables_file: aap/extra_vars/mail_relay_unused.yml
     area: Linux
+    survey:
+      - question_name: Workflow has a gate before approval (leave blank for a plain run)
+        variable: mail_relay_green_no_change
+        type: multiplechoice
+        choices:
+          - 'true'
+          - 'false'
+        required: false
     description:
       does: Finds whitelist addresses that sent no mail in mail_relay_unused_days (183) and plans their removal for the approval
         step.
@@ -5259,6 +5275,7 @@ workflows:
       - id: plan
         template: Mail relay - whitelist plan
         success: [gate]
+        extra_data: {mail_relay_green_no_change: true}
       - id: gate
         template: Workflow gate - has a plan
         extra_data: {workflow_gate_var: mail_relay_plan, workflow_gate_no_change: true}
@@ -5296,6 +5313,7 @@ workflows:
       - id: plan
         template: Mail relay - whitelist plan
         success: [gate]
+        extra_data: {mail_relay_green_no_change: true}
       - id: gate
         template: Workflow gate - has a plan
         extra_data: {workflow_gate_var: mail_relay_plan, workflow_gate_no_change: true}
@@ -5326,6 +5344,7 @@ workflows:
       - id: plan
         template: Mail relay - unused addresses plan
         success: [gate]
+        extra_data: {mail_relay_green_no_change: true}
       - id: gate
         template: Workflow gate - has a plan
         extra_data: {workflow_gate_var: mail_relay_plan, workflow_gate_no_change: true}

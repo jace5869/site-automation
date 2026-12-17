@@ -1340,6 +1340,7 @@ File: `roles/mail_relay/defaults/main.yml`
 
 | Setting | Default | What it does |
 |---|---|---|
+| `mail_relay_green_no_change` | `false` | Only plan nodes with a gate before approval may succeed with nothing to change in a workflow. |
 | `mail_relay_action` | (empty) | ---- The request (a survey on the workflow) ----------------------------------------------------- add or remove: set in each workflow's Variables (one workflow per action) |
 | `mail_relay_ip` | (empty) | one address (198.51.100.3), a subnet (198.51.100.0/24), or several separated by commas: "198.51.100.3, 198.51.100.4" |
 | `mail_relay_comment` | (empty) | add: required - the name and/or service the addresses are for, e.g. "Payroll app (svc-payroll)". Written above the mynetworks line, one line per address: "# 198.51.100.3 Payroll app (svc-payroll) [added 2026-10-22 by jdoe]" |

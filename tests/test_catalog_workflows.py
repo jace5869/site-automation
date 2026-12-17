@@ -44,6 +44,8 @@ NO_TIMEOUT = {("Horizon - host maintenance (workflow)", "back")}
 # ADDING_ACT.md step 3, WINDOWS.md) - never Prompt on launch for Variables (anyone could then set any variable)
 SURVEY_TEMPLATES = {"Health check": {"health_checks", "use_act", "site_act_level"}, "Troubleshoot": {"ts_area", "use_act", "site_act_level"},
                     "Windows health check": {"health_checks"}, "VM - deploy from ServiceNow ticket": {"vm_deploy_phase"},
+                    "Mail relay - whitelist plan": {"mail_relay_green_no_change"},
+                    "Mail relay - unused addresses plan": {"mail_relay_green_no_change"},
                     # 1.157.0: the clone workflow's two DEV snapshot steps (pre / post) - one template, its survey's kind
                     "ServiceNow clone - snapshot DEV": {"snclone_snapshot_kind"}}
 
@@ -183,6 +185,7 @@ class Catalog(unittest.TestCase):
         for action in ("add an IP", "remove an IP", "remove unused addresses"):
             w = next(w for w in WFS if w["name"] == "Mail relay - " + action)
             nodes = {n["id"]: n for n in w["nodes"]}
+            self.assertEqual(nodes["plan"]["extra_data"], {"mail_relay_green_no_change": True})
             self.assertEqual(nodes["plan"]["success"], ["gate"])
             self.assertFalse(nodes["plan"].get("failure") or nodes["plan"].get("always"))
             self.assertEqual(nodes["gate"], {"id": "gate", "template": GATE, "success": ["approve"], "failure": ["end"],

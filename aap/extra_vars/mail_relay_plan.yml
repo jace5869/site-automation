@@ -23,6 +23,9 @@
 # mail_relay_comment: "Payroll app (svc-payroll)"
 
 # ---- mail_relay ----------------------------------------------------------------------------------
+## Only plan nodes with a gate before approval may succeed with nothing to change in a workflow.
+# mail_relay_green_no_change: false
+
 ## who asked (e.g. sent by Orchestrator); "" = the AAP user who launched it
 # mail_relay_requested_by: ""
 

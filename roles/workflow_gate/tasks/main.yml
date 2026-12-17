@@ -19,6 +19,8 @@
       - _wg_plan is mapping
       - mail_relay_plan_job | default('', true) | string is match('^[1-9][0-9]*$')
       - _wg_plan.job | default('') | string == mail_relay_plan_job | string
+      - _wg_plan.workflow_job is defined
+      - _wg_plan.workflow_job | string == awx_workflow_job_id | default('') | string
     fail_msg: >-
       {{ 'Nothing to approve: the check found nothing to change - see step 1. (no current plan)'
          if workflow_gate_no_change | bool and mail_relay_outcome | default('') == 'nothing'
