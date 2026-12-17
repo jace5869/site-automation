@@ -337,7 +337,7 @@
   function render() {
     view = get('view')||'overview';
     org = new Map();
-    for (const [id,name,parent,n] of d.org) {
+    for (const [id,name,parent,n] of d["org"]) {
       const line = [...(org.get(parent)?.line||[]),id];
       org.set(id,{name,parent,n,line,path:[...line.slice(0,-1).map(label),name].join(' › ')});
     }
