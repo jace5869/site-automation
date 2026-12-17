@@ -3,7 +3,7 @@
 ## 1.181.1 — 2026-12-17
 
 - **Admin > Page access** applies each page's first saved grant immediately. The editor shows which pages follow grants and warns before the first grant takes effect.
-- **Ticket insights** breach jobs show the queue count and a short failure message to keep ticket details out of job output.
+- Demands, Zero Trust and the other pages no longer need `portal_page_access_enforce` or `portal_demands_read_groups` / `portal_demands_write_groups`: those are seeds only. A page without grants keeps today's access.
 - To set up: check Admin > Page access first - every page with a saved grant follows it after Site portal - deploy.
 
 ## 1.181.0 — 2026-12-17
