@@ -7,6 +7,7 @@
 - Resolved incidents with blank close codes now count as Unclassified. The stored `outcome` figure for Fixed previously included them. *How this was made* and the workbook show how each close code was counted.
 - Changes successful now counts only known outcomes in the denominator. The tile gives the number excluded and *Changes* lists the unknown codes. Trends and database metric names stay the same. Earlier runs keep their original figures.
 - Response and resolution tiles show how many met each SLA and how many tickets were left out. SLA at risk shows a dash when running SLAs were not read.
+- Unable to resolve now matches outcome names across views regardless of case, extra spaces or duplicate entries.
 - The opening count names incidents and requests. Search hides rows without recalculating the figures.
 - To set up: nothing. Sites with other successful change codes can set `servicenow_insights_change_success_codes`.
 

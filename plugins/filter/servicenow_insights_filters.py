@@ -1361,6 +1361,15 @@ def org_walk(nodes):
             yield x
 
 
+def _outcome_key(name):
+    return " ".join(str(name).split()).casefold()
+
+
+def _unable_outcomes(o):
+    names = name_list(o.get("unable_outcomes") or ["Known Error", "No Resolution Provided"])
+    return {_outcome_key(name): name for name in names if _outcome_key(name) != "unclassified"}
+
+
 def custom_rows(items, since, until, groups, opts=None, base=None, tz=None, spec=None):
     """The Custom view's data (1.8.0): one compact row per incident and requested item open at the window's start or after
     - columns, so 20,000 tickets stay small - from which the page works out the figures for any choice of groups: g the
@@ -1442,10 +1451,10 @@ def custom_rows(items, since, until, groups, opts=None, base=None, tz=None, spec
         if od not in bdo:
             bdo[od] = _bd_ord(od, set(cal["days"]), cal["hol"]) - cal["base"]
         cols["ob"].append(bdo[od])
-    unable = set(str(u).lower() for u in name_list(o.get("unable_outcomes") or ["Known Error", "No Resolution Provided"]))
+    unable = _unable_outcomes(o)
     plan = period_plan(since, until, base, tz, o)
     return {"groups": list(groups), "n": len(flow), "until": int((until - since).total_seconds()), "cols": cols,
-            "hop_limit": int(_o(o, "hop_limit", 3)), "outcomes": names, "unable": [i for i, n_ in enumerate(names) if n_.lower() in unable and n_ != "Unclassified"],
+            "hop_limit": int(_o(o, "hop_limit", 3)), "outcomes": names, "unable": [i for i, n_ in enumerate(names) if _outcome_key(n_) in unable],
             "calendar": {"d0": cal["d0"], "mid": cal["mid"], "bo": cal["bo"],
                          "first": since.astimezone(tz).date().isoformat(), "last": (until - datetime.timedelta(seconds=1)).astimezone(tz).date().isoformat()},
             "periods": [dict(p, a=int((p["a"] - since).total_seconds()), b=int((p["b"] - since).total_seconds()),
@@ -1921,8 +1930,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
     risk_pct = float(_o(o, "sla_risk_pct", 75))
     open_slas = (r.get("sla") or {}).get("open") or {}
     omap = dict((" ".join(str(k).split()).lower(), str(v)) for k, v in (o.get("outcome_map") or OUTCOME_MAP).items())
-    unable = [str(x) for x in name_list(o.get("unable_outcomes") or ["Known Error", "No Resolution Provided"])]
-    unable = [u for u in unable if u.lower() != "unclassified"]
+    unable = _unable_outcomes(o)
     desk = set(name_list(o.get("service_desk_groups") or []))
     # 1.9.0: the life cycle and the flow
     core_spec = business_hours_spec(o.get("core_hours") or o.get("business_hours") or CORE_HOURS)
@@ -2233,10 +2241,10 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
         sla_met = sum(1 for x in sla_now if x["made_sla"])
         resp_note = "met {:,} of {:,}".format(resp_met, len(resp_now))
         if len(done_now) > len(resp_now):
-            resp_note += " · {:,} without a response SLA, not counted".format(len(done_now) - len(resp_now))
+            resp_note += " · {:,} without a measured response SLA, not counted".format(len(done_now) - len(resp_now))
         sla_note = "met {:,} of {:,}".format(sla_met, len(sla_now))
         if len(done_now) > len(sla_now):
-            sla_note += " · {:,} with no SLA, not counted".format(len(done_now) - len(sla_now))
+            sla_note += " · {:,} without a measured resolution SLA, not counted".format(len(done_now) - len(sla_now))
         notes_now = [x.get("close_notes") for x in res_now] + [x.get("close_notes") for x in tasks if _in(_t(x.get("done_at")), since, until)]
         notes_prev = [x.get("close_notes") for x in res_prev] + [x.get("close_notes") for x in tasks if _in(_t(x.get("done_at")), prev, since)]
         q_now, q_n = _quality(notes_now, o)
@@ -2597,7 +2605,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
                    "rows": [{"number": x.get("number"), "priority": prow_(x), "sla": x["_risk"]["sla"], "pct": x["_risk"]["pct"], "breached": x["_risk"]["breached"],
                              "left_h": _r1(x["_risk"]["left_h"]), "group": x.get("group"), "assignee": x.get("assigned_to") or ""} for x in risk[:50]],
                    "by_group": sorted([{"group": g, "count": v[0], "breached": v[1]} for g, v in rgrp.items()], key=lambda e: (-e["count"], e["group"]))[:10],
-                   "read": bool(open_slas)}
+                   "read": (r.get("sla") or {}).get("open_read", bool(open_slas))}
         # the outcome mix: how the resolved incidents ended; unable to resolve = unable_outcomes / resolved
         def mix(lst):
             c_ = {}
@@ -2614,9 +2622,9 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
         names_ = ["Fixed"] + [v for v in dict.fromkeys(omap.values()) if v != "Fixed"]
         if "Unclassified" not in names_:
             names_.append("Unclassified")
-        un = lambda c_, n_: _r1(_pct(sum(c_.get(u, 0) for u in unable), n_))             # noqa: E731
+        un = lambda c_, n_: _r1(_pct(sum(v for k, v in c_.items() if _outcome_key(k) in unable), n_))             # noqa: E731
         outcomes = {"codes": [[code, count, outcome, rule] for (code, outcome, rule), count in sorted(code_counts.items())],
-                    "names": names_, "now": mo_now, "prev": mo_prev, "unable": [un(mo_now, len(res_now)), un(mo_prev, len(res_prev))], "unable_names": unable,
+                    "names": names_, "now": mo_now, "prev": mo_prev, "unable": [un(mo_now, len(res_now)), un(mo_prev, len(res_prev))], "unable_names": list(unable.values()),
                     "by_group": sorted([{"group": g, "resolved": sum(v.values()), "counts": v, "unable": un(v, sum(v.values()))} for g, v in ogrp.items()],
                                        key=lambda e: (-e["resolved"], e["group"]))[:12]}
         # reopened: at least once (reopen_count), and within 7 days of being resolved (the state metric, where read)
@@ -4062,7 +4070,7 @@ def servicenow_insights_doc(model, key="all", opts=None):
         lim, cdays = int(hp.get("limit") or 3), hd.get("caller_days") or 6
         rk = s.get("at_risk") or {}
         # the email leaves the site: the short descriptions with the names, numbers, addresses and hosts replaced
-        acts = [("SLA at risk now (past %g%%, or breached and open)" % (rk.get("pct") or 75), rk.get("count") or 0,
+        acts = [("SLA at risk now (past %g%%, or breached and open)" % (rk.get("pct") or 75), rk.get("count") if rk.get("read") else None,
                  ["%s %s, %s %s, %s, %s" % (x["number"], x["priority"], x["sla"], "breached" if x["breached"] else ("%.0f%% used, %s left" % (x["pct"] or 0, fmt_hours(x["left_h"]))),
                                            x["group"], x["assignee"] or "unassigned") for x in (rk.get("rows") or [])[:5]]),
                 ("Open over %d hops" % lim, hp.get("open") or 0, ["%s %s, %s hops, in %s, %g days" % (x["number"], x.get("what_m", ""), x["hops"], x["group"], x["age"])
@@ -4076,6 +4084,10 @@ def servicenow_insights_doc(model, key="all", opts=None):
         lines = []
         grouped = []
         for lbl, cnt, first in acts:
+            if cnt is None:
+                lines.append("%s: not measured" % lbl)
+                grouped.append({"title": lines[-1], "status": "info", "count": "—", "lines": ["not measured"]})
+                continue
             lines.append("%s: %d" % (lbl, cnt))
             lines += ["  - " + x for x in first]
             if cnt > len(first):
@@ -4086,7 +4098,8 @@ def servicenow_insights_doc(model, key="all", opts=None):
                 "count": cnt,
                 "lines": first + (["... and %d more" % (cnt - len(first))] if cnt > len(first) else []),
             })
-        secs.append({"title": "Act on", "status": "warning" if any(cnt for _, cnt, _ in acts) else "ok",
+        status = "warning" if any(cnt for _, cnt, _ in acts) else ("ok" if rk.get("read") else "info")
+        secs.append({"title": "Act on", "status": status,
                      "role": "summary", "collapsed": False, "grouped_items": grouped, "lines": lines})
     side = (s.get("side") or {}).get("rows") or (s.get("teams") if key in (None, "all") else None)
     if side:

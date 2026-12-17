@@ -824,7 +824,8 @@ With `task_sla`, each SLA definition is a Response or a Resolution by its name:
 Met or missed counts the incidents and requested items **done in the window**. The tiles show **Response met** and
 **Resolution met** (with `task_sla`, or a response target), else one *SLAs met*. Severity has them per priority, the
 side by side per team, and Categories per category. Each tile shows how many met the SLA out of those
-measured. The page and email give the number left out for each SLA, including tickets without a response SLA.
+measured. The page and email say “N without a measured response SLA, not counted” or “N without a measured
+resolution SLA, not counted”. This includes response SLAs excluded by group.
 
 ### A group whose response SLA is never stopped (1.67.0)
 
@@ -1007,7 +1008,7 @@ The *Act on first* section (in the email: **Act on**) lists what the process say
 
 | What | Setting | What is listed |
 |---|---|---|
-| **SLA at risk now** | `servicenow_insights_sla_risk_pct: 75` | open incidents past 75% of their running SLA, or breached and open. Worst first, with the time left. A dash means the running SLAs were not read. Zero means they were read and none were at risk. |
+| **SLA at risk now** | `servicenow_insights_sla_risk_pct: 75` | open incidents past 75% of their running SLA, or breached and open. Worst first, with the time left. A dash means the running SLAs were not read. The email says “not measured” and history omits both risk and breach counts when unread. Zero means the query succeeded and none were at risk. |
 | **Over 3 hops** | `servicenow_insights_hop_limit: 3` | open incidents transferred more than 3 times after the first assignment. Oldest first. |
 | **Awaiting Caller over 6 business days** | `servicenow_insights_awaiting_caller_days: 6` | incidents on hold with the reason Awaiting Caller for longer |
 | **No Resolution Provided** | `servicenow_insights_review_code` | each incident of the period resolved with that code, for review |
@@ -1032,7 +1033,7 @@ and count toward neither Fixed nor Unable to resolve. *How this was made* and th
 sheet show each code in the window, its count, its outcome and whether a mapping or the default applied.
 
 - **Unable to resolve**: `servicenow_insights_unable_outcomes` (Known Error + No Resolution Provided), of those
-  resolved.
+  resolved. Matching ignores case and extra spaces. Duplicate names count once. Unclassified never counts as unable.
 - **First-contact resolution**: resolved without being reassigned. For the service desk's own, name its groups in
   `servicenow_insights_service_desk_groups`. Off by default (1.68.2): reassignment is not first contact on every desk.
   `servicenow_insights_first_contact: true` shows it on the pages, in the email and on the trends. The figure is always

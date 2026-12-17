@@ -822,7 +822,7 @@ function pc(x){return x===null?"\u2014":x.toFixed(1)+"%"}
 function nf(x){return x.toLocaleString("en-US")}
 function slaNote(f,response){
  var total=response?f.rn:f.sn,missing=f.done-total;
- return "met "+nf(response?f.ro:f.so)+" of "+nf(total)+" \u00b7 "+(missing?nf(missing)+(response?" without a response SLA":" with no SLA")+", not counted":"incidents and requests")
+ return "met "+nf(response?f.ro:f.so)+" of "+nf(total)+" \u00b7 "+(missing?nf(missing)+(response?" without a measured response SLA":" without a measured resolution SLA")+", not counted":"incidents and requests")
 }
 /* the change against the period before, as the page's tiles: % for counts, points for shares; lg = lower is good */
 function dl(v,p,lg,pts){if(v===null||v===undefined||p===null||p===undefined)return null;var d=pts?v-p:(p?(v-p)/p*100:0);

@@ -96,8 +96,9 @@ def scope_figures(s):
     put("hops_open", _get(s, "hops", "open"))
     put("hold_open", _get(s, "hold", "open"))
     put("hold_no_reason", _get(s, "hold", "no_reason"))
-    put("at_risk", _get(s, "at_risk", "count"))
-    put("breached", _get(s, "at_risk", "breached"))
+    if _get(s, "at_risk", "read"):
+        put("at_risk", _get(s, "at_risk", "count"))
+        put("breached", _get(s, "at_risk", "breached"))
     if _get(s, "matrix", "on"):
         put("matrix_off_pct", _get(s, "matrix", "pct"))
     put("closure_late", _get(s, "closure", "count"))

@@ -97,8 +97,8 @@ url: {description: The instance's address., type: str}
 work_notes: {description: "With work_notes_for: {incident sys_id: [[when (UTC text), text], ...]}, newest first.", type: dict}
 work_notes_error: {description: "Why sys_journal_field was not read ('' = read).", type: str}
 sla: {description: "{source (task_sla, targets, made_sla), asked, error, note, records: {sys_id: [{name, stage, breached, percent, paused_at}]},
-  paused: {sys_id: when its SLA was paused}, paused_error} - task_sla read for the incidents and requested items done in the window and the
-  one before (cancelled left out), and for the incidents on hold now.", type: dict}
+  paused: {sys_id: when its SLA was paused}, paused_error, open_read: whether the open incident query succeeded} - task_sla read for the incidents and requested items done in the window and the
+  one before (cancelled left out), and for the incidents open now.", type: dict}
 first_assigned: {description: "{incident sys_id: UTC text} - when it was first assigned to a person (the metric Assigned to).", type: dict}
 first_assigned_error: {description: "Why the metric Assigned to was not read ('' = read, or not asked).", type: str}
 states: {description: "{incident sys_id: [[state as shown, start, end]]} - the state metric of the incidents on hold now and those done in the window.", type: dict}
@@ -1123,16 +1123,21 @@ def read_slas(api, items, win, source="auto", first_assigned=False, max_records=
     opened = sorted([it for it in items if it["table"] == "incident" and not sn_time(it.get("done_at")) and it.get("active") is not False],
                     key=lambda it: it.get("opened_at") or "")
     sla["paused"], sla["paused_error"], sla["open"], sla["open_cut"] = {}, "", {}, []
+    sla["open_read"] = False
     if len(opened) > int(max_records):                  # capped as every read (max_records): the newest kept, said
         sla["open_cut"] = [int(max_records), len(opened)]
         opened = opened[-int(max_records):]
     if opened and not (sla["error"] and "HTTP 40" in sla["error"]):
-        recs, sla["paused_error"] = read_task_sla(api, [it["sys_id"] for it in opened])
+        ids = [it["sys_id"] for it in opened if str(it.get("sys_id") or "").strip()]
+        recs, sla["paused_error"] = read_task_sla(api, ids)
+        sla["open_read"] = not sla["paused_error"]
         sla["open"] = by_key(dict((k, [x for x in xs if x.get("running")]) for k, xs in recs.items()))
         for k, xs in recs.items():
             ts = sorted(x["paused_at"] for x in xs if x.get("paused_at"))
             if ts:
                 sla["paused"][k] = ts[0]
+    if not opened:                                      # no open incident: nothing at risk, measured (unless task_sla is refused)
+        sla["open_read"] = not (sla["error"] and "HTTP 40" in sla["error"])
     sla["paused"] = by_key(sla["paused"])
     first, ferr = {}, ""
     if sla["source"] == "targets" and first_assigned:

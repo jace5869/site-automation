@@ -1042,7 +1042,7 @@ class YourSlos(unittest.TestCase):
         for tile in doc["summary"][4:6]:
             self.assertRegex(tile["note"], r"met [\d,]+ of [\d,]+")
             self.assertIn(tile["note"], html)
-        self.assertIn("without a response SLA, not counted", doc["summary"][4]["note"])
+        self.assertIn("without a measured response SLA, not counted", doc["summary"][4]["note"])
 
 
 class MatrixAndCategories(unittest.TestCase):
@@ -1436,10 +1436,75 @@ class ChangeTasks(unittest.TestCase):
         self.assertIn('placeholder="Find in the rows shown…" aria-label="Find in the rows shown"', h)
         self.assertIn('class="tile"><span class="eyebrow">SLA at risk now</span><span class="v">-</span>', h)
         self.assertEqual(h.count("not measured: running SLAs (task_sla) not read"), 2)
-        s["at_risk"]["read"] = True
-        h = P.servicenow_insights_page(m, "all", OPTS)
-        self.assertIn('SLA at risk now</span><span class="v">0</span>', h)
-        self.assertIn("No open incident", h)
+
+    def test_open_sla_read_through_report_and_history(self):
+        r = self.r(False)
+        api = SlaPages.Api([])
+        self.assertTrue(rd.read_slas(api, [], r["window"])[0]["open_read"])     # no open incident: measured, none at risk
+        self.assertFalse(api.calls)
+        r["items"] = [dict(r["items"][0], active=True, done_at="", resolved_at="", closed_at="")]
+        for api, read in ((ModuleReads.Api(deny=("task_sla",)), False), (SlaPages.Api([], fail_after=0), False), (api, True)):
+            r["sla"], _, _ = rd.read_slas(api, r["items"], r["window"])
+            self.assertEqual(len(api.calls), 1)
+            self.assertIs(r["sla"]["open_read"], read)
+            m = self.model(r)
+            self.assertIs(m["scopes"]["all"]["at_risk"]["read"], read)
+            h = P.servicenow_insights_page(m, "all", OPTS)
+            self.assertIn('SLA at risk now</span><span class="v">%s</span>' % ("0" if read else "-"), h)
+            doc = F.servicenow_insights_doc(m, "all", OPTS)
+            act = next(x for x in doc["sections"] if x["title"] == "Act on")
+            risk = act["grouped_items"][0]
+            rows = H.servicenow_insights_db_rows(m)["figures"]
+            metrics = {k: v for node, _, k, _, v in rows if node == "all" and k in ("at_risk", "breached")}
+            if read:
+                self.assertEqual(metrics, {"at_risk": 0, "breached": 0})
+                self.assertEqual((risk["status"], risk["count"]), ("ok", 0))
+                self.assertIn("No open incident", h)
+            else:
+                self.assertEqual(metrics, {})
+                self.assertNotEqual(act["status"], "ok")
+                self.assertNotEqual(risk["status"], "ok")
+                self.assertEqual(risk["count"], "—")
+                self.assertIn("not measured", risk["title"])
+                self.assertIn("not measured", risk["lines"])
+                self.assertTrue(act["lines"][0].endswith(": not measured"))
+        del r["sla"]["open_read"]
+        self.assertFalse(self.model(r)["scopes"]["all"]["at_risk"]["read"])
+        r["sla"]["open"] = {"i1": []}
+        self.assertTrue(self.model(r)["scopes"]["all"]["at_risk"]["read"])
+
+    def test_unable_across_views(self):
+        r = self.r(False)
+        inc = dict(r["items"][0], close_code="Known Error")
+        r["items"] = [inc, dict(inc, sys_id="i2", number="INC2", close_code="")]
+        m = self.model(r, unable_outcomes=["known error", " KNOWN  ERROR ", " unclassified "],
+                       outcome_map={"Known Error": "Known   Error"})
+        s = m["scopes"]["all"]
+        self.assertEqual(s["outcomes"]["unable"][0], 50)
+        self.assertEqual(s["outcomes"]["by_group"][0]["unable"], 50)
+        self.assertEqual(len(s["outcomes"]["unable_names"]), 1)
+        data, _ = P.page_rows(m, s)
+        self.assertEqual(F.custom_figures(data, range(len(data["groups"])))["unable"], 50)
+
+    def test_sla_notes_response_only_and_skipped(self):
+        r = self.r(False)
+        r["sla"] = {"source": "task_sla", "records": {r["items"][0]["sys_id"]: [{"name": "P3 Incident Response", "breached": False}]}}
+        for skip in ([], [self.NWK]):
+            m = self.model(r, response_skip_groups=skip)
+            h = P.servicenow_insights_page(m, "all", OPTS)
+            tiles = F.servicenow_insights_doc(m, "all", OPTS)["summary"]
+            for i, note in enumerate(("1 without a measured response SLA, not counted" if skip else "met 1 of 1",
+                                      "1 without a measured resolution SLA, not counted"), 4):
+                self.assertIn(note, tiles[i]["note"])
+                self.assertIn(note, h)
+
+    @unittest.skipUnless(__import__("shutil").which("node"), "no node here")
+    def test_custom_sla_notes(self):
+        js = P.SCRIPT[P.SCRIPT.index("function nf("):P.SCRIPT.index("/* the change against the period before")]
+        js += "const f={done:2,rn:1,ro:1,sn:0,so:0}; console.log(slaNote(f,true),slaNote(f,false))"
+        notes = subprocess.check_output(["node", "-e", js], text=True)
+        for kind in ("1 without a measured response", "2 without a measured resolution"):
+            self.assertIn(kind + " SLA, not counted", notes)
 
     def test_change_close_codes(self):
         r = self.r(False)
