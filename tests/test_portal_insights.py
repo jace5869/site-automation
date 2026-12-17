@@ -209,6 +209,9 @@ class Insights(unittest.TestCase):
         self.write()
         script = Path(portal.FILES) / "static/insights.js"
         data = self.reader.read({})
+        self.assertEqual(data["full"]["zone"], self.r["window"]["time_zone"])
+        now = datetime.datetime(2026, 12, 17, 7, 15, tzinfo=datetime.timezone.utc)
+        data["queue"] = live.freshness("2026-12-17 02:15:00", "Asia/Tokyo", 2, now)
         # Exercise the actual JS with the reader result. No browser, sockets or assets needed.
         probe = r"""
 const assert = require('node:assert/strict');
@@ -216,7 +219,7 @@ const model = JSON.parse(require('fs').readFileSync(0,'utf8'));
 class Element {
   constructor(tag) { this.tag=tag; this.children=[]; this.dataset={}; this.style={setProperty(){}}; this.value=""; }
   append(...args) { this.children.push(...args); }
-  setAttribute(k,v) { this[k]=v; }
+  setAttribute(k,v) { this[k==='class'?'className':k]=v; }
   removeAttribute(k) { delete this[k]; }
   replaceChildren(...args) { this.children=args; }
   addEventListener(k,v) { this[k]=v; }
@@ -236,12 +239,18 @@ global.window={addEventListener(k,v){this[k]=v;}};
 global.innerWidth=800;
 global.innerHeight=900;
 global.location={search:''};
+global.Date=class extends Date { constructor(){ super('2026-12-17T07:15:00Z'); } };
 global.fetch=async()=>({json:async()=>model});
 require(process.argv[1]);
 setImmediate(async()=>{
   assert.match(app.text,/At a glance/);
   assert.match(app.text,/Teams side by side/);
-  assert.match(app.text,/Updated \d\d:\d\d Berlin · Updates every minute/);
+  const local = new Date().toLocaleTimeString('en-GB',{timeZone:model.full.zone,hour:'2-digit',minute:'2-digit'});
+  assert(app.text.includes('Checked '+local+' '+model.full.zone));
+  assert(app.text.includes('Queue data from '+model.queue.read+' (stale) · 5 h old'));
+  assert(!app.text.includes('Updated '));
+  assert.match(app.find('itrend').text,/Break-even · /);
+  assert.match(app.find('iteams').find('igroupname').text,/ ›$/);
   assert.match(app.text,/target 90%/);
   assert.match(app.text,/target 95%/);
   app.find('ibox ikpi').click();
@@ -254,6 +263,7 @@ setImmediate(async()=>{
   location.search='?view=queue&state=2';
   await window.popstate();
   assert.match(app.text,/CSV of rows shown/);
+  assert(app.text.includes('Checked 16:15 Asia/Tokyo'));
   assert(app.text.includes(model.rows[0][1]));
   assert.match(app.text,/Breached 16 d ago/);
   assert(!app.text.includes('-399.9'));
@@ -265,7 +275,13 @@ setImmediate(async()=>{
   model.rows[0][6]=0.5;
   model.rows[0][3]='due';
   await window.popstate();
-  assert.match(app.text,/30 min/);
+  assert(app.text.includes('30 min (business)'));
+  model.rows[0][6]=410;
+  await window.popstate();
+  assert(app.find('iqueue').text.includes('410.0 business h'));
+  model.risk=false;
+  await window.popstate();
+  assert.match(app.text,/SA-PINS-06 · Running SLAs not measured/);
   model.scope='gleaf';
   await window.popstate();
   assert(app.find('imiddle').text.includes('Operations'));

@@ -17,7 +17,7 @@ EMPTY = {"empty": "SA-PINS-01 · No full snapshot yet. Run ServiceNow - ticket i
 
 def freshness(end, zone, hours, now):
     when = report._t(end)
-    return {"read": when.astimezone(report._tz(zone)).strftime("%Y-%m-%d %H:%M") + " (" + zone + ")",
+    return {"zone": zone, "read": when.astimezone(report._tz(zone)).strftime("%Y-%m-%d %H:%M") + " (" + zone + ")",
             "age": max(0, int((now - when).total_seconds() // 3600)),
             "stale": (now - when).total_seconds() > hours * 3600}
 

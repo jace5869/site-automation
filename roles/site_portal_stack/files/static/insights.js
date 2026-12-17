@@ -57,8 +57,8 @@
     const path = org.get(id)?.line.slice(1).map(label) || [];
     return path.length>3?[path[0],'…',...path.slice(-2)].join(' › '):path.join(' › ')||label(id);
   }
-  function groupName(id) {
-    const name = el('span','igroupname',pathLabel(id));
+  function groupName(id, drillable=false) {
+    const name = el('span','igroupname',pathLabel(id)+(drillable?' ›':''));
     name.title = org.get(id)?.path || label(id);
     return name;
   }
@@ -250,13 +250,15 @@
     const freshness = div('irow crumbs');
     const sources = view==='queue'?['queue']:['full','queue'];
     if (sources.some(k=>d[k].stale)) freshness.append(el('span','iwarn','SA-PINS-03 · Stale'));
+    const zone = d[sources[0]].zone;
+    const checked = new Date().toLocaleTimeString('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit'});
+    freshness.append(el('span','','Checked '+checked+' '+zone+' –'));
     for (const key of sources) {
       const f = d[key];
       const age = f.age>=24?Math.floor(f.age/24)+' d':f.age+' h';
-      freshness.append(el('span','',(key==='queue'?'Queue':'Full')+' · Read '+f.read+(f.stale?' · '+age+' old':'')));
+      freshness.append(el('span','',(key==='queue'?'Queue':'Full')+' data from '+f.read+(f.stale?' (stale) · '+age+' old':'')));
     }
-    const updated = new Date().toLocaleTimeString('en-GB',{timeZone:'Europe/Berlin',hour:'2-digit',minute:'2-digit'});
-    freshness.append(el('span','','Updated '+updated+' Berlin · Updates every minute · Pauses during interaction'));
+    freshness.append(el('span','','Checks every minute · Pauses during interaction'));
     const actions = div('irow',btn('⧉ Copy link',async e=>{
       const b = e.currentTarget;
       try { await navigator.clipboard.writeText(location.href); b.textContent='Copied'; }
@@ -283,14 +285,14 @@
       app.append(div('iempty','No matching tickets. Change a filter or ',btn('Clear all',()=>go({view},true))));
       return false;
     }
-    if (!d.risk) app.append(div('iwarn','Running SLAs not measured · Breached and Due soon are unavailable.'));
+    if (!d.risk) app.append(div('iwarn','SA-PINS-06 · Running SLAs not measured · Breached and Due soon are unavailable.'));
     return true;
   }
   function value(f,k) {
     if (k==='outcomes') return f.resolved?fixed(100*(f.outcomes.Fixed||0)/f.resolved)+'% Fixed':'—';
     if (f[k]==null) return '—';
     if (targets[k] || ['success','repeat'].includes(k)) return fixed(f[k])+'%';
-    return fmt(f[k])+(k.endsWith('_h')?' h':'');
+    return k.endsWith('_h')?fixed(f[k])+' h':fmt(f[k]);
   }
   const mix = counts => Object.entries(counts).map(([k,n])=>k+' '+fmt(n)).join(' · ');
   function note(f,k) {
@@ -298,7 +300,7 @@
       const [met,n,left] = f[k+'_counts'];
       return 'Met '+fmt(met)+' of '+fmt(n)+' · '+fmt(left)+' left out';
     }
-    if (k.endsWith('_h')) return 'Median · p90 '+(f[k+'_p90']==null?'—':fmt(f[k+'_p90'])+' h')+' · business hours';
+    if (k.endsWith('_h')) return 'Median · p90 '+(f[k+'_p90']==null?'—':fixed(f[k+'_p90'])+' h')+' · business hours';
     if (k==='outcomes') return fmt(f.resolved)+' resolved · '+fmt(f.outcomes.Unclassified||0)+' unclassified';
     if (k==='success') return mix(f.changes) || 'No completed changes';
     if (k==='open') return 'Now · full snapshot';
@@ -314,7 +316,7 @@
     for (const [name,rows] of [[children.length?level(children[0][0]):'Group',children],['Priority',Object.entries(d.priorities)]]) {
       box.append(el('h3','',name),el('p','',name==='Priority'?'By ticket priority.':'Next level below this scope.'));
       box.append(rows.length?table([name,names[k],'Detail'],rows.map(([id,f])=>[
-        name==='Priority'?(id==='?'?'Unknown':'P'+id):btn(groupName(id),()=>choose(id),'itext'),value(f,k),note(f,k)])):'No matching rows');
+        name==='Priority'?(id==='?'?'Unknown':'P'+id):btn(groupName(id,true),()=>choose(id),'itext'),value(f,k),note(f,k)])):'No matching rows');
     }
   }
   function spark(k) {
@@ -411,11 +413,11 @@
     const raw = Math.max(4,...bins.flatMap(row=>row.slice(1)))/4;
     const unit = 10**Math.floor(Math.log10(raw));
     const max = 4*unit*[1,2,2.5,5,10].find(v=>v*unit>=raw);
-    const step = 820/bins.length, x = i=>50+step*(i+.5), y = v=>194-160*v/max;
+    const step = 710/bins.length, x = i=>50+step*(i+.5), y = v=>194-160*v/max;
     const chart = svg('svg',{class:'itrend',viewBox:'0 0 910 228',role:'img','aria-label':'Opened, completed and backlog'});
     for (let i=0;i<5;i++) {
       const n = i*max/4;
-      chart.append(svg('path',{d:'M48 '+y(n)+'h834',stroke:'var(--line)'}),
+      chart.append(svg('path',{d:'M48 '+y(n)+'h724',stroke:'var(--line)'}),
         svg('text',{x:40,y:y(n)+4,'text-anchor':'end'},fmt(n)));
     }
     bins.forEach(([date,opened,done,backlog],i)=>{
@@ -426,8 +428,9 @@
       if (i%Math.ceil(bins.length/10)===0) chart.append(svg('text',{x:x(i),y:215,'text-anchor':'middle'},date));
       chart.append(svg('circle',{cx:x(i),cy:y(backlog),r:3,fill:'var(--ink)'},svg('title',{},date+' · '+backlog)));
     });
-    chart.append(svg('path',{d:'M48 '+y(limit)+'h834',stroke:'var(--muted)','stroke-dasharray':'5 4'}),
+    chart.append(svg('path',{d:'M48 '+y(limit)+'h724',stroke:'var(--muted)','stroke-dasharray':'5 4'}),
       svg('polyline',{points:bins.map((r,i)=>x(i)+','+y(r[3])).join(' '),fill:'none',stroke:'var(--ink)','stroke-width':2}));
+    chart.append(svg('text',{x:780,y:y(limit)+4},'Break-even · '+fmt(limit)));
     const legend = div('irow ilegend',...['opened','completed','backlog'].map((k,i)=>
       btn(['▮ ','▮ ','─●─ '][i]+names[k]+' ↗',()=>drill(k),'itext')), '┄ Break-even · '+fmt(limit));
     return section('Trends','Weekly intervals by start date. Break-even is the average number opened per week.',
@@ -465,7 +468,7 @@
         .sort((a,b)=>(b[1][key]??-Infinity)-(a[1][key]??-Infinity));
       page = Math.max(1,Math.min(Math.ceil(all.length/25),page));
       const visible = expanded?all.slice(25*(page-1),25*page):all.slice(0,6);
-      const rows = visible.map(([id,f])=>[btn(groupName(id),()=>choose(id),'itext'),
+      const rows = visible.map(([id,f])=>[btn(groupName(id,true),()=>choose(id),'itext'),
         ...Object.keys(cols).map(k=>targets[k]?div('',value(f,k),el('small','',f[k+'_counts'].slice(0,2).map(fmt).join('/'))):
           (k==='delta' && f[k]>0?'+':'')+value(f,k))]);
       body.replaceChildren(rows.length?table(['Group',...Object.values(cols)],rows,'iteams'):
@@ -500,9 +503,10 @@
   }
   function timeLeft(h, breached) {
     if (h==null || (breached && h>=0)) return breached?'Breached':'—';
+    if (h>=0) return h<1?fmt(Math.ceil(h*60))+' min (business)':fixed(h)+' business h';
     const hours = Math.abs(h);
     const duration = hours>=24?fmt(Math.floor(hours/24))+' d':hours<1?fmt(Math.ceil(hours*60))+' min':fixed(hours)+' h';
-    return h<0?'Breached '+duration+' ago':duration;
+    return 'Breached '+duration+' ago';
   }
   function queue() {
     const chips = div('irow ireasons');
@@ -561,7 +565,7 @@
       sort:[['','Worst first'],['age','Oldest first'],['priority','Priority'],['updated','Last update'],
         ['ticket','Ticket'],['group','Group'],['reason','Reason'],['sla','SLA']],
       reason:Object.entries(reasons),age:all(['5','10','30'].map(n=>[n,n+'+ days'])),
-      left:all(['1','4','24'].map(n=>[n,'≤ '+n+' h']))
+      left:all(['1','4','24'].map(n=>[n,'≤ '+n+' business h']))
     };
     if (!header()) return;
     if (view==='queue') queue();

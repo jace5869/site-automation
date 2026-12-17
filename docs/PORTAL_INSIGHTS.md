@@ -37,5 +37,4 @@ The ticket store excludes descriptions, notes, people and CIs. The separate queu
 | SA-PINS-03 | Read time is older than portal_insights_stale_hours (26) or portal_insights_queue_stale_hours (2). Check the corresponding schedule and job status. |
 | SA-PINS-04 | Active ticket read failed or hit the record cap. Check the job, group selection and servicenow_insights_max_records. The previous queue remains visible. |
 | SA-PINS-05 | Ticket insights tables missing. Apply the Portal upgrade in [REPORT_DATABASE.md](REPORT_DATABASE.md#portal-upgrade), check report_reader SELECT grants and run the full report. |
-
-If running SLAs say **not measured**, check task_sla read access and the read cap before interpreting the queue.
+| SA-PINS-06 | Running SLAs not measured. Check task_sla read access and the read cap before interpreting the queue. |
