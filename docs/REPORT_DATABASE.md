@@ -304,7 +304,7 @@ It connects with the template's Report database credential, then stops. The `rep
 
 ```text
 Report database db.yoursite.mil:3309/site_reports: reached - MySQL 8.4.3, TLS none, as report_writer@% (may write)
-Tables and views: all 15 there, schema version 1
+Tables and views: all 15 there, schema version 1; portal tables: 2 of 2
 Held: sn.yoursite.mil, period month - 13 runs, 13 months (12 complete), 2025-11 to 2026-11, newest written 2026-11-01 06:04:12 UTC
 Held: sn.yoursite.mil, period 6m - 25 runs, 13 months (12 complete), 2025-11 to 2026-11, newest written 2026-11-01 06:04:12 UTC
 ```
@@ -454,13 +454,51 @@ plus the write: 1 s or less for 2,253 tickets in the tests. The second run shows
 The hand-off path is kept as sys_audit gives it: the groups' sys_ids and times. The metric `Assignment Group` gives the
 names it recorded.
 
+A row is deleted 800 days after its ticket was done. A ticket deleted in ServiceNow, or moved out of the report while
+open, has no done time: its row is deleted 800 days after its last update. Both deletes happen on a run that writes
+tickets. A cut run deletes nothing.
+
+### Portal upgrade
+
 For 1.181.0 the first full write adds the snapshot columns and indexes with ALTER and creates the two portal tables.
 The run row gains portal_meta for the report periods, time zone and measurement flags. Hourly queue runs use period
 `queue`. The separate queue can hold masked excerpts and optional assignees as described in [Portal privacy](PORTAL_INSIGHTS.md#data-flow-and-privacy).
 
-A row is deleted 800 days after its ticket was done. A ticket deleted in ServiceNow, or moved out of the report while
-open, has no done time: its row is deleted 800 days after its last update. Both deletes happen on a run that writes
-tickets. A cut run deletes nothing.
+The database check counts the 15 report tables and views separately from the two optional portal tables.
+For example, `portal tables: 1 of 2, missing: insights_queue` means the queue still needs to be created.
+If the writer lacks grants or `servicenow_insights_db_create: false` prevents an upgrade, the job warns once
+for the portal. The report still writes figures and uses the ticket store when its tables exist.
+
+With automatic creation enabled, grant the writer `CREATE, ALTER, INDEX` on `site_reports.*` in addition to
+its read and write grants. For a manual upgrade, use *Making the tables by hand* below for any missing
+tables (including `insights_org` and `insights_queue`). Run each ALTER below only if its first column is
+absent from an existing table. Then run the full report.
+
+```sql
+ALTER TABLE insights_run ADD portal_meta JSON;
+ALTER TABLE insights_ticket
+  ADD portal_run BIGINT UNSIGNED,
+  ADD snapshot_open DATETIME,
+  ADD snapshot_done DATETIME,
+  ADD last_update DATETIME,
+  ADD node_id VARCHAR(20),
+  ADD ticket_type VARCHAR(12),
+  ADD priority TINYINT,
+  ADD state_code VARCHAR(40),
+  ADD category VARCHAR(190),
+  ADD vip TINYINT,
+  ADD response TINYINT,
+  ADD resolution TINYINT,
+  ADD respond_h DOUBLE,
+  ADD resolve_h DOUBLE,
+  ADD on_hold TINYINT,
+  ADD hops INT,
+  ADD came_back TINYINT,
+  ADD outcome VARCHAR(80),
+  ADD KEY by_scope (portal_run, node_id),
+  ADD KEY by_filter (portal_run, ticket_type, priority, state_code, category),
+  ADD KEY by_sla (portal_run, response, resolution);
+```
 
 ### The ACT cache
 

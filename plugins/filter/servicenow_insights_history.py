@@ -543,6 +543,13 @@ def servicenow_insights_db_check_lines(res, where=""):
                "may write" if cw else ("reads only" if cw is False else "its grants not readable")),
            ("Tables and views: all %d there, schema version %s" % (len(ob.get("present") or []), r.get("schema_version")) if not ob.get("missing")
             else "Tables and views: %d there, missing %s" % (len(ob.get("present") or []), ", ".join(ob["missing"])))]
+    portal = r.get("portal_tables")
+    if portal:
+        missing = portal["missing"]
+        count = len(portal["present"])
+        out[1] += "; portal tables: %d of %d" % (count, count + len(missing))
+        if missing:
+            out[1] += ", missing: " + ", ".join(missing)
     held = r.get("held") or []
     if not held:
         out.append("Held: nothing yet - no run has been written")

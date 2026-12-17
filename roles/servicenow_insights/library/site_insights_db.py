@@ -76,7 +76,9 @@ run_id: {description: "write: the first run written (the window's).", type: int}
 held: {description: "write, check: [{source, period, runs, months, complete, first, last, newest}] - read back from insights_run.", type: list}
 version: {description: "check: the server's version.", type: str}
 account: {description: "check: the account as the server knows it, and can_write (INSERT granted).", type: dict}
-objects: {description: "check: {present: [...], missing: [...]} - the tables and views.", type: dict}
+objects: {description: "check: report tables and views present and missing.", type: dict}
+portal_tables: {description: "check: optional portal tables present and missing.", type: dict}
+portal_error: {description: "write: why the portal snapshot was skipped.", type: str}
 store_missing: {description: "1.17.0b: the ticket store's and the ACT cache's tables that are not there (and could not be made).", type: list}
 '''
 
@@ -178,8 +180,9 @@ VIEWS = [
 # 1.17.0: the ticket store's and the ACT cache's tables. A 1.16.0 database whose writer cannot make them (no CREATE grant,
 # or servicenow_insights_db_create false) keeps its figures: the store and the cache are off until they are made.
 STORE_TABLES = ("insights_ticket", "insights_act_issue", "insights_act_class")
+PORTAL_TABLES = ("insights_org", "insights_queue")
 OBJECTS = (["schema_version", "insights_run", "insights_node", "insights_figure", "insights_ticket", "insights_act_issue", "insights_act_class",
-            "insights_org", "insights_queue", "insights_v_month_run", "insights_v_latest_run",
+            *PORTAL_TABLES, "insights_v_month_run", "insights_v_latest_run",
             "insights_v_labelled"] + ["insights_v_" + name for name, _ in FIGURE_SETS])
 
 
@@ -311,7 +314,7 @@ def schema(conn, create, read_only=False):
     cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN (%s)" % (
         ", ".join(["%s"] * len(OBJECTS))), OBJECTS)
     have = set(str(x[0]) for x in cur.fetchall())
-    core = [o for o in OBJECTS if o not in have and o not in STORE_TABLES]
+    core = [o for o in OBJECTS if o not in have and o not in STORE_TABLES + PORTAL_TABLES]
     store = {"missing": [o for o in STORE_TABLES if o not in have], "error": ""}
     created = False
     if core:
@@ -354,13 +357,23 @@ def store_tables_say(store, create):
             "tables by hand), or grant the writer CREATE on the database" % why)
 
 
-def upgrade_portal(cur):
+def upgrade_portal(cur, create=True):
+    cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() "
+                "AND table_name IN (%s,%s)", PORTAL_TABLES)
+    have = {row[0] for row in cur.fetchall()}
+    for name, sql in zip(OBJECTS, CREATE):
+        if name in PORTAL_TABLES and name not in have:
+            if not create:
+                raise RuntimeError(name + " missing (servicenow_insights_db_create: false)")
+            cur.execute(sql)
     # Each ADD is atomic with its indexes on MySQL 8.4. Resume after an interrupted upgrade.
     for table, marker, fields in (("insights_run", "portal_meta", "portal_meta JSON"),
                                   ("insights_ticket", "portal_run", PORTAL_FIELDS)):
         cur.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() "
                     "AND table_name=%s AND column_name=%s", (table, marker))
         if not cur.fetchone():
+            if not create:
+                raise RuntimeError(table + "." + marker + " missing (servicenow_insights_db_create: false)")
             additions = split0(fields)
             cur.execute("ALTER TABLE " + table + " ADD " + ", ADD ".join(additions))
 
@@ -417,7 +430,6 @@ def write_run(cur, rows, job):
         cur.execute("UPDATE insights_run SET window_start = %s, month = %s, partial = %s, data_end = %s, written_at = UTC_TIMESTAMP(), "
                     "job = %s WHERE run_id = %s", (ws, month, partial, de, job, run_id))
         if run["period"] == "queue":
-            write_portal(cur, run["source"], run_id, rows["portal"])
             return True, False, 0, 0, run_id
         cur.execute("DELETE FROM insights_figure WHERE run_id = %s", (run_id,))
         cur.execute("DELETE FROM insights_node WHERE run_id = %s", (run_id,))
@@ -425,8 +437,6 @@ def write_run(cur, rows, job):
         cur.execute("INSERT INTO insights_run (source, period, window_start, window_end, month, partial, data_end, written_at, job) "
                     "VALUES (%s, %s, %s, %s, %s, %s, %s, UTC_TIMESTAMP(), %s)", (run["source"], run["period"], ws, we, month, partial, de, job))
         run_id = int(cur.lastrowid)
-    if rows.get("portal"):
-        write_portal(cur, run["source"], run_id, rows["portal"])
     nodes = [[run_id, str(x[1] or ""), str(x[0])] + list(x[2:5]) + [int(x[5] or 0)] + [
         None if v is None else (int(round(v)) if i < 4 else round(float(v), 2)) for i, v in enumerate(x[6:6 + len(NODE_COLUMNS)])]
         for x in rows.get("nodes") or []]
@@ -444,16 +454,43 @@ def write(conn, p):
     """rows: one run ({run, nodes, figures}) or {runs: [...]} - all in one transaction."""
     rows = p["rows"] or {}
     runs = rows.get("runs") if "runs" in rows else [rows]
+    snapshots = []
+    error = ""
+    if any(one.get("portal") and not one.get("cut") for one in runs or []):
+        try:
+            upgrade_portal(conn.cursor(), p["create"])
+        except Exception as e:
+            conn.rollback()
+            error = short_error(e)
+            snapshots = None
+    out = write_reports(conn, p, runs, snapshots)
+    if error:
+        out["portal_error"] = error
+    if snapshots:
+        try:
+            for source, rid, data in snapshots:
+                write_portal(conn.cursor(), source, rid, data)
+        except Exception as e:
+            # Even a deadlock may have rolled back the whole transaction. Replay only the report.
+            conn.rollback()
+            out = write_reports(conn, p, runs, None)
+            out["portal_error"] = short_error(e)
+    conn.commit()
+    out["held"] = held(conn)
+    return out
+
+
+def write_reports(conn, p, runs, snapshots):
     cur = conn.cursor()
     out = {"replaced": False, "written": {"runs": 0, "nodes": 0, "figures": 0}, "months": [], "kept": [], "tickets": "", "run_id": 0,
            "cut": []}
     said = []
-    if p.get("create") and any(one.get("portal") for one in runs or []):
-        upgrade_portal(cur)
     for one in runs or []:
         if one.get("cut"):          # 1.16.0: records cut (servicenow_insights_max_records) - incomplete, never written
             run = one.get("run") or {}
             out["cut"].append(run.get("month") if run.get("period") == "month" else "the window")
+            continue
+        if snapshots is None and one["run"]["period"] == "queue":
             continue
         replaced, skipped, nn, nf, rid = write_run(cur, one, str(p["job"])[:64])
         out["run_id"] = out["run_id"] or rid
@@ -461,6 +498,8 @@ def write(conn, p):
         if skipped:
             out["kept"].append(run.get("month"))
             continue
+        if snapshots is not None and one.get("portal"):
+            snapshots.append((run["source"], rid, one["portal"]))
         out["replaced"] = out["replaced"] or replaced
         out["written"]["runs"] += 1
         out["written"]["nodes"] += nn
@@ -473,8 +512,6 @@ def write(conn, p):
                 run.get("month"), t.get("incidents", 0), t.get("requests", 0), t.get("items", 0), nn, nf,
                 ", replaced" if replaced else ""))
     out["tickets"] = "; ".join(said)
-    conn.commit()
-    out["held"] = held(conn)            # read back: what the database holds now, not what was sent
     return out
 
 
@@ -504,8 +541,13 @@ def check(conn):
     cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN (%s)" % (
         ", ".join(["%s"] * len(OBJECTS))), OBJECTS)
     have = set(str(x[0]) for x in cur.fetchall())
+
+    def status(names):
+        return {"present": [o for o in names if o in have], "missing": [o for o in names if o not in have]}
+
     out = {"version": str(version), "account": {"name": str(account), "can_write": can_write},
-           "objects": {"present": [o for o in OBJECTS if o in have], "missing": [o for o in OBJECTS if o not in have]}, "held": [], "schema_version": 0}
+           "objects": status([o for o in OBJECTS if o not in PORTAL_TABLES]), "portal_tables": status(PORTAL_TABLES),
+           "held": [], "schema_version": 0}
     if "schema_version" in have:
         cur.execute("SELECT version FROM schema_version WHERE component = %s", (COMPONENT,))
         r = cur.fetchone()
@@ -755,6 +797,10 @@ def main():
             module.exit_json(**res)
         if p["mode"] == "write":
             res.update(write(conn, p))
+            if res.get("portal_error"):
+                module.warn("The report database %s: portal snapshot skipped (%s). Grant CREATE, ALTER, INDEX on the "
+                            "database to the writer or apply the SQL in docs/REPORT_DATABASE.md (Portal upgrade)." %
+                            (where, res["portal_error"]))
         elif p["mode"] == "tickets_save":
             res.update(tickets_save(conn, p))
         elif p["mode"] == "tickets_load":

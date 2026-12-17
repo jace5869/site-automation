@@ -2395,7 +2395,7 @@ class StoreTables(unittest.TestCase):
     def setUp(self):
         import site_insights_db as D
         self.D = D
-        self.old = [o for o in D.OBJECTS if o not in D.STORE_TABLES]          # a 1.16.0 database
+        self.old = [o for o in D.OBJECTS if o not in D.STORE_TABLES + D.PORTAL_TABLES]          # a 1.16.0 database
 
     def test_no_create_grant(self):
         for ro in (False, True):                                               # write; read, tickets_load, act_load
@@ -3356,6 +3356,8 @@ class IsItWriting(unittest.TestCase):
         got = L(res, "db.example.mil:3309/site_reports")
         self.assertEqual(got[0], "Report database db.example.mil:3309/site_reports: reached - MySQL 8.4.3, TLS none, as report_reader@% (reads only)")
         self.assertEqual(got[1], "Tables and views: all 12 there, schema version 1")
+        partial = dict(res, portal_tables={"present": ["insights_org"], "missing": ["insights_queue"]})
+        self.assertTrue(L(partial)[1].endswith("; portal tables: 1 of 2, missing: insights_queue"))
         self.assertEqual(got[2], "Held: sn.example.mil, period month - 13 runs, 13 months (12 complete), 2025-11 to 2026-11, newest written x")
         got = L(dict(res, objects={"present": [], "missing": ["insights_run"]}, held=[]), "h")
         self.assertEqual(got[1:], ["Tables and views: 0 there, missing insights_run", "Held: nothing yet - no run has been written"])

@@ -125,8 +125,7 @@ class Insights(unittest.TestCase):
         run = fixture.H.queue_run(dict(self.r, items=[], sla={"open_read": False}), self.options)
         run["run"]["window_end"] = "2026-11-01 01:00:00"
         self.cur.sql.clear()
-        db.write_run(self.cur, run, "hourly")
-        self.conn.commit()
+        self.save(run)
         self.assertFalse(any(re.search("insights_(ticket|org|node|figure)", sql) for sql in self.cur.sql))
         refreshed = self.reader.read({})
         self.assertFalse(refreshed["risk"])
@@ -149,8 +148,35 @@ class Insights(unittest.TestCase):
         opts = dict(self.options, excerpt_mask=False, portal_queue_assignee=True)
         self.assertEqual(fixture.H.queue_run(facts, opts)["portal"]["queue"][0][-2:], [None, "Pat Example"])
 
+    def save(self, run):
+        conn = mock.Mock(cursor=lambda: self.cur, commit=self.conn.commit, rollback=self.conn.rollback)
+        with mock.patch.object(db, "upgrade_portal"), mock.patch.object(db, "held", return_value=[]):
+            return db.write(conn, {"rows": run, "job": "test", "create": False})
+
+    def test_portal_failure_keeps_figures(self):
+        self.conn.execute("DROP TABLE insights_queue")
+        run = {"run": {"source": self.source, "period": "6m", "window_end": self.end},
+               "figures": [["all", "", "incidents", "", 42]], "portal": self.data}
+        result = self.save(run)
+        self.assertIn("insights_queue", result["portal_error"])
+        self.assertEqual(self.conn.execute("SELECT value FROM insights_figure").fetchall(), [(42,)])
+        self.assertEqual(self.conn.execute("SELECT portal_meta FROM insights_run").fetchall(), [(None,)])
+        self.assertFalse(self.conn.execute("SELECT * FROM insights_org").fetchall())
+
+    def test_missing_schema(self):
+        conn = mock.MagicMock()
+        conn.cursor.return_value.execute.side_effect = Exception(1054, "unknown column")
+        self.assertIn("SA-PINS-05", live.Reader(lambda: conn).read({})["empty"])
+        cur = mock.Mock()
+        cur.fetchall.return_value = [(x,) for x in db.PORTAL_TABLES]
+        cur.fetchone.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "portal_meta"):
+            db.upgrade_portal(cur, False)
+        self.assertFalse(any(c.args[0].startswith("ALTER") for c in cur.execute.call_args_list))
+
     def test_migration(self):
         cur = mock.Mock()
+        cur.fetchall.return_value = [(x,) for x in db.PORTAL_TABLES]
         cur.fetchone.side_effect = [None, None, (1,), (1,)]
         db.upgrade_portal(cur)
         db.upgrade_portal(cur)

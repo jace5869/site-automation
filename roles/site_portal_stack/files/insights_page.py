@@ -99,7 +99,7 @@ class Reader:
                 return self.snapshot(conn.cursor(), q)
         except Exception as exc:
             if exc.args and exc.args[0] in (1054, 1146):
-                return EMPTY
+                return {"empty": "Ticket insights tables missing - see PORTAL_INSIGHTS.md SA-PINS-05"}
             raise
 
     def snapshot(self, cur, q):
@@ -111,6 +111,8 @@ class Reader:
         latest = fields + "AND period<>'queue' ORDER BY window_end DESC,run_id DESC LIMIT 1"
         full = fetch(latest)
         if not full:
+            # Distinguish an empty deployment from a partially upgraded report database.
+            fetch("SELECT t.portal_run FROM insights_ticket t, insights_org o, insights_queue q LIMIT 0")
             return EMPTY
         rid, source, end, raw, written = full[0]
         queue = fetch(fields + "AND source=%s ORDER BY window_end DESC,run_id DESC LIMIT 1", source)[0]

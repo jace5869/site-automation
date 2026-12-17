@@ -86,7 +86,7 @@ run() {
     (cd "$repo" && env SN_HOST="http://127.0.0.1:$port" SN_USERNAME=api SN_PASSWORD=goodpw TMPDIR="$work/tmp" ${DB_ENV:-} \
         ANSIBLE_NOCOLOR=1 ANSIBLE_ROLES_PATH=roles:vendor/act/ansible/roles ANSIBLE_FILTER_PLUGINS=plugins/filter ANSIBLE_LOCALHOST_WARNING=False \
         ANSIBLE_DEPRECATION_WARNINGS=False ANSIBLE_STDOUT_CALLBACK=default \
-        "$ap" -i "$work/inv.yml" playbooks/servicenow_insights.yml -e "$vars" ${CHECK:+--check}) > "$work/out.txt" 2>&1
+        "$ap" -i "$work/inv.yml" "${test_play:-playbooks/servicenow_insights.yml}" -e "$vars" ${CHECK:+--check}) > "$work/out.txt" 2>&1
     local rc=$? t
     if { [ "$want" = ok ] && [ $rc -ne 0 ]; } || { [ "$want" = fail ] && [ $rc -eq 0 ]; }; then
         bad "$name: exit $rc (wanted $want)"; grep -E '"msg"|ERROR|FAILED|fatal|WARNING' "$work/out.txt" | head -8 | cut -c1-400; return 1
@@ -176,7 +176,16 @@ DB_ENV="$DB" run "  ... run twice: the same months replaced, not added" ok \
 [ "$(one "SELECT COUNT(*) FROM insights_run")" = 6 ] && ok "  ... still six months" || bad "  ... the runs: $(one "SELECT COUNT(*) FROM insights_run")"
 
 # ---- 3. a normal run: the window and its six months - the months replace the backfill's, the page draws them ----
-DB_ENV="$DB" run "a 6-month run: the window and its six calendar months written, the backfill's months replaced" ok \
+# Keep the mock input and options from this exact run to recompute the report at a filtered scope.
+cp "$repo/playbooks/servicenow_insights.yml" "$work/full.yml"
+cat >> "$work/full.yml" <<YML
+    - name: Save mock report inputs
+      ansible.builtin.copy:
+        dest: "$work/inputs.json"
+        content: "{{ [_sni, _sni_opts, _sni_mask] | to_json }}"
+        mode: "0600"
+YML
+test_play="$work/full.yml" DB_ENV="$DB" run "a 6-month run: the window and its six calendar months written, the backfill's months replaced" ok \
     "{$NOW, \"servicenow_insights_db\": true, \"report_web_dest\": \"$work/w1\"}" \
     'The report database: the window and 6 calendar months (2026-05, 2026-06, 2026-07, 2026-08, 2026-09, 2026-10)' 'older runs replaced' \
     'TLS none)' '6 months kept' '![WARNING]'
@@ -192,8 +201,69 @@ has "  ... the All page: Trends, 6 months so far, two charts, a legend, the mont
     '<i style="background:var(--st1)"></i>SLA met' '<summary>The months as a table</summary>' 'May 2026' 'Oct 2026' '!stroke-dasharray="5 4"'
 team="$(find "$work/w1" -path '*service-desk*' -name latest.html | head -1)"
 has "  ... a team's page: its own trends" "$team" '<h3>Service levels</h3>' '6 months so far'
+# Both views share a Reader response. Check queue membership across pages as well as Overview.
+"$py" - "$repo" "$dbport" "$rpw" "$work/inputs.json" <<'EOPY' && ok "portal Overview and Action queue match the report" || bad "portal reader or figures"
+import json, sys, pymysql
+from collections import Counter
+sys.path[:0] = [sys.argv[1] + "/plugins/filter", sys.argv[1] + "/roles/site_portal_stack/files"]
+import insights_page
+import servicenow_insights_filters as report
+
+def connect():
+    conn = pymysql.connect(host="127.0.0.1", port=int(sys.argv[2]), user="report_reader", password=sys.argv[3],
+                           database="site_reports", ssl_disabled=True)
+    conn.cursor().execute("SET SESSION sql_mode='ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'")
+    return conn
+
+reader = insights_page.Reader(connect)
+with open(sys.argv[4]) as f:
+    facts, opts, mask = json.load(f)
+opts["_portal"] = True
+model = report.servicenow_insights_model(facts, None, mask, opts)
+data = model["_portal"]
+
+def compare(query, scope, queue):
+    result = reader.read(query)
+    assert result["scope"] == query["scope"][0]
+    figures = result["figures"]
+    for k in ("incidents", "requests", "resolved"):
+        assert figures[k] == scope["counts"][k], (k, figures[k], scope["counts"][k])
+    for k, key in (("open", "backlog"), ("response", "resp"), ("resolution", "sla")):
+        assert figures[k] == scope[key][0], (k, figures[k], scope[key][0])
+    assert queue and result["total"] == len(queue), (result["total"], len(queue))
+    rows = list(result["rows"])
+    for page in range(2, (len(queue) + 24) // 25 + 1):
+        rows.extend(reader.read(dict(query, page=[str(page)]))["rows"])
+    assert Counter((x[1], x[3]) for x in rows) == Counter((x[5], x[6]) for x in queue)
+
+compare({"scope": ["all"]}, model["scopes"]["all"], data["queue"])
+groups = {n: key for n, _, _, depth, _, _, key in data["org"] if depth and key in model["scopes"]}
+(node, priority), _ = Counter((n, p) for n, kind, p, *_ in data["queue"]
+                             if n in groups and kind == "incident" and p).most_common(1)[0]
+subset = dict(facts, items=[x for x in facts["items"] if x["table"] == "incident" and str(x.get("priority_value")) == str(priority)])
+filtered = report.servicenow_insights_model(subset, None, mask, opts)
+compare({"scope": [node], "type": ["incident"], "priority": [str(priority)]}, filtered["scopes"][groups[node]],
+        [x for x in data["queue"] if x[:3] == [node, "incident", priority]])
+EOPY
+
 DB_ENV="$DB" run "  ... the same window again: replaced, not added" ok "{$NOW, \"servicenow_insights_db\": true}" 'older runs replaced'
 [ "$(one "SELECT COUNT(*) FROM insights_run")" = 7 ] && ok "  ... still seven runs" || bad "  ... the runs after a re-run"
+
+# A later breach read replaces the queue, leaving the full snapshot and history intact.
+report_snapshot() {
+    q report_reader "$rpw" "SELECT * FROM insights_run WHERE period <> 'queue' ORDER BY run_id"
+    q report_reader "$rpw" "SELECT * FROM insights_node ORDER BY run_id,variant,node"
+    q report_reader "$rpw" "SELECT * FROM insights_figure ORDER BY run_id,variant,node,metric,label"
+    q report_reader "$rpw" "SELECT * FROM insights_org ORDER BY run_id,node_id"
+    q report_reader "$rpw" "SELECT * FROM insights_ticket ORDER BY source,sys_id"
+}
+report_snapshot > "$work/before"
+DB_ENV="$DB" run "breach mode refreshes the queue" ok \
+    "{$NOWB, \"servicenow_insights_mode\": \"breach\", \"servicenow_insights_db\": true}" '![WARNING]' '!SA-PINS-04'
+report_snapshot > "$work/after"
+cmp -s "$work/before" "$work/after" && ok "  ... full report unchanged" || bad "  ... breach changed the report"
+[ "$(one "SELECT COUNT(*) > 0 AND COUNT(*) = SUM(r.period='queue') FROM insights_queue q LEFT JOIN insights_run r ON r.run_id=q.run_id")" = 1 ] \
+    && ok "  ... only queue rows from the breach run" || bad "  ... stale or empty queue"
 
 # ---- 4. a window that ends inside October: October so far is not written over the complete October ----
 DB_ENV="$DB" run "a window to 2026-10-20: the complete October kept, not replaced by the month so far" ok \
@@ -242,7 +312,7 @@ runs=$(one "SELECT COUNT(*) FROM insights_run")
 DB_ENV="$DB" run "servicenow_insights_db_check: the server, the tables and views, what is held - nothing else" ok \
     "{\"servicenow_insights_db_check\": true, \"report_web_dest\": \"$work/wc\"}" \
     "Report database 127.0.0.1:$dbport/site_reports: reached - $engine_says" 'as report_writer@% (may write)' \
-    'Tables and views: all 15 there, schema version 1' ', period month - 7 runs, 7 months (6 complete), 2026-05 to 2026-11, newest written 20' \
+    'Tables and views: all 15 there, schema version 1; portal tables: 2 of 2' ', period month - 7 runs, 7 months (6 complete), 2026-05 to 2026-11, newest written 20' \
     ', period 6m - ' '!Insights | read the window' '!Insights | the settings the report uses'
 [ "$(wc -l < "$work/snmock.jsonl")" = "$before" ] && ok "  ... ServiceNow not asked" || bad "  ... ServiceNow was read"
 [ -z "$(find "$work/wc" -name '*.html' 2>/dev/null)" ] && ok "  ... no pages" || bad "  ... pages written"
@@ -250,7 +320,7 @@ DB_ENV="$DB" run "servicenow_insights_db_check: the server, the tables and views
 RDB="${DB/REPORT_DB_USER=report_writer/REPORT_DB_USER=report_reader}"
 RDB="${RDB/REPORT_DB_PASSWORD=$wpw/REPORT_DB_PASSWORD=$rpw}"
 DB_ENV="$RDB" run "  ... as report_reader: the same, reads only" ok "{\"servicenow_insights_db_check\": true}" 'as report_reader@% (reads only)' \
-    'Tables and views: all 15 there' ', period month - 7 runs'
+    'Tables and views: all 15 there, schema version 1; portal tables: 2 of 2' ', period month - 7 runs'
 DB_ENV="${DB/REPORT_DB_PORT=$dbport/REPORT_DB_PORT=$((dbport + 9))}" run "  ... not reached: the job fails" fail \
     "{\"servicenow_insights_db_check\": true, \"servicenow_insights_db_timeout\": 3}" "Can't connect to MySQL server"
 DB_ENV="" run "  ... no credential: the job fails" fail "{\"servicenow_insights_db_check\": true}" 'servicenow_insights_db_check and the job template has no'
@@ -528,9 +598,9 @@ c = pymysql.connect(host="127.0.0.1", port=int(sys.argv[1]), user="root", passwo
 cur = c.cursor()
 cur.execute("CREATE DATABASE site_reports16")
 cur.execute("USE site_reports16")
-for name, sql in zip(D.OBJECTS, D.CREATE + D.VIEWS):          # 1.16.0's tables and views: all but the store's three
-    if name not in D.STORE_TABLES:
-        cur.execute(sql)
+for name, sql in zip(D.OBJECTS, D.CREATE + D.VIEWS):
+    if name not in D.STORE_TABLES + D.PORTAL_TABLES:
+        cur.execute(sql.replace("portal_meta JSON, ", ""))
 cur.execute("INSERT INTO schema_version (component, version, applied_at) VALUES ('servicenow_insights', 1, UTC_TIMESTAMP())")
 cur.execute("CREATE USER 'writer16'@'%%' IDENTIFIED BY '%s'" % sys.argv[3])
 cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON site_reports16.* TO 'writer16'@'%'")
@@ -540,18 +610,20 @@ tabs="the tables insights_ticket, insights_act_issue and insights_act_class are 
 for dc in true false; do
     mkdir -p "$work/w16$dc"
     case $dc in true) why="$tabs and this account cannot make them (CREATE command denied" ;; *) why="$tabs (servicenow_insights_db_create: false)" ;; esac
-    runs0=$(q root "$root" "SELECT COUNT(*) FROM site_reports16.insights_run")
+    "${rtc[@]}" exec "$name" "$dbcli" -uroot "-p$root" site_reports16 -e "DELETE FROM insights_figure" >/dev/null 2>&1 || bad "could not clear test figures"
     DB_ENV="$DB16 GENAI_KEY=test-key" run "a 1.16.0 database, a writer without CREATE, servicenow_insights_db_create $dc: the report and its figures" ok \
         "{$NOWA, \"servicenow_insights_db\": true, \"servicenow_insights_db_create\": $dc, \"report_web_dest\": \"$work/w16$dc\"}" \
         'Report database 127.0.0.1:'"$dbport"'/site_reports16: written' 'questions answered' '!placed from the ACT cache' '!from the report database;'
     [ "$(said "$why")" = 1 ] && [ "$(said "$tabs")" = 1 ] && ok "  ... one warning: the three tables, why, the CREATE grant" \
         || bad "  ... the warning: $(said "$why") / $(said "$tabs") times"
     [ "$(said 'grant the writer CREATE on the database')" = 1 ] && ok "  ... it names the grant" || bad "  ... the grant not named"
-    [ "$(q root "$root" "SELECT COUNT(*) FROM site_reports16.insights_run")" != "$runs0" ] || [ "$dc" = false ] \
-        && ok "  ... the figures in insights_run" || bad "  ... no run written"
+    [ "$(said 'portal snapshot skipped')" = 1 ] && [ "$(said 'Grant CREATE, ALTER, INDEX')" = 1 ] && [ "$(said 'docs/REPORT_DATABASE.md (Portal upgrade)')" = 1 ] \
+        && ok "  ... one portal warning with grants and SQL" || bad "  ... portal warning"
+    [ "$(q root "$root" "SELECT COUNT(*) > 0 FROM site_reports16.insights_run JOIN site_reports16.insights_figure USING(run_id) JOIN site_reports16.insights_node USING(run_id,variant,node)")" = "[[1]]" ] \
+        && ok "  ... figures written" || bad "  ... no figures written"
 done
-[ "$(q root "$root" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'site_reports16' AND table_name IN ('insights_ticket', 'insights_act_issue', 'insights_act_class')")" = "[[0]]" ] \
-    && ok "  ... the three tables still not there" || bad "  ... tables made"
+[ "$(q root "$root" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'site_reports16' AND table_name IN ('insights_ticket', 'insights_act_issue', 'insights_act_class', 'insights_org', 'insights_queue')")" = "[[0]]" ] \
+    && ok "  ... store and portal tables still absent" || bad "  ... tables made"
 # the read-only modes against that database: the trend read (read), the store's and the cache's loads - figures read, ok
 ro=$("$py" - "$repo" "$dbport" "$w16" 2>&1 <<'EOPY'
 
@@ -570,6 +642,26 @@ for m, extra in (("tickets_load", {"path": "/dev/null"}), ("act_load", {"cache_k
 EOPY
 ) && ok "  ... read, tickets_load and act_load on it: the figures read, the store's loads say why not" \
     || bad "  ... the read-only modes on a 1.16.0 database: $(echo "$ro" | tail -c 600)"
+
+# An existing store without snapshot columns: even if CREATE is already done, ALTER can be denied.
+"$py" - "$repo" "$dbport" "$root" <<'EOPY' || bad "could not prepare the older ticket store"
+import sys, pymysql
+sys.path.insert(0, sys.argv[1] + "/roles/servicenow_insights/library")
+import site_insights_db as D
+conn = pymysql.connect(host="127.0.0.1", port=int(sys.argv[2]), user="root", password=sys.argv[3],
+                       database="site_reports16", ssl_disabled=True, autocommit=True)
+cur = conn.cursor()
+for name, sql in zip(D.OBJECTS, D.CREATE):
+    if name in D.STORE_TABLES + D.PORTAL_TABLES:
+        cur.execute(sql.replace(D.PORTAL_FIELDS + ", ", ""))
+cur.execute("ALTER TABLE insights_run ADD portal_meta JSON")
+cur.execute("DELETE FROM insights_figure")
+EOPY
+DB_ENV="$DB16" run "ALTER denied on insights_ticket: the store and figures still written" ok \
+    "{$NOW, \"servicenow_insights_db\": true, \"servicenow_insights_db_required\": true}" 'site_reports16: written'
+[ "$(said 'portal snapshot skipped')" = 1 ] && [ "$(said 'ALTER command denied')" = 1 ] \
+    && [ "$(q root "$root" "SELECT EXISTS(SELECT 1 FROM site_reports16.insights_ticket), EXISTS(SELECT 1 FROM site_reports16.insights_figure)")" = "[[1, 1]]" ] \
+    && ok "  ... one ALTER warning, tickets and figures stored" || bad "  ... ALTER fallback"
 
 # ---- 17. the ticket store's folder (1.17.0b): removed however the run ends - a run that failed after the store's load
 # (servicenow_insights_db_required, the database refused), and a folder a killed job left a day ago ----
