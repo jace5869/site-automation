@@ -330,8 +330,8 @@ def _build_fleet_lookup(fleet_snap, opts):
         if re.match(r"^(?:[a-z]{2}[a-z0-9]{4})?(?:adir)?dc\d+$", low_cap):
             is_dc = True
         if is_dc:
-            svc_pri = 1
             if not svc_name:
+                svc_pri = 1
                 svc_name = "Active Directory"
             for tok in (cap, dns, _short(cap), _short(dns)):
                 if tok:
@@ -673,18 +673,28 @@ def _site_of_name(name, site_pattern="", fallback=""):
 def _mirror_route(row, reader, pattern):
     """The live destination read may omit its local cluster. A saved row has no reader."""
     def endpoint(side, alias, default):
-        cluster = row.get(side + "_cluster") or row.get(alias)
+        cluster = row.get(side + "_cluster") or (row.get(alias) if alias else "")
         if not cluster:
             path = str(row.get(side) or "")
             if "://" in path or path.count(":") > 1:
                 cluster = path.split(":", 1)[0]
         return str(cluster or default)
 
-    dst = endpoint("dst", "dc", reader)
+    source_only = row.get("seen") == "source"
+    dst = endpoint("dst", None if source_only else "dc", reader)
     # ONTAP can omit the local endpoint on either side of the transfer.
-    src = endpoint("src", "sc", reader if reader.casefold() != dst.casefold() else "")
+    local = row.get("dc") if source_only else (reader if reader.casefold() != dst.casefold() else "")
+    src = endpoint("src", "sc", local or "")
     return {"src_cluster": src, "dst_cluster": dst,
             "src_site": _site_of_name(src, pattern), "dst_site": _site_of_name(dst, pattern)}
+
+
+def _mirror_key(cluster, src, dst):
+    try:
+        from snapmirror_page import norm_path
+    except ImportError:
+        norm_path = str.casefold
+    return cluster.casefold(), norm_path(src), norm_path(dst)
 
 
 def _memberships(vm):
@@ -1095,7 +1105,7 @@ def build_ops_model(
                     or bool(v.get("ad_dc"))
                 )
                 svc_lbl = str(v.get("svc") or (vsw["service"] if vsw and vsw.get("service") else "") or ("Active Directory" if is_dc else "VMware Workload"))
-                pri_lbl = str(v.get("pri") or ("P1" if is_dc else _pri_label(vsw["pri"] if vsw else 3)))
+                pri_lbl = str(v.get("pri") or (_pri_label(vsw["pri"]) if vsw and vsw["service"] else "P1" if is_dc else "P3"))
                 locked, pow_lbl = _vm_locked_info(v, host_down=down)
                 if is_dc:
                     host_ad_dcs.append(vname)
@@ -1627,7 +1637,7 @@ def build_ops_model(
                     "short": vshort,
                     "memberships": vsw["memberships"] if vsw and not v.get("svc") else [],
                     "svc": str(v.get("svc") or (vsw["service"] if vsw and vsw.get("service") else "") or ("Active Directory" if is_dc else "VMware Workload")),
-                    "pri": str(v.get("pri") or ("P1" if is_dc else _pri_label(vsw["pri"] if vsw else 3))),
+                    "pri": str(v.get("pri") or (_pri_label(vsw["pri"]) if vsw and vsw["service"] else "P1" if is_dc else "P3")),
                     "power": pow_lbl,
                     "conn": str(v.get("conn") or ""),
                     "ha": ha_str,
@@ -2081,9 +2091,10 @@ def build_ops_model(
                 dst_p = str(sm.get("dst") or "")
                 route = _mirror_route(sm, cl, site_pat)
                 sm_cl = route["dst_cluster"]
-                if (sm_cl.lower(), dst_p.lower()) in seen_sm:
+                sm_key = _mirror_key(sm_cl, src_p, dst_p)
+                if sm_key in seen_sm:
                     continue
-                seen_sm.add((sm_cl.lower(), dst_p.lower()))
+                seen_sm.add(sm_key)
                 lag_s = sm.get("lag_s")
                 lag_min = round(float(lag_s) / 60.0, 1) if isinstance(lag_s, (int, float)) and lag_s >= 0 else None
                 healthy = sm.get("healthy")
@@ -2241,14 +2252,15 @@ def build_ops_model(
             for s in (nal_parts["snapmirror"].get("rows") or ()):
                 if not isinstance(s, dict):
                     continue
-                for side, owner, role in (("src", "sc", "source"), ("dst", "dc", "destination")):
-                    mirror_roles.setdefault((s.get(side + "_cluster") or s.get(owner), s.get(side)), set()).add(role)
                 route = _mirror_route(s, "", site_pat)
+                for side, role in (("src", "source"), ("dst", "destination")):
+                    mirror_roles.setdefault((route[side + "_cluster"], s.get(side)), set()).add(role)
                 sm_cl = route["dst_cluster"]
                 sm_dst = str(s.get("dst") or "")
-                if (sm_cl.lower(), sm_dst.lower()) in seen_sm:
+                sm_key = _mirror_key(sm_cl, str(s.get("src") or ""), sm_dst)
+                if sm_key in seen_sm:
                     continue
-                seen_sm.add((sm_cl.lower(), sm_dst.lower()))
+                seen_sm.add(sm_key)
                 lag_s = s.get("lag")
                 sm_sev = st_map_rep.get(str(s.get("st") or "").lower(), "unknown")
                 sm_word = str(s.get("word") or "").strip()

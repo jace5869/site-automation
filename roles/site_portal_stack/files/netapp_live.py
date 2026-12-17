@@ -269,8 +269,9 @@ def add_sites(m):
             if name == "clusters":
                 r["site"] = site_of(rx, r.get("name"))
             elif name == "snapmirror":
-                r["src_site"] = site_of(rx, r.get("src_cluster") or r.get("sc"))
-                r["dst_site"] = site_of(rx, r.get("dst_cluster") or r.get("dc"))
+                source_only = r.get("seen") == "source"
+                r["src_site"] = site_of(rx, r.get("src_cluster") or r.get("sc") or (r.get("dc") if source_only else ""))
+                r["dst_site"] = site_of(rx, r.get("dst_cluster") or ("" if source_only else r.get("dc")))
                 r["site"] = r["dst_site"]
             else:
                 r["site"] = site_of(rx, r.get("cluster"), r.get("svm"))

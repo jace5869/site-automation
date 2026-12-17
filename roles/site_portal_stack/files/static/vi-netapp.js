@@ -737,10 +737,12 @@
             expanded["wbs:risk"] = !isOpen("wbs:risk");
           } else {
             const open = actEl.dataset.open === "true";
-            priorities.forEach(pri => { expanded["wbs:"+pri] = open; });
+            // Collapse back to the service list, keeping the P1 and P2 summaries visible.
+            priorities.forEach(pri => { expanded["wbs:"+pri] = open || pri !== "P3"; });
             for (const row of serviceRows((ST.data.datastores || []).filter(matchesSiteOnly))) {
               const sub = "wbs:"+row.pri+":"+row.site;
-              expanded[sub] = expanded[row.key] = open;
+              expanded[sub] = true;
+              expanded[row.key] = open;
             }
           }
           writeLs(foldStore,expanded);
@@ -1068,8 +1070,8 @@
       const hits = buckets(alerts.flatMap(a => a.services_hit || []).filter(s => s.pri === "P1"), s => s.name)
         .map(([, list]) => list.sort((a,b) => b.vms - a.vms)[0]);
       return {id, alerts, hits, first, site:siteOf(first), pri:first.pri};
-    }).sort((a,b) => b.first.sev_rank - a.first.sev_rank || b.hits.length - a.hits.length ||
-      ageMinutes(b.first.age) - ageMinutes(a.first.age));
+    }).sort((a,b) => b.first.sev_rank - a.first.sev_rank ||
+      ageMinutes(b.first.age) - ageMinutes(a.first.age) || b.hits.length - a.hits.length);
   }
 
   function centerOrder(chains) {
@@ -1591,7 +1593,9 @@
   /* ---------------- TAB 1: OVERVIEW ---------------- */
   function renderOverview() {
     var d = ST.data;
-    var sum = d.summary || {};
+    const vmw = d.vmware || {};
+    const clusters = (vmw.clusters || []).filter(matchesSiteOnly);
+    const orphans = (vmw.orphaned_vms || []).filter(matchesSiteOnly);
     var hosts = allHosts().filter(function (h) { return matchesFilter(h); });
     var dss = (d.datastores || []).filter(function (x) { return matchesFilter(x); });
     var na = d.netapp || {};
@@ -1643,7 +1647,7 @@
       {
         id: "t-vi", cls: "t-blue", lbl: "VI HOSTS", tab: "vmware",
         big: hostsOnline + "/" + hosts.length + " UP",
-        sub: hostsDown + " down · " + hostsMaint + " grey maint · " + (sum.clusters || 0) + " clusters",
+        sub: hostsDown + " down · " + hostsMaint + " grey maint · " + clusters.length + " clusters",
         foot: "Open VMware →"
       },
       {
@@ -1655,7 +1659,7 @@
       {
         id: "t-na", cls: "t-teal", lbl: "NETAPP RUNWAY", tab: "netapp",
         big: (topAg && topAg.pct != null) ? topAg.pct.toFixed(1) + "%" : (na.configured ? "Unknown" : "OFF"),
-        sub: topAg ? (topAg.name + " · " + (na.snap_overflow_count || 0) + " snap overflow" + (smBad ? " · " + smBad + " SM issue" : "")) : (na.why || "No aggregates read"),
+        sub: topAg ? (topAg.name + " · " + (na.volumes || []).filter(v => v.snap_overflow && matchesSiteOnly(v)).length + " snap overflow" + (smBad ? " · " + smBad + " SM issue" : "")) : (na.why || "No aggregates read"),
         foot: "Lim " + Math.round(na.aggr_warn || 85) + "/" + Math.round(na.aggr_max_pct || 97) + "% · NetApp →"
       },
       {
@@ -1666,8 +1670,8 @@
       },
       {
         id: "t-gov", cls: "t-violet", lbl: "GOVERNANCE & DRIFT", tab: "vmware",
-        big: (sum.hosts_unmanaged || 0) + " UNMGD",
-        sub: (sum.hosts_unmanaged_flagged || 0) + " >" + (d.unmanage_flag_hours || 8) + "h · " + (sum.build_drift || 0) + " ESXi drift · " + (sum.orphaned_vms || 0) + " orphan · " + (sum.ontap_version_drift || 0) + " ONTAP drift",
+        big: hosts.filter(h => h.unmanaged).length + " UNMGD",
+        sub: hosts.filter(h => h.unmanaged?.flagged).length + " >" + (d.unmanage_flag_hours || 8) + "h · " + hosts.filter(h => h.build_drift).length + " ESXi drift · " + orphans.length + " orphan · " + (na.versions || []).filter(v => v.drift && matchesSiteOnly(v)).length + " ONTAP drift",
         foot: "Inspect in VMware →"
       }
     ];
@@ -2161,7 +2165,7 @@
     return el("table", "vn-tbl", [
       el("thead", "", el("tr", "", ["VM", "Host", "Power", "Disk used"].map(function (t) { return el("th", "", t); }))),
       el("tbody", "", vms.map(function (v) {
-        return el("tr", "", [v.name, v.host, v.power, diskUsed(v.committed)].map(function (t) { return el("td", "", t); }),
+        return el("tr", "", [v.name, v.host, v.power, diskUsed(v.committed)].map(function (t) { return el("td", "", el("span", "vn-cut", t, {title: t})); }),
           {"data-vn-key": "vm:" + (v.id || v.name)});
       }))
     ]);
@@ -2458,7 +2462,7 @@
         const slot = child.localName+"."+(child.classList[0] || "")+":"+(child.dataset.act || "");
         const n = slots.get(slot) || 0;
         slots.set(slot,n+1);
-        child.dataset.vnKey = node.dataset.vnKey+"/"+slot+n;
+        child.dataset.vnKey = "part:"+slot+n;
       }
       if (!child.title && child.matches(".vn-chip,.vn-mono,.vn-sub2,.vn-host-sub,.vn-disc-btn,.vn-meter-legend span,.vn-tbl td,.vn-tile-sub,.vn-tile-foot")) {
         child.title = child.textContent;
@@ -2534,6 +2538,7 @@
     ], {"data-vn-key": "na:aggrs"});
 
     /* 2. Volumes & LUNs (A1 plain link, A3 ALL verified datastores, A4 worst LUN state + "N LUNs", A6 Unknown) */
+    const overflows = allVols.filter(v => v.snap_overflow).length;
     var focusVols = allVols.filter(function (v) { return v.ds_id || v.sev !== "ok" || v.snap_overflow || v.lun_sev === "crit" || (v.days != null && v.days <= 90); });
     var shownVols = (ST.showAllVols || ST.q || !focusVols.length) ? allVols : focusVols;
     var toggleVolsBtn = allVols.length > focusVols.length && focusVols.length > 0
@@ -2547,7 +2552,7 @@
         el("h2", "", "Volumes & LUNs: Runway & Snapshot Reserve"),
         el("div", "vn-panel-meta", [
           makeExpandLink("na"),
-          na.snap_overflow_count > 0 ? chip("crit", na.snap_overflow_count + " Snap Reserve Overflow" + (na.snap_overflow_count === 1 ? "" : "s")) : chip("ok", "0 Snap Overflows"),
+          overflows > 0 ? chip("crit", overflows + " Snap Reserve Overflow" + (overflows === 1 ? "" : "s")) : chip("ok", "0 Snap Overflows"),
           toggleVolsBtn
         ])
       ]),
@@ -2781,7 +2786,7 @@
 
     /* 5. ONTAP EMS Events (A8: severity = worst KNOWN; unread clusters shown separately and NEVER lower it) */
     var emsHours = Math.round((ems.counts && ems.counts.hours) || 24);
-    var emsEventsCnt = (ems.counts && ems.counts.events) || emsRows.length;
+    var emsEventsCnt = (ST.site === "ALL" && !ST.q && ems.counts?.events) || emsRows.reduce((n,e) => n + (e.n || 1), 0);
     var emsHasCrit = emsRows.some(function (e) { return e.sev === "crit"; });
     var emsFailed = ems.errors ? ems.errors.length : 0;
     var emsKnownSev = emsHasCrit ? "crit" : (emsRows.length ? "warn" : ((!ems.available || emsFailed) ? "unknown" : "ok"));
