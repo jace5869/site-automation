@@ -6,7 +6,16 @@
   breakdowns, freshness warnings and CSV export. See [Ticket insights](docs/PORTAL_INSIGHTS.md).
 - **To set up** enable `servicenow_insights_db`, run **ServiceNow - ticket insights** once in full mode,
   schedule its breach launch hourly, run **Site portal - deploy** with the database reader and grant
-  **Ticket insights** under **Admin → Page access**.
+  **Ticket insights** under **Admin → Page access**. Then run **AAP - set up job templates** with
+  `aap_templates_only: ["Mail relay - add an IP", "Mail relay - remove an IP", "Mail relay - remove unused addresses"]`
+  (the fix below).
+- **Fixed (1.180.1): AAP - set up job templates skipped the three mail relay workflows.** Their plan step answered
+  `mail_relay_green_no_change` with the YAML boolean `true`, but the survey offers the text `'true'`, so the setup
+  reported *SKIPPED - ... does not offer True* and the workflows stayed as before (red when nothing changes).
+- The **Ticket insights** menu entry appears by itself after the first full run: the portal looks for the tables every
+  5 minutes, so no second **Site portal - deploy** is needed.
+- **About to breach** (hourly) prints its headline and tiles in the job output again, and the reason when ServiceNow
+  was not read (no ticket rows).
 
 ## 1.180.1 — 2026-12-17
 

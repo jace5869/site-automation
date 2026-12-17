@@ -86,7 +86,7 @@
 
 - name: Breach | {{ _snb_doc.title }}
   ansible.builtin.debug:
-    msg: "{{ (_snb_doc | report_text).splitlines() }}"      # the same text as the page and the email (as the full report prints)
+    msg: "{{ [_snb_doc.title, _snb_doc.subtitle] + (_snb_doc.summary | default([]) | map(attribute='label') | zip(_snb_doc.summary | default([]) | map(attribute='value')) | map('join', ': ') | list) }}"   # headline and tiles only: no ticket rows in the job output
 
 - name: Breach | the numbers as job artifacts (servicenow_insights_breach)
   ansible.builtin.set_stats:
@@ -132,7 +132,7 @@
 - name: Breach | ServiceNow read (servicenow_insights_fail)
   ansible.builtin.assert:
     that: _snb.ok | default(false) | bool
-    fail_msg: "{{ _snb.error | default('ServiceNow was not read', true) }} - servicenow_insights_fail: false makes this a report only."
+    fail_msg: "{{ _snb.error | default('ServiceNow was not read', true) | truncate(300) }} - servicenow_insights_fail: false makes this a report only."   # the module's own sentence (HTTP status + what to fix), as the full report prints
     quiet: true
   when: servicenow_insights_fail | bool
 

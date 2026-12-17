@@ -130,6 +130,31 @@ class Insights(unittest.TestCase):
         self.assertTrue(sp.template_allowed(cfg, cn, action))
         self.assertFalse(sp.template_allowed(cfg, cn, dict(action, who=[])))
 
+    def test_menu_appears_after_the_first_run_without_a_deploy(self):
+        sp = portal.sp
+        cfg = portal.Site(self).cfg()
+        cfg.insights = True
+        reader = mock.Mock()
+        reader.available.side_effect = [False, True]
+        clock = [1000.0]
+        started = []
+        thread = lambda target, daemon: started.append(target) or mock.Mock()
+        with mock.patch.object(live, "Reader", return_value=reader), \
+                mock.patch.object(sp.time, "monotonic", side_effect=lambda: clock[0]), \
+                mock.patch.object(sp.threading, "Thread", side_effect=thread):
+            handler = sp.make_handler(cfg, sp.Portal(cfg, aap=mock.Mock()), str(Path(portal.FILES) / "static"))
+            self.assertFalse(cfg.insights)              # no tables at start: no menu entry
+            req = object.__new__(handler)
+            req.path, req.client_address, req.headers = "/healthz", ("192.0.2.1", 0), {}
+            req._send = lambda code, *args, **kw: code
+            req.do_GET()
+            self.assertEqual(started, [])               # not again within 5 minutes
+            clock[0] += 301
+            req.do_GET()
+            self.assertEqual(len(started), 1)
+            started[0]()
+            self.assertTrue(cfg.insights)               # the job made its tables: the menu entry shows
+
     def test_unknown_scope(self):
         self.write()
         answer = self.reader.read({"scope": ["unknown"]})
@@ -196,7 +221,7 @@ class Insights(unittest.TestCase):
                 if "site_insights_db" in task or "site_servicenow_insights" in task or "_sni_db" in task.get("ansible.builtin.set_fact", {}):
                     self.assertTrue(task.get("no_log"), task["name"])
         breach = (tasks / "breach.yml").read_text()
-        self.assertNotIn("_snb.error", breach)
+        self.assertIn("_snb.error | default('ServiceNow was not read', true) | truncate(300)", breach)   # the reason, kept short
         self.assertNotIn("report_text", breach)
         self.assertEqual(db.short_error(Exception(1142, "private record")), "MySQL error 1142")
         self.assertNotIn("private", db.short_error(RuntimeError("private record")))

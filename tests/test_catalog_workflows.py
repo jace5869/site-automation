@@ -185,7 +185,7 @@ class Catalog(unittest.TestCase):
         for action in ("add an IP", "remove an IP", "remove unused addresses"):
             w = next(w for w in WFS if w["name"] == "Mail relay - " + action)
             nodes = {n["id"]: n for n in w["nodes"]}
-            self.assertEqual(nodes["plan"]["extra_data"], {"mail_relay_green_no_change": True})
+            self.assertEqual(nodes["plan"]["extra_data"], {"mail_relay_green_no_change": "true"})  # a survey choice: the text, not a YAML boolean
             self.assertEqual(nodes["plan"]["success"], ["gate"])
             self.assertFalse(nodes["plan"].get("failure") or nodes["plan"].get("always"))
             self.assertEqual(nodes["gate"], {"id": "gate", "template": GATE, "success": ["approve"], "failure": ["end"],

@@ -32,7 +32,7 @@ The ticket store excludes descriptions, notes, people and CIs. The separate queu
 
 | Code | What to check |
 |---|---|
-| SA-PINS-01 | No full snapshot. Check the writer credential, run the full job and check its database status. If the menu is missing, verify the reader can select insights_org, redeploy and check page grants. |
+| SA-PINS-01 | No full snapshot. Check the writer credential, run the full job and check its database status. If the menu is missing, verify the reader can select insights_org and check page grants. The portal looks for the tables every 5 minutes, so the menu entry appears after the first full run without a second deploy. |
 | SA-PINS-02 | Read failed. Check the report_reader credential, database grants, TLS and schema upgrade. |
 | SA-PINS-03 | Read time is older than portal_insights_stale_hours (26) or portal_insights_queue_stale_hours (2). Check the corresponding schedule and job status. |
 | SA-PINS-04 | Active ticket read failed or hit the record cap. Check the job, group selection and servicenow_insights_max_records. The previous queue remains visible. |

@@ -8786,6 +8786,17 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         import insights_page
         insights = insights_page.Reader(AdDb(cfg).connect, cfg.insights_hours, cfg.insights_queue_hours)
         cfg.insights = insights.available()
+    insights_checked = [time.monotonic()]
+
+    def insights_recheck():
+        """1.181.0: the menu entry appears once the insights job made its tables - no second deploy (checked every 5 min, in the background)."""
+        if insights is None or cfg.insights or time.monotonic() - insights_checked[0] < 300:
+            return
+        insights_checked[0] = time.monotonic()
+
+        def check():
+            cfg.insights = insights.available()
+        threading.Thread(target=check, daemon=True).start()
     adl = AdLive(cfg, portal.log, getattr(portal, "aap", None)) if cfg.ad else None      # 1.101.2: the live AD page
     nal = nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.netapp else None)   # NetApp DB reader
     app_dir = os.path.dirname(os.path.abspath(static_dir))
@@ -9203,6 +9214,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             return self._send(code, b"" if code == 304 else data, ctype, [("ETag", tag)], cache=cache)
 
         def do_GET(self):
+            insights_recheck()
             u = urllib.parse.urlsplit(self.path)
             path = u.path
             api = path.lower().startswith("/api/")
