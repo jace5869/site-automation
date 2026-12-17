@@ -432,6 +432,21 @@ class ApprovalPlan(unittest.TestCase):
         got = env.from_string(decision).render(_vd_plan=self.plan(), _vd_pre_res=[{}, {"issues": issues}], _vd=self.checked)
         self.assertEqual(got, {"build": False, "why": issues})
 
+    def test_pickup_requires_one_exact_workflow(self):
+        import jinja2.nativetypes
+        with open(os.path.join(HERE, "..", "roles/vmware_vm/tasks/deploy_workflow_find.yml")) as f:
+            expr = yaml.safe_load(f)[0]["block"][2]["ansible.builtin.set_fact"]["_vp_wf"]
+        env = jinja2.nativetypes.NativeEnvironment(undefined=jinja2.StrictUndefined)
+        rows = [dict(name="Approval copy", id=1), dict(name="Approval", id=2)]
+        args = dict(_vp_workflow="Approval", _vp_wf_find1=dict(status=200, json=dict(results=rows)), _vp_wf_find2={})
+        render = env.from_string(expr).render
+        self.assertEqual(render(**args)["id"], 2)
+        rows.append(dict(name="Approval", id=3))
+        result = render(**args)
+        self.assertEqual(result["id"], 0)
+        self.assertIn('2 workflows named "Approval"', result["error"])
+        self.assertIn("Execute on only the approval workflow", result["error"])
+
     def test_handoff_launch_sends_parent_workflow_only_for_no_touch(self):
         import jinja2.nativetypes
         root = os.path.join(HERE, "..", "roles/vmware_vm/tasks")

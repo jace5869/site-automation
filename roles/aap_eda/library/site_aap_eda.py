@@ -1,9 +1,12 @@
 #!/usr/bin/python
 """Configure the optional VM pickup through the AAP gateway. Never emit response bodies."""
+import hashlib
 import json
 import re
 import time
 from urllib.parse import urlencode, urlsplit
+
+import yaml
 
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.site_aap import Api, connection
@@ -26,6 +29,12 @@ def field(row, key):
         for alias in (key, key[:-3], "eda_credential_id", "eda_credential", "credential_id", "credential"):
             if alias in row:
                 return reference(row[alias])
+    if key == "source_mappings":
+        value = row.get(key)
+        try:
+            return yaml.safe_dump(yaml.safe_load(value)) if isinstance(value, str) else None
+        except yaml.YAMLError:
+            return None
     if key == "extra_var":
         value = row.get(key)
         try:
@@ -143,7 +152,11 @@ class Setup:
                 time.sleep(2)
             book = self.named("rulebooks", RULEBOOK, project=project["id"])
             if book:
-                return book["id"]
+                if "rulebook_content" not in book:
+                    book = self.request("rulebooks/%d/" % book["id"])
+                if not book.get("rulebook_content"):
+                    raise RuntimeError("SA-EDA-04: check the imported rulebook content.")
+                return book
         text = "SA-EDA-04: sync the EDA project and rerun setup when " + RULEBOOK + " is imported."
         if self.check:
             self.report.append(text)
@@ -161,11 +174,20 @@ class Setup:
         if not self.org_id:
             raise RuntimeError("SA-EDA-01: check EDA organization access.")
         ids = {}
-        for role in ("stream", "controller", "git", "registry"):
+        for role, expected in (("stream", "external"), ("controller", "Red Hat Ansible Automation Platform"),
+                               ("git", "Source Control"), ("registry", "Container Registry")):
             name = p[role + "_credential"].strip()
             if not name and role in ("stream", "controller"):
                 raise RuntimeError("SA-EDA-02: set the " + role + " credential name.")
-            ids[role] = self.named("eda-credentials", name, org=self.org_id, credential=True)["id"] if name else None
+            ids[role] = None
+            if name:
+                cred = self.named("eda-credentials", name, org=self.org_id, credential=True)
+                key = "kind" if role == "stream" else "name"
+                if key not in (cred.get("credential_type") or {}):
+                    cred = self.request("eda-credentials/%d/" % cred["id"])
+                if (cred.get("credential_type") or {}).get(key) != expected:
+                    raise RuntimeError("SA-EDA-02: credential %s requires type %s." % (name, expected))
+                ids[role] = cred["id"]
 
         project = self.ensure("projects", p["project"], credential_id=ids["git"], **source)
         de = self.ensure("decision-environments", p["de_name"], image_url=p["de_image"], credential_id=ids["registry"])
@@ -179,10 +201,15 @@ class Setup:
             self.report.append("Activation deferred until the differences above are resolved.")
             return
         book = self.rulebook(project)
+        mappings = ""
+        if book and stream:
+            mappings = yaml.safe_dump([dict(source_name="ServiceNow", event_stream_id=stream["id"],
+                                            event_stream_name=stream["name"],
+                                            rulebook_hash=hashlib.sha256(book["rulebook_content"].encode()).hexdigest())])
         variables = dict(vm_deploy_eda_template=PICKUP, vm_deploy_eda_organization=p["organization"],
                          vm_deploy_eda_tables=p["tables"])
-        self.ensure("activations", p["activation"], rulebook_id=book, decision_environment_id=de.get("id"),
-                    event_streams=[stream.get("id")], eda_credentials=[ids["controller"]],
+        self.ensure("activations", p["activation"], rulebook_id=book and book["id"], decision_environment_id=de.get("id"),
+                    source_mappings=mappings, eda_credentials=[ids["controller"]],
                     extra_var=json.dumps(variables, sort_keys=True), is_enabled=p["activation_enabled"])
 
 

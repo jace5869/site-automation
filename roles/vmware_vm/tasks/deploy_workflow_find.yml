@@ -44,10 +44,9 @@
           {%- set rs = [_vp_wf_find1, _vp_wf_find2] | selectattr('status', 'defined') | list -%}
           {%- set r = rs[-1] if rs else {} -%}
           {%- set found = (r.json.results | default([])) if r.status | default(0) == 200 else [] -%}
-          {%- if _vp_verify_ticket | default(false) | bool -%}
-          {%-   set found = found | selectattr('name', 'equalto', _vp_workflow) | list -%}
-          {%-   set found = found if _vp_workflow | trim and found | length == 1 else [] -%}
-          {%- endif -%}
+          {%- set found = found | selectattr('name', 'equalto', _vp_workflow) | list -%}
+          {%- set count = found | length -%}
+          {%- set found = found if _vp_workflow | trim and count == 1 else [] -%}
           {{ {'api': ('api/controller/v2/' if rs | length == 1 else 'api/v2/') if rs else '', 'status': r.status | default(0), 'id': found[0].id | default(0) if found else 0,
               'error': '' if found else
                        ('not checked: no AAP credential (a dry run does without it)' if not rs else
@@ -57,6 +56,8 @@
                         if r.status in [401, 403] else
                         ('AAP has no API at ' ~ _vp_aap_host ~ "/api/controller/v2/ or /api/v2/ (HTTP 404): the credential's URL must be AAP's own address")
                         if r.status == 404 else
+                        (count ~ ' workflows named "' ~ _vp_workflow ~ '" that the AAP user may see: give the pickup'
+                         ~ "'s AAP user Execute on only the approval workflow") if count > 1 else
                         ('no workflow named "' ~ _vp_workflow ~ '" that the AAP user may see: check ' ~ _vp_workflow_setting ~ ', and give the user'
                          ~ ' the Execute role on that workflow'))} }}
 

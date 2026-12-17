@@ -635,6 +635,7 @@ approval workflow. Never point a webhook at the workflow or the deploy job.
    and EDA, credential names, image and `aap_eda_tables` (same list as
    `vm_deploy_poll_tables`, initially incident). Use dedicated EDA objects.
 5. Launch **Check** to list missing objects and differing fields, then **Run**.
+   The activation API fields were written for AAP 2.5–2.7. Verify them first with the setup job’s **Check** run.
    The EDA project follows the pickup project's Git URL and branch. Wait for
    import and rerun if necessary. Review differences before using
    `aap_eda_overwrite: true` on the project, DE or stream. Setup never deletes.

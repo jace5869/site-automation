@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise both AAP bases in memory, including the existing-template survey writer."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -31,8 +32,10 @@ class Fake(Api):
                            "projects": [dict(id=4, scm_url="https://git.corp.example.mil/site.git", scm_type="git", scm_branch="main")]}
         self.objects = {"organizations": [dict(id=2, name="SITEA")],
                         "eda-credentials": [dict(id=5, name="VM pickup only", organization_id=7),
-                                            dict(id=6, name="ServiceNow VM requests", organization_id=2),
-                                            dict(id=7, name="VM pickup only", organization_id=2)],
+                                            dict(id=6, name="ServiceNow VM requests", organization_id=2,
+                                                 credential_type=dict(kind="external")),
+                                            dict(id=7, name="VM pickup only", organization_id=2,
+                                                 credential_type=dict(name="Red Hat Ansible Automation Platform"))],
                         "rulebooks": [], "projects": [], "event-streams": [], "decision-environments": [], "activations": []}
 
     def call(self, method, path, body=None, base=None):
@@ -51,7 +54,8 @@ class Fake(Api):
             row = dict(body, id=10 + len(self.writes))
             rows.append(row)
             if kind == "projects":
-                store["rulebooks"].append(dict(id=9, name="vm_deploy_servicenow.yml", project_id=row["id"]))
+                store["rulebooks"].append(dict(id=9, name="vm_deploy_servicenow.yml", project_id=row["id"],
+                                               rulebook_content=(ROOT / "extensions/eda/rulebooks/vm_deploy_servicenow.yml").read_text()))
             if kind == "event-streams":
                 row["url"] = "https://aap.corp.example.mil/api/eda/v1/external_event_stream/test/"
             return 201, row
@@ -89,11 +93,38 @@ class TestSetup(unittest.TestCase):
         activation = self.api.objects["activations"][0]
         self.assertFalse(activation["is_enabled"])
         self.assertEqual(activation["eda_credentials"], [7])
-        self.assertEqual(activation["event_streams"], [self.api.objects["event-streams"][0]["id"]])
+        self.assertNotIn("event_streams", activation)
+        stream = self.api.objects["event-streams"][0]
+        content = self.api.objects["rulebooks"][0]["rulebook_content"]
+        self.assertEqual(yaml.safe_load(activation["source_mappings"]), [
+            dict(source_name=yaml.safe_load(content)[0]["sources"][0]["name"], event_stream_id=stream["id"],
+                 event_stream_name=stream["name"], rulebook_hash=hashlib.sha256(content.encode()).hexdigest())])
         self.assertEqual(json.loads(activation["extra_var"]), dict(vm_deploy_eda_template="VM - pick up deploy tickets",
                          vm_deploy_eda_tables=["incident"], vm_deploy_eda_organization="SITEA"))
         self.assertEqual(self.apply().count("matches"), 4)
         self.assertEqual(len(self.api.writes), 4)
+
+    def test_mapping_drift(self):
+        self.apply()
+        self.api.writes.clear()
+        activation = self.api.objects["activations"][0]
+        for value in ("", "[]", activation["source_mappings"].replace("ServiceNow", "Other")):
+            activation["source_mappings"] = value
+            self.assertIn("differs in source_mappings", self.apply(True))
+        self.assertFalse(self.api.writes)
+
+    def test_wrong_credential_types_before_writes(self):
+        self.p.update(git_credential="Git", registry_credential="Registry")
+        creds = self.api.objects["eda-credentials"]
+        creds.extend([dict(id=8, name="Git", credential_type=dict(name="Source Control")),
+                      dict(id=9, name="Registry", credential_type=dict(name="Container Registry"))])
+        for cred in creds[1:]:
+            expected = cred["credential_type"]
+            cred["credential_type"] = dict(name="Wrong", kind="wrong")
+            with self.assertRaisesRegex(RuntimeError, "SA-EDA-02.*" + cred["name"] + ".*" + next(iter(expected.values()))):
+                self.apply()
+            cred["credential_type"] = expected
+            self.assertFalse(self.api.writes)
 
     def test_drift(self):
         self.p["activation_enabled"] = True
