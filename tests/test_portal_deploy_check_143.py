@@ -604,8 +604,10 @@ class EndToEndPlaybookChecks(unittest.TestCase):
         env = NativeEnvironment(undefined=StrictUndefined)
         env.filters["hash"] = lambda value, alg: hashlib.new(alg, value.encode()).hexdigest()
         digest = hashlib.sha256(b"replacement").hexdigest()
-        for active, rc, expected in (("old", 0, True), ("", 1, False), (digest, 0, False)):
+        for active, rc, marker, expected in (("old", 0, False, True), ("", 1, False, False),
+                                             ("", 1, True, True), (digest, 0, False, False)):
             self.assertIs(env.from_string(pending).render(_portal_ldap_login="replacement",
+                          _portal_ldap_restart={"stat": {"exists": marker}},
                           _portal_ldap_state={"stdout": digest}, _portal_ldap_active={"stdout": active, "rc": rc}), expected)
 
     def test_refresh_ldap_unreadable_login_warns(self):
@@ -629,7 +631,10 @@ case "$1 $2" in
   'version --format') echo 4.9.4 ;;
   'exec site-portal-app') cat "$STATE/active" ;;
   'secret inspect') cat "$STATE/hash" ;;
-  'secret create') test "$3" = --replace || exit 1
+  'run --rm') case "$*" in *"/data/ldap-refused /data/ldap-pending") ;; *) exit 1 ;; esac
+              echo clear >> "$STATE/events" ;;
+  'secret create') test "$(stat -c %a "$STATE/ldap-restart-pending")" = 600 || exit 1
+                   test "$3" = --replace || exit 1
                    sha256sum | cut -d' ' -f1 > "$STATE/hash"
                    echo create >> "$STATE/events" ;;
   *) exit 1 ;;
@@ -651,18 +656,16 @@ esac
                 os.chmod(path, 0o755)
             with open(tmp + "/hash", "w") as f:
                 f.write("old")
-            with open(tmp + "/active", "w") as f:
-                f.write("old")
             with open(tmp + "/events", "w+") as events:
                 for args, message, expected in [
                     (["--check"], "LDAP login would be updated", []),
-                    ([], None, ["create", "restart"]),
-                    ([], "LDAP login updated - portal restarted (", ["create", "restart", "restart"]),
-                    ([], "LDAP login unchanged", ["create", "restart", "restart"]),
+                    ([], None, ["create", "clear", "restart"]),
+                    ([], "LDAP login updated - portal restarted (", ["create", "clear", "restart", "restart"]),
+                    ([], "LDAP login unchanged", ["create", "clear", "restart", "restart"]),
                 ]:
                     result = subprocess.run([ap, "-i", "localhost,", "-c", "local",
                                              "playbooks/site_portal_refresh_ldap.yml", "-e", "target=localhost",
-                                             "-e", "ansible_become=false"] + args, cwd=REPO, env=env,
+                                             "-e", "ansible_become=false", "-e", "portal_config_dir=" + tmp] + args, cwd=REPO, env=env,
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     self.assertNotIn(env["MICROSOFT_AD_LDAP_PASSWORD"], result.stdout)
                     if message is None:

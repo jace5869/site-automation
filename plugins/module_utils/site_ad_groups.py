@@ -516,9 +516,11 @@ class Reader(object):
             return False
         try:
             with open(self.hold_file, "r") as f:
-                salt, digest = f.read().split()
+                record = f.read().split()
+            ok = record[:1] == ["ok"]
+            salt, digest = record[1:] if ok else record
             if self._fingerprint(bytes.fromhex(salt)) == digest:
-                return True
+                return not ok
             os.unlink(self.hold_file)                       # a replacement password gets a new attempt
         except FileNotFoundError:
             pass
@@ -526,13 +528,24 @@ class Reader(object):
             return True                                   # cannot verify a previous refusal
         return False
 
-    def _save_hold(self):
-        if not self.hold_file or not self.o.get("password"):
-            return
-        salt = os.urandom(16)
-        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(self.hold_file), delete=False) as f:
-            f.write("%s %s\n" % (salt.hex(), self._fingerprint(salt)))
-        os.replace(f.name, self.hold_file)
+    def _save_hold(self, record):
+        directory = os.path.dirname(self.hold_file) or "."
+        f = tempfile.NamedTemporaryFile("w", dir=directory, delete=False)
+        try:
+            with f:
+                f.write(record + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(f.name, self.hold_file)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.unlink(f.name)
+            raise
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     def servers(self):
         """The DCs to ask: [{fqdn, address}] - the deploy's (portal_ldap_server, the inventory's DCs: {name, address}), else
@@ -579,16 +592,23 @@ class Reader(object):
             if self.refused:
                 return None, "", "the bind was refused (invalidCredentials) - held until the LDAP login is refreshed"
             # A pending attempt uses the same fingerprint as a refusal, even across a restart.
+            record = None
             try:
-                self._save_hold()
+                if self.hold_file and self.o.get("password"):
+                    salt = os.urandom(16)
+                    record = "%s %s" % (salt.hex(), self._fingerprint(salt))
+                    self._save_hold(record)
             except OSError:
                 return None, "", "cannot record the bind attempt (data volume full or read-only) - no bind sent"
             c, server, err = self._open()
             if c is None and "invalidCredentials" in str(err):
                 self.refused = True
-            elif self.hold_file and self.o.get("password"):
+            elif record:
                 try:
-                    os.unlink(self.hold_file)
+                    if c is not None:
+                        self._save_hold("ok " + record)
+                    else:
+                        os.unlink(self.hold_file)  # transient error, no refusal
                 except OSError:
                     pass  # a restart will conservatively keep the hold
             return c, server, err

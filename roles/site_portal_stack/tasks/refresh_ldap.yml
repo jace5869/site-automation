@@ -42,10 +42,16 @@
   check_mode: false
   no_log: true
 
+- name: LDAP | check for an interrupted restart
+  ansible.builtin.stat:
+    path: "{{ portal_config_dir }}/ldap-restart-pending"
+  register: _portal_ldap_restart
+
 - name: LDAP | check whether the portal needs a restart
   ansible.builtin.set_fact:
     _portal_ldap_pending: >-
-      {{ (_portal_ldap_state.stdout | trim) != (_portal_ldap_login | hash('sha256')) or
+      {{ _portal_ldap_restart.stat.exists or
+         (_portal_ldap_state.stdout | trim) != (_portal_ldap_login | hash('sha256')) or
          (_portal_ldap_active.rc == 0 and (_portal_ldap_active.stdout | trim) != (_portal_ldap_login | hash('sha256'))) }}
   no_log: true
 
@@ -54,6 +60,12 @@
     name: site-portal-app.service
     state: restarted
     scope: "{{ portal_scope }}"
+  when: not ansible_check_mode and _portal_ldap_pending
+
+- name: LDAP | clear the pending restart after activation
+  ansible.builtin.file:
+    path: "{{ portal_config_dir }}/ldap-restart-pending"
+    state: absent
   when: not ansible_check_mode and _portal_ldap_pending
 
 - name: LDAP | result

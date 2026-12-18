@@ -1250,7 +1250,33 @@ class Portal(unittest.TestCase):
             with patch.object(reader, "_save_hold", side_effect=OSError("full")):
                 self.assertEqual(reader.open(), (None, "", "cannot record the bind attempt (data volume full or read-only) - no bind sent"))
             self.assertIsNotNone(reader.open()[0])
-            self.assertFalse(os.path.exists(reader.hold_file))
+            self.assertFalse(G.Reader(opts).refused)
+
+    def test_bind_requires_file_and_directory_sync(self):
+        with tempfile.TemporaryDirectory() as data:
+            calls = []
+            reader = G.Reader({"hold_file": os.path.join(data, "hold"), "password": "test"},
+                              opener=lambda opts: calls.append(opts))
+            for effects in ([OSError("file")], [None, OSError("directory")]):
+                with patch.object(os, "fsync", side_effect=effects):
+                    self.assertIn("no bind sent", reader.open()[2])
+            self.assertEqual(calls, [])
+
+    def test_success_replaces_pending_with_same_fingerprint(self):
+        with tempfile.TemporaryDirectory() as data:
+            opts = {"hold_file": os.path.join(data, "hold"), "password": "test"}
+            pending = []
+
+            def bind(login):
+                with open(login["hold_file"]) as f:
+                    pending.append(f.read())
+                return object(), "dc", ""
+
+            with patch.object(os, "unlink", side_effect=OSError("busy")):
+                self.assertIsNotNone(G.Reader(opts, opener=bind).open()[0])
+                with open(opts["hold_file"]) as f:
+                    self.assertEqual(f.read(), "ok " + pending[0])
+                self.assertFalse(G.Reader(opts).refused)
 
     def test_refusal_survives_restart_until_password_changes(self):
         with tempfile.TemporaryDirectory() as data:
