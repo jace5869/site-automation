@@ -1750,11 +1750,13 @@ class AccessTabTests(unittest.TestCase):
 
         # 1) Directory fsync error after os.replace -> HTTP 503, error message, NO success banner, page shows disk truth
         orig_fsync = os.fsync
+        # 1.184.1: the LDAP bind hold also fsyncs a directory before the grant write - fail only the grant's own
+        original_grant = os.stat(store.path)
         dir_fsync_failed = [False]
 
         def fail_dir_fsync(fd):
             st = os.fstat(fd)
-            if stat.S_ISDIR(st.st_mode):
+            if stat.S_ISDIR(st.st_mode) and not os.path.samestat(original_grant, os.stat(store.path)):
                 dir_fsync_failed[0] = True
                 raise OSError("EIO: directory fsync failed")
             return orig_fsync(fd)
