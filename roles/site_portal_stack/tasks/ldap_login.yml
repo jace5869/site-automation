@@ -1,0 +1,80 @@
+---
+# ---------------------------------------------------------------- 1.120.0: the LDAP login of the AD groups, a podman secret
+# {user, password} as JSON in one secret (site-portal-ldap -> PORTAL_LDAP_LOGIN), from the "LDAP Bind Account" credential
+# (portal_ldap_vars: an environment variable's name, or an extra variable's); its SHA-256 on a label, as the others
+- name: Secret | the AD groups' LDAP login - the value
+  ansible.builtin.set_fact:
+    _portal_ldap_login: >-
+      {{ {'user': lookup('ansible.builtin.vars', portal_ldap_vars.user | default('MICROSOFT_AD_LDAP_USERNAME'), default='')
+                  or lookup('ansible.builtin.env', portal_ldap_vars.user | default('MICROSOFT_AD_LDAP_USERNAME')),
+          'password': lookup('ansible.builtin.vars', portal_ldap_vars.password | default('MICROSOFT_AD_LDAP_PASSWORD'), default='')
+                      or lookup('ansible.builtin.env', portal_ldap_vars.password | default('MICROSOFT_AD_LDAP_PASSWORD'))} | to_json }}
+  no_log: true
+  when: _portal_ldap_on | bool
+
+- name: Secret | the AD groups' LDAP login - there is one
+  ansible.builtin.debug:
+    msg: >-
+      WARNING - portal AD groups are set, but this job has no LDAP login: attach the "LDAP Bind Account"
+      credential to its template (portal_ldap_vars names where its user and password are). Until then the portal reads no group: only
+      portal_viewers, portal_approvers, portal_runners and portal_admins count toward group-restricted access. docs/SITE_PORTAL.md, "Access from AD groups".
+  when: _portal_ldap_on | bool and not ((_portal_ldap_login | from_json).user | length > 0 and (_portal_ldap_login | from_json).password | length > 0)
+
+- name: Secret | the AD groups' LDAP login - current state
+  ansible.builtin.command:
+    argv: [podman, secret, inspect, site-portal-ldap, --format, "{{ '{{' }}index .Spec.Labels \"site.sha256\"{{ '}}' }}"]
+  register: _portal_ldap_state
+  changed_when: false
+  failed_when: false
+  check_mode: false                       # only reads the label
+
+- name: Secret | refresh requires a deployed secret and both credential fields
+  ansible.builtin.assert:
+    that:
+      - _portal_ldap_state.rc == 0
+      - (_portal_ldap_login | from_json).user | length > 0
+      - (_portal_ldap_login | from_json).password | length > 0
+    fail_msg: Attach LDAP Bind Account and ensure Site portal - deploy has installed the LDAP secret.
+    quiet: true
+  when: _portal_refresh_only | default(false) | bool
+
+- name: Secret | stop the portal before replacing an in-use LDAP secret on Podman before 4.7
+  ansible.builtin.systemd_service:
+    name: site-portal-app.service
+    state: stopped
+    scope: "{{ portal_scope }}"
+  when:
+    - not ansible_check_mode
+    - _portal_refresh_only | default(false) | bool
+    - _portal_podman.stdout is version('4.7', '<')
+    - (_portal_ldap_state.stdout | trim) != (_portal_ldap_login | hash('sha256'))
+  no_log: true
+
+- name: Secret | the AD groups' LDAP login - the old value removed first (podman before 4.7), or no AD groups any more
+  ansible.builtin.command:
+    argv: [podman, secret, rm, site-portal-ldap]
+  when: >-
+    _portal_ldap_state.rc == 0 and (not _portal_ldap_on | bool or
+    ((_portal_ldap_state.stdout | trim) != (_portal_ldap_login | hash('sha256')) and _portal_podman.stdout is version('4.7', '<')))
+  changed_when: true
+  no_log: true
+  register: _portal_ldap_gone
+
+- name: Secret | the AD groups' LDAP login - create or replace
+  ansible.builtin.command:
+    argv: >-
+      {{ ['podman', 'secret', 'create']
+         + (['--replace'] if _portal_podman.stdout is version('4.7', '>=') and _portal_ldap_state.rc == 0 else [])
+         + ['--label', 'site.sha256=' ~ (_portal_ldap_login | hash('sha256')), 'site-portal-ldap', '-'] }}
+    stdin: "{{ _portal_ldap_login }}"
+    stdin_add_newline: false
+  when: _portal_ldap_on | bool and (_portal_ldap_state.rc != 0 or (_portal_ldap_state.stdout | trim) != (_portal_ldap_login | hash('sha256')))
+  changed_when: true
+  failed_when: false                      # said by the next task, with podman's reason
+  no_log: true
+  register: _portal_ldap_set
+
+- name: Secret | the AD groups' LDAP login - podman made it
+  ansible.builtin.fail:
+    msg: "podman secret create site-portal-ldap failed (rc {{ _portal_ldap_set.rc }}): {{ _portal_ldap_set.stderr | default('', true) | trim or 'no reason given' }}"
+  when: _portal_ldap_set.rc | default(0) != 0

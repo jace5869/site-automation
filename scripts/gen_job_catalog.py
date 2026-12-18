@@ -64,6 +64,7 @@ def launch_contract(e, row):
                 e[key] = [k for k in e[key] if k != drop]
 # a credential, as the Variables files name it -> its kind (longest names first: "Machine (Windows)" before "Machine")
 KINDS = [("Machine (Windows)", "machine_windows"), ("Red Hat Ansible Automation Platform", "aap"), ("STIG Manager API", "stigman_api"),
+         ("LDAP Bind Account", "ldap_bind"),
          ("ServiceNow API (writer)", "servicenow_api_writer"),
          ("STIG Manager database", "stigman_db"), ("ServiceNow API", "servicenow"), ("VMware vCenter", "vmware"),
          ("Horizon API", "horizon"), ("NetApp ONTAP", "ontap"), ("ACT model key", "act_model_key"), ("Windows file share", "windows_share"),
@@ -85,6 +86,7 @@ OPTIONAL = re.compile(r"optional|\bwith\b|\bonly\b", re.I)
 # Variables (a schedule or a first try gives them), or none for Limit (it runs on the controller)
 LAUNCH_DOCS = {
     "Linux - volume layout check": {"ask_variables": True},
+    "Site portal - refresh LDAP login": {"ask_job_type": True, "allow_simultaneous": False},
     "Linux - grow volume": {"ask_variables": True, "ask_job_type": True},
     "Linux - PCP enable": {"ask_variables": True, "ask_job_type": True},
     "Podman - container inventory": {"ask_variables": True, "allow_simultaneous": False},

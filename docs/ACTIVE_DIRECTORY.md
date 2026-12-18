@@ -265,6 +265,11 @@ Ready to paste, with every setting switched off: [aap/extra_vars/ad_health_repor
 
 ## Troubleshooting
 
+**Portal AD groups after a CyberArk rotation.** The portal stops group and card binds after
+one invalid login. Run **Site portal - refresh LDAP login** shortly after rotation or daily.
+Only a changed LDAP secret restarts the portal. See [portal troubleshooting](SITE_PORTAL.md#troubleshooting)
+for the LDAP Bind Account mapping and job results.
+
 | You see | It means | Do |
 |---|---|---|
 | A DC **UNREACHABLE** with `ntlm: ... rejected` / `timed out` | WinRM to that DC failed | *Windows connection test* with Limit that DC; [WINDOWS.md](WINDOWS.md), "If something goes wrong" |

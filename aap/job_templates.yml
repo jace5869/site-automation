@@ -2582,6 +2582,24 @@ job_templates:
         end of the job).
       supports: Run constraint=Changes target hosts (/etc/vmware-ask, vmware-ask-* units, secrets, container); writes nothing
         else, not STIG Manager
+  - name: Site portal - refresh LDAP login
+    playbook: playbooks/site_portal_refresh_ldap.yml
+    credentials: [machine, ldap_bind]
+    optional_credentials: []
+    ask_limit: true
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/site_portal_refresh_ldap.yml
+    area: Admin
+    skip_areas: [Linux, Admin]
+    ask_job_type: true
+    allow_simultaneous: false
+    description:
+      does: Refreshes the portal LDAP login after CyberArk rotation. Schedule shortly after rotation or daily.
+      targets: Existing site_portal hosts with Machine (ssh + sudo) and LDAP Bind Account.
+      produces: Reports unchanged or updated with portal restart time in seconds.
+      supports: Run constraint=Changes only the LDAP secret and restarts the portal on change. Check reads only.
   - name: Site portal - deploy
     playbook: playbooks/site_portal_deploy.yml
     credentials: [machine, aap]

@@ -1,0 +1,31 @@
+---
+- name: Preflight | podman version
+  ansible.builtin.command:
+    argv: [podman, version, --format, "{{ '{{' }}.Client.Version{{ '}}' }}"]
+  register: _portal_podman
+  changed_when: false
+  check_mode: false                       # only reads: a dry run needs the answer too
+
+- name: LDAP | record start time
+  ansible.builtin.set_fact:
+    _portal_ldap_start: "{{ now(utc=true, fmt='%s') | int }}"
+
+- name: LDAP | reconcile only the existing secret
+  ansible.builtin.import_tasks: ldap_login.yml
+  vars:
+    _portal_ldap_on: true
+    _portal_refresh_only: true
+
+- name: LDAP | restart the portal to load PORTAL_LDAP_LOGIN
+  ansible.builtin.systemd_service:
+    name: site-portal-app.service
+    state: restarted
+    scope: "{{ portal_scope }}"
+  when: not ansible_check_mode and _portal_ldap_set is changed
+
+- name: LDAP | result
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'LDAP login unchanged' if (_portal_ldap_state.stdout | trim) == (_portal_ldap_login | hash('sha256'))
+         else 'LDAP login would be updated' if ansible_check_mode
+         else 'LDAP login updated - portal restarted (' ~ ((now(utc=true, fmt='%s') | int) - (_portal_ldap_start | int)) ~ ' s)' }}

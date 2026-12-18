@@ -505,6 +505,10 @@ class Reader(object):
         # every later bind of this process - the group reads' and the card lookups' alike
         self.bind_lock = threading.Lock()
         self.card_lock = threading.Lock()                 # R11: a card lookup's bind never waits on, nor delays, a group read's
+        # A fresh PORTAL_LDAP_LOGIN is untested. Do not race a card and a group bind
+        # with it, or make one wait for the other. Once accepted they can run independently.
+        self.first_bind = threading.Lock()
+        self.login_verified = False
         self.refused = False
 
     def servers(self):
@@ -548,15 +552,27 @@ class Reader(object):
 
     def open(self, card=False):
         """-> (conn, server, error): the first DC that takes the bind, LDAPS first, StartTLS on 389 (or 3268 in GC mode)
-        when it is allowed. None once a bind was refused (invalidCredentials): held until the next deploy. card: a card
+        when it is allowed. None once a bind was refused (invalidCredentials): held until the LDAP login is refreshed. card: a card
         lookup's own connection, under its own lock (the refusal hold is shared)."""
         with (self.card_lock if card else self.bind_lock):
-            if self.refused:
-                return None, "", "the bind was refused (invalidCredentials) - held until the next deploy"
-            c, server, err = self._open()
-            if c is None and "invalidCredentials" in str(err):
-                self.refused = True
-            return c, server, err
+            if self.login_verified:
+                return self._guarded_open()
+            if not self.first_bind.acquire(False):
+                return None, "", "LDAP login check in progress"
+            try:
+                return self._guarded_open()
+            finally:
+                self.first_bind.release()
+
+    def _guarded_open(self):
+        if self.refused:
+            return None, "", "the bind was refused (invalidCredentials) - held until the LDAP login is refreshed"
+        c, server, err = self._open()
+        if c is not None:
+            self.login_verified = True
+        elif "invalidCredentials" in str(err):
+            self.refused = True
+        return c, server, err
 
     def _open(self):
         if self.opener:
@@ -997,20 +1013,20 @@ class Groups(object):
     def refresh(self):
         with self.lock:
             if self.held():
-                return self.last                          # a refused login: no bind at all until the next deploy
+                return self.last                          # a refused login: no bind at all until the LDAP login is refreshed
             want = dict((k, list(v)) for k, v in self.want.items())
         t0 = time.monotonic()                             # the gate on b22d1f77: the next read counts from this read's START
         r = self.reader.read(want)
         refused = not r["ok"] and ("invalidCredentials" in str(r.get("error")) or self.reader.refused)
         if refused:
-            r["error"] += " - not tried again until the portal is deployed again with the right login (the account would lock out)"
+            r["error"] += " - not tried again until the LDAP login is refreshed (the account would lock out)"
         with self.lock:
             before = self.last
             self.__dict__.setdefault("_accts", {}).clear()      # 1.133.0: every group read drops the card lookups
             self.__dict__.setdefault("_acct_diag", {}).clear()  # 1.145.0: drop cached per-card diagnostics too
             if self.__dict__.get("_held"):
-                # Codex r4 #7: a refused login (a card lookup's, while this read was under way) holds until the next
-                # deploy - a read that was already bound never lifts it, nor sets a next read
+                # Codex r4 #7: a refused login (a card lookup's, while this read was under way) holds until the
+                # login is refreshed - a read that was already bound never lifts it, nor sets a next read
                 return self.last
             r_at = float(r.get("at") or 0.0)
             gg = self.__dict__.setdefault("_grant_groups", {})
@@ -1386,7 +1402,7 @@ class Groups(object):
         """-> (answer, the wall-clock time it was made). Under the card's lock (one lookup per card at a time). Searches
         each configured portal_ldap_base (or the domain root when unset); kept per CN for CARD_CHECK_S (a failed lookup:
         RETRY), used only while no group read began after it was made, and dropped at every group read. The bind goes
-        through the reader's guard: a refused login holds every lookup until the next deploy, as it holds the group reads."""
+        through the reader's guard: a refused login holds every lookup until the LDAP login is refreshed, as it holds the group reads."""
         now = time.monotonic() if now is None else now           # Neon r2 #3: the cache's clock never steps back
         with self.lock:
             cache = self.__dict__.setdefault("_accts", {})
@@ -1399,7 +1415,7 @@ class Groups(object):
         elif not self.reader.matches:
             skip = "no card form is set - no AD lookup"
         elif held:
-            skip = "the LDAP login was refused - held until the next deploy"
+            skip = "the LDAP login was refused - held until the LDAP login is refreshed"
         if hit and 0 <= now - hit[0] < hit[3] and hit[1] >= at and (not skip or hit[2] == (None, skip)):
             return hit[2], hit[1]
         if skip:
@@ -1410,7 +1426,7 @@ class Groups(object):
             trace = {"status": st, "matched": False, "dn": "", "attribute": "", "reason": skip,
                      "bases": cfg_bases, "failed_base": "", "referrals": [],
                      "global_catalog": bool(self.reader.o.get("global_catalog")),
-                     "rules": self._rule_rows(cn, r_res, cause="bind refused - held until the next deploy" if st == "error" else skip,
+                     "rules": self._rule_rows(cn, r_res, cause="bind refused - held until the LDAP login is refreshed" if st == "error" else skip,
                                               base="; ".join(cfg_bases))}
         else:
             res, ttl, detail, trace = self._lookup(cn, cache)
@@ -1456,10 +1472,10 @@ class Groups(object):
                         self._full_fail_at = max(float(self.__dict__.get("_full_fail_at") or 0.0), time.time())
                     if last is not None and self.on_change:
                         self.on_change(last)              # said in the portal's log, as a group read's refusal is
-                    why = "the LDAP login was refused - held until the next deploy"
+                    why = "the LDAP login was refused - held until the LDAP login is refreshed"
                     trace = {"status": "error", "matched": False, "dn": "", "attribute": "", "reason": why,
                              "bases": search_bases, "failed_base": "", "referrals": [], "global_catalog": gc,
-                             "rules": self._rule_rows(cn, "error", cause="bind refused - held until the next deploy",
+                             "rules": self._rule_rows(cn, "error", cause="bind refused - held until the LDAP login is refreshed",
                                                       base="; ".join(search_bases))}
                     return (None, why), ttl, "", trace
                 sr = short_reason(err) or "AD did not answer"
@@ -1799,7 +1815,7 @@ class Groups(object):
             r, nxt = self.last, self.next_at
         ok = self.fresh(r)
         now = time.time()
-        # 1.122.2: the next read only when there is one to come - none after a wrong password (held until the next deploy),
+        # 1.122.2: the next read only when there is one to come - none after a wrong password (held until the LDAP login is refreshed),
         # none when it is past (a read under way, or hung)
         nxt = nxt if nxt and now <= nxt <= now + self.seconds + 2 * RETRY else None
         role_err = ((r or {}).get("role_errors") or {}).get(role) or ""

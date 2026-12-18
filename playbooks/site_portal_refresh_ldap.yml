@@ -1,0 +1,24 @@
+---
+- name: Leave out the hosts of site_exclude_hosts (1.67.0)
+  ansible.builtin.import_playbook: site_exclude.yml
+
+- name: Target check (stops with a clear message when target matches no host)
+  hosts: "all{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  gather_facts: false
+  tasks:
+    - name: The target leaves at least one host to run on
+      ansible.builtin.include_role:
+        name: site_findings
+        tasks_from: target_check.yml
+      vars:
+        _target_pattern: "{{ target | default('site_portal') }}"
+
+- name: Site portal - refresh LDAP login
+  hosts: "{{ target | default('site_portal') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Refresh the deployed LDAP login
+      ansible.builtin.include_role:
+        name: site_portal_stack
+        tasks_from: refresh_ldap.yml

@@ -5,7 +5,8 @@
 - Capacity bars follow used space. Volume alerts and chips explain other causes, including snapshot overflow, short runway and offline status. Snapshots with zero reserve are informational. Live runway uses the configured day limits after 24 hours of history.
 - Overview counts each confirmed chain once at its highest priority. Stale and unread alerts stay under **Not read**. Older EMS events drop one priority.
 - **What breaks** names the first P1 VMs on each chain. **Trace** lists P1 first, shows priority and service for each VM and lets you expand the full list.
-- To set up, run **Site portal - deploy**. Existing ONTAP settings apply.
+- **Site portal - refresh LDAP login** picks up CyberArk rotations and restarts the portal only when the LDAP secret changes. Access settings points to the job after a refused bind.
+- To set up, run **Site portal - deploy**. Existing ONTAP settings apply. For LDAP refresh, map `ldap_bind: LDAP Bind Account` in `aap_templates_credentials`, run **AAP - set up job templates**, and schedule the refresh shortly after rotation or daily.
 
 ## 1.184.0 — 2026-12-18
 

@@ -18,6 +18,13 @@ class Catalog(unittest.TestCase):
         with open(os.path.join(ROOT, "aap", "job_templates.yml")) as f:
             return yaml.safe_load(f)["job_templates"]
 
+    def test_refresh_ldap_login(self):
+        e = next(e for e in self.catalog() if e["name"] == "Site portal - refresh LDAP login")
+        self.assertEqual(e["credentials"], ["machine", "ldap_bind"])
+        self.assertEqual(e["area"], "Admin")
+        self.assertTrue(e["ask_job_type"])
+        self.assertFalse(e["allow_simultaneous"])
+
     def test_up_to_date(self):
         r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gen_job_catalog.py"), "--check"],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

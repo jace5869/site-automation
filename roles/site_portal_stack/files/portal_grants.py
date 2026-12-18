@@ -19,6 +19,8 @@ try:
 except ImportError:
     site_ad_groups = None
 
+LDAP_REFUSED = ("LDAP bind refused - the LDAP Bind Account password may have been rotated: "
+                "run Site portal - refresh LDAP login")
 ROLES = ("view", "run", "approve", "admin")
 ROLE_LABELS = {"view": "View", "run": "Run", "approve": "Approve", "admin": "Admin"}
 EXPIRY_SECONDS = {"8h": 8 * 3600, "1d": 24 * 3600, "7d": 7 * 24 * 3600, "none": None}
@@ -315,7 +317,7 @@ def _actor_ad_identity_strict(cfg, actor_cn):
     if ad is None or not actor_cn:
         return "", "", False, "AD directory is not configured"
     if ad.held() or getattr(getattr(ad, "reader", None), "refused", False):
-        return "", "", False, "LDAP bind refused (held until next deploy)"
+        return "", "", False, LDAP_REFUSED
     try:
         acct = ad.account(actor_cn)
     except Exception as exc:  # noqa: BLE001
@@ -1998,7 +2000,7 @@ def _resolve_grant_target(cfg, target_type, selector, actor_cn="", limiter=None,
         }, None, None
 
     if reader.refused or (ad is not None and ad.held()):
-        raise ValueError("LDAP bind refused (held until next deploy); cannot verify target identity in AD.")
+        raise ValueError(LDAP_REFUSED)
 
     if not skip_limiter:
         lim = limiter if limiter is not None else getattr(cfg, "ad_search_limiter", None)
@@ -2291,7 +2293,7 @@ def search_directory(cfg, query, limit=20, actor_cn="", limiter=None, raise_on_l
         q_cf = q.casefold()
         local = [x for x in _local_known_entries(cfg)
                  if q_cf in " ".join([x["name"], x["cn"], x["sam"], x["email"], x["dn"]]).casefold()][:limit]
-        return {"ok": False, "ad_live": False, "status": "LDAP bind refused (held until next deploy).", "results": local}
+        return {"ok": False, "ad_live": False, "status": LDAP_REFUSED, "results": local}
 
     if not skip_limiter:
         lim = limiter if limiter is not None else getattr(cfg, "ad_search_limiter", None)

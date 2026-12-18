@@ -596,6 +596,55 @@ class WallStyleSettings(unittest.TestCase):
 
 
 class EndToEndPlaybookChecks(unittest.TestCase):
+    def test_refresh_ldap_check_change_and_repeat(self):
+        ap = shutil.which("ansible-playbook")
+        if not ap:
+            self.skipTest("ansible-playbook not on PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, PATH=tmp + ":" + os.environ["PATH"], STATE=tmp,
+                       ANSIBLE_LOCAL_TEMP=tmp + "/local", ANSIBLE_REMOTE_TEMP=tmp + "/remote",
+                       MICROSOFT_AD_LDAP_USERNAME="reader", MICROSOFT_AD_LDAP_PASSWORD="replacement-test-password")
+            for name, script in {
+                "podman": """
+case "$1 $2" in
+  'version --format') echo 4.9.4 ;;
+  'secret inspect') cat "$STATE/hash" ;;
+  'secret create') test "$3" = --replace || exit 1
+                   sha256sum | cut -d' ' -f1 > "$STATE/hash"
+                   echo create >> "$STATE/events" ;;
+  *) exit 1 ;;
+esac
+""",
+                "systemctl": """
+case "$*" in
+  *show*) echo LoadState=loaded; echo ActiveState=active ;;
+  *restart*site-portal-app.service*) echo restart >> "$STATE/events" ;;
+  *) exit 1 ;;
+esac
+""",
+            }.items():
+                path = os.path.join(tmp, name)
+                with open(path, "w") as f:
+                    f.write("#!/bin/sh\n" + script)
+                os.chmod(path, 0o755)
+            with open(tmp + "/hash", "w") as f:
+                f.write("old")
+            with open(tmp + "/events", "w+") as events:
+                for args, message, expected in [
+                    (["--check"], "LDAP login would be updated", []),
+                    ([], "LDAP login updated - portal restarted (", ["create", "restart"]),
+                    ([], "LDAP login unchanged", ["create", "restart"]),
+                ]:
+                    result = subprocess.run([ap, "-i", "localhost,", "-c", "local",
+                                             "playbooks/site_portal_refresh_ldap.yml", "-e", "target=localhost",
+                                             "-e", "ansible_become=false"] + args, cwd=REPO, env=env,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                    self.assertNotIn(env["MICROSOFT_AD_LDAP_PASSWORD"], result.stdout)
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(message, result.stdout)
+                    events.seek(0)
+                    self.assertEqual(events.read().splitlines(), expected)
+
     def test_site_portal_check_and_readiness_check_playbooks(self):
         ap = shutil.which("ansible-playbook")
         if not ap:

@@ -719,7 +719,7 @@ TITLE_MAX = 80
 # one section per platform - the catalog's areas come from the same rules (scripts/gen_job_catalog.py), in this order, the first match wins
 # (* any text, any case); "Linux": ["*"] is only the catalog's catch-all - a found template no rule names stays Other.
 AREA_RULES = (
-    ("Admin", ("AAP - *", "Site portal - deploy", "Report website*", "Workflow gate*")),
+    ("Admin", ("AAP - *", "Site portal - deploy", "Site portal - refresh LDAP login", "Report website*", "Workflow gate*")),
     ("Tickets & incidents", ("ServiceNow*", "Site portal - open ticket", "Outage*", "SOP*")),
     ("ACT", ("ACT - *", "ACT for *", "Apply approved ACT fix", "Fix with approval (ACT)")),
     ("STIG", ("STIG*", "Windows STIG*", "Evaluate-STIG*", "POA&M*", "Checklists imported*", "Weekly compliance", "Windows weekly compliance",

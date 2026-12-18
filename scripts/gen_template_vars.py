@@ -170,6 +170,7 @@ aap_templates_credentials:
   stigman_api: STIG Manager API
   # servicenow_api_writer: ServiceNow API - writer  # ServiceNow - demand publish
   # report_db: Report database                  # the report jobs' (writes their tables)
+  # ldap_bind: LDAP Bind Account                # Site portal - refresh LDAP login
   # report_db_reader: Report database (reader)  # 1.101.2: the read-only account report_reader, for the portal's deploy
   # ontap: NetApp ONTAP read-only               # the NetApp reports and the volume list
   # ontap_write: NetApp ONTAP write             # 1.123.0: NetApp - expand a volume (an account that may grow volumes and LUNs)
@@ -861,6 +862,7 @@ vmware_ask_image: aap.example.mil/site-ee-all:1
 ## The page's address, as people open it
 vmware_ask_public_url: https://stigman.example.mil/ask/
 """),
+    "site_portal_refresh_ldap.yml": ("Site portal - refresh LDAP login", "Machine, LDAP Bind Account", "", ""),
     "site_portal_deploy.yml": ("Site portal - deploy", "Machine, Red Hat Ansible Automation Platform (the portal's own account, with a token), "
                           "Report database (reader) (optional: report_reader, for the AD page), Report database (optional: else the writer, warned), "
                           "VMware vCenter (optional: the wall's live VMware read), NetApp ONTAP (optional: the wall's live storage read), ACT model key (optional: Ask ACT)", "", """\

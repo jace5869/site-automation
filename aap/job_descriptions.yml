@@ -615,6 +615,11 @@ templates:
     targets: "Linux hosts of the vmware_ask group or target (Machine credential, ssh + sudo); also vCenter and ACT model key credentials."
     produces: "The running vmware-ask service, and the nginx lines to add in /etc/vmware-ask/nginx-ask.conf (shown at the end of the job)."
     supports: "Run constraint=Changes target hosts (/etc/vmware-ask, vmware-ask-* units, secrets, container); writes nothing else, not STIG Manager"
+  "Site portal - refresh LDAP login":
+    does: "Refreshes the portal LDAP login after CyberArk rotation. Schedule shortly after rotation or daily."
+    targets: "Existing site_portal hosts with Machine (ssh + sudo) and LDAP Bind Account."
+    produces: "Reports unchanged or updated with portal restart time in seconds."
+    supports: "Run constraint=Changes only the LDAP secret and restarts the portal on change. Check reads only."
   "Site portal - deploy":
     does: "Preflights (SA-PORTAL-01..29), deploys the site portal container, wires nginx via A include / B own / C paste with auto-rollback, and verifies live."
     targets: "Linux hosts of site_portal (Machine ssh+sudo), AAP API token (podman secret), optional LDAP Bind Account, Report DB, vCenter, ONTAP, and SWIS."

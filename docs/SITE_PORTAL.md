@@ -791,9 +791,9 @@ portal_run_groups: []                            # the same for who may run the 
 - **Not counted:** members only through their primary group (`primaryGroupID`, e.g. *Domain Users*) - use a group they are
   members of. A member whose `userAccountControl` cannot be read is not counted either.
 - **A read older than the interval and two retries** counts for nobody.
-- **A wrong password** is tried on one DC only, once per read (the shared account would lock out). After a refused
-  login, by a group read or a card lookup, the portal binds no more until it is deployed again (1.133.0: also when a
-  group read was already under way).
+- **A wrong password** stops all portal LDAP binds after one refusal. Group reads and card lookups
+  share the hold. A changed login takes effect when the refresh job restarts the portal.
+  See [Troubleshooting](#troubleshooting).
 
 **The login: the "LDAP Bind Account" credential.** Attach it to the portal deploy's job template. A plain domain user
 with nothing granted, that can read EVERY user object in the domain (its `userPrincipalName`, `sAMAccountName`,
@@ -2194,6 +2194,22 @@ Set `portal_proxy_mode` (default `auto`, with `portal_proxy_fallback: true`):
   to re-run **`Site portal - check`**.
 
 ## Troubleshooting
+
+### LDAP bind refused after password rotation
+
+If Access settings reports **LDAP bind refused**, run **Site portal - refresh LDAP login**.
+AAP resolves **LDAP Bind Account** through CyberArk AIM at launch. Schedule the job shortly after
+rotation or daily. Use the same portal hosts, `portal_scope` and `portal_ldap_vars` as deploy.
+
+To create the template, map `ldap_bind: LDAP Bind Account` alongside `machine` in
+`aap_templates_credentials` and run **AAP - set up job templates**. The first deploy must
+already have installed the LDAP secret. Check mode only compares the login.
+
+- **LDAP login unchanged** leaves the service and any hold alone. Check that CyberArk has the
+  current password and the account is enabled and unlocked.
+- **LDAP login updated - portal restarted (N s)** means Podman replaced only `site-portal-ldap`.
+  The container receives it as `PORTAL_LDAP_LOGIN` at startup. The running process cannot reread it.
+  If AD refuses the new password, the portal holds again after one attempt.
 
 Every failure prints `SA-PORTAL-nn: what - fix. See docs/SITE_PORTAL.md#sa-portal-nn` followed by a
 redacted `Cause:` line and `FULL LOG:` path.

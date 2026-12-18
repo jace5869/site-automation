@@ -167,6 +167,7 @@ VMware collection ([VMWARE.md](VMWARE.md#before-you-start)).
 | VM - alarms ACT analysis | `playbooks/vm_alarm_act_analysis.yml` | Report | [VMWARE.md](VMWARE.md#the-act-analysis) |
 | VM - ask a question | `playbooks/vm_ask.yml` | On demand | [VM_ASK.md](VM_ASK.md#set-it-up-in-aap) |
 | VMware ask - deploy | `playbooks/vmware_ask_deploy.yml` | Setup or test | [VMWARE_ASK.md](VMWARE_ASK.md#set-it-up) |
+| Site portal - refresh LDAP login | `playbooks/site_portal_refresh_ldap.yml` | After CyberArk rotation or daily | [SITE_PORTAL.md](SITE_PORTAL.md#troubleshooting) |
 | Site portal - deploy | `playbooks/site_portal_deploy.yml` | Setup or test; keeps the AAP credential it has (`keep_attached: aap`) | [SITE_PORTAL.md](SITE_PORTAL.md#set-it-up) |
 | Site portal - check | `playbooks/site_portal_check.yml` | Setup or test (read-only); keeps the AAP credential it has (`keep_attached: aap`) | [SITE_PORTAL.md](SITE_PORTAL.md#site-portal---check) |
 | VM - outage watch | `playbooks/vm_outage_watch.yml` | Watch | [VM_OUTAGE_WATCH.md](VM_OUTAGE_WATCH.md#set-it-up); the outage review, launched by hand with `vm_watch_review: true`: [the guide](VM_OUTAGE_WATCH.md#review-an-outage-the-time-line); workflow 28: [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#28-vm-outage-watch-every-5-to-15-minutes) |

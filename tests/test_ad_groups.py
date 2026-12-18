@@ -724,7 +724,7 @@ class CodexR4(DirectorC):
         g.refresh()
         self.assertFalse(g.last["ok"])
         self.assertIn("invalidCredentials", g.last["error"])
-        self.assertGreater(g.next_at, time.time() + 10 ** 8)                  # held until the next deploy
+        self.assertGreater(g.next_at, time.time() + 10 ** 8)                  # held until the LDAP login is refreshed
         tries = []
         g.reader.opener = lambda _o: (tries.append(1), (FakeConn(), "dc01", ""))[1]
         g.reader.read = real_read
@@ -996,7 +996,7 @@ class Codex1330s(DirectorC):
         with patch.dict(USERS, {d: {"upn": "1234567890@mil", "uac": 512, "alt": []}}):
             self.assertIsNotNone(g.account("DOE.JANE.Q.1234567890")[0])       # cached yes
             g.reader.opener = lambda _o: (None, "", "dc01.corp.example.mil:636 the bind was refused (invalidCredentials)")
-            self.assertIn("held until the next deploy", g.account("ROE.RICH.A.2222222222")[1])
+            self.assertIn("held until the LDAP login is refreshed", g.account("ROE.RICH.A.2222222222")[1])
             self.assertIsNone(g.account("DOE.JANE.Q.1234567890")[0])          # the cached yes no longer counts
         self.assertTrue(said and not said[-1]["ok"])
 
@@ -1156,7 +1156,7 @@ class Review1120b(unittest.TestCase):
         finally:
             G.sl.connect, G.ldap3 = real, had
         self.assertEqual(calls, ["dc01.corp.example.mil", "dc02.corp.example.mil"])                  # busy: the next; wrong password: no more
-        self.assertIn("not tried again until the portal is deployed again", r["error"])
+        self.assertIn("not tried again until the LDAP login is refreshed", r["error"])
         self.assertGreater(g.next_at - r["at"], 10 ** 8)
 
     def test_4_a_clock_set_back_and_a_short_password(self):
@@ -1203,6 +1203,30 @@ class Portal(unittest.TestCase):
         env.update(kw)
         c = sp.Config(env)
         return sp, c
+
+    def test_refused_environment_login_needs_restart(self):
+        import portal_grants
+        calls = []
+
+        def refused(opts):
+            calls.append(opts["password"])
+            if len(calls) == 1:  # card lookup arrives before the first group bind returns
+                self.assertIn("in progress", ad.reader.open(card=True)[2])
+            return None, "", "the bind was refused (invalidCredentials)"
+
+        for password in ("old", "rotated"):
+            _, cfg = self.cfg(PORTAL_LDAP_LOGIN=json.dumps({"user": "reader", "password": password}))
+            ad = cfg.ad_groups
+            ad.reader.opener = refused
+            self.assertFalse(ad.held())
+            ad.refresh()
+            self.assertTrue(ad.held())
+            ad.refresh()
+            ad.reader.open(card=True)
+            self.assertEqual(portal_grants._actor_ad_identity_strict(cfg, "admin")[-1],
+                             "LDAP bind refused - the LDAP Bind Account password may have been rotated: "
+                             "run Site portal - refresh LDAP login")
+        self.assertEqual(calls, ["old", "rotated"])
 
     def test_1_ad_read(self):
         sp, c = self.cfg()
@@ -1315,8 +1339,10 @@ class Deploy(unittest.TestCase):
         settings = t[t.index("PORTAL_APPROVERS:"):t.index("PORTAL_LAUNCHES_PER_HOUR")]
         self.assertNotIn("PORTAL_LDAP_LOGIN", settings)
         self.assertNotIn("password", settings)
+        self.assertIn("import_tasks: ldap_login.yml", t)
+        login = self.read("roles", "site_portal_stack", "tasks", "ldap_login.yml")
         for name in ("Secret | the AD groups' LDAP login - the value", "Secret | the AD groups' LDAP login - create or replace"):
-            task = t[t.index(name):t.index("- name:", t.index(name) + 10)]
+            task = login[login.index(name):login.index("- name:", login.index(name) + 10)]
             self.assertIn("no_log: true", task, name)
         self.assertIn("site_ldap.py", t)
         self.assertIn("site_ad_groups.py", t)
@@ -1356,7 +1382,7 @@ class Review1122(unittest.TestCase):
         c.ad_groups.reader.opener = g.reader.opener
         c.ad_groups.refresh()
         h = sp.deciders_html(c)
-        self.assertIn("not tried again until the portal is deployed again", h)
+        self.assertIn("not tried again until the LDAP login is refreshed", h)
         self.assertIn(" - tried ", h)
         self.assertNotIn("again at", h)
         c.ad_groups.reader.opener = opener(down=True)                                                 # a read that is late: no time in the past
