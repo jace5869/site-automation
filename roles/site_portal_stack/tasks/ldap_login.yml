@@ -90,8 +90,22 @@
     msg: "podman secret create site-portal-ldap failed (rc {{ _portal_ldap_set.rc }}): {{ _portal_ldap_set.stderr | default('', true) | trim or 'no reason given' }}"
   when: _portal_ldap_set.rc | default(0) != 0
 
-- name: Secret | clear the LDAP bind hold for the installed login
+# 1.184.1 gate: no container (a refresh run may not know the deployed portal_image) - the volume's folder on the host.
+# Best effort: a new login has another fingerprint, so a hold left behind never blocks it
+- name: Secret | the portal data volume's folder (to clear the LDAP bind hold)
   ansible.builtin.command:
-    argv: [podman, run, --rm, --pull=never, --network, none, --security-opt, label=disable,
-           -v, "site-portal-data:/data:U", "{{ portal_image }}", /bin/sh, -c, "rm -f /data/ldap-refused /data/ldap-pending"]
+    argv: [podman, volume, inspect, site-portal-data, --format, "{{ '{{' }}.Mountpoint{{ '}}' }}"]
   when: not ansible_check_mode and _portal_ldap_set is changed
+  changed_when: false
+  failed_when: false
+  register: _portal_data_dir
+
+- name: Secret | clear the LDAP bind hold for the installed login
+  ansible.builtin.file:
+    path: "{{ _portal_data_dir.stdout | trim }}/{{ item }}"
+    state: absent
+  loop: [ldap-refused, ldap-pending]
+  when: >-
+    not ansible_check_mode and _portal_ldap_set is changed and _portal_data_dir.rc | default(1) == 0
+    and (_portal_data_dir.stdout | default('') | trim | length) > 0
+  failed_when: false

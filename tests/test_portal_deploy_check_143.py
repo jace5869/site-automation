@@ -631,8 +631,9 @@ case "$1 $2" in
   'version --format') echo 4.9.4 ;;
   'exec site-portal-app') cat "$STATE/active" ;;
   'secret inspect') cat "$STATE/hash" ;;
-  'run --rm') case "$*" in *"/data/ldap-refused /data/ldap-pending") ;; *) exit 1 ;; esac
-              echo clear >> "$STATE/events" ;;
+  'volume inspect') test "$3" = site-portal-data || exit 1
+                    mkdir -p "$STATE/vol" && echo refused > "$STATE/vol/ldap-refused"
+                    echo clear >> "$STATE/events"; echo "$STATE/vol" ;;
   'secret create') test "$(stat -c %a "$STATE/ldap-restart-pending")" = 600 || exit 1
                    test "$3" = --replace || exit 1
                    sha256sum | cut -d' ' -f1 > "$STATE/hash"
