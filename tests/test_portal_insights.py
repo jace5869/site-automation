@@ -104,6 +104,14 @@ class Insights(unittest.TestCase):
             json.dumps(answer)
         self.assertGreaterEqual(len(seen), 3)
 
+    def test_history_fills_only_missing_monthly_figure(self):
+        self.write()
+        month, _, sla = next(row for row in self.reader.read({})["history"] if row[2] is not None)
+        self.save({"run": {"source": self.source, "period": "month", "month": month, "window_end": month + "-28"},
+                   "figures": [["all", "", "response_met_pct", "", 12.5]]})
+        self.reader.cache.clear()
+        self.assertIn([month, 12.5, sla], self.reader.read({})["history"])
+
     def test_refresh_requires_view_and_run(self):
         sp, cn = portal.sp, portal.JDOE_CN
         cfg = portal.Site(self).cfg()
@@ -184,7 +192,9 @@ class Insights(unittest.TestCase):
         with mock.patch.object(live, "Reader", return_value=reader):
             handler = sp.make_handler(cfg, sp.Portal(cfg, aap=mock.Mock()), str(Path(portal.FILES) / "static"))
         req = object.__new__(handler)
-        req._who = lambda api: portal.JDOE_CN
+        cfg.readers = ["OTHER"]
+        self.assertFalse(cfg.viewer_133(portal.JDOE_CN))
+        req.headers = {"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": portal.JDOE, "X-Real-IP": "192.0.2.1"}
         req._send = lambda code, body, *args, **kw: (code, str(body))
         for req.path in ("/insights", "/api/insights/view"):
             code, body = req.do_GET()
@@ -192,6 +202,7 @@ class Insights(unittest.TestCase):
             self.assertIn("waiting - insights_org missing", body)
             self.assertNotIn("private detail", body)
         cfg.admins = []
+        cfg.readers = [portal.JDOE_CN]
         code, body = req.do_GET()
         self.assertEqual(code, 200)
         self.assertIn("SA-PINS-05", body)
@@ -411,6 +422,37 @@ class Insights(unittest.TestCase):
         conn = mock.Mock(cursor=lambda: self.cur, commit=self.conn.commit, rollback=self.conn.rollback)
         with mock.patch.object(db, "upgrade_portal"), mock.patch.object(db, "held", return_value=[]):
             return db.write(conn, {"rows": run, "job": "test", "create": False})
+
+    def test_deadlock_replays_report_and_portal(self):
+        run = {"run": {"source": self.source, "period": "6m", "window_end": self.end},
+               "figures": [["all", "", "incidents", "", 42]], "portal": self.data}
+        execute = self.cur.execute
+        scans = []
+
+        def locked(sql, args=()):
+            if sql.startswith("SELECT period FROM insights_run"):
+                scans.append(args)
+                if len(scans) == 1:
+                    raise Exception(1213, "deadlock")
+            execute(sql, args)
+
+        with mock.patch.object(self.cur, "execute", locked), mock.patch.object(db.time, "sleep") as sleep:
+            result = self.save(run)
+        sleep.assert_called_once()
+        self.assertNotIn("portal_error", result)
+        self.assertEqual(len(scans), 2)
+        self.assertEqual(sum(q.startswith("INSERT INTO insights_run") for q in self.cur.sql), 2)
+        self.assertEqual(self.conn.execute("SELECT value FROM insights_figure").fetchall(), [(42,)])
+        self.assertTrue(self.conn.execute("SELECT portal_meta FROM insights_run").fetchone()[0])
+
+    def test_lock_timeout_falls_back_after_three_attempts(self):
+        run = {"run": {"source": self.source, "period": "6m", "window_end": self.end}, "portal": self.data}
+        with mock.patch.object(db, "write_portal", side_effect=Exception(1205, "timeout")) as write, \
+                mock.patch.object(db.time, "sleep") as sleep:
+            result = self.save(run)
+        self.assertEqual((write.call_count, sleep.call_count), (3, 2))
+        self.assertEqual(result["portal_error"], "MySQL error 1205")
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM insights_run").fetchone()[0], 1)
 
     def test_portal_failure_keeps_figures(self):
         self.conn.execute("DROP TABLE insights_queue")

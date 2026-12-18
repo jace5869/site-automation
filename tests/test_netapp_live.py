@@ -233,6 +233,23 @@ class Payload(unittest.TestCase):
         self.assertEqual(dp["size"], 2048 * GB)
         self.assertTrue([v for v in p["volumes"] if v["volume"] == "vol0"][0]["root"])
 
+    def test_virtual_disk_health(self):
+        import yaml
+        with open(os.path.join(ROOT, "roles/ontap_report/vars/main.yml")) as f:
+            queries = yaml.safe_load(f)["_ontap_live_health_queries"]
+        self.assertTrue({"type", "class"}.issubset(next(q["fields"] for q in queries if q["key"] == "disks")))
+        data = {"nodes": {"records": [{"name": "select", "model": "FDvM300"}]},
+                "disks": {"records": [{"node": {"name": "select"}},
+                                      {"node": {"name": "vm"}, "class": "VIRTUAL"},
+                                      {"node": {"name": "bad"}, "type": "VmDisk", "state": "broken"},
+                                      {"node": {"name": "copy"}, "type": "vmdisk", "state": "copy"}]}}
+        rows = lf._disks([{"_name": "c1", "data": data}], {"min_spares": 2})["rows"]
+        self.assertEqual({r["node"]: r["st"] for r in rows},
+                         {"select": "info", "vm": "info", "bad": "critical", "copy": "warning"})
+        for row in rows:
+            self.assertIn("virtual ONTAP: no spare disks expected - the hypervisor's storage protects the data", row["why"])
+            self.assertNotIn("no spare disk left", row["why"])
+
     def test_health_parts(self):
         p, _t = payload()
         sm = p["parts"]["snapmirror"]

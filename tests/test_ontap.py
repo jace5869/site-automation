@@ -204,6 +204,22 @@ class Helpers(unittest.TestCase):
 
 
 class Report(unittest.TestCase):
+    def test_virtual_spares(self):
+        data = {"nodes": {"records": [{"name": "sim", "model": "SIMBOX-1", "state": "up"}]},
+                "disks": {"records": [{"node": {"name": "sim"}},
+                                      {"node": {"name": "vm"}, "type": "VMDISK", "name": "d1", "state": "broken"},
+                                      {"node": {"name": "vm"}, "class": "Virtual", "name": "d2", "state": "reconstructing"},
+                                      {"node": {"name": "mixed"}, "class": "virtual"},
+                                      {"node": {"name": "mixed"}, "type": "ssd"}]}}
+        result = of.ontap_report({"clusters": [{"address": "c1.example.mil", "data": data}]})
+        table = next(s for s in result["report"]["sections"] if s["title"] == "Spare disks")
+        rows = {r[1]: (status[2], r[-1]) for r, status in zip(table["rows"], table["cell_status"])}
+        for node in ("sim", "vm"):
+            self.assertEqual(rows[node], ("info", of.VIRTUAL_SPARES))
+        self.assertEqual(rows["mixed"][0], "critical")
+        self.assertEqual({p["object"]: p["severity"] for p in result["problems"] if p["area"] == "disk"},
+                         {"d1": "critical", "d2": "warning"})
+
     def test_unreachable_and_empty(self):
         r = of.ontap_report({"read_at": "2026-10-07T12:00:00Z", "clusters": [
             {"address": "c9.example.mil", "reachable": False, "error": "timed out", "data": {}}]}, {})

@@ -205,7 +205,7 @@ has "  ... a team's page: its own trends" "$team" '<h3>Service levels</h3>' '6 m
 "$py" - "$repo" "$dbport" "$rpw" "$work/inputs.json" <<'EOPY' && ok "portal Overview and Action queue match the report" || bad "portal reader or figures"
 import json, sys, pymysql
 from collections import Counter
-sys.path[:0] = [sys.argv[1] + "/plugins/filter", sys.argv[1] + "/roles/site_portal_stack/files"]
+sys.path[:0] = [sys.argv[1] + "/plugins/filter", sys.argv[1] + "/plugins/module_utils", sys.argv[1] + "/roles/site_portal_stack/files"]
 import insights_page
 import servicenow_insights_filters as report
 

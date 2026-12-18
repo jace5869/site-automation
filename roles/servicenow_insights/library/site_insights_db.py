@@ -87,6 +87,7 @@ import json
 import os
 import re
 import ssl
+import time
 
 from ansible.module_utils.basic import AnsibleModule
 
@@ -451,16 +452,36 @@ def write_run(cur, rows, job):
     return bool(r), False, len(nodes), len(figs), run_id
 
 
+def lock_error(e):
+    return bool(e.args) and e.args[0] in (1213, 1205)
+
+
 def write(conn, p):
     """rows: one run ({run, nodes, figures}) or {runs: [...]} - all in one transaction."""
     rows = p["rows"] or {}
     runs = rows.get("runs") if "runs" in rows else [rows]
+    for attempt in range(3):
+        try:
+            out = write_transaction(conn, p, runs, attempt < 2)
+            break
+        except Exception as e:
+            if attempt == 2 or not lock_error(e):
+                raise
+            conn.rollback()
+            time.sleep(0.1 * (attempt + 1))
+    out["held"] = held(conn)
+    return out
+
+
+def write_transaction(conn, p, runs, retry):
     snapshots = []
     error = ""
     if any(one.get("portal") for one in runs or []):
         try:
             upgrade_portal(conn.cursor(), p["create"])
         except Exception as e:
+            if retry and lock_error(e):
+                raise
             conn.rollback()
             error = short_error(e)
             snapshots = None
@@ -472,12 +493,13 @@ def write(conn, p):
             for source, rid, data in snapshots:
                 write_portal(conn.cursor(), source, rid, data)
         except Exception as e:
-            # Even a deadlock may have rolled back the whole transaction. Replay only the report.
+            # A deadlock can undo the report too. Retry both before falling back to the report alone.
+            if retry and lock_error(e):
+                raise
             conn.rollback()
             out = write_reports(conn, p, runs, None)
             out["portal_error"] = short_error(e)
     conn.commit()
-    out["held"] = held(conn)
     return out
 
 

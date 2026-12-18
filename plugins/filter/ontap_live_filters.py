@@ -338,11 +338,13 @@ def _disks(up, o):
     rows, errs = [], []
     for c in up:
         errs += _err(c, ["disks"])
+        virtual = OF.virtual_nodes(c)
         per = {}
         for d in _recs(c, "disks"):
             node = OF.g(d, "home_node.name") or OF.g(d, "node.name") or "?"
             p = per.setdefault(node, {"failed": 0, "rebuild": 0, "spares": 0, "shared": 0, "total": 0, "broken": []})
             ct, stt = str(d.get("container_type") or ""), str(d.get("state") or "")
+            p["virtual"] = p.get("virtual", True) and OF.virtual_disk(d)
             p["total"] += 1
             p["spares"] += ct == "spare"
             p["shared"] += ct == "shared"
@@ -355,12 +357,13 @@ def _disks(up, o):
             why = []
             if p["broken"]:
                 why.append("%s broken" % ", ".join(p["broken"][:3]))
-            if p["shared"]:
+            is_virtual = p["virtual"] or node in virtual
+            if is_virtual or p["shared"]:
                 # Neon 1.127.x P2: a rebuild on partitioned disks is said too (only the spare count is not judged)
-                st = "critical" if p["failed"] else ("warning" if p["rebuild"] else "ok")
+                st = "critical" if p["failed"] else ("warning" if p["rebuild"] else "info" if is_virtual else "ok")
                 if p["rebuild"]:
                     why.append("rebuilding")
-                why.append("partitioned disks (ADP): spare partitions not counted")
+                why.append(OF.VIRTUAL_SPARES if is_virtual else "partitioned disks (ADP): spare partitions not counted")
             elif p["failed"] or (p["spares"] == 0 and mn > 0):
                 st = "critical"
                 if p["spares"] == 0 and mn > 0:

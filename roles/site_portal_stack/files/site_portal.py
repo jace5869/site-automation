@@ -9177,7 +9177,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path == "/api/ask-act" or path.startswith("/api/ask-act/"):
                 return (cfg.demands and cfg.demands_read_allowed(cn)) or self._can_ask_containers(cn)
             # Applied routes have already returned from _who.
-            if path in ("/containers", "/api/containers", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"):
+            if path in ("/containers", "/api/containers", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback",
+                        "/insights", "/api/insights/view"):
                 return cfg.admin_allowed(cn)
             if (path in ("/demands", "/api/demands") or path.startswith("/api/demands/")) and cfg.demands:
                 return cfg.demands_read_allowed(cn)

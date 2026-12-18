@@ -28,7 +28,7 @@ certificates) and the worst temperature reading. The sections follow in this ord
 | **Hardware: controllers and shelves** | power supplies, fans, failed parts and the hottest sensor on each controller or shelf, with its available limits | red critical, amber warning |
 | **Temperature** | shelves and controllers grouped separately, with the sensor closest to its limit on each | red critical, amber warning, green OK |
 | **Disks** | broken disks; disks rebuilding, copying or in maintenance; unassigned disks | red / amber / Low |
-| **Spare disks** | spare disks per node (a failed disk is rebuilt onto a spare) | red none, amber few |
+| **Spare disks** | spare disks per node (a failed disk is rebuilt onto a spare) | red none, amber few. ONTAP Select and simulators show information only because the hypervisor protects the storage |
 | **Network interfaces (LIFs)** | LIFs down, not on their home port (the home port under the one it is on), or disabled | red / amber / blue |
 | **Ports down** | enabled Ethernet and FC ports that are not up | red in use, blue no cable / not used |
 | **Port errors (CRC)** | ports with receive errors or CRC errors since the node booted (CRC counters: ONTAP 9.11+) | amber from 1, red from 10,000 |

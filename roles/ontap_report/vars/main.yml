@@ -186,7 +186,7 @@ _ontap_live_health_queries:
     fallback_fields: [svm.name]
   - key: disks
     path: /api/storage/disks
-    fields: [name, state, container_type, node.name, home_node.name]
+    fields: [name, state, container_type, node.name, home_node.name, type, class]
     max: 50000
   - key: snapmirror_cli
     path: /api/private/cli/snapmirror

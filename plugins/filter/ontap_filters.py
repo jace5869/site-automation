@@ -222,6 +222,17 @@ def _recs(c, key):
     return ((c.get("data") or {}).get(key) or {}).get("records") or []
 
 
+VIRTUAL_SPARES = "virtual ONTAP: no spare disks expected - the hypervisor's storage protects the data"
+
+
+def virtual_disk(d):
+    return str(d.get("class")).lower() == "virtual" or str(d.get("type")).lower() == "vmdisk"
+
+
+def virtual_nodes(c):
+    return {n.get("name") for n in _recs(c, "nodes") if str(n.get("model")).lower().startswith(("fdvm", "simbox"))}
+
+
 def _notes(cs, keys):
     """What could not be read for a section, one line per cluster and query."""
     out = []
@@ -669,10 +680,12 @@ def ontap_report(collected, opts=None):
     rows, spares = [], []
     for c in up:
         shelf_names = {s.get("uid"): s.get("name") or s.get("id") for s in _recs(c, "shelves")}
+        virtual = virtual_nodes(c)
         per_node = {}
         for d in _recs(c, "disks"):
             node = g(d, "home_node.name") or g(d, "node.name") or "?"
             pn = per_node.setdefault(node, {"spare": 0, "shared": 0, "total": 0})
+            pn["virtual"] = pn.get("virtual", True) and virtual_disk(d)
             pn["total"] += 1
             ct, st = d.get("container_type", ""), d.get("state", "")
             pn["spare"] += ct == "spare"
@@ -690,7 +703,9 @@ def ontap_report(collected, opts=None):
             R.problem(c["_name"], "disk", d.get("name"), sv, "disk %s (%s)" % (st, ct))
         mn = int(o.get("min_spares", 1))
         for node, pn in sorted(per_node.items()):
-            if pn["shared"]:
+            if pn["virtual"] or node in virtual:
+                sv, note = "info", VIRTUAL_SPARES
+            elif pn["shared"]:
                 sv, note = "info", "partitioned disks (ADP): spare partitions are not counted here - storage aggregate show-spare-disks"
             elif pn["spare"] == 0 and mn > 0:
                 sv, note = "critical", "no spare disk: a failed disk cannot be rebuilt at once"

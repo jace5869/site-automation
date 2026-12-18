@@ -257,7 +257,8 @@ class Reader:
             lo, hi = [int(report._midnight(report._month(month, j), tz).timestamp()) for j in (0, 1)]
             name = month.strftime("%Y-%m")
             months.append(name)
-            if lo >= min(p["ca"] or p["a"] for p in meta["periods"]) and not any(mo == name for mo, _ in history):
+            if lo >= min(p["ca"] or p["a"] for p in meta["periods"]) and not all((name, m) in history and history[name, m] is not None
+                                                                         for m in ("response_met_pct", "sla_met_pct")):
                 intervals.append((lo, min(b, hi)))
         for lo, rm, rt, sm, st in calendar(intervals, """
                 COUNT(CASE WHEN snapshot_done>=lo AND snapshot_done<hi AND response THEN 1 END),
@@ -265,8 +266,11 @@ class Reader:
                 COUNT(CASE WHEN snapshot_done>=lo AND snapshot_done<hi AND resolution THEN 1 END),
                 COUNT(CASE WHEN snapshot_done>=lo AND snapshot_done<hi THEN resolution END)"""):
             name = report._t(lo).astimezone(tz).strftime("%Y-%m")
-            history[name, "response_met_pct"] = percentage(rm, rt)
-            history[name, "sla_met_pct"] = percentage(sm, st)
+            # 1.183.1: a stored month that lacks one of the two figures takes it from the tickets (it kept the other)
+            if history.get((name, "response_met_pct")) is None:
+                history[name, "response_met_pct"] = percentage(rm, rt)
+            if history.get((name, "sla_met_pct")) is None:
+                history[name, "sla_met_pct"] = percentage(sm, st)
         result["history"] = [[name, history.get((name, "response_met_pct")), history.get((name, "sla_met_pct"))]
                              for name in months]
         where, args = conditions(q, True)
