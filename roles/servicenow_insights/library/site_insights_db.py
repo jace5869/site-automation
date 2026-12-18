@@ -457,7 +457,7 @@ def write(conn, p):
     runs = rows.get("runs") if "runs" in rows else [rows]
     snapshots = []
     error = ""
-    if any(one.get("portal") and not one.get("cut") for one in runs or []):
+    if any(one.get("portal") for one in runs or []):
         try:
             upgrade_portal(conn.cursor(), p["create"])
         except Exception as e:

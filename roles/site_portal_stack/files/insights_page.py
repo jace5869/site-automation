@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 
 import servicenow_insights_filters as report
+import site_report_db
 
 FILTERS = {"type": "ticket_type", "priority": "priority", "state": "state_code", "category": "category"}
 EMPTY = {"empty": "SA-PINS-01 · No full snapshot yet. Run ServiceNow - ticket insights in full mode with database reporting enabled."}
@@ -145,10 +146,11 @@ class Reader:
     def available(self):
         try:
             with closing(self.connect()) as conn:
-                conn.cursor().execute("SELECT 1 FROM insights_org LIMIT 1")
-            return True
+                status = site_report_db.insights_status(conn.cursor())
         except Exception:
-            return False
+            status = site_report_db.INSIGHTS_UNREADABLE
+        self.reason = "" if status == "on" else status
+        return not self.reason
 
     def read(self, query):
         q = {k: [str(x)[:190] for x in v[:20]] for k, v in query.items()

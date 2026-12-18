@@ -31,6 +31,7 @@ ask_act_missing: {description: "Missing table privileges for Ask ACT history and
 demands_publish_missing: {description: Missing table privileges for demand publishing., type: list}
 demands_act_missing: {description: "Missing table privileges for ACT reviews and decisions.", type: list}
 demands_alter: {description: "The login has ALTER (or ALL PRIVILEGES) on <database>.demands, <database>.*, or *.*.", type: bool}
+insights: {description: Ticket insights status for the reader login., type: str}
 ad_runs: {description: "The AD job's runs in ad_run (-1: the table is not there yet).", type: int}
 '''
 
@@ -90,6 +91,7 @@ def main():
     module = AnsibleModule(argument_spec=dict(db.ARGS), supports_check_mode=True)
     p = module.params
     res = {"changed": False, "ok": False, "error": "", "writes": False, "privileges": [], "demands_alter": False, "ad_runs": -1}
+    res["insights"] = db.INSIGHTS_UNREADABLE
     if not db.HAS_PYMYSQL:
         res["error"] = db.NO_PYMYSQL
         module.exit_json(**res)
@@ -98,6 +100,7 @@ def main():
         # a read deadline too: a server that takes the connection but never answers is said, never a deploy that hangs
         conn, _tls = db.connect(dict(p, read_timeout=max(5, int(p.get("connect_timeout") or 10) * 2)))
         cur = conn.cursor()
+        res["insights"] = db.insights_status(cur)
         cur.execute("SHOW GRANTS FOR CURRENT_USER()")
         grant_lines = [r[0] for r in cur.fetchall()]
         res["privileges"] = privileges(grant_lines)

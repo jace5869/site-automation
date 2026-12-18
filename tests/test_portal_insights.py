@@ -12,6 +12,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import jinja2
+import yaml
+
 import test_portal_ad as portal
 import test_servicenow_insights as fixture
 import insights_page as live
@@ -129,6 +132,84 @@ class Insights(unittest.TestCase):
         portal.grant_pages(cfg, ["insights"], [cn])
         self.assertTrue(sp.template_allowed(cfg, cn, action))
         self.assertFalse(sp.template_allowed(cfg, cn, dict(action, who=[])))
+
+    def test_cut_initializes_tables_without_snapshot(self):
+        rows = fixture.H.servicenow_insights_db_runs(
+            dict(self.r, tables=[dict(table="incident", window_cut=True, cut="2026-10-01 00:00:00")]), self.model, self.options, self.mask)
+        conn = mock.MagicMock()
+        cur = conn.cursor.return_value
+        result = db.write(conn, dict(rows=rows, job="test", create=True))
+        self.assertEqual(result["written"]["runs"], 0)
+        sql = [c.args[0] for c in cur.execute.call_args_list]
+        for table in db.PORTAL_TABLES:
+            self.assertIn("CREATE TABLE IF NOT EXISTS " + table, " ".join(sql))
+        self.assertFalse(any(q.startswith(("INSERT", "UPDATE", "DELETE")) for q in sql))
+        cur.executemany.assert_not_called()
+        tasks = yaml.safe_load((Path(portal.ROOT) / "roles/servicenow_insights/tasks/db_write.yml").read_text())
+        msg = jinja2.Template(tasks[-1]["ansible.builtin.debug"]["msg"])
+        self.assertEqual(msg.render(ansible_check_mode=False, _sni_db_runs=rows, servicenow_insights_max_records=20000,
+                                    _sni_db_w=dict(result, ok=True)),
+                         "WARNING - run cut at 20000 records - portal snapshot not written "
+                         "(raise servicenow_insights_max_records or lower servicenow_insights_months)")
+
+    def test_deploy_and_reader_status(self):
+        tasks = yaml.safe_load((Path(portal.FILES).parent / "tasks/main.yml").read_text())
+        env = jinja2.Environment()
+        env.filters["bool"] = bool
+        msg = env.from_string(next(t["ansible.builtin.debug"]["msg"] for t in tasks
+                                   if t.get("name") == "Report database | Ticket insights"))
+        self.assertEqual(msg.render(_portal_rdb=False), "Ticket insights: off - no Report database credential")
+        for flags in [(True, False), (False, True)]:
+            self.assertEqual(msg.render(_portal_rdb=True, portal_insights=flags[0], servicenow_insights_db=flags[1]),
+                             "Ticket insights: off - portal_insights or servicenow_insights_db false")
+        conn = mock.MagicMock()
+        reader = live.Reader(lambda: conn)
+        for error, status in [(Exception(1146), "waiting - insights_org missing: run ServiceNow - ticket insights (full)"),
+                              (Exception(1142), "off - report_reader cannot read insights_org (SA-PINS-02)"), (None, "on")]:
+            conn.cursor.return_value.execute.side_effect = error
+            probe = portal.site_report_db.insights_status(conn.cursor.return_value)
+            self.assertEqual(msg.render(_portal_rdb=True, portal_insights=True, _portal_rdb_check=dict(insights=probe)),
+                             "Ticket insights: " + status)
+            self.assertEqual(reader.available(), status == "on")
+            self.assertEqual(reader.reason, "" if status == "on" else status)
+
+    def test_admin_only_off_reason(self):
+        sp = portal.sp
+        cfg = portal.Site(self).cfg()
+        cfg.insights = True
+        cfg.admins = [portal.JDOE_CN]
+        conn = mock.MagicMock()
+        conn.cursor.return_value.execute.side_effect = Exception(1146, "private detail")
+        reader = live.Reader(lambda: conn)
+        with mock.patch.object(live, "Reader", return_value=reader):
+            handler = sp.make_handler(cfg, sp.Portal(cfg, aap=mock.Mock()), str(Path(portal.FILES) / "static"))
+        req = object.__new__(handler)
+        req._who = lambda api: portal.JDOE_CN
+        req._send = lambda code, body, *args, **kw: (code, str(body))
+        for req.path in ("/insights", "/api/insights/view"):
+            code, body = req.do_GET()
+            self.assertEqual(code, 404)
+            self.assertIn("waiting - insights_org missing", body)
+            self.assertNotIn("private detail", body)
+        cfg.admins = []
+        code, body = req.do_GET()
+        self.assertEqual(code, 200)
+        self.assertIn("SA-PINS-05", body)
+
+    def test_disabled_admin_and_regular_reader(self):
+        sp = portal.sp
+        cfg = portal.Site(self).cfg()
+        cfg.insights = False
+        handler = sp.make_handler(cfg, sp.Portal(cfg, aap=mock.Mock()), str(Path(portal.FILES) / "static"))
+        req = object.__new__(handler)
+        req.path = "/api/insights/view"
+        req._who = lambda api: portal.JDOE_CN
+        req._send = lambda code, body: body["error"]
+        for cfg.report_db, reason in [({}, "SA-PINS-07"), ({"host": "192.0.2.1"}, "SA-PINS-08")]:
+            cfg.admins = [portal.JDOE_CN]
+            self.assertIn(reason, req.do_GET())
+            cfg.admins = []
+            self.assertEqual(req.do_GET(), "Ticket insights is off.")
 
     def test_menu_appears_after_the_first_run_without_a_deploy(self):
         sp = portal.sp

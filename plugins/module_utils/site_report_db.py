@@ -70,6 +70,20 @@ def connect_plain(kw):
             raise RuntimeError(PYMYSQL_AUTH_BUG % (getattr(pymysql, "VERSION_STRING", "?"), first))
 
 
+INSIGHTS_UNREADABLE = "off - report_reader cannot read insights_org (SA-PINS-02)"
+
+
+def insights_status(cur):
+    """Probe with the reader login. An empty table is enough for the menu."""
+    try:
+        cur.execute("SELECT 1 FROM insights_org LIMIT 1")
+        return "on"
+    except Exception as exc:
+        if exc.args and exc.args[0] == 1146:
+            return "waiting - insights_org missing: run ServiceNow - ticket insights (full)"
+        return INSIGHTS_UNREADABLE
+
+
 def short_error(e):
     a = getattr(e, "args", None) or ()
     if len(a) >= 2 and isinstance(a[0], int):

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.183.1 — unreleased
+
+- Site portal deploy reports whether Ticket insights is on and why the menu may be missing. Admins can also check `/portal/insights`. A cut run prepares the tables, warns about the record limit and leaves the last snapshot untouched.
+- To set up: Site portal - deploy; run the insights job in full mode.
+
 ## 1.183.0 — 2026-12-17
 
 - **Operations → VI & NetApp** groups What breaks by priority, center and service. Open a service to compare aggregate, volume and datastore usage with the warning and critical limits. **Trace** selects the datastore below.

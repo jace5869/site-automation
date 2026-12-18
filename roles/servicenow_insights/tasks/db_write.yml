@@ -25,6 +25,8 @@
   ansible.builtin.debug:
     msg: >-
       {{ 'Check mode: nothing written to the report database' if ansible_check_mode else
+         ('WARNING - run cut at ' ~ servicenow_insights_max_records ~ ' records - portal snapshot not written '
+          ~ '(raise servicenow_insights_max_records or lower servicenow_insights_months)') if _sni_db_runs.runs[0].cut | default(false) else
          ('The report database: the window and ' ~ (_sni_db_w.months | length) ~ ' calendar months (' ~ (_sni_db_w.months | join(', '))
           ~ ') - ' ~ _sni_db_w.written.nodes ~ ' org node rows, ' ~ _sni_db_w.written.figures ~ ' figures, '
           ~ ('older runs replaced' if _sni_db_w.replaced else 'all new')

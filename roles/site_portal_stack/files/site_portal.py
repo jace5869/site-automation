@@ -1058,6 +1058,9 @@ class Config(object):
                 return bool(cn and (self.has_runner(cn) or (not self.requesters and not self.requester_groups and self.viewer_133(cn))))
         if key == "wall":
             return self.viewer_133(cn)  # Template-only inventory pickers must not expose wall evidence.
+        if key == "insights":
+            # 1.183.1: without grants, the same rule as its menu entry - viewers, or admins when readers are restricted.
+            return bool(cn and (self.viewer_133(cn) or self.admin_allowed(cn)))
         return True
 
     def demands_write_allowed(self, cn):
@@ -5946,7 +5949,8 @@ def visible_operations(cfg, user, page=""):
     enforced = getattr(cfg, "page_enforced", lambda _: False)
     with access_pinned(cfg):
         if user and getattr(cfg, "readers_restricted", False) and not cfg.viewer_133(user):
-            legacy = {"containers": cfg.admin_allowed(user)}
+            admin = cfg.admin_allowed(user)
+            legacy = {"containers": admin, "insights": enabled["insights"] and admin}   # 1.183.1: the menu follows page_allowed (admins see it)
         return [(key, entry) for key, entry in portal_access.PAGES.items() if key in enabled
                 and (enabled[key] and user and allowed(user, key) if enforced(key) else legacy.get(key))]
 
@@ -9383,7 +9387,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     article, headings = library.read(slug)
                 except OSError:
                     return self._send(503, "Document unavailable. Run Site portal - deploy.", "text/plain")
-                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.183.0")
+                body = docs_view.page_body(cfg.path, library.entries.values(), entry, article, headings, "1.183.1")
                 return self._send(200, shell(cfg, entry["title"], body, cn, token=portal.token(cn), page="docs",
                                              head=docs_view.page_head(cfg.path)), "text/html; charset=utf-8")
             if path == "/admin":
@@ -9447,6 +9451,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path == "/reports" or path.startswith("/reports/"):
                 return self._report(path[len("/reports"):] or "/", cn)
             if path in ("/insights", "/api/insights/view"):
+                if not cfg.insights and cfg.admin_allowed(cn):
+                    reason = (insights.reason if insights else
+                              "off - no Report database credential (SA-PINS-07)" if not cfg.report_db else
+                              "off - portal_insights or servicenow_insights_db false (SA-PINS-08)")
+                    if api:
+                        return self._send(404, {"error": "Ticket insights: " + reason})
+                    return self._send(404, message_page(cfg, "Ticket insights", reason, cn), "text/html; charset=utf-8")
                 if not insights:
                     return self._send(404, {"error": "Ticket insights is off."})
                 if path == "/insights":

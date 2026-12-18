@@ -30,11 +30,15 @@ The ticket store excludes descriptions, notes, people and CIs. The separate queu
 
 ## Troubleshooting
 
+Find the **Ticket insights** line in **Site portal - deploy**. Portal admins can also open `/portal/insights` or `/portal/api/insights/view` for the current reason. After a missing table or read failure, the portal retries on the first request after five minutes. Reload to see the menu.
+
 | Code | What to check |
 |---|---|
-| SA-PINS-01 | No full snapshot. Check the writer credential, run the full job and check its database status. If the menu is missing, verify the reader can select insights_org and check page grants. The portal looks for the tables every 5 minutes, so the menu entry appears after the first full run without a second deploy. |
-| SA-PINS-02 | Read failed. Check the report_reader credential, database grants, TLS and schema upgrade. |
+| SA-PINS-01 | **on** means the reader can select `insights_org`. If the menu is missing, check **Ticket insights → View**. If there is no full snapshot, check the writer credential and job history. A run cut at the record limit can create the tables but leaves any previous snapshot in place. Raise `servicenow_insights_max_records` or lower `servicenow_insights_months` and rerun in full mode. |
+| SA-PINS-02 | **off - report_reader cannot read insights_org**. Check the reader login, TLS, database name and SELECT grants on the insights tables. |
 | SA-PINS-03 | Read time is older than portal_insights_stale_hours (26) or portal_insights_queue_stale_hours (2). Check the corresponding schedule and job status. |
 | SA-PINS-04 | Active ticket read failed or hit the record cap. Check the job, group selection and servicenow_insights_max_records. The previous queue remains visible. |
-| SA-PINS-05 | Ticket insights tables missing. Apply the Portal upgrade in [REPORT_DATABASE.md](REPORT_DATABASE.md#portal-upgrade), check report_reader SELECT grants and run the full report. |
+| SA-PINS-05 | **waiting - insights_org missing**. Run **ServiceNow - ticket insights** in full mode with table creation enabled. If tables are managed manually, apply the Portal upgrade in [REPORT_DATABASE.md](REPORT_DATABASE.md#portal-upgrade), check report_reader SELECT grants and run the full report. |
 | SA-PINS-06 | Running SLAs not measured. Check task_sla read access and the read cap before interpreting the queue. |
+| SA-PINS-07 | **off - no Report database credential**. Attach the reader credential to **Site portal - deploy**, check that `portal_report_db` is enabled or auto and redeploy. |
+| SA-PINS-08 | **off - portal_insights or servicenow_insights_db false**. Enable both settings and redeploy. |

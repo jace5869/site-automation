@@ -1230,6 +1230,14 @@
   check_mode: false                       # only reads
   when: _portal_rdb | bool
 
+- name: Report database | Ticket insights
+  ansible.builtin.debug:
+    msg: >-
+      Ticket insights: {{ 'off - no Report database credential' if not _portal_rdb | bool else
+         'off - portal_insights or servicenow_insights_db false' if not (portal_insights | bool and servicenow_insights_db | default(true) | bool) else
+         _portal_rdb_check.insights }}
+  run_once: true
+
 - name: Report database | what was found
   ansible.builtin.debug:
     msg: >-
