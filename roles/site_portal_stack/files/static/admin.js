@@ -464,13 +464,60 @@ if (lookApp) {
   function save() {
     const stamp = count();
     const hasRights = [...changes.values()].some(c => c.value === true);
-    ask('Save '+stamp+'?', 'Save '+stamp,'Cancel',form => {
-      submitAccess('access-save', {
+    ask('Save '+stamp+'?', 'Save '+stamp,'Cancel',async form => {
+      const fields = {
         subject:current.cn || current.sam, expected_name:current.name, object_guid:current.object_guid || '',
         target_type:current.target_type, reason:form.get('reason'), expiry:form.get('expiry') || 'none',
-        until:form.get('date') || '', changes:JSON.stringify([...changes.values()].map(({x,r,value}) =>
-          ({key:x.key,name:title(x),role:r,value,ids:direct(current,x)[r]})))
-      });
+        until:form.get('date') || ''
+      };
+      const pages = [], grants = [];
+      for (const {x,r,value} of changes.values()) {
+        const change = {key:x.key,name:title(x),role:r,value};
+        if (r === 'mode') pages.push(change);
+        else if (value) grants.push(change);
+        else {
+          const ids = direct(current,x)[r];
+          const legacy = ids.filter(id => id.startsWith('legacy:'));
+          const live = ids.filter(id => !id.startsWith('legacy:'));
+          if (legacy.length) pages.push({...change,ids:legacy});
+          if (live.length) grants.push({...change,ids:live});
+        }
+      }
+      if (!pages.length || !grants.length)
+        return submitAccess('access-save', {...fields,changes:JSON.stringify([...pages,...grants])});
+      const post = document.getElementById('access-save');
+      async function send(part) {
+        const body = new URLSearchParams(new FormData(post));
+        for (const [k,v] of Object.entries(fields)) body.set(k,v);
+        body.set('split_save','1');
+        body.set('changes',JSON.stringify(part));
+        const response = await fetch(post.action,{method:'POST',body});
+        if (!response.ok) throw Error();
+        return response.json();
+      }
+      let saved = false;
+      root.inert = true;
+      try {
+        post.elements.revision.value = (await send(pages)).revision;
+        saved = true;
+        for (const {key,role,value} of pages) {
+          const id = key+'/'+role;
+          if (role === 'mode') changes.get(id).x.mode = value;
+          else {
+            const remaining = current.direct[id].filter(g => !g.startsWith('legacy:'));
+            if (remaining.length) { current.direct[id] = remaining; continue; }
+            delete current.direct[id];
+          }
+          changes.delete(id);
+        }
+        const result = await send(grants);
+        location.assign('?tab=grants&msg='+encodeURIComponent(result.message));
+      } catch {
+        root.inert = false;
+        render();
+        ask(saved ? 'Pages saved; template/page grants not saved - try again' : 'Pages not saved - try again',
+            'OK','Back',()=>{});
+      }
     },`<p class="sub">${esc(current.name)} · ${esc(current.sam)}</p>${changeList(false)}
       ${reasonField}
       <div class="field"><label for="acx-expiry">Expiry · new rights</label><select id="acx-expiry" name="expiry" ${hasRights ? '' : 'disabled'}>

@@ -970,6 +970,24 @@ class GrantStore(object):
             raise GrantStoreLimitError(max_bytes=self.max_bytes, actual_bytes=len(raw))
         return raw
 
+    def _commit(self, new_state, records, allow_shrink=None):
+        encoded = self._encode_state(new_state, allow_shrink_from=allow_shrink)
+        change_id = uuid.uuid4().hex
+        if isinstance(records, list):
+            self.audit.append_many([dict(rec, change_id=change_id) for rec in records])
+        else:
+            self.audit.append(dict(records, change_id=change_id))
+        try:
+            self._write_state(new_state, encoded=encoded, allow_shrink_from=allow_shrink)
+        except OSError:
+            try:
+                self.audit.append({"event": "portal_grant_not_applied", "change_id": change_id,
+                                   "action": "change %s not applied" % change_id})
+            except OSError:
+                pass
+            self._notify_groups()
+            raise
+
     def _write_state(self, new_state, encoded=None, allow_shrink_from=None):
         """Atomic write: temp file -> fsync -> rename -> fsync dir.
         On any error (including directory fsync), reloads the file from disk and raises GrantSaveError."""
@@ -1115,18 +1133,13 @@ class GrantStore(object):
                 return []
             new_state = self._next_state(kept["grants"], kept["template_grants"])
             allow_shrink = self.disk_bytes if self.read_only else None
-            try:
-                encoded = self._encode_state(new_state, allow_shrink_from=allow_shrink)
-                self._write_state(new_state, encoded=encoded, allow_shrink_from=allow_shrink)
-            except (GrantStoreLimitError, OSError):
-                # Keep enforcing expiry in memory (read() filters cur >= expires_at_ts).
-                return []
             at_iso = _iso_utc(cur)
             records = [self._audit_record(g, "portal_grant_expired", "expired", "SYSTEM", at_iso) for g in expired]
             try:
-                self.audit.append_many(records)
-            except OSError:
-                pass
+                self._commit(new_state, records, allow_shrink)
+            except (GrantStoreLimitError, OSError):
+                # Keep enforcing expiry in memory (read() filters cur >= expires_at_ts).
+                return []
         self._notify_groups()
         return expired
 
@@ -1356,21 +1369,9 @@ class GrantStore(object):
                 new_state = self._next_state(template_grants=[grant] + list(self.state.get("template_grants") or []))
             else:
                 new_state = self._next_state(grants=[grant] + list(self.state["grants"]))
-            previous = self.state
-            encoded = self._encode_state(new_state)
-            try:
-                self._write_state(new_state, encoded=encoded)
-            except OSError:
-                self._notify_groups()
-                raise
-            try:
-                rec = self._audit_record(grant, "portal_grant_added", "granted", str(actor_cn or ""), at_iso,
-                                         extra={"expires_at": grant["expires_at"]})
-                self.audit.append(rec)
-            except OSError:
-                self._write_state(previous)
-                self._notify_groups()
-                raise
+            rec = self._audit_record(grant, "portal_grant_added", "granted", str(actor_cn or ""), at_iso,
+                                     extra={"expires_at": grant["expires_at"]})
+            self._commit(new_state, rec)
         if ttype == "group":
             self._notify_groups()
             ad = getattr(cfg, "ad_groups", None) if cfg is not None else None
@@ -1417,18 +1418,9 @@ class GrantStore(object):
                 removed = tgrants.pop(idx)
             new_state = self._next_state(grants, tgrants)
             allow_shrink = self.disk_bytes if self.read_only else None
-            encoded = self._encode_state(new_state, allow_shrink_from=allow_shrink)
-            try:
-                self._write_state(new_state, encoded=encoded, allow_shrink_from=allow_shrink)
-            except OSError:
-                self._notify_groups()
-                raise
-            try:
-                self.audit.append(self._audit_record(removed, "portal_grant_removed", "removed", str(actor_cn or ""),
-                                                     at_iso, reason=clean_reason))
-            except OSError:
-                self._notify_groups()
-                raise
+            rec = self._audit_record(removed, "portal_grant_removed", "removed", str(actor_cn or ""),
+                                     at_iso, reason=clean_reason)
+            self._commit(new_state, rec, allow_shrink)
         if removed.get("target_type") == "group":
             self._notify_groups()
         return dict(removed)
@@ -1515,19 +1507,7 @@ class GrantStore(object):
                                                   extra={"expires_at": new_grant["expires_at"]}))
             new_state = self._next_state(template_grants=tgrants)
             allow_shrink = self.disk_bytes if (self.read_only and not adds) else None
-            previous = self.state
-            encoded = self._encode_state(new_state, allow_shrink_from=allow_shrink)
-            try:
-                self._write_state(new_state, encoded=encoded, allow_shrink_from=allow_shrink)
-            except OSError:
-                self._notify_groups()
-                raise
-            try:
-                self.audit.append_many(records)
-            except OSError:
-                self._write_state(previous)
-                self._notify_groups()
-                raise
+            self._commit(new_state, records, allow_shrink)
         if ttype == "group":
             self._notify_groups()
             ad = getattr(cfg, "ad_groups", None) if cfg is not None else None

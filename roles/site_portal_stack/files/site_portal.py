@@ -10371,6 +10371,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return
             try:
                 code, body, filename = portal_admin.submit(portal, cn, form, now_iso())
+                if code == 200 and form.get("op", [""])[-1] == "access-save":
+                    return self._send(200, body, "application/json")
                 if filename:
                     portal.log.add({"event": "export", "user": cn, "ip": self._ip(), "file": filename})
                     return self._send(200, body, "text/plain; charset=utf-8", [("Content-Disposition", 'attachment; filename="%s"' % filename)])

@@ -1231,9 +1231,9 @@ class AccessTabTests(unittest.TestCase):
         self.assertFalse(portal_grants.is_self_target(self.cfg, ADMIN, {"target_type": "group", "subject": "SITEA-Deep-00", "dn": deep_dns[0]}))
         self.assertEqual(big_conn.deep_queries, 0)
 
-    def test_regression_p2_revocation_persists_before_audit_and_failed_write_keeps_grant(self):
+    def test_regression_p2_revocation_audited_before_write_and_failed_write_keeps_grant(self):
         # 1.154.0: Grant file is the single source of truth; failed write shows "Not saved - check again",
-        # reloads file from disk keeping the grant intact, and appends no false removal record.
+        # reloads file from disk keeping the grant intact, and records the failed change.
         store = self.cfg.grant_store
         grant = store.add_grant(self.cfg, ADMIN, {"target_type": "person", "subject": BOB, "object_guid": BOB_GUID}, ["run"], "8h", "Active grant")
         self.assertEqual(self.http("/api/actions/health", BOB, body={"vars": {}})[0], 201)
@@ -1254,13 +1254,12 @@ class AccessTabTests(unittest.TestCase):
         finally:
             store._write_state = orig_write
 
-        # No removal audit record written; grant remains active and unchanged
-        rm_rows = [r for r in store.audit.read(limit=10) if r.get("event") == "portal_grant_removed"]
-        self.assertEqual(rm_rows, [])
+        failure, removal = store.audit.read(limit=2)
+        self.assertEqual(removal["event"], "portal_grant_removed")
+        self.assertEqual(failure["action"], "change %s not applied" % removal["change_id"])
         self.assertEqual([g["id"] for g in store.active_grants(now=self.now)], [grant["id"]])
         self.assertEqual(self.http("/api/actions/health", BOB, body={"vars": {}})[0], 201)
 
-        # On successful removal, grant file is persisted first, then a single audit line is appended
         order = []
         orig_append = store.audit.append
 
@@ -1284,8 +1283,8 @@ class AccessTabTests(unittest.TestCase):
             store.audit.append = orig_append
 
         self.assertEqual(order, [
-            ("write_state",),
             ("audit", "portal_grant_removed"),
+            ("write_state",),
         ])
         self.assertEqual(store.active_grants(now=self.now), [])
         self.assertEqual(self.http("/api/actions/health", BOB, body={"vars": {}})[0], 403)
@@ -1777,6 +1776,9 @@ class AccessTabTests(unittest.TestCase):
         self.assertEqual(code, 503)
         self.assertIn("Not saved - check again", page)
         self.assertNotIn("Portal grant saved and active immediately", page)
+        failure, added = store.audit.read(limit=2)
+        self.assertEqual(added["event"], "portal_grant_added")
+        self.assertEqual(failure["action"], "change %s not applied" % added["change_id"])
         # Because os.replace happened before dir fsync, re-reading the file shows BOTH grants really present on disk!
         self.assertIn(ALICE, page)
         self.assertIn(BOB, page)

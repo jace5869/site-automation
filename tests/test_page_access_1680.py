@@ -561,7 +561,6 @@ class PageAccess(unittest.TestCase):
         code, backup, _ = self.http("/admin", form={"op": "export"})
         self.assertEqual(code, 200)
         self.assertEqual(access.portable_import(backup)["portal_page_access"], pages)
-        self.seed_pages({})
         rev = self.cfg.access.revision(*self.cfg.access.read())
         code, preview, _ = self.http("/admin", form={"op": "preview", "revision": rev, "document": backup})
         self.assertEqual(code, 200)

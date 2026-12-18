@@ -583,7 +583,7 @@ class CodexR132(Admin):
     def test_16_saves_in_between_need_a_new_preview(self):
         self.save("jt_1", add_run_groups=GROUP)
         doc = access.backup(self.cfg.access.read()[0])
-        doc["portal_template_access"]["jt_1"]["run_groups"] = ["Example"]
+        doc["portal_template_access"]["jt_1"]["run_groups"] = []
         rev = self.cfg.access.revision(*self.cfg.access.read())
         code, preview, _ = self.http("/admin", form={"op": "preview", "document": json.dumps(doc), "revision": rev})
         self.assertEqual(code, 200, preview)
@@ -870,13 +870,14 @@ class CodexR133(Admin):
         self.portal.admin_catalog.mono = _t.monotonic() - 1000                   # 16 min - within an hour's interval
         self.assertNotIn("jt_1", self.cfg.access_rows()[0])
 
-    def test_r3_12_an_import_after_a_controller_change_gives_the_grants(self):
+    def test_r3_12_import_bound_to_preview_controller(self):
         self.cfg.aap_url = self.cfg.access.controller = "https://aap-a.example"
         self.save("jt_1", add_run_groups=GROUP)
         doc = access.backup(self.cfg.access.read()[0])
         self.cfg.aap_url, self.cfg.access.controller = "https://aap-b.example", access.controller_id("https://aap-b.example")
         self.cfg.access.stamp = object()
         rev = self.cfg.access.revision(*self.cfg.access.read())                  # (dropped on this read)
+        doc["portal_template_access"]["jt_1"]["run_groups"] = []
         code, preview, _ = self.http("/admin", form={"op": "preview", "document": json.dumps(doc), "revision": rev})
         self.assertEqual(code, 200, preview)
         # the reviewed import is bound to the controller it was previewed for: repointed meanwhile, review again

@@ -1090,11 +1090,9 @@ def save_access(portal, cn, get, now):
         key, role, value = str(change.get("key")), str(change.get("role")), change.get("value")
         page = key[5:] if key.startswith("page_") else ""
         if page in access.PAGES:
-            new["portal_page_access"] = pages
-            levels = pages.setdefault(page, {})
-            levels.setdefault("mode", access.page_mode(cfg, page, pages))
             if role == "mode" and value in ("open", "locked"):
-                levels["mode"] = value
+                new["portal_page_access"] = pages
+                pages.setdefault(page, {})["mode"] = value
                 continue
             if role not in [level.lower() for level in access.PAGES[page]["levels"]]:
                 raise ValueError("Invalid page right.")
@@ -1116,6 +1114,8 @@ def save_access(portal, cn, get, now):
                     drops.append(dict(key=key, role=role, grant_id=gid))
                     continue
                 if page:
+                    levels = pages.get(page, {})
+                    levels.setdefault("mode", access.page_mode(cfg, page, pages))
                     names = levels.get(role.title(), {}).get(kind, [])
                 elif kind == "group" and role in ("run", "approve"):
                     names = new["portal_template_access"].get(key, {}).get(role + "_groups", [])
@@ -1132,23 +1132,35 @@ def save_access(portal, cn, get, now):
     with cfg.access.lock:
         if cfg.access.revision(*cfg.access.read()) != get("revision"):
             raise ValueError("Access changed. Reload and review your changes.")
-        # Apply restrictions first. Defer any unlock until grant changes have succeeded.
-        revision = get("revision")
-        restricted = new
-        if adds or drops:
-            for key, row in pages.items():
-                if row.get("mode") == "open" and access.page_mode(cfg, key, doc.get("portal_page_access", {})) == "locked":
-                    if restricted is new:
-                        restricted = copy.deepcopy(new)
-                    restricted["portal_page_access"][key]["mode"] = "locked"
-        if restricted != doc:
-            cfg.access.save(restricted, revision, cn, now, reason=reason)
-            revision = cfg.access.revision(*cfg.access.read())
-        if adds or drops:
+        if new != doc:
+            if adds or drops:
+                raise ValueError("save pages and templates as separate changes")
+            cfg.access.save(new, get("revision"), cn, now, reason=reason)
+        elif adds or drops:
             result = store.save_sheet(cfg, cn, target, list(adds.values()), drops, expiry, reason, get("revision_grants"), until_ts=until)
-        if restricted is not new:
-            cfg.access.save(new, revision, cn, now, reason=reason)
-    return 303, "grant-sheet-self-warn" if result.get("self_grant") and not cfg.access_allow_self_grant else "grant-sheet", ""
+        message = "grant-sheet-self-warn" if result.get("self_grant") and not cfg.access_allow_self_grant else "grant-sheet"
+        if get("split_save"):
+            return 200, json.dumps(dict(revision=cfg.access.revision(*cfg.access.read()), message=message)), ""
+    return 303, message, ""
+
+
+def check_legacy_pages(cfg, doc, pages):
+    previous = doc.get("portal_page_access", {})
+    for key, levels in pages.items():
+        for level, row in levels.items():
+            if level == "mode":
+                continue
+            saved = previous.get(key, {}).get(level, {})
+            for kind, names in row.items():
+                for name in set(names) - set(saved.get(kind, [])):
+                    raise ValueError("Use the Access tab to add page grants (%s %s %s %s)." % (key, level, kind, name))
+    # Removing the last legacy name must not implicitly unlock a page.
+    for key in previous.keys() | pages.keys():
+        before = access.page_mode(cfg, key, previous)
+        if pages.get(key, {}).get("mode") == "open" and before == "locked":
+            raise ValueError("Use the Access tab to open a locked page (%s)." % key)
+        if "mode" in previous.get(key, {}) or before != access.page_mode(cfg, key, pages):
+            pages.setdefault(key, {}).setdefault("mode", before)
 
 
 def submit(portal, cn, form, now):
@@ -1252,21 +1264,7 @@ def submit(portal, cn, form, now):
             raise ValueError(warning)
         pages = json.loads(get("pages"), object_pairs_hook=access.unique)
         access.validate_pages(pages)
-        previous = doc.get("portal_page_access", {})
-        for key, levels in pages.items():
-            for level, row in levels.items():
-                if level == "mode":
-                    continue
-                saved = previous.get(key, {}).get(level, {})
-                if any(set(names) - set(saved.get(kind, [])) for kind, names in row.items()):
-                    raise ValueError("Use the Access tab to add page grants.")
-        # Removing the last legacy name must not implicitly unlock a page.
-        for key in previous.keys() | pages.keys():
-            before = access.page_mode(cfg, key, previous)
-            if pages.get(key, {}).get("mode") == "open" and before == "locked":
-                raise ValueError("Use the Access tab to open a locked page.")
-            if "mode" in previous.get(key, {}) or before != access.page_mode(cfg, key, pages):
-                pages.setdefault(key, {}).setdefault("mode", before)
+        check_legacy_pages(cfg, doc, pages)
         validate_page_groups(cfg, pages)
         store.save(dict(doc, portal_page_access=pages), get("revision"), cn, now)
         return 303, "", ""
@@ -1316,7 +1314,17 @@ def submit(portal, cn, form, now):
         new = dict(doc, portal_template_access={**old, key: row})
     elif op in ("preview", "apply"):
         new = access.parse_import(get("document"), rows)
-        validate_page_groups(cfg, new.get("portal_page_access", {}))
+        for key, row in new["portal_template_access"].items():
+            saved = old.get(key, {})
+            for field in access.GROUP_FIELDS:
+                previous = saved.get(field, []) if saved.get("template") == row["template"] else []
+                for name in set(row[field]) - set(previous):
+                    raise ValueError("Use the Access tab to add template groups (%s %s %s)." % (key, field, name))
+        pages = new.get("portal_page_access", {})
+        check_legacy_pages(cfg, doc, pages)
+        if pages:
+            new["portal_page_access"] = pages
+        validate_page_groups(cfg, pages)
         token = get("portal-token")
         # 1.134.0: the reviewed import is bound to the controller it was previewed for too (repointed meanwhile: review again)
         proof = portal.proof("import", cn, [rev, new, access.controller_id(cfg.aap_url)], token)

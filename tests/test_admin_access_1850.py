@@ -85,8 +85,8 @@ class Access(unittest.TestCase):
         self.assertTrue(cfg.page_allowed(fixture.BOB, "ops"))
         self.assertTrue(cfg.page_allowed(fixture.ADMIN, "demands", "Edit"))
         self.assertIn("ops", dict(fixture.sp.visible_operations(cfg, fixture.BOB)))
-        self.assertEqual(self.change([dict(key="page_ops", role="mode", value="locked"),
-                                      dict(key="page_ops", role="view", value=True),
+        self.assertEqual(self.change([dict(key="page_ops", role="mode", value="locked")])[0], 303)
+        self.assertEqual(self.change([dict(key="page_ops", role="view", value=True),
                                       dict(key="page_demands", role="edit", value=True)],
                                      subject=fixture.BOB, object_guid=fixture.BOB_GUID)[0], 303)
         cfg.grant_store.reload()
@@ -131,19 +131,30 @@ class Access(unittest.TestCase):
         self.assertFalse(self.cfg.template_grant_keys(fixture.BOB, "view"))
         self.assertTrue(self.cfg.page_allowed(fixture.BOB, "insights"))
 
-    def test_mixed_save_stops_before_grant_on_storage_failure(self):
-        changes = [dict(key="jt_1", name=fixture.JOB, role="run", value=True),
-                   dict(key="page_ops", role="mode", value="locked")]
-        with patch.object(self.cfg.access, "_write", side_effect=OSError("disk full")):
-            self.assertEqual(self.change(changes)[0], 503)
+    def test_mixed_save_requires_separate_requests(self):
+        grant = dict(key="jt_1", name=fixture.JOB, role="run", value=True)
+        mode = dict(key="page_demands", role="mode", value="open")
+        status, body, _ = self.change([grant, mode])
+        self.assertEqual(status, 400)
+        self.assertIn("save pages and templates as separate changes", body)
         self.assertFalse(self.cfg.grant_store.active_template_grants())
-        self.assertFalse(self.cfg.page_enforced("ops"))
-        with patch.object(self.cfg.grant_store, "save_sheet", side_effect=OSError("disk full")):
-            self.assertEqual(self.change(changes)[0], 503)
-        self.assertTrue(self.cfg.page_enforced("ops"))
-        with patch.object(self.cfg.grant_store, "save_sheet", side_effect=OSError("disk full")):
-            self.assertEqual(self.change([changes[0], dict(changes[1], value="open")])[0], 503)
-        self.assertTrue(self.cfg.page_enforced("ops"))
+        self.assertTrue(self.cfg.page_enforced("demands"))
+        status, body, _ = self.change([mode], split_save="1")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.change([grant], split_save="1", revision=json.loads(body)["revision"])[0], 200)
+
+    def test_import_refuses_legacy_additions(self):
+        store = self.cfg.access
+        pages = {"demands": {"Edit": {"person": [fixture.ADMIN], "group": []}}}
+        row = dict(template=fixture.JOB, run_groups=["NewGroup"], approve_groups=[], on_portal=True, confirm_again=False)
+        for doc, name in ((dict(portal_access.empty(), portal_page_access=pages), fixture.ADMIN),
+                          (dict(portal_access.empty(), portal_template_access={"jt_1": row}), "NewGroup")):
+            for op in ("preview", "apply"):
+                form = dict(op=op, revision=store.revision(*store.read()), document=json.dumps(doc))
+                status, body, _ = self.http("/admin", form=form)
+                self.assertEqual(status, 400)
+                self.assertIn("Use the Access tab", body)
+                self.assertIn(name, body)
 
     def test_legacy_additions_refused(self):
         store = self.cfg.access
@@ -155,7 +166,7 @@ class Access(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertIn("Use the Access tab", body)
 
-    def test_audit_failure_rolls_back_grant(self):
+    def test_audit_failure_prevents_grant(self):
         store = self.cfg.grant_store
         revision = store.revision()
         with patch.object(store.audit, "append_many", side_effect=OSError("disk full")):
@@ -183,6 +194,9 @@ class Access(unittest.TestCase):
         self.assertCountEqual(person["whole"][0]["roles"], roles)
         form = dict(op="grant-remove", grant_id=grant["id"])
         self.assertEqual(self.http("/admin", form=form)[0], 400)
+        with patch.object(store.audit, "append", side_effect=OSError("disk full")):
+            self.assertEqual(self.http("/admin", form=dict(form, reason="End duties"))[0], 503)
+        self.assertEqual(store.active_grants()[0]["id"], grant["id"])
         self.assertEqual(self.http("/admin", form=dict(form, reason="End duties"))[0], 303)
         self.assertFalse(store.active_grants())
         self.assertEqual(store.audit.read(limit=1)[0]["reason"], "End duties")
