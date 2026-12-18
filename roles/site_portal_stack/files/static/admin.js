@@ -461,6 +461,7 @@ if (lookApp) {
     }
     post.submit();
   }
+  let carry = null;   // 1.185.0 re-gate: a split Save keeps its reason and expiry for the pending grant Save
   function save() {
     const stamp = count();
     const hasRights = [...changes.values()].some(c => c.value === true);
@@ -511,6 +512,7 @@ if (lookApp) {
           changes.delete(id);
         }
         // 1.185.0 gate: never two writes in one Save - the grant changes stay pending for their own Save
+        carry = {who:current.object_guid || current.cn, reason:fields.reason, expiry:fields.expiry, until:fields.until};
         root.inert = false;
         render();
         ask('Pages saved. Template changes are still pending - press Save again to save them.','OK','Back',()=>{});
@@ -530,6 +532,15 @@ if (lookApp) {
       date.required = e.target.value === 'date';
       date.parentElement.hidden = date.disabled = !date.required;
     };
+    if (carry && carry.who === (current.object_guid || current.cn)) {
+      $('#acx-reason').value = carry.reason;
+      if (hasRights) {
+        $('#acx-expiry').value = carry.expiry;
+        $('#acx-date').value = carry.until;
+        $('#acx-expiry').dispatchEvent(new Event('change'));
+      }
+    }
+    carry = null;
   }
   root.addEventListener('click', e => {
     const el = e.target.closest('button,input');

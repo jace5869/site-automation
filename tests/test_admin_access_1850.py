@@ -147,6 +147,8 @@ class Access(unittest.TestCase):
                                "static", "admin.js")).read()
         self.assertNotIn("await send(grants)", js)
         self.assertIn("Template changes are still pending - press Save again", js)
+        self.assertIn("carry = {who:current.object_guid || current.cn, reason:fields.reason, expiry:fields.expiry", js)
+        self.assertIn("$('#acx-expiry').value = carry.expiry;", js)
 
     def test_import_refuses_legacy_additions(self):
         store = self.cfg.access
