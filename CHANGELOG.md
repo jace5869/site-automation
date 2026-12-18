@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.184.1 — unreleased
+## 1.184.1 — 2026-12-18
 
 - Capacity bars follow used space. Volume alerts and chips explain other causes, including snapshot overflow, short runway and offline status. Snapshots with zero reserve are informational. Live runway uses the configured day limits after 24 hours of history.
 - Overview counts each confirmed chain once at its highest priority. Stale and unread alerts stay under **Not read**. Older EMS events drop one priority.
