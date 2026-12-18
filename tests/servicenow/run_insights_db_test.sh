@@ -318,7 +318,7 @@ runs=$(one "SELECT COUNT(*) FROM insights_run")
 DB_ENV="$DB" run "servicenow_insights_db_check: the server, the tables and views, what is held - nothing else" ok \
     "{\"servicenow_insights_db_check\": true, \"report_web_dest\": \"$work/wc\"}" \
     "Report database 127.0.0.1:$dbport/site_reports: reached - $engine_says" 'as report_writer@% (may write)' \
-    'Tables and views: all 15 there, schema version 1; portal tables: 2 of 2' ', period month - 7 runs, 7 months (6 complete), 2026-05 to 2026-11, newest written 20' \
+    'Tables and views: all 15 there, schema version 1; portal tables: 3 of 3' ', period month - 7 runs, 7 months (6 complete), 2026-05 to 2026-11, newest written 20' \
     ', period 6m - ' '!Insights | read the window' '!Insights | the settings the report uses'
 [ "$(wc -l < "$work/snmock.jsonl")" = "$before" ] && ok "  ... ServiceNow not asked" || bad "  ... ServiceNow was read"
 [ -z "$(find "$work/wc" -name '*.html' 2>/dev/null)" ] && ok "  ... no pages" || bad "  ... pages written"
@@ -326,7 +326,7 @@ DB_ENV="$DB" run "servicenow_insights_db_check: the server, the tables and views
 RDB="${DB/REPORT_DB_USER=report_writer/REPORT_DB_USER=report_reader}"
 RDB="${RDB/REPORT_DB_PASSWORD=$wpw/REPORT_DB_PASSWORD=$rpw}"
 DB_ENV="$RDB" run "  ... as report_reader: the same, reads only" ok "{\"servicenow_insights_db_check\": true}" 'as report_reader@% (reads only)' \
-    'Tables and views: all 15 there, schema version 1; portal tables: 2 of 2' ', period month - 7 runs'
+    'Tables and views: all 15 there, schema version 1; portal tables: 3 of 3' ', period month - 7 runs'
 DB_ENV="${DB/REPORT_DB_PORT=$dbport/REPORT_DB_PORT=$((dbport + 9))}" run "  ... not reached: the job fails" fail \
     "{\"servicenow_insights_db_check\": true, \"servicenow_insights_db_timeout\": 3}" "MySQL error 2003"
 DB_ENV="" run "  ... no credential: the job fails" fail "{\"servicenow_insights_db_check\": true}" 'servicenow_insights_db_check and the job template has no'
@@ -628,7 +628,7 @@ for dc in true false; do
     [ "$(q root "$root" "SELECT COUNT(*) > 0 FROM site_reports16.insights_run JOIN site_reports16.insights_figure USING(run_id) JOIN site_reports16.insights_node USING(run_id,variant,node)")" = "[[1]]" ] \
         && ok "  ... figures written" || bad "  ... no figures written"
 done
-[ "$(q root "$root" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'site_reports16' AND table_name IN ('insights_ticket', 'insights_act_issue', 'insights_act_class', 'insights_org', 'insights_queue')")" = "[[0]]" ] \
+[ "$(q root "$root" "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'site_reports16' AND table_name IN ('insights_ticket', 'insights_act_issue', 'insights_act_class', 'insights_org', 'insights_detail', 'insights_queue')")" = "[[0]]" ] \
     && ok "  ... store and portal tables still absent" || bad "  ... tables made"
 # the read-only modes against that database: the trend read (read), the store's and the cache's loads - figures read, ok
 ro=$("$py" - "$repo" "$dbport" "$w16" 2>&1 <<'EOPY'

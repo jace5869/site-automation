@@ -1944,6 +1944,15 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None, *, projection
     vip = vip_tiers(r, o)
     if projection:
         vip["projected"] = True
+        for x in items:
+            if "_caller_ref" in x:
+                x["caller_id"] = x["_caller_ref"]
+            if "_note" in x:
+                note = GradedNote(x.pop("_note"))
+                note.report_grade = x["_grade"]
+                x["close_notes"] = note
+            if x.get("_hold_since"):
+                x["_hold_since"] = _t(x["_hold_since"])
     for it in ([] if projection else items):
         it["_vip"] = vip_of(it, vip) if vip["on"] and it.get("table") in ("incident", "sc_req_item") else None
     sla_r = r.get("sla") or {}
@@ -3173,7 +3182,7 @@ def portal_detail(r, items, scopes, state, mask, o, sla):
     """Run-local references preserve joins without publishing people, CIs or notes."""
     options = """old_days backlog_min_tickets sla_targets priority_matrix priority_names business_hours core_hours hop_limit hold_many
         categories short_desc_chars awaiting_caller_days close_after_days scrutiny_codes review_code
-        outcome_map unable_outcomes service_desk_groups sla_risk_pct repeat_ci_days reopen_min_percent
+        outcome_map unable_outcomes service_desk_groups sla_risk_pct repeat_days repeat_ci_days reopen_min_percent
         problem_min problem_days handoff_min change_follow_hours top_requests top_issues kb_min star_min
         bare_weight survey_metrics survey_headline survey_grades survey_min_answers survey_scale vip_min
         other_warn_pct opened_by_min first_contact person_metrics""".split()
@@ -3181,7 +3190,7 @@ def portal_detail(r, items, scopes, state, mask, o, sla):
         impact_value urgency_value category subcategory cat_item close_code hold_reason reassignment_count
         reopen_count problem caused_by parent_id start_date end_date planned_end made_sla
         _no_slo _resp _resol _sla_recs _vip _resolve_h _hold_h _hops _tis _holds _outcome _reopen7
-        _came_back _hold_now _hold_src _risk""".split()
+        change_type_value change_type _hold_now _hold_src _risk""".split()
     refs = {}
 
     def ref(kind, value):
@@ -3227,6 +3236,9 @@ def portal_detail(r, items, scopes, state, mask, o, sla):
         if x.get("_hold_since"):
             y["_hold_since"] = x["_hold_since"].strftime("%Y-%m-%d %H:%M:%S")
         if x["table"] == "incident":
+            caller = x.get("caller_id") or x.get("caller")
+            if caller:
+                y["_caller_ref"] = ref("Caller", caller)
             y["_issue"] = issue(x["_issue"])
             y["_short"] = len(" ".join(str(x.get("short_description") or "").split())) < int(_o(o, "short_desc_chars", 15))
         if x.get("done_at") and x["table"] in ("incident", "sc_task", "change_task"):
@@ -3277,13 +3289,6 @@ class GradedNote(str):
 
 
 def portal_scope(meta, records, window, groups, level):
-    for x in records:
-        if "_note" in x:
-            note = GradedNote(x.pop("_note"))
-            note.report_grade = x["_grade"]
-            x["close_notes"] = note
-        if x.get("_hold_since"):
-            x["_hold_since"] = _t(x["_hold_since"])
     r = dict(meta, items=records, window=window, sla={}, states={})
     return servicenow_insights_model(r, meta["state"], opts=meta["opts"],
                                      projection=dict(meta, groups=groups, level=level))

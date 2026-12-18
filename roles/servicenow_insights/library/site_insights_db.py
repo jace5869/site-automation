@@ -360,11 +360,13 @@ def store_tables_say(store, create):
             "tables by hand), or grant the writer CREATE on the database" % why)
 
 
-def upgrade_portal(cur, create=True):
+def upgrade_portal(cur, create=True, full=True):
     cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() "
                 "AND table_name IN (%s,%s,%s)", PORTAL_TABLES)
     have = {row[0] for row in cur.fetchall()}
     for name, sql in zip(OBJECTS, CREATE):
+        if name == "insights_detail" and not full:
+            continue
         if name in PORTAL_TABLES and name not in have:
             if not create:
                 raise RuntimeError(name + " missing (servicenow_insights_db_create: false)")
@@ -484,7 +486,7 @@ def write_transaction(conn, p, runs, retry):
     error = ""
     if any(one.get("portal") for one in runs or []):
         try:
-            upgrade_portal(conn.cursor(), p["create"])
+            upgrade_portal(conn.cursor(), p["create"], full=any("org" in (one.get("portal") or {}) for one in runs))
         except Exception as e:
             if retry and lock_error(e):
                 raise

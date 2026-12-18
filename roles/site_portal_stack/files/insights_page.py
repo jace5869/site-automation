@@ -9,6 +9,8 @@ from contextlib import closing
 import servicenow_insights_filters as report
 import site_report_db
 
+DETAIL_ROWS = 50000
+DETAIL_BYTES = 64 * 1024 * 1024
 FILTERS = {"type": "ticket_type", "priority": "priority", "state": "state_code", "category": "category"}
 EMPTY = {"empty": "SA-PINS-01 · No full snapshot yet. Run ServiceNow - ticket insights in full mode with database reporting enabled."}
 
@@ -137,17 +139,36 @@ def epoch(v):
     return int(report._t(v).timestamp()) if v else None
 
 
-def detail_model(fetch, rid, source, paths, keys, scope, where, args, window, level, months, star):
-    """Replay only the selected report scope. Keep cross-group evidence for paths and problem candidates."""
-    parts = fetch("SELECT payload FROM insights_detail WHERE source=%s AND run_id=%s ORDER BY part", source, rid)
-    if not parts:
+def read_detail(fetch, source, rid):
+    # The writer packs 250 records per part after the metadata. Reject oversized runs whole.
+    tail = " FROM insights_detail WHERE source=%s AND run_id=%s ORDER BY part LIMIT %s"
+    args = (source, rid, DETAIL_ROWS // 250 + 2)
+    sizes = fetch("SELECT LENGTH(payload)" + tail, *args)
+    if not sizes or len(sizes) == args[-1] or sum(n for n, in sizes) > DETAIL_BYTES:
+        return None
+    parts = fetch("SELECT payload" + tail, *args)
+    records = []
+    for part, in parts[1:]:
+        records.extend(json.loads(part))
+        if len(records) > DETAIL_ROWS:
+            return None
+    return json.loads(parts[0][0]), records
+
+
+def detail_model(fetch, rid, snapshot, paths, keys, scope, nodes, scoped, where, args, window, level, months, star):
+    """Keep cross-group evidence for repeats, paths and problem candidates."""
+    if not snapshot:
         return {}
-    meta = json.loads(parts[0][0])
-    selected = {keys[n] for n in paths if n.startswith("g") and scope in paths[n]}
-    keep = None
+    meta, records = snapshot
+    meta = dict(meta)
+    selected = {keys[n] for n in nodes if n.startswith("g")}
     if where:
-        keep = {sid for sid, in fetch("SELECT sys_id FROM insights_ticket WHERE portal_run=%s" + where, rid, *args)}
-    records = [x for part, in parts[1:] for x in json.loads(part) if keep is None or x["sys_id"] in keep]
+        ids = fetch("SELECT sys_id FROM insights_ticket WHERE portal_run=%s" + where + " LIMIT %s",
+                    rid, *args, DETAIL_ROWS + 1)
+        if len(ids) > DETAIL_ROWS:
+            return {}
+        keep = {sid for sid, in ids}
+        records = [x for x in records if x["sys_id"] in keep]
     if where or window["since"] != meta["full_since"] or window["until"] != meta["full_until"]:
         meta["opened"] = None
     eligible = {n: keys[n] for n in paths if n.startswith("g") and scope in paths[n] and keys[n] in meta["names"]}
@@ -249,11 +270,14 @@ def detail_model(fetch, rid, source, paths, keys, scope, where, args, window, le
     out["initial"] = dict(initial, all=s["backlog"][1])
     out["backlog_months"] = months
     out["backlog"] = backlog
-    for node, number, pri, done, response, resolution in fetch(
-            "SELECT node_id,number,priority,snapshot_done,response,resolution FROM insights_ticket "
-            "WHERE portal_run=%s AND ticket_type<>'change' AND snapshot_done IS NOT NULL" + where, rid, *args):
-        if scope not in paths[node]:
-            continue
+    start = min(a, ca, report._midnight(dt.date.fromisoformat(months[0] + "-01"), tz))
+    rows = fetch("SELECT node_id,number,priority,snapshot_done,response,resolution FROM insights_ticket "
+                 "WHERE portal_run=%s AND ticket_type<>'change' AND snapshot_done>=%s AND snapshot_done<%s" +
+                 scoped + where + " LIMIT %s", rid, sql_time(start.timestamp()), sql_time(max(b, cb).timestamp()),
+                 *nodes, *args, DETAIL_ROWS + 1)
+    if len(rows) > DETAIL_ROWS:
+        return {}
+    for node, number, pri, done, response, resolution in rows:
         t = report._t(done)
         if a <= t < b and (response == 0 or resolution == 0):
             out["breaches"].append([number, pri, node, response, resolution, str(done)[:10]])
@@ -307,6 +331,8 @@ class Reader:
         self.connect, self.hours, self.queue_hours, self.mark = connect, hours, queue_hours, mark
         self.cache = {}
         self.details = {}
+        self.detail_run = None
+        self.detail_lock = threading.Lock()
         self.lock = threading.Lock()
 
     def available(self):
@@ -450,7 +476,14 @@ class Reader:
                          "site" if len(paths[scope]) == 2 else "dir")
                 window = dict(since=sql_time(a), until=sql_time(b), time_zone=meta["zone"],
                               prev_since=sql_time(compare[0] if compare else a), prev_until=sql_time(compare[1] if compare else a))
-                detail = detail_model(fetch, rid, source, paths, keys, scope, where, args, window, level, months, one("star"))
+                run = (source, rid, written)
+                with self.detail_lock:
+                    if self.detail_run != run:
+                        self.decoded = read_detail(fetch, source, rid)
+                        self.detail_run = run
+                    snapshot = self.decoded
+                detail = detail_model(fetch, rid, snapshot, paths, keys, scope, nodes, scoped, where, args,
+                                      window, level, months, one("star"))
                 with self.lock:
                     if len(self.details) >= 8:
                         self.details.pop(next(iter(self.details)))

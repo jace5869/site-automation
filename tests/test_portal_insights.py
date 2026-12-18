@@ -475,6 +475,26 @@ class Insights(unittest.TestCase):
             db.upgrade_portal(cur, False)
         self.assertFalse(any(c.args[0].startswith("ALTER") for c in cur.execute.call_args_list))
 
+    def test_check_counts_detail_table(self):
+        conn = mock.Mock()
+        cur = conn.cursor.return_value
+        cur.fetchone.side_effect = [("8.4", "report_reader@%"), (1,)]
+        cur.fetchall.side_effect = [[("GRANT SELECT",)], [(name,) for name in db.OBJECTS]]
+        with mock.patch.object(db, "held", return_value=[]):
+            result = db.check(conn)
+        self.assertIn("insights_detail", result["portal_tables"]["present"])
+        lines = fixture.H.servicenow_insights_db_check_lines(dict(result, ok=True))
+        self.assertEqual(lines[1], "Tables and views: all 15 there, schema version 1; portal tables: 3 of 3")
+
+    def test_queue_without_detail_table(self):
+        cur = mock.Mock()
+        cur.fetchall.return_value = [("insights_org",), ("insights_queue",)]
+        conn = mock.Mock(cursor=lambda: cur)
+        with mock.patch.object(db, "write_reports", return_value={}):
+            for portal, missing in (({"queue": []}, False), (self.data, True)):
+                result = db.write_transaction(conn, {"create": False}, [{"portal": portal}], False)
+                self.assertEqual("portal_error" in result, missing)
+
     def test_migration(self):
         cur = mock.Mock()
         cur.fetchall.return_value = [(x,) for x in db.PORTAL_TABLES]
@@ -607,6 +627,7 @@ setImmediate(async()=>{
             seen.add(depth)
             detail = self.reader.read({"view": ["perf"], "scope": [node]})["detail"]
             expected = self.model["scopes"][key]
+            self.assertEqual(detail["changes"]["emergency"], expected["changes"]["emergency"])
             for k in ("aging", "reopen7", "matrix", "lifecycle", "quality", "requests", "pingpong", "heat", "ctasks"):
                 self.assertEqual(detail[k], expected[k], (key, k))
             self.assertEqual([{k: v for k, v in row.items() if k != "subcategories"} for row in detail["categories"]],
@@ -623,13 +644,30 @@ setImmediate(async()=>{
                                         and x["table"] in ("incident", "sc_req_item", "change_request")])
             expected = fixture.F.servicenow_insights_model(subset, None, self.mask, fixture.HIER_OPTS)["scopes"]["all"]
             detail = self.reader.read({"view": ["demand"], "priority": [priority]})["detail"]
-            for k in ("heat", "matrix", "aging", "requests", "quality", "reopen", "lifecycle"):
+            for k in ("came_back", "heat", "matrix", "aging", "requests", "quality", "reopen", "lifecycle"):
                 self.assertEqual(detail[k], expected[k], (priority, k))
         result = self.reader.read({"view": ["perf"]})["detail"]
         self.assertEqual(len(result["breaches"]), 25)
         more = self.reader.read({"view": ["perf"], "list": ["breaches"], "part": ["2"]})["detail"]
         self.assertNotEqual(result["breaches"], more["breaches"])
         self.assertNotIn("sys_id", json.dumps(more))
+
+    def test_detail_read_bounds_and_reuse(self):
+        self.write()
+        node = next(row[0] for row in self.data["org"] if row[0].startswith("g"))
+        for priority in ("1", "5"):
+            result = self.reader.snapshot(self.cur, {"view": ["perf"], "scope": [node], "priority": [priority]})
+            self.assertIn("detail", result)
+        self.assertEqual(sum("SELECT payload FROM insights_detail" in sql for sql in self.cur.sql), 1)
+        for sql in self.cur.sql:
+            if "SELECT node_id,number,priority,snapshot_done" in sql:
+                self.assertIn("node_id IN", sql)
+                self.assertIn("snapshot_done>=", sql)
+                self.assertIn("LIMIT", sql)
+        self.conn.execute("UPDATE insights_run SET written_at='2026-11-02 12:00:00'")
+        with mock.patch.object(live, "DETAIL_BYTES", 1):
+            self.assertNotIn("detail", self.reader.snapshot(self.cur, {"view": ["perf"]}))
+        self.assertEqual(sum("SELECT payload FROM insights_detail" in sql for sql in self.cur.sql), 1)
 
     def test_detail_short_window_and_history(self):
         self.write()
