@@ -69,7 +69,7 @@ class PageAccessBrowser(unittest.TestCase):
         harness.setUp()
         self.addCleanup(harness.doCleanups)
         harness.cfg.page_access_enforce = False
-        harness.save_pages({"ops": {"View": {"person": [support.PERSON], "group": []}}})
+        harness.seed_pages({"ops": {"View": {"person": [support.PERSON], "group": []}}})
         harness.cfg.page_seeds = {"demands": {"View": ["Reviewers"]}}
         status, page, _ = harness.http("/admin?tab=page-access")
         self.assertEqual(status, 200)
@@ -103,12 +103,11 @@ class PageAccessBrowser(unittest.TestCase):
                     for key in ("chips", "seed", "dialog", "search", "picked", "inherited", "confirm", "checked"):
                         self.assertTrue(result[key], key)
                     self.assertEqual(result["overflow"], [])
-        code, _, _ = harness.http("/admin", form=result["form"], csrf=False)
-        self.assertEqual(code, 303)
-        self.assertTrue(harness.cfg.page_allowed("RIVERA.ALEX.M.1234567890", "zta", "Edit"))
-        self.assertTrue(harness.cfg.page_allowed("PAGE.READER", "zta", "Edit"))
-        self.assertIn("via Edit", harness.http("/api/admin/page-access?q=PAGE.READER")[1])
-        self.assertIn("Changed by", harness.http("/admin?tab=page-access")[1])
+        code, body, _ = harness.http("/admin", form=result["form"], csrf=False)
+        self.assertEqual(code, 400)
+        self.assertIn("Use the Access tab", body)
+        self.assertFalse(harness.cfg.page_allowed("RIVERA.ALEX.M.1234567890", "zta", "Edit"))
+        self.assertFalse(harness.cfg.page_allowed("PAGE.READER", "zta", "Edit"))
 
 
 if __name__ == "__main__":

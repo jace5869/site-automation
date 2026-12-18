@@ -1356,6 +1356,7 @@ class GrantStore(object):
                 new_state = self._next_state(template_grants=[grant] + list(self.state.get("template_grants") or []))
             else:
                 new_state = self._next_state(grants=[grant] + list(self.state["grants"]))
+            previous = self.state
             encoded = self._encode_state(new_state)
             try:
                 self._write_state(new_state, encoded=encoded)
@@ -1367,7 +1368,9 @@ class GrantStore(object):
                                          extra={"expires_at": grant["expires_at"]})
                 self.audit.append(rec)
             except OSError:
-                pass
+                self._write_state(previous)
+                self._notify_groups()
+                raise
         if ttype == "group":
             self._notify_groups()
             ad = getattr(cfg, "ad_groups", None) if cfg is not None else None
@@ -1424,7 +1427,8 @@ class GrantStore(object):
                 self.audit.append(self._audit_record(removed, "portal_grant_removed", "removed", str(actor_cn or ""),
                                                      at_iso, reason=clean_reason))
             except OSError:
-                pass
+                self._notify_groups()
+                raise
         if removed.get("target_type") == "group":
             self._notify_groups()
         return dict(removed)
@@ -1511,6 +1515,7 @@ class GrantStore(object):
                                                   extra={"expires_at": new_grant["expires_at"]}))
             new_state = self._next_state(template_grants=tgrants)
             allow_shrink = self.disk_bytes if (self.read_only and not adds) else None
+            previous = self.state
             encoded = self._encode_state(new_state, allow_shrink_from=allow_shrink)
             try:
                 self._write_state(new_state, encoded=encoded, allow_shrink_from=allow_shrink)
@@ -1520,7 +1525,9 @@ class GrantStore(object):
             try:
                 self.audit.append_many(records)
             except OSError:
-                pass
+                self._write_state(previous)
+                self._notify_groups()
+                raise
         if ttype == "group":
             self._notify_groups()
             ad = getattr(cfg, "ad_groups", None) if cfg is not None else None

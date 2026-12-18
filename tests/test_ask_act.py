@@ -51,7 +51,7 @@ pathlib.Path(sys.argv[sys.argv.index("--result-file")+1]).write_text(json.dumps(
 
 class Ask(unittest.TestCase):
     http = fixture.PageAccess.http
-    save_pages = fixture.PageAccess.save_pages
+    seed_pages = fixture.PageAccess.seed_pages
 
     def setUp(self):
         fixture.PageAccess.setUp(self)
@@ -120,7 +120,7 @@ class Ask(unittest.TestCase):
         history = BASE + "/history?" + urlencode(dict(kind="container", key=page["key"]))
         for url, body in [(BASE, page), (BASE + "/preview", page), (history, None)]:
             self.assertEqual(self.http(url, body=body, cn=fixture.PERSON)[0], 403)
-        self.save_pages({"containers": {"View": {"person": [fixture.PERSON], "group": []}}})
+        self.seed_pages({"containers": {"View": {"person": [fixture.PERSON], "group": []}}})
         self.assertIn('id="ask-act"', self.http("/containers", cn=fixture.PERSON)[1])
         template = "Podman - container action"
         values = dict(target=HOST, podman_user="root", podman_container="abc", podman_action="logs")
@@ -472,7 +472,7 @@ assert.deepEqual(actions, ['[data-act="tab/Artifacts"]', '[data-act="label-filte
             audit = str(db.execute("SELECT * FROM ask_act_log").fetchall())
         for value in PII + [HOST, IP]:
             self.assertNotIn(value, sent + history + audit)
-        self.assertEqual(self.save_pages({"ad": {"View": {"person": [fixture.PERSON], "group": []}}})[0], 303)
+        self.seed_pages({"ad": {"View": {"person": [fixture.PERSON], "group": []}}})
         self.assertFalse(json.loads(self.http(self.history, cn=fixture.PERSON)[1])["history"])
         self.assertEqual(self.http(BASE + "/save", body=update)[0], 200)
         self.assertTrue(json.loads(self.http(self.history, cn=fixture.PERSON)[1])["history"][0]["shared"])
@@ -589,7 +589,7 @@ assert.deepEqual(actions, ['[data-act="tab/Artifacts"]', '[data-act="label-filte
         self.assertEqual(self.http(BASE, body=self.body, csrf=False)[0], 403)
         for path, body in [(self.history, None), (BASE, self.body), (BASE + "/preview", self.body)]:
             self.assertEqual(self.http(path, body=body, cn=fixture.PERSON)[0], 403)
-        self.assertEqual(self.save_pages({"ad": {"View": {"person": [fixture.PERSON], "group": []}}})[0], 303)
+        self.seed_pages({"ad": {"View": {"person": [fixture.PERSON], "group": []}}})
         self.assertIn("event: answer", self.http(BASE, body=self.body, cn=fixture.PERSON)[1])
         self.assertEqual(self.http(BASE + "/save", body=self.body, cn=fixture.PERSON)[0], 403)
         self.page.write_text("changed")

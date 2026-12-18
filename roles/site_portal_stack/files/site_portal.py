@@ -9117,6 +9117,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 may = portal.may_use(user)
                 # Shared assets and /operations accept any owner.
                 self.applied_pages = {key for key, _ in matches if cfg.page_enforced(key)}
+                if not may and cfg.grant_store:
+                    # A page grant alone admits only that page, its assets and My access.
+                    keys = {t["key"][5:] for g in cfg.grant_store.matching_template_grants(cfg, user)
+                            for t in g["templates"] if t["key"].startswith("page_")}
+                    if keys and not matches and self.command in ("GET", "HEAD") and (
+                            path.startswith("/static/") or (cfg.my_access and path in ("/access", "/my-access", "/api/access"))):
+                        return user
+                    matches = [(key, level) for key, level in matches if key in keys]
+                    self.applied_pages = {key for key, _ in matches}
+                    may = bool(matches)
                 if may and matches and (self.applied_pages or not cfg.viewer_133(user)):
                     if any(cfg.page_allowed(user, key, level) for key, level in matches):
                         return user

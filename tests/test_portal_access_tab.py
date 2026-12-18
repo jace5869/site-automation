@@ -439,7 +439,7 @@ class AccessTabTests(unittest.TestCase):
         self.assertEqual(code, 303, body)
         self.assertEqual(self.http("/api/actions/health", ALICE, body={"vars": {}})[0], 201)
         gid = self.cfg.grant_store.active_grants()[0]["id"]
-        code, body, _ = self.http("/admin", ADMIN, form={"op": "grant-remove", "grant_id": gid})
+        code, body, _ = self.http("/admin", ADMIN, form={"op": "grant-remove", "grant_id": gid, "reason": "End access"})
         self.assertEqual(code, 303, body)
         self.assertEqual(self.http("/api/actions/health", ALICE, body={"vars": {}})[0], 403)
 
@@ -558,7 +558,7 @@ class AccessTabTests(unittest.TestCase):
         })
         counts.append(len(audit_path.read_text().splitlines()))
         gid = self.cfg.grant_store.active_grants()[0]["id"]
-        self.http("/admin", ADMIN, form={"op": "grant-remove", "grant_id": gid})
+        self.http("/admin", ADMIN, form={"op": "grant-remove", "grant_id": gid, "reason": "End access"})
         counts.append(len(audit_path.read_text().splitlines()))
         self.http("/admin", ADMIN, form={
             "op": "grant-add", "target_type": "person", "subject": ALICE, "object_guid": ALICE_GUID, "roles": ["view"], "expiry": "1d", "reason": "step 3",

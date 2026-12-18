@@ -1,10 +1,13 @@
 """Access editor, using the portal handler, a fake directory and the shipped browser assets."""
 import html
 import json
+import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import unittest
+from unittest.mock import patch
 
 import test_portal_template_grants_1590 as fixture
 import portal_access
@@ -102,9 +105,8 @@ class Access(unittest.TestCase):
     def test_legacy_untick_preserves_locked_mode_and_audit(self):
         cfg = self.cfg
         pages = {"zta": {"View": {"person": [fixture.BOB], "group": []}}}
-        status, _, _ = self.http("/admin", form={"op": "page-access", "pages": json.dumps(pages),
-                                                 "revision": cfg.access.revision(*cfg.access.read())})
-        self.assertEqual(status, 303)
+        doc, warning = cfg.access.read()
+        cfg.access.save(dict(doc, portal_page_access=pages), cfg.access.revision(doc, warning), fixture.ADMIN, fixture.sp.now_iso())
         self.assertTrue(cfg.page_allowed(fixture.BOB, "zta"))
         revision = cfg.access.revision(*cfg.access.read())
         change = dict(key="page_zta", role="view", value=False, ids=["legacy:" + fixture.BOB])
@@ -128,6 +130,127 @@ class Access(unittest.TestCase):
         self.assertEqual(self.change([dict(tick, value=False, ids=[gid])], **fields)[0], 303)
         self.assertFalse(self.cfg.template_grant_keys(fixture.BOB, "view"))
         self.assertTrue(self.cfg.page_allowed(fixture.BOB, "insights"))
+
+    def test_mixed_save_stops_before_grant_on_storage_failure(self):
+        changes = [dict(key="jt_1", name=fixture.JOB, role="run", value=True),
+                   dict(key="page_ops", role="mode", value="locked")]
+        with patch.object(self.cfg.access, "_write", side_effect=OSError("disk full")):
+            self.assertEqual(self.change(changes)[0], 503)
+        self.assertFalse(self.cfg.grant_store.active_template_grants())
+        self.assertFalse(self.cfg.page_enforced("ops"))
+        with patch.object(self.cfg.grant_store, "save_sheet", side_effect=OSError("disk full")):
+            self.assertEqual(self.change(changes)[0], 503)
+        self.assertTrue(self.cfg.page_enforced("ops"))
+        with patch.object(self.cfg.grant_store, "save_sheet", side_effect=OSError("disk full")):
+            self.assertEqual(self.change([changes[0], dict(changes[1], value="open")])[0], 503)
+        self.assertTrue(self.cfg.page_enforced("ops"))
+
+    def test_legacy_additions_refused(self):
+        store = self.cfg.access
+        pages = {"demands": {"Edit": {"person": [fixture.ADMIN], "group": []}}}
+        for form in (dict(op="page-access", pages=json.dumps(pages)),
+                     dict(op="save", id="jt_1", template=fixture.JOB, add_run_groups="New"),
+                     dict(op="save", id="jt_1", template=fixture.JOB, run_groups=["New"])):
+            status, body, _ = self.http("/admin", form=dict(form, revision=store.revision(*store.read())))
+            self.assertEqual(status, 400)
+            self.assertIn("Use the Access tab", body)
+
+    def test_audit_failure_rolls_back_grant(self):
+        store = self.cfg.grant_store
+        revision = store.revision()
+        with patch.object(store.audit, "append_many", side_effect=OSError("disk full")):
+            self.assertEqual(self.change([dict(key="page_ops", role="view", value=True)])[0], 503)
+        store.reload()
+        self.assertEqual(store.revision(), revision)
+        self.assertFalse(store.active_template_grants())
+        self.assertFalse(self.cfg.page_allowed(fixture.ALICE, "ops"))
+        with patch.object(store.audit, "append", side_effect=OSError("disk full")):
+            form = dict(op="grant-add", target_type="person", subject=fixture.ALICE, object_guid=fixture.ALICE_GUID,
+                        roles=["run"], expiry="8h", reason="Temporary duties")
+            self.assertEqual(self.http("/admin", form=form)[0], 503)
+        store.reload()
+        self.assertFalse(store.active_grants())
+
+    def test_whole_portal_removal(self):
+        store = self.cfg.grant_store
+        target = dict(target_type="person", subject=fixture.ALICE, object_guid=fixture.ALICE_GUID)
+        roles = ["admin", "run", "approve", "view"]
+        grant = store.add_grant(self.cfg, fixture.ADMIN, target, roles, "none", "Temporary duties")
+        page = self.http("/admin?tab=grants")[1]
+        model = json.loads(html.unescape(re.search(r'id="acx-app" data-model="([^"]+)"', page)[1]))
+        person = next(s for s in model["subjects"] if s["object_guid"] == fixture.ALICE_GUID)
+        self.assertEqual(person["whole"][0]["id"], grant["id"])
+        self.assertCountEqual(person["whole"][0]["roles"], roles)
+        form = dict(op="grant-remove", grant_id=grant["id"])
+        self.assertEqual(self.http("/admin", form=form)[0], 400)
+        self.assertEqual(self.http("/admin", form=dict(form, reason="End duties"))[0], 303)
+        self.assertFalse(store.active_grants())
+        self.assertEqual(store.audit.read(limit=1)[0]["reason"], "End duties")
+
+    def test_page_only_routes_menu_and_my_access(self):
+        self.cfg.my_access = True
+        cn = fixture.ALICE
+        self.assertEqual(self.change([dict(key="page_ops", role="view", value=True)])[0], 303)
+        self.assertFalse(self.cfg.viewer_133(cn))
+        self.assertEqual(self.http("/ops", cn)[0], 200)
+        self.assertIn("Location: /portal/ops", self.http("/operations", cn)[2])
+        for path in ("/", "/jobs", "/docs", "/containers", "/api/containers", "/admin"):
+            self.assertEqual(self.http(path, cn)[0], 403, path)
+        self.assertIn('href="/portal/ops"', self.http("/my-access", cn)[1])
+        pages = json.loads(self.http("/api/access", cn)[1])["pages"]
+        self.assertEqual([p["label"] for p in pages if p["levels"]], ["VI & NetApp"])
+        self.now += 8 * 3600
+        self.assertEqual(self.http("/ops", cn)[0], 403)
+
+    def test_access_layout(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("Chromium required")
+        try:
+            socket.socket().close()
+        except PermissionError:
+            self.skipTest("DevTools sockets blocked by sandbox")
+        from test_no_side_scroll import CHECK_JS
+        page = self.http("/admin?tab=grants")[1].replace("/portal/static/banner.css", "data:text/css,")
+        page = page.replace("/portal/static/", STATIC.as_uri() + "/")
+        reply = self.http("/api/admin/ad-search?q=doe+j")[1]
+        source = self.root / "layout.html"
+        source.write_text(page.replace("<head>", "<head><script>window.fetch=async()=>new Response(%s)</script>" % json.dumps(reply)))
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+        shots = os.environ.get("ACCESS_SHOTS")
+        if shots:
+            Path(shots).mkdir(parents=True, exist_ok=True)
+
+        def check(stage):
+            cdp.js("document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))))")
+            result = cdp.js("%s(%d)" % (CHECK_JS, width))
+            if shots:
+                cdp.screenshot(str(Path(shots) / f"{width}-{theme}-{stage}.png"))
+            self.assertEqual(result["offenders"], [], stage)
+
+        for width in (1280, 800):
+            for theme in ("light", "dark"):
+                with self.subTest(width=width, theme=theme):
+                    cdp.set_viewport(width, 900)
+                    cdp.go(source.as_uri() + f"?{width}-{theme}")
+                    self.assertTrue(cdp.wait_js("!!document.querySelector('#acx-query')"))
+                    cdp.js("document.querySelector('#theme-%s').click()" % theme)
+                    self.assertEqual(cdp.js("document.documentElement.dataset.theme"), theme)
+                    check("search")
+                    cdp.js("const q=document.querySelector('#acx-query'); q.value='doe j'; q.dispatchEvent(new Event('input'))")
+                    self.assertTrue(cdp.wait_js("!!document.querySelector('#acx-results .acx-match mark')"))
+                    check("results")
+                    cdp.js("document.querySelector('#acx-results .acx-match').click()")
+                    self.assertTrue(cdp.js("!!document.querySelector('#acx-table table')?.offsetWidth"))
+                    check("templates")
+                    cdp.js("document.querySelector('#acx-table [data-right]:enabled:not(:checked)').click()")
+                    self.assertEqual(cdp.js("document.querySelector('#acx-bar:not([hidden]) [data-action=save]')?.textContent"), "Save 1 change")
+                    check("save")
+                    cdp.js("document.querySelector('[data-tab=pages]').click()")
+                    for mode in ("open", "locked"):
+                        self.assertEqual(cdp.js("document.querySelector('[data-mode$=\"/%s\"]')?.textContent" % mode), mode.title())
+                    check("pages")
 
     def test_browser_save_undo_and_fit(self):
         browser = rf.find_browser()
@@ -209,3 +332,7 @@ addEventListener('load', async () => {
   document.body.append(out);
 });
 """
+
+
+if __name__ == "__main__":
+    unittest.main()

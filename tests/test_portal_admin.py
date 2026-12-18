@@ -142,6 +142,18 @@ class Admin(unittest.TestCase):
         return int(header.split()[1]), content, header
 
     def save(self, key, **fields):
+        # Seed historical groups directly. The legacy form can only keep or remove them.
+        if any(f in fields or "add_" + f in fields for f in access.GROUP_FIELDS):
+            doc, warning = self.cfg.access.read()
+            row = sp.portal_admin.initial(self.portal.admin_catalog.read()[0][key])
+            for f in access.GROUP_FIELDS:
+                name = fields.get("add_" + f) or fields.get(f)
+                row[f] = [name] if name else []
+            row.update(on_portal="on_portal" in fields, confirm_again="confirm_again" in fields)
+            self.cfg.access.save(dict(doc, portal_template_access={**doc["portal_template_access"], key: row}),
+                                 self.cfg.access.revision(doc, warning), ADMIN, sp.now_iso())
+            self.cfg.ad_groups.refresh()
+            return
         rev = self.cfg.access.revision(*self.cfg.access.read())
         fields.setdefault("template", self.portal.admin_catalog.read()[0][key]["name"])   # the name the form showed (Codex r2 #7)
         code, body, _ = self.http("/admin", form={"op": "save", "id": key, "revision": rev, **fields})
@@ -429,7 +441,7 @@ class Admin(unittest.TestCase):
 
     def test_restart_replays_a_committed_change_once_if_the_log_write_was_interrupted(self):
         with patch.object(self.portal.log, "add", side_effect=OSError("example interrupted write")):
-            code = self.http("/admin", form={"op": "save", "id": "jt_1", "add_run_groups": GROUP, "template": JOB,
+            code = self.http("/admin", form={"op": "save", "id": "jt_1", "confirm_again": "on", "template": JOB,
                                             "revision": self.cfg.access.revision(*self.cfg.access.read())})[0]
         self.assertEqual(code, 503)
         for _ in range(2):
@@ -437,7 +449,7 @@ class Admin(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 doc, warning = store.read()
             self.assertFalse(warning)
-            self.assertEqual(doc["portal_template_access"]["jt_1"]["run_groups"], [GROUP])
+            self.assertTrue(doc["portal_template_access"]["jt_1"]["confirm_again"])
         logged = self.portal.log.read("access_changed")
         self.assertEqual(len(logged), 1)
         self.assertEqual(logged[0]["user"], ADMIN)

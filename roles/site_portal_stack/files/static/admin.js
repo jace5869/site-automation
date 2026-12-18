@@ -294,6 +294,8 @@ if (lookApp) {
       ${memberships.slice(0,4).map(n => chip(n)).join('')}
       ${memberships.length > 4 ? '<span title="'+esc(memberships.slice(4).join(', '))+'">'+chip('+'+(memberships.length-4))+'</span>' : ''}</div></div>
       <button class="btn sm" data-select="">Change</button></div>
+      ${(s.whole || []).map(g => `<div class="acx-line">${chip('Whole portal · '+g.roles.map(cap).join(', '))}
+        <button class="btn sm" data-remove="${esc(g.id)}" ${changes.size ? 'disabled' : ''}>Remove</button></div>`).join('')}
       ${s.is_self ? '<div class="c-warning">'+(data.self_grant ? 'Self-grant enabled · recorded in Activity' : 'Self-grant is off. Your grants give you nothing.')+'</div>' : ''}
       ${s.self_check_warning ? '<div class="c-warning">'+esc(s.self_check_warning)+'</div>' : ''}
       ${s.too_big ? '<p class="note bad">Group over 2,000 members. Choose a smaller group.</p>' : ''}
@@ -450,25 +452,27 @@ if (lookApp) {
   function localDate(d) {
     return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16).replace('T',' ');
   }
+  const reasonField = `<div class="field"><label for="acx-reason">Reason (required)</label><input id="acx-reason" name="reason" maxlength="500" required pattern=".*\\S.*" autofocus placeholder="Ticket or reason for change"></div>`;
+  function submitAccess(op, fields) {
+    const post = document.getElementById('access-save');
+    post.elements.op.value = op;
+    for (const [name,value] of Object.entries(fields)) {
+      post.append(Object.assign(document.createElement('input'),{type:'hidden',name,value}));
+    }
+    post.submit();
+  }
   function save() {
     const stamp = count();
     const hasRights = [...changes.values()].some(c => c.value === true);
     ask('Save '+stamp+'?', 'Save '+stamp,'Cancel',form => {
-      const post = document.getElementById('access-save');
-      const fields = {
+      submitAccess('access-save', {
         subject:current.cn || current.sam, expected_name:current.name, object_guid:current.object_guid || '',
         target_type:current.target_type, reason:form.get('reason'), expiry:form.get('expiry') || 'none',
         until:form.get('date') || '', changes:JSON.stringify([...changes.values()].map(({x,r,value}) =>
           ({key:x.key,name:title(x),role:r,value,ids:direct(current,x)[r]})))
-      };
-      for (const [name,value] of Object.entries(fields)) {
-        const input = document.createElement('input');
-        Object.assign(input,{type:'hidden',name,value});
-        post.append(input);
-      }
-      post.submit();
+      });
     },`<p class="sub">${esc(current.name)} · ${esc(current.sam)}</p>${changeList(false)}
-      <div class="field"><label for="acx-reason">Reason (required)</label><input id="acx-reason" name="reason" maxlength="500" required pattern=".*\\S.*" autofocus placeholder="Ticket or reason for change"></div>
+      ${reasonField}
       <div class="field"><label for="acx-expiry">Expiry · new rights</label><select id="acx-expiry" name="expiry" ${hasRights ? '' : 'disabled'}>
       <option value="none">Never</option><option value="8h">8 hours</option><option value="1d">1 day</option><option value="7d">7 days</option><option value="date">Date</option></select></div>
       <div class="field" hidden><label for="acx-date">Until</label><input type="date" name="date" id="acx-date" min="${localDate(new Date()).slice(0,10)}"></div>`);
@@ -482,6 +486,12 @@ if (lookApp) {
     const el = e.target.closest('button,input');
     if (!el || el.closest('dialog')) return;
     const d = el.dataset;
+    if (d.remove) {
+      const grant = current.whole.find(g => g.id === d.remove);
+      return ask('Remove whole-portal '+grant.roles.map(cap).join(', ')+' for '+current.name+'?', 'Remove', 'Cancel', form => {
+        submitAccess('grant-remove', {grant_id:grant.id, reason:form.get('reason')});
+      },reasonField);
+    }
     if ('select' in d) return select(subject(d.select));
     if (d.list) { listFilter = d.list; showHolders(); return; }
     if (d.tab) {

@@ -194,7 +194,9 @@ def access_model(portal, cn, rows, doc, state):
     for g in grants_mod.baseline_entries(cfg):
         subject(g["target_type"], g["subject"])["inherited"].append(["*", g["roles"], "all.yml (" + g["var_name"] + ")"])
     for g in state["grants"]:
-        subject(g["target_type"], g["subject"], g)["inherited"].append(["*", g["roles"], "whole portal"])
+        target = subject(g["target_type"], g["subject"], g)
+        target["inherited"].append(["*", g["roles"], "whole portal"])
+        target.setdefault("whole", []).append(dict(id=g["id"], roles=g["roles"]))
     for g in state["template_grants"]:
         for t in g["templates"]:
             key = t["key"]
@@ -1130,15 +1132,22 @@ def save_access(portal, cn, get, now):
     with cfg.access.lock:
         if cfg.access.revision(*cfg.access.read()) != get("revision"):
             raise ValueError("Access changed. Reload and review your changes.")
+        # Apply restrictions first. Defer any unlock until grant changes have succeeded.
+        revision = get("revision")
+        restricted = new
+        if adds or drops:
+            for key, row in pages.items():
+                if row.get("mode") == "open" and access.page_mode(cfg, key, doc.get("portal_page_access", {})) == "locked":
+                    if restricted is new:
+                        restricted = copy.deepcopy(new)
+                    restricted["portal_page_access"][key]["mode"] = "locked"
+        if restricted != doc:
+            cfg.access.save(restricted, revision, cn, now, reason=reason)
+            revision = cfg.access.revision(*cfg.access.read())
         if adds or drops:
             result = store.save_sheet(cfg, cn, target, list(adds.values()), drops, expiry, reason, get("revision_grants"), until_ts=until)
-        if new != doc:
-            try:
-                cfg.access.save(new, get("revision"), cn, now, reason=reason)
-            except (OSError, ValueError) as exc:
-                if result:
-                    raise ValueError("Grant changes saved, but page settings could not be confirmed. Reload and review Activity.") from exc
-                raise
+        if restricted is not new:
+            cfg.access.save(new, revision, cn, now, reason=reason)
     return 303, "grant-sheet-self-warn" if result.get("self_grant") and not cfg.access_allow_self_grant else "grant-sheet", ""
 
 
@@ -1220,6 +1229,8 @@ def submit(portal, cn, form, now):
                 elif grant.get("self_grant_warning"):
                     msg = "grant-add-check-warn"
             return 303, msg, ""
+        if not get("reason").strip() or len(get("reason").strip()) > 500:
+            raise ValueError("Enter a reason (up to 500 characters).")
         grant_store.remove_grant(get("grant_id"), cn, reason=get("reason"), cfg=cfg)
         return 303, "grant-remove", ""
     # 1.140.0: live site default portal look works independently of AAP availability.
@@ -1240,11 +1251,23 @@ def submit(portal, cn, form, now):
         if warning:
             raise ValueError(warning)
         pages = json.loads(get("pages"), object_pairs_hook=access.unique)
+        access.validate_pages(pages)
+        previous = doc.get("portal_page_access", {})
+        for key, levels in pages.items():
+            for level, row in levels.items():
+                if level == "mode":
+                    continue
+                saved = previous.get(key, {}).get(level, {})
+                if any(set(names) - set(saved.get(kind, [])) for kind, names in row.items()):
+                    raise ValueError("Use the Access tab to add page grants.")
+        # Removing the last legacy name must not implicitly unlock a page.
+        for key in previous.keys() | pages.keys():
+            before = access.page_mode(cfg, key, previous)
+            if pages.get(key, {}).get("mode") == "open" and before == "locked":
+                raise ValueError("Use the Access tab to open a locked page.")
+            if "mode" in previous.get(key, {}) or before != access.page_mode(cfg, key, pages):
+                pages.setdefault(key, {}).setdefault("mode", before)
         validate_page_groups(cfg, pages)
-        # Older clients post name lists only. Keep explicit modes on those saves.
-        for key, saved in doc.get("portal_page_access", {}).items():
-            if "mode" in saved:
-                pages.setdefault(key, {}).setdefault("mode", saved["mode"])
         store.save(dict(doc, portal_page_access=pages), get("revision"), cn, now)
         return 303, "", ""
     if op == "export":
@@ -1284,6 +1307,9 @@ def submit(portal, cn, form, now):
                 row[field] = list(form.get(field, []))
                 if add and add not in row[field]:
                     row[field].append(add)
+                saved = old.get(key, {})
+                if row[field] and (saved.get("template") != row["template"] or set(row[field]) - set(saved.get(field, []))):
+                    raise ValueError("Use the Access tab to add template groups.")
         for field in ("on_portal", "confirm_again"):
             row[field] = field in form
         access.validate(dict(doc, portal_template_access={key: row}), rows)

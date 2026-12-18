@@ -295,7 +295,7 @@ class TemplateGrantTests(unittest.TestCase):
     def test_portal_wide_grant_and_remove_still_work_alongside(self):
         self.assertEqual(self.grant(ALICE, ALICE_GUID, run=["jt_1"])[0], 303)
         gid = self.cfg.grant_store.active_template_grants()[0]["id"]
-        code, body, _ = self.http("/admin", ADMIN, form={"op": "grant-remove", "grant_id": gid})
+        code, body, _ = self.http("/admin", ADMIN, form={"op": "grant-remove", "grant_id": gid, "reason": "End access"})
         self.assertEqual(code, 303, body)
         self.assertEqual(self.launch(ALICE, "health"), 403)
         ev = [a for a in self.cfg.grant_store.audit.read() if a.get("event") == "portal_grant_removed"]
