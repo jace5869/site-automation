@@ -1238,6 +1238,20 @@ class Portal(unittest.TestCase):
         c = sp.Config(env)
         return sp, c
 
+    def test_bind_requires_persisted_pending_fingerprint(self):
+        with tempfile.TemporaryDirectory() as data:
+            opts = {"hold_file": os.path.join(data, "hold"), "password": "test-password"}
+
+            def bind(login):
+                self.assertTrue(G.Reader(login).refused)
+                return object(), "dc", ""
+
+            reader = G.Reader(opts, opener=bind)
+            with patch.object(reader, "_save_hold", side_effect=OSError("full")):
+                self.assertEqual(reader.open(), (None, "", "cannot record the bind attempt (data volume full or read-only) - no bind sent"))
+            self.assertIsNotNone(reader.open()[0])
+            self.assertFalse(os.path.exists(reader.hold_file))
+
     def test_refusal_survives_restart_until_password_changes(self):
         with tempfile.TemporaryDirectory() as data:
             calls = []

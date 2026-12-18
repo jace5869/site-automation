@@ -604,9 +604,16 @@ class EndToEndPlaybookChecks(unittest.TestCase):
         env = NativeEnvironment(undefined=StrictUndefined)
         env.filters["hash"] = lambda value, alg: hashlib.new(alg, value.encode()).hexdigest()
         digest = hashlib.sha256(b"replacement").hexdigest()
-        for active, rc, expected in (("old", 0, True), ("", 1, True), (digest, 0, False)):
+        for active, rc, expected in (("old", 0, True), ("", 1, False), (digest, 0, False)):
             self.assertIs(env.from_string(pending).render(_portal_ldap_login="replacement",
                           _portal_ldap_state={"stdout": digest}, _portal_ldap_active={"stdout": active, "rc": rc}), expected)
+
+    def test_refresh_ldap_unreadable_login_warns(self):
+        with open(os.path.join(REPO, "roles/site_portal_stack/tasks/refresh_ldap.yml")) as f:
+            tasks = yaml.safe_load(f)
+        result = NativeEnvironment(undefined=StrictUndefined).from_string(tasks[-1]["ansible.builtin.debug"]["msg"])
+        self.assertEqual(result.render(_portal_ldap_pending=False, _portal_ldap_active={"rc": 1}),
+                         "could not confirm the running portal has the current LDAP login - run Site portal - deploy if logins fail")
 
     def test_refresh_ldap_check_change_and_repeat(self):
         ap = shutil.which("ansible-playbook")
@@ -643,6 +650,8 @@ esac
                     f.write("#!/bin/sh\n" + script)
                 os.chmod(path, 0o755)
             with open(tmp + "/hash", "w") as f:
+                f.write("old")
+            with open(tmp + "/active", "w") as f:
                 f.write("old")
             with open(tmp + "/events", "w+") as events:
                 for args, message, expected in [

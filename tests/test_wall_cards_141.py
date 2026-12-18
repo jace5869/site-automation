@@ -700,9 +700,12 @@ class LiveCollectorTests(unittest.TestCase):
             c._keep_cap("vcenter", "vcenter:vc1", snap, NOW - (96 - i) * 901)
         pts = c.view()["cap_history"][("ds", "vcenter:vc1", "DS1")]
         self.assertLess(pts[0][0], NOW - 86400)
-        for samples in (pts, pts[1:]):
-            self.assertIsNotNone(WM.days_to_full(samples, 1000 * GB, 104 * GB, 1, NOW)[0])
-        self.assertIsNone(WM.days_to_full(pts[2:], 1000 * GB, 104 * GB, 1, NOW)[0])
+        self.assertIsNotNone(WM.days_to_full(pts, 1000 * GB, 104 * GB, 1, NOW)[0])
+        self.assertIsNone(WM.days_to_full(pts[1:], 1000 * GB, 104 * GB, 1, NOW)[0])
+
+    def test_runway_interpolates_at_one_day(self):
+        pts = [(NOW - 88200, 0), (NOW - 84600, 40), (NOW, 60)]
+        self.assertEqual(WM.days_to_full(pts, 100, 40, 1, NOW)[0], 1.3)
 
     def test_cap_history_covers_full_window_under_churn_and_records_over_100_pct(self):
         """1.141.0 regression: cap_history covers full 7d/30d/90d window even under >=1% churn (not truncated to ~2d/3.3h), updates q[-1] in place, and records >100% used volumes."""

@@ -46,7 +46,7 @@
   ansible.builtin.set_fact:
     _portal_ldap_pending: >-
       {{ (_portal_ldap_state.stdout | trim) != (_portal_ldap_login | hash('sha256')) or
-         _portal_ldap_active.rc != 0 or (_portal_ldap_active.stdout | trim) != (_portal_ldap_login | hash('sha256')) }}
+         (_portal_ldap_active.rc == 0 and (_portal_ldap_active.stdout | trim) != (_portal_ldap_login | hash('sha256'))) }}
   no_log: true
 
 - name: LDAP | restart the portal to load PORTAL_LDAP_LOGIN
@@ -59,6 +59,8 @@
 - name: LDAP | result
   ansible.builtin.debug:
     msg: >-
-      {{ 'LDAP login unchanged' if not _portal_ldap_pending
+      {{ 'could not confirm the running portal has the current LDAP login - run Site portal - deploy if logins fail'
+         if not _portal_ldap_pending and _portal_ldap_active.rc != 0
+         else 'LDAP login unchanged' if not _portal_ldap_pending
          else 'LDAP login would be updated' if ansible_check_mode
          else 'LDAP login updated - portal restarted (' ~ ((now(utc=true, fmt='%s') | int) - (_portal_ldap_start | int)) ~ ' s)' }}

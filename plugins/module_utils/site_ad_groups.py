@@ -578,13 +578,19 @@ class Reader(object):
         with self.bind_lock:
             if self.refused:
                 return None, "", "the bind was refused (invalidCredentials) - held until the LDAP login is refreshed"
+            # A pending attempt uses the same fingerprint as a refusal, even across a restart.
+            try:
+                self._save_hold()
+            except OSError:
+                return None, "", "cannot record the bind attempt (data volume full or read-only) - no bind sent"
             c, server, err = self._open()
             if c is None and "invalidCredentials" in str(err):
                 self.refused = True
+            elif self.hold_file and self.o.get("password"):
                 try:
-                    self._save_hold()
+                    os.unlink(self.hold_file)
                 except OSError:
-                    err += " (could not save the LDAP refusal hold)"
+                    pass  # a restart will conservatively keep the hold
             return c, server, err
 
     def _open(self):
