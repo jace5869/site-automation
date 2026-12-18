@@ -258,6 +258,7 @@ credential ([TENABLE.md](TENABLE.md#step-3-the-job-template)).
 | ServiceNow - demand sync | `playbooks/servicenow_demand_sync.yml` | Watch (every 15 minutes; read-only GET on `dmn_demand`) | [PORTAL_DEMANDS.md](PORTAL_DEMANDS.md#servicenow-sync) |
 | ServiceNow - weekly activity report | `playbooks/servicenow_war.yml` | Report | [SERVICENOW_WAR.md](SERVICENOW_WAR.md#step-2-the-job-template) |
 | ServiceNow - ticket insights | `playbooks/servicenow_insights.yml` | Report | [SERVICENOW_INSIGHTS.md](SERVICENOW_INSIGHTS.md#step-2-the-job-template) |
+| ServiceNow - ticket insights (about to breach) | `playbooks/servicenow_insights.yml` with `servicenow_insights_mode: breach` | Report | [SERVICENOW_INSIGHTS.md](SERVICENOW_INSIGHTS.md#hourly-refresh) |
 | ServiceNow clone - set up access | `playbooks/servicenow_clone_setup_access.yml` | Setup or repair (Check first; idempotent) | [SERVICENOW_CLONE_ACCESS.md](SERVICENOW_CLONE_ACCESS.md) |
 | ServiceNow clone - check access | `playbooks/servicenow_clone_check_access.yml` | Workflow step 0 or standalone (read-only) | [SERVICENOW_CLONE_ACCESS.md](SERVICENOW_CLONE_ACCESS.md) |
 | ServiceNow clone - 01 preflight | `playbooks/servicenow_clone_preflight.yml` | Workflow step (Check = dry run; read-only) | [SERVICENOW_CLONE.md](SERVICENOW_CLONE.md) |

@@ -17,8 +17,8 @@ servicenow_insights_until: ""           # the last day (through its end, 2026-10
 servicenow_insights_compare: true       # read the window before as well: the changes against it (the tiles, rank ▲▼)
 
 # WHAT A LAUNCH MAKES (1.59.0). full = the whole report, with About to breach at the top. breach = only About to breach:
-# a quick read of the SLAs running now, its own page and email - for an hourly schedule of this same template (Prompt on
-# launch for Variables, the schedule's extra variables servicenow_insights_mode: breach). docs/SERVICENOW_INSIGHTS.md
+# a quick read of the SLAs running now, its own page and email. Schedule ServiceNow - ticket insights (about to breach)
+# hourly. That template fixes servicenow_insights_mode to breach. See docs/SERVICENOW_INSIGHTS.md
 servicenow_insights_mode: full
 # ABOUT TO BREACH (1.59.0): the SLAs running now (task_sla: not breached, not paused) with this many business hours or
 # less left - ServiceNow's business time left on each SLA (its own schedule), else servicenow_insights_business_hours.

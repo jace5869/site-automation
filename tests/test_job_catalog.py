@@ -113,6 +113,19 @@ class Catalog(unittest.TestCase):
             self.assertEqual((sorted(got[0]), sorted(got[1])), (sorted(req), sorted(opt)), text)
         self.assertEqual(g.kinds_of("Machine, Red Hat Ansible Automation Platform", windows=True), (["machine_windows", "aap"], []))
 
+    def test_hourly_insights(self):
+        by = {e["name"]: e for e in self.catalog()}
+        full = by["ServiceNow - ticket insights"]
+        hourly = by["ServiceNow - ticket insights (about to breach)"]
+        for key in ("playbook", "credentials", "optional_credentials", "variables_file"):
+            self.assertEqual(hourly[key], full[key])
+        self.assertEqual(hourly["copy_of"], full["name"])
+        self.assertEqual(hourly["extra_vars"], {"servicenow_insights_mode": "breach"})
+        self.assertFalse(hourly["allow_simultaneous"])
+        self.assertFalse(hourly["ask_variables"])
+        self.assertFalse(hourly.get("survey"))
+        self.assertNotEqual(hourly["description"], full["description"])
+
     def test_the_launch_contract(self):
         # docs/SETUP_AAP.md's own section over what the credentials suggest (Codex)
         by = dict((e["name"], e) for e in self.catalog())

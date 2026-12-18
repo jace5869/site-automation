@@ -94,7 +94,9 @@ LAUNCH_DOCS = {
     "ServiceNow - demand publish": {"ask_variables": False, "portal": True, "allow_simultaneous": True},
     "ServiceNow - demand sync": {"ask_variables": False, "portal": False, "allow_simultaneous": False},
     "ServiceNow - weekly activity report": {"ask_variables": True},   # docs/SERVICENOW_WAR.md, Step 2
-    "ServiceNow - ticket insights": {"ask_variables": True},          # docs/SERVICENOW_INSIGHTS.md, every hour
+    "ServiceNow - ticket insights": {"ask_variables": True},
+    "ServiceNow - ticket insights (about to breach)": {"copy_of": "ServiceNow - ticket insights",
+                                                       "ask_variables": False, "allow_simultaneous": False},
     "Network device certificate renewal": {"ask_limit": False},       # docs/SETUP_AAP.md: runs on the controller
     "Report website - copy": {"ask_limit": False},                    # docs/SETUP_AAP.md: runs on the AAP side, no Limit
     "Security - Java4Shell check (Keycloak)": {"ask_variables": True},  # docs/JAVA4SHELL.md: j4s_fix / j4s_restart at launch (1.91.0)

@@ -335,6 +335,25 @@ class Insights(unittest.TestCase):
         self.assertEqual(params, [bad])
         self.assertEqual(self.reader.read({"category": [bad]})["figures"]["opened"], 0)
 
+    def test_full_finishing_after_hourly_preserves_queue(self):
+        hourly = fixture.H.queue_run(dict(self.r, items=[], sla={"open_read": False}), self.options)
+        hourly["run"]["window_end"] = "2026-11-01 01:00:00"
+        self.assertNotIn("portal_error", self.save(hourly))
+        full = {"run": {"source": self.source, "period": "6m", "window_end": self.end}, "portal": self.data}
+        self.assertTrue(self.data["queue"])
+        self.assertNotIn("portal_error", self.save(full))
+        self.assertTrue(any("portal_meta IS NOT NULL" in sql and "FOR UPDATE" in sql for sql in self.cur.sql))
+        self.assertEqual(self.conn.execute("SELECT period FROM insights_run ORDER BY run_id").fetchall(),
+                         [("queue",), ("6m",)])
+        self.assertEqual(self.reader.read({})["total"], 0)
+
+    def test_hourly_report_folder(self):
+        tasks = yaml.safe_load((Path(db.__file__).parents[1] / "tasks/breach.yml").read_text())
+        name = jinja2.Template(next(t["vars"]["_report_name"] for t in tasks if "_snb_page" in t.get("vars", {})))
+        full = "ServiceNow - ticket insights"
+        self.assertEqual(name.render(awx_job_template_name=full + " (about to breach)"), full)
+        self.assertEqual(name.render(awx_job_template_name=full), "")
+
     def test_queue_replacement_and_privacy(self):
         self.write()
         self.assertTrue(self.data["queue"])

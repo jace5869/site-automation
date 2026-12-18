@@ -204,22 +204,13 @@ The page draws the last 30 days as bars, one a day, with the 7-day average as a 
 or Tab to the chart and use the arrow keys (Esc closes the tip).
 The same numbers are in the table "Every day's number" under the weeks.
 
-### Every hour, with the same template
+### Hourly refresh
 
-`servicenow_insights_mode: breach` reads the groups and `task_sla`. With database writing enabled it also reads active tickets for the [portal queue](PORTAL_INSIGHTS.md). Its page is
-`{template}/about-to-breach/latest.html` beside the full report's, written over each run, off the website's index. It
-links to the full report.
+1. Run **AAP - set up job templates** with `aap_templates_only: ["ServiceNow - ticket insights (about to breach)"]`. The new template fixes `servicenow_insights_mode: breach` and needs no launch variables. It can run during a full report. Two hourly runs cannot overlap.
+2. Check that both templates use the same groups, ServiceNow credential and database settings. For the [portal queue](PORTAL_INSIGHTS.md), attach the Report database writer to both and set `servicenow_insights_db: true`. Set `servicenow_breach_email_to` on the new template if needed. The default `[]` sends no email.
+3. Remove the hourly schedule from **ServiceNow - ticket insights**. Keep its full schedule. Schedule **ServiceNow - ticket insights (about to breach)** hourly during working hours Monday through Friday, Berlin time. Use `report_time_zone: Europe/Berlin` on both templates.
 
-a. On the template *ServiceNow - ticket insights*, tick **Prompt on launch** for **Variables**.
-
-b. Add a schedule, every hour in the working day, with these variables:
-
-```yaml
-servicenow_insights_mode: breach
-servicenow_breach_email_to: [shift-leads@yoursite.mil]   # [] (the default) = the page only, no email
-```
-
-c. Keep the template's own schedule for the full report. It runs with `full`, the default.
+The hourly job reads groups and `task_sla`, plus active tickets when database writing is enabled. It replaces `{template}/about-to-breach/latest.html` in the full report's folder and links back to the full report.
 
 | Setting | Default | What it does |
 |---|---|---|

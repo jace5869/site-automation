@@ -104,6 +104,10 @@
     apply:
       no_log: true
   vars:
+    # Keep the link back to the full report in the same folder after moving the schedule.
+    _report_name: >-
+      {{ 'ServiceNow - ticket insights' if awx_job_template_name | default(tower_job_template_name | default(''))
+         == 'ServiceNow - ticket insights (about to breach)' else '' }}
     _snb_page: "{{ (report_web_latest | default('{template}/latest.html', true) or '{template}/latest.html') | dirname }}/about-to-breach/latest.html"
     _report: "{{ _snb_doc }}"
     _report_html: >-

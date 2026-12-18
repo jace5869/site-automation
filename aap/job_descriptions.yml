@@ -915,6 +915,11 @@ templates:
     targets: "ServiceNow via its REST API (ServiceNow API credential), AAP side; optional ACT model key and Report database credentials."
     produces: "A site web page and one per team (report_web_dest), the email with a workbook (report_email_to), job artifact servicenow_insights."
     supports: "Run constraint=Reads only (no hosts); writes email, website, report DB with servicenow_insights_db; masked text to ACT with servicenow_insights_act"
+  "ServiceNow - ticket insights (about to breach)":
+    does: "Checks running SLAs and recent breaches each hour and refreshes the portal Action queue when database writing is enabled."
+    targets: "ServiceNow REST API from localhost with the ServiceNow API credential and optional Report database writer."
+    produces: "About to breach page, servicenow_insights_breach artifact and optional email with workbook to servicenow_breach_email_to."
+    supports: "Run constraint=Reads ServiceNow only. Can run alongside the full report. Writes the queue, website and email when configured."
   "ServiceNow clone - set up access":
     does: "Admin-run: proves PROD != DEV, sets svc_aap MariaDB accounts, writes 0600 root option files, and copies DEV property script to /root/.snclone."
     targets: "PROD and DEV MariaDB containers over SSH (admin Machine, PROD/DEV DB creds, separate PROD/DEV DB admin creds)."

@@ -4012,6 +4012,28 @@ job_templates:
         servicenow_insights.
       supports: Run constraint=Reads only (no hosts); writes email, website, report DB with servicenow_insights_db; masked
         text to ACT with servicenow_insights_act
+  - name: ServiceNow - ticket insights (about to breach)
+    playbook: playbooks/servicenow_insights.yml
+    credentials: [servicenow]
+    optional_credentials: [act_model_key, report_db]
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/servicenow_insights.yml
+    area: Tickets & incidents
+    skip_areas: [Tickets, Tickets & incidents]
+    copy_of: ServiceNow - ticket insights
+    allow_simultaneous: false
+    extra_vars:
+      servicenow_insights_mode: breach
+    description:
+      does: Checks running SLAs and recent breaches each hour and refreshes the portal Action queue when database writing
+        is enabled.
+      targets: ServiceNow REST API from localhost with the ServiceNow API credential and optional Report database writer.
+      produces: About to breach page, servicenow_insights_breach artifact and optional email with workbook to servicenow_breach_email_to.
+      supports: Run constraint=Reads ServiceNow only. Can run alongside the full report. Writes the queue, website and email
+        when configured.
   - name: ServiceNow clone - set up access
     playbook: playbooks/servicenow_clone_setup_access.yml
     credentials: [machine, snclone_prod_db, snclone_dev_db]
