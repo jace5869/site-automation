@@ -643,10 +643,20 @@ setImmediate(async()=>{
             subset = dict(self.r, items=[x for x in self.r["items"] if str(x.get("priority_value")) == priority
                                         and x["table"] in ("incident", "sc_req_item", "change_request")])
             expected = fixture.F.servicenow_insights_model(subset, None, self.mask, fixture.HIER_OPTS)["scopes"]["all"]
-            detail = self.reader.read({"view": ["demand"], "priority": [priority]})["detail"]
+            overview = self.reader.read({"view": ["overview"], "priority": [priority]})
+            self.assertNotIn("detail", overview)
+            self.assertEqual(overview["figures"]["repeat"], expected["came_back"][0])
+            demand = self.reader.read({"view": ["demand"], "priority": [priority]})
+            detail = demand["detail"]
+            if priority == "5":
+                self.assertEqual((overview["figures"]["repeat"], demand["figures"]["repeat"], detail["came_back"][0]),
+                                 (0, 0, 0))
             for k in ("came_back", "heat", "matrix", "aging", "requests", "quality", "reopen", "lifecycle"):
                 self.assertEqual(detail[k], expected[k], (priority, k))
-        result = self.reader.read({"view": ["perf"]})["detail"]
+        full = self.reader.read({"view": ["perf"]})
+        result = full["detail"]
+        rate = self.model["scopes"]["all"]["came_back"][0]
+        self.assertEqual((full["figures"]["repeat"], result["came_back"][0]), (rate, rate))
         self.assertEqual(len(result["breaches"]), 25)
         more = self.reader.read({"view": ["perf"], "list": ["breaches"], "part": ["2"]})["detail"]
         self.assertNotEqual(result["breaches"], more["breaches"])

@@ -465,7 +465,9 @@ class Reader:
                 history[name, "sla_met_pct"] = percentage(sm, st)
         result["history"] = [[name, history.get((name, "response_met_pct")), history.get((name, "sla_met_pct"))]
                              for name in months]
-        if one("view") in ("perf", "demand", "teams") and meta.get("detail"):
+        show_detail = one("view") in ("perf", "demand", "teams")
+        detail = {}
+        if (show_detail or where) and meta.get("detail"):
             key = (rid, written, queue[0], queue[4], scope, a, b, compare, where, tuple(args), one("star"))
             with self.lock:
                 hit = self.details.get(key)
@@ -488,9 +490,15 @@ class Reader:
                     if len(self.details) >= 8:
                         self.details.pop(next(iter(self.details)))
                     self.details[key] = (time.monotonic() + 60, detail)
-            if detail:
+            if detail and show_detail:
                 part = max(1, int(one("part"))) if one("part").isdecimal() else 1
                 result["detail"] = detail_page(detail, one("list"), part, one("view"))
+        # Stored flags include return visits that a ticket filter may exclude.
+        if where:
+            current, previous = detail.get("came_back", (None, None))
+            result["figures"]["repeat"] = current
+            if compare:
+                result["prior"]["repeat"] = previous
         where, args = conditions(q, True)
         details = "last_update,hold_reason" if qm.get("queue_details") else "NULL,NULL"
         order = {"age": "age_days DESC", "priority": "priority IS NULL,priority", "updated": "last_update IS NULL,last_update",
