@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.183.1 — unreleased
+## 1.183.1 — 2026-12-18
 
 - NetApp reports and the live portal explain why virtual ONTAP nodes need no spare disks. Broken and rebuilding disks still raise alerts.
 - Site portal deploy reports whether Ticket insights is on and why the menu may be missing. Admins can also check `/portal/insights`. A cut run prepares the tables, warns about the record limit and leaves the last snapshot untouched.
