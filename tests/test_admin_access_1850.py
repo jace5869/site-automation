@@ -142,6 +142,11 @@ class Access(unittest.TestCase):
         status, body, _ = self.change([mode], split_save="1")
         self.assertEqual(status, 200)
         self.assertEqual(self.change([grant], split_save="1", revision=json.loads(body)["revision"])[0], 200)
+        # 1.185.0 re-gate: one Save writes once - the page sends the pages part and keeps grant changes pending
+        js = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "roles", "site_portal_stack", "files",
+                               "static", "admin.js")).read()
+        self.assertNotIn("await send(grants)", js)
+        self.assertIn("Template changes are still pending - press Save again", js)
 
     def test_import_refuses_legacy_additions(self):
         store = self.cfg.access

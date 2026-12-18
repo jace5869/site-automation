@@ -510,8 +510,10 @@ if (lookApp) {
           }
           changes.delete(id);
         }
-        const result = await send(grants);
-        location.assign('?tab=grants&msg='+encodeURIComponent(result.message));
+        // 1.185.0 gate: never two writes in one Save - the grant changes stay pending for their own Save
+        root.inert = false;
+        render();
+        ask('Pages saved. Template changes are still pending - press Save again to save them.','OK','Back',()=>{});
       } catch {
         root.inert = false;
         render();

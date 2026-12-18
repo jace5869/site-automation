@@ -1778,7 +1778,9 @@ class AccessTabTests(unittest.TestCase):
         self.assertNotIn("Portal grant saved and active immediately", page)
         failure, added = store.audit.read(limit=2)
         self.assertEqual(added["event"], "portal_grant_added")
-        self.assertEqual(failure["action"], "change %s not applied" % added["change_id"])
+        # 1.185.0 gate: the rename happened, so the audit says the change is stored but unconfirmed - not "not applied"
+        self.assertEqual(failure["event"], "portal_grant_unconfirmed")
+        self.assertEqual(failure["action"], "change %s stored, but the disk did not confirm the save" % added["change_id"])
         # Because os.replace happened before dir fsync, re-reading the file shows BOTH grants really present on disk!
         self.assertIn(ALICE, page)
         self.assertIn(BOB, page)

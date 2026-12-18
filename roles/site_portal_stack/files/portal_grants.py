@@ -980,9 +980,19 @@ class GrantStore(object):
         try:
             self._write_state(new_state, encoded=encoded, allow_shrink_from=allow_shrink)
         except OSError:
+            # 1.185.0 gate: the file may hold the change already (a directory fsync fails after the rename) - say what is on disk
             try:
-                self.audit.append({"event": "portal_grant_not_applied", "change_id": change_id,
-                                   "action": "change %s not applied" % change_id})
+                with open(self.path, "rb") as fh:
+                    applied = fh.read() == encoded
+            except OSError:
+                applied = False
+            try:
+                if applied:
+                    self.audit.append({"event": "portal_grant_unconfirmed", "change_id": change_id,
+                                       "action": "change %s stored, but the disk did not confirm the save" % change_id})
+                else:
+                    self.audit.append({"event": "portal_grant_not_applied", "change_id": change_id,
+                                       "action": "change %s not applied" % change_id})
             except OSError:
                 pass
             self._notify_groups()
