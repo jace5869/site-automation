@@ -1,5 +1,6 @@
 """Read-only AAP inventory and server-rendered portal administration forms."""
 import collections
+import copy
 import difflib
 import html
 import json
@@ -26,26 +27,12 @@ LOOK_SUBTITLES = {
 LOOK_NAMES = {k: title for k, title, _cue in SKINS}
 
 
-def _role_badge(role_key):
-    short_cls = {"view": "v", "run": "r", "approve": "ap", "admin": "ad"}.get(role_key, "")
-    label = grants_mod.ROLE_LABELS.get(role_key, role_key.title())
-    suffix = " (page only)" if role_key == "admin" else ""
-    return '<span class="acc-rbadge %s">%s%s</span>' % (e(short_cls), e(label), e(suffix))
-
-
-def _acct_tag(kind, label="", is_self=False):
-    if is_self:
-        return '<span class="acc-acct-tag you">You</span>'
-    cls = "sa" if kind == "sa" else "grp" if kind == "group" else ""
-    return '<span class="acc-acct-tag %s">%s</span>' % (cls, e(label or ("SA admin account" if kind == "sa" else "AD Group" if kind == "group" else "Standard")))
-
-
 def _grant_audit_pill(rec):
     act = rec.get("action") or rec.get("event") or ""
     if act == "granted":
         roles_txt = ", ".join(grants_mod.ROLE_LABELS.get(r, r) for r in (rec.get("roles") or ()))
         exp = ("until " + rec["until"]) if rec.get("until") else grants_mod.EXPIRY_LABELS.get(rec.get("expiry") or "none", rec.get("expiry") or "")
-        where = " \u00b7 %d template%s" % (len(rec.get("templates") or ()), "" if len(rec.get("templates") or ()) == 1 else "s") if rec.get("scope") == "templates" else ""
+        where = " \u00b7 %d item%s" % (len(rec.get("templates") or ()), "" if len(rec.get("templates") or ()) == 1 else "s") if rec.get("scope") == "templates" else ""
         return "ok", "+ %s (%s)%s" % (roles_txt, exp, where)
     if act == "removed":
         roles_txt = ", ".join(grants_mod.ROLE_LABELS.get(r, r) for r in (rec.get("roles") or ()))
@@ -63,7 +50,7 @@ def _templates_text(templates, limit=6):
     for t in templates or ():
         if not isinstance(t, dict):
             continue
-        what = " + ".join(w for w, on in (("Run", t.get("run")), ("Approve", t.get("approve"))) if on)
+        what = " + ".join(w for w, on in (("View", t.get("view")), ("Run", t.get("run")), ("Approve", t.get("approve")), ("Edit", t.get("edit"))) if on)
         parts.append("%s (%s)" % (t.get("name") or t.get("key") or "?", what or "nothing"))
     more = len(parts) - limit
     return ", ".join(parts[:limit]) + (" +%d more" % more if more > 0 else "")
@@ -99,15 +86,6 @@ def _area_of(cfg, row):
     return next((v[len(la):].strip() for v in sorted(row.get("labels") or ()) if la and v.startswith(la) and v[len(la):].strip()), "Other")
 
 
-def _by_area(cfg, rows):
-    """[(area, [(key, row)])] - areas A-Z (Other last), templates by name."""
-    areas = collections.defaultdict(list)
-    for key, row in rows.items():
-        areas[_area_of(cfg, row)].append((key, row))
-    return [(a, sorted(areas[a], key=lambda kr: (kr[1]["name"].casefold(), kr[0])))
-            for a in sorted(areas, key=lambda a: (a == "Other", a.casefold()))]
-
-
 def _until_text(g, now):
     if g.get("expires_at_ts") is None:
         return "none", ""
@@ -116,7 +94,7 @@ def _until_text(g, now):
 
 
 def _gives(t):
-    return " + ".join(w for w, on in (("Run", t.get("run")), ("Approve", t.get("approve"))) if on)
+    return " + ".join(w for w, on in (("View", t.get("view")), ("Run", t.get("run")), ("Approve", t.get("approve")), ("Edit", t.get("edit"))) if on)
 
 
 def _src(kind, text, title=""):
@@ -189,796 +167,111 @@ def who_can_run_table(rows, who_list, limit=40):
             '<tbody>%s</tbody></table></div><p class="acc-cap">%s</p>' % (
                 body, "This action has an actions.yml <span class=\"mono\">who</span> list: only that list, the template&rsquo;s groups "
                 "and template grants count here - a portal-wide Run does not." if who_list else
-                "Grants only add to all.yml. Give a person this template: Access &rarr; Only these templates."))
+                "Grants add to all.yml. Edit individual rights in Access."))
 
 
-def _picker_html(cfg, rows):
-    """The A1 pick list: AAP's templates by area, Run and Approve ticks (Approve only on a workflow with an approval step)."""
-    parts = []
-    for area, items in _by_area(cfg, rows):
-        parts.append('<div class="acc-pick-area" data-area="%s"><span>%s</span><span class="acc-pick-n" data-area-n="%s"></span></div>'
-                     % (e(area), e(area), e(area)))
-        for key, row in items:
-            appr = bool(row.get("workflow") and row.get("approval"))
-            kind = ("Workflow" if row.get("workflow") else "Job template") + (" · has approval" if appr else "")
-            hay = " ".join([row["name"], area, row.get("description") or "", *(row.get("labels") or ())])
-            ap = ('<label class="acc-ck"><input type="checkbox" name="t_approve" value="%s|%s" data-pick-role="approve"> Approve</label>' % (e(key), e(row["name"]))
-                  if appr else '<span class="acc-ck dis" title="%s"><input type="checkbox" disabled aria-label="Approve not possible"> Approve</span>'
-                  % ("No approval step in this workflow" if row.get("workflow") else "A job template has no approval step"))
-            parts.append('<div class="acc-pick-row" data-pick-key="%s" data-pick-name="%s" data-pick-area="%s" data-published="%s" data-hay="%s">'
-                         '<div class="t"><b title="%s">%s</b><small>%s</small></div>'
-                         '<label class="acc-ck"><input type="checkbox" name="t_run" value="%s|%s" data-pick-role="run"> Run</label>%s</div>'
-                         % (e(key), e(row["name"]), e(area), "1" if row.get("published") else "0", e(hay.casefold()),
-                            e(row["name"]), e(row["name"]), e(kind), e(key), e(row["name"]), ap))
-    if not parts:
-        parts.append('<p class="acc-muted acc-pick-empty">AAP&rsquo;s template list is not read yet - Refresh from AAP.</p>')
-    return ('<div class="acc-pick" id="acc-tpl-pick"><div class="acc-pick-hd"><input type="search" class="acc-in-txt" id="acc-pick-q" '
-            'placeholder="Filter templates or areas" aria-label="Filter templates"><button type="button" class="sm" id="acc-pick-all" '
-            'title="Tick Run on every template that carries the portal label (shown by the filter)">All on the portal</button>'
-            '<button type="button" class="sm ghost" id="acc-pick-clear" title="Untick every template">Clear</button></div>'
-            '<div class="acc-pick-list">%s</div><div class="acc-pick-foot" id="acc-pick-foot" aria-live="polite">No template picked '
-            '&middot; <span class="acc-muted">Approve only where the workflow has an approval step</span></div></div>' % "".join(parts))
-
-
-def _preview_html(person, cards, limited):
-    """What that person sees: the bar (Reports / Operations struck when they get no portal View) + their template cards."""
-    nav = ('<a class="cur">Actions</a><a>Jobs</a><a>Approvals</a><a>My access</a>'
-           + ('<s title="Needs View on the whole portal">Reports</s><s title="Needs View on the whole portal">Operations</s>' if limited
-              else '<a>Reports</a><a>Operations</a>'))
-    cs = "".join('<div class="acc-pv-card"><b title="%s">%s</b><small>%s</small><div class="acc-pv-btns">%s%s</div></div>'
-                 % (e(n), e(n), e(sub), '<span class="acc-pv-b pri">&#9654; Run</span>' if run else "",
-                    '<span class="acc-pv-b">Approvals</span>' if appr else "") for n, sub, run, appr in cards[:8])
-    if len(cards) > 8:
-        cs += '<div class="acc-pv-card more">+%d more</div>' % (len(cards) - 8)
-    if not cs:
-        cs = '<p class="acc-muted acc-pv-none">No template card: nothing to run here yet.</p>'
-    return ('<div class="acc-pv" aria-label="Preview of what this person sees"><div class="acc-pv-bar"><span class="mark">S</span><b>Site portal</b>%s'
-            '<span class="mono acc-muted acc-nowrap acc-pv-who">%s</span></div><div class="acc-pv-body">%s</div>'
-            '<div class="acc-pv-foot">Struck-through items are hidden for this person: a template grant gives that template only (its form, '
-            'launch, jobs, approvals). AD down: a grant picked from AD (matched by objectGUID) and a group grant pause.</div></div>'
-            % (nav, e(person), cs))
-
-
-def _sheet_expiry_html(now, cfg):
-    return ('<select name="expiry" class="acc-in-sel acc-sh-exp" aria-label="Expiry of the new ticks">'
-            '<option value="8h">8 hours</option><option value="1d">1 day</option><option value="7d" selected>7 days</option>'
-            '<option value="none">None</option><option value="date">Date&hellip;</option></select>'
-            '<input type="date" name="until" class="acc-in-txt acc-until" aria-label="Expiry date (end of that day, %s)" min="%s" max="%s">'
-            % (e(str(getattr(cfg, "tz", None) or "UTC")), e(grants_mod._iso_utc(now)[:10]),
-               e(grants_mod._iso_utc(now + (grants_mod.MAX_UNTIL_DAYS - 1) * 86400)[:10])))
-
-
-def person_sheet_html(portal, cn, query, store, now, cat_rows, tok_field, revision_grants):
-    """A3: one person, every template - Run / Approve ticks (their own template grants, editable), locked sources (AD
-    groups, actions.yml who lists, portal-wide roles) shown with where they come from, what they see, their log. By
-    template: the same sources for one template."""
+def access_model(portal, cn, rows, doc, state):
     cfg = portal.cfg
-    view = "tpl" if query.get("sheetv") == "tpl" else "person"
-    seg = ('<div class="acc-seg-tabs" role="group" aria-label="Sheet view">'
-           '<a class="acc-stab%s" href="?tab=grants&amp;sheetv=person#acc-sheet" aria-pressed="%s">By person</a>'
-           '<a class="acc-stab%s" href="?tab=grants&amp;sheetv=tpl#acc-sheet" aria-pressed="%s">By template</a></div>' % (
-               " on" if view == "person" else "", "true" if view == "person" else "false",
-               " on" if view == "tpl" else "", "true" if view == "tpl" else "false"))
-    head = ('<div class="acc-sec-head acc-sheet-head"><h2>Person access sheet <span class="chip acc">Run &middot; Approve per template</span></h2>%s</div>'
-            '<p class="acc-muted acc-sheet-lede">Ticks are this person&rsquo;s own template grants (saved in one go, each change in the audit log). '
-            '&#128274; = comes from an AD group, actions.yml or a whole-portal role: shown, changed elsewhere.</p>' % seg)
-    try:
-        entries = cfg.access.read()[0]["portal_template_access"] if getattr(cfg, "access", None) is not None else {}
-    except Exception:  # pylint: disable=broad-except
-        entries = {}
-    actions = getattr(portal, "actions", {}) or {}
-    tgrants = store.active_template_grants(now=now)
-    pgrants = store.active_grants(now=now)
-    if view == "tpl":
-        keys = list(cat_rows or {})
-        key = query.get("tpl") if query.get("tpl") in (cat_rows or {}) else (keys[0] if keys else "")
-        opts = "".join('<option value="%s"%s>%s</option>' % (e(k), " selected" if k == key else "", e(r["name"]))
-                       for k, r in sorted((cat_rows or {}).items(), key=lambda kr: kr[1]["name"].casefold()))
-        pick = ('<form method="get" class="acc-sheet-find">%s%s<select name="tpl" class="acc-in-sel" aria-label="Template">%s</select>'
-                '<button type="submit">Show</button></form>' % (hidden("tab", "grants"), hidden("sheetv", "tpl"), opts))
-        if not key:
-            return ('<section class="card acc-sec-card" id="acc-sheet">%s%s<p class="acc-muted">AAP&rsquo;s template list is not read yet.</p></section>'
-                    % (head, pick))
-        rows, who_l = who_can_run_rows(cfg, key, cat_rows[key], entries.get(key) or {}, tgrants, pgrants, actions, now)
-        return ('<section class="card acc-sec-card" id="acc-sheet">%s%s<h3 class="acc-sheet-h3">Who can run %s <span class="acc-src">all sources</span></h3>%s'
-                '</section>'
-                % (head, pick, e(cat_rows[key]["name"]), who_can_run_table(rows, who_l)))
+    pages = doc.get("portal_page_access", {})
+    subjects = {}
 
-    q = (query.get("sheet") or "").strip()[:200]
-    find = ('<form method="get" class="acc-sheet-find">%s<input type="search" name="sheet" class="acc-in-txt" value="%s" '
-            'placeholder="Person: name, card CN or sAMAccountName (AD lookup)" aria-label="Person (AD lookup)">'
-            '<button type="submit">Open sheet</button></form>' % (hidden("tab", "grants"), e(q)))
-    people = []
-    for g in tgrants:
-        if g["target_type"] == "person" and (g.get("cn") or g["subject"]) not in people:
-            people.append(g.get("cn") or g["subject"])
-    chips = "".join('<a class="acc-qchip" href="?%s#acc-sheet">%s</a>' % (e(urlencode({"tab": "grants", "sheet": p})), e(p)) for p in people[:8])
-    if not q:
-        return ('<section class="card acc-sec-card" id="acc-sheet">%s%s%s</section>' % (
-            head, find, ('<div class="acc-sheet-quick"><span class="acc-lbl">People with template grants</span>%s</div>' % chips) if chips else
-            '<p class="acc-muted">Open a person to see every template they may run or approve, and where it comes from.</p>'))
-    eff = grants_mod.effective_access(cfg, q, actor_cn=cn, now=now)
-    person = eff["person"]
-    pcn = person["cn"]
-    guid = grants_mod._guid_str(person.get("object_guid"))
-    roles_ok = {r["role"]: r["allowed"] for r in eff["roles"]}
-    here = grants_mod.controller_of(cfg)            # re-gate 1590 #3: only this controller's grants are shown and changed
-    mine = [g for g in tgrants if g["target_type"] == "person" and guid and grants_mod._guid_str(g.get("object_guid")) == guid
-            and here and g.get("controller") == here]
-    via_groups = [g for g in eff.get("template_grants") or () if g.get("target_type") == "group"]
-    ad = getattr(cfg, "ad_groups", None)
-    editable = bool(guid)
-    body, had, n_with = [], [], 0
-    for area, items in _by_area(cfg, cat_rows or {}):
-        area_rows = []
-        for key, row in items:
-            appr = bool(row.get("workflow") and row.get("approval"))
-            kind = "workflow" if key.startswith("wf_") else "job"
-            intent = entries.get(key) or {}
-            who_a = [a for a in actions.values() if (a.get("aap") or {}) == {"type": kind, "name": row["name"]} and isinstance(a.get("who"), list)]
-            src, lock = [], {"run": "", "approve": ""}
-            own = {"run": [], "approve": []}           # gate 1590 #4: every direct grant that gives it - unticking drops all
-            for g in mine:
-                for t in g.get("templates") or ():
-                    if t["key"] == key and t["name"] == row["name"]:
-                        for r in ("run", "approve"):
-                            if t.get(r):
-                                own[r].append(g)
-            if own["run"] or own["approve"]:
-                src.append(_src("per", "person"))
-            for g in via_groups:
-                for t in g.get("templates") or ():
-                    if t["key"] == key and t["name"] == row["name"]:
-                        for r in ("run", "approve"):
-                            if t.get(r):
-                                lock[r] = lock[r] or "group"
-                        src.append(_src("grp", g["display_name"], "Template grant on the AD group %s" % g["display_name"]))
-            for field, r in (("run_groups", "run"), ("approve_groups", "approve")):
-                groups = intent.get(field) or []
-                if groups and ad is not None:
-                    try:
-                        hit = [grp for grp, _a in ad.group_matches("templates", pcn, groups)]
-                    except Exception:  # pylint: disable=broad-except
-                        hit = []
-                    for grp in hit[:2]:
-                        lock[r] = lock[r] or "group"
-                        src.append(_src("grp", grp, "Template group (Template access tab)"))
-            if who_a:
-                if any(p.casefold() == pcn.casefold() for a in who_a for p in a["who"]):
-                    lock["run"] = lock["run"] or "who"
-                    src.append(_src("who", "actions.yml who list"))
-            elif roles_ok.get("run"):
-                lock["run"] = lock["run"] or "portal"
-                src.append(_src("yml", "whole portal", "A whole-portal Run (all.yml or a portal grant)"))
-            if appr and roles_ok.get("approve"):
-                lock["approve"] = lock["approve"] or "portal"
-                if not roles_ok.get("run") or who_a:
-                    src.append(_src("yml", "whole portal", "A whole-portal Approve (all.yml or a portal grant)"))
+    def subject(kind, name, grant=None):
+        g = grant or {}
+        guid = g.get("object_guid", "")
+        ident = (kind, guid or name.casefold())
+        if ident not in subjects:
+            subjects[ident] = dict(target_type=kind, name=g.get("display_name") or name, cn=g.get("cn") or name,
+                                   sam=g.get("sam") or name, dn=g.get("dn", ""), object_guid=guid,
+                                   member_count=g.get("member_count"), account_kind=g.get("account_kind"),
+                                   is_self=(name.casefold() == cn.casefold() or bool(g and grants_mod.is_self_target(
+                                       cfg, cn, g, check_ad=False))), direct={}, inherited=[], until="")
+        result = subjects[ident]
+        until = g.get("expires_at")
+        if until and (not result["until"] or until < result["until"]):
+            result["until"] = until
+        return result
 
-            def cell(r):
-                if r == "approve" and not appr:
-                    return '<span class="acc-muted" title="%s">&ndash;</span>' % ("No approval step in this workflow" if kind == "workflow" else "A job template has no approval step")
-                if own[r]:
-                    for g in own[r]:
-                        had.append("%s|%s|%s" % (g["id"], key, r))
-                    return '<label class="acc-ck"><input type="checkbox" name="tick" value="%s|%s" checked%s aria-label="%s on %s"></label>' % (
-                        e(key), r, "" if editable else " disabled", grants_mod.ROLE_LABELS[r], e(row["name"]))
-                if lock[r]:
-                    label = {"group": "&#128274; group", "who": "&#128274; who", "portal": "&#128274; portal"}[lock[r]]
-                    title = {"group": "Through an AD group - change it in AD or on the template",
-                             "who": "Named in an actions.yml who list - change it in actions.yml",
-                             "portal": "A whole-portal role (all.yml or a portal grant) - change it there"}[lock[r]]
-                    return '<span class="acc-lock" title="%s">%s</span>' % (title, label)
-                return '<label class="acc-ck"><input type="checkbox" name="tick" value="%s|%s|%s"%s aria-label="%s on %s"></label>' % (
-                    e(key), r, e(row["name"]), "" if editable else " disabled", grants_mod.ROLE_LABELS[r], e(row["name"]))
-            run_c, app_c = cell("run"), cell("approve")
-            ug = (own["run"] or own["approve"] or [None])[0]
-            until = _until_text(ug, now)[0] if ug is not None else ""
-            has = bool(src)
-            n_with += has
-            area_rows.append('<tr data-has="%s" data-key="%s"><td><span class="nm" title="%s">%s</span><span class="sb">%s</span>%s</td>'
-                             '<td class="ctr">%s</td><td class="ctr">%s</td><td class="mono acc-nowrap" title="%s">%s</td><td><div class="acc-chips">%s</div></td></tr>'
-                             % ("1" if has else "0", e(key), e(row["name"]), e(row["name"]),
-                                ("Workflow" if kind == "workflow" else "Job template") + (" · approval" if appr else ""),
-                                "", run_c, app_c, e(until), e(until[:10]), "".join(src)))
-        body.append('<tbody class="acc-sh-area" data-area="%s"><tr class="area"><td colspan="5"><button type="button" class="acc-area-t" '
-                    'aria-expanded="true" title="Fold or open this area">&#9662; %s</button></td></tr>%s</tbody>' % (e(area), e(area), "".join(area_rows)))
-    if not body:
-        body.append('<tbody><tr><td colspan="5" class="acc-muted">AAP&rsquo;s template list is not read yet - Refresh from AAP.</td></tr></tbody>')
-    whole = ", ".join(r["label"] for r in eff["roles"] if r["allowed"]) or "none"
-    info = ('<div class="acc-sheet-who"><b class="mono">%s</b> %s <span class="acc-muted acc-small">%s &middot; whole-portal roles: %s</span></div>' % (
-        e(pcn), _acct_tag(person.get("account_kind") or "standard", person.get("account_label") or ""),
-        e(("AD: " + ", ".join(person.get("groups") or [])) if person.get("groups") else (person.get("name") or "")), e(whole)))
-    note = "" if editable else ('<p class="note warn">This person was not found in AD with an objectGUID (AD down, or not picked from AD): '
-                                'the sheet is read-only. Open it again when AD answers.</p>')
-    tools = ('<div class="acc-sheet-tools"><button type="button" class="sm" id="acc-sh-expand" title="Open every area">Expand all</button>'
-             '<button type="button" class="sm" id="acc-sh-only" aria-pressed="false" title="Show only templates this person may run or approve">'
-             'Only with access (%d)</button></div>' % n_with)
-    form = ('<form method="post" class="acc-sheet-form" id="acc-sheet-form">%s%s%s%s%s%s%s'
-            '<div class="acc-tw"><table class="acc-t acc-sheet-t"><colgroup><col class="c-tpl"><col class="c-tick"><col class="c-tick">'
-            '<col class="c-until"><col class="c-from"></colgroup><thead><tr><th>Template</th><th class="ctr">Run</th><th class="ctr">Approve</th>'
-            '<th>Until</th><th>Comes from</th></tr></thead>%s</table></div>'
-            '<div class="acc-sheet-bar" id="acc-sheet-bar"><span class="acc-pend" id="acc-sh-n">No changes</span>'
-            '<span class="acc-sh-sum acc-muted" id="acc-sh-sum">Tick or untick, then save</span>%s'
-            '<input type="text" name="reason" class="acc-in-txt acc-sh-reason" required placeholder="Reason (required)" aria-label="Reason (required)">'
-            '<button type="submit" class="pri" name="op" value="grant-sheet" id="acc-sh-save"%s>Save changes</button>'
-            '<button type="reset" class="ghost" id="acc-sh-undo">Undo</button></div>'
-            '<p class="acc-cap">&#128274; = comes from AD groups, actions.yml or a whole-portal role: shown, never changed here. '
-            'Approve only where the workflow has an approval step. New ticks get the expiry above; existing ones keep theirs.</p></form>' % (
-                tok_field, hidden("revision_grants", str(revision_grants)), hidden("target_type", "person"), hidden("subject", pcn),
-                hidden("object_guid", guid), hidden("expected_name", person.get("name") or pcn),
-                "".join(hidden("had", h) for h in had), "".join(body), _sheet_expiry_html(now, cfg), "" if editable else " disabled"))
-    # what they see: the actions they may run / approve now (the real checks), the bar trimmed when they get no portal View
-    may = getattr(cfg, "may_run_action", None)
-    cards = []
-    if callable(may):
-        for a in sorted(actions.values(), key=lambda a: str(a.get("title") or "").casefold()):
-            try:
-                run_ok = may(pcn, a, "run")
-                app_ok = (a.get("aap") or {}).get("type") == "workflow" and may(pcn, a, "approve")
-            except Exception:  # pylint: disable=broad-except
-                run_ok = app_ok = False
-            if run_ok or app_ok:
-                cards.append((a.get("title") or a.get("name") or "", " + ".join(w for w, ok in (("Run", run_ok), ("Approve", app_ok)) if ok),
-                              run_ok, app_ok))
-    viewer = getattr(cfg, "viewer_133", None)
-    limited = not (viewer(pcn) if callable(viewer) else True)
-    log = []
-    for rec in store.audit.read(limit=500):
-        if (guid and grants_mod._guid_str(rec.get("object_guid")) == guid) or str(rec.get("cn") or rec.get("subject") or "").casefold() == pcn.casefold():
-            p_cls, p_txt = _grant_audit_pill(rec)
-            log.append('<li><time>%s</time><span class="acc-ev"><span class="chip %s">%s</span> %s <span class="acc-muted">by %s</span></span></li>' % (
-                e(grants_mod._human_utc(rec.get("at") or "")), e(p_cls), e(p_txt), e(_grant_audit_detail(rec)), e(rec.get("actor") or "SYSTEM")))
-        if len(log) >= 8:
-            break
-    side = ('<div class="acc-sheet-side"><section class="acc-side-card"><h3>What %s sees</h3>%s</section>'
-            '<section class="acc-side-card"><h3>This person&rsquo;s log</h3>%s</section></div>' % (
-                e(person.get("name") or pcn), _preview_html(pcn, cards, limited),
-                ('<ul class="acc-log">%s</ul>' % "".join(log)) if log else '<p class="acc-muted">No access changes recorded for this person.</p>'))
-    return ('<section class="card acc-sec-card" id="acc-sheet">%s%s%s<div class="acc-sheet-grid"><div class="acc-sheet-main">%s%s</div>%s</div></section>'
-            % (head, find, info + note, tools, form, side))
+    for g in grants_mod.baseline_entries(cfg):
+        subject(g["target_type"], g["subject"])["inherited"].append(["*", g["roles"], "all.yml (" + g["var_name"] + ")"])
+    for g in state["grants"]:
+        subject(g["target_type"], g["subject"], g)["inherited"].append(["*", g["roles"], "whole portal"])
+    for g in state["template_grants"]:
+        for t in g["templates"]:
+            key = t["key"]
+            if not key.startswith("page_") and (g.get("controller") != grants_mod.controller_of(cfg)
+                                                 or rows.get(key, {}).get("name") != t["name"]):
+                continue
+            target = subject(g["target_type"], g["subject"], g)
+            for role in ("view", "run", "approve", "edit"):
+                if t.get(role):
+                    target["direct"].setdefault(key + "/" + role, []).append(g["id"])
+
+    templates = []
+    for key, row in sorted(rows.items(), key=lambda pair: pair[1]["name"].casefold()):
+        who = [a["who"] for a in getattr(portal, "actions", {}).values() if isinstance(a.get("who"), list)
+               and (a.get("aap") or {}).get("name") == row["name"]]
+        templates.append(dict(key=key, name=row["name"], area=_area_of(cfg, row), approval=row["approval"], who=bool(who)))
+        for people in who:
+            for name in people:
+                subject("person", name)["inherited"].append([key, ["run"], "actions.yml"])
+        saved = doc["portal_template_access"].get(key, {})
+        if saved.get("template") == row["name"]:
+            for field in access.GROUP_FIELDS:
+                for name in saved[field]:
+                    subject("group", name)["direct"][key + "/" + field.split("_")[0]] = ["legacy:" + name]
+
+    page_rows = []
+    for key, page in access.PAGES.items():
+        page_key = "page_" + key
+        page_rows.append(dict(key=page_key, label=page["label"], menu=page["category"], edit="Edit" in page["levels"],
+                              mode=access.page_mode(cfg, key, pages)))
+        for level in page["levels"]:
+            for kind, names in pages.get(key, {}).get(level, {}).items():
+                for name in names:
+                    subject(kind, name)["direct"][page_key + "/" + level.lower()] = ["legacy:" + name]
+            for name in cfg.page_seeds.get(key, {}).get(level, []):
+                subject("group", name)["inherited"].append([page_key, [level.lower()], "all.yml"])
+    grants_mod.cached_memberships(cfg, subjects.values())
+    return dict(templates=templates, pages=page_rows, subjects=list(subjects.values()), path=cfg.path,
+                self_grant=cfg.access_allow_self_grant, actor=cn, open_run=not cfg.requesters and not cfg.requester_groups,
+                open_view=not cfg.readers_restricted)
 
 
-def grants_tab(portal, cn, query):
-    """1.154.0: Admin Access tab — AD lookup + quick role grant, read-only deploy policy status,
-    effective access check, unified grants & all.yml baseline matrix, and append-only audit log."""
+def grants_tab(portal, cn, query, rows, doc, fields):
     cfg = portal.cfg
-    store = getattr(cfg, "grant_store", None)
-    if store is None:
+    store = cfg.grant_store
+    if not store:
         return '<p class="note bad">Portal grant storage is not available.</p>'
-    now = store.now_fn()
-    active_grants = store.active_grants(now=now)
-    active_tgrants = store.active_template_grants(now=now)
-    revision_grants = store.revision(now=now)
-    cat_rows = portal.admin_catalog.state()[0] if getattr(portal, "admin_catalog", None) is not None else {}
-    baseline = grants_mod.baseline_entries(cfg)
+    state = store.read()
+    data = access_model(portal, cn, rows, doc, state)
+    banner = '<p class="note warn">%s</p>' % e(state["warning"]) if state["warning"] else ""
+    if query.get("err") == "not-saved":
+        banner += '<p class="note bad" role="alert">Not saved - check again. Reloaded grants from disk.</p>'
+    if query.get("msg") in ("grant-add", "grant-add-self-warn", "grant-sheet", "grant-sheet-self-warn", "grant-remove"):
+        banner += ('<p class="note warn">Warning: Self-grant is off. These rights do not apply to you.</p>'
+                   if query["msg"].endswith("self-warn") else '<p class="note ok">Access saved. See Activity for details.</p>')
+    policy = " · ".join("%s %s" % (key, "on" if value["effective"] else "off") for key, value in store.policy_state(cfg).items())
+    check = ""
+    if query.get("msg") == "grant-add-check-warn":
+        banner += '<p class="note warn">Saved. AD group membership could not be verified.</p>'
+    if query.get("eff"):
+        eff = grants_mod.effective_access(cfg, query["eff"], actor_cn=cn)
+        check = "<p>%s</p>" % e(eff["summary"]) + "".join(
+            "<p><b>%s · %s</b> %s</p>" % (e(r["label"]), "Allowed" if r["allowed"] else "Denied", e(r["why"])) for r in eff["roles"])
+    return (banner + '<div class="acx-root" id="acx-app" data-model="%s"></div>'
+            '<form hidden id="access-save" method="post">%s%s%s</form>'
+            '<details class="card panel"%s><summary>Check a person · Why can’t X approve?</summary>'
+            '<form method="get">%s<input type="search" name="eff" aria-label="Check effective access" value="%s" required>'
+            '<button>Check access</button></form>%s</details>'
+            '<p class="hint">Deploy policy · %s · read-only (set in all.yml + Site portal - deploy)</p>' %
+            (e(json.dumps(data)), fields, hidden("op", "access-save"), hidden("revision_grants", state["saves"]),
+             " open" if check else "", hidden("tab", "grants"), e(query.get("eff", "")), check, e(policy)))
+
+
+def grant_activity(store):
+    if not store:
+        return ""
     audit_rows = store.audit.read(limit=100)
-    policy = store.policy_state(cfg)
-    allow_self_grant = policy["portal_access_allow_self_grant"]["effective"]
-    token = portal.token(cn)
-    tok_field = hidden("portal-token", token)
-
-    err_key = query.get("err", "")
-    msg_key = query.get("msg", "")
-    msg_map = {
-        "grant-add": ("ok", "Portal grant saved and active immediately."),
-        "grant-add-self-warn": (
-            "warn",
-            "Portal grant saved. Warning: you are this target or a member of this AD group \u2014 while "
-            "portal_access_allow_self_grant is off, this grant gives you no roles at all (View, Run, Approve, or Admin) "
-            "(other group members are unaffected).",
-        ),
-        "grant-add-check-warn": (
-            "warn",
-            "Portal grant saved. Warning: could not verify your AD group membership \u2014 while "
-            "portal_access_allow_self_grant is off, any grant you created gives you no roles at all (View, Run, Approve, or Admin).",
-        ),
-        "grant-remove": ("ok", "Portal grant removed immediately."),
-        "grant-sheet": ("ok", "Person sheet saved: the changes apply immediately and are in the audit log."),
-        "grant-sheet-self-warn": ("warn", "Saved. Warning: this is you - while portal_access_allow_self_grant is off, these ticks give you nothing."),
-    }
-    banner_html = ""
-    if err_key == "not-saved":
-        banner_html = (
-            '<p class="note bad" role="alert">Not saved - check again. '
-            'The grants below were reloaded from the grant file to show what is currently stored.</p>'
-        )
-    elif msg_key in msg_map:
-        b_cls, b_txt = msg_map[msg_key]
-        banner_html = '<p class="note %s" role="status" aria-live="polite">%s</p>' % (b_cls, e(b_txt))
-    if getattr(store, "warning", ""):
-        banner_html = '<p class="note warn" role="alert">%s</p>' % e(store.warning) + banner_html
-
-    # AD search initial list (always include signed-in admin at top so self-grant status is immediately inspectable)
-    dir_res = grants_mod.search_directory(cfg, "", limit=12)
-    initial_ad = list(dir_res.get("results") or [])
-    if not any(grants_mod.is_self_target(cfg, cn, x, check_ad=False) for x in initial_ad):
-        initial_ad.insert(0, {
-            "id": "self_admin",
-            "target_type": "person",
-            "account_kind": grants_mod.classify_account(cn, cn, "", "person"),
-            "account_label": "Standard",
-            "name": cn,
-            "cn": cn,
-            "sam": "",
-            "upn": "",
-            "dn": "",
-            "email": "",
-            "groups": list(cfg.admin_groups or ()),
-            "member_count": None,
-        })
-    for x in initial_ad:
-        x["is_self"] = grants_mod.is_self_target(cfg, cn, x, check_ad=False)
-    selected = next((x for x in initial_ad if not x["is_self"]), initial_ad[0])
-    sel_is_self = bool(selected.get("is_self"))
-
-    ad_rows_html = []
-    for idx, x in enumerate(initial_ad):
-        is_sel_row = (x is selected) or (x["id"] == selected["id"])
-        is_s = bool(x.get("is_self"))
-        tag_lbl = ("You \u00b7 Self-grant on (flagged)" if allow_self_grant else "You \u00b7 Self-grant off") if is_s else x["account_label"]
-        meta_parts = [p for p in (x.get("cn") or x.get("subject"), x.get("sam"), x.get("email")) if p]
-        grp_line = ", ".join(x.get("groups") or ())
-        ad_rows_html.append(
-            '<button type="button" class="acc-ad-r%s%s" data-ad-id="%s" data-target-type="%s" data-subject="%s" '
-            'data-display-name="%s" data-cn="%s" data-sam="%s" data-upn="%s" data-dn="%s" data-object-guid="%s" data-email="%s" '
-            'data-kind="%s" data-kind-label="%s" data-is-self="%s" data-self-warn="">'
-            '<span class="acc-ad-r-main">'
-            '<span class="acc-ad-r-top"><b>%s</b> %s</span>'
-            '<span class="acc-ad-r-sub">%s</span>'
-            '%s'
-            '</span>'
-            '<span class="btn sm%s">%s</span>'
-            '</button>' % (
-                " sel" if is_sel_row else "",
-                " is-self" if is_s else "",
-                e(x["id"]),
-                e(x["target_type"]),
-                e(x.get("cn") or x.get("sam") or x["name"]),
-                e(x["name"]),
-                e(x.get("cn") or ""),
-                e(x.get("sam") or ""),
-                e(x.get("upn") or ""),
-                e(x.get("dn") or ""),
-                e(x.get("object_guid") or ""),
-                e(x.get("email") or ""),
-                e(x["account_kind"]),
-                e(x["account_label"]),
-                "1" if is_s else "0",
-                e(x["name"]),
-                _acct_tag(x["account_kind"], tag_lbl, is_self=is_s),
-                e(" \u00b7 ".join(meta_parts)),
-                '<span class="acc-ad-r-grps">Groups: %s</span>' % e(grp_line) if grp_line else "",
-                " pri" if is_sel_row else "",
-                "\u2713 Active" if is_sel_row else "Select",
-            )
-        )
-
-    # Policy settings HTML (Zone 0 — read-only deploy settings)
-    def _policy_card(pol_key, title, desc, on_text, off_text):
-        p = policy[pol_key]
-        eff = bool(p["effective"])
-        meta = "%s: %s \u00b7 %s" % (pol_key, "true" if eff else "false", p["source"])
-        return (
-            '<div class="acc-policy-item" data-policy-setting="%s">'
-            '<div class="acc-pol-head">'
-            '<div class="acc-pol-title"><strong>%s</strong><small>%s</small></div>'
-            '<span class="chip %s">%s</span>'
-            '</div>'
-            '<div class="acc-pol-meta">%s</div>'
-            '</div>' % (
-                e(pol_key),
-                e(title), e(desc),
-                "warn" if (pol_key == "portal_access_allow_self_grant" and eff) else ("ok" if eff else "ro"),
-                e(on_text if eff else off_text),
-                e(meta),
-            )
-        )
-
-    policy_html = (
-        '<section class="card acc-policy-card" aria-label="Access policy settings">'
-        '<div class="acc-sec-head">'
-        '<h2>Access Policy <span class="chip ro">Read-only &middot; deploy settings</span></h2>'
-        '<p>Set in <span class="mono">all.yml</span> + <b>Site portal - deploy</b> (not changeable live from this page).</p>'
-        '</div>'
-        '<div class="acc-policy-grid">%s%s</div>'
-        '</section>' % (
-            _policy_card(
-                "portal_access_allow_self_grant",
-                "Allow admins to grant roles to themselves",
-                "When OFF, a grant gives nothing at all (View, Run, Approve, or Admin) to the admin who made it (direct or through a group grant).",
-                "On \u2014 self-grants active (flagged)",
-                "Off \u2014 enforced at use time",
-            ),
-            _policy_card(
-                "portal_allow_self_approval",
-                "Allow approvers to approve their own runs",
-                "When OFF, another approver must decide workflows you started (two-person control).",
-                "On \u2014 self-approval allowed",
-                "Off \u2014 two-person control",
-            ),
-        )
-    )
-
-    # 1.159.0: what the picked target holds now - asked when one is picked (the shared AD search quota), never on page load
-    eff_now_text = "Pick a person in the list: what they hold now shows here."
-
-    # Zone 1: Master-Detail AD Lookup & Quick Role Grant
-    ad_live_chip = ('<span class="chip ok">&#10003; AD live</span>'
-                    if dir_res.get("ad_live") else '<span class="chip ro">AD offline &middot; manual CN/group entry</span>')
-    ed_chip_cls = "warn" if sel_is_self else "acc"
-    ed_chip_txt = ("\u26a0 Self-grant (flagged)" if (sel_is_self and allow_self_grant)
-                   else ("\u26a0 Self-grant off (warning)" if sel_is_self else "Ready to grant"))
-
-    self_warn_text = (
-        'Self-granting is enabled in <span class="mono">all.yml</span>. Grants issued to your own identity '
-        '(<span class="mono">%s</span>) are flagged <span class="chip warn">self-grant</span>.'
-        if allow_self_grant else
-        'You are signed in as <span class="mono">%s</span> and <span class="mono">portal_access_allow_self_grant</span> is off '
-        '(set in all.yml + Site portal - deploy). Any grant you make gives you no roles at all (View, Run, Approve, or Admin) '
-        '(other members of an AD group still receive the grant).'
-    ) % e(cn)
-
-    zone1_html = (
-        '<section class="card acc-console" id="acc-console" aria-label="AD search and role grant console">'
-        '<div class="acc-console-bar">'
-        '<h2>AD Lookup &amp; Quick Role Grant <span class="chip acc">Immediate &middot; no redeploy</span></h2>'
-        '<div class="acc-console-meta">'
-        '<span class="mono acc-muted">Signed in: <b>%s</b> &middot; %s</span>%s'
-        '</div>'
-        '</div>'
-        '<div class="acc-console-split">'
-        '<div class="acc-console-left">'
-        '<div class="acc-search-row">'
-        '<input type="search" id="acc-ad-q" class="acc-in-txt" value="" placeholder="Search AD: name, card CN, sAMAccountName, email, or AD group..." aria-label="Search Active Directory">'
-        '<button type="button" id="acc-ad-search">Search</button>'
-        '<button type="button" id="acc-ad-reset">All</button>'
-        '</div>'
-        '<div class="acc-ad-status" id="acc-ad-status" aria-live="polite">%s</div>'
-        '<div class="acc-ad-rows" id="acc-ad-rows">%s</div>'
-        '<div class="acc-lbl">Effective now (before this grant)</div><p class="acc-eff-now" id="acc-eff-now" aria-live="polite">%s</p>'
-        '<div class="acc-lbl">What <span id="acc-pv-name">%s</span> will see</div><div id="acc-pv-host">%s</div>'
-        '<details class="acc-manual">'
-        '<summary>Enter CN, sAMAccountName, or AD group manually</summary>'
-        '<div class="acc-manual-body">'
-        '<form method="post" class="acc-manual-form">%s'
-        '<div class="acc-manual-grid">'
-        '<label><span class="acc-lbl">Target type</span><select name="target_type" class="acc-in-sel">'
-        '<option value="person">AD Person (Standard / SA)</option><option value="group">AD Group</option></select></label>'
-        '<label><span class="acc-lbl">Account kind</span><select name="account_kind" class="acc-in-sel">'
-        '<option value="standard">Standard</option><option value="sa">SA admin account</option><option value="group">AD Group</option></select></label>'
-        '</div>'
-        '<label><span class="acc-lbl">Card CN / sAMAccountName / Group</span>'
-        '<input type="text" name="subject" class="acc-in-txt" required placeholder="e.g. REID.MARCUS.T.1098234567, elena.vance.sa, or SITEA-NetOps"></label>'
-        '<label><span class="acc-lbl">Display name (optional)</span>'
-        '<input type="text" name="display_name" class="acc-in-txt" placeholder="e.g. Reid, Marcus T."></label>'
-        '<div class="acc-manual-roles">'
-        '<label><input type="checkbox" name="roles" value="view"> View</label>'
-        '<label><input type="checkbox" name="roles" value="run"> Run</label>'
-        '<label><input type="checkbox" name="roles" value="approve"> Approve</label>'
-        '<label><input type="checkbox" name="roles" value="admin"> Admin (page only)</label>'
-        '</div>'
-        '<div class="acc-form-split">'
-        '<label><span class="acc-lbl">Expiry</span><select name="expiry" class="acc-in-sel">'
-        '<option value="8h">8 hours</option><option value="1d">1 day</option><option value="7d">7 days</option><option value="none">None</option></select></label>'
-        '<label><span class="acc-lbl">Reason *</span><input type="text" name="reason" class="acc-in-txt" required placeholder="Ticket or note..."></label>'
-        '</div>'
-        '<button type="submit" class="pri sm" name="op" value="grant-add">Grant manual target</button>'
-        '</form>'
-        '</div>'
-        '</details>'
-        '</div>'
-        '<form method="post" class="acc-console-right" id="acc-grant-form">%s'
-        '%s%s%s%s'
-        '<div class="acc-ed-head">'
-        '<div>'
-        '<div class="acc-lbl">Selected AD target</div>'
-        '<strong id="acc-ed-name" class="acc-ed-name">%s</strong>'
-        '<div class="mono acc-ed-meta" id="acc-ed-meta">%s</div>'
-        '</div>'
-        '<span class="chip %s" id="acc-ed-chip">%s</span>'
-        '</div>'
-        '<div class="acc-self-warn" id="acc-self-warn" role="status"%s>'
-        '<b>&#9888; Self-grant notice</b>'
-        '<span id="acc-self-warn-body">%s</span>'
-        '</div>'
-        '<div class="acc-lbl">Where</div>'
-        '<div class="acc-where" role="radiogroup" aria-label="Where the grant applies">'
-        '<label class="acc-wopt"><input type="radio" name="where" value="portal" checked><span>Whole portal</span></label>'
-        '<label class="acc-wopt"><input type="radio" name="where" value="templates"><span>Only these templates</span></label>'
-        '</div>'
-        '<div class="acc-where-tpl" id="acc-where-tpl"><div class="acc-lbl">Templates <span class="acc-muted">(pick list from AAP - never typed)</span></div>%s</div>'
-        '<div class="acc-toggle-bar" id="acc-roles">'
-        '<label class="acc-rtgl"><input type="checkbox" name="roles" value="view" id="acc-rv"><span><strong>View</strong><small>Read portal &amp; reports</small></span></label>'
-        '<label class="acc-rtgl"><input type="checkbox" name="roles" value="run" id="acc-rr"><span><strong>Run</strong><small>Launch AAP actions</small></span></label>'
-        '<label class="acc-rtgl"><input type="checkbox" name="roles" value="approve" id="acc-rap"><span><strong>Approve</strong><small>Approve workflows</small></span></label>'
-        '<label class="acc-rtgl adm"><input type="checkbox" name="roles" value="admin" id="acc-rad"><span><strong>Admin</strong><small>Admin page only &mdash; never grants Run</small></span></label>'
-        '</div>'
-        '<div class="acc-form-split">'
-        '<div><label class="acc-lbl" for="acc-exp">Optional expiry</label>'
-        '<select id="acc-exp" name="expiry" class="acc-in-sel">'
-        '<option value="8h" selected>8 hours</option><option value="1d">1 day</option><option value="7d">7 days</option><option value="none">None (until removed)</option>'
-        '<option value="date">Date&hellip;</option></select>'
-        '<input type="date" name="until" id="acc-until" class="acc-in-txt acc-until" aria-label="Expiry date (end of that day)" min="%s" max="%s">'
-        '<span class="acc-until-note acc-muted" id="acc-until-note">Date: until the end of that day (%s)</span></div>'
-        '<div><label class="acc-lbl" for="acc-reason">Reason <span class="acc-req">* required</span></label>'
-        '<input type="text" id="acc-reason" name="reason" class="acc-in-txt" required placeholder="Ticket or troubleshooting note..."></div>'
-        '</div>'
-        '<div class="acc-ed-foot">'
-        '<span class="acc-ed-note" id="acc-ed-note">Applies immediately and writes an append-only audit log entry.</span>'
-        '<button type="submit" class="pri" id="acc-grant-btn" name="op" value="grant-add">Grant portal access &#8594;</button>'
-        '</div>'
-        '</form>'
-        '</div>'
-        '</section>' % (
-            e(cn),
-            "Self-grant on (all.yml)" if allow_self_grant else "Self-grant off (all.yml)",
-            ad_live_chip,
-            e(dir_res.get("status") or ""),
-            "".join(ad_rows_html),
-            e(eff_now_text),
-            e(selected["name"]),
-            _preview_html(selected["name"], [], True),
-            tok_field,
-            tok_field,
-            hidden("target_type", selected["target_type"]),
-            hidden("subject", selected.get("cn") or selected.get("sam") or selected["name"]),
-            hidden("object_guid", selected.get("object_guid") or ""),
-            hidden("expected_name", selected.get("name") or ""),
-            e(selected["name"] + (" (You \u2014 signed in)" if sel_is_self else "")),
-            e(" \u00b7 ".join(p for p in (selected.get("cn") or selected.get("sam"), selected.get("sam"), selected["account_label"]) if p)),
-            ed_chip_cls,
-            e(ed_chip_txt),
-            "" if sel_is_self else " hidden",
-            self_warn_text,
-            _picker_html(cfg, cat_rows),
-            e(grants_mod._iso_utc(now)[:10]),
-            e(grants_mod._iso_utc(now + (grants_mod.MAX_UNTIL_DAYS - 1) * 86400)[:10]),
-            e(str(getattr(cfg, "tz", None) or "UTC")),
-        )
-    )
-
-    # Zone 2: Effective Access Check ("Why can't X approve?")
-    eff_query = (query.get("eff") or "").strip() or cn
-    eff = grants_mod.effective_access(cfg, eff_query, actor_cn=cn, now=now)
-    quick_people = []
-    seen_qp = set()
-    for p_cand in ([{"name": "%s (you)" % cn, "q": cn}]
-                   + [{"name": x["name"], "q": x.get("cn") or x.get("sam") or x["name"]}
-                      for x in initial_ad if x["target_type"] == "person"]):
-        qk = p_cand["q"].casefold()
-        if qk and qk not in seen_qp:
-            seen_qp.add(qk)
-            quick_people.append(p_cand)
-        if len(quick_people) >= 5:
-            break
-
-    qchips_html = "".join(
-        '<button type="button" class="acc-qchip%s" data-eff="%s">%s</button>' % (
-            " on" if qp["q"].casefold() == eff_query.casefold() else "",
-            e(qp["q"]),
-            e(qp["name"]),
-        ) for qp in quick_people
-    )
-    eff_p = eff["person"]
-    eff_banner_html = (
-        '<b>%s</b> (<span class="mono">%s</span>%s) &mdash; %s' % (
-            e(eff_p["name"]),
-            e(eff_p["cn"] or eff_query),
-            (" \u00b7 " + e(eff_p["sam"])) if eff_p.get("sam") else "",
-            e(eff["summary"]),
-        )
-    )
-    prov_rows_html = []
-    for r in eff["roles"]:
-        if r["can_fix"]:
-            act_html = (
-                '<button type="button" class="sm acc-fix-btn" data-acc-fix="%s" data-acc-cn="%s" '
-                'data-acc-name="%s" data-acc-sam="%s" data-acc-dn="%s" data-acc-guid="%s" data-acc-kind="%s">+ Grant %s &#8594;</button>' % (
-                    e(r["role"]),
-                    e(eff_p["cn"]),
-                    e(eff_p["name"]),
-                    e(eff_p.get("sam") or ""),
-                    e(eff_p.get("dn") or ""),
-                    e(eff_p.get("object_guid") or ""),
-                    e(eff_p.get("account_kind") or "standard"),
-                    e(r["label"]),
-                )
-            )
-        elif r["fix_blocked_self"]:
-            act_html = '<span class="chip ro">Self-grant off (all.yml)</span>'
-        else:
-            act_html = '<span class="mono acc-muted">&mdash;</span>'
-        prov_rows_html.append(
-            '<div class="acc-prov-row%s">'
-            '<div>%s</div>'
-            '<div><span class="chip %s">%s</span></div>'
-            '<div class="acc-pr-why">%s</div>'
-            '<div class="acc-pr-act">%s</div>'
-            '</div>' % (
-                "" if r["allowed"] else " is-no",
-                _role_badge(r["role"]),
-                "ok" if r["allowed"] else "crit",
-                "\u2713 Allowed" if r["allowed"] else "\u2715 Denied",
-                e(r["why"]),
-                act_html,
-            )
-        )
-
-    zone2_html = (
-        '<section class="card acc-prov-card" aria-label="Effective access provenance check">'
-        '<div class="acc-prov-top">'
-        '<h2>Effective Access Check &mdash; &ldquo;Why can&rsquo;t X approve?&rdquo;</h2>'
-        '<span class="chip info">Shows exact all.yml + portal grant provenance</span>'
-        '</div>'
-        '<form method="get" class="acc-prov-controls" id="acc-eff-form">'
-        '%s'
-        '<input type="search" id="acc-eff-in" name="eff" class="acc-in-txt acc-eff-in" value="%s" placeholder="Type person name, CN, or sAMAccountName..." aria-label="Check effective access">'
-        '<button type="submit" id="acc-eff-btn">Check access</button>'
-        '%s'
-        '</form>'
-        '<div id="acc-eff-banner" class="acc-eff-banner">%s</div>'
-        '<div class="acc-prov-table" id="acc-prov-table">'
-        '<div class="acc-prov-hdr"><div>Role</div><div>Effective</div><div>Why (all.yml &amp; portal grant trace)</div><div>Quick action</div></div>'
-        '%s'
-        '</div>'
-        '</section>' % (
-            hidden("tab", "grants"),
-            e(eff_query),
-            qchips_html,
-            eff_banner_html,
-            "".join(prov_rows_html),
-        )
-    )
-
-    # Zone 3 (Mockup B): Unified Current Portal Grants & all.yml Baseline Matrix
-    src_filter = query.get("src", "all")
-    if src_filter not in ("all", "portal", "templates", "allyml"):
-        src_filter = "all"
-
-    def _role_cells(role_list):
-        rset = set(role_list or ())
-        specs = (("view", "on-v", "View"), ("run", "on-r", "Run"), ("approve", "on-ap", "Appr"), ("admin", "on-ad", "Adm*"))
-        return "".join(
-            '<span class="acc-mr-cell %s">%s</span>' % (cls, lbl) if rk in rset else '<span class="acc-mr-cell">&mdash;</span>'
-            for rk, cls, lbl in specs
-        )
-
-    matrix_rows = []
-    for g in active_grants:
-        rem_txt, soon = grants_mod.format_remaining(g.get("expires_at_ts"), now)
-        hide_attr = " hidden" if src_filter in ("allyml", "templates") else ""
-        self_chip = ' <span class="chip warn">self-grant</span>' if g.get("self_grant") else ""
-        sub_line = " \u00b7 ".join(p for p in (g.get("cn") or g["subject"], g.get("sam")) if p)
-        matrix_rows.append(
-            '<div class="acc-m-row src-portal%s" data-acc-row-src="portal"%s>'
-            '<div>'
-            '<div class="acc-m-name"><b>%s</b> %s%s</div>'
-            '<div class="mono acc-muted">%s</div>'
-            '</div>'
-            '<div><span class="chip acc">Portal grant</span></div>'
-            '<div class="acc-m-roles">%s</div>'
-            '<div>'
-            '<div class="acc-m-reason">&ldquo;%s&rdquo;</div>'
-            '<div class="mono acc-m-meta">By %s &middot; %s &middot; <b class="%s">%s</b></div>'
-            '</div>'
-            '<div class="acc-m-act">'
-            '<form method="post" class="acc-rm-form">%s%s'
-            '<button type="submit" class="sm deny" name="op" value="grant-remove">&#10005; Remove</button>'
-            '</form>'
-            '</div>'
-            '</div>' % (
-                " exp-soon" if soon else "",
-                hide_attr,
-                e(g["display_name"]),
-                _acct_tag(g["account_kind"], grants_mod.account_label_for(g["account_kind"], g.get("member_count"))),
-                self_chip,
-                e(sub_line),
-                _role_cells(g["roles"]),
-                e(g["reason"]),
-                e(g["granted_by"]),
-                e(grants_mod._human_utc(g["granted_at"])),
-                "acc-exp-soon" if soon else "acc-exp-ok",
-                e(rem_txt),
-                tok_field,
-                hidden("grant_id", g["id"]),
-            )
-        )
-
-    # 1.159.0: template-scoped grants - Where = the templates, each with what it gives; a renamed / gone template: stale
-    for g in active_tgrants:
-        rem_txt, soon = grants_mod.format_remaining(g.get("expires_at_ts"), now)
-        hide_attr = "" if src_filter in ("all", "templates") else " hidden"
-        lines = []
-        for t in g.get("templates") or ():
-            row_now = (cat_rows or {}).get(t["key"])
-            stale = row_now is None or row_now.get("name") != t["name"]
-            lines.append('<span class="acc-m-tpl%s" title="%s">%s: %s%s</span>' % (
-                " stale" if stale else "", e(t["key"]), e(t["name"]), e(_gives(t)),
-                " · stale - adds nobody" if stale else ""))
-        n_t = len(g.get("templates") or ())
-        sub_line = " · ".join(p for p in (g.get("cn") or g["subject"], g.get("sam")) if p)
-        matrix_rows.append(
-            '<div class="acc-m-row src-portal src-tpl%s" data-acc-row-src="templates"%s>'
-            '<div><div class="acc-m-name"><b>%s</b> %s%s</div><div class="mono acc-muted">%s</div></div>'
-            '<div><span class="chip acc">%d template%s</span></div>'
-            '<div class="acc-m-tpls">%s</div>'
-            '<div><div class="acc-m-reason">&ldquo;%s&rdquo;</div>'
-            '<div class="mono acc-m-meta">By %s &middot; %s &middot; <b class="%s">%s</b></div></div>'
-            '<div class="acc-m-act"><a class="btn sm" href="?%s#acc-sheet" title="Open this person&rsquo;s sheet to change single ticks">Edit</a>'
-            '<form method="post" class="acc-rm-form">%s%s<button type="submit" class="sm deny" name="op" value="grant-remove">&#10005; Remove</button></form>'
-            '</div></div>' % (
-                " exp-soon" if soon else "", hide_attr, e(g["display_name"]),
-                _acct_tag(g["account_kind"], grants_mod.account_label_for(g["account_kind"], g.get("member_count"))),
-                ' <span class="chip warn">self-grant</span>' if g.get("self_grant") else "",
-                e(sub_line), n_t, "" if n_t == 1 else "s", "".join(lines), e(g["reason"]), e(g["granted_by"]),
-                e(grants_mod._human_utc(g["granted_at"])), "acc-exp-soon" if soon else "acc-exp-ok",
-                e(("until " + g["until"] + " · " + rem_txt) if g.get("until") else rem_txt),
-                e(urlencode({"tab": "grants", "sheet": g.get("cn") or g["subject"]})) if g["target_type"] == "person" else "tab=grants",
-                tok_field, hidden("grant_id", g["id"])))
-
-    for b in baseline:
-        hide_attr = " hidden" if src_filter in ("portal", "templates") else ""
-        is_adm = "admin" in b["roles"]
-        matrix_rows.append(
-            '<div class="acc-m-row src-allyml" data-acc-row-src="allyml"%s>'
-            '<div>'
-            '<div class="acc-m-name"><b>%s</b> %s</div>'
-            '<div class="mono acc-muted">%s</div>'
-            '</div>'
-            '<div><span class="chip ro">&#128274; from all.yml</span><div class="mono acc-yml-var">%s</div></div>'
-            '<div class="acc-m-roles">%s</div>'
-            '<div><span class="acc-muted">Read-only Ansible baseline%s</span></div>'
-            '<div class="acc-m-act"><span class="mono acc-muted">Read-only</span></div>'
-            '</div>' % (
-                hide_attr,
-                e(b["name"]),
-                _acct_tag(b["account_kind"], b["account_label"]),
-                e(b["subject"]),
-                e(b["var_name"]),
-                _role_cells(b["roles"]),
-                " (Admin = Admin page only)" if is_adm else "",
-            )
-        )
-
-    total_rules = len(active_grants) + len(active_tgrants) + len(baseline)
-    empty_matrix = "" if matrix_rows else '<div class="acc-m-empty">No portal grants or baseline rules configured yet.</div>'
-
-    zone3_html = (
-        '<section class="card acc-sec-card" aria-label="Current Portal Grants and all.yml Baseline">'
-        '<div class="acc-sec-head">'
-        '<h2>Current Portal Grants &amp; <span class="mono">all.yml</span> Baseline '
-        '<span class="chip acc" id="acc-m-total">%d total (%d portal &middot; %d all.yml)</span></h2>'
-        '<p>Live portal grants can be removed immediately. Entries marked <span class="chip ro">&#128274; from all.yml</span> are read-only baseline config. '
-        'Grants only <b>add</b> access, never remove <span class="mono">all.yml</span> access. <b>Adm*</b> = Admin page only (no Run).</p>'
-        '</div>'
-        '<div class="acc-filter-bar">'
-        '<div class="acc-seg-tabs" role="group" aria-label="Filter by source">'
-        '<a class="acc-stab%s" href="?tab=grants&amp;src=all" data-acc-src="all" aria-pressed="%s">All sources (%d)</a>'
-        '<a class="acc-stab%s" href="?tab=grants&amp;src=portal" data-acc-src="portal" aria-pressed="%s">Whole portal (%d)</a>'
-        '<a class="acc-stab%s" href="?tab=grants&amp;src=templates" data-acc-src="templates" aria-pressed="%s">Templates only (%d)</a>'
-        '<a class="acc-stab%s" href="?tab=grants&amp;src=allyml" data-acc-src="allyml" aria-pressed="%s">from all.yml (%d)</a>'
-        '</div>'
-        '<a class="btn pri sm" href="#acc-console">+ Grant new portal role &#8595;</a>'
-        '</div>'
-        '<div class="acc-matrix-wrap" id="acc-matrix-wrap">'
-        '<div class="acc-m-hdr">'
-        '<div>Person or AD Group</div><div>Source</div><div>Roles (View / Run / Approve / Admin)</div><div>Who / When / Expiry / Reason</div><div>Action</div>'
-        '</div>'
-        '%s%s'
-        '</div>'
-        '</section>' % (
-            total_rules, len(active_grants) + len(active_tgrants), len(baseline),
-            " on" if src_filter == "all" else "", "true" if src_filter == "all" else "false", total_rules,
-            " on" if src_filter == "portal" else "", "true" if src_filter == "portal" else "false", len(active_grants),
-            " on" if src_filter == "templates" else "", "true" if src_filter == "templates" else "false", len(active_tgrants),
-            " on" if src_filter == "allyml" else "", "true" if src_filter == "allyml" else "false", len(baseline),
-            "".join(matrix_rows),
-            empty_matrix,
-        )
-    )
-
-    # Zone 4: Append-Only Audit Log
     au_items = []
     for rec in audit_rows:
         p_cls, p_txt = _grant_audit_pill(rec)
@@ -1003,7 +296,7 @@ def grants_tab(portal, cn, query):
     if not au_items:
         au_items.append('<div class="acc-au-empty">No portal grant changes recorded yet.</div>')
 
-    zone4_html = (
+    return (
         '<section class="card acc-audit-card" aria-label="Audit log of access changes">'
         '<div class="acc-sec-head">'
         '<h2>Audit Log of Access Changes <span class="chip" id="acc-au-cnt">%d %s</span></h2>'
@@ -1014,23 +307,6 @@ def grants_tab(portal, cn, query):
             len(audit_rows),
             "entry" if len(audit_rows) == 1 else "entries",
             "".join(au_items),
-        )
-    )
-
-    return (
-        '<div class="acc-app" data-portal-path="%s" data-allow-self-grant="%s" data-actor-cn="%s">'
-        '%s%s%s%s%s%s'
-        '<div class="acc-toast" id="acc-toast" role="status" aria-live="polite"></div>'
-        '</div>' % (
-            e(cfg.path),
-            "1" if allow_self_grant else "0",
-            e(cn),
-            banner_html,
-            policy_html,
-            zone1_html,
-            zone2_html,
-            zone3_html + person_sheet_html(portal, cn, query, store, now, cat_rows, tok_field, revision_grants),
-            zone4_html,
         )
     )
 
@@ -1348,15 +624,10 @@ def group_chip(name, groups):
     return '<span class="gchip ro">%s%s</span>' % (e(name), num)
 
 
-def group_box(field, label, own, defaults, groups, key):
-    # Checked chips are submitted. Unchecking one removes it even with scripting disabled.
-    chips = "".join('<label class="gchip"><input type="checkbox" checked name="%s" value="%s">%s%s</label>' %
-                    (field, e(n), e(n), ' <span class="n">%d</span>' % groups[n]["count"] if groups.get(n, {}).get("found") else "") for n in own)
-    ident = key + "-" + field
-    return ('<div><label class="lbl" for="%s">%s</label><div class="gwrap"><div class="gbox">%s'
-            '<input id="%s" name="add_%s" list="directory" placeholder="Add an AD group" autocomplete="off"></div></div>'
+def group_box(label, own, defaults, key):
+    return ('<div><b>%s</b><p>%s</p><a href="?tab=grants&amp;tpl=%s">Edit in Access</a>'
             '<p class="hint">+ the defaults in all.yml%s</p></div>' %
-            (ident, label, chips, ident, field, ": " + e(", ".join(defaults)) if defaults else ""))
+            (label, e(", ".join(own) or "No additional groups"), e(key), " · " + e(", ".join(defaults)) if defaults else ""))
 
 
 def template_card(cfg, key, row, intent, groups, form_fields, metadata, saved, stale="", doubt="", who=""):
@@ -1388,16 +659,16 @@ def template_card(cfg, key, row, intent, groups, form_fields, metadata, saved, s
                       (field, " checked" if intent[field] else "", label, e(hint)) for field, label, hint in
                       (("on_portal", "Show on the portal", "The AAP label " + cfg.label),
                        ("confirm_again", "Ask once more before launch", "A second confirmation after the Run form")))
-    boxes = group_box("run_groups", "Who can run it", intent["run_groups"], cfg.requester_groups, groups, key)
+    boxes = group_box("Who can run it", intent["run_groups"], cfg.requester_groups, key)
     if row["approval"]:
-        boxes += group_box("approve_groups", "Who can approve it", intent["approve_groups"], cfg.approver_groups, groups, key)
+        boxes += group_box("Who can approve it", intent["approve_groups"], cfg.approver_groups, key)
     return ('<li id="%s"><form method="post" class="card arow %s tint-%s">%s%s<div class="what">'
             '<div class="top"><span class="ico">%s</span><h3>%s</h3></div><div class="chips2">%s</div>'
             '<dl class="described">%s</dl><div class="lab">%s</div><div class="facts2"><span>AAP <b>%s</b></span>'
             '<span>ID <b>%s</b></span><span>%s</span></div><div class="opts">%s</div><div class="aline %s"><span>%s</span></div>%s'
             '</div><div class="who2">%s<div class="savebar"><button class="pri" name="op" value="save">Save access</button>'
             '<button type="reset" hidden>Cancel</button><span class="state" aria-live="polite">%s</span></div></div></form></li>' %
-            (key, style, e(tint), form_fields, hidden("id", key) + hidden("template", row["name"]), glyph(icon), e(title), badges,
+            (key, style, e(tint), form_fields, hidden("id", key) + hidden("template", row["name"]) + hidden("settings_only", "1"), glyph(icon), e(title), badges,
              "".join("<dt>%s</dt><dd>%s</dd>" % (e(k), e(v)) for k, v in desc.items()),
              "".join('<span class="tg%s">%s</span>' % (" portal" if tag == cfg.label else "", e(tag)) for tag in row["labels"]),
              e(row["name"]), key, "Survey form" if row["survey"] else "No survey form", toggles, style, status, who, boxes, "Saved" if saved else "Using defaults"))
@@ -1505,6 +776,10 @@ def changed_templates(rec):
         if key not in access.PAGES:
             continue
         detail = []
+        if change["before"].get("mode") != change["after"].get("mode"):
+            detail.append("Mode " + change["after"].get("mode", "default"))
+        if rec.get("reason"):
+            detail.append(rec["reason"])
         for level in access.PAGES[key]["levels"]:
             for kind in ("group", "person"):
                 old = set(change["before"].get(level, {}).get(kind, []))
@@ -1565,8 +840,7 @@ def button(fields, op, title):
 
 
 def page_access_tab(cfg, cn, nav, doc, fields, groups):
-    notice = ("Every page follows its grants. Portal admins always have access." if cfg.page_access_enforce else
-              "A page follows its grants as soon as it has one. Pages with none keep today's access.")
+    notice = "Legacy name lists. Use Admin > Access for page modes and timed grants."
     legacy = {"demands": "Portal admins and configured groups" if any(cfg.page_seeds.get("demands", {}).values())
               else "Portal admins only",
               "zta": "Portal readers can view. " + ("Runners can edit." if cfg.requesters or cfg.requester_groups
@@ -1588,7 +862,7 @@ def page_access_tab(cfg, cn, nav, doc, fields, groups):
 <dialog id="pa-confirm" aria-labelledby="pa-confirm-title"><p class="eyebrow">Admin · Page access</p><h2 id="pa-confirm-title">Save page access?</h2><p id="pa-changes"></p><div class="actions"><button class="dismiss">Cancel</button><button class="pri" id="pa-commit">Confirm save</button></div></dialog>
 <form method="post" id="pa-submit">%s<input type="hidden" name="op" value="page-access"><input type="hidden" name="pages"></form>
 </div>''' % (e(json.dumps(data)), nav,
-              notice, "<small>Portal admins always have access. Edit includes View.</small>", e(cn), e(cfg.path), e(access.denied_message(cfg, "demands")), fields))
+              e(notice), "<small>Portal admins always have access. Edit includes View.</small>", e(cn), e(cfg.path), e(access.denied_message(cfg, "demands")), fields))
 
 
 def render(portal, cn, query, metadata):
@@ -1614,7 +888,7 @@ def render(portal, cn, query, metadata):
     grant_store = getattr(cfg, "grant_store", None)
     active_grant_count = len(grant_store.active_grants()) if grant_store is not None else 0
     tabs = (("conn", "connect", "Ansible connection"), ("access", "admin", "Template access"), ("grants", "users", "Access"),
-            ("page-access", "admin", "Page access"), ("groups", "users", "Groups"), ("appearance", "setup", "Appearance"), ("activity", "report", "Activity"))
+            ("groups", "users", "Groups"), ("appearance", "setup", "Appearance"), ("activity", "report", "Activity"))
     count = {"access": len(rows), "grants": active_grant_count + (len(grant_store.active_template_grants()) if grant_store is not None else 0),
              "groups": len(roles)}
     nav = "".join('<a href="?tab=%s"%s>%s%s%s</a>' % (k, ' aria-current="page"' if k == tab else "", glyph(icon), label,
@@ -1627,12 +901,14 @@ def render(portal, cn, query, metadata):
                 'Each change appears in Activity.</div>%s%s<a class="btn" href="?tab=import">Import (.txt)</a></div>' % (download, setup))
     default_count = sum(not (entries.get(k, {}).get("run_groups") or entries.get(k, {}).get("approve_groups")) for k in rows)
     header = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal &middot; Admin</span> Only for portal admins</p>'
-              '<h1>Who may run what</h1><p class="lede">Every template the portal’s AAP account can see. Give each one the AD groups that may run it '
-              'and approve its steps. The portal checks these groups before it launches.</p><p><b>Access</b> &mdash; %s</p></div>'
+              '<h1>Who may run what</h1><p class="lede">Every template the portal’s AAP account can see. Use Access to choose who can run templates '
+              'and approve workflow steps.</p><p><b>Access</b> &mdash; %s</p></div>'
               '<div class="card strip"><div class="l">%s <span><b>%d templates</b>, <b>%d</b> with default groups only. Last read: %s.</span></div>'
               '<div class="r hdr-btns">%s%s</div></div><nav class="atabs" aria-label="Admin">%s</nav>' %
               (e(cfg.access_description(cn)), status, len(rows), default_count, e(when(at)),
                button(fields, "refresh", "Refresh from AAP"), button(fields, "export", "Export (.txt)"), nav))
+    if tab == "grants":
+        header = '<nav class="atabs" aria-label="Admin">%s</nav>' % nav
     if error:
         header += '<p class="note bad">AAP read failed. %s</p>' % e(error)
     elif stale_read:
@@ -1659,11 +935,11 @@ def render(portal, cn, query, metadata):
     if tab == "groups":
         body = groups_tab(roles, groups, ad_at)
     elif tab == "grants":
-        body = grants_tab(portal, cn, query)
+        body = grants_tab(portal, cn, query, rows, doc, fields)
     elif tab == "appearance":
         body = appearance_tab(cfg, portal.token(cn), query)
     elif tab == "activity":
-        body = activity_tab(portal.log, query)
+        body = activity_tab(portal.log, query) + grant_activity(grant_store)
     elif tab == "conn":
         facts = [("Seen", len(rows)), ("Job templates", sum(not r["workflow"] for r in rows.values())),
                  ("Workflows", sum(r["workflow"] for r in rows.values())), ("With approval", sum(r["approval"] for r in rows.values())),
@@ -1695,7 +971,7 @@ def render(portal, cn, query, metadata):
             # 1.159.0 (A2, read-only): who can run it - every source; people are given on Access (Only these templates)
             who_rows, who_l = who_can_run_rows(cfg, key, row, intent, tg, pg, getattr(portal, "actions", {}) or {}, g_now)
             return ('<details class="acc-whocan"%s><summary>Who can run it &middot; all sources <span class="n">%d</span></summary>%s'
-                    '<a class="btn sm" href="?tab=grants&amp;sheetv=tpl&amp;tpl=%s#acc-sheet">Open on Access &rarr;</a></details>'
+                    '<a class="btn sm" href="?tab=grants&amp;tpl=%s">Open on Access &rarr;</a></details>'
                     % (" open" if len(who_rows) <= 6 else "", len(who_rows), who_can_run_table(who_rows, who_l), e(key)))
         body = access_tab(cfg, rows, entries, groups, suggestions, query, fields, metadata, stale=stale_read,
                           doubt="Not confirmed - AAP did not describe every workflow step (Approval unknown, above)." if warnings else "",
@@ -1723,7 +999,7 @@ def _current_catalog(portal):
 def validate_page_groups(cfg, pages):
     access.validate_pages(pages)
     ad = grants_mod.site_ad_groups
-    dns = [name for levels in pages.values() for row in levels.values() for name in row["group"]
+    dns = [name for levels in pages.values() for level, row in levels.items() if level != "mode" for name in row["group"]
            if (ad.is_page_group_dn(name) if ad else "=" in name and "," in name)]
     if not dns:
         return
@@ -1745,7 +1021,7 @@ def validate_page_groups(cfg, pages):
         raise ValueError("Page group DN is outside the AD group base.")
 
 
-def _posted_templates(rows, form, run_keys, approve_keys):
+def _posted_templates(rows, form, run_keys, approve_keys, view_keys=()):
     """The ticked templates, each checked against AAP's list as read now: listed, under the name the page showed (tn_<key>),
     Approve only on a workflow with an approval step. Never a typed name."""
     names = {}
@@ -1759,9 +1035,9 @@ def _posted_templates(rows, form, run_keys, approve_keys):
                 if names.setdefault(key, nm) != nm:
                     raise ValueError("Invalid template entry.")
         return keys
-    run, app = _split(run_keys), _split(approve_keys)
+    run, app, view = _split(run_keys), _split(approve_keys), _split(view_keys)
     out = []
-    for key in sorted(run | app):
+    for key in sorted(run | app | view):
         if not grants_mod.TEMPLATE_KEY_RE.match(str(key)):
             raise ValueError("Invalid template.")
         row = rows.get(key)
@@ -1771,7 +1047,7 @@ def _posted_templates(rows, form, run_keys, approve_keys):
             raise ValueError("This template is now named %s in AAP. Reload the page and review it before saving." % row["name"])
         if key in app and not (row.get("workflow") and row.get("approval")):
             raise ValueError("Approve is only for a workflow with an approval step (%s)." % row["name"])
-        out.append({"key": key, "name": row["name"], "run": key in run, "approve": key in app})
+        out.append({"key": key, "name": row["name"], "view": key in view, "run": key in run, "approve": key in app})
     if not out:
         raise ValueError("Pick at least one template, with Run or Approve.")
     return out
@@ -1786,6 +1062,86 @@ def _posted_expiry(cfg, store, get):
     return expiry, None
 
 
+def save_access(portal, cn, get, now):
+    """Review one target at a time. Never trust a browser-supplied catalog or grant identity."""
+    cfg = portal.cfg
+    store = cfg.grant_store
+    reason = get("reason").strip()
+    if not reason or len(reason) > 500:
+        raise ValueError("Enter a reason (up to 500 characters).")
+    changes = json.loads(get("changes"), object_pairs_hook=access.unique)
+    if not isinstance(changes, list) or not changes:
+        raise ValueError("No changes to save.")
+    target = {key: get(key) for key in ("subject", "object_guid", "target_type", "expected_name")}
+    kind = target["target_type"]
+    if kind not in ("person", "group"):
+        raise ValueError("Select a person or group.")
+    doc, warning = cfg.access.read()
+    if warning or cfg.access.revision(doc, warning) != get("revision"):
+        raise ValueError(warning or "Access settings changed. Reload and review your changes.")
+    new = copy.deepcopy(doc)
+    pages = new.get("portal_page_access", {})
+    adds, drops, catalog = {}, [], None
+    for change in changes:
+        if not isinstance(change, dict):
+            raise ValueError("Invalid change.")
+        key, role, value = str(change.get("key")), str(change.get("role")), change.get("value")
+        page = key[5:] if key.startswith("page_") else ""
+        if page in access.PAGES:
+            new["portal_page_access"] = pages
+            levels = pages.setdefault(page, {})
+            levels.setdefault("mode", access.page_mode(cfg, page, pages))
+            if role == "mode" and value in ("open", "locked"):
+                levels["mode"] = value
+                continue
+            if role not in [level.lower() for level in access.PAGES[page]["levels"]]:
+                raise ValueError("Invalid page right.")
+            name = access.PAGES[page]["label"]
+        else:
+            if catalog is None:
+                catalog = _current_catalog(portal)
+            row = catalog.get(key)
+            if not row or row["name"] != change.get("name") or role not in grants_mod.TEMPLATE_ROLES:
+                raise ValueError("Template changed. Reload and review your changes.")
+            if role == "approve" and not (row["workflow"] and row["approval"]):
+                raise ValueError("Approve requires an approval step.")
+            name = row["name"]
+        if value is True:
+            adds.setdefault(key, dict(key=key, name=name))[role] = True
+        elif value is False and isinstance(change.get("ids"), list) and change["ids"]:
+            for gid in change["ids"]:
+                if not str(gid).startswith("legacy:"):
+                    drops.append(dict(key=key, role=role, grant_id=gid))
+                    continue
+                if page:
+                    names = levels.get(role.title(), {}).get(kind, [])
+                elif kind == "group" and role in ("run", "approve"):
+                    names = new["portal_template_access"].get(key, {}).get(role + "_groups", [])
+                else:
+                    raise ValueError("Invalid stored grant.")
+                if gid[7:] not in names:
+                    raise ValueError("This saved right has changed. Reload the page.")
+                names.remove(gid[7:])
+        else:
+            raise ValueError("Invalid change.")
+    access.validate(new)
+    expiry, until = _posted_expiry(cfg, store, get)
+    result = {}
+    with cfg.access.lock:
+        if cfg.access.revision(*cfg.access.read()) != get("revision"):
+            raise ValueError("Access changed. Reload and review your changes.")
+        if adds or drops:
+            result = store.save_sheet(cfg, cn, target, list(adds.values()), drops, expiry, reason, get("revision_grants"), until_ts=until)
+        if new != doc:
+            try:
+                cfg.access.save(new, get("revision"), cn, now, reason=reason)
+            except (OSError, ValueError) as exc:
+                if result:
+                    raise ValueError("Grant changes saved, but page settings could not be confirmed. Reload and review Activity.") from exc
+                raise
+    return 303, "grant-sheet-self-warn" if result.get("self_grant") and not cfg.access_allow_self_grant else "grant-sheet", ""
+
+
 def submit(portal, cn, form, now):
     """Return (status, body, attachment name). Apply only the exact, reviewed replacement."""
     def get(name):
@@ -1793,6 +1149,8 @@ def submit(portal, cn, form, now):
 
     cfg, op = portal.cfg, get("op")
     # 1.154.0: Live portal access grants work independently of AAP availability; policy switches are deploy-only.
+    if op == "access-save":
+        return save_access(portal, cn, get, now)
     if op == "toggle-policy":
         raise PermissionError("Access policy switches are read-only here (set in all.yml + Site portal - deploy).")
     if op in ("grant-add", "grant-remove", "grant-sheet"):
@@ -1826,19 +1184,21 @@ def submit(portal, cn, form, now):
                 had.append({"grant_id": parts[0], "key": parts[1], "role": parts[2]})
             had_pairs = {(h["key"], h["role"]) for h in had}
             drops = [h for h in had if "%s|%s" % (h["key"], h["role"]) not in ticked]
-            add_run, add_app = [], []
+            add_run, add_app, add_view = [], [], []
             for raw in ticked:
                 key, _sep, role = str(raw).partition("|")
                 if (key, role) in had_pairs:
                     continue
                 tagged = key + ("|" + add_names[key] if key in add_names else "")
-                if role == "run":
+                if role == "view":
+                    add_view.append(tagged)
+                elif role == "run":
                     add_run.append(tagged)
                 elif role == "approve":
                     add_app.append(tagged)
                 else:
                     raise ValueError("Invalid change list.")
-            adds = _posted_templates(rows, form, add_run, add_app) if (add_run or add_app) else []
+            adds = _posted_templates(rows, form, add_run, add_app, add_view) if (add_run or add_app or add_view) else []
             res = grant_store.save_sheet(cfg, cn, dict(target, target_type="person"), adds, drops, expiry, get("reason"),
                                          get("revision_grants"), until_ts=until_ts)
             return 303, "grant-sheet-self-warn" if (res.get("self_grant") and not getattr(cfg, "access_allow_self_grant", False)) else "grant-sheet", ""
@@ -1846,7 +1206,7 @@ def submit(portal, cn, form, now):
             # Submit selector + search-picked objectGUID & shown name; canonical identity is resolved server-side from AD.
             if get("where") == "templates":
                 rows = _current_catalog(portal)
-                templates = _posted_templates(rows, form, form.get("t_run") or [], form.get("t_approve") or [])
+                templates = _posted_templates(rows, form, form.get("t_run") or [], form.get("t_approve") or [], form.get("t_view") or [])
                 grant = grant_store.add_grant(cfg, cn, target, [], expiry, get("reason"), templates=templates, until_ts=until_ts)
             else:
                 grant = grant_store.add_grant(cfg, cn, target, form.get("roles") or [], expiry, get("reason"), until_ts=until_ts)
@@ -1881,6 +1241,10 @@ def submit(portal, cn, form, now):
             raise ValueError(warning)
         pages = json.loads(get("pages"), object_pairs_hook=access.unique)
         validate_page_groups(cfg, pages)
+        # Older clients post name lists only. Keep explicit modes on those saves.
+        for key, saved in doc.get("portal_page_access", {}).items():
+            if "mode" in saved:
+                pages.setdefault(key, {}).setdefault("mode", saved["mode"])
         store.save(dict(doc, portal_page_access=pages), get("revision"), cn, now)
         return 303, "", ""
     if op == "export":
@@ -1911,10 +1275,15 @@ def submit(portal, cn, form, now):
             raise ValueError("This template is now named %s in AAP. Reload the page and review it before saving." % rows[key]["name"])
         row = initial(rows[key])
         for field in access.GROUP_FIELDS:
-            add = get("add_" + field).strip()
-            row[field] = list(form.get(field, []))
-            if add and add not in row[field]:
-                row[field].append(add)
+            if get("settings_only"):
+                if old.get(key) and old[key]["template"] != row["template"]:
+                    raise ValueError("A saved group belongs to an older template name. Review the saved settings first.")
+                row[field] = old.get(key, {}).get(field, [])
+            else:  # Previous clients explicitly submit their group list.
+                add = get("add_" + field).strip()
+                row[field] = list(form.get(field, []))
+                if add and add not in row[field]:
+                    row[field].append(add)
         for field in ("on_portal", "confirm_again"):
             row[field] = field in form
         access.validate(dict(doc, portal_template_access={key: row}), rows)

@@ -36,10 +36,10 @@ MAX_DN_LEN = 4096
 IN_CHAIN = "1.2.840.113556.1.4.1941"
 _NOBODY = "__portal_nobody__"
 # 1.159.0: a grant may be scoped to chosen AAP templates ("Only these templates"). Such grants are kept in their own list
-# ("template_grants") that 1.157.0 never reads, give Run / Approve on those templates only (never View, Admin or any
+# ("template_grants") that 1.157.0 never reads, give rights on individual templates or pages only (never Admin or any
 # portal-wide role) and match a person with exactly the same identity rules as a portal-wide grant.
 TEMPLATE_KEY_RE = re.compile(r"^(jt|wf)_[1-9][0-9]{0,11}$")
-TEMPLATE_ROLES = ("run", "approve")
+TEMPLATE_ROLES = ("view", "run", "approve")
 MAX_TEMPLATES_PER_GRANT = 400
 MAX_UNTIL_DAYS = 366
 MAX_CONTROLLER = 2048          # re-gate 1590 #1: a longer AAP controller id is refused / dropped, never cut
@@ -600,7 +600,7 @@ def _norm_expiry(expiry):
 
 
 def clean_templates(items, strict=False):
-    """1.159.0: [{key, name, run, approve}] of a template-scoped grant -> the clean list (keys jt_<id> / wf_<id>, one entry
+    """[{key, name, view, run, approve}] of a template-scoped grant -> the clean list (keys jt_<id> / wf_<id>, one entry
     per key, Approve only on a workflow). strict=True raises on anything odd (what a person sent); a stored file is
     cleaned quietly (an odd entry is dropped - it never widens)."""
     if not isinstance(items, (list, tuple)):
@@ -619,22 +619,23 @@ def clean_templates(items, strict=False):
             if strict:
                 raise ValueError("Invalid template entry (%s)." % (key or "no key"))
             continue
+        view = it.get("view") is True
         run = it.get("run") is True
         approve = it.get("approve") is True
         if approve and not key.startswith("wf_"):
             if strict:
                 raise ValueError("Approve is only for a workflow with an approval step (%s)." % name)
             approve = False
-        if not (run or approve):
+        if not (view or run or approve):
             if strict:
-                raise ValueError("Tick Run or Approve on %s." % name)
+                raise ValueError("Tick View, Run or Approve on %s." % name)
             continue
         if key in seen:
             if strict:
                 raise ValueError("A template is listed twice (%s)." % name)
             continue
         seen.add(key)
-        out.append({"key": key, "name": name, "run": run, "approve": approve})
+        out.append({"key": key, "name": name, "run": run, "approve": approve, **({"view": True} if view else {})})
         if len(out) > MAX_TEMPLATES_PER_GRANT:
             if strict:
                 raise ValueError("At most %d templates on one grant." % MAX_TEMPLATES_PER_GRANT)
@@ -642,6 +643,27 @@ def clean_templates(items, strict=False):
     if strict and not out:
         raise ValueError("Pick at least one template, with Run or Approve.")
     return out
+
+
+def clean_scoped(items, strict=False):
+    """Page ticks share the scoped grant lifecycle. Their keys never match AAP template keys."""
+    import portal_access
+    if not isinstance(items, (list, tuple)):
+        return clean_templates(items, strict)
+    pages, templates = {}, []
+    for row in items:
+        key = str(row.get("key")) if isinstance(row, dict) else ""
+        if not key.startswith("page_"):
+            templates.append(row)
+            continue
+        page = portal_access.PAGES.get(key[5:])
+        rights = {r: True for r in ("view", "edit") if row.get(r) is True}
+        if not page or not rights or key in pages or ("edit" in rights and "Edit" not in page["levels"]):
+            if strict:
+                raise ValueError("Invalid page right.")
+            continue
+        pages[key] = dict(key=key, name=page["label"], **rights)
+    return clean_templates(templates, strict and bool(templates)) + list(pages.values())
 
 
 def controller_of(cfg):
@@ -657,6 +679,8 @@ def template_roles_of(templates):
     """The roles a template grant can give (for the audit and the role filter): run / approve, in order."""
     want = set()
     for t in templates or ():
+        if t.get("view") or t.get("edit"):
+            want.add("view")
         if t.get("run"):
             want.add("run")
         if t.get("approve"):
@@ -862,8 +886,8 @@ class GrantStore(object):
                                                     str(g.get("id") or "?")[:64])
                 continue                          # gate 1590 #1: bound to the AAP controller it was made for (never truncated)
             c["controller"] = ctl
-            tpl = clean_templates(g.get("templates"))
-            if not tpl:
+            tpl = clean_scoped(g.get("templates"))
+            if not tpl or not set(template_roles_of(tpl)).issubset(c["roles"]):
                 continue
             c["templates"] = tpl
             c["roles"] = template_roles_of(tpl)
@@ -1131,7 +1155,7 @@ class GrantStore(object):
         return self.read(now=now)["grants"]
 
     def active_template_grants(self, now=None):
-        """1.159.0: template-scoped grants only (Run / Approve on the listed templates)."""
+        """Live scoped grants only, including page ticks."""
         return self.read(now=now)["template_grants"]
 
     def revision(self, now=None):
@@ -1406,14 +1430,11 @@ class GrantStore(object):
         return dict(removed)
 
     def save_sheet(self, cfg, actor_cn, target, adds, drops, expiry, reason, revision, now=None, until_ts=None):
-        """1.159.0: the person sheet's "Save N changes" - ONE write. adds: [{key, name, run, approve}] -> one new
-        template grant for the picked person (AD-resolved by objectGUID, as any grant); drops: [{grant_id, key, role}] ->
-        that tick taken off that person's template grant (a grant left with no tick is removed). Each change is one audit
-        line. revision: the store's save counter when the sheet was drawn - another change since: refused."""
+        """Apply an AD person's or group's scoped ticks and removals in one revision-checked write."""
         clean_reason = _clean_text(reason, 500)
         if not clean_reason:
             raise ValueError("Reason is required to change access.")
-        adds = clean_templates(adds, strict=True) if adds else []
+        adds = clean_scoped(adds, strict=True) if adds else []
         if not isinstance(drops, (list, tuple)):
             raise ValueError("Invalid change list.")
         clean_drops = []
@@ -1423,21 +1444,21 @@ class GrantStore(object):
             gid = str(d.get("grant_id") or "").strip()
             key = str(d.get("key") or "").strip()
             role = str(d.get("role") or "").strip().lower()
-            if not gid or not TEMPLATE_KEY_RE.match(key) or role not in TEMPLATE_ROLES:
+            if not gid or not ((TEMPLATE_KEY_RE.match(key) and role in TEMPLATE_ROLES)
+                               or (key.startswith("page_") and role in ("view", "edit"))):
                 raise ValueError("Invalid change list.")
             clean_drops.append((gid, key, role))
         if not adds and not clean_drops:
             raise ValueError("No changes to save.")
-        if adds and (not controller_of(cfg) or len(controller_of(cfg)) > MAX_CONTROLLER):
+        controller = controller_of(cfg) if any(TEMPLATE_KEY_RE.match(t["key"]) for t in adds) else "pages"
+        if not controller or len(controller) > MAX_CONTROLLER:
             raise ValueError("Not saved: the portal's AAP controller address (portal_aap_url) is missing or longer than %d characters." % MAX_CONTROLLER)
         if until_ts is None:
             _norm_expiry(expiry)
         ttype, resolved, group_members, read_start = self._resolve_target(cfg, actor_cn, target)
-        if ttype != "person":
-            raise ValueError("The person sheet is for one person.")
-        self_hit, self_warn = check_self_target_warning(cfg, actor_cn, resolved, skip_limiter=True)
+        self_hit, self_warn = check_self_target_warning(cfg, actor_cn, resolved, group_members=group_members, skip_limiter=True)
         actor_dn_cf, actor_guid, actor_ad_ambiguous, all_yml_ad_admin, actor_grant_group_hits = _issuer_ad_context(cfg, actor_cn)
-        person_guid = _guid_str(resolved.get("object_guid"))
+        target_guid = _guid_str(resolved.get("object_guid"))
         with self.lock:
             self._reload_locked()
             cur = float(self.now_fn() if now is None else now)
@@ -1460,16 +1481,16 @@ class GrantStore(object):
                 g = next((x for x in tgrants if x.get("id") == gid), None)
                 if g is None:
                     raise ValueError("A grant on this sheet is gone (removed or expired). Reload the sheet.")
-                if g.get("target_type") != "person" or not person_guid or _guid_str(g.get("object_guid")) != person_guid:
-                    raise ValueError("That grant is not this person's.")
-                if g.get("controller") != controller_of(cfg):
+                if g.get("target_type") != ttype or not target_guid or _guid_str(g.get("object_guid")) != target_guid:
+                    raise ValueError("That grant is not this person's or group's.")
+                if not key.startswith("page_") and g.get("controller") != controller_of(cfg):
                     raise ValueError("That grant is for another AAP controller - it is not changed here.")
                 t = next((x for x in g["templates"] if x["key"] == key), None)
                 if t is None or not t.get(role):
                     raise ValueError("That tick is not on this grant any more. Reload the sheet.")
                 before = [dict(x) for x in g["templates"]]
                 t[role] = False
-                g["templates"] = [x for x in g["templates"] if x.get("run") or x.get("approve")]
+                g["templates"] = [x for x in g["templates"] if template_roles_of([x])]
                 g["roles"] = template_roles_of(g["templates"])
                 gone = {"key": key, "name": t["name"], "role": role}
                 if g["templates"]:
@@ -1484,7 +1505,7 @@ class GrantStore(object):
             if adds:
                 clean_expiry, exp_ts, until = self._expiry_of(expiry, until_ts, cur)
                 new_grant = self._new_record(ttype, resolved, template_roles_of(adds), clean_expiry, exp_ts, until, clean_reason,
-                                             actor_cn, actor_guid, at_iso, self_hit, templates=adds, controller=controller_of(cfg))
+                                             actor_cn, actor_guid, at_iso, self_hit, templates=adds, controller=controller)
                 tgrants.insert(0, new_grant)
                 records.append(self._audit_record(new_grant, "portal_grant_added", "granted", str(actor_cn or ""), at_iso,
                                                   extra={"expires_at": new_grant["expires_at"]}))
@@ -1500,6 +1521,13 @@ class GrantStore(object):
                 self.audit.append_many(records)
             except OSError:
                 pass
+        if ttype == "group":
+            self._notify_groups()
+            ad = getattr(cfg, "ad_groups", None) if cfg is not None else None
+            obj_guid = resolved["object_guid"]
+            if ad is not None and group_members is not None and obj_guid and read_start is not None and hasattr(ad, "seed_grant_group"):
+                ad.seed_grant_group(obj_guid, resolved["dn"], group_members, at=read_start,
+                                    name=resolved["display_name"] or resolved["subject"])
         return {"added": dict(new_grant) if new_grant else None, "changes": len(records), "self_grant": bool(self_hit),
                 "self_grant_warning": self_warn}
 
@@ -1612,7 +1640,12 @@ class GrantStore(object):
             return []
         if role and str(role).strip().lower() not in TEMPLATE_ROLES:
             return []
-        return self._match_pool(cfg, cn, self.active_template_grants(now=now), role=role, extra_ids=extra_ids, use_ad=use_ad,
+        scoped = self.active_template_grants(now=now)
+        if str(role).strip().lower() == "view":
+            # Keep implicit View out of storage so dropping Run does not leave a new grant behind.
+            scoped = [dict(g, roles=list(dict.fromkeys(["view", *g["roles"]]))) for g in scoped
+                      if any(TEMPLATE_KEY_RE.match(t["key"]) for t in g["templates"])]
+        return self._match_pool(cfg, cn, scoped, role=role, extra_ids=extra_ids, use_ad=use_ad,
                                 include_self_suppressed=include_self_suppressed, acct_guid_hint=acct_guid_hint)
 
     def template_grant_keys(self, cfg, cn, role, now=None):
@@ -1625,7 +1658,7 @@ class GrantStore(object):
             if role not in (g.get("roles") or ()) or not here or g.get("controller") != here:
                 continue                          # gate 1590 #1: made for another AAP controller - gives nothing here
             for t in g.get("templates") or ():
-                if t.get(role):
+                if TEMPLATE_KEY_RE.match(t["key"]) and (t.get(role) or (role == "view" and (t.get("run") or t.get("approve")))):
                     out.setdefault(t["key"], []).append(t["name"])
         return out
 
@@ -1666,21 +1699,57 @@ class SearchRateLimiter(object):
             return True, 0
 
 
-def build_user_filter(query):
-    """Build an RFC 4515 escaped read-only LDAP filter for AD person lookup (standard & SA)."""
-    eq = escape_ldap_filter(query)
-    return (
-        "(&(objectCategory=person)(objectClass=user)"
-        "(!(userAccountControl:1.2.840.113556.1.4.803:=2))"
-        "(|(cn=*%s*)(displayName=*%s*)(sAMAccountName=*%s*)(userPrincipalName=*%s*)(mail=*%s*)))"
-        % (eq, eq, eq, eq, eq)
-    )
+def _word_filter(query, fields):
+    return "".join("(|" + "".join("(%s=*%s*)" % (field, escape_ldap_filter(word)) for field in fields) + ")"
+                   for word in query.split())
+
+
+def build_user_filter(query, rules=None):
+    fields = ("cn", "displayName", "givenName", "sn", "sAMAccountName", "userPrincipalName", "mail")
+    terms = _word_filter(query, fields)
+    if re.fullmatch(r"[0-9]{10}", query) and site_ad_groups:
+        rules = rules if rules is not None else site_ad_groups.DEFAULT_CARD_MATCHES
+        if not rules:
+            return "(!(objectClass=*))"
+        terms = "(|" + "".join("(%s=%s)" % (r["attribute"], r["match"].replace("{edipi}", query).replace("{digits6}", "*"))
+                              for r in rules if r in site_ad_groups.ALL_FORMS) + ")"
+    return "(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2))%s)" % terms
 
 
 def build_group_filter(query):
-    """Build an RFC 4515 escaped read-only LDAP filter for AD group lookup."""
-    eq = escape_ldap_filter(query)
-    return "(&(objectCategory=group)(|(cn=*%s*)(sAMAccountName=*%s*)(displayName=*%s*)))" % (eq, eq, eq)
+    return "(&(objectCategory=group)%s)" % _word_filter(query, ("cn", "sAMAccountName", "displayName"))
+
+
+def cached_memberships(cfg, subjects):
+    """Enrich editor rows from the portal's nested AD reads, without issuing a lookup per row."""
+    ad = getattr(cfg, "ad_groups", None)
+    if not ad or not hasattr(ad, "fresh") or ad.held():
+        return
+    people = {s["object_guid"]: s for s in subjects if s.get("object_guid") and s["target_type"] == "person"}
+    if not people:
+        return
+    snap = ad.last
+    groups = list(ad.fresh_grant_groups())
+    if ad.fresh(snap):
+        groups.extend(g for batch in snap["groups"].values() for g in batch)
+    for group in groups:
+        for entry in group.get("keys") or ():
+            person = people.get(entry.get("guid"))
+            if not person:
+                continue
+            if group.get("guid"):
+                ids = person.setdefault("group_ids", [])
+                if group["guid"] not in ids:
+                    ids.append(group["guid"])
+            name = group.get("setting") or group.get("name")
+            names = person.setdefault("groups", [])
+            if name and name not in names:
+                names.append(name)
+
+
+def local_match(row, query):
+    text = " ".join(str(row.get(k) or "") for k in ("name", "cn", "sam", "upn", "email", "dn", "givenName", "sn")).casefold()
+    return all(word in text for word in query.casefold().split())
 
 
 def _attr_str(attrs, name):
@@ -2286,13 +2355,13 @@ def search_directory(cfg, query, limit=20, actor_cn="", limiter=None, raise_on_l
     if reader is None or (not getattr(reader, "opener", None) and not (reader.o.get("user") and reader.o.get("password"))):
         q_cf = q.casefold()
         local = [x for x in _local_known_entries(cfg)
-                 if q_cf in " ".join([x["name"], x["cn"], x["sam"], x["email"], x["dn"]]).casefold()][:limit]
+                 if local_match(x, q_cf)][:limit]
         return {"ok": True, "ad_live": False, "status": "AD directory lookup not configured; showing configured/local entries.", "results": local}
 
     if reader.refused:
         q_cf = q.casefold()
         local = [x for x in _local_known_entries(cfg)
-                 if q_cf in " ".join([x["name"], x["cn"], x["sam"], x["email"], x["dn"]]).casefold()][:limit]
+                 if local_match(x, q_cf)][:limit]
         return {"ok": False, "ad_live": False, "status": LDAP_REFUSED, "results": local}
 
     if not skip_limiter:
@@ -2304,7 +2373,7 @@ def search_directory(cfg, query, limit=20, actor_cn="", limiter=None, raise_on_l
                     raise SearchRateLimitError(retry)
                 q_cf = q.casefold()
                 local = [x for x in _local_known_entries(cfg)
-                         if q_cf in " ".join([x["name"], x["cn"], x["sam"], x["email"], x["dn"]]).casefold()][:limit]
+                         if local_match(x, q_cf)][:limit]
                 return {"ok": False, "ad_live": False, "rate_limited": True, "retry_after": retry,
                         "status": "Too many AD searches: wait %d seconds." % retry, "results": local}
 
@@ -2313,14 +2382,16 @@ def search_directory(cfg, query, limit=20, actor_cn="", limiter=None, raise_on_l
         reason = site_ad_groups.short_reason(err) if site_ad_groups else "AD did not answer"
         q_cf = q.casefold()
         local = [x for x in _local_known_entries(cfg)
-                 if q_cf in " ".join([x["name"], x["cn"], x["sam"], x["email"], x["dn"]]).casefold()][:limit]
+                 if local_match(x, q_cf)][:limit]
         return {"ok": False, "ad_live": False, "status": "AD unavailable (%s)." % (reason or "not reached"), "results": local}
 
     results = []
     seen = set()
-    user_flt = build_user_filter(q)
+    rules = getattr(reader, "matches", None)
+    user_flt = build_user_filter(q, rules)
+    edipi = q if re.fullmatch(r"[0-9]{10}", q) else ""
     group_flt = build_group_filter(q)
-    user_attrs = ["cn", "displayName", "sAMAccountName", "userPrincipalName", "mail", "memberOf", "distinguishedName", "objectGUID", "objectSid"]
+    user_attrs = ["cn", "displayName", "givenName", "sn", "sAMAccountName", "userPrincipalName", "mail", "memberOf", "distinguishedName", "objectGUID", "objectSid"]
     group_attrs = ["cn", "displayName", "sAMAccountName", "mail", "member", "distinguishedName", "objectGUID", "objectSid"]
     try:
         u_bases = reader.user_bases(c)
@@ -2335,8 +2406,12 @@ def search_directory(cfg, query, limit=20, actor_cn="", limiter=None, raise_on_l
                 upn = _attr_str(a, "userPrincipalName")
                 dname = _attr_str(a, "displayName") or cn_val or sam
                 email = _attr_str(a, "mail") or (upn if "@" in upn else "")
-                mof = [_short_cn_from_dn(x) for x in _attr_list(a, "memberOf")[:12]]
+                mof = [_short_cn_from_dn(x) for x in _attr_list(a, "memberOf")]
                 oguid = _guid_str(a.get("objectGUID"))
+                ids = site_ad_groups.entry_edipis(site_ad_groups.ALL_FORMS, a)
+                matched = site_ad_groups.entry_edipis(rules if rules is not None else site_ad_groups.DEFAULT_CARD_MATCHES, a)
+                if edipi and edipi not in matched:
+                    continue
                 kind = classify_account(sam, dname, dn, "person")
                 subj = cn_val or sam or upn or dn
                 key = ("person", ("guid:" + oguid) if oguid else (dn or subj).casefold())
@@ -2344,6 +2419,8 @@ def search_directory(cfg, query, limit=20, actor_cn="", limiter=None, raise_on_l
                     continue
                 seen.add(key)
                 results.append({
+                    "card_matched": bool(matched and len(ids) == 1),
+                    "ambiguous": len(ids) > 1,
                     "id": "ad_p_" + str(len(results)),
                     "target_type": "person",
                     "account_kind": kind,
@@ -2363,7 +2440,7 @@ def search_directory(cfg, query, limit=20, actor_cn="", limiter=None, raise_on_l
             if len(results) >= limit:
                 break
 
-        for b in g_bases:
+        for b in ([] if edipi else g_bases):
             if len(results) >= limit:
                 break
             rows = _ldap_search_limited(reader, c, b, group_flt, group_attrs, max_entries=10)
@@ -2398,6 +2475,17 @@ def search_directory(cfg, query, limit=20, actor_cn="", limiter=None, raise_on_l
                 })
                 if len(results) >= limit:
                     break
+        cached_memberships(cfg, results)
+        # A card with several candidate accounts is not a unique match.
+        by_card = {}
+        for result in results:
+            if result.get("card_matched"):
+                card = extract_edipi(result["upn"]) or extract_edipi(result["sam"])
+                by_card.setdefault(card, []).append(result)
+        for group in by_card.values():
+            if len(group) > 1:
+                for result in group:
+                    result["card_matched"] = False
         status = "Found %d AD match%s." % (len(results), "" if len(results) == 1 else "es") if results else "No AD users or groups matched."
         return {"ok": True, "ad_live": True, "status": status, "results": results}
     except Exception as exc:  # noqa: BLE001
@@ -2620,7 +2708,9 @@ def effective_access(cfg, query, actor_cn="", now=None, limiter=None, raise_on_l
         names = []
         for g in tpl_grants:
             for t in g.get("templates") or ():
-                if t.get(role) and t.get("name") not in names:
+                if not TEMPLATE_KEY_RE.match(t["key"]):
+                    continue
+                if (t.get(role) or role == "view") and t.get("name") not in names:
                     names.append(t.get("name"))
         if not names:
             return ""
@@ -2674,6 +2764,7 @@ def effective_access(cfg, query, actor_cn="", now=None, limiter=None, raise_on_l
         )
     else:
         view_why = " ".join(view_sources)
+    view_why += _tpl_note("view")
 
     # Admin check (evaluated before Run so Run explanation can clarify Admin != Run)
     adm_sources = []

@@ -450,7 +450,7 @@ PAGES = [
     ("portal_zta_audit", "/portal/zta?tab=audit", "document.querySelectorAll('#zta-app table.zta-tbl.audit tbody tr').length >= 5"),
     ("portal_zta_tech", "/portal/zta?tab=tech", "document.querySelectorAll('#zta-app table.zta-tbl.tech tbody tr').length >= 10"),
     ("portal_admin", "/portal/admin", "!!(document.querySelector('main'))"),
-    ("portal_admin_access", "/portal/admin?tab=grants", "!!(document.querySelector('.acc-app'))"),
+    ("portal_admin_access", "/portal/admin?tab=grants", "!!(document.querySelector('#acx-query'))"),
     ("portal_feedback", "/portal/wall/feedback", "!!(document.querySelector('.fbtab'))"),
 ]
 

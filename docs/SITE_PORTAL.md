@@ -104,9 +104,7 @@ portal_admins: []  # Optional exact card CNs for access during an LDAP outage
 
 Either list grants admin access. With both empty, nobody may open the Admin page.
 
-**Template access** lists the job templates and workflows visible to the portal account, including those without Execute or the portal label. The default groups shown at the top come from `all.yml`. Save additional run groups on individual templates and additional approval groups on workflows with approval nodes. People on the default run and approve lists retain access when you edit or remove a template group. An empty template group list adds nobody. If the existing default Run rule allows anyone with view access, adding a group preserves that access. That open default, an action's `who` list, and seeing your own or others' runs as 1.133.0 did count only for people the view, run and approve lists let in - someone who gets in only as an admin or through a template's saved group gets exactly that: the Admin page, or that template (its form and launch, its jobs, its approvals) - the reports, AD, NetApp, wall and host search stay for the view lists. Configure a default run group in `all.yml` to limit Run to named cards and granted groups. A failed directory read never substitutes “anyone with view access” for an unreadable grant. The same template ID applies to built-in actions, discovery cards and direct form submissions. Approval uses the ID of the waiting workflow, including a run started in AAP. Existing self-approval and AAP permission checks still apply. A placement change also checks the helper job’s run permission.
-
-Type a group name or choose an LDAP suggestion. Untick a group to remove it and select **Save access**. New groups take effect after the next AD read. **Ask once more before launch** requests a second confirmation for the submitted values. Reading, filtering, editing and pasting an import all work with JavaScript disabled.
+**Template access** lists AAP templates and workflows. Use it to change portal visibility or require a second confirmation before launch. The group lists are read-only. Choose **Edit in Access** to change grants.
 
 | Template status | Meaning |
 |---|---|
@@ -123,48 +121,23 @@ another organization; templates in more than one organization cannot be exported
 
 **Groups** shows the last AD read, enabled member counts and which grants use each group. **Ansible connection** shows the account, address, read time and inventory counts. **Activity** reads the portal audit log, including the person, time and settings changed.
 
-### Page access
+### Access
 
-In **Admin > Page access**, add a group or card name to **View** or **Edit**, then save. Edit includes View. The first grant applies immediately to that page, including its navigation link, direct links, and API. Check **Who can see what** for saved grants. Use **Admin > Access** for portal entry and template permissions.
+In **Admin > Access**, search for a person or AD group with two or more characters, name words in any order, or a ten-digit EDIPI. **Card matched** follows the site's card rules. You can also pick a holder under **With access now** or start from **Who has access**.
 
-A page's grant also covers its reports on the report website (Ticket insights: `servicenow-ticket-insights`). If the access file cannot be read, only admins and seeded groups get in until it is fixed.
+- **Templates** · View shows the Actions card and that template's indexed reports. Run and Approve include View. Approve requires a workflow approval step. Column and area boxes affect visible rows only. Locked rights show their source. Change them on the group or in the named settings.
+- **Pages** · Open lets portal viewers in. Locked requires View or Edit, with admins always admitted. Edit includes View. Existing Demands groups still count. On upgrade, pages with saved grants, Ticket insights and Demands start Locked. With `portal_page_access_enforce: true`, all start Locked. A saved mode overrides the default.
+- **Save** · Review one person or group, enter a reason and optionally expire new ticks after 8 hours, 1 day, 7 days or on a date. **Undo all** clears pending edits. Use **Check a person** for role explanations and **Activity** for the audit log.
 
-- **Applied** means only portal admins and people with a matching grant can open the page. Existing [Zero Trust](PORTAL_ZERO_TRUST.md) and [Demands](PORTAL_DEMANDS.md) settings groups still count for portal viewers.
-- **Not set - today's access** means the page keeps its previous rules. Operations pages and Zero Trust are readable by portal readers. Demands starts with admins only unless legacy groups are configured. Removing the last grant restores these rules by default.
-
-With `portal_page_access_enforce: true`, every page follows its grants even when empty. Without grants or settings groups, only admins have access. Before upgrading to 1.181.1, review saved grants. Previously staged grants apply after **Site portal - deploy**.
-
-### Access tab (`/portal/admin?tab=grants`, 1.154.0)
-
-Open **Admin -> Access** (`/portal/admin?tab=grants`; restricted to portal admins in `portal_admin_groups` or `portal_admins`, or an active portal `Admin` grant) to search Active Directory, diagnose effective access, and issue immediate, timed portal role grants without redeploying:
-
-- **AD Lookup & Quick Role Grant:** Searches AD over the existing read-only `portal_ldap_*` bind and user/group bases (rate-limited, RFC 4515 filter-escaped) for standard accounts, SA admin accounts, or AD groups (or accepts manual CN / sAMAccountName / AD group entry). Assigns any combination of **View**, **Run**, **Approve**, and **Admin** with an optional expiry (`8h`, `1d`, `7d`, or `none`) and a **required reason**. **Admin** grants access to the Admin page only and **never** grants **Run**.
-- **Additive over `all.yml`:** Baseline access from `all.yml` (`portal_view_*`, `portal_run_*`, `portal_approve_*`, `portal_admin_*`) remains intact and is shown read-only (`from all.yml`) alongside live portal grants in the unified **Current Portal Grants & `all.yml` Baseline** table (filterable by `All sources`, `Portal grants`, or `from all.yml`). Live grants only **add** access and can be removed at any time; `all.yml` rows cannot be removed from the UI.
-- **Effective Access Check:** Explains why any user can or cannot **View**, **Run**, **Approve**, or open **Admin**, tracing every matching `all.yml` group/CN and live portal grant (with expiry and reason), plus one-click `+ Grant <Role>` buttons that pre-fill the grant form.
-- **Deploy-only Policy Settings (`portal_access_allow_self_grant`, `portal_allow_self_approval`):** Both settings are configured only in `playbooks/group_vars/all.yml` and applied by running **Site portal - deploy**; the Access tab shows their current state read-only (`set in all.yml + Site portal - deploy`). Self-grant restriction is enforced at **use time** using the server-side `granted_by` identity stored on each grant: when `portal_access_allow_self_grant` is `false` (default), a grant never gives **Run** or **Approve** to the admin who created it (whether direct or through an AD group grant they created, while other members of the group still receive access). An LDAP in-chain check at grant time stays as an advisory warning shown to the admin.
-- **Storage & Append-Only Audit Log:** `/data/portal-grants.json` is the single source of truth for live grants (saved atomically via temp file, `fsync`, rename, and directory `fsync`; any save error tells the admin `"Not saved - check again"` and reloads the file from disk to show what is really stored). Startup never writes `/data/portal-grants.json`. `/data/portal-grants-audit.jsonl` is strictly append-only for human review (recording grants, removals, and `SYSTEM` expiries, mirrored to **Activity**); nothing reads the audit log to decide grants.
-
-### Per-template people (`/portal/admin?tab=grants`, 1.159.0)
-
-A grant on **Admin -> Access** can now be **Whole portal** (as 1.154.0) or **Only these templates**:
-
-- **Where -> Only these templates:** pick templates from AAP's own list (by area, filter box, *All on the portal*, *Clear*; never a typed name) and tick **Run** and / or **Approve** per template. Approve is offered only on a workflow with an approval step. Expiry `8h` / `1d` / `7d` / none / **Date** (to the end of that day in `report_time_zone`, at most 366 days), a required reason, one audit line, also in **Activity**. *What X will see* shows the trimmed portal (Reports and Operations struck through).
-- **What it gives:** Run / Approve on those templates only - their form, launch, jobs and approvals. Never View, Admin, Reports, Operations, AD, the wall or any whole-portal role. On an action with an actions.yml `who` list it counts (like a template group); a whole-portal Run does not.
-- **Enforced in the server** (`site_portal.template_allowed`): the form, the JSON API, *Run again*, the approvals list and decision, the job pages. The person's identity follows the 1.154.0 rule: a person picked from AD matches by objectGUID only after an AD account read (AD down: the grant pauses, as a group grant does); an ambiguous AD account matches nothing. Self-grant off: the maker gets nothing from it.
-- **Stale:** a grant counts only while AAP's template list (read within 15 minutes) still has that template id under the saved name. Renamed or deleted: shown **stale - adds nobody**. AAP's list not current: no template grant applies, and none can be saved.
-- **Person access sheet** (Access tab, *By person*): every template with Run / Approve ticks for one person (their own template grants; tick or untick, **Save N changes** writes once with one audit line per change; **Undo**), *Until*, *Comes from* chips (person, AD group, template group, actions.yml who list, whole portal - locked ones show a lock and are changed where they come from), *What X sees* (the real checks) and this person's log. *By template* lists who can run one template, all sources.
-- **Template access cards** show **Who can run it - all sources** (read-only): all.yml defaults, the template's groups, template grants (people and groups), whole-portal grants, the who list.
-- **Storage:** `portal-grants.json` keeps them in a separate list (`template_grants`), so a 1.157.0 portal reading the file never widens them. A template grant with View/Admin, Approve on a job template or a bad key is dropped when the file is read.
-- A card CN typed by hand is still refused for new grants (an AD pick with objectGUID is needed, as in 1.154.0).
-- Limited people (in only by an admin role or template access) now also get the pages' own CSS / JS files.
+New ticks use the scoped list in `/data/portal-grants.json`, bound to the AD objectGUID. Template ticks also check the AAP controller, ID and name. Existing whole-portal grants and deploy policy still apply. Page modes and older name-based grants stay in `/data/access.json`. Back up both files. The YAML export covers only access.json.
 
 **Access list (`/data/access.json`):**
 
-1. Saved grants live in `/data/access.json` on the named data volume. Each save replaces the file atomically.
+1. Page modes, template settings and legacy name lists live in `/data/access.json` on the named data volume. Each file is replaced atomically. A save that also changes GUID grants writes the grant file first. If the second write fails, check Activity before retrying.
 2. If the file is damaged or unreadable, a banner shows and only the default lists in `all.yml` (and an action's own `who` list) apply. The open run default never applies, and saved restrictions from the last good read still hold (if none was read since startup, nothing launches until recovered). A file whose rows differ from its last recorded change is treated as damaged.
 3. To back up: press **Export as YAML (.txt)**.
 4. To restore: press **Import (.txt)** to validate against AAP and preview changes, then press **Apply import**. A concurrent save requires a fresh preview. Behind an existing reverse proxy, update its generated nginx include to allow imports larger than 64 KiB.
-5. One controller per file (normalized `portal_aap_url`). If the portal moves to another controller, saved grants are dropped on the first read and listed in **Activity**; save them again or import a backup. A reviewed import is bound to the controller it was previewed for, and runs from another controller are never matched by job number.
+5. One controller per file (normalized `portal_aap_url`). If the portal moves to another controller, saved template settings in this file are dropped on the first read and listed in **Activity**; save them again or import a backup. A reviewed import is bound to the controller it was previewed for, and runs from another controller are never matched by job number.
 6. A saved grant counts only while AAP's template list (refreshed every `portal_discover_seconds`, max 15 minutes old) still matches both the template id and name; deleted or renamed templates are marked **stale** and add nobody. Every launch checks the live name, and saved restrictions (**Ask once more before launch**, placement helper switches) still apply. Pre-1.134.0 runs keep their starter, approver and action rules with no saved grant.
 
 A refused reader receives HTTP 403 with their card CN and the contact in `portal_access_contact` (default

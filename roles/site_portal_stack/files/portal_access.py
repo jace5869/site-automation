@@ -48,6 +48,29 @@ def report_slug(value):
 REPORT_NAMES = {key: {key, report_slug(page["label"]), report_slug(page["nav_label"]), *page["reports"]} for key, page in PAGES.items()}
 
 
+def template_reports(root, names):
+    """Report links are matched by the publisher's exact template name, never a partial folder slug."""
+    if not names:
+        return
+    try:
+        with open(os.path.join(root, "index.json"), encoding="utf-8") as fh:
+            reports = json.load(fh)["reports"]
+    except FileNotFoundError:
+        return
+    for report in reports:
+        if report.get("name") not in names:
+            continue
+        paths = [report.get("latest"), report.get("page")] + [run.get("page") for run in report.get("runs", [])]
+        for path in filter(None, paths):
+            if path != "index.html" and path.endswith((".html", ".htm")) and ".." not in path.split("/") and not path.startswith("/"):
+                yield report["name"], path
+
+
+def template_report(root, rel, names):
+    return any(path == rel or rel.startswith(os.path.splitext(path)[0] + "-files/")
+               for _, path in template_reports(root, names))
+
+
 def report_pages(root, rel):
     """Match historical runs, latest copies and their sidecars, including custom publication paths."""
     folders = rel.casefold().split("/")[:-1]
@@ -122,13 +145,45 @@ def page_grants(cfg):
     return {}
 
 
+def page_mode(cfg, key, rows):
+    """Explicit choices override upgrade defaults. Unreadable policy fails closed."""
+    if rows is None:
+        return "locked"
+    row = rows.get(key, {})
+    if "mode" in row:
+        return row["mode"]
+    if getattr(cfg, "page_access_enforce", False) or key in ("insights", "demands"):
+        return "locked"
+    return "locked" if any(any(level.values()) for level in row.values()) else "open"
+
+
 def page_reason(cfg, cn, key, level="View", rows=None):
     if not cn:
         return ""
     if cfg.admin_allowed(cn):
         return "portal admin"
-    if rows is None:
-        rows = page_grants(cfg)
+    if hasattr(cfg, "_page_policy"):
+        restrictions, rows = cfg._page_policy()
+    else:
+        restrictions = rows = page_grants(cfg) if rows is None else rows
+    if page_mode(cfg, key, restrictions) == "open":
+        # A scoped template tick alone never confers whole-portal View.
+        if level == "View" and cfg.viewer_133(cn):
+            return "Open"
+        if key == "zta" and level == "Edit":
+            if cfg.has_runner(cn) or (not cfg.requesters and not cfg.requester_groups and cfg.viewer_133(cn)):
+                return "portal runner"
+            return ""
+    if key == "demands" and cfg.ad_groups:
+        for role, groups in (("demands_write", cfg.demands_write_groups), ("demands_read", cfg.demands_read_groups)):
+            if groups and (level == "View" or role == "demands_write") and cfg.ad_groups.has(role, cn, groups):
+                return "via " + role
+    store = getattr(cfg, "grant_store", None)
+    if store:
+        for grant in store.matching_template_grants(cfg, cn):
+            for tick in grant["templates"]:
+                if tick["key"] == "page_" + key and (tick.get("edit") or (level == "View" and tick.get("view"))):
+                    return "via " + grant["subject"]
     for check in PAGES[key]["levels"]:
         if level == "Edit" and check != level:
             continue
@@ -156,9 +211,13 @@ def validate_pages(rows):
     if not isinstance(rows, dict) or rows.keys() - PAGES.keys():
         raise ValueError("Invalid page in page access.")
     for key, levels in rows.items():
-        if not isinstance(levels, dict) or set(levels) - set(PAGES[key]["levels"]):
+        if not isinstance(levels, dict) or set(levels) - {"mode", *PAGES[key]["levels"]}:
             raise ValueError("Invalid access level for " + key)
-        for row in levels.values():
+        for level, row in levels.items():
+            if level == "mode":
+                if row not in ("open", "locked"):
+                    raise ValueError("Invalid page mode for " + key)
+                continue
             if not isinstance(row, dict) or set(row) != {"group", "person"}:
                 raise ValueError("Expected group and person lists for " + key)
             for values in row.values():
@@ -168,7 +227,7 @@ def validate_pages(rows):
 
 
 def denied_message(cfg, key):
-    return "You do not have access to %s. Ask %s to add you on the Admin page (Page access)." % (PAGES[key]["label"], cfg.access_contact)
+    return "You do not have access to %s. Ask %s to add you in Admin > Access." % (PAGES[key]["label"], cfg.access_contact)
 
 
 def empty():
@@ -481,7 +540,7 @@ class Store:
             self._dropping = False
         return self.doc, self.error
 
-    def save(self, new, revision, cn, at, replace=False):
+    def save(self, new, revision, cn, at, replace=False, reason=""):
         with self.lock:
             old, error = self.read(for_write=True)
             if revision != self.revision(old, error):
@@ -506,6 +565,8 @@ class Store:
             if not diff and not page_changes and not error:
                 return
             audit = {"event": "access_changed", "id": os.urandom(16).hex(), "user": cn, "at": at, "changes": diff}
+            if reason:
+                audit["reason"] = reason
             if page_changes:
                 audit["pages"] = page_changes
             if error:

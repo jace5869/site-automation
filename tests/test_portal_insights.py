@@ -204,6 +204,7 @@ class Insights(unittest.TestCase):
             self.assertNotIn("private detail", body)
         cfg.admins = []
         cfg.readers = [portal.JDOE_CN]
+        portal.grant_pages(cfg, ["insights"], [portal.JDOE_CN])
         code, body = req.do_GET()
         self.assertEqual(code, 200)
         self.assertIn("SA-PINS-05", body)

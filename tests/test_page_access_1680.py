@@ -98,10 +98,10 @@ class PageAccess(unittest.TestCase):
         cfg.demands_write_groups = ["Writers"]
         empty = {key: {"Edit": {"person": [], "group": []}} for key in ("zta", "demands")}
         self.assertEqual(self.save_pages(empty)[0], 303)
-        notice = "A page follows its grants as soon as it has one. Pages with none keep today's access."
+        notice = "Legacy name lists. Use Admin &gt; Access for page modes and timed grants."
         self.assertEqual(self.http("/admin?tab=page-access")[1].count(notice), 1)
         self.assertFalse(cfg.page_enforced("zta"))
-        self.assertFalse(cfg.page_enforced("demands"))
+        self.assertTrue(cfg.page_enforced("demands"))
         self.zta.update_item.return_value = self.zta.validate_item.return_value = (200, {})
         self.demands.move_stage.return_value = self.demands.mark_read.return_value = (200, {})
         dm = "/api/demands/DMNDN0000001"
@@ -112,7 +112,7 @@ class PageAccess(unittest.TestCase):
         with patch.object(cfg.ad_groups, "has", side_effect=member):
             for cn in ("reader", "writer", "viewer", OUTSIDER):
                 for key, page in access.PAGES.items():
-                    view = cn != OUTSIDER and (key != "demands" or cn != "viewer")
+                    view = cn != OUTSIDER and key != "insights" and (key != "demands" or cn != "viewer")
                     routes = page["routes"]
                     api = next(route for route in routes if route.startswith("/api/"))
                     for path in (routes[0], api.replace("/*", "/view") if key == "insights" else api):
@@ -126,13 +126,13 @@ class PageAccess(unittest.TestCase):
             self.assertEqual(self.http("/api/zta/items/1/validate", PERSON, body={})[0], 200)
             self.assertEqual(self.http("/api/zta/items/1", PERSON, body={})[0], 403)
             self.assertEqual(self.http("/api/zta/items/1/validate", "writer", body={})[0], 403)
-            self.assertEqual(self.http("/api/zta/items/1", ADMIN, body={})[0], 403)
+            self.assertEqual(self.http("/api/zta/items/1", ADMIN, body={})[0], 200)
             self.assertEqual(self.http(dm + "/stage", ADMIN, body={})[0], 200)
             nav = self.http("/ops", "reader")[1]
             for href in ("ops", "ops/snapmirror", "ops/snapshots", "containers", "ad", "sitemap", "zta", "demands"):
                 self.assertIn('href="/portal/%s"' % href, nav)
             self.assertNotIn('href="/portal/demands"', self.http("/ops", "viewer")[1])
-            self.assertNotIn('data-ops-view="wall"', nav)
+            self.assertIn('data-ops-view="wall"', nav)
             cfg.requesters.clear()
             self.assertTrue(self.portal.can_edit_zta("reader"))
             self.assertFalse(self.portal.can_edit_zta(OUTSIDER))
@@ -140,8 +140,8 @@ class PageAccess(unittest.TestCase):
     def test_first_grant_applies_only_to_its_page(self):
         cfg = self.cfg
         cfg.page_access_enforce = False
-        self.assertIn("portal_demands_read_groups", self.http("/demands", PERSON)[1])
-        self.assertIn('href="/portal/insights"', self.http("/ad", PERSON)[1])
+        self.assertIn(access.denied_message(cfg, "demands"), html.unescape(self.http("/demands", PERSON)[1]))
+        self.assertNotIn('href="/portal/insights"', self.http("/ad", PERSON)[1])
         pages = {key: {"Edit" if key in ("demands", "zta") else "View":
                        {"person": [PERSON], "group": [fixture.GROUP] if key == "demands" else []}}
                  for key in ("demands", "zta", "insights", "ops")}
@@ -164,14 +164,14 @@ class PageAccess(unittest.TestCase):
                         if not allowed:
                             self.assertIn(access.denied_message(cfg, key), html.unescape(body))
         self.assertEqual(json.loads(self.http("/api/demands", fixture.APPROVE)[1])["error"],
-                         "You do not have access to Demands. Ask %s to add you on the Admin page (Page access)." % cfg.access_contact)
+                         "You do not have access to Demands. Ask %s to add you in Admin > Access." % cfg.access_contact)
         self.assertEqual(self.http("/api/zta/items/1", PERSON, body={})[0], 200)
         self.assertEqual(self.http("/api/zta/items/1", fixture.APPROVE, body={})[0], 403)
         self.assertEqual(self.http("/operations", fixture.APPROVE)[0], 302)
         self.assertNotIn("Location: /portal/ops\r", self.http("/operations", fixture.APPROVE)[2])
         self.assertEqual(self.save_pages({})[0], 303)
         self.assertEqual(self.http("/ops", fixture.APPROVE)[0], 200)
-        self.assertIn("portal_demands_read_groups", self.http("/demands", PERSON)[1])
+        self.assertIn(access.denied_message(cfg, "demands"), html.unescape(self.http("/demands", PERSON)[1]))
 
     def test_saved_groups_extend_configured_permissions(self):
         cfg = self.cfg
@@ -282,7 +282,7 @@ class PageAccess(unittest.TestCase):
                 self.assertEqual(self.save_pages(pages)[0], 303)
                 for cn in (PERSON, fixture.RUN, ADMIN):
                     with self.subTest(url=url, cn=cn, granted=bool(pages)):
-                        expected = 403 if pages and cn == fixture.RUN else 200
+                        expected = 200 if cn == ADMIN or (pages and cn == PERSON) else 403
                         self.assertEqual(self.http(url, cn)[0], expected)
                         self.assertEqual(self.head_status(url, cn), expected)
 
@@ -504,10 +504,10 @@ class PageAccess(unittest.TestCase):
                          "PORTAL_DEMANDS_READ_GROUPS": ["Demand readers"], "PORTAL_DEMANDS_WRITE_GROUPS": ["Demand editors"]})
         self.assertEqual(cfg.page_seeds, {"zta": {"View": ["Zero Trust readers"], "Edit": ["Zero Trust editors"]},
                                          "demands": {"View": ["Demand readers"], "Edit": ["Demand editors"]}})
-        html = self.http("/admin?preview=denied")[1]
-        self.assertIn(access.denied_message(self.cfg, "demands"), html)
-        self.assertNotIn('data-nav-dd="ops"', html)
-        self.assertNotIn('href="/portal/admin"', html)
+        preview = self.http("/admin?preview=denied")[1]
+        self.assertIn(access.denied_message(self.cfg, "demands"), html.unescape(preview))
+        self.assertNotIn('data-nav-dd="ops"', preview)
+        self.assertNotIn('href="/portal/admin"', preview)
 
     def test_write_routes(self):
         dm = "/api/demands/DMNDN0000001"

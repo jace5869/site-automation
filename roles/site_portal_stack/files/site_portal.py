@@ -1035,34 +1035,11 @@ class Config(object):
         return policy
 
     def page_enforced(self, key):
-        if self.page_access_enforce:
-            return True
-        restrictions = self._page_policy()[0]
-        return restrictions is None or any(row["group"] or row["person"] for row in restrictions.get(key, {}).values())
+        return portal_access.page_mode(self, key, self._page_policy()[0]) == "locked"
 
     def page_allowed(self, cn, key, level="View"):
-        # Portal entry and template permissions are separate checks.
         with access_pinned(self):
-            if self.page_enforced(key):
-                return bool(portal_access.page_reason(self, cn, key, level, self._page_policy()[1]))
-        if key == "demands":
-            # Only match the configured lists in legacy mode.
-            if not cn:
-                return False
-            if self.admin_allowed(cn):
-                return True
-            return bool(self.ad_groups and (
-                (self.demands_write_groups and self.ad_groups.has("demands_write", cn, self.demands_write_groups))
-                or (level == "View" and self.demands_read_groups and self.ad_groups.has("demands_read", cn, self.demands_read_groups))))
-        if key == "zta" and level == "Edit":
-            with access_pinned(self):
-                return bool(cn and (self.has_runner(cn) or (not self.requesters and not self.requester_groups and self.viewer_133(cn))))
-        if key == "wall":
-            return self.viewer_133(cn)  # Template-only inventory pickers must not expose wall evidence.
-        if key == "insights":
-            # 1.183.1: without grants, the same rule as its menu entry - viewers, or admins when readers are restricted.
-            return bool(cn and (self.viewer_133(cn) or self.admin_allowed(cn)))
-        return True
+            return bool(portal_access.page_reason(self, cn, key, level))
 
     def demands_write_allowed(self, cn):
         return self.page_allowed(cn, "demands", "Edit")
@@ -1080,12 +1057,12 @@ class Config(object):
                         yield key, group, attribute
 
     def template_grant_keys(self, cn, role):
-        """1.159.0: {template key: AAP's current name} of the templates this card holds `role` (run / approve) on through
+        """{template key: AAP's current name} for a scoped View, Run or Approve right through
         a live template grant (Admin > Access, "Only these templates") - only those AAP still lists under the name the
         grant was saved for, read within the last 15 minutes (as access.json's rows); Approve only on a workflow with an
         approval step. AD down: a GUID-picked person or a group grant matches nobody (portal_grants)."""
         store = self.grant_store
-        if store is None or not cn or role not in ("run", "approve"):
+        if store is None or not cn or role not in portal_grants.TEMPLATE_ROLES:
             return {}
         held = store.template_grant_keys(self, cn, role)
         if not held:
@@ -1106,7 +1083,7 @@ class Config(object):
     def template_member(self, cn, field=None):
         if next(self.template_groups_for(cn, field), None) is not None:
             return True
-        roles = {"run_groups": ("run",), "approve_groups": ("approve",)}.get(field, ("run", "approve"))
+        roles = {"run_groups": ("run",), "approve_groups": ("approve",)}.get(field, portal_grants.TEMPLATE_ROLES)
         return any(self.template_grant_keys(cn, r) for r in roles)
 
     @property
@@ -1147,7 +1124,7 @@ class Config(object):
                 grp = g.get("subject") if g.get("target_type") == "group" else ""
                 for role in g.get("roles") or ():
                     yield role, "portal grant", grp, exp
-            for role in ("run", "approve"):                # 1.159.0: those templates only (their form, launch, jobs, approvals)
+            for role in portal_grants.TEMPLATE_ROLES:
                 keys = self.template_grant_keys(cn, role)
                 if keys:
                     yield role, "template grant", ", ".join(sorted(keys.values())), "those templates only"
@@ -3562,7 +3539,7 @@ def template_grant_allows(cfg, cn, action, permission, key=None):
     """1.159.0: a live template grant (Admin > Access, "Only these templates") gives `permission` (run / approve) on
     this template: its key, under the name AAP has now - and, when the caller knows it, the name the action (or the
     waiting run) has. key "" = no template known: nothing."""
-    if not cn or permission not in ("run", "approve") or getattr(cfg, "grant_store", None) is None:
+    if not cn or permission not in portal_grants.TEMPLATE_ROLES or getattr(cfg, "grant_store", None) is None:
         return False
     if key is None:
         key = action_key(cfg, action or {})
@@ -3606,6 +3583,10 @@ def _template_allowed(cfg, cn, action, permission="run", key=None, entry=None):
     if not cn:
         return False
     aap = action.get("aap") or {}
+    if permission == "view":
+        return (template_grant_allows(cfg, cn, action, "view", key)
+                or _template_allowed(cfg, cn, action, "run", key, (row, error))
+                or bool(action.get("approval") and _template_allowed(cfg, cn, action, "approve", key, (row, error))))
     if permission == "run" and (str(aap.get("name") or "").strip().lower() == "servicenow - ticket insights"
                                 or str(action.get("playbook") or aap.get("playbook") or "").endswith("servicenow_insights.yml")):
         if not cfg.page_allowed(cn, "insights", "View"):
@@ -4650,8 +4631,12 @@ class Portal(object):
     LAST_TTL = 60
 
     def catalog(self, cn):
-        """The actions this person may run, as the cards show them: [{name, title, line, type, approval, labels, last: {status, finished}, off, dialog}]."""
+        """The actions visible to this person, including read-only cards: [{name, title, line, type, approval, labels, last: {status, finished}, off, dialog}]."""
         acts = self.mine(cn)
+        runnable = {a["name"] for a in acts}
+        if len(acts) < len(self.actions):
+            with access_pinned(self.cfg):
+                acts.extend(a for a in self.actions.values() if a["name"] not in runnable and template_allowed(self.cfg, cn, a, "view"))
         t = time.time()
         restoring = getattr(self, "restored", False)
         if not restoring and t - getattr(self, "last_at", 0) > self.LAST_TTL:
@@ -4680,7 +4665,7 @@ class Portal(object):
             last = (getattr(self, "last", {}) or {}).get(a["name"]) or a.get("last") or {}
             template = a["aap"]["name"]
             override = a.get("icon_override") if a.get("discovered") else last.get("icon_override")
-            out.append({"icon": card_icon(template, a.get("area"), override), "changes_servers": changes_servers(template),
+            out.append({"view_only": a["name"] not in runnable, "icon": card_icon(template, a.get("area"), override), "changes_servers": changes_servers(template),
                         "name": a["name"], "title": a["title"], "line": a.get("summary") or a.get("description") or "", "wf": a["aap"]["type"] == "workflow",
                         "approval": bool(a["approval"]) and a["aap"]["type"] == "workflow", "labels": a.get("labels") or [], "area": a.get("area") or AREA_OTHER,
                         "last": {"status": last.get("status", ""), "finished": last.get("finished", "")} if last.get("status") else {}, "off": off,
@@ -5945,15 +5930,9 @@ def visible_operations(cfg, user, page=""):
     allowed = getattr(cfg, "page_allowed", lambda *_: False)
     enabled = {"ops": True, "snapmirror": snapmirror_page is not None, "snapshots": True, "containers": True,
                "insights": getattr(cfg, "insights", False), "ad": cfg.ad, "sitemap": cfg.site_map, "wall": cfg.wall}
-    vi = cfg.wall or cfg.netapp or page == "ops"
-    legacy = dict(enabled, ops=vi, snapmirror=vi and snapmirror_page is not None, snapshots=vi, wall=False)
-    enforced = getattr(cfg, "page_enforced", lambda _: False)
     with access_pinned(cfg):
-        if user and getattr(cfg, "readers_restricted", False) and not cfg.viewer_133(user):
-            admin = cfg.admin_allowed(user)
-            legacy = {"containers": admin, "insights": enabled["insights"] and admin}   # 1.183.1: the menu follows page_allowed (admins see it)
-        return [(key, entry) for key, entry in portal_access.PAGES.items() if key in enabled
-                and (enabled[key] and user and allowed(user, key) if enforced(key) else legacy.get(key))]
+        return [(key, entry) for key, entry in portal_access.PAGES.items()
+                if enabled.get(key) and (allowed(user, key) if user else not getattr(cfg, "page_enforced", lambda _: False)(key))]
 
 
 def _ops_nav(cfg, page, user=""):
@@ -6226,9 +6205,17 @@ def home_page(cfg, portal, cn, query=None):
     text = " ".join((q.get("q") or [""])[-1].split()).lower()[:80]
     wait = int((q.get("wait") or [""])[-1]) if re.match(r"^\d{1,3}$", (q.get("wait") or [""])[-1]) else 0      # a Refresh within the cooldown: how long ago it read
     cards = portal.catalog(cn)
+    reports = {}
+    if any(c.get("view_only") for c in cards):
+        try:
+            names = set(cfg.template_grant_keys(cn, "view").values())
+            for name, path in portal_access.template_reports(cfg.reports, names):
+                reports.setdefault(name, cfg.path + "reports/" + urllib.parse.quote(path))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            reports.clear()
     jt = [c for c in cards if not c["wf"]]
     wf = [c for c in cards if c["wf"]]
-    bad = [c for c in cards if c["last"].get("status") in ("failed", "error")]
+    bad = [c for c in cards if not c.get("view_only") and c["last"].get("status") in ("failed", "error")]
     err = portal.found.get("error") if cfg.label else ""
     ok = not portal.aap.ready and not err
     strip = ('<div class="card strip"><div class="l">%s<span>%s</span></div><div class="r"><span>%s %s</span>'
@@ -6253,6 +6240,14 @@ def home_page(cfg, portal, cn, query=None):
             % (cfg.path, esc(text), ('<input type="hidden" name="show" value="%s">' % esc(show)) if show else "", len(vis), len(cards)))
     def card(c):
         picks = "" if c["dialog"] else ' data-pick="1"'
+        if c.get("view_only"):
+            report = reports.get(portal.actions[c["name"]]["aap"]["name"])
+            link = '<a class="btn" href="%s">Open report</a>' % esc(report) if report else ""
+            return ('<li data-wf="%d" data-failed="0" data-q="%s" data-name="%s" data-title="%s"%s>'
+                    '<article class="card tcard"><div class="top"><span class="ico">%s</span><h3>%s</h3></div>'
+                    '<div class="meta"><span class="badge">View only</span></div><p>%s</p>%s</article></li>' %
+                    (c["wf"], esc(" ".join([c["title"], c["line"]] + c["labels"]).lower()), esc(c["name"]), esc(c["title"].lower()),
+                     "" if c in vis else " hidden", sprite_icon(c["icon"]), esc(c["title"]), esc(c["line"]), link))
         off = c["off"]
         return ('<li data-wf="%d" data-failed="%d" data-q="%s" data-name="%s" data-title="%s"%s><article class="card tcard%s"><div class="top"><span class="ico">%s</span><h3>%s</h3></div>'
                 '<div class="meta"><span class="ty">%s</span>%s</div>%s%s%s<div class="acts2"><a class="btn" href="%sactions/%s/details" data-details>Details</a>%s</div></article></li>'
@@ -9120,16 +9115,12 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 path = urllib.parse.urlsplit(self.path).path
                 matches = portal_access.page_routes(path, getattr(self, "command", "GET"))
                 may = portal.may_use(user)
-                # Shared assets and /operations accept any owner. A legacy owner
-                # must not extend full reader access to template-only users.
-                applied = [(key, level) for key, level in matches if cfg.page_enforced(key)]
-                self.applied_pages = {key for key, _ in applied}
-                if may and applied:
-                    if len(applied) < len(matches) and cfg.viewer_133(user):
+                # Shared assets and /operations accept any owner.
+                self.applied_pages = {key for key, _ in matches if cfg.page_enforced(key)}
+                if may and matches and (self.applied_pages or not cfg.viewer_133(user)):
+                    if any(cfg.page_allowed(user, key, level) for key, level in matches):
                         return user
-                    if any(cfg.page_allowed(user, key, level) for key, level in applied):
-                        return user
-                    key = applied[0][0]
+                    key = next((key for key, _ in matches if key in self.applied_pages), matches[0][0])
                     msg = portal_access.denied_message(cfg, key)
                     portal.log.add({"event": "refused", "user": user, "ip": self._ip(), "path": path[:200], "why": msg})
                     if api or path.startswith("/static/"):
@@ -9185,7 +9176,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return cfg.demands_read_allowed(cn)
             if path == "/admin" or path.startswith("/api/admin/"):
                 return cfg.admin_allowed(cn)
-            if not cfg.template_member(cn):
+            if path == "/" and method in ("GET", "HEAD"):
+                return cfg.template_member(cn)
+            if path.startswith("/reports/") and path != "/reports/" and method in ("GET", "HEAD"):
+                return bool(cfg.template_grant_keys(cn, "view"))
+            if not (cfg.template_member(cn, "run_groups") or cfg.template_member(cn, "approve_groups")):
                 return False
             if path in ("/ops/snapshots", "/api/ops/snapshots"):
                 return any(k in portal.actions and template_allowed(cfg, cn, portal.actions[k])
@@ -9416,9 +9411,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 person = urllib.parse.parse_qs(u.query).get("q", [""])[0].strip()
                 if not portal_access.label(person):
                     return self._send(400, {"error": "Enter a card name."})
-                rows = portal_access.page_grants(cfg)
                 with access_pinned(cfg):
-                    return self._send(200, {key: {level: portal_access.page_reason(cfg, person, key, level, rows)
+                    return self._send(200, {key: {level: portal_access.page_reason(cfg, person, key, level)
                                         for level in page["levels"]} for key, page in portal_access.PAGES.items()})
             if path == "/api/admin/ad-search":
                 if not self._admin_allowed_api(cn, path):
@@ -9502,8 +9496,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path == "/wall" and not cfg.page_enforced("wall") and not cfg.page_enforced("ops"):
                 return _ops_redirect("")
             if path == "/wall":
-                if getattr(cfg, "operations", True) and (cfg.page_allowed(cn, "ops") if cfg.page_enforced("ops")
-                                                         else cfg.viewer_133(cn)):
+                if getattr(cfg, "operations", True) and cfg.page_allowed(cn, "ops"):
                     return _ops_redirect("")
                 if not wall:
                     return self._send(404, message_page(cfg, "Ops wall", "The wall is off here.", cn), "text/html; charset=utf-8")
@@ -9812,6 +9805,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                   if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]
                 doc["templates"] = {name: portal.actions[name]["aap"]["name"] for name in doc["allowed"]}
                 return self._send(200, doc, cache="no-store")
+            if path.startswith("/reports/") and path != "/reports/" and method in ("GET", "HEAD"):
+                return bool(cfg.template_grant_keys(cn, "view"))
             if path in ("/ops/snapshots", "/api/ops/snapshots"):
                 if not cfg.operations:
                     return self._send(404, {"error": "Operations is disabled."})
@@ -10088,8 +10083,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                               "application/json" if api else "text/html; charset=utf-8")
 
         def _can_ask_containers(self, cn):
-            return cfg.operations and (cfg.page_allowed(cn, "containers") if cfg.page_enforced("containers") else
-                                       (not cfg.readers_restricted or cfg.viewer_133(cn) or cfg.admin_allowed(cn)))
+            return cfg.operations and cfg.page_allowed(cn, "containers")
 
         def _ask_page(self, cn, body, action):
             if not cfg.act_enabled:
@@ -10272,6 +10266,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return self._send(404, b"Not found", "text/plain")
             relative = os.path.relpath(full, root)
             try:
+                if not cfg.viewer_133(cn):
+                    names = set(cfg.template_grant_keys(cn, "view").values())
+                    if not portal_access.template_report(root, relative, names):
+                        return self._send(403, b"Report access required", "text/plain")
                 denied, writable = report_access(cn, root, relative)
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 return self._send(503, b"Report index unavailable", "text/plain")
@@ -10377,6 +10375,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         location += "?tab=appearance&look_saved=applied"
                     elif op == "undo-default-look":
                         location += "?tab=appearance&look_saved=restored"
+                    elif op == "access-save":
+                        location += "?tab=grants&msg=" + body
                     elif op == "grant-sheet":
                         location += "?" + urllib.parse.urlencode({"tab": "grants", "msg": body or op, "sheet": (form.get("subject") or [""])[-1]}) + "#acc-sheet"
                     elif op in ("grant-add", "grant-remove"):
@@ -10392,7 +10392,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return self._send(400, message_page(cfg, "Access settings", str(exc), cn, "bad"), "text/html; charset=utf-8")
             except OSError:
                 op = (form.get("op") or [""])[-1]
-                if op in ("grant-add", "grant-remove", "grant-sheet") and getattr(cfg, "grant_store", None) is not None:
+                if op in ("grant-add", "grant-remove", "grant-sheet", "access-save") and getattr(cfg, "grant_store", None) is not None:
                     try:
                         cfg.grant_store.reload()
                     except (OSError, ValueError):

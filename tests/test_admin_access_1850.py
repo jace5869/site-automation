@@ -1,0 +1,211 @@
+"""Access editor, using the portal handler, a fake directory and the shipped browser assets."""
+import html
+import json
+from pathlib import Path
+import re
+import subprocess
+import unittest
+
+import test_portal_template_grants_1590 as fixture
+import portal_access
+import portal_grants
+import render_field_148 as rf
+
+STATIC = Path(fixture.sp.__file__).parent / "static"
+
+
+class Access(unittest.TestCase):
+    setUp = fixture.TemplateGrantTests.setUp
+    http = fixture.TemplateGrantTests.http
+
+    def change(self, changes, **fields):
+        form = dict(op="access-save", changes=json.dumps(changes), object_guid=fixture.ALICE_GUID,
+                    target_type="person", subject=fixture.ALICE, reason="SITEA test", expiry="8h",
+                    revision=self.cfg.access.revision(*self.cfg.access.read()), revision_grants=self.cfg.grant_store.revision())
+        form.update(fields)
+        return self.http("/admin", form=form)
+
+    def test_directory(self):
+        for query in ("jane doe", "doe j"):
+            self.assertTrue(portal_grants.local_match({"givenName": "Jane", "sn": "Doe"}, query))
+            self.assertFalse(portal_grants.local_match({"givenName": "Jane"}, query))
+            flt = portal_grants.build_user_filter(query)
+            for word in query.split():
+                for field in ("givenName", "sn", "cn", "displayName", "sAMAccountName", "mail", "userPrincipalName"):
+                    self.assertIn("(%s=*%s*)" % (field, word), flt)
+        results = json.loads(self.http("/api/admin/ad-search?q=1234567890")[1])["results"]
+        self.assertEqual([r["sam"] for r in results], ["jane.doe"])
+        self.assertTrue(results[0]["card_matched"])
+        rules = [{"attribute": "sAMAccountName", "match": "{edipi}.ctr"}]
+        self.assertIn("(sAMAccountName=1234567890.ctr)", portal_grants.build_user_filter("1234567890", rules))
+
+    def test_view_and_report_only(self):
+        change = dict(key="jt_1", name=fixture.JOB, role="view", value=True)
+        self.assertEqual(self.change([change], reason=" ")[0], 400)
+        status, body, _ = self.change([change])
+        self.assertEqual(status, 303, body)
+        self.cfg.grant_store.reload()
+        cn = fixture.ALICE
+        self.assertFalse(self.cfg.viewer_133(cn))
+        self.assertEqual(self.cfg.template_grant_keys(cn, "view"), {"jt_1": fixture.JOB})
+        self.assertEqual(self.http("/api/actions/health", cn, body={"vars": {}})[0], 403)
+        self.assertFalse(self.portal.mine(cn))
+        for path in ("/jobs", "/approvals", "/api/inventory?inv=42", "/actions/health/details", "/ops"):
+            self.assertEqual(self.http(path, cn)[0], 403, path)
+        self.cfg.reports = str(self.root)
+        (self.root / "index.json").write_text(json.dumps({"reports": [{"name": fixture.JOB, "page": "job.html"}]}))
+        for file in ("job.html", "other.html"):
+            (self.root / file).write_text("report")
+            self.assertEqual(self.http("/reports/" + file, cn)[0], 200 if file == "job.html" else 403)
+        self.assertEqual(self.http("/reports/index.json", cn)[0], 403)
+        home = self.http("/", cn)[1]
+        self.assertIn('data-name="health"', home)
+        self.assertIn('href="/portal/reports/job.html"', home)
+        self.assertNotIn('data-name="disk"', home)
+        self.assertNotIn('data-run>', home)
+        self.now += 8 * 3600
+        self.assertFalse(self.cfg.template_grant_keys(cn, "view"))
+
+    def test_upgrade_and_shared_page_rule(self):
+        cfg = self.cfg
+        self.assertEqual({k for k in portal_access.PAGES if cfg.page_enforced(k)}, {"insights", "demands"})
+        for kind in ("person", "group"):
+            legacy = {"person": [], "group": []}
+            legacy[kind].append("SITEA")
+            self.assertEqual(portal_access.page_mode(cfg, "ops", {"ops": {"View": legacy}}), "locked")
+        cfg.page_access_enforce = True
+        self.assertTrue(all(cfg.page_enforced(k) for k in portal_access.PAGES))
+        with self.assertRaises(ValueError):
+            portal_access.validate_pages({"ops": {"mode": "bad"}})
+        self.assertEqual(self.change([dict(key="page_ops", role="mode", value="open")])[0], 303)
+        self.assertFalse(cfg.page_enforced("ops"))
+        self.assertTrue(cfg.page_allowed(fixture.BOB, "ops"))
+        self.assertTrue(cfg.page_allowed(fixture.ADMIN, "demands", "Edit"))
+        self.assertIn("ops", dict(fixture.sp.visible_operations(cfg, fixture.BOB)))
+        self.assertEqual(self.change([dict(key="page_ops", role="mode", value="locked"),
+                                      dict(key="page_ops", role="view", value=True),
+                                      dict(key="page_demands", role="edit", value=True)],
+                                     subject=fixture.BOB, object_guid=fixture.BOB_GUID)[0], 303)
+        cfg.grant_store.reload()
+        cfg.my_access = True
+        def my_pages():
+            return {p["label"]: p["levels"] for p in json.loads(self.http("/api/access", fixture.BOB)[1])["pages"]}
+        self.assertEqual(my_pages()["Demands"], ["View", "Edit"])
+        self.assertTrue(cfg.demands_write_allowed(fixture.BOB))
+        self.assertTrue(cfg.demands_read_allowed(fixture.BOB))
+        self.assertTrue(cfg.page_allowed(fixture.BOB, "ops"))
+        self.now += 8 * 3600
+        self.assertFalse(cfg.page_allowed(fixture.BOB, "ops"))
+        self.assertNotIn("ops", dict(fixture.sp.visible_operations(cfg, fixture.BOB)))
+        self.assertEqual(my_pages()["Demands"], [])
+
+    def test_legacy_untick_preserves_locked_mode_and_audit(self):
+        cfg = self.cfg
+        pages = {"zta": {"View": {"person": [fixture.BOB], "group": []}}}
+        status, _, _ = self.http("/admin", form={"op": "page-access", "pages": json.dumps(pages),
+                                                 "revision": cfg.access.revision(*cfg.access.read())})
+        self.assertEqual(status, 303)
+        self.assertTrue(cfg.page_allowed(fixture.BOB, "zta"))
+        revision = cfg.access.revision(*cfg.access.read())
+        change = dict(key="page_zta", role="view", value=False, ids=["legacy:" + fixture.BOB])
+        self.assertEqual(self.change([change], subject=fixture.BOB, object_guid="")[0], 303)
+        self.assertTrue(cfg.page_enforced("zta"))
+        self.assertFalse(cfg.page_allowed(fixture.BOB, "zta"))
+        self.assertEqual(self.change([dict(key="page_zta", role="mode", value="open")], revision=revision)[0], 400)
+        self.assertIn("SITEA test", self.http("/admin?tab=activity")[1])
+        backup = portal_access.yaml_text(cfg.access.read()[0])
+        self.assertEqual(portal_access.parse_import(backup, {})["portal_page_access"]["zta"]["mode"], "locked")
+
+    def test_group_sheet(self):
+        fields = dict(target_type="group", subject=fixture.base.ONCALL_DN, object_guid="66" * 16)
+        tick = dict(key="wf_2", name=fixture.FLOW, role="approve", value=True)
+        status, body, _ = self.change([tick, dict(key="page_insights", role="view", value=True)], **fields)
+        self.assertEqual(status, 303, body)
+        self.assertTrue(self.cfg.page_allowed(fixture.BOB, "insights"))
+        for role in ("view", "approve"):
+            self.assertEqual(self.cfg.template_grant_keys(fixture.BOB, role), {"wf_2": fixture.FLOW})
+        gid = self.cfg.grant_store.active_template_grants()[0]["id"]
+        self.assertEqual(self.change([dict(tick, value=False, ids=[gid])], **fields)[0], 303)
+        self.assertFalse(self.cfg.template_grant_keys(fixture.BOB, "view"))
+        self.assertTrue(self.cfg.page_allowed(fixture.BOB, "insights"))
+
+    def test_browser_save_undo_and_fit(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("Chromium required")
+        page = self.http("/admin?tab=grants")[1].replace("/portal/static/banner.css", "data:text/css,")
+        page = page.replace("/portal/static/", STATIC.as_uri() + "/")
+        reply = self.http("/api/admin/ad-search?q=" + fixture.ALICE)[1]
+        page = page.replace("<head>", "<head><script>window.fetch=async()=>new Response(%s)</script>" % json.dumps(reply))
+        for theme in ("light", "dark"):
+            for width in (1280, 800):
+                with self.subTest(theme=theme, width=width):
+                    source = self.root / "editor.html"
+                    source.write_text(page.replace("</body>", "<script>" + DRIVER.replace("THEME", theme).replace("QUERY", fixture.ALICE) + "</script></body>"))
+                    run = subprocess.run([browser, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+                                          "--disable-background-networking", "--dump-dom", "--virtual-time-budget=3000",
+                                          "--user-data-dir=" + str(self.root / "profile"), "--window-size=%d,900" % width,
+                                          source.as_uri()], capture_output=True, timeout=30)
+                    if not run.stdout and b"socket.cc" in run.stderr and b"Operation not permitted" in run.stderr:
+                        self.skipTest("Chromium socket creation blocked by sandbox")
+                    self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace")[-500:])
+                    output = re.search(r'<pre id="result">([^<]+)</pre>', run.stdout.decode())
+                    self.assertIsNotNone(output)
+                    result = json.loads(html.unescape(output[1]))
+                    self.assertNotIn("error", result)
+                    self.assertEqual(result["overflow"], [])
+                    self.assertEqual(result["width"], width)
+                    self.assertEqual(len(json.loads(result["form"]["changes"])), 1)
+                    if width == 800 and theme == "dark":
+                        code, body, _ = self.http("/admin", form=result["form"], csrf=False)
+                        self.assertEqual(code, 303, body)
+                        self.assertTrue(self.cfg.template_grant_keys(fixture.ALICE, "view"))
+
+
+DRIVER = """
+addEventListener('load', async () => {
+  const result = {overflow:[], width:innerWidth};
+  const get = selector => document.querySelector(selector);
+  const click = selector => get(selector).click();
+  function check() {
+    for (const e of [document.documentElement, ...document.querySelectorAll('#acx-app *')]) {
+      if (e.clientWidth && e.scrollWidth > e.clientWidth+1 && getComputedStyle(e).textOverflow !== 'ellipsis')
+        result.overflow.push([e.tagName,e.className,e.scrollWidth,e.clientWidth]);
+    }
+  }
+  try {
+    click('#theme-THEME');
+    if (document.documentElement.dataset.theme !== 'THEME') throw Error('Theme not applied');
+    check();
+    const q = get('#acx-query');
+    q.value = 'QUERY';
+    q.dispatchEvent(new Event('input'));
+    await new Promise(resolve => setTimeout(resolve, 600));
+    check();
+    if (!get('.acx-match mark')) throw Error('Missing highlight');
+    click('.acx-match');
+    check();
+    click('[data-right="jt_1/view"]');
+    click('[data-action=reset]');
+    if (!get('#acx-bar').hidden || get('[data-right="jt_1/view"]').checked) throw Error('Undo failed');
+    click('[data-tab=pages]');
+    check();
+    click('[data-right="page_ops/view"]');
+    if (!get('dialog[open]').textContent.includes('Lock')) throw Error('Missing prompt');
+    click('dialog button');
+    click('[data-tab=who]');
+    check();
+    click('[data-tab=templates]');
+    click('[data-right="jt_1/view"]');
+    click('[data-action=save]');
+    check();
+    get('#access-save').submit = function () {result.form = Object.fromEntries(new FormData(this));};
+    get('#acx-reason').value = 'SITEA';
+    click('dialog [type=submit]');
+  } catch (e) { result.error = String(e); }
+  const out = document.createElement('pre');
+  out.id = 'result';
+  out.textContent = JSON.stringify(result);
+  document.body.append(out);
+});
+"""

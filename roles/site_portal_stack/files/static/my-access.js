@@ -264,6 +264,12 @@
 
     var tplCard = h("section", "ma-card");
     var tpls = doc.templates || [];
+    if (doc.pages) {
+      tplCard.appendChild(h("h2", "", ["Page access"]));
+      doc.pages.forEach(function (page) {
+        tplCard.appendChild(h("p", "", [page.label + " · " + (page.levels.join(", ") || "Locked")]));
+      });
+    }
     tplCard.appendChild(h("div", "ma-ch", [
       h("h2", "", ["Per-template access overrides"]),
       h("span", "cnt", [tpls.length + " visible template" + (tpls.length === 1 ? "" : "s")])

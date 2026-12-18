@@ -2594,7 +2594,7 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_site_map_links` | `[]` | List of [code, code] WAN links to draw on the Site map. |
 | `portal_my_access` | `true` | 1.138.0: enable the read-only My access page (/portal/access, alias /portal/my-access; true \| false) |
 | `portal_zero_trust` | `false` | 1.152.0: enable the Zero Trust tracker tab (/portal/zta, alias /portal/zero-trust; requires report DB write grants on zta_* tables; true \| false) |
-| `portal_page_access_enforce` | `false` | Admin > Page access applies on first grant. True also restricts pages with no grants. |
+| `portal_page_access_enforce` | `false` | Default to Locked for all pages when true. Otherwise Ticket insights, Demands and pages with existing grants default to Locked. Explicit modes in Admin > Access take precedence. |
 | `portal_zta_read_groups` | `[]` | 1.169.0: AD groups with read access to the Zero Trust tracker |
 | `portal_zta_write_groups` | `[]` | 1.169.0: AD groups with write access to the Zero Trust tracker |
 | `portal_ask_act_pseudonymize` | `true` | Replace hostnames, addresses and names before sending to ACT. PII removal is always on. |

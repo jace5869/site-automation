@@ -6,10 +6,12 @@ never View / Reports / portal-wide roles; a renamed template or a stale AAP list
 AD down pauses a GUID-picked person; the maker gets nothing (self-grant off); an actions.yml who list counts it; the
 store keeps scoped grants scoped across a reload and drops anything odd; the person sheet saves in one write."""
 import contextlib
+import html
 import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -272,7 +274,7 @@ class TemplateGrantTests(unittest.TestCase):
         self.assertEqual(again.active_grants(), [])
         self.assertEqual(tg[0]["scope"], "templates")
         self.assertEqual([(t["key"], t["run"], t["approve"]) for t in tg[0]["templates"]], [("jt_1", True, False), ("wf_2", False, True)])
-        # a hand-edited file: View / Admin on a template grant, Approve on a job template, a bad key - dropped, never widened
+        # a hand-edited file: inconsistent role summary / Admin on a template grant, Approve on a job template, a bad key - dropped, never widened
         path = self.root / "portal-grants.json"
         doc = json.loads(path.read_text())
         g = doc["template_grants"][0]
@@ -352,11 +354,16 @@ class TemplateGrantTests(unittest.TestCase):
         again = portal_grants.GrantStore(str(self.root), now_fn=lambda: self.now)
         self.assertEqual(again.active_template_grants(), [])
 
+    def sheet_ticks(self, page):
+        model = json.loads(html.unescape(re.search(r'data-model="([^"]+)"', page)[1]))
+        return [gid + "|" + pair.replace("/", "|") for person in model["subjects"] if person["object_guid"] == BOB_GUID
+                for pair, ids in person["direct"].items() for gid in ids]
+
     def test_gate_sheet_untick_drops_every_grant_that_gives_it(self):
         self.assertEqual(self.grant(BOB, BOB_GUID, approve=["wf_2"])[0], 303)
         self.assertEqual(self.grant(BOB, BOB_GUID, approve=["wf_2"], run=["jt_1"])[0], 303)
         code, page, _ = self.http("/admin?tab=grants&sheet=" + BOB, ADMIN)
-        had = [h for h in __import__("re").findall(r'name="had" value="([^"]+)"', page) if h.endswith("|wf_2|approve")]
+        had = [h for h in self.sheet_ticks(page) if h.endswith("|wf_2|approve")]
         self.assertEqual(len(had), 2)
         form = {"op": "grant-sheet", "target_type": "person", "subject": BOB, "object_guid": BOB_GUID,
                 "revision_grants": str(self.cfg.grant_store.revision()), "had": had, "tick": [], "expiry": "1d", "reason": "CHG drop"}
@@ -418,7 +425,7 @@ class TemplateGrantTests(unittest.TestCase):
         self.portal.admin_catalog.read(force=True)
         self.assertEqual(self.grant(BOB, BOB_GUID, run=["jt_1"])[0], 303)             # controller B
         code, page, _ = self.http("/admin?tab=grants&sheet=" + BOB, ADMIN)
-        had = __import__("re").findall(r'name="had" value="([^"]+)"', page)
+        had = self.sheet_ticks(page)
         self.assertEqual(len(had), 1)
         self.assertNotIn(gid_a, had[0])
         form = {"op": "grant-sheet", "target_type": "person", "subject": BOB, "object_guid": BOB_GUID,

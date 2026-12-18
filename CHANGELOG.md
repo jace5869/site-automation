@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.185.0 — unreleased
+
+- **Admin > Access** brings people, AD groups, templates and pages into one editor. Search by name or EDIPI, review inherited rights and save changes with a reason and optional expiry.
+- Template View covers the Actions card and its reports. Run and Approve include View. Each page now has an Open or Locked setting.
+- To set up, run **Site portal - deploy**. Ticket insights and Demands are Locked by default after the update. Tick who may view them in **Admin > Access > Pages**.
+
 ## 1.184.1 — 2026-12-18
 
 - Capacity bars follow used space. Volume alerts and chips explain other causes, including snapshot overflow, short runway and offline status. Snapshots with zero reserve are informational. Live runway uses the configured day limits after 24 hours of history.

@@ -409,6 +409,7 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
     run_pg = [m for m in by_role_matches["run"] if m["setting"] == "portal grant"]
     app_pg = [m for m in by_role_matches["approve"] if m["setting"] == "portal grant"]
     adm_pg = [m for m in by_role_matches["admin"] if m["setting"] == "portal grant"]
+    tpl_view = [m for m in by_role_matches["view"] if m["setting"] == "template grant"]
     tpl_run = [m for m in by_role_matches["run"] if m["setting"].startswith("template ")]
     tpl_app = [m for m in by_role_matches["approve"] if m["setting"].startswith("template ")]
 
@@ -427,8 +428,8 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
         v_status, v_kind, v_via, v_detail = "yes", "Portal grant", view_pg[0]["group"] or "Direct grant", "Granted live via Admin Access (%s)." % (view_pg[0]["attribute"] or "no expiry")
     elif full_viewer:
         v_status, v_kind, v_via, v_detail = "yes", "Inherited", "Run / Approve access", "Run and approve lists also include portal view access."
-    elif is_admin or tpl_run or tpl_app:
-        v_status, v_kind, v_via, v_detail = "scoped", "Limited scope", "Admin / template grant only", "Entry is limited to Admin or your granted templates (not reports, wall or maps)."
+    elif is_admin or tpl_view or tpl_run or tpl_app:
+        v_status, v_kind, v_via, v_detail = "scoped", "Limited scope", "Admin / template grant only", "Entry is limited to Admin or your granted templates and their reports."
     elif getattr(cfg, "reader_groups", None) and ad["degraded"]:
         v_status, v_kind, v_via, v_detail = "unk", "AD required", "portal_view_groups", "AD is not current; group membership cannot be verified."
     else:
@@ -501,11 +502,16 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
     actions = getattr(portal, "actions", None) or {}
     aap_ids = getattr(getattr(portal, "aap", None), "ids", None) or {}
     cached_off = getattr(portal, "cached_off", None) or {}
+    import portal_access
+    pages = [{"label": page["label"], "levels": [level for level in page["levels"] if cfg.page_allowed(cn, key, level)]}
+             for key, page in portal_access.PAGES.items()] if hasattr(cfg, "page_allowed") else []
     templates = []
     controls = []
     visible_tpl_exact = set()
     visible_tpl_short = set()
 
+    scoped = getattr(cfg, "template_grant_keys", lambda *_: {})
+    viewed, approved = scoped(cn, "view"), scoped(cn, "approve")
     for name, a in sorted(actions.items(), key=lambda kv: (str(kv[1].get("title") or kv[0]).lower())):
         tid = a.get("tid")
         if tid is None and name in aap_ids:
@@ -524,8 +530,10 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
             app_hits = list(cfg.ad_groups.group_matches("templates", cn, set(entry["approve_groups"])))
             if app_hits:
                 can_app = True
-        # SECURITY: Limited users ONLY see templates they have run or approve access to!
-        if is_limited and not (can_run or can_app):
+        template = (a.get("aap") or {}).get("name")
+        can_view = bool(template and viewed.get(key) == template)
+        can_app |= bool(template and approved.get(key) == template)
+        if is_limited and not (can_run or can_app or can_view):
             continue
 
         # Track matched groups on visible templates only (never expose hidden template groups)
@@ -551,11 +559,11 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
         refusal = "" if can_run else "Your card does not have run access to this action."
         has_override = bool(entry and (entry.get("run_groups") or entry.get("approve_groups") or entry.get("confirm_again")))
         has_who = bool(a.get("who"))
-        if has_override or has_who or is_limited:
+        if has_override or has_who or is_limited or can_view:
             if can_run:
                 via_txt = ("Template group: %s" % run_via_group) if run_via_group else ("Action who list" if has_who else r_kind)
             else:
-                via_txt = "Not granted"
+                via_txt = "Template View" if can_view else "Not granted"
             templates.append({
                 "name": name,
                 "title": str(a.get("title") or name),
@@ -776,6 +784,7 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
         },
         "access_file_error": "Saved template access could not be read." if access_err else "",
         "self_approval": self_app,
+        "pages": pages,
         "templates": templates,
         "capabilities": capabilities,
         "controls": controls[:40],

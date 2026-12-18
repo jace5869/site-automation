@@ -620,11 +620,10 @@ class AccessTabTests(unittest.TestCase):
         # HTML page has zero inline scripts, style="", or on*= attributes and escapes XSS payload
         code, page, _ = self.http("/admin?tab=grants", ADMIN)
         self.assertEqual(code, 200)
-        self.assertIn("Current Portal Grants", page)
-        self.assertIn("from all.yml", page)
-        self.assertIn("Allow admins to grant roles to themselves", page)
-        self.assertIn("Allow approvers to approve their own runs", page)
-        self.assertIn("set in all.yml + Site portal - deploy", page)
+        self.assertIn('id="acx-app"', page)
+        self.assertIn("Check a person", page)
+        self.assertNotIn("acc-grant-form", page)
+        page = self.http("/admin?tab=activity", ADMIN)[1]
         self.assertIn(html.escape(xss), page)
         self.assertNotIn("<script>alert(1)</script>", page)
         self.assertNotRegex(page, r'<script(?![^>]* src=)| style="| on(?:click|load|change)="')
@@ -1996,8 +1995,10 @@ class AccessTabTests(unittest.TestCase):
         # if the name/DN was reassigned to a replacement object or renamed since search.
         code, page, _ = self.http("/admin?tab=grants", ADMIN)
         self.assertEqual(code, 200)
-        self.assertIn('name="object_guid"', page)
-        self.assertIn('name="expected_name"', page)
+        self.assertIn('id="access-save"', page)
+        script = (Path(sp.__file__).parent / "static/admin.js").read_text()
+        self.assertIn("object_guid:current.object_guid", script)
+        self.assertIn("expected_name:current.name", script)
 
         orig_guid = "11111111111111111111111111111111"
         repl_guid = "99999999999999999999999999999999"

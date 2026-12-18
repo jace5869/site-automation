@@ -1,92 +1,4 @@
-// All fields remain ordinary form controls when scripting is disabled.
 "use strict";
-const directory = document.querySelector("#directory");
-const groupOptions = directory ? Array.from(directory.options, option => ({
-  name: option.value, label: option.label || option.value, count: option.dataset.count
-})) : [];
-
-function groupPicker(input, dirty) {
-  const box = input.parentElement;
-  const menu = document.createElement("ul");
-  menu.className = "glist";
-  menu.id = input.id + "-options";
-  menu.hidden = true;
-  menu.setAttribute("role", "listbox");
-  box.after(menu);
-  input.removeAttribute("list");
-  input.setAttribute("role", "combobox");
-  input.setAttribute("aria-autocomplete", "list");
-  input.setAttribute("aria-controls", menu.id);
-  input.setAttribute("aria-expanded", "false");
-  let matches = [], active = -1;
-
-  function close() {
-    active = -1;
-    menu.hidden = true;
-    input.removeAttribute("aria-activedescendant");
-    input.setAttribute("aria-expanded", "false");
-  }
-  function add(value) {
-    if (!value) return;
-    const existing = Array.from(box.querySelectorAll("input[type=checkbox]")).find(x => x.value === value);
-    if (existing) existing.checked = true;
-    else {
-      const chip = document.createElement("label"), check = document.createElement("input");
-      chip.className = "gchip new";
-      check.type = "checkbox";
-      check.checked = true;
-      check.name = input.name.slice(4);
-      check.value = value;
-      chip.append(check, document.createTextNode(value));
-      input.before(chip);
-    }
-    input.value = "";
-    close();
-    dirty(true);
-  }
-  function highlight(index) {
-    active = index;
-    Array.from(menu.children).forEach((option, i) => {
-      option.classList.toggle("on", i === index);
-      option.setAttribute("aria-selected", String(i === index));
-    });
-    input.setAttribute("aria-activedescendant", menu.children[index].id);
-  }
-  function suggest() {
-    close();
-    menu.replaceChildren();
-    const q = input.value.trim().toLowerCase();
-    if (!q) return;
-    matches = groupOptions.filter(o => o.name.toLowerCase().includes(q)).slice(0, 8);
-    matches.forEach((o, i) => {
-      const option = document.createElement("li"), count = document.createElement("span");
-      option.id = menu.id + "-" + i;
-      option.setAttribute("role", "option");
-      option.title = o.name;
-      count.className = "m";
-      count.textContent = o.count ? o.count + " people" : "";
-      option.append(document.createTextNode(o.label), count);
-      option.addEventListener("pointerdown", event => event.preventDefault());
-      option.addEventListener("click", () => add(o.name));
-      menu.append(option);
-    });
-    menu.hidden = !matches.length;
-    input.setAttribute("aria-expanded", String(matches.length > 0));
-  }
-  input.addEventListener("input", suggest);
-  input.addEventListener("blur", close);
-  input.form.addEventListener("reset", close);
-  input.addEventListener("keydown", event => {
-    if (event.key === "Escape") close();
-    else if (!menu.hidden && ["ArrowDown", "ArrowUp"].includes(event.key)) {
-      event.preventDefault();
-      highlight(event.key === "ArrowDown" ? (active + 1) % matches.length : (active <= 0 ? matches.length - 1 : active - 1));
-    } else if (event.key === "Enter" && input.value.trim()) {
-      event.preventDefault();
-      add(active < 0 ? input.value.trim() : matches[active].name);
-    }
-  });
-}
 for (const form of document.querySelectorAll(".arow")) {
   const save = form.querySelector(".pri"), cancel = form.querySelector("[type=reset]");
   const state = form.querySelector(".state"), original = state.textContent;
@@ -103,7 +15,6 @@ for (const form of document.querySelectorAll(".arow")) {
     form.querySelectorAll(".gchip.new").forEach(chip => chip.remove());
     changed(false);
   });
-  for (const box of form.querySelectorAll("input[list]")) groupPicker(box, changed);
 }
 
 const file = document.querySelector("#import-file");
@@ -151,570 +62,482 @@ if (lookApp) {
   if (applyBtn) applyBtn.disabled = selected === current;
 }
 
-// 1.154.0: Admin Access tab — AD lookup, grant editor, effective-access inspector, source filters.
-const accApp = document.querySelector(".acc-app");
-if (accApp) {
-  const portalPath = accApp.dataset.portalPath || "/portal/";
-  const allowSelfGrant = accApp.dataset.allowSelfGrant === "1";
-  const grantForm = document.querySelector("#acc-grant-form");
-  const adQuery = document.querySelector("#acc-ad-q");
-  const adRows = document.querySelector("#acc-ad-rows");
-  const adStatus = document.querySelector("#acc-ad-status");
-  const edName = document.querySelector("#acc-ed-name");
-  const edMeta = document.querySelector("#acc-ed-meta");
-  const edChip = document.querySelector("#acc-ed-chip");
-  const selfWarn = document.querySelector("#acc-self-warn");
-  const selfWarnBody = document.querySelector("#acc-self-warn-body");
-  const edNote = document.querySelector("#acc-ed-note");
-  const effForm = document.querySelector("#acc-eff-form");
-  const effInput = document.querySelector("#acc-eff-in");
-  const effBanner = document.querySelector("#acc-eff-banner");
-  const provTable = document.querySelector("#acc-prov-table");
-  const toastEl = document.querySelector("#acc-toast");
-
-  function el(tag, cls, text) {
-    const node = document.createElement(tag);
-    if (cls) node.className = cls;
-    if (text !== undefined && text !== null) node.textContent = String(text);
-    return node;
+(() => {
+  'use strict';
+  const root = document.getElementById('acx-app');
+  if (!root) return;
+  const data = JSON.parse(root.dataset.model);
+  const {templates, pages} = data;
+  const subjects = [];
+  const norm = v => (v || '').toLowerCase();
+  const aliases = s => [s.cn,s.sam,s.dn,s.name].filter(Boolean).map(norm);
+  function register(row) {
+    const match = subjects.find(s => s.target_type === row.target_type && (row.object_guid ?
+      s.object_guid === row.object_guid : !s.object_guid && norm(s.cn) === norm(row.cn)));
+    const s = match || {id:String(subjects.length), direct:{}, inherited:[]};
+    Object.assign(s,row,{id:s.id});
+    s.kind = s.account_kind;
+    s.too_big = s.group_too_large || s.member_count > 2000;
+    s.groups = s.target_type === 'person' ? s.groups || [] : null;
+    if (!match) subjects.push(s);
+    return s;
   }
+  data.subjects.forEach(register);
+  const items = [...templates, ...pages];
+  const item = key => items.find(x => x.key === key);
+  const subject = id => subjects.find(x => x.id === id);
+  const title = x => x.label || x.name;
+  const roles = x => x.menu ? (x.edit ? ['view','edit'] : ['view']) :
+    (x.approval ? ['view','run','approve'] : ['view','run']);
+  const columns = ['view','run','approve'];
+  const cap = s => s[0].toUpperCase() + s.slice(1);
+  const distinct = a => [...new Set(a)];
+  const areas = distinct(templates.map(x => x.area));
+  const menus = distinct(pages.map(x => x.menu));
+  const esc = s => String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+  const clip = (s, html = esc(s)) => `<span class="acx-clip" title="${esc(s)}">${html}</span>`;
+  const chip = (s, kind='n') => `<span class="chip ${kind}">${esc(s)}</span>`;
+  const icon = path => `<svg class="acx-icon" viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
+  const lens = icon('<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>');
+  const lock = icon('<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>');
+  const chevron = icon('<path d="m6 9 6 6 6-6"/>');
+  const $ = sel => root.querySelector(sel);
+  let current, tab = 'templates', filter = '', only = false, review = false;
+  let picked = items[0], matches = [], index = -1, timer;
+  const folded = new Set();
+  const changes = new Map();
+  const count = () => changes.size + (changes.size === 1 ? ' change' : ' changes');
+  const direct = (s,x) => Object.fromEntries(roles(x).map(r => [r,s.direct[x.key+'/'+r]]));
+  const mode = x => changes.get(x.key+'/mode')?.value ?? x.mode;
+  const assigned = (s,x,r) => (s === current ? changes.get(x.key+'/'+r)?.value : undefined) ?? !!direct(s,x)[r];
 
-  function showToast(msg) {
-    if (!toastEl) return;
-    toastEl.textContent = msg;
-    toastEl.classList.add("show");
-    clearTimeout(toastEl._tid);
-    toastEl._tid = setTimeout(() => toastEl.classList.remove("show"), 2800);
-  }
-
-  function setFormField(name, value) {
-    if (!grantForm) return;
-    const inp = grantForm.querySelector('input[name="' + name + '"]');
-    if (inp) inp.value = value || "";
-  }
-
-  function applyTarget(target) {
-    if (!grantForm) return;
-    const isSelf = Boolean(target.is_self);
-    const selfWarning = String(target.self_check_warning || "");
-    const showWarn = isSelf || Boolean(selfWarning);
-    setFormField("target_type", target.target_type || "person");
-    setFormField("subject", target.subject || target.cn || target.sam || target.name || "");
-    setFormField("object_guid", target.object_guid || "");
-    setFormField("expected_name", target.name || target.subject || "");
-
-    if (edName) {
-      edName.textContent = isSelf ? ((target.name || "") + " (You \u2014 signed in)") : (target.name || target.subject || "");
-    }
-    if (edMeta) {
-      edMeta.textContent = [target.cn || target.subject, target.sam, target.account_label].filter(Boolean).join(" \u00b7 ");
-    }
-    if (edChip) {
-      edChip.className = showWarn ? "chip warn" : "chip acc";
-      edChip.textContent = isSelf
-        ? (allowSelfGrant ? "\u26a0 Self-grant (flagged)" : "\u26a0 Self-grant off (warning)")
-        : (selfWarning ? "\u26a0 Check warning" : "Ready to grant");
-    }
-    if (selfWarn) selfWarn.hidden = !showWarn;
-    if (selfWarnBody && showWarn) {
-      if (isSelf && allowSelfGrant) {
-        selfWarnBody.textContent = "Self-granting is enabled in all.yml. Grants issued to your own identity are flagged self-grant.";
-      } else if (isSelf) {
-        selfWarnBody.textContent = "portal_access_allow_self_grant is off (set in all.yml + Site portal - deploy). Any grant you make gives you no roles at all (View, Run, Approve, or Admin) (other group members are unaffected).";
-      } else {
-        selfWarnBody.textContent = selfWarning + " While portal_access_allow_self_grant is off, any grant you make gives you no roles at all (View, Run, Approve, or Admin).";
-      }
-    }
-    if (edNote) {
-      edNote.textContent = "Applies immediately and writes an append-only audit log entry.";
-    }
-    accApp.dispatchEvent(new CustomEvent("acc-target", { detail: target }));   // 1.159.0: the preview and "Effective now"
-    if (adRows) {
-      for (const btn of adRows.querySelectorAll(".acc-ad-r")) {
-        const active = btn.dataset.adId === String(target.id || "");
-        btn.classList.toggle("sel", active);
-        const pill = btn.querySelector(".btn");
-        if (pill) {
-          pill.classList.toggle("pri", active);
-          pill.textContent = active ? "\u2713 Active" : "Select";
+  // Resolve sources separately for each role so a group Run never locks a direct Approve.
+  function access(s,x,includeOpen=false) {
+    const valid = roles(x);
+    const result = {};
+    function add(list, source) {
+      for (const r of valid) {
+        if (list.includes(r) || (r === 'view' && valid.some(v => list.includes(v)))) {
+          (result[r] ||= []).push(source);
         }
       }
     }
-  }
-
-  function wireAdRow(btn) {
-    btn.addEventListener("click", () => {
-      // 1.156.1: a row from all.yml carries no AD objectGUID - look its name up in AD; the admin picks the AD result
-      if (!btn.dataset.objectGuid && adQuery) {
-        const dn = btn.dataset.dn || "";
-        const cnFromDn = /^cn=([^,]+),/i.exec(dn);
-        adQuery.value = (cnFromDn ? cnFromDn[1] : "") || btn.dataset.sam || btn.dataset.cn || btn.dataset.displayName || "";
-        if (adStatus) adStatus.textContent = "From all.yml - looking it up in AD: pick the result below to grant.";
-        runAdSearch();
-        return;
-      }
-      applyTarget({
-        id: btn.dataset.adId,
-        target_type: btn.dataset.targetType,
-        subject: btn.dataset.subject,
-        name: btn.dataset.displayName,
-        cn: btn.dataset.cn,
-        sam: btn.dataset.sam,
-        upn: btn.dataset.upn,
-        dn: btn.dataset.dn,
-        object_guid: btn.dataset.objectGuid || "",
-        email: btn.dataset.email,
-        account_kind: btn.dataset.kind,
-        account_label: btn.dataset.kindLabel,
-        is_self: btn.dataset.isSelf === "1",
-        self_check_warning: btn.dataset.selfWarn || "",
+    if (!s.sources) {
+      const names = aliases(s);
+      s.sources = subjects.filter(g => {
+        if (g === s) return true;
+        if (s.target_type === g.target_type) return !g.object_guid && names.includes(norm(g.cn));
+        return s.groups && (g.object_guid ? s.group_ids?.includes(g.object_guid) :
+          s.groups.some(n => aliases(g).includes(norm(n))));
       });
-    });
+    }
+    for (const g of s.sources) {
+      const member = g.target_type !== s.target_type;
+      if (g !== s) add(valid.filter(r => assigned(g,x,r)), 'via '+g.name);
+      for (const [key,list,source] of g.inherited) {
+        if (key !== '*' && key !== x.key) continue;
+        const rights = key !== '*' ? list : x.menu ? (list.includes('admin') ? valid : []) :
+          list.filter(r => r !== 'admin' && !(x.who && r === 'run'));
+        add(rights,'via '+source+(member ? ' · '+g.name : ''));
+      }
+    }
+    const viewer = data.open_view || s.sources.some(g => g.inherited.some(([key,list]) =>
+      key === '*' && list.some(r => r !== 'admin')));
+    if (!x.menu && !x.who && data.open_run && viewer) add(['run'],'via all.yml (open run)');
+    add(valid.filter(r => assigned(s,x,r)), 'Direct');
+    if (includeOpen && viewer && mode(x) === 'open') result.view = ['Open to all'];
+    return result;
+  }
+  const sources = a => distinct(Object.values(a).flat()).join(' · ');
+  const inherited = (a,r) => (a[r] || []).filter(v => v !== 'Direct').join(' · ');
+  function stage(x,r,value) {
+    const id = x.key+'/'+r;
+    const original = r === 'mode' ? x.mode : !!direct(current,x)[r];
+    if (value === original) changes.delete(id);
+    else changes.set(id,{x,r,value});
+  }
+  function tick(x,r,on) {
+    if (current.too_big || current.ambiguous || !roles(x).includes(r) || inherited(access(current,x),r)) return;
+    if (on && r !== 'view' && direct(current,x).view) changes.delete(x.key+'/view');
+    stage(x,r,on);
+    if (r === 'view' && !on) roles(x).slice(1).forEach(v => stage(x,v,false));
+  }
+  function info(s) {
+    return chip(s.groups ? 'Person' : 'Group · '+(s.member_count == null ? 'AD' : s.member_count.toLocaleString('en-US')+' members'),'s-info') +
+      (s.is_self ? chip('You','s-ok') : '') + (s.kind === 'sa' ? chip('SA admin','s-warning') : '') +
+      (s.kind === 'service' ? chip('Service account') : '') + (s.source ? chip(s.source) : '') +
+      (s.too_big ? chip('over 2,000 members','s-warning') : '') + (s.ambiguous ? chip('2 EDIPIs','s-critical') : '');
   }
 
-  if (adRows) {
-    for (const btn of adRows.querySelectorAll(".acc-ad-r")) wireAdRow(btn);
-  }
+  root.innerHTML = `
+    <section class="card acx-search">
+      <div class="acx-line"><label for="acx-query">Find a person or AD group</label>
+        <button class="acx-link acx-end" data-tab="who">Who has access?</button></div>
+      <div class="acx-field">${lens}<input type="search" id="acx-query" autocomplete="off" placeholder="Person, AD account, EDIPI or group" role="combobox" aria-controls="acx-results" aria-expanded="false" aria-autocomplete="list"></div>
+      <div id="acx-message" role="alert"></div><div id="acx-results" role="listbox" aria-label="AD results"></div>
+      <div id="acx-recent" class="acx-line"></div>
+    </section>
+    <section id="acx-header" class="card" hidden></section>
+    <section id="acx-panel" class="card" hidden></section>
+    <div id="acx-bar" class="card" hidden></div>
+    <dialog class="dlg" aria-labelledby="acx-question"></dialog>`;
+  const query = $('#acx-query'), results = $('#acx-results'), header = $('#acx-header');
+  const panel = $('#acx-panel'), bar = $('#acx-bar'), dialog = $('dialog');
+  const appbar = document.querySelector('.appbar');
+  new ResizeObserver(() => { header.style.top = appbar.offsetHeight+'px'; }).observe(appbar);
 
-  function renderAdResults(results, statusText) {
-    if (adStatus) adStatus.textContent = statusText || "";
-    if (!adRows) return;
-    adRows.replaceChildren();
-    if (!results.length) {
-      adRows.append(el("div", "acc-m-empty", "No matching AD users or groups."));
+  function highlight(s,tokens) {
+    if (!tokens.length) return esc(s);
+    return s.split(new RegExp('('+tokens.join('|')+')','ig')).map((v,i) =>
+      i%2 ? '<mark>'+esc(v)+'</mark>' : esc(v)).join('');
+  }
+  const words = s => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  let listFilter = 'All', request, adding = false;
+  function showHolders() {
+    const host = $('#acx-recent');
+    host.innerHTML = '';
+    if (current || tab === 'who' || query.value.trim()) return;
+    const holders = subjects.filter(s => s.inherited.length || Object.keys(s.direct).length);
+    const list = holders.filter(s => listFilter === 'All' || (listFilter === 'Expiring' ? s.until :
+      s.target_type === (listFilter === 'People' ? 'person' : 'group')));
+    host.innerHTML = `<strong>With access now</strong><div class="acx-segments">${['All','People','Groups','Expiring'].map(v =>
+      `<button data-list="${v}" aria-pressed="${v===listFilter}">${v}</button>`).join('')}</div>
+      <div class="acx-holders">${list.map(s => `<button class="acx-match" data-select="${s.id}">
+        <span class="acx-line">${clip(s.name)} ${info(s)} ${s.until ? chip('until '+s.until,'s-warning') : ''}
+        <span class="acx-muted">${clip(s.sam)}</span></span>
+        ${clip(distinct(s.inherited.map(v => v[2])).join(', ') || 'Direct')}</button>`).join('') || 'No matching grants'}</div>`;
+  }
+  function search() {
+    clearTimeout(timer);
+    request?.abort();
+    const q = query.value.trim();
+    matches = [];
+    index = -1;
+    query.removeAttribute('aria-activedescendant');
+    query.setAttribute('aria-expanded',q.length >= 2);
+    $('#acx-message').textContent = adding ? 'Pick someone for '+title(picked) : '';
+    showHolders();
+    results.textContent = q ? (q.length < 2 ? 'Type at least 2 characters' : 'Searching AD…') : '';
+    if (q.length < 2) return;
+    timer = setTimeout(async () => {
+      request = new AbortController();
+      try {
+        const response = await fetch(data.path+'api/admin/ad-search?q='+encodeURIComponent(q), {signal:request.signal});
+        const body = await response.json();
+        if (q !== query.value.trim()) return;
+        const tokens = words(q).sort((a,b) => b.length-a.length);
+        matches = (body.results || []).map(register);
+        for (const s of subjects) s.sources = null;
+        if (!body.ok || !body.ad_live) $('#acx-message').textContent = body.error || body.status;
+        results.innerHTML = matches.map((s,i) =>
+          `<button role="option" aria-selected="false" id="acx-match-${i}" class="acx-match" data-select="${s.id}">
+          <span><span class="acx-line"><strong>${clip(s.name,highlight(s.name,tokens))}</strong>${info(s)}
+          ${s.card_matched ? chip('card matched','s-ok') : ''}</span>
+          <span class="acx-line"><span class="mono">${highlight(s.sam,tokens)}</span>
+          <span class="acx-muted">${clip(s.upn || s.dn || '',highlight(s.upn || s.dn || '',tokens))}</span></span></span>
+          <span class="acx-action">Select ›</span></button>`).join('') || esc(body.status || 'No matches');
+        results.scrollTop = 0;
+      } catch (error) {
+        if (error.name !== 'AbortError') results.textContent = 'AD search unavailable. Try again.';
+      }
+    },300);
+  }
+  query.oninput = search;
+  query.onkeydown = e => {
+    if (e.key === 'Escape') { adding = false; query.value = ''; search(); }
+    if (!matches.length) return;
+    if (e.key === 'Enter') { e.preventDefault(); select(matches[Math.max(0,index)]); return; }
+    if (!['ArrowDown','ArrowUp'].includes(e.key)) return;
+    e.preventDefault();
+    index = e.key === 'ArrowDown' ? (index+1)%matches.length : (index <= 0 ? matches.length-1 : index-1);
+    [...results.querySelectorAll('button')].forEach((b,i) => b.setAttribute('aria-selected',i === index));
+    const active = results.children[index];
+    query.setAttribute('aria-activedescendant',active.id);
+    active.scrollIntoView({block:'nearest'});
+  };
+  function select(s) {
+    if (s?.ambiguous) {
+      $('#acx-message').textContent = 'Refused: 2 EDIPIs on this account';
+      query.focus();
       return;
     }
-    const curSubj = grantForm ? (grantForm.querySelector('input[name="subject"]') || {}).value : "";
-    const curGuid = grantForm ? (grantForm.querySelector('input[name="object_guid"]') || {}).value : "";
-    for (const x of results) {
-      const isSelf = Boolean(x.is_self);
-      const isSel = Boolean((curGuid && x.object_guid && curGuid === x.object_guid) || (!curGuid && curSubj && curSubj === (x.cn || x.sam || x.name)));
-      const btn = el("button", "acc-ad-r" + (isSel ? " sel" : "") + (isSelf ? " is-self" : ""));
-      btn.type = "button";
-      btn.dataset.adId = x.id || "";
-      btn.dataset.targetType = x.target_type || "person";
-      btn.dataset.subject = x.cn || x.sam || x.name || "";
-      btn.dataset.displayName = x.name || "";
-      btn.dataset.cn = x.cn || "";
-      btn.dataset.sam = x.sam || "";
-      btn.dataset.upn = x.upn || "";
-      btn.dataset.dn = x.dn || "";
-      btn.dataset.objectGuid = x.object_guid || "";
-      btn.dataset.email = x.email || "";
-      btn.dataset.kind = x.account_kind || "standard";
-      btn.dataset.kindLabel = x.account_label || "Standard";
-      btn.dataset.isSelf = isSelf ? "1" : "0";
-      btn.dataset.selfWarn = x.self_check_warning || "";
+    if (s !== current && changes.size) {
+      ask('Discard '+count()+'?', 'Discard','Keep editing',() => { changes.clear(); select(s); });
+      return;
+    }
+    current = s;
+    tab = adding && s ? 'who' : 'templates';
+    adding = false;
+    folded.clear();
+    filter = query.value = '';
+    only = review = false;
+    search();
+    render();
+    if (!s) query.focus();
+    if (header.getBoundingClientRect().top < appbar.offsetHeight+1 || window.scrollY) root.scrollIntoView();
+  }
+  function identity() {
+    header.hidden = !current && tab !== 'who';
+    if (header.hidden) return;
+    if (!current) {
+      header.innerHTML = '<div class="acx-line"><strong>Who has access</strong><button class="btn sm acx-end" data-select="">Back to search</button></div>';
+      return;
+    }
+    const s = current, until = s.until;
+    const avatar = s.groups ? esc(s.name.split(/\s+/).slice(0,2).map(v => v[0]).join('')) : icon('<use href="#i-users"/>');
+    const memberships = s.groups || [];
+    const tabs = [['templates','Templates',templates],['pages','Pages',pages],['who','Who has access']];
+    header.innerHTML = `<div class="acx-line">
+      <span class="acx-avatar">${avatar}</span>
+      <div class="acx-grow"><div class="acx-line"><strong>${clip(s.name)}</strong>${info(s)}${until ? chip('until '+until,'s-warning') : ''}</div>
+      <div class="acx-line acx-meta"><span class="mono">${esc(s.sam)}</span>
+      ${memberships.slice(0,4).map(n => chip(n)).join('')}
+      ${memberships.length > 4 ? '<span title="'+esc(memberships.slice(4).join(', '))+'">'+chip('+'+(memberships.length-4))+'</span>' : ''}</div></div>
+      <button class="btn sm" data-select="">Change</button></div>
+      ${s.is_self ? '<div class="c-warning">'+(data.self_grant ? 'Self-grant enabled · recorded in Activity' : 'Self-grant is off. Your grants give you nothing.')+'</div>' : ''}
+      ${s.self_check_warning ? '<div class="c-warning">'+esc(s.self_check_warning)+'</div>' : ''}
+      ${s.too_big ? '<p class="note bad">Group over 2,000 members. Choose a smaller group.</p>' : ''}
+      ${!s.object_guid ? '<p class="hint">Search AD and select the account to add new rights.</p>' : ''}
+      <div class="acx-segments">${tabs.map(([id,label,list]) =>
+        `<button data-tab="${id}" aria-pressed="${tab===id}">${label} ${list ? '<span>'+list.filter(x => access(s,x,true).view).length+' of '+list.length+'</span>' : ''}</button>`).join('')}</div>`;
+  }
 
-      const main = el("span", "acc-ad-r-main");
-      const top = el("span", "acc-ad-r-top");
-      top.append(el("b", "", x.name || x.cn || ""), document.createTextNode(" "));
-      const tagCls = isSelf ? "acc-acct-tag you" : (x.account_kind === "sa" ? "acc-acct-tag sa" : (x.account_kind === "group" ? "acc-acct-tag grp" : "acc-acct-tag"));
-      const tagTxt = isSelf ? (allowSelfGrant ? "You \u00b7 Self-grant on (flagged)" : "You \u00b7 Self-grant off") : (x.account_label || "Standard");
-      top.append(el("span", tagCls, tagTxt));
-      main.append(top);
-      const subText = [x.cn, x.sam, x.email].filter(Boolean).join(" \u00b7 ");
-      main.append(el("span", "acc-ad-r-sub", subText));
-      if (x.groups && x.groups.length) {
-        main.append(el("span", "acc-ad-r-grps", "Groups: " + x.groups.join(", ")));
+  function box(x,r,a,s=current) {
+    if (!roles(x).includes(r)) return r === 'approve' ?
+      '<span class="acx-muted" aria-disabled="true" aria-label="no approval step" title="no approval step">–</span>' : '';
+    const via = inherited(a,r);
+    const hint = via || (a[r] || []).join(' · ');
+    return `<label class="acx-box" title="${esc(hint || cap(r))}">
+      <input type="checkbox" data-owner="${s.id}" data-right="${x.key}/${r}" ${s === current && changes.has(x.key+'/'+r) ? 'class="acx-changed"' : ''} aria-label="${cap(r)} · ${esc(title(x)+' '+hint)}"
+      ${a[r] ? 'checked' : ''} ${via || s.too_big || s.ambiguous || (!s.object_guid && !direct(s,x)[r]) ? 'disabled' : ''}>${via ? lock : ''}</label>`;
+  }
+  function sourceCell(a) {
+    const s = sources(a);
+    return `<td class="acx-source"><div>${s.includes('via ') ? lock : ''}${clip(s || '—')}</div></td>`;
+  }
+  function visible(area) {
+    return templates.filter(x => (!area || area === x.area) && !folded.has(x.area) &&
+      x.name.toLowerCase().includes(filter.toLowerCase().trim()) && (!only || access(current,x).view));
+  }
+  function bulk(r,area='') {
+    const rows = visible(area).filter(x => roles(x).includes(r) && !inherited(access(current,x),r));
+    const n = rows.filter(x => access(current,x)[r]).length;
+    const hint = 'Toggle all visible '+(area || 'template')+' '+cap(r)+' rights';
+    return `<input type="checkbox" data-bulk="${areas.indexOf(area)}/${r}" title="${esc(hint)}" aria-label="${esc(hint)}"
+      ${!rows.length || current.too_big || !current.object_guid ? 'disabled' : ''} ${n && n===rows.length ? 'checked' : ''} ${n && n<rows.length ? 'data-mixed' : ''}>`;
+  }
+  function templateTable() {
+    const rows = templates.filter(x => x.name.toLowerCase().includes(filter.toLowerCase().trim()) && (!only || access(current,x).view));
+    $('#acx-table').innerHTML = `<table><thead><tr><th>Template</th>${columns.map(r =>
+      `<th class="acx-role">${cap(r)}<br>${bulk(r)}</th>`).join('')}<th class="acx-source">Source</th></tr></thead><tbody>` +
+      areas.map(area => {
+        const list = rows.filter(x => x.area === area);
+        if (!list.length) return '';
+        const open = !folded.has(area);
+        return `<tr class="acx-area"><td><button class="acx-fold" data-fold="${esc(area)}" aria-expanded="${open}">${chevron}
+          ${esc(area)} <span>${list.length} · ${list.filter(x => access(current,x).view).length} with access</span></button></td>
+          ${columns.map(r => '<td class="acx-role">'+bulk(r,area)+'</td>').join('')}<td class="acx-source">All in area</td></tr>` +
+          (open ? list.map(x => {
+            const a = access(current,x);
+            return `<tr><td class="acx-name">${clip(x.name)}</td>${columns.map(r =>
+              '<td class="acx-role">'+box(x,r,a)+'</td>').join('')}${sourceCell(a)}</tr>`;
+          }).join('') : '');
+      }).join('') + '</tbody></table>' + (rows.length ? '' : '<p class="acx-empty">No matching templates</p>');
+    panel.querySelectorAll('[data-mixed]').forEach(b => b.indeterminate = true);
+  }
+  function templatePanel() {
+    panel.innerHTML = `<div class="acx-tools acx-line">
+      <div class="acx-field">${lens}<input type="search" aria-label="Filter templates" placeholder="Filter templates" value="${esc(filter)}"></div>
+      <label><input type="checkbox" ${only ? 'checked' : ''}> Only with access</label>
+      <button class="acx-link" data-action="expand">Expand all</button>
+      <button class="acx-link" data-action="fold">Fold all</button>
+      <span class="acx-end acx-muted">Run includes View · Approve also includes View</span></div><div id="acx-table"></div>`;
+    panel.querySelector('input[type=search]').oninput = e => { filter = e.target.value; templateTable(); };
+    panel.querySelector('input[type=checkbox]').onchange = e => { only = e.target.checked; templateTable(); };
+    templateTable();
+  }
+  function pagePanel() {
+    panel.innerHTML = `<div class="acx-tools acx-line acx-muted">
+      <span><b>Open</b> - everyone who can use the portal</span>
+      <span><b>Locked</b> - only the people/groups ticked here (and admins)</span>
+      <span class="acx-end">Edit includes View</span></div>
+      <table><thead><tr><th>Page</th><th class="acx-mode">Mode</th><th class="acx-view">View</th>
+      <th class="acx-role">Edit</th><th class="acx-source">Source</th></tr></thead><tbody>` +
+      menus.map(menu => `<tr class="acx-area"><td colspan="5">${esc(menu)}</td></tr>` +
+        pages.filter(x => x.menu===menu).map(x => {
+          const open = mode(x)==='open', a = access(current,x);
+          return `<tr><td>${clip(x.label)}</td><td class="acx-mode"><div class="acx-segments">
+            ${['open','locked'].map(m => `<button data-mode="${x.key}/${m}" title="${m==='locked' ? 'Limit to ticked people' : 'Open to everyone'}" aria-label="${cap(m)} · ${esc(x.label)}" aria-pressed="${mode(x)===m}">${cap(m)}</button>`).join('')}
+            </div></td><td class="acx-view">${box(x,'view',a)}${open ? '<small>open to all</small>' : ''}</td>
+            <td class="acx-role">${box(x,'edit',a)}</td>${sourceCell(a)}</tr>`;
+        }).join('')).join('') + '</tbody></table>';
+  }
+  function whoPanel() {
+    panel.innerHTML = `<div class="acx-tools acx-line"><div class="acx-field">${lens}<input type="search" placeholder="Find a template or page" aria-label="Find a template or page"></div>
+      <select aria-label="Template or page" class="acx-grow"></select></div><div id="acx-who"></div>`;
+    const picker = panel.querySelector('select');
+    function options(q) {
+      picker.innerHTML = [...areas,...menus].map(name => {
+        const list = items.filter(x => (x.area || x.menu)===name && words(q).every(t => (name+' '+title(x)+' '+x.key).toLowerCase().includes(t)));
+        return list.length ? `<optgroup label="${areas.includes(name) ? 'Templates' : 'Pages'} · ${esc(name)}">${list.map(x =>
+          `<option value="${x.key}" ${picked===x ? 'selected' : ''}>${esc(title(x))}</option>`).join('')}</optgroup>` : '';
+      }).join('');
+      picker.disabled = !picker.value;
+      show();
+    }
+    function show() {
+      const out = $('#acx-who');
+      if (!picker.value) { out.innerHTML = '<p class="acx-empty">No matching templates or pages</p>'; return; }
+      picked = item(picker.value);
+      picker.title = title(picked);
+      const rows = subjects.map(s => {
+        const a = access(s,picked);
+        if (!a.view && s !== current) return '';
+        return `<tr><td><button class="acx-link" data-select="${s.id}">${clip(s.name)}</button> ${info(s)}</td>
+          ${roles(picked).map(r => '<td class="acx-role">'+box(picked,r,a,s)+'</td>').join('')}${sourceCell(a)}</tr>`;
+      }).join('');
+      out.innerHTML = `<div class="acx-line acx-tools">${mode(picked)==='open' ? 'Open to all' : ''}
+        <button class="btn" data-action="add">Add person or group</button></div>
+        <table><thead><tr><th>Name</th>${roles(picked).map(r => '<th class="acx-role">'+cap(r)+'</th>').join('')}
+        <th class="acx-source">Source</th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
+    picker.onchange = show;
+    panel.querySelector('input').oninput = e => options(e.target.value);
+    options('');
+  }
+
+  function changeList(undo) {
+    return '<div class="acx-list">'+[...changes].map(([id,{x,r,value}]) => {
+      const positive = r==='mode' ? value==='open' : value;
+      const label = r==='mode' ? (positive ? 'Open to all' : 'Lock page') : cap(r);
+      return `<div class="acx-line"><b class="${positive ? 'c-ok' : 'c-critical'}">${positive ? '+' : '−'} ${label}</b>
+        ${clip(title(x))}${undo ? '<button data-undo="'+id+'" class="acx-end acx-link">Undo</button>' : ''}</div>`;
+    }).join('')+'</div>';
+  }
+  function drawBar() {
+    bar.hidden = !changes.size;
+    if (bar.hidden) review = false;
+    bar.innerHTML = (review ? changeList(true) : '') + `<div class="acx-line">
+      <button class="acx-link" data-action="review" aria-expanded="${review}">${count()} · Review ${chevron}</button>
+      <button class="btn acx-end" data-action="reset">Undo all</button>
+      <button class="btn pri" data-action="save" ${changes.size ? '' : 'disabled'}>Save ${count()}</button></div>`;
+  }
+  function render() {
+    const focus = document.activeElement;
+    const attr = focus.getAttributeNames().find(k => k.startsWith('data-'));
+    identity();
+    panel.hidden = !current && tab !== 'who';
+    if (panel.hidden) panel.innerHTML = '';
+    else if (tab==='who') whoPanel();
+    else if (tab==='pages') pagePanel();
+    else templatePanel();
+    drawBar();
+    if (focus.dataset.right && !focus.isConnected) {
+      root.querySelector(`[data-right="${CSS.escape(focus.dataset.right)}"][data-owner="${focus.dataset.owner}"]`)?.focus({preventScroll:true});
+    } else if (attr && !focus.isConnected) root.querySelector(`[${attr}="${CSS.escape(focus.getAttribute(attr))}"]`)?.focus({preventScroll:true});
+  }
+  function ask(question,yes,no,action,body='') {
+    dialog.innerHTML = `<form><h2 id="acx-question">${esc(question)}</h2>${body}
+      <div class="btns"><button type="button" class="btn acx-end">${no}</button><button class="btn pri" type="submit">${yes}</button></div></form>`;
+    dialog.querySelector('button').onclick = () => dialog.close();
+    dialog.querySelector('form').onsubmit = e => {
+      e.preventDefault();
+      dialog.close();
+      action(new FormData(e.target));
+    };
+    dialog.showModal();
+  }
+  function localDate(d) {
+    return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16).replace('T',' ');
+  }
+  function save() {
+    const stamp = count();
+    const hasRights = [...changes.values()].some(c => c.value === true);
+    ask('Save '+stamp+'?', 'Save '+stamp,'Cancel',form => {
+      const post = document.getElementById('access-save');
+      const fields = {
+        subject:current.cn || current.sam, expected_name:current.name, object_guid:current.object_guid || '',
+        target_type:current.target_type, reason:form.get('reason'), expiry:form.get('expiry') || 'none',
+        until:form.get('date') || '', changes:JSON.stringify([...changes.values()].map(({x,r,value}) =>
+          ({key:x.key,name:title(x),role:r,value,ids:direct(current,x)[r]})))
+      };
+      for (const [name,value] of Object.entries(fields)) {
+        const input = document.createElement('input');
+        Object.assign(input,{type:'hidden',name,value});
+        post.append(input);
       }
-      const actionPill = el("span", "btn sm" + (isSel ? " pri" : ""), isSel ? "\u2713 Active" : "Select");
-      btn.append(main, actionPill);
-      wireAdRow(btn);
-      adRows.append(btn);
-    }
+      post.submit();
+    },`<p class="sub">${esc(current.name)} · ${esc(current.sam)}</p>${changeList(false)}
+      <div class="field"><label for="acx-reason">Reason (required)</label><input id="acx-reason" name="reason" maxlength="500" required pattern=".*\\S.*" autofocus placeholder="Ticket or reason for change"></div>
+      <div class="field"><label for="acx-expiry">Expiry · new rights</label><select id="acx-expiry" name="expiry" ${hasRights ? '' : 'disabled'}>
+      <option value="none">Never</option><option value="8h">8 hours</option><option value="1d">1 day</option><option value="7d">7 days</option><option value="date">Date</option></select></div>
+      <div class="field" hidden><label for="acx-date">Until</label><input type="date" name="date" id="acx-date" min="${localDate(new Date()).slice(0,10)}"></div>`);
+    $('#acx-expiry').onchange = e => {
+      const date = $('#acx-date');
+      date.required = e.target.value === 'date';
+      date.parentElement.hidden = date.disabled = !date.required;
+    };
   }
-
-  let adTimer = null;
-  async function runAdSearch() {
-    if (!adQuery) return;
-    const q = adQuery.value.trim();
-    if (adStatus) adStatus.textContent = "Searching directory\u2026";
-    try {
-      const resp = await fetch(portalPath + "api/admin/ad-search?q=" + encodeURIComponent(q), { credentials: "same-origin" });
-      const data = await (window.portalResponseJson || function (x) { return x.json(); })(resp);
-      if (!resp.ok) {
-        if (adStatus) adStatus.textContent = data.error || "AD search failed.";
-        return;
+  root.addEventListener('click', e => {
+    const el = e.target.closest('button,input');
+    if (!el || el.closest('dialog')) return;
+    const d = el.dataset;
+    if ('select' in d) return select(subject(d.select));
+    if (d.list) { listFilter = d.list; showHolders(); return; }
+    if (d.tab) {
+      query.value = '';
+      tab = d.tab;
+      adding = false;
+      search();
+      review = false;
+    } else if (d.fold) {
+      if (folded.has(d.fold)) folded.delete(d.fold);
+      else folded.add(d.fold);
+    } else if (d.bulk) {
+      const [i,r] = d.bulk.split('/');
+      const area = areas[i];
+      const list = visible(area).filter(x => roles(x).includes(r) && !inherited(access(current,x),r));
+      const on = list.some(x => !access(current,x)[r]);
+      list.forEach(x => tick(x,r,on));
+    } else if (d.right) {
+      const [key,r] = d.right.split('/');
+      const owner = subject(d.owner), x = item(key), checked = el.checked;
+      const apply = () => {
+        current = owner;
+        if (checked && mode(x)==='open') stage(x,'mode','locked');
+        tick(x,r,checked);
+        render();
+      };
+      el.checked = !checked;
+      if (owner !== current && changes.size) {
+        return ask('Save or undo changes for '+current.name+' first','OK','Back',()=>{});
       }
-      renderAdResults(data.results || [], data.status || "");
-    } catch (err) {
-      if (adStatus) adStatus.textContent = err.status ? err.message : "Could not reach AD search endpoint.";
-    }
-  }
-
-  if (adQuery) {
-    adQuery.addEventListener("input", () => {
-      clearTimeout(adTimer);
-      adTimer = setTimeout(runAdSearch, 240);
-    });
-    adQuery.addEventListener("keydown", ev => {
-      if (ev.key === "Enter") {
-        ev.preventDefault();
-        clearTimeout(adTimer);
-        runAdSearch();
-      }
-    });
-  }
-  const adSearchBtn = document.querySelector("#acc-ad-search");
-  if (adSearchBtn) adSearchBtn.addEventListener("click", runAdSearch);
-  const adResetBtn = document.querySelector("#acc-ad-reset");
-  if (adResetBtn && adQuery) {
-    adResetBtn.addEventListener("click", () => {
-      adQuery.value = "";
-      runAdSearch();
-    });
-  }
-
-  function wireFixButtons(scope) {
-    const roleIds = { view: "acc-rv", run: "acc-rr", approve: "acc-rap", admin: "acc-rad" };
-    for (const btn of scope.querySelectorAll(".acc-fix-btn")) {
-      btn.addEventListener("click", () => {
-        const role = btn.dataset.accFix || "";
-        const cnVal = btn.dataset.accCn || "";
-        const isSelf = cnVal && cnVal.toLowerCase() === (accApp.dataset.actorCn || "").toLowerCase();
-        applyTarget({
-          id: "fix_" + cnVal,
-          target_type: "person",
-          subject: cnVal,
-          name: btn.dataset.accName || cnVal,
-          cn: cnVal,
-          sam: btn.dataset.accSam || "",
-          dn: btn.dataset.accDn || "",
-          object_guid: btn.dataset.accGuid || "",
-          account_kind: btn.dataset.accKind || "standard",
-          account_label: btn.dataset.accKind === "sa" ? "SA admin account" : "Standard",
-          is_self: isSelf,
-        });
-        const cb = document.getElementById(roleIds[role]);
-        if (cb && !cb.disabled) cb.checked = true;
-        const consoleEl = document.querySelector("#acc-console");
-        if (consoleEl) consoleEl.scrollIntoView({ behavior: "smooth", block: "start" });
-        const reasonEl = document.querySelector("#acc-reason");
-        if (reasonEl && !reasonEl.disabled) reasonEl.focus();
-        showToast("Loaded " + (btn.dataset.accName || cnVal) + " with " + role.toUpperCase() + " ticked \u2014 enter a reason to grant.");
-      });
-    }
-  }
-
-  wireFixButtons(accApp);
-
-  function renderEffective(doc) {
-    if (!effBanner || !provTable || !doc || !doc.person) return;
-    const p = doc.person;
-    effBanner.replaceChildren();
-    effBanner.append(el("b", "", p.name || p.cn || ""));
-    effBanner.append(document.createTextNode(" ("));
-    effBanner.append(el("span", "mono", p.cn || ""));
-    if (p.sam) effBanner.append(document.createTextNode(" \u00b7 " + p.sam));
-    effBanner.append(document.createTextNode(") \u2014 " + (doc.summary || "")));
-
-    provTable.replaceChildren();
-    const hdr = el("div", "acc-prov-hdr");
-    for (const col of ["Role", "Effective", "Why (all.yml & portal grant trace)", "Quick action"]) {
-      hdr.append(el("div", "", col));
-    }
-    provTable.append(hdr);
-
-    const badgeCls = { view: "v", run: "r", approve: "ap", admin: "ad" };
-    for (const r of doc.roles || []) {
-      const row = el("div", "acc-prov-row" + (r.allowed ? "" : " is-no"));
-      const colRole = el("div");
-      colRole.append(el("span", "acc-rbadge " + (badgeCls[r.role] || ""), r.label + (r.role === "admin" ? " (page only)" : "")));
-      const colEff = el("div");
-      colEff.append(el("span", "chip " + (r.allowed ? "ok" : "crit"), r.allowed ? "\u2713 Allowed" : "\u2715 Denied"));
-      const colWhy = el("div", "acc-pr-why", r.why || "");
-      const colAct = el("div", "acc-pr-act");
-      if (r.can_fix) {
-        const fix = el("button", "sm acc-fix-btn", "+ Grant " + r.label + " \u2192");
-        fix.type = "button";
-        fix.dataset.accFix = r.role;
-        fix.dataset.accCn = p.cn || "";
-        fix.dataset.accName = p.name || "";
-        fix.dataset.accSam = p.sam || "";
-        fix.dataset.accDn = p.dn || "";
-        fix.dataset.accGuid = p.object_guid || "";
-        fix.dataset.accKind = p.account_kind || "standard";
-        colAct.append(fix);
-      } else if (r.fix_blocked_self) {
-        colAct.append(el("span", "chip ro", "Self-grant off (all.yml)"));
-      } else {
-        colAct.append(el("span", "mono acc-muted", "\u2014"));
-      }
-      row.append(colRole, colEff, colWhy, colAct);
-      provTable.append(row);
-    }
-    wireFixButtons(provTable);
-  }
-
-  async function runEffective(q) {
-    try {
-      const resp = await fetch(portalPath + "api/admin/effective-access?q=" + encodeURIComponent(q), { credentials: "same-origin" });
-      if (!resp.ok) return;
-      const doc = await resp.json();
-      renderEffective(doc);
-    } catch (_err) {
-      // Fallback: normal form GET submission already works without JS
-    }
-  }
-
-  if (effForm && effInput) {
-    effForm.addEventListener("submit", ev => {
-      ev.preventDefault();
-      runEffective(effInput.value.trim());
-    });
-  }
-  for (const qbtn of accApp.querySelectorAll(".acc-qchip")) {
-    qbtn.addEventListener("click", () => {
-      for (const x of accApp.querySelectorAll(".acc-qchip")) x.classList.remove("on");
-      qbtn.classList.add("on");
-      const val = qbtn.dataset.eff || "";
-      if (effInput) effInput.value = val;
-      runEffective(val);
-    });
-  }
-
-  const stabs = Array.from(accApp.querySelectorAll(".acc-stab"));
-  const mRows = Array.from(accApp.querySelectorAll(".acc-m-row"));
-  for (const stab of stabs) {
-    stab.addEventListener("click", ev => {
-      ev.preventDefault();
-      const src = stab.dataset.accSrc || "all";
-      for (const s of stabs) {
-        const on = (s.dataset.accSrc || "all") === src;
-        s.classList.toggle("on", on);
-        s.setAttribute("aria-pressed", String(on));
-      }
-      for (const row of mRows) {
-        const rsrc = row.dataset.accRowSrc || "";
-        row.hidden = src !== "all" && rsrc !== src;
-      }
-    });
-  }
-}
-
-// 1.159.0: per-template people - Where switch, the template pick list, the live preview, the expiry date, the person sheet
-if (accApp) {
-  const form = document.querySelector("#acc-grant-form");
-  const right = form;
-  const pick = document.querySelector("#acc-tpl-pick");
-  const foot = document.querySelector("#acc-pick-foot");
-  const grantBtn = document.querySelector("#acc-grant-btn");
-  const pvHost = document.querySelector("#acc-pv-host");
-  const pvName = document.querySelector("#acc-pv-name");
-  const effNow = document.querySelector("#acc-eff-now");
-  const portalPath = accApp.dataset.portalPath || "/portal/";
-  let person = (document.querySelector("#acc-ed-name") || {}).textContent || "";
-  let targetType = (form && form.querySelector('input[name="target_type"]') || {}).value || "person";
-
-  function mk(tag, cls, text) {
-    const n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text !== undefined && text !== null) n.textContent = String(text);
-    return n;
-  }
-  function where() {
-    const r = form && form.querySelector('input[name="where"]:checked');
-    return r ? r.value : "portal";
-  }
-  function picked() {
-    const out = [];
-    if (!pick) return out;
-    for (const row of pick.querySelectorAll(".acc-pick-row")) {
-      const run = row.querySelector('input[data-pick-role="run"]');
-      const app = row.querySelector('input[data-pick-role="approve"]');
-      const r = Boolean(run && run.checked), a = Boolean(app && app.checked);
-      row.classList.toggle("on", r || a);
-      if (r || a) out.push({ name: row.dataset.pickName, area: row.dataset.pickArea, run: r, approve: a });
-    }
-    return out;
-  }
-  function renderPreview(list) {
-    if (!pvHost) return;
-    const tpl = where() === "templates";
-    const roles = Array.from(form ? form.querySelectorAll('input[name="roles"]:checked') : []).map(x => x.value);
-    const limited = tpl || roles.indexOf("view") < 0;
-    const box = mk("div", "acc-pv");
-    const bar = mk("div", "acc-pv-bar");
-    bar.append(mk("span", "mark", "S"), mk("b", "", "Site portal"));
-    const cur = mk("a", "cur", "Actions");
-    bar.append(cur, mk("a", "", "Jobs"), mk("a", "", "Approvals"), mk("a", "", "My access"));
-    for (const nm of ["Reports", "Operations"]) {
-      const node = mk(limited ? "s" : "a", "", nm);
-      if (limited) node.title = "Needs View on the whole portal";
-      bar.append(node);
-    }
-    bar.append(mk("span", "mono acc-muted acc-nowrap acc-pv-who", person));
-    const body = mk("div", "acc-pv-body");
-    if (tpl) {
-      for (const t of list.slice(0, 8)) {
-        const c = mk("div", "acc-pv-card");
-        const b = mk("b", "", t.name);
-        b.title = t.name;
-        c.append(b, mk("small", "", t.area + " · " + [t.run ? "Run" : "", t.approve ? "Approve" : ""].filter(Boolean).join(" + ")));
-        const btns = mk("div", "acc-pv-btns");
-        if (t.run) btns.append(mk("span", "acc-pv-b pri", "▶ Run"));
-        if (t.approve) btns.append(mk("span", "acc-pv-b", "Approvals"));
-        c.append(btns);
-        body.append(c);
-      }
-      if (list.length > 8) body.append(mk("div", "acc-pv-card more", "+" + (list.length - 8) + " more"));
-      if (!list.length) body.append(mk("p", "acc-muted acc-pv-none", "Tick Run or Approve on a template: its card shows here."));
+      if (checked && mode(x)==='open') return ask('Lock '+x.label+'?', 'Lock','Keep open',apply);
+      return apply();
+    } else if (d.mode) {
+      const [key,next] = d.mode.split('/');
+      const x = item(key);
+      if (mode(x)===next) return;
+      const apply = () => { stage(x,'mode',next); render(); };
+      if (next==='locked') return ask('Lock '+x.label+'? Only ticked people and admins will see it','Lock','Keep open',apply);
+      return apply();
+    } else if (d.undo) {
+      changes.delete(d.undo);
     } else {
-      const what = roles.length ? roles.map(r => r[0].toUpperCase() + r.slice(1)).join(", ") : "nothing ticked yet";
-      body.append(mk("p", "acc-muted acc-pv-none", "Whole portal: " + what + ". Run gives every template on the portal (actions.yml who lists excepted)."));
-    }
-    const ft = mk("div", "acc-pv-foot", "Struck-through items are hidden for this person: a template grant gives that template only (its form, launch, jobs, approvals). " +
-      "AD down: a grant picked from AD (matched by objectGUID) and a group grant pause.");
-    box.append(bar, body, ft);
-    pvHost.replaceChildren(box);
-  }
-  function refresh() {
-    const tpl = where() === "templates";
-    if (form) form.classList.toggle("where-tpl", tpl);
-    const list = picked();
-    if (pick) {
-      const counts = {};
-      for (const t of list) counts[t.area] = (counts[t.area] || 0) + 1;
-      for (const n of pick.querySelectorAll(".acc-pick-n")) {
-        const c = counts[n.dataset.areaN] || 0;
-        n.textContent = c ? c + " picked" : "";
+      switch (d.action) {
+        case 'add': adding = true; search(); query.focus(); return;
+        case 'expand': folded.clear(); break;
+        case 'fold': areas.forEach(a => folded.add(a)); break;
+        case 'review': review = !review; break;
+        case 'reset': changes.clear(); break;
+        case 'save': return save();
+        default: return;
       }
     }
-    const nr = list.filter(t => t.run).length, na = list.filter(t => t.approve).length;
-    if (foot) {
-      foot.replaceChildren();
-      if (list.length) {
-        foot.append(mk("b", "", list.length + " template" + (list.length === 1 ? "" : "s")), document.createTextNode(" · Run " + nr + " · Approve " + na + " · "));
-      } else {
-        foot.append(document.createTextNode("No template picked · "));
-      }
-      foot.append(mk("span", "acc-muted", "Approve only where the workflow has an approval step"));
-    }
-    if (grantBtn) {
-      grantBtn.textContent = tpl ? (list.length ? "Grant on " + list.length + " template" + (list.length === 1 ? "" : "s") + " →" : "Pick templates first")
-        : "Grant portal access →";
-      grantBtn.disabled = tpl && (!list.length || targetType !== "person" && targetType !== "group");
-    }
-    renderPreview(list);
-  }
-  if (form) {
-    form.addEventListener("change", refresh);
-    form.addEventListener("submit", ev => {
-      if (where() === "templates" && !picked().length) { ev.preventDefault(); refresh(); }
-    });
-  }
-  const pq = document.querySelector("#acc-pick-q");
-  if (pq && pick) {
-    pq.addEventListener("input", () => {
-      const q = pq.value.trim().toLowerCase();
-      for (const row of pick.querySelectorAll(".acc-pick-row")) row.hidden = Boolean(q) && (row.dataset.hay || "").indexOf(q) < 0;
-      for (const ar of pick.querySelectorAll(".acc-pick-area")) {
-        let n = ar.nextElementSibling, any = false;
-        while (n && n.classList.contains("acc-pick-row")) { if (!n.hidden) any = true; n = n.nextElementSibling; }
-        ar.hidden = !any;
-      }
-    });
-  }
-  const pAll = document.querySelector("#acc-pick-all");
-  if (pAll && pick) pAll.addEventListener("click", () => {
-    for (const row of pick.querySelectorAll('.acc-pick-row[data-published="1"]')) {
-      if (row.hidden) continue;
-      const run = row.querySelector('input[data-pick-role="run"]');
-      if (run) run.checked = true;
-    }
-    refresh();
+    render();
   });
-  const pClr = document.querySelector("#acc-pick-clear");
-  if (pClr && pick) pClr.addEventListener("click", () => {
-    for (const x of pick.querySelectorAll("input[type=checkbox]")) x.checked = false;
-    refresh();
-  });
-  // expiry date: shown only for "Date..."
-  for (const sel of accApp.querySelectorAll('select[name="expiry"]')) {
-    const scope = sel.closest("form") || accApp;
-    const sync = () => {
-      const on = sel.value === "date";
-      for (const x of scope.querySelectorAll(".acc-until, .acc-until-note")) x.classList.toggle("on", on);
-      const d = scope.querySelector('input[name="until"]');
-      if (d) d.required = on;
-    };
-    sel.addEventListener("change", sync);
-    sync();
-  }
-  accApp.addEventListener("acc-target", async ev => {
-    const t = ev.detail || {};
-    person = t.name || t.subject || "";
-    targetType = t.target_type || "person";
-    if (pvName) pvName.textContent = person;
-    refresh();
-    if (!effNow) return;
-    if (targetType !== "person") { effNow.textContent = "An AD group: each member gets this grant (AD down: it pauses)."; return; }
-    effNow.textContent = "Checking…";
-    try {
-      const q = t.cn || t.sam || t.subject || t.name || "";
-      const resp = await fetch(portalPath + "api/admin/effective-access?q=" + encodeURIComponent(q), { credentials: "same-origin" });
-      const data = await (window.portalResponseJson || function (x) { return x.json(); })(resp);
-      if (!resp.ok) { effNow.textContent = data.error || "Could not check."; return; }
-      const tg = (data.template_grants || []).length;
-      effNow.textContent = (data.summary || "") + (tg ? " Template grants: " + tg + "." : "");
-    } catch (err) {
-      effNow.textContent = "Could not check (" + (err.message || "network") + ").";
-    }
-  });
-  refresh();
-
-  // the person sheet: count the changes, Undo, fold areas, only rows with access
-  const sheet = document.querySelector("#acc-sheet-form");
-  if (sheet) {
-    const n = document.querySelector("#acc-sh-n");
-    const sum = document.querySelector("#acc-sh-sum");
-    const save = document.querySelector("#acc-sh-save");
-    const bar = document.querySelector("#acc-sheet-bar");
-    const count = () => {
-      const changes = [];
-      for (const box of sheet.querySelectorAll('input[name="tick"]')) {
-        const tr = box.closest("tr");
-        const changed = box.checked !== box.defaultChecked;
-        if (tr) tr.classList.toggle("pend", Array.from(tr.querySelectorAll('input[name="tick"]')).some(b => b.checked !== b.defaultChecked));
-        if (changed) {
-          const nm = tr ? (tr.querySelector(".nm") || {}).textContent : "";
-          const role = box.value.split("|")[1] === "approve" ? "Approve" : "Run";
-          changes.push((box.checked ? "+ " : "− ") + role + " on " + nm);
-        }
-      }
-      const k = changes.length;
-      if (n) { n.textContent = k ? k + " change" + (k === 1 ? "" : "s") : "No changes"; n.classList.toggle("on", k > 0); }
-      if (sum) { sum.textContent = k ? changes.slice(0, 3).join(" · ") + (k > 3 ? " · +" + (k - 3) + " more" : "") : "Tick or untick, then save"; sum.title = changes.join("\n"); }
-      if (save && !save.hasAttribute("data-locked")) { save.textContent = k ? "Save " + k + " change" + (k === 1 ? "" : "s") : "Save changes"; save.disabled = !k || save.dataset.ro === "1"; }
-      if (bar) bar.classList.toggle("dirty", k > 0);
-    };
-    if (save && save.disabled) save.dataset.ro = "1";
-    sheet.addEventListener("change", count);
-    sheet.addEventListener("reset", () => setTimeout(count, 0));
-    for (const t of sheet.querySelectorAll(".acc-area-t")) {
-      t.addEventListener("click", () => {
-        const body = t.closest("tbody");
-        const open = t.getAttribute("aria-expanded") !== "false";
-        t.setAttribute("aria-expanded", open ? "false" : "true");
-        t.textContent = (open ? "▸ " : "▾ ") + body.dataset.area;
-        for (const tr of body.querySelectorAll("tr[data-key]")) tr.classList.toggle("acc-hide", open);
-      });
-    }
-    const exp = document.querySelector("#acc-sh-expand");
-    if (exp) exp.addEventListener("click", () => {
-      for (const t of sheet.querySelectorAll(".acc-area-t")) {
-        t.setAttribute("aria-expanded", "true");
-        t.textContent = "▾ " + t.closest("tbody").dataset.area;
-      }
-      for (const tr of sheet.querySelectorAll("tr[data-key]")) tr.classList.remove("acc-hide");
-    });
-    const only = document.querySelector("#acc-sh-only");
-    if (only) only.addEventListener("click", () => {
-      const on = only.getAttribute("aria-pressed") !== "true";
-      only.setAttribute("aria-pressed", on ? "true" : "false");
-      for (const tr of sheet.querySelectorAll("tr[data-key]")) tr.hidden = on && tr.dataset.has !== "1" && !tr.classList.contains("pend");
-    });
-    count();
-  }
-}
+  const initial = item(new URLSearchParams(location.search).get('tpl'));
+  if (initial) { picked = initial; tab = 'who'; }
+  search();
+  render();
+})();
