@@ -278,3 +278,58 @@
   #ins-app .ibar {padding:9px 12px}
   #ins-app .ifields {gap:6px}
 }
+
+/* Report tables share the filter bar, card surfaces and text colours with Overview. */
+#ins-app .ireport {overflow-wrap:anywhere}
+#ins-app .ireport :is(td,th,button,small,.igroupname) {overflow-wrap:anywhere;white-space:normal}
+#ins-app .ireport h3 {font-size:14px;margin:18px 0 8px}
+#ins-app .ireport th:first-child {width:23%}
+#ins-app .ireport .ipaths th:first-child {width:82%}
+#ins-app .ireport .ileader th:first-child {width:16%}
+#ins-app .ireport .ileader :is(th,td)+:is(th,td) {border-left:1px solid var(--line)}
+#ins-app .ireport .ileader td {vertical-align:middle}
+#ins-app .isla {display:grid;grid-template-columns:1fr 1.15fr 1fr 1.2fr;align-items:center;gap:8px}
+#ins-app .isla .ispark {height:35px}
+#ins-app .isla small {font-size:11.5px}
+#ins-app .imini {display:block;width:100%;height:7px;margin:4px 0}
+#ins-app .istats {display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));margin:12px 0}
+#ins-app .istats>div {padding:13px;border-radius:10px;background:var(--card-strong);border:1px solid var(--edge)}
+#ins-app .istats strong {font-size:17px}
+#ins-app :is(.istats,.ipodium) small {display:block;color:var(--muted)}
+#ins-app .irank {display:flex;align-items:center;gap:8px}
+#ins-app .imedal {font-size:11px;font-weight:bold;flex:none;border-radius:50%;display:inline-grid;place-items:center;width:30px;height:30px}
+#ins-app .place0 {--medal:#bf8826}
+#ins-app .place1 {--medal:#8b9bb3}
+#ins-app .place2 {--medal:#b47952}
+#ins-app .imedal:is(.place0,.place1,.place2) {border:1px solid var(--medal);background:color-mix(in srgb,var(--medal) 18%,transparent)}
+#ins-app .ipodium {display:flex;align-items:flex-end;justify-content:center;text-align:center;gap:5px;margin:18px auto 0;max-width:660px}
+#ins-app .iplace {flex:1}
+#ins-app .iplace.place1 {order:-1}
+#ins-app .iplace .imedal {display:grid;width:100%;border-radius:8px 8px 0 0;height:40px;margin-top:8px;border:0;border-top:4px solid var(--medal);font-size:17px;background:linear-gradient(var(--edge),transparent)}
+#ins-app .iplace.place0 .imedal {height:77px}
+#ins-app .iplace.place1 .imedal {height:55px}
+#ins-app .ibounce {background:var(--accent-soft);border-radius:7px;color:var(--accent);font-weight:bold;padding-inline:5px}
+#ins-app .iheat {display:grid;grid-template-columns:3em repeat(24,minmax(0,1fr));gap:2px;text-align:center;font-size:11px;margin:12px 0}
+#ins-app .iheat>* {padding-block:5px;background:color-mix(in srgb,var(--accent) var(--intensity,0%),var(--card-strong))}
+@media(max-width:1100px) {
+  #ins-app .isla {grid-template-columns:1fr 1fr}
+  #ins-app .ireport :is(td,th) {padding:7px 5px}
+  #ins-app .iheat {font-size:10px;gap:1px}
+}
+#ins-app .ijump {gap:6px;color:var(--muted);font-size:12px}
+#ins-app .ijump button {font-size:11.5px;padding:4px 8px;gap:5px}
+#ins-app .ijump .icount {border:0;background:var(--line)}
+#ins-app .iclockswitch {display:none}
+#ins-app .ibacklog {width:100%;height:34px}
+#ins-app .ihistory th:last-child {width:14%}
+#ins-app .iawards {grid-template-columns:repeat(4,minmax(0,1fr))}
+#ins-app .ipodium b {font:700 16px var(--display,var(--sans))}
+@media(max-width:1100px) {
+  #ins-app .iawards {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #ins-app .ihistory tr>:is(:nth-child(6),:nth-child(7)) {display:none}
+  #ins-app .iclockswitch {display:flex;margin-left:auto}
+  #ins-app .ion-response .ileader tr>:nth-child(3),
+  #ins-app .ion-resolution .ileader tr>:nth-child(2) {display:none}
+  #ins-app .ireport .ileader th:first-child {width:23%}
+  #ins-app .isla {grid-template-columns:1fr 1.13fr 1.1fr 1.3fr}
+}

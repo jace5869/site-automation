@@ -770,6 +770,7 @@
     - {src: static/vi-netapp.js, dest: static/vi-netapp.js}
     - {src: static/vi-netapp.css, dest: static/vi-netapp.css}
     # 1.157.0: Operations > SnapMirror page on the ops-kit (tiles, table, live pill, flow map)
+    - {src: "{{ role_path }}/../../plugins/filter/servicenow_insights_backlog.py", dest: servicenow_insights_backlog.py}
     - {src: insights_page.py, dest: insights_page.py}
     - {src: "{{ role_path }}/../../plugins/filter/servicenow_insights_filters.py", dest: servicenow_insights_filters.py}
     - {src: static/insights.js, dest: static/insights.js}

@@ -66,6 +66,11 @@
   function go(changes, reset=false) {
     const next = new URLSearchParams(reset ? '' : location.search);
     if (!('page' in changes)) next.delete('page');
+    if ('scope' in changes) next.delete('star');
+    if (!('part' in changes)) {
+      next.delete('part');
+      next.delete('list');
+    }
     if (!('pg' in changes)) next.delete('pg');
     for (const [k,v] of Object.entries(changes)) {
       next.delete(k);
@@ -218,7 +223,6 @@
       if (key===view) b.setAttribute('aria-current','page');
       if (key==='overview' && d.figures) b.append(count(d.figures.opened));
       if (key==='queue' && d.figures) b.append(count(d.total));
-      if (!['overview','queue'].includes(key)) b.append(count('Soon'));
       nav.append(b);
     }
     return nav;
@@ -319,16 +323,16 @@
         name==='Priority'?(id==='?'?'Unknown':'P'+id):btn(groupName(id,true),()=>choose(id),'itext'),value(f,k),note(f,k)])):'No matching rows');
     }
   }
-  function spark(k) {
+  function spark(k,history=d.history) {
     const target = targets[k], x = i=>5+30*i;
-    const values = d.history.map(row=>row[k==='response'?1:2]).filter(n=>n!=null);
+    const values = history.map(row=>row[k==='response'?1:2]).filter(n=>n!=null);
     if (!values.length) return el('small','','No measured months');
     const low = Math.min(target-1,...values), high = Math.max(target+1,...values);
     const y = n=>50-44*(n-low)/(high-low);
     const s = svg('svg',{class:'ispark',viewBox:'0 0 340 56',preserveAspectRatio:'none',role:'img','aria-label':'12 months · '+names[k]});
     s.append(svg('path',{d:'M0 '+y(target)+'h340',stroke:'var(--muted)','stroke-dasharray':'4 3'}));
     let last = null;
-    d.history.forEach(([month,r,sla],i)=>{
+    history.forEach(([month,r,sla],i)=>{
       const n = k==='response'?r:sla;
       if (n!=null) {
         if (last!=null) s.append(svg('line',{x1:x(i-1),y1:y(last),x2:x(i),y2:y(n),stroke:'var(--accent)','stroke-width':2}));
@@ -397,17 +401,254 @@
         el('p','','Opened counts incidents and requests created in the period. SLA rates use measured completions, including earlier arrivals. Missing measurements are left out.'),
         el('p','','Time to respond uses business hours; time to resolve uses elapsed hours (incidents), as the report. Half finished within the median and 90% within p90. The full snapshot supplies Open now. The action queue may have a newer read time.')))]
     ];
-    const jump = el('nav','irow',el('strong','','On this tab'));
+    showSections(sections);
+  }
+  function showSections(sections) {
+    const jump = el('nav','irow ijump',el('strong','','On this tab'));
     app.append(jump);
     for (const [id,node,n] of sections) {
       node.id = 'ins-'+id;
       const title = node.querySelector('h2');
-      jump.append(btn(title.textContent,()=>node.scrollIntoView(),'itext'));
+      jump.append(btn(title.textContent,()=>node.scrollIntoView(),'ipill',n==null?'':count(n)));
       if (n!=null) title.append(count(n));
       app.append(node);
     }
   }
-  function trend() {
+  const percent = n=>n==null?'—':fmt(n)+'%';
+  const duration = n=>n==null?'—':fmt(n)+' h';
+  const sub = (title,caption)=>div('',el('strong','',title),el('small','',caption));
+  const empty = (what='matching tickets')=>div('iempty','No '+what+'. Check the filters or run ServiceNow - ticket insights in full mode.');
+  const heading = title=>el('h3','',title);
+  const medal = i=>el('span','imedal place'+i,['1st','2nd','3rd'][i]||fmt(i+1));
+  function meter(n,max=100,target=null) {
+    if (n==null) return '—';
+    const bar = svg('svg',{class:'imini',viewBox:'0 0 100 8',preserveAspectRatio:'none','aria-hidden':'true'},
+      svg('rect',{width:100,height:6,rx:2,fill:'var(--edge)'}),
+      svg('rect',{width:100*n/(max||1),height:6,rx:2,fill:'var(--accent)'}));
+    if (target!=null) bar.append(svg('path',{d:'M'+target+' 0v8',stroke:'var(--ink)','stroke-width':2}));
+    return div('',max===100?percent(n):fmt(n),bar);
+  }
+  function listing(key,headers,rows,missing,cls='') {
+    if (!rows.length) return empty(missing);
+    const [page,total] = d.detail.pages[key]||[1,rows.length];
+    const box = div('',table(headers,rows,cls));
+    if (total>25 && d.detail.pages[key]) {
+      const turn = step=>go({list:key,part:page+step});
+      box.append(div('irow ipaging',page>1?btn('‹ Previous',()=>turn(-1)):'',
+        'Page '+page+' of '+Math.ceil(total/25)+' · '+fmt(total),page*25<total?btn('Next ›',()=>turn(1)):''));
+    }
+    return box;
+  }
+  function leadership(s) {
+    const headers = title=>[title,'Response · hours & met %','Resolution · hours & met %'];
+    function row(id,f,title) {
+      return [title,...Object.keys(targets).map(k=>{
+        if (!f) return '—';
+        const [met,n,left] = f[k+'_counts'];
+        const h = k==='response'?'respond_h':'resolve_h';
+        const before = s.prior[id]?.[k];
+        const diff = before==null||f[k]==null?'':fixed(f[k]-before)+' pts';
+        return div('isla',div('',meter(f[k],100,targets[k]),el('small','','Target '+targets[k]+'%'),el('small','',diff)),
+          sub(fmt(met)+' / '+fmt(n-met),'Met / missed · '+fmt(left)+' left out'),
+          sub(duration(f[h]),'P50 · P90 '+duration(f[h+'_p90'])),spark(k,s.history[id]||[]));
+      })];
+    }
+    const priorities = [1,2,3,4,5].map(i=>{
+      const p = s.prio.find(x=>String(x.value)===String(i));
+      return row(i,d.priorities[i],sub('P'+i,p?.target_h!=null||p?.resp_target_h!=null?
+        'Targets '+duration(p.resp_target_h)+' / '+duration(p.target_h):''));
+    });
+    const children = div(''), find = el('input');
+    find.type = 'search';
+    find.placeholder = 'Find a unit or group…';
+    find.setAttribute('aria-label',find.placeholder);
+    function draw(page=0) {
+      const matches = teams().filter(([id])=>org.get(id).path.toLowerCase().includes(find.value.toLowerCase()));
+      children.replaceChildren(matches.length?table(headers('Next level'),matches.slice(page*10,page*10+10)
+        .map(([id,f])=>row(id,f,btn(groupName(id,true),()=>choose(id),'itext'))),'ileader'):empty('matching groups'),
+        matches.length>10?div('irow ipaging',page?btn('‹ Previous',()=>draw(page-1)):'',
+          'Page '+(page+1)+' of '+Math.ceil(matches.length/10),matches.length>(page+1)*10?btn('Next ›',()=>draw(page+1)):''):'');
+    }
+    find.oninput = ()=>draw();
+    draw();
+    const status = n=>n==null?'—':n?'Met':el('strong','icrit','Missed');
+    const clocks = div('irow iclockswitch');
+    const setClock = key=>{
+      box.className = 'ileadership ion-'+key;
+      clocks.replaceChildren(...['response','resolution'].map(k=>btn(k==='response'?'Response':'Resolution',
+        ()=>setClock(k),k===key?'chosen':'')));
+    };
+    const box = div('',div('irow',...['','incident','request'].map((type,i)=>btn(['All','Incidents','Requests'][i],
+      ()=>go({type}),get('type')===type?'chosen':'')),clocks),
+      heading('By priority'),table(headers('Priority'),priorities,'ileader'),
+      teams().length?div('',heading('By unit or group'),find,children):'',
+      heading('Breached · completed tickets'),
+      btn('Open breaches in Action queue ›',()=>go({view:'queue',reason:'breached',sla:''}),'itext'),
+      listing('breaches',['Ticket','Priority','Group','Response','Resolution','Done (UTC)'],
+        s.breaches.map(([number,p,id,r,f,date])=>[number,p?'P'+p:'—',btn(groupName(id,true),()=>choose(id),'itext'),status(r),status(f),date]),'missed SLAs'));
+    setClock('response');
+    return box;
+  }
+  function performance(s,add) {
+    const {matrix:m,hold,hops,codes,lifecycle:l,aging:a,changes:c,ctasks:t} = s;
+    add('response','Response and resolution',d.figures.completed,
+      'Measured completions · response in business hours, resolution in elapsed hours for incidents. Lines show 12 months of available ticket data against the target.',leadership(s));
+    add('severity','Severity',m.checked,'Incidents opened by priority. The matrix checks impact and urgency.',
+      div('',el('p','',fmt(m.off)+' outside the matrix · '+m.higher+' higher · '+m.lower+' lower'),
+        listing('', ['Priority','Opened','Median','Response','Resolution','No target'],s.prio.map(p=>
+          [p.label,p.count,duration(p.median_h),percent(p.resp),percent(p.sla),p.no_slo])),
+        heading('P1 and P2'),listing('majors',['Ticket','Priority','Opened','Group','Elapsed','Change or problem'],
+          s.majors.map(x=>[x.number,x.priority,x.opened,x.group||'—',duration(x.hours),x.change||x.problem||'—']),'major incidents')));
+    add('vip','VIP tickets',s.vip?.total,'Small tiers show counts only. Times and SLA results use completions.',
+      div('',listing('', ['Tier','Incidents','Requests','Open','Response','Resolution','Median'],(s.vip?.rows||[]).map(x=>
+        [x.label,x.incidents,x.requests,x.open,percent(x.resp),percent(x.resol),duration(x.median_h)]),'VIP data. Enable servicenow_insights_vip_fields'),
+        ...(s.vip?.defs||[]).filter(tier=>tier.rows.length).map(tier=>el('details','',
+          el('summary','',tier.label+' · SLA definitions ›'),listing('', ['Name','Kind','Tickets','Met','Missed','Rate','Median'],
+            tier.rows.map(x=>[x.name,x.kind,x.tickets,x.met,x.missed,percent(x.pct),duration(x.median_h)]))))));
+    add('process','Hops, on hold and codes',hold.open,'Hops exclude first assignment. Hold status comes from the full read, even for earlier periods. Codes use resolutions in the period.',
+      div('',div('istats',sub(hops.open,'Open over '+hops.limit+' hops'),sub(hold.late_n,'Awaiting caller over '+hold.caller_days+' business days'),
+        sub(hold.no_reason,'No hold reason · '+hold.unknown+' ages unknown'),sub(s.closure.count,'Resolved over '+s.closure.days+' days ago, still unclosed')),
+        heading('On hold'),listing('hold', ['Ticket','Reason','Group','Since','Business days'],hold.rows.map(x=>
+          [x.number,x.reason,x.group||'—',x.since||'—',x.late?el('strong','icrit',fmt(x.days)):fmt(x.days)]),'current holds'),
+        heading('Over the hop limit'),listing('hops', ['Ticket','Group','Priority','Hops','Age (days)'],hops.rows.map(x=>
+          [x.number,x.group||'—',x.priority,x.hops,x.age]),'excessive transfers'),heading('Resolution codes to review'),mix(codes.counts)));
+    add('outcomes','How incidents ended',codes.resolved,'Close codes, reopen counts and repeat incidents among resolutions.',
+      div('',div('istats',sub(percent(s.reopen[0]),fmt(codes.reopened)+' reopened'),sub(percent(s.reopen7.pct),'Reopened within 7 days'),
+        sub(percent(s.came_back[0]),'Came back within '+d.repeat+' days'),sub(percent(s.outcomes.unable[0]),'Unable to resolve'),
+        s.fcr?sub(percent(s.fcr.now),'First contact'):''),
+        listing('', ['Code','Tickets','Outcome','Rule'],s.outcomes.codes,'resolution codes')));
+    add('states','Time in each state',l.n,'Average elapsed hours for resolved incidents with state history. The last column runs from resolution to closure.',
+      listing('', ['Group','Measured','New','In progress','On hold','Resolved'],l.by_group.map(x=>
+        [x.group,x.n,...['new','progress','hold','resolved'].map(k=>duration(x[k]))]),'state history. Enable incident state metrics'));
+    add('aging','Backlog age and flow',d.figures.backlog,'Open incidents and requests at period end by business days since opening. Groups with the oldest work appear first.',
+      table(['Group','Open',...a.buckets],[['Total',d.figures.backlog,...a.total],...a.by_group.map(x=>[x.group,x.open,...x.counts])]));
+    const pace = div('');
+    function showPace(page=0) {
+      const units = [['all',d.figures],...teams()];
+      const rows = units.slice(10*page,10*(page+1)).map(([id,f])=>{
+        const net = f.completed-f.opened;
+        const weeks = Math.ceil(f.backlog*(d.period.b-d.period.a)/(604800*net));
+        return [id==='all'?'Selection':btn(groupName(id,true),()=>choose(id),'itext'),
+          net>=0?'Keeping up':'Falling behind',fmt(f.completed)+' / '+fmt(f.opened),
+          fmt(s.initial[id]||0)+' → '+fmt(f.backlog),id==='all'?'See chart':backlogLine(id),
+          !f.backlog?'Clear':net>0?'~'+fmt(weeks)+' weeks':'No net reduction'];
+      });
+      pace.replaceChildren(table(['Unit','Pace','Done / opened','Start → end','12 months','Clearance'],rows),
+        units.length>10?div('irow ipaging',page?btn('‹ Previous',()=>showPace(page-1)):'',
+          'Page '+(page+1)+' of '+Math.ceil(units.length/10),units.length>10*(page+1)?btn('Next ›',()=>showPace(page+1)):''):'');
+    }
+    showPace();
+    add('flow','Keeping up',d.trend.length,'The dashed line marks average weekly arrivals. Clearance estimates use the period’s net completion rate.',
+      div('',div('istats',...['opened','completed','backlog'].map(k=>sub(value(d.figures,k),names[k]))),trend(true),pace));
+    add('changes','Changes and change tasks',c.count,'Changes closed in the period. Tasks use their own dates and stay outside the ticket backlog. Ticket type filters exclude changes.',
+      div('',div('istats',sub(c.successful,'Successful'),sub(c.failed,'Failed'),sub(c.backed_out,'Backed out'),sub(c.unknown,'Unknown')),
+        el('p','',c.emergency+' emergency · '+c.followed+' followed by incidents'),
+        listing('changes', ['Change','Closed','Group','Outcome','Followed by'],c.rows.map(x=>
+          [x.number,x.closed,x.group||'—',x.outcome,x.followed.map(f=>f[0]).join(', ')||'—']),'failed or backed out changes'),
+        c.held_by?.length?div('',heading('Last task closed by'),listing('', ['Group','Changes','Median wait'],
+          c.held_by.map(x=>[x.group,x.count,duration(x.median_h)]))):'',
+        heading('Change tasks'),t?table(['Opened','Closed','On time','Late','Open','Open late','Median'],
+          [[t.opened,t.closed,t.on_time,t.overdue,t.open,t.late_open,duration(t.median_h)]]):empty('change tasks. Include change_task')));
+  }
+  function demand(s,add) {
+    const {quality_t:q,after,hotspots, survey} = s;
+    const prev = x=>d.prior?fmt(x.prev):'—';
+    add('categories','Categories',q.n,'Incidents opened by category. Median time and SLA rates use resolved incidents.',
+      listing('categories',['Category','Opened','Previous','Share','Median','Response','Resolution'],s.categories.map(x=>
+        [el('details','',el('summary','',x.name+' ›'),el('small','',x.official===false?'Off list':x.team),
+          ...x.subcategories.map(([name,n])=>el('p','',name+' · '+fmt(n)))),x.count,prev(x),meter(x.share),duration(x.median_h),percent(x.resp),percent(x.resol)])));
+    add('openers','Who opens what',s.pages.openers[1],s.member_totals?
+      'Anonymous members with at least '+s.member_min+' openings across all groups during the full window.'+(s.openers_cut?' Read limit reached. Counts may be short.':''):
+      'Anonymous openers of at least '+s.member_min+' tickets assigned here. Activity outside this scope is excluded.',
+      listing('openers',['Opener','Opened','Incidents','Requests','Other','Leading categories and items'],s.openers.map(x=>
+        [x.name,x.opened,x.inc,x.req,meter(x.other_pct),x.top.map(t=>t.name+' ('+t.n+')').join(' · ')]),'recorded openers'));
+    add('issues','Top issues',s.pages.issues[1],'Incidents grouped by the report. ACT fixes use the full run. Ticket notes contribute counts only.',
+      listing('issues',['Issue','Opened','Previous','Share','Median','Common fixes'],s.issues.map(x=>
+        [sub(x.name,x.tags.map(t=>({pb:'Problem',kb:'Knowledge',ss:'Self-service'})[t]).join(' · ')),x.count,prev(x),meter(x.share),duration(x.median_h),
+          x.steps.length?el('details','',el('summary','',(x.disagree?'Conflicting':'View')+' steps ›'),...x.steps.map(step=>el('p','',step))):
+            x.support.length?'Matching notes · '+x.support.join(' / '):'No supported fix']),'issues. Include incidents and enable ACT for fixes'));
+    add('problems','Problem candidates',s.problems.length,'Repeated issues on one anonymous configuration item. Site-wide clusters include groups involved in the selected scope.',
+      listing('', ['Issue','Item','Incidents','Recent','Group','Problem'],s.problems.map(x=>
+        [x.issue,x.ci,x.count,x.last,x.group,x.problem?x.problem+(x.continues?' · continuing':''):'None linked']),'clusters. Include incidents with configuration items'));
+    add('quality','Quality and hot spots',q.n,'Missing fields and repeat incidents on the same item within '+hotspots.repeat_days+' days.',
+      div('',div('istats',sub(percent(q.other),'Other or no category'),sub(percent(q.no_ci),'Missing item'),sub(percent(q.short),'Under '+q.short_chars+' characters')),
+        listing('', ['Item','Incidents','Repeats','Linked problem','Leading group'],hotspots.cis.map(x=>
+          [x.ci,x.count,x.repeats,x.problem,x.group]),'configuration items')));
+    add('requests','Most requested items',s.pages.requests[1],'Ranked by requested items opened. Fulfilment time and resolution SLA use completed requests.',
+      listing('requests',['Catalog item','Opened','Previous','Median days','Resolution met'],s.requests.map(x=>
+        [div('irank',medal(x.rank-1),x.name),x.count,prev(x),fmt(x.median_days),meter(x.sla,100,95)]),'requests. Include sc_req_item'));
+    add('routes','Passed between groups',s.handoffs.count,'Assignment paths roll up to the first level that separates stops. ↩ marks a return. Ping-pong counts tickets sent straight back to a group.',
+      div('',el('p','',fmt(s.pingpong.count)+' ping-pong tickets · '+percent(s.pingpong.pct)+' of incidents'),
+        listing('routes',['Assignment path','Tickets'],s.routes.map(([route,n])=>[div('irow',...route.map((g,i)=>
+          div(route.slice(0,i).includes(g)?'ibounce':'',i?(route.slice(0,i).includes(g)?'↩ ':'→ '):'',
+            org.has(g)?btn(label(g)+' ›',()=>choose(g),'itext'):g))),n]),'paths. Read assignment history','ipaths'),
+        heading('Frequent hand-offs'),listing('', ['Route','Tickets','Leading issue','Extra days'],s.handoffs.paths.map(x=>
+          [x.path.join(' → '),x.count,x.issue,fmt(x.added_days)]),'frequent transfers')));
+    add('notes','Close notes',s.notes_graded,'Writing quality for resolved incidents and closed catalog tasks. Group comparisons include all groups in the filtered run.',
+      listing('', ['Group','Graded','Good','Thin','Bare'],[['Selection',s.notes_graded,...s.quality.map(n=>meter(n))],
+        ...s.notes_by_group.map(x=>[x.group,x.n,...x.quality.map(n=>meter(n))])]));
+    add('automation','Automation backlog',s.pages.automation[1],'Ranked incident clusters. Estimated hours saved per year use the highest-scoring phase.',
+      listing('automation',['Issue','Incidents','Per month','Transfers','Score','Priority','Hours saved'],s.automation.map(x=>
+        [x.label,x.n,fixed(x.rate),x.hand,x.score,'P'+x.prio,fixed(x.saved)]),'eligible clusters. Run a longer incident window'));
+    add('kb','Knowledge article drafts',s.pages.kb[1],'Review before publishing. Counts follow filters. Masked ACT drafts come from the full report.',
+      listing('kb',['Issue','Tickets','Draft'],s.kb.map(x=>[x.issue,x.count,x.title?
+        el('details','',el('summary','',x.title+' ›'),el('p','',x.symptoms),el('p','',x.cause),...x.steps.map(step=>el('p','',step))):'Excerpt masking disabled']),'drafts. Run with ACT fixes and knowledge drafts enabled'));
+    add('survey','Satisfaction',survey.n,'Answers received in the period. Each question keeps its own scale and excludes out-of-range scores.',
+      listing('', ['Survey','Question','Scale','Answers','Average','Previous','Grade'],survey.blocks.flatMap(b=>b.questions.map(x=>
+        [b.survey,x.name,x.scale?.slice(0,2).join('–')||'—',x.n,fmt(x.avg),prev(x),x.grade||'—'])),'ratings. Include incident surveys'));
+    const max = Math.max(1,...s.heat.flat());
+    const grid = div('iheat','',...Array.from({length:24},(_,i)=>el('span','',fmt(i))));
+    s.heat.forEach((row,i)=>{
+      grid.append(el('strong','',['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i]));
+      row.forEach((n,h)=>{
+        const cell = el('span','',fmt(n));
+        cell.title = h+':00 · '+fmt(n)+' opened';
+        cell.style.setProperty('--intensity',Math.round(n/max*70)+'%');
+        grid.append(cell);
+      });
+    });
+    add('after','After hours',after.count,'Incident openings by weekday and hour · '+percent(after.pct)+' outside '+after.core,
+      div('',grid,listing('', ['Group','Opened','After hours','Share'],after.by_group.map(x=>[x.group,x.n,x.after,meter(x.pct)]))));
+  }
+  function teamReport(s,add) {
+    add('teams','Teams side by side',teams().length,'Next level down · select a unit or group to narrow the report.',side(true));
+    add('workload','Workload',s.workload.rows.length,'Anonymous assignees ranked by open work at period end, then incidents resolved. '+s.workload.unassigned+' open tickets unassigned.',
+      listing('', ['Assignee','Group','Open','Resolved',...(s.workload.person_metrics?['Median']:[])],s.workload.rows.map(x=>
+        [x.person,x.group,x.open,x.resolved,...(s.workload.person_metrics?[duration(x.median_h)]:[])]),'assigned work'));
+    const st = s.stars;
+    const repeat = s.reopen_used?'Reopened':'Came back';
+    const pick = el('select');
+    pick.setAttribute('aria-label','All-stars team');
+    for (const id of st?.teams||[]) {
+      const o = el('option','',pathLabel(id));
+      o.selected = st.team===id;
+      o.value = id;
+      pick.append(o);
+    }
+    pick.onchange = ()=>go({star:pick.value});
+    const board = st && st.podium.some(p=>p.resolved)?div('',
+      div('ipodium',...st.podium.map((x,i)=>div('iplace place'+i,el('b','',x.name),sub(fmt(x.score)+' points',fmt(x.resolved)+' closed'),medal(i)))),
+      div('istats iawards',...st.awards.map(x=>div('',el('small','',x.what),sub(x.name,x.stat)))),
+      st.outside?el('p','',fmt(st.outside)+' closures by non-members outside the ranking.'):'',
+      heading('Leaderboard'),listing('stars',['Member','Closed','Change tasks','Points','Good notes','Median',repeat],
+        st.people.map((x,i)=>[div('irank',medal(i+25*(s.pages.stars[0]-1)),x.name),x.resolved,x.ctask,x.score,meter(x.quality[0]),duration(x.median_h),percent(x.repeat)]))):
+      empty(st?'completed work':s.people_enabled?'team reports. Enable team pages':'board. Enable servicenow_insights_portal_people');
+    add('stars','All-stars',s.pages.stars?.[1],'Counts resolved incidents and closed catalog and change tasks. Each earns one point, bare notes earn '+
+      (st?.weight??0.5)+'. Median excludes change tasks. '+repeat+' counts incidents only.',div('',st?el('label','ifield','Team',pick):'',board));
+  }
+  function reportTab() {
+    const s = d.detail;
+    if (!s) return app.append(empty('report detail after upgrade'));
+    const sections = [];
+    function add(id,title,n,desc,body) {
+      sections.push([id,section(title,desc,body,'','ibox ireport'),n]);
+    }
+    ({perf:performance,demand,teams:teamReport})[view](s,add);
+    showSections(sections);
+    const target = {breaches:'response',majors:'severity',hold:'process',hops:'process',requests:'requests'}[get('list')]||get('list');
+    if (target) sections.find(([id])=>id===target)?.[1].scrollIntoView();
+  }
+  function trend(inner=false) {
     const bins = d.trend;
     const limit = Math.ceil(bins.reduce((sum,row)=>sum+row[1],0)/Math.max(1,bins.length));
     const raw = Math.max(4,...bins.flatMap(row=>row.slice(1)))/4;
@@ -433,9 +674,11 @@
     chart.append(svg('text',{x:780,y:y(limit)+4},'Break-even · '+fmt(limit)));
     const legend = div('irow ilegend',...['opened','completed','backlog'].map((k,i)=>
       btn(['▮ ','▮ ','─●─ '][i]+names[k]+' ↗',()=>drill(k),'itext')), '┄ Break-even · '+fmt(limit));
+    const body = div('',legend,chart,el('details','',el('summary','','Table'),
+      table(['Week','Opened','Completed','Backlog'],bins.map(row=>row.map(fmt)))));
+    if (inner) return body;
     return section('Trends','Weekly intervals by start date. Break-even is the average number opened per week.',
-      div('',legend,chart,el('details','',el('summary','','Table'),
-        table(['Week','Opened','Completed','Backlog'],bins.map(row=>row.map(fmt))))));
+      body);
   }
   function pager(key,page,total) {
     const pages = Math.ceil(total/25);
@@ -446,14 +689,24 @@
     more.disabled = page>=pages;
     return div('irow ipaging',back,'Page '+page+' of '+pages,more);
   }
-  function side() {
+  function backlogLine(id) {
+    const values = d.detail.backlog?.[id];
+    if (!values) return '—';
+    const max = Math.max(1,...values);
+    const x = i=>3+10*i, y = n=>29-26*n/max;
+    return svg('svg',{class:'ibacklog',viewBox:'0 0 116 32',role:'img','aria-label':'Monthly backlog '+values.join(', ')},
+      svg('polyline',{points:values.map((n,i)=>x(i)+','+y(n)).join(' '),fill:'none',stroke:'var(--accent)','stroke-width':2}),
+      ...values.map((n,i)=>svg('circle',{cx:x(i),cy:y(n),r:2,fill:'var(--accent)'},svg('title',{},d.detail.backlog_months[i]+' · '+fmt(n)))));
+  }
+  function side(inner=false) {
     const find = el('input');
     find.type = 'search';
     find.placeholder = 'Find a group…';
     find.value = get('find');
     find.setAttribute('aria-label','Find a group');
     const order = el('select');
-    const cols = {opened:'Opened',delta:'Opened Δ',completed:'Completed',open:'Open now',over30:'Over 30 d',
+    const cols = inner?{open:'Open now',over30:'Over 30 d',response:'Response met',resolution:'Resolution met',
+      resolve_h:'Median resolution',delta:'Opened Δ'}:{opened:'Opened',delta:'Opened Δ',completed:'Completed',open:'Open now',over30:'Over 30 d',
       respond_h:'Median response',resolve_h:'Median resolution',response:'Response met',resolution:'Resolution met'};
     for (const [key,title] of Object.entries(cols)) {
       const o = el('option','',title);
@@ -467,13 +720,13 @@
       const all = teams().filter(([id])=>org.get(id).path.toLowerCase().includes(find.value.trim().toLowerCase()))
         .sort((a,b)=>(b[1][key]??-Infinity)-(a[1][key]??-Infinity));
       page = Math.max(1,Math.min(Math.ceil(all.length/25),page));
-      const visible = expanded?all.slice(25*(page-1),25*page):all.slice(0,6);
+      const visible = expanded||inner?all.slice(25*(page-1),25*page):all.slice(0,6);
       const rows = visible.map(([id,f])=>[btn(groupName(id,true),()=>choose(id),'itext'),
         ...Object.keys(cols).map(k=>targets[k]?div('',value(f,k),el('small','',f[k+'_counts'].slice(0,2).map(fmt).join('/'))):
-          (k==='delta' && f[k]>0?'+':'')+value(f,k))]);
-      body.replaceChildren(rows.length?table(['Group',...Object.values(cols)],rows,'iteams'):
-        div('iempty','No child groups with matching tickets.'),expanded?pager('pg',page,all.length):'',
-        all.length>6?btn(expanded?'Show top 6':'Show all '+fmt(all.length)+' ›',()=>go({pg:expanded?'':1}),'itext'):'');
+          (k==='delta' && f[k]>0?'+':'')+value(f,k)),...(inner?[backlogLine(id)]:[])]);
+      body.replaceChildren(rows.length?table(['Group',...Object.values(cols),...(inner?['Backlog · 12 months']:[])],rows,inner?'ihistory':'iteams'):
+        div('iempty','No child groups with matching tickets.'),expanded||inner?pager('pg',page,all.length):'',
+        !inner && all.length>6?btn(expanded?'Show top 6':'Show all '+fmt(all.length)+' ›',()=>go({pg:expanded?'':1}),'itext'):'');
     }
     function change() {
       const url = new URL(location.href);
@@ -486,8 +739,8 @@
     }
     find.oninput = order.onchange = change;
     draw(parseInt(get('pg'),10)||1,!!get('pg'));
-    return section('Teams side by side','Next level down · highest first. SLA counts show met / measured.',
-      div('',div('iqueuefields',find,el('label','ifield','Sort by',order)),body));
+    const content = div('',div('iqueuefields',find,el('label','ifield','Sort by',order)),body);
+    return inner?content:section('Teams side by side','Next level down · highest first. SLA counts show met / measured.',content);
   }
   function download() {
     const rows = [['Ticket','Priority','Group','Reasons','SLA','Percent','Hours left','Age (days)','URL','Excerpt','Assignee']];
@@ -569,7 +822,7 @@
     };
     if (!header()) return;
     if (view==='queue') queue();
-    else if (['perf','teams','demand'].includes(view)) app.append(section(tabs[view],'Coming in 1.182.0',''));
+    else if (['perf','teams','demand'].includes(view)) reportTab();
     else overview();
   }
   const interacting = () => document.hidden || app.querySelector('dialog,:focus,details[open]') || window.getSelection()?.toString();

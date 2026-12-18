@@ -2147,6 +2147,7 @@ File: `roles/servicenow_insights/defaults/main.yml`
 | `servicenow_insights_mask_keep` | `[]` | words that look like host names but are not (e.g. [win11, rhel9]): sent as they are |
 | `servicenow_insights_excerpt_mask` | `true` | The excerpts of short descriptions and close notes in the lists of the page and the email (Act on first, the review list), 1.68.2: true = names, phone numbers, addresses and hosts replaced ([person], [phone] ...); false = as written. Only true permits a masked short excerpt in the separate portal queue. False omits it… (all of it: the role file) |
 | `servicenow_insights_portal_queue_assignee` | `false` | Include assignee names only in the portal queue. |
+| `servicenow_insights_portal_people` | `true` | Show names on the portal All-stars board as on the team report. False hides the board and omits names. |
 | `servicenow_insights_db` | `false` | THE HISTORY (1.13.0, docs/REPORT_DATABASE.md): true = each run writes its figures to the report database (MySQL 8.4, the "Report database" credential) - the window's, and each calendar month in it (the month so far marked partial) - and the pages show the months as Trends, for each site, unit and team. Figures only: c… (all of it: the role file) |
 | `servicenow_insights_db_required` | `false` | true: the database not reached (or no credential) fails the job |
 | `servicenow_insights_db_create` | `true` | make the tables and views on the first run (false: made by hand, from the doc) |

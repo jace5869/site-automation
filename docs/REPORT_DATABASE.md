@@ -25,6 +25,8 @@ Traps have no source. The application snapshot (`sw_app`) has no window history.
 
 The figures, per run and per org node (All, each site, each unit at any depth, each team, and the split's two halves).
 Since 1.17.0 also each ticket's fields and ACT's grouping (*The ticket store and the ACT cache*).
+The table below describes the figures, ticket store and grouping cache. The [portal tables](#portal-upgrade)
+separately hold masked excerpts, optional queue assignees and the All-stars name lookup.
 
 | Kept | Never kept |
 |---|---|
@@ -304,7 +306,7 @@ It connects with the template's Report database credential, then stops. The `rep
 
 ```text
 Report database db.yoursite.mil:3309/site_reports: reached - MySQL 8.4.3, TLS none, as report_writer@% (may write)
-Tables and views: all 15 there, schema version 1; portal tables: 2 of 2
+Tables and views: all 15 there, schema version 1; portal tables: 3 of 3
 Held: sn.yoursite.mil, period month - 13 runs, 13 months (12 complete), 2025-11 to 2026-11, newest written 2026-11-01 06:04:12 UTC
 Held: sn.yoursite.mil, period 6m - 25 runs, 13 months (12 complete), 2025-11 to 2026-11, newest written 2026-11-01 06:04:12 UTC
 ```
@@ -361,6 +363,7 @@ draws the lines into each page.
 | `insights_node` | One row per run and org node: its label, level, depth (0 = All), parent, and six main figures as columns |
 | `insights_figure` | Every figure: run, node, metric, item (an outcome, category, backlog-age bucket or CI; empty for a plain figure), value |
 | `insights_org` | Per full run, the group ID, short node ID, label, parent, depth, site and history key |
+| `insights_detail` | Full report inputs for the portal, replaced together per source. Part zero stores the counting rules and lookup data. Other parts contain up to 250 projected records each. |
 | `insights_queue` | Current open tickets with reasons per source. Read time and measurement flags come from insights_run. Masked excerpt only with excerpt masking enabled. Assignee only by explicit opt-in. |
 | `insights_ticket` | 1.17.0: one row per ticket - its fields less its text, people and CI, and its follow-up reads (*The ticket store*) |
 | `insights_act_class` | 1.17.0: each description's issue, the description as a hash (*The ACT cache*) |
@@ -460,18 +463,24 @@ tickets. A cut run deletes nothing.
 
 ### Portal upgrade
 
-For 1.181.0 the first full write adds the snapshot columns and indexes with ALTER and creates the two portal tables.
+From 1.184.0 run **ServiceNow - ticket insights** once in full mode after the update, then **Site portal - deploy**.
+The writer creates `insights_detail` alongside the original two portal tables and adds missing snapshot columns
+and indexes with ALTER. Grant the reader SELECT on all three. Full writes replace the detail for one source
+transactionally. Hourly writes leave it intact. The detail uses run-local references for people, notes and
+configuration items. All-stars names are included by default. Set `servicenow_insights_portal_people: false`
+before the full run to omit the name lookup. Masked ACT fixes and draft excerpts require excerpt masking.
+No raw notes, descriptions, survey comments or caller names are needed for the calculations.
 The run row gains portal_meta for the report periods, time zone and measurement flags. Hourly queue runs use period
 `queue`. The separate queue can hold masked excerpts and optional assignees as described in [Portal privacy](PORTAL_INSIGHTS.md#data-flow-and-privacy).
 
-The database check counts the 15 report tables and views separately from the two optional portal tables.
-For example, `portal tables: 1 of 2, missing: insights_queue` means the queue still needs to be created.
+The database check counts the 15 report tables and views separately from the three optional portal tables.
+For example, `portal tables: 2 of 3, missing: insights_queue` means the queue still needs to be created.
 If the writer lacks grants or `servicenow_insights_db_create: false` prevents an upgrade, the job warns once
 for the portal. The report still writes figures and uses the ticket store when its tables exist.
 
 With automatic creation enabled, grant the writer `CREATE, ALTER, INDEX` on `site_reports.*` in addition to
 its read and write grants. For a manual upgrade, use *Making the tables by hand* below for any missing
-tables (including `insights_org` and `insights_queue`). Run each ALTER below only if its first column is
+tables (including `insights_org`, `insights_detail` and `insights_queue`). Run each ALTER below only if its first column is
 absent from an existing table. Then run the full report.
 
 ```sql
@@ -512,12 +521,12 @@ could still confirm one by hashing it.
 
 | `insights_act_issue` | Each issue: its number, **its name**, kind (incident or request), self-service |
 
-**The issue's name is the only text the database holds.** It is ACT's short name for an issue ("Printer offline / print
+**The issue's name is the only text in the grouping cache.** It is ACT's short name for an issue ("Printer offline / print
 queue stuck"), never a ticket's own text. Before it is stored, the same mask as the page's replaces any name, host,
 address or phone number in it with `[person]`, `[host]` and so on. It is at most 80 characters. A name that ACT invents
 and that is not in the ServiceNow data cannot be masked: it is stored as ACT gave it.
 
-Only new descriptions go to ACT. The fixes and knowledge drafts are asked every run: ACT's text is not kept. Another
+Only new descriptions go to ACT. The fixes and knowledge drafts are asked every run: the grouping cache does not store them. Another
 provider, model or grouping prompt starts the cache again. The model is the one the run uses, also when it comes from
 site_act's default.
 
@@ -716,6 +725,16 @@ CREATE TABLE IF NOT EXISTS insights_org (
   PRIMARY KEY (run_id, node_id),
   KEY by_group (run_id, group_id),
   KEY by_parent (run_id, parent)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+```
+
+```sql
+CREATE TABLE IF NOT EXISTS insights_detail (
+  source VARCHAR(190) NOT NULL,
+  run_id BIGINT UNSIGNED NOT NULL,
+  part INT NOT NULL,
+  payload JSON NOT NULL,
+  PRIMARY KEY (source, run_id, part)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```
 

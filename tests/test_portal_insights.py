@@ -378,7 +378,7 @@ class Insights(unittest.TestCase):
         run["run"]["window_end"] = "2026-11-01 01:00:00"
         self.cur.sql.clear()
         self.save(run)
-        self.assertFalse(any(re.search("insights_(ticket|org|node|figure)", sql) for sql in self.cur.sql))
+        self.assertFalse(any(re.search("insights_(ticket|org|node|figure|detail)", sql) for sql in self.cur.sql))
         refreshed = self.reader.read({})
         self.assertFalse(refreshed["risk"])
         self.assertEqual(refreshed["total"], 0)
@@ -491,7 +491,8 @@ class Insights(unittest.TestCase):
     def test_dom(self):
         self.write()
         script = Path(portal.FILES) / "static/insights.js"
-        data = self.reader.read({})
+        data = self.reader.read({"view": ["perf"]})
+        data["detail"].update(self.reader.read({"view": ["teams"]})["detail"])
         self.assertEqual(data["full"]["zone"], self.r["window"]["time_zone"])
         now = datetime.datetime(2026, 12, 17, 7, 15, tzinfo=datetime.timezone.utc)
         data["queue"] = live.freshness("2026-12-17 02:15:00", "Asia/Tokyo", 2, now)
@@ -582,7 +583,13 @@ setImmediate(async()=>{
   assert.match(picker.text,/Matches · 1/);
   location.search='?view=teams';
   await window.popstate();
-  assert.match(app.text,/Coming in 1.182.0/);
+  assert.match(app.text,/All-stars/);
+  location.search="?view=perf";
+  await window.popstate();
+  assert.match(app.text,/Response and resolution/);
+  location.search="?view=demand";
+  await window.popstate();
+  assert.match(app.text,/Most requested items/);
   app.dataset.launch='/run';
   model.empty='No full snapshot';
   await window.popstate();
@@ -590,6 +597,133 @@ setImmediate(async()=>{
 });
 """
         subprocess.run(["node", "-e", probe, str(script)], input=json.dumps(data), text=True, check=True)
+
+    def test_detail_matches_report(self):
+        self.write()
+        seen = set()
+        for node, _, _, depth, _, _, key in self.data["org"]:
+            if key not in self.model["scopes"] or depth in seen:
+                continue
+            seen.add(depth)
+            detail = self.reader.read({"view": ["perf"], "scope": [node]})["detail"]
+            expected = self.model["scopes"][key]
+            for k in ("aging", "reopen7", "matrix", "lifecycle", "quality", "requests", "pingpong", "heat", "ctasks"):
+                self.assertEqual(detail[k], expected[k], (key, k))
+            self.assertEqual([{k: v for k, v in row.items() if k != "subcategories"} for row in detail["categories"]],
+                             expected["categories"]["rows"][:25])
+            self.assertNotIn("stars", detail)
+            self.assertEqual(detail["survey"]["avg"], expected["survey"]["avg"])
+            self.assertEqual(detail["hold"]["open"], expected["hold"]["open"])
+            if "stars" in expected:
+                team = self.reader.read({"view": ["teams"], "scope": [node]})["detail"]
+                self.assertEqual(team["stars"]["people"], expected["stars"]["people"])
+        self.assertGreaterEqual(len(seen), 3)
+        for priority in ("1", "3", "5"):
+            subset = dict(self.r, items=[x for x in self.r["items"] if str(x.get("priority_value")) == priority
+                                        and x["table"] in ("incident", "sc_req_item", "change_request")])
+            expected = fixture.F.servicenow_insights_model(subset, None, self.mask, fixture.HIER_OPTS)["scopes"]["all"]
+            detail = self.reader.read({"view": ["demand"], "priority": [priority]})["detail"]
+            for k in ("heat", "matrix", "aging", "requests", "quality", "reopen", "lifecycle"):
+                self.assertEqual(detail[k], expected[k], (priority, k))
+        result = self.reader.read({"view": ["perf"]})["detail"]
+        self.assertEqual(len(result["breaches"]), 25)
+        more = self.reader.read({"view": ["perf"], "list": ["breaches"], "part": ["2"]})["detail"]
+        self.assertNotEqual(result["breaches"], more["breaches"])
+        self.assertNotIn("sys_id", json.dumps(more))
+
+    def test_detail_short_window_and_history(self):
+        self.write()
+        period = next(p for p in self.data["meta"]["periods"] if p["name"] == "1m")
+        window = dict(self.r["window"], since=live.sql_time(period["a"]), until=live.sql_time(period["b"]),
+                      prev_since=live.sql_time(period["ca"]))
+        expected = fixture.F.servicenow_insights_model(dict(self.r, window=window), None, self.mask, fixture.HIER_OPTS)["scopes"]["all"]
+        result = self.reader.read({"view": ["perf"], "period": ["1m"]})
+        detail = result["detail"]
+        self.assertEqual(detail["initial"]["all"], expected["backlog"][1])
+        self.assertEqual(detail["requests"], expected["requests"])
+        self.assertEqual(detail["survey"]["avg"], expected["survey"]["avg"])
+        self.assertEqual(detail["aging"], expected["aging"])
+        self.assertTrue(detail["history"])
+        for node, months in detail["backlog"].items():
+            self.assertEqual(len(months), 12)
+            self.assertEqual(months[-1], result["teams"][node]["backlog"])
+        self.assertTrue(all(len(v) == 12 for v in detail["history"].values()))
+        self.assertTrue(all(a != b for route, n in detail["routes"] for a, b in zip(route, route[1:])))
+
+    def test_detail_masked_fixes_and_drafts(self):
+        issue = self.model["scopes"]["all"]["issues"][0]["name"]
+        step = "Check 192.0.2.12 and send results to pat@corp.example.mil"
+        state = {"fixes": {issue: {"source": "tix", "steps": [step], "kb": {"title": step, "steps": [step]}}}}
+        for enabled in (True, False):
+            opts = dict(self.options, excerpt_mask=enabled)
+            model = fixture.F.servicenow_insights_model(self.r, state, self.mask, opts)
+            fixes = model["_portal"]["detail"][0]["state"]["fixes"]
+            self.assertEqual(len(fixes), 1)
+            stored = json.dumps(fixes)
+            self.assertNotIn("192.0.2.12", stored)
+            self.assertNotIn("pat@", stored)
+            self.assertEqual("Check" in stored, enabled)
+            self.assertEqual("[ip]" in stored, enabled)
+
+    def test_detail_privacy_and_replacement(self):
+        self.write()
+        self.assertTrue(self.data["detail"][0]["names"])
+        hidden = fixture.F.servicenow_insights_model(self.r, None, self.mask,
+                    dict(self.options, portal_people=False, excerpt_mask=False))["_portal"]
+        self.assertFalse(hidden["detail"][0]["names"])
+        raw = json.dumps(hidden["detail"])
+        for mapping in self.data["detail"][0]["names"].values():
+            for name in mapping.values():
+                self.assertNotIn(name, raw)
+        for key in ("short_description", "close_notes", "caller", "caller_id", "work_notes"):
+            self.assertNotIn('"'+key+'":', raw)
+        for key in ("short_description", "close_notes", "cmdb_ci"):
+            self.assertNotIn(max((x.get(key) or "" for x in self.r["items"]), key=len), raw)
+        self.conn.execute("DELETE FROM insights_ticket")
+        db.write_portal(self.cur, self.source, 1, hidden)
+        self.conn.commit()
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM insights_detail").fetchone()[0], len(hidden["detail"]))
+        self.assertNotIn("stars", self.reader.read({"view": ["teams"]})["detail"])
+
+    @unittest.skipUnless(shutil.which("google-chrome") or shutil.which("chromium"), "Chromium unavailable")
+    def test_report_layout(self):
+        self.write()
+        model = {v: self.reader.read({"view": [v]}) for v in ("perf", "demand", "teams")}
+        cfg = portal.Site(self).cfg(PORTAL_REPORT_DB='{"host":"db.corp.example.mil","user":"report_reader"}')
+        page = portal.sp.insights_shell(SimpleNamespace(cfg=cfg, found={}), "Pat", {})
+        static = (Path(portal.FILES) / "static").resolve().as_uri() + "/"
+        page = page.replace('/portal/static/banner.css', 'data:text/css,').replace('/portal/static/', static)
+        page = page.replace("<head>", "<head><script>window.fetch=async()=>({json:async()=>(" +
+                            json.dumps(model).replace("<", "\\u003c") + ")[new URLSearchParams(location.search).get('view')]});</script>")
+        driver = """
+        addEventListener('load',async()=>{
+          const bad=[];
+          for (const theme of ['light','dark']) {
+            document.documentElement.dataset.theme=theme;
+            const view=new URLSearchParams(location.search).get('view');
+            const title={perf:'Response and resolution',demand:'After hours',teams:'All-stars'}[view];
+            await new Promise(resolve=>setTimeout(resolve,100));
+            if (!document.body.innerText.includes(title)) bad.push('missing '+view);
+            for(const e of [document.documentElement,...document.querySelectorAll('#ins-app,#ins-app *')]) {
+              if(e.clientWidth && getComputedStyle(e).display!=='inline' && e.scrollWidth>e.clientWidth+1)
+                bad.push([theme,view,e.tagName,e.className,e.clientWidth,e.scrollWidth]);
+            }
+          }
+          document.body.textContent='LAYOUT'+JSON.stringify(bad);
+        });
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "layout.html"
+            src.write_text(page.replace("</body>", "<script>"+driver+"</script></body>"))
+            for width in (800, 1280):
+                for view in ("perf", "demand", "teams"):
+                    result = subprocess.run([shutil.which("google-chrome") or shutil.which("chromium"), "--headless",
+                        "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--dump-dom",
+                        "--virtual-time-budget=3000", "--window-size=%d,900" % width, "--user-data-dir="+tmp+"/profile",
+                        src.as_uri()+"?view="+view], capture_output=True, timeout=30, text=True)
+                    if not result.stdout and "socket.cc" in result.stderr and "Operation not permitted" in result.stderr:
+                        self.skipTest("Chromium socket creation blocked by sandbox")
+                    self.assertTrue("LAYOUT[]" in result.stdout, result.stderr[-350:]+result.stdout[-700:])
 
     def test_time_and_shell(self):
         now = datetime.datetime(2026, 12, 17, 7, tzinfo=datetime.timezone.utc)

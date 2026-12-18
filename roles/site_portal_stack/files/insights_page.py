@@ -137,10 +137,176 @@ def epoch(v):
     return int(report._t(v).timestamp()) if v else None
 
 
+def detail_model(fetch, rid, source, paths, keys, scope, where, args, window, level, months, star):
+    """Replay only the selected report scope. Keep cross-group evidence for paths and problem candidates."""
+    parts = fetch("SELECT payload FROM insights_detail WHERE source=%s AND run_id=%s ORDER BY part", source, rid)
+    if not parts:
+        return {}
+    meta = json.loads(parts[0][0])
+    selected = {keys[n] for n in paths if n.startswith("g") and scope in paths[n]}
+    keep = None
+    if where:
+        keep = {sid for sid, in fetch("SELECT sys_id FROM insights_ticket WHERE portal_run=%s" + where, rid, *args)}
+    records = [x for part, in parts[1:] for x in json.loads(part) if keep is None or x["sys_id"] in keep]
+    if where or window["since"] != meta["full_since"] or window["until"] != meta["full_until"]:
+        meta["opened"] = None
+    eligible = {n: keys[n] for n in paths if n.startswith("g") and scope in paths[n] and keys[n] in meta["names"]}
+    a, b, _ = report._window({"window": window})
+    completions = Counter(x.get("group") for x in records if x["table"] in ("incident", "sc_task", "change_task")
+                          and report._in(report._t(x.get("done_at")), a, b))
+    if star not in eligible:
+        star = max(eligible, key=lambda n: completions[eligible[n]], default=None)
+    meta["star_team"] = eligible.get(star)
+    s = report.portal_scope(meta, records, window, selected, level)
+    # Explicit public fields. In particular, do not forward automation ticket IDs, note keys or member maps.
+    out = {k: s[k] for k in ("matrix", "prio", "vip", "majors", "aging", "lifecycle", "reopen", "reopen7",
+                              "came_back", "outcomes", "changes", "ctasks", "hold", "hops", "closure", "pingpong",
+                              "hotspots", "quality_t", "after", "heat", "requests", "kb", "notes_by_group", "quality",
+                              "notes_graded", "problems", "workload", "reopen_used", "survey")}
+    out["closure"] = {"count": s["closure"]["count"], "days": s["closure"]["days"]}
+    out["hold"] = {k: s["hold"][k] for k in ("open", "late_n", "caller_days", "no_reason", "rows", "unknown")}
+    out["problems"] = [{k: row[k] for k in ("issue", "ci", "count", "last", "group", "problem", "continues")}
+                       for row in s["problems"]]
+    out["codes"] = {k: s["codes"][k] for k in ("counts", "reopened", "resolved", "review_n")}
+    out["categories"] = s["categories"]["rows"]
+    subcategories = defaultdict(Counter)
+    for x in records:
+        if (x.get("group") or "") in selected and x["table"] == "incident" and report._in(report._t(x.get("opened_at")), a, b):
+            subcategories[report.category_name(x)][x.get("subcategory") or "(none)"] += 1
+    for row in out["categories"]:
+        row["subcategories"] = subcategories[row["name"]].most_common(10)
+    openers = s["categories"]["opened_by"]
+    out["openers"] = [{k: row[k] for k in ("name", "opened", "inc", "req", "other_pct", "top")} for row in openers["rows"]]
+    out["member_totals"] = openers["source"] == "members"
+    out["openers_cut"] = bool(out["member_totals"] and meta["opened"].get("cut"))
+    out["people_enabled"] = meta["people"]
+    out["member_min"] = openers["min"]
+    out["automation"] = [{k: row[k] for k in ("label", "n", "rate", "score", "saved", "prio", "hand", "good")}
+                         for row in s["autobl"]["rows"]]
+    out["issues"] = []
+    for row in s["issues"]:
+        fix = row["fix"]
+        steps = [] if fix.get("notes") else [v for v in fix["steps"] if v]
+        out["issues"].append(dict(name=row["name"], count=row["count"], prev=row["prev"], share=row["share"],
+                                  median_h=row["median_h"], tags=row["tags"], weekly=row["weekly"], steps=steps,
+                                  support=fix.get("support", []), source=fix["source"], disagree=fix["disagree"]))
+    if "stars" in s:
+        stars = s["stars"]
+        for row in stars["people"] + stars["awards"]:
+            row["name"] = meta["names"][eligible[star]].get(row["name"], row["name"])
+        out["stars"] = dict(team=star, teams=list(eligible), people=stars["people"], awards=stars["awards"], outside=stars["outside"]["count"],
+                            weight=meta["opts"].get("bare_weight", .5))
+    if meta["opts"].get("first_contact"):
+        out["fcr"] = s["fcr"]
+
+    groups = {keys[n]: n for n in paths if n.startswith("g")}
+
+    def unit(g, depth):
+        line = paths.get(groups.get(g), [])
+        if not line:
+            return g
+        i = min(depth, len(line) - 1)
+        return line[i]
+
+    # Aggregate repeated routes at the first level that separates their stops.
+    routes = Counter()
+    for x in records:
+        if (x.get("group") or "") not in selected or x["table"] != "incident" or not report._in(report._t(x.get("opened_at")), a, b):
+            continue
+        ev = meta["audit"].get(x["sys_id"])
+        if not ev:
+            continue
+        seq = [g for g in [ev[0][1] or ev[0][2]] + [e[2] for e in ev] if g]
+        for depth in range(len(paths[scope]), max([len(paths.get(groups.get(g), [])) for g in seq] + [len(paths[scope])]) + 1):
+            route = [unit(g, depth) for g in seq]
+            route = tuple(g for i, g in enumerate(route) if not i or g != route[i-1])
+            if len(route) > 1:
+                routes[route] += 1
+                break
+    out["routes"] = routes.most_common()
+    out["handoffs"] = s["handoffs"]
+    out["breaches"] = []
+    hist = defaultdict(lambda: defaultdict(lambda: [0, 0, 0, 0]))
+    prior = defaultdict(lambda: [0, 0, 0, 0])
+    ca, cb = report._t(window["prev_since"]), report._t(window["prev_until"])
+    tz = report._tz(window["time_zone"])
+    # Reconstruct each next-level backlog at month end from openings and completions.
+    ends = [min(b, report._midnight(report._month(dt.date.fromisoformat(m + "-01"), 1), tz)) for m in months]
+    backlog = defaultdict(lambda: [0] * len(ends))
+    initial = Counter()
+    for x in records:
+        node = groups.get(x.get("group") or "")
+        if x["table"] not in ("incident", "sc_req_item") or node not in paths or scope not in paths[node] or node == scope:
+            continue
+        child = paths[node][len(paths[scope])]
+        v = backlog[child]
+        opened, done = report._t(x.get("opened_at")), report._t(x.get("done_at"))
+        if opened and opened <= a and (not done or done > a):
+            initial[child] += 1
+        for i, stop in enumerate(ends):
+            if opened and opened <= stop and (not done or done > stop):
+                v[i] += 1
+    out["initial"] = dict(initial, all=s["backlog"][1])
+    out["backlog_months"] = months
+    out["backlog"] = backlog
+    for node, number, pri, done, response, resolution in fetch(
+            "SELECT node_id,number,priority,snapshot_done,response,resolution FROM insights_ticket "
+            "WHERE portal_run=%s AND ticket_type<>'change' AND snapshot_done IS NOT NULL" + where, rid, *args):
+        if scope not in paths[node]:
+            continue
+        t = report._t(done)
+        if a <= t < b and (response == 0 or resolution == 0):
+            out["breaches"].append([number, pri, node, response, resolution, str(done)[:10]])
+        month = t.astimezone(tz).strftime("%Y-%m")
+        if (month in months and t < b) or ca <= t < cb:
+            for k in [str(pri or "?")] + paths[node][len(paths[scope]):len(paths[scope])+1]:
+                buckets = [hist[k][month]] if month in months and t < b else []
+                if ca <= t < cb:
+                    buckets.append(prior[k])
+                for v in buckets:
+                    for i, val in enumerate((response, resolution)):
+                        if val is not None:
+                            v[i*2] += int(val)
+                            v[i*2+1] += 1
+    out["prior"] = {k: dict(response=percentage(*v[:2]), resolution=percentage(*v[2:])) for k, v in prior.items()}
+    out["breaches"].sort(key=lambda row: (row[-1], row[0]), reverse=True)
+    out["history"] = {k: [[m, percentage(*v[m][:2]), percentage(*v[m][2:])] for m in months] for k, v in hist.items()}
+    return out
+
+
+def detail_page(data, listing, page, view):
+    # Names are confined to the Teams response, including when a cached result is reused.
+    out = dict(data)
+    if view != "teams":
+        out.pop("stars", None)
+    if view == "demand":
+        out.pop("backlog", None)
+    if view != "perf":
+        out.pop("history", None)
+    out["pages"] = {}
+    for key in ("majors", "openers", "categories", "automation", "breaches", "routes", "requests", "issues", "kb"):
+        rows = data.get(key, [])
+        p = min(page, max(1, (len(rows) + 24) // 25)) if key == listing else 1
+        out[key] = rows[25*(p-1):25*p]
+        out["pages"][key] = [p, len(rows)]
+    for key in ("hold", "hops", "changes", "stars"):
+        if key not in out:
+            continue
+        field = "people" if key == "stars" else "rows"
+        rows = data[key][field]
+        p = min(page, max(1, (len(rows) + 24) // 25)) if key == listing else 1
+        out[key] = dict(data[key], **{field: rows[25*(p-1):25*p]})
+        if key == "stars":
+            out[key]["podium"] = rows[:3]
+        out["pages"][key] = [p, len(rows)]
+    return out
+
+
 class Reader:
     def __init__(self, connect, hours=26, queue_hours=2, mark="%s"):
         self.connect, self.hours, self.queue_hours, self.mark = connect, hours, queue_hours, mark
         self.cache = {}
+        self.details = {}
         self.lock = threading.Lock()
 
     def available(self):
@@ -154,7 +320,7 @@ class Reader:
 
     def read(self, query):
         q = {k: [str(x)[:190] for x in v[:20]] for k, v in query.items()
-             if k in (*FILTERS, "scope", "period", "sla", "cmp", "reason", "age", "left", "page", "group", "assignment", "hold", "sort") and v}
+             if k in (*FILTERS, "star", "view", "list", "part", "scope", "period", "sla", "cmp", "reason", "age", "left", "page", "group", "assignment", "hold", "sort") and v}
         try:
             with closing(self.connect()) as conn:
                 return self.snapshot(conn.cursor(), q)
@@ -273,6 +439,25 @@ class Reader:
                 history[name, "sla_met_pct"] = percentage(sm, st)
         result["history"] = [[name, history.get((name, "response_met_pct")), history.get((name, "sla_met_pct"))]
                              for name in months]
+        if one("view") in ("perf", "demand", "teams") and meta.get("detail"):
+            key = (rid, written, queue[0], queue[4], scope, a, b, compare, where, tuple(args), one("star"))
+            with self.lock:
+                hit = self.details.get(key)
+            if hit and hit[0] > time.monotonic():
+                detail = hit[1]
+            else:
+                level = ("all" if scope == "all" else "team" if scope.startswith("g") else
+                         "site" if len(paths[scope]) == 2 else "dir")
+                window = dict(since=sql_time(a), until=sql_time(b), time_zone=meta["zone"],
+                              prev_since=sql_time(compare[0] if compare else a), prev_until=sql_time(compare[1] if compare else a))
+                detail = detail_model(fetch, rid, source, paths, keys, scope, where, args, window, level, months, one("star"))
+                with self.lock:
+                    if len(self.details) >= 8:
+                        self.details.pop(next(iter(self.details)))
+                    self.details[key] = (time.monotonic() + 60, detail)
+            if detail:
+                part = max(1, int(one("part"))) if one("part").isdecimal() else 1
+                result["detail"] = detail_page(detail, one("list"), part, one("view"))
         where, args = conditions(q, True)
         details = "last_update,hold_reason" if qm.get("queue_details") else "NULL,NULL"
         order = {"age": "age_days DESC", "priority": "priority IS NULL,priority", "updated": "last_update IS NULL,last_update",

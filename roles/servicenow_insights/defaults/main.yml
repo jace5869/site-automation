@@ -308,6 +308,8 @@ servicenow_insights_mask_keep: []               # words that look like host name
 servicenow_insights_excerpt_mask: true
 # Include assignee names only in the portal queue.
 servicenow_insights_portal_queue_assignee: false
+# Show names on the portal All-stars board as on the team report. False hides the board and omits names.
+servicenow_insights_portal_people: true
 
 # THE HISTORY (1.13.0, docs/REPORT_DATABASE.md): true = each run writes its figures to the report database (MySQL 8.4,
 # the "Report database" credential) - the window's, and each calendar month in it (the month so far marked partial) -

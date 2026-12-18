@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.184.0 — unreleased
+
+- Ticket insights adds Performance, Demand & improvement and Teams. Compare SLA results by priority and unit, review backlog and transfers, and explore issues, changes, surveys and All-stars.
+- The full job replaces a separate report detail snapshot. Set `servicenow_insights_portal_people: false` to omit the All-stars name lookup and board.
+- **To set up** — Run **ServiceNow - ticket insights** once in full mode after the update, then run **Site portal - deploy**.
+
 ## 1.183.1 — 2026-12-18
 
 - NetApp reports and the live portal explain why virtual ONTAP nodes need no spare disks. Broken and rebuilding disks still raise alerts.

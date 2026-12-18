@@ -128,6 +128,7 @@
       first_contact: "{{ servicenow_insights_first_contact | default(false) | bool }}"
       trend_metrics: "{{ servicenow_insights_trend_metrics | default([], true) }}"
       # 1.68.2: the excerpts of short descriptions and close notes in the lists (Act on first, the review list) as written
+      portal_people: "{{ servicenow_insights_portal_people | bool }}"
       portal_queue_assignee: "{{ servicenow_insights_portal_queue_assignee | bool }}"
       excerpt_mask: "{{ servicenow_insights_excerpt_mask | default(true) | bool }}"
       opened_by_min: "{{ servicenow_insights_opened_by_min | default(10) | int }}"

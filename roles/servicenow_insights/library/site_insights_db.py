@@ -150,6 +150,8 @@ CREATE = [
     "CREATE TABLE IF NOT EXISTS insights_org (run_id BIGINT UNSIGNED NOT NULL, node_id VARCHAR(20) NOT NULL, "
     "label VARCHAR(190), parent VARCHAR(20), depth INT, site VARCHAR(190), group_id VARCHAR(64), report_node VARCHAR(255), "
     "PRIMARY KEY (run_id, node_id), KEY by_group (run_id, group_id), KEY by_parent (run_id, parent)) " + TABLE_OPTS,
+    "CREATE TABLE IF NOT EXISTS insights_detail (source VARCHAR(190) NOT NULL, run_id BIGINT UNSIGNED NOT NULL, "
+    "part INT NOT NULL, payload JSON NOT NULL, PRIMARY KEY (source, run_id, part)) " + TABLE_OPTS,
     "CREATE TABLE IF NOT EXISTS insights_queue (source VARCHAR(190) NOT NULL, run_id BIGINT UNSIGNED NOT NULL, "
     "node_id VARCHAR(20), ticket_type VARCHAR(12), priority TINYINT, state_code VARCHAR(40), category VARCHAR(190), "
     "number VARCHAR(40), reasons VARCHAR(100), sla_name VARCHAR(190), pct DOUBLE, left_h DOUBLE, age_days INT, "
@@ -181,7 +183,7 @@ VIEWS = [
 # 1.17.0: the ticket store's and the ACT cache's tables. A 1.16.0 database whose writer cannot make them (no CREATE grant,
 # or servicenow_insights_db_create false) keeps its figures: the store and the cache are off until they are made.
 STORE_TABLES = ("insights_ticket", "insights_act_issue", "insights_act_class")
-PORTAL_TABLES = ("insights_org", "insights_queue")
+PORTAL_TABLES = ("insights_org", "insights_detail", "insights_queue")
 OBJECTS = (["schema_version", "insights_run", "insights_node", "insights_figure", "insights_ticket", "insights_act_issue", "insights_act_class",
             *PORTAL_TABLES, "insights_v_month_run", "insights_v_latest_run",
             "insights_v_labelled"] + ["insights_v_" + name for name, _ in FIGURE_SETS])
@@ -360,7 +362,7 @@ def store_tables_say(store, create):
 
 def upgrade_portal(cur, create=True):
     cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() "
-                "AND table_name IN (%s,%s)", PORTAL_TABLES)
+                "AND table_name IN (%s,%s,%s)", PORTAL_TABLES)
     have = {row[0] for row in cur.fetchall()}
     for name, sql in zip(OBJECTS, CREATE):
         if name in PORTAL_TABLES and name not in have:
@@ -390,6 +392,10 @@ def write_portal(cur, source, rid, data):
         return
     cur.execute("UPDATE insights_run SET portal_meta=%s WHERE run_id=%s", (json.dumps(dict(data["meta"], queue_details=True)), rid))
     if "org" in data:
+        cur.execute("DELETE FROM insights_detail WHERE source=%s", (source,))
+        for part, chunk in enumerate(data.get("detail", [])):
+            cur.execute("INSERT INTO insights_detail (source,run_id,part,payload) VALUES (%s,%s,%s,%s)",
+                        (source, rid, part, json.dumps(chunk, separators=(",", ":"))))
         cur.execute("DELETE FROM insights_org WHERE run_id=%s", (rid,))
         cur.executemany("INSERT INTO insights_org (run_id,node_id,label,parent,depth,site,group_id,report_node) "
                         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)", [[rid] + n for n in data["org"]])

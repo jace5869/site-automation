@@ -424,6 +424,8 @@ def name_list(value):
 def grade(note, opts=None):
     """A close note -> good (says what was done), thin (longer, but no action) or bare (short, or a stock phrase)."""
     o = opts or {}
+    if getattr(note, "report_grade", None):
+        return note.report_grade
     raw = " ".join(str(note or "").split())
     n = _norm(raw)
     phrases = set(_norm(p) for p in (o.get("bare_phrases") or []))
@@ -1915,7 +1917,7 @@ def annotate_open(items, r, o, until, bh_spec, tz):
                     it["_risk"] = detail
 
 
-def servicenow_insights_model(r, state=None, mask=None, opts=None):
+def servicenow_insights_model(r, state=None, mask=None, opts=None, *, projection=None):
     """Everything the report shows, for the site (scopes.all) and each team (scopes[team]) - see docs/SERVICENOW_INSIGHTS.md."""
     o = opts or {}
     r = r or {}
@@ -1925,8 +1927,9 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
     tz = _tz(win.get("time_zone"))
     since, until, prev = _window(r)
     prev = prev or since
+    prev_end = (_t(win.get("prev_until")) or since) if projection else since
     items = [dict(x) for x in r.get("items") or []]           # the model marks them: never the facts themselves
-    issues_of = _assign(r, state, mask, o)
+    issues_of = {} if projection else _assign(r, state, mask, o)
     issue_def = dict((x["name"], x) for x in state.get("issues") or [])
     act_ran = int(state.get("answered") or 0) > 0 and bool(state.get("classes"))
     fixed = o.get("_fixed")                   # a split's half (0.97.0): the whole site's teams and places, its tickets only
@@ -1936,10 +1939,12 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
     weeks = _weeks(since, until, tz)
 
     resp_skipped = {}             # 1.67.0 part F: what servicenow_insights_response_skip_groups left out, per entry
-    sla_src = apply_slas(items, r, o, tz, resp_skipped)
+    sla_src = projection["sla"] if projection else apply_slas(items, r, o, tz, resp_skipped)
     keep_text = not o.get("excerpt_mask", True)     # 1.68.2: servicenow_insights_excerpt_mask false - the excerpts as written
     vip = vip_tiers(r, o)
-    for it in items:
+    if projection:
+        vip["projected"] = True
+    for it in ([] if projection else items):
         it["_vip"] = vip_of(it, vip) if vip["on"] and it.get("table") in ("incident", "sc_req_item") else None
     sla_r = r.get("sla") or {}
     resp_measured = sla_src == "task_sla" or (sla_src == "targets" and bool(r.get("first_assigned")) and not r.get("first_assigned_error")
@@ -1951,7 +1956,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
     hop_limit = int(_o(o, "hop_limit", 3))
     bh_spec = business_hours_spec(o.get("business_hours"))
     states = r.get("states") or {}
-    states_read = bool(states) and not r.get("states_error")
+    states_read = projection["states"] if projection else bool(states) and not r.get("states_error")
     caller_days = float(_o(o, "awaiting_caller_days", 6))
     close_after = float(_o(o, "close_after_days", 7))
     codes = [str(c).strip() for c in name_list(o.get("scrutiny_codes") or ["Duplicate", "Known Error", "No Resolution Provided"]) if str(c).strip()]
@@ -1991,8 +1996,9 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
     for ev in (r.get("audit") or {}).values():
         for e_ in ev or []:
             group_names.update(x for x in e_[1:] if x)
-    annotate_open(items, r, o, until, bh_spec, tz)
-    for it in inc_all:
+    if not projection:
+        annotate_open(items, r, o, until, bh_spec, tz)
+    for it in ([] if projection else inc_all):
         # One duration for the report scopes and the portal snapshot.
         it["_resolve_h"] = _hours(it)          # the report's own resolve time (elapsed hours), shared with the portal page
         held_h = [(_t(x[2]) or until) - _t(x[1]) for x in states.get(it["sys_id"]) or [] if "hold" in str(x[0]).lower() and _t(x[1])]
@@ -2016,7 +2022,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
                               for t_ in res_t for y in st_)) if states_read and it["sys_id"] in states else None
         it["_issue"] = issues_of.get(it["sys_id"])
         it["_grade"] = grade(it.get("close_notes"), o) if it.get("done_at") else ""
-    for it in by_table.get("sc_task", []):
+    for it in ([] if projection else by_table.get("sc_task", [])):
         it["_grade"] = grade(it.get("close_notes"), o) if it.get("done_at") else ""
 
     # came back: a new incident from the same caller with the same issue within repeat_days of this one's resolution
@@ -2140,7 +2146,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
             start = _t(done_[-2]["done_at"]) if len(done_) > 1 else _t(c.get("start_date"))
             if start and last >= start:
                 c["_held"] = [done_[-1].get("group") or "(no group)", (last - start).total_seconds() / 3600.0]
-    for c in by_table.get("change_request", []):
+    for c in ([] if projection else by_table.get("change_request", [])):
         code = str(c.get("close_code") or "").strip().lower()
         text = (code + " " + str(c.get("close_notes") or "")).lower()
         if code in failed_codes:
@@ -2244,18 +2250,18 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
 
         inc = [x for x in inc_all if mine(x)]
         inc_now = [x for x in inc if _in(_t(x.get("opened_at")), since, until)]
-        inc_prev = [x for x in inc if _in(_t(x.get("opened_at")), prev, since)]
+        inc_prev = [x for x in inc if _in(_t(x.get("opened_at")), prev, prev_end)]
         res_now = [x for x in inc if _in(_t(x.get("done_at")), since, until)]
-        res_prev = [x for x in inc if _in(_t(x.get("done_at")), prev, since)]
+        res_prev = [x for x in inc if _in(_t(x.get("done_at")), prev, prev_end)]
         ritm = [x for x in by_table.get("sc_req_item", []) if mine(x)]
         ritm_now = [x for x in ritm if _in(_t(x.get("opened_at")), since, until)]
         tasks = [x for x in by_table.get("sc_task", []) if mine(x)]
         flow = inc + ritm
         done_now = [x for x in flow if _in(_t(x.get("done_at")), since, until)]
         sla_now = [x for x in done_now if x.get("made_sla") is not None]
-        sla_prev = [x for x in flow if _in(_t(x.get("done_at")), prev, since) and x.get("made_sla") is not None]
+        sla_prev = [x for x in flow if _in(_t(x.get("done_at")), prev, prev_end) and x.get("made_sla") is not None]
         resp_now = [x for x in done_now if x.get("_resp") is not None]
-        resp_prev = [x for x in flow if _in(_t(x.get("done_at")), prev, since) and x.get("_resp") is not None]
+        resp_prev = [x for x in flow if _in(_t(x.get("done_at")), prev, prev_end) and x.get("_resp") is not None]
         resp_met = sum(1 for x in resp_now if x["_resp"])
         sla_met = sum(1 for x in sla_now if x["made_sla"])
         resp_note = "met {:,} of {:,}".format(resp_met, len(resp_now))
@@ -2265,7 +2271,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
         if len(done_now) > len(sla_now):
             sla_note += " · {:,} without a measured resolution SLA, not counted".format(len(done_now) - len(sla_now))
         notes_now = [x.get("close_notes") for x in res_now] + [x.get("close_notes") for x in tasks if _in(_t(x.get("done_at")), since, until)]
-        notes_prev = [x.get("close_notes") for x in res_prev] + [x.get("close_notes") for x in tasks if _in(_t(x.get("done_at")), prev, since)]
+        notes_prev = [x.get("close_notes") for x in res_prev] + [x.get("close_notes") for x in tasks if _in(_t(x.get("done_at")), prev, prev_end)]
         q_now, q_n = _quality(notes_now, o)
         q_prev, _ = _quality(notes_prev, o)
 
@@ -2427,7 +2433,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
             if 0 <= wi < len(weeks) and t < weeks[wi] + datetime.timedelta(days=7):
                 rw.setdefault(n, [0] * len(weeks))[wi] += 1
         for x in ritm:
-            if _in(_t(x.get("opened_at")), prev, since):
+            if _in(_t(x.get("opened_at")), prev, prev_end):
                 _count(rp, x.get("cat_item") or "(no catalog item)")
             if _in(_t(x.get("done_at")), since, until):
                 n = x.get("cat_item") or "(no catalog item)"
@@ -2490,7 +2496,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
             ct_ages = [(until - _t(x["opened_at"])).total_seconds() / 86400.0 for x in ct_open]
             ended = [x for x in ct_done if _t(x.get("planned_end"))]
             ctasks = {"opened": sum(1 for x in ct if _in(_t(x.get("opened_at")), since, until)), "closed": len(ct_done),
-                      "closed_prev": sum(1 for x in ct if _in(_t(x.get("done_at")), prev, since)), "open": len(ct_open),
+                      "closed_prev": sum(1 for x in ct if _in(_t(x.get("done_at")), prev, prev_end)), "open": len(ct_open),
                       "age": [sum(1 for a in ct_ages if a <= 5), sum(1 for a in ct_ages if 5 < a <= 15),
                               sum(1 for a in ct_ages if 15 < a <= old_days), sum(1 for a in ct_ages if a > old_days)],
                       "on_time": sum(1 for x in ended if _t(x["done_at"]) <= _t(x["planned_end"])),
@@ -2554,7 +2560,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
                 "done_pct": _r1(_pct(sum(1 for x in res_now if over(x)), len(res_now))), "open": len(hop_open),
                 "rows": [{"number": x.get("number"), "what": x.get("short_description"), "what_m": masked_excerpt(x.get("short_description"), mask, 100, keep_text),
                           "hops": x.get("_hops"), "group": x.get("group"),
-                          "age": age_d(x), "priority": prow_(x)} for x in hop_open[:50]],
+                          "age": age_d(x), "priority": prow_(x)} for x in (hop_open if projection else hop_open[:50])],
                 "by_group": sorted([{"group": g, "over": v[0], "of": v[1], "pct": _r1(_pct(v[0], v[1])), "received": recv.get(g, 0)}
                                     for g, v in hg.items() if v[0] or recv.get(g)], key=lambda e: (-e["received"], -e["over"], e["group"]))[:8],
                 "most": _top(recv, 1)[0] if recv else "", "by_paths": bool(audit)}
@@ -2584,7 +2590,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
                 "by_group": sorted([{"group": g, "open": v[0], "no_reason": v[1], "late": v[2]} for g, v in hgrp.items()], key=lambda e: (-e["open"], e["group"]))[:10],
                 "unknown": sum(1 for h in hrows if h["days"] is None),
                 "sources": sorted(set(h["src"] for h in hrows if h["src"])), "caller_days": caller_days,
-                "median_h": _r1(_median(hold_hours)), "measured": states_read, "rows": hrows[:50]}
+                "median_h": _r1(_median(hold_hours)), "measured": states_read, "rows": hrows if projection else hrows[:50]}
         # C. the resolution codes to look at, per team; No Resolution Provided one by one; reopened
         cg_ = {}
         for x in res_now:
@@ -2715,7 +2721,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
             e[0] += 1
             e[1] += 1 if category_name(x).lower() in ("(none)", "other") else 0
             e[2] += 1 if not x.get("cmdb_ci") else 0
-            e[3] += 1 if len(" ".join(str(x.get("short_description") or "").split())) < short_chars else 0
+            e[3] += x["_short"] if projection else int(len(" ".join(str(x.get("short_description") or "").split())) < short_chars)
         tq = lambda v: {"n": v[0], "other": _r1(_pct(v[1], v[0])), "no_ci": _r1(_pct(v[2], v[0])), "short": _r1(_pct(v[3], v[0]))}   # noqa: E731
         quality_t = dict(tq([sum(v[i] for v in qg.values()) for i in range(4)]), short_chars=short_chars,
                          by_group=sorted([dict(tq(v), group=g) for g, v in qg.items()], key=lambda e: (-e["n"], e["group"]))[:12])
@@ -2764,7 +2770,7 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
         # headline (a survey's overall on one scale, or one question) for the tile, the email and the history
         mine_ids = set(x["sys_id"] for x in inc)
         grp_of = dict((x["sys_id"], x.get("group") or "(no group)") for x in inc)
-        survey = survey_scope(survey_plan, survey_rows, mine_ids, grp_of, since, until, prev, tz, o)
+        survey = survey_scope(survey_plan, survey_rows, mine_ids, grp_of, since, until, prev, tz, o, prev_end)
 
         lvl = level or ("all" if allscope else "team")
         sc = {"key": key or ("all" if allscope else team), "name": name or ("All assignment groups" if allscope else team),
@@ -2790,11 +2796,11 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
               "prio": prio_rows, "majors": major_rows, "issues": issue_rows, "issue_total": len(cur), "misfiled": misfiled[:5],
               # 1.81.0: the Automation backlog - every cluster, ranked; the site's page only (a team's would repeat it per team)
               "autobl": _backlog_mod().backlog_model(inc_now, dict((x["sys_id"], x["_issue"]) for x in inc_now if x.get("_issue")), since, until, state, o, vip,
-                                                      repeat_ci.total_seconds() / 86400.0) if allscope else None,
+                                                      repeat_ci.total_seconds() / 86400.0) if allscope or projection else None,
               "requests": req_rows, "changes": changes, "notes_by_group": q_groups, "bare": bare_rows,
               "handoffs": handoffs, "problems": pc[:15], "resolved_n": len(rep_now), "ctasks": ctasks,
               "vip": vip_scope(inc_now, ritm_now, flow, since, until, vip, o)}
-        if lvl == "team":
+        if lvl == "team" and not projection:
             sc["stars"] = stars(team)
         share = {"all": 1, "site": 0.6, "dir": 0.4}.get(lvl, 0.2)         # a draft's incidents, of kb_min, at this level
         sc["kb"] = [dict(fx_kb, issue=ir["name"], count=ir["count"], source=ir["fix"]["source"]) for ir in issue_rows
@@ -2898,11 +2904,20 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
         team_q = [round(sum(p["quality"][k] * p["resolved"] for p in rows) / tr) if tr else 0 for k in range(3)]
         reps = [p for p in rows if p["repeat"] is not None]
         op_rows, op_of = senders(team, roster)
-        return {"people": rows[:25], "awards": awards,
+        return {"people": rows if projection else rows[:25], "awards": awards,
                 "total": {"resolved": tr + sum(outside.values()), "quality": team_q, "ctask": sum(p["ctask"] for p in rows),
                           "repeat": _r1(sum(p["repeat"] for p in reps) / len(reps)) if reps else None},
                 "members_known": known, "members": len(roster), "outside": {"count": sum(outside.values()), "names": _top(outside, 3)},
                 "openers": op_rows, "openers_of": op_of, "more": max(0, len(rows) - 25), "ctasks": ct_read}
+
+    if projection:
+        selected = projection["groups"]
+        sc = scope_model(None, selected if projection["level"] != "all" else None,
+                         projection["level"], name="Selection")
+        if projection["people"] and projection.get("star_team") is not None:
+            sc["stars"] = stars(projection["star_team"])
+        sc["reopen_used"] = reopen_used
+        return sc
 
     # sites, directorates and teams (0.97.0): every group with tickets has its place; a site or directorate with tickets
     # has a page, a team when it is one of the teams (team_min, teams_max, or named)
@@ -3149,7 +3164,129 @@ def servicenow_insights_model(r, state=None, mask=None, opts=None):
                          "why_before": why_before(True), "why_none": why_before(False)}
     if o.get("_portal") and not fixed:
         model["_portal"] = portal_snapshot(r, items, hier, scopes, mask, o)
+        model["_portal"]["meta"]["detail"] = True
+        model["_portal"]["detail"] = portal_detail(r, items, scopes, state, mask, o, sla_src)
     return model
+
+
+def portal_detail(r, items, scopes, state, mask, o, sla):
+    """Run-local references preserve joins without publishing people, CIs or notes."""
+    options = """old_days backlog_min_tickets sla_targets priority_matrix priority_names business_hours core_hours hop_limit hold_many
+        categories short_desc_chars awaiting_caller_days close_after_days scrutiny_codes review_code
+        outcome_map unable_outcomes service_desk_groups sla_risk_pct repeat_ci_days reopen_min_percent
+        problem_min problem_days handoff_min change_follow_hours top_requests top_issues kb_min star_min
+        bare_weight survey_metrics survey_headline survey_grades survey_min_answers survey_scale vip_min
+        other_warn_pct opened_by_min first_contact person_metrics""".split()
+    fields = """sys_id table number opened_at done_at resolved_at closed_at group active state priority_value
+        impact_value urgency_value category subcategory cat_item close_code hold_reason reassignment_count
+        reopen_count problem caused_by parent_id start_date end_date planned_end made_sla
+        _no_slo _resp _resol _sla_recs _vip _resolve_h _hold_h _hops _tis _holds _outcome _reopen7
+        _came_back _hold_now _hold_src _risk""".split()
+    refs = {}
+
+    def ref(kind, value):
+        return refs.setdefault((kind, value), kind + " " + str(len(refs) + 1).zfill(5))
+
+    labels = {}
+
+    def issue(name):
+        if name not in labels:
+            label = act_label_for_store(name, mask)
+            labels[name] = label if label not in used else label + " · " + str(len(labels) + 1)
+            used.add(labels[name])
+        return labels[name]
+
+    used = set()
+    names = {}
+    # Stable tie order on the board, including when a member works for several teams.
+    for name in sorted({p["name"] for sc in scopes.values() for p in sc.get("stars", {}).get("people", [])}):
+        ref("Member", name)
+    if o.get("portal_people", True):
+        for g, scope in scopes.items():
+            if "stars" in scope:
+                names[g] = {ref("Member", p["name"]): p["name"] for p in scope["stars"]["people"]}
+    members = {g: [ref("Member", n) for n in lst] for g, lst in (r.get("members") or {}).items()
+               if isinstance(lst, list) and not r.get("members_error")}
+    opened = r.get("opened") or {}
+    member_totals = None
+    if members and not opened.get("error") and opened.get("people"):
+        member_totals = dict(people=[dict(name="Opener %05d" % i, teams=x.get("teams") or [],
+                                          inc=x.get("inc") or {}, req=x.get("req") or {})
+                                     for i, x in enumerate(opened["people"], 1)], cut=opened.get("cut") or [])
+    records = []
+    changes = {x.get("number") for x in items if x["table"] == "change_request"}
+    for x in items:
+        y = {k: x[k] for k in fields if k in x}
+        if x.get("parent") in changes:
+            y["parent"] = x.get("parent")
+        if x.get("cmdb_ci"):
+            y["cmdb_ci"] = ref("CI", x["cmdb_ci"])
+        for k in ("resolved_by", "closed_by", "assigned_to", "opened_by"):
+            if x.get(k):
+                y[k] = ref("Member", x[k])
+        if x.get("_hold_since"):
+            y["_hold_since"] = x["_hold_since"].strftime("%Y-%m-%d %H:%M:%S")
+        if x["table"] == "incident":
+            y["_issue"] = issue(x["_issue"])
+            y["_short"] = len(" ".join(str(x.get("short_description") or "").split())) < int(_o(o, "short_desc_chars", 15))
+        if x.get("done_at") and x["table"] in ("incident", "sc_task", "change_task"):
+            y["_grade"] = grade(x.get("close_notes"), o)
+            y["_note"] = ref("Note", _norm(x.get("close_notes"))[:300])
+        records.append(y)
+
+    # Only the report's masked ACT material can describe a fix. Never copy ticket notes.
+    def excerpt(v):
+        if not o.get("excerpt_mask", True):
+            return ""
+        value = masked_excerpt(v, mask, 600)
+        # A generated step may mention a host or address absent from the ticket mask.
+        found = {}
+        _scan(value, found, KEEP_WORDS)
+        for token in sorted(found, key=len, reverse=True):
+            value = value.replace(token, "[" + found[token].lower() + "]")
+        return value
+
+    fixes = {}
+    for name, fx in (state.get("fixes") or {}).items():
+        if name not in labels:
+            continue
+        kb = fx.get("kb")
+        fixes[labels[name]] = dict(source=fx["source"], disagree=bool(fx.get("disagree")),
+                                   workaround=bool(fx.get("workaround")), steps=[excerpt(s) for s in fx.get("steps", [])],
+                                   kb=dict(title=excerpt(kb["title"]), symptoms=excerpt(kb.get("symptoms")), cause=excerpt(kb.get("cause")),
+                                           steps=[excerpt(s) for s in kb["steps"]]) if kb else None)
+    questions = {}
+    for key, m in (r.get("survey_questions") or {}).items():
+        questions[key] = {k: m[k] for k in ("name", "datatype", "survey", "state", "min", "max") if k in m}
+        for field in ("text_rows", "na_rows"):
+            questions[key][field] = [row[:2] for row in m.get(field) or []]
+    meta = dict(opts={k: o[k] for k in options if k in o}, sla=sla, names=names, members=members,
+                opened=member_totals, full_since=r["window"].get("since"), full_until=r["window"].get("until"),
+                people=o.get("portal_people", True), vip={"tiers": (r.get("vip") or {}).get("tiers", [])},
+                states=bool(r.get("states") and not r.get("states_error")),
+                audit={k: [[None, a, b] for _, a, b in v] for k, v in (r.get("audit") or {}).items()},
+                survey=[row[:4] for row in r.get("survey") or [] if isinstance(row[2], (int, float))],
+                survey_questions=questions, tables=[{"table": x["table"]} for x in r.get("tables") or [] if not x.get("error")],
+                state=dict(fixes=fixes, issues=[dict(name=labels[i["name"]], kind=i.get("kind"), self_service=bool(i.get("self_service")))
+                                               for i in state.get("issues") or [] if i["name"] in labels]))
+    return [meta] + [records[i:i + 250] for i in range(0, len(records), 250)]
+
+
+class GradedNote(str):
+    """An opaque grouping key with the grade calculated before discarding the note."""
+
+
+def portal_scope(meta, records, window, groups, level):
+    for x in records:
+        if "_note" in x:
+            note = GradedNote(x.pop("_note"))
+            note.report_grade = x["_grade"]
+            x["close_notes"] = note
+        if x.get("_hold_since"):
+            x["_hold_since"] = _t(x["_hold_since"])
+    r = dict(meta, items=records, window=window, sla={}, states={})
+    return servicenow_insights_model(r, meta["state"], opts=meta["opts"],
+                                     projection=dict(meta, groups=groups, level=level))
 
 
 def portal_snapshot(r, items, hier, scopes, mask, o):
@@ -3544,7 +3681,7 @@ def survey_read_lines(plan, opts=None):
     return out
 
 
-def survey_scope(plan, rows, mine_ids, grp_of, since, until, prev, tz, opts):
+def survey_scope(plan, rows, mine_ids, grp_of, since, until, prev, tz, opts, prev_end=None):
     """1.16.0: a scope's satisfaction - the headline's figures (tile, email, history), each survey's block (its questions,
     by month and by group, each graded on its own scale), the questions read that are not ratings."""
     o = opts or {}
@@ -3569,7 +3706,7 @@ def survey_scope(plan, rows, mine_ids, grp_of, since, until, prev, tz, opts):
                 ov[float(v)] = ov.get(float(v), 0) + 1
         text = text_in(ks)
         outside = sum(ov.values()) + text
-        before = [v for k_, q, v, t_ in mine if q in ks and _in(_t(t_), prev, since)]
+        before = [v for k_, q, v, t_ in mine if q in ks and _in(_t(t_), prev, prev_end or since)]
         mon, grp = {}, {}
         for k_, q, v, t_ in mine:
             if q in ks and _in(_t(t_), since, until):
@@ -3659,6 +3796,8 @@ def vip_tiers(r, o):
 
 def vip_of(it, vip):
     """The ticket's tier index (the first tier listed wins, across the people asked), or None (not VIP)."""
+    if vip.get("projected"):
+        return it.get("_vip")
     ts = [vip["of"][it[k]] for k in vip["people"] if it.get(k) and it[k] in vip["of"]]
     return min(ts) if ts else None
 
