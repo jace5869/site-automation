@@ -771,7 +771,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         browser = rf.find_browser()
         if not browser:
             self.skipTest("no headless Chrome found")
-        view, fleet, nal = make_rich_fixture()
+        view, fleet, nal = make_rich_fixture(now=time.time())  # stale alerts show Not read instead of P2
         base = self._start_chrome_server([RUNNER_CN], [view], [fleet], [nal], self.tmp)
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
@@ -786,7 +786,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         # Part 2: Focus preserved when an alert row escalates and reorders earlier via insertBefore
         cdp.go(base + "/portal/ops?freeze=1#overview")
         self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length >= 3", timeout=15))
-        # Find a P2 alert row (after P1 rows), focus its checkbox, then escalate its underlying aggregate to P1
+        # Find a P2 alert row (after P1 rows), focus its jump button, then escalate its underlying aggregate to P1
         focused_key = cdp.js("""(function(){
           var rows = Array.prototype.slice.call(document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]'));
           var p2 = rows.find(function(r){ return r.innerText.includes('ds_sitea_app02') && r.querySelector('.vn-chip.warn'); });
@@ -803,7 +803,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         for ds in view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"]:
             ds["free"] = int(0.01 * ds["capacity"])
         cdp.js("document.getElementById('vn-now-btn').click()")
-        time.sleep(0.5)
+        self.assertTrue(cdp.wait_js("window.__focusCb.closest('.vn-aw-row')?.querySelector('.vn-chip.crit')?.textContent === 'P1'"))
         self.assertTrue(cdp.js("document.activeElement === window.__focusCb"))
 
     def test_gate1_j_stale_never_improves_keeps_severity_with_last_read_label(self):

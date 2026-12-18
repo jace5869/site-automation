@@ -596,6 +596,18 @@ class WallStyleSettings(unittest.TestCase):
 
 
 class EndToEndPlaybookChecks(unittest.TestCase):
+    def test_refresh_ldap_retries_until_running_login_matches(self):
+        with open(os.path.join(REPO, "roles/site_portal_stack/tasks/refresh_ldap.yml")) as f:
+            tasks = yaml.safe_load(f)
+        pending = next(t["ansible.builtin.set_fact"]["_portal_ldap_pending"] for t in tasks
+                       if "_portal_ldap_pending" in t.get("ansible.builtin.set_fact", {}))
+        env = NativeEnvironment(undefined=StrictUndefined)
+        env.filters["hash"] = lambda value, alg: hashlib.new(alg, value.encode()).hexdigest()
+        digest = hashlib.sha256(b"replacement").hexdigest()
+        for active, rc, expected in (("old", 0, True), ("", 1, True), (digest, 0, False)):
+            self.assertIs(env.from_string(pending).render(_portal_ldap_login="replacement",
+                          _portal_ldap_state={"stdout": digest}, _portal_ldap_active={"stdout": active, "rc": rc}), expected)
+
     def test_refresh_ldap_check_change_and_repeat(self):
         ap = shutil.which("ansible-playbook")
         if not ap:
@@ -608,6 +620,7 @@ class EndToEndPlaybookChecks(unittest.TestCase):
                 "podman": """
 case "$1 $2" in
   'version --format') echo 4.9.4 ;;
+  'exec site-portal-app') cat "$STATE/active" ;;
   'secret inspect') cat "$STATE/hash" ;;
   'secret create') test "$3" = --replace || exit 1
                    sha256sum | cut -d' ' -f1 > "$STATE/hash"
@@ -618,7 +631,9 @@ esac
                 "systemctl": """
 case "$*" in
   *show*) echo LoadState=loaded; echo ActiveState=active ;;
-  *restart*site-portal-app.service*) echo restart >> "$STATE/events" ;;
+  *restart*site-portal-app.service*) echo restart >> "$STATE/events"
+                                  if ! test -f "$STATE/failed"; then touch "$STATE/failed"; exit 1; fi
+                                  cp "$STATE/hash" "$STATE/active" ;;
   *) exit 1 ;;
 esac
 """,
@@ -632,16 +647,20 @@ esac
             with open(tmp + "/events", "w+") as events:
                 for args, message, expected in [
                     (["--check"], "LDAP login would be updated", []),
-                    ([], "LDAP login updated - portal restarted (", ["create", "restart"]),
-                    ([], "LDAP login unchanged", ["create", "restart"]),
+                    ([], None, ["create", "restart"]),
+                    ([], "LDAP login updated - portal restarted (", ["create", "restart", "restart"]),
+                    ([], "LDAP login unchanged", ["create", "restart", "restart"]),
                 ]:
                     result = subprocess.run([ap, "-i", "localhost,", "-c", "local",
                                              "playbooks/site_portal_refresh_ldap.yml", "-e", "target=localhost",
                                              "-e", "ansible_become=false"] + args, cwd=REPO, env=env,
                                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     self.assertNotIn(env["MICROSOFT_AD_LDAP_PASSWORD"], result.stdout)
-                    self.assertEqual(result.returncode, 0, result.stdout)
-                    self.assertIn(message, result.stdout)
+                    if message is None:
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stdout)
+                        self.assertIn(message, result.stdout)
                     events.seek(0)
                     self.assertEqual(events.read().splitlines(), expected)
 

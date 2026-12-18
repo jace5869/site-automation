@@ -692,6 +692,18 @@ class LiveCollectorTests(unittest.TestCase):
             self.assertEqual(len(v2["cap_history"][("vol", "ontap:on1", "svm1", "vol1")]), 2)
             c2.stop()
 
+    def test_one_day_runway_with_jitter(self):
+        c = WL.Collector([], clock=lambda: NOW, cap_keep_days=1)
+        self.addCleanup(c.stop)
+        for i in range(97):
+            snap = {"datastores": [{"name": "DS1", "capacity": 1000 * GB, "free": (200 - i) * GB}]}
+            c._keep_cap("vcenter", "vcenter:vc1", snap, NOW - (96 - i) * 901)
+        pts = c.view()["cap_history"][("ds", "vcenter:vc1", "DS1")]
+        self.assertLess(pts[0][0], NOW - 86400)
+        for samples in (pts, pts[1:]):
+            self.assertIsNotNone(WM.days_to_full(samples, 1000 * GB, 104 * GB, 1, NOW)[0])
+        self.assertIsNone(WM.days_to_full(pts[2:], 1000 * GB, 104 * GB, 1, NOW)[0])
+
     def test_cap_history_covers_full_window_under_churn_and_records_over_100_pct(self):
         """1.141.0 regression: cap_history covers full 7d/30d/90d window even under >=1% churn (not truncated to ~2d/3.3h), updates q[-1] in place, and records >100% used volumes."""
         sz = 1000 * GB

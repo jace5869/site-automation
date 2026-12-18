@@ -165,7 +165,8 @@ def _make_sample_fleet(now=NOW):
 
 class OpsModelTests(unittest.TestCase):
     def test_runway_requires_a_day_and_uses_configured_limits(self):
-        for span, warn, crit, expected in ((86399, 30, 7, "none"), (86400, 5, 2, "warn"),
+        for span, warn, crit, expected in ((85499, 30, 7, "none"), (85500, 30, 7, "crit"),
+                                           (86399, 30, 7, "crit"), (86400, 5, 2, "warn"),
                                            (86400, 3, 1, "ok"), (86400, 10, 4, "crit")):
             samples = [(NOW - span, 50, 100), (NOW, 60, 100)]
             result = ops_model._calc_runway(samples, 100, 40, days_warn=warn, days_crit=crit)

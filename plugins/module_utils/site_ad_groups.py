@@ -9,9 +9,12 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import contextlib
+import hashlib
 import ipaddress
 import json
+import os
 import re
+import tempfile
 import threading
 from threading import local as _thread_local
 from urllib.parse import unquote, urlsplit
@@ -501,15 +504,35 @@ class Reader(object):
         # 1.133.0 (Codex r4 #2): both attributes are always read, whatever subset of the forms the site enabled - an account
         # whose values name another EDIPI under ANY of the five forms is nobody's
         self.attributes = ["userPrincipalName", "sAMAccountName"]
-        # Codex 1.133.0 #11, #12: one bind at a time; a refused login (seen in the raw answer, before any redaction) stops
-        # every later bind of this process - the group reads' and the card lookups' alike
         self.bind_lock = threading.Lock()
-        self.card_lock = threading.Lock()                 # R11: a card lookup's bind never waits on, nor delays, a group read's
-        # A fresh PORTAL_LDAP_LOGIN is untested. Do not race a card and a group bind
-        # with it, or make one wait for the other. Once accepted they can run independently.
-        self.first_bind = threading.Lock()
-        self.login_verified = False
-        self.refused = False
+        self.hold_file = opts.get("hold_file")
+        self.refused = self._load_hold()
+
+    def _fingerprint(self, salt):
+        return hashlib.pbkdf2_hmac("sha256", self.o["password"].encode("utf-8"), salt, 600000).hex()
+
+    def _load_hold(self):
+        if not self.hold_file or not self.o.get("password"):
+            return False
+        try:
+            with open(self.hold_file, "r") as f:
+                salt, digest = f.read().split()
+            if self._fingerprint(bytes.fromhex(salt)) == digest:
+                return True
+            os.unlink(self.hold_file)                       # a replacement password gets a new attempt
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError):
+            return True                                   # cannot verify a previous refusal
+        return False
+
+    def _save_hold(self):
+        if not self.hold_file or not self.o.get("password"):
+            return
+        salt = os.urandom(16)
+        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(self.hold_file), delete=False) as f:
+            f.write("%s %s\n" % (salt.hex(), self._fingerprint(salt)))
+        os.replace(f.name, self.hold_file)
 
     def servers(self):
         """The DCs to ask: [{fqdn, address}] - the deploy's (portal_ldap_server, the inventory's DCs: {name, address}), else
@@ -551,28 +574,18 @@ class Reader(object):
             return []
 
     def open(self, card=False):
-        """-> (conn, server, error): the first DC that takes the bind, LDAPS first, StartTLS on 389 (or 3268 in GC mode)
-        when it is allowed. None once a bind was refused (invalidCredentials): held until the LDAP login is refreshed. card: a card
-        lookup's own connection, under its own lock (the refusal hold is shared)."""
-        with (self.card_lock if card else self.bind_lock):
-            if self.login_verified:
-                return self._guarded_open()
-            if not self.first_bind.acquire(False):
-                return None, "", "LDAP login check in progress"
-            try:
-                return self._guarded_open()
-            finally:
-                self.first_bind.release()
-
-    def _guarded_open(self):
-        if self.refused:
-            return None, "", "the bind was refused (invalidCredentials) - held until the LDAP login is refreshed"
-        c, server, err = self._open()
-        if c is not None:
-            self.login_verified = True
-        elif "invalidCredentials" in str(err):
-            self.refused = True
-        return c, server, err
+        """Serialize every bind, including after a successful login. Searches use separate connections outside the lock."""
+        with self.bind_lock:
+            if self.refused:
+                return None, "", "the bind was refused (invalidCredentials) - held until the LDAP login is refreshed"
+            c, server, err = self._open()
+            if c is None and "invalidCredentials" in str(err):
+                self.refused = True
+                try:
+                    self._save_hold()
+                except OSError:
+                    err += " (could not save the LDAP refusal hold)"
+            return c, server, err
 
     def _open(self):
         if self.opener:
@@ -598,7 +611,6 @@ class Reader(object):
                     return c, "%s:%s" % (fqdn, port), ""
                 why.append("%s:%s %s" % (fqdn, port, self.scrub(err)))
                 if str(err).startswith("the bind was refused") and "invalidCredentials" in str(err):
-                    self.refused = True                   # from the raw answer (a password equal to the marker is scrubbed)
                     return None, "", "; ".join(why) + " (invalidCredentials)"   # not tried on the next DC (the account would lock)
         return None, "", "; ".join(why)
 

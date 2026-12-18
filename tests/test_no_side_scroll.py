@@ -706,11 +706,16 @@ class SiteWideNoSideScroll(unittest.TestCase):
                 self.assertIn("1 P1 VM · app1", cdp.js("document.querySelector('.vn-impact-names').textContent"))
                 self.assertEqual(cdp.js("document.querySelector('.vn-impact-vms .vn-chip').textContent"), "P1")
                 self.assertIn("app1 · Service 1", cdp.js("document.querySelector('.vn-impact-vms > div').textContent"))
-                self.assertEqual(cdp.js("document.querySelector('.vn-impact-vms').childElementCount"), 12)
-                cdp.js("document.querySelector('.vn-wb-col .vn-more').click()")
-                self.assertEqual(cdp.js("document.querySelector('.vn-impact-vms').childElementCount"), 13)
+                rows = "document.querySelector('.vn-impact-vms').querySelectorAll(':scope > .vn-row').length"
+                more = "document.querySelector('.vn-impact-vms + .vn-more')"
+                self.assertEqual(cdp.js(rows), 12)
+                self.assertEqual(cdp.js(more + ".querySelector('strong').textContent"), "+1 more")
+                cdp.js(more + ".click()")
+                self.assertEqual(cdp.js(rows), 13)
                 self.assertIn("P2", cdp.js("document.querySelector('.vn-impact-vms').textContent"))
                 self.assertEqual(cdp.js("%s(%d)" % (CHECK_JS, width))["offenders"], [], (width, theme))
+                cdp.js(more + ".click()")  # the fold persists across themes and viewport sizes
+                self.assertEqual(cdp.js(rows), 12)
                 cdp.js("document.querySelector('[data-act=wbs-all][data-open=false]').click()")
                 self.assertFalse(cdp.js("!!document.querySelector('.vn-chain')"))
                 cdp.js("localStorage.removeItem('sa.vinetapp.bands')")

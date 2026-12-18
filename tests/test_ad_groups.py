@@ -1025,22 +1025,56 @@ class Codex1330s(DirectorC):
         g2.refresh()
         self.assertAlmostEqual(g2.next_mono, time.monotonic() + g2.seconds, delta=5)
 
-    def test_gate_r11_a_card_bind_never_waits_on_a_group_bind(self):
+    def test_card_and_group_share_bind_guard_after_password_expires(self):
         import threading
-        d = dn("Doe", "Staff")
-        g = self.group(d, {"userPrincipalName": ["1234567890@mil"]})
-        done = []
-        with patch.dict(USERS, {d: {"upn": "1234567890@mil", "uac": 512, "alt": []}}):
-            with g.reader.bind_lock:                                  # a group read's bind under way
-                t = threading.Thread(target=lambda: done.append(g.account("DOE.JANE.Q.1234567890")[0]))
-                t.start()
-                t.join(3)
-            self.assertEqual(len(done), 1)
-            with g.reader.card_lock:                                  # a card's bind under way: a group read's bind goes on
-                t = threading.Thread(target=lambda: done.append(g.reader.open()[0]))
-                t.start()
-                t.join(3)
-            self.assertEqual(len(done), 2)
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        def expired(opts):
+            calls.append(1)
+            entered.set()
+            release.wait(3)
+            return None, "", "the bind was refused (invalidCredentials)"
+
+        reader = G.Reader({}, opener())
+        self.assertIsNotNone(reader.open()[0])
+        reader.opener = expired
+        group = threading.Thread(target=reader.open)
+        card = threading.Thread(target=reader.open, kwargs={"card": True})
+        group.start()
+        self.assertTrue(entered.wait(3))
+        card.start()
+        card.join(0.1)  # give a second, unguarded opener time to enter
+        release.set()
+        group.join(3)
+        card.join(3)
+        self.assertFalse(group.is_alive() or card.is_alive())
+        self.assertEqual(calls, [1])
+        self.assertTrue(reader.refused)
+
+    def test_card_bind_does_not_wait_for_group_search(self):
+        import threading
+        entered, release = threading.Event(), threading.Event()
+        reader = G.Reader({"base": BASE}, opener())
+        search = reader.search
+
+        def slow(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return search(*args, **kwargs)
+
+        reader.search = slow
+        group = threading.Thread(target=reader.read, args=(WANT,))
+        group.start()
+        try:
+            self.assertTrue(entered.wait(3))
+            card = threading.Thread(target=reader.open, kwargs={"card": True})
+            card.start()
+            card.join(2)
+            self.assertFalse(card.is_alive())
+        finally:
+            release.set()
+            group.join(3)
 
 
 for _n in [n for n in vars(DirectorC) if n.startswith("test_")]:
@@ -1204,14 +1238,31 @@ class Portal(unittest.TestCase):
         c = sp.Config(env)
         return sp, c
 
+    def test_refusal_survives_restart_until_password_changes(self):
+        with tempfile.TemporaryDirectory() as data:
+            calls = []
+            for password, held in (("expired-test", False), ("expired-test", True), ("replacement", False)):
+                _, cfg = self.cfg(PORTAL_DATA=data, PORTAL_LDAP_LOGIN=json.dumps({"user": "reader", "password": password}))
+                reader = cfg.ad_groups.reader
+                self.assertEqual(cfg.ad_groups.held(), held)
+                reader.opener = lambda opts: (calls.append(opts["password"]), "", "invalidCredentials")
+                if password == "replacement":
+                    self.assertFalse(os.path.exists(reader.hold_file))
+                    reader.opener = opener()
+                    self.assertIsNotNone(reader.open()[0])
+                else:
+                    reader.open(card=True)
+                    self.assertEqual(os.stat(reader.hold_file).st_mode & 0o777, 0o600)
+                    with open(reader.hold_file) as f:
+                        self.assertNotIn(password, f.read())
+            self.assertEqual(calls, ["expired-test"])
+
     def test_refused_environment_login_needs_restart(self):
         import portal_grants
         calls = []
 
         def refused(opts):
             calls.append(opts["password"])
-            if len(calls) == 1:  # card lookup arrives before the first group bind returns
-                self.assertIn("in progress", ad.reader.open(card=True)[2])
             return None, "", "the bind was refused (invalidCredentials)"
 
         for password in ("old", "rotated"):

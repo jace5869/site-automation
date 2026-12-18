@@ -1206,7 +1206,8 @@ PLANNED_TASK_TOKENS = (
     "remediate", "installupdate", "vum", "vlcm", "lifecycle", "firmware",
 )
 VM_CONN_BAD = ("disconnected", "inaccessible", "invalid", "orphaned")
-MIN_TREND_SPAN_S = 86400
+CAP_INTERVAL_S = 900  # wall_live.Collector.CAP_SAMPLE_MIN_S
+MIN_TREND_SPAN_S = 86400 - CAP_INTERVAL_S
 
 
 def _iso_epoch(text):
@@ -1303,7 +1304,11 @@ def days_to_full(samples, size, free, max_days=7, anchor=None, days_warn=30, day
     pts.sort(key=lambda x: x[0])
     ref = float(anchor) if anchor is not None else pts[-1][0]
     cut = ref - max(1, int(max_days or 7)) * 86400.0
-    pts = [p for p in pts if p[0] >= cut]
+    # Include the preceding sample only within one sampling interval of the cutoff.
+    first = next((i for i, p in enumerate(pts) if p[0] >= cut), len(pts))
+    if first and pts[first - 1][0] >= cut - CAP_INTERVAL_S:
+        first -= 1
+    pts = pts[first:]
     # Keep only the trailing contiguous run at the current capacity (a resize invalidates older samples)
     tol = max(1.0, float(size) * 0.01)
     same = []

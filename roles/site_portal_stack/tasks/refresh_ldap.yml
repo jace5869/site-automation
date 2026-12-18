@@ -16,16 +16,49 @@
     _portal_ldap_on: true
     _portal_refresh_only: true
 
+- name: LDAP | check the login loaded by the running portal
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - site-portal-app
+      - /bin/sh
+      - -c
+      - >-
+        for p in "$PORTAL_PYTHON" python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python3; do
+          command -v "$p" >/dev/null 2>&1 && exec "$p" -c "$1";
+        done; exit 1
+      - sh
+      - |
+        import hashlib
+        with open("/proc/1/environ", "rb") as f:
+            env = f.read().split(b"\0")
+        login = next(v.split(b"=", 1)[1] for v in env if v.startswith(b"PORTAL_LDAP_LOGIN="))
+        print(hashlib.sha256(login).hexdigest())
+    expand_argument_vars: false
+  register: _portal_ldap_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: LDAP | check whether the portal needs a restart
+  ansible.builtin.set_fact:
+    _portal_ldap_pending: >-
+      {{ (_portal_ldap_state.stdout | trim) != (_portal_ldap_login | hash('sha256')) or
+         _portal_ldap_active.rc != 0 or (_portal_ldap_active.stdout | trim) != (_portal_ldap_login | hash('sha256')) }}
+  no_log: true
+
 - name: LDAP | restart the portal to load PORTAL_LDAP_LOGIN
   ansible.builtin.systemd_service:
     name: site-portal-app.service
     state: restarted
     scope: "{{ portal_scope }}"
-  when: not ansible_check_mode and _portal_ldap_set is changed
+  when: not ansible_check_mode and _portal_ldap_pending
 
 - name: LDAP | result
   ansible.builtin.debug:
     msg: >-
-      {{ 'LDAP login unchanged' if (_portal_ldap_state.stdout | trim) == (_portal_ldap_login | hash('sha256'))
+      {{ 'LDAP login unchanged' if not _portal_ldap_pending
          else 'LDAP login would be updated' if ansible_check_mode
          else 'LDAP login updated - portal restarted (' ~ ((now(utc=true, fmt='%s') | int) - (_portal_ldap_start | int)) ~ ' s)' }}

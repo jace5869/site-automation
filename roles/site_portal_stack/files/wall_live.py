@@ -1607,7 +1607,8 @@ class Collector(object):
         cut = t - self.cap_keep
         for k in [k for k in self.cap_hist if len(k) >= 2 and k[1] == key]:
             q = self.cap_hist[k]
-            while q and q[0][0] < cut:
+            # Keep the sample straddling the cutoff while there is still current history.
+            while q and (q[-1][0] < cut or (len(q) > 1 and q[1][0] <= cut)):
                 q.popleft()
                 dirty = True
             if not q:
