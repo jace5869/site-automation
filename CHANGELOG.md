@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.184.0 — unreleased
+## 1.184.0 — 2026-12-18
 
 - Ticket insights adds Performance, Demand & improvement and Teams. Compare SLA results by priority and unit, review backlog and transfers, and explore issues, changes, surveys and All-stars.
 - The full job replaces a separate report detail snapshot. Set `servicenow_insights_portal_people: false` to omit the All-stars name lookup and board.
