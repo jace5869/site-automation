@@ -4,6 +4,7 @@
 
 - NetApp reports and the live portal explain why virtual ONTAP nodes need no spare disks. Broken and rebuilding disks still raise alerts.
 - Site portal deploy reports whether Ticket insights is on and why the menu may be missing. Admins can also check `/portal/insights`. A cut run prepares the tables, warns about the record limit and leaves the last snapshot untouched.
+- The Ticket insights menu follows the same rule as the page: portal admins see it without a grant. The 12-month Response met line no longer has gaps for months that stored only one of the two figures.
 - A separate **ServiceNow - ticket insights (about to breach)** template lets the portal Action queue refresh during long full reports.
 - To set up: Run **Site portal - deploy** and run the insights job in full mode. Run **AAP - set up job templates** with `aap_templates_only: ["ServiceNow - ticket insights (about to breach)"]`. Match the full job's groups, Report database writer and database settings. Remove the hourly schedule from the full template and schedule the new one hourly during working hours Monday through Friday, Berlin time.
 
