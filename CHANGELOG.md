@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.185.0 — unreleased
+## 1.185.0 — 2026-12-18
 
 - **Admin > Access** brings people, AD groups, templates and pages into one editor. Search by name or EDIPI, review inherited rights and save changes with a reason and optional expiry.
 - Template View covers the Actions card and its reports. Run and Approve include View. Each page now has an Open or Locked setting.
