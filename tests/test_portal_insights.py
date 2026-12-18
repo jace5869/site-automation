@@ -2,6 +2,7 @@
 import datetime
 import io
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -772,6 +773,17 @@ setImmediate(async()=>{
                     if not result.stdout and "socket.cc" in result.stderr and "Operation not permitted" in result.stderr:
                         self.skipTest("Chromium socket creation blocked by sandbox")
                     self.assertTrue("LAYOUT[]" in result.stdout, result.stderr[-350:]+result.stdout[-700:])
+            shots = os.environ.get("INSIGHTS_SHOTS")
+            if shots:   # pictures for a look check (light and dark, both widths)
+                for theme in ("light", "dark"):
+                    pic = Path(tmp) / ("shot-%s.html" % theme)
+                    pic.write_text(page.replace("<html", '<html data-theme="%s"' % theme, 1))
+                    for width in (800, 1280):
+                        for view in ("perf", "demand", "teams"):
+                            subprocess.run([shutil.which("google-chrome") or shutil.which("chromium"), "--headless", "--no-sandbox",
+                                "--disable-gpu", "--hide-scrollbars", "--virtual-time-budget=3000", "--window-size=%d,2600" % width,
+                                "--user-data-dir="+tmp+"/profile", "--screenshot=%s/%s-%d-%s.png" % (shots, view, width, theme),
+                                pic.as_uri()+"?view="+view], capture_output=True, timeout=30)
 
     def test_time_and_shell(self):
         now = datetime.datetime(2026, 12, 17, 7, tzinfo=datetime.timezone.utc)
