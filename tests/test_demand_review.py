@@ -865,7 +865,11 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
                 for suffix in ("/act-review", "/act-review/stop", "/act-decide", "/act-review/live", "?act_status=" + NUM):
                     code, body = request(user, suffix)
                     self.assertEqual(code, 403)
-                    self.assertEqual(json.loads(body), {"error": "ACT is off on this site (site_act_enabled: false)."})
+                    # Locked Demands checks Edit before the ACT switch on these three POSTs.
+                    error = "ACT is off on this site (site_act_enabled: false)."
+                    if user == "Jo Chen" and suffix in ("/act-review", "/act-review/stop", "/act-decide"):
+                        error = sp.portal_access.denied_message(cfg, "demands")
+                    self.assertEqual(json.loads(body), {"error": error})
 
 
 if __name__ == "__main__":

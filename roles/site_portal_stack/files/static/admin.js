@@ -184,7 +184,7 @@ if (lookApp) {
   const query = $('#acx-query'), results = $('#acx-results'), header = $('#acx-header');
   const panel = $('#acx-panel'), bar = $('#acx-bar'), dialog = $('dialog');
   const appbar = document.querySelector('.appbar');
-  new ResizeObserver(() => { header.style.top = appbar.offsetHeight+'px'; }).observe(appbar);
+  new ResizeObserver(() => root.classList.toggle('acx-tall-nav', appbar.offsetHeight > 62)).observe(appbar);
 
   function highlight(s,tokens) {
     if (!tokens.length) return esc(s);

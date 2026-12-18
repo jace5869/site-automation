@@ -119,9 +119,8 @@ class WallProbe(unittest.TestCase):
     def test_the_app_redirects_wall_to_ops(self):
         src = open(os.path.join(REPO, "roles", "site_portal_stack", "files", "site_portal.py"), encoding="utf-8").read()
         wall = src.split('if path == "/wall":', 1)[1].split('if not wall:', 1)[0]
-        self.assertIn('if getattr(cfg, "operations", True)', wall)
-        self.assertIn('cfg.page_allowed(cn, "ops") if cfg.page_enforced("ops")', wall)
-        self.assertIn('else cfg.viewer_133(cn)', wall)
+        # page_allowed now checks viewer access for Open pages too.
+        self.assertIn('if getattr(cfg, "operations", True) and cfg.page_allowed(cn, "ops"):', wall)
         self.assertIn('return _ops_redirect("")', wall)
         self.assertIn('if path in ("/ancc", "/ancc-ops", "/vi-netapp"):\n                return _ops_redirect("")', src)
         self.assertIn('[("Location", cfg.path + "ops" + qs_out + frag)]', src)
