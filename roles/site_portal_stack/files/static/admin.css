@@ -403,9 +403,9 @@ table.acc-t{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12.
 .acx-root td.acx-source, .acx-root td.acx-origin { font-size: 12.5px; color: var(--muted) }
 .acx-source div { display: flex; align-items: center; gap: 5px }
 .acx-source .acx-icon, .acx-box .acx-icon { width: 13px; height: 13px; color: var(--muted) }
-.acx-box { position: relative; display: inline-grid; place-items: center; width: 36px; height: 26px; vertical-align: middle }
+.acx-box { position: relative; display: inline-grid; place-items: center; width: 42px; height: 26px; vertical-align: middle }
 .acx-box:has(:enabled) { cursor: pointer }
-.acx-box .acx-icon { position: absolute; left: 30px }
+.acx-box .acx-icon { position: absolute; right: 0 }
 .acx-root .acx-area td { background: var(--accent-soft); font-weight: 700; padding-block: 7px }
 .acx-fold { color: var(--ink); font-size: 14px; gap: 9px }
 .acx-fold:hover { color: var(--accent) }

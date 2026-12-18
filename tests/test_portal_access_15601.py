@@ -43,13 +43,12 @@ class Reason(unittest.TestCase):
 
 
 class BaselineRow(unittest.TestCase):
-    def test_row_without_guid_runs_ad_search(self):
+    def test_row_without_guid_needs_ad_search(self):
+        # 1.185.0: a row from all.yml (no objectGUID) cannot get new rights until its AD account is searched and picked
         js = open(os.path.join(HERE, "..", "roles", "site_portal_stack", "files", "static", "admin.js")).read()
-        i = js.index("function wireAdRow(btn)")
-        body = js[i:i + 1200]
-        self.assertIn("if (!btn.dataset.objectGuid && adQuery)", body)
-        self.assertIn("runAdSearch();", body)
-        self.assertLess(body.index("runAdSearch();"), body.index("applyTarget({"))
+        self.assertIn("!s.object_guid ? '<p class=\"hint\">Search AD and select the account to add new rights.</p>'", js)
+        self.assertIn("(!s.object_guid && !direct(s,x)[r]) ? 'disabled'", js)
+        self.assertIn("object_guid:current.object_guid || ''", js)
 
 
 if __name__ == "__main__":
