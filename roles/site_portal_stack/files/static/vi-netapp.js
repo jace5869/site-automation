@@ -455,7 +455,8 @@
     var p = has ? Math.max(0, Math.min(100, pct)) : 0;
     var w = Math.max(0, Math.min(100, warn));
     var c = Math.max(0, Math.min(100, crit));
-    var effSev = has ? (sev || "ok") : "unknown";
+    // The meter describes used capacity only. The adjacent chip covers all checks.
+    var effSev = !has ? "unknown" : p >= crit ? "crit" : p >= warn ? "warn" : sev === "unknown" ? "unknown" : "ok";
     var kids = [svgEl("rect", {x: "0", y: "2", width: "100", height: "8", rx: "2", class: "vn-meter-bg"})];
     if (has && p > 0) {
       kids.push(svgEl("rect", {x: "0", y: "2", width: p.toFixed(1), height: "8", rx: "2", class: "vn-meter-fill " + effSev}));
@@ -754,7 +755,7 @@
           else {
             const open = actEl.dataset.open === "true";
             expanded["aw:more"] = open;
-            priorities.forEach(pri => { expanded["aw:"+pri] = open; });
+            alertBands.forEach(pri => { expanded["aw:"+pri] = open; });
             alertChains().forEach(row => {
               expanded["aw:"+row.pri+":"+row.site] = open;
               expanded["aw:chain:"+row.id] = open;
@@ -957,7 +958,7 @@
 
     /* Patch Tab Badges In Place (unhandled P1/P2 counts; site-scoped) */
     var sum = (d && d.summary) || {};
-    var siteAlerts = allAlertsList().filter(function (a) { return matchesSiteOnly(a); });
+    var siteAlerts = alertChains().map(row => row.first).filter(matchesSiteOnly).filter(a => !a.not_read);
     var siteP1 = siteAlerts.filter(function (a) { return a.pri === "P1"; }).length;
     var siteP2 = siteAlerts.filter(function (a) { return a.pri === "P2"; }).length;
     var siteDss = ((d && d.datastores) || []).filter(function (x) { return matchesSiteOnly(x); });
@@ -1039,6 +1040,7 @@
   const NO_SITE = "__NO_SITE__";
   const noSiteLabel = "No site";
   const priorities = ["P1", "P2", "P3"];
+  const alertBands = [...priorities, "unread"];
   const priorityClass = {P1:"crit", P2:"warn", P3:"info"};
   const foldStore = "sa.vinetapp.bands";
   const expanded = readLsJson(foldStore, {});
@@ -1064,12 +1066,12 @@
   }
 
   function alertChains() {
-    return buckets(allAlertsList(), a => a.chain_id || JSON.stringify([siteOf(a), a.asset])).map(([id, alerts]) => {
+    return buckets(allAlertsList(), a => (a.not_read ? "unread:" : "") + (a.chain_id || JSON.stringify([siteOf(a), a.asset]))).map(([id, alerts]) => {
       alerts.sort((a,b) => a.pri.localeCompare(b.pri) || b.sev_rank - a.sev_rank || ageMinutes(b.age) - ageMinutes(a.age));
       const first = alerts[0];
       const hits = buckets(alerts.flatMap(a => a.services_hit || []).filter(s => s.pri === "P1"), s => s.name)
         .map(([, list]) => list.sort((a,b) => b.vms - a.vms)[0]);
-      return {id, alerts, hits, first, site:siteOf(first), pri:first.pri};
+      return {id, alerts, hits, first, site:siteOf(first), pri:first.not_read ? "unread" : first.pri};
     }).sort((a,b) => b.first.sev_rank - a.first.sev_rank ||
       ageMinutes(b.first.age) - ageMinutes(a.first.age) || b.hits.length - a.hits.length);
   }
@@ -1077,7 +1079,7 @@
   function centerOrder(chains) {
     const counts = new Map();
     for (const row of chains) {
-      if (!counts.has(row.site)) counts.set(row.site, {P1:0,P2:0,P3:0});
+      if (!counts.has(row.site)) counts.set(row.site, {P1:0,P2:0,P3:0,unread:0});
       counts.get(row.site)[row.pri]++;
     }
     return (a,b) => Number(a === NO_SITE) - Number(b === NO_SITE) ||
@@ -1146,12 +1148,12 @@
         if (alerts.length > 1) tags.push(foldButton(key, open ? "On this chain" : "+"+(alerts.length-1)+" on this chain",[],false,"vn-inline"));
       }
       if (a.pri !== "P3") {
-        const copy = share(title,[a.pri,a.title !== title ? a.title : "",a.asset,a.age || "Active"].filter(Boolean));
+        const copy = share(title,[a.not_read ? "Not read" : a.pri,a.title !== title ? a.title : "",a.asset,a.age || "Active"].filter(Boolean));
         copy.dataset.vnKey = "aw:copy:"+a.key;
         tags.push(copy);
       }
       return el("div","vn-aw-row vn-chain-line"+(member ? " vn-member":""),[
-        chip(priorityClass[a.pri],a.pri),
+        a.not_read ? chip("unknown","Not read",{title:"Last priority "+a.pri}) : chip(priorityClass[a.pri],a.pri),
         el("div","vn-chain-text",[
           el("h3","vn-cut",title,{title}),
           el("span","vn-cut vn-muted",detail,{title:detail}),
@@ -1179,10 +1181,11 @@
     ],{"data-vn-key":"aw:tools"});
     const tree = [controls];
     if (!rows.length) return [el("div","vn-aw-empty","No active alerts match the current filter.",{"data-vn-key":"aw:empty"})];
-    for (const pri of priorities) {
+    for (const pri of alertBands) {
       const list = rows.filter(r => r.pri === pri), key = "aw:"+pri;
       if (!list.length) continue;
-      tree.push(foldButton(key,pri+" · "+({P1:"Critical",P2:"Warning",P3:"Info"})[pri],counts(list),pri !== "P3","vn-priority "+pri));
+      const label = {P1:"P1 · Critical", P2:"P2 · Warning", P3:"P3 · Info", unread:"Not read"}[pri];
+      tree.push(foldButton(key,label,counts(list),pri !== "P3","vn-priority "+pri));
       if (!isOpen(key,pri !== "P3")) continue;
       const more = pri === "P2" && list.length > 8;
       let left = more && !isOpen("aw:more",false) ? 5 : list.length;
@@ -1200,15 +1203,12 @@
     return tree;
   }
 
-  function buildAlertWorkspace(filteredAlerts, rows) {
-    var openP1 = filteredAlerts.filter(function (a) { return a.pri === "P1"; });
-    var openP2 = filteredAlerts.filter(function (a) { return a.pri === "P2"; });
-    var openP3 = filteredAlerts.filter(function (a) { return a.pri === "P3"; });
-
+  function buildAlertWorkspace(filteredAlerts, rows, counts) {
     var legendKids = [
-      el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot crit", "", {"aria-hidden": "true"}), openP1.length + " critical"], {"data-vn-key": "leg:p1", "data-vn-flash": "1"}),
-      el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot warn", "", {"aria-hidden": "true"}), openP2.length + " warning"], {"data-vn-key": "leg:p2", "data-vn-flash": "1"}),
-      el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot info", "", {"aria-hidden": "true"}), openP3.length + " info"], {"data-vn-key": "leg:p3", "data-vn-flash": "1"})
+      el("span", "vn-aw-leg-it vn-muted", counts.unread + " Not read", {"data-vn-key":"leg:unread"}),
+      el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot crit", "", {"aria-hidden": "true"}), counts.p1 + " critical"], {"data-vn-key": "leg:p1", "data-vn-flash": "1"}),
+      el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot warn", "", {"aria-hidden": "true"}), counts.p2 + " warning"], {"data-vn-key": "leg:p2", "data-vn-flash": "1"}),
+      el("span", "vn-aw-leg-it", [el("i", "vn-aw-dot info", "", {"aria-hidden": "true"}), counts.p3 + " info"], {"data-vn-key": "leg:p3", "data-vn-flash": "1"})
     ];
     var qHead = el("div", "vn-aw-head", [
       el("div", "vn-aw-head-left", [
@@ -1604,9 +1604,12 @@
     const chains = alertChains();
     const rows = chains.filter(row => row.alerts.some(a => matchesFilter(a)));
     var filteredAlerts = rows.flatMap(row => row.alerts);
-    var openP1 = filteredAlerts.filter(function (x) { return x.pri === "P1"; });
-    var openP2 = filteredAlerts.filter(function (x) { return x.pri === "P2"; });
-    var openP3 = filteredAlerts.filter(function (x) { return x.pri === "P3"; });
+    const counts = {
+      p1: rows.filter(r => r.pri === "P1").length,
+      p2: rows.filter(r => r.pri === "P2").length,
+      p3: filteredAlerts.filter(a => !a.not_read && a.pri === "P3").length,
+      unread: filteredAlerts.filter(a => a.not_read).length
+    };
 
     /* 6 Metro Live Tiles (Overview preview uses the selected site only) */
     var topDs = dss[0] || null;
@@ -1630,18 +1633,18 @@
     var hostsOnline = hosts.filter(function (h) { return h.state === "ok" || h.state === "warn"; }).length;
     var hostsMaint = hosts.filter(function (h) { return h.state === "maint"; }).length;
     var smBad = sm.filter(function (s) { return s.sev === "crit" || s.sev === "warn"; }).length;
-    var adP1 = openP1.find(function (a) { return a.ad_impact; });
-    var p1Cls = openP1.length ? "t-red" : (openP2.length ? "t-amber" : "t-teal");
+    var adP1 = filteredAlerts.find(a => !a.not_read && a.pri === "P1" && a.ad_impact);
+    var p1Cls = counts.p1 ? "t-red" : (counts.p2 ? "t-amber" : "t-teal");
     /* After a failed refresh the tile shows the OLD count marked Stale - never "All clear" */
     var p1Foot = ST.err ? ("Stale · refresh failed · data from " + (ST.dataAtHm || "earlier"))
       : adP1 ? ("AD: " + adP1.ad_dc + " · Alert workspace ↓")
-      : (openP1.length ? "See alert workspace ↓" : "All clear");
+      : (counts.p1 || counts.p2 || counts.unread ? "See alert workspace ↓" : "All clear");
 
     var tileDefs = [
       {
         id: "t-p1", cls: p1Cls, lbl: "P1 CRITICAL", tab: "overview",
-        big: openP1.length + " P1",
-        sub: hostsDown + " host down · " + openP2.length + " P2 · " + openP3.length + " P3",
+        big: counts.p1 + " P1",
+        sub: hostsDown + " host down · " + counts.p2 + " P2 · " + counts.p3 + " P3",
         foot: p1Foot
       },
       {
@@ -1700,7 +1703,7 @@
     }), {"data-vn-key": "ov:metro"});
 
     /* Combined v2 + v3 Alert Workspace */
-    var alertPanel = buildAlertWorkspace(filteredAlerts, rows);
+    var alertPanel = buildAlertWorkspace(filteredAlerts, rows, counts);
 
     /* ESXi host load (Read-Only); 1.159.0: folded into group bands */
     var hostGroups = grpOf(hosts, "host");
@@ -2335,7 +2338,7 @@
     const na = ST.data.netapp;
     const aggregates = new Map((na.aggregates || []).map(a => [a.id,a]));
     const volumes = new Map((na.volumes || []).map(v => [v.id,v]));
-    const alerts = new Map(allAlertsList().map(a => [a.key,a.title]));
+    const alerts = new Map(allAlertsList().map(a => [a.key,a]));
     const words = {ok:"OK",warn:"Warning",crit:"Critical",unknown:"Unknown"};
     function chainCard(row,ds) {
       const key = row.key+":ds:"+ds.id;
@@ -2345,7 +2348,8 @@
         ["DS",ds,ds.name,ds.warn,ds.crit]
       ];
       const hits = ds.chain_alerts.map(id => alerts.get(id)).filter(Boolean);
-      const summary = countText(hits.length,"alert")+(hits.length ? ": "+hits.join(" · ") : "");
+      const p1 = (ds.vms || []).filter(v => v.pri === "P1");
+      const summary = countText(hits.length,"alert")+(hits.length ? ": "+hits.map(a => a.title).join(" · ") : "");
       const sev = ["crit","warn","unknown","ok"].find(state => ds.chain_states.includes(state));
       return el("article","vn-chain "+sev,[
         el("div","vn-chain-head",[
@@ -2355,14 +2359,20 @@
             "data-trace":row.site,"aria-label":"Trace "+ds.name,"data-vn-key":key+":trace"
           })
         ]),
+        p1.length ? el("div","vn-impact-names",countText(p1.length,"P1 VM")+" · "+p1.slice(0,3).map(v => v.name).join(", ")+
+          (p1.length > 3 ? " +"+(p1.length-3)+" more" : "")) : null,
         ...parts.map(([label,item,fallback,w,c],i) => {
           const name = item?.name || fallback || "Unmatched";
           const state = ds.chain_states[i], warn = item?.warn ?? w, crit = item?.crit ?? c;
+          const latency = i === 1 && hits.find(a => a.condition === "perf_latency");
+          const reason = [item?.reason, latency && latency.title, i === 2 && ds.accessible === false && "Inaccessible"]
+            .filter(Boolean).join(" · ");
           const bar = meterBox(i === 2 ? ds.used_pct : item?.pct,warn,crit,state,"W "+warn+" · C "+crit+"%");
           bar.title = "Warning "+warn+"% · Critical "+crit+"%";
           return el("div","vn-part",[
             el("span","vn-kind",(i ? "↳ " : "")+label),el("span","vn-cut",name,{title:name}),
-            bar,chip(state,words[state])
+            bar,chip(state,words[state]),
+            reason ? chip(state+" vn-reason",reason,{title:reason}) : null
           ],{"data-vn-key":key+":"+label});
         }),
         el("span","vn-cut",summary,{title:summary})
@@ -2596,11 +2606,11 @@
                 } else {
                   lunCell = [el("span", "vn-muted", "—")];
                 }
-                var snapTxt = v.snap_pct != null ? (v.snap_pct.toFixed(0) + "%") : "Not read";
+                var snapTxt = v.snap_sev === "info" ? "No reserve" : v.snap_pct != null ? (v.snap_pct.toFixed(0) + "%") : "Not read";
                 var vWarn = v.warn != null ? v.warn : (na.vol_warn || 85);
                 var vCrit = v.crit != null ? v.crit : (na.vol_crit || 95);
                 return el("tr", "r-" + (v.sev || "unknown"), [
-                  el("td", "", [el("strong", "vn-mono", v.name), sub2([v.svm, v.proto].filter(Boolean).join(" · ")), v.stale_label ? sub2(v.stale_label) : null]),
+                  el("td", "", [el("strong", "vn-mono", v.name), sub2([v.svm, v.proto].filter(Boolean).join(" · ")), v.reason ? chip(v.sev+" vn-reason", v.reason, {title:v.reason}) : null, v.stale_label ? sub2(v.stale_label) : null]),
                   el("td", "", meterBox(v.pct, vWarn, vCrit, v.sev, (v.days_text || "—") + (v.growth_text && v.growth_text !== "—" ? " · " + v.growth_text : ""))),
                   el("td", "", lunCell),
                   el("td", "", [chip(v.snap_sev || "unknown", snapTxt), sub2(v.snap_note || "")]),
@@ -3015,13 +3025,17 @@
         var svcRow = el("div", "vn-row", (ds.services || []).map(function (s) {
           return chip(s.indexOf("P1") >= 0 ? "crit" : "info", s);
         }));
-        var vmRow = el("div", "vn-row", (ds.vms || []).slice(0, 12).map(function (v) {
-          return chip(v.ad_dc ? "ad" : (v.pri === "P1" ? "crit" : ""), v.name + " (" + v.power + ")");
-        }));
+        const key = "wb:vms:"+ds.id, open = isOpen(key,false);
+        const vms = (ds.vms || []).slice().sort((a,b) => a.pri.localeCompare(b.pri));
+        const vmRow = el("div", "vn-impact-vms", (open ? vms : vms.slice(0,12)).map(v =>
+          el("div","vn-row",[chip(priorityClass[v.pri],v.pri), v.name+" · "+v.svc+" ("+v.power+")",
+            v.ad_dc ? chip("ad","AD DC") : null])
+        ));
         return el("div", "vn-wb-node linked static-node", [
           el("strong", "vn-mono", ds.name),
           svcRow.childNodes.length ? svcRow : null,
           vmRow.childNodes.length ? vmRow : sub2("No VM list recorded"),
+          vms.length > 12 ? foldButton(key,open ? "Show first 12" : "+"+(vms.length-12)+" more",[],false,"vn-more") : null,
           sub2("Mounted on: " + (mounted.join(", ") || (ds.hosts || []).join(", ") || "—"))
         ], {"data-vn-key": "wb4:" + ds.id});
       }, selected));

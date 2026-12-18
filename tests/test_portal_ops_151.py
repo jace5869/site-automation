@@ -164,6 +164,14 @@ def _make_sample_fleet(now=NOW):
 
 
 class OpsModelTests(unittest.TestCase):
+    def test_runway_requires_a_day_and_uses_configured_limits(self):
+        for span, warn, crit, expected in ((86399, 30, 7, "none"), (86400, 5, 2, "warn"),
+                                           (86400, 3, 1, "ok"), (86400, 10, 4, "crit")):
+            samples = [(NOW - span, 50, 100), (NOW, 60, 100)]
+            result = ops_model._calc_runway(samples, 100, 40, days_warn=warn, days_crit=crit)
+            self.assertEqual(result[2], expected)
+        self.assertEqual(ops_model._calc_runway([], 100, 0)[:3], (0, "<1d", "crit"))
+
     def test_host_certificate_days_and_alerts(self):
         hosts = []
         for i, days in enumerate((76, 40, 18, -3, None, 2, 1, 0), 1):

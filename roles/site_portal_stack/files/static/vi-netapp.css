@@ -1377,3 +1377,13 @@ td .share-teams{margin-top:4px;padding:2px 8px;font-size:11.5px}
 .vn-tab-btn, .vn-tree-tools, .vn-band { min-width: 0; max-width: 100%; flex-wrap: wrap; }
 .vn-tab-cnt { max-width: 100%; overflow-wrap: anywhere; }
 .vn-seg select { min-width: 0; max-width: 14rem; }
+
+.vn-root .vn-chip.vn-reason {
+  grid-column: 2 / -1;
+  justify-self: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.vn-impact-vms, .vn-impact-names { min-width: 0; overflow-wrap: anywhere; }
+.vn-impact-vms { display: grid; gap: 4px; }
+.vn-priority.unread, .vn-aw-leg-it.vn-muted { color: var(--vn-muted); }

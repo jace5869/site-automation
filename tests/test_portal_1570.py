@@ -850,7 +850,8 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         doc = ops_model.build_ops_model({}, nal_shown=nal_db_only, now=NOW)
         p1_conds = {a["condition"] for a in doc["alerts"]["p1"]}
         self.assertTrue({"aggr_capacity", "vol_health", "node_health", "disk_health", "ems", "perf_latency"} <= p1_conds, p1_conds)
-        self.assertGreaterEqual(doc["summary"]["p1"], 6)
+        self.assertEqual(doc["summary"]["p1_total"], 6)
+        self.assertEqual(doc["summary"]["p1"], 3)  # aggregate, volume (including latency), node (including disk and EMS)
 
     def test_gate1_l_offline_lun_independent_of_volumes_and_unread_lun_state_unknown(self):
         # 1. Volume inventory failed (volumes: None), but LUN list returned an offline LUN -> P1 STILL emitted!
@@ -1207,7 +1208,7 @@ class Gate2CutTests(unittest.TestCase):
         self.assertEqual([a["condition"] for a in ops_model.build_ops_model(v0, now=NOW)["alerts"]["p1"]], ["unreachable"])
 
     def _check_rows_and_alerts_agree(self, doc):
-        """ONE list: every crit/warn NetApp row has its P1/P2 alert and the tiles count that list."""
+        """ONE list: every crit/warn NetApp row has its P1/P2 alert and the tiles count confirmed chains."""
         alerts = doc["alerts"]["items"]
         by_cond = {}
         for a in alerts:
@@ -1220,7 +1221,9 @@ class Gate2CutTests(unittest.TestCase):
                     # red only because of an offline LUN: that LUN's own P1 is the alert, never a second one for the volume
                     hits = [a for a in by_cond.get("lun_state", ()) if row["name"] in a["title"]]
                 self.assertTrue(hits, (cond, row.get("name") or row.get("node"), row["sev"]))
-        self.assertEqual(doc["summary"]["p1"], len([a for a in alerts if a["pri"] == "P1"]))
+        critical = [a for a in alerts if a["pri"] == "P1"]
+        self.assertEqual(doc["summary"]["p1_total"], len(critical))
+        self.assertEqual(doc["summary"]["p1"], len({a["chain_id"] for a in critical if not a["not_read"]}))
         self.assertEqual(doc["tiles"]["split"][0]["color"], "t-red" if doc["summary"]["p1"] else ("t-amber" if doc["summary"]["p2"] else "t-teal"))
 
     def test_gate2_k_db_lun_readings_count_and_row_colour_tiles_alerts_agree(self):
@@ -1237,6 +1240,10 @@ class Gate2CutTests(unittest.TestCase):
         self.assertTrue(any(a["condition"] == "vol_health" and "vol_lun" in a["title"] for a in doc1["alerts"]["p1"]), doc1["alerts"]["p1"])
         self.assertEqual(doc1["summary"]["p1"], 1)
         self._check_rows_and_alerts_agree(doc1)
+        stale = dict(nal, run=dict(nal["run"], old=True))
+        mixed = ops_model.build_ops_model(view, nal_shown=stale, now=NOW)
+        self.assertEqual((mixed["summary"]["p1"], mixed["summary"]["not_read"]), (0, 1))
+        self.assertTrue(mixed["alerts"]["p1"][0]["not_read"])
         # 2 (k): DB-only - a 99% LUN in a 20% volume: NetApp row critical AND Overview has the P1
         doc2 = ops_model.build_ops_model({}, nal_shown=nal, now=NOW)
         vol2 = doc2["netapp"]["volumes"][0]

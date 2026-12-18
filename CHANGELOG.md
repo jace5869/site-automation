@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.184.1 — unreleased
+
+- Capacity bars follow used space. Volume alerts and chips explain other causes, including snapshot overflow, short runway and offline status. Snapshots with zero reserve are informational. Live runway uses the configured day limits after 24 hours of history.
+- Overview counts each confirmed chain once at its highest priority. Stale and unread alerts stay under **Not read**. Older EMS events drop one priority.
+- **What breaks** names the first P1 VMs on each chain. **Trace** lists P1 first, shows priority and service for each VM and lets you expand the full list.
+- To set up, run **Site portal - deploy**. Existing ONTAP settings apply.
+
 ## 1.184.0 — 2026-12-18
 
 - Ticket insights adds Performance, Demand & improvement and Teams. Compare SLA results by priority and unit, review backlog and transfers, and explore issues, changes, surveys and All-stars.

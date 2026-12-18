@@ -339,6 +339,14 @@ def start_full_portal(centers=None):
     if centers:
         cfg.wall_opts["site_pattern"] = _vn_fx.CENTER_PATTERN
         view = _vn_fx.center_view(centers, fixed_now, unassigned=True)
+        for source in view["sources"].values():
+            if source["kind"] == "vcenter":
+                snap = source["snap"]
+                for i in range(10):
+                    vm = dict(snap["vms"][1], id="extra-%d" % i, name="app-extra-%d" % i)
+                    snap["vms"].append(vm)
+                    for store in snap["datastores"]:
+                        store["vm_ids"].insert(0, vm["id"])
         collector = type("Collector", (), {"view": lambda self: view})()
     _, _, _nal_shown = _vn_fx.make_rich_fixture(now=fixed_now, include_perf=True)
 
@@ -695,6 +703,13 @@ class SiteWideNoSideScroll(unittest.TestCase):
                 self.assertTrue(cdp.wait_js("document.querySelector('.vn-toast')?.textContent.includes('Refreshed VI')"))
                 self.assertTrue(cdp.js("document.querySelector('.vn-wb-node.selected').dataset.wbId === window.picked"))
                 self.assertEqual(cdp.js("document.querySelectorAll('.vn-chain').length"), 36)
+                self.assertIn("1 P1 VM · app1", cdp.js("document.querySelector('.vn-impact-names').textContent"))
+                self.assertEqual(cdp.js("document.querySelector('.vn-impact-vms .vn-chip').textContent"), "P1")
+                self.assertIn("app1 · Service 1", cdp.js("document.querySelector('.vn-impact-vms > div').textContent"))
+                self.assertEqual(cdp.js("document.querySelector('.vn-impact-vms').childElementCount"), 12)
+                cdp.js("document.querySelector('.vn-wb-col .vn-more').click()")
+                self.assertEqual(cdp.js("document.querySelector('.vn-impact-vms').childElementCount"), 13)
+                self.assertIn("P2", cdp.js("document.querySelector('.vn-impact-vms').textContent"))
                 self.assertEqual(cdp.js("%s(%d)" % (CHECK_JS, width))["offenders"], [], (width, theme))
                 cdp.js("document.querySelector('[data-act=wbs-all][data-open=false]').click()")
                 self.assertFalse(cdp.js("!!document.querySelector('.vn-chain')"))

@@ -364,6 +364,59 @@ CENTER_PATTERN = r"^(SITE[ABC][0-9]*)-"
 
 
 class CenterTests(unittest.TestCase):
+    def test_volume_reason_and_zero_reserve(self):
+        view, _, nal = make_rich_fixture()
+        src = "ontap:na-sitea-01"
+        vol = view["sources"][src]["snap"]["volumes"][2]
+        vol.update(size=100, used=63, snap_reserve=0, snap_used=10)
+
+        def read():
+            doc = ops_model.build_ops_model(view, nal_shown=nal, now=NOW)
+            row = next(v for v in doc["netapp"]["volumes"] if v["name"] == vol["name"])
+            titles = [a["title"] for a in doc["alerts"]["items"] if a["object_id"] == row["id"]]
+            return row, " ".join(titles)
+
+        row, title = read()
+        self.assertEqual((row["sev"], row["snap_sev"], row["snap_overflow"], title), ("ok", "info", False, ""))
+        vol.update(used=99)
+        self.assertIn("99%", read()[1])
+        vol.update(used=63, state="offline")
+        self.assertIn("Offline", read()[1])
+        vol.update(state="online", snap_reserve=5)
+        self.assertIn("Snapshot overflow", read()[1])
+        vol.update(snap_reserve=0)
+        nal["run"]["opts"].update(days_warn=5, days_crit=1)
+        view["cap_history"]["vol", src, vol["svm"], vol["name"]] = [(NOW-86400, 44.5, 100), (NOW, 63, 100)]
+        row, title = read()
+        self.assertEqual((row["sev"], row["reason"]), ("warn", "Runway 2 d"))
+        self.assertIn(row["reason"], title)
+
+    def test_confirmed_chain_counts_and_ems_age(self):
+        view, fleet, nal = make_rich_fixture()
+        nal["parts"]["ems"]["counts"]["hours"] = 8
+        event = nal["parts"]["ems"]["rows"][0]
+        event["t"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW-5*3600))
+        opts = {"site_pattern": "(?i)(SITE[ABC])"}
+        view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"][0]["free"] = 2 * TB
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW, opts=opts)
+        items = doc["alerts"]["items"]
+        self.assertEqual(next(a["pri"] for a in items if a["condition"] == "ems"), "P2")
+        chain = [a for a in items if a.get("chain_label") == "ds_sitea_prod01"]
+        self.assertTrue({"vol_health", "aggr_capacity", "ds_capacity"} <= {a["condition"] for a in chain})
+        self.assertEqual({a["pri"] for a in chain}, {"P1", "P2"})
+        p1, p2 = [{a["chain_id"] for a in items if a["pri"] == pri} for pri in ("P1", "P2")]
+        self.assertEqual((doc["summary"]["p1"], doc["summary"]["p2"]), (len(p1), len(p2 - p1)))
+        for src in view["sources"].values():
+            src["state"] = "error"
+        fleet["feed"]["state"] = "error"
+        nal["run"]["old"] = True
+        doc = ops_model.build_ops_model(view, fleet_snap=fleet, nal_shown=nal, now=NOW, opts=opts)
+        counts = doc["alerts"]["counts"]
+        self.assertEqual((counts["p1"], counts["p2"]), (0, 0))
+        self.assertGreater(counts["not_read"], 0)
+        self.assertEqual(counts["not_read"], len(doc["alerts"]["items"]))
+        self.assertTrue(doc["alerts"]["p1"])
+
     def test_owner_centers_priorities_and_distinct_counts(self):
         for count in (1, 3, 5):
             with self.subTest(count=count):
@@ -1323,6 +1376,7 @@ class ViNetAppChromeTests(unittest.TestCase):
         ds = snap["datastores"][0]
         ds["vm_ids"] = [vm["id"] for vm in snap["vms"] if vm["name"] in ds["vm_names"]] + ["vm-101", "vm-102"]
         nal_shown["parts"]["ems"]["errors"] = ["read failed"]
+        view["sources"]["ontap:na-sitea-01"]["snap"]["volumes"][0]["used"] = 10 * TB
 
         class _Col(object):
             def view(self_inner):
@@ -1400,6 +1454,9 @@ class ViNetAppChromeTests(unittest.TestCase):
         self.assertIn("esx03", ov_txt)
         self.assertIn("AD IMPACT", ov_txt)
         self.assertIn("Read-only", ov_txt)
+        self.assertIn("Not read", cdp.js("document.querySelector('.vn-aw-legend').innerText"))
+        self.assertTrue(cdp.js("""parseInt(document.querySelector('[data-tile-id="t-p1"] .vn-tile-big').textContent)
+            === parseInt(document.querySelector('[data-fold="aw:P1"] .vn-chip').textContent)"""))
         self.assertEqual(cdp.js("document.querySelectorAll('#vi-netapp .vn-host-card svg').length > 0"), True)
 
         from test_portal_145 import open_share
@@ -1409,6 +1466,11 @@ class ViNetAppChromeTests(unittest.TestCase):
 
         # What breaks (P1/P2 > center > service): no side scroll at 1280 and 800, light and dark.
         cdp.js("document.querySelector('[data-tab=whatbreaks]').click()")
+        cdp.js("document.querySelector('[data-act=wbs-all][data-open=true]').click()")
+        self.assertTrue(cdp.js("""Array.from(document.querySelectorAll('.vn-part')).some(part =>
+            part.querySelector('.vn-reason.crit')?.textContent.includes('Snapshot overflow') &&
+            !!part.querySelector('.vn-meter-fill.ok'))"""))
+        self.assertIn("sitea-dc01", cdp.js("document.querySelector('.vn-impact-names').innerText"))
         for width in (1280, 800):
             cdp.set_viewport(width, 900)
             for theme in ("light", "dark"):

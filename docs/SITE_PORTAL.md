@@ -2478,7 +2478,20 @@ Storage inherits the cluster code. **No site** collects unmatched owners once. A
 
 **Overview** shows P1 and P2 chains, hosts up, the fullest datastore and aggregate, and inbound SnapMirror lag for each center.
 Select a card to filter the tabs. Select it again to clear the filter. With more than four choices, use the center menu.
-Tab badges show counts per center. Related alerts fold under the highest priority and can be opened individually.
+Tab badges show counts per center. **P1** and **P2** count fresh, confirmed chains. If an aggregate, volume and datastore
+on one verified path all raise alerts, the highest priority counts once. Shared storage without a unique path keeps its own entry.
+Expand a chain to see every alert. The grey **Not read** count includes individual stale readings, failed reads and undated EMS alerts.
+These stay available for inspection even when the same chain has a fresh warning.
+
+An EMS event older than half the reported `ontap_ems_hours` window drops from P1 to P2 or from P2 to P3.
+The cutoff is at most 24 hours and defaults to 24 hours if the window is unavailable. The EMS panel retains the source severity.
+
+**Capacity bars** use the warning and critical percentages for used space. A volume can have a green bar and a red status.
+Read the reason chip or alert for the cause, such as **Offline**, **Snapshot overflow** or **Runway 2 d**.
+With zero snapshot reserve, snapshot data already counts toward used space and raises no separate alert.
+Live runway requires at least 24 hours of samples at the current size and uses `ontap_live_days_warn` and `ontap_live_days_crit`.
+A full volume needs no trend to show critical.
+
 **NetApp** groups SnapMirror by source → destination. Either endpoint matches the filter. Alerts belong to the destination.
 
 1. Open **What breaks**. P1 and P2 open first, with P3 folded. Within a priority, the worst affected services appear first.
@@ -2487,8 +2500,10 @@ Tab badges show counts per center. Related alerts fold under the highest priorit
    Counts deduplicate VMs by vCenter and VM identity and chains by datastore. A shared chain can support several services.
    Each card shows the aggregate, volume and datastore with warning and critical marks. Unknown usage stays grey.
    For a volume that spans aggregates, the card shows the worst constituent.
+   Each affected chain shows its P1 VM count and up to three names.
 3. Choose **Trace** to select the datastore in the four columns and inspect the affected VMs. The 45-second refresh keeps the
    selection while it remains available, along with open groups and the risk filter.
+   Column four lists P1 VMs first and shows each VM's priority and service. Choose **+N more** after the first 12 to see the rest.
 
 The legacy **ANCC** top-bar dropdown and wall views (Ops board / service lights, Cockpit, Capacity, wall VMware/ESXi view, and Network/AD wall views) are retired and replaced by one unified **Operations** dropdown menu containing **VI & NetApp | Active Directory | Site map**. No user-visible portal pages or menus display `"ANCC"`.
 
@@ -2511,9 +2526,9 @@ The legacy **ANCC** top-bar dropdown and wall views (Ops board / service lights,
 The alert list on **Operations → VI & NetApp** (`#overview`) is read-only in this release: no acknowledge, no snooze (acknowledge comes in a later release). An old `/data/ops-alert-state.json` is never read.
 
 - **One alert identity:** Every alert has a collision-free key (`source|sha256(full_id)|condition`; VM keys include the VM moref; LUN keys the full LUN path `volume/qtree/lun`, also for report-DB LUN readings; datastore keys the datacenter, and the expanded host row looks its datastores up by `(vCenter, datacenter, name)`).
-- **One list:** every critical or warning NetApp row (aggregate, volume including its LUN readings from the live feed or the report DB, node) is one `P1`/`P2` alert; the row colour, the Overview tiles and the alert list read the same list.
+- **One list:** every critical or warning NetApp row (aggregate, volume including its LUN readings from the live feed or the report DB, node) is one `P1`/`P2` alert; Overview counts confirmed chains from that list.
 - **Browser refresh:** a response is applied only if every alert validates and the page renders without error. Anything else (HTTP error, empty `200`, invalid or partial data, a render error) keeps the old board **and the selected site**, shows **`Refresh failed HH:MM - showing data from HH:MM`** and marks the P1 tile **`Stale`** (never `All clear`).
-- **Failed ONTAP poll:** during a NetApp read outage the board shows the last live values, marked stale with their read time and age (so a 99% full aggregate stays a `P1` beside the `ONTAP unreachable` alert); the report database fills in only objects the live read never saw.
+- **Failed ONTAP poll:** during a NetApp read outage the board shows the last live values, marked stale with their read time and age (the last 99% reading and the unreachable alert appear under **Not read**); the report database fills in only objects the live read never saw.
 - **Expected alarms:** vCenter and host alarms whose name (as read from vCenter; a name that could not be read never matches) matches `portal_ops_alarm_info` (same patterns as `vm_health_alarm_info`, default `When ESXi Certificate Mode is set to custom*`) show as info **`expected`**: never `P1`/`P2`, never a host hardware light, never a tile colour.
 
 ### VMware hosts and aggregate dependencies (1.161.0)

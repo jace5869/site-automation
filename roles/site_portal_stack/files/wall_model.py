@@ -1206,7 +1206,7 @@ PLANNED_TASK_TOKENS = (
     "remediate", "installupdate", "vum", "vlcm", "lifecycle", "firmware",
 )
 VM_CONN_BAD = ("disconnected", "inaccessible", "invalid", "orphaned")
-MIN_TREND_SPAN_S = 1800
+MIN_TREND_SPAN_S = 86400
 
 
 def _iso_epoch(text):
@@ -1280,7 +1280,7 @@ def _planned_reason(h, o, ref_time):
     return ""
 
 
-def days_to_full(samples, size, free, max_days=7, anchor=None):
+def days_to_full(samples, size, free, max_days=7, anchor=None, days_warn=30, days_crit=7):
     """1.141.0: OLS growth trend from live capacity samples [(t, used[, size])] -> (days_or_None, text, sev)."""
     if size is None or not isinstance(size, (int, float)) or size <= 0 or free is None or not isinstance(free, (int, float)):
         return None, "not read", "stale"
@@ -1327,14 +1327,10 @@ def days_to_full(samples, size, free, max_days=7, anchor=None):
     days = float(free) / (rate_bps * 86400.0)
     if not math.isfinite(days) or days > 3650:
         return None, "no trend", "none"
+    sev = "crit" if days <= days_crit else ("warn" if days <= days_warn else "ok")
     if days < 1.0:
-        return round(days, 2), "< 1 d", "crit"
-    d_int = max(1, int(round(days)))
-    if days < 7.0:
-        return round(days, 1), "%d d" % d_int, "crit"
-    if days < 14.0:
-        return round(days, 1), "%d d" % d_int, "warn"
-    return round(days, 1), "%d d" % d_int, "ok"
+        return round(days, 2), "< 1 d", sev
+    return round(days, 1), "%d d" % int(round(days)), sev
 
 
 def esxi_card(view, vm, conds, feeds, o, tracker, now):
