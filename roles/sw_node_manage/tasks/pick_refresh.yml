@@ -184,7 +184,7 @@
     fail_msg: >-
       {{ ((_sw_pr_set.problems | default([]))
           + (_sw_pr_set.results | default([]) | rejectattr('ok') | map(attribute='error') | list)) | join('; ') }}.
-      The old survey list was left untouched.
+      A question that was not updated keeps its old list (see the lines above).
     quiet: true
   when:
     - _sw_pr_read.ok | default(false) | bool
