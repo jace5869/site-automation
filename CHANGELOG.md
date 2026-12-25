@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.186.0 — 2026-12-25
+## 1.186.0 — 2026-12-26
 
 - **SolarWinds - refresh node pick list** (`playbooks/solarwinds_pick_refresh.yml`) reads `Orion.Nodes` (servers and
   network gear alike) using **SolarWinds (read-only)** and writes `<Caption> | <IP> | N:<NodeID>` choices into the
