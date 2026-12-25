@@ -13,6 +13,7 @@ PodmanArgs=--pull=never
 Network=site-portal.network
 PublishPort={{ portal_port }}:8443
 Volume={{ portal_config_dir }}/nginx/portal.conf:/etc/nginx/conf.d/default.conf:ro,Z
+Volume={{ portal_config_dir }}/nginx/site-portal-proxy.inc:/etc/nginx/site-portal-proxy.inc:ro,Z
 Volume={{ portal_config_dir }}/tls:/etc/site-portal-tls:ro,Z
 
 [Service]

@@ -128,7 +128,7 @@ run() {
         CONTROLLER_HOST="http://127.0.0.1:$port" CONTROLLER_OAUTH_TOKEN=made-up-token ANSIBLE_SHOW_CUSTOM_STATS=1 \
         ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_DEPRECATION_WARNINGS=False \
         "$ap" -i localhost, -c local -l localhost "playbooks/$pb" -e ansible_become=false -e "ansible_python_interpreter=$py" \
-        -e "@$work/settings.yml" -e '{"awx_job_id": 4800}' "${args[@]}") > "$work/out.txt" 2>&1
+        -e "@$work/settings.yml" -e '{"awx_job_id": 4800, "awx_workflow_job_id": 71}' "${args[@]}") > "$work/out.txt" 2>&1
     local rc=$?
     [ -n "${PORTAL_STIG_KEEP:-}" ] && { mkdir -p "$PORTAL_STIG_KEEP"; cp "$work/out.txt" "$PORTAL_STIG_KEEP/$(printf '%s' "$tname" | tr -c 'A-Za-z0-9' '_' | cut -c1-60).txt"; }
     "$py" - "$work/out.txt" > "$work/stats.json" <<'PY'

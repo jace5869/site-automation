@@ -13,6 +13,28 @@
 - name: VMware | find the VMs
   ansible.builtin.include_tasks: prepare.yml
 
+- name: VMware | the protected VMs (snapshot delete)
+  ansible.builtin.include_tasks: protected.yml
+  vars:
+    _vm_prot_refuse: delete snapshots of anything
+  when: not (vm_snapshot_protected_ok | bool)
+
+- name: VMware | refuse snapshot delete on AAP or protected VMs unless vm_snapshot_protected_ok
+  ansible.builtin.assert:
+    that:
+      - item.ids | intersect(((groups['aap'] | default([])) + (groups['aap_hosts'] | default([]))) | host_ids(hostvars)) | length == 0
+      - item.ids | intersect(_vm_prot.ids) | length == 0
+      - not item.name | name_matches(_vm_prot.names)
+    fail_msg: >-
+      Refused: {{ item.name }} is the AAP server or a protected VM (groups
+      {{ _vm_prot.groups | join(', ') }}, or vmware_protected_vms). Set vm_snapshot_protected_ok: true to
+      delete its snapshots on purpose. Nothing was deleted.
+    quiet: true
+  loop: "{{ _vm_found }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not (vm_snapshot_protected_ok | bool)
+
 - name: VMware | the snapshots each VM has now
   vmware.vmware.vm_snapshot_info:
     moid: "{{ item.moid }}"

@@ -59,6 +59,9 @@ check_stig_stigman_api: https://STIGMAN-SERVER/api
 ## STIG (not its Previous folders, not another server's); empty = run it
 # win_check_stig_evaluate_read: ""
 
+## in read mode, warn when the newest checklist is older than this many days (0 = no age limit)
+# win_check_stig_read_max_days: 45
+
 ## -SelectSTIG: only these STIGs, by the short names your Evaluate-STIG lists (Evaluate-STIG.ps1
 ## -ListSupportedProducts), e.g. [WinServer2022, IIS10Server, IIS10Site]; [] = every STIG that
 ## applies to the server
@@ -457,8 +460,8 @@ check_stig_stigman_api: https://STIGMAN-SERVER/api
 # report_email_also: []
 
 ## The domains an address in report_email_also may be in (a subdomain too), e.g. [yoursite.mil]; any
-## other is listed in the job and gets no email. Empty = any domain (your mail relay may still
-## refuse some).
+## other is listed in the job and gets no email. Empty = the domains of report_email_to, or of
+## report_email_from when that is empty too (set this list to allow another domain).
 # report_email_also_domains: []
 
 ## the sender, e.g. aap-noreply@yoursite.mil

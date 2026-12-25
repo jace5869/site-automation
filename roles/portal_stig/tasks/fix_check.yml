@@ -158,6 +158,7 @@
         rule: "{{ finding.data.rule }}"
         title: "{{ _ps_text.title }}"
         commands: "{{ _ps_proposed }}"
+      stig_fix_plan_workflow: "{{ awx_workflow_job_id | default('') | string }}"
     per_host: false
 
 - name: Fix one rule | NEEDS APPROVAL

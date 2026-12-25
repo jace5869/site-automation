@@ -34,6 +34,8 @@ Environment=SSL_CERT_FILE=/etc/site-portal/trust.pem
 {% endif %}
 # the AAP token comes from a podman secret: not in this file, not in `podman inspect`
 Secret=site-portal-aap-token,type=env,target=PORTAL_AAP_TOKEN
+# shared proxy secret between nginx and the app: identity headers are ignored without it
+Secret=site-portal-proxy-secret,type=env,target=PORTAL_PROXY_SECRET
 {% if _portal_has_act | default(false) | bool %}
 Secret=site-portal-act-key,type=env,target={{ _portal_act_key_env }}
 {% endif %}

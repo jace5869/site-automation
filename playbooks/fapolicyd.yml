@@ -145,6 +145,7 @@
       ansible.builtin.set_stats:
         data:
           fapolicyd_workflow_plan: "{{ _fa_workflow.plan }}"
+          fapolicyd_workflow_plan_workflow: "{{ awx_workflow_job_id | default('') | string }}"
         per_host: false
         aggregate: false
       run_once: true

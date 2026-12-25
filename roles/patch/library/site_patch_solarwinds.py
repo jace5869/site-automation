@@ -25,6 +25,25 @@ def _zone(name):
         return None
 
 
+class Watched(nodes.Manager):
+    """The client, with the kind of its last failed call kept ("" = every call was answered)."""
+    failed_kind = ""
+
+    def _watch(self, call, *a, **kw):
+        try:
+            return call(*a, **kw)
+        except site_swis.SwisError as exc:
+            if exc.kind != "query":          # "query": SolarWinds answered, it is there
+                self.failed_kind = exc.kind
+            raise
+
+    def query(self, *a, **kw):
+        return self._watch(super(Watched, self).query, *a, **kw)
+
+    def invoke(self, *a, **kw):
+        return self._watch(super(Watched, self).invoke, *a, **kw)
+
+
 def main():
     m = AnsibleModule(argument_spec=dict(
         action=dict(choices=["unmanage", "remanage"], required=True),
@@ -47,8 +66,9 @@ def main():
         m.exit_json(changed=False, state=dict(p["state"] or {}, status="no_credential", owner=False, warning="",
                                                text="no SolarWinds (manage nodes) credential attached"))
     tz = _zone(p["zone"])
+    client = None
     try:
-        client = nodes.Manager(
+        client = Watched(
             url, user, password,
             verify=verify.strip().lower() not in ("0", "false", "no", "off"),
             ca_path=ca if ca and os.path.isfile(ca) else "",
@@ -64,8 +84,11 @@ def main():
         st = dict(p["state"] or {})
         st.update(status="error" if p["action"] == "unmanage" else "remanage_error",
                   warning="SolarWinds: %s (%s) - patching continues" % (p["action"], exc))
-        m.exit_json(changed=False, state=st)
-    m.exit_json(changed=changed, state=state)
+        kind = getattr(client, "failed_kind", "") or "other"
+        m.exit_json(changed=False, state=st, failures=3 if kind == "auth" else 1)
+    # how much this call counts toward leaving SolarWinds alone for the rest of the run (3): a refused login at once
+    # (no account locked by one try per host), no answer after three
+    m.exit_json(changed=changed, state=state, failures={"": 0, "auth": 3}.get(client.failed_kind, 1))
 
 
 if __name__ == "__main__":

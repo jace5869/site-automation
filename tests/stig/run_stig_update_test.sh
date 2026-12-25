@@ -95,7 +95,7 @@ play() {  # play PLAYBOOK NAME EXPECT(ok|fail|2) [args...] -- TEXT...  (a TEXT s
     (cd "$repo" && ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_DEPRECATION_WARNINGS=False \
         ANSIBLE_SHOW_CUSTOM_STATS=True \
         "$ap" -i localhost, -c local "playbooks/$pb" -e ansible_become=false -e "ansible_python_interpreter=$py" \
-        -e "@$work/settings.yml" "${args[@]}") > "$work/out.txt" 2>&1
+        -e "@$work/settings.yml" -e awx_workflow_job_id=71 "${args[@]}") > "$work/out.txt" 2>&1
     rc=$?
     if { [ "$want" = ok ] && [ $rc -ne 0 ]; } || { [ "$want" = fail ] && [ $rc -eq 0 ]; } || { [ "$want" = 2 ] && [ $rc -ne 2 ]; }; then
         echo "FAIL - $tname: exit $rc (wanted $want)"; grep -n "fatal\|FAILED\|ERROR\|msg" "$work/out.txt" | cut -c1-400 | tail -15; fails=$((fails + 1)); return
@@ -119,7 +119,7 @@ play stig_recheck.yml "the check: the reviews to write listed, NEEDS APPROVAL (e
     "localhost RHEL_9_STIG V-258176: Open -> Not a Finding (submitted)" "localhost RHEL_9_STIG V-257779: Not a Finding -> Open (submitted)" \
     "localhost RHEL_9_STIG V-257835: no review -> Not a Finding (submitted)" "!RHEL_9_STIG V-257883:" "!RHEL_9_STIG V-258999:" "stigman_update_plan"
 grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' > "$work/stats.json"
-"$py" -c 'import json, sys; d = json.load(open(sys.argv[1])); json.dump({"stigman_update_plan": d["stigman_update_plan"]}, open(sys.argv[2], "w"))' \
+"$py" -c 'import json, sys; d = json.load(open(sys.argv[1])); json.dump({"stigman_update_plan": d["stigman_update_plan"], "stigman_update_plan_workflow": "71"}, open(sys.argv[2], "w"))' \
     "$work/stats.json" "$work/plan.json" 2>/dev/null && echo "ok   - ... the plan handed on (set_stats stigman_update_plan)" \
     || { echo "FAIL - no plan in the custom stats: $(head -c 300 "$work/stats.json")"; fails=$((fails + 1)); }
 [ "$(writes)" = 0 ] && ! grep -q '^POST /api/' "$work/sm.log" && echo "ok   - ... nothing written to STIG Manager by the check" \
@@ -198,7 +198,7 @@ play stigman_update.yml "a review STIG Manager rejects (a finding without a comm
     "rejected - localhost RHEL_9_STIG V-257779" "STIG Manager: comment is required for findings" "written - localhost RHEL_9_STIG V-258176"
 "$py" -c 'import json, sys; d = json.load(open(sys.argv[1])); d["stigman_update_plan"][0].update(result="delete", line="bad one")
 d["stigman_update_plan"][1].update(ruleId="SV-1/../../users", line="bad two")
-json.dump({"stigman_update_plan": d["stigman_update_plan"][:2]}, open(sys.argv[2], "w"))' "$work/plan.json" "$work/plan-bad.json"
+json.dump({"stigman_update_plan": d["stigman_update_plan"][:2], "stigman_update_plan_workflow": "71"}, open(sys.argv[2], "w"))' "$work/plan.json" "$work/plan-bad.json"
 n=$(writes)
 play stigman_update.yml "plan items the check never gives: refused, nothing written" fail -e "@$work/plan-bad.json" -e "$writer" -- \
     "bad - bad one - a result this job never writes: delete" "bad - bad two - not a STIG rule id"
@@ -253,7 +253,7 @@ play stig_recheck.yml "refresh: the still open rule planned too, counted on its 
     "NEEDS APPROVAL - 6 review(s) of 1 asset(s) to write to STIG Manager (1 refreshed: still Open, a new date)" \
     "localhost RHEL_9_STIG V-257883: Open -> Open (submitted, refreshed: still Open, today's date)" \
     "localhost RHEL_9_STIG V-258176: Open -> Not a Finding (submitted)"
-grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' | "$py" -c 'import json, sys; json.dump({"stigman_update_plan": json.load(sys.stdin)["stigman_update_plan"]}, open(sys.argv[1], "w"))' "$work/plan-fresh.json"
+grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' | "$py" -c 'import json, sys; json.dump({"stigman_update_plan": json.load(sys.stdin)["stigman_update_plan"], "stigman_update_plan_workflow": "71"}, open(sys.argv[1], "w"))' "$work/plan-fresh.json"
 "$py" -c 'import glob, json, sys
 r = json.load(open(sorted(glob.glob(sys.argv[1] + "/*/latest.json"))[-1])); r = r.get("report", r)
 s = [x for x in r["sections"] if x["title"] == "Reviews to write by rule"][0]
@@ -361,7 +361,7 @@ play stig_recheck.yml "the check: no asset - every rule checked, the asset and i
     "no asset in STIG Manager - newbox to create in RHEL Servers once approved, with RHEL_9_STIG V2R7: every rule checked (a full scan)" \
     "NEEDS APPROVAL - 8 review(s) of 1 asset(s) to write to STIG Manager, and 1 new asset(s) to create" \
     "NEW ASSET newbox in RHEL Servers with RHEL_9_STIG V2R7 - then 8 review(s): Not a Finding 6, Open 2, Not Applicable 0"
-grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' | "$py" -c 'import json, sys; json.dump({"stigman_update_plan": json.load(sys.stdin)["stigman_update_plan"]}, open(sys.argv[1], "w"))' "$work/plan-new.json"
+grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' | "$py" -c 'import json, sys; json.dump({"stigman_update_plan": json.load(sys.stdin)["stigman_update_plan"], "stigman_update_plan_workflow": "71"}, open(sys.argv[1], "w"))' "$work/plan-new.json"
 [ "$(writes)" = 0 ] && echo "ok   - ... nothing written by the check" || { echo "FAIL - the check wrote"; fails=$((fails + 1)); }
 play stigman_update.yml "the update in Check mode: would create, nothing written" ok -e "@$work/plan-new.json" -e "$writer" --check -- \
     "would create - NEW ASSET newbox in RHEL Servers" "its reviews: would write 8"

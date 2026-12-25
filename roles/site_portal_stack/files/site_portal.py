@@ -579,6 +579,7 @@ class Config(object):
         self.aap_verify = flag(g("PORTAL_AAP_VERIFY", "1"))
         self.aap_ca = g("PORTAL_AAP_CA", e.get("SSL_CERT_FILE", ""))
         self.aap_token = g("PORTAL_AAP_TOKEN")
+        self.proxy_secret = str(e.get("PORTAL_PROXY_SECRET") or "").strip()
         self.aap_timeout = int(g("PORTAL_AAP_TIMEOUT", "30"))
         self.inventory = g("PORTAL_INVENTORY")
         self.readers = names(g("PORTAL_READERS", "[]"))
@@ -1158,6 +1159,7 @@ class Config(object):
 # ---- who: the client certificate nginx verified (as vmware_ask.py) ---------------------------------------------------
 VERIFY_HEADER = "X-SSL-Client-Verify"      # nginx: $ssl_client_verify (SUCCESS, NONE, FAILED:...)
 DN_HEADER = "X-SSL-Client-S-DN"            # nginx: $ssl_client_s_dn (RFC 2253: CN=DOE.JANE.Q.1234567890,OU=...,C=US)
+PROXY_SECRET_HEADER = "X-Portal-Proxy-Secret"  # shared secret nginx sets over anything the client sent
 
 
 def dn_parts(dn):
@@ -1209,10 +1211,66 @@ def card_rules_of(e):
     return [{"attribute": "userPrincipalName", "match": "{edipi}@mil"}]
 
 
-def who(headers):
-    """The request's person -> (user, subject), or (None, why): user is the subject's CN (a CAC's LAST.FIRST.MI.EDIPI)."""
+def proxy_problem(headers, proxy_secret):
+    """'' when the request carries nginx's shared secret (or none is set up), else 'missing' or 'wrong'."""
+    got = (headers.get(PROXY_SECRET_HEADER) or "").strip()
+    if not proxy_secret or hmac.compare_digest(got.encode("utf-8", "replace"), proxy_secret.encode("utf-8")):
+        return ""
+    return "wrong" if got else "missing"
+
+
+class ProxyTrust(object):
+    """1.186.0: when the shared secret is required. An nginx that somebody else looks after sends it only after its lines are
+    pasted, and requiring it before that would lock everyone out: until nginx has sent it once, a request without it is
+    accepted as before (one SA-PORTAL-PROXY line in the log says so). From then on it is required, also after a restart
+    (PORTAL_DATA/proxy-secret-seen keeps the secret's hash, so a new secret starts again). A wrong one is always refused."""
+
+    def __init__(self, cfg, log):
+        self.secret = getattr(cfg, "proxy_secret", "") or ""
+        self.log = log
+        self.path = os.path.join(getattr(cfg, "data", "") or "/data", "proxy-secret-seen")
+        self.mark = hashlib.sha256(self.secret.encode("utf-8")).hexdigest()
+        self.told = False
+        self.seen = False
+        if self.secret:
+            try:
+                with open(self.path, encoding="utf-8") as fh:
+                    self.seen = fh.read(200).strip() == self.mark
+            except (OSError, ValueError):
+                pass
+
+    def needed(self, headers):
+        """The secret this request must carry ('' = none)."""
+        if not self.secret:
+            return ""
+        problem = proxy_problem(headers, self.secret)
+        if not problem and not self.seen and headers.get("X-Real-IP"):     # nginx sets it; the deploy's own probe does not
+            self.seen = True
+            try:
+                tmp = "%s.%d.tmp" % (self.path, threading.get_ident())
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    fh.write(self.mark + "\n")
+                os.replace(tmp, self.path)
+            except OSError as e:
+                self.log.add({"event": "warning", "code": "SA-PORTAL-PROXY", "why": "proxy-secret-seen was not written: %s" % e})
+        if problem == "missing" and not self.seen:
+            if not self.told and (headers.get(VERIFY_HEADER) or "").strip():
+                self.told = True
+                self.log.add({"event": "warning", "code": "SA-PORTAL-PROXY",
+                              "why": "nginx does not send %s yet: accepted as before. Add the include of nginx-portal-proxy.inc "
+                                     "(docs/SITE_PORTAL.md, Add /portal/ to your nginx)." % PROXY_SECRET_HEADER})
+            return ""
+        return self.secret
+
+
+def who(headers, proxy_secret=""):
+    """The request's person -> (user, subject), or (None, why): user is the subject's CN (a CAC's LAST.FIRST.MI.EDIPI).
+    When proxy_secret is set, identity headers are trusted only with a matching X-Portal-Proxy-Secret from nginx."""
     verify = (headers.get(VERIFY_HEADER) or "").strip()
     dn = (headers.get(DN_HEADER) or "").strip()
+    if proxy_secret:
+        if proxy_problem(headers, proxy_secret):
+            return None, "No trusted proxy secret was accepted. Open the portal through its nginx address."
     if verify != "SUCCESS":
         return None, ("No client certificate was accepted (%s). Open the page with your card (CAC) in the reader, and "
                       "pick its authentication certificate when the browser asks." % (verify or "nginx sent none"))
@@ -4111,8 +4169,13 @@ class Portal(object):
             return doc
         return snapshot_inventory.Inventory(AdDb(self.cfg).connect).read(self.cfg.snapshot_floor, self.cfg.snapshot_cap)
 
+    def snapshots_by_template(self, cn):
+        """An open (not locked) snapshots page is also for a person who may run one of its templates."""
+        return not self.cfg.page_enforced("snapshots") and any(
+            k in self.actions and template_allowed(self.cfg, cn, self.actions[k]) for k in snapshot_inventory.ACTIONS)
+
     def snapshot_selection(self, cn, sent):
-        if not self.cfg.page_allowed(cn, "snapshots"):
+        if not self.cfg.page_allowed(cn, "snapshots") and not self.snapshots_by_template(cn):
             return {}, portal_access.denied_message(self.cfg, "snapshots")
         if not self.cfg.operations:
             return {}, "Operations is disabled."
@@ -5932,7 +5995,10 @@ def visible_operations(cfg, user, page=""):
                "insights": getattr(cfg, "insights", False), "ad": cfg.ad, "sitemap": cfg.site_map, "wall": cfg.wall}
     with access_pinned(cfg):
         return [(key, entry) for key, entry in portal_access.PAGES.items()
-                if enabled.get(key) and (allowed(user, key) if user else not getattr(cfg, "page_enforced", lambda _: False)(key))]
+                if enabled.get(key)
+                and not (key == "wall" and not getattr(cfg, "page_enforced", lambda _: False)("wall")
+                         and not getattr(cfg, "page_enforced", lambda _: False)("ops"))
+                and (allowed(user, key) if user else not getattr(cfg, "page_enforced", lambda _: False)(key))]
 
 
 def _ops_nav(cfg, page, user=""):
@@ -6393,7 +6459,7 @@ def action_page(cfg, portal, cn, name, query, embed=False):
     if a is None:                                   # taken off just now (a refresh of the cards)
         return message_page(cfg, "Not here", "There is no action %s here." % name, cn)
     if snapshot_inventory.action_id(a):
-        if not cfg.page_allowed(cn, "snapshots"):
+        if cfg.page_enforced("snapshots") and not cfg.page_allowed(cn, "snapshots"):
             message = esc(portal_access.denied_message(cfg, "snapshots"))
             return message if embed else shell(cfg, a["title"], message, cn, page="actions")
         link = '<a class="btn" href="%sops/snapshots">Choose snapshots</a>' % esc(cfg.path)
@@ -8816,6 +8882,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         insights = insights_page.Reader(AdDb(cfg).connect, cfg.insights_hours, cfg.insights_queue_hours)
         cfg.insights = insights.available()
     insights_checked = [time.monotonic()]
+    proxy_trust = ProxyTrust(cfg, getattr(portal, "log", None))
 
     def insights_recheck():
         """1.181.0: the menu entry appears once the insights job made its tables - no second deploy (checked every 5 min, in the background)."""
@@ -9105,10 +9172,18 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
 
         def _who(self, api=False):
             """The person (CN), or None - refused, said and logged."""
-            user, why = who(self.headers)
+            ps = proxy_trust.needed(self.headers)
+            user, why = who(self.headers, proxy_secret=ps)
             if not user:
-                portal.log.add({"event": "refused", "why": why, "subject": (self.headers.get(DN_HEADER) or "")[:300], "ip": self._ip(),
-                                "path": urllib.parse.urlsplit(self.path).path[:200]})
+                ev = {"event": "refused", "why": why, "subject": (self.headers.get(DN_HEADER) or "")[:300], "ip": self._ip(),
+                      "path": urllib.parse.urlsplit(self.path).path[:200]}
+                if ps and ((self.headers.get(VERIFY_HEADER) or "").strip() or (self.headers.get(DN_HEADER) or "").strip()):
+                    problem = proxy_problem(self.headers, ps)
+                    if problem:
+                        ev = {"event": "refused", "code": "SA-PORTAL-PROXY",
+                              "why": "identity headers rejected: %s %s" % (problem, PROXY_SECRET_HEADER),
+                              "ip": self._ip(), "path": urllib.parse.urlsplit(self.path).path[:200]}
+                portal.log.add(ev)
                 self._deny(why, api)
                 return None
             with access_pinned(cfg):                    # Neon 1340 r3 #1: one answer, one read of the grants and of AD
@@ -9129,6 +9204,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     may = bool(matches)
                 if may and matches and (self.applied_pages or not cfg.viewer_133(user)):
                     if any(cfg.page_allowed(user, key, level) for key, level in matches):
+                        return user
+                    if not self.applied_pages and self._limited_ok(user):    # 1.186.0: the snapshots page by a template grant alone
                         return user
                     key = next((key for key, _ in matches if key in self.applied_pages), matches[0][0])
                     msg = portal_access.denied_message(cfg, key)
@@ -9193,8 +9270,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if not (cfg.template_member(cn, "run_groups") or cfg.template_member(cn, "approve_groups")):
                 return False
             if path in ("/ops/snapshots", "/api/ops/snapshots"):
-                return any(k in portal.actions and template_allowed(cfg, cn, portal.actions[k])
-                           for k in snapshot_inventory.ACTIONS)
+                return portal.snapshots_by_template(cn)
             m = re.match(r"^/(?:api/)?actions/([A-Za-z0-9_]{1,64})(?:/details)?$", path)
             if m:
                 a = portal.actions.get(m.group(1))
@@ -9815,8 +9891,6 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                   if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]
                 doc["templates"] = {name: portal.actions[name]["aap"]["name"] for name in doc["allowed"]}
                 return self._send(200, doc, cache="no-store")
-            if path.startswith("/reports/") and path != "/reports/" and method in ("GET", "HEAD"):
-                return bool(cfg.template_grant_keys(cn, "view"))
             if path in ("/ops/snapshots", "/api/ops/snapshots"):
                 if not cfg.operations:
                     return self._send(404, {"error": "Operations is disabled."})

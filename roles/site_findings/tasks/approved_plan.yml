@@ -1,0 +1,19 @@
+---
+# Every "approved" job includes this file so a plan pasted into template Variables (or left over from another
+# workflow run) is refused. The check step writes <plan>_workflow alongside <plan> with awx_workflow_job_id.
+# Inputs: _ap_var (plan artifact name), _ap_workflow (workflow name for Fix:), optional _ap_code (default SA-PLAN-01).
+- name: "Approved plan | {{ _ap_var }} came from this workflow run"
+  ansible.builtin.assert:
+    that:
+      - awx_workflow_job_id is defined
+      - (awx_workflow_job_id | default('', true) | string | trim) | length > 0
+      - >-
+        (lookup('ansible.builtin.vars', _ap_var ~ '_workflow', default='') | default('', true) | string | trim)
+        == (awx_workflow_job_id | default('', true) | string | trim)
+    fail_msg: >-
+      {{ _ap_code | default('SA-PLAN-01') }}: {{ _ap_var }} did not come from this workflow run
+      (plan workflow {{ (lookup('ansible.builtin.vars', _ap_var ~ '_workflow', default='') | default('', true) | string | trim) or 'none' }},
+      this workflow {{ (awx_workflow_job_id | default('', true) | string | trim) or 'none' }}).
+      Fix: start the workflow {{ _ap_workflow }} instead.
+    quiet: true
+  run_once: true

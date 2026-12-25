@@ -288,6 +288,17 @@
                                 'hint': ''}) -%}
       {%-   endif -%}
       {%-   if _sn_mid_on | bool and _sn_mid.status | default(0) == 200 -%}
+      {%-     if servicenow_mid_queue_check | bool and _sn_queue.status | default(0) != 200 -%}
+      {%-       set _ = f.append({'check': 'servicenow', 'id': 'servicenow:queue-unreadable', 'severity': 'warning',
+                                  'summary': 'could not read the MID Server queue (HTTP ' ~ _sn_queue.status | default('?') ~ '): the API account needs read access to ecc_queue',
+                                  'hint': 'no such access wanted: servicenow_mid_queue_check: false'}) -%}
+      {%-     endif -%}
+      {#-     400: this instance has no such table - the report's note says it, nothing to fix -#}
+      {%-     if servicenow_mid_issues_check | bool and _sn_issues.status | default(0) not in [200, 400] -%}
+      {%-       set _ = f.append({'check': 'servicenow', 'id': 'servicenow:issues-unreadable', 'severity': 'warning',
+                                  'summary': 'could not read the MID Server issues (HTTP ' ~ _sn_issues.status | default('?') ~ '): the API account needs read access to ecc_agent_issue',
+                                  'hint': 'no such access wanted: servicenow_mid_issues_check: false'}) -%}
+      {%-     endif -%}
       {%-     set _ = f.extend(_sn_agents | sn_mid_findings(_sn_queue_by | sn_mid_queue,
                                                           (_sn_issues.json.result | default([])) if _sn_issues.status | default(0) == 200 else [],
                                                           _sn_mid_hosts, _sn_mid_opts)) -%}

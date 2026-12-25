@@ -85,6 +85,14 @@
     act_triage_fail_in_role: false        # the report decides pass/fail
     act_triage_write_report: false
 
+- name: ACT | record this workflow run beside act_triage (set_stats)
+  when: _site_act_key_ok | bool and _site_act_group.lead == inventory_hostname
+  ansible.builtin.set_stats:
+    data:
+      act_triage_workflow: "{{ awx_workflow_job_id | default('') | string }}"
+    per_host: false
+    aggregate: false
+
 - name: ACT | result for the report (and the ServiceNow ticket)
   when: _site_act_key_ok | bool and _site_act_group.lead == inventory_hostname
   ansible.builtin.set_fact:

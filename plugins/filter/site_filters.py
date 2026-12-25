@@ -65,6 +65,7 @@ image_size         [width, height] of a PNG, GIF or JPEG file, scaled to a heigh
 email_recipients   who gets a report: report_email_to, plus the addresses of report_email_also (the
                    "Also email the report to" box asked at launch) in report_email_also_domains - each once.
                        {{ report_email_to | email_recipients(report_email_also, report_email_also_domains) }}
+email_domains      the domains of report_email_to: what report_email_also may use when report_email_also_domains is empty.
 email_also_refused the text of report_email_also that is no address, or an address outside
                    report_email_also_domains - each with why (the job lists them; no email goes to them).
 report_web_files   the file names of a report on the report website (report_web_page, report_web_latest,
@@ -3451,7 +3452,7 @@ def _email_also(also, domains=None):
         if not EMAIL_OK.match(a):
             refused.append("%s (not an email address)" % a[:80])
         elif allowed and not any(dom == d or dom.endswith("." + d) for d in allowed):
-            refused.append("%s (not in report_email_also_domains: %s)" % (a, ", ".join(allowed)))
+            refused.append("%s (not in report_email_also_domains: %s; set report_email_also_domains to allow another domain)" % (a, ", ".join(allowed)))
         else:
             ok.append(a)
     return ok, refused
@@ -3469,6 +3470,16 @@ def email_recipients(to, also=None, domains=None):
         if a and a.lower() not in seen:
             seen.add(a.lower())
             out.append(a)
+    return out
+
+
+def email_domains(to):
+    """The domains of the addresses in report_email_to (a list or text), each once: ops@example.mil -> [example.mil]."""
+    out = []
+    for a in email_recipients(to):
+        dom = a.rsplit("@", 1)[1].strip(" .>'\"").lower() if "@" in a else ""
+        if dom and dom not in out:
+            out.append(dom)
     return out
 
 
@@ -4161,7 +4172,7 @@ class FilterModule(object):
                 "report_sparkline": report_sparkline, "report_runway_bar": report_runway_bar,
                 "report_headline": report_headline, "report_runs": report_runs,
                 "report_time_now": report_time_now, "report_time_local": report_time_local, "report_time_column": report_time_column,
-                "image_size": image_size, "email_recipients": email_recipients, "email_also_refused": email_also_refused,
+                "image_size": image_size, "email_recipients": email_recipients, "email_also_refused": email_also_refused, "email_domains": email_domains,
                 "report_web_files": report_web_files, "report_web_folder": report_web_folder,
                 "site_web_win_error": site_web_win_error,
                 "report_page_unpack": report_page_unpack, "report_xlsx_sheets": report_xlsx_sheets}

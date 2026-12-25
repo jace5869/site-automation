@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-agent.py — a minimal, dependency-free agentic command runner for Linux.
+ACT - Agentic Command Tool for Linux.
 
 Runs a ReAct loop: the model proposes ONE shell command at a time, the agent runs
 it, feeds the output back, and repeats until the task is done.
@@ -14,8 +14,8 @@ Two backends for talking to the model:
 Safety model (defense in depth):
   * A local, deterministic classifier scans every command BEFORE it runs.
   * Proven local reads run automatically. Default mode asks for every other action;
-    auto mode still asks for the danger tier (and for structured edits of sensitive
-    files) and refuses it in --non-interactive unless an anchored --allow matches.
+    auto mode still asks for protected operations and sensitive edits. Non-interactive
+    runs refuse them. Only plain lower-risk commands qualify for --allow.
   * Child commands run with the invoking user's host permissions but never inherit
     provider credentials or secret-like variables.
   * The model's own risk self-assessment is merged in (whichever is higher wins).
@@ -44,6 +44,8 @@ Environment:
   GENAI_BETA_KEY  (optional override) bearer token for the GenAI beta proxy
   GENAI_BETA_URL  (optional)  default https://api-beta.genai.mil/v1/chat/completions
   GENAI_BETA_MODEL (optional) default gemini-2.5-pro; run :models for the live list
+  ACT_AUDIT_LOG   audit JSONL path (default $XDG_STATE_HOME/act/audit.jsonl, off disables)
+  ACT_SPINNER     0 disables animated progress
   ACT_CONFIG      (optional)  alternate per-user setup file path
   ACT_MODEL_DISCOVERY (optional) 1 (default) = query the provider's live /models list at
                   startup when a key is set; 0 disables the startup query
@@ -114,12 +116,14 @@ Environment:
   The full list of variables (limits, debug, theme, ...) is in README.md.
 """
 
-ACT_VERSION = "0.6.29"  # bump when delivering; check with: act --version
+ACT_VERSION = "0.7.1"  # bump when delivering; check with: act --version
 
 import argparse
 import codecs
 import concurrent.futures
+import contextlib
 import email.utils
+import fcntl
 import getpass
 import hashlib
 import json
@@ -138,6 +142,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -444,6 +449,8 @@ for _name, _env in (("genai", "GENAI_ANTHROPIC_URL"), ("asksage", "ASKSAGE_ANTHR
     _fmt = stored_provider_value(_USER_CONFIG, _name, "format", "auto").strip().lower()
     _PROVIDER_STATE[_name]["format"] = _fmt if _fmt in ("auto", "openai", "anthropic") else "auto"
     _PROVIDER_STATE[_name]["formats"] = stored_provider_formats(_USER_CONFIG, _name)
+    for _field in ("plan_model", "worker_model"):
+        _PROVIDER_STATE[_name][_field] = stored_provider_value(_USER_CONFIG, _name, _field).strip()
     _PROVIDER_STATE[_name]["features"] = stored_provider_features(_USER_CONFIG, _name)
     # the pool (0.6.26): every key with its label; "api_keys" is written back as the file had it
     _PROVIDER_STATE[_name]["api_keys"] = list(_KEY_ENTRIES[_name])
@@ -469,6 +476,9 @@ def _provider_record(record):
         "url": str(record.get("url", "")),
         "model": str(record.get("model", "")),
     }
+    for field in ("plan_model", "worker_model"):
+        if record.get(field):
+            out[field] = record[field]
     if record.get("api_keys_file"):
         out["api_keys"] = record["api_keys_file"]       # the pool as the file had it (0.6.26)
     if record.get("anthropic_url"):
@@ -996,7 +1006,15 @@ RACE = os.environ.get("ACT_RACE", "").lower() in ("1", "true", "yes")
 # turn that rewards a strong reasoning model, while step execution is mostly protocol
 # compliance and is often faster/cheaper elsewhere - and some models plan well but drift
 # during execution, or vice versa. Empty = one model does both (the previous behavior).
-PLAN_MODEL = os.environ.get("ACT_PLAN_MODEL", "").strip()
+PLAN_OVERRIDE = os.environ.get("ACT_PLAN_MODEL", "").strip()
+
+
+def _plan_model(st):
+    planner = PLAN_OVERRIDE or st["plan_model"]
+    return planner if planner != st["model"] else ""
+
+
+PLAN_MODEL = _plan_model(_PROVIDER_STATE[PROVIDER])
 # Native tool-calling. The action protocol is a function schema the ENDPOINT enforces, so
 # "action" cannot go missing and required fields cannot be absent - the entire class of
 # malformed-reply recovery below (JSON mode, '{' prefill, brace extraction, prose
@@ -1036,8 +1054,26 @@ LOAD_PROJECT_CONTEXT = os.environ.get("ACT_PROJECT_CONTEXT", "").lower() in ("1"
 # 2026-07-11 agentic features. None of these reduce host permissions; they add
 # machine-readable output, a durable transcript, and reversibility.
 # --------------------------------------------------------------------------- #
+# Resolve a symlinked HOME/state base once, never a link at act/ or below it.
+_STATE_BASES = {}
+
+
+def _state_path(*parts):
+    base = os.path.abspath(os.path.expanduser(os.environ.get("XDG_STATE_HOME") or "~/.local/state"))
+    if base not in _STATE_BASES:
+        _STATE_BASES[base] = os.path.realpath(base)
+    return os.path.join(_STATE_BASES[base], "act", *parts)
+
+
+def _audit_path(override=None):
+    value = os.environ.get("ACT_AUDIT_LOG", "")
+    if value == "off":
+        return ""
+    return os.path.abspath(os.path.expanduser(override or value or _state_path("audit.jsonl")))
+
+
 NDJSON_MODE = False                                   # --json: NDJSON events on stdout
-AUDIT_PATH = os.environ.get("ACT_AUDIT_LOG", "").strip()   # --audit-log / $ACT_AUDIT_LOG
+AUDIT_PATH = _audit_path()
 _JSON_OUT = None                                      # real stdout for NDJSON (decorative -> stderr)
 # --result-file / $ACT_RESULT_FILE: one structured JSON summary of a one-shot run, written on
 # every exit path (the automation contract for playbooks; see docs/RESULT_FILE.md).
@@ -1048,6 +1084,7 @@ _RESULT_EVENT_CAP = 5000
 PREAPPROVED = []
 _SESSION_ID = None
 _AUDIT_WARNED = False
+_AUDIT_TIPS = {}       # last append by this process, checked while holding the file lock
 _MUTATION_JOURNAL = []                                # in-memory session mutations, for :undo
 
 
@@ -1058,23 +1095,117 @@ def _session_id():
     return _SESSION_ID
 
 
-def _append_jsonl(path, rec, mode=0o600):
-    """Append one JSON object as a line to path (O_APPEND is atomic for small writes). No
-    API key is ever written (0.6.26)."""
-    line = (scrub_keys(json.dumps(rec, default=str)) + "\n").encode("utf-8", "replace")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, mode)
+def _open_jsonl(path, dir_fd=None):
+    """Check the opened object too. A substituted symlink or FIFO must never receive events."""
+    if dir_fd is None and path == AUDIT_PATH:
+        if path == _state_path("audit.jsonl"):
+            _private_dir()
+        else:
+            _check_directory(os.path.dirname(path), private=False)
+    if dir_fd is None and os.path.lexists(path) and not _private_file(os.lstat(path)):
+        raise OSError("expected a private regular file owned by you, symlinks are refused")
+    access = os.O_RDWR if dir_fd is None and path == AUDIT_PATH else os.O_WRONLY
+    flags = access | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(path, flags, 0o600, dir_fd=dir_fd)
     try:
-        os.write(fd, line)
+        st = os.fstat(fd)
+        if not _private_file(st) or stat.S_IMODE(st.st_mode) != 0o600:
+            raise OSError("expected a private 0600 regular file owned by you")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _audit_warning(exc):
+    global _AUDIT_WARNED
+    if not _AUDIT_WARNED:
+        _AUDIT_WARNED = True
+        reason = exc.strerror or str(exc)
+        print(red("act: could not write audit log {0}: {1}. Changes blocked. "
+                  "Use a writable private directory (0700), a 0600 log and check free space.".format(
+            _one_line(AUDIT_PATH), _one_line(reason))), file=sys.stderr)
+
+
+def _check_audit():
+    if AUDIT_PATH:
+        try:
+            os.close(_open_jsonl(AUDIT_PATH))
+        except OSError as exc:
+            _audit_warning(exc)
+
+
+def _previous_digest(fd):
+    """Hash the last complete record, including its newline, under the append lock."""
+    end = os.fstat(fd).st_size
+    if not end:
+        return None
+    if os.pread(fd, 1, end - 1) != b"\n":
+        raise OSError("incomplete audit record")
+    start = end - 1
+    while start:
+        size = min(start, 8192)
+        start -= size
+        i = os.pread(fd, size, start).rfind(b"\n")
+        if i >= 0:
+            start += i + 1
+            break
+    digest = hashlib.sha256()
+    while start < end:
+        chunk = os.pread(fd, min(end - start, 8192), start)
+        if not chunk:
+            raise OSError("audit log changed during append")
+        digest.update(chunk)
+        start += len(chunk)
+    return digest.hexdigest()
+
+
+def _append_jsonl(path, rec, dir_fd=None):
+    """Serialize audit appends across processes. Undo records must remain lossless."""
+    fd = _open_jsonl(path, dir_fd)
+    try:
+        audit = dir_fd is None and path == AUDIT_PATH
+        if audit:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            st = os.fstat(fd)
+            identity = (st.st_dev, st.st_ino)
+            tip = _AUDIT_TIPS.get(path)
+            if tip:
+                previous, offset, size, digest = tip
+                if (previous != identity or st.st_size < offset + size
+                        or hashlib.sha256(os.pread(fd, size, offset)).digest() != digest):
+                    raise OSError("audit log replaced or modified; inspect it and restart ACT")
+            rec = dict(rec, prev_sha256=_previous_digest(fd))
+        elif dir_fd is None:
+            rec = _safe_record(rec)
+        line = (json.dumps(rec, default=str) + "\n").encode("utf-8", "replace")
+        if os.write(fd, line) != len(line):
+            raise OSError("incomplete write")
+        if audit:
+            _AUDIT_TIPS[path] = (identity, st.st_size, len(line), hashlib.sha256(line).digest())
     finally:
         os.close(fd)
+
+
+def _audit_change(command, risk, approval):
+    """Require a successful append immediately before dispatch, including detached jobs."""
+    if AUDIT_PATH:
+        try:
+            _append_jsonl(AUDIT_PATH, _safe_record({
+                "ts": round(time.time(), 3), "session": _session_id(), "event": "change_start",
+                "command": command, "risk": risk, "approval": approval}))
+        except OSError as exc:
+            _audit_warning(exc)
+            emit_event("error", message="change refused because the audit log is unavailable")
+            return False
+    return True
 
 
 def emit_event(kind, **fields):
     """Emit one structured event: NDJSON on stdout when --json is on, and appended to the
     audit log when configured. Never raises into the agent loop."""
-    global _AUDIT_WARNED
     rec = {"ts": round(time.time(), 3), "session": _session_id(), "event": kind}
-    rec.update(fields)
+    rec.update(_safe_record(fields))
     worker = current_worker()
     if worker:
         rec["worker"] = worker.number
@@ -1092,11 +1223,8 @@ def emit_event(kind, **fields):
     if AUDIT_PATH:
         try:
             _append_jsonl(AUDIT_PATH, rec)
-        except OSError as e:
-            if not _AUDIT_WARNED:
-                _AUDIT_WARNED = True
-                sys.stderr.write("act: could not write audit log {0}: {1}\n".format(
-                    AUDIT_PATH, sanitize_terminal(str(e))))
+        except OSError as exc:
+            _audit_warning(exc)
 
 
 # --------------------------------------------------------------------------- #
@@ -1190,7 +1318,7 @@ def build_result(events, exit_code, started, finished, task="", context=None):
         # empty-reply rescue, Retry-After waits) and content-filter blocks. Always present.
         "model_retries": _model_retries_record(ctx.get("model_retries")),
     }
-    return {k: rec[k] for k in RESULT_KEYS}
+    return _safe_record({k: rec[k] for k in RESULT_KEYS})
 
 
 def _model_retries_record(counts):
@@ -1212,7 +1340,7 @@ def write_result_file(path, record):
         fd, tmp = tempfile.mkstemp(prefix=".act-result-",
                                    dir=os.path.dirname(os.path.abspath(path)) or ".")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(scrub_keys(json.dumps(record, indent=2, default=str)) + "\n")
+            f.write(json.dumps(_safe_record(record), indent=2, default=str) + "\n")
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
         return True
@@ -1252,43 +1380,112 @@ def _euid():
     return os.geteuid() if hasattr(os, "geteuid") else -1
 
 
-def _journal_root():
-    """Per-user 0700 journal directory, or None when it cannot be trusted (a symlink, not a
-    directory, owned by someone else, or group/other accessible). Never reuses a shared,
-    predictable /tmp path that another local user could have pre-created."""
-    uid = _euid()
-    d = os.path.join(tempfile.gettempdir(), "act-journal-{0}".format(uid))
-    try:
+def _check_directory(path, private=True, fd=None):
+    st = os.lstat(path) if fd is None else os.fstat(fd)
+    if (not stat.S_ISDIR(st.st_mode) or st.st_uid != _euid()
+            or st.st_mode & (0o077 if private else 0o022)):
+        raise OSError("unsafe directory (check ownership, permissions and symlinks): " + path)
+    return st
+
+
+def _private_dir(*parts):
+    """Create and verify each ACT directory before descending into it."""
+    path = os.path.dirname(_state_path())
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    _check_directory(path, private=False)
+    for name in ("act",) + parts:
+        path = os.path.join(path, name)
         try:
-            os.mkdir(d, 0o700)
+            os.mkdir(path, 0o700)
         except FileExistsError:
             pass
-        st = os.lstat(d)
+        _check_directory(path)
+    return path
+
+
+def _journal_root():
+    try:
+        return _private_dir("journal")
     except OSError:
         return None
-    if (not stat.S_ISDIR(st.st_mode) or st.st_uid != uid or st.st_mode & 0o077):
-        return None
-    return d
 
 
 def _journal_untrusted_note():
-    return ("the undo journal directory {0} is missing, not owned by you, or accessible to "
-            "other users; refusing to use it".format(
-                os.path.join(tempfile.gettempdir(), "act-journal-{0}".format(_euid()))))
+    return ("the undo journal directory {0} is unavailable or unsafe, refusing to use it"
+            .format(_one_line(_state_path("journal"))))
 
 
-def _trusted_regular(path, private=False):
-    """lstat a journal or backup file: regular, owned by the current user, and not writable
-    by group/other (private=True also forbids any group/other access)."""
+def _backup_root():
+    return _private_dir("backups", _session_id())
+
+
+_SESSION_PATTERN = re.compile(r"[0-9]{8}T[0-9]{6}-[0-9]+")
+
+
+@contextlib.contextmanager
+def _open_directory(path, state=False):
+    """Pin each component before opening the next. Never follow an ancestor symlink."""
+    if not os.path.isabs(path) or ".." in path.split(os.sep):
+        raise OSError("invalid directory: " + path)
+    base = os.path.dirname(_state_path())
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(os.sep, flags | os.O_RDONLY)
+    current = os.sep
     try:
-        st = os.lstat(path)
-    except OSError:
-        return None
-    if not stat.S_ISREG(st.st_mode) or st.st_uid != _euid():
-        return None
-    if st.st_mode & (0o077 if private else 0o022):
-        return None
-    return st
+        for name in filter(None, path.split(os.sep)):
+            current = os.path.join(current, name)
+            child = os.open(name, flags | (os.O_RDONLY if current == path else os.O_PATH),
+                            dir_fd=fd)
+            os.close(fd)
+            fd = child
+            if state and (current == base or current.startswith(base + os.sep)):
+                _check_directory(current, private=current != base, fd=fd)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _private_file(st):
+    return (stat.S_ISREG(st.st_mode) and st.st_uid == _euid() and st.st_nlink == 1
+            and not st.st_mode & 0o077)
+
+
+def _open_private(dir_fd, name):
+    """Verify the opened journal or backup before reading any bytes."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    try:
+        if not _private_file(os.fstat(fd)):
+            raise OSError("expected a private regular file owned by you")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def print_backups():
+    folder = _state_path("backups", _session_id())
+    print(grey("  Backups: " + _one_line(folder)))
+    # Copies remain available after their undo records have been consumed.
+    paths = {r["backup"]: r["path"] for r in _MUTATION_JOURNAL if r["backup"]}
+    total = 0
+    try:
+        with _open_directory(folder, state=True) as directory:
+            for name in sorted(os.listdir(directory)):
+                st = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode):
+                    total += st.st_size
+                    backup = os.path.join(folder, name)
+                    print(grey("  " + _one_line(paths.get(backup, "")) + "  " + _one_line(backup)))
+        print(grey("  Total size: {0} bytes".format(total)))
+    except FileNotFoundError:
+        print(grey("  Total size: 0 bytes"))
+    except OSError as exc:
+        print(red("  Backups unavailable: " + _one_line(exc)))
+    for rec in _MUTATION_JOURNAL:
+        if rec["created"]:
+            print(grey("  " + _one_line(rec["path"]) + "  (new file, removed on undo)"))
+    print(grey("  Old backup folders are never deleted automatically; "
+               "delete them by hand when no longer needed."))
 
 
 def _current_umask():
@@ -1318,120 +1515,193 @@ def _copy_xattrs(src, dst):
             continue
 
 
-def record_mutation(path, backup, created, meta=None):
+def record_mutation(path, backup, content, created, meta=None):
     """Record a file mutation (overwrite w/ backup, or a newly-created file) so it can be
     reverted with ':undo' in the REPL or `act --undo` in a later process."""
     rec = {"ts": round(time.time(), 3), "session": _session_id(),
+           "sha256": hashlib.sha256(content).hexdigest(),
            "path": os.path.abspath(path), "backup": backup or "", "created": bool(created)}
     if meta:
         rec.update(meta)
     _MUTATION_JOURNAL.append(rec)
     root = _journal_root()
+    # New files have no previous contents. Point to their deletion record instead.
+    source = backup or "(new file, session only)"
     if root is None:
+        rec["session_only"] = True
         sys.stderr.write("act: " + _journal_untrusted_note() + "; this change can be undone "
                          "only in this session (:undo)\n")
-        return
-    try:
-        _append_jsonl(os.path.join(root, _session_id() + ".jsonl"), rec)
-    except OSError:
-        pass
+    else:
+        journal = os.path.join(root, _session_id() + ".jsonl")
+        try:
+            with _open_directory(root, state=True) as directory:
+                fcntl.flock(directory, fcntl.LOCK_EX)
+                _append_jsonl(os.path.basename(journal), rec, dir_fd=directory)
+            source = backup or journal
+        except OSError as exc:
+            rec["session_only"] = True
+            print(red("act: could not write undo journal: " + _one_line(exc)), file=sys.stderr)
+    print(grey("  backup: " + _one_line(source) + "   undo: :undo"), file=sys.stderr)
 
 
-def _latest_journal():
-    root = _journal_root()
-    if root is None:
-        return None
-    try:
-        files = sorted(f for f in os.listdir(root) if f.endswith(".jsonl"))
-    except OSError:
-        return None
-    return os.path.join(root, files[-1]) if files else None
+def _latest_journal(directory):
+    files = [f for f in os.listdir(directory)
+             if f.endswith(".jsonl") and _SESSION_PATTERN.fullmatch(f[:-6])]
+    return max(files, key=lambda f: os.stat(f, dir_fd=directory, follow_symlinks=False).st_mtime_ns,
+               default=None)
 
 
-def _load_journal(path):
+def _load_journal(directory, name):
     records = []
-    if _trusted_regular(path, private=True) is None:
-        return None
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
-        with os.fdopen(fd, "r", encoding="utf-8") as fh:
-            for ln in fh:
-                ln = ln.strip()
-                if ln:
-                    records.append(json.loads(ln))
-    except (OSError, ValueError):
-        pass
+    with _open_private(directory, name) as fh:
+        for ln in fh:
+            if ln.strip():
+                rec = json.loads(ln)
+                if (not isinstance(rec, dict) or not isinstance(rec.get("path"), str)
+                        or not isinstance(rec.get("backup", ""), str)
+                        or rec.get("session") != name[:-6]):
+                    raise ValueError("invalid journal entry")
+                records.append(rec)
     return records
 
 
-def perform_undo(records=None):
-    """Revert the most recent session's file mutations, newest first: restore an
-    overwritten file from its verified backup; delete a file the agent created.
-    Records read from disk are only used when the journal directory, the journal file and
-    each backup are private to the current user (a root `--undo` never follows another
-    user's journal). Returns (reverted_count, [human messages])."""
-    from_disk = records is None
-    if from_disk:
-        jf = _latest_journal()
-        if jf is None:
-            root = _journal_root()
-            return 0, ([] if root is not None else [_journal_untrusted_note()])
-        records = _load_journal(jf)
-        if records is None:
-            return 0, ["refusing the undo journal {0}: it is not a private file owned by you".format(jf)]
-    reverted, msgs = 0, []
-    for rec in reversed(records):
-        path, backup, created = rec.get("path"), rec.get("backup"), rec.get("created")
-        tmp = None
+class _UndoChanged(Exception):
+    pass
+
+
+def _check_undo_target(directory, name, expected):
+    """Recheck the directory entry after hashing and staging, just before unlink/replace."""
+    now = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    if (not os.path.samestat(now, expected) or now.st_ctime_ns != expected.st_ctime_ns
+            or now.st_mtime_ns != expected.st_mtime_ns or now.st_size != expected.st_size):
+        raise _UndoChanged
+
+
+@contextlib.contextmanager
+def _undo_output(directory, name, expected=None):
+    """Stage a replacement beside the destination, relative to the pinned directory."""
+    tmp = ".act-undo-" + os.urandom(12).hex()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            yield out
+            out.flush()
+            os.fsync(fd)
+        if expected is not None:
+            _check_undo_target(directory, name, expected)
+        os.replace(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+    except BaseException:
+        os.unlink(tmp, dir_fd=directory)
+        raise
+
+
+def _restore_backup(rec, directory, name, current, expected):
+    backup = rec["backup"]
+    session = rec["session"]
+    folder = _state_path("backups", session)
+    if not _SESSION_PATTERN.fullmatch(session) or os.path.dirname(backup) != folder:
+        raise OSError("refusing backup outside the session folder: " + backup)
+    with _open_directory(folder, state=True) as root:
+        with _open_private(root, os.path.basename(backup)) as b:
+            data = b.read(MAX_FILE_BYTES + 1)
+            if len(data) > MAX_FILE_BYTES:
+                raise OSError("backup exceeds the file limit")
+    with _undo_output(directory, name, expected) as out:
+        out.write(data)
+        out.flush()
+        uid, gid = rec.get("uid"), rec.get("gid")
+        if isinstance(uid, int) and isinstance(gid, int):
+            cur = os.fstat(out.fileno())
+            if (cur.st_uid, cur.st_gid) != (uid, gid):
+                os.fchown(out.fileno(), uid, gid)
+        mode = rec.get("mode")          # after chown, which clears setuid/setgid
+        if isinstance(mode, int):
+            os.fchmod(out.fileno(), stat.S_IMODE(mode))
+        _copy_xattrs(current.fileno(), out.fileno())
+
+
+def _undo_one(rec, source):
+    path = rec["path"]
+    parent, name = os.path.split(path)
+    with _open_directory(parent) as directory:
         try:
-            if not isinstance(path, str) or not os.path.isabs(path):
-                msgs.append("skipped a journal entry with an invalid path")
-                continue
-            if created:
-                if os.path.lexists(path):
-                    os.unlink(path)
-                    msgs.append("removed created file " + path)
-                    reverted += 1
-                else:
-                    msgs.append("already absent: " + str(path))
-            elif backup and os.path.exists(backup):
-                if from_disk and _trusted_regular(backup) is None:
-                    msgs.append("refusing backup {0}: not a regular file owned by you".format(backup))
-                    continue
-                fd = os.open(backup, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-                with os.fdopen(fd, "rb") as b:
-                    data = b.read()
-                parent = os.path.dirname(path) or "."
-                fd, tmp = tempfile.mkstemp(dir=parent, prefix=".act-undo-")
-                with os.fdopen(fd, "wb") as out:
-                    out.write(data)
-                    out.flush()
-                    uid, gid = rec.get("uid"), rec.get("gid")
-                    if isinstance(uid, int) and isinstance(gid, int):
-                        cur = os.fstat(out.fileno())
-                        if (cur.st_uid, cur.st_gid) != (uid, gid):
-                            os.fchown(out.fileno(), uid, gid)
-                    mode = rec.get("mode")          # after chown, which clears setuid/setgid
-                    if isinstance(mode, int):
-                        os.fchmod(out.fileno(), stat.S_IMODE(mode))
-                    if os.path.lexists(path):
-                        _copy_xattrs(path, out.fileno())
-                    os.fsync(out.fileno())
-                os.replace(tmp, path)
-                tmp = None
-                msgs.append("restored " + path)
-                reverted += 1
-            else:
-                msgs.append("no backup available for " + str(path) + " — cannot restore")
-        except OSError as e:
-            msgs.append("FAILED to revert {0}: {1}".format(path, e))
-        finally:
-            if tmp:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except FileNotFoundError:
+            raise _UndoChanged
+        with os.fdopen(fd, "rb") as current:
+            st = os.fstat(fd)
+            if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > MAX_FILE_BYTES
+                    or hashlib.sha256(current.read(st.st_size + 1)).hexdigest() != rec.get("sha256")):
+                raise _UndoChanged
+            if rec.get("created") is True:
+                _check_undo_target(directory, name, st)
+                os.unlink(name, dir_fd=directory)
+                return True, "removed created file " + path + " (recorded in " + source + ")"
+            if not rec.get("backup"):
+                return False, "no backup available for " + path + " — cannot restore"
+            _restore_backup(rec, directory, name, current, st)
+            return True, "restored " + path + " from " + rec["backup"]
+
+
+def _undo_records(records, directory=None, name=None, saved=None):
+    reverted, msgs = 0, []
+    blocked = set()
+    source = _state_path("journal", name) if name else "this session's journal"
+    for rec in reversed(records):
+        path = rec["path"]
+        if path in blocked:
+            continue                 # never undo past a later edit we could not revert
+        if not _audit_change("undo " + path, "mutating", "operator"):
+            msgs.append("undo refused because the audit log is unavailable")
+            break
+        try:
+            ok, msg = _undo_one(rec, source)
+        except _UndoChanged:
+            ok, msg = False, "skipped " + path + ": changed since ACT wrote it"
+        except (OSError, ValueError) as exc:
+            ok, msg = False, "FAILED to revert {0}: {1}".format(path, exc)
+        msgs.append(msg)
+        if not ok:
+            blocked.add(path)
+            continue
+        reverted += 1
+        if rec in _MUTATION_JOURNAL:
+            _MUTATION_JOURNAL.remove(rec)
+        if saved is not None and rec in saved:
+            saved.remove(rec)
+    if reverted and saved is not None:
+        # Keep an empty journal so a repeated --undo cannot select an older session.
+        try:
+            with _undo_output(directory, name) as out:
+                for rec in saved:
+                    out.write((json.dumps(rec) + "\n").encode("utf-8"))
+        except OSError as exc:
+            msgs.append("FAILED to update undo journal: " + str(exc))
     return reverted, msgs
+
+
+def perform_undo(records=None):
+    """Undo this session or the latest disk journal, newest first. Serialize with appends
+    across processes so a consumed record cannot be replayed or a new one lost."""
+    if records is not None and all(r.get("session_only") for r in records):
+        return _undo_records(records)
+    root = _journal_root()
+    if root is None:
+        return 0, [_journal_untrusted_note()]
+    try:
+        with _open_directory(root, state=True) as directory:
+            fcntl.flock(directory, fcntl.LOCK_EX)
+            name = _latest_journal(directory) if records is None else _session_id() + ".jsonl"
+            if not name:
+                return 0, []
+            saved = _load_journal(directory, name)
+            if records is None:
+                records = list(saved)
+            else:
+                records = [r for r in records if r.get("session_only") or r in saved]
+            return _undo_records(records, directory, name, saved)
+    except (OSError, ValueError) as exc:
+        return 0, ["refusing the undo journal: " + str(exc)]
 
 
 # Background jobs (#2): long-running admin work (dnf upgrade, kernel builds, rsync) must
@@ -1445,9 +1715,10 @@ _JOBS = []
 
 def launch_background(cmd, cwd, step_id=""):
     """Start cmd detached (own session, survives the step/timeout). Returns (job, error)."""
-    log = os.path.join(_journal_root() or _backup_root(), "job-{0}-{1}.log".format(_session_id(), len(_JOBS) + 1))
     try:
-        logf = open(log, "wb")
+        log = os.path.join(_journal_root() or _backup_root(),
+                           "job-{0}-{1}.log".format(_session_id(), len(_JOBS) + 1))
+        logf = open(log, "xb")
     except OSError as e:
         return None, "could not open job log: {0}".format(e)
     try:
@@ -1460,7 +1731,7 @@ def launch_background(cmd, cwd, step_id=""):
         return None, "failed to launch: {0}".format(e)
     logf.close()   # the child keeps its own write fd
     job = {"id": len(_JOBS) + 1, "pid": proc.pid, "cmd": cmd, "log": log,
-           "started": time.time(), "proc": proc, "step_id": step_id or ""}
+           "started": time.time(), "cwd": cwd, "proc": proc, "step_id": step_id or ""}
     _JOBS.append(job)
     return job, None
 
@@ -1481,7 +1752,8 @@ def _find_job(job_id):
 def _job_tail(job, tail_bytes=2000):
     try:
         with open(job["log"], "rb") as fh:
-            return fh.read()[-tail_bytes:].decode("utf-8", "replace")
+            fh.seek(max(0, os.fstat(fh.fileno()).st_size - tail_bytes))
+            return fh.read(tail_bytes).decode("utf-8", "replace")
     except OSError:
         return ""
 
@@ -1529,6 +1801,7 @@ def poll_jobs(tail_bytes=2000):
         head = "job {0} [{1}{2}] {3}s :: {4}".format(
             job["id"], state, "" if rc is None else " exit={0}".format(rc), dur, job["cmd"])
         tail = _job_tail(job, tail_bytes)
+        tail = redact_for_model(job["cmd"], tail, job.get("cwd")) or tail
         blocks.append(head + ("\n    " + tail.strip().replace("\n", "\n    ")
                               if tail.strip() else ""))
     return "\n".join(blocks)
@@ -1600,7 +1873,19 @@ class Spinner:
         self._stop = threading.Event()
         self._t = None
         self._started = 0.0
-        self.enabled = not current_worker() and sys.stderr.isatty() and os.environ.get("NO_COLOR") is None
+        self.enabled = (not current_worker() and not NDJSON_MODE and _env_flag("ACT_SPINNER", True)
+                        and sys.stderr.isatty() and sys.stdout.isatty() and "NO_COLOR" not in os.environ)
+        self.paused = False
+
+    def text(self):
+        elapsed = max(0, int(time.monotonic() - self._started))
+        return f"{self.label}… {elapsed}s{self.detail}"
+
+    def race(self, answered, total):
+        self.label = f"race: {answered}/{total} answered"
+
+    def waiting(self, count):
+        self.label = "waiting on {0} worker{1}".format(count, "" if count == 1 else "s")
 
     def __enter__(self):
         global _ACTIVE_SPINNER
@@ -1616,14 +1901,16 @@ class Spinner:
     def _spin(self):
         i = 0
         while not self._stop.is_set():
+            if self.paused:
+                self._stop.wait(0.1)
+                continue
             f = self.FRAMES[i % len(self.FRAMES)]
             g = _THEME.get("grey", "90")
             pre, post = (f"\033[{g}m", "\033[0m") if g else ("", "")
-            elapsed = max(0, int(time.monotonic() - self._started))
-            sys.stderr.write(f"\r{pre}{f} {self.label}… {elapsed}s{self.detail}{post}\033[K")
+            sys.stderr.write(f"\r{pre}{f} {self.text()}{post}\033[K")
             sys.stderr.flush()
             i += 1
-            time.sleep(0.1)
+            self._stop.wait(0.1)
 
     def __exit__(self, *a):
         global _ACTIVE_SPINNER
@@ -1632,7 +1919,7 @@ class Spinner:
         self._stop.set()
         if self._t:
             self._t.join(timeout=0.25)
-        if self.enabled:
+        if self.enabled and not self.paused:
             sys.stderr.write("\r\033[K")
             sys.stderr.flush()
 
@@ -1718,7 +2005,13 @@ def sanitize_terminal(text):
     """Remove terminal escape/control sequences from untrusted text."""
     s = _TERM_OSC_RE.sub("", str(text or ""))
     s = _TERM_CSI_RE.sub("", s)
-    return "".join(ch for ch in s if ch in "\n\r\t" or ord(ch) >= 32)
+    return "".join(ch for ch in s if ch in "\n\t" or ch.isprintable())
+
+
+def _approval_text(text, keep_lines=False):
+    """Show controls as data, including the ESC of a complete terminal sequence."""
+    return "".join(ch if ch.isprintable() or keep_lines and ch == "\n"
+                   else "<U+{0:04X}>".format(ord(ch)) for ch in str(text))
 
 
 # --------------------------------------------------------------------------- #
@@ -1800,7 +2093,7 @@ DANGER_PATTERNS = [
      "docker prune/remove with volumes (deletes data)"),
     # A download tool whose OUTPUT lands on a system path is a system modification /
     # persistence vector — treat like a redirect into /etc (auto mode must still ask).
-    (r"\b(curl|wget)\b[^\n]*\s(?:-[a-zA-Z]*[oO]|--output(?:-document)?)(?:=|\s)+/?(etc|boot|usr|bin|sbin|lib|lib64|root|opt)(/|\s|$)",
+    (r"\b(curl|wget)\b[^\n]*\s(?:-[a-zA-Z]*[oO](?:=|\s)*|--output(?:-document)?(?:=|\s)+)/?(etc|boot|usr|bin|sbin|lib|lib64|root|opt)(/|\s|$)",
      "download written to a system path"),
     # Arbitrary code execution smuggled through git transport options.
     (r"\bgit\b[^\n]*(ext::|--upload-pack=|--receive-pack=|protocol\.ext\.allow)",
@@ -1860,12 +2153,38 @@ DANGER_PATTERNS = [
 ]
 _DANGER_COMPILED = [(re.compile(p), why) for p, why in DANGER_PATTERNS]
 
-# Auto mode intentionally has a much narrower approval boundary than the advisory
-# DANGER tier.  DANGER still highlights high-impact or opaque commands, but only
-# commands matching this catastrophic/destructive set interrupt an auto session.
-# The full command is scanned, so destructive payloads nested in shell wrappers are
-# still caught without treating the wrapper itself as destructive.
+# Additional approvals in auto mode, independent of the local danger tier. These
+# also disqualify an otherwise plain command from --allow.
 AUTO_CONFIRM_PATTERNS = [
+    (r"\$(?:IFS\b|\{IFS\b|')|\\\n", "dynamic shell spelling"),
+    (r"\b(?:LD_PRELOAD|LD_LIBRARY_PATH|BASH_ENV|ENV|PYTHONSTARTUP)=", "startup code injection"),
+    (r"(?:^|[\s/])(?:bash|sh|zsh|dash|ksh|python[\d.]*|perl|php|ruby|node(?:js)?)"
+     r"\b[^\n]*\s-(?:[a-zA-Z]*[cerE]|-eval)", "interpreter code"),
+    (r"(?:^|[\s/])(?:bash|sh|zsh|dash|ksh|python[\d.]*|perl|php|ruby|node(?:js)?|source|\.)\s[^\n;|]*<\(",
+     "interpreter input from another command"),
+    (r"\b(?:fips-mode-setup|fapolicyd-cli)\b.*\s--(?:disable|delete)|\bsemodule\b.*\s-[rdRX]"
+     r"|\bupdate-crypto-policies\b.*\s--set\s+LEGACY", "weakening a security control"),
+    (r"\b(?:docker|podman)\s+system\s+(?:reset|prune)\b", "container storage reset"),
+    (r"\b(?:ssh|scp|sftp|pdsh|pssh|sshpass|ansible(?:-playbook|-console)?|ncat|nc|netcat)"
+     r"(?=\s|$)|/dev/(?:tcp|udp)/", "remote execution or transfer"),
+    (r"\b(?:systemctl|journalctl|loginctl|hostnamectl|timedatectl|localectl|bootctl|resolvectl)"
+     r"\b.*\s(?:-[HM]|--(?:host|machine)(?:=|\s))", "remote or container control"),
+    (r"\brsync\b.*(?:--del|:)", "rsync deletion or remote transfer"),
+    (r"\bcurl\b.*\s(?:-[a-zA-Z]*[TFdK]|--(?:upload|form|data|json|config|expand-))"
+     r"|\bwget\b.*\s--(?:post|body|method|config)", "request body or upload"),
+    (r"\b(?:chmod|chown|chgrp)\b.*\s(?:-[a-zA-Z]*R|--rec)", "recursive permissions change"),
+    (r"(?i:\bsetenforce\s+(?:0|permissive)\b)", "disabling SELinux enforcement"),
+    (r"\b(?:init|telinit)\s+[016Ss]\b|\bsystemctl\b.*\s(?:isolate|suspend|hibernate|hybrid-sleep|"
+     r"switch-root|default|kexec|emergency|rescue)\b(?!-)", "power or runlevel change"),
+    (r"(?i:\b(?:systemctl|service)\b(?=.*\b(?:stop|disable|mask|kill)\b)"
+     r"(?=.*\b(?:sshd?|firewalld|auditd|rsyslog|fapolicyd|NetworkManager)\b))",
+     "disabling a management or security service"),
+    (r"\bnmcli\b.*\b(?:off|disconnect|dis)\b|\bifdown\b|\bip\b.*\s(?:a\w*|r\w*|n\w*)\s+f\w*\b",
+     "network lockout"),
+    (r"\b(?:chage|authselect|grubby|efibootmgr|lvresize|vgchange)\b|\brealm\s+leave\b",
+     "account, boot or storage configuration"),
+    (r"\bauditctl\b.*\s-[De]|\bjournalctl\b.*--vac", "altering audit records"),
+
     (r"\brm\b[^\n|;&]*?(?:\s-[A-Za-z]*[rR][A-Za-z]*|\s--recursive\b)",
      "recursive delete"),
     (r"\brm\b[^\n]*\s/(?:\s|$|\*)", "delete targeting filesystem root"),
@@ -1906,14 +2225,112 @@ AUTO_CONFIRM_PATTERNS = [
 _AUTO_CONFIRM_COMPILED = [(re.compile(p), why) for p, why in AUTO_CONFIRM_PATTERNS]
 
 
-def auto_confirmation_reason(cmd):
+def _command_forms(cmd):
+    """Scan raw text too: splitting alone loses the pipe and nested shell syntax."""
+    yield cmd
+    normalized = []
+    parts = _iter_segments_with_sep(cmd) or [("|", seg) for seg in _split_segments(cmd)]
+    for sep, seg in parts:
+        try:
+            toks = shlex.split(seg)
+            exe = _strip_prefixes(toks)
+            if exe and os.path.basename(exe[0]) in ("grep", "egrep", "fgrep", "zgrep", "rg"):
+                # A quoted | is part of the search pattern, not a pipe.
+                toks = [t if "$(" in t or "`" in t else t.replace("|", " ") for t in toks]
+            text = " ".join(toks)
+        except ValueError:
+            text = seg
+        normalized.append(sep + " " + text if normalized else text)
+        if text != cmd:
+            yield text
+    if len(normalized) > 1:
+        yield " ".join(normalized)
+
+
+_PIPE_INTERP_RE = re.compile(
+    r"^(?:bash|sh|zsh|dash|ksh|ash|python[\d.]*|perl|php|ruby|node(?:js)?)$", re.I)
+_PIPE_LEAD_WORDS = ("!", "exec", "do", "then", "else", "elif", "if", "while", "until")
+# Commands that only read what an interpreter's name stands for here (a word, a package, a file).
+_PIPE_READERS = frozenset(
+    "grep egrep fgrep zgrep rg awk gawk mawk sed cat head tail less more wc cut tr uniq column nl "
+    "fmt jq tee echo printf read test [ rpm which type whereis ls stat file systemctl "
+    "journalctl".split())
+_PIPE_OPEN_RE = re.compile(r"^(?:[({]|(?:while|until|if|for|case)$)")
+_PIPE_CLOSE_RE = re.compile(r"^(?:[})]|(?:done|fi|esac)$)|[^(]\)$")
+
+
+def _iter_segments_with_sep(cmd):
+    """Return [(prev_sep, segment), ...] splitting on unquoted shell separators, or None."""
+    masked = _mask_quotes(cmd)
+    if masked is None:
+        return None
+    out, last, prev = [], 0, ""
+    for m in _SEGMENT_SPLIT_RE.finditer(masked):
+        out.append((prev, cmd[last:m.start()]))
+        prev = m.group(0)
+        last = m.end()
+    out.append((prev, cmd[last:]))
+    return out
+
+
+def auto_confirmation_reason(cmd, cwd=None):
     """Return why *cmd* must still stop in auto mode, or an empty string."""
     if not cmd:
         return ""
-    for rx, why in _AUTO_CONFIRM_COMPILED:
-        if rx.search(cmd):
-            return why
+    for text in _command_forms(cmd):
+        for rx, why in _AUTO_CONFIRM_COMPILED:
+            if rx.search(text):
+                return why
+    parts = _iter_segments_with_sep(cmd)
+    if parts is None:
+        return "unrecognized shell quoting"
+    piped, depth = False, 0
+    for prev_sep, seg in parts:
+        try:
+            tokens = shlex.split(seg)
+        except ValueError:
+            return "unrecognized shell quoting"
+        text = " ".join(tokens)
+        piped = piped or prev_sep == "|"
+        if piped:
+            direct = prev_sep == "|" or depth > 0
+            if direct:
+                depth = max(0, depth + sum(1 for t in tokens if _PIPE_OPEN_RE.match(t))
+                            - sum(1 for t in tokens if _PIPE_CLOSE_RE.search(t)))
+            # Everything after the first pipe can read it, also inside ( ), { }, loops and xargs.
+            eff = [t.strip("(){}") for t in tokens]
+            while eff and (not eff[0] or eff[0] in _PIPE_LEAD_WORDS or re.match(r"[A-Za-z_]\w*=", eff[0])):
+                eff = eff[1:]
+            eff = _strip_prefixes(eff)
+            if eff and eff[0] == "exec":
+                eff = eff[1:]
+            names = [os.path.basename(t) for t in eff]
+            # flock x -c 'bash -s', --opt=sh: look at each word of an argument.
+            words = [os.path.basename(w) for t in eff[1:] for w in re.split(r"[\s;|&=(){}]+", t)]
+            # Right behind the pipe any wrapper (flock, timeout, ssh ...) may hand it on.
+            wraps = names and (names[0] in ("xargs", "parallel", "busybox") or "--pre" in eff
+                               or direct and names[0] not in _PIPE_READERS)
+            if names and (_PIPE_INTERP_RE.match(names[0])
+                          or wraps and any(_PIPE_INTERP_RE.match(w) for w in words)):
+                return "pipeline into an interpreter"
+        if re.search(r"\bfirewall-cmd\b", text) and not _is_readonly_segment(seg):
+            return "firewall configuration"
+        if re.search(r"\b(?:rm|unlink|rmdir|truncate|cp|mv|install|ln|tee|dd|pv|rsync|chmod|chown|"
+                     r"sed|touch|shred|curl|wget)\b|>", text):
+            for token in tokens:
+                path = token.rsplit(">", 1)[-1]
+                if path.startswith(("-", "of=")) and "=" in path:
+                    path = path.partition("=")[2]
+                else:
+                    m = re.match(r"^-[a-zA-Z]*[oOt]([/~$.].*)", path)
+                    if m:
+                        path = m.group(1)
+                if path and path != "/dev/null" and sensitive_write_reason(path, cwd):
+                    return "write or removal involving a protected path"
+            if re.search(r"\bmv\b.*\s/(?:etc|boot|usr|bin|sbin|lib|lib64)(?:/|\s|$)", text):
+                return "moving a system file"
     return ""
+
 
 # --------------------------------------------------------------------------- #
 # Pre-approved commands (--allow / ACT_ALLOW)
@@ -1929,18 +2346,31 @@ def compile_preapproved(sources):
     """Compile --allow / ACT_ALLOW patterns, each anchored to the WHOLE command.
     Returns (patterns, errors)."""
     out, errors = [], []
+    catch_all = False
     for src in sources:
         src = (src or "").strip()
         if not src:
             continue
         try:
-            out.append((src, re.compile(r"\A(?:" + src + r")\Z")))
+            rx = re.compile(r"\A(?:" + src + r")\Z")
+            if src.strip("^$") in (".*", ".+"):
+                catch_all = True
+                print("act: refusing catch-all --allow pattern; specify a command", file=sys.stderr)
+                continue
+            probes = ("systemctl stop sshd", "chmod -R 000 /", "rm -rf /", "cp x /dev/sda",
+                      "mv /etc/passwd /tmp/", "reboot", "ssh web01 uptime")
+            if any(rx.match(probe) for probe in probes):
+                print("act: broad --allow pattern matches protected commands; they still require approval",
+                      file=sys.stderr)
+            out.append((src, rx))
         except re.error as e:
             errors.append("invalid --allow pattern {0!r}: {1}".format(src, e))
+    if catch_all and not out:
+        errors.append("invalid --allow pattern: specify a command instead of matching everything")
     return out, errors
 
 
-def preapprovable(cmd, risk):
+def preapprovable(cmd, risk, cwd=None):
     """Could an --allow pattern ever pre-approve this `run` command? Plain single commands
     only (no chaining, pipes, redirection, substitution, globs or quotes), never the danger
     tier and never a catastrophic payload (recursive delete, disk destruction, power state,
@@ -1949,14 +2379,14 @@ def preapprovable(cmd, risk):
     and which a person must apply by hand."""
     text = (cmd or "").strip()
     return bool(text and risk != "danger" and _PREAPPROVE_CHARS.match(text)
-                and not auto_confirmation_reason(text))
+                and not auto_confirmation_reason(text, cwd))
 
 
-def preapproved_pattern(cmd, risk):
+def preapproved_pattern(cmd, risk, cwd=None):
     """The --allow pattern that pre-approves `run` command *cmd*, or ''. Only commands that
     are preapprovable() qualify: those always need a person otherwise (and are denied in
     --non-interactive). Edits/writes are never covered."""
-    if not PREAPPROVED or not preapprovable(cmd, risk):
+    if not PREAPPROVED or not preapprovable(cmd, risk, cwd):
         return ""
     text = cmd.strip()
     for src, rx in PREAPPROVED:
@@ -1965,29 +2395,52 @@ def preapproved_pattern(cmd, risk):
     return ""
 
 
-# Pure read-only commands that may auto-run (still subject to DANGER scan first).
+# Exact spellings only. Even apparently harmless tools acquire new write options.
+# A cluster (ss -tlnp) counts only when each of its letters is listed on its own.
 READONLY_SIMPLE = {
-    "ls", "dir", "vdir", "cat", "tac", "nl", "head", "tail", "wc", "stat", "file",
-    "echo", "printf", "pwd", "date", "cal", "whoami", "id", "groups", "hostname",
-    # NOTE: "env" is deliberately ABSENT — it is a wrapper prefix (_CMD_PREFIXES) as
-    # well as a read, and a token in both sets short-circuits _is_readonly_segment on
-    # the bare verb without ever examining the command it wraps. It has an explicit
-    # branch in _is_readonly_segment instead. Keep these two sets disjoint.
-    "uname", "arch", "uptime", "printenv", "df", "du", "free", "lscpu",
-    "lsmem", "lsblk", "blkid", "lsusb", "lspci", "lsmod", "ps", "pgrep", "pstree",
-    "getconf", "ulimit", "getent", "getfacl", "getcap", "getenforce",
-    "sestatus", "readlink", "realpath", "dirname", "basename", "md5sum", "sha1sum",
-    "sha256sum", "sha512sum", "cksum", "cmp", "diff", "xxd", "od", "strings", "ldd",
-    "nm", "readelf", "grep", "egrep", "fgrep", "zgrep", "awk", "sed", "cut", "sort",
-    "uniq", "tr", "column", "comm", "paste", "fold", "fmt", "rev", "find", "which",
-    "whereis", "type", "tree", "namei", "seq", "true", "false", "test",
-    "ss", "netstat", "dig", "nslookup", "host", "arp", "ping", "ping6", "traceroute",
-    "tracepath", "jq", "yq", "base64", "base32", "hexdump", "lsof", "vmstat",
-    "iostat", "mpstat", "dmesg", "who", "w", "users", "last", "lastlog", "lsattr",
-    "chronyc", "ntpstat", "resolvectl", "ausearch", "aureport",
+    "ls": "-1 -a -l -h -t -r -S -la -al -lh -lah -alh -lha -ld -ldZ -lZ -ltr -lt -li -i -R -Z --color=never",
+    "cat": "-n -b -A -v", "tac": "", "nl": "-ba", "wc": "-l -c -w -m",
+    "stat": "-L -f -c --format", "file": "-b -L -i --mime --mime-type",
+    "echo": "-n -e -E", "pwd": "-L -P", "whoami": "", "id": "-u -g -G -n -un -gn -Gn",
+    "groups": "", "uname": "-a -s -r -m -n -v -o --all", "arch": "", "uptime": "-p -s",
+    "df": "-h -i -T -hT -Th -P -k -m -a --human-readable", "du": "-h -s -x -a -c -k -m",
+    "free": "-h -m -g -k -b -t -w", "lscpu": "-e -J", "lsmem": "-J",
+    "lsblk": "-a -b -d -f -l -p -J -o -no --output", "lsusb": "-t -v", "lspci": "-v -nn -k -nnk",
+    "lsmod": "", "blkid": "", "ps": "-e -f -ef -eF -eo -o -p -u -aux -ax --forest --sort --no-headers",
+    "pgrep": "-a -f -af -fa -l -x -u -c", "pstree": "-p -a -ap", "getconf": "-a",
+    "getent": "", "getfacl": "-p -R", "getcap": "-r", "getenforce": "", "sestatus": "-v -b",
+    "readlink": "-f -e -m", "realpath": "-e -m", "dirname": "", "basename": "",
+    "md5sum": "-c", "sha1sum": "-c", "sha256sum": "-c", "sha512sum": "-c", "cksum": "",
+    "cmp": "-s -l", "diff": "-u -r -q -ru -N -w", "od": "-c -x", "strings": "-a",
+    "grep": "-i -r -R -n -v -c -w -E -F -P -l -q -o -h -H -s -a -e -m -A -B -C "
+            "-rn -nr -ri -ir -rin -rni -in -ni -iv -vi -Ei -iE -Eri -irl -rl -io -oE --color=never",
+    "sort": "-u -n -r -k -t -h -V -nr -rn -hr -rh -nu -un -f --unique --reverse --numeric-sort",
+    "cut": "-d -f -c -b -s", "tr": "-d -s -c -cd", "column": "-t -s", "comm": "-12 -23 -13",
+    "paste": "-s -d", "rev": "", "which": "-a", "whereis": "-b -m", "type": "-a -p -P -t",
+    "tree": "-a -d -L", "namei": "-l", "true": "", "false": "",
+    "test": "-f -d -r -e -s -x -L -h -n -z -eq -ne -gt -lt",
+    "ss": "-a -l -t -u -n -p -s -x -o -e -H -ltn -tln -lnt -tn -tan -tnp -tulpn -tunlp "
+          "-tulnp -lntup -ltnp -lntp -tlnp -lunp -antp -anp -tunap -ntlp",
+    "netstat": "-a -r -n -t -u -l -p -e -o -s -i",
+    "arp": "-n -a -an", "jq": "-r -c -e -s -S", "base64": "-d --decode", "base32": "-d --decode",
+    "lsof": "-i -n -P -nP -p -u -t", "vmstat": "-s -w", "iostat": "-x -d -m -xz",
+    "mpstat": "-P", "dmesg": "-T -H -x -l -k --ctime --level --kernel --human",
+    "who": "-a -b", "w": "-h", "users": "", "last": "-n -x -a -i", "lastlog": "-u -b -t",
+    "lsattr": "-a -d -l", "ntpstat": "", "ausearch": "-m -ts -te -c -i -a -f -k -ua --input-logs --interpret",
+    "aureport": "-a -i --summary", "mount": "", "printenv": "-0",
 }
+for _grep in ("egrep", "fgrep", "zgrep"):
+    READONLY_SIMPLE[_grep] = READONLY_SIMPLE["grep"]
+
 
 _CTL_READONLY = {
+    "timedatectl": {"status", "show", "timesync-status", "show-timesync", "list-timezones"},
+    "hostnamectl": {"status"},
+    "localectl": {"status", "list-locales", "list-keymaps"},
+    "loginctl": {"list-sessions", "list-users", "list-seats", "show-session", "show-user",
+                 "show-seat", "session-status", "user-status", "seat-status"},
+    "bootctl": {"status", "list", "is-installed"},
+    "resolvectl": {"status", "statistics", "show-cache", "query"},
     "systemctl": {"status", "show", "cat", "is-active", "is-enabled", "is-failed",
                   "list-units", "list-unit-files", "list-dependencies", "list-sockets",
                   "list-timers", "get-default", "show-environment"},
@@ -2004,7 +2457,7 @@ _CTL_READONLY = {
                "pch", "patches", "patch-check", "lu", "list-updates", "wp",
                "what-provides", "pd", "products", "pt", "patterns", "ps"},
     "kubectl": {"get", "describe", "logs", "top", "explain", "api-resources",
-                "api-versions", "cluster-info", "version", "wait", "events"},
+                "api-versions", "version", "events"},
 }
 
 _GIT_RO_VERBS = {"status", "log", "show", "diff", "remote", "rev-parse", "describe",
@@ -2016,8 +2469,8 @@ _IP_MUT = {"add", "del", "delete", "set", "change", "replace", "flush", "append"
 _NMCLI_MUT = {"add", "modify", "mod", "edit", "delete", "del", "up", "down", "clone",
               "reload", "set", "on", "off", "connect", "disconnect"}
 
-# State-changing operations that are not catastrophic enough to be DANGER but still
-# require confirmation; --auto applies only to proven reads and structured file edits.
+# Advisory mutation labels for commands outside the read grammar. Auto-mode
+# approval is independent of these labels.
 _SYSTEMCTL_MUT = {"start", "stop", "restart", "reload", "reload-or-restart",
                   "try-restart", "try-reload-or-restart", "enable", "disable", "mask",
                   "unmask", "set-property", "reset-failed", "kill", "isolate", "edit",
@@ -2046,22 +2499,30 @@ _SENSITIVE_WRITE_RE = re.compile(
     r"|/boot|/proc|/sys|/dev"
     r"|/usr/(?:bin|sbin|lib|lib64|libexec|local/bin|local/sbin|local/lib)"
     r"|/(?:bin|sbin|lib|lib64)"
-    r"|/var/spool/cron"
+    r"|/etc/(?:systemd|rc\.d|udev|modprobe\.d|NetworkManager|logrotate\.d|logrotate\.conf|"
+    r"yum\.repos\.d|yum\.conf|dnf|containers|fapolicyd|hosts|resolv\.conf|sysconfig|firewalld|"
+    r"rsyslog\.d|rsyslog\.conf|chrony\.conf|exports|exports\.d|samba|aide\.conf)"
+    r"|/var/(?:spool|log/audit|lib/(?:rpm|dnf|fapolicyd|containers))"
     r"|/root/\.(?:bashrc|bash_profile|bash_login|profile|zshrc|ssh)"
     r"|/(?:home/[^/]+|root)/\.(?:bashrc|bash_profile|bash_login|profile|zshrc)"
     r")(?:/|$)"
     r"|(?:^|/)\.ssh(?:/|$)"
+    r"|(?:^|/)\.(?:config/systemd/user|local/state/act)(?:/|$)"
+    r"|(?:^|/)\.(?:bashrc|bash_profile|bash_login|profile|zshrc)$"
     r"|(?:^|/)authorized_keys2?$"
 )
 
 
-def sensitive_write_reason(path):
+def sensitive_write_reason(path, cwd=None):
     """Why a structured edit/write of *path* must not run unattended, or ''."""
-    p = os.path.normpath(path or "")
-    if not p or not p.startswith("/"):
+    if not path:
         return ""
-    if _SENSITIVE_WRITE_RE.search(p):
-        return "changes an authentication, boot, or system-binary file"
+    expanded = os.path.expanduser(os.path.expandvars(path))
+    p = "/" + os.path.normpath(os.path.join(cwd or os.getcwd(), expanded)).lstrip("/")
+    if (_SENSITIVE_WRITE_RE.search(p) or p == AUDIT_PATH or p == _state_path()
+            or p.startswith(_state_path() + "/") or re.search(r"/act/(?:audit\.jsonl|journal|backups)\b", p)
+            or re.search(r"\$(?:\{?ACT_AUDIT_LOG\b|\{?XDG_STATE_HOME\}?/act(?:/|$))", path)):
+        return "changes a protected system, login or ACT state file"
     return ""
 
 
@@ -2233,10 +2694,39 @@ def _split_segments(cmd, newlines=True):
 def _sed_script_unsafe(s):
     n = len(s)
 
-    def skip_part(i, d):
+    def skip_bracket(i, d):
+        i += 1
+        if i < n and s[i] == "^":
+            i += 1
+        if i < n and s[i] == "]":
+            i += 1
+        while i < n:
+            if s[i] == "[" and i + 1 < n and s[i + 1] in ":.=":
+                close = s[i + 1] + "]"
+                end = s.find(close, i + 2)
+                if end < 0:
+                    return -1
+                i = end + 2
+            elif s[i] == "]":
+                return i + 1
+            elif s[i] == "\\":
+                if i + 1 >= n or s[i + 1] in ("]", d):
+                    return -1
+                i += 2
+            else:
+                i += 1
+        return -1
+
+    def skip_part(i, d, regex=False):
+        if regex and d in "[]":
+            return -1
         while i < n:
             if s[i] == "\\":
                 i += 2
+            elif regex and s[i] == "[":
+                i = skip_bracket(i, d)
+                if i < 0:
+                    return -1
             elif s[i] == d:
                 return i + 1
             else:
@@ -2257,11 +2747,11 @@ def _sed_script_unsafe(s):
         if i < n and s[i] in "/\\":
             d = "/"
             if s[i] == "\\":
-                if i + 1 >= n:
+                if i + 1 >= n or s[i + 1] in "[]":
                     return -1
                 d = s[i + 1]
                 i += 1
-            i = skip_part(i + 1, d)
+            i = skip_part(i + 1, d, regex=True)
             while 0 <= i < n and s[i] in "IM":
                 i += 1
             return i
@@ -2307,10 +2797,10 @@ def _sed_script_unsafe(s):
         c = s[i]
         i += 1
         if c in "sy":
-            if i >= n or s[i] in "\n\\":
+            if i >= n or s[i] in "\n\\" or (c == "s" and s[i] in "[]"):
                 return True
             d = s[i]
-            i = skip_part(i + 1, d)
+            i = skip_part(i + 1, d, regex=(c == "s"))
             if i < 0:
                 return True
             i = skip_part(i, d)
@@ -2321,11 +2811,9 @@ def _sed_script_unsafe(s):
                     if s[i] in "weW":
                         return True
                     i += 1
-        elif c in "weW":
+        elif c in "weWrR":
             return True
         elif c in "aic":
-            i = eol(i)
-        elif c in "rR":
             i = eol(i)
         elif c in ":btTlLqQ":
             while i < n and s[i] not in ";\n}":
@@ -2361,11 +2849,7 @@ def _sed_options_and_scripts(args):
             continue
         if a.startswith("--"):
             name, eq, val = a[2:].partition("=")
-            if name and "in-place".startswith(name) and name[0] == "i":
-                return scripts, False
-            if name and "file".startswith(name) and name[0] == "f":
-                return scripts, False
-            if name and "expression".startswith(name) and name[0] == "e":
+            if name == "expression":
                 if eq:
                     scripts.append(val)
                 elif i < len(args):
@@ -2375,16 +2859,18 @@ def _sed_options_and_scripts(args):
                     return scripts, False
                 seen_script = True
                 continue
-            if name and "line-length".startswith(name) and name[0] == "l" and not eq:
+            if name == "line-length" and not eq:
                 i += 1
                 continue
             known = ("binary", "debug", "follow-symlinks", "line-length", "null-data",
                      "zero-terminated", "posix", "regexp-extended", "quiet", "silent",
                      "separate", "sandbox", "unbuffered", "version", "help")
-            if name and any(k.startswith(name) for k in known):
+            if name in known and not eq:
                 continue
             return scripts, False
         body = a[1:]
+        if len(body) != 1 and not body.startswith("e"):
+            return scripts, False
         k = 0
         while k < len(body):
             ch = body[k]
@@ -2415,118 +2901,37 @@ def _sed_is_readonly(args):
     scripts, ok = _sed_options_and_scripts(args)
     if not ok:
         return False
-    return not any(_sed_script_unsafe(s) for s in scripts)
+    return not any("\n" in s or "\r" in s or _sed_script_unsafe(s) for s in scripts)
 
 
 # awk: the program is one argument. It can run shell (system(), `"cmd" | getline`, `print |
 # "cmd"`), write files (`print > "f"`) and, in gawk, load extensions or edit in place
 # (-i/--include, -l/--load, @load). A `>` in a pattern (`$3 > 100`) is only a comparison.
-_AWK_UNSAFE_LONG = ("include", "load", "exec", "file", "dump-variables", "pretty-print",
-                    "profile", "debug", "inplace")
-_AWK_STDERR_RE = re.compile(r'>>?\s*"/dev/(?:stderr|stdout)"')
 _AWK_PROG_UNSAFE_RE = re.compile(
-    r"\bsystem\s*\(|\|\s*getline\b|\|&|@\s*(?:load|include)\b|"
-    r"@\s*[A-Za-z_]\w*\s*\(|"           # gawk indirect call: f="system"; @f("id")
+    r"\bsystem\s*\(|\|\s*getline\b|\bgetline\b[^;}]*<|\|&|"
+    r"@\s*(?:load|include|namespace)\b|"
+    r"@\s*(?:[A-Za-z_]\w*\s*[\[(]|\()|"  # gawk indirect call: @f("id"), @a[1]("id")
+    r"/inet[46]?/(?:tcp|udp|raw)/|"
     r"\bprint(?:f)?\b[^;}]*(?:>|\|)"      # a print list may continue on the next line
 )
 
 
-def _awk_program_unsafe(text):
-    # string literals are data; only double quotes exist in awk, so mask those alone
-    t = _AWK_STDERR_RE.sub("", text)
-    out, i, n = [], 0, len(t)
-    while i < n:
-        if t[i] == '"':
-            j = i + 1
-            while j < n and t[j] != '"':
-                j += 2 if t[j] == "\\" else 1
-            if j >= n:
-                out = None
-                break
-            out.append('"' + "_" * (j - i - 1) + '"')
-            i = j + 1
-        else:
-            out.append(t[i])
-            i += 1
-    t = text if out is None else "".join(out)
-    return bool(_AWK_PROG_UNSAFE_RE.search(t))
-
-
 def _awk_readonly(args):
-    i = 0
-    while i < len(args):
-        a = args[i]
-        i += 1
-        if a == "--":
-            break
-        if a.startswith("--"):
-            name = a[2:].partition("=")[0]
-            if name and any(full.startswith(name) for full in _AWK_UNSAFE_LONG):
-                return False
-            continue
-        if a.startswith("-") and a != "-":
-            for k, ch in enumerate(a[1:], 1):
-                if ch == "W":
-                    # gawk: `-W opt` is `--opt` (-W exec FILE, -W include=FILE, -W load=EXT)
-                    opt = a[k + 1:]
-                    if not opt:
-                        opt = args[i] if i < len(args) else ""
-                        i += 1
-                    name = opt.partition("=")[0]
-                    if not name or any(full.startswith(name) for full in _AWK_UNSAFE_LONG):
-                        return False
-                    break
-                if ch in "Fv":
-                    if k == len(a) - 1:
-                        i += 1
-                    break
-                if ch in "filEopdD":
-                    return False
-            continue
-        break
-    return not any(_awk_program_unsafe(a) for a in args)
-
-
-def _env_runs_a_command(args):
-    """True if `env` is being used as a WRAPPER to launch a command, not to print.
-
-    Reads:   env | env -0 | env VAR=val (assignments only, nothing to run)
-    Wrapper: env systemctl stop sshd | env -i sh -c ... | env -S 'cmd' | env VAR=v cmd
-    """
-    it = iter(range(len(args)))
-    for i in it:
-        a = args[i]
-        if a == "--":
-            # Everything after -- is the command (if anything).
-            return len(args) > i + 1
-        if a in ("-S", "--split-string") or a.startswith("--split-string="):
-            # GNU `env -S 'whole command line'` executes its argument.
-            return True
-        if a in ("-u", "--unset", "-C", "--chdir"):
-            next(it, None)  # takes a value; skip it
-            continue
-        if a.startswith("-"):
-            continue        # -i, -0, --ignore-environment, etc.
-        if "=" in a.split("/")[0]:
-            continue        # NAME=VALUE assignment, still just building an environment
-        return True         # first bare non-assignment token is the command to run
-    return False
-
-
-_GIT_SAFE_CONFIG_RE = re.compile(r"^(?:color\.|core\.quotepath=|log\.|pretty\.|format\.)", re.I)
-_GIT_BRANCH_LIST_FLAGS = {"-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "-vv",
-                          "--verbose", "--contains", "--no-contains", "--merged",
-                          "--no-merged", "--points-at"}
-_GIT_BRANCH_WRITE_FLAGS = {"-d", "-D", "-m", "-M", "-c", "-C", "-f", "-u", "-t", "--delete",
-                           "--move", "--copy", "--force", "--set-upstream-to",
-                           "--unset-upstream", "--edit-description", "--track", "--no-track"}
-_GIT_TAG_LIST_FLAGS = {"-l", "--list", "--contains", "--no-contains", "--merged",
-                       "--no-merged", "--points-at", "-v", "--verify"}
-_GIT_TAG_WRITE_FLAGS = {"-d", "-a", "-s", "-u", "-f", "-m", "-F", "-e", "--delete",
-                        "--annotate", "--sign", "--local-user", "--force", "--message",
-                        "--file", "--edit"}
-_GIT_CONFIG_WRITE_FLAGS = {"--add", "--replace-all", "--unset", "--unset-all", "--edit", "-e",
-                           "--remove-section", "--rename-section", "--set", "--type-set"}
+    # A slash regexp or comment can contain unmatched quotes. Never hide code by
+    # masking "strings" in an unknown lexical context. Accept only simple programs.
+    if args == ["-W", "version"]:
+        return True
+    args = list(args)
+    while args and args[0].startswith("-"):
+        flag = args.pop(0)
+        if flag in ("-F", "-v") and args and not args[0].startswith("-"):
+            args.pop(0)
+        elif not re.fullmatch(r"-F[:|,;]", flag):
+            return False
+    return (bool(args) and not any(a.startswith("-") and a != "-" for a in args)
+            and not any(_AWK_PROG_UNSAFE_RE.search(a) or "\\" + "\n" in a
+                        or re.search(r"\b(?:print|printf)\b.*[>|]", a, re.S)
+                        for a in args))
 
 
 def _git_split(args):
@@ -2538,262 +2943,213 @@ def _git_split(args):
             return a, args[i + 1:], True
         if a == "-C":
             i += 2
-        elif a == "-c":
-            if i + 1 >= len(args) or not _GIT_SAFE_CONFIG_RE.match(args[i + 1]):
-                return None, [], False      # -c core.fsmonitor=/alias.x=!cmd execute code
-            i += 2
-        elif a.startswith("--config-env") or a.startswith("--exec-path=") or a == "--exec-path":
-            return None, [], False
-        elif a in ("--git-dir", "--work-tree", "--namespace", "--super-prefix",
-                   "--attr-source"):
-            i += 2
+        elif a in ("--no-pager", "-P", "--version"):
+            i += 1
         else:
-            i += 1                          # --no-pager, -P, --bare, --git-dir=x, ...
+            return None, [], False
     return None, [], True
 
 
-def _git_long_in(flag, names):
-    """True if long option *flag* is one of *names* or git's unambiguous abbreviation of one
-    (`--set-upstream-to=x`, `--unset`, `--del`)."""
-    name = flag[2:].partition("=")[0] if flag.startswith("--") else ""
-    return bool(name) and any(n.startswith("--") and n[2:].startswith(name) for n in names)
+def _read_args(args, flags="", values="", attached=""):
+    """Return operands, or None on any option outside this tool's read grammar."""
+    flags, values = flags.split(), values.split()
+    operands = []
+    it = iter(args)
+    for a in it:
+        if not a.startswith("-") or a == "-":
+            operands.append(a)
+        elif a in flags:
+            continue
+        elif a in values:
+            value = next(it, "")
+            if not value or value.startswith("-"):
+                return None
+        elif a.startswith("--") and "=" in a and a.partition("=")[0] in values:
+            continue
+        elif not attached or not re.fullmatch(attached, a):
+            return None
+    return operands
 
 
 def _git_readonly(args):
     verb, rest, ok = _git_split(args)
-    if not ok:
-        return False
-    if verb is None:
-        return True                         # `git`, `git --version`
-    flags = [a for a in rest if a.startswith("-")]
-    pos = [a for a in rest if not a.startswith("-")]
-    # Options that write a file or launch a program, in any read-only verb.
-    for a in rest:
-        # git accepts any unambiguous prefix of a long option (`--outp=f`, `--open-files`)
-        name = a[2:].partition("=")[0] if a.startswith("--") else ""
-        if name and ("output".startswith(name) or "open-files-in-pager".startswith(name)):
-            return False
-        if verb == "grep" and re.match(r"^-[A-Za-z]*O", a):
-            return False
-    if verb in _GIT_RO_VERBS and verb not in ("remote", "reflog", "symbolic-ref"):
-        return True
+    if not ok or not verb:
+        return ok
     if verb == "remote":
-        return not pos or pos[0] in ("show", "get-url")
-    if verb == "reflog":                    # `git reflog [show] [-n 10] [HEAD]` all read
-        return not pos or pos[0] not in ("expire", "delete", "drop")
-    if verb == "symbolic-ref":
-        return len(pos) <= 1 and not any(f in ("-d", "--delete", "-m") for f in flags)
+        return (not rest or rest == ["-v"]
+                or (len(rest) == 2 and rest[0] == "get-url" and not rest[1].startswith("-"))
+                or (len(rest) == 3 and rest[0] == "show" and rest[1] == "-n"
+                    and not rest[2].startswith("-")))
     if verb == "stash":
-        return bool(pos) and pos[0] in ("list", "show")
-    if verb == "branch":
-        if any(f in _GIT_BRANCH_WRITE_FLAGS or _git_long_in(f, _GIT_BRANCH_WRITE_FLAGS)
-               or re.match(r"^-[a-zA-Z]*[dDmMcCfut]", f) and not f.startswith("--") for f in flags):
-            return False
-        return not pos or any(f in _GIT_BRANCH_LIST_FLAGS for f in flags)
-    if verb == "tag":
-        if any(f in _GIT_TAG_WRITE_FLAGS or _git_long_in(f, _GIT_TAG_WRITE_FLAGS)
-               or (re.match(r"^-[a-zA-Z]*[dasufmFe]", f) and not f.startswith("--"))
-               for f in flags):
-            return False
-        return not pos or any(f.split("=")[0] in _GIT_TAG_LIST_FLAGS for f in flags)
+        return rest in (["list"], ["show"])
+    if verb == "symbolic-ref":
+        return len(rest) == 1 and not rest[0].startswith("-")
+    if verb == "reflog":
+        pos = _read_args(rest, "--all", "-n")
+        return pos is not None and (not pos or pos[0] in ("HEAD", "show"))
+    if verb in ("branch", "tag"):
+        pos = _read_args(rest, "-l --list -a -r -v -vv --show-current" if verb == "branch"
+                         else "-l --list", "--contains --sort")
+        return pos is not None and (not pos or rest[0] in ("-l", "--list"))
     if verb == "config":
-        if any(f in _GIT_CONFIG_WRITE_FLAGS for f in flags):
-            return False
-        return any(x in flags for x in ("--get", "-l", "--list", "--get-all", "--get-regexp",
-                                        "--get-urlmatch"))
-    return False
+        return (rest in (["--list"], ["-l"]) or len(rest) == 2
+                and rest[0] in ("--get", "--get-all", "--get-regexp") and not rest[1].startswith("-"))
+    if verb not in _GIT_RO_VERBS:
+        return False
+    flags = "--oneline --stat --short --branch --tags --all --name-only --name-status -- -s -p -b -sb -sn"
+    if verb == "grep":
+        flags = "-i -n -e -E -F -l -c --"
+    return _read_args(rest, flags, "-n --format --output-indicator-new", r"-\d+") is not None
 
 
-def _uniq_output_operand(args):
-    """True when uniq is given a second operand (its OUTPUT file), other than "-"."""
-    operands, skip = [], False
-    for a in args:
-        if skip:
-            skip = False
-            continue
-        if a == "--":
-            continue
-        if a in ("-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"):
-            skip = True
-            continue
-        if a.startswith("-") and a != "-":
-            continue
-        operands.append(a)
-    return len(operands) >= 2 and operands[1] != "-"
+def _control_readonly(base, args):
+    args = list(args)
+    if base in ("dnf", "yum"):
+        prefix = ("-q", "--quiet", "-C", "--cacheonly")
+        flags = "--installed --available --updates --enabled --disabled --all --security -q"
+        values = ""
+    elif base == "kubectl":
+        prefix = ()
+        flags, values = "-A --all-namespaces --no-headers", "-n --namespace -o --output --tail"
+    elif base.endswith("ctl"):
+        prefix = ("--no-pager", "--no-legend", "--all", "-a")
+        flags, values = "--value", "-p --property"
+        if base == "systemctl":
+            prefix += ("--system", "--user", "-q", "--quiet", "--failed", "--full", "-l", "--plain")
+            values += " -t --type --state -n --lines"
+        if base == "hostnamectl":
+            flags += " --static --pretty --transient"
+        flags += " " + " ".join(prefix)
+    else:
+        prefix = ()
+        flags, values = "--installed --upgradable -q", ""
+    while args and args[0] in prefix:
+        args.pop(0)
+    if not args:
+        return base.endswith("ctl")
+    verb = args.pop(0)
+    if verb not in _CTL_READONLY[base]:
+        return False
+    pos = _read_args(args, flags, values)
+    if pos is None:
+        return False
+    if verb in ("history", "module", "updateinfo"):
+        return not pos or pos[0] in ("list", "info", "summary")
+    return True
 
 
 def _is_readonly_segment(seg):
-    """True only when we are confident the segment cannot mutate state."""
-    seg = seg.strip()
-    if not seg:
-        return True
+    """Recognize a small grammar per tool. No basename trust for arbitrary paths."""
     try:
         toks = shlex.split(seg)
     except ValueError:
         return False
     if not toks:
         return True
-    base = os.path.basename(toks[0])
-    args = toks[1:]
-
-    if base == "env":
-        # `env` is BOTH a read (print the environment) and a wrapper that launches an
-        # arbitrary command. It used to sit in READONLY_SIMPLE, and since `base` comes
-        # from toks[0] with no prefix stripping, `env systemctl stop sshd` short-circuited
-        # to 'safe' on the bare verb while the unwrapped form correctly graded 'mutating'.
-        # sudo/nice/timeout/nohup were never in READONLY_SIMPLE so they always fell
-        # through; env was the single leak. Printing stays safe; launching does not.
-        if _env_runs_a_command(args):
+    base, args = os.path.basename(toks[0]), toks[1:]
+    if toks[0] != base and toks[0] not in ("/bin/" + base, "/sbin/" + base,
+                                          "/usr/bin/" + base, "/usr/sbin/" + base):
+        return False
+    masked = _mask_quotes(seg)
+    if masked is None or re.search(r"[()<>\r\n]", masked):
+        return False
+    # Expansions can manufacture options, verbs or additional output operands.
+    if base not in ("cat", "ls", "head", "tail", "grep", "du"):
+        if re.search(r"[$*?{\[]", masked) or "$" in _SQUOTE_SPAN_RE.sub("", seg):
             return False
-        return not any(_SECRET_NAME_RE.search(a) for a in args)
-
     if base in READONLY_SIMPLE:
-        if base == "hostname":
-            # Bare hostname and its query flags are reads. A positional name, -F/--file,
-            # or -b changes the host name and must pass the approval gate.
-            query_flags = {"-a", "--alias", "-d", "--domain", "-f", "--fqdn", "--long",
-                           "-i", "--ip-address", "-I", "--all-ip-addresses", "-s", "--short",
-                           "-y", "--yp", "--nis", "-V", "--version", "-h", "--help"}
-            return all(a in query_flags for a in args)
-        if base == "find" and (any(a in ("-delete", "-fdelete") for a in args)
-                               or any(a in ("-exec", "-execdir", "-ok", "-okdir") for a in args)
-                               # find can WRITE files via -fprintf/-fprint/-fprint0/-fls
-                               # (2026-07-11: these were missed — only -delete/-exec were
-                               # blocked, so `find x -fprintf /etc/cron.d/e` auto-ran).
-                               or any(a in ("-fprintf", "-fprint", "-fprint0", "-fls")
-                                      for a in args)):
-            return False
-        if base == "dmesg" and any(a in ("-c", "-C", "--clear") for a in args):
-            return False
-        if base == "sed" and not _sed_is_readonly(args):
-            return False
-        if base == "sort" and any(a == "-o" or a.startswith("--output") for a in args):
-            return False
         if base == "printenv" and any(_SECRET_NAME_RE.search(a) for a in args):
             return False
-        if base in ("awk", "gawk", "mawk", "nawk") and not _awk_readonly(args):
-            return False
-        # 0.6.5: allowlisted tools that are WRITE PRIMITIVES under the right flag.
-        # READONLY_SIMPLE is a bare-verb set and only a handful of verbs got
-        # per-argument scrutiny, so these were rated PROVEN READS. _writes_file() also
-        # returns False for them (no >/tee/cp/mv/dd token), so they additionally
-        # survived the extra guard on the batch and wait_job verification paths — i.e.
-        # a "parallel read-only batch" could write to /etc/cron.d.
-        if base == "xxd" and ("-r" in args or "--revert" in args
-                              or len([a for a in args if not a.startswith("-")]) >= 2):
-            return False   # xxd -r [in [out]] writes arbitrary bytes to a file
-        if base == "yq" and any(a in ("-i", "--inplace", "--in-place") for a in args):
-            return False   # in-place YAML/JSON edit
-        if base == "tree" and any(a == "-o" or a.startswith("--output") for a in args):
-            return False   # tree -o FILE writes the listing to a file
-        if base == "uniq" and _uniq_output_operand(args):
-            return False   # uniq [INPUT [OUTPUT]] writes OUTPUT (0.6.28)
-        if base == "ausearch" and any(a == "--checkpoint" or a.startswith("--checkpoint=") for a in args):
-            return False   # --checkpoint FILE writes a checkpoint file
-        if base == "lastlog" and any(a in ("-C", "--clear", "-S", "--set") for a in args):
-            return False   # clears or sets lastlog records
-        if base == "date" and any(a == "-s" or a.startswith("--set") for a in args):
-            return False   # sets the system clock (breaks TLS, cron, audit ordering)
-        if base == "resolvectl" and args and args[0] not in (
-                "status", "query", "statistics", "show-cache", "dnssec", "--help"):
-            return False   # dns/domain/revert/flush-caches reconfigure resolution
-        if base == "arp" and any(a in ("-s", "-d", "-f", "--file") for a in args):
-            return False   # static ARP entries / cache eviction
-        if base == "ss" and any(a == "-K" or a == "--kill" for a in args):
-            return False   # destroys live sockets
-        if base == "chronyc" and any(a in ("makestep", "burst", "offline", "online",
-                                           "shutdown", "trimrtc", "writertc") for a in args):
-            return False   # steps or reconfigures the clock
-        return True
-
+        if base == "mount":
+            return not args
+        attached = {"cut": r"-(?:d.|[fcb][0-9,-]+)", "sort": r"-k[0-9.,nr]+",
+                    "last": r"-\d+", "ps": r"--sort=[\w,+%-]+",
+                    "grep": r"-[ABCm]\d+", "du": r"--max-depth=\d+"}
+        letters = "".join(f[1] for f in READONLY_SIMPLE[base].split() if len(f) == 2 and f[1].isalnum())
+        spelled = "|".join(filter(None, [attached.get(base), "-[{0}]+".format(letters) if letters else ""]))
+        return _read_args(args, READONLY_SIMPLE[base], attached=spelled) is not None
+    if base == "top":
+        return ("-b" in args or any(a.startswith("-bn") for a in args)) and _read_args(
+            args, "-b -H -c -i", "-n -p -u -o -w -d", r"-b?n\d+") is not None
+    if base == "env":
+        return all(a in ("-0", "-i", "--null", "--ignore-environment")
+                   or re.match(r"^[A-Za-z_]\w*=", a) and not _SECRET_NAME_RE.search(a) for a in args)
     if base == "command":
-        # `command -v X` / `command -V X` are lookups (safe). Otherwise it just runs the
-        # rest, so judge that — and the DANGER scan already saw the full string.
-        a = [x for x in args]
-        while a and a[0] == "-p":
-            a = a[1:]
-        if a and a[0] in ("-v", "-V"):
-            return True
-        return _is_readonly_segment(" ".join(a)) if a else True
-
+        return bool(args) and args[0] in ("-v", "-V") and all(not a.startswith("-") for a in args[1:])
+    if base == "printf":
+        return bool(args) and _read_args(args) is not None
+    if base == "hostname":
+        return all(a in ("-a", "-d", "-f", "-i", "-I", "-s", "--fqdn", "--short", "--domain",
+                         "--long", "--ip-address", "--all-ip-addresses") for a in args)
+    if base == "date":
+        pos = _read_args(args, "-u --utc -R -I --iso-8601", "-d --date -r --reference")
+        return pos is not None and all(a.startswith("+") for a in pos)
+    if base in ("head", "tail"):
+        return _read_args(args, "-q -v", "-n -c --lines --bytes", r"-(?:[nc])?\d+") is not None
+    if base in ("uniq", "xxd"):
+        pos = (_read_args(args, "-c -d -u -i", "-f -s -w") if base == "uniq"
+               else _read_args(args, "-p -b -g1"))
+        return pos is not None and (len(pos) <= 1 or base == "uniq" and pos[1:] == ["-"])
+    if base == "find":
+        return _read_args(args, "-print -print0 -ls -xdev -empty -not -a -o -readable -writable "
+                          "-executable -mount -iname -name -type -user -group -size -mtime -mmin "
+                          "-newer -perm -path -maxdepth -mindepth", attached=r"-\d+") is not None
+    if base == "awk":
+        return _awk_readonly(args)
+    if base == "sed":
+        return _sed_is_readonly(args)
     if base in _CTL_READONLY:
-        verb = _first_verb(args)
-        return verb in _CTL_READONLY[base] if verb else True
-
+        return _control_readonly(base, args)
     if base == "journalctl":
-        bad = {"--vacuum-size", "--vacuum-time", "--vacuum-files", "--rotate",
-               "--flush", "--sync", "--relinquish-var"}
-        return not any(a in bad or a.split("=")[0] in bad for a in args)
-
+        return _read_args(args, "-b -k -x -e -xe -xb -r -q -a --boot --no-pager --no-hostname "
+                          "--reverse --list-boots --disk-usage --utc --system --user --kernel",
+                          "-u --unit -n --lines -o --output -p --priority -S --since -U --until "
+                          "-t --identifier -g --grep", r"-[nb]\d+|-[xekrqab]+[unpotg]?") is not None
     if base == "rpm":
-        q = any(a == "-q" or a.startswith("-q") or a == "--query" for a in args)
-        mut = any(a in ("-e", "-i", "-U", "-F", "--erase", "--install",
-                        "--upgrade", "--reinstall") for a in args)
-        return q and not mut
-
+        return (bool(args) and args[0] in ("-q", "-qa", "-qi", "-ql", "-qf", "-qc", "-qR", "--query")
+                and _read_args(args[1:], "-a -l --all --info --list --requires --last --changelog") is not None)
     if base == "dpkg":
-        # Read-only query flags; any install/remove/configure flag makes it a mutation.
-        ro = ("-l", "--list", "-L", "--listfiles", "-s", "--status", "-S", "--search",
-              "-p", "--print-avail", "-I", "--info", "-c", "--contents", "--get-selections",
-              "--audit", "-V", "--verify")
-        mut = ("-i", "--install", "-r", "--remove", "-P", "--purge", "--configure",
-               "--unpack", "--update-avail", "--set-selections", "--clear-selections")
-        return (any(a in ro or a.startswith(ro) for a in args)
-                and not any(a in mut or a.startswith(mut) for a in args))
-
+        return (bool(args) and args[0] in ("-l", "--list", "-L", "--listfiles", "-s", "--status",
+                                           "-S", "--search", "--audit", "--get-selections")
+                and _read_args(args[1:]) is not None)
     if base == "git":
         return _git_readonly(args)
-
-    if base in ("ip", "ifconfig"):
-        return not any(a in _IP_MUT for a in args)
-
+    if base == "ip":
+        pos = _read_args(args, "-br -brief -4 -6 -s -d -o -j -p -c")
+        return (pos is not None and (not pos or pos[0] in
+                ("addr", "address", "a", "link", "l", "route", "r", "neigh", "neighbor", "n", "rule")
+                and (len(pos) == 1 or pos[1] in ("show", "list", "get"))))
+    if base == "ifconfig":
+        return not args or args == ["-a"] or len(args) == 1 and bool(re.fullmatch(r"\w[\w.:_-]*", args[0]))
     if base == "nmcli":
-        return not any(a in _NMCLI_MUT for a in args)
-
+        pos = _read_args(args, "-t --terse -p --pretty", "-f --fields -g --get-values")
+        return (pos is not None and (not pos or pos[0] in
+                ("device", "dev", "connection", "con", "general", "radio", "networking")
+                and (len(pos) == 1 or pos[1] in ("status", "show"))))
     if base == "firewall-cmd":
-        mut_prefix = ("--add", "--remove", "--set", "--change", "--new", "--delete",
-                      "--reload", "--complete-reload", "--runtime-to-permanent")
-        return not any(a.startswith(mut_prefix) for a in args)
-
+        return bool(args) and _read_args(args, "--state --list-all --list-all-zones --list-services "
+                                        "--list-ports --get-active-zones --get-zones --get-default-zone "
+                                        "--permanent --list-rich-rules", "--zone --query-port --query-service") == []
     if base == "sysctl":
-        return "-w" not in args and not any("=" in a for a in args)
-
-    if base == "mount":
-        return len(args) == 0
-
+        return _read_args(args, "-a -n --all --values") is not None and not any("=" in a for a in args)
     if base == "crontab":
-        return "-l" in args and "-e" not in args and "-r" not in args
-
+        return args == ["-l"]
+    if base == "chronyc":
+        pos = _read_args(args, "-n -v -a -c")
+        return bool(pos and len(pos) == 1 and pos[0] in
+                    ("tracking", "sources", "sourcestats", "activity", "clients", "serverstats"))
     if base in ("podman", "docker", "podman-compose", "docker-compose"):
-        # Read-only container operations (incl. `podman compose ps` etc.) are safe;
-        # everything else falls through to the mutating/caution logic.
-        _CRO = {"ps", "images", "logs", "inspect", "version", "info", "top", "port",
-                "diff", "history", "search", "stats", "healthcheck"}
-        _CRO_SUB = {"ls", "list", "inspect", "ps", "df", "info", "exists", "history",
-                    "images", "config", "version", "top", "port", "logs"}
-        if base.endswith("-compose"):
-            verb = _first_verb(args)
-            if verb == "logs" and ("-f" in args or "--follow" in args):
-                return False        # streams forever — not a clean read
-            return verb in _CRO_SUB
-        verb = _first_verb(args)
-        if verb is None or verb == "help":      # bare `podman`, `podman --version`, `podman help`
+        if not args or args == ["--version"]:
             return True
-        if verb in _CRO:
-            return not (verb == "logs" and ("-f" in args or "--follow" in args))
-        if verb in ("image", "container", "volume", "network", "pod", "secret",
-                    "system", "machine", "compose"):
-            rest = [a for a in args if not a.startswith("-")]
-            sub = rest[1] if len(rest) > 1 else None
-            if verb == "compose" and sub == "logs" and ("-f" in args or "--follow" in args):
-                return False        # `podman compose logs -f` streams forever
-            return sub in _CRO_SUB
-        return False
-
-    if base in ("timedatectl", "localectl", "hostnamectl", "loginctl", "bootctl"):
-        return not any(a.startswith("set-") for a in args) and \
-               not any(a in ("enable", "disable") for a in args)
-
+        verb, rest = args[0], args[1:]
+        if verb in ("container", "image", "volume", "network", "pod", "secret", "system", "compose"):
+            if not rest:
+                return False
+            verb, rest = rest[0], rest[1:]
+        return (verb in ("ps", "images", "logs", "inspect", "version", "info", "port", "diff",
+                         "history", "ls", "list", "df", "exists", "stats")
+                and _read_args(rest, "-a --all -q --quiet --no-trunc --no-stream",
+                               "--format --filter --tail --since --until") is not None)
     return False
 
 
@@ -2813,7 +3169,7 @@ _SHELL_ACTIVE_RE = re.compile(
 )
 _NETWORK_TOOLS = {"curl", "wget", "fetch", "ping", "ping6", "dig", "host", "nslookup",
                   "traceroute", "tracepath", "ssh", "scp", "sftp", "nc", "ncat", "telnet",
-                  "ftp", "git"}
+                  "ftp", "git", "ansible", "ansible-playbook", "pdsh", "rsync"}
 
 
 def _has_active_shell_syntax(cmd):
@@ -2822,7 +3178,9 @@ def _has_active_shell_syntax(cmd):
 
 
 def command_uses_network(cmd):
-    for segment in _split_segments(canon_cmd(cmd), newlines=False):
+    for segment in _split_segments(canon_cmd_preserving_lines(cmd)):
+        if re.search(r"/dev/(?:tcp|udp)/", segment):
+            return True
         try:
             tokens = _strip_prefixes(shlex.split(segment))
         except ValueError:
@@ -2830,10 +3188,15 @@ def command_uses_network(cmd):
         if not tokens:
             continue
         base = os.path.basename(tokens[0])
+        if base.endswith("ctl") and any(a.startswith(("-H", "-M", "--host", "--machine")) for a in tokens[1:]):
+            return True
         if base in _NETWORK_TOOLS:
             if base == "git":
-                verb, _, git_ok = _git_split(tokens[1:])
+                verb, rest, git_ok = _git_split(tokens[1:])
                 if git_ok and verb not in ("fetch", "pull", "push", "clone", "ls-remote"):
+                    if (verb == "remote" and rest and rest[0] in ("show", "update")
+                            and not (rest[0] == "show" and "-n" in rest[1:])):
+                        return True
                     continue
             return True
     return False
@@ -2841,9 +3204,10 @@ def command_uses_network(cmd):
 
 def classify(cmd):
     """Return ('safe'|'caution'|'mutating'|'danger', reason)."""
-    for rx, why in _DANGER_COMPILED:
-        if rx.search(cmd):
-            return "danger", why
+    for text in _command_forms(cmd):
+        for rx, why in _DANGER_COMPILED:
+            if rx.search(text):
+                return "danger", why
     return _classify_below_danger(cmd)
 
 
@@ -2872,7 +3236,7 @@ def _classify_below_danger(cmd):
     if re.search(r">\s*(?!/dev/null\b)(?!&\d)(?!\()\S", unquoted) or \
             re.search(r">>\s*(?!/dev/null\b)\S", unquoted):
         return "mutating", "writes/overwrites a file"
-    if _has_active_shell_syntax(cmd):
+    if _has_active_shell_syntax(cmd) or "\\\n" in cmd:
         return "caution", "contains shell expansion or an interpreter wrapper"
     if command_uses_network(cmd):
         return "caution", "requests network access"
@@ -2894,7 +3258,7 @@ def _classify_below_danger(cmd):
         # A read is still 'safe' — UNLESS it touches a sensitive path (secrets/keys/creds).
         # Those surface as 'caution' so the operator sees the access; the model still gets
         # the output redacted at send time. This closes the "safe verb reads a secret" gap.
-        if is_sensitive_command(cmd):
+        if is_sensitive_command(cmd, check_mode=False):
             return "caution", "reads a sensitive/credential path"
         return "safe", ""
     # Not all read-only and not caught above: is it a recognized state change?
@@ -2922,8 +3286,8 @@ def merge_risk(local, model_risk):
 # detection: stderr/stdout redirections to /dev/null and fd dups (2>&1), plus
 # collapsed whitespace. Two commands differing only in these are "the same".
 _CANON_NOISE = [
-    re.compile(r"\s*&?\s*\d*\s*>>?\s*/dev/null"),   # 2>/dev/null, >/dev/null, &>/dev/null
-    re.compile(r"\s*\d*\s*>\s*&\s*\d+"),             # 2>&1, 1>&2
+    re.compile(r"(?:&|[0-9]*)>>?[ \t]*/dev/null(?=[ \t\r\n;|&]|$)"),
+    re.compile(r"[0-9]*>[ \t]*&[0-9]+(?=[ \t\r\n;|&]|$)"),
 ]
 
 
@@ -2945,7 +3309,7 @@ def canon_cmd_preserving_lines(cmd):
     s = cmd
     for rx in _CANON_NOISE:
         s = rx.sub(" ", s)
-    s = re.sub(r"[^\S\n\r]+", " ", s)
+    s = re.sub(r"[ \t]+", " ", s)
     return s.strip()
 
 
@@ -3017,7 +3381,12 @@ _SENSITIVE_RE = re.compile(
     r"|/\.ssh/|/root/\.ssh|\bid_rsa\b|\bid_ed25519\b|\bid_ecdsa\b|\bid_dsa\b"
     r"|\.pem\b|\.key\b|\.p12\b|\.pfx\b|\bprivkey\b|\bprivate[-_]?key\b"
     r"|(?:^|[\s/'\"=])\.env\b|\bkubeconfig\b|/\.kube/config|\.npmrc\b|\.pgpass\b|\.netrc\b"
-    r"|\baws/credentials\b|\bservice-account.*\.json\b",
+    r"|\baws/credentials\b|\bservice-account.*\.json\b"
+    r"|\.keytab\b|ssh_host_\w+_key\b|sssd\.conf\b|containers/auth\.json\b|chrony\.keys\b"
+    r"|/etc/(?:security/opasswd|openldap/ldap\.conf)|\.vault_pass\w*|\.my\.cnf\b"
+    r"|\bgetent\b.*\b(?:g?shadow)\b|\bpodman\b.*\bsecret\b.*--showsecret"
+    r"|\bkubectl\b.*\bsecrets?\b"
+    r"|\bsystemctl\b.*\b(?:show-environment|Environment|EnvironmentFiles)\b",
     re.I,
 )
 _SECRET_NAME_RE = re.compile(
@@ -3033,19 +3402,29 @@ _SECRET_CONTENT_RE = re.compile(
     r"|\bgh[pousr]_[A-Za-z0-9]{30,}\b"                  # GitHub tokens
     r"|\bxox[baprs]-[A-Za-z0-9-]{10,}\b"                # Slack tokens
     r"|\bAIza[0-9A-Za-z_-]{35}\b"                       # Google API key
-    r"|\bsk-[A-Za-z0-9]{20,}\b"                         # OpenAI-style secret key
+    r"|\bsk-(?:proj-|[A-Za-z0-9_-]{16,})"
+    r"|\$(?:1|5|6|y|2[aby])\$[^\s:]+"
+    r"|(?i:\bNTHash:\s*[0-9a-f]{32}\b)"
     r"|\bglpat-[A-Za-z0-9_-]{20,}\b",                   # GitLab PAT
 )
 # Case-insensitive secret shapes (bearer tokens, key=value credential assignments).
+_CREDENTIAL_NAME = (r"[\w.-]*(?:pass(?:word|wd)?|pwd|secret|token|authtok|bindpw|cred|api[_-]?key|"
+                    r"private[_-]?key|access[_-]?key)[\w.-]*|auth|(?:proxy[_-]?)?authorization")
 _SECRET_CONTENT_CI_RE = re.compile(
-    r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}"
-    r"|\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|"
-    r"client[_-]?secret|private[_-]?key)\b\s*[:=]\s*['\"]?[^\s'\"]{6,}",
+    r"\bBearer\s+[A-Za-z0-9._~+/=-]+"
+    r"|(?-i:\bBasic\s+(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]{8,})"
+    r"|(?<![\w.-])(?:proxy[_-]?)?authorization['\"]?\s*[:=]\s*['\"]?"
+    r"(?:Basic|Bearer|Token|Digest|Negotiate|NTLM|ApiKey|Key)\s+"
+    r"[^\s\"',;]+(?:,\s*[\w.-]+=(?:\"[^\"]*\"|'[^']*'|[^\s\"',;]+))*"
+    r"|(?<![\w.-])(?:%s)['\"]?\s*[:=]\s*" % _CREDENTIAL_NAME +
+    r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;]+)"""
+    r"|<(?:password|secret|token)>[\s\S]*?</(?:password|secret|token)>"
+    r"|(?:\bbindpw|--password|--token|--api-key)\s+(?:\"[^\"]*\"|'[^']*'|\S+)"
+    r"|\bsshpass\b[^\n;|]*?\s-p\s*(?:\"[^\"]*\"|'[^']*'|\S+)"
+    r"|\bcurl\b[^\n;|]*?\s(?:-[a-zA-Z]*u|--(?:proxy-)?user[= ])\s*(?:\"[^\"]*\"|'[^']*'|\S+)",
     re.I,
 )
-
-
-_URL_CREDENTIAL_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^:@/\s]+):[^@/\s]+@")
+_URL_CREDENTIAL_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^:@/\s]*):[^@/\s]+@")
 _MYSQL_PASSWORD_RE = re.compile(
     r"(\b(?:mysql|mariadb|mysqldump|mysqladmin|mariadb-dump|mariadb-admin)\b[^\n|;&]*?\s)"
     r"-p(?!\s|$)[^\s]+")
@@ -3055,8 +3434,46 @@ def _has_secret_content(text):
     return bool(_SECRET_CONTENT_RE.search(text) or _SECRET_CONTENT_CI_RE.search(text))
 
 
-def is_sensitive_command(cmd):
-    return bool(_SENSITIVE_RE.search(cmd) or _SECRET_NAME_RE.search(cmd))
+def is_sensitive_command(cmd, cwd=None, check_mode=True):
+    """Treat private file operands as sensitive even if a filter transforms the bytes."""
+    for seg in _split_segments(cmd):
+        try:
+            tokens = shlex.split(seg)
+        except ValueError:
+            tokens = seg.split()
+        text = " ".join(tokens)
+        if _SENSITIVE_RE.search(text) or _SECRET_NAME_RE.search(text):
+            return True
+        paths = []
+        is_sed = any(os.path.basename(t) in ("sed", "gsed") for t in tokens)
+        for token in tokens:
+            paths.append(token)
+            if "=" in token:
+                paths.append(token.partition("=")[2])
+            if "<" in token:
+                paths.append(token.rpartition("<")[2])
+            # A file named inside a program: awk '{getline < "f"}', python3 -c "open('f')".
+            paths.extend(a or b for a, b in re.findall(r""""([^"\n]+)"|'([^'\n]+)'""", token))
+            if is_sed:
+                # r, R, w and W take the rest of the line as a file name.
+                paths.extend(line[m.end():].strip() for line in token.splitlines()
+                             for m in re.finditer(r"[rRwW]", line))
+        for operand in paths:
+            path = os.path.expanduser(os.path.expandvars(operand.lstrip("<>")))
+            if not path or path.startswith("-") or "://" in path:
+                continue
+            path = os.path.normpath(os.path.join(cwd or os.getcwd(), path))
+            if _SENSITIVE_RE.search(path):
+                return True
+            if not check_mode:
+                continue
+            try:
+                st = os.stat(path)
+            except (OSError, ValueError):
+                continue
+            if stat.S_ISREG(st.st_mode) and not st.st_mode & stat.S_IROTH:
+                return True
+    return False
 
 
 def provider_key_values():
@@ -3085,6 +3502,8 @@ def scrub_keys(text):
 def _secret_values():
     values = set(provider_key_values())
     for name, value in os.environ.items():
+        if name.startswith("XDG_SESSION_") or name == "KDE_FULL_SESSION":
+            continue
         if value and len(value) >= 4 and _SECRET_NAME_RE.search(name):
             values.add(value)
     return sorted(values, key=len, reverse=True)
@@ -3117,23 +3536,49 @@ def model_safe_text(text, context="untrusted data"):
     return value, redacted
 
 
+def _safe_record(value):
+    """Scrub text before JSON encoding so quotes and escapes cannot hide credentials."""
+    if isinstance(value, dict):
+        cleaned = {}
+        for key, item in value.items():
+            if key == "tokens" and isinstance(item, (int, type(None))):
+                cleaned[key] = item                  # usage count in act.result/1
+            elif re.fullmatch(_CREDENTIAL_NAME, str(key), re.I):
+                cleaned[key] = "[REDACTED]"
+            else:
+                cleaned[key] = _safe_record(item)
+        return cleaned
+    if isinstance(value, (tuple, list)):
+        return [_safe_record(v) for v in value]
+    if isinstance(value, str):
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                obj = json.loads(value)
+            except (ValueError, RecursionError):
+                pass
+            else:
+                safe = _safe_record(obj)
+                return json.dumps(safe) if safe != obj else value
+        return model_safe_text(value)[0]
+    return value
+
+
 def executor_environment(source=None):
     """Build a child environment without credentials or ACT provider control data."""
     clean = {}
     for name, value in (source or os.environ).items():
         if _SECRET_NAME_RE.search(name):
             continue
-        if name in ("ACT_EXTRA_PROMPT", "GENAI_INSECURE"):
+        if name.startswith(("ACT_", "GENAI_", "ASKSAGE_")):
             continue
         clean[name] = value
-    clean["ACT_EXECUTOR"] = "1"
     return clean
 
 
-def redact_for_model(cmd, output):
+def redact_for_model(cmd, output, cwd=None):
     """Return output safe to send to the API: real text, unless it touches a sensitive
     path or contains obvious secret material, in which case a redaction notice."""
-    if is_sensitive_command(cmd):
+    if is_sensitive_command(cmd, cwd):
         return ("[REDACTED — this command touched a sensitive path or its output contained key/"
                 "credential material. It ran on the host and you (the user) saw the real output "
                 "above; the contents are NOT sent to the model. Exit code is still reported.]")
@@ -3160,7 +3605,8 @@ def _env_flag(name, default):
     return raw.strip().lower() not in ("0", "false", "no", "off")
 
 
-WORKER_MODEL = os.environ.get("ACT_WORKER_MODEL", "").strip()
+WORKER_OVERRIDE = os.environ.get("ACT_WORKER_MODEL", "").strip()
+WORKER_MODEL = WORKER_OVERRIDE or _PROVIDER_STATE[PROVIDER]["worker_model"]
 DELEGATE = _env_flag("ACT_DELEGATE", True)
 DELEGATE_MAX_STEPS = _env_int("ACT_DELEGATE_MAX_STEPS", 25, 1, 500)
 DELEGATE_DEPTH = _env_int("ACT_DELEGATE_DEPTH", 2, 0, 32)
@@ -3572,6 +4018,8 @@ _PSEUDO_EXTRA_NAMES = []          # --pseudo-name values
 
 def pseudo_outgoing(messages):
     """Masked copy of a request's messages, with the placeholder note on the system turn."""
+    messages = [dict(m, **{k: _safe_record(m[k]) for k in ("content", "tool_calls") if k in m})
+                for m in messages]
     if not PSEUDONYMIZE:
         return list(messages)
     p = pseudonymizer()
@@ -4521,110 +4969,34 @@ class TaskPlan:
             print(grey("      verify: " + sanitize_terminal(step["verification"])))
 
 
-_NETWORK_QUERY_TOOLS = {"ping", "ping6", "dig", "host", "nslookup", "traceroute",
-                        "tracepath"}
-_CURL_WRITE_OR_SEND = {
-    "-d", "--data", "--data-ascii", "--data-binary", "--data-raw", "--data-urlencode",
-    "-F", "--form", "--form-string", "-T", "--upload-file", "-o", "--output",
-    "-O", "--remote-name", "--remote-name-all", "--output-dir", "--remove-on-error",
-    "-K", "--config", "--json", "--url-query", "--mail-from", "--mail-rcpt",
-    "-u", "--user", "-H", "--header", "--oauth2-bearer", "--netrc", "--netrc-file",
-    "-b", "--cookie", "-c", "--cookie-jar", "-E", "--cert", "--key",
-    "--proxy-user", "--proxy-header", "--cookie", "--cookie-jar", "--anyauth",
-    "--basic", "--digest", "--negotiate", "--ntlm", "--ntlm-wb", "--aws-sigv4",
-    "--delegation", "--service-name", "--proxy-service-name", "--login-options",
-    "-Q", "--quote", "--prequote", "--postquote", "--ftp-create-dirs",
-    "-D", "--dump-header", "--trace", "--trace-ascii", "--trace-config",
-    "--etag-save", "--alt-svc", "--hsts", "--stderr",
-}
-
-
 def _network_readonly_segment(segment):
-    """Whether one shell segment is a positively identified network observation.
-
-    This is intentionally an allowlist used for auto approval, not a general claim that every
-    network command is harmless. Uploads, request bodies, credentials, remote shells, transfers,
-    and local output files remain prompt-gated.
-    """
+    """Recognize only explicit, single-target observations with exact options."""
     try:
-        toks = _strip_prefixes(shlex.split(segment))
+        toks = shlex.split(segment)
     except ValueError:
         return False
     if not toks:
         return False
-    base, args = os.path.basename(toks[0]), toks[1:]
-    if base in _NETWORK_QUERY_TOOLS:
-        return True
-    if base == "git":
-        if _git_split(args)[0] != "ls-remote":
-            return False
-        if any(a == "-c" or a.startswith(("--config-env", "--upload-pack", "--exec-path",
-                                           "--git-dir", "--work-tree", "--namespace"))
-               for a in args):
-            return False
-        targets = [a for a in args if a.startswith(("http://", "https://", "git://"))]
-        return len(targets) == 1 and not re.match(r"^[a-z]+://[^/\s]+@", targets[0], re.I)
-    if base == "wget":
-        # wget writes a file by default. Only its explicit stdout form is a read for ACT.
-        stdout = any(a in ("-O-", "-O", "--output-document=-")
-                     or (a.startswith("-") and a.endswith("O-")) for a in args)
+    base, args = toks[0], toks[1:]
+    if base in ("ping", "ping6", "dig", "host", "nslookup", "traceroute", "tracepath"):
+        return _read_args(args, "-n -4 -6 -q", "-c -W", r"-c\d+") is not None
+    if base == "git" and args[:1] == ["ls-remote"]:
+        pos = _read_args(args[1:], "--heads --tags --refs")
+    elif base == "wget":
         if "-O" in args:
-            try:
-                stdout = args[args.index("-O") + 1] == "-"
-            except IndexError:
+            i = args.index("-O")
+            if args[i:i+2] != ["-O", "-"]:
                 return False
-        bad = ("--post-data", "--post-file", "--body-data", "--body-file", "--method",
-               "--output-file", "--append-output", "--input-file", "--load-cookies",
-               "--save-cookies", "--user", "--password", "--certificate", "--private-key",
-               "--header", "--use-askpass", "--execute", "--delete-after", "--mirror")
-        urls = [a for a in args if a.startswith(("http://", "https://"))]
-        return (stdout and len(urls) == 1
-                and not re.match(r"^https?://[^/\s]+@", urls[0], re.I)
-                and not any(a == "-e" or a == b or a.startswith(b + "=")
-                            for a in args for b in bad))
-    if base == "fetch":
-        stdout = any(a in ("-o-", "--output=-") for a in args)
-        if "-o" in args:
-            try:
-                stdout = args[args.index("-o") + 1] == "-"
-            except IndexError:
-                return False
-        return stdout and not any(a in ("-T", "--upload") for a in args)
-    if base != "curl":
-        return False
-
-    urls = [a for a in args if a.startswith(("http://", "https://"))]
-    if (len(urls) != 1 or re.match(r"^https?://[^/\s]+@", urls[0], re.I)
-            or any(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", a)
-                   and not a.startswith(("http://", "https://")) for a in args)):
-        return False
-
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        name = arg.split("=", 1)[0]
-        if (name in _CURL_WRITE_OR_SEND
-                or (arg.startswith("-") and not arg.startswith("--") and len(arg) > 2
-                    and not arg.startswith("-X")
-                    and any(ch in "dFToOKuHbcEQD" for ch in arg[1:]))
-                or arg == "-O"):
+            args[i:i+2] = ["-O-"]
+        if sum(a in ("-O-", "-qO-", "--output-document=-") for a in args) != 1:
             return False
-        if arg.startswith("-X") and len(arg) > 2:
-            method = arg[2:]
-            if method.upper() not in ("GET", "HEAD", "OPTIONS"):
-                return False
-        elif name in ("-X", "--request"):
-            if "=" in arg:
-                method = arg.split("=", 1)[1]
-            elif i + 1 < len(args):
-                i += 1
-                method = args[i]
-            else:
-                return False
-            if method.upper() not in ("GET", "HEAD", "OPTIONS"):
-                return False
-        i += 1
-    return True
+        pos = _read_args(args, "-O- -qO- --output-document=- -q --quiet")
+    elif base == "curl":
+        pos = _read_args(args, "-f -s -S -L -I -i -sS -fsS -fsSL -sSL -sI -Is -IL --silent "
+                         "--fail --show-error --location --head --include", "--max-time --connect-timeout")
+    else:
+        return False
+    return bool(pos and len(pos) == 1 and re.fullmatch(r"https?://[^/@\s]+(?:/\S*)?", pos[0]))
 
 
 def _caution_read_ok(cmd):
@@ -4634,7 +5006,7 @@ def _caution_read_ok(cmd):
         return False
     if "<" in cmd:
         return False
-    segments = [s for s in _split_segments(canon_cmd(cmd), newlines=False) if s.strip()]
+    segments = [s for s in _split_segments(canon_cmd_preserving_lines(cmd)) if s.strip()]
     saw_network = False
     for segment in segments:
         if _network_readonly_segment(segment):
@@ -4649,22 +5021,22 @@ def _proven_read(risk, cmd):
     return risk == "safe" or (risk == "caution" and _caution_read_ok(cmd))
 
 
-def needs_confirm(risk, cmd=""):
+def needs_confirm(risk, cmd="", cwd=None):
     # Two postures:
     #  • Default (interactive, NOT --auto): fail closed — anything not proven read-only
     #    ('safe') prompts.
     #  • --auto (ACT_AUTO): run safe, caution and mutating actions hands-off. The danger
-    #    tier and catastrophic payloads prompt (and are denied in non-interactive mode
-    #    unless an --allow pattern pre-approves a non-catastrophic one).
+    #    tier and protected operations prompt and are denied in non-interactive mode.
     #  `risk` here is the MERGED tier (local classifier max the model's self-assessment,
     #  via merge_risk in the caller), so the model can escalate a missed command.
     if AUTO:
-        if auto_confirmation_reason(cmd):
+        if cmd and classify(cmd)[0] == "safe":
+            return False
+        if auto_confirmation_reason(cmd, cwd):
             return True
         # The DANGER tier always asks, judged by the LOCAL classifier only (a model that
         # labels an ordinary restart "high" must not stall an unattended run). Mutating and
-        # caution commands keep running hands-off. In --non-interactive it is refused
-        # unless an anchored --allow pattern matches (preapproved_pattern). A proven read
+        # caution commands otherwise keep running hands-off. A proven read
         # that only mentions a danger keyword as data (`grep 'rpm -e' notes`) still runs.
         return (bool(cmd) and classify(cmd)[0] == "danger"
                 and not _danger_only_in_read_data(cmd))
@@ -4773,9 +5145,9 @@ def run_autoheal(cmd, rc, output, timeout, cwd):
         prc, pout = result
         if worker:
             worker.add_output(pc, pout)
-            emit_event("command", command=pc, exit_code=prc, risk="safe", read_only=True,
-                       started=not getattr(result, "launch_error", ""))
-        pout = redact_for_model(pc, pout) or pout
+        emit_event("command", command=pc, exit_code=prc, risk="safe", read_only=True,
+                   started=not getattr(result, "launch_error", ""))
+        pout = redact_for_model(pc, pout, cwd) or pout
         diag.append("$ {0}\n(exit {1})\n{2}".format(pc, prc, truncate_for_llm(pout or "(no output)", 1500)))
     if not diag:
         return ""
@@ -4831,6 +5203,8 @@ def extract_json(text):
     if not text:
         return None
     t = text.strip()
+    if not t.startswith("{"):
+        t = re.sub(r"<think\b[^>]*>.*?(?:</think\s*>|$)", "", t, flags=re.I | re.S).strip()
     t = re.sub(r"^```(?:json)?\s*", "", t)
     t = re.sub(r"\s*```$", "", t).strip()
     obj = _try_loads(t)
@@ -6721,11 +7095,16 @@ def set_provider(name, model=None):
     """Activate a provider: point the live API_URL/KEY/MODEL globals at its remembered state.
     If `model` is given, use and persist it for that provider. Returns True on success."""
     global PROVIDER, API_URL, KEY, MODEL, ASKSAGE_KEY, ASKSAGE_URL, ASKSAGE_MODEL
+    global PLAN_MODEL, WORKER_MODEL
     st = _PROVIDER_STATE.get(name)
     if st is None:
         return False
     if model:
         st["model"] = model
+    if PROVIDER != name or model:
+        PLAN_MODEL = _plan_model(st)
+    if PROVIDER != name:
+        WORKER_MODEL = WORKER_OVERRIDE or st["worker_model"]
     PROVIDER = name
     API_URL = st["url"]
     KEY = st["key"]
@@ -6984,8 +7363,8 @@ def get_provider_models(name, timeout=6):
 
 def _fetch_model_ids(murl, headers, timeout):
     """GET a /models list; [] on any failure (KeyboardInterrupt still propagates)."""
-    req = urllib.request.Request(murl, method="GET", headers=headers)
     try:
+        req = urllib.request.Request(murl, method="GET", headers=headers)
         with api_urlopen(req, timeout) as r:
             body = json.loads(_read_limited(r, MAX_API_RESPONSE_BYTES,
                                            "model-list response").decode("utf-8", "replace"))
@@ -7016,7 +7395,10 @@ def refresh_provider_models(name=None, timeout=3, force=False):
     if force or name not in _LIVE_MODELS_TRIED:
         _LIVE_MODELS_TRIED.add(name)
         if p.get("key") and p.get("url"):
-            live = get_provider_models(name, timeout=timeout)
+            try:
+                live = get_provider_models(name, timeout=timeout)
+            except (OSError, ValueError, RuntimeError):
+                live = []
             if live:
                 p["models"] = live
                 p["models_live"] = True
@@ -7185,6 +7567,9 @@ def race_llm(messages, timeout=None, cancel=None, grace=None):
     # even after the deadline moved on without it.
     results = {}
     cond = threading.Condition()
+    spinner = _ACTIVE_SPINNER
+    if spinner:
+        spinner.race(0, len(models))
 
     def one(mid):
         reply, why = None, ""
@@ -7220,6 +7605,8 @@ def race_llm(messages, timeout=None, cancel=None, grace=None):
             reply, why = None, "no usable action"
         with cond:
             results[mid] = (reply, why)
+            if spinner:
+                spinner.race(len(results), len(models))
             cond.notify()
 
     if not NDJSON_MODE:
@@ -7530,7 +7917,16 @@ def _kill_process_group(proc):
                 pass
 
 
+def _command_phase(cmd):
+    return "running: " + _one_line(model_safe_text(cmd, "command")[0])[:40]
+
+
 def run_command(cmd, timeout, cwd, echo=True, cancel=None):
+    with Spinner(_command_phase(cmd)) as spinner:
+        return _run_command(cmd, timeout, cwd, echo, cancel, spinner)
+
+
+def _run_command(cmd, timeout, cwd, echo, cancel, spinner):
     """Run Bash with host permissions, scrubbed secrets, and bounded output capture."""
     started = time.monotonic()
     try:
@@ -7600,9 +7996,15 @@ def run_command(cmd, timeout, cwd, echo=True, cancel=None):
                 buffers[key.data].extend(kept)
                 total += len(kept)
                 if echo:
+                    # Let streaming output take over the line without erasing partial lines.
+                    if spinner.enabled and not spinner.paused:
+                        spinner.paused = True
+                        sys.stderr.write("\r\033[K")
                     shown = sanitize_terminal(decoders[key.data].decode(kept))
                     sys.stdout.write(grey(shown) if _USE_COLOR else shown)
                     sys.stdout.flush()
+                    if shown.endswith("\n"):
+                        spinner.paused = False
             if len(chunk) > remaining:
                 truncated = True
                 dropped += len(chunk) - remaining
@@ -7698,6 +8100,11 @@ def stop_with_results(obs_log, reason):
 # --------------------------------------------------------------------------- #
 # Terminal I/O (use /dev/tty so it works even if stdin is piped)
 # --------------------------------------------------------------------------- #
+def _one_line(value):
+    text = sanitize_terminal(scrub_keys(str(value)))
+    return re.sub(r"[\n\r\t\x7f-\x9f\u2028\u2029]", " ", text)
+
+
 def _scrub_ctrl(s):
     """Remove stray control characters but PRESERVE leading/trailing whitespace —
     used for pasted block lines where indentation is meaningful (YAML!)."""
@@ -7733,7 +8140,12 @@ def read_task(prompt):
     - end a line with a trailing backslash to continue on the next line
     - type :paste for explicit block mode; finish with EOF/FINISH on its own line (or Ctrl-D)
     Each physical line is scrubbed of stray control chars; newlines between lines are kept."""
-    line = _clean_line(read_tty(prompt))
+    line = read_tty(prompt, eof=None)
+    if line is None:
+        return None
+    line = _clean_line(line)
+    if line in (":exit", ":quit"):
+        return line
     if line in (":paste", ":ml", ":multiline"):
         print(grey("  (paste mode — finish by typing EOF on its own line and pressing Enter)"))
         buf = []
@@ -7839,7 +8251,16 @@ def read_tty(prompt, eof="", raw=False):
     raw : return the line without stripping (paste mode needs leading indentation)."""
     worker = current_worker()
     if worker:
-        return worker_approval_line(worker, prompt, eof)
+        spinner = _ACTIVE_SPINNER
+        if spinner and spinner.enabled:
+            spinner.paused = True
+            sys.stderr.write("\r\033[K")
+            sys.stderr.flush()
+        try:
+            return worker_approval_line(worker, prompt, eof)
+        finally:
+            if spinner:
+                spinner.paused = False
 
     def _post(line):
         return line if raw else line.strip()
@@ -7866,36 +8287,83 @@ def read_tty(prompt, eof="", raw=False):
 
 def read_secret(prompt):
     """Read a secret from the terminal without echoing it when the platform permits."""
-    try:
-        return getpass.getpass(prompt).strip()
-    except (EOFError, KeyboardInterrupt):
-        raise
-    except Exception:
-        return read_tty(prompt + " (input visible) > ").strip()
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt).strip()
+        except getpass.GetPassWarning:
+            print(red("  Cannot mask key input on this terminal."))
+            raise EOFError
 
 
-def invoke_setup(initial=False):
-    """Prompt for the active provider and persist it without shell environment setup."""
-    st = _PROVIDER_STATE.get(PROVIDER)
-    if st is None:
-        print(red("  unknown active provider: " + sanitize_terminal(PROVIDER)))
-        return False
-    if initial:
-        print(blue("No API key is configured for {0}; let's set it up.".format(st["name"])))
-    else:
-        print(blue("ACT setup — provider: {0}  (switch first with :provider <name>)".format(
-            st["name"])))
-    key = read_secret("  API key (Enter to keep current) > ")
-    if key:
-        st["key"] = key
-    url = read_tty("  URL [{0}] (Enter to keep) > ".format(st["url"]))
-    if url:
-        st["url"] = url.strip().rstrip("/")
-    model = read_tty("  model [{0}] (Enter to keep) > ".format(st["model"]))
-    if model:
-        st["model"] = model.strip()
+def _planner_default(models, current):
+    return next((m for m in models if "neon" in m.lower() and "orchestrator" not in m.lower()),
+                current)
+
+
+def _worker_default(models, planner):
+    return next((m for family in ("helium", "hydrogen") for m in models if family in m.lower()),
+                planner)
+
+
+def _live_models():
+    """Never pass a stale or curated list off as the result of this request."""
+    st = _providers()[PROVIDER]
+    st["models_live"] = False
+    models = refresh_provider_models(PROVIDER, force=True)
+    return models if st["models_live"] else []
+
+
+def _default_worker():
+    global WORKER_MODEL
+    if not WORKER_MODEL:
+        models = refresh_provider_models(PROVIDER)
+        WORKER_MODEL = _worker_default(models if _providers()[PROVIDER].get("models_live") else [],
+                                       PLAN_MODEL or MODEL)
+
+
+def choose_model(current, models, title, recommended=None):
+    """Use one numbered picker for setup, :model and --pick-model."""
+    print(blue("  " + title))
+    if not models:
+        print(grey("  Live list unavailable. Type an ID or press Enter to keep the default."))
+    for i, mid in enumerate(models, 1):
+        mark = "  *" if mid == current else ""
+        if mid == recommended:
+            mark += "  recommended - fast"
+        print("  {0}) {1}".format(i, _one_line(mid)) + green(mark))
+    while True:
+        choice = read_tty("  Model ID{0} [{1}] > ".format(
+            " or number" if models else "", _one_line(current)), eof=None)
+        if choice is None:
+            raise EOFError
+        choice = choice.strip()
+        if not choice:
+            return current
+        if models and choice.isdecimal():
+            if len(choice) <= 9 and 1 <= int(choice) <= len(models):
+                return models[int(choice) - 1]
+            print(yellow("  Choose a listed number or enter a model ID."))
+            continue
+        if models and choice not in models:
+            print(yellow("  " + _one_line(choice) + " is not in this provider's model list. Kept anyway."))
+        return choice
+
+
+def _setup_input(prompt):
+    answer = read_tty(prompt, eof=None)
+    if answer is None:
+        raise EOFError
+    return answer
+
+
+def _setup_endpoints(st):
+    advanced = _setup_input("  Advanced endpoint settings (Anthropic URL, endpoint format)? [y/N] > ")
+    if advanced.strip().lower() not in ("y", "yes"):
+        return
     derived = derived_anthropic_url(st["url"])
-    anth = read_tty("  Anthropic URL [{0}] (Enter to keep) > ".format(
+    anth = _setup_input("  Anthropic URL [{0}] (Enter to keep) > ".format(
         st.get("anthropic_url") or derived))
     if anth:
         anth = anth.strip().rstrip("/")
@@ -7904,31 +8372,63 @@ def invoke_setup(initial=False):
                 st.get("anthropic_url") or derived)))
         else:
             st["anthropic_url"] = "" if anth == derived else anth
-    fmt = read_tty("  endpoint format [{0}] (auto / openai / anthropic) > ".format(
+    fmt = _setup_input("  endpoint format [{0}] (auto / openai / anthropic) > ".format(
         st.get("format", "auto"))).strip().lower()
     if fmt in ("auto",) + _API_FORMATS:
         st["format"] = fmt
     elif fmt:
         print(yellow("  unknown format '{0}'; kept {1}".format(sanitize_terminal(fmt),
                                                              st.get("format", "auto"))))
+
+
+def invoke_setup(initial=False):
+    """Four steps. Use the proposed credentials for discovery, roll back on cancellation."""
+    global PLAN_MODEL, WORKER_MODEL
+    st = _providers()[PROVIDER]
+    if initial:
+        print(blue("No API key is configured for " + st["name"] + "."))
+    print(blue("ACT setup — " + st["name"] + " (switch with :provider <name>)"))
+    key = read_secret("  Step 1 of 4  API key (Enter keeps current) > ") or st["key"]
+    while not key:
+        key = read_secret("  No current key. Enter an API key or press Ctrl-D to cancel > ")
+    url = _setup_input("  Step 2 of 4  URL [{0}] > ".format(_one_line(API_URL)))
+    previous = st.copy()
+    st.update(key=key, url=url.strip().rstrip("/") or API_URL)
+    try:
+        _setup_endpoints(st)
+        set_provider(PROVIDER)
+        models = _live_models()
+        # A previous setup (including a pre-0.7 model) takes precedence over suggestions.
+        saved = stored_provider_value(_USER_CONFIG, PROVIDER, "model")
+        default = PLAN_MODEL or (MODEL if saved else _planner_default(models, MODEL))
+        planner = choose_model(default, models, "Step 3 of 4  Planner model")
+        fast = _worker_default(models, planner)
+        worker = choose_model(WORKER_OVERRIDE or st["worker_model"] or fast, models,
+                              "Step 4 of 4  Worker model", fast)
+    except (KeyboardInterrupt, EOFError):
+        st.clear()
+        st.update(previous)
+        set_provider(PROVIDER)
+        raise
+    st.update(model=planner, plan_model=planner, worker_model=worker)
     set_provider(PROVIDER)
-    if not KEY:
-        print(yellow("  No key saved; run :setup again and provide one before making API calls."))
-        return False
+    PLAN_MODEL, WORKER_MODEL = "", worker
     try:
         path = save_user_config()
-        print(green("  Setup complete; saved to " + sanitize_terminal(path)))
     except OSError as exc:
         print(yellow("  Setup is active for this session, but could not save the config: "
-                     + sanitize_terminal(exc)))
-    # Show straight away which endpoint serves the model, with the server's reasons.
-    try:
-        probe_models([MODEL])
-        more = read_tty("  Test every model in the list on both endpoints? [y/N] > ")
-        if more.strip().lower() in ("y", "yes"):
-            probe_models(probe_model_list())
-    except (EOFError, KeyboardInterrupt):
-        print(grey("\n  (endpoint test skipped)"))
+                     + _one_line(exc)))
+        return True
+    if models:
+        try:
+            probe_models([planner])
+            more = read_tty("  Test every model in the list on both endpoints? [y/N] > ")
+            if more.strip().lower() in ("y", "yes"):
+                probe_models(probe_model_list())
+        except (EOFError, KeyboardInterrupt):
+            print(grey("\n  (endpoint test skipped)"))
+    print(green("  Saved " + st["name"] + " key and URL, planner " + _one_line(planner)
+                + ", worker " + _one_line(worker) + " to " + _one_line(path)))
     return True
 
 
@@ -8554,21 +9054,38 @@ def probe_models(models, out=None):
     return chosen
 
 
-def review_command(cmd, risk, reasons):
+def review_command(cmd, risk, reasons, diff=""):
     """Confirm/edit/skip/quit. Returns ('run', final_cmd) | ('skip', None) | ('quit', None)."""
+    preview = _approval_text(diff, keep_lines=True)
+    lines = preview.splitlines(True)
+    shown, size = 0, 0
+    for line in lines:
+        if size + len(line) > 2000:
+            break
+        size += len(line)
+        shown += 1
+    if shown:
+        print(colorize_diff(preview[:size]))
+    hidden = len(lines) - shown
     while True:
         tag = {"danger": red("DANGEROUS"), "mutating": yellow("changes state"),
                "caution": yellow("caution"), "safe": green("safe")}.get(risk, risk)
         print()
         worker = current_worker()
         if worker:
-            print("  " + worker.label + " wants to run: " + sanitize_terminal(cmd))
+            print("  " + worker.label + " wants to run: " + _approval_text(cmd))
         print(f"  {bold('proposed command')} [{tag}]")
         for r in reasons:
             if r:
-                print("  " + grey("• " + sanitize_terminal(r)))
-        print("    " + bold(sanitize_terminal(cmd)))
+                print("  " + grey("• " + _approval_text(r)))
+        print("    " + bold(_approval_text(cmd)))
+        if hidden:
+            print(yellow("  {0} diff lines hidden. Press v to view the full diff.".format(hidden)))
         choice = read_tty("  run? [y]es / [n]o / [e]dit / [q]uit > ").lower()
+        if hidden and choice in ("v", "view"):
+            print(colorize_diff(preview))
+            hidden = 0
+            continue
         if choice in ("y", "yes"):
             return "run", cmd
         if choice in ("", "n", "no"):
@@ -8732,7 +9249,7 @@ def analyze_once(question, content):
                 + safe_content) if user else safe_content
     messages = [{"role": "system", "content": sys_p}, {"role": "user", "content": user}]
     try:
-        with Spinner("thinking"):
+        with Spinner("planning"):
             ans = complete(messages, expect_action=False)
     except RuntimeError as e:
         print(red("\n✗ " + sanitize_terminal(e)))
@@ -8876,7 +9393,7 @@ class DelegateWorker:
             self.status = "cancelled"
 
     def add_output(self, cmd, output):
-        safe = redact_for_model(cmd, output) or model_safe_text(output)[0]
+        safe = redact_for_model(cmd, output, self.cwd) or model_safe_text(output)[0]
         self.output = truncate_for_llm(self.output + "\n" + safe, DELEGATE_REPORT_CHARS)
 
     def report(self):
@@ -8965,6 +9482,8 @@ def delegate_tasks(action, group, cwd, timeout, loop_limit, deadline):
     if not reason and action["model"] and action["model"] in refresh_provider_models():
         model = action["model"]                  # the action's model must be one the provider lists
     elif not reason:
+        if not WORKER_MODEL and _RESULT_TASK is not None and BACKEND == "api":
+            _default_worker()
         if action["model"]:
             print("  refused unknown worker model " + sanitize_terminal(action["model"]))
         if WORKER_MODEL:
@@ -8978,7 +9497,8 @@ def delegate_tasks(action, group, cwd, timeout, loop_limit, deadline):
     if reason:
         workers[0].status, workers[0].summary = "refused", reason
     elif action["mode"] == "normal":
-        workers[0].run(action["max_steps"], timeout, loop_limit)
+        with Spinner("waiting on 1 worker"):
+            workers[0].run(action["max_steps"], timeout, loop_limit)
     else:
         pending = queue.Queue()
         for worker in workers:
@@ -8990,7 +9510,10 @@ def delegate_tasks(action, group, cwd, timeout, loop_limit, deadline):
                     w = pending.get_nowait()
                 except queue.Empty:
                     return
-                w.run(action["max_steps"], timeout, loop_limit)
+                try:
+                    w.run(action["max_steps"], timeout, loop_limit)
+                finally:
+                    pending.task_done()
 
         # A nested read reuses its parent's slot. A slow gateway cannot hold process exit.
         if parent and parent.mode == "read":
@@ -9000,11 +9523,14 @@ def delegate_tasks(action, group, cwd, timeout, loop_limit, deadline):
                        for _ in range(min(len(workers), DELEGATE_PARALLEL))]
             cancel.start()
             try:
-                for thread in threads:
-                    thread.start()
-                while any(t.is_alive() for t in threads):
+                with Spinner() as spinner:
+                    spinner.waiting(len(workers))
                     for thread in threads:
-                        thread.join(0.05)
+                        thread.start()
+                    while any(t.is_alive() for t in threads):
+                        spinner.waiting(pending.unfinished_tasks)
+                        for thread in threads:
+                            thread.join(0.05)
             except KeyboardInterrupt:
                 interrupted = True
                 cancel.cancelled.set()
@@ -9130,17 +9656,6 @@ def _unified_diff(before, after, path):
     d = difflib.unified_diff(before.splitlines(True), after.splitlines(True),
                              fromfile=path + " (before)", tofile=path + " (after)")
     return "".join(d)
-
-
-_BACKUP_ROOT = None
-
-
-def _backup_root():
-    global _BACKUP_ROOT
-    if _BACKUP_ROOT is None:
-        _BACKUP_ROOT = tempfile.mkdtemp(prefix="act-backups-")
-        os.chmod(_BACKUP_ROOT, 0o700)
-    return _BACKUP_ROOT
 
 
 def resolve_edit_path(path, cwd):
@@ -9337,7 +9852,7 @@ def apply_file_edit(step_d, cwd):
     verb = "updated" if exists else "created"
     # Record the mutation for reversibility (#3): an overwrite keeps its verified backup;
     # a newly-created file is marked for deletion on undo.
-    record_mutation(path, backup, created=not exists,
+    record_mutation(path, backup, after_bytes, created=not exists,
                     meta=({"mode": stat.S_IMODE(st.st_mode), "uid": st.st_uid, "gid": st.st_gid}
                           if st is not None else None))
     note = "{0} {1} ({2} bytes)".format(verb, path, len(after_bytes))
@@ -9449,7 +9964,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
     # and have the active model judge the candidates (pick or merge); the task keeps
     # executing on the active model.
     # An explicit plan model is a deliberate routing choice and outranks the race.
-    race_pending = not worker and RACE and BACKEND != "ask" and not PLAN_MODEL
+    race_pending = not worker and RACE and BACKEND != "ask" and PLAN_MODEL in ("", MODEL)
     racing_turn = False
     plan_routing_announced = False
     canceller = worker if worker else TaskCanceller()
@@ -9497,7 +10012,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             canceller.start()
             try:
                 racing_turn = race_pending
-                with Spinner("racing models" if race_pending else wait_label):
+                with Spinner(wait_label):
                     if worker:
                         content = worker.model_turn(session.model_messages(plan, cwd))
                     elif race_pending:
@@ -9979,7 +10494,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                     read_files |= paths
                 if worker:
                     worker.add_output(cmd, output)
-                redacted = redact_for_model(cmd, output)
+                redacted = redact_for_model(cmd, output, cwd)
                 if redacted is None:
                     safe_stdout, _ = model_safe_text(result.stdout, "batch stdout")
                     safe_stderr, _ = model_safe_text(result.stderr, "batch stderr")
@@ -10056,7 +10571,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             emit_event("job_wait", job=job["id"], state=job_status["state"],
                        exit_code=job_status["exit_code"], timed_out=job_status["timed_out"],
                        duration_ms=int(job_status["duration"] * 1000), step=step)
-            job_output = redact_for_model(job["cmd"], job_status["output"])
+            job_output = redact_for_model(job["cmd"], job_status["output"], job.get("cwd"))
             if job_output is None:
                 safe_job_output, _ = model_safe_text(job_status["output"], "background output")
                 job_output = truncate_for_llm(safe_job_output) or "(empty)"
@@ -10139,11 +10654,12 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                         attempts = verification_failures[sid]
                         limit = verification_failure_limit
                     evidence_note = verification_reject_note(
-                        sid, expect_error, verify_result.stdout, attempts, limit, protocol)
+                        sid, expect_error, redact_for_model(verify_cmd, verify_result.stdout, cwd)
+                        or verify_result.stdout, attempts, limit, protocol)
                     verification_exhausted = attempts >= limit
                     verification_exhausted_protocol = protocol and verification_exhausted
                 verify_output = verify_result.combined_output
-                redacted_verify = redact_for_model(verify_cmd, verify_output)
+                redacted_verify = redact_for_model(verify_cmd, verify_output, cwd)
                 if redacted_verify is None:
                     safe_verify, _ = model_safe_text(verify_output, "job verification")
                 else:
@@ -10204,6 +10720,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                                      "content": _POLICY_DENIED_NOTE.format(_ewrite_cmd)})
                     continue
                 # Show the intended diff (computed without writing) so confirmation is meaningful.
+                _preview = ""
                 try:
                     _ex = bool(resolved_path and os.path.lexists(resolved_path))
                     _raw, _ = _read_regular_nofollow(resolved_path) if _ex else (b"", None)
@@ -10214,16 +10731,18 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                     else:
                         _after = step_d.get("content")
                     if _after is not None and _after != _before:
-                        print(colorize_diff(_unified_diff(_before, _after, resolved_path or epath_abs)[:2000]))
+                        _preview = _unified_diff(_before, _after, resolved_path or epath_abs)
                 except (OSError, ValueError, UnicodeError):
                     pass
                 _proposed = "{0} {1}".format(verb, resolved_path or epath_abs)
                 decision, _final = review_command(_proposed, erisk,
                                                   [r for r in (path_error, _sens,
-                                                               step_d.get("reason") or "file change") if r][:2])
+                                                               step_d.get("reason") or "file change") if r][:2], _preview)
                 if decision == "run" and _final != _proposed:
                     # An edited file proposal is not the change on screen: never apply the original.
                     decision = "skip"
+                if decision in ("skip", "quit"):
+                    emit_event("declined", command=_ewrite_cmd, risk=erisk, decision=decision, step=step)
                 if decision == "skip":
                     declined.add(_edit_sig)
                     messages.append({"role": "user", "content": "User declined the file change. Propose an "
@@ -10238,13 +10757,15 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             if worker and (worker.cancelled.is_set() or time.monotonic() >= deadline):
                 worker.status = "cancelled" if worker.cancelled.is_set() else "budget"
                 return 4
+            if not _audit_change(_ewrite_cmd, erisk, "operator" if _ask or worker else "auto"):
+                return 3
             ok, note, diff = apply_file_edit(step_d, cwd)
             emit_event("file_edit", action=verb, path=resolved_path or epath_abs,
                        ok=ok, note=note, step=step)
             observations += 1
             if diff:
-                print(colorize_diff(diff[:4000]) if _USE_COLOR else sanitize_terminal(diff[:4000]))
-            safe_note_terminal = sanitize_terminal(note)
+                print(colorize_diff(_approval_text(diff, keep_lines=True)))
+            safe_note_terminal = sanitize_terminal(note.split("; verified backup at ", 1)[0])
             print((green("  ✓ " + safe_note_terminal) if ok else red("  ✗ " + safe_note_terminal)))
             evidence_note = ""
             if ok:
@@ -10344,8 +10865,8 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
         # --allow pre-approval is decided HERE, for `run` only: needs_confirm() also gates
         # "edit <path>"/"write <path>", which a pattern must never be able to approve.
         approval = "auto"
-        confirm = needs_confirm(risk, cmd) or (worker and not _proven_read(risk, cmd))
-        approval_pattern = preapproved_pattern(cmd, risk) if confirm else ""
+        confirm = needs_confirm(risk, cmd, cwd) or (worker and not _proven_read(risk, cmd))
+        approval_pattern = preapproved_pattern(cmd, risk, cwd) if confirm else ""
         if approval_pattern:
             approval = "pre_approved"
             print(blue("\n⏺ ") + bold("Bash") + grey("(") + sanitize_terminal(cmd) + grey(")")
@@ -10358,13 +10879,15 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                 emit_event("policy_denied", target="command", command=cmd, risk=risk,
                            reason="; ".join(reasons), step_id=plan_step["id"],
                            thought=(step_d["thought"] or "")[:500], step=step,
-                           pre_approvable=preapprovable(cmd, risk))
+                           pre_approvable=preapprovable(cmd, risk, cwd))
                 print(red("  ✗ policy denied: needs approval in non-interactive mode; not run "
                           "(reported as a proposed fix): ") + sanitize_terminal(cmd))
                 messages.append({"role": "user", "content": _POLICY_DENIED_NOTE.format(cmd)})
                 continue
             approval = "operator"
             verdict, final_cmd = review_command(cmd, risk, reasons)
+            if verdict in ("quit", "skip"):
+                emit_event("declined", command=cmd, risk=risk, decision=verdict, step=step)
             if verdict == "quit":
                 if worker:
                     worker.user_quit = True                  # the parent stops too
@@ -10378,7 +10901,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                 continue
             if final_cmd != cmd:                 # user edited; re-derive signatures
                 cmd = final_cmd
-                local_risk = classify(cmd)[0]
+                risk = local_risk = classify(cmd)[0]
                 is_read = _proven_read(local_risk, cmd)
                 canon = canon_cmd(cmd)
                 intent = command_intent(cmd)
@@ -10404,6 +10927,8 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
         if worker and (worker.cancelled.is_set() or time.monotonic() >= deadline):
             worker.status = "cancelled" if worker.cancelled.is_set() else "budget"
             return 4
+        if (not is_read or step_d.get("background")) and not _audit_change(cmd, risk, approval):
+            return 3
         if step_d.get("background"):
             job, err = launch_background(cmd, cwd, plan_step["id"])
             _record(is_read)
@@ -10441,16 +10966,22 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             else:
                 result = run_command(cmd, timeout=timeout, cwd=cwd, cancel=canceller)
             rc, output = result
+        except KeyboardInterrupt:
+            emit_event("command", command=cmd, risk=risk, step=step, exit_code=130,
+                       cancelled=True, read_only=is_read, approval=approval,
+                       pattern=approval_pattern or None)
+            raise
         finally:
             canceller.stop()
         if canceller.cancelled.is_set():
             emit_event("cancelled", reason="ESC")
             print(grey("\n  (task cancelled)"))
-            if worker and not result.launch_error:
+            if not result.launch_error:
                 emit_event("command", command=cmd, risk=risk, step=step, exit_code=rc,
                            cancelled=True, read_only=is_read, approval=approval,
                            pattern=approval_pattern or None)
-                worker.add_output(cmd, output)
+                if worker:
+                    worker.add_output(cmd, output)
             messages.append(observation("[The user cancelled the task before it finished. "
                                         "Await the next instruction.]"))
             return 4
@@ -10503,7 +11034,8 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                         attempts = verification_failures[sid]
                         limit = verification_failure_limit
                     evidence_note = "\n" + verification_reject_note(
-                        sid, expect_error, result.stdout, attempts, limit, protocol)
+                        sid, expect_error, redact_for_model(cmd, result.stdout, cwd)
+                        or result.stdout, attempts, limit, protocol)
                     verification_exhausted = attempts >= limit
                     verification_exhausted_protocol = protocol and verification_exhausted
             # NOTE (2026-07-17 review, HIGH): there is deliberately NO "already
@@ -10563,6 +11095,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                               .format(attempts, step_stall_limit))
             step_stall_exhausted = attempts >= step_stall_limit
         session.cmds += 1
+        redacted = redact_for_model(cmd, output, cwd)
         cwd = session.cwd = update_cwd(cmd, cwd)
         emit_event("command", command=cmd, risk=risk, step=step, exit_code=rc,
                    started=not getattr(result, "launch_error", ""), duration_ms=int(result.duration * 1000), timed_out=result.timed_out,
@@ -10589,7 +11122,6 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
 
         # Redact secrets before the observation is sent to the API. The user already saw
         # the real output locally; the model gets a notice, never the contents.
-        redacted = redact_for_model(cmd, output)
         if redacted is not None:
             print(yellow("  ⚠ output contains sensitive data — redacted from the model (you saw it above)."))
             last_success_output = redacted if rc == 0 else last_success_output
@@ -10619,7 +11151,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                "exit_code={0} duration={1:.3f}s timed_out={2} cancelled={3} truncated={4}\n{5}".format(
                    rc, result.duration, result.timed_out, result.cancelled, result.truncated, obs_body)
                + evidence_note)
-        if AUTOHEAL and rc != 0 and not benign_nonzero:
+        if AUTOHEAL and rc != 0 and not benign_nonzero and redacted is None:
             healed = run_autoheal(cmd, rc, output, timeout=timeout, cwd=cwd)
             if healed:
                 obs += healed
@@ -10684,16 +11216,46 @@ def _toggle_auto(arg=""):
     return AUTO
 
 
-def print_banner(stream=None, force=False):
-    """Identifying banner shown once at startup. Writes to stderr so it never pollutes piped
-    stdout; shown only on a terminal unless force=True. Suppress with ACT_NO_BANNER=1."""
-    stream = stream or sys.stderr
-    if os.environ.get("ACT_NO_BANNER"):
-        return
-    if not force and not (hasattr(stream, "isatty") and stream.isatty()):
-        return
+def _cell_width(ch):
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 
-    # Match ACT-Windows so switching hosts does not change the product identity.
+
+def _short(text, width):
+    """Fit even wide terminal characters, preserving both ends of a path or model ID."""
+    text = _one_line(text)
+
+    def take(chars, remaining):
+        out = []
+        for ch in chars:
+            remaining -= _cell_width(ch)
+            if remaining < 0:
+                break
+            out.append(ch)
+        return "".join(out)
+
+    if take(text, width) == text:
+        return text
+    left = (width - 1) // 2
+    return take(text, left) + "…" + take(reversed(text), width - left - 1)[::-1]
+
+
+def _short_path(path):
+    home = os.path.expanduser("~")
+    if path.startswith(home + os.sep):
+        path = "~" + path[len(home):]
+    return _short(path, 52)
+
+
+def _logging_line(stream):
+    if not AUDIT_PATH:
+        print(red("  Logging is OFF (ACT_AUDIT_LOG=off)"), file=stream)
+    elif not _AUDIT_WARNED:
+        print(grey("  Logging every action to   " + _short_path(AUDIT_PATH)), file=stream)
+
+
+def print_banner(stream=None, force=False):
+    """Interactive startup, including redirected sessions. Keep each row within 80 columns."""
+    stream = stream or sys.stderr
     art = (
         "    _    ____ _____ ",
         "   / \\  / ___|_   _|",
@@ -10704,57 +11266,80 @@ def print_banner(stream=None, force=False):
     stream.write("\n")
     for row in art:
         stream.write(blue(row) + "\n")
-    # ACT_BANNER_ORG (optional) puts your organization in front of the banner line.
-    org = sanitize_terminal(os.environ.get("ACT_BANNER_ORG", "")).strip()[:60]
-    stream.write(grey((org + "  -  " if org else "") + "Ask GenAI  -  act v" + ACT_VERSION) + "\n\n")
+    org = os.environ.get("ACT_BANNER_ORG", "")
+    if org:
+        print(grey(_short(org, 80)), file=stream)
+    print(blue("ACT - Agentic Command Tool " + ACT_VERSION), file=stream)
+    _logging_line(stream)
+    try:
+        folder = _backup_root()
+        print(grey("  Backups of changed files  " + _short_path(folder)), file=stream)
+    except OSError as exc:
+        print(red(_short("  Backups unavailable: " + str(exc), 80)), file=stream)
+    print(grey("    revert: :undo   (after exit: act --undo)"), file=stream)
+    worker = WORKER_MODEL or MODEL
+    fast = " (fast)" if re.search(r"(?i)helium|hydrogen", worker) else ""
+    models = "  Planner {0}   Worker {1}{2}".format(
+        _short(PLAN_MODEL or MODEL, 26), _short(worker, 26), fast)
+    modes = "   auto: {0}   race: {1}".format("on" if AUTO else "off", "on" if RACE else "off")
+    if sum(_cell_width(ch) for ch in models + modes) > 80:
+        print(grey(models), file=stream)
+        print(grey(modes[1:]), file=stream)
+    else:
+        print(grey(models + modes), file=stream)
+    print(blue("  :setup  :model  :worker  :race  :auto  :paste  :help  :exit to quit"), file=stream)
     stream.flush()
 
 
 REPL_HELP_SECTIONS = (
-    ("SESSION", (
-        (":help", "show this command guide"),
-        (":status", "show provider, model, mode, working directory, and usage"),
-        (":reset", "clear conversation context"),
-        (":undo", "revert this session's structured file changes"),
-        (":jobs", "show background jobs and recent output"),
-        (":cwd", "show the working directory"),
+    ("Session", (
+        (":help", "show this command guide (:h, :commands, ?)"),
+        (":status", "show session details (:info)"),
+        (":reset", "clear conversation context (:new, :clear)"),
+        (":jobs", "show background jobs and recent output (:job)"),
+        (":cwd", "show the working directory (:pwd)"),
+        (":theme [name]", "preview or change colors (:themes)"),
+        (":tokens", "show session token usage"),
+        (":exit", "leave ACT (:quit or Ctrl-D)"),
     )),
-    ("MODEL AND DISPLAY", (
-        (":setup", "prompt for and save the active provider's API key, URL, and model"),
-        (":auto [on|off]", "toggle hands-off mode; the danger tier and sensitive-file edits still ask"),
-        (":model", "pick the provider and model"),
-        (":provider [n]", "show or switch providers"),
-        (":models", "fetch the active provider's live model list"),
-        (":probe [ids|all]", "test models (space- or comma-separated) on both endpoints and their features"),
-        (":tools [on|off]", "send the action protocol as a native tool schema"),
-        (":workermodel [id|off]", "choose a default model for delegated tasks"),
+    ("Models", (
+        (":model", "open the model and settings menu (:m)"),
+        (":setup", "save key, URL, planner and worker (:key)"),
+        (":planmodel [id|off]", "choose the planner"),
+        (":worker [id|off]", "choose the delegate model (:workermodel)"),
+        (":provider [name|n]", "list or switch providers"),
+        (":models", "fetch the provider's live model list"),
+        (":probe [ids|all]", "test models on both endpoints"),
+        (":race [on|off]", "race plans and let the active model judge"),
         (":delegate [on|off]", "enable or disable workers"),
         (":quiet [on|off]", "show one summary line per worker"),
-        (":planmodel [id|off]", "plan on one model, execute the steps on another"),
-        (":race [on|off]", "plan on all models; the active model judges (pick/merge) and runs"),
-        (":pseudo [on|off|show]", "mask names/IPs before sending (default on); show the mapping"),
-        (":tokens", "show session token usage"),
-        (":keys", "show the provider's API keys by label: ok, parked or refused, requests"),
-        (":theme [name]", "preview or change the color theme"),
+        (":tools [on|off]", "use a native tool schema"),
+        (":keys", "show key labels, state and request counts"),
     )),
-    ("INPUT", (
-        (":paste", "explicit block mode; finish with EOF on its own line"),
-        ("paste directly", "multi-line clipboard text is captured automatically"),
+    ("Safety & undo", (
+        (":auto [on|off]", "toggle auto approval (:auto-approve, :y turns on)"),
+        (":pseudo [on|off|show]", "mask names and addresses or show the mapping"),
+        (":backups", "list this session's backups, folder and total size"),
+        (":undo", "revert this session's file changes (:revert)"),
+    )),
+    ("Input", (
+        (":paste", "finish with EOF or FINISH (:ml, :multiline)"),
+        ("paste directly", "capture multiple lines automatically"),
         ("\\ at line end", "continue typing on the next line"),
-        ("!cmd", "run a shell command directly with the same safety policy"),
-        ("blank / Ctrl-D", "leave ACT; Ctrl-C or ESC cancels a running task"),
+        ("!cmd", "run a shell command with the same safety policy"),
+        ("Enter on blank line", "return to the prompt"),
+        ("Ctrl-C / ESC", "cancel a task, Ctrl-C clears the prompt"),
     )),
 )
 
 
 def print_repl_help(stream=None):
-    """Render grouped help with command names accented and explanations dimmed."""
     stream = stream or sys.stdout
-    stream.write(blue("Commands") + "\n")
+    print(blue("ACT - Agentic Command Tool") + grey("   :exit to quit"), file=stream)
     for heading, entries in REPL_HELP_SECTIONS:
-        stream.write(grey("  " + heading) + "\n")
+        print(grey("  " + heading), file=stream)
         for command, description in entries:
-            stream.write(blue("    %-18s" % command) + grey(description) + "\n")
+            print(blue("    %-23s" % command) + grey(description), file=stream)
     stream.flush()
 
 
@@ -10833,62 +11418,105 @@ def print_session_status(session, stream=None):
 
 
 
-def choose_model(current=None):
-    """Interactive provider + model picker. Returns (provider, model), or (PROVIDER, current) if
-    kept/cancelled. Offers a live /models fetch per provider, falling back to the curated list."""
-    provs = _providers()
-    names = list(provs)
-    print(bold("\nselect a provider:"))
-    for i, n in enumerate(names, 1):
-        p = provs[n]
-        cur = green("  ● current") if n == PROVIDER else ""
-        cfg = "" if provider_configured(n) else yellow("  (no key set)")
-        print(f"  {i}) {bold(p['name'])}{cur}{cfg}")
-    try:
-        sel = read_tty("> ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        print(); return PROVIDER, current
-    if sel in ("", "q", "quit", "k", "keep"):
-        return PROVIDER, current
-    prov = None
-    if sel.isdigit() and 1 <= int(sel) <= len(names):
-        prov = names[int(sel) - 1]
-    elif sel in provs:
-        prov = sel
-    if prov is None:
-        print(grey("  keeping current")); return PROVIDER, current
+def show_auto(arg=""):
+    _toggle_auto(arg)
+    if AUTO:
+        print(yellow("  auto-approve: ON") + grey(" — the danger tier and sensitive-file "
+              "edits still prompt (refused in non-interactive mode)"))
+    else:
+        print(grey("  auto-approve: off — anything not a proven read-only command asks first"))
 
-    p = provs[prov]
-    print(grey(f"  fetching {p['name']} models…"))
+
+def show_race(arg=""):
+    global RACE
+    RACE = (arg in ("on", "1", "true", "yes")) if arg else (not RACE)
+    if RACE and PLAN_MODEL and PLAN_MODEL != MODEL:
+        print(yellow("  race: ON, but the separate planner takes priority. Use :planmodel off to race."))
+    elif RACE:
+        racers = race_model_list()
+        print(yellow("  race: ON") + grey(" — the planning turn goes to "
+              f"{len(racers)} models; {MODEL} judges the answers (pick or merge) "
+              "and runs the task"))
+        print(grey("  racers: " + _one_line(", ".join(racers))))
+    else:
+        print(grey(f"  race: off — single model ({provider_label()})"))
+
+
+def choose_provider():
+    names = list(_providers())
+    for i, name in enumerate(names, 1):
+        mark = " *" if name == PROVIDER else ""
+        cfg = "" if provider_configured(name) else " (no key)"
+        print("  {0}) {1}{2}{3}".format(i, name, mark, cfg))
+    choice = read_tty("  Provider (Enter keeps current) > ").strip().lower()
+    if choice in ("", "q"):
+        return None
+    if choice in names:
+        return choice
+    if choice in [str(i) for i in range(1, len(names) + 1)]:
+        return names[int(choice) - 1]
+    print(yellow("  Unknown provider."))
+    return None
+
+
+def _save_role(field, value):
+    """Change only this field. A menu choice must never copy an environment key to disk."""
+    global PLAN_MODEL, WORKER_MODEL
+    if field == "plan_model":
+        PLAN_MODEL = value if value != MODEL else ""
+    else:
+        WORKER_MODEL = value
+    _providers()[PROVIDER][field] = value
+    path = act_config_path()
+    doc = load_user_config(path)
     try:
-        live = get_provider_models(prov)
-    except KeyboardInterrupt:
-        live = []
-        print(grey("  (skipped live fetch)"))
-    models = live or p["models"]
-    src = "live" if live else "known"
-    print(bold(f"\nselect a model for {p['name']} ") + grey(f"({src} list; 'c' = custom, 'q' = keep):"))
-    for i, m in enumerate(models, 1):
-        cur = green("  ● current") if (m == current and prov == PROVIDER) else ""
-        print(f"  {i}) {m}{cur}")
-    print(f"  c) {grey('custom model string')}")
+        if not doc and os.path.exists(path):
+            raise ValueError("could not read existing configuration")
+        doc.setdefault("version", 1)
+        record = doc.setdefault("providers", {}).setdefault(PROVIDER, {})
+        record[field] = value
+        _write_config_document(path, doc)
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        print(yellow("  Model changed for this session only: " + _one_line(exc)))
+
+
+def model_menu():
     while True:
-        try:
-            choice = read_tty("> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print(); return PROVIDER, current
-        low = choice.lower()
-        if low in ("", "q", "quit", "k", "keep"):
-            return PROVIDER, current
-        if low in ("c", "custom"):
-            name = read_tty("  model string > ").strip()
-            return (prov, name) if name else (PROVIDER, current)
-        if choice.isdigit() and 1 <= int(choice) <= len(models):
-            return prov, models[int(choice) - 1]
-        for m in models:
-            if low == m.lower():
-                return prov, m
-        print(grey("  enter a number, 'c' for a custom string, or 'q' to keep current"))
+        print(blue("  Models"))
+        print("  1) Planner model   " + _one_line(PLAN_MODEL or MODEL) + "  (:planmodel <id>)")
+        print("  2) Worker model    " + _one_line(WORKER_MODEL or MODEL) + "  (:worker <id>)")
+        race_models = ", ".join(race_model_list())
+        print("  3) Race            " + ("on" if RACE else "off") + "  (:race)")
+        if race_models:
+            print(grey("                      " + _short(_one_line(race_models), 58)))
+        print("  4) Auto mode       " + ("on" if AUTO else "off") + "  (:auto)")
+        print("  5) Paste a key / provider setup  (:setup)")
+        print("  6) Provider        " + PROVIDER + "  (:provider)")
+        choice = read_tty("  Choose 1-6 (Enter/q leaves) > ").strip().lower()
+        if choice in ("", "q"):
+            return
+        if choice in ("1", "2"):
+            models = _live_models()
+            planner = PLAN_MODEL or MODEL
+            if choice == "1":
+                _save_role("plan_model", choose_model(planner, models, "Planner model"))
+            else:
+                fast = _worker_default(models, planner)
+                current = _providers()[PROVIDER]["worker_model"] or WORKER_OVERRIDE or fast
+                _save_role("worker_model", choose_model(current, models, "Worker model", fast))
+        elif choice == "3":
+            show_race()
+        elif choice == "4":
+            show_auto()
+        elif choice == "5":
+            invoke_setup()
+        elif choice == "6":
+            name = choose_provider()
+            if name:
+                set_provider(name)
+                if not KEY and BACKEND == "api":
+                    invoke_setup(initial=True)
+                _default_worker()
 
 
 def exit_animation(session=None):
@@ -10942,7 +11570,11 @@ def main():
 
 def _main():
     p = argparse.ArgumentParser(
-        description="Agentic Linux command runner backed by an OpenAI-compatible LLM.")
+        description="ACT - Agentic Command Tool " + ACT_VERSION + " for Linux",
+        epilog="Use :setup for the key, URL, planner and worker, :model for settings, "
+               ":help for shortcuts and :exit to quit. Backups and the undo journal live under "
+               "$XDG_STATE_HOME/act (default ~/.local/state/act). Use :backups to list copies, "
+               ":undo to revert or act --undo after exit. Delete old backup folders by hand.")
     p.add_argument("task", nargs="*", help="task to perform (omit for an interactive, context-keeping session)")
     p.add_argument("--max-steps", type=int, default=MAX_STEPS,
                    help="max command/observe iterations per task (default %(default)s; env GENAI_MAX_STEPS)")
@@ -10965,7 +11597,7 @@ def _main():
     p.add_argument("--no-tools", action="store_true",
                    help="do not send the action protocol as a native tool schema "
                         "(same as ACT_TOOLS=0)")
-    p.add_argument("--worker-model", metavar="MODEL_ID", help="default delegate model (ACT_WORKER_MODEL)")
+    p.add_argument("--worker-model", metavar="MODEL_ID", help="delegate model (ACT_WORKER_MODEL, :worker)")
     p.add_argument("--no-delegate", action="store_true", help="disable worker sub-agents")
     p.add_argument("--plan-model", metavar="MODEL_ID",
                    help="plan with this model, then execute the steps on --model "
@@ -10985,10 +11617,9 @@ def _main():
                         "The DANGER tier (forced/recursive deletes, package removal, disk ops, "
                         "credential/sudo/ssh-key/firewall/SELinux changes, power state, "
                         "code-exec vectors such as `python -c` or `curl | sh`) and edits of "
-                        "authentication/boot/system-binary files always ask; with "
-                        "--non-interactive they are refused unless an anchored --allow "
-                        "pattern matches (catastrophic payloads never are). Service, "
-                        "config and ordinary file changes run hands-off.")
+                        "protected files still ask, as do remote shells and uploads. "
+                        "--non-interactive refuses protected operations. Ordinary "
+                        "changes and unfamiliar commands can run hands-off.")
     p.add_argument("--non-interactive", action="store_true",
                    help="never prompt; deny actions requiring approval and return a nonzero status")
     p.add_argument("--insecure", action="store_true",
@@ -11000,12 +11631,14 @@ def _main():
     p.add_argument("--theme", metavar="NAME",
                    help="color theme: " + ", ".join(sorted(THEMES)) + " (also $ACT_THEME; "
                         "'mono'/'none' = no color). Use '--theme list' to preview.")
+    p.add_argument("--quiet", action="store_true",
+                   help="hide the one-shot logging notice and worker detail")
     p.add_argument("--json", action="store_true",
                    help="emit machine-readable NDJSON events (one per line) instead of decorative "
                         "output; each command reports exit code, duration, timeout/truncation")
     p.add_argument("--audit-log", metavar="PATH",
-                   help="append every step (thought/action/command/risk/decision/result) as JSONL "
-                        "to PATH for a durable transcript (also $ACT_AUDIT_LOG)")
+                   help="move the default audit log ($XDG_STATE_HOME/act/audit.jsonl) to PATH "
+                        "(also $ACT_AUDIT_LOG). Only ACT_AUDIT_LOG=off disables logging")
     p.add_argument("--allow", action="append", metavar="REGEX", default=[],
                    help="pre-approve `run` commands whose WHOLE text matches REGEX (repeatable; "
                         "also $ACT_ALLOW, one per line). Only plain single commands qualify - no "
@@ -11033,7 +11666,7 @@ def _main():
     args = p.parse_args()
     global MODEL, API_URL, LLM_TIMEOUT, BACKEND, AUTOHEAL, AUTO, PROVIDER, KEY
     global ALLOW_INSECURE_TLS, NONINTERACTIVE, LOAD_PROJECT_CONTEXT, NDJSON_MODE, AUDIT_PATH
-    global WORKER_MODEL, DELEGATE, QUIET
+    global WORKER_MODEL, DELEGATE, QUIET, PLAN_OVERRIDE, WORKER_OVERRIDE
     global RACE, PLAN_MODEL, TOOLS_MODE, RESULT_PATH, PREAPPROVED, _RESULT_TASK, PSEUDONYMIZE
     if args.no_pseudonymize:
         PSEUDONYMIZE = False
@@ -11042,6 +11675,7 @@ def _main():
         RESULT_PATH = args.result_file
     if args.task and not (args.version or args.undo):
         _RESULT_TASK = " ".join(args.task)
+    AUDIT_PATH = _audit_path(args.audit_log)
     PREAPPROVED, allow_errors = compile_preapproved(
         list(args.allow) + os.environ.get("ACT_ALLOW", "").splitlines())
     if allow_errors:
@@ -11051,8 +11685,7 @@ def _main():
         return 2
     set_provider(PROVIDER)   # resolve $ACT_PROVIDER (or default) into the active url/key/model
     NDJSON_MODE = args.json
-    if args.audit_log:
-        AUDIT_PATH = args.audit_log
+    QUIET = args.quiet
     if NDJSON_MODE:
         # Keep stdout a pure NDJSON stream: send all decorative output + live command
         # echo to stderr, and emit events to the saved real stdout.
@@ -11060,19 +11693,6 @@ def _main():
         _JSON_OUT = sys.stdout
         sys.stdout = sys.stderr
         _USE_COLOR = False
-
-    if args.undo:
-        reverted, msgs = perform_undo()
-        for msg in msgs:
-            print(("  " + msg) if not NDJSON_MODE else "", end="" if NDJSON_MODE else "\n")
-            if NDJSON_MODE:
-                emit_event("undo_item", detail=msg)
-        summary = "reverted {0} file mutation(s) from the last session".format(reverted)
-        if NDJSON_MODE:
-            emit_event("undo_done", reverted=reverted)
-        else:
-            print(("act: " + summary) if msgs else "act: nothing to undo")
-        return 0
 
     if _CONFIG_ERRORS:
         for error in _CONFIG_ERRORS:
@@ -11112,22 +11732,57 @@ def _main():
             return 0
         set_theme(args.theme)   # CLI overrides $ACT_THEME
 
-    print_banner()
+    try:
+        base = _private_dir()
+        if not os.access(base, os.W_OK | os.X_OK):
+            raise OSError("state directory is not writable")
+    except OSError as exc:
+        fix = "Set XDG_STATE_HOME to a writable directory you own (0700)."
+        if str(exc).startswith("unsafe directory"):
+            print(red("act: {0}. If it is yours: chmod go-w on it (0700 for act and below). Or: {1}"
+                      .format(_one_line(exc), fix)), file=sys.stderr)
+            if args.undo:
+                return 2
+        else:
+            # No state folder at all: reading still works. _check_audit names the log, changes are refused.
+            print(red("act: no undo and no backups in this run: {0}. {1}"
+                      .format(_one_line(exc), fix)), file=sys.stderr)
+    _check_audit()
+    one_shot = args.undo or bool(args.task)
+    if one_shot and not (QUIET or NDJSON_MODE):
+        _logging_line(sys.stderr)
+
+    if args.undo:
+        reverted, msgs = perform_undo()
+        for msg in msgs:
+            print(("  " + _one_line(msg)) if not NDJSON_MODE else "", end="" if NDJSON_MODE else "\n")
+            if NDJSON_MODE:
+                emit_event("undo_item", detail=msg)
+        summary = "reverted {0} file mutation(s) from the last session".format(reverted)
+        if NDJSON_MODE:
+            emit_event("undo_done", reverted=reverted)
+        else:
+            print(("act: " + summary) if msgs else "act: nothing to undo")
+        return 0
+
     if args.provider:
         set_provider(args.provider)          # repoints API_URL/KEY/MODEL at that provider
     if args.model:
         set_provider(PROVIDER, args.model)   # override + persist for the active provider
     if args.pick_model and sys.stdin.isatty():
-        _p, _m = choose_model(MODEL)
-        set_provider(_p, _m)
+        name = choose_provider()
+        if name:
+            set_provider(name)
+            set_provider(name, choose_model(MODEL, _live_models(), "Provider model"))
     if args.no_tools:
         TOOLS_MODE = False
     if args.worker_model:
-        WORKER_MODEL = args.worker_model.strip()
+        WORKER_MODEL = WORKER_OVERRIDE = args.worker_model.strip()
     if args.no_delegate:
         DELEGATE = False
     if args.plan_model:
-        PLAN_MODEL = args.plan_model.strip()
+        PLAN_OVERRIDE = args.plan_model.strip()
+        PLAN_MODEL = _plan_model(_PROVIDER_STATE[PROVIDER])
     if args.race:
         RACE = True
     if args.url:
@@ -11141,18 +11796,17 @@ def _main():
     if args.auto:
         AUTO = True
     NONINTERACTIVE = args.non_interactive
-    if PREAPPROVED:
+    if PREAPPROVED and not one_shot:
         print(grey("note: {0} pre-approved command pattern(s) (--allow): {1}".format(
             len(PREAPPROVED), ", ".join(sanitize_terminal(src) for src, _rx in PREAPPROVED))),
             file=sys.stderr)
-    if AUTO:
+    if AUTO and not one_shot:
         print(yellow("⚠ AUTO mode: service, package-install, config and ordinary file changes "
                      "run WITHOUT asking."), file=sys.stderr)
         print(grey("  The danger tier (forced deletes, package removal, credentials/sudo/ssh "
-                   "keys, disks, firewall, power state, code-exec vectors) and edits of "
-                   "auth/boot/system-binary files still prompt"
-                   + ("; in non-interactive mode they are refused unless an --allow pattern "
-                      "matches." if NONINTERACTIVE else ".")),
+                   "keys, disks, firewall, power state, code-exec vectors), remote shells, "
+                   "uploads and protected edits still prompt"
+                   + (" and are refused in non-interactive mode." if NONINTERACTIVE else ".")),
               file=sys.stderr)
     if args.project_context:
         LOAD_PROJECT_CONTEXT = True
@@ -11182,16 +11836,6 @@ def _main():
             return 2
         if not KEY:
             return 2
-
-    try:
-        if os.geteuid() == 0:
-            print(red("WARNING: ACT is running as root. Only proven read-only commands auto-run; "
-                      "drop privileges whenever possible."), file=sys.stderr)
-        else:
-            print(yellow("note: not running as root — commands needing elevation will fail unless "
-                         "they use sudo."), file=sys.stderr)
-    except AttributeError:
-        pass
 
     # Piped input (e.g. `cat file | act "analyze this"`) → one-shot analysis of that
     # content, not the command loop. Matches the muscle memory of piping into `ask`.
@@ -11230,6 +11874,8 @@ def _main():
     task = " ".join(args.task)
 
     if piped.strip():
+        if not (one_shot or QUIET or NDJSON_MODE):
+            _logging_line(sys.stderr)
         _RESULT_TASK = task or "(analysis of piped input)"
         if not args.allow_piped_upload:
             print(red("refusing to upload piped input without --allow-piped-upload"),
@@ -11250,28 +11896,26 @@ def _main():
         return run_one(task)
 
     # Conversational session: ONE Session, context (and cwd) carry across turns.
-    print(bold("agent session") + grey("  — type a task; it remembers the conversation."))
-    print(grey("  quick commands  ") + blue(":help") + grey("  ·  ") + blue(":status")
-          + grey("  ·  ") + blue(":setup") + grey("  ·  ") + blue(":paste"))
-    print(grey("  session tools   ") + blue(":auto") + grey("  ·  ") + blue(":model")
-          + grey("  ·  ") + blue(":theme") + grey("  ·  ") + blue(":reset")
-          + grey("  ·  ") + blue(":cwd") + grey("    blank/Ctrl-D quits"))
-    live_note = ""
-    if MODEL_DISCOVERY and provider_configured(PROVIDER):
-        discovered = refresh_provider_models(PROVIDER)
-        if _providers()[PROVIDER].get("models_live"):
-            live_note = f"    {len(discovered)} models available (:models)"
-    print(grey(f"  model: {provider_label()}    auto-approve: {'ON' if AUTO else 'off'}"
-               + ("    race: ON" if RACE else "") + live_note))
+    if BACKEND == "api":
+        if MODEL_DISCOVERY and provider_configured(PROVIDER):
+            refresh_provider_models(PROVIDER)
+        _default_worker()
+    print_banner()
+    if _euid() == 0:
+        print(red("WARNING: ACT is running as root. Drop privileges whenever possible."), file=sys.stderr)
     session = Session()
     while True:
         try:
             task = read_task("\nagent> ")
+        except EOFError:
+            break
         except KeyboardInterrupt:
             print()
             continue
-        if not task:
+        if task is None or task in (":exit", ":quit"):
             break
+        if not task.strip():
+            continue
         if task in (":help", ":h", "?", ":commands"):
             print_repl_help()
             continue
@@ -11288,21 +11932,24 @@ def _main():
             session = Session()
             print(grey("  (context cleared — fresh session)"))
             continue
+        if task == ":backups":
+            print_backups()
+            continue
         if task in (":undo", ":revert"):
             reverted, msgs = perform_undo(list(_MUTATION_JOURNAL))
             for msg in msgs:
-                print(grey("  " + msg))
+                print(grey("  " + _one_line(msg)))
             print(grey("  (reverted {0} file change(s) this session)".format(reverted))
                   if msgs else grey("  (no file changes to undo this session)"))
-            _MUTATION_JOURNAL.clear()
             continue
         if task in (":jobs", ":job"):
             print(grey("  " + sanitize_terminal(poll_jobs()).replace("\n", "\n  ")))
             continue
         if task in (":model", ":m"):
-            _p, _m = choose_model(MODEL)
-            set_provider(_p, _m)
-            print(grey(f"  model: {provider_label()}"))
+            try:
+                model_menu()
+            except (EOFError, KeyboardInterrupt):
+                print()
             continue
         if task == ":keys":
             print_keys()
@@ -11312,7 +11959,7 @@ def _main():
             if live:
                 _providers()[PROVIDER]["models"] = live
                 _providers()[PROVIDER]["models_live"] = True
-                print(grey(f"  {PROVIDER} models (live): ") + ", ".join(live))
+                print(grey(f"  {PROVIDER} models (live): ") + _one_line(", ".join(live)))
             else:
                 print(grey(f"  {PROVIDER}: live list unavailable (no key/endpoint or unsupported). "
                            "Known: ") + ", ".join(_providers()[PROVIDER]["models"]))
@@ -11349,6 +11996,7 @@ def _main():
             else:
                 target = names[int(arg) - 1] if arg.isdigit() and 1 <= int(arg) <= len(names) else arg
                 if set_provider(target):
+                    _default_worker()
                     print(grey(f"  provider: {provider_label()}"))
                 else:
                     print(grey(f"  unknown provider '{arg}' (" + " / ".join(_providers()) + ")"))
@@ -11365,12 +12013,12 @@ def _main():
             else:
                 print(grey("  tools: off — actions are parsed out of the reply text"))
             continue
-        if task.split(" ", 1)[0] in (":workermodel", ":delegate", ":quiet"):
+        if task.split(" ", 1)[0] in (":worker", ":workermodel", ":delegate", ":quiet"):
             name, _, arg = task.partition(" ")
             arg = arg.strip()
-            if name == ":workermodel":
+            if name in (":worker", ":workermodel"):
                 if arg:
-                    WORKER_MODEL = "" if arg.lower() == "off" else arg
+                    _save_role("worker_model", "" if arg.lower() == "off" else arg)
                 print("  worker model: " + sanitize_terminal(WORKER_MODEL or MODEL))
             elif arg and arg.lower() not in ("on", "off"):
                 print("  usage: " + name + " on|off")
@@ -11384,31 +12032,21 @@ def _main():
         if task == ":planmodel" or task.startswith(":planmodel "):
             arg = task[11:].strip()
             if arg.lower() in ("off", "none", "clear", "0"):
-                PLAN_MODEL = ""
-                print(grey("  plan model: off — " + provider_label() + " plans and executes"))
+                _save_role("plan_model", "")
             elif arg:
                 known = refresh_provider_models(PROVIDER)
-                PLAN_MODEL = arg
-                print(grey("  plan model: " + arg + " — executing on " + MODEL))
+                _save_role("plan_model", arg)
                 if known and arg not in known:
                     print(yellow("  note: '" + arg + "' is not in this provider's model list "
                                  "(':models' to see it). Kept anyway — the list can be stale."))
-            elif PLAN_MODEL:
+            if PLAN_MODEL:
                 print(grey("  plan model: " + PLAN_MODEL + " — executing on " + MODEL))
             else:
                 print(grey("  plan model: off — " + provider_label() + " plans and executes"))
             continue
         if task == ":race" or task.startswith(":race "):
             arg = task[6:].strip().lower()
-            RACE = (arg in ("on", "1", "true", "yes")) if arg else (not RACE)
-            if RACE:
-                racers = race_model_list()
-                print(yellow("  race: ON") + grey(" — the planning turn goes to "
-                      f"{len(racers)} models; {MODEL} judges the answers (pick or merge) "
-                      "and runs the task"))
-                print(grey("  racers: " + ", ".join(racers)))
-            else:
-                print(grey(f"  race: off — single model ({provider_label()})"))
+            show_race(arg)
             continue
         if task == ":pseudo" or task.startswith(":pseudo "):
             arg = task[7:].strip().lower()
@@ -11442,12 +12080,7 @@ def _main():
             continue
         if task == ":auto" or task.startswith(":auto ") or task in (":auto-approve", ":y"):
             arg = task[6:] if task.startswith(":auto ") else ("on" if task == ":y" else "")
-            _toggle_auto(arg)
-            if AUTO:
-                print(yellow("  auto-approve: ON") + grey(" — the danger tier and sensitive-file "
-                      "edits still prompt (refused in non-interactive mode)"))
-            else:
-                print(grey("  auto-approve: off — anything not a proven read-only command asks first"))
+            show_auto(arg)
             continue
         if task in (":cwd", ":pwd"):
             print(grey(f"  cwd: {session.cwd}"))
@@ -11457,19 +12090,31 @@ def _main():
             # Same safety contract: classify, and confirm danger/mutating per current mode.
             sh_cmd = task[1:].strip()
             risk, why = classify(sh_cmd)
-            if needs_confirm(risk, sh_cmd):
+            if needs_confirm(risk, sh_cmd, session.cwd):
                 if NONINTERACTIVE:
                     print(red("  ✗ policy denied: command requires confirmation"))
                     continue
                 decision, final = review_command(sh_cmd, risk, [why] if why else [])
-                if decision == "skip":
+                if decision in ("skip", "quit"):
+                    emit_event("declined", command=sh_cmd, risk=risk, decision=decision)
                     print(grey("  (skipped)"))
                     continue
-                if decision == "quit":
-                    break
                 sh_cmd = final or sh_cmd
-            result = run_command(sh_cmd, timeout=args.timeout, cwd=session.cwd)
+                risk = classify(sh_cmd)[0]
+            is_read = _proven_read(risk, sh_cmd)
+            if not is_read and not _audit_change(sh_cmd, risk, "operator"):
+                continue
+            try:
+                result = run_command(sh_cmd, timeout=args.timeout, cwd=session.cwd)
+            except KeyboardInterrupt:
+                emit_event("command", command=sh_cmd, risk=risk, approval="operator",
+                           read_only=is_read, exit_code=130, cancelled=True)
+                continue
             rc, out_text = result
+            emit_event("command", command=sh_cmd, risk=risk, approval="operator",
+                       read_only=is_read, exit_code=rc, cancelled=result.cancelled,
+                       timed_out=result.timed_out, duration_ms=int(result.duration * 1000))
+            out_text = redact_for_model(sh_cmd, out_text, session.cwd) or out_text
             session.cmds += 1
             session.cwd = update_cwd(sh_cmd, session.cwd)
             print(grey(f"  ⎿ exit {rc}"))

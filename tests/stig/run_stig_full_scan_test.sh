@@ -116,7 +116,7 @@ play() {  # play PLAYBOOK NAME EXPECT(ok|fail) [args...] -- TEXT...  (a TEXT sta
     rm -rf "$work/site"; mkdir -p "$work/site"
     (cd "${PLAY_REPO:-$repo}" && PATH="${PLAY_PATH:-$PATH}" ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_DEPRECATION_WARNINGS=False \
         ANSIBLE_SHOW_CUSTOM_STATS=True ANSIBLE_HOST_KEY_CHECKING=False \
-        timeout 900 "$ap" -i "${INV:-$work/inv.yml}" "playbooks/$pb" -e "@$work/settings.yml" "${args[@]}") > "$work/out.txt" 2>&1
+        timeout 900 "$ap" -i "${INV:-$work/inv.yml}" "playbooks/$pb" -e "@$work/settings.yml" -e awx_workflow_job_id=71 "${args[@]}") > "$work/out.txt" 2>&1
     rc=$?
     [ -n "${STIG_OUTS:-}" ] && cp "$work/out.txt" "$STIG_OUTS/$(printf '%s' "$tname" | tr -c 'A-Za-z0-9' '_' | cut -c1-40).txt"
     if { [ "$want" = ok ] && [ $rc -ne 0 ]; } || { [ "$want" = fail ] && [ $rc -eq 0 ]; }; then
@@ -139,7 +139,7 @@ left_over() {  # left_over NAME: no folder of a run left (the hosts' site-stig-f
     if ls -d "$work/tmp"/site-stig-full-* "$work/tmp"/site-stig-drift-* >/dev/null 2>&1; then
         echo "FAIL - $1: $(ls -d "$work/tmp"/site-stig-* | tr '\n' ' ')"; fails=$((fails + 1)); else echo "ok   - $1"; fi
 }
-plan_of() { grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' | "$py" -c 'import json, sys; json.dump({"stigman_update_plan": json.load(sys.stdin)["stigman_update_plan"]}, open(sys.argv[1], "w"))' "$1" \
+plan_of() { grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' | "$py" -c 'import json, sys; json.dump({"stigman_update_plan": json.load(sys.stdin)["stigman_update_plan"], "stigman_update_plan_workflow": "71"}, open(sys.argv[1], "w"))' "$1" \
             || { echo "FAIL - no plan in the custom stats"; fails=$((fails + 1)); }; }
 held() {
     if "$py" -c '
@@ -268,7 +268,7 @@ gate() {  # gate NAME EXPECT(ok|fail) VAR [EXTRA_VARS_FILE]
 }
 gate "  ... the Linux check's gate passes on its plan: the approval is asked" ok stigman_update_plan "$work/plan.json"
 gate "  ... the Windows check's gate stops (no plan of its own): its branch ends there" fail stigman_update_plan_windows "$work/plan.json"
-"$py" -c 'import json, sys; d = json.load(open(sys.argv[1])); json.dump({"stigman_update_plan_windows": d["stigman_update_plan"]}, open(sys.argv[2], "w"))' \
+"$py" -c 'import json, sys; d = json.load(open(sys.argv[1])); json.dump({"stigman_update_plan_windows": d["stigman_update_plan"], "stigman_update_plan_windows_workflow": "71"}, open(sys.argv[2], "w"))' \
     "$work/plan.json" "$work/plan-win.json"
 fresh
 play stigman_update.yml "the update writes the Windows check's plan (stigman_update_plan_windows) too" ok --check \

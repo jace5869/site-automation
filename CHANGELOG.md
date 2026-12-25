@@ -7,6 +7,8 @@
   optional `sw_node_picked` multiselect survey question of **SolarWinds - unmanage / re-manage hosts**. If the read
   fails or returns zero nodes, the existing survey list is kept unchanged. Filter with `sw_pick_where_names` and cap
   with `sw_pick_max` (default `1000`).
+- **SolarWinds - refresh node pick list** also brings an older `sw_node_duration` question from four to nine durations
+  (`30m`, `2h`, `12h`, `24h`, `72h` are new). The default stays, and a list you changed yourself is left alone.
 - **SolarWinds - unmanage / re-manage hosts** resolves picked nodes by `NodeID`, verifies the `Caption` still matches
   (else `SA-SWNODE-04`), keeps typed `sw_node_hosts` as fallback, adds durations `30m`, `2h`, `12h`, `24h` and `72h`,
   prints `DRY RUN - nothing was changed. Set 'Dry run?' to false to do it.` on the first line of output and report on
@@ -15,11 +17,72 @@
   (`patch_solarwinds: auto`, `patch_solarwinds_minutes: 120`, `patch_solarwinds_timeout: 20`): unmanages right before
   patching/rebooting (never in Check mode), re-manages when healthy or at once when failed/lost/services down, never
   touches existing windows, only re-manages its own window, logs SolarWinds errors as report warnings (never patch
-  failures), and prints one info line when no credential is attached.
+  failures), leaves SolarWinds alone for the rest of the run after three unanswered calls or one refused login, and prints one info line when no credential is attached.
 - To set up:
   1. Run **AAP - set up job templates** with `aap_templates_only: ["SolarWinds - unmanage / re-manage hosts", "SolarWinds - refresh node pick list", "Patch hosts"]`.
   2. Attach **SolarWinds (read-only)** and **Red Hat Ansible Automation Platform** to **SolarWinds - refresh node pick list**, run it once, and schedule it (for example every 30 minutes).
   3. Optionally attach **SolarWinds (manage nodes)** to **Patch hosts** to automatically unmanage hosts while patching.
+
+### Safety fixes (part 2)
+
+- **Approved jobs require the same workflow run** (`roles/site_findings/tasks/approved_plan.yml`, `SA-PLAN-01`): every
+  approved-fix and approved-apply job (ACT fix, service watch, STIG fix one rule, Linux and Windows certificate install,
+  STIG Manager update, Horizon image push, broken desktops fix, host maintenance start and end, fapolicyd, auditd tuning,
+  and mail relay) now refuses to run unless it runs inside a workflow and the plan came from that same workflow run.
+  Every check step writes `<plan>_workflow` beside its plan. Self-heal and single-run jobs keep working. The template
+  **fapolicyd - approved** (`fapolicyd_plan_only: true`) takes only its workflow's plan; lines approved by hand go in the
+  template **fapolicyd**.
+- **Patch hosts with several names in `target`** (`host1,host2,host3`): the last name was silently not patched, and the
+  others were not checked against the hosts found ready first (since 0.87.0). All names are now patched, and hosts that
+  are not reached or not ready are left out as with one name. **Database health** without a `target` now leaves out
+  `site_exclude_hosts` too.
+- **Named VM job cap and snapshot protection**: `vm_names_max` (default `20`) caps VM jobs run by name. Snapshot create
+  and delete by name now check the AAP and protected VM lists unless `vm_snapshot_protected_ok: true`.
+- **Apply-time command guard** (`_apply_refuse`): also refuses `setenforce 0`/`permissive`, stopping or disabling
+  `sshd`/`auditd`/`fapolicyd`/`firewalld`, `sed -i` on `/etc/passwd`, `/etc/sudoers*` or `/etc/ssh/sshd_config`,
+  `crontab -r`, `firewall-cmd --panic-on`, `truncate` on system files or the system and audit logs (other
+  logs may still be emptied), redirecting into `/var/log/audit/audit.log`, `chattr`,
+  and `dnf`/`yum remove|erase`. Normal fixes such as `systemctl restart`, `dnf install` and `sysctl -w` stay allowed.
+- **Linux patching check**: pending updates whose repositories have no errata metadata (or where `updateinfo` fails)
+  now raise a warning finding (`patch:updateinfo`) instead of reading HEALTHY. New `check_patching_pending_warn`
+  (default `0` = warn only when the security count is unknown). Hosts with working errata and only non-security updates
+  stay HEALTHY.
+- **Windows and ServiceNow blind-spot warnings**: unreadable Windows event logs raise `eventlog:unreadable:<log>`,
+  failed Windows Update searches raise `patching:search-failed`, ServiceNow MID checks warn when `ecc_queue` or
+  `ecc_agent_issue` cannot be read (an instance without the `ecc_agent_issue` table is only noted), and Windows STIG read mode warns when a checklist is older than
+  `win_check_stig_read_max_days` (default `45`).
+- **Horizon maintenance approval timeout**: **Is the host back?** now times out after `86400` seconds instead of waiting
+  forever.
+- **Email "Also send to" domain default**: when `report_email_also_domains` is empty, `report_email_also` defaults to
+  the domains of `report_email_to`, or of the sender (`report_email_from`) when that is empty too. Refused lines explain
+  how to allow another domain.
+- **Portal proxy secret (`X-Portal-Proxy-Secret`)**: **Site portal - deploy** creates a random shared secret once
+  (podman secret `site-portal-proxy-secret` and `site-portal-proxy.inc`), gives it to nginx and the portal app, and keeps
+  it on later deploys. A wrong secret is always refused. A missing one is refused as soon as nginx has sent the secret once;
+  before that the portal works as it did and logs one `SA-PORTAL-PROXY` line, so nobody is locked out while a hand-kept
+  nginx (Way C) still has the old lines. nginx also starts when the file is missing. Health checks work without it.
+- **Portal access and LDAP refresh fixes**: users who hold only a template grant can open **NetApp snapshots** and
+  delete from it again when that page is Open; **Site portal - refresh LDAP login** clears an existing bind hold and restarts once even when
+  the secret did not change; **Ops wall** is hidden in the menu when it redirects to **VI & NetApp**; import/restore
+  docs now describe copying back both `/data` files; **Ticket insights** docs reflect its Locked default.
+- **EDA setup fixes** (`site_aap_eda.py`): matches Basic Event Stream credentials by `namespace == "event_stream"`,
+  reads rulebook `rulesets`, and sends `eda_credential_id` on projects and decision environments.
+- **ACT 0.7.1 is vendored** (Linux and Windows, from 0.6.29 / 0.6.28): it asks before more risky command forms, hides more
+  credentials from the model, the audit log and the result file, keeps an audit log and backups by default, and blocks
+  its own changes when it cannot log. The jobs start it as before; `ACT_AUDIT_LOG=off` turns the log off.
+- **You may notice:** approved jobs run outside their workflow now stop with `SA-PLAN-01`; `report_email_also` rejects
+  domains outside `report_email_to` until listed in `report_email_also_domains`; hosts with pending updates and no errata
+  metadata show a warning instead of HEALTHY; **Site portal - deploy** updates both nginx and the portal app with the
+  new proxy secret in one run.
+- **To set up:**
+  1. Run **Site portal - deploy** (one run installs the proxy secret on both nginx and the portal app; Way C manual
+     proxies also copy `nginx-portal-proxy.inc` beside their include and take the new `nginx-portal.conf` lines).
+  2. Run **AAP - set up job templates** to pick up the Horizon maintenance approval timeout (`86400` s) and updated
+     template defaults.
+  3. Set `report_email_also_domains` if you need **Also email the report to** to allow domains other than
+     `report_email_to`.
+  4. For **EDA setup**, rerun **AAP - set up EDA** if it previously stopped on `SA-EDA-01`, `SA-EDA-02` or `SA-EDA-04`.
+  5. Note: patch rollout stop-after-failures was intentionally **not** changed (`patch_continue_on_failure: true`).
 
 ## 1.185.0 — 2026-12-18
 

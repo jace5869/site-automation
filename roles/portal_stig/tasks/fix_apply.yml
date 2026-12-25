@@ -34,6 +34,14 @@
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
     finding_ref_kinds: [stig_rule_fail]
 
+- name: Fix one rule | the plan came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: stig_fix_plan
+    _ap_workflow: "STIG - fix one rule"
+
 - name: Fix one rule | what was approved
   ansible.builtin.set_fact:
     _ps_plan: "{{ stig_fix_plan | default({}) }}"

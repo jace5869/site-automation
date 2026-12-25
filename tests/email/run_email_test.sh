@@ -237,7 +237,7 @@ PLAYBOOK=send_gate.yml send "neither: no email, says report_email_to is not set"
 expect_mails "  ...one email so far" 1
 PLAYBOOK=send_gate.yml send "also added to report_email_to: Outlook's form, each once, a domain refused" ok \
     '{"report_email_to": "ops@example.mil", "report_email_also": "Doe, Jane CIV (US) <jane.doe@example.mil>; OPS@example.mil; c@example.com", "report_email_also_domains": ["example.mil"]}' \
-    "X-Envelope-To: ops@example.mil,jane.doe@example.mil" "c@example.com (not in report_email_also_domains: example.mil)"
+    "X-Envelope-To: ops@example.mil,jane.doe@example.mil" "c@example.com (not in report_email_also_domains: example.mil;"
 PLAYBOOK=send_gate.yml send "a blank box changes nothing" ok '{"report_email_to": ["ops@example.mil"], "report_email_also": " "}' \
     "X-Envelope-To: ops@example.mil"
 grep -q "jane" "$work/mail/3.eml" && { echo "FAIL - a blank box still sent to the last run's also address"; fails=$((fails + 1)); } \
@@ -247,5 +247,8 @@ PLAYBOOK=send_gate.yml send "also only, every address refused: nothing sent, say
     "jane at example (no email address in it)" "c@example.com (not in report_email_also_domains"
 expect_mails "  ...no new email" 3
 send "the plain email (site_email alone) takes it too" ok '{"report_email_also": ["x@example.mil", "X@EXAMPLE.mil"]}' "X-Envelope-To: x@example.mil"
+send "no report_email_also_domains: only the domains of report_email_to (a subdomain too)" ok \
+    '{"report_email_to": "ops@example.mil", "report_email_also": "x@sub.example.mil; c@example.com"}' \
+    "X-Envelope-To: ops@example.mil,x@sub.example.mil" "c@example.com (not in report_email_also_domains: example.mil"
 
 if [ "$fails" -eq 0 ]; then echo "ok   - all email checks passed"; else echo "$fails FAILED"; exit 1; fi

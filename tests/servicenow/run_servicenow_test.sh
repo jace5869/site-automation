@@ -329,10 +329,13 @@ expect "health bad: missing" 'MID Server mid03 (servicenow_mid_expected) is not 
 expect "health bad: versions" 'the MID Servers run 2 different versions'
 expect "health bad: stuck output" '7 output message(s) have waited more than 10 minutes for MID Server mid04'
 expect "health bad: open issues" 'MID Server mid04 has 1 open MID Server Issue(s): MID Server certificate expires in 10 days'
-PLAYBOOK=playbooks/servicenow_health.yml scenario "health: no read on ecc_queue, no ecc_agent_issue table - said, not a problem" 0 \
+PLAYBOOK=playbooks/servicenow_health.yml scenario "health: no read on ecc_queue is a warning, no ecc_agent_issue table is only said" 2 \
     $((port + 22)) api goodpw
 expect "health unreadable: ecc_queue said" 'ecc_queue (stuck output): HTTP 403'
 expect "health unreadable: ecc_agent_issue said" 'ecc_agent_issue (MID Server Issues): HTTP 400'
+expect "health unreadable: ecc_queue warned, with the switch" 'could not read the MID Server queue (HTTP 403)'
+if grep -q 'could not read the MID Server issues' "$work/out.txt"; then echo "FAIL - health unreadable: a missing table read as a warning"; fails=$((fails + 1))
+else echo "ok   - health unreadable: the missing table is no warning"; fi
 cat > "$work/mid-inv.yml" <<EOI
 all:
   hosts:

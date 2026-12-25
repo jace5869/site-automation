@@ -1114,7 +1114,8 @@ def _do_inspect(p):
     }
 
 
-def _do_rollback(conf_path, bak_path, inc_path, inc_prev_path, cname, baseline_url="", ca_file="", timeout=8):
+def _do_rollback(conf_path, bak_path, inc_path, inc_prev_path, cname, baseline_url="", ca_file="", timeout=8,
+                 proxy_inc_path="", proxy_inc_prev_path=""):
     steps = []
     restored_conf = False
     if bak_path and os.path.isfile(bak_path) and conf_path and os.path.isfile(conf_path):
@@ -1142,6 +1143,14 @@ def _do_rollback(conf_path, bak_path, inc_path, inc_prev_path, cname, baseline_u
     elif inc_path and os.path.isfile(inc_path):
         os.unlink(inc_path)
         steps.append("removed %s" % inc_path)
+    if proxy_inc_prev_path and os.path.isfile(proxy_inc_prev_path) and proxy_inc_path:
+        with open(proxy_inc_prev_path, "rb") as fh:
+            p_prev_bytes = fh.read()
+        _write_atomic_file(proxy_inc_path, p_prev_bytes, 0o644)
+        steps.append("restored previous %s" % proxy_inc_path)
+    elif proxy_inc_path and os.path.isfile(proxy_inc_path):
+        os.unlink(proxy_inc_path)
+        steps.append("removed %s" % proxy_inc_path)
 
     t_cmd = ["podman", "exec", cname, "nginx", "-t"] if cname else ["nginx", "-t"]
     rc_t, out_t, err_t = _run(t_cmd)
@@ -1181,9 +1190,12 @@ def _do_apply(p):
     c_conf = p["container_conf_path"] or conf_path
     c_inc = p["container_inc_path"] or (include_dir.rstrip("/") + "/site-portal.inc")
     inc_path = os.path.join(include_dir, "site-portal.inc")
+    proxy_content = p.get("proxy_secret_inc_content") or ""
+    proxy_inc_path = os.path.join(include_dir, "site-portal-proxy.inc") if proxy_content else ""
     bak_dir = p["backup_dir"]
     bak_path = os.path.join(bak_dir, "nginx.conf.bak")
     inc_prev = os.path.join(bak_dir, "site-portal.inc.prev")
+    proxy_inc_prev = os.path.join(bak_dir, "site-portal-proxy.inc.prev")
 
     if not conf_path or not os.path.isfile(conf_path) or not include_dir or not os.path.isdir(include_dir):
         return {"failed": True, "msg": "SA-PORTAL-33: missing nginx conf or include dir", "checks": [
@@ -1208,7 +1220,12 @@ def _do_apply(p):
     if inc_existed:
         with open(inc_path, "r", encoding="utf-8") as fh:
             inc_same = fh.read() == p["inc_content"]
-    if ins_state == "unchanged" and inc_same:
+    proxy_inc_existed = bool(proxy_inc_path) and os.path.isfile(proxy_inc_path)
+    proxy_inc_same = not proxy_content
+    if proxy_inc_existed:
+        with open(proxy_inc_path, "r", encoding="utf-8") as fh:
+            proxy_inc_same = fh.read() == proxy_content
+    if ins_state == "unchanged" and inc_same and proxy_inc_same:
         # Idempotent second run: verify nginx -t cleanly without modifying any files
         t_cmd = ["podman", "exec", cname, "nginx", "-t"] if cname else ["nginx", "-t"]
         rc_t, out_t, err_t = _run(t_cmd)
@@ -1234,7 +1251,7 @@ def _do_apply(p):
         }
 
     # Precheck write permissions before creating backups or modifying files
-    if (ins_state != "unchanged" and not os.access(conf_path, os.W_OK)) or (not inc_same and not os.access(include_dir, os.W_OK)):
+    if (ins_state != "unchanged" and not os.access(conf_path, os.W_OK)) or ((not inc_same or not proxy_inc_same) and not os.access(include_dir, os.W_OK)):
         return {"changed": False, "way_a_ok": False, "rolled_back": False, "checks": [
             {"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
              "what": "Way A target path not writable", "fix": "fix permissions or use Way B/C",
@@ -1245,6 +1262,8 @@ def _do_apply(p):
         bak_sha = _copy_backup_verified(conf_path, bak_path)
         if inc_existed:
             _copy_backup_verified(inc_path, inc_prev)
+        if proxy_inc_existed:
+            _copy_backup_verified(proxy_inc_path, proxy_inc_prev)
     except Exception as e:  # noqa: BLE001
         return {"changed": False, "way_a_ok": False, "rolled_back": False, "checks": [
             {"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
@@ -1252,14 +1271,17 @@ def _do_apply(p):
              "cause": _exc_cause(e)}]}
 
     # Write site-portal.inc atomically and update nginx.conf in-place (preserving inode!) with rollback on error
+    rb_proxy_prev = proxy_inc_prev if proxy_inc_existed else ""
     try:
+        if not proxy_inc_same and proxy_inc_path:
+            _write_atomic_file(proxy_inc_path, proxy_content.encode("utf-8"), 0o644)
         if not inc_same:
             _write_atomic_file(inc_path, p["inc_content"].encode("utf-8"), 0o644)
         if ins_state != "unchanged":
             _write_inplace(conf_path, new_text.encode("utf-8"))
     except Exception as e:  # noqa: BLE001
         try:
-            rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+            rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"], proxy_inc_path, rb_proxy_prev)
         except Exception as rb_exc:  # noqa: BLE001
             rb_ok = False
             rb_steps = []
@@ -1280,7 +1302,7 @@ def _do_apply(p):
 
     # SA-PORTAL-33: verify container visibility & inode preservation
     if inode_after != inode_before:
-        rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+        rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"], proxy_inc_path, rb_proxy_prev)
         return {"changed": False, "way_a_ok": False, "rolled_back": rb_ok, "backup_path": bak_path, "rollback_steps": rb_steps,
                 "checks": [{"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
                             "what": "Way A inode changed unexpectedly", "fix": "use in-place edit or Way B/C",
@@ -1291,7 +1313,7 @@ def _do_apply(p):
                    'grep -Fq "site-portal.inc" "$1" && test -r "$2"', "_", c_conf, c_inc]
         rc_v, out_v, err_v = _run(vis_cmd)
         if rc_v != 0:
-            rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+            rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"], proxy_inc_path, rb_proxy_prev)
             return {"changed": False, "way_a_ok": False, "rolled_back": rb_ok, "backup_path": bak_path, "rollback_steps": rb_steps,
                     "checks": [{"code": "SA-PORTAL-33", "phase": "deploy", "status": "fail", "blocking": True,
                                 "what": "Way A include not visible inside %s" % cname, "fix": "verify mount/label or use B/C",
@@ -1304,7 +1326,7 @@ def _do_apply(p):
     t_cmd = ["podman", "exec", cname, "nginx", "-t"] if cname else ["nginx", "-t"]
     rc_t, out_t, err_t = _run(t_cmd)
     if rc_t != 0:
-        rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+        rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"], proxy_inc_path, rb_proxy_prev)
         return {"changed": False, "way_a_ok": False, "rolled_back": rb_ok, "backup_path": bak_path, "rollback_steps": rb_steps,
                 "inode": os.stat(conf_path).st_ino, "sha256_before": sha_before, "sha256_after": _sha256_file(conf_path),
                 "checks": checks + [{"code": "SA-PORTAL-34", "phase": "deploy", "status": "fail", "blocking": True,
@@ -1317,7 +1339,7 @@ def _do_apply(p):
     r_cmd = ["podman", "exec", cname, "nginx", "-s", "reload"] if cname else ["systemctl", "reload", "nginx.service"]
     rc_r, out_r, err_r = _run(r_cmd)
     if rc_r != 0:
-        rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+        rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"], proxy_inc_path, rb_proxy_prev)
         return {"changed": False, "way_a_ok": False, "rolled_back": rb_ok, "backup_path": bak_path, "rollback_steps": rb_steps,
                 "inode": os.stat(conf_path).st_ino, "sha256_before": sha_before, "sha256_after": _sha256_file(conf_path),
                 "checks": checks + [{"code": "SA-PORTAL-35", "phase": "deploy", "status": "fail", "blocking": True,
@@ -1328,7 +1350,7 @@ def _do_apply(p):
         st, p_err = _probe_http(p["baseline_url"], ca_file=p["ca_file"], timeout=p["timeout"])
         want = int(p["baseline_status"] or 200)
         if st <= 0 or st >= 500 or (want and st != want):
-            rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"])
+            rb_ok, rb_chk, rb_steps = _do_rollback(conf_path, bak_path, inc_path, inc_prev if inc_existed else "", cname, p["baseline_url"], p["ca_file"], p["timeout"], proxy_inc_path, rb_proxy_prev)
             return {"changed": False, "way_a_ok": False, "rolled_back": rb_ok, "backup_path": bak_path, "rollback_steps": rb_steps,
                     "inode": os.stat(conf_path).st_ino, "sha256_before": sha_before, "sha256_after": _sha256_file(conf_path),
                     "checks": checks + [{"code": "SA-PORTAL-35", "phase": "deploy", "status": "fail", "blocking": True,
@@ -1400,6 +1422,9 @@ def _build_app_probe_script(check_wall=True, default_path=""):
         "    'X-SSL-Client-Verify': 'SUCCESS',",
         "    'X-SSL-Client-S-DN': 'CN=TEST.CHECK.0000000001',",
         "}",
+        "proxy_secret = os.environ.get('PORTAL_PROXY_SECRET', '').strip()",
+        "if proxy_secret:",
+        "    hdrs['X-Portal-Proxy-Secret'] = proxy_secret",
         "paths = %r" % paths,
         "out = []",
         "errs = []",
@@ -1543,6 +1568,7 @@ def main():
         baseline_url=dict(type="str", default=""),
         backup_dir=dict(type="str", default=""),
         inc_content=dict(type="str", default=""),
+        proxy_secret_inc_content=dict(type="str", default="", no_log=True),
         container_conf_path=dict(type="str", default=""),
         container_inc_path=dict(type="str", default=""),
         public_url=dict(type="str", default=""),

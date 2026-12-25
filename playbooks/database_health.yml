@@ -38,10 +38,10 @@
         name: site_findings
         tasks_from: target_check.yml
       vars:
-        _target_pattern: "{{ target | default('mariadb_hosts,mysql_hosts,database_hosts,mariadb,mysql') }}"
+        _target_pattern: "{{ target | default('mariadb_hosts:mysql_hosts:database_hosts:mariadb:mysql') }}"
 
 - name: Database health - MariaDB / MySQL (host or podman container)
-  hosts: "{{ target | default('mariadb_hosts,mysql_hosts,database_hosts,mariadb,mysql') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  hosts: "{{ target | default('mariadb_hosts:mysql_hosts:database_hosts:mariadb:mysql') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   become: true
   gather_facts: false
   vars:

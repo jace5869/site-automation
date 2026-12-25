@@ -18,11 +18,28 @@
 ## The VMs, by their exact name in vCenter: a list, or (from a survey) one per line. No wildcards.
 # vm_names: []
 
+## cap on named VM jobs (restart, shut down, VLAN, snapshot, notes); use picked workflows for more
+# vm_names_max: 20
+
 ## only needed when the same VM name exists in two datacenters
 # vmware_datacenter: ""
 
 ## Check vCenter's certificate. false only if the execution environment does not trust your CA yet.
 # vmware_validate_certs: true
+
+## The AAP server is ALWAYS refused (hosts in the groups aap / aap_hosts, matched by VM name, guest
+## host name and IP address), and so are the hosts of these groups and these VM names (* and ?
+## allowed: DC*). List the AAP VM's name here when it differs from its host name, and vCenter's own
+## VM. The snapshot cleanup and the snapshot pick list never delete their snapshots either, and
+## Patch hosts does not patch them (docs/RUNBOOKS.md). Given as text (a survey, an extra variable):
+## names separated by commas or line breaks, never by spaces - "File Server 01" is one VM name,
+## "dcs" one group. Restart, shut down, VLAN change, the snapshot cleanup and the snapshot pick list
+## are refused when the inventory has no group aap / aap_hosts and vmware_protected_vms is empty
+## (the job cannot tell which VM is the AAP server).
+# vmware_protected_groups: [aap, aap_hosts]
+
+## e.g. [AAP01, VCSA01, DC*] (* and ? allowed)
+# vmware_protected_vms: []
 
 ## restart, shut down, VLAN, snapshot cleanup: a protected name (or exclude) that matches no VM in
 ## vCenter, and a protected group not in the inventory, is a warning line - one read of every VM's
@@ -35,6 +52,9 @@
 ## delete: true = every snapshot of the VM (vm_snapshot_name empty)
 # vm_snapshot_delete_all: false
 
+## true = allow snapshot create/delete by name on AAP or protected VMs
+# vm_snapshot_protected_ok: false
+
 # ---- site_portal_stack ---------------------------------------------------------------------------
 ## the portal's path on the proxy
 # portal_path: /portal/
@@ -43,6 +63,19 @@
 ## Contour: atlas | contour-lite; Metro: metro-atlas | metro-calm | metro-wall | metro; Others:
 ## atlas-clean | atlas-night | strata
 # portal_look: metro-atlas
+
+# ---- site_exclude --------------------------------------------------------------------------------
+## ---- Leave hosts out of every job (1.67.0; playbooks/site_exclude.yml, README "Leave hosts out of
+## every job") Hosts no job runs on or connects to, whatever its template, Limit or target: the
+## first play of every playbook that runs on hosts takes them out before the first connection. Each
+## report says so in one line at its end ("Left out by site_exclude_hosts: ..."); a host left out is
+## never a finding and never "not reached". The VMware and Horizon jobs also leave out the VMs and
+## ESXi hosts named here (and keep their own lists). Set them in all.yml. names: whole, or short
+## either way (web01 = web01.example.mil); * and ?; any case
+# site_exclude_hosts: []
+
+## inventory groups: every host in them (* and ?; never all or ungrouped)
+# site_exclude_groups: []
 
 # ---- site_email - usually in all.yml -------------------------------------------------------------
 ## Who gets it: a list, or text with commas / spaces / one per line (a survey answer). Empty = no
@@ -60,8 +93,8 @@
 # report_email_also: []
 
 ## The domains an address in report_email_also may be in (a subdomain too), e.g. [yoursite.mil]; any
-## other is listed in the job and gets no email. Empty = any domain (your mail relay may still
-## refuse some).
+## other is listed in the job and gets no email. Empty = the domains of report_email_to, or of
+## report_email_from when that is empty too (set this list to allow another domain).
 # report_email_also_domains: []
 
 ## the sender, e.g. aap-noreply@yoursite.mil

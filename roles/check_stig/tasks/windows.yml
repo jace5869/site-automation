@@ -46,7 +46,8 @@
                      | default({'status': 'error', 'why': _stig_sm.error} if _stig_sm.error | default('') else {}) -%}
       {%-   set _ = out.append(s | stig_compare(sm, inventory_hostname, check_stig_severity, check_stig_stigman_statuses,
                                                 check_stig_stigman_api | length > 0, check_stig_stigman_missing_severity,
-                                                check_stig_ignore_rules, check_stig_disagree_severity | string, 'evaluate_stig')) -%}
+                                                check_stig_ignore_rules, check_stig_disagree_severity | string, 'evaluate_stig',
+                                                win_check_stig_read_max_days | default(0) | int)) -%}
       {%- endfor -%}
       {{ out }}
 

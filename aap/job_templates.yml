@@ -1201,6 +1201,7 @@ job_templates:
     area: Linux
     skip_areas: [fapolicyd, Linux]
     extra_vars:
+      fapolicyd_plan_only: 'true'
       fapolicyd_since: yesterday
     description:
       does: 'Workflow 36''s step after the approval: makes each host''s approved fapolicyd lines (the check''s plan), nothing
@@ -5128,7 +5129,7 @@ workflows:
       - id: back
         approval:
           name: Is the host back?
-          timeout: 0
+          timeout: 86400
           description: ''
         success: [end]
       - {id: end, template: Horizon - host maintenance end}

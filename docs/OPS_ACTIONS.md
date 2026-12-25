@@ -52,6 +52,8 @@ choices into the `sw_node_picked` survey question using **Red Hat Ansible Automa
 
 - Choice format: `<Caption> | <IP> | N:<NodeID>`.
 - If the read fails or returns zero matching nodes, the existing survey list is kept unchanged.
+- A survey made before 1.186.0 offers four durations (`1h`, `4h`, `8h`, `until_remanage`). The first refresh replaces
+  them with the nine above and keeps the default. A duration list you changed yourself is left alone.
 - In Check mode, it only reads and reports what it would change.
 
 | Variable | Default | Use |

@@ -170,6 +170,7 @@
       ansible.builtin.set_stats:
         data:
           stigman_update_plan: "{{ _stig_update_plan }}"
+          stigman_update_plan_workflow: "{{ awx_workflow_job_id | default('') | string }}"
         per_host: false
         aggregate: false
       run_once: true
@@ -178,7 +179,7 @@
     # 1.83.0: the STIG workflows' Windows check hands its plan on as stigman_update_plan_windows (its own gate, one approval)
     - name: STIG Manager - hand them on under their own name (check_stig_update_plan_var)
       ansible.builtin.set_stats:
-        data: "{{ {check_stig_update_plan_var: _stig_update_plan} }}"
+        data: "{{ {check_stig_update_plan_var: _stig_update_plan, check_stig_update_plan_var ~ '_workflow': awx_workflow_job_id | default('') | string} }}"
         per_host: false
         aggregate: false
       run_once: true

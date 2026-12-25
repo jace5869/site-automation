@@ -4,6 +4,28 @@
 - name: VMware | find the VMs
   ansible.builtin.include_tasks: prepare.yml
 
+- name: VMware | the protected VMs (snapshot create)
+  ansible.builtin.include_tasks: protected.yml
+  vars:
+    _vm_prot_refuse: take snapshots of anything
+  when: not (vm_snapshot_protected_ok | bool)
+
+- name: VMware | refuse snapshot create on AAP or protected VMs unless vm_snapshot_protected_ok
+  ansible.builtin.assert:
+    that:
+      - item.ids | intersect(((groups['aap'] | default([])) + (groups['aap_hosts'] | default([]))) | host_ids(hostvars)) | length == 0
+      - item.ids | intersect(_vm_prot.ids) | length == 0
+      - not item.name | name_matches(_vm_prot.names)
+    fail_msg: >-
+      Refused: {{ item.name }} is the AAP server or a protected VM (groups
+      {{ _vm_prot.groups | join(', ') }}, or vmware_protected_vms). Set vm_snapshot_protected_ok: true to
+      take its snapshot on purpose. Nothing was changed.
+    quiet: true
+  loop: "{{ _vm_found }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: not (vm_snapshot_protected_ok | bool)
+
 - name: VMware | the snapshot name
   ansible.builtin.set_fact:
     _vm_snap_name: "{{ vm_snapshot_name | trim or 'aap-' ~ now(fmt='%Y%m%d-%H%M') }}"

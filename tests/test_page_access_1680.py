@@ -93,6 +93,40 @@ class PageAccess(unittest.TestCase):
                 cfg = sp.Config({"PORTAL_SETTINGS": str(settings), "PORTAL_DATA": str(self.root)})
                 self.assertIs(cfg.page_access_enforce, expected)
 
+    def test_admin_outside_the_viewer_lists_keeps_the_open_pages(self):
+        cfg = self.cfg
+        cfg.page_access_enforce = False
+        cfg.readers, cfg.approvers[:], cfg.requesters[:] = ["reader"], [], []
+        for path in ("/ops", "/ops/snapshots", "/ad", "/sitemap", "/zta", "/containers", "/api/ops"):
+            with self.subTest(path=path):
+                self.assertEqual(self.http(path, "NOBODY.X")[0], 403)
+                self.assertNotEqual(self.http(path, ADMIN)[0], 403)
+
+    def test_snapshots_page_by_a_template_grant_alone(self):
+        cfg = self.cfg
+        cfg.page_access_enforce = False
+        cfg.readers, cfg.approvers[:], cfg.requesters[:] = ["reader"], [], []
+        name = next(iter(self.portal.actions))
+        with patch.object(cfg, "template_member", side_effect=lambda cn, *a: cn == "GRANTED"), \
+                patch.object(sp.snapshot_inventory, "ACTIONS", (name,)), \
+                patch.object(self.portal, "may_use", side_effect=lambda cn: cn == "GRANTED"), \
+                patch.object(sp, "template_allowed", side_effect=lambda c, cn, a: cn == "GRANTED"):
+            self.assertEqual(self.http("/ops/snapshots", "GRANTED")[0], 200)
+            for path, cn in (("/ops", "GRANTED"), ("/zta", "GRANTED"), ("/ad", "GRANTED"), ("/ops/snapshots", "OTHER")):
+                with self.subTest(path=path, cn=cn):
+                    self.assertEqual(self.http(path, cn)[0], 403)
+
+    def test_a_template_grant_alone_launches_from_the_open_snapshots_page_only(self):
+        cfg, name = self.cfg, next(iter(self.portal.actions))
+        with patch.object(sp.snapshot_inventory, "ACTIONS", (name,)), \
+                patch.object(sp, "template_allowed", side_effect=lambda c, cn, a: cn == "GRANTED"), \
+                patch.object(sp.snapshot_inventory, "validate", return_value={"picked": 1}), \
+                patch.object(cfg, "page_allowed", return_value=False):
+            for locked, cn, ok in ((False, "GRANTED", True), (False, "OTHER", False), (True, "GRANTED", False)):
+                with self.subTest(locked=locked, cn=cn), patch.object(cfg, "page_enforced", return_value=locked):
+                    values, problem = self.portal.snapshot_selection(cn, {})
+                    self.assertEqual((values, not problem), ({"picked": 1} if ok else {}, ok))
+
     def test_empty_grants_preserve_reader_writer_and_outsider_routes(self):
         from test_portal_readers import OUTSIDER
         cfg = self.cfg
@@ -138,7 +172,7 @@ class PageAccess(unittest.TestCase):
             for href in ("ops", "ops/snapmirror", "ops/snapshots", "containers", "ad", "sitemap", "zta", "demands"):
                 self.assertIn('href="/portal/%s"' % href, nav)
             self.assertNotIn('href="/portal/demands"', self.http("/ops", "viewer")[1])
-            self.assertIn('data-ops-view="wall"', nav)
+            self.assertNotIn('data-ops-view="wall"', nav)       # 1.186.0: /wall only redirects while neither page is locked
             cfg.requesters.clear()
             self.assertTrue(self.portal.can_edit_zta("reader"))
             self.assertFalse(self.portal.can_edit_zta(OUTSIDER))

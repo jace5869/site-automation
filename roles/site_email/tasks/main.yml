@@ -62,20 +62,25 @@
 # _report_web_folder: a folder the page and its latest copy (and their JSON) go in, in front of what report_web_page
 # and report_web_latest give - whatever names they use, so never over the real run's files (a dry run: dry-run).
 - name: Email | who gets the report
+  vars:
+    # empty = the domains of report_email_to, else of the sender (report_email_from)
+    _email_also_domains: >-
+      {{ report_email_also_domains | default([], true) or (report_email_to | email_domains)
+         or (report_email_from | default('', true) | email_domains) }}
   ansible.builtin.set_fact:
     # report_email_to, and report_email_also: the "Also email the report to" box asked at launch (this run only)
     # _report_to_only: the job's own recipients, none else - no report_email_to, no report_email_cc (the outage AAR)
     _email_to: >-
       {{ (_report_to_only if _report_to_only is defined
           else _report_email_to_override | email_recipients([], report_email_also_domains) if _report_email_to_override is defined
-          else report_email_to | email_recipients(report_email_also | default([]), report_email_also_domains))
+          else report_email_to | email_recipients(report_email_also | default([]), _email_also_domains))
          if not _report_email_skip | default(false) | bool else [] }}
     _email_cc: >-
       {{ [] if _report_to_only is defined else
          ((report_email_cc | replace(',', ' ') | replace(';', ' ')).split() if report_email_cc is string
           else report_email_cc) | map('string') | map('trim') | select | unique | list }}
     _email_also_refused: >-
-      {{ report_email_also | default([]) | email_also_refused(report_email_also_domains)
+      {{ report_email_also | default([]) | email_also_refused(_email_also_domains)
          if not _report_email_skip | default(false) | bool and _report_email_to_override is not defined else [] }}
 
 - name: Email | not sent to these, from "Also email the report to" (report_email_also)

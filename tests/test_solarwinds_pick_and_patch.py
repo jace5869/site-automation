@@ -353,7 +353,9 @@ class FakeSwisAndPatchE2ETests(unittest.TestCase):
                 "spec": {"name": "Unmanage survey", "description": "", "spec": [
                     {"question_name": "Picked SolarWinds nodes (optional)", "question_description": "",
                      "variable": "sw_node_picked", "type": "multiselect", "required": False,
-                     "choices": ["OLD-LIST | 192.0.2.99 | N:99"], "default": ""}
+                     "choices": ["OLD-LIST | 192.0.2.99 | N:99"], "default": ""},
+                    {"question_name": "Unmanage duration", "question_description": "", "variable": "sw_node_duration",
+                     "type": "multiplechoice", "required": True, "choices": ["1h", "4h", "8h", "until_remanage"], "default": "4h"}
                 ]},
                 "posts": 0,
             }
@@ -434,6 +436,12 @@ class FakeSwisAndPatchE2ETests(unittest.TestCase):
                 ])
                 log_text = sw_log.read_text()
                 self.assertNotIn("SECRET-COLUMN-ASKED", log_text)
+                # The four windows of an older survey become the nine; the default and the question's kind stay
+                duration = aap_state["spec"]["spec"][1]
+                self.assertEqual(duration["choices"], ["30m", "1h", "2h", "4h", "8h", "12h", "24h", "72h", "until_remanage"])
+                self.assertEqual((duration["default"], duration["type"], duration["required"]), ("4h", "multiplechoice", True))
+                self.assertIn("question sw_node_duration: 9 choice(s)", r1.stdout)
+                duration["choices"] = ["1h", "4h"]          # a site's own list: left alone below
 
                 # 2. Failed SWIS read keeps the old list
                 fail_flag.write_text("down")
@@ -468,6 +476,8 @@ class FakeSwisAndPatchE2ETests(unittest.TestCase):
                 self.assertEqual(r4.returncode, 0, r4.stdout)
                 self.assertEqual(len(aap_state["spec"]["spec"][0]["choices"]), 2)
                 self.assertIn("3 SolarWinds node(s) left out (sw_pick_max: 2", r4.stdout)
+                self.assertEqual(aap_state["spec"]["spec"][1]["choices"], ["1h", "4h"])
+                self.assertNotIn("question sw_node_duration", r4.stdout)
             finally:
                 sw_proc.terminate()
                 sw_proc.wait(timeout=5)

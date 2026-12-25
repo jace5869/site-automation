@@ -16,6 +16,14 @@
       "Prompt on launch" for Variables on this template.
     quiet: true
 
+- name: Horizon | the approved plan came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: horizon_maint_plan
+    _ap_workflow: "Horizon - host maintenance (workflow)"
+
 - name: Horizon | read the desktops again
   ansible.builtin.include_tasks: read.yml
   vars:
@@ -57,6 +65,7 @@
                          and (horizon_maint_done.host | default('') | trim | lower) == (horizon_maint_plan.host | trim | lower) else [] -%}
         {{ {'host': horizon_maint_plan.host, 'ids': (before + ours) | unique | list, 'job': awx_job_id | default(''),
             'unknown': _hz_maint_results | selectattr('status', 'equalto', 'unknown') | map(attribute='id') | list} }}
+      horizon_maint_done_workflow: "{{ awx_workflow_job_id | default('') | string }}"
     per_host: false
 
 - name: Horizon | the message to the sessions on the host

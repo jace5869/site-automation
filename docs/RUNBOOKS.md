@@ -1479,7 +1479,9 @@ Safety rules:
 - If a host fails, does not come back, is lost mid-run, or has services down, its node is re-managed at once so
   SolarWinds alerts on it.
 - SolarWinds errors are warnings in the report's **SolarWinds** section, never patch failures, and never delay a host
-  by more than `patch_solarwinds_timeout` seconds. Credentials are never printed.
+  by more than `patch_solarwinds_timeout` seconds per call (unmanage, re-manage). After three calls without an answer,
+  or one refused login, the job leaves SolarWinds alone for the hosts still to come, so a SolarWinds that is down does
+  not hold up each host. Credentials are never printed.
 
 **A host whose VM is in no vCenter is a physical server**: it is patched without a snapshot, and
 the plan says `NO VM - ... (a physical server: patched without a snapshot)`. Only when every

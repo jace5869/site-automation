@@ -585,7 +585,7 @@ renewal's own; the schedule leaves it empty. Everything else - what stays for a 
 | 1 | fapolicyd - check: Variables `fapolicyd_workflow: true`, `fapolicyd_since: yesterday`, and `fapolicyd_act: true` for ACT's explanation (the *ACT model key* credential) | (start) |
 | 2 | Workflow gate - has a plan (`playbooks/workflow_gate.yml`, no credential, **Prompt on launch** for **Variables**): this step's Variables `workflow_gate_var: fapolicyd_workflow_plan` | **Run on fail**, from 1 |
 | 3 | *Approval*: `Make the fapolicyd changes the check listed?`, **Timeout** 8 hours. Description: `Open the check job or its report: Changes to approve, and why.` | **Run on success**, from 2 |
-| 4 | fapolicyd - approved (the same playbook, the check's inventory, `fapolicyd_workflow` not set) | **Run on success**, from 3 |
+| 4 | fapolicyd - approved (the same playbook, the check's inventory): Variables `fapolicyd_plan_only: true`, `fapolicyd_since: yesterday`; `fapolicyd_workflow` not set | **Run on success**, from 3 |
 
 Both templates are `playbooks/fapolicyd.yml` with the *Machine* credential (sudo); tick **Prompt on launch** for
 **Limit** on both, and on the workflow, to run it on some hosts only. **Schedule:** every day 07:00. The check reads

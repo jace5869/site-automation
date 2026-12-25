@@ -87,18 +87,36 @@
 
 - name: Secret | the AD groups' LDAP login - podman made it
   ansible.builtin.fail:
-    msg: "podman secret create site-portal-ldap failed (rc {{ _portal_ldap_set.rc }}): {{ _portal_ldap_set.stderr | default('', true) | trim or 'no reason given' }}"
+    msg: >-
+      podman secret create site-portal-ldap failed (rc {{ _portal_ldap_set.rc }}):
+      {{ _portal_ldap_set.stderr | default('', true) | trim or 'no reason given' }}.
+      {{ 'Fix the error and run Site portal - deploy to recover.' if (_portal_ldap_gone is changed) else '' }}
   when: _portal_ldap_set.rc | default(0) != 0
 
 # 1.184.1 gate: no container (a refresh run may not know the deployed portal_image) - the volume's folder on the host.
-# Best effort: a new login has another fingerprint, so a hold left behind never blocks it
+# 1.186.0 (C-G5): an explicit refresh run also clears any hold files even when the secret did not change (one new bind per run).
 - name: Secret | the portal data volume's folder (to clear the LDAP bind hold)
   ansible.builtin.command:
     argv: [podman, volume, inspect, site-portal-data, --format, "{{ '{{' }}.Mountpoint{{ '}}' }}"]
-  when: not ansible_check_mode and _portal_ldap_set is changed
+  when: not ansible_check_mode and (_portal_ldap_set is changed or (_portal_refresh_only | default(false) | bool))
   changed_when: false
   failed_when: false
   register: _portal_data_dir
+
+- name: Secret | check for an existing LDAP bind hold (explicit refresh)
+  ansible.builtin.stat:
+    path: "{{ _portal_data_dir.stdout | trim }}/{{ item }}"
+  loop: [ldap-refused, ldap-pending]
+  when: >-
+    not ansible_check_mode and (_portal_refresh_only | default(false) | bool)
+    and _portal_data_dir.rc | default(1) == 0 and (_portal_data_dir.stdout | default('') | trim | length) > 0
+  register: _portal_ldap_hold_stat
+
+- name: Secret | record whether a hold file was present
+  ansible.builtin.set_fact:
+    _portal_ldap_hold_present: >-
+      {{ (_portal_ldap_hold_stat.results | default([]) | selectattr('stat', 'defined')
+          | selectattr('stat.exists', 'defined') | selectattr('stat.exists') | list | length) > 0 }}
 
 - name: Secret | clear the LDAP bind hold for the installed login
   ansible.builtin.file:
@@ -106,6 +124,11 @@
     state: absent
   loop: [ldap-refused, ldap-pending]
   when: >-
-    not ansible_check_mode and _portal_ldap_set is changed and _portal_data_dir.rc | default(1) == 0
-    and (_portal_data_dir.stdout | default('') | trim | length) > 0
+    not ansible_check_mode and (_portal_ldap_set is changed or _portal_ldap_hold_present | default(false) | bool)
+    and _portal_data_dir.rc | default(1) == 0 and (_portal_data_dir.stdout | default('') | trim | length) > 0
   failed_when: false
+  register: _portal_ldap_hold_rm
+
+- name: Secret | record whether a hold file was cleared
+  ansible.builtin.set_fact:
+    _portal_ldap_hold_cleared: "{{ _portal_ldap_hold_present | default(false) | bool and not ansible_check_mode }}"

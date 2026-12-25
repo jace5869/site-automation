@@ -1947,7 +1947,7 @@ class EmailRecipients(unittest.TestCase):
 
     def test_refused_with_why(self):
         r = f.email_also_refused("jane at example; c@example.com, @example.mil; a@b; ok@sub.example.mil", ["example.mil"])
-        self.assertEqual(r, ["jane at example (no email address in it)", "c@example.com (not in report_email_also_domains: example.mil)",
+        self.assertEqual(r, ["jane at example (no email address in it)", "c@example.com (not in report_email_also_domains: example.mil; set report_email_also_domains to allow another domain)",
                              "@example.mil (not an email address)", "a@b (not an email address)"])
         self.assertEqual(f.email_recipients([], "c@example.com, ok@sub.example.mil", "example.mil, @example.org"), ["ok@sub.example.mil"])
         # a domain is matched whole: example.mil is not in the domain "ample" + ".mil" (in two parts for tests/check_public.py)

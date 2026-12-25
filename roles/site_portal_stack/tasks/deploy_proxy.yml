@@ -43,6 +43,10 @@
         baseline_url: "{{ portal_nginx_baseline_url }}"
         baseline_status: "{{ _portal_nginx_inspect.baseline_status | default(0) | int }}"
         inc_content: "{{ lookup('ansible.builtin.template', 'nginx-portal.conf.j2') }}"
+        proxy_secret_inc_content: "{{ _portal_proxy_inc_content }}"
+      vars:
+        _portal_proxy_inc_in_nginx: "{{ (_portal_nginx_inspect.container_inc_path | dirname) ~ '/site-portal-proxy.inc' }}"
+      no_log: true
       register: _portal_way_a_res
 
     - name: Deploy | record Way A result and handle rollback fallback if needed
@@ -141,6 +145,13 @@
       changed_when: false
       failed_when: false
 
+    - name: Deploy Fallback Way B | proxy secret include
+      ansible.builtin.copy:
+        content: "{{ _portal_proxy_inc_content }}"
+        dest: "{{ portal_config_dir }}/nginx/site-portal-proxy.inc"
+        mode: "0644"
+      no_log: true
+
     - name: Deploy Fallback Way B | nginx server conf and container units
       ansible.builtin.template:
         src: "{{ item.src }}"
@@ -148,6 +159,7 @@
         mode: "0644"
       vars:
         _portal_has_crl: "{{ portal_crl_file | length > 0 }}"
+        _portal_proxy_inc_in_nginx: /etc/nginx/site-portal-proxy.inc
         _portal_resolvers: "{{ (_portal_fb_net.stdout | default('')).split() | select('match', '^[0-9.]+$') | list or ['127.0.0.1'] }}"
         _portal_has_trust: "{{ _portal_trust_parts.matched | int > 0 }}"
         _portal_has_swis: "{{ _portal_swis | bool }}"

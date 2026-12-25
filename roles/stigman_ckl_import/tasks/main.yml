@@ -281,6 +281,7 @@
   ansible.builtin.set_stats:
     data:
       stigman_update_plan: "{{ _ci_wait }}"
+      stigman_update_plan_workflow: "{{ awx_workflow_job_id | default('') | string }}"
     per_host: false
     aggregate: false
   when: >-
@@ -291,7 +292,7 @@
 # side by side, each with its own gate, one approval
 - name: Import checklists | hand the plan on under its own name (stigman_ckl_import_plan_var)
   ansible.builtin.set_stats:
-    data: "{{ {stigman_ckl_import_plan_var: _ci_wait} }}"
+    data: "{{ {stigman_ckl_import_plan_var: _ci_wait, stigman_ckl_import_plan_var ~ '_workflow': awx_workflow_job_id | default('') | string} }}"
     per_host: false
     aggregate: false
   when: >-

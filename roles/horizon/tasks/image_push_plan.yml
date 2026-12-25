@@ -91,6 +91,7 @@
       horizon_push_plan: >-
         {{ _hz_plan | combine({'planned': now(utc=true).strftime('%Y-%m-%d %H:%M UTC'), 'job': awx_job_id | default(''),
                                'url': _hz_read.url}) }}
+      horizon_push_plan_workflow: "{{ awx_workflow_job_id | default('') | string }}"
     per_host: false
 
 - name: Horizon | waiting for approval

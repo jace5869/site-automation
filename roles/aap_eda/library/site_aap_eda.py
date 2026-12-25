@@ -152,9 +152,9 @@ class Setup:
                 time.sleep(2)
             book = self.named("rulebooks", RULEBOOK, project=project["id"])
             if book:
-                if "rulebook_content" not in book:
+                if "rulesets" not in book:
                     book = self.request("rulebooks/%d/" % book["id"])
-                if not book.get("rulebook_content"):
+                if not book.get("rulesets"):
                     raise RuntimeError("SA-EDA-04: check the imported rulebook content.")
                 return book
         text = "SA-EDA-04: sync the EDA project and rerun setup when " + RULEBOOK + " is imported."
@@ -174,7 +174,7 @@ class Setup:
         if not self.org_id:
             raise RuntimeError("SA-EDA-01: check EDA organization access.")
         ids = {}
-        for role, expected in (("stream", "external"), ("controller", "Red Hat Ansible Automation Platform"),
+        for role, expected in (("stream", "event_stream"), ("controller", "Red Hat Ansible Automation Platform"),
                                ("git", "Source Control"), ("registry", "Container Registry")):
             name = p[role + "_credential"].strip()
             if not name and role in ("stream", "controller"):
@@ -182,15 +182,15 @@ class Setup:
             ids[role] = None
             if name:
                 cred = self.named("eda-credentials", name, org=self.org_id, credential=True)
-                key = "kind" if role == "stream" else "name"
+                key = "namespace" if role == "stream" else "name"
                 if key not in (cred.get("credential_type") or {}):
                     cred = self.request("eda-credentials/%d/" % cred["id"])
                 if (cred.get("credential_type") or {}).get(key) != expected:
                     raise RuntimeError("SA-EDA-02: credential %s requires type %s." % (name, expected))
                 ids[role] = cred["id"]
 
-        project = self.ensure("projects", p["project"], credential_id=ids["git"], **source)
-        de = self.ensure("decision-environments", p["de_name"], image_url=p["de_image"], credential_id=ids["registry"])
+        project = self.ensure("projects", p["project"], eda_credential_id=ids["git"], **source)
+        de = self.ensure("decision-environments", p["de_name"], image_url=p["de_image"], eda_credential_id=ids["registry"])
         stream = self.ensure("event-streams", p["stream"], eda_credential_id=ids["stream"])
         if stream:
             url = urlsplit(stream.get("url") or "")
@@ -205,7 +205,7 @@ class Setup:
         if book and stream:
             mappings = yaml.safe_dump([dict(source_name="ServiceNow", event_stream_id=stream["id"],
                                             event_stream_name=stream["name"],
-                                            rulebook_hash=hashlib.sha256(book["rulebook_content"].encode()).hexdigest())])
+                                            rulebook_hash=hashlib.sha256(book["rulesets"].encode()).hexdigest())])
         variables = dict(vm_deploy_eda_template=PICKUP, vm_deploy_eda_organization=p["organization"],
                          vm_deploy_eda_tables=p["tables"])
         self.ensure("activations", p["activation"], rulebook_id=book and book["id"], decision_environment_id=de.get("id"),

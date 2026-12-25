@@ -33,7 +33,7 @@ class Fake(Api):
         self.objects = {"organizations": [dict(id=2, name="SITEA")],
                         "eda-credentials": [dict(id=5, name="VM pickup only", organization_id=7),
                                             dict(id=6, name="ServiceNow VM requests", organization_id=2,
-                                                 credential_type=dict(kind="external")),
+                                                 credential_type=dict(kind="basic", namespace="event_stream")),
                                             dict(id=7, name="VM pickup only", organization_id=2,
                                                  credential_type=dict(name="Red Hat Ansible Automation Platform"))],
                         "rulebooks": [], "projects": [], "event-streams": [], "decision-environments": [], "activations": []}
@@ -55,7 +55,7 @@ class Fake(Api):
             rows.append(row)
             if kind == "projects":
                 store["rulebooks"].append(dict(id=9, name="vm_deploy_servicenow.yml", project_id=row["id"],
-                                               rulebook_content=(ROOT / "extensions/eda/rulebooks/vm_deploy_servicenow.yml").read_text()))
+                                               rulesets=(ROOT / "extensions/eda/rulebooks/vm_deploy_servicenow.yml").read_text()))
             if kind == "event-streams":
                 row["url"] = "https://aap.corp.example.mil/api/eda/v1/external_event_stream/test/"
             return 201, row
@@ -95,7 +95,7 @@ class TestSetup(unittest.TestCase):
         self.assertEqual(activation["eda_credentials"], [7])
         self.assertNotIn("event_streams", activation)
         stream = self.api.objects["event-streams"][0]
-        content = self.api.objects["rulebooks"][0]["rulebook_content"]
+        content = self.api.objects["rulebooks"][0]["rulesets"]
         self.assertEqual(yaml.safe_load(activation["source_mappings"]), [
             dict(source_name=yaml.safe_load(content)[0]["sources"][0]["name"], event_stream_id=stream["id"],
                  event_stream_name=stream["name"], rulebook_hash=hashlib.sha256(content.encode()).hexdigest())])
@@ -120,11 +120,18 @@ class TestSetup(unittest.TestCase):
                       dict(id=9, name="Registry", credential_type=dict(name="Container Registry"))])
         for cred in creds[1:]:
             expected = cred["credential_type"]
-            cred["credential_type"] = dict(name="Wrong", kind="wrong")
-            with self.assertRaisesRegex(RuntimeError, "SA-EDA-02.*" + cred["name"] + ".*" + next(iter(expected.values()))):
+            want = expected.get("namespace") or expected["name"]
+            cred["credential_type"] = dict(name="Wrong", kind="wrong", namespace="wrong")
+            with self.assertRaisesRegex(RuntimeError, "SA-EDA-02.*" + cred["name"] + ".*" + want):
                 self.apply()
             cred["credential_type"] = expected
             self.assertFalse(self.api.writes)
+        # Positive check: valid git & registry creds use eda_credential_id
+        self.apply()
+        self.assertEqual(self.api.objects["projects"][0]["eda_credential_id"], 8)
+        self.assertNotIn("credential_id", self.api.objects["projects"][0])
+        self.assertEqual(self.api.objects["decision-environments"][0]["eda_credential_id"], 9)
+        self.assertNotIn("credential_id", self.api.objects["decision-environments"][0])
 
     def test_drift(self):
         self.p["activation_enabled"] = True

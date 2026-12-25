@@ -18,7 +18,7 @@
       {%- endfor -%}
       {{ out }}
     _sw_pr_patterns: >-
-      {{ (sw_pick_where_names.replace(',', '\n').splitlines() if sw_pick_where_names is string
+      {{ ((sw_pick_where_names.splitlines() | join(',')).split(',') if sw_pick_where_names is string
           else (sw_pick_where_names or []))
          | map('string') | map('trim') | reject('equalto', '') | list }}
 
@@ -100,6 +100,14 @@
                       ~ ((' (' ~ _sw_pr_read.left_out ~ ' left out, sw_pick_max: ' ~ (sw_pick_max | int) ~ ')')
                          if _sw_pr_read.left_out | default(0) | int > 0 else ''),
               'empty_choice': '(no SolarWinds nodes available; run SolarWinds - refresh node pick list)'}) -%}
+      {#- 1.186.0: AAP - set up job templates never changes a question that is there; a survey made before still offers four windows -#}
+      {%-   set _ = out.append({
+              'template': t.template,
+              'kind': t.kind,
+              'question': 'sw_node_duration',
+              'multiselect': false,
+              'only_if_choices': ['1h', '4h', '8h', 'until_remanage'],
+              'choices': ['30m', '1h', '2h', '4h', '8h', '12h', '24h', '72h', 'until_remanage']}) -%}
       {%- endfor -%}
       {{ out }}
   when:
@@ -132,7 +140,7 @@
       {%-   set _ = out.append('NOT UPDATED: 0 matching node(s) - existing survey list kept unchanged.') -%}
       {%- else -%}
       {%-   for p in _sw_pr_set.problems | default([]) -%}{%- set _ = out.append('NOT UPDATED: ' ~ p) -%}{%- endfor -%}
-      {%-   for r in _sw_pr_set.results | default([]) -%}
+      {%-   for r in _sw_pr_set.results | default([]) if not r.skipped | default(false) -%}
       {%-     set what = {'job': 'job template', 'workflow': 'workflow job template'}[r.kind] | default('template') ~ ' ' ~ r.template -%}
       {%-     if not r.ok -%}
       {%-       set _ = out.append('NOT UPDATED ' ~ what ~ ' (question ' ~ r.question ~ '): ' ~ r.error) -%}

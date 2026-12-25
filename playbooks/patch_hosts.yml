@@ -350,7 +350,7 @@
   # once, before any host is patched: a host whose VM is not found stops the job here (on the AAP side: run_once,
   # delegated to localhost; a Limit of hosts needs no localhost). patch_snapshot, or the VMware protected lists by VM
   # name with patch_protected_vm_lookup (1.70.5)
-  hosts: "{{ target | default('patch_hosts') }}:&patch_reached{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  hosts: "{{ target | default('patch_hosts') }}{{ ',' if target | default('') | string is search(',') else ':' }}&patch_reached{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   vars:
     _patch_vm_lookup: >-
@@ -389,7 +389,7 @@
       when: patch_could_not is defined
 
 - name: Patch hosts
-  hosts: "{{ target | default('patch_hosts') }}:&patch_reached{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
+  hosts: "{{ target | default('patch_hosts') }}{{ ',' if target | default('') | string is search(',') else ':' }}&patch_reached{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   become: true
   gather_facts: false
   serial: "{{ patch_serial | default(1) }}"

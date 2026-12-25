@@ -158,6 +158,15 @@
     aggregate: true
   when: service_watch_outcome == 'awaiting_approval'
 
+# on its own: aggregate adds a second host's text to the first's (4242 -> 42424242), and the apply job then refuses
+- name: Watch | which workflow run the fix is from (set_stats)
+  ansible.builtin.set_stats:
+    data:
+      service_watch_fix_workflow: "{{ awx_workflow_job_id | default('') | string }}"
+    per_host: false
+    aggregate: false
+  when: service_watch_outcome == 'awaiting_approval'
+
 - name: Watch | record the outcome
   ansible.builtin.include_tasks: record.yml
   vars:

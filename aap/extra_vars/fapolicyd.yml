@@ -38,6 +38,10 @@
 #   - "permissive: 1 -> 0"
 
 # ---- fapolicyd -----------------------------------------------------------------------------------
+## true on the workflow's last template, "fapolicyd - approved": it makes only what its own workflow
+## run approved, never fapolicyd_approved.
+# fapolicyd_plan_only: false
+
 ## fapolicyd's folder: fapolicyd.conf, fapolicyd.trust, trust.d, rules.d
 # fapolicyd_dir: /etc/fapolicyd
 
@@ -248,8 +252,8 @@
 # report_email_also: []
 
 ## The domains an address in report_email_also may be in (a subdomain too), e.g. [yoursite.mil]; any
-## other is listed in the job and gets no email. Empty = any domain (your mail relay may still
-## refuse some).
+## other is listed in the job and gets no email. Empty = the domains of report_email_to, or of
+## report_email_from when that is empty too (set this list to allow another domain).
 # report_email_also_domains: []
 
 ## the sender, e.g. aap-noreply@yoursite.mil

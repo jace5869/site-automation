@@ -52,6 +52,14 @@
         quiet: true
       run_once: true
 
+    - name: The ACT plan came from this workflow run
+      ansible.builtin.include_role:
+        name: site_findings
+        tasks_from: approved_plan.yml
+      vars:
+        _ap_var: act_triage
+        _ap_workflow: "Fix with approval (ACT)"
+
     - name: Skip hosts with nothing approved
       ansible.builtin.meta: end_host
       when: _approved | length == 0

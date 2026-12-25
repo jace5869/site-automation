@@ -20,6 +20,7 @@ STIG Manager is never written to here: stig_update_plan only lists what workflow
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
+import datetime
 import os
 import re
 
@@ -358,7 +359,7 @@ def evaluate_note(scan):
 
 
 def stig_compare(scan, stigman=None, host="", severity=None, statuses=None, stigman_used=False, missing_severity="warning",
-                 ignore=None, disagree_severity="none", scanner="openscap"):
+                 ignore=None, disagree_severity="none", scanner="openscap", read_max_days=0, today=None):
     """One host: its scan (site_stig_scan's result), its STIG Manager record (site_stigman_read's hosts[host], {}
     when STIG Manager is not used) -> {host, scanned, ..., drift, new, disagree, fixed_open, unreviewed, ignored,
     by_hand, findings, row}."""
@@ -507,6 +508,22 @@ def stig_compare(scan, stigman=None, host="", severity=None, statuses=None, stig
                                         "(docs/STIG_DRIFT.md)."
                                         + (" A web site or database checklist is the asset STIG Manager named <host>-<site>-<instance> "
                                            "when it imported it." if (scan.get("site") or scan.get("instance")) else "")})
+    # Windows read mode: warn when the checklist read is older than win_check_stig_read_max_days
+    ct = str(out.get("checklist_time") or "").strip()
+    if ct and read_max_days and int(read_max_days) > 0:
+        try:
+            cdate = datetime.datetime.strptime(ct[:10], "%Y-%m-%d").date()
+            ref = today if isinstance(today, datetime.date) else datetime.datetime.now(datetime.timezone.utc).date()
+            age_days = (ref - cdate).days
+            if age_days > int(read_max_days):
+                out["findings"].append({"check": "stig", "id": "stig:read-stale" + tag, "severity": "warning",
+                                        "summary": say + "the checklist read is %d days old (from %s, limit %d days)" % (
+                                            age_days, ct[:10], int(read_max_days)),
+                                        "hint": "",
+                                        "note": "Evaluate-STIG was not run (win_check_stig_evaluate_read): check that its scheduled task "
+                                                "is still running, or raise win_check_stig_read_max_days."})
+        except ValueError:
+            pass
     out["row"] = stig_host_row(out)
     return out
 

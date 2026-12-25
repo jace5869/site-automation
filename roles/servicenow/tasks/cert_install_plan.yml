@@ -73,8 +73,9 @@
   ansible.builtin.set_stats:
     data:
       cert_install_plan: "{{ _ci_ready }}"
+      cert_install_plan_workflow: "{{ awx_workflow_job_id | default('') | string }}"
     per_host: false
-    aggregate: true
+    aggregate: false
   when: _ci_ready | length > 0
 
 - name: Certificate install | NEEDS APPROVAL

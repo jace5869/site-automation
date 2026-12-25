@@ -973,6 +973,92 @@
     msg: "podman secret create site-portal-aap-token failed (rc {{ _portal_secret_set.rc }}): {{ _portal_secret_set.stderr | default('', true) | trim or 'no reason given' }}"
   when: _portal_secret_set.rc | default(0) != 0
 
+# ---------------------------------------------------------------- 1.186.0: the proxy shared secret (S-1)
+# Generated once on first deploy/upgrade and kept on later deploys. Passed to site-portal-app via podman secret
+# (PORTAL_PROXY_SECRET) and to nginx via a separate include file (site-portal-proxy.inc). Never logged or in argv.
+- name: Secret | proxy shared secret - file state
+  ansible.builtin.stat:
+    path: "{{ portal_config_dir }}/proxy-secret"
+  register: _portal_proxy_file
+  check_mode: false
+
+- name: Secret | proxy shared secret - current podman secret state
+  ansible.builtin.command:
+    argv: [podman, secret, inspect, site-portal-proxy-secret, --format, "{{ '{{' }}index .Spec.Labels \"site.sha256\"{{ '}}' }}"]
+  register: _portal_proxy_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Secret | proxy shared secret - read existing file
+  ansible.builtin.slurp:
+    src: "{{ portal_config_dir }}/proxy-secret"
+  register: _portal_proxy_slurp
+  when: _portal_proxy_file.stat.exists
+  no_log: true
+  changed_when: false
+  check_mode: false
+
+- name: Secret | proxy shared secret - read existing podman secret when file missing
+  ansible.builtin.command:
+    argv: [podman, secret, inspect, --showsecret, --format, "{{ '{{' }}.SecretData{{ '}}' }}", site-portal-proxy-secret]
+  register: _portal_proxy_show
+  when: not _portal_proxy_file.stat.exists and _portal_proxy_state.rc == 0
+  no_log: true
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Secret | proxy shared secret - pick existing or generate once
+  ansible.builtin.set_fact:
+    _portal_proxy_secret: >-
+      {{ (_portal_proxy_slurp.content | b64decode | trim)
+         if (_portal_proxy_file.stat.exists and (_portal_proxy_slurp.content | default('') | length > 0))
+         else (_portal_proxy_show.stdout | trim)
+         if (_portal_proxy_show.rc | default(1) == 0 and (_portal_proxy_show.stdout | default('') | trim | length > 0))
+         else lookup('ansible.builtin.password', '/dev/null', length=64, chars=['0123456789abcdef']) }}
+  no_log: true
+
+- name: Secret | proxy shared secret - keep copy on host (mode 0600)
+  ansible.builtin.copy:
+    dest: "{{ portal_config_dir }}/proxy-secret"
+    content: "{{ _portal_proxy_secret }}\n"
+    mode: "0600"
+  no_log: true
+
+- name: Secret | proxy shared secret - old value removed first (podman before 4.7)
+  ansible.builtin.command:
+    argv: [podman, secret, rm, site-portal-proxy-secret]
+  when: >-
+    _portal_proxy_state.rc == 0 and (_portal_proxy_state.stdout | trim) != (_portal_proxy_secret | hash('sha256'))
+    and _portal_podman.stdout is version('4.7', '<')
+  changed_when: true
+  no_log: true
+
+- name: Secret | proxy shared secret - create or replace
+  ansible.builtin.command:
+    argv: >-
+      {{ ['podman', 'secret', 'create']
+         + (['--replace'] if _portal_podman.stdout is version('4.7', '>=') and _portal_proxy_state.rc == 0 else [])
+         + ['--label', 'site.sha256=' ~ (_portal_proxy_secret | hash('sha256')), 'site-portal-proxy-secret', '-'] }}
+    stdin: "{{ _portal_proxy_secret }}"
+    stdin_add_newline: false
+  when: _portal_proxy_state.rc != 0 or (_portal_proxy_state.stdout | trim) != (_portal_proxy_secret | hash('sha256'))
+  changed_when: true
+  failed_when: false
+  no_log: true
+  register: _portal_proxy_set
+
+- name: Secret | proxy shared secret - podman made it
+  ansible.builtin.fail:
+    msg: "podman secret create site-portal-proxy-secret failed (rc {{ _portal_proxy_set.rc }}): {{ _portal_proxy_set.stderr | default('', true) | trim or 'no reason given' }}"
+  when: _portal_proxy_set.rc | default(0) != 0
+
+- name: Secret | proxy shared secret - nginx include snippet
+  ansible.builtin.set_fact:
+    _portal_proxy_inc_content: "proxy_set_header X-Portal-Proxy-Secret \"{{ _portal_proxy_secret }}\";\n"
+  no_log: true
+
 # Ask ACT runs in this service. Resolve only the provider, URL and model into settings.json.
 # site_act_env can also contain secrets, so never copy the full environment.
 - name: Ask ACT | provider settings
@@ -1639,6 +1725,15 @@
     _portal_resolvers: "{{ (_portal_own_net.stdout | default('')).split() | select('match', '^[0-9.]+$') | list or ['127.0.0.1'] }}"
   when: (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool
 
+- name: Own nginx | its proxy secret include
+  ansible.builtin.copy:
+    content: "{{ _portal_proxy_inc_content }}"
+    dest: "{{ portal_config_dir }}/nginx/site-portal-proxy.inc"
+    mode: "0644"
+  no_log: true
+  register: _portal_proxy_inc
+  when: (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool
+
 - name: Own nginx | its server
   ansible.builtin.template:
     src: nginx-portal-server.conf.j2
@@ -1646,15 +1741,26 @@
     mode: "0644"
   vars:
     _portal_has_crl: "{{ portal_crl_file | length > 0 }}"
+    _portal_proxy_inc_in_nginx: /etc/nginx/site-portal-proxy.inc
   register: _portal_nginx_conf
   when: (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool
 
 # behind STIG Manager's nginx: for a person to read into that nginx - the role never changes it
+- name: Config | the nginx proxy secret include (nginx-portal-proxy.inc)
+  ansible.builtin.copy:
+    content: "{{ _portal_proxy_inc_content }}"
+    dest: "{{ portal_config_dir }}/nginx-portal-proxy.inc"
+    mode: "0644"
+  no_log: true
+  when: not (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool
+
 - name: Config | the nginx lines to add (nginx-portal.conf)
   ansible.builtin.template:
     src: nginx-portal.conf.j2
     dest: "{{ portal_config_dir }}/nginx-portal.conf"
     mode: "0644"
+  vars:
+    _portal_proxy_inc_in_nginx: "{{ (((_portal_nginx_inspect | default({})).container_inc_path | default('')) | dirname ~ '/site-portal-proxy.inc') if ((_portal_nginx_inspect | default({})).container_inc_path | default('')) else '/etc/nginx/site-portal-proxy.inc' }}"
   when: not (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool
 
 # 1.68.1: optional, the same way - STIG Manager's page with the script that opens a scorecard link's review
@@ -1733,7 +1839,7 @@
   when: >-
     _portal_pre.results[0].stdout in ['active', 'activating', 'reloading']
     and ('site-portal-app.container' in _changed or _portal_app_files is changed or _portal_docs_files is changed or _portal_settings_file is changed
-         or _portal_actions_file is changed or _portal_logo_file is changed or _portal_secret_set is changed or _portal_trust is changed
+         or _portal_actions_file is changed or _portal_logo_file is changed or _portal_secret_set is changed or _portal_proxy_set is changed or _portal_trust is changed
          or _portal_health_ca is changed or (_portal_swis_ca_mon | default({})) is changed or _portal_swis_set is changed or _portal_swis_gone is changed
          or _portal_rdb_set is changed or _portal_rdb_gone is changed
          or _portal_ldap_set is changed or _portal_ldap_gone is changed
@@ -1782,7 +1888,7 @@
     _changed: "{{ _portal_units.results | selectattr('changed') | map(attribute='item') | list }}"
   when: >-
     (_portal_use_own_nginx | default(portal_own_nginx | bool)) | bool and _portal_pre.results[1].stdout in ['active', 'activating', 'reloading']
-    and ('site-portal-nginx.container' in _changed or _portal_nginx_conf is changed or _portal_tls is changed
+    and ('site-portal-nginx.container' in _changed or _portal_nginx_conf is changed or _portal_proxy_inc is changed or _portal_tls is changed
          or _portal_crl_gone is changed)
 
 - name: Firewall | is the portal's port open (own nginx)
@@ -1999,7 +2105,8 @@
     _logo: "{{ (_portal_ready.stdout | default('{}') | from_json).logo | default('') }}"
     _tail: >-
       {{ ['The portal: ' ~ portal_public_url] if not _portal_verify_paste | bool else
-         ['Once, by hand: read the lines of ' ~ portal_config_dir ~ '/nginx-portal.conf (below) into the server block of your'
+         ['Once, by hand: copy ' ~ portal_config_dir ~ '/nginx-portal-proxy.inc to /etc/nginx/site-portal-proxy.inc (or'
+          ~ ' beside your include) without printing it, read the lines of ' ~ portal_config_dir ~ '/nginx-portal.conf (below) into the server block of your'
           ~ ' reverse proxy, above its location /, then sudo podman exec <nginx> nginx -t and sudo podman exec <nginx> nginx -s'
           ~ ' reload. The portal is then ' ~ portal_public_url ~ ' (docs/SITE_PORTAL.md, "Add /portal/ to your nginx").',
           'Optional (1.68.1): ' ~ portal_config_dir ~ '/nginx-stigman-links.conf - scorecard links that open the review'

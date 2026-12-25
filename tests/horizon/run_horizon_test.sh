@@ -42,7 +42,7 @@ run() {
     (cd "$repo" && env HORIZON_URL="http://127.0.0.1:$port" HORIZON_DOMAIN=CORP HORIZON_USERNAME=svc-horizon HORIZON_PASSWORD=goodpw \
         ANSIBLE_NOCOLOR=1 ANSIBLE_ROLES_PATH=roles ANSIBLE_FILTER_PLUGINS=plugins/filter ANSIBLE_LOCALHOST_WARNING=False \
         ANSIBLE_DEPRECATION_WARNINGS=False ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_SHOW_CUSTOM_STATS=1 ${HZ_ENV:-} \
-        "$ap" -i "$work/inv.yml" "playbooks/$pb" -e '{"horizon_protected_pools": ["IC-Prot*"]}' -e "$vars" ${CHECK:+--check}) > "$work/out.txt" 2>&1
+        "$ap" -i "$work/inv.yml" "playbooks/$pb" -e '{"horizon_protected_pools": ["IC-Prot*"], "awx_workflow_job_id": 71}' -e "$vars" ${CHECK:+--check}) > "$work/out.txt" 2>&1
     local rc=$?
     if { [ "$want" = ok ] && [ $rc -ne 0 ]; } || { [ "$want" = fail ] && [ $rc -eq 0 ]; }; then
         echo "FAIL - $name: exit $rc (wanted $want)"; grep -E '"msg"|ERROR|FAILED|fatal' "$work/out.txt" | head -8 | cut -c1-300; fails=$((fails + 1)); return 1
@@ -68,7 +68,7 @@ import json, sys
 text = open(sys.argv[1]).read()
 i = text.rindex("RUN: ")
 obj, _ = json.JSONDecoder().raw_decode(text[i + 5:].lstrip())
-print(json.dumps({sys.argv[2]: obj[sys.argv[2]]}))
+print(json.dumps({k: obj[k] for k in (sys.argv[2], sys.argv[2] + "_workflow") if k == sys.argv[2] or k in obj}))
 PY
 }
 logged() { grep -c -- "$1" "$work/log.jsonl"; }

@@ -23,6 +23,14 @@
       {{ 'Wildcards (* ?) are not accepted: ' ~ _vm_names | select('search', '[*?]') | join(', ') if _vm_names else 'None given.' }}
     quiet: true
 
+- name: VMware | not more than vm_names_max ({{ vm_names_max }}) at once
+  ansible.builtin.assert:
+    that: _vm_names | length <= vm_names_max | int
+    fail_msg: >-
+      Refused: {{ _vm_names | length }} VMs named - more than vm_names_max ({{ vm_names_max }}).
+      Nothing was changed. Use fewer names, or use the picked workflows for more.
+    quiet: true
+
 - name: VMware | find each VM in vCenter
   vmware.vmware.vm_info:
     name: "{{ item }}"

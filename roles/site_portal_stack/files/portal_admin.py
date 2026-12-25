@@ -923,7 +923,7 @@ def render(portal, cn, query, metadata):
     if dropped:
         header += ('<div class="note warn"><b>Saved grants dropped</b> &mdash; %d grant%s saved for %s %s dropped at %s: this portal '
                    'reads %s, where template numbers and names mean other templates. They are listed in Activity; save the '
-                   'templates again (or import a backup) to give access here.</div>' %
+                   'templates again (or copy back both /data/access.json and /data/portal-grants.json) to give access here.</div>' %
                    (dropped["count"], "" if dropped["count"] == 1 else "s", e(dropped["controller"] or "a controller not recorded"),
                     "was" if dropped["count"] == 1 else "were", e(dropped["at"]), e(access.controller_id(cfg.aap_url) or "no controller")))
     # 1.133.0 (Codex #3, #4): a saved grant whose template is gone or renamed is shown - never applied

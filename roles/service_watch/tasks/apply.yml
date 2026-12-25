@@ -18,6 +18,14 @@
     quiet: true
   run_once: true
 
+- name: Apply | the plan came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: "{{ 'service_watch_fix' if service_watch_fix is defined else 'act_triage' }}"
+    _ap_workflow: "Service watch - approve or self-heal"
+
 - name: Apply | what was approved for this host
   ansible.builtin.set_fact:
     # The fix shown in NEEDS APPROVAL (service_watch_fix). ACT's raw proposals (act_triage) are

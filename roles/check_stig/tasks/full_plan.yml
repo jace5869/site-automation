@@ -23,7 +23,7 @@
     # handed on first: kept for the approval also when the planner below stops on an error (its own hand-on has it first)
     - name: STIG full scan | the plan so far, handed on (set_stats)
       ansible.builtin.set_stats:
-        data: "{{ {_fp_var: _fp_first} }}"
+        data: "{{ {_fp_var: _fp_first, _fp_var ~ '_workflow': awx_workflow_job_id | default('') | string} }}"
         per_host: false
         aggregate: false
       when: _fp_first | length > 0 and check_stig_update_workflow | default(false) | bool

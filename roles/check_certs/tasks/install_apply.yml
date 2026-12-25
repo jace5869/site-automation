@@ -18,6 +18,14 @@
     quiet: true
   run_once: true
 
+- name: Certs | install | the approved plan came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: cert_install_plan
+    _ap_workflow: "Certificate install, with an approval"
+
 # A host of the plan that this job does not run on (another inventory, a Limit) would be left out without a word
 - name: Certs | install | every host of the plan is in this job
   ansible.builtin.assert:

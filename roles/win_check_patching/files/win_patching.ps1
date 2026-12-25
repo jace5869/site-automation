@@ -94,7 +94,10 @@ if (Get-Setting 'search_pending' $false) {
                 Add-Finding 'patching:missing' $level ("$($titles.Count) update(s) are available and not installed ($by); first: " + $titles[0]) $hint
             }
         }
-        catch { $facts.search = 'failed: ' + $_.Exception.Message }
+        catch {
+            $facts.search = 'failed: ' + $_.Exception.Message
+            Add-Finding 'patching:search-failed' 'warning' ("Windows Update search failed: " + $_.Exception.Message) $hint
+        }
     }
 }
 Write-Result

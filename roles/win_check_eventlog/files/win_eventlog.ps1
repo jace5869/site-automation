@@ -40,8 +40,22 @@ function Invoke-Native([string] $Exe, [string[]] $Arguments) {
 $hours = [int](Get-Setting 'hours' 24)
 $errorWarn = [int](Get-Setting 'error_warn' 50)
 $since = (Get-Date).AddHours(-$hours)
+$script:unreadable = @{}
+function Add-Unreadable([string] $Name, [string] $Reason) {
+    if ($Name -and -not $script:unreadable.ContainsKey($Name)) {
+        $script:unreadable[$Name] = $Reason
+    }
+}
 function Get-Events($Filter) {
-    try { return @(Get-WinEvent -FilterHashtable $Filter -ErrorAction Stop) } catch { return @() }
+    try { return @(Get-WinEvent -FilterHashtable $Filter -ErrorAction Stop) }
+    catch {
+        $id = [string]$_.FullyQualifiedErrorId
+        $msg = [string]$_.Exception.Message
+        if ($id -notlike 'NoMatchingEventsFound*' -and $msg -notlike '*No events were found*') {
+            Add-Unreadable ([string]$Filter.LogName) $msg
+        }
+        return @()
+    }
 }
 function Get-Line($Event) {
     $m = [string]$Event.Message
@@ -55,7 +69,10 @@ if ($down.Count -gt 0) { Add-Finding 'eventlog:unexpected-shutdown' 'critical' (
 $bsod = @(Get-Events @{ LogName = 'System'; Id = 1001; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; StartTime = $since })
 if ($bsod.Count -gt 0) { Add-Finding 'eventlog:bugcheck' 'critical' ("the server crashed (bugcheck / blue screen): " + (Get-Line $bsod[0])) 'Get-ChildItem C:\Windows\Minidump; Get-WinEvent -FilterHashtable @{LogName=''System''; Id=1001} -MaxEvents 5 | Format-List' }
 # Disk and file system errors
-$disk = @(Get-Events @{ LogName = 'System'; ProviderName = 'disk', 'Ntfs', 'volmgr', 'stornvme', 'storahci', 'iScsiPrt', 'mpio'; Level = 1, 2; StartTime = $since })
+# (Get-WinEvent refuses the whole query when one provider is not on this server, e.g. mpio)
+$diskProviders = @('disk', 'Ntfs', 'volmgr', 'stornvme', 'storahci', 'iScsiPrt', 'mpio' | Where-Object { Get-WinEvent -ListProvider $_ -ErrorAction SilentlyContinue })
+$disk = @()
+if ($diskProviders.Count -gt 0) { $disk = @(Get-Events @{ LogName = 'System'; ProviderName = $diskProviders; Level = 1, 2; StartTime = $since }) }
 if ($disk.Count -gt 0) { Add-Finding 'eventlog:disk-errors' 'critical' ("$($disk.Count) disk / file system error(s) in the last $hours hours; latest: " + (Get-Line $disk[0])) $hintSys }
 # The Security log was cleared (1102)
 $cleared = @(Get-Events @{ LogName = 'Security'; Id = 1102; StartTime = $since })
@@ -73,6 +90,15 @@ foreach ($name in @('System', 'Application', 'Security')) {
         $log = Get-WinEvent -ListLog $name -ErrorAction Stop
         if ($log.IsLogFull) { Add-Finding "eventlog:full:$name" 'critical' "the $name event log is full (mode $($log.LogMode)): new events are being lost" "Get-WinEvent -ListLog $name | Format-List *" }
     }
-    catch { }
+    catch {
+        Add-Unreadable $name ([string]$_.Exception.Message)
+    }
+}
+if ($script:unreadable.Count -gt 0) {
+    $names = @($script:unreadable.Keys | Sort-Object)
+    $facts.unreadable = $names
+    foreach ($name in $names) {
+        Add-Finding "eventlog:unreadable:$name" 'warning' "could not read the $name event log: $($script:unreadable[$name])" "Check that the WinRM account has read access to the $name event log (Event Log Readers or Administrators)"
+    }
 }
 Write-Result

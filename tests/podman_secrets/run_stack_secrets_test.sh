@@ -14,13 +14,17 @@ py="${SECRETS_TEST_PYTHON:-$(command -v python3)}"
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
 fails=0
-mkdir -p "$work/bin" "$work/secrets"
+mkdir -p "$work/bin" "$work/secrets" "$work/values" "$work/config"
 
 cat > "$work/bin/podman" <<EOF
 #!/bin/bash
 echo "\$*" >> "$work/calls"
 d="$work/secrets"
 [ "\$1" = secret ] || exit 1
+if [ "\$2" = inspect ] && [ "\$3" = --showsecret ]; then     # the value itself, podman 4.7 and newer
+    [ "\$(printf '%s\n' "\${FAKE_PODMAN_VERSION%%-*}" 4.7 | sort -V | head -1)" = 4.7 ] || { echo "Error: unknown flag: --showsecret" >&2; exit 125; }
+    n="\${@: -1}"; [ -f "$work/values/\$n" ] || { echo "Error: no such secret \$n" >&2; exit 125; }; cat "$work/values/\$n"; exit 0
+fi
 case "\$2" in
   inspect) [ -f "\$d/\$3" ] || { echo "Error: no such secret \$3" >&2; exit 125; }; cat "\$d/\$3"; exit 0 ;;
   rm) [ -f "\$d/\$3" ] || { echo "Error: no such secret \$3" >&2; exit 1; }; rm -f "\$d/\$3"; exit 0 ;;
@@ -36,10 +40,11 @@ case "\$2" in
       esac
       shift
     done
-    cat > /dev/null
+    value="\$(cat)"
     [ -n "\${FAKE_PODMAN_FAIL:-}" ] && { echo "\$FAKE_PODMAN_FAIL" >&2; exit 125; }
     [ \$replace -eq 1 ] && [ ! -f "\$d/\$name" ] && [ "\$FAKE_PODMAN_VERSION" = 4.9.4-rhel ] && { echo "Error: deleting secret : : no secret data with ID" >&2; exit 125; }
     [ -f "\$d/\$name" ] && [ \$replace -eq 0 ] && { echo "Error: \$name: secret name in use" >&2; exit 125; }
+    printf '%s' "\$value" > "$work/values/\$name"
     printf '%s' "\$label" > "\$d/\$name"; exit 0 ;;
 esac
 exit 1
@@ -58,6 +63,7 @@ PY
     printf -- '- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars_files: [%s]\n  vars: {_portal_wall_vc: false, _portal_wall_ontap: false}\n  tasks:\n    - ansible.builtin.include_tasks: %s\n' \
         "$repo/roles/$1/defaults/main.yml" "$work/$1.yml" > "$work/$1-play.yml"
 }
+cp "$repo/roles/site_portal_stack/tasks/ldap_login.yml" "$work/"     # included by the portal's tasks
 tasks site_portal_stack "Secret |"
 tasks stigman_stack "Secrets |"
 tasks vmware_ask_stack "Secrets |"
@@ -66,7 +72,7 @@ tasks vmware_ask_stack "Secrets |"
 run() {
     : > "$work/calls"
     PATH="$work/bin:$PATH" FAKE_PODMAN_VERSION="$2" ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_DEPRECATION_WARNINGS=False \
-        "$ap" -i localhost, "$work/$1-play.yml" -e "$3" > "$work/out.txt" 2>&1
+        "$ap" -i localhost, "$work/$1-play.yml" -e "portal_config_dir=$work/config" -e "$3" > "$work/out.txt" 2>&1
     rc=$?
 }
 sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
@@ -95,6 +101,28 @@ clean
 FAKE_PODMAN_FAIL="Error: creating secret: disk quota exceeded" run site_portal_stack 4.9.4-rhel "$(P 4.9.4-rhel tok-four-0004)"
 check "portal, podman refuses: the job stops with podman's reason, never the token or its hash" \
     '[ $rc != 0 ] && grep -q "podman secret create site-portal-aap-token failed (rc 125): Error: creating secret: disk quota exceeded" "$work/out.txt" && ! grep -qE "tok-four-0004|$(sha tok-four-0004)" "$work/out.txt"'
+
+# ---- 1.186.0: the secret nginx and the portal share: made once, kept on later deployments, on the host as 0600
+clean; rm -f "$work/config/proxy-secret"
+run site_portal_stack 4.9.4-rhel "$(P 4.9.4-rhel tok-one-0001)"
+proxy="$(cat "$work/config/proxy-secret" 2>/dev/null)"
+check "portal, proxy secret: made on the first deployment, 0600 on the host, never in the output" \
+    '[ $rc = 0 ] && [ ${#proxy} = 64 ] && [ "$(stat -c %a "$work/config/proxy-secret")" = 600 ] && made site-portal-proxy-secret "$proxy" && ! grep -q "$proxy" "$work/out.txt" "$work/calls"'
+run site_portal_stack 4.9.4-rhel "$(P 4.9.4-rhel tok-one-0001)"
+check "portal, proxy secret: the next deployment keeps it" \
+    '[ $rc = 0 ] && [ "$(cat "$work/config/proxy-secret")" = "$proxy" ] && ! grep -qE "secret (rm|create)" "$work/calls"'
+rm -f "$work/config/proxy-secret"
+run site_portal_stack 4.9.4-rhel "$(P 4.9.4-rhel tok-one-0001)"
+check "portal, proxy secret: the host's copy lost - read back from podman" \
+    '[ $rc = 0 ] && [ "$(cat "$work/config/proxy-secret")" = "$proxy" ] && ! grep -qE "secret (rm|create)" "$work/calls"'
+rm -f "$work/config/proxy-secret"
+run site_portal_stack 4.4.1 "$(P 4.4.1 tok-one-0001)"
+check "portal, proxy secret: the copy lost on podman 4.4 (cannot read it back) - a new one, both the same" \
+    '[ $rc = 0 ] && n="$(cat "$work/config/proxy-secret")" && [ ${#n} = 64 ] && [ "$n" != "$proxy" ] && made site-portal-proxy-secret "$n"'
+: > "$work/config/proxy-secret"
+run site_portal_stack 4.9.4-rhel "$(P 4.9.4-rhel tok-one-0001)"
+check "portal, proxy secret: an empty copy is filled, not made anew at each deployment" \
+    '[ $rc = 0 ] && made site-portal-proxy-secret "$(cat "$work/config/proxy-secret")"'
 
 # ---- 1.85.0: the portal's second secret, SolarWinds' login (AD): {user, password} as JSON
 # _portal_swis: set by the role's "Settings |" task from AD, the wall's monitor or health, the site map

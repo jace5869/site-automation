@@ -118,7 +118,7 @@ one email, even when it is in `report_email_to` too. Text that is no address is 
 **Only your own domains** - so a report never goes outside by a typo - in `all.yml`:
 
 ```yaml
-report_email_also_domains: [yoursite.mil]     # a subdomain too (mail.yoursite.mil); empty = any domain
+report_email_also_domains: [yoursite.mil]     # a subdomain too (mail.yoursite.mil); empty = the domains of report_email_to
 ```
 
 An address in another domain is listed in the job, with why, and gets no email. The usual recipients in

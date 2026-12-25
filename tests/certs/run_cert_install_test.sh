@@ -141,7 +141,7 @@ run() {  # run OUTFILE [ansible-playbook args...]
     local out="$1"; shift
     (cd "$repo" && env PATH="$work/bin:$PATH" SN_HOST="http://127.0.0.1:$port" SN_USERNAME=api SN_PASSWORD=goodpw ANSIBLE_NOCOLOR=1 \
         ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_DEPRECATION_WARNINGS=False ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_SHOW_CUSTOM_STATS=1 \
-        "$ap" -i "$work/inv.yml" "$@" -e "$vars") > "$out" 2>&1
+        "$ap" -i "$work/inv.yml" -e awx_workflow_job_id=71 "$@" -e "$vars") > "$out" 2>&1
 }
 has() {  # has NAME FILE TEXT...
     local name="$1" f="$2"; shift 2

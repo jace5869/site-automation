@@ -50,6 +50,15 @@
                                                'q_depth': auditd_q_depth | int, 'containers': auditd_container_exclude | bool,
                                                'users': auditd_container_users}) }}
 
+- name: Auditd tuning | the workflow plan came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: auditd_tuning_workflow_plan
+    _ap_workflow: "Auditd tuning, with an approval"
+  when: not (auditd_tuning_workflow | bool) and auditd_tuning_workflow_plan is defined
+
 - name: Auditd tuning | the changes approved for this host (the workflow's plan, or auditd_tuning_approved)
   ansible.builtin.set_fact:
     _atu_ids: >-

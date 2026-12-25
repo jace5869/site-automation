@@ -17,6 +17,14 @@
       step: docs/HORIZON.md. Do not tick "Prompt on launch" for Variables on this template.
     quiet: true
 
+- name: Horizon | the approved list came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: horizon_desktops_fix
+    _ap_workflow: "Horizon - fix broken desktops (workflow)"
+
 - name: Horizon | read the desktops again
   ansible.builtin.include_tasks: read.yml
   vars:

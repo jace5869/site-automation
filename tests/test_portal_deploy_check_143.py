@@ -632,8 +632,9 @@ case "$1 $2" in
   'exec site-portal-app') cat "$STATE/active" ;;
   'secret inspect') cat "$STATE/hash" ;;
   'volume inspect') test "$3" = site-portal-data || exit 1
-                    mkdir -p "$STATE/vol" && echo refused > "$STATE/vol/ldap-refused"
-                    echo clear >> "$STATE/events"; echo "$STATE/vol" ;;
+                    mkdir -p "$STATE/vol"
+                    if [ ! -f "$STATE/vol_seeded" ]; then touch "$STATE/vol_seeded"; echo refused > "$STATE/vol/ldap-refused"; echo clear >> "$STATE/events"; fi
+                    echo "$STATE/vol" ;;
   'secret create') test "$(stat -c %a "$STATE/ldap-restart-pending")" = 600 || exit 1
                    test "$3" = --replace || exit 1
                    sha256sum | cut -d' ' -f1 > "$STATE/hash"

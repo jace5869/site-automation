@@ -18,6 +18,9 @@
 ## The VMs, by their exact name in vCenter: a list, or (from a survey) one per line. No wildcards.
 # vm_names: []
 
+## cap on named VM jobs (restart, shut down, VLAN, snapshot, notes); use picked workflows for more
+# vm_names_max: 20
+
 ## only needed when the same VM name exists in two datacenters
 # vmware_datacenter: ""
 
@@ -91,8 +94,8 @@
 # report_email_also: []
 
 ## The domains an address in report_email_also may be in (a subdomain too), e.g. [yoursite.mil]; any
-## other is listed in the job and gets no email. Empty = any domain (your mail relay may still
-## refuse some).
+## other is listed in the job and gets no email. Empty = the domains of report_email_to, or of
+## report_email_from when that is empty too (set this list to allow another domain).
 # report_email_also_domains: []
 
 ## the sender, e.g. aap-noreply@yoursite.mil

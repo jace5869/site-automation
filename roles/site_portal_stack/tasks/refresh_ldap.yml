@@ -51,6 +51,7 @@
   ansible.builtin.set_fact:
     _portal_ldap_pending: >-
       {{ _portal_ldap_restart.stat.exists or
+         (_portal_ldap_hold_cleared | default(false)) or
          (_portal_ldap_state.stdout | trim) != (_portal_ldap_login | hash('sha256')) or
          (_portal_ldap_active.rc == 0 and (_portal_ldap_active.stdout | trim) != (_portal_ldap_login | hash('sha256'))) }}
   no_log: true
@@ -75,4 +76,8 @@
          if not _portal_ldap_pending and _portal_ldap_active.rc != 0
          else 'LDAP login unchanged' if not _portal_ldap_pending
          else 'LDAP login would be updated' if ansible_check_mode
-         else 'LDAP login updated - portal restarted (' ~ ((now(utc=true, fmt='%s') | int) - (_portal_ldap_start | int)) ~ ' s)' }}
+         else ('LDAP bind hold cleared - portal restarted ('
+               if (not _portal_ldap_restart.stat.exists and (_portal_ldap_hold_cleared | default(false))
+                   and (_portal_ldap_state.stdout | trim) == (_portal_ldap_login | hash('sha256')))
+               else 'LDAP login updated - portal restarted (')
+              ~ ((now(utc=true, fmt='%s') | int) - (_portal_ldap_start | int)) ~ ' s)' }}

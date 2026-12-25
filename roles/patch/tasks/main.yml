@@ -292,9 +292,28 @@
           ignore_errors: true
           register: _patch_sw_unmanage
           vars:
+            # the failed calls of every host so far (site_patch_solarwinds counts a refused login as 3)
+            _patch_sw_failures: >-
+              {{ (_patch_sw_seen | map(attribute='_patch_sw_unmanage.failures', default=0) | map('int') | sum)
+                 + (_patch_sw_seen | map(attribute='_patch_sw_remanage.failures', default=0) | map('int') | sum)
+                 + (_patch_sw_seen | map(attribute='_patch_sw_remanage_rescue.failures', default=0) | map('int') | sum) }}
+            _patch_sw_seen: "{{ ansible_play_hosts_all | map('extract', hostvars) | list }}"
             ansible_connection: local
             ansible_python_interpreter: "{{ ansible_playbook_python }}"
           when:
+            - not ansible_check_mode
+            - (patch_solarwinds | default('auto') | string | lower) != 'false'
+            - hostvars['localhost']._patch_sw_has_cred | default(false) | bool
+            - _patch_sw_failures | int < 3     # else left alone: no wait at each host
+
+        - name: Patch | SolarWinds - left alone after failures at earlier hosts
+          ansible.builtin.set_fact:
+            _patch_sw_state:
+              status: skipped
+              owner: false
+              warning: "SolarWinds: not unmanaged - SolarWinds refused the login or did not answer at earlier hosts of this run (their lines say why)"
+          when:
+            - _patch_sw_unmanage is skipped
             - not ansible_check_mode
             - (patch_solarwinds | default('auto') | string | lower) != 'false'
             - hostvars['localhost']._patch_sw_has_cred | default(false) | bool
@@ -302,6 +321,7 @@
         - name: Patch | SolarWinds - record node window state
           ansible.builtin.set_fact:
             _patch_sw_state: "{{ _patch_sw_unmanage.state }}"
+          ignore_errors: true
           when:
             - _patch_sw_unmanage is not skipped
             - _patch_sw_unmanage.state is defined
@@ -311,7 +331,8 @@
             msg: "{{ inventory_hostname }}: {{ _patch_sw_state.warning if _patch_sw_state.warning | default('') else _patch_sw_state.text }}"
           when:
             - _patch_sw_state is defined
-            - (_patch_sw_state.warning | default('')) or (_patch_sw_state.text | default(''))
+            - (_patch_sw_state.warning | default('', true) ~ _patch_sw_state.text | default('', true)) | length > 0
+          ignore_errors: true
 
         - name: Patch | install the updates{{ ' (security only)' if patch_security_only | bool else '' }}
           ansible.builtin.dnf:
@@ -494,6 +515,7 @@
         - name: Patch | SolarWinds - update node window state after re-manage
           ansible.builtin.set_fact:
             _patch_sw_state: "{{ _patch_sw_remanage.state }}"
+          ignore_errors: true
           when:
             - _patch_sw_remanage is not skipped
             - _patch_sw_remanage.state is defined
@@ -555,6 +577,7 @@
     - name: Patch | SolarWinds - update node window state after failure re-manage
       ansible.builtin.set_fact:
         _patch_sw_state: "{{ _patch_sw_remanage_rescue.state }}"
+      ignore_errors: true
       when:
         - _patch_sw_remanage_rescue is not skipped
         - _patch_sw_remanage_rescue.state is defined

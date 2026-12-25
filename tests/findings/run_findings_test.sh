@@ -37,10 +37,12 @@ for c in 'reboot' 'sudo shutdown -h now' 'systemctl reboot' 'systemctl --now pow
          'runuser -u alice -- reboot' 'runuser -u alice -- env A=b systemctl --user poweroff' \
          'runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1001 systemctl --user reboot' 'runuser -u alice -- /sbin/shutdown -h now' \
          'sudo -u alice systemctl --user halt' 'rm -rf /etc/*' 'chmod -R 777 /etc' 'find / -name x -delete' \
+         'truncate -s 0 /etc/fstab' 'truncate --size 0 /var/log/audit/audit.log' 'truncate -s0 /var/log/secure' 'truncate -s 0 /var/log/../../etc/fstab' 'truncate -s 0 //etc/fstab' 'truncate -s 0 /var/log//secure' \
+         "truncate -s 0 '/var/log/./messages'" 'truncate -s 0 /../etc/fstab' 'truncate -s 0 "/var/log/my app/../secure"' 'truncate -s 0 "/var/log/a & b/../secure"' 'truncate -s 0 ../secure' 'truncate -s 0 "/tmp/a & b" /var/log/secure' \
          'echo cm0gLXJmIC8= | base64 -d | bash' "python3 -c 'import os; os.system(1)'" "perl -e 'unlink 1'" 'cat x | sudo bash'; do guard refused "$c"; done
 for c in 'systemctl restart httpd' 'systemctl reload nginx' 'journalctl -u httpd --since today' 'rm -f /var/tmp/core.1234' 'rm -rf /var/tmp/old-cache' \
          'dnf clean all' 'podman restart mariadb' 'chmod 640 /etc/foo.conf' 'df -h; du -sh /var/log/*' 'restorecon -Rv /var/www' 'logrotate -f /etc/logrotate.conf' \
-         'truncate -s 0 /var/log/big.log' 'kill -HUP 1234' 'echo rebooting soon' 'systemctl status halt-service' \
+         'truncate -s 0 /var/log/big.log' 'truncate -s 0 /opt/app/logs/app.log' 'truncate -s 0 /usrdata/app.log' 'kill -HUP 1234' 'echo rebooting soon' 'systemctl status halt-service' \
          'rm -rf /etc/foo.d/old' 'systemctl start httpd.target' 'ls /usr/sbin/' \
          'runuser -u x -- env XDG_RUNTIME_DIR=/run/user/1001 systemctl --user start y.service' \
          'runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1001 systemctl --user restart web.service' \

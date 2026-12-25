@@ -1285,7 +1285,7 @@ workflows:
       # always (1.157.2): a start that failed part way still reaches the end, which brings back exactly the desktops it took
       - {id: start, template: "Horizon - host maintenance start", always: [back]}
       - id: back
-        approval: {name: "Is the host back?", timeout: 0, description: ""}
+        approval: {name: "Is the host back?", timeout: 86400, description: ""}
         success: [end]
       - {id: end, template: "Horizon - host maintenance end"}
     does: "Before ESXi host work: its free desktops into Horizon maintenance mode and users messaged; a second approval brings them back."

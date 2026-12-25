@@ -36,7 +36,8 @@ options:
       question: the variable name, choices: [text], multiselect: true, note: text, empty_choice: text, add_question: text, replace_text: false, required: true}].
       note goes at the end of the question's description, in brackets, replacing the note an earlier run put there.
       add_question: the question label when adding an absent question or migrating a text question.
-      required controls whether an added or migrated question must be answered. optional skips a missing template."
+      required controls whether an added or migrated question must be answered. optional skips a missing template.
+      only_if_choices: change the question only while it has exactly these choices, otherwise skip it (1.186.0)."
     type: list
     elements: dict
     required: true
@@ -231,6 +232,11 @@ def one(api, t, check_mode):
     if not (spec or {}).get("spec"):
         r["error"] = "it has no survey: add one (the template > Survey) with the question %s, Multiple choice (multiple select)" % r["question"]
         return r
+    if t.get("only_if_choices"):                # 1.186.0: an older catalog list is renewed, a site's own list is left alone
+        q = next((x for x in spec["spec"] if isinstance(x, dict) and x.get("variable") == r["question"]), None)
+        if q is None or _list(q.get("choices")) != t["only_if_choices"]:
+            r.update(ok=True, skipped=True)
+            return r
     new, why, changes = set_choices(spec, r["question"], t.get("choices") or [], t.get("multiselect", True) is not False,
                                     t.get("note") or "", t.get("empty_choice") or "", t.get("add_question") or "",
                                     replace_text=t.get("replace_text") is True, required=t.get("required", True))

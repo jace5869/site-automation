@@ -159,7 +159,7 @@ case_ "serial 1, lost before, then host02 lost: stops"   ""            "Not patc
 # ccase NAME WANT-PATCHED WANT-REPORT("host:state:reason ...", + for a space) WANT-NEEDS-LOOK EXTRA-VARS...
 ccase_() {
     local name=$1 want=$2 report=$3 look=$4; shift 4
-    ANSIBLE_HOST_KEY_CHECKING=False ANSIBLE_FILTER_PLUGINS="$repo/plugins/filter" ANSIBLE_LOCALHOST_WARNING=False \
+    ANSIBLE_HOST_KEY_CHECKING=False ANSIBLE_FILTER_PLUGINS="$repo/plugins/filter" ANSIBLE_LIBRARY="$repo/roles/patch/library" ANSIBLE_LOCALHOST_WARNING=False \
         "$ap" -i "$work/inv.ini" "$here/serial_rollout_continue.yml" -e "guard_file=$work/guard.yml" \
         -e "role_file=${role_file:-$work/role.yml}" -e "closed_port=$closed" -e patch_continue_on_failure=true "$@" > "$work/out.txt" 2>&1
     local rc=$? got r

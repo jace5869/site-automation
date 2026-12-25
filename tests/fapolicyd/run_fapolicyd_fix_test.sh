@@ -255,7 +255,7 @@ plan = {}
 for part in text.split(" || "):
     host, _, lines = part.partition(": ")
     plan[host.strip()] = [x.strip() for x in lines.split(" | ") if x.strip()]
-json.dump({"fapolicyd_workflow_plan": plan}, open(sys.argv[2], "w"))
+json.dump({"fapolicyd_workflow_plan": plan, "fapolicyd_workflow_plan_workflow": "71", "awx_workflow_job_id": 71}, open(sys.argv[2], "w"))
 EOP
 run fa01 -e "@$work/plan.json"
 [ "$rc" = 0 ] && [ "$(cat "$work/state/fa01.active")" = active ] && [ "$(cat "$work/state/fa01.enabled")" = enabled ] \

@@ -797,6 +797,7 @@ File: `roles/check_patching/defaults/main.yml`
 |---|---|---|
 | `check_patching_max_age_days` | `35` | last package update older than this -> warning |
 | `check_patching_security_warn` | `1` | this many pending security advisories -> warning |
+| `check_patching_pending_warn` | `0` | pending package updates -> warning (0 = only when the security count is unknown) |
 | `check_patching_critical_is_critical` | `true` | a pending Critical-severity advisory -> critical |
 | `check_patching_timeout` | `300` | seconds for dnf to talk to the repositories |
 | `check_patching_reboot_check` | `true` | report a reboot still needed (needs-restarting -r, newer kernel installed than running) |
@@ -1045,6 +1046,7 @@ File: `roles/fapolicyd/defaults/main.yml`
 |---|---|---|
 | `fapolicyd_approved` | `[]` | The approved changes, each exactly as the report's "Changes to approve" gives it, e.g. - "trust file access: /etc/fapolicyd/trust.d/app root:root 0600 -> root:fapolicyd 0644" - "enable fapolicyd at boot (it is disabled)" - "permissive: 0 -> 1" (with the restart: a stopped fapolicyd starts blocking nothing) - "restart… (all of it: the role file) |
 | `fapolicyd_workflow` | `false` | THE WORKFLOW (docs/WORKFLOWS_AND_SCHEDULES.md, 36): true on its first template, "fapolicyd - check". It reads, changes nothing, hands each host's changes to the approval step and the approved job (set_stats fapolicyd_workflow_plan) and fails on purpose - NEEDS APPROVAL. It holds back for a person: permissive: 0 -> 1 o… (all of it: the role file) |
+| `fapolicyd_plan_only` | `false` | true on the workflow's last template, "fapolicyd - approved": it makes only what its own workflow run approved, never fapolicyd_approved. |
 | `fapolicyd_since` | `today` | blocks since (ausearch -ts): recent (10 minutes), today, yesterday, this-week, boot |
 | `fapolicyd_dir` | `/etc/fapolicyd` | fapolicyd's folder: fapolicyd.conf, fapolicyd.trust, trust.d, rules.d |
 | `fapolicyd_wait` | `30` | seconds fapolicyd may take to take a change (running, its new rules or trust) |
@@ -2259,7 +2261,7 @@ File: `roles/site_email/defaults/main.yml`
 | `report_email_to` | `[]` | Who gets it: a list, or text with commas / spaces / one per line (a survey answer). Empty = no email. Set it on each TEMPLATE (its Variables, or a survey): in all.yml every report job emails. |
 | `report_email_cc` | `[]` | copied: a list, or text like report_email_to |
 | `report_email_also` | `[]` | "Also email the report to": more people for one run, asked when the job is launched - a survey question (playbooks/aap_email_question.yml adds it to the report templates). Added to report_email_to, never in its place; empty = only report_email_to. A list, or text: addresses separated by commas, semicolons, spaces or o… (all of it: the role file) |
-| `report_email_also_domains` | `[]` | The domains an address in report_email_also may be in (a subdomain too), e.g. [yoursite.mil]; any other is listed in the job and gets no email. Empty = any domain (your mail relay may still refuse some). |
+| `report_email_also_domains` | `[]` | The domains an address in report_email_also may be in (a subdomain too), e.g. [yoursite.mil]; any other is listed in the job and gets no email. Empty = the domains of report_email_to, or of report_email_from when that is empty too (set this list to allow another domain). |
 | `report_email_from` | (empty) | the sender, e.g. aap-noreply@yoursite.mil |
 | `report_email_smtp_host` | (empty) | your mail relay, e.g. smtp.yoursite.mil |
 | `report_email_smtp_port` | `25` | 25 or 587 with starttls, 465 with ssl |
@@ -3024,6 +3026,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | Setting | Default | What it does |
 |---|---|---|
 | `vm_names` | `[]` | The VMs, by their exact name in vCenter: a list, or (from a survey) one per line. No wildcards. |
+| `vm_names_max` | `20` | cap on named VM jobs (restart, shut down, VLAN, snapshot, notes); use picked workflows for more |
 | `vmware_datacenter` | (empty) | only needed when the same VM name exists in two datacenters |
 | `vmware_validate_certs` | `true` | Check vCenter's certificate. false only if the execution environment does not trust your CA yet. |
 | `vmware_vcenters` | `[]` | Several vCenters (e.g. Enhanced Linked Mode), one report: the reports and the ESXi security settings read the credential's vCenter AND these (names, or name:port), with the same account. The same vCenter under two names is read once. docs/VMWARE.md, "Several vCenters". e.g. [vc01.yoursite.mil, vc02.yoursite.mil] |
@@ -3037,6 +3040,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_snapshot_description` | (empty) | the AAP job number and user are added |
 | `vm_snapshot_quiesce` | `false` | true = VMware Tools freezes the file systems first |
 | `vm_snapshot_delete_all` | `false` | delete: true = every snapshot of the VM (vm_snapshot_name empty) |
+| `vm_snapshot_protected_ok` | `false` | true = allow snapshot create/delete by name on AAP or protected VMs |
 | `vm_notes` | (empty) | The text to write. |
 | `vm_notes_mode` | `append` | append (a new line, with date and user) \| replace \| clear |
 | `vm_nic` | `1` | Which adapter: 1 = Network adapter 1, 2, ... |
@@ -3652,6 +3656,7 @@ File: `roles/win_check_stig/defaults/main.yml`
 | `win_check_stig_evaluate` | (empty) | ---- Evaluate-STIG on the server ------------------------------------------------------------------------------ its folder on the server (or Evaluate-STIG.ps1), e.g. 'C:\Evaluate-STIG'; empty = found: the newest version across scheduled tasks and folders named Evaluate-STIG* on the local drives (win_check_stig_search_… (all of it: the role file) |
 | `win_check_stig_evaluate_fix_acl` | `true` | before running, if the chosen Evaluate-STIG folder lets anyone other than SYSTEM or Administrators write to or own it: set owner Administrators (S-1-5-32-544) and the ACL to SYSTEM (S-1-5-18) Full, Administrators Full, Users (S-1-5-32-545) ReadAndExecute, inheritance off, applied to the chosen folder and everything in… (all of it: the role file) |
 | `win_check_stig_evaluate_read` | (empty) | read the checklists Evaluate-STIG already wrote instead of running it: auto = the folder its scheduled task writes to (-OutputPath), else its default C:\Users\Public\Documents\STIG_Compliance; or a folder - this server's newest checklist of each STIG (not its Previous folders, not another server's); empty = run it |
+| `win_check_stig_read_max_days` | `45` | in read mode, warn when the newest checklist is older than this many days (0 = no age limit) |
 | `win_check_stig_evaluate_select` | `[]` | -SelectSTIG: only these STIGs, by the short names your Evaluate-STIG lists (Evaluate-STIG.ps1 -ListSupportedProducts), e.g. [WinServer2022, IIS10Server, IIS10Site]; [] = every STIG that applies to the server |
 | `win_check_stig_evaluate_exclude` | `[]` | -ExcludeSTIG: leave these out (short names, as above); [] = none |
 | `win_check_stig_evaluate_args` | `[]` | more arguments for Evaluate-STIG, e.g. ["-ScanType", "Classified", "-AnswerKey", "SITE"]; -Output and -OutputPath are the job's |

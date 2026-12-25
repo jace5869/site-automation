@@ -20,6 +20,24 @@
       approval") or 40 (docs/CKL_IMPORT.md). Nothing written.
     quiet: true
 
+- name: STIG Manager update | the Linux plan came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: stigman_update_plan
+    _ap_workflow: "STIG - drift scan and upload (or its checklist/recheck workflow)"
+  when: stigman_update_plan is defined
+
+- name: STIG Manager update | the Windows plan came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: stigman_update_plan_windows
+    _ap_workflow: "STIG - drift scan and upload (or its checklist/recheck workflow)"
+  when: stigman_update_plan_windows is defined
+
 # 1.83.0: the STIG workflows' two checks side by side - the Linux check's plan (stigman_update_plan) and the Windows
 # check's (stigman_update_plan_windows), one approval for both
 - name: STIG Manager update | the plan - the Linux check's and the Windows check's

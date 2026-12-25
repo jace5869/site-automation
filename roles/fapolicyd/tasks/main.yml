@@ -3,6 +3,25 @@
 # entries and rules to let it through - and the rules files' clean-up (roles/fapolicyd_rules), with fapolicyd running;
 # ACT's analysis when asked (act.yml). The workflow's check (fapolicyd_workflow) never changes anything.
 
+- name: Fapolicyd | the approved step runs in its workflow only (fapolicyd_plan_only)
+  ansible.builtin.assert:
+    that: fapolicyd_workflow_plan is defined
+    fail_msg: >-
+      SA-PLAN-01: this template makes only what the workflow "fapolicyd, with an approval" approved. Launch that workflow -
+      or, for lines approved by hand, launch the template "fapolicyd".
+    quiet: true
+  run_once: true
+  when: fapolicyd_plan_only | bool and not (fapolicyd_workflow | bool)
+
+- name: Fapolicyd | the workflow plan came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: fapolicyd_workflow_plan
+    _ap_workflow: "fapolicyd, with an approval"
+  when: not (fapolicyd_workflow | bool) and fapolicyd_workflow_plan is defined
+
 - name: Fapolicyd | the lines approved for this host - the workflow's plan, or fapolicyd_approved - to the part that gives each
   ansible.builtin.set_fact:
     _fa_lines: >-

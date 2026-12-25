@@ -110,6 +110,7 @@
         {{ _mr_req | combine({'relays': _mr_changes, 'planned': now(utc=true).strftime('%Y-%m-%d %H:%M UTC'),
                               'workflow_job': awx_workflow_job_id | default('') | string,
                               'job': awx_job_id | default('') | string, 'kind': _mr_kind | default('request')}) if _mr_ready | bool else {} }}
+      mail_relay_plan_workflow: "{{ (awx_workflow_job_id | default('') | string) if _mr_ready | bool else '' }}"
     per_host: false
   when: _mr_problems | length == 0
 

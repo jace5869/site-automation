@@ -305,7 +305,7 @@ grep -q 'ra02.example.mil: [^|]*permissive: 1 -> 0' "$work/needs.txt" && bad "pe
     || { grep -q 'ra02.example.mil: permissive: 1 -> 0: 1 would-be block' "$work/out.txt" && ok "  ... permissive: 1 -> 0 held while ra02 has a would-be block" || bad "held line not said"; }
 # the approved job, as the workflow hands it the plan: each host its own lines only
 T2="$(grep '^trust file: .*tool2' "$work/lines.txt")"
-run all -e "{\"fapolicyd_workflow_plan\": {\"ra02.example.mil\": [\"$T2\"]}}"
+run all -e "{\"fapolicyd_workflow_plan\": {\"ra02.example.mil\": [\"$T2\"]}, \"fapolicyd_workflow_plan_workflow\": \"71\", \"awx_workflow_job_id\": 71}"
 grep -q "/opt/app/tool2 " "$work/ra02/etc/trust.d/site-approved" && ! [ -e "$work/ra01/etc/trust.d/site-approved" ] && grep -q '^permissive = 1$' "$work/ra02/etc/fapolicyd.conf" \
     && ok "the approved job: ra02's plan made on ra02 only (ra01 has none)" || bad "workflow approved: rc $rc" 40
 
@@ -531,12 +531,14 @@ assert list(plan) == ["ra04.example.mil"] and len(plan["ra04.example.mil"]) == 1
 EOPY
 [ -e "$work/ra04/etc/trust.d/site-approved" ] && bad "the check wrote a trust file" || ok "  ...the check changed nothing (no trust file)"
 runa "allow this, approved with a plan that holds another line: refused, nothing changed" fail -e "finding_id=$fkey" -e portal_fapolicyd_phase=approved \
-    -e "{\"fapolicyd_workflow_plan\": {\"ra04.example.mil\": [\"$LT\", \"permissive: 1 -> 0\"]}}" -- "the approved line is not the one change this denial gets now"
+    -e "{\"fapolicyd_workflow_plan\": {\"ra04.example.mil\": [\"$LT\", \"permissive: 1 -> 0\"]}, \"fapolicyd_workflow_plan_workflow\": \"71\", \"awx_workflow_job_id\": 71}" -- "the approved line is not the one change this denial gets now"
+runa "allow this, approved with another workflow run's plan: refused" fail -e "finding_id=$fkey" -e portal_fapolicyd_phase=approved \
+    -e "{\"fapolicyd_workflow_plan\": {\"ra04.example.mil\": [\"$LT\"]}, \"fapolicyd_workflow_plan_workflow\": \"70\", \"awx_workflow_job_id\": 71}" -- "SA-PLAN-01"
 runa "allow this, approved with a plan for another host: refused" fail -e "finding_id=$fkey" -e portal_fapolicyd_phase=approved \
-    -e "{\"fapolicyd_workflow_plan\": {\"ra01.example.mil\": [\"$LT\"]}}" -- "not this host's alone"
+    -e "{\"fapolicyd_workflow_plan\": {\"ra01.example.mil\": [\"$LT\"]}, \"fapolicyd_workflow_plan_workflow\": \"71\", \"awx_workflow_job_id\": 71}" -- "not this host's alone"
 [ -e "$work/ra04/etc/trust.d/site-approved" ] && bad "a refused run wrote a trust file" || ok "  ...still no trust file"
 runa "allow this, approved: exactly that line is made, then the blocks are read again: fixed" ok -e "finding_id=$fkey" -e portal_fapolicyd_phase=approved \
-    -e "{\"fapolicyd_workflow_plan\": {\"ra04.example.mil\": [\"$LT\"]}}" -- ": Fixed - before:" "the change is not proposed any more"
+    -e "{\"fapolicyd_workflow_plan\": {\"ra04.example.mil\": [\"$LT\"]}, \"fapolicyd_workflow_plan_workflow\": \"71\", \"awx_workflow_job_id\": 71}" -- ": Fixed - before:" "the change is not proposed any more"
 grep -q "$work/opt/app/tool " "$work/ra04/etc/trust.d/site-approved" && ok "  ...the trust entry is in the trust file, pinned to the file" || bad "no trust entry"
 runa "allow this: a denial with no block now - nothing to allow, nothing changed" fail -e "finding_id=$fkey_other" -e portal_fapolicyd_phase=check -- "shows no block of /usr/bin/bash opening /opt/app/nothing-here now"
 runa "allow this: a disk finding of the wrong kind is refused before anything is read" fail -e "finding_id=disk_full:ra04.example.mil:/" -e portal_fapolicyd_phase=check -- "is not in the expected form"

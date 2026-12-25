@@ -20,6 +20,9 @@ fapolicyd_approved: []
 # fapolicyd_workflow_plan) and fails on purpose - NEEDS APPROVAL. It holds back for a person: permissive: 0 -> 1 on a
 # running, enforcing host, a clean-up that blocks more on an enforcing host, and permissive: 1 -> 0 until a quiet day.
 fapolicyd_workflow: false
+# true on the workflow's last template, "fapolicyd - approved": it makes only what its own workflow run approved, never
+# fapolicyd_approved.
+fapolicyd_plan_only: false
 fapolicyd_since: today                    # blocks since (ausearch -ts): recent (10 minutes), today, yesterday, this-week, boot
 fapolicyd_dir: /etc/fapolicyd             # fapolicyd's folder: fapolicyd.conf, fapolicyd.trust, trust.d, rules.d
 fapolicyd_wait: 30                        # seconds fapolicyd may take to take a change (running, its new rules or trust)

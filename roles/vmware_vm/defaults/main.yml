@@ -5,6 +5,7 @@
 
 # The VMs, by their exact name in vCenter: a list, or (from a survey) one per line. No wildcards.
 vm_names: []
+vm_names_max: 20                         # cap on named VM jobs (restart, shut down, VLAN, snapshot, notes); use picked workflows for more
 vmware_datacenter: ""                    # only needed when the same VM name exists in two datacenters
 # Check vCenter's certificate. false only if the execution environment does not trust your CA yet.
 vmware_validate_certs: true
@@ -42,6 +43,7 @@ vm_snapshot_name: ""
 vm_snapshot_description: ""              # the AAP job number and user are added
 vm_snapshot_quiesce: false               # true = VMware Tools freezes the file systems first
 vm_snapshot_delete_all: false            # delete: true = every snapshot of the VM (vm_snapshot_name empty)
+vm_snapshot_protected_ok: false          # true = allow snapshot create/delete by name on AAP or protected VMs
 
 # ---- Notes (the VM's description in vCenter) ----
 

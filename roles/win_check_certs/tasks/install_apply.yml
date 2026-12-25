@@ -18,6 +18,14 @@
     quiet: true
   run_once: true
 
+- name: Windows certs | install | the approved plan came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: cert_install_plan
+    _ap_workflow: "Windows certificate install, with an approval"
+
 - name: Windows certs | install | every server of the plan is in this job
   ansible.builtin.assert:
     that: _wci_missing | length == 0

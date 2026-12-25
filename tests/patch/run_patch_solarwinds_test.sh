@@ -43,6 +43,10 @@ all:
       hosts:
         web01.example.mil: {ansible_host: ${hosts[0]}, $c}
         web02.example.mil: {ansible_host: ${hosts[1]}, $c}
+    again:   # the same two containers under two more names
+      hosts:
+        web03.example.mil: {ansible_host: ${hosts[0]}, $c}
+        web04.example.mil: {ansible_host: ${hosts[1]}, $c}
 EOI
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -keyout "$work/key" -out "$work/cert" >/dev/null 2>&1
@@ -54,6 +58,8 @@ import swis_mock
 real = swis_mock.SWIS.do_POST
 def do_POST(self):
     mode = open("$work/mode").read().strip()
+    if mode == "auth":
+        self.send_error(401); return
     if mode == "hang":
         time.sleep(30); return
     if mode == "lost" and self.path.endswith("/Unmanage"):
@@ -119,8 +125,9 @@ both="Remanage:1 Remanage:2 Unmanage:1 Unmanage:2"
 
 start_mock normal
 run "both hosts patched: unmanaged before, re-managed after" ok "$both" -- 'web01 (N:1) unmanaged' 'web02 (N:2) re-managed (patch done and healthy)'
-order="$(grep -oE 'SolarWinds - unmanage node before|install the updates|SolarWinds - re-manage node after' "$work/out.txt" | tr '\n' ';')"
-check "  ...in this order" "$order" "SolarWinds - unmanage node before;install the updates;SolarWinds - re-manage node after;"
+order="$(grep -oE 'SolarWinds - unmanage node before|install the updates|SolarWinds - re-manage node after' "$work/out.txt" | uniq | tr '\n' ';')"
+one="SolarWinds - unmanage node before;install the updates;SolarWinds - re-manage node after;"
+check "  ...in this order, one host after the other" "$order" "$one$one"
 
 start_mock normal
 run "a dry run: SolarWinds is not touched" ok "" --check -- '!unmanaged '
@@ -128,7 +135,11 @@ run "patch_solarwinds false: SolarWinds is not touched" ok "" -e patch_solarwind
 NOCRED=1 run "no credential: one line, patched as before" ok "" -- 'no SolarWinds (manage nodes) credential attached' 'install the updates'
 
 start_mock normal
-run "the update fails: re-managed at once" fail "$both" -e '{"patch_packages": ["no-such-package-sa"]}' -- 'COULD NOT PATCH' 'web01 (N:1) unmanaged'
+for h in "${hosts[@]}"; do   # a repository nobody answers for: dnf itself fails
+    "$engine" exec "$h" sh -c 'printf "[sa-broken]\nname=broken\nbaseurl=http://127.0.0.1:1/\nenabled=1\ngpgcheck=0\nskip_if_unavailable=0\n" > /etc/yum.repos.d/sa-broken.repo'
+done
+run "the update fails: re-managed at once" fail "$both" -- 'COULD NOT PATCH' 'web01 (N:1) unmanaged' 'web02 (N:2) unmanaged'
+for h in "${hosts[@]}"; do "$engine" exec "$h" rm -f /etc/yum.repos.d/sa-broken.repo; done
 check "  ...the nodes are managed again" "$(left 1) $(left 2)" "False False"
 
 now="$(date -u -d '-10 minutes' +%Y-%m-%dT%H:%M:%SZ)"; end="$(date -u -d '+20 minutes' +%Y-%m-%dT%H:%M:%SZ)"
@@ -142,6 +153,9 @@ check "  ...the nodes are managed again" "$(left 1) $(left 2)" "False False"
 
 start_mock hang
 run "SolarWinds hangs: a warning, both patched" ok "" -- 'patching continues' 'install the updates'
+run "...four hosts: three wait for it, the fourth is left out of SolarWinds" ok "" -e target=linux,again -- 'patching continues' 'web04.example.mil: SolarWinds: not unmanaged' '!web03.example.mil: SolarWinds: not unmanaged'
+start_mock auth
+run "SolarWinds refuses the login: asked once, the other host left out, both patched" ok "" -e patch_serial=1 -- 'refused the login' 'not unmanaged - SolarWinds refused the login or did not answer at earlier hosts' 'install the updates'
 start_mock down
 run "SolarWinds is down: a warning, both patched" ok "" -- 'patching continues' 'install the updates'
 

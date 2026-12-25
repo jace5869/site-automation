@@ -79,7 +79,7 @@ play() {  # play PLAYBOOK NAME EXPECT(ok|fail|2) [args...] -- TEXT...  (a TEXT s
     (cd "$repo" && ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_DEPRECATION_WARNINGS=False \
         ANSIBLE_SHOW_CUSTOM_STATS=True \
         "$ap" -i localhost, -c local "playbooks/$pb" -e "ansible_python_interpreter=$py" \
-        -e "@$work/settings.yml" "${args[@]}") > "$work/out.txt" 2>&1
+        -e "@$work/settings.yml" -e awx_workflow_job_id=71 "${args[@]}") > "$work/out.txt" 2>&1
     rc=$?
     if { [ "$want" = ok ] && [ $rc -ne 0 ]; } || { [ "$want" = fail ] && [ $rc -eq 0 ]; } || { [ "$want" = 2 ] && [ $rc -ne 2 ]; }; then
         echo "FAIL - $tname: exit $rc (wanted $want)"; grep -n "fatal\|FAILED\|ERROR\|msg" "$work/out.txt" | cut -c1-400 | tail -15; fails=$((fails + 1)); return
@@ -119,7 +119,7 @@ sent() {
         fails=$((fails + 1))
     else echo "ok   - $tname"; fi
 }
-plan_of() { grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' | "$py" -c 'import json, sys; json.dump({"stigman_update_plan": json.load(sys.stdin)["stigman_update_plan"]}, open(sys.argv[1], "w"))' "$1" \
+plan_of() { grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' | "$py" -c 'import json, sys; json.dump({"stigman_update_plan": json.load(sys.stdin)["stigman_update_plan"], "stigman_update_plan_workflow": "71"}, open(sys.argv[1], "w"))' "$1" \
             || { echo "FAIL - no plan in the custom stats"; fails=$((fails + 1)); }; }
 # ckl FILE HOST STIG PREFIX: the InSpec checklist for HOST, its STIG id STIG, its rule versions PREFIX-00000n
 ckl() {

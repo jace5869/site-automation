@@ -18,6 +18,14 @@
       "Prompt on launch" for Variables on this template.
     quiet: true
 
+- name: Horizon | the approved plan came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: horizon_push_plan
+    _ap_workflow: "Horizon - image push (workflow)"
+
 - name: Horizon | read the pools again
   ansible.builtin.include_tasks: read.yml
   vars:

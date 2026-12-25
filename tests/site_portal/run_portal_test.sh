@@ -225,7 +225,7 @@ if [ -n "${E2E_CAPTURE_DIR:-}" ]; then
     grep -o 'Wall: [^"]*' "$work/out.txt" | head -1 > "$E2E_CAPTURE_DIR/wall-summary.txt"
 fi
 # 1.136.0: the Ops monitor off (the default) - the deploy writes what the fixture holds (tests/fixtures/wall_v1351_deploy, made
-# by 1.135.1, renewed at 1.157.0 with the settings 1.136.1-1.156.0 added; the AAP address is @AAP_URL@). The Wall: line: below.
+# by 1.135.1, renewed at 1.157.0 and 1.186.0 with the settings added since; the AAP address is @AAP_URL@). The Wall: line: below.
 fx="$repo/tests/fixtures/wall_v1351_deploy"
 fxs="$fx/settings.json"; "$ap" --version 2>/dev/null | head -1 | grep -q 'core 2\.16' && fxs="$fx/settings-2.16.json"   # 2.16 writes some numbers as strings
 if cmp -s <(sed "s#@AAP_URL@#$aap_url#g" "$fxs") "$work/etc/settings.json" \
@@ -357,10 +357,10 @@ elif grep -q "SA-PORTAL-11: Portal logo file invalid" "$work/out.txt" && grep -q
     && cause_has "$work/logo-svg.png magic bytes=b'<svg xml'"; then pass "a logo that is not an image: refused, said"
 else fail "a non-image logo refused, said" "$(grep -B2 -A6 'fatal' "$work/out.txt")"; fi
 deploy > /dev/null 2>&1                                  # no logo again: the badge
-if deploy -e '{"portal_title": "Site portal (test)"}' && grep -q "changed: \[localhost\]" <(grep -A1 "restart the service" "$work/out.txt") \
+if deploy -e '{"portal_title": "Site portal (test)"}' && grep -q "changed: \[localhost\]" <(grep -A1 "stop the service for restart" "$work/out.txt") \
     && [ "$(started)" = "$before" ]; then
     pass "a setting changed: the service restarted, the proxy's nginx not touched"
-else fail "a setting changed: the service restarted, the proxy's nginx not touched" "$(grep -A2 'restart the service' "$work/out.txt")"; fi
+else fail "a setting changed: the service restarted, the proxy's nginx not touched" "$(grep -A2 'stop the service for restart' "$work/out.txt"; started; echo "before: $before")"; fi
 for _ in $(seq 1 30); do
     podman exec site-portal-app python3 -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/healthz")' 2>/dev/null && break
     sleep 1

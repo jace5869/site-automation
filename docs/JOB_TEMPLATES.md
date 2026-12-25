@@ -83,7 +83,7 @@ way (*AAP - site portal*, attached by *AAP - set up credentials*).
 | Linux - auditd tuning - check | `playbooks/auditd_tuning.yml` (`auditd_tuning_workflow: true`; the workflow's first step) | Workflow step | [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#52-auditd-tuning-with-an-approval) |
 | fapolicyd | `playbooks/fapolicyd.yml` | Report; with approved changes, a change; workflow 36 (as *fapolicyd - check* and *fapolicyd - approved*) | [RUNBOOKS.md](RUNBOOKS.md#fapolicyd-playbooksfapolicydyml), [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#36-fapolicyd-with-an-approval-daily) |
 | fapolicyd - check | `playbooks/fapolicyd.yml` (`fapolicyd_workflow: true`, `fapolicyd_since: yesterday`; workflow 36's first step) | Workflow step | [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#36-fapolicyd-with-an-approval-daily) |
-| fapolicyd - approved | `playbooks/fapolicyd.yml` (`fapolicyd_since: yesterday`: the window the check read) | After an approval (workflow 36: the check's plan) | [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#36-fapolicyd-with-an-approval-daily) |
+| fapolicyd - approved | `playbooks/fapolicyd.yml` (`fapolicyd_plan_only: true`: only what this workflow run approved; `fapolicyd_since: yesterday`: the window the check read) | After an approval (workflow 36: the check's plan) | [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#36-fapolicyd-with-an-approval-daily) |
 | Security - Java4Shell check (Keycloak) | `playbooks/java4shell.yml` | Report (reads only; preview the fix as Check first); with `j4s_fix`, a change (the compose file; Keycloak recreated only with `j4s_restart`) | [JAVA4SHELL.md](JAVA4SHELL.md) |
 
 ## Windows servers

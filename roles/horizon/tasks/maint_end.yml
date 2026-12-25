@@ -26,6 +26,15 @@
     msg: "{{ _hz_end_why }}"
   when: _hz_end_why | default('', true) | length > 0
 
+- name: Horizon | the start job's list came from this workflow run
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: horizon_maint_done
+    _ap_workflow: "Horizon - host maintenance (workflow)"
+  when: not horizon_maint_end_all | bool
+
 - name: Horizon | read the pools and desktops
   ansible.builtin.include_tasks: read.yml
   vars:

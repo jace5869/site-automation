@@ -13,10 +13,30 @@
     out=$(timeout {{ check_patching_timeout | int }} $pm -q check-update 2>&1); rc=$?
     echo "check_rc $rc"
     if [ $rc = 100 ] || [ $rc = 0 ]; then
-      echo "pending $(echo "$out" | awk 'NF == 3 && $2 ~ /[0-9]/ {n++} /^Obsoleting/ {exit} END {print n+0}')"
-      sec=$(timeout {{ check_patching_timeout | int }} $pm -q updateinfo list --security $avail 2>/dev/null)
-      echo "security $(echo "$sec" | awk 'NF >= 3 {print $1}' | sort -u | grep -c .)"
-      echo "security_critical $(echo "$sec" | awk '$2 ~ /^Critical/ {print $1}' | sort -u | grep -c .)"
+      pending=$(echo "$out" | awk 'NF == 3 && $2 ~ /[0-9]/ {n++} /^Obsoleting/ {exit} END {print n+0}')
+      echo "pending $pending"
+      sec=$(timeout {{ check_patching_timeout | int }} $pm -q updateinfo list --security $avail 2>&1); sec_rc=$?
+      echo "security_rc $sec_rc"
+      if [ $sec_rc = 0 ]; then
+        sec_n=$(echo "$sec" | awk 'NF >= 3 && $1 != "ID" && $1 != "Name" && $1 != "Update" && $1 ~ /[0-9]/ {print $1}' | sort -u | grep -c .)
+        crit_n=$(echo "$sec" | awk 'NF >= 3 && $1 != "ID" && $1 != "Name" && $1 != "Update" && $1 ~ /[0-9]/ && ($2 ~ /^Critical/ || $3 ~ /^Critical/) {print $1}' | sort -u | grep -c .)
+      else
+        sec_n=0
+        crit_n=0
+      fi
+      echo "security $sec_n"
+      echo "security_critical $crit_n"
+      if [ "$pending" -gt 0 ] && [ "$sec_n" -eq 0 ] && [ $sec_rc = 0 ]; then
+        adv_all=$(timeout {{ check_patching_timeout | int }} $pm -q updateinfo list $avail 2>&1); adv_rc=$?
+        echo "updateinfo_all_rc $adv_rc"
+        if [ $adv_rc = 0 ]; then
+          echo "advisories_all $(echo "$adv_all" | awk 'NF >= 3 && $1 != "ID" && $1 != "Name" && $1 != "Update" && $1 ~ /[0-9]/ {print $1}' | sort -u | grep -c .)"
+        else
+          echo "advisories_all 0"
+        fi
+      else
+        echo "advisories_all $sec_n"
+      fi
     else
       echo "repo_error $(echo "$out" | grep -v '^$' | tail -1)"
     fi
@@ -56,6 +76,10 @@
       {%- else -%}
       {%-   set crit = v.security_critical | default('0') | int -%}
       {%-   set sec = v.security | default('0') | int -%}
+      {%-   set pend = v.pending | default('0') | int -%}
+      {%-   set sec_rc = v.security_rc | default('0') | int -%}
+      {%-   set adv_all = v.advisories_all | default(sec) | int -%}
+      {%-   set adv_rc = v.updateinfo_all_rc | default('0') | int -%}
       {%-   if crit > 0 and check_patching_critical_is_critical | bool -%}
       {%-     set _ = f.append({'check': 'patching', 'id': 'patch:security', 'severity': 'critical',
                                 'summary': sec ~ ' security advisories pending, ' ~ crit ~ ' of them rated Critical ('
@@ -65,6 +89,17 @@
       {%-     set _ = f.append({'check': 'patching', 'id': 'patch:security', 'severity': 'warning',
                                 'summary': sec ~ ' security advisories pending (' ~ v.pending | default('?') ~ ' package updates available)',
                                 'hint': 'dnf updateinfo list --security --available'}) -%}
+      {%-   elif pend > 0 and (sec_rc != 0 or adv_rc != 0 or adv_all == 0) -%}
+      {%-     set _ = f.append({'check': 'patching', 'id': 'patch:updateinfo', 'severity': 'warning',
+                                'summary': pend ~ ' updates pending; security count unknown: '
+                                           ~ (('updateinfo failed (exit ' ~ (sec_rc if sec_rc != 0 else adv_rc) ~ '). ') if (sec_rc != 0 or adv_rc != 0)
+                                              else 'the repositories have no errata metadata. ')
+                                           ~ 'Fix: enable updateinfo/errata metadata on the repositories (for reposync use --download-metadata) or run dnf updateinfo list --available.',
+                                'hint': 'dnf repolist -v; dnf updateinfo list --available'}) -%}
+      {%-   elif check_patching_pending_warn | int > 0 and pend >= check_patching_pending_warn | int -%}
+      {%-     set _ = f.append({'check': 'patching', 'id': 'patch:pending', 'severity': 'warning',
+                                'summary': pend ~ ' package updates pending (warning at ' ~ check_patching_pending_warn ~ '; no security advisories)',
+                                'hint': 'dnf check-update; dnf updateinfo list --available'}) -%}
       {%-   endif -%}
       {%- endif -%}
       {%- set newer_kernel = v.kernel_newest | default('') and v.kernel_running | default('') and v.kernel_newest not in v.kernel_running -%}

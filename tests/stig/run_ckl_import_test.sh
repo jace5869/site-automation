@@ -77,7 +77,7 @@ play() {  # play PLAYBOOK NAME EXPECT(ok|fail|2) [args...] -- TEXT...  (a TEXT s
     (cd "$repo" && ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_NOCOLOR=1 ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_DEPRECATION_WARNINGS=False \
         ANSIBLE_SHOW_CUSTOM_STATS=True \
         "$ap" -i localhost, -c local "playbooks/$pb" -e "ansible_python_interpreter=$py" \
-        -e "@$work/settings.yml" "${args[@]}") > "$work/out.txt" 2>&1
+        -e "@$work/settings.yml" -e awx_workflow_job_id=71 "${args[@]}") > "$work/out.txt" 2>&1
     rc=$?
     if { [ "$want" = ok ] && [ $rc -ne 0 ]; } || { [ "$want" = fail ] && [ $rc -eq 0 ]; } || { [ "$want" = 2 ] && [ $rc -ne 2 ]; }; then
         echo "FAIL - $tname: exit $rc (wanted $want)"; grep -n "fatal\|FAILED\|ERROR\|msg" "$work/out.txt" | cut -c1-400 | tail -15; fails=$((fails + 1)); return
@@ -101,7 +101,7 @@ play stigman_ckl_import.yml "the check: vrops01 new, vrops02's reviews, NEEDS AP
     "other/noname.ckl: VMware Aria Operations 8.x Apache Profile -> (no host name)" "other/broken.ckl - not a checklist" \
     "!readme.txt" "!VRPE-8X-000001: Not a Finding ->" "!VRPE-8X-000002: Not a Finding -> Open" "\"stigman_update_plan\": ["
 grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' > "$work/stats.json"
-"$py" -c 'import json, sys; d = json.load(open(sys.argv[1])); json.dump({"stigman_update_plan": d["stigman_update_plan"]}, open(sys.argv[2], "w"))' \
+"$py" -c 'import json, sys; d = json.load(open(sys.argv[1])); json.dump({"stigman_update_plan": d["stigman_update_plan"], "stigman_update_plan_workflow": "71"}, open(sys.argv[2], "w"))' \
     "$work/stats.json" "$work/plan.json" 2>/dev/null && echo "ok   - ... the plan handed on (set_stats stigman_update_plan)" \
     || { echo "FAIL - no plan in the custom stats: $(head -c 300 "$work/stats.json")"; fails=$((fails + 1)); }
 [ "$(writes)" = 0 ] && ! grep -q '^POST /api/' "$work/sm.log" && echo "ok   - ... nothing written to STIG Manager by the check" \
@@ -236,7 +236,7 @@ play stigman_ckl_import.yml "the approval's way: the check (Full in Lab) plans v
     -e "$watch" -e '{"check_stig_stigman_client_id": "autostig"}' -- \
     "NEEDS APPROVAL - 3 review(s) of 1 asset(s)" "Lab/vrops05 $aria VRPE-8X-000001: no review -> Not a Finding" \
     "moved - vrops04.ckl - imported/$day/vrops04-2.ckl"
-grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' | "$py" -c 'import json, sys; json.dump({"stigman_update_plan": json.load(sys.stdin)["stigman_update_plan"]}, open(sys.argv[1], "w"))' "$work/plan6.json"
+grep -P '^\tRUN: ' "$work/out.txt" | sed 's/^\tRUN: //' | "$py" -c 'import json, sys; json.dump({"stigman_update_plan": json.load(sys.stdin)["stigman_update_plan"], "stigman_update_plan_workflow": "71"}, open(sys.argv[1], "w"))' "$work/plan6.json"
 play stigman_update.yml "... the update's client has only Restricted in Lab: refused (GET /user), nothing written, the job fails" fail -e "@$work/plan6.json" -e "$writer" -- \
     "no grant - Lab/vrops05 $aria VRPE-8X-000001" "the client has Restricted in Lab - the import writes only where it needs Full or more"
 [ "$(writes)" = "$n" ] && echo "ok   - ... nothing posted to Lab" || { echo "FAIL - Lab was written"; fails=$((fails + 1)); }

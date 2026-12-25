@@ -135,9 +135,9 @@ New ticks use the scoped list in `/data/portal-grants.json`, bound to the AD obj
 
 1. Page modes, template settings and legacy name lists live in `/data/access.json` on the named data volume. Each file is replaced atomically. A save that also changes GUID grants writes the grant file first. If the second write fails, check Activity before retrying.
 2. If the file is damaged or unreadable, a banner shows and only the default lists in `all.yml` (and an action's own `who` list) apply. The open run default never applies, and saved restrictions from the last good read still hold (if none was read since startup, nothing launches until recovered). A file whose rows differ from its last recorded change is treated as damaged.
-3. To back up: press **Export as YAML (.txt)**.
-4. To restore: press **Import (.txt)** to validate against AAP and preview changes, then press **Apply import**. A concurrent save requires a fresh preview. Behind an existing reverse proxy, update its generated nginx include to allow imports larger than 64 KiB.
-5. One controller per file (normalized `portal_aap_url`). If the portal moves to another controller, saved template settings in this file are dropped on the first read and listed in **Activity**; save them again or import a backup. A reviewed import is bound to the controller it was previewed for, and runs from another controller are never matched by job number.
+3. To back up: copy both `/data/access.json` and `/data/portal-grants.json` (the YAML export button **Export as YAML (.txt)** covers legacy `access.json` only).
+4. To restore: copy both `/data/access.json` and `/data/portal-grants.json` back, or re-add the grants in **Admin > Access**. **Import (.txt)** validates legacy `access.json` entries against AAP and refuses template groups or page people that are not already present; a concurrent save requires a fresh preview. Behind an existing reverse proxy, update its generated nginx include to allow imports larger than 64 KiB.
+5. One controller per file (normalized `portal_aap_url`). If the portal moves to another controller, saved template settings in this file are dropped on the first read and listed in **Activity**; save them again or restore both `/data` files. A reviewed import is bound to the controller it was previewed for, and runs from another controller are never matched by job number.
 6. A saved grant counts only while AAP's template list (refreshed every `portal_discover_seconds`, max 15 minutes old) still matches both the template id and name; deleted or renamed templates are marked **stale** and add nobody. Every launch checks the live name, and saved restrictions (**Ask once more before launch**, placement helper switches) still apply. Pre-1.134.0 runs keep their starter, approver and action rules with no saved grant.
 
 A refused reader receives HTTP 403 with their card CN and the contact in `portal_access_contact` (default
@@ -148,6 +148,16 @@ reason: bind refused, no DC answered, LDAPS certificate ...), each configured gr
 and whether their card matched an AD account (`portal_ad_card_matches`) - yes / no only. Never
 member names, the bind account or the domain controllers. The `/api` refusal carries the same as JSON (`ad`). It comes
 from the kept AD read; a card not in any group is looked up at most once per person per 5 minutes (none while AD is down).
+
+**How identity headers are protected (1.186.0):**
+
+- **Site portal - deploy** creates a random shared secret once (`site-portal-proxy-secret` podman secret and `site-portal-proxy.inc`), gives it to nginx and the portal app, and keeps it on later deploys.
+- Nginx overwrites `X-Portal-Proxy-Secret` on every request via `include .../site-portal-proxy*.inc;` (a pattern, so nginx also starts when the file is missing).
+- The portal app trusts `X-SSL-Client-Verify` and `X-SSL-Client-S-DN` only when `X-Portal-Proxy-Secret` matches `PORTAL_PROXY_SECRET`. A wrong secret is always refused (not signed in, one log line with code `SA-PORTAL-PROXY`, never the secret itself).
+- A missing secret is refused as soon as nginx has sent it once (`/data/proxy-secret-seen`). Before that the portal works as it did and logs one `SA-PORTAL-PROXY` line: an nginx with the old lines locks nobody out.
+- Everyone refused with `SA-PORTAL-PROXY` after an nginx change: put the include back (or run **Site portal - deploy**).
+- Local `/healthz` probes keep working without the secret.
+- On Way A and Way B installs, one normal **Site portal - deploy** run updates both nginx and the app with no hand steps. On Way C manual installs, copy `nginx-portal-proxy.inc` to `/etc/nginx/site-portal-proxy.inc` without printing its contents, take the new `nginx-portal.conf` lines, then `nginx -t` and reload.
 
 ## How it works
 

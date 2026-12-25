@@ -39,7 +39,7 @@ GATE = "Workflow gate - has a plan"
 # The catalog's workflows left without nodes, and why - nothing else
 REPLACED = set(n for w in WFS for n in w.get("replaces") or [])
 # Approvals whose guide gives no timeout on purpose (it waits for the host to come back)
-NO_TIMEOUT = {("Horizon - host maintenance (workflow)", "back")}
+NO_TIMEOUT = set()
 # Templates whose node gives Variables they take from the survey the guides tell you to make (docs/SETUP_AAP.md step 6,
 # ADDING_ACT.md step 3, WINDOWS.md) - never Prompt on launch for Variables (anyone could then set any variable)
 SURVEY_TEMPLATES = {"Health check": {"health_checks", "use_act", "site_act_level"}, "Troubleshoot": {"ts_area", "use_act", "site_act_level"},
@@ -744,7 +744,7 @@ class Review(unittest.TestCase):
 
     def test_fapolicyd_approved_reads_the_check_window(self):
         """P1: the approved step reads the window the check read (fapolicyd_since: yesterday)."""
-        self.assertEqual(TPL["fapolicyd - approved"].get("extra_vars"), {"fapolicyd_since": "yesterday"})
+        self.assertEqual(TPL["fapolicyd - approved"].get("extra_vars"), {"fapolicyd_since": "yesterday", "fapolicyd_plan_only": "true"})
         self.assertEqual(TPL["fapolicyd - check"]["extra_vars"]["fapolicyd_since"], "yesterday")
 
     def test_with_sudo_is_needed(self):
