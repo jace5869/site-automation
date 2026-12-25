@@ -1459,6 +1459,28 @@ patch_snapshot: true    # a snapshot "patching" of each VM before it is patched
 Since 1.74.0 such a host is **COULD NOT PATCH** and left out, and the others go on. With
 `patch_continue_on_failure: false` the job stops here instead, before any host is patched, as before.
 
+### SolarWinds unmanage during patching (1.186.0)
+
+Attach the optional **SolarWinds (manage nodes)** credential (`SOLARWINDS_MANAGE_*`) to **Patch hosts** to silence
+SolarWinds alerts while each host is updated and rebooted. Without that credential, the job prints one info line and
+skips SolarWinds.
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `patch_solarwinds` | `auto` | `auto` uses the attached credential; `false` disables SolarWinds handling. |
+| `patch_solarwinds_minutes` | `120` | Unmanage window length in minutes. If the job dies, the window ends by itself. |
+| `patch_solarwinds_timeout` | `20` | Maximum seconds per host for SolarWinds calls. |
+
+Safety rules:
+- Each host's node is unmanaged right before it is changed/rebooted (never in Check mode / dry runs) and re-managed when
+  the host finishes healthy.
+- An existing unmanage window is never touched or shortened, before or after.
+- Only a window created by this run is re-managed. If the window changed during patching, it is left as it is.
+- If a host fails, does not come back, is lost mid-run, or has services down, its node is re-managed at once so
+  SolarWinds alerts on it.
+- SolarWinds errors are warnings in the report's **SolarWinds** section, never patch failures, and never delay a host
+  by more than `patch_solarwinds_timeout` seconds. Credentials are never printed.
+
 **A host whose VM is in no vCenter is a physical server**: it is patched without a snapshot, and
 the plan says `NO VM - ... (a physical server: patched without a snapshot)`. Only when every
 vCenter was read: a vCenter that could not be read may hold its VM, so then that host is not patched (below).

@@ -29,9 +29,14 @@ templates:
     supports: "Run constraint=Dry run by default. Writes host maintenance state through vCenter."
   "SolarWinds - unmanage / re-manage hosts":
     does: "Sets or ends an unmanage window on matched SolarWinds nodes."
-    targets: "Named hosts and hosts of an optional vCenter cluster."
-    produces: "Audit line, per-host report and ops_action job artifact."
+    targets: "Picked SolarWinds nodes, named hosts and hosts of an optional vCenter cluster."
+    produces: "Audit line, per-host report (with undo note) and ops_action job artifact."
     supports: "Run constraint=Dry run by default. Writes SolarWinds node windows."
+  "SolarWinds - refresh node pick list":
+    does: "Writes SolarWinds nodes (servers and network gear) as survey choices of the unmanage job; run on a schedule."
+    targets: "Orion.Nodes via SWIS (read-only credential) and AAP's API (Red Hat Ansible Automation Platform credential); runs on the AAP side, no Limit."
+    produces: "Updated sw_node_picked survey choices on the target template; artifact sw_pick_list; a report."
+    supports: "Run constraint=Reads only in SolarWinds (keeps old list on error or empty read); writes AAP survey choices; Check = dry run."
   "Health check":
     does: "Runs read-only Linux checks (disk, services, time, SELinux, containers ...), fails hosts with findings; adds NetApp Console checks on ds_* hosts"
     targets: "Linux hosts of target (default all) in the Limit, over SSH with sudo (Machine credential); ACT model key only with use_act"

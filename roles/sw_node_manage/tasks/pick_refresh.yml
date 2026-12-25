@@ -1,0 +1,183 @@
+---
+# REFRESH THE SOLARWINDS NODE PICK LIST (playbooks/solarwinds_pick_refresh.yml).
+# Read-only against SolarWinds (SOLARWINDS_* credential). Writes choices into the sw_node_picked
+# survey question of sw_pick_templates using site_aap_survey (same mechanism as vm_pick_refresh.yml).
+# If the SolarWinds read fails or returns zero nodes, the existing survey list is left untouched.
+- name: SolarWinds | the templates whose pick list to refresh
+  ansible.builtin.set_fact:
+    _sw_pr_targets: >-
+      {%- set out = [] -%}
+      {%- set raw = (sw_pick_templates.splitlines() if sw_pick_templates is string else (sw_pick_templates or [])) -%}
+      {%- for t in raw -%}
+      {%-   set d = t if t is mapping else {'template': t | string | trim} -%}
+      {%-   if d.template | default('') | string | trim -%}
+      {%-     set _ = out.append({'template': d.template | string | trim,
+                                  'kind': d.kind | default('') | string,
+                                  'question': d.question | default(sw_pick_question) | string}) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ out }}
+    _sw_pr_patterns: >-
+      {{ (sw_pick_where_names.replace(',', '\n').splitlines() if sw_pick_where_names is string
+          else (sw_pick_where_names or []))
+         | map('string') | map('trim') | reject('equalto', '') | list }}
+
+- name: SolarWinds | require at least one template and valid limits
+  ansible.builtin.assert:
+    that:
+      - _sw_pr_targets | length > 0
+      - sw_pick_max | int > 0
+      - sw_pick_timeout | int > 0
+    fail_msg: >-
+      SA-SWNODE-01: Invalid pick refresh settings (need at least one template in sw_pick_templates,
+      sw_pick_max > 0 and sw_pick_timeout > 0). Fix: Check the template variables. See docs/OPS_ACTIONS.md#pick-list
+    quiet: true
+
+- name: SolarWinds | read nodes from Orion (read-only)
+  site_sw_node_pick:
+    where_names: "{{ _sw_pr_patterns }}"
+    max_choices: "{{ sw_pick_max | int }}"
+    timeout: "{{ sw_pick_timeout | int }}"
+  register: _sw_pr_read
+  check_mode: false
+
+- name: SolarWinds | note read failure - keeping the old pick list
+  ansible.builtin.debug:
+    msg: >-
+      SolarWinds pick list NOT updated: read failed ({{ _sw_pr_read.error | default('unknown error') }}).
+      Existing survey list kept unchanged.
+  when: not (_sw_pr_read.ok | default(false) | bool)
+
+- name: SolarWinds | note empty read - keeping the old pick list
+  ansible.builtin.debug:
+    msg: >-
+      SolarWinds pick list NOT updated: SolarWinds returned 0 matching node(s)
+      {%- if _sw_pr_patterns | length > 0 %} for sw_pick_where_names {{ _sw_pr_patterns | join(', ') }}{% endif %}.
+      Existing survey list kept unchanged.
+  when:
+    - _sw_pr_read.ok | default(false) | bool
+    - _sw_pr_read.choices | default([]) | length == 0
+
+- name: SolarWinds | warn when nodes were left out (sw_pick_max)
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ _sw_pr_read.left_out }} SolarWinds node(s) left out (sw_pick_max: {{ sw_pick_max | int }},
+      {{ _sw_pr_read.total }} matched). Set sw_pick_where_names to narrow the list or raise sw_pick_max.
+  when:
+    - _sw_pr_read.ok | default(false) | bool
+    - _sw_pr_read.left_out | default(0) | int > 0
+
+- name: SolarWinds | warn when Orion read hit the paging cap
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: SolarWinds read stopped at the paging cap; some nodes may not have been scanned.
+  when:
+    - _sw_pr_read.ok | default(false) | bool
+    - _sw_pr_read.truncated_read | default(false) | bool
+
+- name: SolarWinds | timestamp for the survey note
+  ansible.builtin.set_fact:
+    _sw_pr_when: "{{ now(utc=true).strftime('%Y-%m-%d %H:%M') }} UTC"
+
+- name: "SolarWinds | write node choices into the surveys{{ ' - read only, what it would change' if ansible_check_mode else '' }}"
+  ansible.builtin.include_role:
+    name: vmware_vm
+    tasks_from: aap_survey.yml
+  vars:
+    vm_pick_aap_ca_path: "{{ sw_pick_aap_ca_path }}"
+    _vm_survey_targets: >-
+      {%- set out = [] -%}
+      {%- for t in _sw_pr_targets -%}
+      {%-   set _ = out.append({
+              'template': t.template,
+              'kind': t.kind,
+              'question': t.question,
+              'multiselect': true,
+              'required': false,
+              'add_question': 'Picked SolarWinds nodes (optional)',
+              'choices': _sw_pr_read.choices,
+              'note': 'of ' ~ _sw_pr_when ~ ': ' ~ (_sw_pr_read.choices | length) ~ ' node(s)'
+                      ~ ((' (' ~ _sw_pr_read.left_out ~ ' left out, sw_pick_max: ' ~ (sw_pick_max | int) ~ ')')
+                         if _sw_pr_read.left_out | default(0) | int > 0 else ''),
+              'empty_choice': '(no SolarWinds nodes available; run SolarWinds - refresh node pick list)'}) -%}
+      {%- endfor -%}
+      {{ out }}
+  when:
+    - _sw_pr_read.ok | default(false) | bool
+    - _sw_pr_read.choices | default([]) | length > 0
+
+- name: SolarWinds | record survey update result
+  ansible.builtin.set_fact:
+    _sw_pr_set: "{{ _vm_survey_set }}"
+  when:
+    - _sw_pr_read.ok | default(false) | bool
+    - _sw_pr_read.choices | default([]) | length > 0
+    - _vm_survey_set is defined
+
+- name: SolarWinds | pick list report
+  ansible.builtin.debug:
+    msg: "{{ _lines }}"
+  vars:
+    _lines: >-
+      {%- set out = [] -%}
+      {%- set _ = out.append('SolarWinds node pick list' ~ (' (DRY RUN - nothing was changed)' if ansible_check_mode else '')
+                             ~ ': ' ~ (_sw_pr_read.choices | default([]) | length) ~ ' offered'
+                             ~ (', ' ~ _sw_pr_read.left_out ~ ' left out (sw_pick_max: ' ~ (sw_pick_max | int) ~ ')'
+                                if _sw_pr_read.left_out | default(0) | int > 0 else '')
+                             ~ (', ' ~ _sw_pr_read.filtered_out ~ ' filtered out (sw_pick_where_names)'
+                                if _sw_pr_read.filtered_out | default(0) | int > 0 else '')) -%}
+      {%- if not (_sw_pr_read.ok | default(false) | bool) -%}
+      {%-   set _ = out.append('NOT UPDATED: ' ~ (_sw_pr_read.error | default('unknown error')) ~ ' - existing survey list kept unchanged.') -%}
+      {%- elif _sw_pr_read.choices | default([]) | length == 0 -%}
+      {%-   set _ = out.append('NOT UPDATED: 0 matching node(s) - existing survey list kept unchanged.') -%}
+      {%- else -%}
+      {%-   for p in _sw_pr_set.problems | default([]) -%}{%- set _ = out.append('NOT UPDATED: ' ~ p) -%}{%- endfor -%}
+      {%-   for r in _sw_pr_set.results | default([]) -%}
+      {%-     set what = {'job': 'job template', 'workflow': 'workflow job template'}[r.kind] | default('template') ~ ' ' ~ r.template -%}
+      {%-     if not r.ok -%}
+      {%-       set _ = out.append('NOT UPDATED ' ~ what ~ ' (question ' ~ r.question ~ '): ' ~ r.error) -%}
+      {%-     else -%}
+      {%-       set _ = out.append(what ~ ', question ' ~ r.question ~ ': ' ~ r.choices ~ ' choice(s) - '
+                                   ~ (('would change: ' if ansible_check_mode else 'updated: ') ~ r.changes | join(', ')
+                                      if r.changed else 'unchanged')) -%}
+      {%-     endif -%}
+      {%-     for w in r.warnings | default([]) -%}{%- set _ = out.append('WARNING: ' ~ w) -%}{%- endfor -%}
+      {%-   endfor -%}
+      {%- endif -%}
+      {{ out }}
+
+- name: SolarWinds | publish pick list artifact (sw_pick_list)
+  ansible.builtin.set_stats:
+    data:
+      sw_pick_list: >-
+        {{ {'at': _sw_pr_when,
+            'ok': _sw_pr_read.ok | default(false) | bool,
+            'choices': _sw_pr_read.choices | default([]),
+            'total': _sw_pr_read.total | default(0),
+            'left_out': _sw_pr_read.left_out | default(0),
+            'filtered_out': _sw_pr_read.filtered_out | default(0),
+            'surveys': _sw_pr_set.results | default([]),
+            'problems': _sw_pr_set.problems | default([])} }}
+    aggregate: false
+    per_host: false
+
+- name: SolarWinds | fail when the read failed
+  ansible.builtin.fail:
+    msg: >-
+      SA-SWNODE-02: SolarWinds pick list read failed ({{ _sw_pr_read.error | default('unknown error') }}).
+      Existing survey list kept unchanged. Fix: Check the SolarWinds (read-only) credential and connection.
+  when: not (_sw_pr_read.ok | default(false) | bool)
+
+- name: SolarWinds | fail when a survey was not updated
+  ansible.builtin.assert:
+    that:
+      - _sw_pr_set.problems | default([]) | length == 0
+      - _sw_pr_set.results | default([]) | rejectattr('ok') | list | length == 0
+    fail_msg: >-
+      {{ ((_sw_pr_set.problems | default([]))
+          + (_sw_pr_set.results | default([]) | rejectattr('ok') | map(attribute='error') | list)) | join('; ') }}.
+      The old survey list was left untouched.
+    quiet: true
+  when:
+    - _sw_pr_read.ok | default(false) | bool
+    - _sw_pr_read.choices | default([]) | length > 0

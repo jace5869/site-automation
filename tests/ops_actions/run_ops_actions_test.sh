@@ -65,6 +65,11 @@ try:
                 wait(v.RelocateVM_Task(spec=vim.vm.RelocateSpec(host=busy)))
         nodes = [dict(NodeID=i, Caption=h.name, DNS=h.name, UnManaged=False) for i, h in enumerate(hosts, 1)]
         nodes.append(dict(NodeID=50, Caption="esx01", DNS="esx01.example.mil", IPAddress="192.0.2.1", UnManaged=False))
+        nodes.append(dict(NodeID=60, Caption="Core Switch 01", DNS="", IPAddress="192.0.2.60", UnManaged=False))
+        nodes.append(dict(NodeID=61, Caption="DC1 | Core | Sw 01", DNS="", IPAddress="192.0.2.61", UnManaged=False))
+        nodes.append(dict(NodeID=62, Caption="dup-node", DNS="dup1.example.mil", IPAddress="192.0.2.62", UnManaged=False))
+        nodes.append(dict(NodeID=63, Caption="dup-node", DNS="dup2.example.mil", IPAddress="192.0.2.63", UnManaged=False))
+        nodes.append(dict(NodeID=64, Caption="renamed-node", DNS="", IPAddress="192.0.2.64", UnManaged=False))
         Path(sys.argv[2]).write_text(json.dumps(nodes))
         print(empty.name, busy.name)
     else:
@@ -111,18 +116,29 @@ vm=vmware_host_maintenance
 reason=(-e sw_node_reason=maintenance)
 node=(-e sw_node_hosts=esx01 "${reason[@]}")
 real=(-e sw_node_dry_run=false)
-run 'preview node' ok "$sw" "${node[@]}" -- 'would unmanage' 'by operator1 | AAP job 42'
+run 'preview node' ok "$sw" "${node[@]}" -- "DRY RUN - nothing was changed. Set 'Dry run?' to false to do it." 'would unmanage' 'by operator1 | AAP job 42'
 equal 'preview made no invoke' "$(wc -l < "$work/invokes")" 0
-run 'unmanage for four hours' ok "$sw" "${node[@]}" "${real[@]}" -e sw_node_duration=4h -- 'unmanaged until' ' | done | '
+run 'unmanage for four hours' ok "$sw" "${node[@]}" "${real[@]}" -e sw_node_duration=4h -- 'unmanaged until' 'to undo: run with action remanage' ' | done | '
 # The existing four-hour window covers this new one-hour request in full.
 run 'already covered' ok "$sw" "${node[@]}" "${real[@]}" -- 'already unmanaged until' ' | unchanged | '
 equal 'one unmanage invoke' "$(wc -l < "$work/invokes")" 1
 run 'remanage' ok "$sw" "${node[@]}" "${real[@]}" -e sw_node_action=remanage -- 'remanaged node'
 equal 'one remanage invoke' "$(wc -l < "$work/invokes")" 2
+run 'picked node with space and custom 30m' ok "$sw" "${reason[@]}" "${real[@]}" -e sw_node_duration=30m \
+    -e '{"sw_node_picked": ["Core Switch 01 | 192.0.2.60 | N:60"]}' -- 'unmanaged until' 'to undo: run with action remanage'
+run 'picked node with pipe' ok "$sw" "${reason[@]}" "${real[@]}" \
+    -e '{"sw_node_picked": ["DC1 | Core | Sw 01 | 192.0.2.61 | N:61"]}' -- 'unmanaged until'
+run 'picked duplicate caption takes exact NodeID' ok "$sw" "${reason[@]}" "${real[@]}" \
+    -e '{"sw_node_picked": ["dup-node | 192.0.2.62 | N:62"]}' -- 'unmanaged until'
+run 'picked renamed caption fails 04' fail "$sw" "${reason[@]}" "${real[@]}" \
+    -e '{"sw_node_picked": ["old-name | 192.0.2.64 | N:64"]}' -- SA-SWNODE-04
+run 'picked deleted node fails 04' fail "$sw" "${reason[@]}" "${real[@]}" \
+    -e '{"sw_node_picked": ["gone-node | 192.0.2.99 | N:99"]}' -- SA-SWNODE-04
+equal 'five total invokes after picks' "$(wc -l < "$work/invokes")" 5
 run 'missing node' fail "$sw" "${reason[@]}" -e sw_node_hosts=absent -- 'host | node/state | result | why' SA-SWNODE-03
 run 'empty reason' fail "$sw" -e sw_node_hosts=esx01 -- SA-SWNODE-01
 run 'cluster node preview' ok "$sw" "${reason[@]}" -e sw_node_cluster=DC0_C0 -- 'would unmanage' "$empty" "$busy"
-equal 'cluster preview made no invoke' "$(wc -l < "$work/invokes")" 2
+equal 'cluster preview made no invoke' "$(wc -l < "$work/invokes")" 5
 host=(-e vmware_host_maint_reason=maintenance -e "vmware_host_maint_hosts=$empty")
 write=(-e vmware_host_maint_dry_run=false)
 run 'preview host entry' ok "$vm" "${host[@]}" -- 'would enter maintenance mode' 'by operator1 | AAP job 42'

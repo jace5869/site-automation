@@ -108,8 +108,8 @@ def set_choices(spec, question, choices, multiselect=True, note="", empty_choice
                       % (question, kind or "?")), []
     out, seen = [], set()
     for c in choices or []:
-        # Snapshot selections contain compact JSON. Preserve whitespace inside the quoted name.
-        c = str(c).strip() if question == "netapp_snapshot_picks" else " ".join(str(c).split())
+        # Snapshot and SolarWinds node selections preserve internal whitespace.
+        c = str(c).strip() if question in ("netapp_snapshot_picks", "sw_node_picked") else " ".join(str(c).split())
         if c and c not in seen:
             seen.add(c)
             out.append(c)
@@ -145,7 +145,7 @@ def set_choices(spec, question, choices, multiselect=True, note="", empty_choice
     elif multiselect is False and kind == "multiselect":           # 1.123.0: one pick per run (NetApp - expand a volume)
         q["type"] = "multiplechoice"
         changes.append("made single select")
-    if question in ("vmware_cert_request_for", "vmware_cert_install_for") and q.get("required") != required:
+    if question in ("vmware_cert_request_for", "vmware_cert_install_for", "sw_node_picked") and q.get("required") != required:
         q["required"] = required
         changes.append("made required" if required else "made optional")
     old = q.get("choices")

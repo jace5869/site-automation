@@ -276,6 +276,43 @@
           ansible.builtin.meta: end_host
           when: patch_not_started is defined
 
+        - name: Patch | SolarWinds - unmanage node before patching (patch_solarwinds)
+          site_patch_solarwinds:
+            action: unmanage
+            host: "{{ inventory_hostname }}"
+            fqdn: "{{ ansible_facts.fqdn | default('') }}"
+            ip: "{{ ansible_host | default('') }}"
+            minutes: "{{ patch_solarwinds_minutes | default(120) | int }}"
+            timeout: "{{ patch_solarwinds_timeout | default(20) | int }}"
+            zone: "{{ report_time_zone | default('') }}"
+          delegate_to: localhost
+          become: false
+          check_mode: false
+          failed_when: false
+          ignore_errors: true
+          register: _patch_sw_unmanage
+          vars:
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          when:
+            - not ansible_check_mode
+            - (patch_solarwinds | default('auto') | string | lower) != 'false'
+            - hostvars['localhost']._patch_sw_has_cred | default(false) | bool
+
+        - name: Patch | SolarWinds - record node window state
+          ansible.builtin.set_fact:
+            _patch_sw_state: "{{ _patch_sw_unmanage.state }}"
+          when:
+            - _patch_sw_unmanage is not skipped
+            - _patch_sw_unmanage.state is defined
+
+        - name: Patch | SolarWinds - unmanage outcome
+          ansible.builtin.debug:
+            msg: "{{ inventory_hostname }}: {{ _patch_sw_state.warning if _patch_sw_state.warning | default('') else _patch_sw_state.text }}"
+          when:
+            - _patch_sw_state is defined
+            - (_patch_sw_state.warning | default('')) or (_patch_sw_state.text | default(''))
+
         - name: Patch | install the updates{{ ' (security only)' if patch_security_only | bool else '' }}
           ansible.builtin.dnf:
             name: "{{ _patch_pkgs }}"
@@ -431,6 +468,36 @@
           vars:
             _patch_down: "{{ _patch_before.stdout_lines | difference(_patch_after.stdout_lines) }}"
 
+        - name: Patch | SolarWinds - re-manage node after healthy patch (patch_solarwinds)
+          site_patch_solarwinds:
+            action: remanage
+            host: "{{ inventory_hostname }}"
+            state: "{{ _patch_sw_state }}"
+            timeout: "{{ patch_solarwinds_timeout | default(20) | int }}"
+            zone: "{{ report_time_zone | default('') }}"
+            reason: "patch done and healthy"
+          delegate_to: localhost
+          become: false
+          check_mode: false
+          failed_when: false
+          ignore_errors: true
+          register: _patch_sw_remanage
+          vars:
+            ansible_connection: local
+            ansible_python_interpreter: "{{ ansible_playbook_python }}"
+          when:
+            - not ansible_check_mode
+            - _patch_sw_state is defined
+            - _patch_sw_state.owner | default(false) | bool
+            - not (_patch_sw_state.remanaged | default(false) | bool)
+
+        - name: Patch | SolarWinds - update node window state after re-manage
+          ansible.builtin.set_fact:
+            _patch_sw_state: "{{ _patch_sw_remanage.state }}"
+          when:
+            - _patch_sw_remanage is not skipped
+            - _patch_sw_remanage.state is defined
+
     - name: Patch | LOST - the job lost it on the way
       ansible.builtin.fail:
         msg: "LOST at {{ _patch_lost_at[0] }}: {{ _patch_lost_at[1] }}"
@@ -461,6 +528,36 @@
       vars:
         _t: "{{ ansible_failed_task.name | default('') }}"
         _nl: "\n"
+
+    - name: Patch | SolarWinds - re-manage node at once after failure (patch_solarwinds)
+      site_patch_solarwinds:
+        action: remanage
+        host: "{{ inventory_hostname }}"
+        state: "{{ _patch_sw_state }}"
+        timeout: "{{ patch_solarwinds_timeout | default(20) | int }}"
+        zone: "{{ report_time_zone | default('') }}"
+        reason: "{{ _patch_could_not.reason }}"
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      failed_when: false
+      ignore_errors: true
+      register: _patch_sw_remanage_rescue
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      when:
+        - not ansible_check_mode
+        - _patch_sw_state is defined
+        - _patch_sw_state.owner | default(false) | bool
+        - not (_patch_sw_state.remanaged | default(false) | bool)
+
+    - name: Patch | SolarWinds - update node window state after failure re-manage
+      ansible.builtin.set_fact:
+        _patch_sw_state: "{{ _patch_sw_remanage_rescue.state }}"
+      when:
+        - _patch_sw_remanage_rescue is not skipped
+        - _patch_sw_remanage_rescue.state is defined
 
     - name: Patch | COULD NOT PATCH - the job goes on with the others (patch_continue_on_failure)
       ansible.builtin.debug:

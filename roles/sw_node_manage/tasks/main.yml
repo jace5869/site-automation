@@ -1,4 +1,13 @@
 ---
+- name: Collect picked SolarWinds nodes
+  ansible.builtin.set_fact:
+    _sw_picked_list: >-
+      {{ (sw_node_picked.splitlines() if sw_node_picked is string
+          else (sw_node_picked if (sw_node_picked is sequence and sw_node_picked is not mapping) else []))
+         | select('string') | map('trim') | reject('equalto', '')
+         | reject('equalto', '(no SolarWinds nodes available; run SolarWinds - refresh node pick list)')
+         | unique | list }}
+
 - name: Prepare the host request
   ansible.builtin.include_role:
     name: ops_action
@@ -9,19 +18,23 @@
     ops_action_name: "{{ sw_node_action }}"
     ops_duration: "{{ sw_node_duration if sw_node_action == 'unmanage' else '' }}"
     ops_options_valid: >-
-      {{ sw_node_timeout | int > 0 and sw_node_duration in ['1h', '4h', '8h', 'until_remanage']
-         and sw_node_forever_days | int > 0 and sw_node_budget_seconds | int > 0 }}
+      {{ sw_node_timeout | int > 0
+         and sw_node_duration in ['30m', '1h', '2h', '4h', '8h', '12h', '24h', '72h', 'until_remanage']
+         and sw_node_forever_days | int > 0 and sw_node_budget_seconds | int > 0
+         and (sw_node_picked is string or (sw_node_picked is sequence and sw_node_picked is not mapping and sw_node_picked | reject('string') | list | length == 0)) }}
     ops_choices: [unmanage, remanage]
     ops_reason: "{{ sw_node_reason }}"
     ops_raw_hosts: "{{ sw_node_hosts }}"
-    ops_names: "{{ sw_node_hosts | ops_host_names }}"
+    ops_names: "{{ _sw_picked_list + (sw_node_hosts | ops_host_names) }}"
     ops_cluster: "{{ sw_node_cluster | trim }}"
     ops_max: "{{ sw_node_max_hosts }}"
     ops_dry_run: "{{ sw_node_dry_run }}"
+    ops_dry_run_banner: "DRY RUN - nothing was changed. Set 'Dry run?' to false to do it."
 
 - name: Manage the matched SolarWinds nodes
   site_sw_node_manage:
     hosts: "{{ ops_targets }}"
+    picked: "{{ _sw_picked_list }}"
     action: "{{ sw_node_action }}"
     duration: "{{ sw_node_duration }}"
     check: "{{ ops_record.dry_run }}"
@@ -37,3 +50,4 @@
     tasks_from: report.yml
   vars:
     ops_rows: "{{ ops_outcome.rows }}"
+    ops_dry_run_banner: "DRY RUN - nothing was changed. Set 'Dry run?' to false to do it."

@@ -144,6 +144,7 @@ LAUNCH_DOCS = {
     "Windows certificate report": {"portal": True},
     "Windows STIG drift report": {"portal": True},
     "SolarWinds - unmanage / re-manage hosts": {"ask_job_type": True, "allow_simultaneous": False},
+    "SolarWinds - refresh node pick list": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
     "VMware - host maintenance mode": {"ask_job_type": True, "allow_simultaneous": False},
     "VMware - certificate request": {"ask_job_type": True},
     # ServiceNow PROD -> DEV clone-down access & stages: serialized, Check = dry run, hosts resolved from group_vars
@@ -170,21 +171,22 @@ _ACT_QUESTIONS = [   # docs/ADDING_ACT.md, 3. Survey questions
      "choices": ["no", "yes"], "default": "no", "required": False},
     {"question_name": "What may ACT do?", "variable": "site_act_level", "type": "multiplechoice",
      "choices": ["explain", "diagnose", "self-heal"], "default": "explain", "required": False}]
-def host_action_survey(prefix, actions, durations=()):
-    def choice(label, key, values):
+def host_action_survey(prefix, actions, durations=(), default_duration=""):
+    def choice(label, key, values, default=None):
         return {"question_name": label, "variable": prefix + "_" + key, "type": "multiplechoice",
-                "choices": list(values), "default": values[0], "required": True}
+                "choices": list(values), "default": values[0] if default is None else default, "required": True}
 
     return [
         {"question_name": "Host names (commas or newlines)", "variable": prefix + "_hosts", "type": "textarea", "required": False},
         {"question_name": "vCenter cluster", "variable": prefix + "_cluster", "type": "text", "required": False},
         choice("Action", "action", actions),
-    ] + ([choice("Unmanage duration", "duration", durations)] if durations else []) + [
+    ] + ([choice("Unmanage duration", "duration", durations, default_duration or durations[0])] if durations else []) + [
         {"question_name": "Reason", "variable": prefix + "_reason", "type": "text", "max": 200, "required": True},
         choice("Dry run?", "dry_run", ("true", "false")),
     ]
 
 
+SW_PICK_EMPTY = "(no SolarWinds nodes available; run SolarWinds - refresh node pick list)"
 CERT_PICK_EMPTY = "(no VMware certificate targets available; run VM - refresh the pick lists)"
 CERT_INSTALL_PICK = {"question_name": "Which vCenter or ESXi hosts (directory source)?",
                      "variable": "vmware_cert_install_for", "type": "multiselect",
@@ -231,8 +233,12 @@ SURVEYS = {
         "choices": ["start", "logs", "inspect"], "default": "logs"},
        {"question_name": "Log lines", "variable": "podman_lines", "type": "text", "required": False,
         "default": "100", "min": 1, "max": 4}],
-    "SolarWinds - unmanage / re-manage hosts": host_action_survey("sw_node", ("unmanage", "remanage"),
-                                                                  ("1h", "4h", "8h", "until_remanage")),
+    "SolarWinds - unmanage / re-manage hosts": [
+        {"question_name": "Picked SolarWinds nodes (optional)", "variable": "sw_node_picked",
+         "type": "multiselect", "choices": [SW_PICK_EMPTY], "required": False},
+    ] + host_action_survey("sw_node", ("unmanage", "remanage"),
+                           ("30m", "1h", "2h", "4h", "8h", "12h", "24h", "72h", "until_remanage"),
+                           default_duration="1h"),
     "VMware - host maintenance mode": host_action_survey("vmware_host_maint", ("enter", "exit")),
     "VM - pick up deploy tickets": [
         {"question_name": "Ticket number (blank scans all eligible requests)", "variable": "vm_deploy_poll_ticket",

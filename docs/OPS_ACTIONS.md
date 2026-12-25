@@ -15,23 +15,53 @@ Dry run is the default. It reads the current state and says what would happen. T
 Attach **SolarWinds (manage nodes)**. For a cluster, also attach **VMware vCenter**.
 
 How a host finds its node:
-- Caption or DNS equal to the full name, else the one node with that short name.
+- **Picked from the survey** (`sw_node_picked`): looked up directly by its `NodeID` (`N:<NodeID>`). Right before the
+  write, the node is read again and its `Caption` must still equal the picked one (else `SA-SWNODE-04`). Works for
+  servers and network gear alike, including two nodes with the same caption.
+- **Typed or cluster host**: Caption or DNS equal to the full name, else the one node with that short name.
 - Two nodes with the name, or two hosts on one node: refused (SA-SWNODE-03).
 - An IP address alone never picks a node.
 - Right before the write the node is read again by its ID. Its name must still match (else SA-SWNODE-04).
 
 | Variable | Default | Use |
 | --- | --- | --- |
+| `sw_node_picked` | `[]` | Nodes picked from the survey list (`<Caption> \| <IP> \| N:<NodeID>`). Optional; `sw_node_hosts` stays as fallback. |
 | `sw_node_hosts` | `[]` | Node names such as `esx01.example.mil`. |
 | `sw_node_cluster` | empty | Include ESXi hosts in this cluster. |
 | `sw_node_action` | `unmanage` | Set a window or select `remanage` to end it. |
-| `sw_node_duration` | `1h` | Choose `1h`, `4h`, `8h` or `until_remanage`. Applies to unmanage. |
+| `sw_node_duration` | `1h` | Choose `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `24h`, `72h` or `until_remanage`. Applies to unmanage. |
 | `sw_node_reason` | empty | Required. The survey accepts 200 characters. |
 | `sw_node_dry_run` | `true` | Preview the changes. |
 | `sw_node_max_hosts` | `50` | Maximum combined host count. |
 | `sw_node_forever_days` | `3650` | Days to use for `until_remanage`. SWIS requires an end time. |
 | `sw_node_timeout` | `30` | Seconds per call. |
 | `sw_node_budget_seconds` | `300` | Overall time budget. Remaining hosts fail when it expires. |
+
+Dry run and outcome:
+- On a dry run, the first line of the job output and of the report says:
+  `DRY RUN - nothing was changed. Set 'Dry run?' to false to do it.`
+- When an unmanage finishes, the result shows the node, the `from-until` window in `report_time_zone`, and how to undo
+  (`to undo: run with action remanage`).
+
+### Pick list
+
+**SolarWinds - refresh node pick list** (`playbooks/solarwinds_pick_refresh.yml`) is a read-only scheduled job that
+reads `Orion.Nodes` (servers and network gear alike) using the **SolarWinds (read-only)** credential and writes the
+choices into the `sw_node_picked` survey question using **Red Hat Ansible Automation Platform** (same mechanism as
+`VM - refresh the pick lists`).
+
+- Choice format: `<Caption> | <IP> | N:<NodeID>`.
+- If the read fails or returns zero matching nodes, the existing survey list is kept unchanged.
+- In Check mode, it only reads and reports what it would change.
+
+| Variable | Default | Use |
+| --- | --- | --- |
+| `sw_pick_templates` | `["SolarWinds - unmanage / re-manage hosts"]` | Templates whose `sw_node_picked` survey question is refreshed. |
+| `sw_pick_question` | `sw_node_picked` | Survey variable name to update. |
+| `sw_pick_where_names` | `[]` | Optional name patterns (`*` and `?`, any case) matched against `Caption` or `DNS`. Empty keeps all nodes. |
+| `sw_pick_max` | `1000` | Maximum number of choices written; extra nodes are counted in the job output. |
+| `sw_pick_timeout` | `30` | Seconds per SWIS query. |
+| `sw_pick_aap_ca_path` | empty | CA file for AAP's HTTPS certificate. |
 
 Unmanage:
 - The window starts now. It ends after the duration, or after `sw_node_forever_days` for `until_remanage`.

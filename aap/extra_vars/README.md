@@ -135,6 +135,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | Site portal - deploy | `playbooks/site_portal_deploy.yml` | [site_portal_deploy.yml](site_portal_deploy.yml) |
 | Site portal - open ticket | `playbooks/portal_open_ticket.yml` | [portal_open_ticket.yml](portal_open_ticket.yml) |
 | Site portal - refresh LDAP login | `playbooks/site_portal_refresh_ldap.yml` | [site_portal_refresh_ldap.yml](site_portal_refresh_ldap.yml) |
+| SolarWinds - refresh node pick list | `playbooks/solarwinds_pick_refresh.yml` | [solarwinds_pick_refresh.yml](solarwinds_pick_refresh.yml) |
 | SolarWinds - snapshot | `playbooks/solarwinds_snapshot.yml` | [solarwinds_snapshot.yml](solarwinds_snapshot.yml) |
 | SolarWinds - unmanage / re-manage hosts | `playbooks/solarwinds_node_manage.yml` | [solarwinds_node_manage.yml](solarwinds_node_manage.yml) |
 | SOP - Word document | `playbooks/incident_sop.yml` | [incident_sop.yml](incident_sop.yml) |

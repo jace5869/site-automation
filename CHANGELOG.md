@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.186.0 — 2026-12-25
+
+- **SolarWinds - refresh node pick list** (`playbooks/solarwinds_pick_refresh.yml`) reads `Orion.Nodes` (servers and
+  network gear alike) using **SolarWinds (read-only)** and writes `<Caption> | <IP> | N:<NodeID>` choices into the
+  optional `sw_node_picked` multiselect survey question of **SolarWinds - unmanage / re-manage hosts**. If the read
+  fails or returns zero nodes, the existing survey list is kept unchanged. Filter with `sw_pick_where_names` and cap
+  with `sw_pick_max` (default `1000`).
+- **SolarWinds - unmanage / re-manage hosts** resolves picked nodes by `NodeID`, verifies the `Caption` still matches
+  (else `SA-SWNODE-04`), keeps typed `sw_node_hosts` as fallback, adds durations `30m`, `2h`, `12h`, `24h` and `72h`,
+  prints `DRY RUN - nothing was changed. Set 'Dry run?' to false to do it.` on the first line of output and report on
+  dry runs, and prints the `from-until` window in `report_time_zone` with undo instructions (`action remanage`).
+- **Patch hosts** integrates with SolarWinds when the optional **SolarWinds (manage nodes)** credential is attached
+  (`patch_solarwinds: auto`, `patch_solarwinds_minutes: 120`, `patch_solarwinds_timeout: 20`): unmanages right before
+  patching/rebooting (never in Check mode), re-manages when healthy or at once when failed/lost/services down, never
+  touches existing windows, only re-manages its own window, logs SolarWinds errors as report warnings (never patch
+  failures), and prints one info line when no credential is attached.
+- To set up:
+  1. Run **AAP - set up job templates** with `aap_templates_only: ["SolarWinds - unmanage / re-manage hosts", "SolarWinds - refresh node pick list", "Patch hosts"]`.
+  2. Attach **SolarWinds (read-only)** and **Red Hat Ansible Automation Platform** to **SolarWinds - refresh node pick list**, run it once, and schedule it (for example every 30 minutes).
+  3. Optionally attach **SolarWinds (manage nodes)** to **Patch hosts** to automatically unmanage hosts while patching.
+
 ## 1.185.0 — 2026-12-18
 
 - **Admin > Access** brings people, AD groups, templates and pages into one editor. Search by name or EDIPI, review inherited rights and save changes with a reason and optional expiry.

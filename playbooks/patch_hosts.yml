@@ -462,6 +462,39 @@
       ansible.builtin.include_role:
         name: site_findings
         tasks_from: settings_notice.yml
+
+    # Check once whether the optional "SolarWinds (manage nodes)" credential is attached.
+    # Store only a boolean so no credential value is ever printed or kept in facts.
+    - name: SolarWinds - detect optional manage-nodes credential (patch_solarwinds)
+      ansible.builtin.set_fact:
+        _patch_sw_has_cred: >-
+          {{ (lookup('ansible.builtin.env', 'SOLARWINDS_MANAGE_URL') | trim | length > 0)
+             and (lookup('ansible.builtin.env', 'SOLARWINDS_MANAGE_USERNAME') | length > 0)
+             and (lookup('ansible.builtin.env', 'SOLARWINDS_MANAGE_PASSWORD') | length > 0) }}
+      delegate_to: localhost
+      delegate_facts: true
+      run_once: true
+      when: hostvars['localhost']._patch_sw_has_cred is not defined
+
+    - name: SolarWinds - no credential attached (patch_solarwinds)
+      ansible.builtin.debug:
+        msg: "SolarWinds: no SolarWinds (manage nodes) credential attached - skipping node unmanage/re-manage."
+      run_once: true
+      when:
+        - (patch_solarwinds | default('auto') | string | lower) != 'false'
+        - not (hostvars['localhost']._patch_sw_has_cred | default(false) | bool)
+        - hostvars['localhost']._patch_sw_notice_shown is not defined
+
+    - name: SolarWinds - remember no-credential info line was printed
+      ansible.builtin.set_fact:
+        _patch_sw_notice_shown: true
+      delegate_to: localhost
+      delegate_facts: true
+      run_once: true
+      when:
+        - (patch_solarwinds | default('auto') | string | lower) != 'false'
+        - not (hostvars['localhost']._patch_sw_has_cred | default(false) | bool)
+        - hostvars['localhost']._patch_sw_notice_shown is not defined
   roles:
     - role: patch
 

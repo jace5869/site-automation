@@ -1,4 +1,6 @@
 ---
+# Nodes picked from the survey pick list ("<Caption> | <IP> | N:<NodeID>"). Optional; sw_node_hosts stays as the fallback.
+sw_node_picked: []
 # Host names as a list or comma/newline separated text.
 sw_node_hosts: []
 # Also include every host of this exact vCenter cluster.
@@ -13,9 +15,23 @@ sw_node_dry_run: true
 sw_node_max_hosts: 50
 # Seconds for one SWIS call.
 sw_node_timeout: 30
-# Unmanage for 1h, 4h, 8h or until_remanage.
+# Unmanage for 30m, 1h, 2h, 4h, 8h, 12h, 24h, 72h or until_remanage.
 sw_node_duration: 1h
 # Days for the until_remanage window.
 sw_node_forever_days: 3650
 # Seconds for the whole SolarWinds request.
 sw_node_budget_seconds: 300
+
+# ---- SolarWinds node pick list (playbooks/solarwinds_pick_refresh.yml) ----
+# Templates whose sw_node_picked survey question is refreshed (name or {template, kind, question}).
+sw_pick_templates: ["SolarWinds - unmanage / re-manage hosts"]
+# Survey question variable name to update.
+sw_pick_question: sw_node_picked
+# Optional name patterns (* and ?, any case) matched against Caption or DNS; empty keeps all nodes (servers and network gear).
+sw_pick_where_names: []
+# Maximum number of node choices written into the survey; extras are counted in the job output.
+sw_pick_max: 1000
+# Seconds for one SWIS query during pick list refresh.
+sw_pick_timeout: 30
+# CA file for AAP's HTTPS certificate ("" = what the execution environment trusts).
+sw_pick_aap_ca_path: ""

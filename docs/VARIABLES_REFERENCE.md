@@ -1632,6 +1632,9 @@ File: `roles/patch/defaults/main.yml`
 | `patch_snapshot_reuse_hours` | `24` | The job run again soon after (it stopped at a host, or was run twice): a snapshot named patch_snapshot_name younger than this many hours is that patching's - kept and reused, no second one, nothing stopped. Older: as above (stop, or patch_snapshot_replace). 0 = never reused (as before 1.1.0). |
 | `patch_protected_with_snapshot` | `false` | ---- Protected VMs ---- A host on the VMware protected lists is not patched: one of its groups is in vmware_protected_groups, or its name, short name, vmware_vm_name or VM in vCenter matches vmware_protected_vms or vm_snapshot_cleanup_exclude_vms (* and ? allowed, any case) - the VMs the snapshot cleanup never touches… (all of it: the role file) |
 | `patch_protected_vm_lookup` | `true` | The protected lists name VMs, and a host's inventory name may not be its VM's name (app01 is VM critical-db): true = each host's VM is found in vCenter whenever vmware_protected_vms or vm_snapshot_cleanup_exclude_vms is set, also without patch_snapshot (1.70.5). Attach the "VMware vCenter" credential to the template:… (all of it: the role file) |
+| `patch_solarwinds` | `auto` | ---- SolarWinds node unmanage during patching ---- auto = with a "SolarWinds (manage nodes)" credential attached (SOLARWINDS_MANAGE_*), unmanage each host's SolarWinds node right before patching/rebooting and re-manage when done and healthy (or at once if lost or services are down). Never touches an existing window; o… (all of it: the role file) |
+| `patch_solarwinds_minutes` | `120` | Unmanage window length in minutes: if the job dies, SolarWinds re-manages the node automatically at the end. |
+| `patch_solarwinds_timeout` | `20` | Maximum seconds per host for SolarWinds calls; errors are warnings in the report and never fail patching. |
 
 ## pki_bundle
 
@@ -2884,6 +2887,7 @@ File: `roles/sw_node_manage/defaults/main.yml`
 
 | Setting | Default | What it does |
 |---|---|---|
+| `sw_node_picked` | `[]` | Nodes picked from the survey pick list ("<Caption> \| <IP> \| N:<NodeID>"). Optional; sw_node_hosts stays as the fallback. |
 | `sw_node_hosts` | `[]` | Host names as a list or comma/newline separated text. |
 | `sw_node_cluster` | (empty) | Also include every host of this exact vCenter cluster. |
 | `sw_node_action` | `unmanage` | unmanage or remanage. |
@@ -2891,9 +2895,15 @@ File: `roles/sw_node_manage/defaults/main.yml`
 | `sw_node_dry_run` | `true` | Read and report what would change. |
 | `sw_node_max_hosts` | `50` | Refuse requests larger than this. |
 | `sw_node_timeout` | `30` | Seconds for one SWIS call. |
-| `sw_node_duration` | `1h` | Unmanage for 1h, 4h, 8h or until_remanage. |
+| `sw_node_duration` | `1h` | Unmanage for 30m, 1h, 2h, 4h, 8h, 12h, 24h, 72h or until_remanage. |
 | `sw_node_forever_days` | `3650` | Days for the until_remanage window. |
 | `sw_node_budget_seconds` | `300` | Seconds for the whole SolarWinds request. |
+| `sw_pick_templates` | `["SolarWinds - unmanage / re-manage hosts"]` | ---- SolarWinds node pick list (playbooks/solarwinds_pick_refresh.yml) ---- Templates whose sw_node_picked survey question is refreshed (name or {template, kind, question}). |
+| `sw_pick_question` | `sw_node_picked` | Survey question variable name to update. |
+| `sw_pick_where_names` | `[]` | Optional name patterns (* and ?, any case) matched against Caption or DNS; empty keeps all nodes (servers and network gear). |
+| `sw_pick_max` | `1000` | Maximum number of node choices written into the survey; extras are counted in the job output. |
+| `sw_pick_timeout` | `30` | Seconds for one SWIS query during pick list refresh. |
+| `sw_pick_aap_ca_path` | (empty) | CA file for AAP's HTTPS certificate ("" = what the execution environment trusts). |
 
 ## tenable_scan
 

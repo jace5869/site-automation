@@ -11,8 +11,9 @@ from ansible.module_utils import site_swis
 def main():
     module = AnsibleModule(argument_spec=dict(
         hosts=dict(type="list", elements="str", required=True),
+        picked=dict(type="list", elements="str", default=[]),
         action=dict(choices=["unmanage", "remanage"], required=True),
-        duration=dict(choices=["1h", "4h", "8h", "until_remanage"], default="1h"),
+        duration=dict(choices=list(nodes.DURATIONS), default="1h"),
         check=dict(type="bool", default=True), timeout=dict(type="int", default=30),
         zone=dict(default=""), budget=dict(type="int", default=300), forever_days=dict(type="int", default=3650),
     ), supports_check_mode=True)
@@ -29,7 +30,7 @@ def main():
         client = nodes.Manager(url, user, password, verify=verify.strip().lower() not in ("0", "false", "no", "off"),
                                ca_path=ca, timeout=p["timeout"], retries=0)
         rows = nodes.run(client, p["hosts"], p["action"], p["duration"], p["check"] or module.check_mode,
-                         p["forever_days"], p["budget"], tz=tz)
+                         p["forever_days"], p["budget"], tz=tz, picked=p["picked"])
     except OverflowError:
         module.fail_json(msg=nodes.failed("", 1, "window or time budget exceeds the supported date range")["why"])
     except (ValueError, OSError, site_swis.SwisError) as exc:

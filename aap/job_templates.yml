@@ -169,7 +169,7 @@ job_templates:
   - name: Patch hosts
     playbook: playbooks/patch_hosts.yml
     credentials: [machine]
-    optional_credentials: [vmware]
+    optional_credentials: [solarwinds_manage, vmware]
     ask_limit: true
     ask_variables: false
     ask_inventory: false
@@ -189,7 +189,7 @@ job_templates:
   - name: Patch hosts (dry run)
     playbook: playbooks/patch_hosts.yml
     credentials: [machine]
-    optional_credentials: [vmware]
+    optional_credentials: [solarwinds_manage, vmware]
     ask_limit: true
     ask_variables: false
     ask_inventory: false
@@ -3468,6 +3468,12 @@ job_templates:
     ask_job_type: true
     allow_simultaneous: false
     survey:
+      - question_name: Picked SolarWinds nodes (optional)
+        variable: sw_node_picked
+        type: multiselect
+        choices:
+          - (no SolarWinds nodes available; run SolarWinds - refresh node pick list)
+        required: false
       - question_name: Host names (commas or newlines)
         variable: sw_node_hosts
         type: textarea
@@ -3488,9 +3494,14 @@ job_templates:
         variable: sw_node_duration
         type: multiplechoice
         choices:
+          - 30m
           - 1h
+          - 2h
           - 4h
           - 8h
+          - 12h
+          - 24h
+          - 72h
           - until_remanage
         default: 1h
         required: true
@@ -3509,9 +3520,29 @@ job_templates:
         required: true
     description:
       does: Sets or ends an unmanage window on matched SolarWinds nodes.
-      targets: Named hosts and hosts of an optional vCenter cluster.
-      produces: Audit line, per-host report and ops_action job artifact.
+      targets: Picked SolarWinds nodes, named hosts and hosts of an optional vCenter cluster.
+      produces: Audit line, per-host report (with undo note) and ops_action job artifact.
       supports: Run constraint=Dry run by default. Writes SolarWinds node windows.
+  - name: SolarWinds - refresh node pick list
+    playbook: playbooks/solarwinds_pick_refresh.yml
+    credentials: [solarwinds, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/solarwinds_pick_refresh.yml
+    area: Network
+    skip_areas: [Linux, Network]
+    ask_job_type: true
+    allow_simultaneous: false
+    description:
+      does: Writes SolarWinds nodes (servers and network gear) as survey choices of the unmanage job; run on a schedule.
+      targets: Orion.Nodes via SWIS (read-only credential) and AAP's API (Red Hat Ansible Automation Platform credential);
+        runs on the AAP side, no Limit.
+      produces: Updated sw_node_picked survey choices on the target template; artifact sw_pick_list; a report.
+      supports: Run constraint=Reads only in SolarWinds (keeps old list on error or empty read); writes AAP survey choices;
+        Check = dry run.
   - name: Linux - PCP enable
     playbook: playbooks/linux_pcp_enable.yml
     credentials: [machine]

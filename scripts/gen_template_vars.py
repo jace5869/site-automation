@@ -448,10 +448,18 @@ net_perf_targets: [{name: Gateway, host: GATEWAY-ADDRESS}, {name: DC01, host: DC
 """),
     "solarwinds_node_manage.yml": ("SolarWinds - unmanage / re-manage hosts",
         "SolarWinds (manage nodes) (VMware vCenter with sw_node_cluster)", "", """\
-## Fill in hosts or a cluster and the reason in the survey. Check always previews the action.
+## Pick nodes from the survey list (refreshed by SolarWinds - refresh node pick list) or fill in hosts/cluster and the reason.
+## Check always previews the action.
 # sw_node_hosts: [esx01.example.mil]
 # sw_node_cluster: cluster1
 # sw_node_reason: Planned maintenance
+"""),
+    "solarwinds_pick_refresh.yml": ("SolarWinds - refresh node pick list",
+        "SolarWinds (read-only), Red Hat Ansible Automation Platform", "", """\
+## Run on a schedule (e.g. every 30 minutes) to refresh sw_node_picked on SolarWinds - unmanage / re-manage hosts.
+## Keeps the existing survey list if SolarWinds cannot be read or returns no matching nodes.
+# sw_pick_where_names: ["*app*", "*sw*"]
+# sw_pick_max: 1000
 """),
     "vmware_host_maintenance.yml": ("VMware - host maintenance mode",
         "VMware vCenter", "", """\
@@ -485,7 +493,7 @@ ucs_domains: [ucs01.yoursite.mil]
 ## A node custom property that names a person: never kept
 # solarwinds_snapshot_skip_properties: [Contact]
 """),
-    "patch_hosts.yml": ("Patch hosts", "Machine (and VMware vCenter with patch_snapshot)", "", """\
+    "patch_hosts.yml": ("Patch hosts", "Machine (VMware vCenter with patch_snapshot; SolarWinds (manage nodes) optional)", "", """\
 ## Batches: how many hosts at a time (here or in a survey - in all.yml it does nothing); 1 = one by one
 # patch_serial: 10
 ## A VMware snapshot "patching" of each VM right before it is patched (attach a VMware vCenter credential too)
@@ -1249,6 +1257,12 @@ ONLY = {"vm_snapshot_cleanup_email_only_if_deleted": ("vm_snapshot_cleanup.yml",
         "vm_pick_max_choices": ("vm_pick_refresh.yml",),
         "vm_pick_cert_request_templates": ("vm_pick_refresh.yml",),
         "vm_pick_cert_install_templates": ("vm_pick_refresh.yml",),
+        "sw_pick_templates": ("solarwinds_pick_refresh.yml",),
+        "sw_pick_question": ("solarwinds_pick_refresh.yml",),
+        "sw_pick_where_names": ("solarwinds_pick_refresh.yml",),
+        "sw_pick_max": ("solarwinds_pick_refresh.yml",),
+        "sw_pick_timeout": ("solarwinds_pick_refresh.yml",),
+        "sw_pick_aap_ca_path": ("solarwinds_pick_refresh.yml",),
         "vmware_trust_esxi": ("vmware_trust_report.yml",),
         "vm_trust_fail": ("vmware_trust_report.yml",),
         "cert_report_discover": ("cert_report.yml", "cert_renew_csr.yml"),

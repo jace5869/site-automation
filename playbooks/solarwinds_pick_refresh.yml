@@ -1,0 +1,33 @@
+---
+# SOLARWINDS NODE PICK LIST (read-only in SolarWinds, writes survey choices in AAP).
+# Queries Orion.Nodes (servers and network gear alike) using the read-only "SolarWinds (read-only)"
+# credential (SOLARWINDS_*), filters by sw_pick_where_names, caps at sw_pick_max, and writes the choices
+# ("<Caption> | <IP> | N:<NodeID>") into the sw_node_picked survey question of the configured templates
+# (default: "SolarWinds - unmanage / re-manage hosts"). If the read fails or returns nothing, the existing
+# survey list is left untouched. Schedule it (e.g. every 30 minutes).
+# Runs on the AAP side: attach "SolarWinds (read-only)" and "Red Hat Ansible Automation Platform"
+# credentials; no Limit. docs/OPS_ACTIONS.md
+- name: Guard - no Limit excluding localhost (SA-LIMIT-01)
+  hosts: all:localhost
+  connection: local
+  become: false
+  gather_facts: false
+  run_once: true
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tasks:
+    - name: Refuse a Limit that excludes localhost (SA-LIMIT-01)
+      ansible.builtin.fail:
+        msg: "SA-SWNODE-01: SA-LIMIT-01 excludes localhost. Fix: Clear the Limit and run again."
+      when: ansible_limit | default('', true) | length > 0 and 'localhost' not in ansible_play_hosts_all
+
+- name: SolarWinds - refresh node pick list
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Refresh the SolarWinds node pick list
+      ansible.builtin.include_role:
+        name: sw_node_manage
+        tasks_from: pick_refresh.yml

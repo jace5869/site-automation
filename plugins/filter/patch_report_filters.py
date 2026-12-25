@@ -18,7 +18,8 @@ import re
 # the hostvars each host's steps leave, the only ones read here
 PATCH_FACT_KEYS = ('site_host_unreached', 'patch_not_ready', 'patch_unsupported', 'patch_up_to_date', 'patch_reboot_pending',
                    'patch_reboot_only', 'patch_updates', '_patch_ended_on_purpose', '_patch_done', '_patch_could_not',
-                   'patch_could_not', '_patch_snapshot', 'patch_started', 'patch_not_started', 'group_names', 'patch_by_hand')
+                   'patch_could_not', '_patch_snapshot', 'patch_started', 'patch_not_started', 'group_names', 'patch_by_hand',
+                   '_patch_sw_state')
 BY_HAND = 'patch this one by hand'
 REBOOT_BY_HAND = 'Reboot needed - reboot by hand (patch_reboot_allowed is false)'
 
@@ -163,8 +164,19 @@ def patch_report(hosts, opts=None):
                   key=lambda r: (REASONS.get(r['reason'], (99,))[0], r['host'].lower()))
     patched = by['would_patch'] if dry else by['patched']
     warn = [r for r in patched if r['warn_services']]
+    sw_rows = []
+    sw_warns = 0
+    for name in sorted(hosts or {}, key=lambda x: _s(x).lower()):
+        fh = hosts[name] if isinstance(hosts[name], dict) else {}
+        sw = fh.get('_patch_sw_state') if isinstance(fh.get('_patch_sw_state'), dict) else None
+        if sw and (sw.get('warning') or sw.get('text')):
+            warn_msg = _s(sw.get('warning')).strip()
+            if warn_msg:
+                sw_warns += 1
+            sw_rows.append((_s(name), _s(sw.get('node')) or '-', _s(sw.get('status')) or '-',
+                            warn_msg or _s(sw.get('text')) or '-', bool(warn_msg)))
     n_look = len(look)
-    status = 'critical' if n_look else ('warning' if warn else 'ok')
+    status = 'critical' if n_look else ('warning' if (warn or sw_warns) else 'ok')
     word = 'would be patched' if dry else 'patched'
 
     # the title: what happened, in a few words; a dry run says so first
@@ -264,9 +276,19 @@ def patch_report(hosts, opts=None):
     notes.append('patch_continue_on_failure is true: a host that fails or is lost is listed here, and the others go on.'
                  if _bool(o.get('continue_on_failure', True)) else
                  'patch_continue_on_failure is false: the rollout stops at the first host that fails or is lost.')
+    if sw_rows:
+        sections.append({
+            'title': 'SolarWinds',
+            'status': 'warning' if sw_warns else '',
+            'text': 'Node unmanage windows during patching. SolarWinds errors are warnings only and never fail patching.',
+            'columns': ['Host', 'Node', 'Result', 'Detail'],
+            'rows': [[h, node, res, detail] for h, node, res, detail, _ in sw_rows],
+            'row_status': ['warning' if is_w else '' for _, _, _, _, is_w in sw_rows],
+            'cell_status': [['', '', 'warning' if is_w else '', 'warning' if is_w else ''] for _, _, _, _, is_w in sw_rows],
+            'kinds': ['', '', '', 'wrap']})
     sections.append({'title': 'Notes', 'lines': notes})
     return {'title': title, 'subtitle': ' \u00b7 '.join(sub), 'status': status, 'summary': summary, 'sections': sections,
-            'counts': {'critical': n_look, 'warning': len(warn), 'low': 0},
+            'counts': {'critical': n_look, 'warning': len(warn) + sw_warns, 'low': 0},
             'needs_look': [r['host'] for r in look]}
 
 

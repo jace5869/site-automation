@@ -36,4 +36,6 @@
 
 - name: Audit the requested action
   ansible.builtin.debug:
-    msg: "{{ ops_record | ops_audit(ops_targets) }}"
+    msg: |-
+      {% if ops_dry_run_banner | default('') | length > 0 and ops_record.dry_run %}{{ ops_dry_run_banner }}
+      {% endif %}{{ ops_record | ops_audit(ops_targets) }}

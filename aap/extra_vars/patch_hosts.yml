@@ -1,7 +1,7 @@
 # ==================================================================================================
 # Variables for the job template "Patch hosts"
 #   playbook:    playbooks/patch_hosts.yml
-#   credentials: Machine (and VMware vCenter with patch_snapshot)
+#   credentials: Machine (VMware vCenter with patch_snapshot; SolarWinds (manage nodes) optional)
 #
 # HOW TO USE: copy this file into the template's Variables box (YAML selected).
 #   - A setting starting with "# " is switched off. To use it, delete the "# " in front of its
@@ -146,6 +146,21 @@
 ## protected one. false = only the inventory names (the host, its short name, vmware_vm_name) are
 ## compared.
 # patch_protected_vm_lookup: true
+
+## ---- SolarWinds node unmanage during patching ---- auto = with a "SolarWinds (manage nodes)"
+## credential attached (SOLARWINDS_MANAGE_*), unmanage each host's SolarWinds node right before
+## patching/rebooting and re-manage when done and healthy (or at once if lost or services are down).
+## Never touches an existing window; only our own window is re-managed. Never runs in Check mode.
+## false = never touch SolarWinds.
+# patch_solarwinds: auto
+
+## Unmanage window length in minutes: if the job dies, SolarWinds re-manages the node automatically
+## at the end.
+# patch_solarwinds_minutes: 120
+
+## Maximum seconds per host for SolarWinds calls; errors are warnings in the report and never fail
+## patching.
+# patch_solarwinds_timeout: 20
 
 # ---- vmware_vm -----------------------------------------------------------------------------------
 ## only needed when the same VM name exists in two datacenters

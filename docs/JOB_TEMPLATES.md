@@ -226,6 +226,7 @@ read only or acting ([HORIZON.md](HORIZON.md#step-3-the-job-templates)).
 | NetApp ONTAP - capacity trends | `playbooks/ontap_capacity_trends.yml` | Report | [NETAPP.md](NETAPP.md#capacity-trends) |
 | NetApp - refresh volume list | `playbooks/ontap_volume_list.yml` | Watch (every 30 minutes) | [NETAPP.md](NETAPP.md#expand-a-volume) |
 | SolarWinds - unmanage / re-manage hosts | `playbooks/solarwinds_node_manage.yml` | On demand (dry run by default) | [OPS_ACTIONS.md](OPS_ACTIONS.md) |
+| SolarWinds - refresh node pick list | `playbooks/solarwinds_pick_refresh.yml` | Watch (every 30 minutes) | [OPS_ACTIONS.md](OPS_ACTIONS.md#pick-list) |
 | Linux - PCP enable | `playbooks/linux_pcp_enable.yml` | On request | [CONTAINERS.md](CONTAINERS.md) |
 | Podman - container inventory | `playbooks/podman_inventory.yml` | Every five minutes | [CONTAINERS.md](CONTAINERS.md) |
 | Podman - container action | `playbooks/podman_container_action.yml` | On demand (start, logs, inspect) | [CONTAINERS.md](CONTAINERS.md) |
