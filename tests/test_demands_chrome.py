@@ -564,6 +564,7 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         self.assertIn("\nLine two", desc_before)
         self.assertTrue(cdp.js("!!document.querySelector('[data-act=\"toggle-desc\"]')"))
         cdp.js("document.querySelector('[data-act=\"toggle-desc\"]').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-desc')"))      # a reload on its way shows "Loading" first
         desc_after = cdp.js("document.querySelector('.dm-desc').innerText")
         self.assertGreater(len(desc_after), len(desc_before))
         # Post a rich-text message via the contenteditable editor + toolbar
