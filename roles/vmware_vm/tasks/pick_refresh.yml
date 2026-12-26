@@ -64,6 +64,8 @@
     datacenter: "{{ vmware_datacenter | default(omit, true) }}"
     vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
     validate_certs: "{{ vmware_validate_certs | bool }}"
+    sensors: false                        # only the names are needed
+    clock: false
   register: _vm_pr_cluster_read
   check_mode: false
   when: _vm_pr_targets | selectattr('what', 'equalto', 'clusters') | list | length > 0
@@ -89,7 +91,7 @@
       {%-     set _ = out.append({'template': t.template, 'kind': t.kind, 'question': t.question, 'multiselect': true,
                                   'replace_text': true, 'required': false,
                                   'add_question': 'Which clusters? (leave empty for all)',
-                                  'choices': _vm_pr_clusters,
+                                  'choices': _vm_pr_clusters, 'optional': true,
                                   'note': 'of ' ~ _vm_pr_when ~ ': ' ~ _vm_pr_clusters | length ~ ' cluster(s)',
                                   'empty_choice': '(no VMware clusters available; run VM - refresh the pick lists)'}) -%}
       {%-   elif t.what in ['cert_request', 'cert_install'] -%}
@@ -146,6 +148,8 @@
       {%-   set what = {'job': 'job template', 'workflow': 'workflow job template'}[r.kind] | default('template') ~ ' ' ~ r.template -%}
       {%-   if not r.ok -%}
       {%-     set _ = out.append('NOT UPDATED ' ~ what ~ ' (question ' ~ r.question ~ '): ' ~ r.error) -%}
+      {%-   elif r.skipped | default(false) -%}
+      {%-     set _ = out.append(what ~ ': not in this AAP, skipped (vm_pick_capacity_templates)') -%}
       {%-   else -%}
       {%-     if r.added | default(false) -%}
       {%-       set _ = out.append(('would add' if ansible_check_mode else 'added') ~ ' the question ' ~ r.question ~ ' to ' ~ what

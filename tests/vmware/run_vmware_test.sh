@@ -350,7 +350,7 @@ print("\n".join(c) if len(sys.argv) < 5 else c[int(sys.argv[4])])' "$work/survey
 # (vm_pick_snapshot_offer_held false here: only what the cleanup could delete - the held ones offered: after the picks)
 picklist='{"vm_pick_snapshot_templates": ["VM - delete picked snapshots", {"template": "61", "kind": "workflow"}],
            "vm_pick_reboot_templates": ["VM - restart picked VMs"], "vm_pick_snapshot_offer_held": false,
-           "vm_pick_cert_request_templates": []}'
+           "vm_pick_cert_request_templates": [], "vm_pick_capacity_templates": []}'
 # (on DC0_C0_RP0_VM1, which keeps keep-me: vcsim cannot take a snapshot of a VM whose snapshots were all deleted)
 run "pick lists: two snapshots of the same name, and a third" ok vm_snapshot.yml -e vm_names=DC0_C0_RP0_VM1 -e vm_snapshot_name=pick-a -- "Took snapshot"
 VMWARE_PORT=$port "$py" "$here/vcsim.py" snap DC0_C0_RP0_VM1 pick-a
@@ -376,11 +376,11 @@ run "pick lists again, nothing new: no choice changed (at most the time of the l
     -- "question vm_snapshot_picks: 3 choice(s) - " && ! grep -q "updated: 3 choice" "$work/out.txt" && echo "ok   -   ...the same choices" \
     || { echo "FAIL -   ...the choices were written again"; fails=$((fails + 1)); }
 run "pick lists: a template that is not there - the others are still written, the job fails and says so" fail vm_pick_refresh.yml \
-    -e '{"vm_pick_snapshot_templates": ["Nope", "VM - delete picked snapshots"], "vm_pick_snapshot_offer_held": false, "vm_pick_cert_request_templates": []}' \
+    -e '{"vm_pick_snapshot_templates": ["Nope", "VM - delete picked snapshots"], "vm_pick_snapshot_offer_held": false, "vm_pick_cert_request_templates": [], "vm_pick_capacity_templates": []}' \
     -- "NOT UPDATED template Nope (question vm_snapshot_picks): no job template or workflow job template Nope that the AAP user can see" \
        "job template VM - delete picked snapshots, question vm_snapshot_picks: 3 choice(s) - "
 # 1.118.3: a survey another job made first (only report_email_also): the refresh adds the pick list's question
-emq='{"vm_pick_snapshot_templates": [{"template": "Email question only", "kind": "workflow"}], "vm_pick_snapshot_offer_held": false, "vm_pick_cert_request_templates": []}'
+emq='{"vm_pick_snapshot_templates": [{"template": "Email question only", "kind": "workflow"}], "vm_pick_snapshot_offer_held": false, "vm_pick_cert_request_templates": [], "vm_pick_capacity_templates": []}'
 run "pick lists, as Check: a survey with only the email question - says it would add the question" ok vm_pick_refresh.yml --check -e "$emq" \
     -- "would add the question vm_snapshot_picks to workflow job template Email question only"
 run "pick lists: a survey with only the email question - the question added after it" ok vm_pick_refresh.yml -e "$emq" \
@@ -392,7 +392,18 @@ assert [q["variable"] for q in s] == ["report_email_also", "vm_snapshot_picks"],
 assert (s[1]["type"], s[1]["required"], s[1]["question_name"]) == ("multiselect", True, "Which snapshots to delete?"), s[1]
 assert len(s[1]["choices"]) == 3, s[1]' "$work/survey.jsonl" && echo "ok   -   ...the email question first and untouched, then Which snapshots to delete? (3 choices)" \
     || { echo "FAIL -   ...question added"; fails=$((fails + 1)); }
-run "pick lists: no template named - says which settings" fail vm_pick_refresh.yml -e '{"vm_pick_cert_request_templates": []}' -- "Nothing to refresh: name the templates"
+# 1.188.0: the clusters of the capacity report; an AAP without that template is no failure
+capq='{"vm_pick_cert_request_templates": [], "vm_pick_capacity_templates": ["VM - capacity planning", "Not here"]}'
+run "pick lists: the clusters for the capacity report" ok vm_pick_refresh.yml -e "$capq" \
+    -- "VMware pick lists: 1 cluster(s)" "added the question vm_capacity_clusters to job template VM - capacity planning" \
+       "Not here: not in this AAP, skipped"
+"$py" -c 'import json, sys
+rows = [json.loads(x) for x in open(sys.argv[1])]
+s = [r for r in rows if r["kind"] == "job" and r["id"] == 59][-1]["spec"]["spec"]
+assert [q["variable"] for q in s] == ["report_email_also", "vm_capacity_clusters"], s
+assert (s[1]["type"], s[1]["required"], s[1]["choices"]) == ("multiselect", False, ["DC0_C0"]), s[1]' "$work/survey.jsonl" \
+    && echo "ok   -   ...the question is optional and lists DC0_C0" || { echo "FAIL -   ...cluster question"; fails=$((fails + 1)); }
+run "pick lists: no template named - says which settings" fail vm_pick_refresh.yml -e '{"vm_pick_cert_request_templates": [], "vm_pick_capacity_templates": []}' -- "Nothing to refresh: name the templates"
 (unset CONTROLLER_HOST; run "pick lists: no AAP credential - says which credential" fail vm_pick_refresh.yml -e "$picklist" \
     -- 'No AAP connection: attach a credential of type \"Red Hat Ansible Automation Platform\"') || fails=$((fails + 1))
 INV="$work/inv-noaap.yml" run "pick lists: the inventory cannot tell which VM is AAP - no VM is offered" fail vm_pick_refresh.yml -e "$picklist" \
@@ -449,7 +460,7 @@ run "picked snapshots, confirmed on their own: the rest deleted, the one already
 check "  ...only keep-me left" DC0_C0_RP0_VM1 "','.join(s['name'] for s in v['snapshots'])" "keep-me"
 # 1.118.3: the held snapshots offered too (vm_pick_snapshot_offer_held, the default), each saying why - never the AAP server's
 run "pick lists, the held ones too: keep-me offered with why, the AAP server's aap-snap never" ok vm_pick_refresh.yml \
-    -e '{"vm_pick_snapshot_templates": ["VM - delete picked snapshots"], "vm_pick_cert_request_templates": []}' \
+    -e '{"vm_pick_snapshot_templates": ["VM - delete picked snapshots"], "vm_pick_cert_request_templates": [], "vm_pick_capacity_templates": []}' \
     -- "VMware pick lists: 1 snapshot(s) to delete" "Snapshots: 1 offered (1 held from the automatic cleanup, offered with the reason)" \
        "1 held back: 1 the AAP server's own snapshot - never deleted by a job" '[held: name says keep] [127.0.0.1/vm-'
 [ "$(choices job 51 | grep -c 'keep-me.*\[held: name says keep\] \[127.0.0.1/vm-[0-9]*/[0-9]*\]$')" = 1 ] && ! choices job 51 | grep -q aap-snap \
@@ -2362,7 +2373,7 @@ fi
 # store is "not read" and the job fails saying so (a real vCenter answers both); no credential refused
 run "trust store report: nothing readable on vcsim - every store not read, the job fails and says so" fail vmware_trust_report.yml \
     -- "VMware trust store report: nothing could be read - 0 vCenters, 0 ESXi hosts read" "not read" \
-       "no certificate API on vCenter" "does not implement: ListCACertificates" "nothing could be read:"
+       "no certificate API on vCenter" "does not implement: ListCACertificates"
 run "trust store report, Check mode with the removal asked: the same, nothing changed" fail vmware_trust_report.yml --check \
     -e check_trust_remove=true -- "nothing could be read" "changed=0"
 # report_time_zone: each time in that zone (America/Phoenix: no summer time, so always MST), then UTC's

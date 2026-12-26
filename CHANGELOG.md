@@ -27,7 +27,7 @@
   handled in **Admin > Access** (**Access requests**).
 - **Small surveys for VM templates** (`scripts/gen_job_catalog.py`, `roles/vmware_vm/tasks/pick_refresh.yml`): adds
   `vm_snapshot_max_age_days` on **VM - snapshot report**, `vm_datastore_warn_pct` on **VM - datastore report**, and
-  `vm_capacity_clusters` multiselect pick list on **VM - capacity planning** (refreshed by **VM - refresh the pick lists**).
+  `vm_capacity_clusters` multiselect pick list on **VM - capacity planning** (refreshed by **VM - refresh the pick lists**, which skips it and says so when that template is not in AAP).
 - **To set up:**
   1. If using a report database, grant the portal login `SELECT, CREATE, INSERT, UPDATE` on `portal_access_requests`
      (otherwise SQLite `access-requests.sqlite` is created on first use in the portal data volume).

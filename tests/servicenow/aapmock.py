@@ -21,7 +21,7 @@ Surveys (the pick lists, vm_pick_refresh.yml; each survey written appended to $A
   vm_power_mode), 53 "Text question" (vm_snapshot_picks is a text box), 54 "No survey", 55 "Survey off" (a
   survey that is turned off), 56 "Both" (a workflow is named so too), 57 "Read only" (the user may not change
   it), 58 "NetApp - expand a volume" (ontap_expand_size and ontap_expand_incident_number, no volume question yet:
-  1.123.0's list adds it); workflow job templates 61 "VM - delete picked snapshots (workflow)" (vm_snapshot_picks: multiple select,
+  1.123.0's list adds it), 59 "VM - capacity planning" (report_email_also only: 1.188.0's list adds the clusters); workflow job templates 61 "VM - delete picked snapshots (workflow)" (vm_snapshot_picks: multiple select,
   a list), 62 "Both" and 63 "Email question only" (a survey with report_email_also only). AAPMOCK_SURVEY_FAIL=1: writing a survey answers 400.
 
 Jobs (the reports' strip of past runs, roles/site_email site_report_history): job template 71 "Snapshot cleanup"
@@ -83,12 +83,14 @@ def _q(var, kind, choices=None, default="", required=False):
 
 TPLS = {"job": [_tpl("job", 51, "VM - delete picked snapshots"), _tpl("job", 52, "VM - restart picked VMs"),
                 _tpl("job", 53, "Text question"), _tpl("job", 54, "No survey", enabled=False), _tpl("job", 55, "Survey off", enabled=False),
-                _tpl("job", 56, "Both"), _tpl("job", 57, "Read only", edit=False), _tpl("job", 58, "NetApp - expand a volume")],
+                _tpl("job", 56, "Both"), _tpl("job", 57, "Read only", edit=False), _tpl("job", 58, "NetApp - expand a volume"),
+                _tpl("job", 59, "VM - capacity planning")],
         "workflow": [_tpl("workflow", 61, "VM - delete picked snapshots (workflow)"), _tpl("workflow", 62, "Both"),
                      _tpl("workflow", 63, "Email question only")]}
 SPECS = {("job", 51): {"name": "", "description": "", "spec": [_q("vm_snapshot_picks", "multiselect", "old one\nold two", "old two", True)]},
          ("job", 52): {"name": "", "description": "", "spec": [_q("vm_reboot_picks", "multiplechoice", ["x"], "x"),
                                                                 _q("vm_power_mode", "multiplechoice", ["guest", "hard"], "guest")]},
+         ("job", 59): {"name": "", "description": "", "spec": [_q("report_email_also", "text")]},
          ("job", 53): {"name": "", "description": "", "spec": [_q("vm_snapshot_picks", "textarea")]},
          ("job", 54): {},
          ("job", 55): {"name": "", "description": "", "spec": [_q("vm_reboot_picks", "multiselect", [])]},

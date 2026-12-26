@@ -59,7 +59,7 @@ Open **What is sent** before sending. Check both the question and the evidence y
 
 1. Set the site ACT provider, model and URL settings as for other ACT jobs. Set `site_act_enabled: false` to hide Ask ACT and refuse requests on sites without GenAI.
 2. With a report database, grant the portal login SELECT, CREATE and INSERT on `ask_act_log`, SELECT, CREATE, INSERT and UPDATE on `ask_act_history`, and SELECT, CREATE, INSERT and UPDATE on `portal_access_requests`. The portal creates all three on first use. Without that database the portal keeps Ask ACT history in `ask-act.sqlite` and access requests in `access-requests.sqlite` on its data volume.
-3. Run **AAP - set up job templates**. Attach the **ACT model key** credential to **Site portal - deploy** and run the deploy. The portal receives the key through the Podman secret `site-portal-act-key`. Run the deploy again after changing the credential or settings.
+3. Run **AAP - set up job templates**. Attach the **ACT model key** credential to **Site portal - deploy** and run the deploy. The portal receives the key through the Podman secret `site-portal-act-key`. Run the deploy again after changing settings. After a new key alone, run **Site portal - refresh ACT key**.
 
 | Setting | Default | Effect |
 | --- | --- | --- |

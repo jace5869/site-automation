@@ -740,7 +740,7 @@ setImmediate(async()=>{
         self.write()
         model = {v: self.reader.read({"view": [v]}) for v in ("perf", "demand", "teams")}
         cfg = portal.Site(self).cfg(PORTAL_REPORT_DB='{"host":"db.corp.example.mil","user":"report_reader"}')
-        page = portal.sp.insights_shell(SimpleNamespace(cfg=cfg, found={}), "Pat", {})
+        page = portal.sp.insights_shell(SimpleNamespace(cfg=cfg, found={}, token=lambda cn: "t"), "Pat", {})
         static = (Path(portal.FILES) / "static").resolve().as_uri() + "/"
         page = page.replace('/portal/static/banner.css', 'data:text/css,').replace('/portal/static/', static)
         page = page.replace("<head>", "<head><script>window.fetch=async()=>({json:async()=>(" +
@@ -790,7 +790,7 @@ setImmediate(async()=>{
         now = datetime.datetime(2026, 12, 17, 7, tzinfo=datetime.timezone.utc)
         self.assertFalse(live.freshness("2026-12-17 05:00:00", "Europe/Berlin", 2, now)["stale"])
         cfg = portal.Site(self).cfg(PORTAL_REPORT_DB='{"host":"db.corp.example.mil","user":"report_reader"}')
-        page = portal.sp.insights_shell(SimpleNamespace(cfg=cfg, found={}), "Pat", {})
+        page = portal.sp.insights_shell(SimpleNamespace(cfg=cfg, found={}, token=lambda cn: "t"), "Pat", {})
         self.assertTrue(cfg.insights)
         self.assertFalse(portal.Site(self).cfg().insights)
         self.assertIn("Ticket insights", page)

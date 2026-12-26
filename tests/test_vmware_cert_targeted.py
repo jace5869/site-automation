@@ -470,7 +470,7 @@ class CertificatePickLists(unittest.TestCase):
             variables = yaml.safe_load(f)
         variables.update(vm_pick_cert_install_templates=["VMware - certificate install - check",
                                                         {"template": "Certificate install workflow", "kind": "workflow"}],
-                         _vm_pr_when="2026-12-02 12:00")
+                         _vm_pr_when="2026-12-02 12:00", _vm_pr_clusters=["Cluster A 01", "Cluster B"])
         templar = Templar(loader=DataLoader(), variables=variables)
         variables["_vm_pr_targets"] = templar.template(trust_as_template(names))
         for certs in ([], [self.host]):
@@ -480,7 +480,10 @@ class CertificatePickLists(unittest.TestCase):
             self.assertEqual([t["template"] for t in surveys[:2]], ["VMware - certificate request", "VMware - ESXi CSR over SSH"])
             self.assertEqual([(t["question"], t["kind"], t["required"]) for t in surveys], [
                 ("vmware_cert_request_for", "", False), ("vmware_cert_request_for", "", False), ("vmware_cert_install_for", "", False),
-                ("vmware_cert_install_for", "workflow", False)])
+                ("vmware_cert_install_for", "workflow", False), ("vm_capacity_clusters", "", False)])
+            clusters = surveys.pop()                                        # 1.188.0: the clusters of the capacity report
+            self.assertEqual((clusters["template"], clusters["choices"]), ("VM - capacity planning", ["Cluster A 01", "Cluster B"]))
+            self.assertTrue(clusters["empty_choice"].startswith("(no VMware clusters"))     # what capacity.yml leaves out
             for survey in surveys:
                 self.assertEqual(survey["choices"], variables["_vm_pr_certs"]["choices"])
                 self.assertEqual(survey["empty_choice"], self.filters.CERT_PICK_EMPTY)
