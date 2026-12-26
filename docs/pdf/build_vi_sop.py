@@ -59,7 +59,10 @@ def together(story):
                 out[first:] = [KeepTogether(out[first:] + [f])]
                 start = None
                 continue
-            first = len(out) - 1 if out and isinstance(out[-1], Paragraph) else len(out)      # the line that introduces it
+            first = len(out)
+            while first and isinstance(out[first - 1], Spacer):
+                first -= 1
+            first = first - 1 if first and isinstance(out[first - 1], Paragraph) else len(out)      # the line that introduces it
             out[first:] = [KeepTogether(out[first:] + [f])]
             start = None
             continue
