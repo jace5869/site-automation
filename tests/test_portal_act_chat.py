@@ -363,6 +363,79 @@ class TestAskVmwareEngine(unittest.TestCase):
             {"object": "host", "where": [{"field": "maintenance", "op": "eq", "value": True}]}]})["query"])
         self.assertIn("could not be checked", res["sentence"])
 
+    def _ask(self, recs, obj, where=(), join=()):
+        q = ask_vmware.validate_query({"object": obj, "where": list(where), "join": list(join)})
+        self.assertEqual(q["problems"], [])
+        res = ask_vmware.run_query(recs, q["query"])
+        self.assertEqual(len(res["rows"]), len(res["row_meta"]))
+        return [r[0] for r in res["rows"]], res["sentence"]
+
+    def test_a_row_that_hangs_on_an_unread_related_record_is_left_out(self):
+        maint = {"field": "maintenance", "op": "eq", "value": True}
+        no_maint = [{"object": "host", "has": False, "where": [maint]}]
+        recs = self._info(_make_view())["records"]
+        for h in recs["host"]:
+            h["maintenance"] = False
+        clusters, _ = self._ask(recs, "cluster", join=no_maint)
+        self.assertIn("SITEC-EDGE", clusters)
+        edge = [h for h in recs["host"] if h["cluster"] == "SITEC-EDGE"]
+        prod = [h for h in recs["host"] if h["cluster"] == "SITEA-PROD"]
+        edge[0]["maintenance"] = None                                   # its only host: with or without maintenance, nobody knows
+        for has in (False, True):
+            names, said = self._ask(recs, "cluster", join=[{"object": "host", "has": has, "where": [maint]}])
+            self.assertNotIn("SITEC-EDGE", names)
+            self.assertIn("1 ESXi host could not be checked (", said)
+            self.assertIn("1 cluster left out because of that.", said)
+        prod[0]["maintenance"], prod[1]["maintenance"] = True, None     # one host decides it, whatever the unread one is
+        names, said = self._ask(recs, "cluster", join=[{"object": "host", "has": True, "where": [maint]}])
+        self.assertEqual(names, ["SITEA-PROD"])
+        self.assertIn("1 cluster left out", said)                       # SITEC-EDGE alone
+        names, said = self._ask(recs, "cluster", join=no_maint)
+        self.assertNotIn("SITEA-PROD", names)
+        self.assertIn("1 cluster left out", said)
+        # the unread host is not counted among a kept cluster's matches
+        q = ask_vmware.validate_query({"object": "cluster", "columns": ["name", "host.count"], "join": [{"object": "host", "has": True, "where": [maint]}]})
+        self.assertEqual(q["problems"], [])
+        self.assertEqual([[str(c) for c in r] for r in ask_vmware.run_query(recs, q["query"])["rows"]], [["SITEA-PROD", "1"]])
+        # two questions about the hosts of one cluster: the second still counts for the host the first cannot be answered for
+        edge[0]["cpu_used_pct"] = 95
+        names, said = self._ask(recs, "cluster", join=no_maint + [
+            {"object": "host", "has": False, "where": [{"field": "cpu_used_pct", "op": "gt", "value": 90}]}])
+        self.assertNotIn("SITEC-EDGE", names)
+
+    def test_a_question_for_unread_figures_finds_them(self):
+        recs = self._info(_make_view())["records"]
+        recs["host"][0]["cpu_used_pct"] = None
+        name = recs["host"][0]["name"]
+        empty, high = {"field": "cpu_used_pct", "op": "empty"}, {"field": "cpu_used_pct", "op": "gt", "value": 90}
+        for where in ([empty], [{"any": [empty, high]}]):
+            names, said = self._ask(recs, "host", where)
+            self.assertIn(name, names)
+            self.assertNotIn("could not be checked", said)
+        names, said = self._ask(recs, "host", [{"field": "cpu_used_pct", "op": "not_empty"}])
+        self.assertNotIn(name, names)
+        self.assertNotIn("could not be checked", said)
+        # true for any number, and still not a figure anybody read
+        names, said = self._ask(recs, "host", [{"any": [high, {"field": "cpu_used_pct", "op": "lte", "value": 90}]}])
+        self.assertNotIn(name, names)
+        self.assertIn("1 ESXi host could not be checked (", said)
+
+    def test_room_counts_only_hosts_read_as_active(self):
+        recs = self._info(_make_view())["records"]
+        q = {"object": "cluster", "where": [], "room": {"count": 1, "vcpus": 2, "memory_gb": 4}}
+        cell = lambda: {r[0]: r for r in ask_vmware.run_room_query(recs, q)["rows"]}["SITEA-PROD"]  # noqa: E731
+        before = cell()[5]
+        self.assertNotIn("not read", before)
+        host = next(h for c in recs["cluster"] if c["name"] == "SITEA-PROD" for h in c["_hosts_raw"]
+                    if h["power"] == "on" and h["connection"] == "connected" and h["maintenance"] is False)
+        host["power"] = "unknown"
+        n, total = before.split("/")
+        self.assertEqual(cell()[5], "%d/%s (1 not read)" % (int(n) - 1, total))
+        self.assertIn("Missing figures", cell()[2])
+        recs["cluster"][0]["ha"] = None
+        said = ask_vmware.run_room_query(recs, dict(q, where=[{"field": "ha", "op": "eq", "value": True}]))["sentence"]
+        self.assertIn("1 cluster could not be checked (", said)
+
     def test_limits_are_the_pages_own(self):
         recs = self._info(_make_view())["records"]
         q = {"object": "datastore", "where": [], "columns": ["name", "used_pct"]}

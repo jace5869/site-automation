@@ -987,11 +987,13 @@ def run_room_query(recs, query, room_mem_pct=90, room_cpu_pct=85):
     mem_lim = float(room_mem_pct)
     cpu_lim = float(room_cpu_pct)
 
+    recs, not_checked = _drop_undetermined(recs, {"object": "cluster", "where": query.get("where")})
     clusters = [c for c in (recs.get("cluster") or ()) if vaf._all("cluster", c, query.get("where"))]
     evaluated = []
     for c in clusters:
         hs = list(c.get("_hosts_raw") or ())
         active = [h for h in hs if h.get("connection") == "connected" and not h.get("maintenance") and h.get("power") in _POWER_MAYBE_ON]
+        unsure = sum(1 for h in active if h.get("maintenance") is None or h.get("power") != "on")
         row_key = c.get("_ask_key") or ask_row_key("cluster", c.get("vcenter"), c.get("name"), c.get("datacenter"))
         stale = bool(c.get("_stale"))
         stale_at = c.get("_stale_at") or ""
@@ -1000,9 +1002,9 @@ def run_room_query(recs, query, room_mem_pct=90, room_cpu_pct=85):
                 "sort_grp": 2, "score": 999.0,
                 "name": c["name"], "site": c.get("site") or "", "fits": False,
                 "status": "Does not fit",
-                "reason": "Only %d active host%s (need at least 2 for 1 host down)" % (len(active), "" if len(active) == 1 else "s"),
+                "reason": "%s %d active host%s (need at least 2 for 1 host down)" % ("At most" if unsure else "Only", len(active), "" if len(active) == 1 else "s"),
                 "mem_after": None, "cpu_after": None,
-                "active_hosts": len(active), "total_hosts": len(hs),
+                "active_hosts": len(active) - unsure, "unsure_hosts": unsure, "total_hosts": len(hs),
                 "_ask_key": row_key, "_stale": stale, "_stale_at": stale_at,
             })
             continue
@@ -1019,7 +1021,7 @@ def run_room_query(recs, query, room_mem_pct=90, room_cpu_pct=85):
                 "status": "Missing figures",
                 "reason": "Missing %s on active host(s) — cannot estimate" % ", ".join(missing),
                 "mem_after": None, "cpu_after": None,
-                "active_hosts": len(active), "total_hosts": len(hs),
+                "active_hosts": len(active) - unsure, "unsure_hosts": unsure, "total_hosts": len(hs),
                 "_ask_key": row_key, "_stale": stale, "_stale_at": stale_at,
             })
             continue
@@ -1038,7 +1040,7 @@ def run_room_query(recs, query, room_mem_pct=90, room_cpu_pct=85):
                 "status": "Missing figures",
                 "reason": "Remaining N-1 capacity is zero or invalid",
                 "mem_after": None, "cpu_after": None,
-                "active_hosts": len(active), "total_hosts": len(hs),
+                "active_hosts": len(active) - unsure, "unsure_hosts": unsure, "total_hosts": len(hs),
                 "_ask_key": row_key, "_stale": stale, "_stale_at": stale_at,
             })
             continue
@@ -1053,7 +1055,7 @@ def run_room_query(recs, query, room_mem_pct=90, room_cpu_pct=85):
             "status": "Fits" if fits else "Does not fit",
             "reason": "",
             "mem_after": mem_after, "cpu_after": cpu_after,
-            "active_hosts": len(active), "total_hosts": len(hs),
+            "active_hosts": len(active) - unsure, "unsure_hosts": unsure, "total_hosts": len(hs),
             "_ask_key": row_key, "_stale": stale, "_stale_at": stale_at,
         })
 
@@ -1077,6 +1079,8 @@ def run_room_query(recs, query, room_mem_pct=90, room_cpu_pct=85):
             req_desc, mem_lim, cpu_lim)
     if miss_rows and len(miss_rows) < len(evaluated):
         sentence += " %d cluster%s skipped due to missing figures." % (len(miss_rows), "" if len(miss_rows) == 1 else "s")
+    if not_checked:
+        sentence += " " + not_checked
 
     columns = [
         {"key": "name", "label": "Cluster", "type": "text"},
@@ -1096,7 +1100,7 @@ def run_room_query(recs, query, room_mem_pct=90, room_cpu_pct=85):
             status_txt,
             "" if r["mem_after"] is None else r["mem_after"],
             "" if r["cpu_after"] is None else r["cpu_after"],
-            "%d/%d" % (r["active_hosts"], r["total_hosts"]),
+            "%d/%d%s" % (r["active_hosts"], r["total_hosts"], " (%d not read)" % r["unsure_hosts"] if r["unsure_hosts"] else ""),
         ])
         row_meta.append({"ask_key": r["_ask_key"], "stale": r["_stale"], "stale_at": r["_stale_at"]})
 
@@ -1142,39 +1146,100 @@ def _tries(obj, field, where):
     return [-1e18, 1e18] + n + [(a + b) / 2 for a, b in zip(n, n[1:])]
 
 
+def _known_empty(conds, unread):
+    """The conditions with "is empty" / "is not empty" on an unread field answered: that much is known."""
+    out = []
+    for c in conds or ():
+        if "any" in c or "all" in c:
+            kind = "any" if "any" in c else "all"
+            c = dict(c, **{kind: _known_empty(c[kind], unread)})
+        elif c.get("field") in unread and c.get("op") in vaf.VALUELESS:
+            c = {"all" if c["op"] == "empty" else "any": [], "not": c.get("not")}
+        out.append(c)
+    return out
+
+
 def _undetermined(obj, rec, where):
-    """The unread fields that decide whether the record matches: [] when the answer is the same whatever they are."""
+    """None when the record's answer is the same whatever its unread fields are, else (those fields, a copy that does not match)."""
     used = set()
     _collect_fields(where, used)
     unread = [f for f in MAY_BE_UNREAD[obj] if f in used and rec.get(f) is None]
     if not unread:
-        return []
+        return None
+    asked = _known_empty(where, unread)
     tries = [_tries(obj, f, where) for f in unread]
     if math.prod(len(t) for t in tries) > 2000:         # a very long question: say so rather than work it out
-        return unread
-    seen = set(vaf._all(obj, dict(rec, **dict(zip(unread, t))), where) for t in itertools.product(*tries))
-    return unread if len(seen) > 1 else []
+        return unread, None
+    seen, other = set(), None
+    for t in itertools.product(*tries):
+        full = dict(rec, **dict(zip(unread, t)))
+        hit = vaf._all(obj, full, asked)
+        seen.add(hit)
+        if not hit and other is None and not vaf._all(obj, full, where):
+            other = full
+    return None if seen == {vaf._all(obj, rec, where)} else (unread, other)
 
 
 def _drop_undetermined(recs, query):
     """(records without those the question cannot be answered for, a sentence that names them or "")"""
+    obj, where, joins = query["object"], query.get("where"), query.get("join") or []
     out, notes = dict(recs), []
-    parts = [(query["object"], query.get("where"), True)] + [(j["object"], j.get("where"), j.get("has", True)) for j in query.get("join") or ()]
-    for obj, where, drop in parts:
-        fields, n, kept = [], 0, []
-        for r in recs.get(obj) or ():
-            why = _undetermined(obj, r, where)
-            if why:
-                n += 1
-                fields += [f for f in why if f not in fields]
-            else:
-                kept.append(r)
-        if drop:
-            out[obj] = kept
-        if n:
+
+    def unsure(o, conds):
+        found = {}
+        for r in _asked_about(o, recs.get(o) or (), conds):
+            u = _undetermined(o, r, conds)
+            if u:
+                found[id(r)] = u
+        if found:
+            fields = []
+            for u in found.values():
+                fields += [f for f in u[0] if f not in fields]
             notes.append("%d %s could not be checked (%s not read)." % (
-                n, vaf.NOUN[obj][0 if n == 1 else 1], ", ".join(vaf._lw(vaf.FLABEL[obj][f]) for f in fields)))
+                len(found), vaf.NOUN[o][0 if len(found) == 1 else 1], ", ".join(vaf._lw(vaf.FLABEL[o][f]) for f in fields)))
+        return found
+
+    main = unsure(obj, where)
+    out[obj] = [r for r in recs.get(obj) or () if id(r) not in main]
+    parts = [(j["object"], j.get("where"), j.get("has", True)) for j in joins]
+    parts = [(o, conds, has, unsure(o, conds)) for o, conds, has in parts]
+    if not any(u for _, _, _, u in parts):
+        return out, " ".join(notes)
+
+    # a row whose related records decide it is answered; one that hangs on an unread one is left out, and said
+    rel, kept, left = vaf._Rel(recs), [], 0
+    names = [o for o, _, _, _ in parts]
+    for r in _asked_about(obj, out[obj], where):
+        if not vaf._all(obj, r, where):
+            continue
+        states = []
+        for o, conds, has, u in parts:
+            related = _asked_about(o, rel.related(obj, r, o), conds)
+            sure = any(id(x) not in u and vaf._all(o, x, conds) for x in related)
+            unread = [u[id(x)] for x in related if id(x) in u]
+            if sure and not has:
+                states.append(False)
+            elif unread and (not sure or names.count(o) > 1 or any(copy is None for _, copy in unread)):
+                states.append(None)
+            else:
+                states.append(sure == has)
+        if False in states:
+            continue
+        if None in states:
+            left += 1
+        else:
+            kept.append(r)
+    out[obj] = kept
+    for o, _, _, u in parts:                            # the unread ones of a kept row are not among its matches
+        out[o] = [(u[id(x)][1] or x) if id(x) in u else x for x in out[o]]
+    if left:
+        notes.append("%d %s left out because of that." % (left, vaf.NOUN[obj][0 if left == 1 else 1]))
     return out, " ".join(notes)
+
+
+def _asked_about(obj, rows, where):
+    """VM templates count only when the question names them."""
+    return [r for r in rows if not r["template"]] if obj == "vm" and not vaf._uses(where, "template") else list(rows)
 
 
 def _row_meta_for_query(recs, query):
