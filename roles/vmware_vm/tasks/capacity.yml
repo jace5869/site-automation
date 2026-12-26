@@ -7,11 +7,17 @@
 - name: VMware | a vCenter credential is attached
   ansible.builtin.include_tasks: credential.yml
 
+- name: VMware | normalize cluster filter (ignore empty survey placeholder)
+  ansible.builtin.set_fact:
+    _vm_cap_clusters: >-
+      {{ ((vm_capacity_clusters | replace(',', ' ')).split() if vm_capacity_clusters is string else (vm_capacity_clusters | default([])))
+         | reject('match', '^\(no VMware clusters') | map('string') | map('trim') | reject('equalto', '') | list }}
+
 - name: VMware | read clusters, hosts, VMs, datastores and vCenter's daily statistics of the last {{ vm_capacity_history_days }} days
   site_vmware_capacity:
     datacenter: "{{ vmware_datacenter | default(omit, true) }}"
     vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
-    clusters: "{{ (vm_capacity_clusters | replace(',', ' ')).split() if vm_capacity_clusters is string else vm_capacity_clusters }}"
+    clusters: "{{ _vm_cap_clusters }}"
     history_days: "{{ vm_capacity_history_days | int }}"
     events_days: "{{ vm_capacity_events_days | int }}"
     validate_certs: "{{ vmware_validate_certs | bool }}"
@@ -34,7 +40,7 @@
           'top_datastores': vm_capacity_top_datastores | int,
           'datacenter': vmware_datacenter | default('', true),
           'time_zone': report_time_zone | default('', true) | string,
-          'clusters': (vm_capacity_clusters | replace(',', ' ')).split() if vm_capacity_clusters is string else vm_capacity_clusters} }}
+          'clusters': _vm_cap_clusters} }}
 
 - name: VMware | the report
   ansible.builtin.set_fact:

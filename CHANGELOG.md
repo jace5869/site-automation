@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.188.0 — 2026-12-26
+
+- **Ask ACT on every portal page** (`ask_vmware.py`, `static/ask-act.js`, `static/ask-act.css`): adds the **Ask ACT**
+  opener button and **Alt+A** shortcut in the top bar of every portal page using the wider Layout A fly-out (with
+  **Wider** / **Narrower**, **Start over**, **Stop**, **Esc** focus return, and session-scoped conversation persistence).
+  Report and container pages keep **This page** mode and add a **This page** / **VMware live** scope switch.
+- **Shared read-only VMware live query engine**: reuses `plugins/filter/vmware_ask_filters.py` as the single source of
+  truth (adds `site` and host `cert_days`). Sends only the scrubbed question, previous validated query reading, and field
+  schema to the model — never vCenter rows, VM names, or hosts. Answers strictly from the portal's existing live read
+  (no new vCenter sessions, no writes). Adds **How I read it** removable filter chips (re-run without the model),
+  sortable tables with **Show more**, percentage bars with labeled limits, Berlin/site-timezone read times, formula-guarded
+  CSV export of all rows, stored suggestions (work with no key/model), stale vCenter grey rows with **SA-ASK-13**, and
+  the N-1 **"has room"** check (`portal_ask_act_room_mem_pct: 90`, `portal_ask_act_room_cpu_pct: 85`) that reports
+  **Missing figures** instead of guessing.
+- **Row marking on VI & NetApp** (`static/vi-netapp.js`, `static/vi-netapp.css`, `ops_model.py`): **Show these on VI &
+  NetApp** closes the panel, marks matching rows with safe `data-ask-key` attributes, and shows **N rows marked — Clear**.
+- **Access enforcement and Ask for access inbox** (`access_requests.py`, `portal_admin.py`, `my_access.py`,
+  `static/my-access.js`): VMware rows, CSV exports, and row marking require VI & NetApp access (server-checked on every
+  request). Job cards filter by View/Run and always open the workflow **VM snapshot cleanup (with approval)** for
+  snapshot cleanup — never the bare template. Denied users can submit an **Ask for access** request (scrubbed reason,
+  max 300 chars, one open request per person and item, rate limited, never self-granting) tracked in **My access** and
+  handled in **Admin > Access** (**Access requests**).
+- **Small surveys for VM templates** (`scripts/gen_job_catalog.py`, `roles/vmware_vm/tasks/pick_refresh.yml`): adds
+  `vm_snapshot_max_age_days` on **VM - snapshot report**, `vm_datastore_warn_pct` on **VM - datastore report**, and
+  `vm_capacity_clusters` multiselect pick list on **VM - capacity planning** (refreshed by **VM - refresh the pick lists**).
+- **To set up:**
+  1. If using a report database, grant the portal login `SELECT, CREATE, INSERT, UPDATE` on `portal_access_requests`
+     (otherwise SQLite `access-requests.sqlite` is created on first use in the portal data volume).
+  2. Run **AAP - set up job templates** for **VM - snapshot report**, **VM - datastore report**, **VM - capacity planning**,
+     and **VM - refresh the pick lists**.
+  3. Run **VM - refresh the pick lists** to populate the `vm_capacity_clusters` pick list.
+  4. Run **Site portal - deploy** to ship the new portal files and settings.
+
 ## 1.187.0 — 2026-12-26
 
 - **Site portal - refresh ACT key** (`playbooks/site_portal_refresh_act_key.yml`) replaces only the portal's

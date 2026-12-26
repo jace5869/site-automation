@@ -43,6 +43,7 @@ FIELDS = {
         ("name", "str", "VM", "the VM's name in vCenter"),
         ("vcenter", "str", "vCenter", "the vCenter it is in"),
         ("datacenter", "str", "Datacenter", ""),
+        ("site", "str", "Site", "the site code, e.g. SITEA"),
         ("folder", "str", "Folder", "its VM folder, as 'DC1 / Linux / Web' (a folder's subfolders included)"),
         ("cluster", "str", "Cluster", ""),
         ("host", "str", "ESXi host", "the ESXi host it runs on"),
@@ -85,6 +86,7 @@ FIELDS = {
         ("name", "str", "ESXi host", "the host's name in vCenter"),
         ("vcenter", "str", "vCenter", ""),
         ("datacenter", "str", "Datacenter", ""),
+        ("site", "str", "Site", "the site code, e.g. SITEA"),
         ("cluster", "str", "Cluster", "empty for a standalone host"),
         ("connection", "str", "Connection", "connected, disconnected, notResponding"),
         ("power", "str", "Power", "on, off, standby"),
@@ -101,12 +103,14 @@ FIELDS = {
         ("build", "str", "Build", ""),
         ("vendor", "str", "Vendor", "e.g. Dell Inc."),
         ("model", "str", "Model", "e.g. PowerEdge R750"),
+        ("cert_days", "num", "Cert days", "days until the host TLS certificate expires (negative = expired)"),
         ("config_issues", "list", "Configuration issues", "vCenter's configuration issues on the host"),
     ],
     "cluster": [
         ("name", "str", "Cluster", ""),
         ("vcenter", "str", "vCenter", ""),
         ("datacenter", "str", "Datacenter", ""),
+        ("site", "str", "Site", "the site code, e.g. SITEA"),
         ("status", "str", "Status", "vCenter's overall status: green, yellow, red, gray"),
         ("ha", "bool", "HA", "true when vSphere HA is on"),
         ("drs", "bool", "DRS", "true when DRS is on"),
@@ -122,6 +126,7 @@ FIELDS = {
         ("name", "str", "Datastore", ""),
         ("vcenter", "str", "vCenter", ""),
         ("datacenter", "str", "Datacenter", ""),
+        ("site", "str", "Site", "the site code, e.g. SITEA"),
         ("datastore_cluster", "str", "Datastore cluster", "its datastore cluster (storage pod), empty when none"),
         ("type", "str", "Type", "VMFS, NFS, NFS41, vsan, VVOL"),
         ("capacity_gb", "num", "Capacity (GB)", ""),
@@ -156,6 +161,7 @@ FIELDS = {
         ("severity", "str", "Severity", "critical (red) or warning (yellow)"),
         ("vcenter", "str", "vCenter", ""),
         ("datacenter", "str", "Datacenter", ""),
+        ("site", "str", "Site", "the site code, e.g. SITEA"),
         ("cluster", "str", "Cluster", "the cluster the object is in"),
         ("time", "str", "Since", "when it was triggered (UTC)"),
         ("age_hours", "num", "Age (hours)", "hours since it was triggered"),
@@ -918,6 +924,22 @@ def _tools_version(v):
     return "%d.%d.%d" % (n >> 10, (n >> 5) & 31, n & 31)
 
 
+def _cert_days(h, now):
+    if h.get("cert_days") is not None:
+        try:
+            return round(float(h["cert_days"]), 1)
+        except (TypeError, ValueError):
+            return None
+    raw = str(h.get("cert_not_after") or "").strip()
+    if not raw:
+        return None
+    try:
+        t = calendar.timegm(time.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S"))
+        return round((t - now) / 86400.0, 1)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def vm_ask_records(read, opts=None):
     """What the readers read -> the query's records: {vm, host, cluster, datastore, snapshot, alarm: [records]}.
     read: {'vms', 'hosts', 'clusters', 'datastores', 'snapshots', 'alarms'} (the modules' lists). Each record has the
@@ -930,6 +952,7 @@ def vm_ask_records(read, opts=None):
         mem = v.get("memory_mb")
         out["vm"].append({
             "name": v.get("name", ""), "vcenter": v.get("vcenter", ""), "datacenter": v.get("datacenter", ""),
+            "site": v.get("site", ""),
             "folder": _folder(v.get("folder")), "cluster": v.get("cluster", ""), "host": v.get("esxi_host", ""),
             "power": POWER_WORDS.get(_lc(v.get("power")), _lc(v.get("power"))), "template": bool(v.get("template")),
             "hostname": v.get("hostname", ""), "ip": v.get("ip", ""), "ips": list(v.get("ips") or []),
@@ -946,6 +969,7 @@ def vm_ask_records(read, opts=None):
     for h in r.get("hosts") or []:
         rec = {
             "name": h.get("name", ""), "vcenter": h.get("vcenter", ""), "datacenter": h.get("datacenter", ""),
+            "site": h.get("site", ""),
             "cluster": h.get("cluster", ""), "connection": h.get("connection", ""),
             "power": POWER_WORDS.get(_lc(h.get("power")), "standby" if _lc(h.get("power")) == "standby" else _lc(h.get("power"))),
             "maintenance": bool(h.get("maintenance")), "status": h.get("status", ""), "ha_state": h.get("ha_state", ""),
@@ -954,7 +978,8 @@ def vm_ask_records(read, opts=None):
             "memory_gb": _r1(float(h["mem_mb"]) / 1024) if h.get("mem_mb") is not None else None,
             "uptime_days": _r1(h.get("uptime_days")), "reboot_required": bool(h.get("reboot_required")),
             "version": h.get("version", ""), "build": str(h.get("build", "") or ""), "vendor": h.get("vendor", ""),
-            "model": h.get("model", ""), "config_issues": list(h.get("config_issues") or []),
+            "model": h.get("model", ""), "cert_days": _cert_days(h, now),
+            "config_issues": list(h.get("config_issues") or []),
             "_moid": h.get("moid", ""), "_raw": h}
         out["host"].append(rec)
         hosts_by_cluster.setdefault((rec["vcenter"], _lc(rec["datacenter"]), _lc(rec["cluster"])), []).append(h)
@@ -967,6 +992,7 @@ def vm_ask_records(read, opts=None):
         ha, drs = c.get("ha") or {}, c.get("drs") or {}
         out["cluster"].append({
             "name": c.get("name", ""), "vcenter": c.get("vcenter", ""), "datacenter": c.get("datacenter", ""),
+            "site": c.get("site", ""),
             "status": c.get("status", ""), "ha": bool(ha.get("enabled")), "drs": bool(drs.get("enabled")),
             "drs_behavior": drs.get("behavior", "") or "", "evc": c.get("evc", "") or "", "hosts": c.get("hosts"),
             "effective_hosts": c.get("effective_hosts"), "cpu_used_pct": _pct(cu, ct) if hs else None,
@@ -976,6 +1002,7 @@ def vm_ask_records(read, opts=None):
         cap = d.get("capacity_gb")
         out["datastore"].append({
             "name": d.get("name", ""), "vcenter": d.get("vcenter", ""), "datacenter": d.get("datacenter", ""),
+            "site": d.get("site", ""),
             "datastore_cluster": d.get("cluster", ""), "type": d.get("type", ""), "capacity_gb": cap, "free_gb": d.get("free_gb"),
             "free_pct": _pct(d.get("free_gb"), cap), "used_pct": d.get("used_pct"), "provisioned_pct": d.get("provisioned_pct"),
             "accessible": bool(d.get("accessible", True)), "maintenance": d.get("maintenance", "normal"), "hosts": d.get("hosts"),
@@ -992,7 +1019,8 @@ def vm_ask_records(read, opts=None):
         out["alarm"].append({
             "alarm": a.get("alarm", ""), "entity": a.get("entity", ""), "entity_type": _lc(a.get("entity_type")),
             "severity": SEVERITY_WORDS.get(_lc(a.get("severity") or a.get("status")), _lc(a.get("severity") or a.get("status"))),
-            "vcenter": a.get("vcenter", ""), "datacenter": a.get("datacenter", ""), "cluster": a.get("cluster", ""),
+            "vcenter": a.get("vcenter", ""), "datacenter": a.get("datacenter", ""), "site": a.get("site", ""),
+            "cluster": a.get("cluster", ""),
             "time": a.get("time", ""), "age_hours": _age_hours(a.get("time"), now), "acknowledged": bool(a.get("acknowledged")),
             "acknowledged_by": a.get("acknowledged_by", "") or "", "_moid": a.get("moid", "")})
     for h in out["host"]:

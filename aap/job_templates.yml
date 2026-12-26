@@ -2340,6 +2340,14 @@ job_templates:
     ee: all
     variables_file: aap/extra_vars/vm_datastore_report.yml
     area: VMware
+    survey:
+      - question_name: Warning threshold (% used)
+        variable: vm_datastore_warn_pct
+        type: integer
+        min: 1
+        max: 99
+        default: 85
+        required: false
     description:
       does: Lists every datastore's capacity, free space and used/provisioned %, fullest first, so nobody is surprised by
         a full datastore.
@@ -2410,6 +2418,14 @@ job_templates:
     ee: all
     variables_file: aap/extra_vars/vm_snapshot_report.yml
     area: VMware
+    survey:
+      - question_name: Flag snapshots older than how many days?
+        variable: vm_snapshot_max_age_days
+        type: integer
+        min: 1
+        max: 3650
+        default: 5
+        required: false
     description:
       does: Lists every VM snapshot (name, age, size, folder), oldest first, those vm_snapshot_max_age_days (5) or older apart;
         step 1 of workflow 19.
@@ -2707,6 +2723,13 @@ job_templates:
     ee: all
     variables_file: aap/extra_vars/vm_capacity_report.yml
     area: VMware
+    survey:
+      - question_name: Which clusters? (leave empty for all)
+        variable: vm_capacity_clusters
+        type: multiselect
+        choices:
+          - (no VMware clusters available; run VM - refresh the pick lists)
+        required: false
     description:
       does: Works out CPU, memory (N+1), vCPU ratio and datastore headroom per cluster, and the days until each limit from
         vCenter's daily stats.

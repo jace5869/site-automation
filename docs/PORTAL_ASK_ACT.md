@@ -2,6 +2,24 @@
 
 Open Containers or a report run and choose **Ask ACT** or press **Alt+A**. Choose a prompt or type a question. Enter sends it and Shift+Enter adds a line. The portal runs ACT directly without launching an AAP job. Stop ends the current request.
 
+From 1.188.0, the **Ask ACT** button (and **Alt+A**) appears in the top bar of every portal page. One VMware live conversation survives page changes in the current browser session (**Start over** clears it, **Wider** / **Narrower** resizes the fly-out, **Esc** closes and returns focus). Report and container pages keep their **This page** mode and add a **This page** / **VMware live** switcher.
+
+## Live VMware questions
+
+Live VMware questions answer strictly from the portal's existing live vCenter read (no new vCenter session per question and no writes to vCenter). The model receives only the scrubbed new question, the previous validated query reading (for follow-ups), and the field schema from `vmware_ask_filters.py` — never vCenter rows, VM names, host names, or IP addresses. Every reply is checked against the whitelist before execution; unknown objects, fields, operators, or sizes are refused.
+
+- **Stored suggestions** run saved queries with no API key and no model call.
+- **How I read it** chips show active filters; **×** removes a filter and re-runs without calling the model.
+- **Tables** support sorting, **Show more**, percentage bars with labeled limits, and **Download CSV** of all matching rows (spreadsheet formula values starting with `=`, `+`, `-`, `@`, tab, or CR are prefixed with `'`). Read times use `report_time_zone` (e.g. `Europe/Berlin`).
+- **Has room (N-1)** checks whether adding the requested VMs still fits with one active host down (maintenance excluded) within `portal_ask_act_room_mem_pct` (90 %) memory and `portal_ask_act_room_cpu_pct` (85 %) CPU. When a host lacks required figures, the cluster is shown as **Missing figures** instead of guessing.
+- **Show these on VI & NetApp** closes the fly-out, marks matching rows on the VI & NetApp page, and shows a **N rows marked — Clear** bar.
+- **Job cards** match templates from `aap/job_templates.yml`, show **Last report** when allowed, and open the Run form prefilled (ACT never launches jobs). Snapshot cleanup always opens the approval workflow **VM snapshot cleanup (with approval)**, never the bare **VM - snapshot cleanup** template. Questions asking to change vCenter are refused with the matching job named.
+- **Access checks**: VMware rows, CSV exports, and row marking require access to the **VI & NetApp** page (enforced on the server per request). Job cards show only templates the person may view, and Run only when they may run them.
+
+## Ask for access
+
+When a person lacks access to VI & NetApp or a recommended template, Ask ACT shows a short notice and an **Ask for access** form (optional scrubbed reason, max 300 characters). Requests are stored in `portal_access_requests` (report DB when configured, else `access-requests.sqlite` on the portal data volume), limited to one open request per person and item, and rate limited. People see request status in **My access**; administrators see **Access requests** at **Admin > Access** with **Open grant screen**, **Mark done**, and **Decline**. Access requests never grant anything themselves.
+
 Open **What is sent** to check the question and evidence. The portal reads the published HTML, applying your selected row numbers and filters. A notice identifies shortened evidence. Each question uses the current page independently. ACT reports progress while it works. The panel reveals the completed answer in chunks.
 
 ACT can be wrong. Check a citation such as [R12] or [S:tap] to jump to the source. Readers can ask about pages they can open. Report writers can save a masked note to the run for other readers. The portal checks Edit on owning pages that support it. For reports with no such grant it checks portal runner or administrator rights.
@@ -40,7 +58,7 @@ Open **What is sent** before sending. Check both the question and the evidence y
 ## Setup
 
 1. Set the site ACT provider, model and URL settings as for other ACT jobs. Set `site_act_enabled: false` to hide Ask ACT and refuse requests on sites without GenAI.
-2. With a report database, grant the portal login SELECT, CREATE and INSERT on `ask_act_log` and SELECT, CREATE, INSERT and UPDATE on `ask_act_history`. The portal creates both on first use. Without that database the portal keeps these tables in `ask-act.sqlite` on its data volume.
+2. With a report database, grant the portal login SELECT, CREATE and INSERT on `ask_act_log`, SELECT, CREATE, INSERT and UPDATE on `ask_act_history`, and SELECT, CREATE, INSERT and UPDATE on `portal_access_requests`. The portal creates all three on first use. Without that database the portal keeps Ask ACT history in `ask-act.sqlite` and access requests in `access-requests.sqlite` on its data volume.
 3. Run **AAP - set up job templates**. Attach the **ACT model key** credential to **Site portal - deploy** and run the deploy. The portal receives the key through the Podman secret `site-portal-act-key`. Run the deploy again after changing the credential or settings.
 
 | Setting | Default | Effect |
@@ -50,6 +68,8 @@ Open **What is sent** before sending. Check both the question and the evidence y
 | `portal_ask_act_per_user` | 2 | Concurrent requests per viewer |
 | `portal_ask_act_max_chars` | 120000 | Maximum page evidence in characters |
 | `portal_ask_act_timeout` | 180 | Seconds allowed for ACT |
+| `portal_ask_act_room_mem_pct` | 90 | Max cluster memory % with one host down for "has room" answers |
+| `portal_ask_act_room_cpu_pct` | 85 | Max cluster CPU % with one host down for "has room" answers |
 
 ## When the key expires
 
@@ -109,3 +129,7 @@ The portal unit file or `site-portal-act-key` secret is not deployed on this hos
 ### SA-ASK-12
 
 The deployed portal unit does not carry `Secret=site-portal-act-key,type=env,target=<env>` for the configured provider. Run **Site portal - deploy** once so the unit receives the secret.
+
+### SA-ASK-13
+
+A vCenter did not answer during the live read. Ask ACT shows the last good rows greyed out with their read time in the site time zone (`report_time_zone`). Check vCenter reachability and the portal's live collector status on **VI & NetApp**.

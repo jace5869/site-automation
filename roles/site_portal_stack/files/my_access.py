@@ -747,6 +747,14 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
          "mine": ad_status},
     ]
 
+    req_store = getattr(portal, "access_requests", None)
+    my_requests = []
+    if req_store is not None:
+        try:
+            my_requests = req_store.list_for_user(cn)
+        except Exception:
+            my_requests = []
+
     return {
         "version": VERSION,
         "read_only": True,
@@ -788,5 +796,6 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
         "templates": templates,
         "capabilities": capabilities,
         "controls": controls[:40],
+        "access_requests": my_requests,
         "contact": str(getattr(cfg, "access_contact", "") or "your portal administrator"),
     }

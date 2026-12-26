@@ -2607,6 +2607,8 @@ File: `roles/site_portal_stack/defaults/main.yml`
 | `portal_ask_act_per_user` | `2` | Maximum concurrent Ask ACT questions from one reader |
 | `portal_ask_act_max_chars` | `120000` | Page context character limit for each question |
 | `portal_ask_act_timeout` | `180` | Seconds to wait for ACT |
+| `portal_ask_act_room_mem_pct` | `90` | Max cluster memory % with one host down for "has room" answers |
+| `portal_ask_act_room_cpu_pct` | `85` | Max cluster CPU % with one host down for "has room" answers |
 | `portal_demands` | `false` | ACT reviews follow site_act_enabled in all.yml. 1.167.0: enable the Demands tracker tab (/portal/demands; requires report DB write grants on demands and demand_* tables; true \| false) |
 | `portal_demands_title` | `"Demands"` | 1.167.0: display name for the Demands tab, page headings, and Share to Teams references (one-line rename) |
 | `portal_demands_read_groups` | `[]` | View seed only: Admin > Page access is the place to manage Demands access. |
@@ -3153,6 +3155,8 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_pick_reboot_question` | `vm_reboot_picks` | the question's Answer variable name |
 | `vm_pick_cert_request_templates` | `["VMware - certificate request", "VMware - ESXi CSR over SSH"]` | Refresh the request survey by default. Set the install list to refresh directory install surveys too. |
 | `vm_pick_cert_install_templates` | `[]` | Install templates whose target survey choices are refreshed ([] disables refresh). |
+| `vm_pick_capacity_templates` | `["VM - capacity planning"]` | Capacity report templates whose cluster pick list is refreshed ([] disables). |
+| `vm_pick_capacity_question` | `vm_capacity_clusters` | Survey question variable for cluster choices. |
 | `vm_pick_max_choices` | `200` | a list never has more choices than this (the rest is counted in the job's output) |
 | `vm_pick_snapshot_min_age_days` | `0` | The snapshots offered: at least this many days old (0 = any age) - those the snapshot cleanup could delete, and (vm_pick_snapshot_offer_held) the ones it holds back, each saying why. |
 | `vm_pick_snapshot_offer_held` | `true` | true = the held snapshots are offered too - a name that says keep, the excluded VMs, datacenters and clusters, the hosts of vmware_protected_groups (a database server, say), bigger than vm_snapshot_cleanup_max_size_gb or size unknown; the holds are for the automatic cleanup, a person picking chooses. Each such choice… (all of it: the role file) |

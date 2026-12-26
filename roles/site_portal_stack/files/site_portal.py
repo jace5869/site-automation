@@ -53,6 +53,8 @@ sys.path.insert(0, APP)
 import site_portal_filters as rules  # noqa: E402  the actions' loader and rules (the deploy checks with the same)
 import ask_act  # noqa: E402
 import ask_store  # noqa: E402
+import ask_vmware  # noqa: E402
+import access_requests  # noqa: E402
 import portal_access  # noqa: E402
 import docs_view  # noqa: E402
 import portal_docs  # noqa: E402
@@ -6070,12 +6072,28 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
     st = cfg.season_style
     if until:                                       # the snowman after the page's title (16-bit; the sleigh rides in the lights)
         body = body.replace("</h1>", site_festive.snowman(st) + "</h1>", 1)
+    bar_ask = ""
+    if getattr(cfg, "act_enabled", False) and user and page != "message" and not preview_denied:
+        bar_ask = (
+            '<button type="button" class="ask-trigger ask-bar-trigger" id="ask-global-trigger" '
+            'aria-controls="ask-panel" aria-expanded="false" title="Ask ACT (Alt+A)">'
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3Q10 11 2 12Q10 13 10 21Q11 13 19 12Q11 11 10 3Z M19 2v6 M16 5h6 M19 17v4 M17 19h4"/></svg>'
+            '<span>Ask ACT</span><kbd>Alt A</kbd></button>'
+        )
+        if "ask-act.js" not in head and "ask-act.js" not in body:
+            head += (
+                '<link rel="stylesheet" href="%sstatic/ask-act.css?v=%s">'
+                '<script id="ask-act" defer data-base="%s" data-token="%s" data-write="0" data-vmware="1" data-page="%s" '
+                'src="%sstatic/ask-act.js?v=%s"></script>'
+                % (esc(cfg.path), static_version("ask-act.css"), esc(cfg.path), esc(token), esc(page),
+                   esc(cfg.path), static_version("ask-act.js"))
+            )
     bar = ('<div class="appbar">%s<div class="appbar-in"><a class="home" href="%s">%s%s%s</a>'
-           '<nav class="nav" aria-label="Portal">%s</nav><div class="tools"><span class="who" title="%s">%s</span>%s%s'
+           '<nav class="nav" aria-label="Portal">%s</nav><div class="tools">%s<span class="who" title="%s">%s</span>%s%s'
            '<div class="seg" id="theme" role="group" aria-label="Colours">%s</div></div></div>%s</div>'
            % (CONTOUR_SVG, cfg.path, ('<img class="logo" src="%sstatic/logo?v=%d" alt="%s">' % (cfg.path, cfg.logo_v, esc(cfg.title))) if cfg.logo
               else '<span class="mark" aria-hidden="true">%s</span>' % esc((cfg.title[:1] or "S").upper()), esc(cfg.title),
-              fz(until and site_festive.tree(st)), nav, esc(user), esc(user), fz(until and site_festive.menu(st, cfg.season_parts)), looks, seg,
+              fz(until and site_festive.tree(st)), nav, bar_ask, esc(user), esc(user), fz(until and site_festive.menu(st, cfg.season_parts)), looks, seg,
               fz(until and site_festive.lights(st, "sleigh" in site_festive.parts_of(st, cfg.season_parts)))))
     festive_head = ('<link rel="stylesheet" href="%sstatic/festive.css?v=%s"><script src="%sstatic/festive.js?v=%s"></script>'
                     % (cfg.path, site_festive.version(site_festive.CSS), cfg.path, site_festive.version(site_festive.JS))) if until else ""
@@ -8103,10 +8121,10 @@ def insights_shell(portal, cn, statics):
             '<script src="%sstatic/insights.js?v=%s"></script>'
             % (cfg.path, esc(launch), cfg.path, statics.get("insights.js", "")))
     head = '<link rel="stylesheet" href="%sstatic/insights.css?v=%s">' % (cfg.path, statics.get("insights.css", ""))
-    return shell(cfg, "Ticket insights", body, cn, page="insights", head=head)
+    return shell(cfg, "Ticket insights", body, cn, token=portal.token(cn), page="insights", head=head)
 
 
-def ad_page(cfg, cn, statics, initial=""):
+def ad_page(cfg, cn, statics, initial="", token=""):
     """The report matrix is HTML on first load. The page script adds the map, history and polling."""
     body = ('<div class="hero"><p class="eyebrow">Operations · Active Directory</p><h1>Active Directory health</h1>'
             '<p class="lede">Now and the last 7 days, from the AD job’s runs in the report database. SolarWinds read by this server.</p></div>'
@@ -8119,7 +8137,7 @@ def ad_page(cfg, cn, statics, initial=""):
                     for n in ("wall-land.js", "wall-cards.js", "world-land.js", "maplabel.js", "admap.js", "ad-page.js"))
     head = "".join('<link rel="stylesheet" href="%sstatic/%s?v=%s">' % (cfg.path, n, statics.get(n, ""))
                    for n in ("ops-common.css", "admap.css", "ad-page.css"))
-    return shell(cfg, "Active Directory", body, cn, page="ad", head=head)
+    return shell(cfg, "Active Directory", body, cn, token=token, page="ad", head=head)
 
 
 # ---- NetApp report DB reader (feeds VI & NetApp tab and /api/netapp) -------------------------------------------------------
@@ -8786,7 +8804,7 @@ def sitemap_page(cfg, cn, statics, token=""):
                  head='<link rel="stylesheet" href="%sstatic/site-map.css?v=%s">' % (cfg.path, v("site-map.css")))
 
 
-def my_access_page(cfg, cn, statics):
+def my_access_page(cfg, cn, statics, token=""):
     """1.138.0: /portal/access (alias /portal/my-access) - strictly read-only personal access summary."""
     v = lambda n: statics.get(n, "")
     body = ('<div id="my-access" class="ma-root" data-src="%sapi/access">'
@@ -8794,7 +8812,7 @@ def my_access_page(cfg, cn, statics):
             '<noscript><p class="note warn">My access draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/my-access.js?v=%s" defer></script>'
             % (cfg.path, cfg.path, v("my-access.js")))
-    return shell(cfg, "My access", body, cn, page="access",
+    return shell(cfg, "My access", body, cn, token=token, page="access",
                  head='<link rel="stylesheet" href="%sstatic/my-access.css?v=%s">' % (cfg.path, v("my-access.css")))
 
 
@@ -8820,14 +8838,17 @@ def zta_page(cfg, cn, statics, token):
 ASK_DB_ERROR = "SA-ASK-06: History unavailable. Check the Ask ACT table grants."
 
 
-def ask_assets(cfg, statics, token, key="", writable=False):
+def ask_assets(cfg, statics, token, key="", writable=False, vmware=True, page=""):
     if not cfg.act_enabled:
         return ""
     return ('<link rel="stylesheet" href="%sstatic/ask-act.css?v=%s">'
-            '<script id="ask-act" defer data-base="%s" data-token="%s" data-write="%d"%s '
+            '<script id="ask-act" defer data-base="%s" data-token="%s" data-write="%d"%s%s%s '
             'src="%sstatic/ask-act.js?v=%s"></script>'
             % (esc(cfg.path), statics.get("ask-act.css", ""), esc(cfg.path), esc(token), int(writable),
-               ' data-key="%s"' % esc(key) if key else "", esc(cfg.path), statics.get("ask-act.js", "")))
+               ' data-key="%s"' % esc(key) if key else "",
+               ' data-vmware="1"' if vmware else "",
+               ' data-page="%s"' % esc(page) if page else "",
+               esc(cfg.path), statics.get("ask-act.js", "")))
 
 
 def demand_search_options(qs):
@@ -8870,7 +8891,7 @@ def demands_page(cfg, cn, statics, token, schema_error=""):
             '<noscript><p class="note warn">%s requires JavaScript enabled for this site.</p></noscript>'
             '<script src="%sstatic/demands.js?v=%s" defer></script>'
             % (cfg.path, esc(cn), esc(title), initial, esc(title), cfg.path, v("demands.js")))
-    body = ask_assets(cfg, statics, token, writable=cfg.demands_write_allowed(cn)) + body
+    body = ask_assets(cfg, statics, token, writable=cfg.demands_write_allowed(cn), page="demands") + body
     return shell(cfg, title, body, cn, token=token, page="demands",
                  head='<link rel="stylesheet" href="%sstatic/demands.css?v=%s">' % (cfg.path, v("demands.css")))
 
@@ -9117,6 +9138,12 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
     import sqlite3
     conversations = ask_store.Store(AdDb(cfg).connect if cfg.report_db else
                                     lambda: sqlite3.connect(os.path.join(cfg.data, "ask-act.sqlite")))
+    access_req_store = access_requests.Store(AdDb(cfg).connect if cfg.report_db else
+                                             lambda: sqlite3.connect(os.path.join(cfg.data, "access-requests.sqlite")))
+    try:
+        portal.access_requests = access_req_store
+    except (AttributeError, TypeError):
+        pass
 
     def report_access(cn, root, rel):
         with access_pinned(cfg):
@@ -9253,8 +9280,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return True
             if path in ("/access", "/my-access", "/api/access") and getattr(cfg, "my_access", False):
                 return True                              # 1.138.0: any authenticated user may inspect their own access (read-only)
+            if path == "/api/access-requests":
+                return True
             if path == "/api/ask-act" or path.startswith("/api/ask-act/"):
-                return (cfg.demands and cfg.demands_read_allowed(cn)) or self._can_ask_containers(cn)
+                return (cfg.demands and cfg.demands_read_allowed(cn)) or self._can_ask_containers(cn) or path == "/api/ask-act/vmware/meta" or (path.startswith("/api/ask-act/vmware") and self._can_ask_vmware(cn))
             # Applied routes have already returned from _who.
             if path in ("/containers", "/api/containers", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback",
                         "/insights", "/api/insights/view"):
@@ -9440,6 +9469,24 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             cn = cn or self._who(api)
             if not cn:
                 return None
+            if path == "/api/ask-act/vmware/meta":
+                if not cfg.act_enabled:
+                    return self._send(403, {"error": ACT_OFF_ERROR})
+                allowed = self._can_ask_vmware(cn)
+                snap_info = self._vmware_records() if allowed else None
+                return self._send(200, {
+                    "allowed": allowed,
+                    "has_key": ask_act.has_key(cfg.ask_act),
+                    "suggestions": ask_vmware.public_suggestions() if allowed else [],
+                    "read_at": snap_info["read_at_text"] if snap_info else "",
+                    "read_hhmm": snap_info["read_hhmm"] if snap_info else "",
+                    "tz": getattr(cfg, "tz_name", "") or "UTC",
+                    "stale_warnings": snap_info["warnings"] if snap_info else [],
+                    "room_mem_pct": cfg.ask_act.room_mem_pct,
+                    "room_cpu_pct": cfg.ask_act.room_cpu_pct,
+                    "request_item": None if allowed else {"kind": "page", "key": "page_ops", "label": "VI & NetApp"},
+                    "message": "" if allowed else "Ask ACT live VMware questions require access to the VI & NetApp page.",
+                })
             if path == "/api/ask-act/history":
                 params = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
                 return self._ask_page(cn, params, "history")
@@ -9555,7 +9602,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return self._send(404, message_page(cfg, "Active Directory off", "The Active Directory page is off here (portal_ad: false).", cn),
                                       "text/html; charset=utf-8")
                 adl.viewed()
-                return self._send(200, ad_page(cfg, cn, statics, adl.initial_matrix()), "text/html; charset=utf-8")
+                return self._send(200, ad_page(cfg, cn, statics, adl.initial_matrix(), token=portal.token(cn)), "text/html; charset=utf-8")
             # 1.153.0: Operations VI & NetApp redirects (old wall, ANCC, ESXi, NetApp URLs -> 302 to /portal/ops[#tab], never 404)
             def _ops_redirect(default_tab=""):
                 qpairs = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
@@ -9670,7 +9717,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return self._send(404, {"error": msg}) if path == "/api/access" else self._send(
                         404, message_page(cfg, "My access off", msg, cn), "text/html; charset=utf-8")
                 if path != "/api/access":
-                    return self._send(200, my_access_page(cfg, cn, statics), "text/html; charset=utf-8")
+                    return self._send(200, my_access_page(cfg, cn, statics, token=portal.token(cn)), "text/html; charset=utf-8")
                 with access_pinned(cfg):
                     doc = my_access.build_my_access(
                         cfg, portal, cn, access_rows, template_allowed, run_refusal, approve_refusal, ad_diag,
@@ -10169,6 +10216,289 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         def _can_ask_containers(self, cn):
             return cfg.operations and cfg.page_allowed(cn, "containers")
 
+        def _can_ask_vmware(self, cn):
+            return bool(getattr(cfg, "operations", True) and cfg.page_allowed(cn, "ops"))
+
+        def _vmware_records(self):
+            view = None
+            if wall is not None and getattr(wall, "collector", None) is not None:
+                with wall.lock:
+                    view = wall.collector.view()
+            return ask_vmware.records_from_view(
+                view,
+                opts=dict(getattr(cfg, "wall_opts", None) or {}),
+                now=time.time(),
+                tz=getattr(cfg, "tz", None),
+                tz_name=getattr(cfg, "tz_name", "") or "UTC",
+            )
+
+        def _validate_access_request_item(self, kind, key):
+            kind = str(kind or "").strip().lower()
+            key = str(key or "").strip()
+            if kind == "page":
+                pkey = key[5:] if key.startswith("page_") else key
+                if pkey not in portal_access.PAGES:
+                    return None
+                return ("page", "page_" + pkey, portal_access.PAGES[pkey]["label"])
+            if kind == "template":
+                if key in portal.actions:
+                    act = portal.actions[key]
+                    label = str((act.get("aap") or {}).get("name") or act.get("title") or key)
+                    return ("template", key, label)
+                for ak, act in portal.actions.items():
+                    aname = str((act.get("aap") or {}).get("name") or "")
+                    if aname.casefold() == key.casefold():
+                        return ("template", ak, aname)
+                if key.startswith("tpl:") and re.fullmatch(r"tpl:[a-z0-9_]{1,120}", key):
+                    return ("template", key, key[4:].replace("_", " "))
+                if key and len(key) <= 128 and re.fullmatch(r"[A-Za-z0-9 _().:/-]{1,128}", key):
+                    return ("template", "tpl:" + re.sub(r"[^a-z0-9_]+", "_", key.lower()).strip("_"), key)
+            return None
+
+        def _access_request_post(self, cn, body):
+            item = self._validate_access_request_item(body.get("item_kind"), body.get("item_key"))
+            if item is None:
+                return self._send(400, {"error": "Select a valid page or template."})
+            item_kind, item_key, item_label = item
+            reason = body.get("reason", "")
+            if not isinstance(reason, str):
+                return self._send(400, {"error": "Reason must be plain text."})
+            try:
+                rec = access_req_store.submit(cn, item_kind, item_key, item_label, reason=reason)
+            except access_requests.RateLimitError as exc:
+                return self._send(429, {"error": str(exc)}, headers=[("Retry-After", str(exc.retry_after))])
+            except access_requests.DuplicateRequestError as exc:
+                return self._send(409, {"error": str(exc)})
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            except Exception:
+                return self._send(503, {"error": "Access request inbox is unavailable. Check database grants for portal_access_requests."})
+            portal.log.add({
+                "event": "access_request",
+                "user": cn,
+                "ip": self._ip(),
+                "item_kind": item_kind,
+                "item_key": item_key,
+            })
+            return self._send(201, {"request": rec, "message": "Access request submitted for %s." % item_label})
+
+        def _vmware_ask(self, cn, body, action):
+            if not cfg.act_enabled:
+                return self._send(403, {"error": ACT_OFF_ERROR})
+            if not self._can_ask_vmware(cn):
+                return self._send(403, {
+                    "error": "VMware live questions require access to the VI & NetApp page.",
+                    "denied": True,
+                    "request_item": {"kind": "page", "key": "page_ops", "label": "VI & NetApp"},
+                })
+            if action == "csv":
+                raw_q = body.get("query")
+                chk = ask_vmware.validate_query(raw_q)
+                if chk["problems"]:
+                    return self._send(400, {"error": "Query refused: " + "; ".join(chk["problems"])})
+                q = chk["query"]
+                ok_cov, _, cov_msg, _ = ask_vmware.check_live_coverage(q)
+                if not ok_cov:
+                    return self._send(400, {"error": cov_msg})
+                snap_info = self._vmware_records()
+                res = ask_vmware.run_query(
+                    snap_info["records"], q,
+                    room_mem_pct=cfg.ask_act.room_mem_pct,
+                    room_cpu_pct=cfg.ask_act.room_cpu_pct,
+                    limits_override=dict(getattr(cfg, "wall_opts", None) or {}),
+                )
+                data = ask_vmware.csv_bytes(res["columns"], res["rows"])
+                return self._send(200, data, "text/csv; charset=utf-8",
+                                  [("Content-Disposition", 'attachment; filename="vmware-ask.csv"')])
+
+            mode = str(body.get("action") or "ask").strip().lower()
+            question = str(body.get("question") or "").strip()
+            sugg_id = str(body.get("suggestion_id") or "").strip()
+            remove_chip_id = str(body.get("remove_chip") or "").strip()
+            last_reading = body.get("reading") if isinstance(body.get("reading"), dict) else None
+            if len(question) > 4096:
+                return self._send(400, {"error": "Question too long (up to 4096 characters)."})
+
+            options = cfg.ask_act
+            scope = conversations.scope(cn, "vmware", "live")
+            started = time.monotonic()
+            snap_info = self._vmware_records()
+            recs = snap_info["records"]
+            limits_ov = dict(getattr(cfg, "wall_opts", None) or {})
+
+            def _build_payload(used_q, used_model, sentence_override="", job_only=False, refused_tpls=(), missing_fields=(), alt_sugg="", extra_note=""):
+                if used_q and not job_only:
+                    ans = ask_vmware.run_query(
+                        recs, used_q,
+                        room_mem_pct=options.room_mem_pct,
+                        room_cpu_pct=options.room_cpu_pct,
+                        limits_override=limits_ov,
+                    )
+                    chips = ask_vmware.chips_for_query(used_q)
+                    sentence = sentence_override or ans["sentence"]
+                    rows = ans["rows"]
+                    row_meta = ans["row_meta"]
+                    columns = ans["columns"]
+                    total = ans["total"]
+                    title = ans["title"]
+                    limits_note = ans["limits_note"]
+                    count_by = ans["count_by"]
+                    mark_keys = ans["mark_keys"]
+                    mark_summary = ans["mark_summary"]
+                else:
+                    chips = ask_vmware.chips_for_query(used_q) if used_q else []
+                    sentence = sentence_override
+                    rows, row_meta, columns, total, title, limits_note, count_by, mark_keys, mark_summary = [], [], [], 0, "", "", None, [], ""
+                cards = ask_vmware.match_job_cards(
+                    question, used_q, refused_tpls, missing_fields, portal, cfg, cn,
+                    template_allowed, report_access_fn=report_access, recs=recs,
+                )
+                ident = ""
+                try:
+                    ident = conversations.record(
+                        scope, ask_act.scrub(question or title or "vmware"), used_model,
+                        "refused" if refused_tpls else ("missing" if missing_fields else "ok"),
+                        time.monotonic() - started, sentence,
+                    )
+                except Exception:
+                    pass
+                return {
+                    "id": ident,
+                    "question": ask_act.scrub(question),
+                    "sentence": sentence,
+                    "title": title,
+                    "reading": used_q,
+                    "chips": chips,
+                    "columns": columns,
+                    "rows": rows,
+                    "row_meta": row_meta,
+                    "total": total,
+                    "limits_note": limits_note,
+                    "count_by": count_by,
+                    "mark_keys": mark_keys,
+                    "mark_summary": mark_summary,
+                    "job_cards": cards,
+                    "read_at": snap_info["read_at_text"],
+                    "read_hhmm": snap_info["read_hhmm"],
+                    "tz": snap_info["tz_name"],
+                    "stale_warnings": snap_info["warnings"],
+                    "has_stale": bool(snap_info["stale_vcenters"]),
+                    "model": used_model,
+                    "note": extra_note,
+                    "alt_suggestion": alt_sugg,
+                    "can_mark": bool(mark_keys and self._can_ask_vmware(cn)),
+                }
+
+            # 1. Preview (zero vCenter rows ever sent!)
+            if mode == "preview":
+                task, prompt_text = ask_vmware.build_model_prompt(ask_act.scrub(question), last_reading=last_reading)
+                return self._send(200, {"text": prompt_text, "notice": "Zero vCenter rows, VM names, or host names are sent to the model.", "count": 0})
+
+            # 2. Chip removal re-run (NO model call)
+            if mode == "rerun" or remove_chip_id:
+                chk_prev = ask_vmware.validate_query(last_reading)
+                if chk_prev["problems"]:
+                    return self._send(400, {"error": "Invalid previous reading: " + "; ".join(chk_prev["problems"])})
+                new_q = ask_vmware.remove_chip(chk_prev["query"], remove_chip_id) if remove_chip_id else chk_prev["query"]
+                ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(new_q)
+                if not ok_cov:
+                    return self._send(200, _build_payload(new_q, "local", sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
+                return self._send(200, _build_payload(new_q, "local"))
+
+            # 3. Stored suggestion (NO key, NO model call)
+            sugg = ask_vmware.lookup_suggestion(sugg_id, question)
+            if mode == "suggestion" or (sugg is not None and not last_reading):
+                if sugg is None:
+                    return self._send(400, {"error": "Unknown suggestion."})
+                question = question or sugg["question"]
+                chk = ask_vmware.validate_query(sugg["query"])
+                if chk["problems"]:
+                    return self._send(400, {"error": "Suggestion query invalid: " + "; ".join(chk["problems"])})
+                ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(chk["query"])
+                if not ok_cov:
+                    return self._send(200, _build_payload(chk["query"], "stored", sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
+                return self._send(200, _build_payload(chk["query"], "stored"))
+
+            if not question:
+                return self._send(400, {"error": "Type a question or pick a suggestion."})
+
+            # 4. Change-request guard BEFORE model call
+            refused_msg, refused_tpls = ask_vmware.guard_question(question)
+            if refused_msg:
+                return self._send(200, _build_payload({}, "guard", sentence_override=refused_msg, job_only=True, refused_tpls=refused_tpls))
+
+            # 5. Model call (strict prompt: ONLY question + previous reading + field schema)
+            if not ask_act.has_key(options):
+                return self._send(503, {"error": str(ask_act.AskError("missing_key")) + " Suggested questions still work."})
+            rid = body.get("request_id", "")
+            if not isinstance(rid, str) or not re.fullmatch("[a-zA-Z0-9_-]{1,100}", rid):
+                rid = os.urandom(12).hex()
+            if not ask_act.reserve(options, cn, rid):
+                return self._send(429, {"error": "ACT is busy. Finish a question or try again shortly."})
+            try:
+                safe_prev = None
+                if last_reading:
+                    chk_p = ask_vmware.validate_query(last_reading)
+                    if not chk_p["problems"]:
+                        safe_prev = chk_p["query"]
+                task, prompt_text = ask_vmware.build_model_prompt(ask_act.scrub(question), last_reading=safe_prev)
+                if body.get("stream", True) is False:
+                    try:
+                        raw_reply, used_model = ask_act.run_prompt(options, cn, rid, prompt_text, task, lambda *a, **k: None)
+                    except ask_act.AskError as exc:
+                        return self._send(503 if exc.status == "missing_key" else 502, {"error": str(exc)})
+                    parsed = ask_vmware.parse_model_reply(raw_reply)
+                    if parsed["refused"]:
+                        return self._send(200, _build_payload({}, used_model, sentence_override="Refused: " + parsed["refused"], job_only=True, refused_tpls=[]))
+                    if parsed["missing"]:
+                        return self._send(200, _build_payload({}, used_model, sentence_override="Not in live read: " + parsed["missing"], job_only=True, missing_fields=[parsed["missing"]]))
+                    if parsed["error"]:
+                        return self._send(400, {"error": "Could not read a valid query: " + parsed["error"]})
+                    chk = ask_vmware.validate_query(parsed["query"])
+                    if chk["problems"]:
+                        return self._send(400, {"error": "Query refused by whitelist: " + "; ".join(chk["problems"])})
+                    ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(chk["query"])
+                    if not ok_cov:
+                        return self._send(200, _build_payload(chk["query"], used_model, sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
+                    return self._send(200, _build_payload(chk["query"], used_model))
+
+                emit = self._event_stream()
+                emit("status", {"step": "scrubbing", "text": "Scrubbing question", "elapsed": 0})
+                emit("context", {"text": prompt_text, "notice": "Zero vCenter rows, VM names, or host names are sent to the model.", "count": 0})
+
+                def _status(step, text, **fields):
+                    emit("status", dict(step=step, text=text, elapsed=time.monotonic() - started, **fields))
+
+                try:
+                    raw_reply, used_model = ask_act.run_prompt(options, cn, rid, prompt_text, task, _status)
+                except ask_act.AskError as exc:
+                    emit("error", {"error": str(exc)})
+                    return
+                except Exception:
+                    emit("error", {"error": str(ask_act.AskError("error"))})
+                    return
+                parsed = ask_vmware.parse_model_reply(raw_reply)
+                if parsed["refused"]:
+                    emit("answer", _build_payload({}, used_model, sentence_override="Refused: " + parsed["refused"], job_only=True))
+                    return
+                if parsed["missing"]:
+                    emit("answer", _build_payload({}, used_model, sentence_override="Not in live read: " + parsed["missing"], job_only=True, missing_fields=[parsed["missing"]]))
+                    return
+                if parsed["error"]:
+                    emit("error", {"error": "Could not read a valid query: " + parsed["error"]})
+                    return
+                chk = ask_vmware.validate_query(parsed["query"])
+                if chk["problems"]:
+                    emit("error", {"error": "Query refused by whitelist: " + "; ".join(chk["problems"])})
+                    return
+                ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(chk["query"])
+                if not ok_cov:
+                    emit("answer", _build_payload(chk["query"], used_model, sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
+                    return
+                emit("answer", _build_payload(chk["query"], used_model))
+            finally:
+                ask_act.release(cn, rid)
+
         def _ask_page(self, cn, body, action):
             if not cfg.act_enabled:
                 return self._send(403, {"error": ACT_OFF_ERROR})
@@ -10192,6 +10522,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             elif kind == "container":
                 if not self._can_ask_containers(cn):
                     return self._send(403, {"error": "Containers access required."})
+            elif kind == "vmware":
+                if not self._can_ask_vmware(cn):
+                    return self._send(403, {"error": "VI & NetApp access required."})
             elif kind == "report":
                 # Demand-only readers are allowed through _limited_ok for this API.
                 if cfg.readers_restricted and not cfg.viewer_133(cn):
@@ -10465,7 +10798,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         location += "?tab=grants&msg=" + body
                     elif op == "grant-sheet":
                         location += "?" + urllib.parse.urlencode({"tab": "grants", "msg": body or op, "sheet": (form.get("subject") or [""])[-1]}) + "#acc-sheet"
-                    elif op in ("grant-add", "grant-remove"):
+                    elif op in ("grant-add", "grant-remove", "access-req-decide"):
                         location += "?tab=grants&msg=" + (body or op)
                     return self._send(303, b"", "text/plain", [("Location", location)])
                 return self._admin_page(cn, body)
@@ -10584,7 +10917,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             ask_action = {"/api/ask-act/formalize": "formalize",
                           "/api/ask-act": "ask", "/api/ask-act/preview": "preview", "/api/ask-act/stop": "stop",
                           "/api/ask-act/save": "save", "/api/ask-act/rate": "rate"}.get(path)
-            if ask_action and not cfg.act_enabled:
+            vmware_action = {"/api/ask-act/vmware": "ask", "/api/ask-act/vmware/csv": "csv"}.get(path)
+            is_access_req = path == "/api/access-requests"
+            if (ask_action or vmware_action) and not cfg.act_enabled:
                 return self._send(403, {"error": ACT_OFF_ERROR})
             m_dm_root = path == "/api/demands"
             m_dm_tap_any = path == "/api/demands/tap"
@@ -10594,7 +10929,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_dm_att_tap = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/use-as-tap$", path, re.IGNORECASE | re.ASCII)
             m_dm_att_lbl = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/label$", path, re.IGNORECASE | re.ASCII)
             m_dm_any = bool(m_dm_root or m_dm_tap_any or m_dm_one or m_dm_sub or m_dm_msg_edit or m_dm_att_tap or m_dm_att_lbl)
-            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action:
+            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action and not vmware_action and not is_access_req:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON
             if not self._same_origin() or not portal.token_ok(cn, self.headers.get("X-Portal-Token")) \
@@ -10623,6 +10958,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return self._send(400, {"error": "Not a JSON object."})
             if ask_action:
                 return self._ask_page(cn, body, ask_action)
+            if vmware_action:
+                return self._vmware_ask(cn, body, vmware_action)
+            if is_access_req:
+                return self._access_request_post(cn, body)
             if m_zta_item or m_zta_sub or m_zta_imp:
                 if not getattr(cfg, "zero_trust", False) or zta_tracker is None:
                     return self._send(404, {"error": "Zero Trust tracker is off here (portal_zero_trust: false)."})

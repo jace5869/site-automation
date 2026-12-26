@@ -799,6 +799,9 @@
       - {src: review_schema.py, dest: review_schema.py}
       - {src: live_review.py, dest: live_review.py}
       - {src: ask_act.py, dest: ask_act.py}
+      - {src: ask_vmware.py, dest: ask_vmware.py}
+      - {src: access_requests.py, dest: access_requests.py}
+      - {src: "{{ role_path }}/../../plugins/filter/vmware_ask_filters.py", dest: vmware_ask_filters.py}
       - {src: "{{ role_path }}/../../plugins/module_utils/site_redact.py", dest: site_redact.py}
       - {src: ask_store.py, dest: ask_store.py}
       - {src: static/ask-act.js, dest: static/ask-act.js}
@@ -1332,6 +1335,13 @@
       See docs/PORTAL_ASK_ACT.md before using Ask ACT.
   when: _portal_rdb | bool and _portal_act_key | length > 0 and _portal_rdb_check.ask_act_missing | default([]) | length > 0
 
+- name: Report database | Access request grants
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: check Report database grants for {{ _portal_rdb_check.access_requests_missing | join(', ') }}.
+      See docs/PORTAL_ASK_ACT.md before using Ask for access.
+  when: _portal_rdb | bool and _portal_rdb_check.access_requests_missing | default([]) | length > 0
+
 - name: Report database | not on
   ansible.builtin.debug:
     msg: >-
@@ -1413,6 +1423,8 @@
       PORTAL_ASK_ACT_PER_USER: "{{ portal_ask_act_per_user | int }}"
       PORTAL_ASK_ACT_MAX_CHARS: "{{ portal_ask_act_max_chars | int }}"
       PORTAL_ASK_ACT_TIMEOUT: "{{ portal_ask_act_timeout | int }}"
+      PORTAL_ASK_ACT_ROOM_MEM_PCT: "{{ portal_ask_act_room_mem_pct | int }}"
+      PORTAL_ASK_ACT_ROOM_CPU_PCT: "{{ portal_ask_act_room_cpu_pct | int }}"
       PORTAL_PATH: "{{ portal_path }}"
       PORTAL_TITLE: "{{ portal_title }}"
       PORTAL_FINDING_DAYS: "{{ portal_finding_days }}"

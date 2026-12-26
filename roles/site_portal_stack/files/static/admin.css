@@ -463,3 +463,16 @@ body:has(.acx-tall-nav) .appbar { position: static }
 .acx-root .dlg { max-width: min(94vw, 560px); overflow-wrap: anywhere }
 .acx-root .dlg .field { margin: 12px 0 }
 .acx-root .dlg :is(input,select) { width: 100% }
+.acc-reqs { margin: 0 0 14px; }
+.acc-req-hd { margin-bottom: 10px; }
+.acc-req-hd h2 { margin: 0 0 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.acc-req-tw { max-width: 100%; overflow: visible; }
+.acc-req-tbl { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto; }
+.acc-req-tbl th, .acc-req-tbl td { text-align: left; padding: 7px 8px; border-top: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.acc-req-tbl th { color: var(--muted); font-size: 12px; font-weight: 600; border-top: 0; }
+.acc-req-reason { max-width: 260px; }
+.acc-req-acts { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.acc-req-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.acc-req-form input[name="note"] { width: 140px; max-width: 100%; padding: 4px 6px; font-size: 12px; }
+.acc-req-closed { margin-top: 10px; }
+.acc-req-closed summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 600; }

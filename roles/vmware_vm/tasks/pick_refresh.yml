@@ -16,7 +16,8 @@
       {%- for what, given, question in [('snapshots', vm_pick_snapshot_templates, vm_pick_snapshot_question),
                                          ('vms', vm_pick_reboot_templates, vm_pick_reboot_question),
                                          ('cert_request', vm_pick_cert_request_templates, 'vmware_cert_request_for'),
-                                         ('cert_install', vm_pick_cert_install_templates, 'vmware_cert_install_for')] -%}
+                                         ('cert_install', vm_pick_cert_install_templates, 'vmware_cert_install_for'),
+                                         ('clusters', vm_pick_capacity_templates, vm_pick_capacity_question)] -%}
       {%-   for t in ((given | snapshot_name_words) if given is string else (given or [])) -%}
       {%-     set d = t if t is mapping else {'template': t | string | trim} -%}
       {%-     set _ = out.append({'what': what, 'template': d.template | default('') | string, 'kind': d.kind | default('') | string,
@@ -30,8 +31,8 @@
     that: _vm_pr_targets | length > 0
     fail_msg: >-
       Nothing to refresh: name the templates whose survey lists the picks - vm_pick_snapshot_templates (the
-      snapshots to delete), vm_pick_reboot_templates (the VMs to restart), vm_pick_cert_request_templates or
-      vm_pick_cert_install_templates (certificate targets). docs/VMWARE.md, "Pick lists".
+      snapshots to delete), vm_pick_reboot_templates (the VMs to restart), vm_pick_cert_request_templates,
+      vm_pick_cert_install_templates (certificate targets) or vm_pick_capacity_templates (clusters). docs/VMWARE.md, "Pick lists".
     quiet: true
 
 - name: VMware | the snapshots that may be deleted now
@@ -58,6 +59,15 @@
   check_mode: false
   when: _vm_pr_targets | selectattr('what', 'match', '^cert_') | list | length > 0
 
+- name: VMware | read VMware clusters for the capacity planning survey
+  site_vmware_health:
+    datacenter: "{{ vmware_datacenter | default(omit, true) }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _vm_pr_cluster_read
+  check_mode: false
+  when: _vm_pr_targets | selectattr('what', 'equalto', 'clusters') | list | length > 0
+
 - name: VMware | the choices
   ansible.builtin.set_fact:
     _vm_pr_when: "{{ now(utc=true).strftime('%Y-%m-%d %H:%M') }} UTC"
@@ -65,6 +75,7 @@
     # how many of the choices are held snapshots (vm_pick_snapshot_offer_held), each saying why
     _vm_pr_held: "{{ (_vm_po.offered[:vm_pick_max_choices | int] | rejectattr('pick_held', 'equalto', '') | list | length) if _vm_po is defined else 0 }}"
     _vm_pr_vms: "{{ _vm_pk.offered | map(attribute='choice') | list if _vm_pk is defined else [] }}"
+    _vm_pr_clusters: "{{ ((_vm_pr_cluster_read.clusters | default([]) | map(attribute='name') | reject('equalto', '') | unique | sort | list)[:vm_pick_max_choices | int]) if _vm_pr_cluster_read.clusters is defined else [] }}"
 
     _vm_pr_certs: >-
       {{ _vm_pr_cert_read.certs | default([]) | vmware_cert_pick_choices(_vm_pr_cert_read.not_checked | default([]), vm_pick_max_choices) }}
@@ -74,7 +85,14 @@
     targets: >-
       {%- set out = [] -%}
       {%- for t in _vm_pr_targets -%}
-      {%-   if t.what in ['cert_request', 'cert_install'] -%}
+      {%-   if t.what == 'clusters' -%}
+      {%-     set _ = out.append({'template': t.template, 'kind': t.kind, 'question': t.question, 'multiselect': true,
+                                  'replace_text': true, 'required': false,
+                                  'add_question': 'Which clusters? (leave empty for all)',
+                                  'choices': _vm_pr_clusters,
+                                  'note': 'of ' ~ _vm_pr_when ~ ': ' ~ _vm_pr_clusters | length ~ ' cluster(s)',
+                                  'empty_choice': '(no VMware clusters available; run VM - refresh the pick lists)'}) -%}
+      {%-   elif t.what in ['cert_request', 'cert_install'] -%}
       {%-     set request = t.what == 'cert_request' -%}
       {%-     set _ = out.append({'template': t.template, 'kind': t.kind, 'question': t.question, 'multiselect': true,
                                   'replace_text': true, 'required': false,
@@ -105,14 +123,15 @@
 - name: VMware | pick lists
   ansible.builtin.include_tasks: report.yml
   vars:
-    _vm_vcenters: "{{ (_vm_pk_read.vcenters | default([])) + (_vm_snap_read.vcenters | default([])) + (_vm_pr_cert_read.vcenters | default([])) }}"
+    _vm_vcenters: "{{ (_vm_pk_read.vcenters | default([])) + (_vm_snap_read.vcenters | default([])) + (_vm_pr_cert_read.vcenters | default([])) + (_vm_pr_cluster_read.vcenters | default([])) }}"
     _vm_report_no_email: true
     _vm_report_no_email_why: "the pick list refresh never emails (it runs often; its result is in the surveys)."
     _vm_report_subject: >-
       VMware pick lists{{ ' (dry run)' if ansible_check_mode else '' }}:
       {{ (([(_vm_pr_snap.choices | length ~ ' snapshot(s) to delete')] if _vm_po is defined else [])
           + ([(_vm_pr_vms | length) ~ (' hung VM(s)' if vm_pick_reboot_only_hung | bool else ' VM(s) to restart')] if _vm_pk is defined else [])
-          + ([_vm_pr_certs.choices | length ~ ' certificate target(s)'] if _vm_pr_cert_read.certs is defined else []))
+          + ([_vm_pr_certs.choices | length ~ ' certificate target(s)'] if _vm_pr_cert_read.certs is defined else [])
+          + ([_vm_pr_clusters | length ~ ' cluster(s)'] if _vm_pr_cluster_read.clusters is defined else []))
          | join(', ') }}{{ ' - ' ~ (_vm_pr_set.problems + (_vm_pr_set.results | rejectattr('ok') | list)) | length ~ ' survey(s) NOT updated'
                            if _vm_pr_set.problems or _vm_pr_set.results | rejectattr('ok') | list else '' }}
     _vm_report_lines: >-
@@ -160,7 +179,7 @@
   ansible.builtin.set_stats:
     data:
       vm_pick_lists: >-
-        {{ {'at': _vm_pr_when, 'snapshots': _vm_pr_snap.choices, 'vms': _vm_pr_vms, 'certificate_targets': _vm_pr_certs.choices, 'surveys': _vm_pr_set.results, 'problems': _vm_pr_set.problems} }}
+        {{ {'at': _vm_pr_when, 'snapshots': _vm_pr_snap.choices, 'vms': _vm_pr_vms, 'clusters': _vm_pr_clusters, 'certificate_targets': _vm_pr_certs.choices, 'surveys': _vm_pr_set.results, 'problems': _vm_pr_set.problems} }}
 
 - name: VMware | every survey was updated
   ansible.builtin.assert:
@@ -175,4 +194,4 @@
 - name: VMware | every vCenter was read
   ansible.builtin.include_tasks: vcenters_read.yml
   vars:
-    _vm_vcenters: "{{ (_vm_pk_read.vcenters | default([])) + (_vm_snap_read.vcenters | default([])) + (_vm_pr_cert_read.vcenters | default([])) }}"
+    _vm_vcenters: "{{ (_vm_pk_read.vcenters | default([])) + (_vm_snap_read.vcenters | default([])) + (_vm_pr_cert_read.vcenters | default([])) + (_vm_pr_cluster_read.vcenters | default([])) }}"

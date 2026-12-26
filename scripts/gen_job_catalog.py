@@ -189,6 +189,7 @@ def host_action_survey(prefix, actions, durations=(), default_duration=""):
 
 SW_PICK_EMPTY = "(no SolarWinds nodes available; run SolarWinds - refresh node pick list)"
 CERT_PICK_EMPTY = "(no VMware certificate targets available; run VM - refresh the pick lists)"
+CLUSTER_PICK_EMPTY = "(no VMware clusters available; run VM - refresh the pick lists)"
 CERT_INSTALL_PICK = {"question_name": "Which vCenter or ESXi hosts (directory source)?",
                      "variable": "vmware_cert_install_for", "type": "multiselect",
                      "choices": [CERT_PICK_EMPTY], "required": False}
@@ -322,6 +323,15 @@ SURVEYS = {
         {"question_name": "Turn lockdown off for the run?", "variable": "vmware_esxi_lockdown_off_for_run",
          "type": "multiplechoice", "choices": ["false", "true"], "default": "false", "required": False,
          "question_description": "true: a host in normal lockdown is taken out of it through vCenter for the run and put back to normal at the end; strict is never changed."}],
+    "VM - snapshot report": [
+        {"question_name": "Flag snapshots older than how many days?", "variable": "vm_snapshot_max_age_days",
+         "type": "integer", "min": 1, "max": 3650, "default": 5, "required": False}],
+    "VM - datastore report": [
+        {"question_name": "Warning threshold (% used)", "variable": "vm_datastore_warn_pct",
+         "type": "integer", "min": 1, "max": 99, "default": 85, "required": False}],
+    "VM - capacity planning": [
+        {"question_name": "Which clusters? (leave empty for all)", "variable": "vm_capacity_clusters",
+         "type": "multiselect", "choices": [CLUSTER_PICK_EMPTY], "required": False}],
     "VMware - certificate install - check": [CERT_INSTALL_PICK],
     "Certificate renewal - CSRs": CERT_REQUEST_SURVEY,
     "Windows certificate renewal - CSRs": CERT_REQUEST_SURVEY,

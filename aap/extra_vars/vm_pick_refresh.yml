@@ -92,6 +92,12 @@ vm_pick_reboot_templates: ["VM - restart picked VMs (workflow)"]          # whos
 ## the question's Answer variable name
 # vm_pick_reboot_question: vm_reboot_picks
 
+## Capacity report templates whose cluster pick list is refreshed ([] disables).
+# vm_pick_capacity_templates: ["VM - capacity planning"]
+
+## Survey question variable for cluster choices.
+# vm_pick_capacity_question: vm_capacity_clusters
+
 ## a list never has more choices than this (the rest is counted in the job's output)
 # vm_pick_max_choices: 200
 
@@ -156,6 +162,10 @@ vm_pick_reboot_templates: ["VM - restart picked VMs (workflow)"]          # whos
 ## order a certificate for now - exact names, no * or ? (each one gets a CSR and a request);
 ## required. e.g. [esx01.yoursite.mil]
 # vmware_cert_request_for: []
+
+## ---- vSphere capacity planning (playbooks/vm_capacity_report.yml) ---- only these clusters
+## (names; * and ? allowed); [] = every cluster
+# vm_capacity_clusters: []
 
 # ---- site_portal_stack ---------------------------------------------------------------------------
 ## the portal's path on the proxy

@@ -417,7 +417,48 @@
     }
     ROOT.appendChild(diagCard);
 
-    // 10. Who to ask + copyable access request builder
+    // 10. Your submitted access requests (read-only view of portal inbox state)
+    var myReqs = doc.access_requests || [];
+    if (myReqs.length) {
+      var reqCard = h("section", "ma-card", []);
+      reqCard.appendChild(h("div", "ma-ch", [
+        h("h2", "", ["Your access requests"]),
+        h("span", "cnt", [myReqs.length + " request" + (myReqs.length === 1 ? "" : "s")])
+      ]));
+      var fmtWhen = function (iso) {
+        if (!iso) return "—";
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return String(iso);
+        try {
+          var tz = doc.zone || "UTC";
+          return d.toLocaleString("en-GB", {timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"}) + " (" + tz + ")";
+        } catch (e) {
+          return String(iso).slice(0, 16).replace("T", " ");
+        }
+      };
+      reqCard.appendChild(h("div", "ma-tw", [h("table", "ma-tbl", [
+        h("thead", "", [h("tr", "", [
+          h("th", "", ["Item"]), h("th", "", ["Type"]), h("th", "", ["State"]),
+          h("th", "", ["Requested"]), h("th", "", ["Reason"]), h("th", "", ["Admin note"])
+        ])]),
+        h("tbody", "", myReqs.map(function (r) {
+          var st = r.status || "open";
+          var pCls = st === "done" ? "yes" : st === "declined" ? "bad" : "warn";
+          var pTxt = st === "done" ? "Done" : st === "declined" ? "Declined" : "Open";
+          return h("tr", "", [
+            h("td", "", [h("b", "", [r.item_label || r.item_key || "—"])]),
+            h("td", "ma-mono", [r.item_kind === "page" ? "Page" : "Template"]),
+            h("td", "", [h("span", "ma-pill " + pCls, [pTxt])]),
+            h("td", "ma-mono", [fmtWhen(r.created_at)]),
+            h("td", "", [r.reason || "—"]),
+            h("td", "", [r.decision_note || "—"])
+          ]);
+        }))
+      ])]));
+      ROOT.appendChild(reqCard);
+    }
+
+    // 11. Who to ask + copyable access request builder
     var askCard = h("section", "ma-card");
     askCard.appendChild(h("div", "ma-ch", [
       h("h2", "", ["Who to ask for additional access"]),

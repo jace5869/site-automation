@@ -32,6 +32,14 @@ try:
 except ImportError:
     wall_model = None
 
+try:
+    from ask_vmware import ask_row_key as _ask_row_key
+except ImportError:
+    def _ask_row_key(kind, vc="", name="", dc=""):
+        prefix = {"vm": "vm", "host": "h", "cluster": "cl", "datastore": "ds", "alarm": "al"}.get(str(kind or "").lower(), "r")
+        parts = [str(vc or "").strip().casefold(), str(dc or "").strip().casefold(), str(name or "").strip().casefold()]
+        return "%s-%s" % (prefix, hashlib.sha256("\x1f".join(parts).encode("utf-8", "replace")).hexdigest()[:16])
+
 DOWN_STATES = ("notResponding", "disconnected")
 LUN_BAD_STATES = (
     "offline", "restricted", "error", "mixed", "nvfail",
@@ -1236,6 +1244,7 @@ def build_ops_model(
             h_days, h_cert_state, h_cert_note = _host_cert_info(h, now, cert_warn, cert_crit)
             host_obj = {
                 "id": hid,
+                "ask_key": _ask_row_key("host", vc_name, hname, str(h.get("datacenter") or "")),
                 "name": hname,
                 "short": hshort,
                 "vc": vc_name,
@@ -1282,8 +1291,9 @@ def build_ops_model(
             }
             all_hosts_flat.append(host_obj)
             clusters_map.setdefault(cl_key, []).append(host_obj)
-            for ha in host_alarms:
+            for ha_idx, ha in enumerate(host_alarms):
                 vmware_host_alarms.append({
+                    "ask_key": _ask_row_key("alarm", vc_name, "%s:%s:%d" % (hname, ha["name"], ha_idx), str(h.get("datacenter") or "")),
                     "host": hname, "short": hshort, "vc": vc_name, "cluster": cl_name, "site": h_site,
                     "alarm": ha["name"], "sev": ha["sev"], "age": ha["age"], "expected": bool(ha.get("expected")),
                 })
@@ -1470,12 +1480,14 @@ def build_ops_model(
             )
             cl_sev = _stale_sev(raw_cl_sev, fresh == "stale")
             cl_site = site_lbl
+            cl_dc = str(cm.get("datacenter") or next((h.get("datacenter") for h in capacity_hosts.get(cl_key, []) if h.get("datacenter")), "") or "")
             vmware_clusters_out.append({
                 "id": cl_id,
+                "ask_key": _ask_row_key("cluster", vc_name, cl_name, cl_dc),
                 "name": cl_name,
                 "vc": vc_name,
                 "ref": str(cm.get("ref") or ""),
-                "datacenter": str(cm.get("datacenter") or next((h.get("datacenter") for h in capacity_hosts.get(cl_key, []) if h.get("datacenter")), "") or ""),
+                "datacenter": cl_dc,
                 "site": cl_site,
                 "vsan": is_vsan,
                 "drs": cm.get("drs"),
@@ -1505,6 +1517,7 @@ def build_ops_model(
                 vname = str(v.get("name") or "")
                 vh = str(v.get("host") or "")
                 orphaned_vms_out.append({
+                    "ask_key": _ask_row_key("vm", vc_name, vname, str(next((h.get("datacenter") for h in all_hosts_flat if h["vc"] == vc_name and h["name"] == vh), "") or "")),
                     "name": vname,
                     "short": _short(vname),
                     "conn": vconn,
@@ -1667,6 +1680,7 @@ def build_ops_model(
             ds_site = site_lbl
             ds_obj = {
                 "id": ds_id,
+                "ask_key": _ask_row_key("datastore", vc_name, dname, ds_dc),
                 "name": dname,
                 "vc": vc_name,
                 "vc_id": vc_id,

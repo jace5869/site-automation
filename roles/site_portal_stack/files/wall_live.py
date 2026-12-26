@@ -625,6 +625,8 @@ def shape(objs, fleet=False):
                    "boot_time": v.get("runtime.bootTime") or "", "das_state": v.get("runtime.dasHostState.state") or "",
                    "tasks": [tasks[ref[1]] for ref in v.get("recentTask") or [] if isinstance(ref, tuple) and ref[0] == "Task" and ref[1] in tasks],
                    "cpu_capacity": mhz * cores, "mem_capacity": mem,
+                   "cpu_cores": _int(v.get("summary.hardware.numCpuCores"), None),
+                   "cpu_mhz": _int(v.get("summary.hardware.cpuMhz"), None),
                    "cpu_used_mhz": _int(v.get("summary.quickStats.overallCpuUsage"), None),
                    "mem_used_mb": _int(v.get("summary.quickStats.overallMemoryUsage"), None),
                    "cpu_pct": _pct(v.get("summary.quickStats.overallCpuUsage"), mhz * cores) if ok else None,

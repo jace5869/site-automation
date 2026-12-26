@@ -320,6 +320,7 @@
     panel.setAttribute("aria-label", "Ask ACT");
     panel.innerHTML = `
       <div class="ask-head ask-line"><span class="ask-icon"></span><div class="ask-fill"><strong>Ask ACT</strong><div class="ask-about"></div></div></div>
+      <div class="ask-scope-bar" hidden></div>
       <div class="ask-context"><b>ACT sees </b><span></span><div class="ask-cut"></div>
         <details><summary> What is sent</summary><small></small><pre></pre></details>
       </div>
@@ -360,6 +361,9 @@
     get(".ask-about").textContent = "About " + title;
     get(".ask-head").append(button("Conversation history", toggleHistory, "", "clock", true),
       button("Close Ask ACT", close, "", "close", true));
+    if (config.vmware === "1" && typeof window.askActMountSwitch === "function") {
+      window.askActMountSwitch(panel, get(".ask-scope-bar"), trigger, close, title);
+    }
     get("summary").prepend(icon("lock"));
     for (const prompt of prompts(title)) {
       get(".ask-prompts").append(button(prompt, () => send(prompt)));
@@ -611,17 +615,721 @@
     }
   }
 
+  /* 1.188.0: Global Layout A fly-out for live VMware questions (every portal page, sessionStorage persistence) */
+  const VM_STORE = "sa_act_vmware_chat_v1";
+  const VM_WIDE = "sa_act_wide_v1";
+  const MARK_STORE = "sa_ask_mark_v1";
+  const PAGE_ROWS = 10;
+
+  function loadVmState() {
+    try {
+      const raw = sessionStorage.getItem(VM_STORE);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.turns)) return parsed;
+      }
+    } catch {}
+    return {turns: [], lastReading: null, lastSummary: ""};
+  }
+  function saveVmState(st) {
+    try { sessionStorage.setItem(VM_STORE, JSON.stringify({turns: st.turns.slice(-20), lastReading: st.lastReading, lastSummary: st.lastSummary})); } catch {}
+  }
+
+  function createVmController(opts) {
+    const base = config.base;
+    const token = config.token;
+    const state = loadVmState();
+    let meta = null, activeReq = null, wide = false, openerEl = opts.opener || null;
+    try { wide = sessionStorage.getItem(VM_WIDE) === "1"; } catch {}
+
+    const wrap = el("div", "ask-vm-wrap");
+    const vAbout = opts.aboutEl;
+    const ctxBar = el("div", "ask-context");
+    const ctxTxt = el("span", "", "Loading live VMware status…");
+    const ctxCut = el("div", "ask-cut");
+    const sentDet = el("details", "");
+    const sentSum = el("summary", "", " What is sent");
+    sentSum.prepend(icon("lock"));
+    const sentSmall = el("small", "", "Preview · Zero vCenter rows sent to the model");
+    const sentPre = el("pre", "", "");
+    sentDet.append(sentSum, sentSmall, sentPre);
+    ctxBar.append(el("b", "", "ACT sees "), ctxTxt, ctxCut, sentDet);
+
+    const thread = el("div", "ask-thread");
+    const histPane = el("div", "ask-history");
+    histPane.hidden = true;
+    const errBox = el("div", "ask-message");
+    errBox.setAttribute("role", "alert");
+
+    const followBar = el("div", "ask-follow-bar");
+    followBar.hidden = true;
+    const followTxt = el("span", "ask-follow-txt", "");
+    const newConvBtn = button("Start over", startOver, "ask-link");
+    followBar.append(followTxt, newConvBtn);
+
+    const comp = el("div", "ask-compose");
+    const write = el("div", "ask-write");
+    const ta = el("textarea", "");
+    ta.setAttribute("aria-label", "Ask ACT about VMware live");
+    ta.rows = 2;
+    ta.maxLength = 2000;
+    ta.placeholder = "Ask about live VMware (hosts, clusters, datastores, VMs, alarms)…";
+    const foot = el("div", "ask-line");
+    foot.append(el("small", "ask-fill", "Enter to send · Shift+Enter for a new line"));
+    const stopBtn = button("■ Stop", stopActive);
+    stopBtn.hidden = true;
+    const sendBtn = button("Send", () => sendQuestion(ta.value), "ask-primary", "send");
+    foot.append(stopBtn, sendBtn);
+    write.append(ta, foot);
+    const fine = el("div", "ask-fine", "ACT only reads live vCenter data and never launches jobs.");
+    comp.append(followBar, write, fine);
+    wrap.append(ctxBar, thread, histPane, errBox, comp);
+
+    if (opts.panel && wide) opts.panel.classList.add("ask-wide");
+
+    async function apiPost(path, payload) {
+      return fetch(base + path, {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "X-Portal-Token": token},
+        body: JSON.stringify(payload),
+      });
+    }
+
+    function updateHeader() {
+      if (!vAbout) return;
+      if (!meta) vAbout.textContent = "Live VMware data";
+      else if (!meta.allowed) vAbout.textContent = "Live VMware data · Access required";
+      else vAbout.textContent = "Live VMware data" + (meta.read_at ? " · read " + meta.read_at : "");
+    }
+
+    function updateContext() {
+      if (!meta) { ctxTxt.textContent = "Checking access and live vCenter read…"; return; }
+      if (!meta.allowed) { ctxTxt.textContent = "VI & NetApp access required for live VMware rows."; return; }
+      const keyNote = meta.has_key ? "" : " · No model key (suggested questions still work)";
+      ctxTxt.textContent = "Live vCenter read" + (meta.read_at ? " at " + meta.read_at : " (not read yet)") + keyNote;
+      if (meta.stale_warnings && meta.stale_warnings.length) {
+        ctxCut.textContent = meta.stale_warnings[0];
+      } else {
+        ctxCut.textContent = "";
+      }
+    }
+
+    async function loadMeta() {
+      try {
+        const res = await fetch(base + "api/ask-act/vmware/meta", {cache: "no-store"});
+        meta = await res.json();
+      } catch {
+        meta = {allowed: false, message: "SA-ASK-05: Could not check Ask ACT status.", suggestions: [], request_item: null};
+      }
+      updateHeader();
+      updateContext();
+      renderThread();
+    }
+
+    async function refreshPreview() {
+      if (!sentDet.open || !meta || !meta.allowed) return;
+      try {
+        const res = await apiPost("api/ask-act/vmware", {action: "preview", question: ta.value, reading: state.lastReading});
+        const data = await res.json();
+        sentPre.textContent = data.text || data.error || "";
+        sentSmall.textContent = data.notice || "Zero vCenter rows sent to the model";
+      } catch {
+        sentPre.textContent = "SA-ASK-05: Preview unavailable.";
+      }
+    }
+    sentDet.ontoggle = refreshPreview;
+    ta.oninput = () => { if (sentDet.open) refreshPreview(); };
+
+    function renderAccessForm(parent, reqItem, introText) {
+      const box = el("div", "ask-denied-card");
+      box.append(el("p", "ask-denied-msg", introText || "You do not have access to this item."));
+      if (!reqItem) { parent.append(box); return; }
+      const toggle = button("Ask for access", () => {
+        form.hidden = !form.hidden;
+        if (!form.hidden) reason.focus();
+      }, "ask-primary");
+      const form = el("div", "ask-req-inline");
+      form.hidden = true;
+      const reason = el("textarea", "");
+      reason.rows = 2;
+      reason.maxLength = 300;
+      reason.placeholder = "Optional reason (max 300 characters)";
+      reason.setAttribute("aria-label", "Reason for access request");
+      const status = el("div", "ask-req-status");
+      status.setAttribute("role", "status");
+      const sub = button("Send request", async () => {
+        sub.disabled = true;
+        status.textContent = "Sending…";
+        try {
+          const res = await apiPost("api/access-requests", {
+            item_kind: reqItem.kind,
+            item_key: reqItem.key,
+            reason: reason.value,
+          });
+          const data = await res.json();
+          if (res.ok) {
+            status.className = "ask-req-status ok";
+            status.textContent = data.message || "Request sent. Track it in My access.";
+            reason.value = "";
+            toggle.disabled = true;
+            toggle.textContent = "Requested";
+            form.hidden = true;
+          } else {
+            status.className = "ask-req-status bad";
+            status.textContent = data.error || "Could not send request.";
+          }
+        } catch {
+          status.className = "ask-req-status bad";
+          status.textContent = "SA-ASK-05: Connection interrupted.";
+        } finally {
+          sub.disabled = false;
+        }
+      }, "ask-primary");
+      form.append(reason, sub);
+      box.append(toggle, form, status);
+      parent.append(box);
+    }
+
+    function renderJobCard(parent, card) {
+      if (card.denied) {
+        renderAccessForm(parent, card.request_item, card.template + ": " + (card.desc || "You do not have access to this template."));
+        return;
+      }
+      const box = el("div", "ask-job-card");
+      if ((card.badges || []).includes("Changes things")) {
+        box.append(el("div", "ask-job-eye", "ACT cannot do this itself"));
+      }
+      const head = el("div", "ask-job-head");
+      head.append(el("strong", "", card.title || card.template));
+      for (const b of card.badges || []) {
+        const cls = b === "Changes things" ? "ask-badge warn" : b === "Needs approval" ? "ask-badge info" : "ask-badge";
+        head.append(el("span", cls, b));
+      }
+      box.append(head);
+      if (card.desc) box.append(el("p", "ask-job-desc", card.desc));
+      if (card.prefill_summary && card.prefill_summary.length) {
+        const tbl = el("table", "ask-job-kv");
+        const tb = el("tbody", "");
+        for (const [k, v] of card.prefill_summary) {
+          const tr = el("tr", "");
+          tr.append(el("th", "", String(k)), el("td", "", String(v)));
+          tb.append(tr);
+        }
+        tbl.append(tb);
+        box.append(tbl);
+      }
+      const acts = el("div", "ask-job-acts");
+      if (card.can_run && card.run_url) {
+        const a = el("a", "ask-btn-link ask-primary", "Fill in the Run form");
+        a.href = card.run_url;
+        acts.append(a);
+      } else if (card.request_item) {
+        const reqWrap = el("div", "ask-job-req");
+        renderAccessForm(reqWrap, card.request_item, card.available ? "View-only access. Request Run access to launch." : "Not yet published in AAP.");
+        box.append(reqWrap);
+      }
+      if (card.last_report && card.last_report.url) {
+        const rep = el("a", "ask-btn-link", "Last report" + (card.last_report.when ? " (" + card.last_report.when + ")" : ""));
+        rep.href = card.last_report.url;
+        acts.append(rep);
+      }
+      if (acts.childNodes.length) box.append(acts);
+      if (card.can_run) box.append(el("div", "ask-job-foot", "ACT does not start jobs. You press Run on the next page."));
+      parent.append(box);
+    }
+
+    function renderBarCell(val, col) {
+      const num = typeof val === "number" ? val : parseFloat(val);
+      if (!isFinite(num)) return el("span", "ask-muted", "—");
+      const warn = col.warn != null ? Number(col.warn) : (col.limit != null ? Number(col.limit) : 85);
+      const crit = col.crit != null ? Number(col.crit) : warn;
+      const pct = Math.max(0, Math.min(100, num));
+      const lvl = num >= crit ? "crit" : num >= warn ? "warn" : "ok";
+      const lbl = col.limit != null ? (num <= col.limit ? "OK" : "Over") : (lvl === "crit" ? "Critical" : lvl === "warn" ? "Warning" : "OK");
+      const box = el("div", "ask-bar-cell");
+      const trk = el("div", "ask-bar-trk");
+      const fill = el("div", "ask-bar-fill " + lvl);
+      fill.style.width = pct.toFixed(1) + "%";
+      const lim = el("span", "ask-bar-lim");
+      lim.style.left = Math.max(2, Math.min(98, warn)).toFixed(1) + "%";
+      lim.title = "Limit: " + warn + "%";
+      trk.append(fill, lim);
+      box.append(trk, el("span", "ask-bar-val " + lvl, num.toFixed(1) + "% " + lbl));
+      return box;
+    }
+
+    function renderTurn(turn) {
+      const card = el("div", "ask-turn");
+      card.append(el("div", "ask-query", turn.question || ""));
+      if (turn.error) {
+        card.append(el("div", "ask-failed", "✗ " + turn.error));
+        return card;
+      }
+      if (turn.stale_warnings && turn.stale_warnings.length) {
+        for (const w of turn.stale_warnings) {
+          card.append(el("div", "ask-stale-note", w));
+        }
+      }
+      const metaLine = [];
+      if (turn.model) metaLine.push(turn.model === "stored" ? "Stored query" : turn.model === "local" ? "Filtered locally" : turn.model === "guard" ? "Read-only guard" : turn.model);
+      if (turn.read_at) metaLine.push("read " + turn.read_at);
+      if (metaLine.length) card.append(el("div", "ask-meta-line", metaLine.join(" · ")));
+      if (turn.sentence) card.append(el("div", "ask-reply", turn.sentence));
+
+      if (turn.chips && turn.chips.length) {
+        const chipBar = el("div", "ask-chip-bar");
+        chipBar.append(el("span", "ask-chip-lbl", "How I read it:"));
+        for (const ch of turn.chips) {
+          const pill = el("span", "ask-chip", ch.label);
+          if (ch.removable && turn.reading) {
+            const x = button("×", () => rerunWithoutChip(turn.reading, ch.id, turn.question), "ask-chip-x");
+            x.title = "Remove filter: " + ch.label;
+            x.setAttribute("aria-label", "Remove filter " + ch.label);
+            pill.append(x);
+          }
+          chipBar.append(pill);
+        }
+        card.append(chipBar);
+      }
+
+      if (turn.columns && turn.columns.length && turn.rows) {
+        const tblBox = el("div", "ask-tbl-box");
+        if (turn.title) tblBox.append(el("div", "ask-tbl-hd", turn.title + " (" + turn.total + (turn.total === 1 ? " row)" : " rows)")));
+        const sortSt = turn._sort || {idx: -1, dir: 1};
+        const rowsWithMeta = turn.rows.map((r, i) => ({r, m: (turn.row_meta && turn.row_meta[i]) || {}}));
+        if (sortSt.idx >= 0) {
+          rowsWithMeta.sort((a, b) => {
+            const av = a.r[sortSt.idx], bv = b.r[sortSt.idx];
+            const an = typeof av === "number" ? av : (String(av || "").match(/^-?\d+(\.\d+)?$/) ? Number(av) : NaN);
+            const bn = typeof bv === "number" ? bv : (String(bv || "").match(/^-?\d+(\.\d+)?$/) ? Number(bv) : NaN);
+            if (!isNaN(an) && !isNaN(bn)) return (an - bn) * sortSt.dir;
+            return String(av || "").localeCompare(String(bv || "")) * sortSt.dir;
+          });
+        }
+        const tbl = el("table", "ask-tbl");
+        const thead = el("thead", "");
+        const htr = el("tr", "");
+        turn.columns.forEach((col, idx) => {
+          const arrow = sortSt.idx === idx ? (sortSt.dir === 1 ? " ▲" : " ▼") : " ↕";
+          const th = el("th", "");
+          const sb = button((col.label || col.key) + arrow, () => {
+            if (sortSt.idx === idx) turn._sort = {idx, dir: -sortSt.dir};
+            else turn._sort = {idx, dir: 1};
+            renderThread();
+          }, "ask-sort-btn");
+          th.append(sb);
+          htr.append(th);
+        });
+        thead.append(htr);
+        const tbody = el("tbody", "");
+        const showAll = !!turn._showAll;
+        const vis = showAll ? rowsWithMeta : rowsWithMeta.slice(0, PAGE_ROWS);
+        for (const item of vis) {
+          const tr = el("tr", item.m.stale ? "ask-row-stale" : "");
+          if (item.m.stale && item.m.stale_at) tr.title = "Last good read from " + item.m.stale_at + " (SA-ASK-13)";
+          turn.columns.forEach((col, idx) => {
+            const val = item.r[idx];
+            const td = el("td", col.key === "site" ? "ask-col-nowrap" : "");
+            if (col.type === "bar") td.append(renderBarCell(val, col));
+            else {
+              td.textContent = val === null || val === undefined || val === "" ? "—" : String(val);
+              if (idx === 0 && item.m.stale) td.append(el("span", "ask-stale-tag", " stale " + (item.m.stale_at || "")));
+            }
+            tr.append(td);
+          });
+          tbody.append(tr);
+        }
+        tbl.append(thead, tbody);
+        tblBox.append(tbl);
+        if (turn.limits_note) tblBox.append(el("div", "ask-limits-note", turn.limits_note));
+        if (rowsWithMeta.length > PAGE_ROWS) {
+          const moreBtn = button(showAll ? "Show fewer" : "Show more (" + (rowsWithMeta.length - PAGE_ROWS) + " more)", () => {
+            turn._showAll = !showAll;
+            renderThread();
+          }, "ask-link ask-show-more");
+          tblBox.append(moreBtn);
+        }
+        card.append(tblBox);
+      }
+
+      if (turn.count_by && turn.count_by.rows && turn.count_by.rows.length) {
+        const cbTbl = el("table", "ask-tbl ask-cb-tbl");
+        const ch = el("tr", "");
+        ch.append(el("th", "", turn.count_by.label || "Group"), el("th", "", "Count"));
+        const cbBody = el("tbody", "");
+        for (const [k, v] of turn.count_by.rows) {
+          const tr = el("tr", "");
+          tr.append(el("td", "", String(k)), el("td", "", String(v)));
+          cbBody.append(tr);
+        }
+        cbTbl.append(el("thead", "", ""), cbBody);
+        cbTbl.querySelector("thead").append(ch);
+        card.append(cbTbl);
+      }
+
+      if (turn.reading && turn.rows && turn.rows.length) {
+        const acts = el("div", "ask-actions");
+        if (turn.can_mark && turn.mark_keys && turn.mark_keys.length) {
+          acts.append(button("Show these on VI & NetApp", () => {
+            const payload = {keys: turn.mark_keys, summary: turn.mark_summary || turn.title || ""};
+            try { sessionStorage.setItem(MARK_STORE, JSON.stringify(payload)); } catch {}
+            if (typeof window.viNetAppMark === "function") {
+              window.viNetAppMark(payload);
+              opts.close();
+            } else {
+              window.location.href = base + "ops#vmware";
+            }
+          }));
+        }
+        acts.append(button("Download CSV", () => downloadCsv(turn.reading)));
+        const copyBtn = button("Copy", async () => {
+          const lines = [turn.sentence || ""];
+          if (turn.columns && turn.rows) {
+            lines.push(turn.columns.map(c => c.label).join("\t"));
+            for (const r of turn.rows) lines.push(r.join("\t"));
+          }
+          try { await navigator.clipboard.writeText(lines.join("\n")); copyBtn.textContent = "Copied"; }
+          catch { copyBtn.textContent = "Copy unavailable"; }
+        }, "", "copy");
+        acts.append(copyBtn);
+        card.append(acts);
+      }
+
+      if (turn.alt_suggestion && meta && meta.suggestions) {
+        const alt = meta.suggestions.find(s => s.id === turn.alt_suggestion);
+        if (alt) {
+          card.append(button(alt.label, () => sendSuggestion(alt), "ask-alt-sugg"));
+        }
+      }
+
+      if (turn.job_cards && turn.job_cards.length) {
+        for (const jc of turn.job_cards) renderJobCard(card, jc);
+      }
+      return card;
+    }
+
+    function renderThread() {
+      thread.replaceChildren();
+      errBox.textContent = "";
+      if (!meta) {
+        thread.append(el("p", "ask-muted", "Loading…"));
+        comp.hidden = true;
+        return;
+      }
+      if (!meta.allowed) {
+        comp.hidden = true;
+        renderAccessForm(thread, meta.request_item, meta.message || "Ask ACT live VMware questions require access to the VI & NetApp page.");
+        return;
+      }
+      comp.hidden = false;
+      if (meta.suggestions && meta.suggestions.length) {
+        thread.append(el("b", "", "Suggested questions"));
+        const pWrap = el("div", "ask-prompts");
+        for (const s of meta.suggestions) {
+          const b = button(s.label, () => sendSuggestion(s));
+          if (s.kind === "job") b.title = "Opens job report / approval workflow card";
+          pWrap.append(b);
+        }
+        thread.append(pWrap);
+      }
+      for (const t of state.turns) thread.append(renderTurn(t));
+      if (state.lastSummary) {
+        followBar.hidden = false;
+        followTxt.textContent = "Follow-ups use: " + state.lastSummary;
+      } else {
+        followBar.hidden = true;
+      }
+      thread.scrollTop = thread.scrollHeight;
+    }
+
+    function setBusy(on) {
+      ta.disabled = sendBtn.disabled = on;
+      sendBtn.hidden = on;
+      stopBtn.hidden = !on;
+      thread.querySelectorAll(".ask-prompts button").forEach(b => b.disabled = on);
+    }
+
+    async function stopActive() {
+      if (!activeReq) return;
+      const rid = activeReq.rid;
+      activeReq.stopped = true;
+      await apiPost("api/ask-act/stop", {kind: "vmware", key: "live", request_id: rid}).catch(() => {});
+    }
+
+    function pushTurn(data) {
+      state.turns.push(data);
+      if (data.reading && !data.error) {
+        state.lastReading = data.reading;
+        state.lastSummary = (data.chips || []).map(c => c.label).join(", ") || data.title || "";
+      }
+      saveVmState(state);
+      renderThread();
+    }
+
+    async function downloadCsv(query) {
+      try {
+        const res = await apiPost("api/ask-act/vmware/csv", {query});
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          errBox.textContent = err.error || "CSV export denied.";
+          return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "vmware-ask.csv";
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch {
+        errBox.textContent = "SA-ASK-05: CSV download failed.";
+      }
+    }
+
+    async function sendSuggestion(s) {
+      if (activeReq) return;
+      setBusy(true);
+      try {
+        const res = await apiPost("api/ask-act/vmware", {action: "suggestion", suggestion_id: s.id, question: s.question});
+        const data = await res.json();
+        if (!res.ok) pushTurn({question: s.question, error: data.error || "Request failed."});
+        else pushTurn(data);
+      } catch {
+        pushTurn({question: s.question, error: "SA-ASK-05: Connection interrupted."});
+      } finally {
+        setBusy(false);
+        ta.focus();
+      }
+    }
+
+    async function rerunWithoutChip(reading, chipId, origQuestion) {
+      if (activeReq) return;
+      setBusy(true);
+      try {
+        const res = await apiPost("api/ask-act/vmware", {action: "rerun", reading, remove_chip: chipId, question: origQuestion});
+        const data = await res.json();
+        if (!res.ok) pushTurn({question: origQuestion, error: data.error || "Filter update failed."});
+        else pushTurn(data);
+      } catch {
+        pushTurn({question: origQuestion, error: "SA-ASK-05: Connection interrupted."});
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    async function sendQuestion(qText) {
+      const q = String(qText || "").trim();
+      if (!q || activeReq) return;
+      ta.value = "";
+      const rid = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+      const req = activeReq = {rid, stopped: false};
+      setBusy(true);
+      errBox.textContent = "";
+      const liveTurn = el("div", "ask-turn");
+      liveTurn.append(el("div", "ask-query", q));
+      const waitNote = el("div", "ask-muted", "Reading question…");
+      liveTurn.append(waitNote);
+      thread.append(liveTurn);
+      thread.scrollTop = thread.scrollHeight;
+      try {
+        const res = await apiPost("api/ask-act/vmware", {
+          action: "ask",
+          question: q,
+          reading: state.lastReading,
+          request_id: rid,
+        });
+        const ctype = (res.headers.get("Content-Type") || "").toLowerCase();
+        if (ctype.includes("text/event-stream")) {
+          let handled = false;
+          await stream(res, async (event, data) => {
+            if (event === "status" && data.text) waitNote.textContent = data.text;
+            if (event === "context") {
+              sentPre.textContent = data.text || "";
+              sentSmall.textContent = data.notice || "Zero vCenter rows sent to the model";
+            }
+            if (event === "error") {
+              handled = true;
+              pushTurn({question: q, error: data.error || "Error."});
+            }
+            if (event === "answer") {
+              handled = true;
+              pushTurn(data);
+            }
+          });
+          if (!handled && req.stopped) pushTurn({question: q, error: "SA-ASK-04: Stopped."});
+        } else {
+          const data = await res.json();
+          if (!res.ok) pushTurn({question: q, error: data.error || "Request failed."});
+          else pushTurn(data);
+        }
+      } catch {
+        pushTurn({question: q, error: req.stopped ? "SA-ASK-04: Stopped." : "SA-ASK-05: Connection interrupted."});
+      } finally {
+        activeReq = null;
+        setBusy(false);
+        ta.focus();
+      }
+    }
+
+    function startOver() {
+      state.turns = [];
+      state.lastReading = null;
+      state.lastSummary = "";
+      saveVmState(state);
+      renderThread();
+      ta.focus();
+    }
+
+    async function toggleHistory() {
+      histPane.hidden = !histPane.hidden;
+      thread.hidden = comp.hidden = !histPane.hidden;
+      if (histPane.hidden) { ta.focus(); return; }
+      histPane.replaceChildren(el("strong", "", "VMware Ask history"), button("Back to chat", toggleHistory, "ask-link"));
+      if (!meta || !meta.allowed) { histPane.append(el("p", "ask-muted", "VI & NetApp access required.")); return; }
+      try {
+        const res = await fetch(base + "api/ask-act/history?" + new URLSearchParams({kind: "vmware", key: "live"}));
+        const data = await res.json();
+        const items = data.history || [];
+        if (!items.length) histPane.append(el("p", "ask-muted", "No VMware questions yet."));
+        for (const it of items) {
+          const det = el("details", "ask-entry");
+          det.append(el("summary", "", it.question || ""), el("small", "", it.at || ""), el("div", "ask-reply", it.answer || ""));
+          histPane.append(det);
+        }
+      } catch {
+        histPane.append(el("p", "ask-failed", "SA-ASK-06: History unavailable."));
+      }
+    }
+
+    function toggleWide(btn) {
+      wide = !wide;
+      if (opts.panel) opts.panel.classList.toggle("ask-wide", wide);
+      if (btn) btn.textContent = wide ? "Narrower" : "Wider";
+      try { sessionStorage.setItem(VM_WIDE, wide ? "1" : "0"); } catch {}
+    }
+
+    ta.onkeydown = e => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        sendQuestion(ta.value);
+      }
+    };
+
+    return {wrap, loadMeta, toggleHistory, toggleWide, startOver, stopActive, isWide: () => wide, focusInput: () => ta.focus()};
+  }
+
+  window.askActMountSwitch = (panel, scopeBar, trigger, closeFn, pageTitle) => {
+    const aboutEl = panel.querySelector(".ask-about");
+    const pageEls = [panel.querySelector(".ask-context"), panel.querySelector(".ask-thread"), panel.querySelector(".ask-history"), panel.querySelector(".ask-message"), panel.querySelector(".ask-compose")];
+    let vmCtrl = null, mode = "page";
+    const head = panel.querySelector(".ask-head");
+    const wideBtn = button("Wider", () => {
+      if (vmCtrl) vmCtrl.toggleWide(wideBtn);
+      else {
+        const w = panel.classList.toggle("ask-wide");
+        wideBtn.textContent = w ? "Narrower" : "Wider";
+      }
+    }, "ask-wide-btn");
+    const resetBtn = button("Start over", () => { if (vmCtrl && mode === "vmware") vmCtrl.startOver(); }, "ask-reset-btn");
+    resetBtn.hidden = true;
+    head.insertBefore(wideBtn, head.querySelector("button[title='Conversation history']"));
+    head.insertBefore(resetBtn, wideBtn);
+
+    const bPage = button("This page", () => setMode("page"), "ask-scope-btn");
+    const bVm = button("VMware live", () => setMode("vmware"), "ask-scope-btn");
+    scopeBar.hidden = false;
+    scopeBar.append(bPage, bVm);
+
+    function setMode(next) {
+      mode = next;
+      bPage.setAttribute("aria-pressed", String(mode === "page"));
+      bVm.setAttribute("aria-pressed", String(mode === "vmware"));
+      const isVm = mode === "vmware";
+      resetBtn.hidden = !isVm;
+      for (const node of pageEls) if (node) node.hidden = isVm || (node.classList.contains("ask-history"));
+      if (isVm) {
+        if (!vmCtrl) {
+          vmCtrl = createVmController({panel, aboutEl, opener: trigger, close: closeFn});
+          panel.append(vmCtrl.wrap);
+          wideBtn.textContent = vmCtrl.isWide() ? "Narrower" : "Wider";
+          vmCtrl.loadMeta();
+        }
+        vmCtrl.wrap.hidden = false;
+        vmCtrl.focusInput();
+      } else {
+        if (vmCtrl) vmCtrl.wrap.hidden = true;
+        if (aboutEl) aboutEl.textContent = "About " + pageTitle;
+      }
+    }
+    setMode("page");
+    const globalBtn = document.getElementById("ask-global-trigger");
+    if (globalBtn) {
+      globalBtn.addEventListener("click", () => {
+        if (panel.hidden) {
+          trigger.click();
+          setMode("vmware");
+        } else closeFn();
+      });
+    }
+  };
+
+  function attachGlobalOnly() {
+    const globalBtn = document.getElementById("ask-global-trigger");
+    if (!globalBtn || current) return;
+    const panel = el("aside", "ask-panel");
+    panel.hidden = true;
+    panel.id = "ask-panel";
+    panel.setAttribute("aria-label", "Ask ACT");
+    const head = el("div", "ask-head ask-line");
+    const iconBox = el("span", "ask-icon");
+    iconBox.append(icon("ai"));
+    const titleWrap = el("div", "ask-fill");
+    const aboutEl = el("div", "ask-about", "Live VMware data");
+    titleWrap.append(el("strong", "", "Ask ACT"), aboutEl);
+    const vmCtrl = createVmController({panel, aboutEl, opener: globalBtn, close: closeGlobal});
+    const wideBtn = button(vmCtrl.isWide() ? "Narrower" : "Wider", () => vmCtrl.toggleWide(wideBtn), "ask-wide-btn");
+    const resetBtn = button("Start over", () => vmCtrl.startOver(), "ask-reset-btn");
+    const histBtn = button("Conversation history", () => vmCtrl.toggleHistory(), "", "clock", true);
+    const closeBtn = button("Close Ask ACT", closeGlobal, "", "close", true);
+    head.append(iconBox, titleWrap, resetBtn, wideBtn, histBtn, closeBtn);
+    panel.append(head, vmCtrl.wrap);
+    document.body.append(panel);
+
+    function openGlobal() {
+      panel.hidden = false;
+      globalBtn.setAttribute("aria-expanded", "true");
+      vmCtrl.loadMeta();
+      vmCtrl.focusInput();
+    }
+    function closeGlobal() {
+      vmCtrl.stopActive();
+      panel.hidden = true;
+      globalBtn.setAttribute("aria-expanded", "false");
+      globalBtn.focus({preventScroll: true});
+    }
+    current = {key: "global-vmware", open: openGlobal, panel, trigger: globalBtn, cancel: () => vmCtrl.stopActive()};
+    globalBtn.setAttribute("aria-controls", panel.id);
+    globalBtn.addEventListener("click", () => { if (panel.hidden) openGlobal(); else closeGlobal(); });
+  }
+
   if (containers) {
     Object.assign(sections, {
       "S:container": ["Container", "#pc-title"], "S:logs": ["Logs", "#pc-status"],
       "S:inspect": ["Inspect", "#pc-status"]
     });
     window.askActContainer = (key, title, view) => attach(key, title, null, view);
+    const gBtn = document.getElementById("ask-global-trigger");
+    if (gBtn && config.vmware === "1") {
+      gBtn.addEventListener("click", () => { if (!current) attachGlobalOnly(); }, {once: true});
+    }
     return;
   }
   if (!report) {
     // 1.177.0: no Ask ACT panel on Demands (ACT review is the one ACT button there); Formalize keeps the stream
     window.askActStream = {stream, progress};
+    if (config.vmware === "1") attachGlobalOnly();
     return;
   }
   attach(config.key, $("h1")?.textContent.trim() || document.title);

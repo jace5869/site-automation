@@ -1,12 +1,13 @@
 """Read-only AAP inventory and server-rendered portal administration forms."""
 import collections
 import copy
+import datetime
 import difflib
 import html
 import json
 import threading
 import time
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import portal_access as access
 import portal_grants as grants_mod
@@ -239,6 +240,94 @@ def access_model(portal, cn, rows, doc, state):
                 open_view=not cfg.readers_restricted)
 
 
+def _req_when(iso, cfg):
+    try:
+        dt = datetime.datetime.fromisoformat(str(iso or "").replace("Z", "+00:00"))
+        tz = getattr(cfg, "tz", None) or datetime.timezone.utc
+        local = dt.astimezone(tz)
+        return "%s %s" % (local.strftime("%Y-%m-%d %H:%M"), getattr(cfg, "tz_name", "") or local.tzname() or "UTC")
+    except (TypeError, ValueError):
+        return str(iso or "")
+
+
+def _grant_screen_href(cfg, req):
+    kind = req.get("item_kind") or ""
+    key = str(req.get("item_key") or "")
+    label = str(req.get("item_label") or "")
+    if kind == "page":
+        pkey = key if key.startswith("page_") else "page_" + key
+        return "?tab=grants&tpl=" + quote(pkey, safe="")
+    # Template request: match by action key or template name if known
+    if key.startswith("tpl:"):
+        return "?tab=grants"
+    return "?tab=grants&tpl=" + quote(key or label, safe="")
+
+
+def access_requests_section(portal, cn, fields):
+    cfg = portal.cfg
+    req_store = getattr(portal, "access_requests", None)
+    if req_store is None:
+        return ""
+    try:
+        all_reqs = req_store.list_all(limit=200)
+    except Exception:
+        return ('<section class="card panel acc-reqs" id="access-requests">'
+                '<h2>Access requests</h2>'
+                '<p class="note warn">Access request inbox is unavailable. Check database grants for portal_access_requests.</p>'
+                '</section>')
+    open_reqs = [r for r in all_reqs if r.get("status") == "open"]
+    closed_reqs = [r for r in all_reqs if r.get("status") != "open"]
+
+    def row_html(r, is_open):
+        kind_lbl = "Page" if r.get("item_kind") == "page" else "Template"
+        st_cls = "s-warning" if r.get("status") == "open" else ("s-ok" if r.get("status") == "done" else "s-critical")
+        st_lbl = {"open": "Open", "done": "Done", "declined": "Declined"}.get(r.get("status"), r.get("status"))
+        reason_html = e(r.get("reason") or "—")
+        if is_open:
+            acts = (
+                '<div class="acc-req-acts">'
+                '<a class="btn sm" href="%s">Open grant screen</a>'
+                '<form method="post" class="acc-req-form">%s%s%s'
+                '<input type="text" name="note" maxlength="300" placeholder="Optional note" aria-label="Decision note">'
+                '<button class="btn sm" type="submit" name="decision" value="done">Mark done</button>'
+                '<button class="btn sm" type="submit" name="decision" value="declined">Decline</button>'
+                '</form></div>'
+                % (e(_grant_screen_href(cfg, r)), fields, hidden("op", "access-req-decide"), hidden("req_id", r["id"]))
+            )
+        else:
+            note = ('<div class="hint">%s</div>' % e(r["decision_note"])) if r.get("decision_note") else ""
+            acts = '<span class="chip %s">%s</span> <span class="hint">%s · %s</span>%s' % (
+                st_cls, e(st_lbl), e(r.get("decided_by") or ""), e(_req_when(r.get("decided_at"), cfg)), note)
+        return ('<tr><td class="mono">%s</td><td><span class="chip">%s</span> %s</td>'
+                '<td>%s</td><td class="acc-req-reason">%s</td><td>%s</td></tr>'
+                % (e(r.get("requester_cn")), e(kind_lbl), e(r.get("item_label")),
+                   e(_req_when(r.get("created_at"), cfg)), reason_html, acts))
+
+    open_body = (
+        '<div class="acc-req-tw"><table class="acc-req-tbl"><thead><tr>'
+        '<th>Who</th><th>What</th><th>When</th><th>Reason</th><th>Actions</th>'
+        '</tr></thead><tbody>%s</tbody></table></div>'
+        % "".join(row_html(r, True) for r in open_reqs)
+        if open_reqs else '<p class="hint">No open access requests.</p>'
+    )
+    closed_html = ""
+    if closed_reqs:
+        closed_html = (
+            '<details class="acc-req-closed"><summary>Completed &amp; declined (%d)</summary>'
+            '<div class="acc-req-tw"><table class="acc-req-tbl"><thead><tr>'
+            '<th>Who</th><th>What</th><th>When</th><th>Reason</th><th>Decision</th>'
+            '</tr></thead><tbody>%s</tbody></table></div></details>'
+            % (len(closed_reqs), "".join(row_html(r, False) for r in closed_reqs[:50]))
+        )
+    return (
+        '<section class="card panel acc-reqs" id="access-requests" aria-label="Access requests">'
+        '<div class="acc-req-hd"><h2>Access requests <span class="chip%s">%d open</span></h2>'
+        '<p class="hint">Requests never grant access themselves. Use Open grant screen to review and grant, then mark done or decline.</p></div>'
+        '%s%s</section>'
+        % (" s-warning" if open_reqs else "", len(open_reqs), open_body, closed_html)
+    )
+
+
 def grants_tab(portal, cn, query, rows, doc, fields):
     cfg = portal.cfg
     store = cfg.grant_store
@@ -249,6 +338,12 @@ def grants_tab(portal, cn, query, rows, doc, fields):
     banner = '<p class="note warn">%s</p>' % e(state["warning"]) if state["warning"] else ""
     if query.get("err") == "not-saved":
         banner += '<p class="note bad" role="alert">Not saved - check again. Reloaded grants from disk.</p>'
+    if query.get("msg") == "req-done":
+        banner += '<p class="note ok">Access request marked done (no grant was changed by this action).</p>'
+    elif query.get("msg") == "req-declined":
+        banner += '<p class="note ok">Access request declined.</p>'
+    elif query.get("msg") == "req-missing":
+        banner += '<p class="note warn">Access request was already handled or not found.</p>'
     if query.get("msg") in ("grant-add", "grant-add-self-warn", "grant-sheet", "grant-sheet-self-warn", "grant-remove"):
         banner += ('<p class="note warn">Warning: Self-grant is off. These rights do not apply to you.</p>'
                    if query["msg"].endswith("self-warn") else '<p class="note ok">Access saved. See Activity for details.</p>')
@@ -260,7 +355,8 @@ def grants_tab(portal, cn, query, rows, doc, fields):
         eff = grants_mod.effective_access(cfg, query["eff"], actor_cn=cn)
         check = "<p>%s</p>" % e(eff["summary"]) + "".join(
             "<p><b>%s · %s</b> %s</p>" % (e(r["label"]), "Allowed" if r["allowed"] else "Denied", e(r["why"])) for r in eff["roles"])
-    return (banner + '<div class="acx-root" id="acx-app" data-model="%s"></div>'
+    reqs_html = access_requests_section(portal, cn, fields)
+    return (banner + reqs_html + '<div class="acx-root" id="acx-app" data-model="%s"></div>'
             '<form hidden id="access-save" method="post">%s%s%s</form>'
             '<details class="card panel"%s><summary>Check a person · Why can’t X approve?</summary>'
             '<form method="get">%s<input type="search" name="eff" aria-label="Check effective access" value="%s" required>'
@@ -1172,6 +1268,24 @@ def submit(portal, cn, form, now):
     # 1.154.0: Live portal access grants work independently of AAP availability; policy switches are deploy-only.
     if op == "access-save":
         return save_access(portal, cn, get, now)
+    if op == "access-req-decide":
+        req_store = getattr(portal, "access_requests", None)
+        if req_store is None:
+            raise ValueError("Access request storage is not available.")
+        dec = get("decision").strip().lower()
+        updated = req_store.decide(get("req_id"), dec, cn, note=get("note"))
+        if updated is None:
+            return 303, "req-missing", ""
+        portal.log.add({
+            "event": "access_request_decided",
+            "user": cn,
+            "req_id": updated["id"],
+            "requester": updated["requester_cn"],
+            "item_kind": updated["item_kind"],
+            "item_key": updated["item_key"],
+            "decision": dec,
+        })
+        return 303, "req-done" if dec == "done" else "req-declined", ""
     if op == "toggle-policy":
         raise PermissionError("Access policy switches are read-only here (set in all.yml + Site portal - deploy).")
     if op in ("grant-add", "grant-remove", "grant-sheet"):

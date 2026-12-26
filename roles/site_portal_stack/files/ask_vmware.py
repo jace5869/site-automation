@@ -1,0 +1,1448 @@
+"""Ask ACT live VMware query engine for the site portal (read-only).
+
+Reuses plugins/filter/vmware_ask_filters.py as the single source of truth for
+query validation, change-request guards, prompt rules, and record filtering.
+Answers strictly from the portal's existing live vCenter snapshot: zero new
+vCenter sessions, zero writes, and zero vCenter rows/names ever sent to a model.
+"""
+import calendar
+import csv
+import datetime
+import hashlib
+import importlib.util
+import io
+import json
+import math
+import os
+import re
+import time
+import urllib.parse
+from pathlib import Path
+
+# Deployed alongside the portal, or loaded from the repository in tests.
+_vaf_path = Path(__file__).with_name("vmware_ask_filters.py")
+if not _vaf_path.exists():
+    _vaf_path = Path(__file__).resolve().parents[3] / "plugins" / "filter" / "vmware_ask_filters.py"
+_vaf_spec = importlib.util.spec_from_file_location("vmware_ask_filters", _vaf_path)
+vaf = importlib.util.module_from_spec(_vaf_spec)
+_vaf_spec.loader.exec_module(vaf)
+
+try:
+    import wall_model
+except ImportError:
+    wall_model = None
+
+# Exact objects & fields populated by wall_live.py's live vCenter read.
+# Queries asking for anything outside these sets are NOT guessed or silently narrowed:
+# the engine says what the live read lacks and offers the matching AAP report/job card.
+LIVE_OBJECTS = frozenset(("vm", "host", "cluster", "datastore", "alarm"))
+LIVE_FIELDS = {
+    "vm": frozenset((
+        "name", "vcenter", "datacenter", "site", "cluster", "host", "power", "template",
+        "hostname", "ip", "ips", "guest_os", "tools", "heartbeat",
+        "cpus", "memory_gb", "up_days", "boot_time",
+    )),
+    "host": frozenset((
+        "name", "vcenter", "datacenter", "site", "cluster", "connection", "power",
+        "maintenance", "status", "ha_state", "cpu_used_pct", "mem_used_pct",
+        "cpu_ghz", "memory_gb", "uptime_days", "version", "cert_days",
+    )),
+    "cluster": frozenset((
+        "name", "vcenter", "datacenter", "site", "status", "ha", "drs",
+        "hosts", "effective_hosts", "cpu_used_pct", "mem_used_pct",
+    )),
+    "datastore": frozenset((
+        "name", "vcenter", "datacenter", "site", "type",
+        "capacity_gb", "free_gb", "free_pct", "used_pct",
+        "accessible", "hosts", "vms",
+    )),
+    "alarm": frozenset((
+        "alarm", "entity", "entity_type", "severity", "vcenter", "datacenter",
+        "site", "cluster", "time", "age_hours", "acknowledged", "acknowledged_by",
+    )),
+}
+
+SNAPSHOT_WORKFLOW = "VM snapshot cleanup (with approval)"
+BARE_SNAPSHOT_CLEANUP = "VM - snapshot cleanup"
+SNAPSHOT_REPORT = "VM - snapshot report"
+DATASTORE_REPORT = "VM - datastore report"
+CAPACITY_REPORT = "VM - capacity planning"
+
+# Safe, deterministic row key matching vi-netapp.js data-ask-key attributes.
+# Purely lowercase ASCII alphanumeric and hyphen — free of quotes and HTML.
+_KEY_PREFIX = {"vm": "vm", "host": "h", "cluster": "cl", "datastore": "ds", "alarm": "al"}
+
+
+def ask_row_key(kind, vc="", name="", dc=""):
+    prefix = _KEY_PREFIX.get(str(kind or "").lower(), "r")
+    parts = [str(vc or "").strip().casefold(), str(dc or "").strip().casefold(), str(name or "").strip().casefold()]
+    digest = hashlib.sha256("\x1f".join(parts).encode("utf-8", "replace")).hexdigest()[:16]
+    return "%s-%s" % (prefix, digest)
+
+
+def _site_of(vc="", dc="", name="", site_pattern=""):
+    for candidate in (dc, vc, name):
+        text = str(candidate or "").strip()
+        if not text:
+            continue
+        if wall_model is not None and hasattr(wall_model, "center_code"):
+            code = wall_model.center_code(text, site_pattern or "")
+            if code and str(code).upper() != "??":
+                return str(code).upper()
+        m = re.search(r"\b(site[a-z0-9]{1,8})\b", text, re.I)
+        if m:
+            return m.group(1).upper()
+        m = re.match(r"^(site[a-z0-9]{1,8})[-_.]", text, re.I)
+        if m:
+            return m.group(1).upper()
+    return ""
+
+
+def _parse_iso_epoch(raw):
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        return float(calendar.timegm(time.strptime(text[:19], "%Y-%m-%dT%H:%M:%S")))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def fmt_time(epoch, tz=None, tz_name=""):
+    """Format epoch seconds in the site time zone (Europe/Berlin when configured)."""
+    if epoch is None:
+        return ""
+    try:
+        dt = datetime.datetime.fromtimestamp(float(epoch), tz=tz or datetime.timezone.utc)
+        label = tz_name or (dt.tzname() or "UTC")
+        return "%s (%s)" % (dt.strftime("%H:%M"), label)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def _fmt_hhmm(epoch, tz=None):
+    if epoch is None:
+        return ""
+    try:
+        return datetime.datetime.fromtimestamp(float(epoch), tz=tz or datetime.timezone.utc).strftime("%H:%M")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def _r1(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        f = float(v)
+        return round(f, 1) if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _pct(used, total):
+    if isinstance(used, bool) or isinstance(total, bool) or used is None or total is None:
+        return None
+    try:
+        u, t = float(used), float(total)
+        if not (math.isfinite(u) and math.isfinite(t)) or t <= 0 or u < 0:
+            return None
+        return round(100.0 * u / t, 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def _num_or_none(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        f = float(v)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+_TOOLS_MAP = {
+    "guesttoolsrunning": "toolsOk",
+    "guesttoolsexecutingscripts": "toolsOk",
+    "guesttoolsnotrunning": "toolsNotRunning",
+    "guesttoolsnotinstalled": "toolsNotInstalled",
+}
+
+
+def records_from_view(view, opts=None, now=None, tz=None, tz_name=""):
+    """Adapt wall_live.Collector.view() into vmware_ask_filters records (read-only).
+
+    Returns dict: {records, stale_vcenters, warnings, read_at, read_at_text, tz_name, vcenters_seen}.
+    """
+    now = float(now if now is not None else time.time())
+    opts = opts or {}
+    site_pattern = str(opts.get("site_pattern") or opts.get("wall_site_pattern") or "")
+    sources = (view or {}).get("sources") if isinstance(view, dict) else {}
+    out = {o: [] for o in vaf.OBJECTS}
+    stale_vcenters = []
+    warnings = []
+    vcenters_seen = []
+    read_times = []
+
+    for src_key, src in sorted((sources or {}).items()):
+        if not isinstance(src, dict):
+            continue
+        kind = str(src.get("kind") or "")
+        if kind and kind != "vcenter":
+            continue
+        if not kind and not str(src_key).startswith("vc:"):
+            continue
+        vc_name = str(src.get("name") or src_key.split(":", 1)[-1] or src_key)
+        state = str(src.get("state") or "unknown").lower()
+        snap = src.get("snap") if isinstance(src.get("snap"), dict) else None
+        at = _num_or_none(src.get("at"))
+        vcenters_seen.append(vc_name)
+        is_stale = state != "ok"
+        if at is not None:
+            read_times.append(at)
+        if is_stale:
+            why = str(src.get("why") or "did not answer")
+            at_label = _fmt_hhmm(at, tz) if at is not None else ""
+            tz_lbl = tz_name or (datetime.datetime.now(tz).tzname() if tz else "UTC")
+            if snap:
+                msg = "SA-ASK-13: %s did not answer. Showing last good read from %s (%s)." % (
+                    vc_name, at_label or "earlier", tz_lbl)
+            else:
+                msg = "SA-ASK-13: %s did not answer (%s). No earlier read is available." % (vc_name, why)
+            stale_vcenters.append({"name": vc_name, "at": at, "at_text": at_label, "tz": tz_lbl, "why": why, "has_snap": bool(snap)})
+            warnings.append(msg)
+        if not snap:
+            continue
+
+        stale_at_text = _fmt_hhmm(at, tz) if (is_stale and at is not None) else ""
+        vc_site = _site_of(vc_name, site_pattern=site_pattern)
+
+        host_by_name = {}
+        hosts_by_cluster = {}
+        for h in snap.get("hosts") or ():
+            if not isinstance(h, dict):
+                continue
+            hname = str(h.get("name") or "")
+            dc = str(h.get("datacenter") or "")
+            cl = str(h.get("cluster") or "")
+            hsite = _site_of(vc_name, dc, hname, site_pattern) or vc_site
+            conn = str(h.get("state") or "")
+            maint = bool(h.get("maint"))
+            boot_raw = str(h.get("boot_time") or "")
+            boot_ep = _parse_iso_epoch(boot_raw)
+            uptime_days = round(max(now - boot_ep, 0.0) / 86400.0, 1) if boot_ep is not None else None
+            cert_raw = str(h.get("cert_not_after") or "")
+            cert_ep = _parse_iso_epoch(cert_raw)
+            cert_days = round((cert_ep - now) / 86400.0, 1) if cert_ep is not None else None
+            if h.get("cert_days") is not None:
+                cd_num = _num_or_none(h.get("cert_days"))
+                if cd_num is not None:
+                    cert_days = round(cd_num, 1)
+
+            cpu_cap = _num_or_none(h.get("cpu_capacity"))
+            cpu_mhz = _num_or_none(h.get("cpu_mhz"))
+            cpu_cores = _num_or_none(h.get("cpu_cores"))
+            if cpu_cores is None and cpu_cap is not None and cpu_mhz and cpu_mhz > 0:
+                cpu_cores = round(cpu_cap / cpu_mhz)
+            cpu_used_mhz = _num_or_none(h.get("cpu_used_mhz"))
+            mem_cap = _num_or_none(h.get("mem_capacity"))
+            mem_used_mb = _num_or_none(h.get("mem_used_mb"))
+            cpu_pct = _r1(h.get("cpu_pct"))
+            if cpu_pct is None and cpu_used_mhz is not None and cpu_cap and cpu_cap > 0:
+                cpu_pct = _pct(cpu_used_mhz, cpu_cap)
+            mem_pct = _r1(h.get("mem_pct"))
+            if mem_pct is None and mem_used_mb is not None and mem_cap and mem_cap > 0:
+                mem_pct = _pct(mem_used_mb, mem_cap / 1048576.0)
+            # Infer mem_used_mb only when both mem_cap and explicit mem_pct are present
+            if mem_used_mb is None and mem_cap and mem_cap > 0 and mem_pct is not None:
+                mem_used_mb = (mem_cap / 1048576.0) * (mem_pct / 100.0)
+
+            h_rec = {
+                "name": hname,
+                "vcenter": vc_name,
+                "datacenter": dc,
+                "site": hsite,
+                "cluster": cl,
+                "connection": conn,
+                "power": str(h.get("power") or "").replace("poweredOn", "on").replace("poweredOff", "off"),
+                "maintenance": maint,
+                "status": str(h.get("overall") or ""),
+                "ha_state": str(h.get("das_state") or ""),
+                "cpu_used_pct": cpu_pct,
+                "mem_used_pct": mem_pct,
+                "cpu_ghz": round(cpu_cap / 1000.0, 1) if (cpu_cap is not None and cpu_cap > 0) else None,
+                "memory_gb": round(mem_cap / (1024.0 ** 3), 1) if (mem_cap is not None and mem_cap > 0) else None,
+                "uptime_days": uptime_days,
+                "reboot_required": False,
+                "version": str(h.get("version") or ""),
+                "build": "",
+                "vendor": "",
+                "model": "",
+                "cert_days": cert_days,
+                "config_issues": [],
+                "_moid": str(h.get("ref") or hname),
+                "_cpu_cores": cpu_cores,
+                "_cpu_capacity": cpu_cap,
+                "_cpu_used_mhz": cpu_used_mhz,
+                "_mem_capacity": mem_cap,
+                "_mem_used_mb": mem_used_mb,
+                "_stale": is_stale,
+                "_stale_at": stale_at_text,
+                "_ask_key": ask_row_key("host", vc_name, hname, dc),
+            }
+            out["host"].append(h_rec)
+            host_by_name[hname] = h_rec
+            if cl:
+                hosts_by_cluster.setdefault((dc.casefold(), cl.casefold()), []).append(h_rec)
+
+            # Host triggered alarms
+            for idx, trg in enumerate(h.get("triggered") or ()):
+                if not isinstance(trg, (list, tuple)) or len(trg) < 2:
+                    continue
+                aname = str(trg[0] or "Host alarm")
+                acol = str(trg[1] or "").lower()
+                asev = "critical" if acol in ("red", "critical") else ("warning" if acol in ("yellow", "warning", "warn") else acol)
+                atime = str(trg[2]) if len(trg) >= 3 and trg[2] else ""
+                aep = _parse_iso_epoch(atime)
+                out["alarm"].append({
+                    "alarm": aname,
+                    "entity": hname,
+                    "entity_type": "host",
+                    "severity": asev,
+                    "vcenter": vc_name,
+                    "datacenter": dc,
+                    "site": hsite,
+                    "cluster": cl,
+                    "time": atime,
+                    "age_hours": round(max(now - aep, 0.0) / 3600.0, 1) if aep is not None else None,
+                    "acknowledged": False,
+                    "acknowledged_by": "",
+                    "_moid": h_rec["_moid"],
+                    "_stale": is_stale,
+                    "_stale_at": stale_at_text,
+                    "_ask_key": ask_row_key("alarm", vc_name, "%s:%s:%d" % (hname, aname, idx), dc),
+                })
+
+        for c in snap.get("clusters") or ():
+            if not isinstance(c, dict):
+                continue
+            cname = str(c.get("name") or "")
+            dc = str(c.get("datacenter") or "")
+            cl_hosts = hosts_by_cluster.get((dc.casefold(), cname.casefold())) or []
+            if not cl_hosts:
+                # Match by name if cluster datacenter was empty in wall_live shape
+                cl_hosts = [host_by_name[hn] for hn in (c.get("hosts") or ()) if hn in host_by_name]
+            if not dc and cl_hosts:
+                dc = cl_hosts[0].get("datacenter") or ""
+            csite = _site_of(vc_name, dc, cname, site_pattern) or vc_site
+            connected = [h for h in cl_hosts if h["connection"] == "connected"]
+            working = [h for h in connected if not h["maintenance"] and h["power"] in ("on", "")]
+            cpu_vals = [h["cpu_used_pct"] for h in working if h["cpu_used_pct"] is not None]
+            mem_vals = [h["mem_used_pct"] for h in working if h["mem_used_pct"] is not None]
+            any_down = any(h["connection"] in ("disconnected", "notResponding") for h in cl_hosts)
+            status = "red" if any_down else ("yellow" if (any(h["maintenance"] for h in cl_hosts) or c.get("ha") is False) else "green")
+            out["cluster"].append({
+                "name": cname,
+                "vcenter": vc_name,
+                "datacenter": dc,
+                "site": csite,
+                "status": status,
+                "ha": bool(c.get("ha")) if c.get("ha") is not None else False,
+                "drs": bool(c.get("drs")) if c.get("drs") is not None else False,
+                "drs_behavior": "",
+                "evc": "",
+                "hosts": len(cl_hosts) or len(c.get("hosts") or ()),
+                "effective_hosts": len(working),
+                "cpu_used_pct": round(sum(cpu_vals) / len(cpu_vals), 1) if cpu_vals else None,
+                "mem_used_pct": round(sum(mem_vals) / len(mem_vals), 1) if mem_vals else None,
+                "config_issues": [],
+                "_moid": str(c.get("ref") or cname),
+                "_hosts_raw": cl_hosts,
+                "_stale": is_stale,
+                "_stale_at": stale_at_text,
+                "_ask_key": ask_row_key("cluster", vc_name, cname, dc),
+            })
+
+        # Map VM IDs/names to host moids & datastore moids for joins
+        vm_moid_by_name = {}
+        for v in snap.get("vms") or ():
+            if not isinstance(v, dict):
+                continue
+            vname = str(v.get("name") or "")
+            vm_moid = str(v.get("id") or vname)
+            vm_moid_by_name[vname] = vm_moid
+            hname = str(v.get("host") or "")
+            hrec = host_by_name.get(hname) or {}
+            dc = str(hrec.get("datacenter") or "")
+            cl = str(hrec.get("cluster") or "")
+            vsite = hrec.get("site") or _site_of(vc_name, dc, vname, site_pattern) or vc_site
+            p_raw = str(v.get("power") or "").lower()
+            power = vaf.POWER_WORDS.get(p_raw, vaf.POWER_WORDS.get(p_raw.replace(" ", ""), p_raw))
+            t_raw = str(v.get("tools") or "")
+            tools = _TOOLS_MAP.get(t_raw.lower(), t_raw)
+            mem_mb = _num_or_none(v.get("mem_mb"))
+            boot_raw = str(v.get("boot_time") or "")
+            boot_ep = _parse_iso_epoch(boot_raw)
+            up_days = round(max(now - boot_ep, 0.0) / 86400.0, 1) if (boot_ep is not None and power == "on") else None
+            ip = str(v.get("ip") or "")
+            out["vm"].append({
+                "name": vname,
+                "vcenter": vc_name,
+                "datacenter": dc,
+                "site": vsite,
+                "folder": "",
+                "cluster": cl,
+                "host": hname,
+                "power": power,
+                "template": bool(v.get("template")) or bool(v.get("vcls")),
+                "hostname": str(v.get("guest") or ""),
+                "ip": ip,
+                "ips": [ip] if ip else [],
+                "guest_os": str(v.get("guest_os") or ""),
+                "tools": tools,
+                "heartbeat": str(v.get("heartbeat") or ""),
+                "hw_version": None,
+                "tools_version": str(v.get("tools_version") or ""),
+                "firmware": "",
+                "cpus": _num_or_none(v.get("vcpu")),
+                "memory_gb": round(mem_mb / 1024.0, 1) if mem_mb is not None else None,
+                "up_days": up_days,
+                "boot_time": boot_raw,
+                "last_restart": "",
+                "last_restart_kind": "",
+                "restart_days": None,
+                "last_power_off": "",
+                "power_off_days": None,
+                "last_vmotion": "",
+                "last_vmotion_kind": "",
+                "last_vmotion_from": "",
+                "last_vmotion_by": "",
+                "vmotion_days": None,
+                "disk_gb": None,
+                "disks": None,
+                "storage_used_gb": None,
+                "guest_capacity_gb": None,
+                "guest_free_gb": None,
+                "lowest_free_pct": None,
+                "_moid": vm_moid,
+                "_stale": is_stale,
+                "_stale_at": stale_at_text,
+                "_ask_key": ask_row_key("vm", vc_name, vname, dc),
+            })
+
+        for d in snap.get("datastores") or ():
+            if not isinstance(d, dict):
+                continue
+            dname = str(d.get("name") or "")
+            dc = str(d.get("datacenter") or "")
+            dsite = _site_of(vc_name, dc, dname, site_pattern) or vc_site
+            cap_b = _num_or_none(d.get("capacity"))
+            free_b = _num_or_none(d.get("free"))
+            cap_gb = round(cap_b / (1024.0 ** 3), 1) if (cap_b is not None and cap_b > 0) else None
+            free_gb = round(free_b / (1024.0 ** 3), 1) if (free_b is not None and free_b >= 0) else None
+            free_pct = _pct(free_b, cap_b) if (free_b is not None and cap_b) else None
+            used_pct = round(100.0 - free_pct, 1) if free_pct is not None else None
+            host_moids = [host_by_name[hn]["_moid"] for hn in (d.get("hosts") or ()) if hn in host_by_name]
+            vm_moids = list(d.get("vm_ids") or ())
+            if not vm_moids and d.get("vm_names"):
+                vm_moids = [vm_moid_by_name[vn] for vn in d["vm_names"] if vn in vm_moid_by_name]
+            out["datastore"].append({
+                "name": dname,
+                "vcenter": vc_name,
+                "datacenter": dc,
+                "site": dsite,
+                "datastore_cluster": "",
+                "type": str(d.get("type") or ""),
+                "capacity_gb": cap_gb,
+                "free_gb": free_gb,
+                "free_pct": free_pct,
+                "used_pct": used_pct,
+                "provisioned_pct": None,
+                "accessible": bool(d.get("accessible", True)),
+                "maintenance": "normal",
+                "hosts": len(d.get("hosts") or ()),
+                "vms": int(d.get("vms")) if isinstance(d.get("vms"), (int, float)) else len(vm_moids),
+                "_moid": str(d.get("ref") or dname),
+                "_host_moids": host_moids,
+                "_vm_moids": vm_moids,
+                "_stale": is_stale,
+                "_stale_at": stale_at_text,
+                "_ask_key": ask_row_key("datastore", vc_name, dname, dc),
+            })
+
+    newest = max(read_times) if read_times else None
+    tz_lbl = tz_name or (datetime.datetime.now(tz).tzname() if tz else "UTC")
+    return {
+        "records": out,
+        "stale_vcenters": stale_vcenters,
+        "warnings": warnings,
+        "read_at": newest,
+        "read_at_text": fmt_time(newest, tz, tz_lbl) if newest is not None else "",
+        "read_hhmm": _fmt_hhmm(newest, tz) if newest is not None else "",
+        "tz_name": tz_lbl,
+        "vcenters_seen": vcenters_seen,
+    }
+
+
+# ---- Change-request guard (workflow-safe for snapshot cleanup) -----------------------------------------------------
+_SNAP_CHANGE_RX = re.compile(
+    r"\b(?:delete|remove|clean\s*up|cleanup|purge|prune|clear|wipe)\b[^.;!?\n]{0,60}?\bsnap(?:shot)?s?\b",
+    re.I,
+)
+_MAINT_CHANGE_RX = re.compile(
+    r"\b(?:enter|exit|leave|put|place|take|bring|set)\b[^.;!?\n]{0,60}?\bmaintenance(?:\s+mode)?\b",
+    re.I,
+)
+
+
+def guard_question(question):
+    """Return ('', []) if read-only, else (refusal_sentence, [template_name, ...]).
+
+    Always names the approval WORKFLOW 'VM snapshot cleanup (with approval)',
+    never the bare template 'VM - snapshot cleanup'.
+    """
+    q = str(question or "").strip()
+    if _SNAP_CHANGE_RX.search(q):
+        return (
+            "Deleting snapshots changes things, so ACT cannot do it itself. "
+            "Use %s to review the list and approve deletion first." % SNAPSHOT_WORKFLOW,
+            [SNAPSHOT_WORKFLOW],
+        )
+    if _MAINT_CHANGE_RX.search(q):
+        return (
+            "Putting a host into or out of maintenance mode changes vCenter, so ACT cannot do it itself. "
+            "Use VMware - host maintenance mode instead.",
+            ["VMware - host maintenance mode"],
+        )
+    msg = vaf.vm_ask_guard(q)
+    if not msg:
+        return "", []
+    templates = []
+    if re.search(r"snap", q, re.I):
+        templates.append(SNAPSHOT_WORKFLOW)
+        msg = (
+            "Deleting or changing snapshots modifies vCenter, so ACT cannot do it itself. "
+            "Use %s instead." % SNAPSHOT_WORKFLOW
+        )
+    elif re.search(r"boot|restart|reset", q, re.I):
+        templates.append("VM - restart picked VMs (workflow)")
+    elif re.search(r"shut|power|turn|switch|stop|suspend|pause", q, re.I):
+        templates.append("VM - shut down")
+    elif re.search(r"vlan|port\s*group|network", q, re.I):
+        templates.append("VM - change VLAN")
+    return msg, templates
+
+
+# ---- Stored suggestions (work with NO key and NO model) ------------------------------------------------------------
+SUGGESTIONS = [
+    {
+        "id": "ds-low-free",
+        "label": "Datastores under 10% free",
+        "question": "Which datastores have under 10% free?",
+        "kind": "live",
+        "query": {
+            "object": "datastore",
+            "where": [{"field": "free_pct", "op": "lt", "value": 10}],
+            "columns": ["name", "site", "used_pct", "free_gb", "free_pct", "capacity_gb", "vms"],
+            "sort": [{"field": "free_pct", "desc": False}],
+        },
+    },
+    {
+        "id": "hosts-maint",
+        "label": "Hosts in maintenance mode",
+        "question": "Hosts in maintenance mode and how many VMs each has",
+        "kind": "live",
+        "query": {
+            "object": "host",
+            "where": [{"field": "maintenance", "op": "eq", "value": True}],
+            "columns": ["name", "site", "cluster", "vm.count", "cpu_used_pct", "mem_used_pct"],
+            "sort": [{"field": "name", "desc": False}],
+        },
+    },
+    {
+        "id": "hosts-busy",
+        "label": "Which hosts are busiest?",
+        "question": "Which hosts are busiest?",
+        "kind": "live",
+        "query": {
+            "object": "host",
+            "where": [{"field": "connection", "op": "eq", "value": "connected"}],
+            "columns": ["name", "site", "cluster", "cpu_used_pct", "mem_used_pct", "vm.count"],
+            "sort": [{"field": "cpu_used_pct", "desc": True}],
+            "limit": 10,
+        },
+    },
+    {
+        "id": "cluster-room-4x8-64",
+        "label": "Room for 4 VMs (8 CPU / 64 GB)",
+        "question": "Which cluster has room for 4 more VMs of 8 CPU / 64 GB?",
+        "kind": "live",
+        "query": {
+            "room": {"count": 4, "vcpus": 8, "memory_gb": 64},
+            "where": [],
+        },
+    },
+    {
+        "id": "alarms-open",
+        "label": "What alarms are open?",
+        "question": "What alarms are open?",
+        "kind": "live",
+        "query": {
+            "object": "alarm",
+            "where": [],
+            "columns": ["severity", "alarm", "entity", "site", "cluster"],
+            "sort": [{"field": "severity", "desc": False}],
+        },
+    },
+    {
+        "id": "certs-60d",
+        "label": "Host certs expiring in 60 days",
+        "question": "Which host certificates expire within 60 days?",
+        "kind": "live",
+        "query": {
+            "object": "host",
+            "where": [{"field": "cert_days", "op": "lte", "value": 60}],
+            "columns": ["name", "site", "cluster", "cert_days", "version"],
+            "sort": [{"field": "cert_days", "desc": False}],
+        },
+    },
+    {
+        "id": "vms-off",
+        "label": "Powered-off VMs",
+        "question": "Show powered-off VMs",
+        "kind": "live",
+        "query": {
+            "object": "vm",
+            "where": [{"field": "power", "op": "eq", "value": "off"}],
+            "columns": ["name", "site", "cluster", "host", "cpus", "memory_gb"],
+            "sort": [{"field": "memory_gb", "desc": True}],
+        },
+    },
+    {
+        "id": "snaps-old",
+        "label": "Snapshots older than 7 days",
+        "question": "Snapshots older than 7 days",
+        "kind": "job",
+        "query": {
+            "object": "snapshot",
+            "where": [{"field": "age_days", "op": "gt", "value": 7}],
+        },
+    },
+]
+_SUGG_BY_ID = {s["id"]: s for s in SUGGESTIONS}
+_SUGG_BY_Q = {s["question"].casefold(): s for s in SUGGESTIONS}
+
+
+def public_suggestions():
+    return [{"id": s["id"], "label": s["label"], "question": s["question"], "kind": s["kind"]} for s in SUGGESTIONS]
+
+
+def lookup_suggestion(suggestion_id="", question=""):
+    if suggestion_id and suggestion_id in _SUGG_BY_ID:
+        return _SUGG_BY_ID[suggestion_id]
+    q = str(question or "").strip().casefold()
+    return _SUGG_BY_Q.get(q)
+
+
+# ---- Strict query validation (single source of truth: vmware_ask_filters.vm_ask_check) ------------------------------
+_ROOM_KEYS = frozenset(("room", "where", "sort", "limit"))
+_ROOM_SPEC_KEYS = frozenset(("count", "vcpus", "memory_gb"))
+
+
+def _pos_num(v, lo, hi):
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f) or f < lo or f > hi:
+        return None
+    return f
+
+
+def validate_query(raw):
+    """Validate a query dict against the whitelist. Returns {query, problems}."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {"query": {}, "problems": ["the query is not a JSON object"]}
+    if not isinstance(raw, dict):
+        return {"query": {}, "problems": ["the query is not a JSON object"]}
+
+    if "room" in raw:
+        problems = []
+        extra = sorted(set(raw) - _ROOM_KEYS)
+        if extra:
+            problems.append("unknown key(s) %s in room query" % ", ".join(extra))
+        spec = raw.get("room")
+        if not isinstance(spec, dict):
+            return {"query": {}, "problems": problems + ["room must be an object with count, vcpus, memory_gb"]}
+        extra_spec = sorted(set(spec) - _ROOM_SPEC_KEYS)
+        if extra_spec:
+            problems.append("unknown room field(s) %s" % ", ".join(extra_spec))
+        count_val = spec.get("count", 1)
+        count = _pos_num(count_val, 1, 500)
+        if count is None or int(count) != count:
+            problems.append("room.count must be a whole number from 1 to 500")
+            count = 1
+        vcpus = _pos_num(spec.get("vcpus"), 0.5, 1024)
+        if vcpus is None:
+            problems.append("room.vcpus must be a number from 0.5 to 1024")
+        mem_gb = _pos_num(spec.get("memory_gb"), 0.5, 16384)
+        if mem_gb is None:
+            problems.append("room.memory_gb must be a number from 0.5 to 16384")
+        where_raw = raw.get("where") or []
+        chk = vaf.vm_ask_check({"object": "cluster", "where": where_raw})
+        problems.extend(chk["problems"])
+        if problems:
+            return {"query": {}, "problems": problems}
+        limit = raw.get("limit")
+        lim_int = 0
+        if limit not in (None, "", 0):
+            ln = _pos_num(limit, 1, 500)
+            if ln is None or int(ln) != ln:
+                return {"query": {}, "problems": ["limit must be a whole number from 1 to 500"]}
+            lim_int = int(ln)
+        clean = {
+            "room": {"count": int(count), "vcpus": float(vcpus), "memory_gb": float(mem_gb)},
+            "where": chk["query"].get("where") or [],
+        }
+        if lim_int:
+            clean["limit"] = lim_int
+        return {"query": clean, "problems": []}
+
+    chk = vaf.vm_ask_check(raw)
+    return chk
+
+
+def _collect_fields(conds, out):
+    for c in conds or ():
+        if not isinstance(c, dict):
+            continue
+        if "any" in c or "all" in c:
+            _collect_fields(c.get("any") or c.get("all"), out)
+        elif c.get("field"):
+            out.add(c["field"])
+
+
+def check_live_coverage(query):
+    """Return (ok, missing_items, message, alt_suggestion_id)."""
+    if "room" in query:
+        fields = set()
+        _collect_fields(query.get("where"), fields)
+        missing = sorted(fields - LIVE_FIELDS["cluster"])
+        if missing:
+            return False, missing, "The live read does not collect cluster field(s): %s." % ", ".join(missing), ""
+        return True, [], "", ""
+
+    obj = query.get("object", "")
+    if obj not in LIVE_OBJECTS:
+        hint = {
+            "snapshot": "The live vCenter read does not collect snapshots. Run VM - snapshot report for live snapshot details.",
+            "disk": "The live vCenter read does not collect virtual disks. Run VM - ask a question or VM - inventory report.",
+            "drive": "The live vCenter read does not collect guest drive free space. Run VM - ask a question or VM - right-sizing report.",
+        }.get(obj, "The live vCenter read does not collect %s." % obj)
+        return False, [obj], hint, ""
+
+    missing = []
+    used = set()
+    _collect_fields(query.get("where"), used)
+    for col in query.get("columns") or ():
+        if "." in col:
+            jo, jf = col.split(".", 1)
+            if jo not in LIVE_OBJECTS:
+                missing.append(jo)
+            elif jf != "count" and jf not in LIVE_FIELDS[jo]:
+                missing.append("%s.%s" % (jo, jf))
+        else:
+            used.add(col)
+    for s in query.get("sort") or ():
+        f = s.get("field", "")
+        if "." in f:
+            jo, jf = f.split(".", 1)
+            if jo not in LIVE_OBJECTS:
+                missing.append(jo)
+            elif jf != "count" and jf not in LIVE_FIELDS[jo]:
+                missing.append("%s.%s" % (jo, jf))
+        elif f:
+            used.add(f)
+    cb = query.get("count_by") or ""
+    if cb:
+        if "." in cb:
+            jo, jf = cb.split(".", 1)
+            if jo not in LIVE_OBJECTS or (jf != "count" and jf not in LIVE_FIELDS[jo]):
+                missing.append(cb)
+        else:
+            used.add(cb)
+    for j in query.get("join") or ():
+        jo = j.get("object", "")
+        if jo not in LIVE_OBJECTS:
+            missing.append(jo)
+        else:
+            jf = set()
+            _collect_fields(j.get("where"), jf)
+            for f in sorted(jf - LIVE_FIELDS[jo]):
+                missing.append("%s.%s" % (jo, f))
+    for f in sorted(used - LIVE_FIELDS[obj]):
+        missing.append(f)
+    missing = list(dict.fromkeys(missing))
+    if not missing:
+        return True, [], "", ""
+
+    alt = ""
+    if obj == "vm" and any(m in ("power_off_days", "last_power_off") for m in missing):
+        msg = (
+            "The live vCenter read does not include how long a VM has been powered off (no event history). "
+            "Run VM - inventory report or VM - ask a question for power-off age. "
+            "You can still list powered-off VMs right now."
+        )
+        alt = "vms-off"
+    elif "snapshot" in missing:
+        msg = "The live vCenter read does not collect snapshots. Run VM - snapshot report to list snapshots."
+    else:
+        msg = (
+            "The live vCenter read does not collect %s. "
+            "Run VM - ask a question or the matching VMware report for that field." % ", ".join(missing)
+        )
+    return False, missing, msg, alt
+
+
+# ---- Model prompt (NEVER contains vCenter rows, names, hosts, or IPs) ----------------------------------------------
+def build_model_prompt(question_scrubbed, last_reading=None):
+    """Build (task, input_text) containing ONLY field rules, previous query reading, and the scrubbed question."""
+    extra_rules = (
+        "\nSite portal live mode rules:\n"
+        "- A site filter (e.g. 'in SITEA') uses {\"field\": \"site\", \"op\": \"eq\", \"value\": \"SITEA\"}.\n"
+        "- Host TLS certificate expiry uses host field cert_days (num; negative = expired).\n"
+        "- For capacity/fit questions ('which cluster has room for N VMs of C CPU / M GB'), reply with:\n"
+        '  {"room": {"count": N, "vcpus": C, "memory_gb": M}, "where": []}\n'
+        "  (where filters clusters, e.g. site).\n"
+        "- When 'Previous reading' is supplied and the new question is a follow-up (e.g. 'only in SITEA', "
+        "'sort by memory', 'only powered off', 'and with 256 GB'), merge it into Previous reading and return the FULL query.\n"
+        "- Remember: you only get the field schema and the previous query reading, never vCenter rows."
+    )
+    task = vaf.vm_ask_task({"extra": extra_rules})
+    lines = []
+    if isinstance(last_reading, dict) and last_reading:
+        lines.append("Previous reading: " + json.dumps(last_reading, separators=(",", ":")))
+    lines.append("Question: " + str(question_scrubbed or "").strip())
+    return task, "\n".join(lines)
+
+
+def parse_model_reply(raw):
+    """Parse model reply into {'query', 'refused', 'missing', 'error'}."""
+    v = vaf._json_in(raw)
+    if isinstance(v, dict) and "room" in v and not v.get("refused"):
+        return {"query": v, "refused": "", "missing": "", "error": ""}
+    parsed = vaf.vm_ask_parse(raw)
+    return {
+        "query": parsed.get("query") or {},
+        "refused": parsed.get("refused") or "",
+        "missing": parsed.get("missing") or "",
+        "error": parsed.get("error") or "",
+    }
+
+
+# ---- "How I read it" chips & local chip removal (no model call) ----------------------------------------------------
+_OBJ_LABEL = {
+    "vm": "VMs", "host": "Hosts", "cluster": "Clusters",
+    "datastore": "Datastores", "alarm": "Alarms", "snapshot": "Snapshots",
+    "disk": "Virtual disks", "drive": "Guest drives",
+}
+
+
+def chips_for_query(query):
+    """Return list of {id, label, removable} chips describing how the query was read."""
+    chips = []
+    if "room" in query:
+        spec = query["room"]
+        n = int(spec["count"])
+        chips.append({
+            "id": "room",
+            "label": "Room for %d VM%s (%g CPU / %g GB)" % (n, "" if n == 1 else "s", spec["vcpus"], spec["memory_gb"]),
+            "removable": False,
+        })
+        for i, c in enumerate(query.get("where") or ()):
+            chips.append({"id": "w:%d" % i, "label": vaf._cond_text("cluster", c), "removable": True})
+        if query.get("limit"):
+            chips.append({"id": "limit", "label": "First %d" % int(query["limit"]), "removable": True})
+        return chips
+
+    obj = query.get("object", "vm")
+    chips.append({"id": "obj", "label": _OBJ_LABEL.get(obj, obj), "removable": False})
+    for i, c in enumerate(query.get("where") or ()):
+        chips.append({"id": "w:%d" % i, "label": vaf._cond_text(obj, c), "removable": True})
+    for i, j in enumerate(query.get("join") or ()):
+        jw = " and ".join(vaf._cond_text(j["object"], c) for c in (j.get("where") or ()))
+        prefix = "With %s" % _OBJ_LABEL.get(j["object"], j["object"]).lower() if j.get("has", True) else "Without %s" % _OBJ_LABEL.get(j["object"], j["object"]).lower()
+        chips.append({"id": "j:%d" % i, "label": prefix + (": " + jw if jw else ""), "removable": True})
+    if query.get("sort"):
+        for i, s in enumerate(query["sort"]):
+            fl = vaf._label(obj, s["field"])
+            chips.append({"id": "s:%d" % i, "label": "Sort: %s%s" % (fl, " ↓" if s.get("desc") else " ↑"), "removable": True})
+    if query.get("limit"):
+        chips.append({"id": "limit", "label": "First %d" % int(query["limit"]), "removable": True})
+    if query.get("count_by"):
+        chips.append({"id": "count_by", "label": "Count by %s" % vaf._label(obj, query["count_by"]), "removable": True})
+    return chips
+
+
+def remove_chip(query, chip_id):
+    """Return a copy of validated query with chip_id removed (no model call)."""
+    q = json.loads(json.dumps(query))
+    cid = str(chip_id or "")
+    if cid.startswith("w:"):
+        idx = int(cid[2:])
+        where = list(q.get("where") or ())
+        if 0 <= idx < len(where):
+            where.pop(idx)
+        q["where"] = where
+    elif cid.startswith("j:"):
+        idx = int(cid[2:])
+        joins = list(q.get("join") or ())
+        if 0 <= idx < len(joins):
+            joins.pop(idx)
+        q["join"] = joins
+    elif cid.startswith("s:"):
+        idx = int(cid[2:])
+        sorts = list(q.get("sort") or ())
+        if 0 <= idx < len(sorts):
+            sorts.pop(idx)
+        q["sort"] = sorts
+    elif cid == "limit":
+        q.pop("limit", None)
+    elif cid == "count_by":
+        q.pop("count_by", None)
+    else:
+        return q
+    return validate_query(q)["query"] or q
+
+
+# ---- "Has room" N-1 capacity engine --------------------------------------------------------------------------------
+def _host_missing_figures(h):
+    missing = []
+    cores = h.get("_cpu_cores")
+    cpu_pct = h.get("cpu_used_pct")
+    mem_cap = h.get("_mem_capacity")
+    mem_used = h.get("_mem_used_mb")
+    if cores is None or cores <= 0:
+        missing.append("CPU cores")
+    if cpu_pct is None:
+        missing.append("CPU %")
+    if mem_cap is None or mem_cap <= 0:
+        missing.append("memory capacity")
+    if mem_used is None:
+        missing.append("memory usage")
+    return missing
+
+
+def run_room_query(recs, query, room_mem_pct=90, room_cpu_pct=85):
+    """Check which clusters can fit count * (vcpus, memory_gb) with one host down (maintenance excluded).
+
+    Never guesses when a figure is missing: marks that cluster 'Missing figures' and names what is absent.
+    """
+    spec = query["room"]
+    count = int(spec["count"])
+    vcpus_each = float(spec["vcpus"])
+    mem_each = float(spec["memory_gb"])
+    req_vcpus = count * vcpus_each
+    req_mem_gb = count * mem_each
+    mem_lim = float(room_mem_pct)
+    cpu_lim = float(room_cpu_pct)
+
+    clusters = [c for c in (recs.get("cluster") or ()) if vaf._all("cluster", c, query.get("where"))]
+    evaluated = []
+    for c in clusters:
+        hs = list(c.get("_hosts_raw") or ())
+        active = [h for h in hs if h.get("connection") == "connected" and not h.get("maintenance") and h.get("power") in ("on", "")]
+        row_key = c.get("_ask_key") or ask_row_key("cluster", c.get("vcenter"), c.get("name"), c.get("datacenter"))
+        stale = bool(c.get("_stale"))
+        stale_at = c.get("_stale_at") or ""
+        if len(active) < 2:
+            evaluated.append({
+                "sort_grp": 2, "score": 999.0,
+                "name": c["name"], "site": c.get("site") or "", "fits": False,
+                "status": "Does not fit",
+                "reason": "Only %d active host%s (need at least 2 for 1 host down)" % (len(active), "" if len(active) == 1 else "s"),
+                "mem_after": None, "cpu_after": None,
+                "active_hosts": len(active), "total_hosts": len(hs),
+                "_ask_key": row_key, "_stale": stale, "_stale_at": stale_at,
+            })
+            continue
+
+        missing = []
+        for h in active:
+            for item in _host_missing_figures(h):
+                if item not in missing:
+                    missing.append(item)
+        if missing:
+            evaluated.append({
+                "sort_grp": 3, "score": 1000.0,
+                "name": c["name"], "site": c.get("site") or "", "fits": None,
+                "status": "Missing figures",
+                "reason": "Missing %s on active host(s) — cannot estimate" % ", ".join(missing),
+                "mem_after": None, "cpu_after": None,
+                "active_hosts": len(active), "total_hosts": len(hs),
+                "_ask_key": row_key, "_stale": stale, "_stale_at": stale_at,
+            })
+            continue
+
+        total_cores = sum(float(h["_cpu_cores"]) for h in active)
+        used_cores = sum(float(h["_cpu_cores"]) * (float(h["cpu_used_pct"]) / 100.0) for h in active)
+        n1_cores = total_cores - max(float(h["_cpu_cores"]) for h in active)
+        total_mem_gb = sum(float(h["_mem_capacity"]) / (1024.0 ** 3) for h in active)
+        used_mem_gb = sum(float(h["_mem_used_mb"]) / 1024.0 for h in active)
+        n1_mem_gb = total_mem_gb - max(float(h["_mem_capacity"]) / (1024.0 ** 3) for h in active)
+
+        if n1_cores <= 0 or n1_mem_gb <= 0:
+            evaluated.append({
+                "sort_grp": 3, "score": 1000.0,
+                "name": c["name"], "site": c.get("site") or "", "fits": None,
+                "status": "Missing figures",
+                "reason": "Remaining N-1 capacity is zero or invalid",
+                "mem_after": None, "cpu_after": None,
+                "active_hosts": len(active), "total_hosts": len(hs),
+                "_ask_key": row_key, "_stale": stale, "_stale_at": stale_at,
+            })
+            continue
+
+        cpu_after = round(100.0 * (used_cores + req_vcpus) / n1_cores, 1)
+        mem_after = round(100.0 * (used_mem_gb + req_mem_gb) / n1_mem_gb, 1)
+        fits = (mem_after <= mem_lim) and (cpu_after <= cpu_lim)
+        score = max(mem_after / max(mem_lim, 1.0), cpu_after / max(cpu_lim, 1.0))
+        evaluated.append({
+            "sort_grp": 0 if fits else 1, "score": score,
+            "name": c["name"], "site": c.get("site") or "", "fits": fits,
+            "status": "Fits" if fits else "Does not fit",
+            "reason": "",
+            "mem_after": mem_after, "cpu_after": cpu_after,
+            "active_hosts": len(active), "total_hosts": len(hs),
+            "_ask_key": row_key, "_stale": stale, "_stale_at": stale_at,
+        })
+
+    evaluated.sort(key=lambda r: (r["sort_grp"], r["score"], r["name"].lower()))
+    if query.get("limit"):
+        evaluated = evaluated[:int(query["limit"])]
+
+    fit_rows = [r for r in evaluated if r["fits"] is True]
+    miss_rows = [r for r in evaluated if r["fits"] is None]
+    req_desc = "%d VM%s (%g CPU / %g GB each)" % (count, "" if count == 1 else "s", vcpus_each, mem_each)
+    if fit_rows:
+        best = fit_rows[0]
+        sentence = "%d of %d cluster%s fit %s with 1 host down. Best room: %s (%g%% memory, %g%% CPU)." % (
+            len(fit_rows), len(evaluated), "" if len(evaluated) == 1 else "s", req_desc,
+            best["name"], best["mem_after"], best["cpu_after"])
+    elif miss_rows and len(miss_rows) == len(evaluated):
+        sentence = "Cannot tell which cluster fits %s: active host figures are missing (%s)." % (
+            req_desc, miss_rows[0]["reason"])
+    else:
+        sentence = "No cluster fits %s within %g%% memory / %g%% CPU with 1 host down." % (
+            req_desc, mem_lim, cpu_lim)
+    if miss_rows and len(miss_rows) < len(evaluated):
+        sentence += " %d cluster%s skipped due to missing figures." % (len(miss_rows), "" if len(miss_rows) == 1 else "s")
+
+    columns = [
+        {"key": "name", "label": "Cluster", "type": "text"},
+        {"key": "site", "label": "Site", "type": "text"},
+        {"key": "status", "label": "Result", "type": "status"},
+        {"key": "mem_after", "label": "Memory after", "type": "bar", "limit": mem_lim, "crit": mem_lim},
+        {"key": "cpu_after", "label": "CPU after", "type": "bar", "limit": cpu_lim, "crit": cpu_lim},
+        {"key": "hosts", "label": "Active hosts", "type": "text"},
+    ]
+    rows = []
+    row_meta = []
+    for r in evaluated:
+        status_txt = r["status"] if not r["reason"] else ("%s — %s" % (r["status"], r["reason"]))
+        rows.append([
+            r["name"],
+            r["site"],
+            status_txt,
+            "" if r["mem_after"] is None else r["mem_after"],
+            "" if r["cpu_after"] is None else r["cpu_after"],
+            "%d/%d" % (r["active_hosts"], r["total_hosts"]),
+        ])
+        row_meta.append({"ask_key": r["_ask_key"], "stale": r["_stale"], "stale_at": r["_stale_at"]})
+
+    return {
+        "sentence": sentence,
+        "title": "Room for %s (1 host down)" % req_desc,
+        "columns": columns,
+        "rows": rows,
+        "row_meta": row_meta,
+        "total": len(rows),
+        "limits_note": "Limits (1 host down, maintenance excluded): memory <= %g%% | CPU <= %g%%" % (mem_lim, cpu_lim),
+        "count_by": None,
+        "mark_keys": [m["ask_key"] for m in row_meta if m["ask_key"]],
+        "mark_summary": "Room for %s" % req_desc,
+    }
+
+
+# ---- Standard live query execution (via vmware_ask_filters) --------------------------------------------------------
+_BAR_SPECS = {
+    ("host", "cpu_used_pct"): {"warn": 85, "crit": 95},
+    ("host", "mem_used_pct"): {"warn": 90, "crit": 95},
+    ("datastore", "used_pct"): {"warn": 85, "crit": 95},
+}
+
+
+def _row_meta_for_query(recs, query):
+    """Align _ask_key, _stale, _stale_at to the exact rows returned by vm_ask_run."""
+    obj = query["object"]
+    rows = recs.get(obj) or []
+    if obj == "vm" and not vaf._uses(query.get("where"), "template"):
+        rows = [v for v in rows if not v["template"]]
+    rows = [r for r in rows if vaf._all(obj, r, query.get("where"))]
+    joins = query.get("join") or []
+    rel = vaf._Rel(recs)
+    kept = []
+    cols = list(query.get("columns") or vaf.DEFAULT_COLUMNS[obj])
+    used = set(c.split(".", 1)[0] for c in cols + [s["field"] for s in query.get("sort") or []] + [query.get("count_by") or ""] if "." in c)
+    for r in rows:
+        ctx, ok = {}, True
+        for j in joins:
+            m = [x for x in rel.related(obj, r, j["object"]) if vaf._all(j["object"], x, j["where"])]
+            if j["object"] == "vm" and not vaf._uses(j["where"], "template"):
+                m = [x for x in m if not x["template"]]
+            if bool(m) != j["has"]:
+                ok = False
+                break
+            ctx[j["object"]] = m
+        if not ok:
+            continue
+        for u in used - set(ctx):
+            m = rel.related(obj, r, u)
+            ctx[u] = [x for x in m if not x.get("template")] if u == "vm" else m
+        kept.append((r, ctx))
+
+    def sk(rc, f):
+        if "." not in f:
+            return rc[0].get(f)
+        ob, fld = f.split(".", 1)
+        m = rc[1].get(ob) or []
+        if fld == "count":
+            return len(m)
+        for x in m:
+            v = x.get(fld)
+            if v not in (None, ""):
+                return v[0] if isinstance(v, list) else v
+        return None
+
+    sort = [(s["field"], s["desc"]) for s in query.get("sort") or []] or [(f, d) for f, d in vaf.DEFAULT_SORT[obj]]
+    for f, desc in reversed(sort):
+        kept.sort(key=lambda rc: vaf._sortkey(sk(rc, f)), reverse=desc)
+        if desc:
+            kept.sort(key=lambda rc: sk(rc, f) in (None, ""))
+    if query.get("limit"):
+        kept = kept[:int(query["limit"])]
+    return [
+        {"ask_key": r.get("_ask_key") or "", "stale": bool(r.get("_stale")), "stale_at": str(r.get("_stale_at") or "")}
+        for r, _ in kept
+    ]
+
+
+def run_query(recs, query, room_mem_pct=90, room_cpu_pct=85, limits_override=None):
+    """Run a validated query against live records."""
+    if "room" in query:
+        return run_room_query(recs, query, room_mem_pct=room_mem_pct, room_cpu_pct=room_cpu_pct)
+
+    obj = query["object"]
+    res = vaf.vm_ask_run(recs, query)
+    row_meta = _row_meta_for_query(recs, query)
+    limits_cfg = limits_override or {}
+    columns = []
+    limit_notes = []
+    for fld, lbl in zip(res["fields"], res["columns"]):
+        spec = dict(_BAR_SPECS.get((obj, fld)) or {})
+        if (obj, fld) == ("host", "cpu_used_pct") and limits_cfg.get("cpu_warn"):
+            spec["warn"] = limits_cfg["cpu_warn"]
+        if (obj, fld) == ("host", "mem_used_pct") and limits_cfg.get("mem_warn"):
+            spec["warn"] = limits_cfg["mem_warn"]
+        if (obj, fld) == ("datastore", "used_pct") and limits_cfg.get("ds_warn"):
+            spec["warn"] = limits_cfg["ds_warn"]
+        if spec:
+            columns.append({"key": fld, "label": lbl, "type": "bar", "warn": spec["warn"], "crit": spec["crit"]})
+            limit_notes.append("%s: warn %g%% | crit %g%%" % (lbl, spec["warn"], spec["crit"]))
+        elif fld == "cert_days":
+            columns.append({"key": fld, "label": lbl, "type": "num"})
+        else:
+            columns.append({"key": fld, "label": lbl, "type": "text"})
+
+    total = res["total"]
+    listed = res["listed"]
+    noun = vaf.NOUN[obj][0] if total == 1 else vaf.NOUN[obj][1]
+    if total == 0:
+        sentence = "No %s match this question in the live vCenter read." % vaf.NOUN[obj][1]
+    elif listed < total:
+        sentence = "Showing the first %d of %d matching %s." % (listed, total, noun)
+    else:
+        sentence = "Found %d %s." % (total, noun)
+    if res.get("count_by"):
+        cb = res["count_by"]
+        top = ", ".join("%s: %d" % (k, v) for k, v in cb["rows"][:5])
+        sentence += " By %s: %s." % (vaf._lw(cb["label"]), top)
+
+    return {
+        "sentence": sentence,
+        "title": vaf.vm_ask_text(query) or noun.capitalize(),
+        "columns": columns,
+        "rows": res["rows"],
+        "row_meta": row_meta,
+        "total": total,
+        "limits_note": " | ".join(limit_notes),
+        "count_by": res.get("count_by") or None,
+        "mark_keys": [m["ask_key"] for m in row_meta if m["ask_key"]],
+        "mark_summary": vaf.vm_ask_text(query) or noun,
+    }
+
+
+# ---- CSV export with spreadsheet formula guard ---------------------------------------------------------------------
+_FORMULA_CHARS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def guard_csv_cell(value):
+    text = "" if value is None else str(value)
+    if not text:
+        return ""
+    if text.startswith(_FORMULA_CHARS) or text.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + text
+    return text
+
+
+def csv_bytes(columns, rows):
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow([guard_csv_cell(c["label"] if isinstance(c, dict) else c) for c in columns])
+    for row in rows:
+        writer.writerow([guard_csv_cell(cell) for cell in row])
+    return buf.getvalue().encode("utf-8")
+
+
+# ---- Job card matching (access-checked, workflow-safe) -------------------------------------------------------------
+def _extract_days(question, query=None):
+    if isinstance(query, dict):
+        for c in query.get("where") or ():
+            if isinstance(c, dict) and c.get("field") in ("age_days", "power_off_days", "restart_days"):
+                n = _num_or_none(c.get("value"))
+                if n is not None and n >= 1:
+                    return int(round(n))
+    m = re.search(r"(\d+)\s*(day|week|month)s?", str(question or ""), re.I)
+    if m:
+        mult = {"day": 1, "week": 7, "month": 30}[m.group(2).lower()]
+        return max(1, int(m.group(1)) * mult)
+    if re.search(r"\b(?:a|one)\s+week\b", str(question or ""), re.I):
+        return 7
+    if re.search(r"\b(?:a|one)\s+month\b", str(question or ""), re.I):
+        return 30
+    return None
+
+
+def _last_report(cfg, cn, template_name, report_access_fn=None):
+    """Look up the latest published report for an exact AAP template name."""
+    reports_root = getattr(cfg, "reports", "")
+    if not reports_root:
+        return None
+    idx_path = os.path.join(os.path.realpath(reports_root), "index.json")
+    try:
+        with open(idx_path, encoding="utf-8") as fh:
+            idx = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    for rep in idx.get("reports") or ():
+        if str(rep.get("name") or "").strip().casefold() != template_name.casefold():
+            continue
+        rel = rep.get("latest") or rep.get("page") or ""
+        if not rel or ".." in rel.split("/") or rel.startswith("/"):
+            continue
+        if report_access_fn is not None:
+            try:
+                denied, _ = report_access_fn(cn, os.path.realpath(reports_root), rel)
+                if denied:
+                    return None
+            except Exception:
+                return None
+        return {
+            "url": cfg.path + "reports/" + rel.lstrip("/"),
+            "when": str(rep.get("when") or ""),
+            "title": str(rep.get("title") or template_name),
+        }
+    return None
+
+
+def _find_action(portal, template_name):
+    want = template_name.casefold()
+    # NEVER return bare "VM - snapshot cleanup" when matching snapshot cleanup.
+    for key, act in (getattr(portal, "actions", None) or {}).items():
+        if not isinstance(act, dict):
+            continue
+        aname = str((act.get("aap") or {}).get("name") or act.get("name") or "").strip()
+        if aname.casefold() == want:
+            return key, act
+    return "", None
+
+
+def _prefill_for(template_name, action, question, query, recs=None):
+    vars_map = (action or {}).get("vars") or {}
+    prefill = {}
+    summary = []
+    if template_name in (SNAPSHOT_WORKFLOW, SNAPSHOT_REPORT):
+        days = _extract_days(question, query)
+        if days and "vm_snapshot_max_age_days" in vars_map:
+            prefill["vm_snapshot_max_age_days"] = str(days)
+            summary.append(["Older than (days)", str(days)])
+    elif template_name == DATASTORE_REPORT:
+        warn = None
+        if isinstance(query, dict):
+            for c in query.get("where") or ():
+                if isinstance(c, dict) and c.get("field") == "free_pct":
+                    n = _num_or_none(c.get("value"))
+                    if n is not None and 0 < n < 100:
+                        warn = max(1, min(99, int(round(100 - n))))
+                elif isinstance(c, dict) and c.get("field") == "used_pct":
+                    n = _num_or_none(c.get("value"))
+                    if n is not None and 0 < n < 100:
+                        warn = max(1, min(99, int(round(n))))
+        if warn and "vm_datastore_warn_pct" in vars_map:
+            prefill["vm_datastore_warn_pct"] = str(warn)
+            summary.append(["Warning threshold (%)", str(warn)])
+    elif template_name == CAPACITY_REPORT and "vm_capacity_clusters" in vars_map:
+        choices = list((vars_map["vm_capacity_clusters"] or {}).get("values") or ())
+        choice_map = {c.casefold(): c for c in choices if c and not c.startswith("(no VMware clusters")}
+        wanted = []
+        if isinstance(query, dict):
+            for c in query.get("where") or ():
+                if isinstance(c, dict) and c.get("field") == "name" and c.get("value"):
+                    wanted.append(str(c["value"]))
+            if not wanted and query.get("where") and recs:
+                for cl in recs.get("cluster") or ():
+                    if vaf._all("cluster", cl, query["where"]):
+                        wanted.append(cl["name"])
+        picked = []
+        for w in wanted:
+            hit = choice_map.get(w.casefold())
+            if hit and hit not in picked:
+                picked.append(hit)
+        if picked:
+            prefill["vm_capacity_clusters"] = picked
+            summary.append(["Clusters", ", ".join(picked)])
+    return prefill, summary
+
+
+def match_job_cards(question, query, refused_templates, missing_fields, portal, cfg, cn,
+                    template_allowed_fn, report_access_fn=None, recs=None):
+    """Return access-filtered job cards matching this question/query."""
+    candidates = []
+    for t in refused_templates or ():
+        # Hard safety rule: never emit bare snapshot cleanup.
+        if t.casefold() == BARE_SNAPSHOT_CLEANUP.casefold():
+            t = SNAPSHOT_WORKFLOW
+        if t not in candidates:
+            candidates.append(t)
+
+    q_low = str(question or "").lower()
+    if not candidates:
+        if isinstance(query, dict) and "room" in query:
+            candidates.append(CAPACITY_REPORT)
+        elif isinstance(query, dict) and query.get("object") == "snapshot":
+            candidates.append(SNAPSHOT_REPORT)
+            if re.search(r"old|clean|delete|remove|week|month|\d+\s*day", q_low):
+                candidates.append(SNAPSHOT_WORKFLOW)
+        elif isinstance(query, dict) and query.get("object") == "datastore":
+            candidates.append(DATASTORE_REPORT)
+        elif isinstance(query, dict) and query.get("object") == "alarm":
+            candidates.append("VM - alarms report")
+        elif isinstance(query, dict) and query.get("object") == "host" and "cert" in q_low:
+            candidates.append("VMware - certificate report")
+        elif isinstance(query, dict) and query.get("object") == "host" and "version" in q_low:
+            candidates.append("VMware - version report")
+        elif missing_fields:
+            if "snapshot" in missing_fields or "snap" in q_low:
+                candidates.append(SNAPSHOT_REPORT)
+                candidates.append(SNAPSHOT_WORKFLOW)
+            elif any(f in ("power_off_days", "last_power_off") for f in missing_fields):
+                candidates.append("VM - inventory report")
+                candidates.append("VM - ask a question")
+            else:
+                candidates.append("VM - ask a question")
+
+    cards = []
+    for name in candidates[:2]:
+        if name.casefold() == BARE_SNAPSHOT_CLEANUP.casefold():
+            name = SNAPSHOT_WORKFLOW
+        act_key, action = _find_action(portal, name)
+        req_key = act_key or ("tpl:" + re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_"))[:120]
+        if action is None:
+            cards.append({
+                "template": name,
+                "title": name,
+                "available": False,
+                "can_view": False,
+                "can_run": False,
+                "denied": False,
+                "workflow": name == SNAPSHOT_WORKFLOW,
+                "badges": (["Changes things", "Needs approval"] if name == SNAPSHOT_WORKFLOW else ["Read-only"]),
+                "desc": "Not yet published in the portal's AAP catalog.",
+                "run_url": "",
+                "prefill_summary": [],
+                "last_report": _last_report(cfg, cn, name, report_access_fn),
+                "request_item": {"kind": "template", "key": req_key, "label": name},
+            })
+            continue
+
+        can_view = bool(template_allowed_fn(cfg, cn, action, "view"))
+        can_run = bool(template_allowed_fn(cfg, cn, action, "run"))
+        if not can_view and not can_run:
+            # Never leak template description, survey defaults, or report links when denied.
+            cards.append({
+                "template": name,
+                "title": name,
+                "available": True,
+                "can_view": False,
+                "can_run": False,
+                "denied": True,
+                "workflow": False,
+                "badges": [],
+                "desc": "You do not have access to this template.",
+                "run_url": "",
+                "prefill_summary": [],
+                "last_report": None,
+                "request_item": {"kind": "template", "key": req_key, "label": name},
+            })
+            continue
+
+        is_wf = (action.get("aap") or {}).get("type") == "workflow" or name == SNAPSHOT_WORKFLOW
+        changes = name == SNAPSHOT_WORKFLOW or bool(re.search(r"cleanup|restart|shut down|maintenance|vlan", name, re.I))
+        badges = []
+        if changes:
+            badges.append("Changes things")
+        if is_wf and (action.get("approval") or name == SNAPSHOT_WORKFLOW):
+            badges.append("Needs approval")
+        if not changes:
+            badges.append("Read-only")
+
+        prefill, prefill_summary = _prefill_for(name, action, question, query, recs=recs)
+        run_url = ""
+        if can_run:
+            base_url = cfg.path + "actions/" + urllib.parse.quote(act_key, safe="")
+            if prefill:
+                run_url = base_url + "?" + urllib.parse.urlencode(prefill, doseq=True)
+            else:
+                run_url = base_url
+
+        cards.append({
+            "template": name,
+            "title": str(action.get("title") or name),
+            "available": True,
+            "can_view": True,
+            "can_run": can_run,
+            "denied": False,
+            "workflow": is_wf,
+            "badges": badges,
+            "desc": str(action.get("summary") or ("Approval workflow — ACT never launches jobs." if is_wf else "")),
+            "run_url": run_url,
+            "prefill_summary": prefill_summary,
+            "last_report": _last_report(cfg, cn, name, report_access_fn),
+            "request_item": {"kind": "template", "key": req_key, "label": name} if not can_run else None,
+        })
+    return cards

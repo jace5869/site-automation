@@ -392,6 +392,8 @@ portal_ask_act_parallel: 4                         # Maximum concurrent Ask ACT 
 portal_ask_act_per_user: 2                         # Maximum concurrent Ask ACT questions from one reader
 portal_ask_act_max_chars: 120000                   # Page context character limit for each question
 portal_ask_act_timeout: 180                        # Seconds to wait for ACT
+portal_ask_act_room_mem_pct: 90                    # Max cluster memory % with one host down for "has room" answers
+portal_ask_act_room_cpu_pct: 85                    # Max cluster CPU % with one host down for "has room" answers
 portal_demands: false                               # ACT reviews follow site_act_enabled in all.yml. 1.167.0: enable the Demands tracker tab (/portal/demands; requires report DB write grants on demands and demand_* tables; true | false)
 portal_demands_title: "Demands"                     # 1.167.0: display name for the Demands tab, page headings, and Share to Teams references (one-line rename)
 portal_demands_read_groups: []                      # View seed only: Admin > Page access is the place to manage Demands access.

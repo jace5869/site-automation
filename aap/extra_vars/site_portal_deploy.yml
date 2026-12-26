@@ -842,6 +842,12 @@ portal_public_url: https://stigman.example.mil/portal/
 ## 1.169.0: AD groups with write access to the Zero Trust tracker
 # portal_zta_write_groups: []
 
+## Max cluster memory % with one host down for "has room" answers
+# portal_ask_act_room_mem_pct: 90
+
+## Max cluster CPU % with one host down for "has room" answers
+# portal_ask_act_room_cpu_pct: 85
+
 ## ACT reviews follow site_act_enabled in all.yml. 1.167.0: enable the Demands tracker tab
 ## (/portal/demands; requires report DB write grants on demands and demand_* tables; true | false)
 # portal_demands: false

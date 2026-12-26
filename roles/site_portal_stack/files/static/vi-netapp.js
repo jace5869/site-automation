@@ -838,6 +838,10 @@
           }
           return;
         }
+        if (act === "clear-ask-marks") {
+          clearAskMarks();
+          return;
+        }
         if (act === "toggle-all-hosts") {
           var hs = allHosts().filter(function (h) { return matchesFilter(h); });
           var anyOpen = hs.some(function (h) { return !!ST.openHosts[h.id]; });
@@ -882,11 +886,16 @@
     });
 
     ROOT.append(cmdBar, tabsBar, searchBanner, bodyHost);
+    var askMarkBar = el("div", "vn-ask-mark-bar", [
+      el("span", "vn-ask-mark-txt", ""),
+      el("button", "vn-btn sm", "Clear", {type: "button", "data-act": "clear-ask-marks", title: "Clear Ask ACT row marks"})
+    ], {role: "status", "aria-live": "polite", hidden: "hidden"});
+    ROOT.insertBefore(askMarkBar, bodyHost);
     UI = {
       searchInp: searchInp, searchClr: searchClr, siteSeg: siteSeg,
       pulseDot: pulseDot, refreshTxt: refreshTxt, pauseBtn: pauseBtn, tvBtn: tvBtn,
       clockChip: clockChip, fbLink: fbLink, tabBtns: tabBtns, freshDots: freshDots,
-      pinTabBtn: pinTabBtn, searchBanner: searchBanner, bodyHost: bodyHost
+      pinTabBtn: pinTabBtn, searchBanner: searchBanner, bodyHost: bodyHost, askMarkBar: askMarkBar
     };
   }
 
@@ -1898,7 +1907,8 @@
           c.cpu_avg != null ? ("Avg CPU " + c.cpu_avg + "%") : null,
           c.mem_avg != null ? ("Avg Mem " + c.mem_avg + "%") : null
         ].filter(Boolean).join(" · "))
-      ], {"data-vn-key": "cl:" + (c.id || (c.vc + ":" + (c.datacenter || "") + ":" + c.name))});
+      ], {"data-vn-key": "cl:" + (c.id || (c.vc + ":" + (c.datacenter || "") + ":" + c.name)),
+          "data-ask-key": safeAskKey(c.ask_key)});
     }) : [el("p", "vn-muted", "No VMware clusters read.", {"data-vn-key": "cl:none"})];
     var clPanel = el("div", "vn-panel", [
       el("div", "vn-panel-hd", [
@@ -1941,7 +1951,7 @@
         el("td", "", chip(h.cert_state || "unknown", h.cert_days == null ? "Not read" : h.cert_days < 0 ? "Expired" : h.cert_days + "d",
           {title: h.cert_note || "Not read"})),
         el("td", "", String((h.alarms || []).length))
-      ], {"data-vn-key": "hrow:" + h.id}));
+      ], {"data-vn-key": "hrow:" + h.id, "data-ask-key": safeAskKey(h.ask_key)}));
       if (isOpen) {
         var dsSubRows = [];
         dsNames.forEach(function (dn) {
@@ -1978,7 +1988,7 @@
                 title: "Trace blast radius for " + ds.name
               })
             ])])
-          ], {"data-vn-key": "dsrow:" + dk}));
+          ], {"data-vn-key": "dsrow:" + dk, "data-ask-key": safeAskKey(ds.ask_key)}));
           if (dsOpen) {
             var vmChips = (ds.vms || []).length ? (ds.vms || []).map(function (v) {
               return chip(v.ad_dc ? "ad" : (v.pri === "P1" ? "crit" : "info"), v.name + " [" + v.pri + " · " + v.svc + " · " + v.power + "]");
@@ -2058,7 +2068,7 @@
             el("td", "", [meterBox(ds.used_pct, ds.warn, ds.crit, ds.sev), sub2(ds.free_text + " free / " + ds.size_text)]),
             el("td", "", [ds.days_text, sub2(ds.growth_text)]), el("td", "", ds.vm_count),
             el("td", "", a ? aggregateButton(a) : (ds.aggr_id ? ds.aggr_name + " · capacity not read" : "Not verified"))
-          ], {"data-vn-key": "vi-dsf:" + ds.id});
+          ], {"data-vn-key": "vi-dsf:" + ds.id, "data-ask-key": safeAskKey(ds.ask_key)});
         }))
       ]);
     }
@@ -2097,7 +2107,7 @@
                   el("td", "", [el("strong", "vn-mono", a.short), sub2(a.cluster)]),
                   el("td", "", a.alarm),
                   el("td", "num", a.age || "Active")
-                ], {"data-vn-key": "halm:" + a.host + ":" + a.alarm + ":" + i});
+                ], {"data-vn-key": "halm:" + a.host + ":" + a.alarm + ":" + i, "data-ask-key": safeAskKey(a.ask_key)});
               }))
             ])
           : el("p", "vn-muted", "No active host alarms.")
@@ -2124,7 +2134,7 @@
                   el("td", "", chip("crit", v.conn_label || v.conn)),
                   el("td", "vn-mono", v.host || "—"),
                   el("td", "vn-mono", (v.datastores || []).join(", ") || "—")
-                ], {"data-vn-key": "orph:" + v.vc + ":" + v.name});
+                ], {"data-vn-key": "orph:" + v.vc + ":" + v.name, "data-ask-key": safeAskKey(v.ask_key)});
               }))
             ])
           : el("p", "vn-muted", "No orphaned or inaccessible VMs detected.")
@@ -3099,8 +3109,82 @@
 
     var highlight = !!(isLiveRefresh && ST.hasRendered);
     patchChildrenByKey(UI.bodyHost, el("div", "", bodyItems), highlight);
-    if (ST.data) { ST.hasRendered = true; syncAggregate(); }
+    if (ST.data) { ST.hasRendered = true; syncAggregate(); applyAskMarks(false); }
   }
+
+  /* 1.188.0: Ask ACT row marking on VI & NetApp (safe keys only, persists across 45s in-place refresh) */
+  var ASK_MARK_STORE = "sa_ask_mark_v1";
+  var ASK_MARK = {keys: [], summary: ""};
+
+  function safeAskKey(k) {
+    var s = String(k || "");
+    return /^[a-z0-9-]+$/.test(s) ? s : "";
+  }
+
+  function clearAskMarks() {
+    ASK_MARK = {keys: [], summary: ""};
+    try { sessionStorage.removeItem(ASK_MARK_STORE); } catch (e) {}
+    applyAskMarks(false);
+  }
+
+  function applyAskMarks(scrollToFirst) {
+    if (!UI.bodyHost || !UI.askMarkBar) return;
+    var prev = UI.bodyHost.querySelectorAll(".vn-ask-marked");
+    for (var i = 0; i < prev.length; i++) prev[i].classList.remove("vn-ask-marked");
+    if (!ASK_MARK.keys.length) {
+      UI.askMarkBar.hidden = true;
+      return;
+    }
+    var want = {};
+    for (var j = 0; j < ASK_MARK.keys.length; j++) want[ASK_MARK.keys[j]] = true;
+    var matched = 0, first = null;
+    var nodes = UI.bodyHost.querySelectorAll("[data-ask-key]");
+    for (var n = 0; n < nodes.length; n++) {
+      var ak = nodes[n].getAttribute("data-ask-key");
+      if (ak && want[ak]) {
+        nodes[n].classList.add("vn-ask-marked");
+        if (!first) first = nodes[n];
+        matched++;
+      }
+    }
+    var txt = UI.askMarkBar.querySelector(".vn-ask-mark-txt");
+    if (txt) {
+      var label = matched + (matched === 1 ? " row marked" : " rows marked");
+      if (ASK_MARK.summary) label += ": " + ASK_MARK.summary;
+      txt.textContent = label;
+    }
+    UI.askMarkBar.hidden = false;
+    if (scrollToFirst && first) first.scrollIntoView({block: "center"});
+  }
+
+  function markFromAskAct(payload) {
+    if (!payload || !Array.isArray(payload.keys)) return;
+    var cleaned = payload.keys.map(safeAskKey).filter(Boolean);
+    if (!cleaned.length) { clearAskMarks(); return; }
+    ASK_MARK = {keys: cleaned, summary: String(payload.summary || "").slice(0, 180)};
+    try { sessionStorage.setItem(ASK_MARK_STORE, JSON.stringify(ASK_MARK)); } catch (e) {}
+    ST.showAllStores = true;
+    if (ST.tab !== "vmware" && !ONLY_TAB) {
+      switchTab("vmware", false);
+    } else if (ST.data) {
+      renderContent(false);
+    }
+    applyAskMarks(true);
+  }
+  window.viNetAppMark = markFromAskAct;
+  try {
+    var pendingMark = sessionStorage.getItem(ASK_MARK_STORE);
+    if (pendingMark) {
+      var parsedMark = JSON.parse(pendingMark);
+      if (parsedMark && Array.isArray(parsedMark.keys)) {
+        ASK_MARK = {keys: parsedMark.keys.map(safeAskKey).filter(Boolean), summary: String(parsedMark.summary || "").slice(0, 180)};
+        if (ASK_MARK.keys.length) {
+          ST.showAllStores = true;
+          if (!ONLY_TAB) ST.tab = "vmware";
+        }
+      }
+    }
+  } catch (e) {}
 
   function hmNow() {
     var z = (ST.data && ST.data.zone) || "UTC";

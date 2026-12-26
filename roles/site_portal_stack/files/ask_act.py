@@ -35,6 +35,8 @@ class Config:
         self.per_user = limit("PER_USER", 2)
         self.max_chars = limit("MAX_CHARS", 120000)
         self.timeout = limit("TIMEOUT", 180)
+        self.room_mem_pct = min(100, limit("ROOM_MEM_PCT", 90))
+        self.room_cpu_pct = min(100, limit("ROOM_CPU_PCT", 85))
         self.pseudonymize = str(env.get("PORTAL_ASK_ACT_PSEUDONYMIZE", "1")).lower() in ("1", "true", "yes", "on")
         self.act = "/app/act"
         self.provider = env.get("ACT_PROVIDER") or "genai"
@@ -801,6 +803,15 @@ _REWRITE = ("Rewrite the supplied EA comment in this tone: %s. Preserve facts, n
 
 
 def review_call(cfg, user, request_id, text, task, status, structured=False):
+    with _lock:
+        job = _active[user, request_id]
+    return _run(cfg, job, text, status, task, structured=structured)
+
+
+def run_prompt(cfg, user, request_id, text, task, status, structured=False):
+    """Run one non-interactive ACT prompt under the caller's already-reserved slot."""
+    if not has_key(cfg):
+        raise AskError("missing_key")
     with _lock:
         job = _active[user, request_id]
     return _run(cfg, job, text, status, task, structured=structured)
