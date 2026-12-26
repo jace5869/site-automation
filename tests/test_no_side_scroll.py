@@ -438,10 +438,10 @@ PAGES = [
     ("portal_jobs", "/portal/jobs", "!!(document.querySelector('main'))"),
     ("portal_approvals", "/portal/approvals", "!!(document.querySelector('main'))"),
     ("portal_ad", "/portal/ad", "!!(document.querySelector('#ad .adp-mx-tbl tbody tr'))"),
-    ("portal_ops_overview", "/portal/ops?freeze=1#overview", "document.querySelectorAll('#vi-netapp .vn-tile').length === 6"),
-    ("portal_ops_vmware", "/portal/ops?freeze=1#vmware", "!!(document.querySelector('button[data-tab=\"vmware\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
-    ("portal_ops_netapp", "/portal/ops?freeze=1#netapp", "!!(document.querySelector('button[data-tab=\"netapp\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
-    ("portal_ops_whatbreaks", "/portal/ops?freeze=1#whatbreaks", "document.querySelectorAll('#vi-netapp .vn-wb-col').length === 4"),
+    ("portal_ops_overview", "/portal/ops?freeze=1#overview", "!!(document.querySelector('#vi-netapp .gl-verdict'))"),
+    ("portal_ops_vmware", "/portal/ops?freeze=1#vmware", "!!(document.querySelector('a.gl-tab[data-tab=\"vmware\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp [data-pane=\"vmware\"] .gl-csec').length >= 1)"),
+    ("portal_ops_netapp", "/portal/ops?freeze=1#netapp", "!!(document.querySelector('a.gl-tab[data-tab=\"netapp\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp [data-pane=\"netapp\"] .gl-csec').length >= 1)"),
+    ("portal_ops_whatbreaks", "/portal/ops?freeze=1#whatbreaks", "!!(document.querySelector('.gl-sheet:not([hidden])') || document.querySelector('#vi-netapp .gl-verdict'))"),
     ("portal_ops_feedback", "/portal/ops/feedback", "!!(document.querySelector('.fbtab'))"),
     ("portal_sitemap", "/portal/sitemap", "document.querySelectorAll('.sm-all-site, .sm-item, .sm-tbl tbody tr').length > 0"),
     ("portal_access", "/portal/access", "!!(document.querySelector('#my-access, main'))"),
@@ -689,39 +689,36 @@ class SiteWideNoSideScroll(unittest.TestCase):
         for width in (1280, 800):
             for theme in ("light", "dark"):
                 cdp.set_viewport(width, 900)
+                cdp.go(base + "/portal/ops?freeze=1#vmware")
+                cdp.js("document.documentElement.setAttribute('data-theme', %s)" % json.dumps(theme))
+                self.assertTrue(cdp.wait_js("document.querySelectorAll('[data-pane=\"vmware\"] .gl-csec[data-vn-key^=\"vm-sec:\"]').length === 6"))
+                cdp.js("document.querySelectorAll('[data-pane=\"vmware\"] .gl-fold').forEach(b => { if (b.getAttribute('aria-expanded') === 'false') b.click(); })")
+                self.assertTrue(cdp.wait_js("document.querySelectorAll('[data-pane=\"vmware\"] td.name a').length > 0"))
+                cdp.js("document.querySelector('[data-pane=\"vmware\"] td.name a').click()")
+                self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden && !!document.querySelector('.gl-sheet .gl-chain')"))
+                picked = cdp.js("document.querySelector('.gl-sheet h2')?.textContent || ''")
+                self.assertTrue(picked)
+                # Refresh keeps the open detail sheet intact
+                cdp.js("Array.from(document.querySelectorAll('.gl-head-r button')).find(b => /More/.test(b.textContent)).click()")
+                cdp.js("Array.from(document.querySelectorAll('.gl-menu:not([hidden]) button')).find(b => /Refresh now/.test(b.textContent)).click()")
+                time.sleep(0.25)
+                self.assertFalse(cdp.js("document.querySelector('.gl-sheet').hidden"))
+                self.assertEqual(cdp.js("document.querySelector('.gl-sheet h2')?.textContent || ''"), picked)
+                self.assertEqual(cdp.js("%s(%d)" % (CHECK_JS, width))["offenders"], [], (width, theme, "vmware-sheet"))
+                cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+                cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+                self.assertTrue(cdp.wait_js("document.querySelector('.gl-sheet').hidden"))
+
                 cdp.go(base + "/portal/ops?freeze=1#whatbreaks")
                 cdp.js("document.documentElement.setAttribute('data-theme', %s)" % json.dumps(theme))
-                self.assertTrue(cdp.wait_js("!!document.querySelector('.vn-wbs-service')"))
-                self.assertEqual(cdp.js("document.querySelectorAll('.vn-wbs .vn-sub-band').length"), 12)
-                self.assertEqual(cdp.js("document.querySelector('.vn-wbs .P3').getAttribute('aria-expanded')"), "false")
-                cdp.js("document.querySelector('[data-act=wbs-all][data-open=true]').click()")
-                self.assertEqual(cdp.js("document.querySelectorAll('.vn-wbs-service').length"), 18)
-                self.assertEqual(cdp.js("document.querySelectorAll('.vn-chain .vn-meter-mc').length"), 108)
-                cdp.js("""var trace = document.querySelectorAll('[data-trace]')[1];
-                    window.picked = trace.dataset.wbId; trace.click();
-                    document.getElementById('vn-now-btn').click()""")
-                self.assertTrue(cdp.wait_js("document.querySelector('.vn-toast')?.textContent.includes('Refreshed VI')"))
-                self.assertTrue(cdp.js("document.querySelector('.vn-wb-node.selected').dataset.wbId === window.picked"))
-                self.assertEqual(cdp.js("document.querySelectorAll('.vn-chain').length"), 36)
-                self.assertIn("1 P1 VM · app1", cdp.js("document.querySelector('.vn-impact-names').textContent"))
-                self.assertEqual(cdp.js("document.querySelector('.vn-impact-vms .vn-chip').textContent"), "P1")
-                self.assertIn("app1 · Service 1", cdp.js("document.querySelector('.vn-impact-vms > div').textContent"))
-                rows = "document.querySelector('.vn-impact-vms').querySelectorAll(':scope > .vn-row').length"
-                more = "document.querySelector('.vn-impact-vms + .vn-more')"
-                self.assertEqual(cdp.js(rows), 12)
-                self.assertEqual(cdp.js(more + ".querySelector('strong').textContent"), "+1 more")
-                cdp.js(more + ".click()")
-                self.assertEqual(cdp.js(rows), 13)
-                self.assertIn("P2", cdp.js("document.querySelector('.vn-impact-vms').textContent"))
-                self.assertEqual(cdp.js("%s(%d)" % (CHECK_JS, width))["offenders"], [], (width, theme))
-                cdp.js(more + ".click()")  # the fold persists across themes and viewport sizes
-                self.assertEqual(cdp.js(rows), 12)
-                cdp.js("document.querySelector('[data-act=wbs-all][data-open=false]').click()")
-                self.assertFalse(cdp.js("!!document.querySelector('.vn-chain')"))
-                cdp.js("localStorage.removeItem('sa.vinetapp.bands')")
+                self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden && !!document.querySelector('.gl-sheet .gl-chain')"))
+                self.assertEqual(cdp.js("%s(%d)" % (CHECK_JS, width))["offenders"], [], (width, theme, "whatbreaks"))
+                cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+                cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+                self.assertTrue(cdp.wait_js("document.querySelector('.gl-sheet').hidden"))
 
     def test_no_side_scroll_vi_netapp_all_5_sizes(self):
-        """1.153.0: Cover /portal/ops (all 4 VI & NetApp tabs) at all 5 sizes: 800, 1280, 1920, 2560, 3840."""
+        """1.153.0 / 1.189.0: Cover /portal/ops (Overview, VMware, NetApp, #whatbreaks, and wall view) at all 5 sizes: 800, 1280, 1920, 2560, 3840."""
         browser = rf.find_browser()
         if not browser:
             self.skipTest("no headless Chrome found")
@@ -738,24 +735,26 @@ class SiteWideNoSideScroll(unittest.TestCase):
             (3840, 2160, True),
         ]
         tabs = [
-            ("overview", "", "document.querySelectorAll('#vi-netapp .vn-tile').length === 6"),
-            ("vmware", "", "!!(document.querySelector('button[data-tab=\"vmware\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
-            ("netapp", "", "!!(document.querySelector('button[data-tab=\"netapp\"][aria-selected=\"true\"]') && document.querySelectorAll('#vi-netapp .vn-panel').length >= 3)"),
-            ("whatbreaks", "", "document.querySelectorAll('#vi-netapp .vn-wb-col').length === 4"),
+            ("overview", "", "!!document.querySelector('#vi-netapp .gl-verdict')"),
+            ("vmware", "", "!!(document.querySelector('a.gl-tab[data-tab=\"vmware\"][aria-selected=\"true\"]') && document.querySelectorAll('[data-pane=\"vmware\"] .gl-csec').length >= 1)"),
+            ("netapp", "", "!!(document.querySelector('a.gl-tab[data-tab=\"netapp\"][aria-selected=\"true\"]') && document.querySelectorAll('[data-pane=\"netapp\"] .gl-csec').length >= 1)"),
+            ("whatbreaks", "", "!!(document.querySelector('.gl-sheet:not([hidden]) .gl-chain'))"),
         ]
         failures = []
         for tab, extra_qs, wait_js in tabs:
             hash_tab = "overview" if tab.startswith("overview") else tab
             for width, height, tv in sizes:
                 path = "/portal/ops?freeze=1%s%s#%s" % ("&tv=1" if tv else "", extra_qs, hash_tab)
+                eff_wait = "document.documentElement.classList.contains('gl-wall') && !!document.querySelector('.a-wall')" if tv else wait_js
                 for theme in ("light", "dark"):
                     cdp.set_viewport(width, height)
                     cdp.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
                     cdp.go(base + path)
                     cdp.js("try { localStorage.setItem('portal_theme', %s); document.documentElement.setAttribute('data-theme', %s); } catch(e){}" % (json.dumps(theme), json.dumps(theme)))
-                    ok = cdp.wait_js(wait_js, timeout=15)
+                    ok = cdp.wait_js(eff_wait, timeout=15)
                     self.assertTrue(ok, "Timed out waiting for /portal/ops#%s (%s, %dx%d)" % (tab, theme, width, height))
-                    self.assertTrue(cdp.js("document.querySelector('#vi-netapp').textContent.includes('Read-only')"))
+                    if not tv:
+                        self.assertTrue(cdp.js("document.querySelector('#vi-netapp').textContent.includes('Read-only')"))
                     self.assertFalse(cdp.js("!!document.querySelector('[data-ops-act], #ops-maint-modal, #vi-netapp .ops-sel-zone')"))
                     time.sleep(0.2)
                     res = cdp.js("%s(%d)" % (CHECK_JS, width))

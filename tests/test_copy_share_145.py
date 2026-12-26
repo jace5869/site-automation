@@ -651,12 +651,14 @@ class FieldBugAndUnifiedShareChromeTests(unittest.TestCase):
             cdp.call("Emulation.setDeviceMetricsOverride", width=width, height=800, deviceScaleFactor=1, mobile=False)
             for theme in ("light", "dark"):
                 for path, selector, title in (
-                        ("ops?freeze=1#overview", ".vn-title-grp .share-teams", "Overview"),
+                        ("ops?freeze=1#overview", ".gl-menu .share-teams", "VI & NetApp overview"),
                         ("", ".lastrun .share-teams", "Inventory check"),
                         ("jobs/42", ".pane-btns .share-teams", "Inventory"),
                         ("approvals", "#approvals .share-teams", "Review inventory")):
                     cdp.go(base + "/portal/" + path)
                     cdp.js("document.documentElement.dataset.theme=" + json.dumps(theme))
+                    if path.startswith("ops"):
+                        cdp.js("Array.from(document.querySelectorAll('.gl-head-r button')).find(b => /More/.test(b.textContent))?.click()")
                     plain = t145.open_share(self, cdp, selector, title)
                     self.assertNotIn("private-answer", plain)
                     self.assertEqual(cdp.js("window.__saJsErrors"), [])
