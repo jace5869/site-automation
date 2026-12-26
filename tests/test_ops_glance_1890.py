@@ -221,6 +221,7 @@ class Glance(unittest.TestCase):
         self.assertEqual([row[k] for k in ("hosts_total", "hosts_online", "hosts_unknown", "cpu_unread", "n_plus_one")], [2, 1, 1, 1, None])
         self.assertEqual((doc["verdict"]["sev"], [c["title"] for c in doc["causes"]]), ("notread", ["CL: HA is off"]))
         self.assertIn("CL: HA is off", doc["verdict"]["text"])
+        self.assertNotIn("Nothing is down", doc["causes"][0]["impact"]["text"])     # one host is not read
         meta["ha"] = True
         self.assertEqual(self.model(src)["verdict"]["sev"], "notread")
 

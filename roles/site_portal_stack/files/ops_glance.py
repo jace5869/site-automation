@@ -361,8 +361,8 @@ def _describe(row, obj, own, inv, allowed):
         if "cluster_ha" in faults and (obj or {}).get("hosts_down"):
             row["impact"] = {"text": "A host is down: its VMs do not start on the other hosts by themselves."}
         else:
-            row["impact"] = {"text": "Nothing is down. If a host fails, its VMs stay off until someone starts them."
-                             if "cluster_ha" in faults else "Nothing is down. If a host fails, the others have no room for all its VMs."}
+            row["impact"] = {"text": "If a host fails, its VMs stay off until someone starts them."
+                             if "cluster_ha" in faults else "If a host fails, the others have no room for all its VMs."}
     elif row["obj_kind"] == "vcenter":
         chain.update(vcenter=name, site=row["site"])
         if kind == "vc_services" and not unread:
