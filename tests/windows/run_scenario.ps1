@@ -507,7 +507,10 @@ function Get-CimInstance {
 }
 function Invoke-CimMethod { throw 'Invalid namespace' }
 function Get-WinEvent {
-    param($FilterHashtable, [string[]] $ListLog, $MaxEvents, $ErrorAction)
+    param($FilterHashtable, [string[]] $ListLog, [string] $ListProvider, $MaxEvents, $ErrorAction)
+    # as on a server without MPIO: its provider is not there, and a query that names it is refused as a whole
+    if ($ListProvider) { if ($ListProvider -ne 'mpio') { @{ Name = $ListProvider } } ; return }
+    if ($FilterHashtable -and @($FilterHashtable.ProviderName) -contains 'mpio') { throw 'There is not an event provider on localhost that matches "mpio".' }
     if ($ListLog) {
         foreach ($l in $ListLog) { if ($M.logs.ContainsKey($l)) { $M.logs[$l] } elseif ($ErrorAction -eq 'Stop') { throw "no log $l" } }
         return

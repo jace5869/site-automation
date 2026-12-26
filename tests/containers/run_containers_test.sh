@@ -309,8 +309,12 @@ PY
 
 prepare watch
 cat > "$work/fix.json" <<EOJ
-{"service_watch_fix": {"host01.example.com": {"commands": ["podman start cache", "$ALICE systemctl --user start nginx.service", "$BOB podman start nginx"], "source": "the standard fix", "findings": []}}}
+{"awx_workflow_job_id": "71", "service_watch_fix_workflow": "71", "service_watch_fix": {"host01.example.com": {"commands": ["podman start cache", "$ALICE systemctl --user start nginx.service", "$BOB podman start nginx"], "source": "the standard fix", "findings": []}}}
 EOJ
+run playbooks/service_fix_approved.yml -e "@$work/fix.json" -e awx_workflow_job_id=72
+[ "$rc" -ne 0 ] && ok "apply: a fix from another workflow run is refused" || bad "apply: another run's fix was not refused" 30
+has "  ... and says so" "SA-PLAN-01: service_watch_fix did not come from this workflow run"
+readonly_calls "  ... nothing started"
 run playbooks/service_fix_approved.yml -e "@$work/fix.json" --check
 has "apply, dry run: what it would run" "DRY RUN on host01.example.com: approved, and would run: podman start cache ; $ALICE systemctl --user start nginx.service ; $BOB podman start nginx. Nothing was changed (Check mode)."
 readonly_calls "apply, dry run: nothing started"
@@ -321,7 +325,7 @@ grep -q "^alice $H/run/user/1001 systemctl --user start nginx.service\|^alice /r
     && ok "  ... alice's unit was started as alice (systemctl --user)" || bad "alice's unit was not started as alice"
 prepare watch
 cat > "$work/fix-bad.json" <<EOJ
-{"service_watch_fix": {"host01.example.com": {"commands": ["runuser -u alice -- reboot"], "source": "ACT", "findings": []}}}
+{"awx_workflow_job_id": "71", "service_watch_fix_workflow": "71", "service_watch_fix": {"host01.example.com": {"commands": ["runuser -u alice -- reboot"], "source": "ACT", "findings": []}}}
 EOJ
 run playbooks/service_fix_approved.yml -e "@$work/fix-bad.json" --check
 [ "$rc" -ne 0 ] && ok "apply, dry run: the guard refuses runuser -u alice -- reboot" || bad "guard did not refuse (dry run)" 30
@@ -356,7 +360,7 @@ run playbooks/service_watch.yml -e watch_mode=self-heal
 if grep -q ' loginctl enable-linger' "$H/calls.log"; then bad "self-heal ran loginctl itself"; else ok "  ... it did not run loginctl"; fi
 has "  ... linger is offered for approval (it was never run)" "Fix to approve (the standard fix (ACT proposed nothing)): loginctl enable-linger carol"
 cat > "$work/fix-linger.json" <<EOJ
-{"service_watch_fix": {"host01.example.com": {"commands": ["loginctl enable-linger carol"], "source": "the standard fix", "findings": []}}}
+{"awx_workflow_job_id": "71", "service_watch_fix_workflow": "71", "service_watch_fix": {"host01.example.com": {"commands": ["loginctl enable-linger carol"], "source": "the standard fix", "findings": []}}}
 EOJ
 run playbooks/service_fix_approved.yml -e "@$work/fix-linger.json"
 [ "$rc" -eq 0 ] && ok "apply: loginctl enable-linger carol, and the re-check sees her systemd running" || bad "apply linger: exit $rc" 40
