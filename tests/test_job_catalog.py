@@ -25,6 +25,14 @@ class Catalog(unittest.TestCase):
         self.assertTrue(e["ask_job_type"])
         self.assertFalse(e["allow_simultaneous"])
 
+    def test_refresh_act_key(self):
+        e = next(e for e in self.catalog() if e["name"] == "Site portal - refresh ACT key")
+        self.assertEqual(e["credentials"], ["machine", "act_model_key"])
+        self.assertEqual(e["optional_credentials"], [])
+        self.assertEqual(e["area"], "Admin")
+        self.assertTrue(e["ask_job_type"])
+        self.assertFalse(e["allow_simultaneous"])
+
     def test_up_to_date(self):
         r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gen_job_catalog.py"), "--check"],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

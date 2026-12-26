@@ -87,6 +87,7 @@ OPTIONAL = re.compile(r"optional|\bwith\b|\bonly\b", re.I)
 LAUNCH_DOCS = {
     "Linux - volume layout check": {"ask_variables": True},
     "Site portal - refresh LDAP login": {"ask_job_type": True, "allow_simultaneous": False},
+    "Site portal - refresh ACT key": {"ask_job_type": True, "allow_simultaneous": False},
     "Linux - grow volume": {"ask_variables": True, "ask_job_type": True},
     "Linux - PCP enable": {"ask_variables": True, "ask_job_type": True},
     "Podman - container inventory": {"ask_variables": True, "allow_simultaneous": False},

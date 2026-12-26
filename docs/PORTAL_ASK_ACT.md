@@ -51,6 +51,13 @@ Open **What is sent** before sending. Check both the question and the evidence y
 | `portal_ask_act_max_chars` | 120000 | Maximum page evidence in characters |
 | `portal_ask_act_timeout` | 180 | Seconds allowed for ACT |
 
+## When the key expires
+
+1. Update the **ACT model key** credential in AAP with the new key.
+2. Run **Site portal - refresh ACT key** (with Check first if you want to confirm it reports **would update** or **unchanged**). It replaces only `site-portal-act-key`, restarts `site-portal-app.service`, and waits for `/healthz`.
+
+Other AAP jobs that use ACT read the credential at launch and need nothing else. If your site still uses the standalone VMware ask page, run **VMware ask - deploy** as well.
+
 ## Troubleshooting
 
 When ACT is busy, stop another question or retry after one finishes.
@@ -61,7 +68,7 @@ The portal has no key. Attach the model key for the configured provider and rede
 
 ### SA-ASK-02
 
-ACT could not reach the model or read a usable answer. Check model availability, provider URL, portal certificate trust and key.
+ACT could not reach the model or read a usable answer. Check model availability, provider URL, portal certificate trust and key. If the key expired, see [When the key expires](#when-the-key-expires).
 
 ### SA-ASK-03
 
@@ -86,3 +93,19 @@ The report changed. Reload it to ask about the new run.
 ### SA-ASK-08
 
 The portal could not read the page. Check the report file or Demands store.
+
+### SA-ASK-09
+
+ACT is turned off (`site_act_enabled: false`). Enable `site_act_enabled` and run **Site portal - deploy** before refreshing the key.
+
+### SA-ASK-10
+
+No ACT model key was found in the credential for the configured provider (or `site_act_provider` is not recognized). Update the **ACT model key** credential and rerun **Site portal - refresh ACT key**. Nothing was changed and the deployed secret is kept.
+
+### SA-ASK-11
+
+The portal unit file or `site-portal-act-key` secret is not deployed on this host. Run **Site portal - deploy** first.
+
+### SA-ASK-12
+
+The deployed portal unit does not carry `Secret=site-portal-act-key,type=env,target=<env>` for the configured provider. Run **Site portal - deploy** once so the unit receives the secret.

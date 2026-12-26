@@ -2194,6 +2194,14 @@ already have installed the LDAP secret. Check mode only compares the login.
   The container receives it as `PORTAL_LDAP_LOGIN` at startup. The running process cannot reread it.
   If AD refuses the new password, the portal holds again after one attempt.
 
+### Refreshing an expired ACT model key
+
+When the ACT model key expires, update the **ACT model key** credential in AAP and run
+**Site portal - refresh ACT key** instead of a full **Site portal - deploy**. It replaces only
+`site-portal-act-key`, restarts `site-portal-app.service`, and waits until `/healthz` answers.
+Check mode only reads and reports **would update** or **unchanged**. See
+[PORTAL_ASK_ACT.md](PORTAL_ASK_ACT.md#when-the-key-expires).
+
 Every failure prints `SA-PORTAL-nn: what - fix. See docs/SITE_PORTAL.md#sa-portal-nn` followed by a
 redacted `Cause:` line and `FULL LOG:` path.
 

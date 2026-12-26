@@ -1,0 +1,243 @@
+---
+- name: Stack | gather user directory for rootless scope
+  ansible.builtin.setup:
+    gather_subset: [min]
+  check_mode: false
+  when: portal_scope == 'user' and ansible_user_dir is not defined
+
+- name: Stack | paths for this scope
+  ansible.builtin.set_fact:
+    _portal_quadlet_dir: >-
+      {{ (ansible_user_dir ~ '/.config/containers/systemd') if portal_scope == 'user'
+         else '/etc/containers/systemd' }}
+
+- name: ACT key | record start time
+  ansible.builtin.set_fact:
+    _portal_act_start: "{{ now(utc=true, fmt='%s') | int }}"
+
+- name: ACT key | ACT must be enabled
+  ansible.builtin.assert:
+    that: site_act_enabled | default(true) | bool
+    fail_msg: "SA-ASK-09: ACT is turned off (site_act_enabled is false) - enable site_act_enabled and run Site portal - deploy. See docs/PORTAL_ASK_ACT.md#sa-ask-09"
+    quiet: true
+
+- name: ACT key | provider and credential
+  ansible.builtin.set_fact:
+    _portal_act_provider: "{{ site_act_provider | default('genai') }}"
+    _portal_act_key_env: "{{ _keys.get(site_act_provider | default('genai'), '') }}"
+    _portal_act_key: >-
+      {{ ((lookup('ansible.builtin.env', _keys.get(site_act_provider | default('genai'), ''))
+           if _keys.get(site_act_provider | default('genai'), '') else '')
+          or (lookup('ansible.builtin.env', 'ASKSAGE_KEY')
+              if (site_act_provider | default('genai')) == 'asksage' else '')) | trim }}
+  vars:
+    _keys: {genai: GENAI_KEY, genai-beta: GENAI_BETA_KEY, asksage: ASKSAGE_API_KEY}
+  no_log: true
+
+- name: ACT key | credential must contain a key
+  ansible.builtin.assert:
+    that:
+      - _portal_act_key_env | length > 0
+      - _portal_act_key | length > 0
+    fail_msg: "SA-ASK-10: No ACT model key in the credential for provider '{{ _portal_act_provider }}' ({{ _portal_act_key_env or 'unknown provider' }}) - update the ACT model key credential and rerun. See docs/PORTAL_ASK_ACT.md#sa-ask-10"
+    quiet: true
+
+- name: ACT key | compute key digest
+  ansible.builtin.set_fact:
+    _portal_act_hash: "{{ _portal_act_key | hash('sha256') }}"
+  no_log: true
+
+- name: ACT key | check whether the portal unit is deployed
+  ansible.builtin.stat:
+    path: "{{ _portal_quadlet_dir }}/site-portal-app.container"
+  register: _portal_act_unit_stat
+
+- name: ACT key | portal must be deployed on this host
+  ansible.builtin.assert:
+    that: _portal_act_unit_stat.stat.exists
+    fail_msg: "SA-ASK-11: Site portal is not deployed on this host - run Site portal - deploy first. See docs/PORTAL_ASK_ACT.md#sa-ask-11"
+    quiet: true
+
+- name: ACT key | read the deployed portal unit
+  ansible.builtin.slurp:
+    src: "{{ _portal_quadlet_dir }}/site-portal-app.container"
+  register: _portal_act_unit_raw
+
+- name: ACT key | check the unit carries site-portal-act-key with this provider's env name
+  ansible.builtin.set_fact:
+    _portal_act_unit_ok: >-
+      {{ (_portal_act_unit_raw.content | b64decode).splitlines()
+         | map('trim')
+         | select('equalto', 'Secret=site-portal-act-key,type=env,target=' ~ _portal_act_key_env)
+         | list | length > 0 }}
+
+- name: ACT key | unit must carry site-portal-act-key with this provider's env name
+  ansible.builtin.assert:
+    that: _portal_act_unit_ok | bool
+    fail_msg: "SA-ASK-12: Deployed portal unit lacks Secret=site-portal-act-key,type=env,target={{ _portal_act_key_env }} - run Site portal - deploy once. See docs/PORTAL_ASK_ACT.md#sa-ask-12"
+    quiet: true
+
+- name: Preflight | podman version
+  ansible.builtin.command:
+    argv: [podman, version, --format, "{{ '{{' }}.Client.Version{{ '}}' }}"]
+  register: _portal_podman
+  changed_when: false
+  check_mode: false                       # only reads: a dry run needs the answer too
+
+- name: ACT key | key label
+  ansible.builtin.command:
+    argv: [podman, secret, inspect, site-portal-act-key, --format, "{{ '{{' }}index .Spec.Labels \"site.sha256\"{{ '}}' }}"]
+  register: _portal_act_state
+  changed_when: false
+  failed_when: false
+  check_mode: false                       # only reads the label
+  no_log: true
+
+- name: ACT key | secret must be deployed on this host
+  ansible.builtin.assert:
+    that: _portal_act_state.rc == 0
+    fail_msg: "SA-ASK-11: Secret site-portal-act-key is not deployed on this host - run Site portal - deploy first. See docs/PORTAL_ASK_ACT.md#sa-ask-11"
+    quiet: true
+
+- name: ACT key | check the key loaded by the running portal
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - site-portal-app
+      - /bin/sh
+      - -c
+      - >-
+        for p in "$PORTAL_PYTHON" python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python3; do
+          command -v "$p" >/dev/null 2>&1 && exec "$p" -c "$1" "$2";
+        done; exit 1
+      - sh
+      - |
+        import hashlib, sys
+        name = sys.argv[1].encode() + b"="
+        with open("/proc/1/environ", "rb") as f:
+            env = f.read().split(b"\0")
+        val = next(v.split(b"=", 1)[1] for v in env if v.startswith(name))
+        print(hashlib.sha256(val).hexdigest())
+      - "{{ _portal_act_key_env }}"
+    expand_argument_vars: false
+  register: _portal_act_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: ACT key | check for an interrupted restart
+  ansible.builtin.stat:
+    path: "{{ portal_config_dir }}/act-key-restart-pending"
+  register: _portal_act_restart
+
+- name: ACT key | check whether the portal needs a restart
+  ansible.builtin.set_fact:
+    _portal_act_key_changed: "{{ (_portal_act_state.stdout | trim) != _portal_act_hash }}"
+    _portal_act_pending: >-
+      {{ _portal_act_restart.stat.exists or
+         (_portal_act_state.stdout | trim) != _portal_act_hash or
+         (_portal_act_active.rc == 0 and (_portal_act_active.stdout | trim) != _portal_act_hash) }}
+  no_log: true
+
+- name: ACT key | record the pending restart before replacing the key
+  ansible.builtin.file:
+    path: "{{ portal_config_dir }}/act-key-restart-pending"
+    state: touch
+    mode: "0600"
+  when: not ansible_check_mode and (_portal_act_pending | bool)
+  no_log: true
+
+- name: ACT key | stop the portal before replacing an in-use key on Podman before 4.7
+  ansible.builtin.systemd_service:
+    name: site-portal-app.service
+    state: stopped
+    scope: "{{ portal_scope }}"
+  when:
+    - not ansible_check_mode
+    - _portal_act_key_changed | bool
+    - _portal_podman.stdout is version('4.7', '<')
+  no_log: true
+
+- name: ACT key | remove the old key before replacing on Podman before 4.7
+  ansible.builtin.command:
+    argv: [podman, secret, rm, site-portal-act-key]
+  when:
+    - not ansible_check_mode
+    - _portal_act_key_changed | bool
+    - _portal_podman.stdout is version('4.7', '<')
+  changed_when: true
+  no_log: true
+  register: _portal_act_gone
+
+- name: ACT key | replace the model key
+  ansible.builtin.command:
+    argv: >-
+      {{ ['podman', 'secret', 'create']
+         + (['--replace'] if _portal_podman.stdout is version('4.7', '>=') else [])
+         + ['--label', 'site.sha256=' ~ _portal_act_hash, 'site-portal-act-key', '-'] }}
+    stdin: "{{ _portal_act_key }}"
+    stdin_add_newline: false
+  when: not ansible_check_mode and (_portal_act_key_changed | bool)
+  changed_when: true
+  failed_when: false                      # said by the next task, with podman's reason
+  no_log: true
+  register: _portal_act_set
+
+- name: ACT key | podman replaced the model key
+  ansible.builtin.fail:
+    msg: >-
+      podman secret create site-portal-act-key failed (rc {{ _portal_act_set.rc }}):
+      {{ _portal_act_set.stderr | default('', true) | trim or 'no reason given' }}.
+      {{ 'Fix the error and run Site portal - deploy to recover.' if (_portal_act_gone is changed) else '' }}
+  when: _portal_act_set.rc | default(0) != 0
+
+- name: ACT key | restart the portal to load {{ _portal_act_key_env }}
+  ansible.builtin.systemd_service:
+    name: site-portal-app.service
+    state: restarted
+    scope: "{{ portal_scope }}"
+  when: not ansible_check_mode and (_portal_act_pending | bool)
+
+- name: ACT key | wait for the restarted portal to answer
+  ansible.builtin.command:
+    argv:
+      - podman
+      - exec
+      - site-portal-app
+      - /bin/sh
+      - -c
+      - >-
+        for p in "$PORTAL_PYTHON" python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python3; do
+          command -v "$p" >/dev/null 2>&1 && exec "$p" -c 'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:8080/healthz", timeout=5).read().decode())';
+        done; exit 1
+    expand_argument_vars: false
+  register: _portal_act_health
+  until: _portal_act_health.rc == 0
+  retries: "{{ portal_ready_retries }}"
+  delay: "{{ portal_ready_delay }}"
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode and (_portal_act_pending | bool)
+
+- name: ACT key | the restarted portal answered /healthz
+  ansible.builtin.fail:
+    msg: "ACT key updated in site-portal-act-key, but the portal did not answer /healthz after restart - check site-portal-app logs and rerun Site portal - refresh ACT key to restart."
+  when: not ansible_check_mode and (_portal_act_pending | bool) and _portal_act_health.rc | default(1) != 0
+
+- name: ACT key | clear the pending restart after activation
+  ansible.builtin.file:
+    path: "{{ portal_config_dir }}/act-key-restart-pending"
+    state: absent
+  when: not ansible_check_mode and (_portal_act_pending | bool)
+
+- name: ACT key | result
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'ACT key unchanged - could not confirm the running portal has the current ACT key; run Site portal - deploy if Ask ACT fails'
+         if not (_portal_act_pending | bool) and _portal_act_active.rc != 0
+         else 'ACT key unchanged' if not (_portal_act_pending | bool)
+         else 'ACT key would be updated' if ansible_check_mode
+         else 'ACT key updated - portal restarted ('
+              ~ ((now(utc=true, fmt='%s') | int) - (_portal_act_start | int)) ~ ' s)' }}

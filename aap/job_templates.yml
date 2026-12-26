@@ -2601,6 +2601,24 @@ job_templates:
       targets: Existing site_portal hosts with Machine (ssh + sudo) and LDAP Bind Account.
       produces: Reports unchanged or updated with portal restart time in seconds.
       supports: Run constraint=Changes only the LDAP secret and restarts the portal on change. Check reads only.
+  - name: Site portal - refresh ACT key
+    playbook: playbooks/site_portal_refresh_act_key.yml
+    credentials: [machine, act_model_key]
+    optional_credentials: []
+    ask_limit: true
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/site_portal_refresh_act_key.yml
+    area: Admin
+    skip_areas: [Linux, Admin]
+    ask_job_type: true
+    allow_simultaneous: false
+    description:
+      does: Refreshes the portal ACT model key after updating the ACT model key credential in AAP.
+      targets: Existing site_portal hosts with Machine (ssh + sudo) and ACT model key.
+      produces: Reports unchanged or updated with portal restart time in seconds after /healthz answers.
+      supports: Run constraint=Changes only the ACT key secret and restarts the portal on change. Check reads only.
   - name: Site portal - deploy
     playbook: playbooks/site_portal_deploy.yml
     credentials: [machine, aap]

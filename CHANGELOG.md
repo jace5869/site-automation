@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.187.0 — 2026-12-26
+
+- **Site portal - refresh ACT key** (`playbooks/site_portal_refresh_act_key.yml`) replaces only the portal's
+  `site-portal-act-key` Podman secret after the **ACT model key** credential is updated in AAP, restarts
+  `site-portal-app.service`, and waits until `/healthz` answers. It keeps the existing secret on an empty key,
+  stops before changing anything when ACT is disabled (`SA-ASK-09`), the key is missing (`SA-ASK-10`), the portal
+  or secret is not deployed (`SA-ASK-11`), or the unit lacks `Secret=site-portal-act-key` with this provider's
+  env name (`SA-ASK-12`), persists a pending marker so a rerun finishes restarting after a failed restart or
+  health check, supports Podman `< 4.7` and Check mode, and never prints the key or its hash.
+- **To set up:**
+  1. Run **AAP - set up job templates** with `aap_templates_only: ["Site portal - refresh ACT key"]`.
+  2. Attach **Machine** and **ACT model key** to **Site portal - refresh ACT key**.
+  3. After updating an expired key in the **ACT model key** credential, run **Site portal - refresh ACT key**.
+
 ## 1.186.0 — 2026-12-26
 
 - **SolarWinds - refresh node pick list** (`playbooks/solarwinds_pick_refresh.yml`) reads `Orion.Nodes` (servers and
