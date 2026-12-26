@@ -31,7 +31,7 @@ class ActCredentials(unittest.TestCase):
         with open(os.path.join(REPO, "aap/job_templates.yml")) as fh:
             catalog = yaml.safe_load(fh)["job_templates"]
         entries = [e for e in catalog if "act_model_key" in (e.get("credentials") or [])]
-        self.assertEqual(len(entries), 9)  # 1.177.0: demand sync no longer takes the ACT key (review runs live in the portal)
+        self.assertEqual(len(entries), 10)  # 1.177.0: demand sync no longer takes the ACT key (review runs live in the portal); 1.187.0: portal key refresh
         kinds = sorted({k for e in entries for k in e["credentials"]})
 
         from jinja2.nativetypes import NativeEnvironment
