@@ -100,9 +100,16 @@
 
 - name: ACT key | secret must be deployed on this host (or a replacement of this job was interrupted)
   ansible.builtin.assert:
-    that: _portal_act_state.rc == 0 or _portal_act_restart.stat.exists
-    fail_msg: "SA-ASK-11: Secret site-portal-act-key is not deployed on this host - run Site portal - deploy first. See docs/PORTAL_ASK_ACT.md#sa-ask-11"
+    that: _portal_act_state.rc == 0 or (_portal_act_absent | bool and _portal_act_restart.stat.exists)
+    fail_msg: >-
+      {{ 'SA-ASK-11: Secret site-portal-act-key is not deployed on this host - run Site portal - deploy first. See docs/PORTAL_ASK_ACT.md#sa-ask-11'
+         if _portal_act_absent | bool else
+         'podman secret inspect site-portal-act-key failed (rc ' ~ _portal_act_state.rc ~ '): '
+         ~ (_portal_act_state.stderr | default('', true) | trim or 'no reason given')
+         ~ '. Nothing was changed. Rerun Site portal - refresh ACT key.' }}
     quiet: true
+  vars:
+    _portal_act_absent: "{{ 'no such secret' in (_portal_act_state.stderr | default('', true) | lower) }}"   # any other error proves nothing
 
 - name: ACT key | check the key loaded by the running portal
   ansible.builtin.command:

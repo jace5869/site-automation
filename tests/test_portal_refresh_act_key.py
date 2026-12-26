@@ -19,6 +19,10 @@ case "$1 $2" in
     ;;
   'secret inspect')
     test "$3" = site-portal-act-key || exit 1
+    if [ -f "$STATE/fail_inspect" ]; then
+      echo "Error: database is locked" >&2
+      exit 125
+    fi
     if [ -f "$STATE/secret_missing" ]; then
       echo "Error: no such secret" >&2
       exit 1
@@ -416,6 +420,20 @@ class TestRefreshActKey(unittest.TestCase):
             self.assertEqual(self._read(os.path.join(tmp, "hash")), self._hash_of(secret))
             self.assertFalse(os.path.exists(os.path.join(tmp, "stopped")))
             self._assert_no_secret(r2.stdout, secret)
+
+    def test_failed_inspect_is_not_a_missing_secret(self):
+        secret = "fake-act-key-inspect-fails"
+        with tempfile.TemporaryDirectory() as tmp:
+            env, cfg, home = self._old_podman(tmp, secret, "fail_create_once")
+            self._run(env, cfg, home)                                    # leaves the marker behind
+            before = self._events(tmp)
+            open(os.path.join(tmp, "fail_inspect"), "w").close()
+            r = self._run(env, cfg, home)
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertIn("database is locked", r.stdout)
+            self.assertIn("Nothing was changed", r.stdout)
+            self.assertNotIn("SA-ASK-11", r.stdout)
+            self.assertEqual(self._events(tmp), before)
 
     def test_health_never_answers_says_so(self):
         secret = "fake-act-key-health-down"
