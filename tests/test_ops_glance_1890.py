@@ -213,6 +213,24 @@ class Glance(unittest.TestCase):
         doc = self.model(src)
         self.assertEqual((doc["verdict"]["sev"], doc["vmware"]["clusters"][0]["cpu_unread"]), ("notread", 1))
 
+        # vCenter names two members and sends one: not a one-host cluster.
+        src, hosts, meta = self.healthy(ha=False)
+        del hosts[1]
+        doc = self.model(src)
+        row = doc["vmware"]["clusters"][0]
+        self.assertEqual([row[k] for k in ("hosts_total", "hosts_online", "hosts_unknown", "cpu_unread", "n_plus_one")], [2, 1, 1, 1, None])
+        self.assertEqual((doc["verdict"]["sev"], [c["title"] for c in doc["causes"]]), ("notread", ["CL: HA is off"]))
+        self.assertIn("CL: HA is off", doc["verdict"]["text"])
+        meta["ha"] = True
+        self.assertEqual(self.model(src)["verdict"]["sev"], "notread")
+
+        src, hosts, meta = self.healthy(ha=False)
+        hosts[0]["state"] = "notResponding"
+        doc = self.model(src)
+        text = {c["kind"]: c["impact"]["text"] for c in doc["causes"]}
+        self.assertEqual(set(text), {"host_down", "cluster_ha"})
+        self.assertTrue(text["cluster_ha"].startswith("A host is down"), text)
+
         # HA has nothing to restart on in a one-host cluster.
         src, hosts, meta = self.healthy(ha=False)
         del hosts[1], meta["hosts"][1]

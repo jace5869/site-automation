@@ -534,7 +534,7 @@
       source: "vSphere 8 certificate management"
     },
     cluster_ha: {
-      means: "Nothing is down. The cluster is not ready for a host failure: with HA off, the VMs of a failed host stay off until someone starts them; without a spare host the others have no room for them.",
+      means: "The cluster is not ready for a host failure: with HA off, the VMs of a failed host stay off until someone starts them; without a spare host the others have no room for them.",
       first: [
         "HA off: vCenter > cluster > Configure > vSphere Availability. Recent Tasks says who switched it off. It is often off during work on the storage or the network - is that work still going on?",
         "No spare host (N+1 lost): is a host in maintenance or missing? If all are there, the VMs have outgrown the cluster."

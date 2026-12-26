@@ -1470,7 +1470,10 @@ def build_ops_model(
             cl_unk = sum(1 for h in cl_hosts if h["state"] == "unknown")
             cpus = [h["cpu"] for h in cl_hosts if h["state"] in ("ok", "warn") and isinstance(h["cpu"], (int, float))]
             mems = [h["mem"] for h in cl_hosts if h["state"] in ("ok", "warn") and isinstance(h["mem"], (int, float))]
-            cl_total = len(cl_hosts) or len(cm.get("hosts") or ())
+            # A member vCenter names but did not send is a host not read, not a smaller cluster.
+            cl_total = max(len(cl_hosts), len(cm.get("hosts") or ()))
+            if cl_hosts:
+                cl_unk += cl_total - len(cl_hosts)
             cl_n1 = _n_plus_one(capacity_hosts.get(cl_key, []), cm.get("hosts"), cpu_crit, mem_crit) if cm and vc_current_ok else None
             # HA has nowhere to restart the VMs of a one-host cluster: off is its normal state.
             no_ha = raw_ha is False and cl_total > 1
