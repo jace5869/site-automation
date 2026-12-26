@@ -55,7 +55,7 @@ def together(story):
             start = len(out)
         elif isinstance(f, AnyTable):
             first = start if start is not None and all(isinstance(x, (Paragraph, Spacer)) for x in out[start:]) else len(out)
-            if len(out) - first <= 3:
+            if start is not None and len(out) - first <= 3:
                 out[first:] = [KeepTogether(out[first:] + [f])]
                 start = None
                 continue
