@@ -1351,6 +1351,7 @@ class Gate2CutTests(unittest.TestCase):
     def test_gate3_no_ack_no_snooze_anywhere(self):
         code = ("roles/site_portal_stack/files/static/vi-netapp.js", "roles/site_portal_stack/files/static/vi-netapp.css",
                 "roles/site_portal_stack/files/site_portal.py", "roles/site_portal_stack/files/ops_model.py",
+                "roles/site_portal_stack/files/ops_glance.py",
                 "roles/site_portal_stack/defaults/main.yml", "roles/site_portal_stack/tasks/main.yml",
                 "tests/test_no_side_scroll.py")
         allowed = ("no acknowledge", "acknowledge comes in a later release", "read-only alerts", "no ack/snooze", "no snooze",

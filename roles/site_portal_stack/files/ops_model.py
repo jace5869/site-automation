@@ -22,6 +22,8 @@ from ontap_keys import lun_rel      # 1.157.0: the one LUN identity rule (a tiny
 import time
 from urllib.parse import quote
 
+from ops_glance import ALERT_SEV_CSS, ALERT_SEV_RANK, build_glance, chain_id as _chain_id
+
 try:
     import ops_match
 except ImportError:
@@ -53,9 +55,7 @@ VALID_DURATIONS = ("1h", "4h", "8h", "until")
 HOST_NAME_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
 FEEDBACK_KEEP = 2000
 FEEDBACK_COMMENT_MAX = 500
-ALERT_SEV_RANK = {"P3": 1, "P2": 2, "P1": 3}
 ALERT_SEV_WORD = {"P3": "Info", "P2": "Warning", "P1": "Critical"}
-ALERT_SEV_CSS = {"P3": "info", "P2": "warn", "P1": "crit"}
 OPS_MODEL_VERSION = 1
 TB = float(1024 ** 4)
 GB = float(1024 ** 3)
@@ -607,10 +607,6 @@ def _calc_runway(
     return d_num, d_txt, d_sev, g_val, _fmt_growth(g_val)
 
 
-def _chain_id(*parts):
-    return ":".join(quote(str(part), safe="") for part in parts)
-
-
 def _vol_id(cl, svm, vname, lun=""):
     return _chain_id(cl, svm, vname, lun) if lun else _chain_id(cl, svm, vname)
 
@@ -946,14 +942,15 @@ def build_ops_model(
         fresh = _fresh_state(age_s, late_s, stale_s) if state == "ok" else "stale"
         vc_stale_lbl = ("stale, last read %s" % _fmt_utc(at, zone)) if fresh == "stale" else ""
         why = str(src.get("why") or "").strip()
+        snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
+        up = state == "ok" and bool(snap)
         feeds_out.append({
             "key": src_key, "kind": "vcenter", "name": "vCenter " + vc_name,
+            "read": up and fresh == "ok",
             "state": state, "fresh": fresh, "age_s": round(age_s, 1) if age_s is not None else None,
             "age_text": _fmt_dur(age_s) + " ago" if age_s is not None else "Not read",
             "as_of": _fmt_utc(at, zone), "why": why,
         })
-        snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
-        up = state == "ok" and bool(snap)
         mapping_available = mapping_available and up and fresh != "stale"
         cert_days, cert_state, cert_note = _vc_cert_info(snap, cert_warn, cert_crit)
         svc_health, svc_state, svc_note = _vc_svc_info(snap, up, why)
@@ -1554,6 +1551,7 @@ def build_ops_model(
         })
 
         # Datastores ("What Breaks")
+        down_shorts = {h["short"] for hosts in clusters_map.values() for h in hosts if h["state"] == "down"}
         stale_ontap_whys = [w for w in (on_status.get("why_by_cluster") or {}).values() if w and "stale" in w.lower()]
         for d in raw_dss:
             dname = str(d["name"])
@@ -1639,7 +1637,7 @@ def build_ops_model(
                 vsw = sw_by_key.get(vname.lower()) or sw_by_key.get(vshort.lower())
                 is_dc = vname.lower() in dc_names or vshort.lower() in dc_names or bool(vsw and vsw.get("is_dc"))
                 vh = _short(v.get("host") or "")
-                h_down = any(h["vc"] == vc_name and h["short"] == vh and h["state"] == "down" for h in all_hosts_flat)
+                h_down = vh in down_shorts
                 locked, pow_lbl = _vm_locked_info(v, host_down=h_down)
                 sizing_parts = []
                 if v.get("vcpu") is not None:
@@ -1898,15 +1896,16 @@ def build_ops_model(
             if fresh == "stale":
                 na_stale_lbl = "stale, last read %s" % _fmt_utc(at, zone) + ((" (%s ago)" % _fmt_dur(age_s)) if age_s is not None else "")
             why = str(src.get("why") or "").strip()
+            snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
+            cl = str(snap.get("cluster") or addr)
+            cl_site = _site_of_name(cl, site_pat, "")
             feeds_out.append({
                 "key": src_key, "kind": "ontap", "name": "ONTAP " + addr,
+                "site": cl_site, "read": bool(snap) and state == "ok" and fresh == "ok",
                 "state": state, "fresh": fresh, "age_s": round(age_s, 1) if age_s is not None else None,
                 "age_text": _fmt_dur(age_s) + " ago" if age_s is not None else "Not read",
                 "as_of": _fmt_utc(at, zone), "why": why,
             })
-            snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
-            cl = str(snap.get("cluster") or addr)
-            cl_site = _site_of_name(cl, site_pat, "")
             cluster_sites.add(cl_site)
             # A failed poll keeps the last live sample: every object live has seen shows that sample (all checks, its own
             # thresholds, its runway), marked stale with its read time; the report DB fills in only objects live never saw
@@ -2915,7 +2914,7 @@ def build_ops_model(
         },
     ]
 
-    return {
+    model = {
         "model_version": OPS_MODEL_VERSION,
         "now": now,
         "as_of": _fmt_utc(now, zone),
@@ -3021,6 +3020,8 @@ def build_ops_model(
         },
         "me": me if isinstance(me, dict) else {"can_run": False, "is_admin": False, "can_feedback": False, "templates": {}},
     }
+    model.update(build_glance(model))
+    return model
 
 
 def validate_action_request(body, max_hosts=50):

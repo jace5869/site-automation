@@ -765,6 +765,7 @@
       - {src: ontap_keys.py, dest: ontap_keys.py}
       - {src: ops_match.py, dest: ops_match.py}
       - {src: ops_model.py, dest: ops_model.py}
+      - {src: ops_glance.py, dest: ops_glance.py}
       - {src: ops_groups.py, dest: ops_groups.py}                          # 1.159.0: dashboard groups (shared, ops-groups.json)
       - {src: static/ops-common.css, dest: static/ops-common.css}
       - {src: static/vi-netapp.js, dest: static/vi-netapp.js}

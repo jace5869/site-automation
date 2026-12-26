@@ -9037,7 +9037,22 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         ops_opts["unmanage_flag_hours"] = getattr(cfg, "ops_unmanage_flag_hours", 8)
         can_run = cfg.ops_actions and portal.can_run_ops(who_cn)
         is_admin = bool(cfg.admin_allowed(who_cn))
+        expand_url = _ops_expand_href(nal_run_meta)
+        links = []
+        with access_pinned(cfg):
+            if ops_on_local and not netapp_scope:
+                if cfg.act_enabled and cfg.page_allowed(who_cn, "ops"):
+                    links.extend(("ask_act", "act_host"))
+                if cfg.page_allowed(who_cn, "snapshots"):
+                    links.append("snapshots")
+                if snapmirror_page is not None and cfg.page_allowed(who_cn, "snapmirror"):
+                    links.append("snapmirror")
+            if expand_url != cfg.path and ((nal_shown or {}).get("expand") or {}).get("on"):
+                action = portal.actions.get(expand_url.rsplit("/", 1)[-1])
+                if action and template_allowed(cfg, who_cn, action):
+                    links.append("expand")
         me_info = {
+            "links": links,
             "user": who_cn,
             "can_run": can_run,
             "actions_enabled": cfg.ops_actions,
@@ -9052,7 +9067,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             view, wall_m=wall_m, fleet_snap=fleet_snap, nal_shown=nal_shown, ad_dcs=ad_dcs,
             opts=ops_opts, now=now, zone=getattr(cfg, "tz_name", "") or "UTC",
             enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
-            expand_url=_ops_expand_href(nal_run_meta), nal_msg=nal_msg,
+            expand_url=expand_url, nal_msg=nal_msg,
         )
 
     def _build_snapmirror_doc(who_cn):
