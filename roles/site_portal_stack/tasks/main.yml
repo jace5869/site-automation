@@ -698,112 +698,112 @@
     _monitor_files:
       - {src: wall_fleet.py, dest: wall_fleet.py}
     _base_files:
-    - {src: portal_access.py, dest: portal_access.py}
-    - {src: docs_view.py, dest: docs_view.py}
-    - {src: portal_docs.py, dest: portal_docs.py}
-    - {src: static/docs.css, dest: static/docs.css}
-    - {src: static/docs.js, dest: static/docs.js}
-    - {src: "{{ role_path }}/../../docs/portal_docs_index.yml", dest: docs/portal_docs_index.yml}
-    - {src: portal_admin.py, dest: portal_admin.py}
-    - {src: portal_grants.py, dest: portal_grants.py}
-    - {src: static/admin.css, dest: static/admin.css}
-    - {src: static/admin.js, dest: static/admin.js}
-    - {src: site_portal.py, dest: site_portal.py}
-    - {src: start.sh, dest: start.sh}
-    - {src: static/lvm-grow.js, dest: static/lvm-grow.js}
-    - {src: static/lvm-grow.css, dest: static/lvm-grow.css}
-    - {src: static/portal.js, dest: static/portal.js}
-    - {src: static/teams-share.css, dest: static/teams-share.css}
-    - {src: static/portal.css, dest: static/portal.css}
-    - {src: static/portal-theme.js, dest: static/portal-theme.js}       # 1.75.2: the colours chosen last time
-    - {src: static/stigman-go.js, dest: static/stigman-go.js}           # 1.68.1: a scorecard link's go page
-    - {src: static/stigman-open.js, dest: static/stigman-open.js}       # 1.68.1: added to STIG Manager's page by nginx
-    - {src: "{{ role_path }}/../../plugins/filter/site_portal_filters.py", dest: site_portal_filters.py}
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_aap.py", dest: site_aap.py}
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_time.py", dest: site_time.py}
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_festive.py", dest: site_festive.py}   # 1.115.0: the Christmas theme
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_swis.py", dest: site_swis.py}
-    - {src: "{{ role_path }}/../ad_report/files/web/maplabel.js", dest: static/maplabel.js}
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_ad_layer.py", dest: site_ad_layer.py}
-    - {src: "{{ role_path }}/../ad_report/files/web/world-land.js", dest: static/world-land.js}
-    # 1.101.2: the live AD page - the AD report's SolarWinds reader and its section (the job's own), the page's live part
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_swis_db.py", dest: site_swis_db.py}
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_ad_swis.py", dest: site_ad_swis.py}
-    - {src: "{{ role_path }}/../../plugins/filter/ad_swis_filters.py", dest: ad_swis_filters.py}
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_report_db.py", dest: site_report_db.py}
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_ad_ident.py", dest: site_ad_ident.py}
-    # 1.120.0: approvers and requesters from AD groups - the reader and the AD report's LDAP connection
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_ldap.py", dest: site_ldap.py}
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_ad_groups.py", dest: site_ad_groups.py}
-    - {src: ad_replication.py, dest: ad_replication.py}
-    - {src: "{{ role_path }}/../../plugins/filter/ad_filters.py", dest: ad_filters.py}
-    - {src: "{{ role_path }}/../../plugins/filter/ad_repl_filters.py", dest: ad_repl_filters.py}
-    - {src: "{{ role_path }}/../ad_report/files/web/admap.js", dest: static/admap.js}
-    - {src: "{{ role_path }}/../ad_report/files/web/admap.css", dest: static/admap.css}
-    - {src: static/ad-page.js, dest: static/ad-page.js}
-    - {src: static/ad-page.css, dest: static/ad-page.css}
-    # NetApp report DB reader (feeds VI & NetApp NetApp tab)
-    - {src: netapp_live.py, dest: netapp_live.py}
-    # Shared live collectors & offline assets (vCenter/ONTAP/SolarWinds, coastline, Teams share)
-    - {src: wall_model.py, dest: wall_model.py}
-    - {src: wall_live.py, dest: wall_live.py}
-    - {src: static/wall-land.js, dest: static/wall-land.js}
-    - {src: static/wall-share.js, dest: static/wall-share.js}            # Share to Teams
-    - {src: static/wall-cards.js, dest: static/wall-cards.js}            # Shared freshness helpers & cards
-    - {src: static/portal-looks.css, dest: static/portal-looks.css}      # the looks (portal_look)
-    - {src: static/depth.css, dest: static/depth.css}
-    - {src: static/depth.js, dest: static/depth.js}
-    - {src: static/portal-looks.js, dest: static/portal-looks.js}
-    # Offline Site map (reuses wall-land.js) and read-only My access
-    - {src: wall_health.py, dest: wall_health.py}
-    - {src: my_access.py, dest: my_access.py}
-    - {src: static/site-map.js, dest: static/site-map.js}
-    - {src: static/site-map.css, dest: static/site-map.css}
-    - {src: static/my-access.js, dest: static/my-access.js}
-    - {src: static/my-access.css, dest: static/my-access.css}
-    # 1.153.0: Operations VI & NetApp tabbed workspace (replaces ANCC wall, ESXi, and NetApp pages)
-    - {src: ontap_keys.py, dest: ontap_keys.py}
-    - {src: ops_match.py, dest: ops_match.py}
-    - {src: ops_model.py, dest: ops_model.py}
-    - {src: ops_groups.py, dest: ops_groups.py}                          # 1.159.0: dashboard groups (shared, ops-groups.json)
-    - {src: static/ops-common.css, dest: static/ops-common.css}
-    - {src: static/vi-netapp.js, dest: static/vi-netapp.js}
-    - {src: static/vi-netapp.css, dest: static/vi-netapp.css}
-    # 1.157.0: Operations > SnapMirror page on the ops-kit (tiles, table, live pill, flow map)
-    - {src: "{{ role_path }}/../../plugins/filter/servicenow_insights_backlog.py", dest: servicenow_insights_backlog.py}
-    - {src: insights_page.py, dest: insights_page.py}
-    - {src: "{{ role_path }}/../../plugins/filter/servicenow_insights_filters.py", dest: servicenow_insights_filters.py}
-    - {src: static/insights.js, dest: static/insights.js}
-    - {src: static/insights.css, dest: static/insights.css}
-    - {src: containers_page.py, dest: containers_page.py}
-    - {src: static/containers.js, dest: static/containers.js}
-    - {src: static/containers.css, dest: static/containers.css}
-    - {src: snapshot_inventory.py, dest: snapshot_inventory.py}
-    - {src: snapshots_page.py, dest: snapshots_page.py}
-    - {src: static/snapshots.js, dest: static/snapshots.js}
-    - {src: static/snapshots.css, dest: static/snapshots.css}
-    - {src: snapmirror_page.py, dest: snapmirror_page.py}
-    - {src: static/ops-kit.js, dest: static/ops-kit.js}
-    - {src: static/ops-kit.css, dest: static/ops-kit.css}
-    - {src: static/snapmirror.js, dest: static/snapmirror.js}
-    - {src: static/snapmirror.css, dest: static/snapmirror.css}
-    # 1.152.0: Zero Trust tracker (MySQL report DB, .xlsx/.csv import/export)
-    - {src: zta_tracker.py, dest: zta_tracker.py}
-    - {src: static/zta.js, dest: static/zta.js}
-    - {src: static/zta.css, dest: static/zta.css}
-    # 1.167.0: Demands tracker (MySQL report DB, .docx TAP extractor)
-    - {src: demands_store.py, dest: demands_store.py}
-    - {src: static/demands.js, dest: static/demands.js}
-    - {src: static/demands.css, dest: static/demands.css}
-    # Ask ACT runs in the portal with the ACT evidence reader
-    - {src: review_schema.py, dest: review_schema.py}
-    - {src: live_review.py, dest: live_review.py}
-    - {src: ask_act.py, dest: ask_act.py}
-    - {src: "{{ role_path }}/../../plugins/module_utils/site_redact.py", dest: site_redact.py}
-    - {src: ask_store.py, dest: ask_store.py}
-    - {src: static/ask-act.js, dest: static/ask-act.js}
-    - {src: static/ask-act.css, dest: static/ask-act.css}
-    - {src: "{{ role_path }}/../../vendor/act/act", dest: act}
+      - {src: portal_access.py, dest: portal_access.py}
+      - {src: docs_view.py, dest: docs_view.py}
+      - {src: portal_docs.py, dest: portal_docs.py}
+      - {src: static/docs.css, dest: static/docs.css}
+      - {src: static/docs.js, dest: static/docs.js}
+      - {src: "{{ role_path }}/../../docs/portal_docs_index.yml", dest: docs/portal_docs_index.yml}
+      - {src: portal_admin.py, dest: portal_admin.py}
+      - {src: portal_grants.py, dest: portal_grants.py}
+      - {src: static/admin.css, dest: static/admin.css}
+      - {src: static/admin.js, dest: static/admin.js}
+      - {src: site_portal.py, dest: site_portal.py}
+      - {src: start.sh, dest: start.sh}
+      - {src: static/lvm-grow.js, dest: static/lvm-grow.js}
+      - {src: static/lvm-grow.css, dest: static/lvm-grow.css}
+      - {src: static/portal.js, dest: static/portal.js}
+      - {src: static/teams-share.css, dest: static/teams-share.css}
+      - {src: static/portal.css, dest: static/portal.css}
+      - {src: static/portal-theme.js, dest: static/portal-theme.js}       # 1.75.2: the colours chosen last time
+      - {src: static/stigman-go.js, dest: static/stigman-go.js}           # 1.68.1: a scorecard link's go page
+      - {src: static/stigman-open.js, dest: static/stigman-open.js}       # 1.68.1: added to STIG Manager's page by nginx
+      - {src: "{{ role_path }}/../../plugins/filter/site_portal_filters.py", dest: site_portal_filters.py}
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_aap.py", dest: site_aap.py}
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_time.py", dest: site_time.py}
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_festive.py", dest: site_festive.py}   # 1.115.0: the Christmas theme
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_swis.py", dest: site_swis.py}
+      - {src: "{{ role_path }}/../ad_report/files/web/maplabel.js", dest: static/maplabel.js}
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_ad_layer.py", dest: site_ad_layer.py}
+      - {src: "{{ role_path }}/../ad_report/files/web/world-land.js", dest: static/world-land.js}
+      # 1.101.2: the live AD page - the AD report's SolarWinds reader and its section (the job's own), the page's live part
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_swis_db.py", dest: site_swis_db.py}
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_ad_swis.py", dest: site_ad_swis.py}
+      - {src: "{{ role_path }}/../../plugins/filter/ad_swis_filters.py", dest: ad_swis_filters.py}
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_report_db.py", dest: site_report_db.py}
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_ad_ident.py", dest: site_ad_ident.py}
+      # 1.120.0: approvers and requesters from AD groups - the reader and the AD report's LDAP connection
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_ldap.py", dest: site_ldap.py}
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_ad_groups.py", dest: site_ad_groups.py}
+      - {src: ad_replication.py, dest: ad_replication.py}
+      - {src: "{{ role_path }}/../../plugins/filter/ad_filters.py", dest: ad_filters.py}
+      - {src: "{{ role_path }}/../../plugins/filter/ad_repl_filters.py", dest: ad_repl_filters.py}
+      - {src: "{{ role_path }}/../ad_report/files/web/admap.js", dest: static/admap.js}
+      - {src: "{{ role_path }}/../ad_report/files/web/admap.css", dest: static/admap.css}
+      - {src: static/ad-page.js, dest: static/ad-page.js}
+      - {src: static/ad-page.css, dest: static/ad-page.css}
+      # NetApp report DB reader (feeds VI & NetApp NetApp tab)
+      - {src: netapp_live.py, dest: netapp_live.py}
+      # Shared live collectors & offline assets (vCenter/ONTAP/SolarWinds, coastline, Teams share)
+      - {src: wall_model.py, dest: wall_model.py}
+      - {src: wall_live.py, dest: wall_live.py}
+      - {src: static/wall-land.js, dest: static/wall-land.js}
+      - {src: static/wall-share.js, dest: static/wall-share.js}            # Share to Teams
+      - {src: static/wall-cards.js, dest: static/wall-cards.js}            # Shared freshness helpers & cards
+      - {src: static/portal-looks.css, dest: static/portal-looks.css}      # the looks (portal_look)
+      - {src: static/depth.css, dest: static/depth.css}
+      - {src: static/depth.js, dest: static/depth.js}
+      - {src: static/portal-looks.js, dest: static/portal-looks.js}
+      # Offline Site map (reuses wall-land.js) and read-only My access
+      - {src: wall_health.py, dest: wall_health.py}
+      - {src: my_access.py, dest: my_access.py}
+      - {src: static/site-map.js, dest: static/site-map.js}
+      - {src: static/site-map.css, dest: static/site-map.css}
+      - {src: static/my-access.js, dest: static/my-access.js}
+      - {src: static/my-access.css, dest: static/my-access.css}
+      # 1.153.0: Operations VI & NetApp tabbed workspace (replaces ANCC wall, ESXi, and NetApp pages)
+      - {src: ontap_keys.py, dest: ontap_keys.py}
+      - {src: ops_match.py, dest: ops_match.py}
+      - {src: ops_model.py, dest: ops_model.py}
+      - {src: ops_groups.py, dest: ops_groups.py}                          # 1.159.0: dashboard groups (shared, ops-groups.json)
+      - {src: static/ops-common.css, dest: static/ops-common.css}
+      - {src: static/vi-netapp.js, dest: static/vi-netapp.js}
+      - {src: static/vi-netapp.css, dest: static/vi-netapp.css}
+      # 1.157.0: Operations > SnapMirror page on the ops-kit (tiles, table, live pill, flow map)
+      - {src: "{{ role_path }}/../../plugins/filter/servicenow_insights_backlog.py", dest: servicenow_insights_backlog.py}
+      - {src: insights_page.py, dest: insights_page.py}
+      - {src: "{{ role_path }}/../../plugins/filter/servicenow_insights_filters.py", dest: servicenow_insights_filters.py}
+      - {src: static/insights.js, dest: static/insights.js}
+      - {src: static/insights.css, dest: static/insights.css}
+      - {src: containers_page.py, dest: containers_page.py}
+      - {src: static/containers.js, dest: static/containers.js}
+      - {src: static/containers.css, dest: static/containers.css}
+      - {src: snapshot_inventory.py, dest: snapshot_inventory.py}
+      - {src: snapshots_page.py, dest: snapshots_page.py}
+      - {src: static/snapshots.js, dest: static/snapshots.js}
+      - {src: static/snapshots.css, dest: static/snapshots.css}
+      - {src: snapmirror_page.py, dest: snapmirror_page.py}
+      - {src: static/ops-kit.js, dest: static/ops-kit.js}
+      - {src: static/ops-kit.css, dest: static/ops-kit.css}
+      - {src: static/snapmirror.js, dest: static/snapmirror.js}
+      - {src: static/snapmirror.css, dest: static/snapmirror.css}
+      # 1.152.0: Zero Trust tracker (MySQL report DB, .xlsx/.csv import/export)
+      - {src: zta_tracker.py, dest: zta_tracker.py}
+      - {src: static/zta.js, dest: static/zta.js}
+      - {src: static/zta.css, dest: static/zta.css}
+      # 1.167.0: Demands tracker (MySQL report DB, .docx TAP extractor)
+      - {src: demands_store.py, dest: demands_store.py}
+      - {src: static/demands.js, dest: static/demands.js}
+      - {src: static/demands.css, dest: static/demands.css}
+      # Ask ACT runs in the portal with the ACT evidence reader
+      - {src: review_schema.py, dest: review_schema.py}
+      - {src: live_review.py, dest: live_review.py}
+      - {src: ask_act.py, dest: ask_act.py}
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_redact.py", dest: site_redact.py}
+      - {src: ask_store.py, dest: ask_store.py}
+      - {src: static/ask-act.js, dest: static/ask-act.js}
+      - {src: static/ask-act.css, dest: static/ask-act.css}
+      - {src: "{{ role_path }}/../../vendor/act/act", dest: act}
   when: item.dest != 'act' or site_act_enabled | default(true) | bool
   loop_control:
     label: "{{ item.dest }}"
