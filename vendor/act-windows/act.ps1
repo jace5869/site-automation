@@ -194,7 +194,7 @@ param(
     [switch] $Test
 )
 
-$script:ActVersion = '0.7.1'
+$script:ActVersion = '0.7.2'
 # Parallel read workers load this program text into their runspaces: the image this process
 # started with, never the file on disk (a task may have edited it since).
 $script:ActProgramText = ''
@@ -315,6 +315,10 @@ $script:GenAiTimeout = 120
 $script:TurnDeadline = $null
 $script:ModelCallCancelled = $false
 $script:LastModelFailure = ''
+$script:LastModelUnavailable = $false
+$script:LastModelUnavailableCode = $null
+$script:LastModelUnavailableReason = ''
+$script:RefusedModels = @{}
 $script:LastReplyToolCalls = $null
 $script:ModelRetries = [ordered]@{ length = 0; rescue = 0; rate_limited = 0; content_filter = 0 }
 $script:StreamNoted = @{}
@@ -875,12 +879,309 @@ function Save-ActProviderRoles {
         }
         Write-ActConfigDocument $config $Path
         $script:UserConfigPath = $Path
+        $prov = $script:Providers[$script:Provider]
+        if ($SetPlanModel) { $prov.SavedPlanModel = ('' + $PlanModel).Trim() }
+        if ($SetWorkerModel) { $prov.SavedWorkerModel = ('' + $WorkerModel).Trim() }
+        if ($SetModel -and -not [string]::IsNullOrWhiteSpace($Model)) { $prov.SavedModel = ('' + $Model).Trim() }
         $res.Ok = $true
         return $res
     } catch {
         $res.Error = $_.Exception.Message
         return $res
     }
+}
+
+function Get-ProviderModelEnvName {
+    param([string] $ProviderKey = $script:Provider)
+    if ($null -ne $script:Providers -and $script:Providers.ContainsKey($ProviderKey)) {
+        $p = $script:Providers[$ProviderKey]
+        if ($p.ContainsKey('ModelEnv') -and -not [string]::IsNullOrWhiteSpace($p.ModelEnv)) {
+            return ('' + $p.ModelEnv).Trim()
+        }
+    }
+    switch (('' + $ProviderKey).ToLower()) {
+        'asksage'    { return 'ASKSAGE_MODEL' }
+        'genai-beta' { return 'GENAI_BETA_MODEL' }
+        default      { return 'GENAI_MODEL' }
+    }
+}
+
+function Test-DigitsOnlyModel {
+    param([string] $Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
+    return ($Value.Trim() -match '^[0-9]+$')
+}
+
+function Read-ValidSavedModel {
+    param([string] $ProviderKey, [string] $FieldName, [string] $RawValue, [System.Collections.ArrayList] $BadValues = $null)
+    $v = ('' + $RawValue).Trim()
+    if (Test-DigitsOnlyModel $v) {
+        if ($null -ne $BadValues) { [void]$BadValues.Add(@{ Provider = $ProviderKey; Field = $FieldName; Value = $v }) }
+        return ''
+    }
+    return $v
+}
+
+function Resolve-ModelArgValue {
+    # Resolve a typed model argument for :planmodel or :worker.
+    # Digits-only values resolve against the provider's model list or are refused ($null).
+    param([string] $Value, [string] $CurrentModel = '', [string] $ProviderKey = $script:Provider)
+    $v = ('' + $Value).Trim()
+    if (-not (Test-DigitsOnlyModel $v)) { return $v }
+    $list = @()
+    if ($null -ne $script:Providers -and $script:Providers.ContainsKey($ProviderKey)) {
+        $p = $script:Providers[$ProviderKey]
+        if ($null -ne $p.Models) {
+            $list = @($p.Models | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not (Test-DigitsOnlyModel $_) })
+        }
+    }
+    if ($list.Count -eq 0) {
+        $keep = if (-not [string]::IsNullOrWhiteSpace($CurrentModel) -and -not (Test-DigitsOnlyModel $CurrentModel)) { $CurrentModel } else { 'current' }
+        Write-Themed warning ("  The model list did not load, so numbers do not work here. Type the full model name, or press Enter to keep " + $keep + ".")
+        return $null
+    }
+    $idx = 0
+    if ([int]::TryParse($v, [ref]$idx) -and $idx -ge 1 -and $idx -le $list.Count) {
+        return $list[$idx - 1]
+    }
+    Write-Themed warning '  Choose a listed number or type the model name.'
+    return $null
+}
+
+function Resolve-ExecutionModel {
+    # Exact 0.7.2 precedence for the model that runs steps:
+    # 1. -Model flag  2. session pick (:model, :worker, :setup)
+    # 3. provider env model var  4. saved worker  5. saved model  6. default.
+    # Digits-only values from any source are never used.
+    param([string] $ProviderKey = $script:Provider)
+    $envVar = Get-ProviderModelEnvName $ProviderKey
+    $envVal = if ($envVar) { ('' + (Get-EnvOrDefault $envVar '')).Trim() } else { '' }
+    if (Test-DigitsOnlyModel $envVal) { $envVal = '' }
+    if ($null -eq $script:Providers -or -not $script:Providers.ContainsKey($ProviderKey)) {
+        $fallbackCur = if (-not (Test-DigitsOnlyModel $script:GenAiModel)) { '' + $script:GenAiModel } else { 'gemini-3.1-pro-preview' }
+        return @{ Model = $fallbackCur; Source = 'default'; Label = ''; EnvVar = $envVar; EnvValue = $envVal }
+    }
+    $p = $script:Providers[$ProviderKey]
+    $savedWorker = if ($p.ContainsKey('SavedWorkerModel')) { ('' + $p.SavedWorkerModel).Trim() } else { '' }
+    $savedModel = if ($p.ContainsKey('SavedModel')) { ('' + $p.SavedModel).Trim() } else { '' }
+    $defaultModel = if ($p.ContainsKey('DefaultModel') -and -not [string]::IsNullOrWhiteSpace($p.DefaultModel) -and -not (Test-DigitsOnlyModel $p.DefaultModel)) { ('' + $p.DefaultModel).Trim() }
+                    elseif (-not [string]::IsNullOrWhiteSpace($script:GenAiModel) -and -not (Test-DigitsOnlyModel $script:GenAiModel)) { ('' + $script:GenAiModel).Trim() }
+                    else { 'gemini-3.1-pro-preview' }
+    $sessionPick = if ($p.ContainsKey('SessionWorkerModel')) { ('' + $p.SessionWorkerModel).Trim() } else { '' }
+    $launchVal = if ($p.ContainsKey('LaunchModel')) { ('' + $p.LaunchModel).Trim() } else { '' }
+
+    if (-not [string]::IsNullOrWhiteSpace($launchVal) -and -not (Test-DigitsOnlyModel $launchVal)) {
+        return @{ Model = $launchVal; Source = 'flag'; Label = '(from -Model flag)'; EnvVar = $envVar; EnvValue = $envVal }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($sessionPick) -and -not (Test-DigitsOnlyModel $sessionPick)) {
+        return @{ Model = $sessionPick; Source = 'session'; Label = ''; EnvVar = $envVar; EnvValue = $envVal }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($envVal)) {
+        return @{ Model = $envVal; Source = 'env'; Label = "(from $envVar in your environment)"; EnvVar = $envVar; EnvValue = $envVal }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($savedWorker) -and -not (Test-DigitsOnlyModel $savedWorker)) {
+        return @{ Model = $savedWorker; Source = 'saved_worker'; Label = ''; EnvVar = $envVar; EnvValue = $envVal }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($savedModel) -and -not (Test-DigitsOnlyModel $savedModel)) {
+        return @{ Model = $savedModel; Source = 'saved_model'; Label = ''; EnvVar = $envVar; EnvValue = $envVal }
+    }
+    return @{ Model = $defaultModel; Source = 'default'; Label = ''; EnvVar = $envVar; EnvValue = $envVal }
+}
+
+function Get-ModelOriginDescription {
+    param([string] $Model, [string] $ProviderKey = $script:Provider)
+    if ($null -ne $script:Providers -and $script:Providers.ContainsKey($ProviderKey)) {
+        $p = $script:Providers[$ProviderKey]
+        $info = Resolve-ExecutionModel $ProviderKey
+        if ($info.Model -eq $Model) {
+            switch ($info.Source) {
+                'flag'         { return '-Model flag' }
+                'session'      { return 'session choice' }
+                'env'          { return ($info.EnvVar + ' in your environment') }
+                'saved_worker' { return 'saved worker' }
+                'saved_model'  { return 'saved model' }
+                'default'      { return 'default' }
+            }
+        }
+        $envVar = Get-ProviderModelEnvName $ProviderKey
+        $envVal = if ($envVar) { ('' + (Get-EnvOrDefault $envVar '')).Trim() } else { '' }
+        if (-not (Test-DigitsOnlyModel $envVal) -and $envVal -eq $Model) { return ($envVar + ' in your environment') }
+        if ($p.ContainsKey('LaunchModel') -and ('' + $p.LaunchModel).Trim() -eq $Model) { return '-Model flag' }
+        if ($p.ContainsKey('SessionWorkerModel') -and ('' + $p.SessionWorkerModel).Trim() -eq $Model) { return 'session choice' }
+        if ($p.ContainsKey('SavedWorkerModel') -and ('' + $p.SavedWorkerModel).Trim() -eq $Model) { return 'saved worker' }
+        if ($p.ContainsKey('SavedPlanModel') -and ('' + $p.SavedPlanModel).Trim() -eq $Model) { return 'saved planner' }
+        if ($p.ContainsKey('SavedModel') -and ('' + $p.SavedModel).Trim() -eq $Model) { return 'saved model' }
+        if (-not [string]::IsNullOrWhiteSpace($script:PlanModel) -and $script:PlanModel -eq $Model) { return 'planner' }
+    }
+    return 'current setting'
+}
+
+function Write-EnvModelWarning {
+    param([string] $ProviderKey = $script:Provider)
+    $envVar = Get-ProviderModelEnvName $ProviderKey
+    if ([string]::IsNullOrWhiteSpace($envVar)) { return }
+    $envVal = ('' + (Get-EnvOrDefault $envVar '')).Trim()
+    if (-not [string]::IsNullOrWhiteSpace($envVal)) {
+        Write-Themed warning ($envVar + '=' + $envVal + ' is set in your environment and will be used again at the next start. Remove it from your shell profile to keep this choice.')
+    }
+}
+
+function Test-SavedRolesExist {
+    param([string] $ProviderKey = $script:Provider)
+    if ($null -eq $script:Providers -or -not $script:Providers.ContainsKey($ProviderKey)) { return $false }
+    $p = $script:Providers[$ProviderKey]
+    $sp = if ($p.ContainsKey('SavedPlanModel')) { ('' + $p.SavedPlanModel).Trim() } else { '' }
+    $sw = if ($p.ContainsKey('SavedWorkerModel')) { ('' + $p.SavedWorkerModel).Trim() } else { '' }
+    return (-not [string]::IsNullOrWhiteSpace($sp) -or -not [string]::IsNullOrWhiteSpace($sw))
+}
+
+function Test-ModelFallbackAllowed {
+    param([string] $ProviderKey = $script:Provider)
+    return ((Test-SavedRolesExist $ProviderKey) -or (Test-InteractiveSession))
+}
+
+function Get-ModelRefusalKey {
+    param([string] $Model, [string] $ProviderKey = $script:Provider)
+    return (('' + $ProviderKey).ToLower() + '|' + ('' + $Model).Trim().ToLower())
+}
+
+function Add-RefusedModel {
+    param([string] $Model, [string] $ProviderKey = $script:Provider)
+    if ([string]::IsNullOrWhiteSpace($Model)) { return }
+    if ($null -eq $script:RefusedModels) { $script:RefusedModels = @{} }
+    $script:RefusedModels[(Get-ModelRefusalKey $Model $ProviderKey)] = $true
+}
+
+function Remove-RefusedModel {
+    # An explicit pick or a new key/URL gives a refused model another try.
+    # Without -Models, every refusal of the provider is forgotten.
+    param([string[]] $Models = @(), [string] $ProviderKey = $script:Provider)
+    if ($null -eq $script:RefusedModels) { return }
+    if (@($Models).Count -eq 0) {
+        $prefix = Get-ModelRefusalKey '' $ProviderKey
+        foreach ($k in @($script:RefusedModels.Keys)) {
+            if ($k.StartsWith($prefix)) { $script:RefusedModels.Remove($k) }
+        }
+        return
+    }
+    foreach ($m in $Models) { $script:RefusedModels.Remove((Get-ModelRefusalKey $m $ProviderKey)) }
+}
+
+function Test-ModelRefused {
+    param([string] $Model, [string] $ProviderKey = $script:Provider)
+    if ([string]::IsNullOrWhiteSpace($Model) -or $null -eq $script:RefusedModels) { return $false }
+    return ($script:RefusedModels[(Get-ModelRefusalKey $Model $ProviderKey)] -eq $true)
+}
+
+function Get-ModelFallbackCandidates {
+    # Fallback order: saved worker, then planner, skipping the current and refused models.
+    param([string] $ExcludeModel = '', [string] $ProviderKey = $script:Provider)
+    $raw = @()
+    if ($null -ne $script:Providers -and $script:Providers.ContainsKey($ProviderKey)) {
+        $p = $script:Providers[$ProviderKey]
+        if ($p.ContainsKey('SavedWorkerModel') -and -not [string]::IsNullOrWhiteSpace($p.SavedWorkerModel)) {
+            $raw += ('' + $p.SavedWorkerModel).Trim()
+        }
+        if (-not [string]::IsNullOrWhiteSpace($script:PlanModel)) {
+            $raw += ('' + $script:PlanModel).Trim()
+        } elseif ($p.ContainsKey('SavedPlanModel') -and -not [string]::IsNullOrWhiteSpace($p.SavedPlanModel)) {
+            $raw += ('' + $p.SavedPlanModel).Trim()
+        }
+    } elseif (-not [string]::IsNullOrWhiteSpace($script:PlanModel)) {
+        $raw += ('' + $script:PlanModel).Trim()
+    }
+    $out = @()
+    $seen = @{}
+    if (-not [string]::IsNullOrWhiteSpace($ExcludeModel)) { $seen[$ExcludeModel.Trim().ToLower()] = $true }
+    foreach ($c in $raw) {
+        $k = $c.ToLower()
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        if (-not (Test-ModelRefused $c $ProviderKey)) { $out += $c }
+    }
+    return $out
+}
+
+function Get-EffectiveExecutionModel {
+    param([string] $Model = $script:GenAiModel, [string] $ProviderKey = $script:Provider)
+    if ((Test-ModelFallbackAllowed $ProviderKey) -and (Test-ModelRefused $Model $ProviderKey)) {
+        $cands = @(Get-ModelFallbackCandidates $Model $ProviderKey)
+        if ($cands.Count -gt 0) { return $cands[0] }
+    }
+    return $Model
+}
+
+function Test-ModelUnavailableError {
+    # True only when the provider reports the MODEL is unavailable to this key:
+    # 403 no access to this model, 404/400 unknown or unavailable model.
+    # Never true for 401, bad key, quota/429, content filter/moderation/blocked,
+    # parameter errors, or network/timeout errors.
+    param($Code, [string] $BodyText = '', [string] $Message = '', [string] $Model = '')
+    if ($null -eq $Code) { return $false }
+    $c = [int]$Code
+    if ($c -notin @(400, 403, 404)) { return $false }
+    $text = ('' + $BodyText + ' ' + $Message).Trim()
+    if (-not $text) { return $false }
+    # Exclude quota/rate-limit, content/safety/moderation filter, bad key/auth, and parameter errors.
+    if ($text -match $script:QuotaRegex) { return $false }
+    if ($text -match '(?i)(quota|rate.?limit|usage limit|token limit|insufficient_quota|too many requests)') { return $false }
+    if ($text -match '(?i)(content_filter|prohibited_content|safety.?filter|policy.?violation|moderation|blocked|blocklist|guardrail|safety.?policy|refusal)') { return $false }
+    if ($text -match '(?i)(invalid api key|invalid.?token|token is invalid|api key not valid|expired.{0,20}key|key.{0,20}expired|key.{0,20}locked|key.{0,20}revoked|authentication failed|incorrect api key)') { return $false }
+    if ($text -match '(?i)(invalid\s+model\s+parameter|unknown\s+parameter|invalid\s+parameter|unsupported\s+parameter|unrecognized\s+request\s+argument|parameter.{0,40}(invalid|unsupported|unknown|not\s+supported)|invalid.{0,30}\b(temperature|top_p|top_k|max_tokens|max_completion_tokens|tools|tool_choice|response_format|stream|messages|prefill|seed|stop|penalty)\b)') { return $false }
+    if ($c -eq 404) {
+        return ((Test-ModelNotServed $BodyText $Model) -or (Test-ModelNotServed $Message $Model))
+    }
+    if ($c -eq 403) {
+        return ($text -match '(?i)(no access|do(es)? not have access|not have permission|access.{0,40}model|permission.{0,40}model|model.{0,60}(not allowed|not permitted|not available|not enabled|disabled|restricted|forbidden|unauthorized|not authorized|not supported|not found)|not (allowed|authorized|permitted|available).{0,40}model|model_not_found|unknown model|no such model|does not exist|retired|deprecat)')
+    }
+    # 400
+    return ($text -match '(?i)(unknown model|invalid model(?!\s+(?:parameter|argument|field|option|setting|request|input|payload)\b)|no such model|model_not_found|unsupported_model|model.{0,80}(not (be )?found|does not exist|not supported|not available|not served|retired|deprecated|unknown)|not found.{0,80}model|does not exist.{0,80}model)')
+}
+
+function Get-DisplayWorkerModel {
+    param([string] $ProviderKey = $script:Provider)
+    if ($script:Worker) { return $script:Worker.SessionModel }
+    $base = $script:GenAiModel
+    if ($ProviderKey -ne $script:Provider -or [string]::IsNullOrWhiteSpace($base)) {
+        $base = (Resolve-ExecutionModel $ProviderKey).Model
+    } else {
+        $info = Resolve-ExecutionModel $ProviderKey
+        if ($info.Source -in @('flag', 'session', 'env', 'saved_worker', 'saved_model')) {
+            $base = $info.Model
+        }
+    }
+    return (Get-EffectiveExecutionModel $base $ProviderKey)
+}
+
+function Get-DelegateModel {
+    # Model for a delegated task that names none: a session pick, then -WorkerModel or
+    # ACT_WORKER_MODEL, then the saved worker unless -Model or the environment decides.
+    $info = Resolve-ExecutionModel $script:Provider
+    $launch = ''
+    if ($null -ne $script:Providers -and $script:Providers.ContainsKey($script:Provider)) {
+        $launch = ('' + $script:Providers[$script:Provider].LaunchWorkerModel).Trim()
+    }
+    if ($info.Source -ne 'session' -and $launch) {
+        return (Get-EffectiveExecutionModel $launch $script:Provider)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($script:WorkerModel) -and
+        -not (Test-DigitsOnlyModel $script:WorkerModel) -and $info.Source -notin @('env', 'flag')) {
+        return (Get-EffectiveExecutionModel $script:WorkerModel $script:Provider)
+    }
+    # Inside a worker the session's model counts, not the one that worker was given by name.
+    $base = if ($script:Worker) { $script:Worker.SessionModel } else { $script:GenAiModel }
+    return (Get-EffectiveExecutionModel $base $script:Provider)
+}
+
+function Get-DelegateModelNote {
+    # Names the model of delegated tasks when it is not the Worker model shown.
+    $model = Get-DelegateModel
+    if ($model -eq (Get-DisplayWorkerModel $script:Provider)) { return '' }
+    $note = 'Delegated tasks run on ' + $model
+    if ($model -eq ('' + $script:Providers[$script:Provider].LaunchWorkerModel).Trim()) {
+        $note += '  (from -WorkerModel or ACT_WORKER_MODEL)'
+    }
+    return $note
 }
 
 function Write-RoleSaveResult {
@@ -1142,8 +1443,13 @@ function Initialize-KeySettings {
 function Initialize-ActConfig {
     $script:UserConfigPath = Get-ActConfigPath
     $userConfig = Read-ActUserConfig $script:UserConfigPath
+    $script:RefusedModels = @{}
+    $badSavedModels = New-Object System.Collections.ArrayList
     $storedGenAiUrl = Get-StoredProviderValue $userConfig 'genai' 'url' 'https://api.genai.mil/v1/chat/completions'
-    $storedGenAiModel = Get-StoredProviderValue $userConfig 'genai' 'model' 'gemini-3.1-pro-preview'
+    $rawStoredGenAiModel = Read-ValidSavedModel 'genai' 'model' (Get-StoredProviderValue $userConfig 'genai' 'model' '') $badSavedModels
+    $rawStoredGenAiPlan = Read-ValidSavedModel 'genai' 'plan_model' (Get-StoredProviderValue $userConfig 'genai' 'plan_model' '') $badSavedModels
+    $rawStoredGenAiWorker = Read-ValidSavedModel 'genai' 'worker_model' (Get-StoredProviderValue $userConfig 'genai' 'worker_model' '') $badSavedModels
+    $storedGenAiModel = if ($rawStoredGenAiModel) { $rawStoredGenAiModel } else { 'gemini-3.1-pro-preview' }
     $storedGenAiKey = Unprotect-ActConfigSecret (Get-StoredProviderValue $userConfig 'genai' 'key_protected' '')
     # Key pools (0.6.26): the environment's keys, else the file's (key, then api_keys), else embedded.
     $script:KeyConfigErrors = @()
@@ -1155,10 +1461,16 @@ function Initialize-ActConfig {
     $script:GenAiTimeout = Get-ValidatedEnvInt 'GENAI_TIMEOUT' 120 5 3600
     $script:ApiRetries   = Get-ValidatedEnvInt 'GENAI_RETRIES' 3 0 10
 
-    if (-not [string]::IsNullOrEmpty($Model)) {
-        $script:GenAiModel = $Model
+    $badFlagOverrides = New-Object System.Collections.ArrayList
+    if (-not [string]::IsNullOrEmpty($Model) -and -not (Test-DigitsOnlyModel $Model)) {
+        $script:GenAiModel = $Model.Trim()
     } else {
-        $script:GenAiModel = Get-EnvOrDefault 'GENAI_MODEL' $storedGenAiModel
+        $envGm = (Get-EnvOrDefault 'GENAI_MODEL' '').Trim()
+        if (-not [string]::IsNullOrEmpty($envGm) -and -not (Test-DigitsOnlyModel $envGm)) {
+            $script:GenAiModel = $envGm
+        } else {
+            $script:GenAiModel = $storedGenAiModel
+        }
     }
 
     $envAuto = Get-EnvOrDefault 'ACT_AUTO' '0'
@@ -1250,7 +1562,15 @@ function Initialize-ActConfig {
     $rc = Get-EnvOrDefault 'ACT_RACE' '0'
     $script:Race = ($Race.IsPresent) -or ($rc -eq '1') -or ($rc -eq 'true')
     $script:WorkerModel = ('' + $WorkerModel).Trim()
+    if (Test-DigitsOnlyModel $script:WorkerModel) {
+        [void]$badFlagOverrides.Add(@{ Field = 'worker_model'; Value = $script:WorkerModel })
+        $script:WorkerModel = ''
+    }
     if (-not $script:WorkerModel) { $script:WorkerModel = (Get-EnvOrDefault 'ACT_WORKER_MODEL' '').Trim() }
+    if (Test-DigitsOnlyModel $script:WorkerModel) {
+        [void]$badFlagOverrides.Add(@{ Field = 'worker_model'; Value = $script:WorkerModel.Trim() })
+        $script:WorkerModel = ''
+    }
     $script:DelegateEnabled = -not $NoDelegate -and ('' + (Get-EnvOrDefault 'ACT_DELEGATE' 'on')).Trim() -notin @('off','0','false','no')
     $script:DelegateMaxSteps = Get-ValidatedEnvInt 'ACT_DELEGATE_MAX_STEPS' 25 1 500
     $script:DelegateDepth = Get-ValidatedEnvInt 'ACT_DELEGATE_DEPTH' 2 0 32
@@ -1300,8 +1620,16 @@ function Initialize-ActConfig {
     # Planning is the turn that rewards a strong reasoning model, while step execution is
     # mostly protocol compliance and is often faster/cheaper elsewhere - and some models
     # plan well but drift during execution, or vice versa. Empty = one model does both.
-    $script:PlanModel = if (-not [string]::IsNullOrWhiteSpace($PlanModel)) { $PlanModel.Trim() }
-                        else { (Get-EnvOrDefault 'ACT_PLAN_MODEL' '').Trim() }
+    $script:PlanModel = ('' + $PlanModel).Trim()
+    if (Test-DigitsOnlyModel $script:PlanModel) {
+        [void]$badFlagOverrides.Add(@{ Field = 'plan_model'; Value = $script:PlanModel })
+        $script:PlanModel = ''
+    }
+    if (-not $script:PlanModel) { $script:PlanModel = (Get-EnvOrDefault 'ACT_PLAN_MODEL' '').Trim() }
+    if (Test-DigitsOnlyModel $script:PlanModel) {
+        [void]$badFlagOverrides.Add(@{ Field = 'plan_model'; Value = $script:PlanModel.Trim() })
+        $script:PlanModel = ''
+    }
 
     # Query the provider's live model list once at startup when a key is set (0.6.8).
     $md = Get-EnvOrDefault 'ACT_MODEL_DISCOVERY' '1'
@@ -1325,7 +1653,10 @@ function Initialize-ActConfig {
     # instance (keep the /server/openai/v1/chat/completions suffix; only the hostname changes).
     $script:JsonModeConfigured = $script:UseJsonMode
     $storedAskSageUrl = Get-StoredProviderValue $userConfig 'asksage' 'url' 'https://api.genai.army.mil/server/openai/v1/chat/completions'
-    $storedAskSageModel = Get-StoredProviderValue $userConfig 'asksage' 'model' 'gpt-4.1-gov'
+    $rawStoredAskSageModel = Read-ValidSavedModel 'asksage' 'model' (Get-StoredProviderValue $userConfig 'asksage' 'model' '') $badSavedModels
+    $rawStoredAskSagePlan = Read-ValidSavedModel 'asksage' 'plan_model' (Get-StoredProviderValue $userConfig 'asksage' 'plan_model' '') $badSavedModels
+    $rawStoredAskSageWorker = Read-ValidSavedModel 'asksage' 'worker_model' (Get-StoredProviderValue $userConfig 'asksage' 'worker_model' '') $badSavedModels
+    $storedAskSageModel = if ($rawStoredAskSageModel) { $rawStoredAskSageModel } else { 'gpt-4.1-gov' }
     $storedAskSageKey = Unprotect-ActConfigSecret (Get-StoredProviderValue $userConfig 'asksage' 'key_protected' '')
     $askSageEntries = @(Get-InitialKeyEntries $userConfig 'asksage' $storedAskSageKey $script:EmbeddedAskSageKey)
     $askSageKey = ''
@@ -1334,7 +1665,10 @@ function Initialize-ActConfig {
     # auth as the stable GenAI proxy, but a separate host/key/model set (grok, gemini, gpt
     # previews land here first). Live /models discovery fills in the real list at startup.
     $storedGenAiBetaUrl = Get-StoredProviderValue $userConfig 'genai-beta' 'url' 'https://api-beta.genai.mil/v1/chat/completions'
-    $storedGenAiBetaModel = Get-StoredProviderValue $userConfig 'genai-beta' 'model' 'gemini-2.5-pro'
+    $rawStoredGenAiBetaModel = Read-ValidSavedModel 'genai-beta' 'model' (Get-StoredProviderValue $userConfig 'genai-beta' 'model' '') $badSavedModels
+    $rawStoredGenAiBetaPlan = Read-ValidSavedModel 'genai-beta' 'plan_model' (Get-StoredProviderValue $userConfig 'genai-beta' 'plan_model' '') $badSavedModels
+    $rawStoredGenAiBetaWorker = Read-ValidSavedModel 'genai-beta' 'worker_model' (Get-StoredProviderValue $userConfig 'genai-beta' 'worker_model' '') $badSavedModels
+    $storedGenAiBetaModel = if ($rawStoredGenAiBetaModel) { $rawStoredGenAiBetaModel } else { 'gemini-2.5-pro' }
     $storedGenAiBetaKey = Unprotect-ActConfigSecret (Get-StoredProviderValue $userConfig 'genai-beta' 'key_protected' '')
     $genAiBetaEntries = @(Get-InitialKeyEntries $userConfig 'genai-beta' $storedGenAiBetaKey $script:EmbeddedGenAiBetaKey)
     $genAiBetaKey = ''
@@ -1354,6 +1688,13 @@ function Initialize-ActConfig {
             Url     = $script:GenAiUrl
             Key     = $script:GenAiKey
             Model   = $script:GenAiModel
+            ModelEnv = 'GENAI_MODEL'
+            DefaultModel = 'gemini-3.1-pro-preview'
+            SavedModel = $rawStoredGenAiModel
+            SavedPlanModel = $rawStoredGenAiPlan
+            SavedWorkerModel = $rawStoredGenAiWorker
+            SessionWorkerModel = ''
+            LaunchModel = ''
             Models  = @('gemini-3.1-pro-preview', 'gemini-3.5-flash')
             KeyEnv  = 'GENAI_KEY'
             Limited = $false
@@ -1361,8 +1702,8 @@ function Initialize-ActConfig {
             Format  = (Get-StoredApiFormat $userConfig 'genai')
             Formats = (Get-StoredModelFormats $userConfig 'genai')
             Features = (Get-StoredModelFeatures $userConfig 'genai')
-            PlanModel = (Get-StoredProviderValue $userConfig 'genai' 'plan_model' '')
-            WorkerModel = (Get-StoredProviderValue $userConfig 'genai' 'worker_model' '')
+            PlanModel = $rawStoredGenAiPlan
+            WorkerModel = $rawStoredGenAiWorker
             ApiKeys = $genAiEntries
             ApiKeysFile = (Get-StoredKeyList $userConfig 'genai')
         }
@@ -1370,7 +1711,14 @@ function Initialize-ActConfig {
             Name    = 'AskSage'
             Url     = (Get-EnvOrDefault 'ASKSAGE_URL' $storedAskSageUrl)
             Key     = $askSageKey
-            Model   = (Get-EnvOrDefault 'ASKSAGE_MODEL' $storedAskSageModel)
+            Model   = $(if (($em = (Get-EnvOrDefault 'ASKSAGE_MODEL' '').Trim()) -and -not (Test-DigitsOnlyModel $em)) { $em } else { $storedAskSageModel })
+            ModelEnv = 'ASKSAGE_MODEL'
+            DefaultModel = 'gpt-4.1-gov'
+            SavedModel = $rawStoredAskSageModel
+            SavedPlanModel = $rawStoredAskSagePlan
+            SavedWorkerModel = $rawStoredAskSageWorker
+            SessionWorkerModel = ''
+            LaunchModel = ''
             Models  = @(
                 'gpt-4.1-gov', 'gpt-4.1-mini-gov', 'gpt-5.4-gov', 'gpt-5.1-gov', 'gpt-o3-mini-gov',
                 'google-gemini-2.5-pro', 'google-gemini-3.1-pro-com', 'google-gemini-3.5-flash-gov',
@@ -1383,8 +1731,8 @@ function Initialize-ActConfig {
             Format  = (Get-StoredApiFormat $userConfig 'asksage')
             Formats = (Get-StoredModelFormats $userConfig 'asksage')
             Features = (Get-StoredModelFeatures $userConfig 'asksage')
-            PlanModel = (Get-StoredProviderValue $userConfig 'asksage' 'plan_model' '')
-            WorkerModel = (Get-StoredProviderValue $userConfig 'asksage' 'worker_model' '')
+            PlanModel = $rawStoredAskSagePlan
+            WorkerModel = $rawStoredAskSageWorker
             ApiKeys = $askSageEntries
             ApiKeysFile = (Get-StoredKeyList $userConfig 'asksage')
         }
@@ -1392,7 +1740,14 @@ function Initialize-ActConfig {
             Name    = 'GenAI Beta'
             Url     = (Get-EnvOrDefault 'GENAI_BETA_URL' $storedGenAiBetaUrl)
             Key     = $genAiBetaKey
-            Model   = (Get-EnvOrDefault 'GENAI_BETA_MODEL' $storedGenAiBetaModel)
+            Model   = $(if (($em = (Get-EnvOrDefault 'GENAI_BETA_MODEL' '').Trim()) -and -not (Test-DigitsOnlyModel $em)) { $em } else { $storedGenAiBetaModel })
+            ModelEnv = 'GENAI_BETA_MODEL'
+            DefaultModel = 'gemini-2.5-pro'
+            SavedModel = $rawStoredGenAiBetaModel
+            SavedPlanModel = $rawStoredGenAiBetaPlan
+            SavedWorkerModel = $rawStoredGenAiBetaWorker
+            SessionWorkerModel = ''
+            LaunchModel = ''
             Models  = @('gemini-2.5-pro')
             KeyEnv  = 'GENAI_BETA_KEY'
             Limited = $false
@@ -1400,8 +1755,8 @@ function Initialize-ActConfig {
             Format  = (Get-StoredApiFormat $userConfig 'genai-beta')
             Formats = (Get-StoredModelFormats $userConfig 'genai-beta')
             Features = (Get-StoredModelFeatures $userConfig 'genai-beta')
-            PlanModel = (Get-StoredProviderValue $userConfig 'genai-beta' 'plan_model' '')
-            WorkerModel = (Get-StoredProviderValue $userConfig 'genai-beta' 'worker_model' '')
+            PlanModel = $rawStoredGenAiBetaPlan
+            WorkerModel = $rawStoredGenAiBetaWorker
             ApiKeys = $genAiBetaEntries
             ApiKeysFile = (Get-StoredKeyList $userConfig 'genai-beta')
         }
@@ -1417,32 +1772,54 @@ function Initialize-ActConfig {
     if (-not $script:Providers.ContainsKey($activeProvider)) { $activeProvider = 'genai' }
     $cliPlanModel = $script:PlanModel
     $cliWorkerModel = $script:WorkerModel
-    [void](Set-ActiveProvider $activeProvider)
     if (-not [string]::IsNullOrEmpty($script:LaunchModel)) {
-        $script:GenAiModel = $script:LaunchModel
-        $script:Providers[$script:Provider].Model = $script:LaunchModel
+        if (Test-DigitsOnlyModel $script:LaunchModel) {
+            [void]$badSavedModels.Add(@{ Provider = $activeProvider; Field = '-Model'; Value = $script:LaunchModel.Trim() })
+        } else {
+            $script:Providers[$activeProvider].LaunchModel = $script:LaunchModel.Trim()
+        }
     }
+    $activeEnvVarName = Get-ProviderModelEnvName $activeProvider
+    if ($activeEnvVarName) {
+        $activeEnvVal = ('' + (Get-EnvOrDefault $activeEnvVarName '')).Trim()
+        if (Test-DigitsOnlyModel $activeEnvVal) {
+            [void]$badSavedModels.Add(@{ Provider = $activeProvider; Field = $activeEnvVarName; Value = $activeEnvVal })
+        }
+    }
+    foreach ($bf in @($badFlagOverrides)) {
+        [void]$badSavedModels.Add(@{ Provider = $activeProvider; Field = $bf.Field; Value = $bf.Value })
+    }
+    [void](Set-ActiveProvider $activeProvider)
+    $execInfo = Resolve-ExecutionModel $script:Provider
+    $script:GenAiModel = $execInfo.Model
+    $script:Providers[$script:Provider].Model = $execInfo.Model
     # Existing users with a saved model keep it as the planner; explicit CLI/env win.
     if (-not [string]::IsNullOrWhiteSpace($cliPlanModel)) {
         $script:PlanModel = $cliPlanModel
     } elseif ([string]::IsNullOrWhiteSpace($script:PlanModel)) {
-        $storedPlan = ('' + (Get-StoredProviderValue $userConfig $script:Provider 'plan_model' '')).Trim()
+        $storedPlan = ('' + $script:Providers[$script:Provider].SavedPlanModel).Trim()
         if (-not [string]::IsNullOrWhiteSpace($storedPlan)) { $script:PlanModel = $storedPlan }
     }
     if (-not [string]::IsNullOrWhiteSpace($cliWorkerModel)) {
         $script:WorkerModel = $cliWorkerModel
         $script:WorkerModelExplicit = $true
+        $script:Providers[$script:Provider].LaunchWorkerModel = $cliWorkerModel
     } elseif (-not [string]::IsNullOrWhiteSpace($script:WorkerModel)) {
         $script:WorkerModelExplicit = $true
     } else {
-        $storedWorker = ('' + (Get-StoredProviderValue $userConfig $script:Provider 'worker_model' '')).Trim()
+        $storedWorker = ('' + $script:Providers[$script:Provider].SavedWorkerModel).Trim()
         if (-not [string]::IsNullOrWhiteSpace($storedWorker)) {
             $script:WorkerModel = $storedWorker
             $script:WorkerModelExplicit = $true
         } else {
             $script:WorkerModelExplicit = $false
-            [void](Resolve-MissingWorkerDefault)
         }
+    }
+    $activeBadSaved = @($badSavedModels | Where-Object { $_.Provider -eq $script:Provider } | ForEach-Object { $_.Value } | Select-Object -Unique)
+    if ($activeBadSaved.Count -gt 0) {
+        $badList = ($activeBadSaved -join ', ')
+        $badNoun = if ($activeBadSaved.Count -eq 1) { "value '$badList' is" } else { "values ($badList) are" }
+        Write-Themed warning ("Saved model $badNoun not a valid model name and was ignored. Run :setup to save a model.")
     }
 
     try {
@@ -1506,8 +1883,17 @@ function Set-ActiveProvider {
     $p = $script:Providers[$key]
     $script:GenAiUrl = $p.Url
     $script:GenAiKey = $p.Key
-    $script:GenAiModel = $p.Model
+    # Before the model below: its fallback may be this provider's planner, not the previous one's.
     $script:PlanModel = if ($p.ContainsKey('PlanModel')) { ('' + $p.PlanModel).Trim() } else { '' }
+    if ($p.ContainsKey('DefaultModel') -or $p.ContainsKey('SavedWorkerModel') -or
+        $p.ContainsKey('SessionWorkerModel') -or $p.ContainsKey('LaunchModel')) {
+        $resolved = Resolve-ExecutionModel $key
+        $effective = Get-EffectiveExecutionModel $resolved.Model $key
+        $script:GenAiModel = $effective
+        $p.Model = $effective
+    } else {
+        $script:GenAiModel = $p.Model
+    }
     $script:WorkerModel = if ($p.ContainsKey('WorkerModel')) { ('' + $p.WorkerModel).Trim() } else { '' }
     # A cached default remains derived when we switch back. Config records only store choices.
     $script:WorkerModelExplicit = if ($p.ContainsKey('WorkerModelExplicit')) { $p.WorkerModelExplicit }
@@ -2420,6 +2806,7 @@ function Select-ChatModels {
     $out = @()
     foreach ($id in $Ids) {
         if ([string]::IsNullOrWhiteSpace($id)) { continue }
+        if (Test-DigitsOnlyModel $id) { continue }
         if ($id -match '(?i)imagen|-image|\bveo\b|embedding|whisper|-tts|text-to-speech|rerank|moderation') { continue }
         $out += $id
     }
@@ -2578,14 +2965,15 @@ function Get-RaceModelList {
     if (-not [string]::IsNullOrWhiteSpace($script:RaceModelsEnv)) {
         foreach ($m in ($script:RaceModelsEnv -split ',')) {
             $mm = $m.Trim()
-            if (-not [string]::IsNullOrEmpty($mm)) { $models += $mm }
+            if (-not [string]::IsNullOrEmpty($mm) -and -not (Test-DigitsOnlyModel $mm)) { $models += $mm }
         }
     } elseif ($null -ne $script:Providers -and $script:Providers.ContainsKey($script:Provider)) {
         Update-ProviderModels $script:Provider
-        $models = @($script:Providers[$script:Provider].Models)
+        $models = @($script:Providers[$script:Provider].Models | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not (Test-DigitsOnlyModel $_) })
     }
-    $out = @($script:GenAiModel)
-    foreach ($m in $models) { if ($m -ne $script:GenAiModel) { $out += $m } }
+    $activeRaceModel = Get-EffectiveExecutionModel $script:GenAiModel $script:Provider
+    $out = @($activeRaceModel)
+    foreach ($m in $models) { if ($m -ne $activeRaceModel) { $out += $m } }
     return $out
 }
 
@@ -3242,8 +3630,8 @@ function Get-BannerLines {
     $out += @{ Role = 'dim'; Text = '    revert: :undo   (this session only)' }
 
     # Models / mode line
-    $planner = if (-not [string]::IsNullOrWhiteSpace($script:PlanModel)) { $script:PlanModel } else { $script:GenAiModel }
-    $worker = Get-DefaultWorkerModel
+    $planner = if (-not [string]::IsNullOrWhiteSpace($script:PlanModel)) { Get-EffectiveExecutionModel $script:PlanModel $script:Provider } else { (Get-EffectiveExecutionModel $script:GenAiModel $script:Provider) }
+    $worker = Get-DisplayWorkerModel $script:Provider
     $autoTxt = if ($script:Auto) { 'on' } else { 'off' }
     $raceTxt = if ($script:Race) { 'on' } else { 'off' }
     $wTag = if (Test-FastModelId $worker) { ' (fast)' } else { '' }
@@ -4105,9 +4493,58 @@ function Set-ModelFailure {
 
 function Invoke-GenAIChat {
     param([object[]] $Messages, [bool] $ForcePrefill = $false)
+    $requestedModel = $script:GenAiModel
+    $fallbackAllowed = Test-ModelFallbackAllowed $script:Provider
+    if (-not $fallbackAllowed) {
+        return (Invoke-GenAIChatSingle -Messages $Messages -ForcePrefill $ForcePrefill -ModelOverride $requestedModel)
+    }
+
+    $curModel = $requestedModel
+    if (Test-ModelRefused $curModel $script:Provider) {
+        $cands = @(Get-ModelFallbackCandidates $curModel $script:Provider)
+        if ($cands.Count -eq 0) {
+            $origin = Get-ModelOriginDescription $requestedModel $script:Provider
+            Set-ModelFailure ("Request to '" + $script:Provider + "' failed: model " + $requestedModel + " (from " + $origin + ") is not available to your key and no fallback model is left. Run :model to pick an available model.")
+            return $null
+        }
+        $curModel = $cands[0]
+    }
+
+    $triedFallback = $false
+    while ($true) {
+        $reply = Invoke-GenAIChatSingle -Messages $Messages -ForcePrefill $ForcePrefill -ModelOverride $curModel
+        if ($null -ne $reply -or $script:ModelCallCancelled -or -not $script:LastModelUnavailable) {
+            return $reply
+        }
+        Add-RefusedModel $curModel $script:Provider
+        $cands = @(Get-ModelFallbackCandidates $curModel $script:Provider)
+        if ($cands.Count -gt 0) {
+            $nextModel = $cands[0]
+            Write-Themed warning ($curModel + ' is not available to your key; using ' + $nextModel + '.')
+            $curModel = $nextModel
+            $triedFallback = $true
+            continue
+        }
+        $origin = Get-ModelOriginDescription $requestedModel $script:Provider
+        $detail = if (-not [string]::IsNullOrWhiteSpace($script:LastModelUnavailableReason)) { ': ' + $script:LastModelUnavailableReason } else { '' }
+        if ($triedFallback) {
+            Set-ModelFailure ("Request to '" + $script:Provider + "' (model " + $requestedModel + ", from " + $origin + ") failed" + $detail + ". No fallback model is left; run :model to pick an available model.")
+        } else {
+            Write-Themed warning ('  model ' + $requestedModel + ' came from ' + $origin + '; run :model to pick an available model.')
+            $script:LastModelFailure = $script:LastModelFailure + ' (from ' + $origin + '; run :model)'
+        }
+        return $null
+    }
+}
+
+function Invoke-GenAIChatSingle {
+    param([object[]] $Messages, [bool] $ForcePrefill = $false, [string] $ModelOverride = '')
     $script:LastReplyToolCalls = $null
     $script:ModelCallCancelled = $false
     $script:LastModelFailure = ''
+    $script:LastModelUnavailable = $false
+    $script:LastModelUnavailableCode = $null
+    $script:LastModelUnavailableReason = ''
 
     if ([string]::IsNullOrEmpty($script:GenAiKey)) {
         Set-ModelFailure ("No API key set for the '" + $script:Provider + "' provider. Run :setup before running a task.")
@@ -4138,7 +4575,7 @@ function Invoke-GenAIChat {
     # endpoint's first. A 200 is read by its finish_reason: an output limit used up by thinking
     # is retried once with a higher limit, a content-filter block is reported as such, and an
     # empty reply gets one rescue request with the structured-output schema.
-    $model = $script:GenAiModel
+    $model = if (-not [string]::IsNullOrWhiteSpace($ModelOverride)) { $ModelOverride } else { $script:GenAiModel }
     $formatInfo = Get-ModelFormat $model
     $format = $formatInfo.Format
     $firstFormat = $format
@@ -4147,6 +4584,9 @@ function Invoke-GenAIChat {
     $attemptsInFormat = 0
     $reasons = [ordered]@{}
     $modelMissing = $false        # the first endpoint said the model is not served (404)
+    $priorModelUnavailable = $false
+    $priorModelUnavailableCode = $null
+    $priorModelUnavailableReason = ''
     $keyProblem = $false          # a 401 on the way (the key hint goes into the report)
     $prefillWanted = ($script:UsePrefill -or $ForcePrefill) -and (-not $script:PrefillRejected)
     $lengthRetried = $false
@@ -4200,6 +4640,19 @@ function Invoke-GenAIChat {
             $code = $info.Code
             $bodyText = $info.Body
             $reason = Get-ApiErrorReason $bodyText $msg
+            $thisUnavailable = Test-ModelUnavailableError -Code $code -BodyText $bodyText -Message $msg -Model $model
+            $thisGenericPath404 = ($null -ne $code) -and ($code -eq 404 -or $code -eq 405) -and
+                (-not (Test-ModelNotServed $bodyText $model)) -and (-not (Test-ModelNotServed $msg $model)) -and
+                (($bodyText + ' ' + $msg) -notmatch '(?i)(content_filter|prohibited_content|safety.?filter|policy.?violation|moderation|blocked|blocklist|guardrail|safety.?policy|refusal|quota|rate.?limit|usage limit|token limit|insufficient_quota|too many requests|invalid api key|invalid.?token|token is invalid|api key not valid|expired.{0,20}key|key.{0,20}expired|key.{0,20}locked|key.{0,20}revoked|authentication failed|incorrect api key)')
+            if ($thisUnavailable) {
+                $priorModelUnavailable = $true
+                $priorModelUnavailableCode = $code
+                $priorModelUnavailableReason = $reason
+            } elseif (-not $thisGenericPath404) {
+                $priorModelUnavailable = $false
+                $priorModelUnavailableCode = $null
+                $priorModelUnavailableReason = ''
+            }
             if ($script:Debug) { Write-DebugLine ('HTTP ' + $code + ' from ' + $url + ': ' + $reason) }
             $label = Get-FormatLabel $format
             if (($code -eq 400 -or $code -eq 422) -and $features.ToolTurns -and (Test-WireHasToolTurns $wire) -and
@@ -4239,6 +4692,14 @@ function Invoke-GenAIChat {
                 $notServed = ($code -eq 404) -and (Test-ModelNotServed $bodyText $model)
                 if (-not $formatInfo.Auto) {
                     $reasons[$format] = New-FailureReason $code $reason '' -Missing:(-not $notServed)
+                    if (Test-ModelUnavailableError -Code $code -BodyText $bodyText -Message $msg -Model $model) {
+                        $script:LastModelUnavailable = $true
+                        $script:LastModelUnavailableCode = $code
+                        $script:LastModelUnavailableReason = $reason
+                        if ((Test-ModelFallbackAllowed $script:Provider) -and @(Get-ModelFallbackCandidates $model $script:Provider).Count -gt 0) {
+                            return $null
+                        }
+                    }
                     Show-ModelRequestFailure $model $code $reason $reasons -ModelMissing:$notServed -KeyProblem:$keyProblem
                     return $null
                 }
@@ -4269,6 +4730,14 @@ function Invoke-GenAIChat {
                         Disable-RequestFeature $blind $featureKey -Blind
                         Write-Themed dim ('  (back to the ' + (Get-FormatLabel $format) + ' endpoint; retrying without ' + (Get-FeatureLabel $blind) + ')')
                         continue
+                    }
+                }
+                if ($priorModelUnavailable) {
+                    $script:LastModelUnavailable = $true
+                    $script:LastModelUnavailableCode = $priorModelUnavailableCode
+                    $script:LastModelUnavailableReason = $priorModelUnavailableReason
+                    if ((Test-ModelFallbackAllowed $script:Provider) -and @(Get-ModelFallbackCandidates $model $script:Provider).Count -gt 0) {
+                        return $null
                     }
                 }
                 Show-ModelRequestFailure $model $code $reason $reasons -ModelMissing:($modelMissing -or $notServed) -KeyProblem:$keyProblem
@@ -4314,6 +4783,14 @@ function Invoke-GenAIChat {
                     # The first endpoint said the model is not served; the other one refused it
                     # too, for a reason that names nothing ACT sent: that is the final answer.
                     $reasons[$format] = New-FailureReason $code $reason
+                    if ($priorModelUnavailable) {
+                        $script:LastModelUnavailable = $true
+                        $script:LastModelUnavailableCode = $priorModelUnavailableCode
+                        $script:LastModelUnavailableReason = $priorModelUnavailableReason
+                        if ((Test-ModelFallbackAllowed $script:Provider) -and @(Get-ModelFallbackCandidates $model $script:Provider).Count -gt 0) {
+                            return $null
+                        }
+                    }
                     Show-ModelRequestFailure $model $code $reason $reasons -ModelMissing -KeyProblem:$keyProblem
                     return $null
                 }
@@ -4327,6 +4804,18 @@ function Invoke-GenAIChat {
                     $featureKey = Get-FeatureKey $format $model
                     $features = Get-RequestFeatures $format $featureKey $prefillWanted
                 }
+                if ($code -eq 400 -and $priorModelUnavailable -and
+                    (-not $formatInfo.Auto -or $switched)) {
+                    $reasons[$format] = New-FailureReason $code $reason
+                    $script:LastModelUnavailable = $true
+                    $script:LastModelUnavailableCode = $priorModelUnavailableCode
+                    $script:LastModelUnavailableReason = $priorModelUnavailableReason
+                    if ((Test-ModelFallbackAllowed $script:Provider) -and @(Get-ModelFallbackCandidates $model $script:Provider).Count -gt 0) {
+                        return $null
+                    }
+                    Show-ModelRequestFailure $model $code $reason $reasons -ModelMissing:$modelMissing -KeyProblem:$keyProblem
+                    return $null
+                }
                 $blind = Get-BlindFeature $features
                 if ($blind) {
                     Disable-RequestFeature $blind $featureKey -Blind
@@ -4334,6 +4823,14 @@ function Invoke-GenAIChat {
                     continue
                 }
                 $reasons[$format] = New-FailureReason $code $reason
+                if ($priorModelUnavailable) {
+                    $script:LastModelUnavailable = $true
+                    $script:LastModelUnavailableCode = $priorModelUnavailableCode
+                    $script:LastModelUnavailableReason = $priorModelUnavailableReason
+                    if ((Test-ModelFallbackAllowed $script:Provider) -and @(Get-ModelFallbackCandidates $model $script:Provider).Count -gt 0) {
+                        return $null
+                    }
+                }
                 Show-ModelRequestFailure $model $code $reason $reasons -ModelMissing:$modelMissing -KeyProblem:$keyProblem
                 return $null
             }
@@ -4368,10 +4865,18 @@ function Invoke-GenAIChat {
             }
             if ($code -eq 401 -or $code -eq 403) {
                 # 401: the key is invalid, missing or locked; 403: it has no permission for this
-                # endpoint. Final at once, in the same layout as every refused request.
+                # endpoint or model. Final at once, unless 403 model access triggers fallback.
                 $suffix = ''
                 if ($code -eq 403) { $suffix = $script:ActText.NoPermission -f $label }
                 $reasons[$format] = New-FailureReason $code $reason $suffix
+                if ($code -eq 403 -and (Test-ModelUnavailableError -Code 403 -BodyText $bodyText -Message $msg -Model $model)) {
+                    $script:LastModelUnavailable = $true
+                    $script:LastModelUnavailableCode = 403
+                    $script:LastModelUnavailableReason = $reason
+                    if ((Test-ModelFallbackAllowed $script:Provider) -and @(Get-ModelFallbackCandidates $model $script:Provider).Count -gt 0) {
+                        return $null
+                    }
+                }
                 Show-ModelRequestFailure $model $code $reason $reasons -ModelMissing:$modelMissing -KeyProblem:(($code -eq 401) -or $keyProblem)
                 return $null
             } elseif ($null -ne $code) {
@@ -8363,7 +8868,7 @@ function Get-ActResultContext {
     try { $cwd = (Get-Location).Path } catch { }
     # Provider-reported usage summed over the run; null when the endpoint reported none.
     return @{ host = [Environment]::MachineName; user = [Environment]::UserName; cwd = $cwd
-              provider = '' + $script:Provider; model = '' + $script:GenAiModel
+              provider = '' + $script:Provider; model = '' + (Get-EffectiveExecutionModel $script:GenAiModel $script:Provider)
               tokens = $(if ($script:TokensReported) { [int]$script:TokensUsed } else { $null })
               model_retries = $script:ModelRetries
               patterns = @(@($script:PreApproved) | ForEach-Object { $_.Source }) }
@@ -9748,7 +10253,7 @@ function Get-ModelMessages {
 
 $script:WorkerKeepVariables = @('DelegateCleanup', 'ResultEvents', 'TokensUsed', 'TokensReported', 'EditJournal', 'BackupRoot',
     'LastEditPath', 'LastBackup', 'AuditReady', 'NextBackgroundJobId', 'ToolsRejected',
-    'PrefillRejected', 'LiveModelsTried', 'KeyPools')
+    'PrefillRejected', 'LiveModelsTried', 'KeyPools', 'RefusedModels')
 $script:WorkerSkipVariables = @('_', 'args', 'input', 'PSItem', 'this', 'MyInvocation', 'PSBoundParameters',
     'PSCommandPath', 'PSScriptRoot', 'PSCmdlet', 'Matches', 'LASTEXITCODE', 'foreach', 'switch',
     'Error', 'StackTrace', 'Host', 'ExecutionContext', 'PWD', 'Worker')
@@ -9759,9 +10264,7 @@ function Test-DelegateEnabled {
 }
 
 function Get-DefaultWorkerModel {
-    if (-not [string]::IsNullOrWhiteSpace($script:WorkerModel)) { return $script:WorkerModel }
-    if ($script:Worker) { return $script:Worker.SessionModel }
-    return $script:GenAiModel
+    return (Get-DisplayWorkerModel $script:Provider)
 }
 
 function Get-DelegateSpec {
@@ -9846,7 +10349,7 @@ function New-DelegateWorker {
           $Parent, [datetime] $Deadline, [hashtable] $Cancel)
     $depth = 1
     $cancels = @($Cancel)
-    $sessionModel = $script:GenAiModel
+    $sessionModel = Get-EffectiveExecutionModel $script:GenAiModel $script:Provider
     if ($Parent) {
         $depth = [int]$Parent.Depth + 1
         foreach ($c in @($Parent.Cancels)) { if (-not [object]::ReferenceEquals($c, $Cancel)) { $cancels += $c } }
@@ -10412,18 +10915,20 @@ function Invoke-Delegate {
         $first = Request-DelegateSlots $Group $tasks.Count
         if ($first -le 0) { $reason = 'delegation count limit reached' }
     }
-    $model = $script:GenAiModel
-    if ($parent) { $model = $parent.SessionModel }
-    if (-not $reason -and ($Spec.Model -or $script:WorkerModel)) {
+    $model = if ($parent) { $parent.SessionModel } else { Get-EffectiveExecutionModel $script:GenAiModel $script:Provider }
+    $delegateModel = Get-DelegateModel
+    if (-not $reason -and (-not [string]::IsNullOrWhiteSpace($Spec.Model) -or $delegateModel -ne $model)) {
         Update-ProviderModels $script:Provider
         $known = @()
-        if ($null -ne $script:Providers -and $script:Providers.ContainsKey($script:Provider)) { $known = @($script:Providers[$script:Provider].Models) }
-        # The action's model must be one the provider lists; the operator's own worker model is
-        # used as given (like -Model).
-        if (-not [string]::IsNullOrWhiteSpace($Spec.Model) -and $known -ccontains $Spec.Model) { $model = $Spec.Model }
-        else {
+        if ($null -ne $script:Providers -and $script:Providers.ContainsKey($script:Provider)) {
+            $known = @($script:Providers[$script:Provider].Models | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not (Test-DigitsOnlyModel $_) })
+        }
+        # The action's model must be one the provider lists (digits-only names are never used).
+        if (-not [string]::IsNullOrWhiteSpace($Spec.Model) -and -not (Test-DigitsOnlyModel $Spec.Model) -and $known -ccontains $Spec.Model) {
+            $model = $Spec.Model
+        } else {
             if (-not [string]::IsNullOrWhiteSpace($Spec.Model)) { Write-Themed warning ('  refused unknown worker model ' + $Spec.Model) }
-            if (-not [string]::IsNullOrWhiteSpace($script:WorkerModel)) { $model = $script:WorkerModel }
+            $model = $delegateModel
         }
     }
     $cancel = $null
@@ -10589,17 +11094,19 @@ function Invoke-ActTask {
         } else {
             $raceResult = $null
             # Route the PLANNING turn to ACT_PLAN_MODEL when one is set; the steps stay on
-            # the session model. The swap is local to this turn and never persisted, so
+            # the execution model. The swap is local to this turn and never persisted, so
             # ':model' and ':status' still report the model that executes the work.
             $routedFrom = ''
-            if (-not [string]::IsNullOrWhiteSpace($script:PlanModel) -and
-                $script:PlanModel -ne $script:GenAiModel -and -not $script:PlanDeclared) {
+            $effectiveExecModel = Get-EffectiveExecutionModel $script:GenAiModel
+            $effectivePlanModel = if (-not [string]::IsNullOrWhiteSpace($script:PlanModel)) { Get-EffectiveExecutionModel $script:PlanModel } else { '' }
+            if (-not [string]::IsNullOrWhiteSpace($effectivePlanModel) -and
+                $effectivePlanModel -ne $effectiveExecModel -and -not $script:PlanDeclared) {
                 $routedFrom = $script:GenAiModel
                 $script:GenAiModel = $script:PlanModel
                 if (-not $planRoutingAnnounced) {
                     $planRoutingAnnounced = $true
-                    Write-Themed dim ('  (planning on ' + $script:PlanModel +
-                                      '; executing on ' + $routedFrom + ')')
+                    Write-Themed dim ('  (planning on ' + $effectivePlanModel +
+                                      '; executing on ' + $effectiveExecModel + ')')
                 }
             }
             Start-Thinking $(if ($racePending) { 'racing models' } elseif ($routedFrom) { 'planning' } else { 'thinking' })
@@ -12402,53 +12909,81 @@ function Invoke-ModelProbe {
 function Select-DefaultPlannerModel {
     # Preselect: saved model (when re-running setup), else first id containing "neon"
     # that does NOT contain "orchestrator", else the current model, else the first item.
-    param([string[]] $Models = @(), [string] $CurrentModel = '', [string] $SavedModel = '')
-    if (-not [string]::IsNullOrWhiteSpace($SavedModel)) { return $SavedModel }
-    foreach ($m in @($Models)) {
-        if ([string]::IsNullOrWhiteSpace($m)) { continue }
+    # When a live list exists (-IsLive), never offer a model that is not in it.
+    param([string[]] $Models = @(), [string] $CurrentModel = '', [string] $SavedModel = '', [switch] $IsLive)
+    $clean = @($Models | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not (Test-DigitsOnlyModel $_) })
+    if (-not [string]::IsNullOrWhiteSpace($SavedModel) -and -not (Test-DigitsOnlyModel $SavedModel)) {
+        if (-not $IsLive -or $clean.Count -eq 0 -or ($clean -contains $SavedModel)) { return $SavedModel }
+    }
+    foreach ($m in $clean) {
         $lo = $m.ToLower()
         if ($lo.Contains('neon') -and -not $lo.Contains('orchestrator')) { return $m }
     }
-    if (-not [string]::IsNullOrWhiteSpace($CurrentModel)) { return $CurrentModel }
-    if (@($Models).Count -gt 0) { return ('' + $Models[0]) }
+    if (-not [string]::IsNullOrWhiteSpace($CurrentModel) -and -not (Test-DigitsOnlyModel $CurrentModel)) {
+        if (-not $IsLive -or $clean.Count -eq 0 -or ($clean -contains $CurrentModel)) { return $CurrentModel }
+    }
+    if ($clean.Count -gt 0) { return ('' + $clean[0]) }
     return ''
 }
 
 function Select-DefaultWorkerModel {
     # Preselect: saved worker (when re-running setup), else first id containing "helium",
     # else "hydrogen", else the planner model.
-    param([string[]] $Models = @(), [string] $PlannerModel = '', [string] $CurrentWorker = '')
-    if (-not [string]::IsNullOrWhiteSpace($CurrentWorker)) { return $CurrentWorker }
-    foreach ($m in @($Models)) {
-        if ([string]::IsNullOrWhiteSpace($m)) { continue }
+    # When a live list exists (-IsLive), never offer a model that is not in it.
+    param([string[]] $Models = @(), [string] $PlannerModel = '', [string] $CurrentWorker = '', [switch] $IsLive)
+    $clean = @($Models | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not (Test-DigitsOnlyModel $_) })
+    if (-not [string]::IsNullOrWhiteSpace($CurrentWorker) -and -not (Test-DigitsOnlyModel $CurrentWorker)) {
+        if (-not $IsLive -or $clean.Count -eq 0 -or ($clean -contains $CurrentWorker)) { return $CurrentWorker }
+    }
+    foreach ($m in $clean) {
         if ($m.ToLower().Contains('helium')) { return $m }
     }
-    foreach ($m in @($Models)) {
-        if ([string]::IsNullOrWhiteSpace($m)) { continue }
+    foreach ($m in $clean) {
         if ($m.ToLower().Contains('hydrogen')) { return $m }
     }
-    return $PlannerModel
+    if (-not [string]::IsNullOrWhiteSpace($PlannerModel) -and -not (Test-DigitsOnlyModel $PlannerModel) -and (-not $IsLive -or $clean.Count -eq 0 -or ($clean -contains $PlannerModel))) {
+        return $PlannerModel
+    }
+    if ($clean.Count -gt 0) { return ('' + $clean[0]) }
+    if (-not (Test-DigitsOnlyModel $PlannerModel)) { return $PlannerModel }
+    return ''
 }
 
 function Select-ModelFromList {
     # Shared pick list for setup steps 3/4 and the :model menu.
     # Accepts a number (1..N), a typed model id (warns if not in list, keeps it), or Enter (default).
     # Falls back to typed entry when the live list is empty (offline/error).
+    # A digits-only value is never accepted as a model id.
     param(
         [string] $Title,
         [string[]] $Models = @(),
         [string] $DefaultModel = '',
         [string] $DefaultNote = 'default',
-        [scriptblock] $PromptReader = $null
+        [scriptblock] $PromptReader = $null,
+        [switch] $IsLive
     )
     if ($null -eq $PromptReader) { $PromptReader = { param($p) Read-Host $p } }
-    $clean = @($Models | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $clean = @($Models | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not (Test-DigitsOnlyModel $_) })
     if ($clean.Count -eq 0) {
+        if (Test-DigitsOnlyModel $DefaultModel) { $DefaultModel = '' }
         Write-Themed dim ('  (no live model list available - type a model id, or Enter for default)')
-        $raw = & $PromptReader ('  ' + $Title + ' [' + $DefaultModel + '] (Enter to keep)')
-        $v = ('' + $raw).Trim()
-        if ([string]::IsNullOrEmpty($v)) { return $DefaultModel }
-        return $v
+        $keepLabel = if (-not [string]::IsNullOrWhiteSpace($DefaultModel)) { $DefaultModel } else { 'current' }
+        while ($true) {
+            $raw = & $PromptReader ('  ' + $Title + ' [' + $DefaultModel + '] (Enter to keep)')
+            if ($null -eq $raw) { return $DefaultModel }
+            $v = ('' + $raw).Trim()
+            if ([string]::IsNullOrEmpty($v)) { return $DefaultModel }
+            if (Test-DigitsOnlyModel $v) {
+                Write-Themed warning ("  The model list did not load, so numbers do not work here. Type the full model name, or press Enter to keep " + $keepLabel + ".")
+                continue
+            }
+            return $v
+        }
+    }
+    if (($IsLive -and ([string]::IsNullOrWhiteSpace($DefaultModel) -or ($clean -notcontains $DefaultModel))) -or
+        (Test-DigitsOnlyModel $DefaultModel)) {
+        $DefaultModel = $clean[0]
+        $DefaultNote = 'default'
     }
     Write-Themed accent ('  ' + $Title + ':')
     for ($i = 0; $i -lt $clean.Count; $i++) {
@@ -12456,17 +12991,24 @@ function Select-ModelFromList {
         if ($clean[$i] -eq $DefaultModel) { $tag = '  (' + $DefaultNote + ')' }
         Write-Host (ConvertTo-SafeTerminalText ("    [{0}] {1}{2}" -f ($i + 1), $clean[$i], $tag))
     }
-    $pick = & $PromptReader ('  choice (number, model id, or Enter for [' + $DefaultModel + '])')
-    $p = ('' + $pick).Trim()
-    if ([string]::IsNullOrEmpty($p)) { return $DefaultModel }
-    $idx = 0
-    if ([int]::TryParse($p, [ref]$idx) -and $idx -ge 1 -and $idx -le $clean.Count) {
-        return $clean[$idx - 1]
+    while ($true) {
+        $pick = & $PromptReader ('  choice (number, model id, or Enter for [' + $DefaultModel + '])')
+        if ($null -eq $pick) { return $DefaultModel }
+        $p = ('' + $pick).Trim()
+        if ([string]::IsNullOrEmpty($p)) { return $DefaultModel }
+        if (Test-DigitsOnlyModel $p) {
+            $idx = 0
+            if ([int]::TryParse($p, [ref]$idx) -and $idx -ge 1 -and $idx -le $clean.Count) {
+                return $clean[$idx - 1]
+            }
+            Write-Themed warning '  Choose a listed number or type the model name.'
+            continue
+        }
+        if ($clean -notcontains $p) {
+            Write-Themed warning ("  note: '" + $p + "' is not in the list. Kept anyway.")
+        }
+        return $p
     }
-    if ($clean -notcontains $p) {
-        Write-Themed warning ("  note: '" + $p + "' is not in the list. Kept anyway.")
-    }
-    return $p
 }
 
 function Invoke-Setup {
@@ -12506,6 +13048,10 @@ function Invoke-Setup {
             Model = $prov.Model
             PlanModel = $prov.PlanModel
             WorkerModel = $prov.WorkerModel
+            SavedPlanModel = $prov.SavedPlanModel
+            SavedWorkerModel = $prov.SavedWorkerModel
+            SessionWorkerModel = $prov.SessionWorkerModel
+            LaunchModel = $prov.LaunchModel
             AnthropicUrl = $prov.AnthropicUrl
             Format = $prov.Format
             Limited = $prov.Limited
@@ -12513,6 +13059,10 @@ function Invoke-Setup {
             ModelsLive = $(if ($prov.ContainsKey('ModelsLive')) { $prov.ModelsLive } else { $null })
             HasPlanModel = $prov.ContainsKey('PlanModel')
             HasWorkerModel = $prov.ContainsKey('WorkerModel')
+            HasSavedPlanModel = $prov.ContainsKey('SavedPlanModel')
+            HasSavedWorkerModel = $prov.ContainsKey('SavedWorkerModel')
+            HasSessionWorkerModel = $prov.ContainsKey('SessionWorkerModel')
+            HasLaunchModel = $prov.ContainsKey('LaunchModel')
             HasAnthropicUrl = $prov.ContainsKey('AnthropicUrl')
             HasFormat = $prov.ContainsKey('Format')
             HasModels = $prov.ContainsKey('Models')
@@ -12558,37 +13108,43 @@ function Invoke-Setup {
         }
 
         $liveList = @()
+        $isLiveList = $false
         if ($null -ne $ModelsOverride) {
             $liveList = @($ModelsOverride)
+            $isLiveList = ($liveList.Count -gt 0) -and ((-not $NoLiveModels) -or ($null -ne $prov -and $prov.ModelsLive -eq $true))
         } elseif (-not $NoLiveModels -and -not [string]::IsNullOrWhiteSpace($script:GenAiKey)) {
             Write-Themed dim ('  fetching live models for ' + $pname + '...')
             try { $liveList = @(Select-ChatModels (Get-ProviderModels $script:Provider)) } catch { $liveList = @() }
-            if ($liveList.Count -gt 0 -and $null -ne $prov) {
-                $prov.Models = $liveList
-                $prov.ModelsLive = $true
+            if ($liveList.Count -gt 0) {
+                $isLiveList = $true
+                if ($null -ne $prov) {
+                    $prov.Models = $liveList
+                    $prov.ModelsLive = $true
+                }
             }
         }
 
         $currentPlanner = if (-not [string]::IsNullOrWhiteSpace($script:PlanModel)) { $script:PlanModel } else { $script:GenAiModel }
-        $defaultPlanner = Select-DefaultPlannerModel -Models $liveList -CurrentModel $currentPlanner -SavedModel $savedPlanModel
+        $defaultPlanner = Select-DefaultPlannerModel -Models $liveList -CurrentModel $currentPlanner -SavedModel $savedPlanModel -IsLive:$isLiveList
         $plannerNote = if (-not [string]::IsNullOrWhiteSpace($savedPlanModel) -and $defaultPlanner -eq $savedPlanModel) { 'saved' } else { 'default' }
         Write-Themed accent '  Step 3 of 4: Planner model'
-        $planner = Select-ModelFromList -Title 'Planner model' -Models $liveList -DefaultModel $defaultPlanner -DefaultNote $plannerNote -PromptReader $PromptReader
+        $planner = Select-ModelFromList -Title 'Planner model' -Models $liveList -DefaultModel $defaultPlanner -DefaultNote $plannerNote -PromptReader $PromptReader -IsLive:$isLiveList
         if (-not [string]::IsNullOrWhiteSpace($planner)) {
             $script:PlanModel = $planner
             $script:GenAiModel = $planner
         }
 
         $savedWorkerKeep = if ($savedWorkerModelExplicit) { $savedWorkerModel } else { '' }
-        $defaultWorker = Select-DefaultWorkerModel -Models $liveList -PlannerModel $script:PlanModel -CurrentWorker $savedWorkerKeep
+        $defaultWorker = Select-DefaultWorkerModel -Models $liveList -PlannerModel $script:PlanModel -CurrentWorker $savedWorkerKeep -IsLive:$isLiveList
         $workerNote = if (-not [string]::IsNullOrWhiteSpace($savedWorkerKeep) -and $defaultWorker -eq $savedWorkerKeep) { 'saved' }
                       elseif (($defaultWorker -ne $script:PlanModel) -and ($defaultWorker -match '(?i)(helium|hydrogen)')) { 'recommended - fast' }
                       else { 'default - planner' }
         Write-Themed accent '  Step 4 of 4: Worker model'
-        $worker = Select-ModelFromList -Title 'Worker model' -Models $liveList -DefaultModel $defaultWorker -DefaultNote $workerNote -PromptReader $PromptReader
+        $worker = Select-ModelFromList -Title 'Worker model' -Models $liveList -DefaultModel $defaultWorker -DefaultNote $workerNote -PromptReader $PromptReader -IsLive:$isLiveList
         if (-not [string]::IsNullOrWhiteSpace($worker)) {
             $script:WorkerModel = $worker
             $script:WorkerModelExplicit = $true
+            $script:GenAiModel = $worker
         }
 
         # Keep the edited values synced into the active provider record.
@@ -12598,8 +13154,17 @@ function Invoke-Setup {
             $prov.Model = $script:GenAiModel
             $prov.PlanModel = $script:PlanModel
             $prov.WorkerModel = $script:WorkerModel
+            $prov.SavedPlanModel = $script:PlanModel
+            if ($script:WorkerModelExplicit -and -not [string]::IsNullOrWhiteSpace($script:WorkerModel)) {
+                $prov.SavedWorkerModel = $script:WorkerModel
+                $prov.SessionWorkerModel = $script:WorkerModel
+                $prov.LaunchModel = ''
+            }
+            $prov.LaunchWorkerModel = ''
             $prov.Limited = $false
         }
+        if ($script:GenAiKey -ne $savedKey -or $script:GenAiUrl -ne $savedUrl) { Remove-RefusedModel }
+        Remove-RefusedModel @($script:PlanModel, $script:WorkerModel)
         $script:UseJsonMode = $script:JsonModeConfigured
         $setupCommitted = $true
     } finally {
@@ -12617,6 +13182,10 @@ function Invoke-Setup {
                 $prov.Limited = $savedProv.Limited
                 if ($savedProv.HasPlanModel) { $prov.PlanModel = $savedProv.PlanModel } else { $prov.Remove('PlanModel') }
                 if ($savedProv.HasWorkerModel) { $prov.WorkerModel = $savedProv.WorkerModel } else { $prov.Remove('WorkerModel') }
+                if ($savedProv.HasSavedPlanModel) { $prov.SavedPlanModel = $savedProv.SavedPlanModel } else { $prov.Remove('SavedPlanModel') }
+                if ($savedProv.HasSavedWorkerModel) { $prov.SavedWorkerModel = $savedProv.SavedWorkerModel } else { $prov.Remove('SavedWorkerModel') }
+                if ($savedProv.HasSessionWorkerModel) { $prov.SessionWorkerModel = $savedProv.SessionWorkerModel } else { $prov.Remove('SessionWorkerModel') }
+                if ($savedProv.HasLaunchModel) { $prov.LaunchModel = $savedProv.LaunchModel } else { $prov.Remove('LaunchModel') }
                 if ($savedProv.HasAnthropicUrl) { $prov.AnthropicUrl = $savedProv.AnthropicUrl } else { $prov.Remove('AnthropicUrl') }
                 if ($savedProv.HasFormat) { $prov.Format = $savedProv.Format } else { $prov.Remove('Format') }
                 if ($savedProv.HasModels) { $prov.Models = $savedProv.Models } else { $prov.Remove('Models') }
@@ -12647,6 +13216,7 @@ function Invoke-Setup {
     } else {
         Write-Themed accent  '    Active for this session.'
     }
+    Write-EnvModelWarning $script:Provider
 
     if ([string]::IsNullOrWhiteSpace($script:GenAiKey)) {
         Write-Themed warning '  No key set - API calls will fail until you run :setup and provide one.'
@@ -12829,37 +13399,77 @@ function Show-Swoosh {
 }
 
 function Select-Model {
+    param([scriptblock] $PromptReader = $null)
+    if ($null -eq $PromptReader) { $PromptReader = { param($p) Read-Host $p } }
     $prov = $null
     if ($script:Providers.ContainsKey($script:Provider)) { $prov = $script:Providers[$script:Provider] }
     $default = $script:GenAiModel
     $known = @('gemini-3.1-pro-preview', 'gemini-3.5-flash')
-    if ($null -ne $prov -and $null -ne $prov.Models -and $prov.Models.Count -gt 0) { $known = $prov.Models }
+    $isLive = $false
+    if ($null -ne $prov -and $null -ne $prov.Models) {
+        $known = @($prov.Models)
+        $isLive = ($prov.ModelsLive -eq $true)
+    }
+    $known = @($known | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not (Test-DigitsOnlyModel $_) })
+    if ((Test-DigitsOnlyModel $default) -or ($isLive -and $known.Count -gt 0 -and ($known -notcontains $default))) {
+        $default = if ($known.Count -gt 0) { $known[0] } else { '' }
+    }
     $options = @()
     foreach ($m in $known) { $options += $m }
     $options += '(custom)'
     $pname = $script:Provider
     if ($null -ne $prov) { $pname = $prov.Name }
+    if ($known.Count -eq 0) {
+        $keepLabel = if (-not [string]::IsNullOrWhiteSpace($default)) { $default } else { 'current' }
+        Write-Themed accent ("Select a model for " + $pname + " (:models to fetch the live list):")
+        Write-Themed dim '  (no live model list available - type a model id, or Enter for default)'
+        while ($true) {
+            $pick = & $PromptReader 'choice (Enter to keep current)'
+            if ($null -eq $pick) { return $default }
+            $p = ('' + $pick).Trim()
+            if ([string]::IsNullOrEmpty($p)) { return $default }
+            if (Test-DigitsOnlyModel $p) {
+                Write-Themed warning ("  The model list did not load, so numbers do not work here. Type the full model name, or press Enter to keep " + $keepLabel + ".")
+                continue
+            }
+            return $p
+        }
+    }
     Write-Themed accent ("Select a model for " + $pname + " (:models to fetch the live list):")
     for ($i = 0; $i -lt $options.Count; $i++) {
         $tag = ''
         if ($options[$i] -eq $default) { $tag = '  (current)' }
         Write-Host (ConvertTo-SafeTerminalText ("  [{0}] {1}{2}" -f ($i + 1), $options[$i], $tag))
     }
-    $pick = Read-Host 'choice (Enter to keep current)'
-    $p = ('' + $pick).Trim()
-    if ([string]::IsNullOrEmpty($p)) { return $default }
-    $idx = 0
-    if ([int]::TryParse($p, [ref]$idx) -and $idx -ge 1 -and $idx -le $options.Count) {
-        $chosen = $options[$idx - 1]
-    } else {
+    while ($true) {
+        $pick = & $PromptReader 'choice (Enter to keep current)'
+        if ($null -eq $pick) { return $default }
+        $p = ('' + $pick).Trim()
+        if ([string]::IsNullOrEmpty($p)) { return $default }
+        if (Test-DigitsOnlyModel $p) {
+            $idx = 0
+            if ([int]::TryParse($p, [ref]$idx) -and $idx -ge 1 -and $idx -le $options.Count) {
+                $chosen = $options[$idx - 1]
+                if ($chosen -eq '(custom)') {
+                    while ($true) {
+                        $custom = & $PromptReader 'custom model id'
+                        if ($null -eq $custom) { return $default }
+                        $cv = ('' + $custom).Trim()
+                        if ([string]::IsNullOrEmpty($cv)) { return $default }
+                        if (Test-DigitsOnlyModel $cv) {
+                            Write-Themed warning '  Choose a listed number or type the model name.'
+                            continue
+                        }
+                        return $cv
+                    }
+                }
+                return $chosen
+            }
+            Write-Themed warning '  Choose a listed number or type the model name.'
+            continue
+        }
         return $p   # treat free text as a model name
     }
-    if ($chosen -eq '(custom)') {
-        $custom = Read-Host 'custom model id'
-        if (-not [string]::IsNullOrWhiteSpace($custom)) { return $custom.Trim() }
-        return $default
-    }
-    return $chosen
 }
 
 function Reset-Session {
@@ -12911,24 +13521,34 @@ function Show-SessionStatus {
     $limTxt = ''
     if ($script:Providers.ContainsKey($script:Provider) -and $script:Providers[$script:Provider].Limited) { $limTxt = '  [LIMIT HIT]' }
     $raceTxt = if ($script:Race) { 'on' } else { 'off' }
-    $planTxt = if ([string]::IsNullOrWhiteSpace($script:PlanModel)) { 'off' } else { $script:PlanModel }
-    $modelFormat = (Get-ModelFormat $script:GenAiModel).Format
+    $effectiveModel = Get-EffectiveExecutionModel $script:GenAiModel $script:Provider
+    $planDisplay = if ([string]::IsNullOrWhiteSpace($script:PlanModel)) { 'off' } else { Get-EffectiveExecutionModel $script:PlanModel $script:Provider }
+    $modelFormat = (Get-ModelFormat $effectiveModel).Format
     $toolsTxt = if (-not $script:ToolsMode) { 'off' }
-                elseif ($script:ToolsSupport[(Get-FeatureKey $modelFormat $script:GenAiModel)] -eq $false) { 'on (endpoint declined - using JSON mode)' }
+                elseif ($script:ToolsSupport[(Get-FeatureKey $modelFormat $effectiveModel)] -eq $false) { 'on (endpoint declined - using JSON mode)' }
                 else { 'on' }
     $formatTxt = (Get-ApiFormatSetting) + ' (' + $modelFormat + ')'
-    Write-Themed dim ("provider: $($script:Provider)$limTxt   model: $($script:GenAiModel)   format: $formatTxt   auto-approve: $autoTxt   tools: $toolsTxt   plan-model: $planTxt   race: $raceTxt   theme: $($script:ThemeName)")
-    Write-Themed dim ('delegate: ' + $(if (Test-DelegateEnabled) { 'on' } else { 'off' }) + '   worker model: ' + (Get-DefaultWorkerModel))
-    $statusKey = Get-FeatureKey $modelFormat $script:GenAiModel
-    $tempTxt = Format-ModelTemperature $script:GenAiModel -Key $statusKey
-    if (-not [string]::IsNullOrWhiteSpace($script:PlanModel) -and $script:PlanModel -ne $script:GenAiModel) {
-        $planFormat = (Get-ModelFormat $script:PlanModel).Format
-        $tempTxt += '  (plan model ' + $script:PlanModel + ': ' + (Format-ModelTemperature $script:PlanModel -Key (Get-FeatureKey $planFormat $script:PlanModel)) + ')'
+    Write-Themed dim ("provider: $($script:Provider)$limTxt   model: $effectiveModel   format: $formatTxt   auto-approve: $autoTxt   tools: $toolsTxt   plan-model: $planDisplay   race: $raceTxt   theme: $($script:ThemeName)")
+    $execInfo = Resolve-ExecutionModel $script:Provider
+    $workerDisplay = Get-DisplayWorkerModel $script:Provider
+    Write-Themed dim ('delegate: ' + $(if (Test-DelegateEnabled) { 'on' } else { 'off' }) + '   worker model: ' + $workerDisplay)
+    if ($execInfo.Label -and $workerDisplay -eq $execInfo.Model) {
+        Write-Themed dim ('  Worker model  ' + $workerDisplay + '  ' + $execInfo.Label)
+    } elseif ($execInfo.Label -and (Test-ModelRefused $execInfo.Model $script:Provider)) {
+        Write-Themed dim ('  Worker model  ' + $workerDisplay + '  (fallback; ' + $execInfo.Model + ' ' + $execInfo.Label + ' unavailable)')
     }
-    $jsonTxt = Get-JsonLevel $statusKey $script:GenAiModel
+    $delegateNote = Get-DelegateModelNote
+    if ($delegateNote) { Write-Themed dim ('  ' + $delegateNote) }
+    $statusKey = Get-FeatureKey $modelFormat $effectiveModel
+    $tempTxt = Format-ModelTemperature $effectiveModel -Key $statusKey
+    if (-not [string]::IsNullOrWhiteSpace($script:PlanModel) -and $planDisplay -ne $effectiveModel) {
+        $planFormat = (Get-ModelFormat $planDisplay).Format
+        $tempTxt += '  (plan model ' + $planDisplay + ': ' + (Format-ModelTemperature $planDisplay -Key (Get-FeatureKey $planFormat $planDisplay)) + ')'
+    }
+    $jsonTxt = Get-JsonLevel $statusKey $effectiveModel
     if (-not $jsonTxt) { $jsonTxt = 'off' } elseif ($jsonTxt -eq 'nonstrict') { $jsonTxt = 'non-strict schema' } elseif ($jsonTxt -eq 'strict') { $jsonTxt = 'strict schema' } else { $jsonTxt = 'JSON object mode' }
-    Write-Themed dim ("temperature: $tempTxt   $(Format-ModelOutputLimit $script:GenAiModel $statusKey)   streaming: $(Get-StreamStatusLabel $modelFormat $statusKey $script:GenAiModel)")
-    Write-Themed dim ("tool results: $(Get-ToolResultsStatusLabel $modelFormat $statusKey $script:GenAiModel)   structured output (tools off): $jsonTxt")
+    Write-Themed dim ("temperature: $tempTxt   $(Format-ModelOutputLimit $effectiveModel $statusKey)   streaming: $(Get-StreamStatusLabel $modelFormat $statusKey $effectiveModel)")
+    Write-Themed dim ("tool results: $(Get-ToolResultsStatusLabel $modelFormat $statusKey $effectiveModel)   structured output (tools off): $jsonTxt")
     Write-Themed dim ("privilege: $(Get-PrivilegeStatus)   language mode: $lm   ansi: $($script:UseAnsi)")
     if ($null -ne (Get-KeyPool $script:Provider)) {
         Write-Themed dim ('api keys: ' + @(Get-KeyEntries $script:Provider).Count + ' (' + $script:KeyRotation + '; :keys)')
@@ -13080,14 +13700,22 @@ function Invoke-ModelMenu {
         [switch] $NoPersist
     )
     if ($null -eq $PromptReader) { $PromptReader = { param($p) Read-Host $p } }
-    $plannerCur = if (-not [string]::IsNullOrWhiteSpace($script:PlanModel)) { $script:PlanModel } else { $script:GenAiModel }
-    $workerCur = Get-DefaultWorkerModel
+    $plannerCur = if (-not [string]::IsNullOrWhiteSpace($script:PlanModel)) { Get-EffectiveExecutionModel $script:PlanModel $script:Provider } else { (Get-EffectiveExecutionModel $script:GenAiModel $script:Provider) }
+    $execInfo = Resolve-ExecutionModel $script:Provider
+    $workerCur = Get-DisplayWorkerModel $script:Provider
+    $workerSrcLabel = if ($execInfo.Label -and $workerCur -eq $execInfo.Model) { '  ' + $execInfo.Label } else { '' }
     $raceTxt = if ($script:Race) { 'on' } else { 'off' }
     $autoTxt = if ($script:Auto) { 'on' } else { 'off' }
 
     Write-Themed accent 'Models & modes:'
     Write-Host (ConvertTo-SafeTerminalText ("  1 Planner model   {0,-28} (:planmodel <id>)" -f $plannerCur))
-    Write-Host (ConvertTo-SafeTerminalText ("  2 Worker model    {0,-28} (:worker <id>)" -f $workerCur))
+    if ($workerSrcLabel) {
+        Write-Host (ConvertTo-SafeTerminalText ("  2 Worker model  " + $workerCur + $workerSrcLabel + "  (:worker <id>)"))
+    } else {
+        Write-Host (ConvertTo-SafeTerminalText ("  2 Worker model    {0,-28} (:worker <id>)" -f $workerCur))
+    }
+    $delegateNote = Get-DelegateModelNote
+    if ($delegateNote) { Write-Themed dim ('                    ' + $delegateNote) }
     Write-Host (ConvertTo-SafeTerminalText ("  3 Race            {0,-28} (:race)" -f ($raceTxt + ' + models')))
     Write-Host (ConvertTo-SafeTerminalText ("  4 Auto mode       {0,-28} (:auto)" -f $autoTxt))
     Write-Host (ConvertTo-SafeTerminalText ("  5 Paste a key / provider setup                 (:setup)"))
@@ -13097,60 +13725,92 @@ function Invoke-ModelMenu {
     $choice = ('' + $choiceRaw).Trim().ToLower()
     if ([string]::IsNullOrEmpty($choice) -or $choice -eq 'q') { return }
 
+    $isLiveState = @{ Value = $false }
     $getList = {
-        if ($null -ne $ModelsOverride) { return @($ModelsOverride) }
         $prov = if ($script:Providers.ContainsKey($script:Provider)) { $script:Providers[$script:Provider] } else { $null }
+        if ($null -ne $ModelsOverride) {
+            $isLiveState.Value = (@($ModelsOverride).Count -gt 0) -and ((-not $NoLiveModels) -or ($null -ne $prov -and $prov.ModelsLive -eq $true))
+            return @($ModelsOverride)
+        }
         if (-not $NoLiveModels -and -not [string]::IsNullOrWhiteSpace($script:GenAiKey)) {
             try {
                 $live = @(Select-ChatModels (Get-ProviderModels $script:Provider))
                 if ($live.Count -gt 0) {
                     if ($null -ne $prov) { $prov.Models = $live; $prov.ModelsLive = $true }
+                    $isLiveState.Value = $true
                     return $live
                 }
             } catch { }
         }
-        if ($null -ne $prov -and $null -ne $prov.Models) { return @($prov.Models) }
+        if ($null -ne $prov -and $null -ne $prov.Models) {
+            $isLiveState.Value = ($prov.ModelsLive -eq $true)
+            return @($prov.Models)
+        }
         return @()
     }
 
     switch ($choice) {
         '1' {
             $list = @(& $getList)
-            $default = Select-DefaultPlannerModel -Models $list -CurrentModel $plannerCur -SavedModel $script:PlanModel
-            $picked = Select-ModelFromList -Title 'Planner model' -Models $list -DefaultModel $default -DefaultNote 'default' -PromptReader $PromptReader
+            $default = Select-DefaultPlannerModel -Models $list -CurrentModel $plannerCur -SavedModel $script:PlanModel -IsLive:$isLiveState.Value
+            $picked = Select-ModelFromList -Title 'Planner model' -Models $list -DefaultModel $default -DefaultNote 'default' -PromptReader $PromptReader -IsLive:$isLiveState.Value
             if (-not [string]::IsNullOrWhiteSpace($picked)) {
                 $prevPlanner = $plannerCur
                 $script:PlanModel = $picked
                 $modelChanged = $false
-                if ([string]::IsNullOrWhiteSpace($script:GenAiModel) -or $script:GenAiModel -eq $prevPlanner) {
+                $curExec = Resolve-ExecutionModel $script:Provider
+                if ($curExec.Source -in @('saved_model', 'default') -and
+                    ([string]::IsNullOrWhiteSpace($script:GenAiModel) -or $script:GenAiModel -eq $prevPlanner)) {
                     $script:GenAiModel = $picked
                     $modelChanged = $true
-                    if ($script:Providers.ContainsKey($script:Provider)) { $script:Providers[$script:Provider].Model = $picked }
+                    if ($script:Providers.ContainsKey($script:Provider)) {
+                        $script:Providers[$script:Provider].Model = $picked
+                        $script:Providers[$script:Provider].SavedModel = $picked
+                    }
                 }
-                if ($script:Providers.ContainsKey($script:Provider)) { $script:Providers[$script:Provider].PlanModel = $picked }
+                if ($script:Providers.ContainsKey($script:Provider)) {
+                    $script:Providers[$script:Provider].PlanModel = $picked
+                    $script:Providers[$script:Provider].SavedPlanModel = $picked
+                }
+                Remove-RefusedModel @($picked)
                 Write-Themed accent ("planner model set to " + $picked + ".")
                 if (-not $NoPersist) {
                     $saveRes = Save-ActProviderRoles -SetPlanModel -PlanModel $picked -SetModel:$modelChanged -Model $script:GenAiModel
                     Write-RoleSaveResult $saveRes
                 }
+                if ($modelChanged) { Write-EnvModelWarning $script:Provider }
             }
         }
         '2' {
             $list = @(& $getList)
-            $default = Select-DefaultWorkerModel -Models $list -PlannerModel $plannerCur -CurrentWorker $script:WorkerModel
+            $default = Select-DefaultWorkerModel -Models $list -PlannerModel $plannerCur -CurrentWorker $script:WorkerModel -IsLive:$isLiveState.Value
             $note = if (-not [string]::IsNullOrWhiteSpace($script:WorkerModel) -and $default -eq $script:WorkerModel) { 'saved' }
                     elseif (($default -ne $plannerCur) -and ($default -match '(?i)(helium|hydrogen)')) { 'recommended - fast' }
                     else { 'default - planner' }
-            $picked = Select-ModelFromList -Title 'Worker model' -Models $list -DefaultModel $default -DefaultNote $note -PromptReader $PromptReader
+            $picked = Select-ModelFromList -Title 'Worker model' -Models $list -DefaultModel $default -DefaultNote $note -PromptReader $PromptReader -IsLive:$isLiveState.Value
             if (-not [string]::IsNullOrWhiteSpace($picked)) {
+                if ($script:Providers.ContainsKey($script:Provider)) {
+                    $mp = $script:Providers[$script:Provider]
+                    if (-not $mp.ContainsKey('SavedModel') -and -not $mp.ContainsKey('DefaultModel')) {
+                        $mp.SavedModel = $script:GenAiModel
+                    }
+                    $mp.WorkerModel = $picked
+                    $mp.SavedWorkerModel = $picked
+                    $mp.SessionWorkerModel = $picked
+                    $mp.LaunchModel = ''
+                    $mp.LaunchWorkerModel = ''
+                    $mp.Model = $picked
+                }
                 $script:WorkerModel = $picked
                 $script:WorkerModelExplicit = $true
-                if ($script:Providers.ContainsKey($script:Provider)) { $script:Providers[$script:Provider].WorkerModel = $picked }
+                $script:GenAiModel = $picked
+                Remove-RefusedModel @($picked)
                 Write-Themed accent ("worker model set to " + $picked + ".")
                 if (-not $NoPersist) {
                     $saveRes = Save-ActProviderRoles -SetWorkerModel -WorkerModel $picked
                     Write-RoleSaveResult $saveRes
                 }
+                Write-EnvModelWarning $script:Provider
             }
         }
         '3' {
@@ -13333,22 +13993,45 @@ function Invoke-ReplCommand {
         }
         { $_ -in @(':workermodel', ':worker') } {
             $changed = $false
+            $prov = if ($script:Providers.ContainsKey($script:Provider)) { $script:Providers[$script:Provider] } else { $null }
             if ($arg -eq 'off') {
                 $script:WorkerModel = ''
                 $script:WorkerModelExplicit = $true
+                if ($null -ne $prov) {
+                    $prov.WorkerModel = ''
+                    $prov.SavedWorkerModel = ''
+                    $prov.SessionWorkerModel = ''
+                    $prov.LaunchWorkerModel = ''
+                    $nextExec = Resolve-ExecutionModel $script:Provider
+                    $script:GenAiModel = $nextExec.Model
+                    $prov.Model = $nextExec.Model
+                }
                 $changed = $true
             } elseif ($arg) {
-                $script:WorkerModel = $arg.Trim()
+                $pickedWorker = Resolve-ModelArgValue $arg (Get-DefaultWorkerModel)
+                if ($null -eq $pickedWorker) { return $true }
+                if ($null -ne $prov -and -not $prov.ContainsKey('SavedModel') -and -not $prov.ContainsKey('DefaultModel')) {
+                    $prov.SavedModel = $script:GenAiModel
+                }
+                $script:WorkerModel = $pickedWorker
                 $script:WorkerModelExplicit = $true
+                $script:GenAiModel = $pickedWorker
+                Remove-RefusedModel @($pickedWorker)
+                if ($null -ne $prov) {
+                    $prov.WorkerModel = $pickedWorker
+                    $prov.SavedWorkerModel = $pickedWorker
+                    $prov.SessionWorkerModel = $pickedWorker
+                    $prov.LaunchModel = ''
+                    $prov.LaunchWorkerModel = ''
+                    $prov.Model = $pickedWorker
+                }
                 $changed = $true
-            }
-            if ($changed -and $script:Providers.ContainsKey($script:Provider)) {
-                $script:Providers[$script:Provider].WorkerModel = $script:WorkerModel
             }
             Write-Themed dim ('  worker model: ' + (Get-DefaultWorkerModel))
             if ($changed) {
                 $saveRes = Save-ActProviderRoles -SetWorkerModel -WorkerModel $script:WorkerModel
                 Write-RoleSaveResult $saveRes
+                Write-EnvModelWarning $script:Provider
             }
             return $true
         }
@@ -13371,7 +14054,7 @@ function Invoke-ReplCommand {
                     $mark = ' '; if ($k -eq $script:Provider) { $mark = '*' }
                     $ks = 'no key'; if (-not [string]::IsNullOrEmpty($pp.Key)) { $ks = 'key set' }
                     $lim = ''; if ($pp.Limited) { $lim = '  [LIMIT HIT]' }
-                    Write-Host (ConvertTo-SafeTerminalText ("  " + $mark + " [" + ($pi + 1) + "] " + $k + "  (" + $pp.Name + ", model=" + $pp.Model + ", " + $ks + ")" + $lim))
+                    Write-Host (ConvertTo-SafeTerminalText ("  " + $mark + " [" + ($pi + 1) + "] " + $k + "  (" + $pp.Name + ", model=" + (Get-EffectiveExecutionModel $pp.Model $k) + ", " + $ks + ")" + $lim))
                 }
                 Write-Themed dim 'usage: :provider <name|number>   (e.g. :provider asksage  or  :provider 2)'
             } else {
@@ -13382,12 +14065,12 @@ function Invoke-ReplCommand {
                     else { Write-Themed warning ("  No provider #" + $num + ". Run :provider to list them."); return $true }
                 }
                 if ($target -eq $script:Provider) {
-                    Write-Themed accent ("already using " + $script:Provider + "  (model " + $script:GenAiModel + ", endpoint " + (Get-UrlHost $script:GenAiUrl) + ").")
+                    Write-Themed accent ("already using " + $script:Provider + "  (model " + (Get-EffectiveExecutionModel $script:GenAiModel $script:Provider) + ", endpoint " + (Get-UrlHost $script:GenAiUrl) + ").")
                     return $true
                 }
                 if (Set-ActiveProvider $target) {
                     $ks = 'set'; if ([string]::IsNullOrEmpty($script:GenAiKey)) { $ks = 'NOT set' }
-                    Write-Themed accent ("provider set to " + $script:Provider + "  (model " + $script:GenAiModel + ", endpoint " + (Get-UrlHost $script:GenAiUrl) + ", key " + $ks + ").")
+                    Write-Themed accent ("provider set to " + $script:Provider + "  (model " + (Get-EffectiveExecutionModel $script:GenAiModel $script:Provider) + ", endpoint " + (Get-UrlHost $script:GenAiUrl) + ", key " + $ks + ").")
                     Reset-Session
                     if ([string]::IsNullOrEmpty($script:GenAiKey)) { Write-Themed warning ("  No API key for " + $script:Provider + " - run :setup to add one.") }
                     if ($script:Providers[$script:Provider].Limited) { Write-Themed warning '  Note: this provider was flagged as limit-hit earlier this session.' }
@@ -13435,14 +14118,24 @@ function Invoke-ReplCommand {
             $a = $arg.Trim()
             if ($a -in @('off', 'none', 'clear', '0')) {
                 $script:PlanModel = ''
-                if ($script:Providers.ContainsKey($script:Provider)) { $script:Providers[$script:Provider].PlanModel = '' }
+                if ($script:Providers.ContainsKey($script:Provider)) {
+                    $script:Providers[$script:Provider].PlanModel = ''
+                    $script:Providers[$script:Provider].SavedPlanModel = ''
+                }
                 Write-Themed accent ('plan model OFF - ' + $script:GenAiModel + ' plans and executes.')
                 $saveRes = Save-ActProviderRoles -SetPlanModel -PlanModel ''
                 Write-RoleSaveResult $saveRes
             } elseif (-not [string]::IsNullOrWhiteSpace($a)) {
+                $resolvedPlan = Resolve-ModelArgValue $a $script:PlanModel
+                if ($null -eq $resolvedPlan) { return $true }
+                $a = $resolvedPlan
                 $script:PlanModel = $a
-                if ($script:Providers.ContainsKey($script:Provider)) { $script:Providers[$script:Provider].PlanModel = $a }
-                Write-Themed accent ('plan model: ' + $a + ' - executing the steps on ' + $script:GenAiModel + '.')
+                Remove-RefusedModel @($a)
+                if ($script:Providers.ContainsKey($script:Provider)) {
+                    $script:Providers[$script:Provider].PlanModel = $a
+                    $script:Providers[$script:Provider].SavedPlanModel = $a
+                }
+                Write-Themed accent ('plan model: ' + $a + ' - executing the steps on ' + (Get-EffectiveExecutionModel $script:GenAiModel $script:Provider) + '.')
                 $known = @($script:Providers[$script:Provider].Models)
                 if ($known.Count -gt 0 -and ($known -notcontains $a)) {
                     Write-Themed warning ("  note: '" + $a + "' is not in this provider's model list (:models to see it). Kept anyway - the list can be stale.")
@@ -13450,9 +14143,9 @@ function Invoke-ReplCommand {
                 $saveRes = Save-ActProviderRoles -SetPlanModel -PlanModel $a
                 Write-RoleSaveResult $saveRes
             } elseif (-not [string]::IsNullOrWhiteSpace($script:PlanModel)) {
-                Write-Themed accent ('plan model: ' + $script:PlanModel + ' - executing the steps on ' + $script:GenAiModel + '.')
+                Write-Themed accent ('plan model: ' + (Get-EffectiveExecutionModel $script:PlanModel $script:Provider) + ' - executing the steps on ' + (Get-EffectiveExecutionModel $script:GenAiModel $script:Provider) + '.')
             } else {
-                Write-Themed accent ('plan model OFF - ' + $script:GenAiModel + ' plans and executes.')
+                Write-Themed accent ('plan model OFF - ' + (Get-EffectiveExecutionModel $script:GenAiModel $script:Provider) + ' plans and executes.')
             }
             return $true
         }
@@ -13761,10 +14454,6 @@ function Start-ActRepl {
         Update-ProviderModels $script:Provider
         $activeRecord = $script:Providers[$script:Provider]
         if ($activeRecord.ContainsKey('ModelsLive')) {
-            if (-not $script:WorkerModelExplicit) {
-                $script:WorkerModel = ''
-                [void](Resolve-MissingWorkerDefault -Models @($activeRecord.Models))
-            }
             Write-Themed dim ('' + @($activeRecord.Models).Count + ' models available on ' +
                               $script:Provider + ' (:models to list, :race to use them all)')
         }

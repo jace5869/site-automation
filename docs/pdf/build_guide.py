@@ -796,7 +796,7 @@ story += section("10. Current status and limits", [callout("note", "Where things
     "of this guide were run end to end against a simulated model endpoint; their first run against "
     "GenAI.mil is Phase 1 of the rollout.",
 ])])
-story.append(H2("What changed in 0.6.22 to 0.7.1"))
+story.append(H2("What changed in 0.6.22 to 0.7.2"))
 story += bullets([
     "**0.6.22:** the model's answer is streamed (`ACT_STREAM`; ESC cancels at once; a gateway that cannot "
     "stream falls back by itself); `ACT_TEMPERATURE=auto` (Gemini 3 and the reasoning models get their "
@@ -819,6 +819,9 @@ story += bullets([
     "(`~/.local/state/act/`), `:backups` lists the copies, `:undo` and `act --undo` put files back.",
     "**0.7.1:** asks before more unfamiliar or risky command forms, hides more credentials from the model, the audit "
     "log and the result file, and blocks changes when it cannot log (`ACT_AUDIT_LOG=off` turns the log off).",
+    "**0.7.2:** at the command line the model you pick in `:setup`, `:model` or `:worker` runs the steps at once, a "
+    "number is never taken as a model name, and a model your key may not use is replaced by one that works. "
+    "Jobs keep choosing their model as before.",
 ])
 story += bullets([
     "**Templates, not yet tested:** the Windows Ansible play, the Event-Driven Ansible rulebook, and the "

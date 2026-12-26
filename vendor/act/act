@@ -116,7 +116,7 @@ Environment:
   The full list of variables (limits, debug, theme, ...) is in README.md.
 """
 
-ACT_VERSION = "0.7.1"  # bump when delivering; check with: act --version
+ACT_VERSION = "0.7.2"  # bump when delivering; check with: act --version
 
 import argparse
 import codecs
@@ -236,6 +236,30 @@ def env_or_stored(name, config, provider, field, default=""):
     if value is not None and value != "":
         return value
     return stored_provider_value(config, provider, field, default)
+
+
+def _is_digits_only_model(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9]+", value.strip()))
+
+
+_IGNORED_SAVED_MODELS = []      # (provider, field, value) ignored from config at startup
+
+
+def _saved_model_value(config, provider, field, default=""):
+    value = stored_provider_value(config, provider, field, default)
+    if _is_digits_only_model(value):
+        return default
+    return value
+
+
+def _env_or_stored_model(name, config, provider, field, default=""):
+    value = os.environ.get(name)
+    if value is not None and value != "":
+        if _is_digits_only_model(value):
+            _IGNORED_SAVED_MODELS.append((provider, name, value.strip()))
+        else:
+            return value
+    return _saved_model_value(config, provider, field, default)
 
 
 _USER_CONFIG = load_user_config()
@@ -384,8 +408,8 @@ _KEY_ENTRIES = {
 
 API_URL = env_or_stored("GENAI_URL", _USER_CONFIG, "genai", "url",
                         "https://api.genai.mil/v1/chat/completions")
-MODEL = env_or_stored("GENAI_MODEL", _USER_CONFIG, "genai", "model",
-                      "gemini-3.1-pro-preview")
+MODEL = _env_or_stored_model("GENAI_MODEL", _USER_CONFIG, "genai", "model",
+                             "gemini-3.1-pro-preview")
 KEY = _KEY_ENTRIES["genai"][0][0] if _KEY_ENTRIES["genai"] else ""
 
 # ---- Providers ----
@@ -401,8 +425,8 @@ ASKSAGE_KEY = _KEY_ENTRIES["asksage"][0][0] if _KEY_ENTRIES["asksage"] else ""
 ASKSAGE_URL = env_or_stored(
     "ASKSAGE_URL", _USER_CONFIG, "asksage", "url",
     "https://api.genai.army.mil/server/openai/v1/chat/completions").rstrip("/")
-ASKSAGE_MODEL = env_or_stored("ASKSAGE_MODEL", _USER_CONFIG, "asksage", "model",
-                              "gpt-4.1-gov")
+ASKSAGE_MODEL = _env_or_stored_model("ASKSAGE_MODEL", _USER_CONFIG, "asksage", "model",
+                                     "gpt-4.1-gov")
 # GenAI beta proxy (api-beta.genai.mil): same OpenAI-compatible shape and plain Bearer
 # auth as the stable GenAI proxy, but a separate host/key/model set (grok, gemini, gpt
 # previews land here first). Live /models discovery fills in the real list at startup.
@@ -410,8 +434,8 @@ GENAI_BETA_KEY = _KEY_ENTRIES["genai-beta"][0][0] if _KEY_ENTRIES["genai-beta"] 
 GENAI_BETA_URL = env_or_stored(
     "GENAI_BETA_URL", _USER_CONFIG, "genai-beta", "url",
     "https://api-beta.genai.mil/v1/chat/completions").rstrip("/")
-GENAI_BETA_MODEL = env_or_stored("GENAI_BETA_MODEL", _USER_CONFIG, "genai-beta", "model",
-                                 "gemini-2.5-pro")
+GENAI_BETA_MODEL = _env_or_stored_model("GENAI_BETA_MODEL", _USER_CONFIG, "genai-beta", "model",
+                                        "gemini-2.5-pro")
 FAILOVER = os.environ.get("ACT_FAILOVER", "").lower() not in ("", "0", "false", "no")
 TOKENS_USED = {"genai": 0, "asksage": 0, "genai-beta": 0}  # session-accumulated (when reported)
 _TOKENS_LOCK = threading.Lock()                       # race threads add to TOKENS_USED concurrently
@@ -449,8 +473,12 @@ for _name, _env in (("genai", "GENAI_ANTHROPIC_URL"), ("asksage", "ASKSAGE_ANTHR
     _fmt = stored_provider_value(_USER_CONFIG, _name, "format", "auto").strip().lower()
     _PROVIDER_STATE[_name]["format"] = _fmt if _fmt in ("auto", "openai", "anthropic") else "auto"
     _PROVIDER_STATE[_name]["formats"] = stored_provider_formats(_USER_CONFIG, _name)
+    for _field in ("model", "plan_model", "worker_model"):
+        _raw_saved = stored_provider_value(_USER_CONFIG, _name, _field).strip()
+        if _is_digits_only_model(_raw_saved):
+            _IGNORED_SAVED_MODELS.append((_name, _field, _raw_saved))
     for _field in ("plan_model", "worker_model"):
-        _PROVIDER_STATE[_name][_field] = stored_provider_value(_USER_CONFIG, _name, _field).strip()
+        _PROVIDER_STATE[_name][_field] = _saved_model_value(_USER_CONFIG, _name, _field).strip()
     _PROVIDER_STATE[_name]["features"] = stored_provider_features(_USER_CONFIG, _name)
     # the pool (0.6.26): every key with its label; "api_keys" is written back as the file had it
     _PROVIDER_STATE[_name]["api_keys"] = list(_KEY_ENTRIES[_name])
@@ -462,6 +490,22 @@ if not isinstance(PROVIDER, str) or PROVIDER.lower() not in _PROVIDER_STATE:
     PROVIDER = "genai"
 else:
     PROVIDER = PROVIDER.lower()
+
+
+_MODEL_ENV = {
+    "genai": "GENAI_MODEL",
+    "asksage": "ASKSAGE_MODEL",
+    "genai-beta": "GENAI_BETA_MODEL",
+}
+_MODEL_DEFAULT = {
+    "genai": "gemini-3.1-pro-preview",
+    "asksage": "gpt-4.1-gov",
+    "genai-beta": "gemini-2.5-pro",
+}
+MODEL_OVERRIDE = ""             # set when --model is passed on the command line
+_SESSION_MODEL_PICKS = {}       # provider -> model id picked via :model, :worker, :setup
+_REFUSED_MODELS = set()         # (provider, model_id) refused as unavailable this session
+_INTERACTIVE_SESSION = False    # True inside the interactive REPL loop
 
 
 def _providers():
@@ -1007,11 +1051,14 @@ RACE = os.environ.get("ACT_RACE", "").lower() in ("1", "true", "yes")
 # compliance and is often faster/cheaper elsewhere - and some models plan well but drift
 # during execution, or vice versa. Empty = one model does both (the previous behavior).
 PLAN_OVERRIDE = os.environ.get("ACT_PLAN_MODEL", "").strip()
+if _is_digits_only_model(PLAN_OVERRIDE):
+    _IGNORED_SAVED_MODELS.append((None, "ACT_PLAN_MODEL", PLAN_OVERRIDE))
+    PLAN_OVERRIDE = ""
 
 
 def _plan_model(st):
     planner = PLAN_OVERRIDE or st["plan_model"]
-    return planner if planner != st["model"] else ""
+    return planner if planner and planner != MODEL else ""
 
 
 PLAN_MODEL = _plan_model(_PROVIDER_STATE[PROVIDER])
@@ -3606,7 +3653,177 @@ def _env_flag(name, default):
 
 
 WORKER_OVERRIDE = os.environ.get("ACT_WORKER_MODEL", "").strip()
+if _is_digits_only_model(WORKER_OVERRIDE):
+    _IGNORED_SAVED_MODELS.append((None, "ACT_WORKER_MODEL", WORKER_OVERRIDE))
+    WORKER_OVERRIDE = ""
 WORKER_MODEL = WORKER_OVERRIDE or _PROVIDER_STATE[PROVIDER]["worker_model"]
+
+
+def _model_env_name(name=None):
+    return _MODEL_ENV.get(name or PROVIDER, "GENAI_MODEL")
+
+
+def _model_default(name=None):
+    return _MODEL_DEFAULT.get(name or PROVIDER, "gemini-3.1-pro-preview")
+
+
+def _has_saved_roles(name=None):
+    name = name or PROVIDER
+    st = _PROVIDER_STATE.get(name) or {}
+    return bool(st.get("plan_model") or st.get("worker_model"))
+
+
+def _forget_refused(name, *models):
+    """An explicit pick or a new key/URL gives a refused model another try.
+    Without models, forget every refusal of this provider."""
+    for entry in list(_REFUSED_MODELS):
+        if entry[0] == name and (not models or entry[1] in models):
+            _REFUSED_MODELS.discard(entry)
+
+
+def _resolve_step_model(name=None):
+    """Return (model_id, source_kind, source_label) for the model that executes steps.
+    Order: --model flag; session pick (:model/:worker/:setup); provider env var;
+    saved worker; saved model; default."""
+    name = name or PROVIDER
+    st = _PROVIDER_STATE[name]
+    def _usable(candidate):
+        return (candidate and not _is_digits_only_model(candidate)
+                and (name, candidate) not in _REFUSED_MODELS)
+    if _usable(MODEL_OVERRIDE):
+        return MODEL_OVERRIDE, "flag", "--model"
+    picked = _SESSION_MODEL_PICKS.get(name, "")
+    if _usable(picked):
+        return picked, "session", "this session"
+    env_name = _model_env_name(name)
+    env_val = os.environ.get(env_name, "").strip()
+    if _usable(env_val):
+        return env_val, "env", env_name
+    saved_worker = (st.get("worker_model") or "").strip()
+    if _usable(saved_worker):
+        return saved_worker, "worker", "saved worker"
+    saved_model = _saved_model_value(_USER_CONFIG, name, "model").strip()
+    if _usable(saved_model):
+        return saved_model, "saved", "saved model"
+    return _model_default(name), "default", "default"
+
+
+def _step_model_source(name=None):
+    return _resolve_step_model(name)[1:]
+
+
+def _model_origin_suffix(name=None):
+    kind, label = _step_model_source(name)
+    if kind == "env":
+        return "  (from {0} in your environment)".format(label)
+    if kind == "flag":
+        return "  (from {0})".format(label)
+    return ""
+
+
+def _delegate_model_note():
+    """Name the model of delegated tasks when it is not the Worker model shown."""
+    if not WORKER_MODEL or WORKER_MODEL == MODEL:
+        return ""
+    note = "Delegated tasks run on " + _one_line(WORKER_MODEL)
+    if WORKER_MODEL == WORKER_OVERRIDE:
+        note += "  (from --worker-model or ACT_WORKER_MODEL)"
+    return note
+
+
+def _warn_env_model(name=None):
+    env_name = _model_env_name(name)
+    env_val = os.environ.get(env_name, "").strip()
+    if env_val and not _is_digits_only_model(env_val):
+        print(yellow("{0}={1} is set in your environment and will be used again at the "
+                     "next start. Remove it from your shell profile to keep this choice.".format(
+                         env_name, sanitize_terminal(env_val))))
+
+
+def _warn_ignored_saved_models(name=None):
+    name = name or PROVIDER
+    entries = [(field, val) for prov, field, val in _IGNORED_SAVED_MODELS
+               if prov in (None, name)]
+    if not entries:
+        return
+    shown = ", ".join("{0}='{1}'".format(field, sanitize_terminal(val)) for field, val in entries)
+    print(yellow("Ignored invalid saved model setting ({0}); treating as unset. "
+                 "Run :setup to choose a model.".format(shown)), file=sys.stderr)
+
+
+def _sync_models(name=None):
+    """Keep MODEL, PLAN_MODEL and WORKER_MODEL aligned with the resolved role order."""
+    global MODEL, PLAN_MODEL, WORKER_MODEL
+    name = name or PROVIDER
+    st = _PROVIDER_STATE[name]
+    step_model, kind, _label = _resolve_step_model(name)
+    MODEL = step_model
+    planner = PLAN_OVERRIDE or st.get("plan_model", "")
+    if _is_digits_only_model(planner) or (name, planner) in _REFUSED_MODELS:
+        planner = ""
+    PLAN_MODEL = planner if planner and planner != MODEL else ""
+    picked = _SESSION_MODEL_PICKS.get(name, "")
+    if _is_digits_only_model(picked) or (name, picked) in _REFUSED_MODELS:
+        picked = ""
+    worker_ov = WORKER_OVERRIDE
+    if _is_digits_only_model(worker_ov) or (name, worker_ov) in _REFUSED_MODELS:
+        worker_ov = ""
+    saved_worker = st.get("worker_model", "")
+    if _is_digits_only_model(saved_worker):
+        saved_worker = ""
+    if picked:
+        WORKER_MODEL = picked
+    elif worker_ov:
+        WORKER_MODEL = worker_ov
+    elif _has_saved_roles(name) or kind in ("env", "flag"):
+        WORKER_MODEL = step_model
+    else:
+        WORKER_MODEL = saved_worker
+
+
+def _fallback_enabled():
+    return _INTERACTIVE_SESSION or _has_saved_roles()
+
+
+def _fallback_candidates(failed_model):
+    """Saved worker, then planner, skipping the failed model and already-refused ones."""
+    st = _PROVIDER_STATE.get(PROVIDER) or {}
+    planner = PLAN_OVERRIDE or PLAN_MODEL or st.get("plan_model", "")
+    ordered = [st.get("worker_model", ""), planner]
+    seen = {failed_model}
+    out = []
+    for mid in ordered:
+        mid = (mid or "").strip()
+        if not mid or mid in seen or (PROVIDER, mid) in _REFUSED_MODELS:
+            continue
+        seen.add(mid)
+        out.append(mid)
+    return out
+
+
+def _model_unavailable_error(model, source, exc):
+    """Error naming the model, where its setting came from, and ':model'."""
+    kind, label = source
+    if kind == "env":
+        origin = "{0} in your environment".format(label)
+    elif kind == "flag":
+        origin = "--model"
+    elif kind == "session":
+        origin = "your selection in this session"
+    elif kind == "worker":
+        origin = "saved worker"
+    elif kind == "planner":
+        origin = "saved planner"
+    elif kind == "saved":
+        origin = "saved model"
+    else:
+        origin = "the default"
+    return ("Model {0} (from {1}) is not available to your key.\n"
+            "  Use ':model' to choose a model your key can access.\n"
+            "  {2}".format(sanitize_terminal(model), origin, sanitize_terminal(exc)))
+
+
+_sync_models(PROVIDER)
 DELEGATE = _env_flag("ACT_DELEGATE", True)
 DELEGATE_MAX_STEPS = _env_int("ACT_DELEGATE_MAX_STEPS", 25, 1, 500)
 DELEGATE_DEPTH = _env_int("ACT_DELEGATE_DEPTH", 2, 0, 32)
@@ -6730,6 +6947,55 @@ _LENGTH_FAILED = ("the model used its whole output limit without answering "
 _LENGTH_REASONS = ("length", "max_tokens")
 _MODEL_404_RE = re.compile(r"retired|deprecat|unknown model|no such model|does not exist|"
                            r"model.{0,80}not (be )?found|not found.{0,80}model", re.I | re.S)
+_MODEL_403_RE = re.compile(
+    r"(?:no|not have|without|lack|denied|revoked|restricted)\s+(?:the\s+)?(?:access|permission)"
+    r".{0,60}\bmodel\b"
+    r"|\bmodel\b.{0,60}(?:not (?:allowed|available|enabled|permitted|authorized|accessible|"
+    r"supported)|no access|access denied|forbidden|restricted|disabled|not in (?:your )?"
+    r"(?:plan|tier|allowlist|team))",
+    re.I | re.S)
+_MODEL_400_RE = re.compile(
+    r"\b(?:unknown|invalid|unsupported|unavailable|retired|deprecated|no such|unrecognized)"
+    r"\s+model\b(?!\s+(?:parameter|param|option|argument|field|setting|config(?:uration)?|"
+    r"property|request|input|value)\b)"
+    r"|\bmodel\b.{0,40}(?:does not exist|not found|not supported|not available|"
+    r"is unavailable|is retired|is invalid|is unknown|not enabled|not allowed|"
+    r"does not have access|not authorized|no access)",
+    re.I | re.S)
+_NOT_MODEL_ERROR_RE = re.compile(
+    r"\b(?:invalid api[- ]?key|bad api[- ]?key|(?:invalid|bad|expired|revoked|missing|locked)"
+    r"\s+key|api[- ]?key.{0,30}(?:invalid|expired|revoked|missing|locked)|unauthorized|"
+    r"unauthenticated|safety|content[ -]?(?:filter|policy|moderation)|moderation|harmful|"
+    r"blocked|quota|billing|rate[- ]?limit|too many requests|credit|budget|insufficient|"
+    r"model\s+(?:parameter|param|option|argument|field|setting|config(?:uration)?|property))\b",
+    re.I)
+
+
+class ModelUnavailableError(RuntimeError):
+    """Raised when the provider refuses a model as unavailable to this key."""
+
+    def __init__(self, message, model, status=None, detail=""):
+        super().__init__(message)
+        self.model = model
+        self.status = status
+        self.detail = detail
+
+
+def is_model_unavailable(code, detail, model=""):
+    """True when an HTTP refusal means the model is unavailable to this key (not a bad key,
+    quota, content filter, optional-field, endpoint-missing or network error)."""
+    text = detail or ""
+    if code not in (400, 403, 404):
+        return False
+    if _TOKEN_LIMIT_RE.search(text) or _NOT_MODEL_ERROR_RE.search(text):
+        return False
+    if code == 403:
+        if re.search(r"https?://\S+?/unlock/[\w-]+", text):
+            return False
+        return bool(_MODEL_403_RE.search(text))
+    if code == 404:
+        return model_not_served(text, model)
+    return bool(_MODEL_400_RE.search(text))
 
 
 def model_not_served(detail, model):
@@ -6776,6 +7042,7 @@ def call_llm(messages, timeout=None, expect_action=True):
     first_error = None        # (code, detail): the first endpoint's latest refusal
     missing = set()           # formats whose endpoint answered 404/405 (does not exist)
     model_404 = False         # the first endpoint answered: it does not serve this MODEL
+    fallback_ok = False       # True iff latest non-missing refusal was model-unavailable
     key, use_json_mode, use_tools, prefill = _request_features(fmt, model, PREFILL)
     # Empty-content recovery strategies, tried in order when a 200 comes back with no text.
     # Different backends need different nudges: reasoning models (gpt-5-gov) respond to a '{'
@@ -6811,7 +7078,10 @@ def call_llm(messages, timeout=None, expect_action=True):
             hints.append(_KEY_HINT)
         head = first_error if (first_error is not None and first_fmt not in missing) \
             else (err, detail)
-        return RuntimeError(request_failure_message(model, head[0], head[1], reasons, hints))
+        msg = request_failure_message(model, head[0], head[1], reasons, hints)
+        if fallback_ok and not any(t.startswith("HTTP 401") for t in reasons.values()):
+            return ModelUnavailableError(msg, model=model, status=head[0], detail=head[1])
+        return RuntimeError(msg)
 
     # The loop reads each refusal instead of guessing: a 400 naming an optional field drops
     # just that field (remembered per model); one naming none of them - typically "invalid
@@ -6846,6 +7116,10 @@ def call_llm(messages, timeout=None, expect_action=True):
                 text += " (no permission for the {0} endpoint)".format(_FORMAT_LABEL[fmt])
             reasons[fmt] = text
             endpoint_missing = err == 405 or (err == 404 and not model_not_served(detail, model))
+            if is_model_unavailable(err, detail, model):
+                fallback_ok = True
+            elif not endpoint_missing:
+                fallback_ok = False
             if fmt == first_fmt and not endpoint_missing:
                 first_error = (err, detail)
             if err == 401:
@@ -7066,10 +7340,19 @@ def call_ask_backend(messages, timeout=None):
     if timeout is None:
         timeout = LLM_TIMEOUT
     prompt = flatten_messages(pseudo_outgoing(messages))
-    env = dict(os.environ, GENAI_MODEL=current_worker().model) if current_worker() else None
+    active_model = current_worker().model if current_worker() else MODEL
+    if (not current_worker() and _step_model_source()[0] == "default"
+            and active_model != PLAN_MODEL):     # a planning turn runs on the planner
+        active_model = ""                        # nothing chosen: `ask` keeps its own default
+    # ~/.bashrc may export GENAI_MODEL itself, so set the model again after it was read.
+    env = (dict(os.environ, GENAI_MODEL=active_model, ACT_ASK_MODEL=active_model)
+           if active_model else None)
+    # With nothing chosen, a digits-only GENAI_MODEL is dropped: it is never a model id.
+    command = ('export GENAI_MODEL="$ACT_ASK_MODEL"; ask' if active_model else
+               'case "${GENAI_MODEL:-}" in ""|*[!0-9[:space:]]*) ;; *) unset GENAI_MODEL ;; esac; ask')
     try:
         proc = subprocess.run(
-            ["/bin/bash", "-ic", "ask"], input=prompt, env=env,
+            ["/bin/bash", "-ic", command], input=prompt, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             universal_newlines=True, timeout=timeout,
         )
@@ -7099,16 +7382,14 @@ def set_provider(name, model=None):
     st = _PROVIDER_STATE.get(name)
     if st is None:
         return False
-    if model:
+    if model and not _is_digits_only_model(model):
         st["model"] = model
-    if PROVIDER != name or model:
-        PLAN_MODEL = _plan_model(st)
-    if PROVIDER != name:
-        WORKER_MODEL = WORKER_OVERRIDE or st["worker_model"]
+        _forget_refused(name, model)
+        _SESSION_MODEL_PICKS[name] = model
     PROVIDER = name
     API_URL = st["url"]
     KEY = st["key"]
-    MODEL = st["model"]
+    _sync_models(name)
     ask = _PROVIDER_STATE["asksage"]
     ASKSAGE_KEY = ask["key"]
     ASKSAGE_URL = ask["url"]
@@ -7399,6 +7680,8 @@ def refresh_provider_models(name=None, timeout=3, force=False):
                 live = get_provider_models(name, timeout=timeout)
             except (OSError, ValueError, RuntimeError):
                 live = []
+            if live:
+                live = [m for m in live if not _is_digits_only_model(m)]
             if live:
                 p["models"] = live
                 p["models_live"] = True
@@ -8298,13 +8581,23 @@ def read_secret(prompt):
 
 
 def _planner_default(models, current):
-    return next((m for m in models if "neon" in m.lower() and "orchestrator" not in m.lower()),
-                current)
+    if models:
+        found = next((m for m in models if "neon" in m.lower() and "orchestrator" not in m.lower()),
+                     None)
+        if found:
+            return found
+        return current if current in models else models[0]
+    return current
 
 
 def _worker_default(models, planner):
-    return next((m for family in ("helium", "hydrogen") for m in models if family in m.lower()),
-                planner)
+    if models:
+        found = next((m for family in ("helium", "hydrogen") for m in models if family in m.lower()),
+                     None)
+        if found:
+            return found
+        return planner if planner in models else models[0]
+    return planner
 
 
 def _live_models():
@@ -8316,15 +8609,19 @@ def _live_models():
 
 
 def _default_worker():
-    global WORKER_MODEL
-    if not WORKER_MODEL:
-        models = refresh_provider_models(PROVIDER)
-        WORKER_MODEL = _worker_default(models if _providers()[PROVIDER].get("models_live") else [],
-                                       PLAN_MODEL or MODEL)
+    """Keep the resolved step/worker model honest: never populate WORKER_MODEL with a suggestion."""
+    return None
 
 
 def choose_model(current, models, title, recommended=None):
     """Use one numbered picker for setup, :model and --pick-model."""
+    models = [m for m in (models or []) if not _is_digits_only_model(m)]
+    if _is_digits_only_model(current):
+        current = (recommended if recommended and not _is_digits_only_model(recommended)
+                   else (next((m for m in models if not _is_digits_only_model(m)), "")
+                         or _model_default(PROVIDER)))
+    if models and current not in models:
+        current = recommended if recommended and recommended in models else models[0]
     print(blue("  " + title))
     if not models:
         print(grey("  Live list unavailable. Type an ID or press Enter to keep the default."))
@@ -8341,14 +8638,37 @@ def choose_model(current, models, title, recommended=None):
         choice = choice.strip()
         if not choice:
             return current
-        if models and choice.isdecimal():
-            if len(choice) <= 9 and 1 <= int(choice) <= len(models):
-                return models[int(choice) - 1]
-            print(yellow("  Choose a listed number or enter a model ID."))
+        if _is_digits_only_model(choice):
+            if models:
+                if len(choice) <= 9 and 1 <= int(choice) <= len(models):
+                    return models[int(choice) - 1]
+                print(yellow("  Choose a listed number or type the model name."))
+            else:
+                print(yellow("  The model list did not load, so numbers do not work here. "
+                             "Type the full model name, or press Enter to keep {0}.".format(
+                                 _one_line(current))))
             continue
         if models and choice not in models:
             print(yellow("  " + _one_line(choice) + " is not in this provider's model list. Kept anyway."))
         return choice
+
+
+def _resolve_typed_model_arg(arg, current):
+    """Resolve a typed :worker/:planmodel argument. Digits only are a list number or refused."""
+    if not _is_digits_only_model(arg):
+        return arg
+    st = _providers()[PROVIDER]
+    models = list(st["models"]) if st.get("models_live") else _live_models()
+    models = [m for m in models if not _is_digits_only_model(m)]
+    if models:
+        if len(arg) <= 9 and 1 <= int(arg) <= len(models):
+            return models[int(arg) - 1]
+        print(yellow("  Choose a listed number or type the model name."))
+        return None
+    print(yellow("  The model list did not load, so numbers do not work here. "
+                 "Type the full model name, or press Enter to keep {0}.".format(
+                     _one_line(current))))
+    return None
 
 
 def _setup_input(prompt):
@@ -8383,7 +8703,7 @@ def _setup_endpoints(st):
 
 def invoke_setup(initial=False):
     """Four steps. Use the proposed credentials for discovery, roll back on cancellation."""
-    global PLAN_MODEL, WORKER_MODEL
+    global PLAN_MODEL, WORKER_MODEL, MODEL_OVERRIDE, PLAN_OVERRIDE
     st = _providers()[PROVIDER]
     if initial:
         print(blue("No API key is configured for " + st["name"] + "."))
@@ -8398,26 +8718,39 @@ def invoke_setup(initial=False):
         _setup_endpoints(st)
         set_provider(PROVIDER)
         models = _live_models()
-        # A previous setup (including a pre-0.7 model) takes precedence over suggestions.
-        saved = stored_provider_value(_USER_CONFIG, PROVIDER, "model")
-        default = PLAN_MODEL or (MODEL if saved else _planner_default(models, MODEL))
+        # Use a previous setup as default only when offline or still in the live list.
+        saved_plan = _saved_model_value(_USER_CONFIG, PROVIDER, "plan_model")
+        saved = _saved_model_value(_USER_CONFIG, PROVIDER, "model")
+        cand_plan = PLAN_MODEL or saved_plan or (MODEL if saved else "")
+        if models and cand_plan and cand_plan not in models:
+            cand_plan = ""
+        default = cand_plan or _planner_default(models, models[0] if models else MODEL)
         planner = choose_model(default, models, "Step 3 of 4  Planner model")
         fast = _worker_default(models, planner)
-        worker = choose_model(WORKER_OVERRIDE or st["worker_model"] or fast, models,
+        cand_worker = WORKER_OVERRIDE or st["worker_model"]
+        if models and cand_worker and cand_worker not in models:
+            cand_worker = ""
+        worker = choose_model(cand_worker or fast, models,
                               "Step 4 of 4  Worker model", fast)
     except (KeyboardInterrupt, EOFError):
         st.clear()
         st.update(previous)
         set_provider(PROVIDER)
         raise
+    MODEL_OVERRIDE = ""
+    PLAN_OVERRIDE = ""
+    if (st["key"], st["url"]) != (previous["key"], previous["url"]):
+        _forget_refused(PROVIDER)
+    _forget_refused(PROVIDER, planner, worker)
+    _SESSION_MODEL_PICKS[PROVIDER] = worker
     st.update(model=planner, plan_model=planner, worker_model=worker)
     set_provider(PROVIDER)
-    PLAN_MODEL, WORKER_MODEL = "", worker
     try:
         path = save_user_config()
     except OSError as exc:
         print(yellow("  Setup is active for this session, but could not save the config: "
                      + _one_line(exc)))
+        _warn_env_model(PROVIDER)
         return True
     if models:
         try:
@@ -8429,6 +8762,7 @@ def invoke_setup(initial=False):
             print(grey("\n  (endpoint test skipped)"))
     print(green("  Saved " + st["name"] + " key and URL, planner " + _one_line(planner)
                 + ", worker " + _one_line(worker) + " to " + _one_line(path)))
+    _warn_env_model(PROVIDER)
     return True
 
 
@@ -9251,6 +9585,11 @@ def analyze_once(question, content):
     try:
         with Spinner("planning"):
             ans = complete(messages, expect_action=False)
+    except ModelUnavailableError as e:
+        msg = _model_unavailable_error(MODEL, _step_model_source(), e) if _fallback_enabled() else str(e)
+        print(red("\n✗ " + sanitize_terminal(msg)))
+        emit_event("error", message=sanitize_terminal(msg)[:500])
+        return 3
     except RuntimeError as e:
         print(red("\n✗ " + sanitize_terminal(e)))
         emit_event("error", message=sanitize_terminal(e)[:500])
@@ -9479,14 +9818,13 @@ def delegate_tasks(action, group, cwd, timeout, loop_limit, deadline):
         reason = reason or "delegation count limit reached"
 
     model = MODEL
-    if not reason and action["model"] and action["model"] in refresh_provider_models():
+    if (not reason and action["model"] and not _is_digits_only_model(action["model"])
+            and action["model"] in refresh_provider_models()):
         model = action["model"]                  # the action's model must be one the provider lists
     elif not reason:
-        if not WORKER_MODEL and _RESULT_TASK is not None and BACKEND == "api":
-            _default_worker()
         if action["model"]:
             print("  refused unknown worker model " + sanitize_terminal(action["model"]))
-        if WORKER_MODEL:
+        if WORKER_MODEL and not _is_digits_only_model(WORKER_MODEL):
             model = WORKER_MODEL                 # the operator's own choice is used as given (like --model)
     cancel = parent.cancel if parent and parent.mode == "read" else TaskCanceller()
     if reason:
@@ -9891,7 +10229,7 @@ def model_wait_label(plan):
 
 
 def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
-    global PROVIDER, MODEL
+    global PROVIDER, MODEL, PLAN_MODEL, WORKER_MODEL
     worker = current_worker()
     group = worker.group if worker else DelegateGroup()
     deadline = (worker.deadline if worker else
@@ -10008,20 +10346,53 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
         model_outcome = "ok"
         emit_event("model_wait_start", phase=wait_label, provider=PROVIDER, model=worker.model if worker else MODEL,
                    timeout_seconds=LLM_TIMEOUT, step=step, plan_version=plan.version)
+        original_model = worker.model if worker else MODEL
+        original_source = _step_model_source()
+        if routed_from:
+            original_source = ("env", "ACT_PLAN_MODEL") if PLAN_OVERRIDE else ("planner", "saved planner")
         try:
             canceller.start()
             try:
                 racing_turn = race_pending
-                with Spinner(wait_label):
-                    if worker:
-                        content = worker.model_turn(session.model_messages(plan, cwd))
-                    elif race_pending:
-                        content = complete_cancellable(
-                            session.model_messages(plan, cwd), canceller,
-                            lambda msgs: race_complete(msgs, cancel=canceller.cancelled))
-                    else:
-                        content = complete_cancellable(
-                            session.model_messages(plan, cwd), canceller)
+                while True:
+                    active_model = worker.model if worker else MODEL
+                    try:
+                        with Spinner(wait_label):
+                            if worker:
+                                content = worker.model_turn(session.model_messages(plan, cwd))
+                            elif race_pending:
+                                content = complete_cancellable(
+                                    session.model_messages(plan, cwd), canceller,
+                                    lambda msgs: race_complete(msgs, cancel=canceller.cancelled))
+                            else:
+                                content = complete_cancellable(
+                                    session.model_messages(plan, cwd), canceller)
+                        break
+                    except ModelUnavailableError as exc:
+                        if race_pending or not _fallback_enabled():
+                            raise
+                        _REFUSED_MODELS.add((PROVIDER, active_model))
+                        candidates = _fallback_candidates(active_model)
+                        if not candidates:
+                            raise RuntimeError(_model_unavailable_error(
+                                original_model, original_source, exc))
+                        fallback = candidates[0]
+                        print(yellow("{0} is not available to your key; using {1}.".format(
+                            sanitize_terminal(active_model), sanitize_terminal(fallback))))
+                        if worker:
+                            worker.model = fallback
+                            worker.label = "[worker {0} · {1}]".format(
+                                worker.number, sanitize_terminal(fallback))
+                        elif routed_from:
+                            PLAN_MODEL = fallback if fallback != routed_from else ""
+                            MODEL = fallback
+                        else:
+                            _SESSION_MODEL_PICKS[PROVIDER] = fallback
+                            MODEL = fallback
+                            WORKER_MODEL = fallback
+                            if PLAN_MODEL == fallback:
+                                PLAN_MODEL = ""
+                        emit_event("model_fallback", failed_model=active_model, model=fallback)
             finally:
                 canceller.stop()
             if race_pending:
@@ -11277,7 +11648,7 @@ def print_banner(stream=None, force=False):
     except OSError as exc:
         print(red(_short("  Backups unavailable: " + str(exc), 80)), file=stream)
     print(grey("    revert: :undo   (after exit: act --undo)"), file=stream)
-    worker = WORKER_MODEL or MODEL
+    worker = MODEL
     fast = " (fast)" if re.search(r"(?i)helium|hydrogen", worker) else ""
     models = "  Planner {0}   Worker {1}{2}".format(
         _short(PLAN_MODEL or MODEL, 26), _short(worker, 26), fast)
@@ -11400,8 +11771,12 @@ def print_session_status(session, stream=None):
     stream.write(grey("  plan model        ")
                  + (yellow(PLAN_MODEL) + grey(" (steps run on " + MODEL + ")")
                     if PLAN_MODEL else grey("off — one model plans and executes")) + "\n")
-    stream.write(grey("  delegate          ") + ("on" if DELEGATE and DELEGATE_DEPTH else "off")
-                 + " (worker model " + sanitize_terminal(WORKER_MODEL or MODEL) + ")\n")
+    stream.write(grey("  Worker model  ") + sanitize_terminal(MODEL)
+                 + _model_origin_suffix()
+                 + grey("  (delegate: " + ("on" if DELEGATE and DELEGATE_DEPTH else "off") + ")")
+                 + "\n")
+    if _delegate_model_note():
+        stream.write(grey("                    " + _delegate_model_note()) + "\n")
     stream.write(grey("  race mode         ") + (yellow("ON") if RACE else grey("off")) + "\n")
     stream.write(grey("  temperature       ") + temperature_label(MODEL)
                  + (grey("  (plan model {0}: {1})".format(
@@ -11461,12 +11836,25 @@ def choose_provider():
 
 def _save_role(field, value):
     """Change only this field. A menu choice must never copy an environment key to disk."""
-    global PLAN_MODEL, WORKER_MODEL
+    global MODEL_OVERRIDE, PLAN_OVERRIDE, WORKER_OVERRIDE
+    if value and _is_digits_only_model(value):
+        return
+    st = _providers()[PROVIDER]
+    if value:
+        _forget_refused(PROVIDER, value)
     if field == "plan_model":
-        PLAN_MODEL = value if value != MODEL else ""
-    else:
-        WORKER_MODEL = value
-    _providers()[PROVIDER][field] = value
+        PLAN_OVERRIDE = ""
+    elif field == "worker_model":
+        if value:
+            MODEL_OVERRIDE = ""
+            _SESSION_MODEL_PICKS[PROVIDER] = value
+        else:
+            WORKER_OVERRIDE = ""
+            _SESSION_MODEL_PICKS.pop(PROVIDER, None)
+    st[field] = value
+    _sync_models(PROVIDER)
+    if field == "worker_model" and value:
+        _warn_env_model(PROVIDER)
     path = act_config_path()
     doc = load_user_config(path)
     try:
@@ -11483,8 +11871,11 @@ def _save_role(field, value):
 def model_menu():
     while True:
         print(blue("  Models"))
-        print("  1) Planner model   " + _one_line(PLAN_MODEL or MODEL) + "  (:planmodel <id>)")
-        print("  2) Worker model    " + _one_line(WORKER_MODEL or MODEL) + "  (:worker <id>)")
+        print("  1) Planner model " + _one_line(PLAN_MODEL or MODEL) + "  (:planmodel <id>)")
+        print("  2) Worker model  " + _one_line(MODEL)
+              + _model_origin_suffix() + "  (:worker <id>)")
+        if _delegate_model_note():
+            print(grey("                   " + _delegate_model_note()))
         race_models = ", ".join(race_model_list())
         print("  3) Race            " + ("on" if RACE else "off") + "  (:race)")
         if race_models:
@@ -11498,11 +11889,15 @@ def model_menu():
         if choice in ("1", "2"):
             models = _live_models()
             planner = PLAN_MODEL or MODEL
+            if models and planner not in models:
+                planner = _planner_default(models, models[0])
             if choice == "1":
                 _save_role("plan_model", choose_model(planner, models, "Planner model"))
             else:
                 fast = _worker_default(models, planner)
                 current = _providers()[PROVIDER]["worker_model"] or WORKER_OVERRIDE or fast
+                if models and current not in models:
+                    current = fast
                 _save_role("worker_model", choose_model(current, models, "Worker model", fast))
         elif choice == "3":
             show_race()
@@ -11667,6 +12062,7 @@ def _main():
     global MODEL, API_URL, LLM_TIMEOUT, BACKEND, AUTOHEAL, AUTO, PROVIDER, KEY
     global ALLOW_INSECURE_TLS, NONINTERACTIVE, LOAD_PROJECT_CONTEXT, NDJSON_MODE, AUDIT_PATH
     global WORKER_MODEL, DELEGATE, QUIET, PLAN_OVERRIDE, WORKER_OVERRIDE
+    global MODEL_OVERRIDE, _INTERACTIVE_SESSION
     global RACE, PLAN_MODEL, TOOLS_MODE, RESULT_PATH, PREAPPROVED, _RESULT_TASK, PSEUDONYMIZE
     if args.no_pseudonymize:
         PSEUDONYMIZE = False
@@ -11768,21 +12164,40 @@ def _main():
     if args.provider:
         set_provider(args.provider)          # repoints API_URL/KEY/MODEL at that provider
     if args.model:
-        set_provider(PROVIDER, args.model)   # override + persist for the active provider
+        arg_model = args.model.strip()
+        if _is_digits_only_model(arg_model):
+            _IGNORED_SAVED_MODELS.append((PROVIDER, "--model", arg_model))
+        else:
+            MODEL_OVERRIDE = arg_model
+            _PROVIDER_STATE[PROVIDER]["model"] = MODEL_OVERRIDE
+            set_provider(PROVIDER)
+    if args.no_tools:
+        TOOLS_MODE = False
+    if args.worker_model:
+        arg_worker = args.worker_model.strip()
+        if _is_digits_only_model(arg_worker):
+            _IGNORED_SAVED_MODELS.append((PROVIDER, "--worker-model", arg_worker))
+        else:
+            WORKER_OVERRIDE = arg_worker
+            _sync_models(PROVIDER)
+    if args.no_delegate:
+        DELEGATE = False
+    if args.plan_model:
+        arg_plan = args.plan_model.strip()
+        if _is_digits_only_model(arg_plan):
+            _IGNORED_SAVED_MODELS.append((PROVIDER, "--plan-model", arg_plan))
+        else:
+            PLAN_OVERRIDE = arg_plan
+            _sync_models(PROVIDER)
+    _warn_ignored_saved_models(PROVIDER)
     if args.pick_model and sys.stdin.isatty():
         name = choose_provider()
         if name:
             set_provider(name)
-            set_provider(name, choose_model(MODEL, _live_models(), "Provider model"))
-    if args.no_tools:
-        TOOLS_MODE = False
-    if args.worker_model:
-        WORKER_MODEL = WORKER_OVERRIDE = args.worker_model.strip()
-    if args.no_delegate:
-        DELEGATE = False
-    if args.plan_model:
-        PLAN_OVERRIDE = args.plan_model.strip()
-        PLAN_MODEL = _plan_model(_PROVIDER_STATE[PROVIDER])
+            picked = choose_model(MODEL, _live_models(), "Provider model")
+            MODEL_OVERRIDE = ""
+            set_provider(name, picked)
+            _warn_env_model(name)
     if args.race:
         RACE = True
     if args.url:
@@ -11896,6 +12311,7 @@ def _main():
         return run_one(task)
 
     # Conversational session: ONE Session, context (and cwd) carry across turns.
+    _INTERACTIVE_SESSION = True
     if BACKEND == "api":
         if MODEL_DISCOVERY and provider_configured(PROVIDER):
             refresh_provider_models(PROVIDER)
@@ -11955,7 +12371,7 @@ def _main():
             print_keys()
             continue
         if task == ":models":
-            live = get_provider_models(PROVIDER)
+            live = [m for m in get_provider_models(PROVIDER) if not _is_digits_only_model(m)]
             if live:
                 _providers()[PROVIDER]["models"] = live
                 _providers()[PROVIDER]["models_live"] = True
@@ -12018,8 +12434,13 @@ def _main():
             arg = arg.strip()
             if name in (":worker", ":workermodel"):
                 if arg:
-                    _save_role("worker_model", "" if arg.lower() == "off" else arg)
-                print("  worker model: " + sanitize_terminal(WORKER_MODEL or MODEL))
+                    if arg.lower() == "off":
+                        _save_role("worker_model", "")
+                    else:
+                        resolved = _resolve_typed_model_arg(arg, MODEL)
+                        if resolved is not None:
+                            _save_role("worker_model", resolved)
+                print("  worker model: " + sanitize_terminal(MODEL))
             elif arg and arg.lower() not in ("on", "off"):
                 print("  usage: " + name + " on|off")
             elif name == ":delegate":
@@ -12034,10 +12455,13 @@ def _main():
             if arg.lower() in ("off", "none", "clear", "0"):
                 _save_role("plan_model", "")
             elif arg:
+                resolved = _resolve_typed_model_arg(arg, PLAN_MODEL or MODEL)
+                if resolved is None:
+                    continue
                 known = refresh_provider_models(PROVIDER)
-                _save_role("plan_model", arg)
-                if known and arg not in known:
-                    print(yellow("  note: '" + arg + "' is not in this provider's model list "
+                _save_role("plan_model", resolved)
+                if known and resolved not in known:
+                    print(yellow("  note: '" + resolved + "' is not in this provider's model list "
                                  "(':models' to see it). Kept anyway — the list can be stale."))
             if PLAN_MODEL:
                 print(grey("  plan model: " + PLAN_MODEL + " — executing on " + MODEL))

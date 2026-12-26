@@ -10,10 +10,15 @@
   env name (`SA-ASK-12`), persists a pending marker so a rerun finishes restarting after a failed restart or
   health check, supports Podman `< 4.7` and Check mode, and never prints the key or its hash. It also restarts the
   portal when it cannot read which key the portal has loaded.
+- **ACT 0.7.2 is vendored** (Linux and Windows): at the command line the model picked in `:setup`, `:model` or `:worker`
+  runs the steps at once, the banner, `:status` and `:model` show which model runs and where it was set, a number (`6`) is
+  never taken as a model name, and a model the key may not use is replaced by one that works. Jobs are unchanged. Copies
+  already on servers change when **ACT - find and replace old copies** runs.
 - **To set up:**
   1. Run **AAP - set up job templates** with `aap_templates_only: ["Site portal - refresh ACT key"]`.
   2. Attach **Machine** and **ACT model key** to **Site portal - refresh ACT key**.
   3. After updating an expired key in the **ACT model key** credential, run **Site portal - refresh ACT key**.
+  4. For ACT 0.7.2 on your servers, run **ACT - find and replace old copies** (Check first).
 
 ## 1.186.0 — 2026-12-26
 
