@@ -8,7 +8,8 @@
   stops before changing anything when ACT is disabled (`SA-ASK-09`), the key is missing (`SA-ASK-10`), the portal
   or secret is not deployed (`SA-ASK-11`), or the unit lacks `Secret=site-portal-act-key` with this provider's
   env name (`SA-ASK-12`), persists a pending marker so a rerun finishes restarting after a failed restart or
-  health check, supports Podman `< 4.7` and Check mode, and never prints the key or its hash.
+  health check, supports Podman `< 4.7` and Check mode, and never prints the key or its hash. It also restarts the
+  portal when it cannot read which key the portal has loaded.
 - **To set up:**
   1. Run **AAP - set up job templates** with `aap_templates_only: ["Site portal - refresh ACT key"]`.
   2. Attach **Machine** and **ACT model key** to **Site portal - refresh ACT key**.

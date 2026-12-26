@@ -93,9 +93,14 @@
   check_mode: false                       # only reads the label
   no_log: true
 
-- name: ACT key | secret must be deployed on this host
+- name: ACT key | check for an interrupted restart
+  ansible.builtin.stat:
+    path: "{{ portal_config_dir }}/act-key-restart-pending"
+  register: _portal_act_restart
+
+- name: ACT key | secret must be deployed on this host (or a replacement of this job was interrupted)
   ansible.builtin.assert:
-    that: _portal_act_state.rc == 0
+    that: _portal_act_state.rc == 0 or _portal_act_restart.stat.exists
     fail_msg: "SA-ASK-11: Secret site-portal-act-key is not deployed on this host - run Site portal - deploy first. See docs/PORTAL_ASK_ACT.md#sa-ask-11"
     quiet: true
 
@@ -127,18 +132,14 @@
   check_mode: false
   no_log: true
 
-- name: ACT key | check for an interrupted restart
-  ansible.builtin.stat:
-    path: "{{ portal_config_dir }}/act-key-restart-pending"
-  register: _portal_act_restart
-
 - name: ACT key | check whether the portal needs a restart
   ansible.builtin.set_fact:
     _portal_act_key_changed: "{{ (_portal_act_state.stdout | trim) != _portal_act_hash }}"
     _portal_act_pending: >-
       {{ _portal_act_restart.stat.exists or
          (_portal_act_state.stdout | trim) != _portal_act_hash or
-         (_portal_act_active.rc == 0 and (_portal_act_active.stdout | trim) != _portal_act_hash) }}
+         _portal_act_active.rc != 0 or
+         (_portal_act_active.stdout | trim) != _portal_act_hash }}
   no_log: true
 
 - name: ACT key | record the pending restart before replacing the key
@@ -166,16 +167,30 @@
   when:
     - not ansible_check_mode
     - _portal_act_key_changed | bool
+    - _portal_act_state.rc == 0
     - _portal_podman.stdout is version('4.7', '<')
   changed_when: true
+  failed_when: false                      # said below, after the portal runs again on the old key
   no_log: true
   register: _portal_act_gone
+
+- name: ACT key | start the portal again on the old key when Podman kept it
+  ansible.builtin.systemd_service:
+    name: site-portal-app.service
+    state: started
+    scope: "{{ portal_scope }}"
+  when: _portal_act_gone.rc | default(0) != 0
+
+- name: ACT key | Podman removed the old key
+  ansible.builtin.fail:
+    msg: "podman secret rm site-portal-act-key failed (rc {{ _portal_act_gone.rc }}) - the portal runs on the old key. Rerun Site portal - refresh ACT key."
+  when: _portal_act_gone.rc | default(0) != 0
 
 - name: ACT key | replace the model key
   ansible.builtin.command:
     argv: >-
       {{ ['podman', 'secret', 'create']
-         + (['--replace'] if _portal_podman.stdout is version('4.7', '>=') else [])
+         + (['--replace'] if _portal_podman.stdout is version('4.7', '>=') and _portal_act_state.rc == 0 else [])
          + ['--label', 'site.sha256=' ~ _portal_act_hash, 'site-portal-act-key', '-'] }}
     stdin: "{{ _portal_act_key }}"
     stdin_add_newline: false
@@ -189,8 +204,10 @@
   ansible.builtin.fail:
     msg: >-
       podman secret create site-portal-act-key failed (rc {{ _portal_act_set.rc }}):
-      {{ _portal_act_set.stderr | default('', true) | trim or 'no reason given' }}.
-      {{ 'Fix the error and run Site portal - deploy to recover.' if (_portal_act_gone is changed) else '' }}
+      {{ _portal_act_set.stderr | default('', true) | replace(_portal_act_key, '***') | replace(_portal_act_hash, '***')
+         | trim or 'no reason given' }}.
+      {{ 'The portal is stopped and has no ACT key: fix the error and rerun Site portal - refresh ACT key.'
+         if _portal_podman.stdout is version('4.7', '<') else 'Fix the error and rerun Site portal - refresh ACT key.' }}
   when: _portal_act_set.rc | default(0) != 0
 
 - name: ACT key | restart the portal to load {{ _portal_act_key_env }}
@@ -235,9 +252,8 @@
 - name: ACT key | result
   ansible.builtin.debug:
     msg: >-
-      {{ 'ACT key unchanged - could not confirm the running portal has the current ACT key; run Site portal - deploy if Ask ACT fails'
-         if not (_portal_act_pending | bool) and _portal_act_active.rc != 0
-         else 'ACT key unchanged' if not (_portal_act_pending | bool)
-         else 'ACT key would be updated' if ansible_check_mode
-         else 'ACT key updated - portal restarted ('
+      {{ 'ACT key unchanged' if not (_portal_act_pending | bool)
+         else 'ACT key would be updated' if ansible_check_mode and (_portal_act_key_changed | bool)
+         else 'ACT key is current - the portal would be restarted to load it' if ansible_check_mode
+         else ('ACT key updated - portal restarted (' if _portal_act_key_changed | bool else 'ACT key loaded - portal restarted (')
               ~ ((now(utc=true, fmt='%s') | int) - (_portal_act_start | int)) ~ ' s)' }}

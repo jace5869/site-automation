@@ -28,7 +28,9 @@ case "$1 $2" in
   'secret rm')
     test "$3" = site-portal-act-key || exit 1
     echo rm >> "$STATE/events"
+    test ! -f "$STATE/fail_rm" || exit 1
     rm -f "$STATE/hash"
+    touch "$STATE/secret_missing"
     ;;
   'secret create')
     test "$(stat -c %a "$STATE/cfg/act-key-restart-pending" 2>/dev/null)" = 600 || {
@@ -40,7 +42,13 @@ case "$1 $2" in
     else
       echo create >> "$STATE/events"
     fi
+    if [ -f "$STATE/fail_create_once" ]; then
+      rm -f "$STATE/fail_create_once"
+      echo "Error: storage full; args: $*" >&2
+      exit 125
+    fi
     sha256sum | cut -d' ' -f1 > "$STATE/hash"
+    rm -f "$STATE/secret_missing"
     ;;
   'exec site-portal-app')
     case "$*" in
@@ -97,7 +105,7 @@ case "$*" in
     cp "$STATE/hash" "$STATE/active"
     ;;
   *start*site-portal-app.service*)
-    echo restart >> "$STATE/events"
+    echo start >> "$STATE/events"
     rm -f "$STATE/stopped"
     cp "$STATE/hash" "$STATE/active"
     ;;
@@ -288,7 +296,7 @@ class TestRefreshActKey(unittest.TestCase):
 
             r2 = self._run(env, cfg, home)
             self.assertEqual(r2.returncode, 0, r2.stdout)
-            self.assertIn("ACT key updated - portal restarted (", r2.stdout)
+            self.assertIn("ACT key loaded - portal restarted (", r2.stdout)
             self.assertFalse(os.path.exists(os.path.join(cfg, "act-key-restart-pending")))
             self.assertEqual(self._events(tmp), ["create-replace", "restart", "restart", "healthz"])
             self._assert_no_secret(r2.stdout, secret)
@@ -317,7 +325,7 @@ class TestRefreshActKey(unittest.TestCase):
             os.unlink(fail_health)
             r2 = self._run(env, cfg, home)
             self.assertEqual(r2.returncode, 0, r2.stdout)
-            self.assertIn("ACT key updated - portal restarted (", r2.stdout)
+            self.assertIn("ACT key loaded - portal restarted (", r2.stdout)
             self.assertFalse(os.path.exists(os.path.join(cfg, "act-key-restart-pending")))
             self.assertEqual(self._events(tmp), ["create-replace", "restart", "healthz", "healthz", "restart", "healthz"])
             self._assert_no_secret(r2.stdout, secret)
@@ -353,7 +361,7 @@ class TestRefreshActKey(unittest.TestCase):
             r = self._run(env, cfg, home, args=["-vv"])
             self.assertEqual(r.returncode, 0, r.stdout)
             self.assertIn("ACT key updated - portal restarted (", r.stdout)
-            self.assertEqual(self._events(tmp), ["stop", "rm", "create", "restart", "healthz"])
+            self.assertEqual(self._events(tmp), ["stop", "rm", "create", "start", "healthz"])
             self.assertEqual(self._read(os.path.join(tmp, "hash")), self._hash_of(secret))
             self.assertFalse(os.path.exists(os.path.join(cfg, "act-key-restart-pending")))
             self._assert_no_secret(r.stdout, secret)
@@ -375,17 +383,62 @@ class TestRefreshActKey(unittest.TestCase):
             self.assertEqual(self._read(os.path.join(tmp, "hash")), self._hash_of(secret))
             self._assert_no_secret(r.stdout, secret)
 
-    def test_unreadable_active_warns_unchanged(self):
+    def _old_podman(self, tmp, secret, flag):
+        open(os.path.join(tmp, flag), "w").close()
+        return self._setup_env(tmp, podman_version="4.6.2", secret_hash=self._hash_of("old"),
+                               active_hash=self._hash_of("old"), key_env={"GENAI_KEY": secret})
+
+    def test_old_podman_failed_remove_keeps_portal_running(self):
+        secret = "fake-act-key-rm-fails"
+        with tempfile.TemporaryDirectory() as tmp:
+            env, cfg, home = self._old_podman(tmp, secret, "fail_rm")
+            r = self._run(env, cfg, home, args=["-vvv"])
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertIn("the portal runs on the old key", r.stdout)
+            self.assertEqual(self._events(tmp), ["stop", "rm", "start"])
+            self.assertFalse(os.path.exists(os.path.join(tmp, "stopped")))
+            self.assertEqual(self._read(os.path.join(tmp, "hash")), self._hash_of("old"))
+            self._assert_no_secret(r.stdout, secret)
+
+    def test_old_podman_failed_create_then_rerun_recovers(self):
+        secret = "fake-act-key-create-fails"
+        with tempfile.TemporaryDirectory() as tmp:
+            env, cfg, home = self._old_podman(tmp, secret, "fail_create_once")
+            r = self._run(env, cfg, home, args=["-vvv"])
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertIn("storage full", r.stdout)
+            self.assertIn("rerun Site portal - refresh ACT key", r.stdout)
+            self._assert_no_secret(r.stdout, secret)
+            open(os.path.join(tmp, "active_unreadable"), "w").close()    # the portal is stopped
+            r2 = self._run(env, cfg, home, args=["-vvv"])
+            self.assertEqual(r2.returncode, 0, r2.stdout)
+            self.assertEqual(self._events(tmp), ["stop", "rm", "create", "create", "start", "healthz"])
+            self.assertEqual(self._read(os.path.join(tmp, "hash")), self._hash_of(secret))
+            self.assertFalse(os.path.exists(os.path.join(tmp, "stopped")))
+            self._assert_no_secret(r2.stdout, secret)
+
+    def test_health_never_answers_says_so(self):
+        secret = "fake-act-key-health-down"
+        with tempfile.TemporaryDirectory() as tmp:
+            env, cfg, home = self._setup_env(tmp, secret_hash=self._hash_of("old"), key_env={"GENAI_KEY": secret})
+            open(os.path.join(tmp, "fail_health"), "w").close()
+            r = self._run(env, cfg, home)
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertIn("did not answer /healthz after restart", r.stdout)
+
+    def test_unreadable_active_restarts(self):
         secret = "fake-act-key-unreadable-active"
         digest = self._hash_of(secret)
         with tempfile.TemporaryDirectory() as tmp:
             env, cfg, home = self._setup_env(tmp, secret_hash=digest, active_hash=digest, key_env={"GENAI_KEY": secret})
             open(os.path.join(tmp, "active_unreadable"), "w").close()
+            r = self._run(env, cfg, home, args=["--check"])
+            self.assertIn("the portal would be restarted to load it", r.stdout)
+            self.assertEqual(self._events(tmp), [])
             r = self._run(env, cfg, home)
             self.assertEqual(r.returncode, 0, r.stdout)
-            self.assertIn("ACT key unchanged", r.stdout)
-            self.assertIn("could not confirm", r.stdout)
-            self.assertEqual(self._events(tmp), [])
+            self.assertIn("ACT key loaded - portal restarted (", r.stdout)
+            self.assertEqual(self._events(tmp), ["restart", "healthz"])
             self._assert_no_secret(r.stdout, secret)
 
 
