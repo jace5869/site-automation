@@ -40,7 +40,7 @@ button.ask-bar-trigger kbd{font-size:10.5px;padding:0 4px}
 .ask-panel .ask-sort-btn{border:0;background:transparent;padding:0;text-align:left;font-size:11.5px;font-weight:650;color:var(--ask-ink);justify-content:flex-start}
 .ask-panel .ask-sort-btn:hover{background:transparent;color:var(--ask-accent)}
 .ask-row-stale{opacity:.68;background:var(--ask-bg)}
-.ask-stale-tag{font-size:10.5px;color:var(--warning,#b45309);font-weight:600;display:inline-block}
+.ask-stale-tag{font-size:10.5px;color:var(--warning,#b45309);font-weight:600;display:inline-block;margin-left:6px}
 .ask-limits-note{padding:5px 10px;font-size:11px;color:var(--ask-muted);border-top:1px solid var(--ask-edge);background:var(--ask-bg)}
 .ask-show-more{margin:6px 10px;border:0;background:transparent;padding:2px 4px}
 .ask-cb-tbl{margin:8px 0;border:1px solid var(--ask-edge);border-radius:6px;overflow:hidden}

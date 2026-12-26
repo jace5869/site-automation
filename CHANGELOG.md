@@ -14,6 +14,9 @@
   CSV export of all rows, stored suggestions (work with no key/model), stale vCenter grey rows with **SA-ASK-13**, and
   the N-1 **"has room"** check (`portal_ask_act_room_mem_pct: 90`, `portal_ask_act_room_cpu_pct: 85`) that reports
   **Missing figures** instead of guessing.
+- **An unread figure is said, never guessed**: a question the live read cannot decide for a host, cluster or datastore
+  names it (**could not be checked**), a portal without any vCenter read answers **SA-ASK-14** instead of "none", cluster
+  usage is weighted by host size, and the bars use the VI & NetApp page's own warning and critical limits.
 - **Row marking on VI & NetApp** (`static/vi-netapp.js`, `static/vi-netapp.css`, `ops_model.py`): **Show these on VI &
   NetApp** closes the panel, marks matching rows with safe `data-ask-key` attributes, and shows **N rows marked — Clear**.
 - **Access enforcement and Ask for access inbox** (`access_requests.py`, `portal_admin.py`, `my_access.py`,

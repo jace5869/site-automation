@@ -3116,6 +3116,11 @@
   var ASK_MARK_STORE = "sa_ask_mark_v1";
   var ASK_MARK = {keys: [], summary: ""};
 
+  function askUser() {
+    var s = document.getElementById("ask-act");
+    return (s && s.dataset.user) || "";
+  }
+
   function safeAskKey(k) {
     var s = String(k || "");
     return /^[a-z0-9-]+$/.test(s) ? s : "";
@@ -3161,7 +3166,7 @@
     if (!payload || !Array.isArray(payload.keys)) return;
     var cleaned = payload.keys.map(safeAskKey).filter(Boolean);
     if (!cleaned.length) { clearAskMarks(); return; }
-    ASK_MARK = {keys: cleaned, summary: String(payload.summary || "").slice(0, 180)};
+    ASK_MARK = {user: askUser(), keys: cleaned, summary: String(payload.summary || "").slice(0, 180)};
     try { sessionStorage.setItem(ASK_MARK_STORE, JSON.stringify(ASK_MARK)); } catch (e) {}
     ST.showAllStores = true;
     if (ST.tab !== "vmware" && !ONLY_TAB) {
@@ -3176,8 +3181,10 @@
     var pendingMark = sessionStorage.getItem(ASK_MARK_STORE);
     if (pendingMark) {
       var parsedMark = JSON.parse(pendingMark);
-      if (parsedMark && Array.isArray(parsedMark.keys)) {
-        ASK_MARK = {keys: parsedMark.keys.map(safeAskKey).filter(Boolean), summary: String(parsedMark.summary || "").slice(0, 180)};
+      if (!askUser() || !parsedMark || parsedMark.user !== askUser()) {      // another person's marks in this tab
+        sessionStorage.removeItem(ASK_MARK_STORE);
+      } else if (Array.isArray(parsedMark.keys)) {
+        ASK_MARK = {user: parsedMark.user, keys: parsedMark.keys.map(safeAskKey).filter(Boolean), summary: String(parsedMark.summary || "").slice(0, 180)};
         if (ASK_MARK.keys.length) {
           ST.showAllStores = true;
           if (!ONLY_TAB) ST.tab = "vmware";

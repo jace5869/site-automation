@@ -36,6 +36,7 @@ class Store:
         self.window_seconds = max(1, int(window_seconds))
         self.ready = False
         self.lock = threading.Lock()
+        self.submitting = threading.Lock()          # one portal process: a double click finds its first request stored
         self._hits = {}
 
     @contextlib.contextmanager
@@ -124,7 +125,7 @@ class Store:
         scrubbed = ask_act.scrub(raw_reason)[:MAX_REASON_LEN] if raw_reason else ""
         ident = uuid.uuid4().hex
         now_iso = datetime.datetime.fromtimestamp(float(self.clock()), tz=datetime.timezone.utc).isoformat()
-        with self.session() as execute:
+        with self.submitting, self.session() as execute:
             existing = execute(
                 "SELECT id FROM portal_access_requests WHERE requester_hash=%s AND item_kind=%s AND item_key=%s AND status='open'",
                 (rhash, item_kind, item_key),

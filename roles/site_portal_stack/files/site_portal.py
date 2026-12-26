@@ -6083,9 +6083,9 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
         if "ask-act.js" not in head and "ask-act.js" not in body:
             head += (
                 '<link rel="stylesheet" href="%sstatic/ask-act.css?v=%s">'
-                '<script id="ask-act" defer data-base="%s" data-token="%s" data-write="0" data-vmware="1" data-page="%s" '
+                '<script id="ask-act" defer data-base="%s" data-token="%s" data-user="%s" data-write="0" data-vmware="1" data-page="%s" '
                 'src="%sstatic/ask-act.js?v=%s"></script>'
-                % (esc(cfg.path), static_version("ask-act.css"), esc(cfg.path), esc(token), esc(page),
+                % (esc(cfg.path), static_version("ask-act.css"), esc(cfg.path), esc(token), ask_user(user), esc(page),
                    esc(cfg.path), static_version("ask-act.js"))
             )
     bar = ('<div class="appbar">%s<div class="appbar-in"><a class="home" href="%s">%s%s%s</a>'
@@ -8408,7 +8408,7 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
 ancc_ops_page = vi_netapp_page
 
 
-def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
+def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token=""):
     """1.150.0: /portal/ops/feedback - Admin-visible list of per-tile/alert feedback with rating & type filters and CSV."""
     valid_r = ops_model.VALID_RATINGS if ops_model is not None else ("useful", "wrong", "noisy")
     valid_t = ops_model.VALID_ITEM_TYPES if ops_model is not None else ("tile", "alert", "host", "datastore", "netapp", "page")
@@ -8472,7 +8472,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type=""):
             trs or '<tr><td colspan="7">No operations feedback recorded yet.</td></tr>',
         )
     )
-    return shell(cfg, "Operations feedback", body, cn, page="ops-feedback")
+    return shell(cfg, "Operations feedback", body, cn, token=token, page="ops-feedback")
 
 
 # ---- Shared live collector assets (ANCC wall views retired in 1.153.0; collectors stay for VI & NetApp, Site map, AD) -----
@@ -8765,7 +8765,7 @@ class WallFeedback(object):
         return buf.getvalue()
 
 
-def feedback_page(cfg, cn, fb, area=""):
+def feedback_page(cfg, cn, fb, area="", token=""):
     """/portal/wall/feedback: the list, newest first, an area filter, the CSV - for the readers only"""
     area = area if area in dict(FEEDBACK_AREAS) else ""
     rows = fb.rows(area)
@@ -8782,7 +8782,7 @@ def feedback_page(cfg, cn, fb, area=""):
             '<tbody>%s</tbody></table></div>'
             % (cfg.path, len(rows), "entry" if len(rows) == 1 else "entries", cfg.path, opts, cfg.path,
                ("?area=" + area) if area else "", trs or '<tr><td colspan="5">No feedback yet.</td></tr>'))
-    return shell(cfg, "Wall feedback", body, cn, page="wall-feedback")
+    return shell(cfg, "Wall feedback", body, cn, token=token, page="wall-feedback")
 
 
 def sitemap_page(cfg, cn, statics, token=""):
@@ -8838,13 +8838,18 @@ def zta_page(cfg, cn, statics, token):
 ASK_DB_ERROR = "SA-ASK-06: History unavailable. Check the Ask ACT table grants."
 
 
-def ask_assets(cfg, statics, token, key="", writable=False, vmware=True, page=""):
+def ask_user(cn):
+    """Whose chat a browser tab keeps (static/ask-act.js drops another person's): a short hash, never the name"""
+    return hashlib.sha256(str(cn or "").encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def ask_assets(cfg, statics, token, cn, key="", writable=False, vmware=True, page=""):
     if not cfg.act_enabled:
         return ""
     return ('<link rel="stylesheet" href="%sstatic/ask-act.css?v=%s">'
-            '<script id="ask-act" defer data-base="%s" data-token="%s" data-write="%d"%s%s%s '
+            '<script id="ask-act" defer data-base="%s" data-token="%s" data-user="%s" data-write="%d"%s%s%s '
             'src="%sstatic/ask-act.js?v=%s"></script>'
-            % (esc(cfg.path), statics.get("ask-act.css", ""), esc(cfg.path), esc(token), int(writable),
+            % (esc(cfg.path), statics.get("ask-act.css", ""), esc(cfg.path), esc(token), ask_user(cn), int(writable),
                ' data-key="%s"' % esc(key) if key else "",
                ' data-vmware="1"' if vmware else "",
                ' data-page="%s"' % esc(page) if page else "",
@@ -8891,7 +8896,7 @@ def demands_page(cfg, cn, statics, token, schema_error=""):
             '<noscript><p class="note warn">%s requires JavaScript enabled for this site.</p></noscript>'
             '<script src="%sstatic/demands.js?v=%s" defer></script>'
             % (cfg.path, esc(cn), esc(title), initial, esc(title), cfg.path, v("demands.js")))
-    body = ask_assets(cfg, statics, token, writable=cfg.demands_write_allowed(cn), page="demands") + body
+    body = ask_assets(cfg, statics, token, cn, writable=cfg.demands_write_allowed(cn), page="demands") + body
     return shell(cfg, title, body, cn, token=token, page="demands",
                  head='<link rel="stylesheet" href="%sstatic/demands.css?v=%s">' % (cfg.path, v("demands.css")))
 
@@ -9481,7 +9486,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     "read_at": snap_info["read_at_text"] if snap_info else "",
                     "read_hhmm": snap_info["read_hhmm"] if snap_info else "",
                     "tz": getattr(cfg, "tz_name", "") or "UTC",
-                    "stale_warnings": snap_info["warnings"] if snap_info else [],
+                    "stale_warnings": ([] if not snap_info else snap_info["warnings"] if snap_info["vcenters_read"]
+                                       else [ask_vmware.NOTHING_READ] + snap_info["warnings"]),
                     "room_mem_pct": cfg.ask_act.room_mem_pct,
                     "room_cpu_pct": cfg.ask_act.room_cpu_pct,
                     "request_item": None if allowed else {"kind": "page", "key": "page_ops", "label": "VI & NetApp"},
@@ -9674,7 +9680,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if path.endswith(".csv"):
                     return self._send(200, feedback.csv(area if area in dict(FEEDBACK_AREAS) else "").encode("utf-8"), "text/csv; charset=utf-8",
                                       [("Content-Disposition", 'attachment; filename="wall-feedback.csv"')])
-                return self._send(200, feedback_page(cfg, cn, feedback, area), "text/html; charset=utf-8")
+                return self._send(200, feedback_page(cfg, cn, feedback, area, token=portal.token(cn)), "text/html; charset=utf-8")
             # 1.130.0: the ops-center wall
             if path == "/api/wall/summary":                 # 1.135.0: the areas in short, for the looks' Ops center section on Actions
                 if not wall:
@@ -9909,7 +9915,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return self._send(404, {"error": "Operations is disabled."})
                 if path == "/containers":
                     body, head = containers_page.page(cfg.path, statics)
-                    head += ask_assets(cfg, statics, portal.token(cn))
+                    head += ask_assets(cfg, statics, portal.token(cn), cn)
                     return self._send(200, shell(cfg, "Containers", body, cn, token=portal.token(cn),
                                                  page="containers", head=head), "text/html; charset=utf-8")
                 try:
@@ -10036,7 +10042,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if path == "/ops/feedback.csv":
                     return self._send(200, ops_feedback.csv(rating=rt, item_type=it).encode("utf-8"), "text/csv; charset=utf-8",
                                       [("Content-Disposition", 'attachment; filename="ops-feedback.csv"')])
-                return self._send(200, ops_feedback_page(cfg, cn, ops_feedback, rating=rt, item_type=it), "text/html; charset=utf-8")
+                return self._send(200, ops_feedback_page(cfg, cn, ops_feedback, rating=rt, item_type=it, token=portal.token(cn)), "text/html; charset=utf-8")
             if path == "/api/operations/esxi":
                 if not getattr(cfg, "operations", True):
                     return self._send(404, {"error": "Operations ESXi view is off here (portal_operations: false)."})
@@ -10301,6 +10307,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if not ok_cov:
                     return self._send(400, {"error": cov_msg})
                 snap_info = self._vmware_records()
+                if not snap_info["vcenters_read"]:
+                    return self._send(503, {"error": ask_vmware.NOTHING_READ})
                 res = ask_vmware.run_query(
                     snap_info["records"], q,
                     room_mem_pct=cfg.ask_act.room_mem_pct,
@@ -10327,6 +10335,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             limits_ov = dict(getattr(cfg, "wall_opts", None) or {})
 
             def _build_payload(used_q, used_model, sentence_override="", job_only=False, refused_tpls=(), missing_fields=(), alt_sugg="", extra_note=""):
+                if used_q and not job_only and not snap_info["vcenters_read"]:
+                    job_only, sentence_override = True, ask_vmware.NOTHING_READ
                 if used_q and not job_only:
                     ans = ask_vmware.run_query(
                         recs, used_q,
@@ -10525,6 +10535,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             elif kind == "vmware":
                 if not self._can_ask_vmware(cn):
                     return self._send(403, {"error": "VI & NetApp access required."})
+                if action != "stop":                # the live questions have their own address: api/ask-act/vmware
+                    return self._send(404, {"error": "Ask live VMware questions on /api/ask-act/vmware."})
             elif kind == "report":
                 # Demand-only readers are allowed through _limited_ok for this API.
                 if cfg.readers_restricted and not cfg.viewer_133(cn):
@@ -10603,7 +10615,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             lambda *args: portal.container_output(cn, *args))
                         if context is None:
                             return self._send(409, {"error": "Container inventory changed. Reload the page."})
-                    else:
+                    elif kind == "demand":
                         detail = demands.get_demand(key, user_cn=cn, can_write=portal.can_write_demands(cn))
                         if not detail:
                             return self._send(404, {"error": "Demand unavailable."})
@@ -10614,6 +10626,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             _, raw = demands.get_tap_revision_bytes(key, detail["revisions"][0]["rev"])
                             detail["tap"] = demands_store.extract_docx(raw, full=True)
                         context = None if tone else ask_act.demand_context(detail)
+                    else:
+                        return self._send(400, {"error": "Choose a report, demand or container."})
                     if action == "preview":
                         return self._send(200, ask_act.preview(options, question, context))
                 except Exception:
@@ -10707,7 +10721,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if cfg.act_enabled and ask_report(relative):
                 # Bind the cache validator to this viewer, their rights and a fresh CSRF token.
                 token = portal.token(cn, int(time.time()) // 3600 * 3600)
-                assets = ask_assets(cfg, statics, token, report_revision(st) + "/" + relative, writable)
+                assets = ask_assets(cfg, statics, token, cn, report_revision(st) + "/" + relative, writable)
                 tag = tag[:-1] + "-" + hashlib.sha256(assets.encode()).hexdigest()[:16] + '"'
             meta = [("ETag", tag), ("Last-Modified", self.date_time_string(int(st.st_mtime)))]
             if self._unchanged(tag):

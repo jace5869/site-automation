@@ -161,7 +161,7 @@ class Browser(unittest.TestCase):
                    allowed=["podman_action"], hosts=hosts)
         body, head = containers_page.page("/portal/", {})
         cfg = sp.Config({"PORTAL_PATH": "/portal/"})
-        head += sp.ask_assets(cfg, {}, "fixture-token")
+        head += sp.ask_assets(cfg, {}, "fixture-token", "FIXTURE.USER.1")
         html = sp.shell(cfg, "Containers", body, "Reader", token="fixture-token", page="containers", head=head).encode()
 
         class Handler(BaseHTTPRequestHandler):

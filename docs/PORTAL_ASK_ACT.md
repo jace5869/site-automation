@@ -32,7 +32,7 @@ For [S:logs] or [S:inspect], keep that pane open. The portal retrieves the displ
 
 ## Demands
 
-Demands has no Ask ACT panel (1.177.0): use **ACT review** on the demand instead. It reads the demand's fields, ServiceNow snapshot, TAP, Discussion and attachment text with the same scrubbing and masking - see [ACT review](PORTAL_DEMANDS.md#attachment-text-for-act-review).
+**Ask ACT** in the top bar of Demands answers VMware questions only and never reads a demand (1.188.0). For the demand itself use **ACT review**. It reads the demand's fields, ServiceNow snapshot, TAP, Discussion and attachment text with the same scrubbing and masking - see [ACT review](PORTAL_DEMANDS.md#attachment-text-for-act-review).
 
 ## Data handling
 
@@ -133,3 +133,7 @@ The deployed portal unit does not carry `Secret=site-portal-act-key,type=env,tar
 ### SA-ASK-13
 
 A vCenter did not answer during the live read. Ask ACT shows the last good rows greyed out with their read time in the site time zone (`report_time_zone`). Check vCenter reachability and the portal's live collector status on **VI & NetApp**.
+
+### SA-ASK-14
+
+The portal has no vCenter read yet, so nothing was checked. This is not a "none found". Wait a minute after a deploy, then check on **VI & NetApp** that a vCenter is set up and answers.

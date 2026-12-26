@@ -42,6 +42,7 @@ import portal_admin  # noqa: E402
 import site_portal as sp  # noqa: E402
 import vmware_ask_filters as vaf  # noqa: E402
 from page_access_fixture import grant_pages  # noqa: E402
+from render_field_148 import CdpClient, find_browser  # noqa: E402
 
 ADMIN_CN = "ADMIN.TEST.A.1000000001"
 VIEWER_CN = "VIEWER.TEST.B.1000000002"
@@ -291,6 +292,100 @@ class TestAskVmwareEngine(unittest.TestCase):
         self.assertNotIn("'", k)
 
 
+    # ---- 1.188.0 review: an unread figure is never answered as "no", zero or free room ----
+    def _info(self, view):
+        return ask_vmware.records_from_view(view, now=NOW, tz=self.tz, tz_name="Europe/Berlin")
+
+    def test_alarm_details_the_read_lacks_are_refused(self):
+        for field, value in (("acknowledged", False), ("acknowledged_by", "x"), ("age_hours", 3)):
+            chk = ask_vmware.validate_query({"object": "alarm", "where": [{"field": field, "op": "eq", "value": value}]})
+            self.assertEqual(chk["problems"], [])
+            ok, missing, _, _ = ask_vmware.check_live_coverage(chk["query"])
+            self.assertFalse(ok)
+            self.assertEqual(missing, [field])
+        res = ask_vmware.run_query(self._info(_make_view())["records"], {"object": "alarm", "where": []})
+        self.assertNotIn("acknowledged", [c["key"] for c in res["columns"]])
+        self.assertTrue(res["rows"])
+
+    def test_cluster_use_is_weighted_by_host_size(self):
+        view = _make_view()
+        big, small = view["sources"]["vc:siteb"]["snap"]["hosts"]
+        big.update(mem_capacity=512 * GB, mem_pct=20.0, mem_used_mb=None, cpu_capacity=100000, cpu_pct=10.0)
+        small.update(mem_capacity=64 * GB, mem_pct=100.0, mem_used_mb=None, cpu_capacity=10000, cpu_pct=100.0)
+        cl = [c for c in self._info(view)["records"]["cluster"] if c["name"] == "SITEB-VDI"][0]
+        self.assertEqual((cl["mem_used_pct"], cl["cpu_used_pct"]), (28.9, 18.2))
+        small["mem_pct"] = None
+        cl = [c for c in self._info(view)["records"]["cluster"] if c["name"] == "SITEB-VDI"][0]
+        self.assertIsNone(cl["mem_used_pct"])
+
+    def test_room_needs_the_maintenance_and_power_state(self):
+        ask = {"room": {"count": 1, "vcpus": 1, "memory_gb": 1}, "where": []}
+        for change, word in (({"maint": None}, "maintenance state"), ({"power": ""}, "power state"), ({"power": "unknown"}, "power state")):
+            view = _make_view()
+            for h in view["sources"]["vc:sitea"]["snap"]["hosts"]:
+                h.update(cpu_pct=1.0, mem_pct=1.0, mem_used_mb=1000)
+            fits = ask_vmware.run_query(self._info(view)["records"], ask)
+            self.assertEqual({r[0]: r[2] for r in fits["rows"]}["SITEA-PROD"], "Fits")
+            view["sources"]["vc:sitea"]["snap"]["hosts"][0].update(change)
+            res = ask_vmware.run_query(self._info(view)["records"], ask)
+            got = {r[0]: r[2] for r in res["rows"]}["SITEA-PROD"]
+            self.assertIn("Missing figures", got)
+            self.assertIn(word, got)
+
+    def test_unread_state_is_named_not_answered(self):
+        view = _make_view()
+        snap = view["sources"]["vc:sitea"]["snap"]
+        snap["hosts"][0]["maint"] = None
+        snap["clusters"][0]["ha"] = None
+        snap["datastores"][0]["accessible"] = None
+        snap["datastores"][1]["free"] = None
+        recs = self._info(view)["records"]
+        for obj, field, value, name in (
+                ("host", "maintenance", False, "sitea-esx01.corp.example.mil"), ("host", "maintenance", True, "sitea-esx01.corp.example.mil"),
+                ("cluster", "ha", False, "SITEA-PROD"), ("datastore", "accessible", False, "DS-SITEA-SQL01"),
+                ("datastore", "accessible", True, "DS-SITEA-SQL01"), ("datastore", "free_pct", 10, "DS-SITEA-APP01")):
+            q = ask_vmware.validate_query({"object": obj, "where": [{"field": field, "op": "lt" if field == "free_pct" else "eq", "value": value}]})
+            self.assertEqual(q["problems"], [])
+            res = ask_vmware.run_query(recs, q["query"])
+            self.assertNotIn(name, [r[0] for r in res["rows"]], (field, value))
+            self.assertEqual(len(res["rows"]), len(res["row_meta"]))
+            self.assertRegex(res["sentence"], r"1 [\w ]+ could not be checked \(")
+        recs["host"][0]["cpu_used_pct"] = None
+        for where in ([("eq", 85)], [("gt", 80), ("lt", 90)]):           # neither a very low nor a very high value would match
+            q = {"object": "host", "where": [{"field": "cpu_used_pct", "op": op, "value": v} for op, v in where]}
+            self.assertIn("1 ESXi host could not be checked (", ask_vmware.run_query(recs, q)["sentence"], where)
+        # another condition already decides it: nothing to say
+        res = ask_vmware.run_query(recs, ask_vmware.validate_query({"object": "host", "where": [
+            {"field": "maintenance", "op": "eq", "value": False}, {"field": "site", "op": "eq", "value": "SITEB"}]})["query"])
+        self.assertNotIn("could not be checked", res["sentence"])
+        # a VM question about its host's state says it too
+        res = ask_vmware.run_query(recs, ask_vmware.validate_query({"object": "vm", "where": [], "join": [
+            {"object": "host", "where": [{"field": "maintenance", "op": "eq", "value": True}]}]})["query"])
+        self.assertIn("could not be checked", res["sentence"])
+
+    def test_limits_are_the_pages_own(self):
+        recs = self._info(_make_view())["records"]
+        q = {"object": "datastore", "where": [], "columns": ["name", "used_pct"]}
+        col = ask_vmware.run_query(recs, q, limits_override={"ds_warn": 70, "ds_crit": 90})["columns"][1]
+        self.assertEqual((col["warn"], col["crit"]), (70, 90))
+        q = {"object": "host", "where": [], "columns": ["name", "cpu_used_pct", "mem_used_pct"]}
+        cols = ask_vmware.run_query(recs, q)["columns"]
+        self.assertEqual([(c["warn"], c["crit"]) for c in cols[1:]], [(80, 92), (85, 95)])
+        src = (FILES / "ops_model.py").read_text()
+        for name, usual in [pair for spec in ask_vmware._BAR_SPECS.values() for pair in spec]:
+            self.assertIn('opts.get("%s", %d)' % (name, usual), src)
+
+    def test_only_vms_the_page_lists_can_be_marked(self):
+        view = _make_view()
+        recs = self._info(view)["records"]
+        res = ask_vmware.run_query(recs, {"object": "vm", "where": []})
+        self.assertTrue(res["rows"])
+        self.assertEqual(res["mark_keys"], [])
+        view["sources"]["vc:sitea"]["snap"]["vms"][0]["conn"] = "orphaned"
+        self.assertEqual(len(ask_vmware.run_query(self._info(view)["records"], {"object": "vm", "where": []})["mark_keys"]), 1)
+        self.assertTrue(ask_vmware.run_query(recs, {"object": "datastore", "where": []})["mark_keys"])
+
+
 class TestAccessRequestsStore(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -337,6 +432,23 @@ class TestAccessRequestsStore(unittest.TestCase):
             cols = [row[1] for row in conn.execute("PRAGMA table_info(portal_access_requests)")]
             self.assertIn("requester_hash", cols)
             self.assertIn("decision_note", cols)
+
+    def test_a_double_click_stores_one_request(self):
+        store = access_requests.Store(lambda: sqlite3.connect(self.db_path, timeout=20), max_per_window=50)
+        store.list_all()
+        got, start = [], threading.Barrier(8)
+
+        def click():
+            start.wait()
+            try:
+                got.append(store.submit(VIEWER_CN, "page", "page_ad", "AD")["status"])
+            except access_requests.DuplicateRequestError:
+                got.append("duplicate")
+
+        clicks = [threading.Thread(target=click) for _ in range(8)]
+        [t.start() for t in clicks]
+        [t.join() for t in clicks]
+        self.assertEqual(sorted(got), ["duplicate"] * 7 + ["open"])
 
     def test_mysql_ddl_has_no_only_full_group_by_issues(self):
         src = (FILES / "access_requests.py").read_text(encoding="utf-8")
@@ -665,6 +777,63 @@ class TestPortalActChatHTTP(unittest.TestCase):
         })
         self.assertEqual(code, 400, out)
         self.assertIn("whitelist", out.lower())
+
+    def test_nothing_read_is_never_zero(self):
+        ask = {"action": "suggestion", "suggestion_id": "vms-off"}
+        for view in ({"sources": {}}, {"sources": {"vc:sitea": {"kind": "vcenter", "name": "sitea-vc01.corp.example.mil", "state": "error", "why": "timeout"}}}):
+            self.wall.collector = FakeCollector(view)
+            for body in (ask, {"action": "suggestion", "suggestion_id": "cluster-room-4x8-64"}):
+                code, out, _ = self.req("/api/ask-act/vmware", body=body)
+                self.assertEqual(code, 200, out)
+                self.assertIn("SA-ASK-14", json.loads(out)["sentence"])
+                self.assertEqual(json.loads(out)["rows"], [])
+            code, out, _ = self.req("/api/ask-act/vmware/csv", body={"query": {"object": "vm", "where": []}})
+            self.assertEqual(code, 503)
+            self.assertIn("SA-ASK-14", json.loads(self.req("/api/ask-act/vmware/meta")[1])["stale_warnings"][0])
+
+    def test_generic_ask_never_reaches_a_demand_for_vmware(self):
+        for path in ("/api/ask-act", "/api/ask-act/preview"):
+            code, out, _ = self.req(path, body={"kind": "vmware", "key": "DMNDN0001234", "question": "x", "request_id": "r1"})
+            self.assertEqual(code, 404, out)
+            self.assertIn("/api/ask-act/vmware", out)
+        code, out, _ = self.req("/api/ask-act/stop", body={"kind": "vmware", "key": "live", "request_id": "r1"})
+        self.assertEqual(code, 200, out)
+
+    def test_feedback_pages_carry_the_token_and_every_page_its_owner(self):
+        cfg, cn = self.cfg, ADMIN_CN
+        fb = sp.WallFeedback(str(self.root / "wf.jsonl"))
+        ops_fb = ops_model.OpsFeedback(str(self.root / "of.jsonl"))
+        for html in (sp.feedback_page(cfg, cn, fb, token="tok-1"), sp.ops_feedback_page(cfg, cn, ops_fb, token="tok-1")):
+            self.assertIn('data-token="tok-1"', html)
+        for path in ("/access", "/reports/vm-snapshot-report/latest.html"):
+            mine, theirs = (re.search(r'id="ask-act"[^>]*data-user="([0-9a-f]{16})"', self.req(path, cn=c)[1]).group(1) for c in (RUNNER_CN, ADMIN_CN))
+            self.assertNotEqual(mine, theirs)
+            self.assertNotIn("RUNNER", mine)
+
+    @unittest.skipUnless(find_browser(), "no headless chrome")
+    def test_another_persons_chat_is_dropped_in_the_browser(self):
+        self.cfg.path = "/"          # no nginx in front to take /portal/ off
+        chrome = CdpClient(find_browser())
+        self.addCleanup(chrome.close)
+        chrome.call("Network.enable")
+        kept = "[sessionStorage.getItem('sa_act_vmware_chat_v1'), sessionStorage.getItem('sa_ask_mark_v1')]"
+
+        def as_user(cn):
+            chrome.call("Network.setExtraHTTPHeaders", headers={"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": "CN=" + cn})
+            chrome.go("http://127.0.0.1:%d/access" % self.port)
+            self.assertRegex(chrome.js("document.getElementById('ask-act').dataset.user"), "^[0-9a-f]{16}$")
+            return chrome.js(kept)
+
+        as_user(RUNNER_CN)
+        chrome.js("""(() => {
+            const user = document.getElementById("ask-act").dataset.user;
+            sessionStorage.setItem("sa_act_vmware_chat_v1", JSON.stringify({user, turns: [{question: "SECRET-QUESTION"}]}));
+            sessionStorage.setItem("sa_ask_mark_v1", JSON.stringify({user, keys: ["h-1"], summary: "SECRET-SUMMARY"}));
+        })()""")
+        self.assertTrue(all("SECRET" in x for x in as_user(RUNNER_CN)))
+        self.assertEqual(as_user(ADMIN_CN), [None, None])
+        chrome.js("""sessionStorage.setItem("sa_act_vmware_chat_v1", '{"turns":[]}')""")      # kept before owners were stored
+        self.assertIsNone(as_user(ADMIN_CN)[0])
 
     def test_vm_surveys_in_catalog(self):
         cat = yaml.safe_load((REPO / "aap" / "job_templates.yml").read_text(encoding="utf-8"))

@@ -11,6 +11,7 @@ import datetime
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import math
 import os
@@ -58,9 +59,18 @@ LIVE_FIELDS = {
     )),
     "alarm": frozenset((
         "alarm", "entity", "entity_type", "severity", "vcenter", "datacenter",
-        "site", "cluster", "time", "age_hours", "acknowledged", "acknowledged_by",
-    )),
+        "site", "cluster",
+    )),          # not time or acknowledged: the live read has only an alarm's name and color
 }
+# read by the collector, but empty when a host or vCenter did not give them: never answered as "no" or left out unsaid
+MAY_BE_UNREAD = {
+    "vm": ("cpus", "memory_gb"),
+    "host": ("maintenance", "cpu_used_pct", "mem_used_pct", "cpu_ghz", "memory_gb", "cert_days"),
+    "cluster": ("ha", "drs", "effective_hosts", "cpu_used_pct", "mem_used_pct"),
+    "datastore": ("accessible", "capacity_gb", "free_gb", "free_pct", "used_pct"),
+    "alarm": (),
+}
+NOTHING_READ = "SA-ASK-14: Nothing was checked - the portal has no vCenter read yet."
 
 SNAPSHOT_WORKFLOW = "VM snapshot cleanup (with approval)"
 BARE_SNAPSHOT_CLEANUP = "VM - snapshot cleanup"
@@ -169,6 +179,21 @@ _TOOLS_MAP = {
 }
 
 
+# a host's power as far as it can be running: "" and "unknown" = not read, never counted as on for a room answer
+_POWER_MAYBE_ON = ("on", "", "unknown")
+
+
+def _bool_or_none(v):
+    return v if isinstance(v, bool) else None
+
+
+def _weighted_pct(hosts, pct_key, cap_key):
+    """Used / capacity over the hosts (a big host counts for more); None when a host's figure is missing."""
+    if not hosts or any(h[pct_key] is None or not h[cap_key] for h in hosts):
+        return None
+    return round(sum(h[pct_key] * h[cap_key] for h in hosts) / sum(h[cap_key] for h in hosts), 1)
+
+
 def records_from_view(view, opts=None, now=None, tz=None, tz_name=""):
     """Adapt wall_live.Collector.view() into vmware_ask_filters records (read-only).
 
@@ -182,6 +207,7 @@ def records_from_view(view, opts=None, now=None, tz=None, tz_name=""):
     stale_vcenters = []
     warnings = []
     vcenters_seen = []
+    vcenters_read = 0
     read_times = []
 
     for src_key, src in sorted((sources or {}).items()):
@@ -213,6 +239,7 @@ def records_from_view(view, opts=None, now=None, tz=None, tz_name=""):
             warnings.append(msg)
         if not snap:
             continue
+        vcenters_read += 1
 
         stale_at_text = _fmt_hhmm(at, tz) if (is_stale and at is not None) else ""
         vc_site = _site_of(vc_name, site_pattern=site_pattern)
@@ -227,7 +254,7 @@ def records_from_view(view, opts=None, now=None, tz=None, tz_name=""):
             cl = str(h.get("cluster") or "")
             hsite = _site_of(vc_name, dc, hname, site_pattern) or vc_site
             conn = str(h.get("state") or "")
-            maint = bool(h.get("maint"))
+            maint = _bool_or_none(h.get("maint"))
             boot_raw = str(h.get("boot_time") or "")
             boot_ep = _parse_iso_epoch(boot_raw)
             uptime_days = round(max(now - boot_ep, 0.0) / 86400.0, 1) if boot_ep is not None else None
@@ -315,7 +342,7 @@ def records_from_view(view, opts=None, now=None, tz=None, tz_name=""):
                     "cluster": cl,
                     "time": atime,
                     "age_hours": round(max(now - aep, 0.0) / 3600.0, 1) if aep is not None else None,
-                    "acknowledged": False,
+                    "acknowledged": None,
                     "acknowledged_by": "",
                     "_moid": h_rec["_moid"],
                     "_stale": is_stale,
@@ -336,25 +363,26 @@ def records_from_view(view, opts=None, now=None, tz=None, tz_name=""):
                 dc = cl_hosts[0].get("datacenter") or ""
             csite = _site_of(vc_name, dc, cname, site_pattern) or vc_site
             connected = [h for h in cl_hosts if h["connection"] == "connected"]
-            working = [h for h in connected if not h["maintenance"] and h["power"] in ("on", "")]
-            cpu_vals = [h["cpu_used_pct"] for h in working if h["cpu_used_pct"] is not None]
-            mem_vals = [h["mem_used_pct"] for h in working if h["mem_used_pct"] is not None]
+            working = [h for h in connected if not h["maintenance"] and h["power"] in _POWER_MAYBE_ON]
+            unread = any(h["maintenance"] is None or h["power"] != "on" for h in working)
+            ha, drs = _bool_or_none(c.get("ha")), _bool_or_none(c.get("drs"))
             any_down = any(h["connection"] in ("disconnected", "notResponding") for h in cl_hosts)
-            status = "red" if any_down else ("yellow" if (any(h["maintenance"] for h in cl_hosts) or c.get("ha") is False) else "green")
+            status = "red" if any_down else ("yellow" if (any(h["maintenance"] for h in cl_hosts) or ha is False) else (
+                "gray" if (unread or ha is None or not cl_hosts) else "green"))
             out["cluster"].append({
                 "name": cname,
                 "vcenter": vc_name,
                 "datacenter": dc,
                 "site": csite,
                 "status": status,
-                "ha": bool(c.get("ha")) if c.get("ha") is not None else False,
-                "drs": bool(c.get("drs")) if c.get("drs") is not None else False,
+                "ha": ha,
+                "drs": drs,
                 "drs_behavior": "",
                 "evc": "",
                 "hosts": len(cl_hosts) or len(c.get("hosts") or ()),
-                "effective_hosts": len(working),
-                "cpu_used_pct": round(sum(cpu_vals) / len(cpu_vals), 1) if cpu_vals else None,
-                "mem_used_pct": round(sum(mem_vals) / len(mem_vals), 1) if mem_vals else None,
+                "effective_hosts": None if unread else len(working),
+                "cpu_used_pct": None if unread else _weighted_pct(working, "cpu_used_pct", "_cpu_capacity"),
+                "mem_used_pct": None if unread else _weighted_pct(working, "mem_used_pct", "_mem_capacity"),
                 "config_issues": [],
                 "_moid": str(c.get("ref") or cname),
                 "_hosts_raw": cl_hosts,
@@ -428,6 +456,8 @@ def records_from_view(view, opts=None, now=None, tz=None, tz_name=""):
                 "_stale": is_stale,
                 "_stale_at": stale_at_text,
                 "_ask_key": ask_row_key("vm", vc_name, vname, dc),
+                # the VI & NetApp page lists only these VMs one by one: nothing to mark there for the others
+                "_no_mark": str(v.get("conn") or "").strip().lower() not in ("orphaned", "inaccessible"),
             })
 
         for d in snap.get("datastores") or ():
@@ -458,7 +488,7 @@ def records_from_view(view, opts=None, now=None, tz=None, tz_name=""):
                 "free_pct": free_pct,
                 "used_pct": used_pct,
                 "provisioned_pct": None,
-                "accessible": bool(d.get("accessible", True)),
+                "accessible": _bool_or_none(d.get("accessible")),
                 "maintenance": "normal",
                 "hosts": len(d.get("hosts") or ()),
                 "vms": int(d.get("vms")) if isinstance(d.get("vms"), (int, float)) else len(vm_moids),
@@ -481,6 +511,7 @@ def records_from_view(view, opts=None, now=None, tz=None, tz_name=""):
         "read_hhmm": _fmt_hhmm(newest, tz) if newest is not None else "",
         "tz_name": tz_lbl,
         "vcenters_seen": vcenters_seen,
+        "vcenters_read": vcenters_read,
     }
 
 
@@ -923,6 +954,10 @@ def remove_chip(query, chip_id):
 # ---- "Has room" N-1 capacity engine --------------------------------------------------------------------------------
 def _host_missing_figures(h):
     missing = []
+    if h.get("maintenance") is None:
+        missing.append("maintenance state")
+    if h.get("power") != "on":
+        missing.append("power state")
     cores = h.get("_cpu_cores")
     cpu_pct = h.get("cpu_used_pct")
     mem_cap = h.get("_mem_capacity")
@@ -956,7 +991,7 @@ def run_room_query(recs, query, room_mem_pct=90, room_cpu_pct=85):
     evaluated = []
     for c in clusters:
         hs = list(c.get("_hosts_raw") or ())
-        active = [h for h in hs if h.get("connection") == "connected" and not h.get("maintenance") and h.get("power") in ("on", "")]
+        active = [h for h in hs if h.get("connection") == "connected" and not h.get("maintenance") and h.get("power") in _POWER_MAYBE_ON]
         row_key = c.get("_ask_key") or ask_row_key("cluster", c.get("vcenter"), c.get("name"), c.get("datacenter"))
         stale = bool(c.get("_stale"))
         stale_at = c.get("_stale_at") or ""
@@ -1080,11 +1115,66 @@ def run_room_query(recs, query, room_mem_pct=90, room_cpu_pct=85):
 
 
 # ---- Standard live query execution (via vmware_ask_filters) --------------------------------------------------------
+# the VI & NetApp page's own limits (ops_model.build_ops_model): option name and default, warning then critical
 _BAR_SPECS = {
-    ("host", "cpu_used_pct"): {"warn": 85, "crit": 95},
-    ("host", "mem_used_pct"): {"warn": 90, "crit": 95},
-    ("datastore", "used_pct"): {"warn": 85, "crit": 95},
+    ("host", "cpu_used_pct"): (("host_cpu_warn", 80), ("host_cpu_crit", 92)),
+    ("host", "mem_used_pct"): (("host_mem_warn", 85), ("host_mem_crit", 95)),
+    ("datastore", "used_pct"): (("ds_warn", 85), ("ds_crit", 95)),
 }
+
+
+def _asked_numbers(conds, field):
+    out = []
+    for c in conds or ():
+        if "any" in c or "all" in c:
+            out += _asked_numbers(c.get("any") or c.get("all"), field)
+        elif c.get("field") == field:
+            out += [float(v) for v in (c["value"] if isinstance(c.get("value"), list) else [c.get("value")])
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    return out
+
+
+def _tries(obj, field, where):
+    """Values that together reach every possible answer: the numbers asked about, one between each two, one beyond each end."""
+    if vaf.FTYPE[obj][field] == "bool":
+        return [True, False]
+    n = sorted(set(_asked_numbers(where, field)))
+    return [-1e18, 1e18] + n + [(a + b) / 2 for a, b in zip(n, n[1:])]
+
+
+def _undetermined(obj, rec, where):
+    """The unread fields that decide whether the record matches: [] when the answer is the same whatever they are."""
+    used = set()
+    _collect_fields(where, used)
+    unread = [f for f in MAY_BE_UNREAD[obj] if f in used and rec.get(f) is None]
+    if not unread:
+        return []
+    tries = [_tries(obj, f, where) for f in unread]
+    if math.prod(len(t) for t in tries) > 2000:         # a very long question: say so rather than work it out
+        return unread
+    seen = set(vaf._all(obj, dict(rec, **dict(zip(unread, t))), where) for t in itertools.product(*tries))
+    return unread if len(seen) > 1 else []
+
+
+def _drop_undetermined(recs, query):
+    """(records without those the question cannot be answered for, a sentence that names them or "")"""
+    out, notes = dict(recs), []
+    parts = [(query["object"], query.get("where"), True)] + [(j["object"], j.get("where"), j.get("has", True)) for j in query.get("join") or ()]
+    for obj, where, drop in parts:
+        fields, n, kept = [], 0, []
+        for r in recs.get(obj) or ():
+            why = _undetermined(obj, r, where)
+            if why:
+                n += 1
+                fields += [f for f in why if f not in fields]
+            else:
+                kept.append(r)
+        if drop:
+            out[obj] = kept
+        if n:
+            notes.append("%d %s could not be checked (%s not read)." % (
+                n, vaf.NOUN[obj][0 if n == 1 else 1], ", ".join(vaf._lw(vaf.FLABEL[obj][f]) for f in fields)))
+    return out, " ".join(notes)
 
 
 def _row_meta_for_query(recs, query):
@@ -1137,7 +1227,7 @@ def _row_meta_for_query(recs, query):
     if query.get("limit"):
         kept = kept[:int(query["limit"])]
     return [
-        {"ask_key": r.get("_ask_key") or "", "stale": bool(r.get("_stale")), "stale_at": str(r.get("_stale_at") or "")}
+        {"ask_key": "" if r.get("_no_mark") else (r.get("_ask_key") or ""), "stale": bool(r.get("_stale")), "stale_at": str(r.get("_stale_at") or "")}
         for r, _ in kept
     ]
 
@@ -1148,19 +1238,23 @@ def run_query(recs, query, room_mem_pct=90, room_cpu_pct=85, limits_override=Non
         return run_room_query(recs, query, room_mem_pct=room_mem_pct, room_cpu_pct=room_cpu_pct)
 
     obj = query["object"]
+    asked = query
+    recs, not_checked = _drop_undetermined(recs, query)
+    if not query.get("columns"):          # the report's usual columns, without those the live read lacks
+        cols = [c for c in vaf.DEFAULT_COLUMNS[obj] if c in LIVE_FIELDS[obj]]
+        for j in query.get("join") or ():
+            if j.get("has", True):
+                for f in [vaf.JOIN_SHOW[j["object"]]] + [c["field"] for c in j.get("where") or () if c.get("field")]:
+                    if "%s.%s" % (j["object"], f) not in cols:
+                        cols.append("%s.%s" % (j["object"], f))
+        query = dict(query, columns=cols)
     res = vaf.vm_ask_run(recs, query)
     row_meta = _row_meta_for_query(recs, query)
     limits_cfg = limits_override or {}
     columns = []
     limit_notes = []
     for fld, lbl in zip(res["fields"], res["columns"]):
-        spec = dict(_BAR_SPECS.get((obj, fld)) or {})
-        if (obj, fld) == ("host", "cpu_used_pct") and limits_cfg.get("cpu_warn"):
-            spec["warn"] = limits_cfg["cpu_warn"]
-        if (obj, fld) == ("host", "mem_used_pct") and limits_cfg.get("mem_warn"):
-            spec["warn"] = limits_cfg["mem_warn"]
-        if (obj, fld) == ("datastore", "used_pct") and limits_cfg.get("ds_warn"):
-            spec["warn"] = limits_cfg["ds_warn"]
+        spec = {k: float(limits_cfg.get(opt, usual)) for k, (opt, usual) in zip(("warn", "crit"), _BAR_SPECS.get((obj, fld)) or ())}
         if spec:
             columns.append({"key": fld, "label": lbl, "type": "bar", "warn": spec["warn"], "crit": spec["crit"]})
             limit_notes.append("%s: warn %g%% | crit %g%%" % (lbl, spec["warn"], spec["crit"]))
@@ -1178,6 +1272,8 @@ def run_query(recs, query, room_mem_pct=90, room_cpu_pct=85, limits_override=Non
         sentence = "Showing the first %d of %d matching %s." % (listed, total, noun)
     else:
         sentence = "Found %d %s." % (total, noun)
+    if not_checked:
+        sentence += " " + not_checked
     if res.get("count_by"):
         cb = res["count_by"]
         top = ", ".join("%s: %d" % (k, v) for k, v in cb["rows"][:5])
@@ -1185,7 +1281,7 @@ def run_query(recs, query, room_mem_pct=90, room_cpu_pct=85, limits_override=Non
 
     return {
         "sentence": sentence,
-        "title": vaf.vm_ask_text(query) or noun.capitalize(),
+        "title": vaf.vm_ask_text(asked) or noun.capitalize(),
         "columns": columns,
         "rows": res["rows"],
         "row_meta": row_meta,
@@ -1193,7 +1289,7 @@ def run_query(recs, query, room_mem_pct=90, room_cpu_pct=85, limits_override=Non
         "limits_note": " | ".join(limit_notes),
         "count_by": res.get("count_by") or None,
         "mark_keys": [m["ask_key"] for m in row_meta if m["ask_key"]],
-        "mark_summary": vaf.vm_ask_text(query) or noun,
+        "mark_summary": vaf.vm_ask_text(asked) or noun,
     }
 
 

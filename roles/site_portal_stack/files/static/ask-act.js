@@ -621,6 +621,20 @@
   const MARK_STORE = "sa_ask_mark_v1";
   const PAGE_ROWS = 10;
 
+  // the tab outlives a card swap: another person's questions, rows and marks are dropped before anything is shown
+  function dropOthersChat() {
+    for (const key of [VM_STORE, MARK_STORE]) {
+      try {
+        const raw = sessionStorage.getItem(key);
+        if (!raw) continue;
+        let owner = "";
+        try { owner = JSON.parse(raw).user; } catch {}
+        if (!config.user || owner !== config.user) sessionStorage.removeItem(key);
+      } catch {}
+    }
+  }
+  dropOthersChat();
+
   function loadVmState() {
     try {
       const raw = sessionStorage.getItem(VM_STORE);
@@ -632,7 +646,7 @@
     return {turns: [], lastReading: null, lastSummary: ""};
   }
   function saveVmState(st) {
-    try { sessionStorage.setItem(VM_STORE, JSON.stringify({turns: st.turns.slice(-20), lastReading: st.lastReading, lastSummary: st.lastSummary})); } catch {}
+    try { sessionStorage.setItem(VM_STORE, JSON.stringify({user: config.user, turns: st.turns.slice(-20), lastReading: st.lastReading, lastSummary: st.lastSummary})); } catch {}
   }
 
   function createVmController(opts) {
@@ -971,7 +985,7 @@
         const acts = el("div", "ask-actions");
         if (turn.can_mark && turn.mark_keys && turn.mark_keys.length) {
           acts.append(button("Show these on VI & NetApp", () => {
-            const payload = {keys: turn.mark_keys, summary: turn.mark_summary || turn.title || ""};
+            const payload = {user: config.user, keys: turn.mark_keys, summary: turn.mark_summary || turn.title || ""};
             try { sessionStorage.setItem(MARK_STORE, JSON.stringify(payload)); } catch {}
             if (typeof window.viNetAppMark === "function") {
               window.viNetAppMark(payload);

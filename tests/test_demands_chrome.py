@@ -806,9 +806,17 @@ with open(sys.argv[sys.argv.index("--result-file") + 1], "w") as result:
         self.assertTrue(cdp.wait_js("!!document.querySelector('.ask-row')"))
         cdp.js("document.querySelector('.ask-row').click()")
         self.assertTrue(cdp.js("document.querySelector('#ask-panel textarea').value.includes('R1')"))
-        cdp.go(base + "?view=detail&id=DMNDN0001234")   # 1.177.0: Demands has ACT review only, no Ask ACT panel
+        cdp.go(base + "?view=detail&id=DMNDN0001234")   # 1.177.0: ACT review reads the demand; 1.188.0: the top bar's Ask ACT only asks VMware
         self.assertTrue(cdp.wait_js("!!document.querySelector('.dm-records .dm-tabs')"))
-        self.assertFalse(cdp.js("!!document.querySelector('.ask-trigger, #ask-panel')"))
+        self.assertEqual(cdp.js("document.querySelectorAll('.ask-trigger').length"), 1)
+        cdp.js("document.querySelector('.ask-trigger').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#ask-panel') && !document.querySelector('#ask-panel').hidden"))
+        panel = cdp.js("document.querySelector('#ask-panel').innerText")
+        self.assertNotIn("This page", panel)
+        self.assertNotIn("DMNDN0001234", panel)
+        self.assertIn("VMware", panel)
+        for width in (800, 1280):
+            check_layout("demands-ask", width, "light")
 
         cfg.act_enabled = False
         cdp.go(report_url)
