@@ -10,6 +10,10 @@ rules:
   comments-indentation: false
   braces:
     max-spaces-inside: 1
+  # Kept byte for byte as released (tests/test_watch_frozen.py).
+  empty-lines:
+    ignore: |
+      roles/vmware_vm/tasks/watch_email.yml
   document-start: disable
   truthy:
     allowed-values: ["true", "false", "yes", "no"]

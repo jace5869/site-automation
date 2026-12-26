@@ -79,3 +79,4 @@
   ansible.builtin.debug:
     msg: "{{ _vm_w_mail.lines | outage_redact if vm_watch_review | bool else _vm_w_mail.lines }}"
   when: _vm_w_mail.lines | length > 0
+
