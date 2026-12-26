@@ -225,13 +225,13 @@ class LookFiles(unittest.TestCase):
             self.assertNotIn("eval(", js, n)
 
     def test_cues_say_what_things_do(self):
-        # 1.157.0: VI & NetApp keeps clear offline cues (Teams Share cut from dashboard).
+        # 1.189.0: VI & NetApp Layout A keeps clear offline cues + real Share to Teams.
         js = read(STATIC, "vi-netapp.js")
-        for cue in ("Read-only", "Jump to the affected infrastructure tab"):
+        for cue in ("Read-only", "Details: what it hits, what to do, how the parts hang together"):
             self.assertIn(cue, js, cue)
         for gone_act in ("Snooze", "alert-ack", "alert-undo", "api/ops/alerts"):
             self.assertNotIn(gone_act, js, gone_act)   # 1.157.0 gate cuts: no snooze, no acknowledge
-        for gone in ("Click: on stage", "Tiles turn over every", "click a row for its detail card", "Share to Teams"):
+        for gone in ("Click: on stage", "Tiles turn over every", "click a row for its detail card"):
             self.assertNotIn(gone, js, gone)
         share = read(STATIC, "wall-share.js")
         self.assertIn("Share to Teams", share)

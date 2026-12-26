@@ -6007,12 +6007,16 @@ def _ops_nav(cfg, page, user=""):
     entries = visible_operations(cfg, user, page)
     if not entries:
         return ""
+    has_ops = any(key == "ops" for key, _ in entries)
+    has_wall = any(key == "wall" for key, _ in entries)
     items = []
     for key, entry in entries:
         href = entry["routes"][0][1:]
         remember = key != "containers" or getattr(cfg, "page_enforced", lambda _: False)(key)
         items.append('<a href="%s%s" role="menuitem"%s%s>%s</a>'
                      % (cfg.path, href, ' data-ops-view="%s"' % key if remember else "", ' aria-current="page"' if key == page else "", esc(entry["nav_label"])))
+        if key == "ops" and has_ops and not has_wall:
+            items.append('<a href="%sops?wall=1" role="menuitem">Ops wall</a>' % cfg.path)
     default_href = entries[0][1]["routes"][0][1:]
     if not getattr(cfg, "page_enforced", lambda _: False)("containers"):
         default_href = next((entry["routes"][0][1:] for key, entry in entries if key != "containers"), default_href)
@@ -8377,7 +8381,7 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     only_attr = ' data-only-tab="netapp"' if netapp_only else ""
     wait_txt = "Reading NetApp ONTAP report database\u2026" if netapp_only else "Reading live VMware vCenter, NetApp ONTAP, and SolarWinds feeds\u2026"
     body = (
-        '<div id="vi-netapp" class="vn-root ok-vars" data-src="%s" '
+        '<div id="vi-netapp" class="gl-root vn-root ok-vars" data-src="%s" '
         'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
         'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s>'
         '<p class="note" id="ops-wait">%s</p></div>'
@@ -9625,7 +9629,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 adl.viewed()
                 return self._send(200, ad_page(cfg, cn, statics, adl.initial_matrix(), token=portal.token(cn)), "text/html; charset=utf-8")
             # 1.153.0: Operations VI & NetApp redirects (old wall, ANCC, ESXi, NetApp URLs -> 302 to /portal/ops[#tab], never 404)
-            def _ops_redirect(default_tab=""):
+            def _ops_redirect(default_tab="", wall_mode=False):
                 qpairs = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
                 v_arg = next((val for k, val in qpairs if k == "view"), "").strip().lower()
                 a_arg = next((val for k, val in qpairs if k == "area"), "").strip().lower()
@@ -9638,20 +9642,25 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 elif picked in ("whatbreaks", "chain"):
                     tab = "whatbreaks"
                 kept = []
+                has_wall = False
                 for k, val in qpairs:
                     if k == "ds" and val:
                         kept.append(("q", val))
-                    elif k in ("q", "site", "freeze", "tv") and val != "":
+                    elif k in ("q", "site", "freeze", "tv", "wall") and val != "":
+                        if k == "wall":
+                            has_wall = True
                         kept.append((k, val))
+                if wall_mode and not picked and not has_wall:
+                    kept.append(("wall", "1"))
                 qs_out = ("?" + urllib.parse.urlencode(kept)) if kept else ""
                 frag = ("#" + tab) if tab else ""
                 return self._send(302, b"", "text/plain", [("Location", cfg.path + "ops" + qs_out + frag)])
 
             if path == "/wall" and not cfg.page_enforced("wall") and not cfg.page_enforced("ops"):
-                return _ops_redirect("")
+                return _ops_redirect("", wall_mode=True)
             if path == "/wall":
                 if getattr(cfg, "operations", True) and cfg.page_allowed(cn, "ops"):
-                    return _ops_redirect("")
+                    return _ops_redirect("", wall_mode=True)
                 if not wall:
                     return self._send(404, message_page(cfg, "Ops wall", "The wall is off here.", cn), "text/html; charset=utf-8")
                 body = ('<section id="ops" data-src="%sapi/wall/summary" data-title="Ops wall" data-wall="">'

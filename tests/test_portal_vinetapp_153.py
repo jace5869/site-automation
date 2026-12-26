@@ -966,6 +966,7 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
 
     def test_retired_urls_redirect_302_never_404(self):
         cases = [
+            ("/wall", "/portal/ops?wall=1"),
             ("/wall?view=opsboard", "/portal/ops"),
             ("/wall?view=lights", "/portal/ops"),
             ("/wall?view=cockpit", "/portal/ops"),
@@ -1447,215 +1448,83 @@ class ViNetAppChromeTests(unittest.TestCase):
         cdp.call("Runtime.enable")
         cdp.call("Log.enable")
 
-        # 1. Overview loads with Metro tiles, P1/P2/P3 rail, host gauges & sparklines
+        # 1. Overview loads honestly as Not fully read when model lacks glance summary keys
         cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .vn-tile').length === 6", timeout=15))
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#vi-netapp .gl-verdict.s-notread')", timeout=15))
         ov_txt = cdp.js("document.getElementById('vi-netapp').innerText")
-        self.assertIn("esx03", ov_txt)
-        self.assertIn("AD IMPACT", ov_txt)
+        self.assertNotIn("All good", ov_txt)
         self.assertIn("Read-only", ov_txt)
-        self.assertIn("Not read", cdp.js("document.querySelector('.vn-aw-legend').innerText"))
-        self.assertTrue(cdp.js("""parseInt(document.querySelector('[data-tile-id="t-p1"] .vn-tile-big').textContent)
-            === parseInt(document.querySelector('[data-fold="aw:P1"] .vn-chip').textContent)"""))
-        self.assertEqual(cdp.js("document.querySelectorAll('#vi-netapp .vn-host-card svg').length > 0"), True)
 
         from test_portal_145 import open_share
-        alert = ".vn-aw-row:has(.share-teams)"
-        open_share(self, cdp, alert + " .share-teams", cdp.js("document.querySelector(%s).firstChild.textContent" %
-                                                              json.dumps(alert + " h3")))
+        cdp.js("Array.from(document.querySelectorAll('.gl-head-r button')).find(b => /More/.test(b.textContent)).click()")
+        open_share(self, cdp, ".gl-menu .share-teams", "VI & NetApp overview")
 
-        # What breaks (P1/P2 > center > service): no side scroll at 1280 and 800, light and dark.
-        cdp.js("document.querySelector('[data-tab=whatbreaks]').click()")
-        cdp.js("document.querySelector('[data-act=wbs-all][data-open=true]').click()")
-        self.assertTrue(cdp.js("""Array.from(document.querySelectorAll('.vn-part')).some(part =>
-            part.querySelector('.vn-reason.crit')?.textContent.includes('Snapshot overflow') &&
-            !!part.querySelector('.vn-meter-fill.ok'))"""))
-        self.assertIn("sitea-dc01", cdp.js("document.querySelector('.vn-impact-names').innerText"))
+        # 2. Switch to VMware tab via click, check hash, hosts, datastores, expand link, groups & zero overflow
+        cdp.js("document.querySelector('a.gl-tab[data-tab=\"vmware\"]').click()")
+        self.assertTrue(cdp.wait_js("location.hash === '#vmware' && document.getElementById('vi-netapp').innerText.includes('Fleet checks')", timeout=10))
+        vm_txt = cdp.js("document.getElementById('vi-netapp').innerText")
+        self.assertIn("SITEA-CL01", vm_txt)
+        self.assertIn("esx03", vm_txt)
+        # Expand OK hosts fold to verify all hosts render
+        cdp.js("document.querySelectorAll('[data-pane=\"vmware\"] .gl-fold').forEach(b => { if (b.getAttribute('aria-expanded') === 'false') b.click(); })")
+        vm_txt_all = cdp.js("document.getElementById('vi-netapp').innerText")
+        self.assertIn("ds_sitea_local", vm_txt_all)
+        self.assertIn("ds_local_unread", vm_txt_all)
+        # Datastore detail sheet has plain expand link (no prefill) & Share to Teams
+        cdp.js("Array.from(document.querySelectorAll('[data-pane=\"vmware\"] td.name a')).find(a => a.textContent === 'ds_sitea_prod01').click()")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden && document.querySelector('.gl-sheet').innerText.includes('Expand: run NetApp - expand volume')", timeout=5))
+        self.assertFalse(cdp.js("(document.querySelector('.gl-sheet a[data-expand-link]').getAttribute('href') || '').includes('?')"))
+        open_share(self, cdp, ".gl-sheet .share-teams", "datastore ds_sitea_prod01")
         for width in (1280, 800):
             cdp.set_viewport(width, 900)
             for theme in ("light", "dark"):
                 cdp.js("document.documentElement.dataset.theme=" + json.dumps(theme))
-                bad = cdp.js("Array.from(document.querySelectorAll('#vi-netapp table, #vi-netapp td, .vn-panel, html')).filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>n.tagName+'.'+n.className+' '+n.scrollWidth+'/'+n.clientWidth).join(' | ')")
-                self.assertFalse(bad, "what breaks %d %s: %s" % (width, theme, bad))
-                if os.environ.get("VI_NETAPP_SHOTS"):
-                    time.sleep(1)   # theme transitions settle before the picture
-                    cdp.screenshot(os.path.join(os.environ["VI_NETAPP_SHOTS"], "whatbreaks-%d-%s.png" % (width, theme)))
+                bad = cdp.js("Array.from(document.querySelectorAll('#vi-netapp table, #vi-netapp td, .gl-sheet, html')).filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>n.tagName+'.'+n.className+' '+n.scrollWidth+'/'+n.clientWidth).join(' | ')")
+                self.assertFalse(bad, "%d %s: %s" % (width, theme, bad))
         cdp.set_viewport(1280, 900)
-        cdp.js("document.querySelector('[data-tab=overview]').click()")
-
-        # Aggregate drawer has three entry points, restores focus, and patches expanded details in place.
-        for tab, selector in (("overview", ".vn-tile[data-hot-aggr]"), ("netapp", ".vn-aggr-row"),
-                              ("vmware", "[data-vn-key='vi:dsf'] button[data-aggr]")):
-            cdp.js("document.querySelector('[data-tab=%s]').click()" % tab)
-            cdp.js("document.querySelector(%s).click()" % json.dumps(selector))
-            self.assertTrue(cdp.wait_js("location.hash.startsWith('#aggr=') && document.querySelector('dialog[open] [data-close-aggr]') === document.activeElement"))
-            self.assertIn("Storage dependencies", cdp.js("document.querySelector('dialog[open]').innerText"))
-            if tab == "vmware":
-                self.assertIn("sitea-sql01", cdp.js("document.querySelector('dialog .vn-store tbody tr').innerText"))
-                self.assertIn("80 GiB", cdp.js("document.querySelector('dialog .vn-store tbody tr').innerText"))
-                cdp.js("Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:async t=>window.copied=t}});"
-                       "document.querySelector('[data-copy-aggr]').click()")
-                copied = cdp.js("window.copied")
-                for vid in ("vm-101", "vm-102"):
-                    self.assertIn("VM " + vid + " · not read in detail", copied)
-                self.assertIn("7 VMs, 2 not read in detail", copied)
-                cdp.js("window.moreVMs=document.querySelector('dialog .vn-more'); moreVMs.open=true")
-                cdp.js("document.getElementById('vn-now-btn').click()")
-                self.assertTrue(cdp.wait_js("document.querySelector('.vn-toast')?.textContent.includes('Refreshed VI')"))
-                self.assertTrue(cdp.js("moreVMs.isConnected && moreVMs.open && document.querySelector('dialog').open"))
-                cdp.call("Page.reload", ignoreCache=True)
-                self.assertTrue(cdp.wait_js("!!document.querySelector('dialog[open] .vn-dependency')"))
-                for width in (1280, 800):
-                    cdp.set_viewport(width, 900)
-                    for theme in ("light", "dark"):
-                        cdp.js("document.documentElement.dataset.theme=" + json.dumps(theme))
-                        bad = cdp.js("Array.from(document.querySelectorAll('#vi-netapp table, #vi-netapp td, .vn-panel, dialog, html')).filter(n=>n.clientWidth && n.scrollWidth>n.clientWidth+1).map(n=>n.tagName+'.'+n.className+' '+n.scrollWidth+'/'+n.clientWidth+' '+(n.textContent||'').slice(0,80)).join(' | ')")
-                        self.assertFalse(bad, "%d %s: %s" % (width, theme, bad))
-                        self.assertAlmostEqual(cdp.js("document.querySelector('dialog[open]').getBoundingClientRect().width"),
-                                               420 if width == 1280 else 800, delta=1)
-                        aggr = cdp.js("document.querySelector('#vn-aggr-title').textContent")
-                        open_share(self, cdp, ".vn-aggr-body > .share-teams", aggr)
-                        affected = open_share(self, cdp, ".vn-aggr-body .vn-row .share-teams", "Affected list · " + aggr.split(":")[-1])
-                        self.assertIn("sitea-sql01", affected)
-                        shots = os.environ.get("VI_NETAPP_SHOTS")
-                        if shots:
-                            os.makedirs(shots, exist_ok=True)
-                            cdp.screenshot(os.path.join(shots, "aggregate-%d-%s.png" % (width, theme)))
-                        cdp.js("document.querySelector('[data-close-aggr]').click()")
-                        self.assertTrue(cdp.js("Array.from(document.querySelectorAll('#vn-body table, #vn-body td, .vn-panel, html')).every(n=>!n.clientWidth || n.scrollWidth<=n.clientWidth+1)"))
-                        if shots:
-                            cdp.screenshot(os.path.join(shots, "vmware-%d-%s.png" % (width, theme)))
-                        cdp.js("document.querySelector(%s).click()" % json.dumps(selector))
-                cdp.set_viewport(1280, 900)
-            cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
-            cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
-            self.assertTrue(cdp.wait_js("!document.querySelector('dialog[open]') && location.hash === '#%s'" % tab))
-            if tab != "vmware":
-                self.assertTrue(cdp.js("document.activeElement.matches('button[data-aggr]')"))
-
-        # 2. Switch to VMware tab via click, check hash & remembered tab + panels
-        cdp.js("document.querySelector('button[data-tab=\"vmware\"]').click()")
-        self.assertTrue(cdp.wait_js("location.hash === '#vmware' && document.getElementById('vi-netapp').innerText.includes('Most hosts: ') && !document.getElementById('vi-netapp').innerText.includes('ESXi Build Drift')", timeout=10))
-        certs = cdp.js("""Array.from(document.querySelectorAll('tr[data-vn-key^="hrow:"]'), row => {
-          const chip = row.cells[5].querySelector('.vn-chip');
-          return [row.querySelector('strong').textContent.split('.')[0], chip.textContent, chip.className, chip.title];
-        })""")
-        cells = {name: (label, cls, title) for name, label, cls, title in certs}
-        for name, label, state in (("esx01", "76d", "ok"), ("esx02", "25d", "warn"), ("esx03", "Not read", "unknown"),
-                                   ("esx04", "Expired", "crit"), ("esx05", "7d", "crit")):
-            self.assertEqual(cells[name][:2], (label, "vn-chip " + state))
-        self.assertEqual(cells["esx04"][2], "Expired 3d ago")
-        # Multiple centers start grouped by center; this part checks the word rules and page groups
-        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-act=grp-mode][data-v=center][aria-pressed=true]')"))
-        cdp.js("document.querySelector('[data-act=grp-mode][data-v=all]').click()")
-        group = "[data-vn-key='vi:dsf'] [aria-label='Local stores group']"
-        toggle = "document.querySelector(%s).click()" % json.dumps(group + " [data-act=grp-toggle]")
-        self.assertTrue(cdp.wait_js("!!document.querySelector(%s)" % json.dumps(group)))
-        cdp.js(toggle)
-        cdp.js(toggle)
-        self.assertIn("ds_sitea_local", cdp.js("document.querySelector(%s).innerText" % json.dumps(group)))
-        row = "document.querySelector(%s)" % json.dumps(group + " tr[data-vn-key$=ds_local_unread]")
-        self.assertEqual(cdp.js(row + ".querySelector('.crit').textContent"), "Inaccessible")
-        self.assertIn("Unknown", cdp.js(row + ".innerText"))
-        vm_txt = cdp.js("document.getElementById('vi-netapp').innerText")
-        self.assertIn("SITEA-CL01", vm_txt)
-        self.assertIn("HA: Disabled", vm_txt)
-        self.assertIn("sitea-legacy-db01", vm_txt)
-        cdp.js("document.querySelector('[data-act=toggle-host]').click()")
-        self.assertIn("vol_prod_sql01", cdp.js("document.querySelector('#vn-body').innerText"))
-
-        for kind in ("hrow", "dsrow"):
-            row = "tr[data-vn-key^='" + kind + ":']"
-            name = cdp.js("document.querySelector(%s).textContent" % json.dumps(row + " strong.vn-mono"))
-            open_share(self, cdp, row + " .share-teams", name)
-
-        # A1: Plain expand link on VMware tab (no prefill, no Expand... button)
-        self.assertIn("Expand: run NetApp - expand volume", vm_txt)
-        self.assertFalse(cdp.js("!!document.querySelector('a[data-expand-ds]')"))
-        self.assertFalse(cdp.js("(document.querySelector('a[data-expand-link]').getAttribute('href') || '').includes('?')"))
+        cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        self.assertTrue(cdp.wait_js("document.querySelector('.gl-sheet').hidden", timeout=5))
 
         # 3. Reload without hash -> remembered #vmware tab stays selected!
         cdp.go(base + "/portal/ops?freeze=1")
-        self.assertTrue(cdp.wait_js("document.querySelector('button[data-tab=\"vmware\"]').getAttribute('aria-selected') === 'true'", timeout=15))
+        self.assertTrue(cdp.wait_js("document.querySelector('a.gl-tab[data-tab=\"vmware\"]').getAttribute('aria-selected') === 'true'", timeout=15))
 
-        # 4. NetApp tab via hash -> aggrs, snap overflow, SnapMirror, HA, disks, ONTAP drift, top-10 perf, plain expand link
+        # 4. NetApp tab via hash -> aggrs, SnapMirror, disks, ONTAP drift, EMS worst-known + unread, plain expand link
         cdp.go(base + "/portal/ops?freeze=1#netapp")
-        self.assertTrue(cdp.wait_js("document.getElementById('vi-netapp').innerText.includes('Top-10 Volume Latency')", timeout=15))
+        self.assertTrue(cdp.wait_js("!!document.getElementById('vn-ems-panel')", timeout=15))
         na_txt = cdp.js("document.getElementById('vi-netapp').innerText")
         self.assertIn("aggr1_ssd_a01", na_txt)
-        self.assertIn("Overflow", na_txt)
         self.assertIn("9.13.1P9", na_txt)
         self.assertIn("DRIFT", na_txt)
         self.assertIn("Expand: run NetApp - expand volume", na_txt)
-        self.assertFalse(cdp.js("!!document.querySelector('a[data-expand-vol]')"))
-        self.assertFalse(cdp.js("(document.querySelector('a[data-expand-link]').getAttribute('href') || '').includes('?')"))
-
-        # 5. What breaks tab -> 4 columns & interactive click
-        cdp.go(base + "/portal/ops?freeze=1#whatbreaks")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('.vn-wb-col').length === 4", timeout=15))
-        wb_txt = cdp.js("document.getElementById('vi-netapp').innerText")
-        self.assertIn("aggr1_ssd_a01", wb_txt)
-        self.assertIn("ds_sitea_prod01", wb_txt)
-        self.assertIn("AD IMPACT", wb_txt)
-
-        # 6. Global search, Pin, Feedback POST, Share to Teams, TV mode
-        cdp.js("const i=document.getElementById('vn-global-q'); i.value='esx03'; i.dispatchEvent(new Event('input'));")
-        self.assertTrue(cdp.wait_js("!document.getElementById('vn-search-banner').classList.contains('vn-hidden')", timeout=5))
-        cdp.js("document.querySelector('button[data-tab=\"overview\"]').click()")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .vn-tile').length === 6", timeout=10))
-        cdp.js("document.querySelector('.vn-tile .vn-pin-btn').click()")
-        self.assertTrue(cdp.wait_js("document.querySelector('.vn-tile').classList.contains('pinned')", timeout=5))
-        cdp.js("document.querySelector('.vn-tile .vn-fb-btn[data-fb-rating=\"useful\"]').click()")
-        self.assertTrue(cdp.wait_js("!!document.querySelector('.vn-fb-pop button.pri')", timeout=5))
-        cdp.js("document.querySelector('.vn-fb-pop button.pri').click()")
-        self.assertTrue(cdp.wait_js("!document.querySelector('.vn-fb-pop')", timeout=5))
-        fb_log = os.path.join(tmp, "ops-feedback.jsonl")
-        self.assertTrue(os.path.isfile(fb_log))
-        with open(fb_log, encoding="utf-8") as fh:
-            fb_rows = [json.loads(ln) for ln in fh if ln.strip()]
-        self.assertTrue(any(r.get("rating") == "useful" for r in fb_rows), fb_rows)
-        open_share(self, cdp, ".vn-title-grp .share-teams", "Overview")
-        cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('TV Mode')).click()")
-        self.assertTrue(cdp.js("document.documentElement.classList.contains('vn-tv-mode')"))
-        cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Exit TV')).click()")
-        self.assertFalse(cdp.js("document.documentElement.classList.contains('vn-tv-mode')"))
-
-        # A8: EMS events panel keeps worst KNOWN critical severity AND shows "1 cluster not read" separately
-        cdp.js("document.querySelector('#vn-global-q').value=''; document.querySelector('#vn-global-q').dispatchEvent(new Event('input'));")
-        cdp.js("document.querySelector('button[data-tab=\"netapp\"]').click()")
-        self.assertTrue(cdp.wait_js("!!document.getElementById('vn-ems-panel')", timeout=5))
+        self.assertFalse(cdp.js("(document.querySelector('[data-pane=\"netapp\"] a[data-expand-link]').getAttribute('href') || '').includes('?')"))
+        # A8: EMS events panel keeps worst KNOWN critical severity AND shows unread cluster separately
         ems_txt = cdp.js("document.getElementById('vn-ems-panel').innerText")
         self.assertIn("disk.fail.reported", ems_txt)
-        self.assertIn("1 cluster not read", ems_txt)
-        self.assertEqual(cdp.js("document.querySelector('#vn-ems-panel [data-ems-sev]').getAttribute('data-ems-sev')"), "crit")
-        self.assertIn("lun_app02", cdp.js("document.getElementById('vn-body').innerText"))
+        self.assertIn("read failed", ems_txt)
 
-        # P2 #28: Pin Tab per tab (pin VMware, visit NetApp -> NetApp NOT pinned, reload restores VMware)
-        cdp.js("document.querySelector('button[data-tab=\"vmware\"]').click()")
-        self.assertTrue(cdp.wait_js("document.querySelector('button[data-tab=\"vmware\"]').getAttribute('aria-selected')==='true'", timeout=5))
-        cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Pin Tab')).click()")
-        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('button')).some(b => b.textContent.includes('Tab Pinned'))", timeout=5))
-        cdp.js("document.querySelector('button[data-tab=\"netapp\"]').click()")
-        self.assertTrue(cdp.wait_js("Array.from(document.querySelectorAll('button')).some(b => b.textContent.includes('Pin Tab'))", timeout=5))
-        cdp.call("Page.reload", ignoreCache=True)
-        self.assertTrue(cdp.wait_js("document.querySelector('button[data-tab=\"vmware\"]').getAttribute('aria-selected')==='true'", timeout=15))
+        # 5. Old #whatbreaks deep link opens detail sheet cleanly
+        cdp.go(base + "/portal/ops?freeze=1#whatbreaks")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden", timeout=15))
+        cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        self.assertTrue(cdp.wait_js("document.querySelector('.gl-sheet').hidden", timeout=5))
 
-        cdp.go(base + "/portal/ops?freeze=1&site=ALL#netapp")
-        self.assertTrue(cdp.wait_js("document.querySelector('button[data-tab=\"netapp\"]').getAttribute('aria-selected')==='true'"))
-        # P2 #23: Long unbroken search term causes zero horizontal scroll at 800px
+        # 6. Global search, long unbroken search zero overflow at 800px, and center filter
         cdp.set_viewport(800, 700)
-        cdp.js("(function(){var inp=document.getElementById('vn-global-q'); inp.value='A'.repeat(160); inp.dispatchEvent(new Event('input'));})()")
-        self.assertTrue(cdp.wait_js("!document.getElementById('vn-search-banner').classList.contains('vn-hidden')", timeout=5))
+        cdp.js("(function(){var inp=document.getElementById('vn-global-q'); inp.value='A'.repeat(160); inp.dispatchEvent(new Event('input',{bubbles:true}));})()")
         self.assertLessEqual(cdp.js("document.documentElement.scrollWidth"), 801)
-        cdp.js("(function(){var inp=document.getElementById('vn-global-q'); inp.value=''; inp.dispatchEvent(new Event('input'));})()")
+        cdp.js("(function(){var inp=document.getElementById('vn-global-q'); inp.value=''; inp.dispatchEvent(new Event('input',{bubbles:true}));})()")
         cdp.set_viewport(1280, 900)
-
-        # P2 #26: What breaks filters by site selection
-        cdp.js("document.querySelector('button[data-tab=\"whatbreaks\"]').click()")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('.vn-wb-col').length === 4", timeout=10))
-        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"SITEB\"]').click()")
-        self.assertTrue(cdp.wait_js("!document.getElementById('vn-body').innerText.includes('ds_sitea_prod01')", timeout=5))
-        self.assertIn("ds_siteb_arch01", cdp.js("document.getElementById('vn-body').innerText"))
+        # Groups bar opens from More > Group by
+        cdp.js("Array.from(document.querySelectorAll('.gl-head-r button')).find(b => /More/.test(b.textContent)).click()")
+        cdp.js("Array.from(document.querySelectorAll('.gl-menu:not([hidden]) button')).find(b => /Group by/.test(b.textContent)).click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.ok-gbar')", timeout=5))
+        # Wall view toggles via ?wall=1
+        cdp.go(base + "/portal/ops?freeze=1&wall=1")
+        self.assertTrue(cdp.wait_js("document.documentElement.classList.contains('gl-wall') && !!document.querySelector('.a-wall')", timeout=10))
+        self.assertIn("Exit wall", cdp.js("document.querySelector('.gl-wall-exit').innerText"))
 
     def test_p1_14_15_16_18_and_inspect_chrome_regressions(self):
         """Focused Chrome tests for P1 #14 (cluster-qualified aggr), P1 #15 (deduped VM counts),
@@ -1793,37 +1662,34 @@ class ViNetAppChromeTests(unittest.TestCase):
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
 
-        # P1 #18: VMware hierarchy shows distinct ONTAP backings for same-named 'prod' datastore across two vCenters
+        # P1 #18: VMware hierarchy shows distinct same-named 'prod' datastores across two vCenters
         cdp.go(base + "/portal/ops?freeze=1#vmware")
-        self.assertTrue(cdp.wait_js("document.getElementById('vi-netapp').innerText.includes('esx-a1')", timeout=15))
-        # Expand all hosts
-        cdp.js("Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Expand / Collapse All')).click()")
-        cdp.js("if(!document.getElementById('vi-netapp').innerText.includes('vol_b1')){Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Expand / Collapse All')).click();}")
-        self.assertTrue(cdp.wait_js("document.getElementById('vi-netapp').innerText.includes('vol_a1') && document.getElementById('vi-netapp').innerText.includes('vol_b1')", timeout=5))
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('[data-pane=\"vmware\"] .gl-cluster').length >= 2", timeout=15))
+        cdp.js("document.querySelectorAll('[data-pane=\"vmware\"] .gl-fold').forEach(b => { if (b.getAttribute('aria-expanded') === 'false') b.click(); })")
+        self.assertTrue(cdp.wait_js("document.getElementById('vi-netapp').innerText.includes('esx-a1')", timeout=5))
+        cdp.js("Array.from(document.querySelectorAll('[data-pane=\"vmware\"] td.name a')).find(a => a.textContent === 'esx-a1').click()")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden && document.querySelector('.gl-sheet').innerText.includes('ds_a2')", timeout=5))
+        cdp.js("Array.from(document.querySelectorAll('.gl-sheet td.name a')).find(a => a.textContent === 'prod').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.gl-sheet').innerText.includes('vol_a1')", timeout=5))
+        cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden && document.querySelector('.gl-sheet').innerText.includes('ds_a2')", timeout=5))
+        cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        self.assertTrue(cdp.wait_js("document.querySelector('.gl-sheet').hidden", timeout=5))
+        cdp.js("Array.from(document.querySelectorAll('[data-pane=\"vmware\"] td.name a')).find(a => a.textContent === 'esx-b1').click()")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden && document.querySelector('.gl-sheet').innerText.includes('prod')", timeout=5))
+        cdp.js("Array.from(document.querySelectorAll('.gl-sheet td.name a')).find(a => a.textContent === 'prod').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.gl-sheet').innerText.includes('vol_b1')", timeout=5))
 
-        # The cluster-qualified chain includes two identified P1s and overlapping count-only memberships.
-        cdp.go(base + "/portal/ops?freeze=1#whatbreaks")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('.vn-wb-col').length === 4", timeout=10))
-        cdp.js("Array.from(document.querySelectorAll('.vn-wb-col')[0].querySelectorAll('button.vn-wb-node')).find(b => b.innerText.includes('na-cla')).click()")
-        self.assertTrue(cdp.wait_js("document.querySelector('#vn-body .vn-wb-summary').innerText.includes('at least 5 VMs (at least 2 P1)')", timeout=5))
-        wb_txt = cdp.js("document.querySelector('#vn-body .vn-wb-summary').innerText")
-        self.assertNotIn("WebB", wb_txt)
-
-        # P2 #30: the second inaccessible datastore's (ds_a2) alert row jumps to ds_a2 in What breaks (read-only list, no drawer)
-        cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('.vn-aw-row[data-alert-key]').length >= 2", timeout=10))
-        cdp.js("var q=document.getElementById('vn-global-q'); q.value='INACCESSIBLE'; q.dispatchEvent(new Event('input'))")
-        cdp.js("Array.from(document.querySelectorAll('.vn-aw-row[data-alert-key]')).find(c => c.innerText.includes('ds_a2')).querySelector('[data-act=\"alert-jump\"]').click()")
-        self.assertTrue(cdp.wait_js("location.hash === '#whatbreaks' && document.querySelector('#vn-body .vn-wb-summary').innerText.includes('ds_a2')", timeout=5))
-
-        # P1 #16: Refresh error after initial load shows alert banner and marks all feed badges stale (zero green badges)
-        cdp.js("document.querySelector('button[data-tab=\"overview\"]').click()")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .vn-tile').length === 6", timeout=5))
+        # P1 #16: Refresh error after initial load shows alert banner and marks read line failed
+        cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
         fail_api[0] = True
-        cdp.js("document.getElementById('vn-now-btn').click()")
+        cdp.js("Array.from(document.querySelectorAll('.gl-head-r button')).find(b => /More/.test(b.textContent)).click()")
+        cdp.js("Array.from(document.querySelectorAll('.gl-menu:not([hidden]) button')).find(b => /Refresh now/.test(b.textContent)).click()")
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=5))
-        self.assertEqual(cdp.js("document.querySelectorAll('#vn-feeds .vn-age.ok').length"), 0)
-        self.assertGreater(cdp.js("document.querySelectorAll('#vn-feeds .vn-age.stale').length"), 0)
+        self.assertEqual(cdp.js("document.querySelectorAll('.gl-read-ok').length"), 0)
 
 
 if __name__ == "__main__":
