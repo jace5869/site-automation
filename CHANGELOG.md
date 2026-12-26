@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.189.0 — 2026-12-27
+
+- **VI & NetApp, new page** (`static/vi-netapp.js`, `static/vi-netapp.css`, `ops_glance.py`): **Overview** answers "is
+  something wrong, where, what does it hit, what do I do" on one screen. A headline sentence, then **gauges** (hosts up,
+  room for a failure, busiest cluster, fullest datastore; fullest aggregate, NetApp disks, takeover ready, copies on time) with
+  their limits marked, a card per center, and **Needs attention**: one row per cause, worst first, with the VMs, P1
+  services and domain controllers it hits and the next step. **VMware** and **NetApp** are tabs.
+- **Made for someone new to VI**: a click on a row, gauge or object opens a side panel with what it means, what to check
+  first, what to do then and who must agree, and the picture aggregate → volume → datastore → VMs. **Esc** or **Back**
+  returns to the main page. **Help** explains the page; words with a small **?** explain themselves.
+- **Not read is never OK**: a feed, host or center that was not read is grey, is named in the headline and is a grey piece
+  in its gauge. A failed refresh keeps the last values and says so.
+- **Ops wall** (`/portal/ops?wall=1`, in the **Operations** menu) shows the same headline, gauges, centers and top problems
+  on one 1920x1080 screen. `?tv=1` opens it too. It replaces TV Mode, the tiles and the group rotation.
+- **Every 45 seconds only what changed is replaced**: scroll position, open panels, folds and keyboard focus stay, and an
+  unchanged answer is not sent again.
+- **Two new guides** on the portal's Docs page and as PDFs: **VI for beginners** and **VI & NetApp monitoring SOP** (daily
+  check, reaction times, who must agree to what, ticket, escalation, handover, weekly record). Chapter 1 of the SOP has
+  blanks for your names and reaction times.
+- Old links (`#whatbreaks`, `#aggr=`, `?tv=1`) still open the right place. The page only reads, as before.
+- **To set up:**
+  1. Run **Site portal - deploy**. No new settings, no new rights.
+  2. Fill in chapter 1 of the SOP (roles and reaction times) and have it approved.
+
 ## 1.188.0 — 2026-12-26
 
 - **Ask ACT on every portal page** (`ask_vmware.py`, `static/ask-act.js`, `static/ask-act.css`): adds the **Ask ACT**

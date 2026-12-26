@@ -2459,36 +2459,48 @@ The **Ops board** view (`?view=opsboard`, default ANCC view replacing Lights in 
   - `portal_wall_network_never`: `[]` — list of node name globs never classified as network equipment.
   - `portal_wall_network_class`: `{}` — mapping of node name glob to device class (`Switch`, `Router`, `Firewall`, `Load balancer`, `Wireless`, `Power (UPS/PDU)`, `Out-of-band / console`, `Network appliance`, `Other network`).
 
-### ANCC Operations — VI & NetApp (1.150.0)
+### Operations — the VI & NetApp page (1.189.0)
 
-The redesigned **ANCC Operations** page (`/portal/ops`, alias `/portal/ancc-ops`, listed under both **ANCC → VI & NetApp Ops** and **Operations → ANCC Operations (VI & NetApp)**) unifies live vCenter/ESXi, NetApp ONTAP, and SolarWinds feeds into one operator and TV-wall dashboard with two browser-remembered layouts sharing the same live `/portal/api/ops` feed:
+One page to watch VMware and NetApp, made so that someone new to VI can work with it. **Overview** is the main page; **VMware** and **NetApp** are tabs. New staff start with [VI for beginners](VI_FOR_BEGINNERS.md); the daily check is in the [VI & NetApp monitoring SOP](VI_MONITORING_SOP.md). The page only reads.
 
-- **Selectable layouts (`Split` / `Grid`, remembered in `localStorage` `sa.ancc.ops.layout` or `?layout=split|grid`):**
-  - **Split:** 6 Metro live tiles across the top (flipping on a staggered timer with progress bar and per-tile **Pin**), a stage rotation bar (`VI Hosts`, `NetApp & Lineage`, `Datastore "What Breaks"`, with countdown, **Pause**, **Pin Stage**, and hover-pause), and a persistent left **Priority Alerts** rail (`P1` loud pulsing red → `P2` amber → `P3` muted collapsed).
-  - **Grid:** Progressive top priority alert strip (`P1` → `P2` → `P3`), 4 wide Metro live tiles with per-tile **Pin** and manual next-face control, and a side-by-side **VI hosts** + **NetApp → Datastore → What Breaks** inspector.
-- **Per-host gauges & sparklines (no cluster resource bars):** Each ESXi host under `vCenter → Cluster → Host` renders radial CPU, memory, and latency arc gauges with warn/crit limit marks and 24-hour CPU/memory sparklines from the wall collector history, alongside vCenter certificate days-left and service health badges, snapshot age/size warnings, SolarWinds unmanaged duration (`> portal_ops_unmanage_flag_hours` P2 flag), and grey planned maintenance badges (hosts in maintenance mode never raise P1/P2 alarms).
-- **Strict priority alerts & AD tag:** Alerts are grouped strictly as `P1` (down hosts, locked-up VM signs such as CPU stuck 100% / heartbeat lost / Tools stopped, critical host/vCenter alarms, critical datastore/aggregate/SnapMirror states — a newly arriving P1 jumps rotation to the alert view), `P2` (high host load, yellow alarms, vCenter cert/service warnings, stale snapshots, unmanaged > X h), and `P3` (muted collapsed watches and planned maintenance). Active Directory appears only as a compact **`AD IMPACT`** tag on alerts/hosts affecting a domain controller VM.
-- **Read-only in 1.150.0.** Keep `portal_ops_actions: false`. The board displays **Actions off (portal_ops_actions)**. Launch comes in a later release.
-- **Unmanage warnings.** `portal_ops_unmanage_flag_hours` defaults to `8` hours and accepts values from `1` to `720`.
-- **Datastore / NetApp "What Breaks" & Share to Teams:** Clicking any datastore or NetApp volume traces `ONTAP cluster:volume → Datastore → VMs` (service, `P1`–`P3`, power state, host) and opens the existing **Share to Teams** (`SAWallShare`) picture + text incident card with affected VMs and Berlin-time downtime.
-- **Per-tile & per-alert feedback:** Every Metro tile and alert card offers **`Useful`**, **`Wrong`**, and **`Noisy`** buttons with an optional comment stored server-side in `PORTAL_DATA/ops-feedback.jsonl` (`0600`), visible only to portal admins at `/portal/ops/feedback` (HTML with rating/type filters, `/portal/ops/feedback.csv`, and `/portal/api/ops/feedback`).
-- **TV wall mode (`?tv=1` or TV Mode button):** Scales typography and host grid columns across `1920×1080`, `2560×1440`, and `3840×2160` (`clamp`/`vw` sizing, 3→4→5 host columns as width grows) while remaining side-scroll-free at `1280` and `800` px.
+**Overview, from the top**
 
-### Operations — VI & NetApp tabbed workspace (1.157.0)
+1. **Headline** - one sentence: is action needed, for what, and what was not read. A feed that was not read is never shown as OK.
+2. **Gauges** - *VMware:* hosts up, room for a failure (clusters that can lose one host), busiest cluster, fullest datastore. *NetApp:* fullest aggregate, NetApp disks, takeover ready, copies on time (SnapMirror). Each shows the worst value or how many are fine. The thin outer band marks the limits: green, amber from the warning limit, red from the critical limit. A grey piece was not read. Click a gauge to open what is behind it. A site without VMware or without NetApp gets one full-width strip.
+3. **Center cards** - VMware, NetApp and the worst thing at each center. Click one to see only that center.
+4. **Needs attention** - one row per **cause**, worst first: what happened, since when, what it hits (VMs, P1 services, domain controllers) and the next step. A full aggregate with its volume and datastore is one row, not three. Housekeeping rows are folded.
 
-#### Centers and What breaks
+**A few clicks at most.** A row, gauge or object opens a side panel: what it means, what to check first, what to do then and who must agree, the picture *aggregate → volume → datastore → VMs* and the details (Pin, Share to Teams, Useful / Wrong / Noisy, Ask ACT). **Esc**, **Back** or the **Overview** link in the panel returns to the main page. The address (`#overview`, `#vmware`, `#netapp`, `#tab/kind/id`) can be sent to a colleague and opens the same panel; `#whatbreaks` still opens.
+
+**Help** lists how to read the page, what the states mean and links to both guides. **Guide** shows or hides the explanations. A word with a small **?** explains itself.
+
+| State | Meaning |
+|---|---|
+| **Critical** (red) | Down, or about to be |
+| **Warning** (amber) | Nothing is down yet; plan it this week |
+| **Housekeeping** (violet) | Small things that can wait |
+| **OK** (green) | Read, and inside its limits |
+| **Not read** (grey) | No fresh data. It does not mean OK |
+| **None here** (dash) | This center has no VMware or no NetApp |
+
+**Ops wall.** `/portal/ops?wall=1` (menu **Operations → Ops wall**; the older `?tv=1` works too) shows the same headline, gauges, centers and top problems on one 1920x1080 screen without scrolling. It has no buttons to press apart from **Exit** and refreshes itself.
+
+**Refresh.** Every 45 seconds only the changed parts are replaced: scroll position, open panels, folds and keyboard focus stay. If a refresh fails, the page keeps the old values and says so in the headline.
+
+**Where the old controls went:** center filter, pause / refresh now, pins, *Group by*, share and the feedback log are in **More** (top right). Version drift, certificates, orphaned VMs, host alarms, unmanaged and maintenance hosts are in **VMware → Fleet checks**; disks, EMS, latency and versions in the **NetApp** tab. The tiles, the *What breaks* tab and TV Mode are gone: the gauges, the chain picture in each panel and the Ops wall replace them.
+
+No new settings. The limits are the existing ones (`vm_datastore_warn_pct` / `_crit_pct`, `ontap_*`, `portal_wall_snapmirror_lag_*_hours`).
+
+### Operations — VI & NetApp: rules behind the page (1.157.0)
+
+#### Centers and counting
 
 The first capture group of `portal_wall_site_pattern` identifies the center on each vCenter and NetApp cluster name.
 For example, `^(SITE[A-Z])-` puts `SITEA-vc.corp.example.mil` and `SITEA-na` together.
 An empty pattern uses the standard four-letter, two-digit prefix. Hosts, VMs and datastores inherit the vCenter code.
 Storage inherits the cluster code. **No site** collects unmatched owners once. A single center skips the center level.
 
-**Overview** shows P1 and P2 chains, hosts up, the fullest datastore and aggregate, and inbound SnapMirror lag for each center.
-Select a card to filter the tabs. Select it again to clear the filter. With more than four choices, use the center menu.
-Tab badges show counts per center. **P1** and **P2** count fresh, confirmed chains. If an aggregate, volume and datastore
-on one verified path all raise alerts, the highest priority counts once. Shared storage without a unique path keeps its own entry.
-Expand a chain to see every alert. The grey **Not read** count includes individual stale readings, failed reads and undated EMS alerts.
-These stay available for inspection even when the same chain has a fresh warning.
+If an aggregate, volume and datastore on one verified path all raise alerts, they are one cause at the highest priority. Shared storage without a unique path keeps its own entry. Individual stale readings, failed reads and undated EMS alerts count as **Not read** and never as OK; they stay open for inspection.
 
 An EMS event older than half the reported `ontap_ems_hours` window drops from P1 to P2 or from P2 to P3.
 The cutoff is at most 24 hours and defaults to 24 hours if the window is unavailable. The EMS panel retains the source severity.
@@ -2501,17 +2513,6 @@ A full volume needs no trend to show critical.
 
 **NetApp** groups SnapMirror by source → destination. Either endpoint matches the filter. Alerts belong to the destination.
 
-1. Open **What breaks**. P1 and P2 open first, with P3 folded. Within a priority, the worst affected services appear first.
-   **Only at risk** shows services with a warning or critical condition on at least one path. Turn it off to include healthy and unknown paths.
-2. Open a service or use **Expand all**. Each service appears once per center under its highest priority.
-   Counts deduplicate VMs by vCenter and VM identity and chains by datastore. A shared chain can support several services.
-   Each card shows the aggregate, volume and datastore with warning and critical marks. Unknown usage stays grey.
-   For a volume that spans aggregates, the card shows the worst constituent.
-   Each affected chain shows its P1 VM count and up to three names.
-3. Choose **Trace** to select the datastore in the four columns and inspect the affected VMs. The 45-second refresh keeps the
-   selection while it remains available, along with open groups and the risk filter.
-   Column four lists P1 VMs first and shows each VM's priority and service. Choose **+N more** after the first 12 to see the rest.
-
 The legacy **ANCC** top-bar dropdown and wall views (Ops board / service lights, Cockpit, Capacity, wall VMware/ESXi view, and Network/AD wall views) are retired and replaced by one unified **Operations** dropdown menu containing **VI & NetApp | Active Directory | Site map**. No user-visible portal pages or menus display `"ANCC"`.
 
 - **URL consolidation & redirects (302, never 404):**
@@ -2519,14 +2520,11 @@ The legacy **ANCC** top-bar dropdown and wall views (Ops board / service lights,
   - `/portal/wall` (including all `?view=...` and `?area=...` parameters), `/portal/ancc`, `/portal/ancc-ops`, and `/portal/vi-netapp` redirect (`302`) to `/portal/ops` (with `#vmware` for `?view=vmware` and `#netapp` for `?view=storage` or `?view=capacity`).
   - `/portal/esxi` redirects (`302`) to `/portal/ops#vmware` (forwarding `?ds=` as `?q=`).
   - `/portal/netapp` redirects (`302`) to `/portal/ops#netapp` (preserving `?site=`).
-- **In-place refresh & workspace controls (URL hash `#overview` | `#vmware` | `#netapp` | `#whatbreaks`, remembered in `localStorage`):**
-  - Every 45 seconds, the workspace patches existing DOM nodes in place by key rather than replacing the page, preserving scroll position, expanded rows, and keyboard focus. All browser fetches use `window.portalResponseJson`.
-  - Persistent command strip with global search (host, VM, datastore, volume, aggregate), multi-site filter, per-source data freshness chips (vCenter, ONTAP Live, ONTAP DB, SolarWinds — stale/missing is always grey), auto-refresh countdown with **Pause / Resume** and **Now**, **Pin Tab**, **TV Mode**, and **Read-only** badge (`portal_ops_actions` remains `false`; no maintenance or unmanage launch buttons).
-  - **Overview:** 6 Metro live tiles (with per-tile **Pin** and **Useful / Wrong / Noisy** feedback), **Alert workspace** (read-only list: `P1` loud red with `AD IMPACT` tag → `P2` amber → `P3` including grey planned maintenance hosts, each row with a jump to its VMware / NetApp / What breaks tab), per-host **CPU & Memory SVG gauges** with explicit warn/crit limits and **24h sparklines**, plus hot datastore/aggregate and blast-radius previews.
+- **What each tab reads:**
   - **VMware:** Clusters with vSphere **HA state**, expandable **ESXi Hosts → Datastores → VMs** hierarchy with live-only ONTAP **"Backed by"** matching (VMFS by LUN serial for both shared and single-host datastores; NFS by export path + data LIF IP; unmatched datastores show **`Not verified`** — no cached DB name fallback), plain **`Expand: run NetApp - expand volume`** link to the template's portal page (no prefill or in-dashboard Expand dialog), **Datastores Days-to-Full** forecast bars (85%/95% limits), each host's build with **Same as most** or **Differs from most** (the majority build in the ESXi Hosts header), active **Host Alarms** (planned maintenance suppressed), and **Orphaned & Inaccessible VMs** (templates and vCLS VMs excluded from both inventory and workload counts).
   - **NetApp:** **Aggregates** capacity & days-to-full bars (85% warn / 97% hard limit; unread usage stays `NULL` in the report DB and grey **`Unknown`** in the UI, never `0%` green), **Volumes & LUNs** listing **all** verified datastores per volume, worst LUN state + **`N LUNs`** (an offline LUN marks the volume critical), days-to-full, **Snapshot Reserve Overflow** (from live `space.snapshot.*`), plain **`Expand: run NetApp - expand volume`** link, **SnapMirror** lag & health, **HA Readiness & Failed Disks / Spares**, **EMS** worst KNOWN severity with collection errors shown separately (`1 cluster not read` / `N clusters not read`, never lowering known severity), **ONTAP Version Drift vs Majority**, and **Top-10 Volume Latency & IOPS** (when `ontap_live_perf` data exists).
-  - **What breaks:** Interactive 4-column blast-radius tracer (**Aggregate → Volume / LUN → Datastore → Impacted VMs & Services**) built from live verified NFS LIF + VMFS NAA joins, with site-scoped totals matching the displayed VM/service list and `AD IMPACT` callout.
-- **Feedback:** Per-tile and per-alert **Useful / Wrong / Noisy** feedback is stored in `PORTAL_DATA/ops-feedback.jsonl` (`0600`) and visible only to portal admins at `/portal/ops/feedback` (and `/portal/ops/feedback.csv`).
+- **Unmanage warnings.** `portal_ops_unmanage_flag_hours` defaults to `8` hours and accepts values from `1` to `720`.
+- **Feedback:** **Useful / Wrong / Noisy** on a problem is stored in `PORTAL_DATA/ops-feedback.jsonl` (`0600`) and visible only to portal admins at `/portal/ops/feedback` (and `/portal/ops/feedback.csv`).
 
 #### Alert rules (1.157.0)
 
@@ -2534,26 +2532,25 @@ The alert list on **Operations → VI & NetApp** (`#overview`) is read-only in t
 
 - **One alert identity:** Every alert has a collision-free key (`source|sha256(full_id)|condition`; VM keys include the VM moref; LUN keys the full LUN path `volume/qtree/lun`, also for report-DB LUN readings; datastore keys the datacenter, and the expanded host row looks its datastores up by `(vCenter, datacenter, name)`).
 - **One list:** every critical or warning NetApp row (aggregate, volume including its LUN readings from the live feed or the report DB, node) is one `P1`/`P2` alert; Overview counts confirmed chains from that list.
-- **Browser refresh:** a response is applied only if every alert validates and the page renders without error. Anything else (HTTP error, empty `200`, invalid or partial data, a render error) keeps the old board **and the selected site**, shows **`Refresh failed HH:MM - showing data from HH:MM`** and marks the P1 tile **`Stale`** (never `All clear`).
+- **Browser refresh:** a response is applied only if every alert validates and the page renders without error. Anything else (HTTP error, empty `200`, invalid or partial data, a render error) keeps the old board **and the selected site**, shows **`Refresh failed HH:MM - showing data from HH:MM`** (never `All good`).
 - **Failed ONTAP poll:** during a NetApp read outage the board shows the last live values, marked stale with their read time and age (the last 99% reading and the unreachable alert appear under **Not read**); the report database fills in only objects the live read never saw.
 - **Expected alarms:** vCenter and host alarms whose name (as read from vCenter; a name that could not be read never matches) matches `portal_ops_alarm_info` (same patterns as `vm_health_alarm_info`, default `When ESXi Certificate Mode is set to custom*`) show as info **`expected`**: never `P1`/`P2`, never a host hardware light, never a tile colour.
 
 ### VMware hosts and aggregate dependencies (1.161.0)
 
 The VMware tab starts with vCenters, clusters and ESXi hosts. **Cert days** comes live from each host's certificate manager and turns amber at `cert_warn_days` and red at `cert_crit_days`. If the vCenter read account may not read host certificates, Cert days says *Not read*, the rest of the page keeps reading, and the portal asks again an hour later. N+1 checks whether the active hosts can lose one host and stay below both critical load limits.
-Open an aggregate from a VMware datastore chip, a NetApp aggregate row or the Overview hottest aggregate tile. The drawer lists its volumes, verified datastores and VMs ranked by committed disk space on each datastore.
+Open an aggregate from a VMware datastore chip, a NetApp aggregate row or the Overview **Fullest aggregate** gauge. The drawer lists its volumes, verified datastores and VMs ranked by committed disk space on each datastore.
 Use **Copy list** for the full dependency list or **NetApp - expand** to open the existing expansion template. The drawer survives refresh and its `#aggr=` link reopens it.
 Press **Esc**, select **Close**, or click outside the drawer to return.
 
 ### Operations — groups on VI & NetApp (1.159.0)
 
-Hosts (Overview gauges, VMware hosts table) and datastores (Days-to-Full forecast) fold into **group bands**. The header shows the group's worst state (critical > warning > not read > ok; planned maintenance stays grey and never raises a group), its counts and where it came from. A folded group that turns critical goes red with a pulsing **NEW critical** (no motion with reduced motion).
+Turn it on with **More → Group by**. Hosts and datastores on the VMware tab fold into **group bands**. The header shows the group's worst state (critical > warning > not read > ok; planned maintenance stays grey and never raises a group), its counts and where it came from. A folded group that turns critical goes red with a pulsing **NEW critical** (no motion with reduced motion).
 
-- **Automatic groups (1.177.0, no settings):** *Center* groups by the owning vCenter’s site code and is the initial view for multiple centers. *Cluster* shows one band per vSphere cluster; a datastore goes in the cluster of the hosts that mount it, or *Other* when they are in several. *Name* groups names that are the same without the domain and the number at the end (`esx-prod01`, `esx-prod02` -> `esx-prod`); a name with no partner goes in *Other*. `portal_ops_group_default` (cluster | name | words | all | none) sets what a viewer starts with; a viewer's own choice is remembered in their browser.
+- **Automatic groups (1.177.0, no settings):** *Center* is the normal view: one section per center, by the owning vCenter’s site code. *Cluster* shows one band per vSphere cluster; a datastore goes in the cluster of the hosts that mount it, or *Other* when they are in several. *Name* groups names that are the same without the domain and the number at the end (`esx-prod01`, `esx-prod02` -> `esx-prod`); a name with no partner goes in *Other*. `portal_ops_group_default` (cluster | name | words | all | none) sets what a viewer starts with; a viewer's own choice is remembered in their browser.
 - **Groups from the settings:** `portal_ops_groups` - `{Testing: [test, tst], Backup: [bkp, backup]}` (or a list of `{name, words}`). Names are split at `-`, `_`, `.` and spaces, any case; a word with digits at the end also counts without them (`bkp01` -> `bkp`). The first rule that matches wins; the others show as an "also X" tag. A bad value is a warning on the page, never a crash.
-- **Groups made on the page:** **Select to group** -> tick hosts or datastores -> *Add to group* or *New group*. They are **shared on the portal** (`ops-groups.json` in the data volume): everyone, and the wall TV, sees the same groups; only portal admins change them; each change is one line in **Activity** ("Groups changed"). A page group wins over a word rule. Everything else is **Not grouped**.
-- **Bar:** *Group by* None / Center / Cluster / Name / Name words / Words + your groups; *Order* Worst first / Settings order; *Edit groups...* (the numbered rules with what each matches now, **Try a name**, the groups made here with rename / delete); *Fold all*. Folds and the bar's choices are remembered per browser.
-- **TV Mode rotation:** one group open at a time, the next every 30 s (`?tv=1&every=N`, 5 to 600). A group with anything critical stays open on top and is never rotated away. A chip says *Rotating · next: X in 12 s* with a progress bar and **Pause**; mouse or keys pause it, it resumes after 20 s idle. `?freeze=1` stops it.
+- **Groups made on the page:** **Select to group** -> tick hosts or datastores -> *Add to group* or *New group*. They are **shared on the portal** (`ops-groups.json` in the data volume): everyone sees the same groups; only portal admins change them; each change is one line in **Activity** ("Groups changed"). A page group wins over a word rule. Everything else is **Not grouped**.
+- **Bar:** *Group by* Center / Cluster / Name / Word rules / Words + own; *Order* Worst first / Settings order; *Edit groups...* (the numbered rules with what each matches now, **Try a name**, the groups made here with rename / delete); *Hide bar*. Folds and the bar's choices are remembered per browser.
 - **Reusable:** `OpsKit.groupItems`, `OpsKit.groupHeader`, `OpsKit.groupRotator`, `OpsKit.groupTry` in `static/ops-kit.js` (the kit's header says how); `ops_groups.py` holds the rules and the store.
 
 ### Operations — SnapMirror (1.157.0)

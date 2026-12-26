@@ -548,16 +548,31 @@
         "Appliance management (port 5480) > Services: what is stopped? Disk space on the appliance (a full /storage/log is the usual cause)?"
       ],
       then: [
-        "Change: start the stopped service; if it stops again, free the log partition first.",
-        "This vCenter has no center code: tell the portal admin the name pattern."
+        "Change: start the stopped service; if it stops again, free the log partition first."
       ],
       source: "vSphere 8 VAMI"
     },
-    drift: {
-      means: "Hosts on another ESXi build than the fleet's baseline missed a patch wave.",
-      first: ["Which wave did they miss? Compare the build numbers."],
-      then: ["Change, planned: the next Lifecycle Manager run, one host at a time in maintenance mode."],
+    unread: {
+      means: "The portal could not read this system. Everything on it is unknown here, not OK. The VMs and the storage may run normally.",
+      first: [
+        "Open its own web page (vCenter or NetApp System Manager). It opens = only the portal is affected; it does not = check the system and the network.",
+        "Is the portal's read-only account expired, locked, or its password changed?",
+        "Until it is read again, look at that center in vCenter or System Manager itself."
+      ],
+      then: [
+        "Change, account: the portal admin puts the new password in AAP and runs Site portal - deploy.",
+        "Change, system does not answer: treat it as an outage of that vCenter or NetApp and call its owner."
+      ],
       source: ""
+    },
+    drift: {
+      means: "This NetApp cluster runs another ONTAP version than the others. Nothing is down. It missed an update, or it went first.",
+      first: [
+        "Is an upgrade going on right now? Then the difference is expected until the last cluster is done.",
+        "Which version is the planned one, and is a SnapMirror partner on a version that far apart still supported?"
+      ],
+      then: ["Change, planned, the storage owner's: the next ONTAP upgrade, one node at a time."],
+      source: "ONTAP 9 upgrade and SnapMirror version compatibility"
     },
     vm_snapshot: {
       means: "An old VM snapshot grows and slows the VM; deleting it later takes longer.",
@@ -2705,7 +2720,7 @@
       var hf = hostActionForm(hostMatch.host.name);
       if (hf) body.push(hf);
     }
-    var gb = guideBlock(c.kind);
+    var gb = guideBlock(c.not_read ? "unread" : c.kind);
     if (gb) body.push(gb);
     var ch = c.chain || {};
     if (ch.aggr || ch.host || (ch.dss && ch.dss.length) || (ch.vols && ch.vols.length)) {
@@ -3026,7 +3041,7 @@
     body.push(actionRow({links: [], what: "node " + n.node, pinId: "node:" + n.node}));
     openSheet({eyebrow: "NetApp node \u00B7 " + (n.site || "no center"), title: n.node, sev: n.sev, sub: n.cluster, crumbs: crumbsFor(tab, n.node), body: body, isRefresh: isRefresh});
   }
-  /* 1.189.0: Help = the page in one screen; the long version is docs/VI_FOR_BEGINNERS.md */
+  /* 1.189.0: Help = the page in one screen; the long versions are docs/VI_FOR_BEGINNERS.md and docs/VI_MONITORING_SOP.md */
   function detailHelp(tab, isRefresh) {
     var inner = el("div", "gl-guide-inner gl-help");
     function part(title, kids) { inner.appendChild(el("h4", null, title)); add(inner, kids); }
@@ -3063,7 +3078,9 @@
     part("Is it safe?", [el("p", null, [b("Check first"), " steps only look. ", b("Then"), " steps are changes and say who must agree. " + (canRunOps() ? "Looking never changes anything: only Maintenance mode and Unmanage on a host start a job, after a form." : "This page only reads.")])]);
     var links = el("p", "gl-help-links", [
       el("a", "gl-btn", "VI for beginners: the full guide", {href: BASE + "docs/vi-for-beginners", title: "Opens the Docs page: the words, a five-minute morning check, what to do for each problem"}),
-      el("a", "gl-btn", "As a PDF", {href: BASE + "docs/pdf/Site-Automation-VI-for-Beginners.pdf", title: "The same guide to print"})
+      el("a", "gl-btn", "As a PDF", {href: BASE + "docs/pdf/Site-Automation-VI-for-Beginners.pdf", title: "The same guide to print"}),
+      el("a", "gl-btn", "SOP: daily check and who to call", {href: BASE + "docs/vi-monitoring-sop", title: "Opens the Docs page: the daily check, who must agree to what, ticket, escalation, handover"}),
+      el("a", "gl-btn", "SOP as a PDF", {href: BASE + "docs/pdf/Site-Automation-VI-Monitoring-SOP.pdf", title: "To print, with the blanks to fill in and the weekly record sheet"})
     ]);
     openSheet({title: "How to read this page", sub: "One screen, for someone new to VI", crumbs: crumbsFor(tab, "Help"), body: [inner, links], isRefresh: isRefresh});
   }

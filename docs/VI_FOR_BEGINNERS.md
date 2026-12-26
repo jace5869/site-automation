@@ -35,11 +35,13 @@ A **center** is one of your sites. The page groups everything by center.
 Work from the top down. You can stop as soon as you know enough.
 
 1. **The headline** says in one sentence whether something needs action now.
-2. **The center cards** show each site: VMware state, NetApp state, and the worst thing there.
-3. **Needs attention** lists the problems, worst first, one row per cause. Each row says what it **hits** and what
+2. **The gauges** show the worst value of each kind, four for VMware and four for NetApp. The thin outer band marks the
+   limits. A grey piece was not read. Click a gauge to open what is behind it.
+3. **The center cards** show each site: VMware state, NetApp state, and the worst thing there.
+4. **Needs attention** lists the problems, worst first, one row per cause. Each row says what it **hits** and what
    to do **next**. When a host is down and that leaves its cluster without a spare, that is one row, not two.
-4. **Click a row.** A panel opens with what it means, what to check first, what to do then, and where it sits.
-5. **To get back:** the **Back** button in the panel, or the **Esc** key. The **Overview** tab is always the main page.
+5. **Click a row.** A panel opens with what it means, what to check first, what to do then, and where it sits.
+6. **To get back:** the **Back** button in the panel, or the **Esc** key. The **Overview** tab is always the main page.
 
 The **VMware** and **NetApp** tabs show everything, healthy or not. Use them, or the search box, to look up one
 host, VM or datastore.
@@ -48,9 +50,10 @@ host, VM or datastore.
 |---|---|---|
 | **Critical** (red, dot) | Something is down, or about to be | Open it now |
 | **Warning** (amber, triangle) | Nothing is down yet | Plan it, this week |
-| **Info** (blue) | Housekeeping | When there is time |
+| **Housekeeping** (violet, ring) | Small things that can wait | When there is time |
 | **OK** (green, check) | Read and inside its limits | Nothing |
 | **Not read** (grey) | The portal has no fresh data. **It does not mean OK.** | Find out why it is not read |
+| **None here** (grey line) | There is nothing of this kind at this center | Nothing |
 
 Every state has a word and a sign as well as a color.
 
@@ -79,6 +82,9 @@ Do it in this order. Write down only what is new since yesterday.
 
 Nothing critical and everything read? Then you are done.
 
+The full procedure, with who to call, the ticket, the handover and a record sheet to print, is **SOP: monitoring VMware
+and NetApp**.
+
 ## 4. Before you change anything
 
 - **Check first** steps only read. You can do them at any time.
@@ -105,9 +111,10 @@ The panel on the page has the full steps. This is the short version.
 | **Takeover is off** | Is planned work going on at the NetApp? | Turning it back on after the work |
 | **Host is overloaded** | Only this host, or the whole cluster? Which VM uses the most? | Moving a VM, or a request for capacity |
 | **Certificate ends soon** | Who renews it, and when is the change window? | A renewal before the end date |
-| **vCenter cannot be read** | Does the vCenter web page open? Is its disk full? | A restarted service or a password fix |
+| **vCenter or NetApp cannot be read** | Does its own web page open? Is the portal's read account locked? | A password fix, or a restarted service |
 | **Old VM snapshot** | Does the owner still need it? | Deleting it outside working hours |
 | **Host is unmanaged in SolarWinds** | Is the planned work over? | Managing it again |
+| **Other ONTAP version** | Is an upgrade going on? | The next planned upgrade |
 
 ## 6. When you call somebody
 

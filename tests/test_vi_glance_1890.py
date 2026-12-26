@@ -31,6 +31,8 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import yaml
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 ROLE = os.path.join(ROOT, "roles", "site_portal_stack")
@@ -977,6 +979,42 @@ class ViGlanceChromeTests(unittest.TestCase):
         self.assertEqual(check_no_overflow(cdp, 1280), [])
         if os.environ.get("GLANCE_SHOTS"):
             cdp.screenshot(os.path.join(os.environ["GLANCE_SHOTS"], "netapp-only-1280-light.png"))
+
+    def test_help_links_exist_and_the_guide_fits_the_problem(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        doc = self._full_doc()
+        first = dict(doc["causes"][0], id="c-unread", key="vc_services:c-unread", kind="vc_services", title="na-example-01 cannot be read", not_read=True)
+        other = dict(doc["causes"][0], id="c-version", key="drift:c-version", kind="drift", title="na-example-01 runs another ONTAP version")
+        doc["causes"] = [first, other] + doc["causes"]
+        base_url, _tmp = self._start_server({"doc": doc, "fail_ops": False, "got_304": False, "actions": [], "cn": ADMIN_CN})
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+
+        def panel(route):
+            cdp.go("about:blank")
+            cdp.go(base_url + "/portal/ops?freeze=1#overview/" + route)
+            self.assertTrue(cdp.wait_js("!!document.querySelector('.gl-sheet .gl-guide-inner')", timeout=15), cdp.js("document.body.innerText.slice(0, 600)"))
+            return cdp.js("document.querySelector('.gl-sheet').textContent")
+
+        text = panel("cause/c-unread")
+        self.assertIn("could not read this system", text)
+        self.assertNotIn("5480", text)
+        text = panel("cause/c-version")
+        self.assertIn("ONTAP version", text)
+        self.assertNotIn("ESXi build", text)
+        panel("help/help")
+        links = json.loads(cdp.js("JSON.stringify(Array.from(document.querySelectorAll('.gl-help-links a')).map(function (a) { return a.getAttribute('href'); }))"))
+        with open(os.path.join(ROOT, "docs", "portal_docs_index.yml"), encoding="utf-8") as f:
+            docs = yaml.safe_load(f)
+        docs = docs if isinstance(docs, list) else next(v for v in docs.values() if isinstance(v, list))
+        known = {"/portal/docs/" + d["slug"] for d in docs} | {"/portal/docs/pdf/" + d["pdf"] for d in docs if d.get("pdf")}
+        self.assertEqual(len(links), 4)
+        self.assertLessEqual(set(links), known)
+        self.assertEqual(check_no_overflow(cdp, 1280), [])
+        if os.environ.get("GLANCE_SHOTS"):
+            cdp.screenshot(os.path.join(os.environ["GLANCE_SHOTS"], "help-1280-light.png"))
 
 
 if __name__ == "__main__":
