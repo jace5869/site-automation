@@ -28,6 +28,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -891,7 +892,7 @@ class ViGlanceChromeTests(unittest.TestCase):
                 for h in cl["hosts"]:
                     h["state"] = "ok"
         for c in good["vmware"]["clusters"]:
-            c.update({"n_plus_one": True, "cpu_avg": 40, "mem_avg": 45})
+            c.update({"n_plus_one": True, "cpu_avg": 40, "mem_avg": 45, "cpu_unread": 0, "mem_unread": 0})
         for x in good["datastores"]:
             x.update({"used_pct": 40.0, "stale": False})
         for x in good["netapp"]["aggregates"]:
@@ -920,6 +921,15 @@ class ViGlanceChromeTests(unittest.TestCase):
         drop("hosts", lambda d: d["vcenters"][0]["clusters"][0]["hosts"][0].update(state="unknown"))
         drop("n1", lambda d: d["vmware"]["clusters"][0].update(n_plus_one=None))
         drop("load", lambda d: d["vmware"]["clusters"][0].update(mem_avg=None))
+        # an average that leaves a host out is not the cluster's load
+        self.assertIn("Not all read", drop("load", lambda d: d["vmware"]["clusters"][0].update(mem_unread=1))["text"])
+        planned = copy.deepcopy(good)
+        planned["vcenters"][0]["clusters"][0]["hosts"][0]["state"] = "maint"
+        page(planned)
+        one = self._gauges(cdp)["hosts"]
+        self.assertIn("1 in maintenance", one["text"])
+        self.assertIn("None down", one["text"])
+        self.assertNotIn("All up", one["text"])
         drop("ds", lambda d: d["datastores"][0].update(used_pct=None))
         drop("aggr", lambda d: d["netapp"]["aggregates"][0].update(stale=True))
         self.assertIn("1 not read", drop("disks", lambda d: d["netapp"]["disks"]["rows"].pop())["text"])
@@ -941,6 +951,79 @@ class ViGlanceChromeTests(unittest.TestCase):
         self.assertEqual([k for k, v in self._gauges(cdp).items() if "s-ok" in v["cls"] or v["green"]], [])
         self.assertNotIn("All good", cdp.js("document.getElementById('vi-netapp').innerText"))
         state["fail_ops"] = False
+
+    def test_ids_menus_and_the_words_after_a_failed_refresh(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        doc = self._full_doc()
+        vcs = doc["vcenters"]
+        first, second = vcs[0]["clusters"][0], vcs[0]["clusters"][1]
+        rows = {c["id"]: c for c in doc["vmware"]["clusters"]}
+        row1, row2 = rows[first["id"]], rows[second["id"]]
+        # the same name twice in one vCenter, and an id that is still encoded after it is decoded once
+        for cl, row, dc in ((first, row1, "DC-ONE"), (second, row2, "DC-TWO")):
+            cl["name"] = row["name"] = "Same 100%25 name"
+            row["datacenter"] = dc
+            cl["id"] = row["id"] = "vc:%s:Same 100%%25 name" % dc
+        row2.update(ha=False, n_plus_one=False, cpu_unread=1)
+        doc["causes"].insert(0, dict(doc["causes"][0], id="c-ha", key="cluster_ha:c-ha", kind="cluster_ha", pri="P2", sev="warn", obj_kind="vmcluster",
+                                     obj_id=row2["id"], obj_name=row2["name"], title="Same name: HA is off"))
+        doc["causes"].insert(0, dict(doc["causes"][0], id="c-lun", key="lun_state:c-lun", kind="lun_state", title="lun1 is offline"))
+        doc["verdict"] = {"sev": "ok", "text": "All good. Nothing needs action.", "sub": ""}
+        doc["read"].update(not_read=[])
+        state = {"doc": doc, "fail_ops": False, "got_304": False, "actions": [], "cn": ADMIN_CN}
+        base_url, _tmp = self._start_server(state)
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+        sheet = "(document.querySelector('.gl-sheet:not([hidden])') || {textContent: ''}).textContent"
+
+        def refresh():
+            cdp.js("Array.from(document.querySelectorAll('.gl-head-r button')).find(b => /More/.test(b.textContent)).click()")
+            cdp.js("Array.from(document.querySelectorAll('.gl-menu:not([hidden]) button')).find(b => /Refresh now/.test(b.textContent)).click()")
+
+        def go(tail):
+            cdp.go("about:blank")
+            cdp.go(base_url + "/portal/ops?freeze=1" + tail)
+
+        go("#vmware/cluster/" + urllib.parse.quote(row2["id"], safe=""))
+        self.assertTrue(cdp.wait_js(sheet + ".includes('DC-TWO')", timeout=15), cdp.js(sheet))
+        self.assertIn("1 host that was not read", cdp.js(sheet))
+        doc["vmware"]["clusters"][doc["vmware"]["clusters"].index(row2)]["datacenter"] = "DC-NEW"
+        for _ in range(3):
+            refresh()
+        self.assertTrue(cdp.wait_js(sheet + ".includes('DC-NEW')", timeout=10), cdp.js(sheet))
+        self.assertNotIn("Unknown cluster", cdp.js(sheet))
+
+        for cause, words in (("c-ha", "switch HA on again"), ("c-lun", "bring the LUN online")):
+            go("#overview/cause/" + cause)
+            self.assertTrue(cdp.wait_js(sheet + ".includes(%s)" % json.dumps(words), timeout=15), cdp.js(sheet))
+            self.assertIn("owner's", cdp.js(sheet))
+
+        # one click outside closes an open menu, also after the page was drawn again
+        go("#overview")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.gl-gauge').length === 8", timeout=15))
+        opened = "document.querySelectorAll('.gl-menu-wrap.open').length"
+        cdp.js("Array.from(document.querySelectorAll('.gl-head-r button')).find(b => /More/.test(b.textContent)).click()")
+        self.assertEqual(cdp.js(opened), 1)
+        cdp.js("document.querySelector('.gl-gauges, #vi-netapp').click()")
+        self.assertEqual(cdp.js(opened), 0)
+
+        state["fail_ops"] = True
+        refresh()
+        self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=5))
+        said = cdp.js("document.getElementById('vi-netapp').innerText")
+        self.assertIn("The last refresh failed", said)
+        self.assertIn("unknown, not OK", said)
+        self.assertNotIn("All good", said)
+        self.assertNotIn("Nothing needs action", said)
+
+    def test_every_change_step_names_who_agrees(self):
+        with open(os.path.join(ROOT, "roles", "site_portal_stack", "files", "static", "vi-netapp.js"), encoding="utf-8") as f:
+            book = f.read().split("var RUNBOOK = {", 1)[1].split("\n  };", 1)[0]
+        steps = re.findall(r'"(Change\b[^"]*)"', book)
+        self.assertGreater(len(steps), 12)
+        self.assertEqual([x for x in steps if not re.search(r"owner|network team|storage team|VMware team|portal admin|whoever set it", x)], [])
 
     def test_wall_fits_one_screen_and_says_what_it_leaves_out(self):
         browser = rf.find_browser()

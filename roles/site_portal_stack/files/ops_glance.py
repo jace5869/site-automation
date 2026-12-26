@@ -12,11 +12,12 @@ except ImportError:
 ALERT_SEV_RANK = {"P3": 1, "P2": 2, "P1": 3}
 ALERT_SEV_CSS = {"P3": "info", "P2": "warn", "P1": "crit"}
 ORDER = ("host_down", "ds_inaccessible", "capacity", "snapmirror", "disk", "node_ha", "host_load",
-         "lun_state", "cert", "vc_services", "unmanaged", "vm_snapshot", "drift", "other")
+         "cluster_ha", "lun_state", "cert", "vc_services", "unmanaged", "vm_snapshot", "drift", "other")
 STORAGE = {"ds_capacity": "ds", "ds_inaccessible": "ds", "aggr_capacity": "aggr",
            "vol_health": "vol", "perf_latency": "vol", "lun_state": "vol"}
 NEXT = {
     "host_down": "Check first: power state on the server's console, ping, running tasks in vCenter.",
+    "cluster_ha": "Check first: who switched HA off, and is that work still going on?",
     "host_load": "Check first: DRS recommendations and the busiest VM on the host.",
     "capacity": "Check first: what grew, and old snapshots.",
     "ds_inaccessible": "Check first: can a host ping the storage address, is the volume online, does the export policy allow the hosts?",
@@ -40,6 +41,9 @@ IMPACT = {
     "drift": "No outage. It runs another version than the other clusters.",
 }
 VOLUME_DOWN = ("offline", "restricted", "error")
+# Only these events and alarms are the disk or connection fault itself. Anything else on the same object is its own problem.
+DISK_EVENT = ("disk", "dsk", "raid", "spare")
+HOST_DOWN_ALARM = ("connection", "not responding", "power state")
 
 
 def chain_id(*parts):
@@ -146,7 +150,9 @@ class _Inventory:
             for aid in self.parents(d):
                 self.ds_by_aggr[aid].append(d)
 
-        self.clusters = {(c.get("vc"), c.get("name")): c for c in (model.get("vmware") or {}).get("clusters") or ()}
+        clusters = (model.get("vmware") or {}).get("clusters") or ()
+        self.clusters = {(c.get("vc"), c.get("datacenter"), c.get("name")): c for c in clusters}
+        self.cluster_ids = {c["id"]: c for c in clusters if c.get("id")}
         self.versions = {v.get("cluster"): v for v in na.get("versions") or ()}
         self.min_spares = (na.get("disks") or {}).get("min_spares")
         self.mirrors, self.sources = {}, {}
@@ -322,7 +328,7 @@ def _host_words(row, obj, own, inv):
         imp["text"] = vms + " on it at the last read" if vms else imp["text"]
         if imp["ad_dcs"]:
             imp["text"] += " · domain controller " + ", ".join(_short(d) for d in imp["ad_dcs"])
-        if (inv.clusters.get((obj.get("vc"), obj.get("cluster"))) or {}).get("n_plus_one") is False:
+        if (inv.clusters.get((obj.get("vc"), obj.get("datacenter"), obj.get("cluster"))) or {}).get("n_plus_one") is False:
             imp["text"] += " · no spare host left in " + obj["cluster"]
     else:
         load = next((a.get("title") or "" for a in own if a.get("condition") == "host_load"), "")
@@ -345,6 +351,15 @@ def _describe(row, obj, own, inv, allowed):
             _host_words(row, obj, own, inv)
             if "act_host" in allowed:
                 row["links"].append("act_host")
+    elif kind == "cluster_ha":
+        chain.update(cluster=name, site=row["site"])
+        faults = {a.get("condition") for a in own}
+        row["title"] = "%s: %s" % (name, " and ".join(filter(None, ("HA is off" if "cluster_ha" in faults else "",
+                                                                    "no spare host" if "cluster_n1" in faults else ""))))
+        if "cluster_ha" not in faults:
+            row["next"] = "Check first: which host is out of the cluster, and which VMs grew."
+        row["impact"] = {"text": "Nothing is down. If a host fails, its VMs stay off until someone starts them."
+                         if "cluster_ha" in faults else "Nothing is down. If a host fails, the others have no room for all its VMs."}
     elif row["obj_kind"] == "vcenter":
         chain.update(vcenter=name, site=row["site"])
         if kind == "vc_services" and not unread:
@@ -426,9 +441,10 @@ def _causes(model, alerts):
     host_faults = {(a.get("object_id"), a.get("condition")) for a in alerts}
 
     def own_alarm(hid, cond):
-        if (hid, "host_down") in host_faults:
+        cond = cond.lower()
+        if (hid, "host_down") in host_faults and any(word in cond for word in HOST_DOWN_ALARM):
             return "host_down"
-        load = any(word in cond.lower() for word in ("cpu", "memory"))
+        load = any(word in cond for word in ("cpu", "memory"))
         return "host_load" if load and (hid, "host_load") in host_faults else None
 
     groups = {}
@@ -456,11 +472,13 @@ def _causes(model, alerts):
                 elif kind == "capacity" and typ != "aggr":
                     typ, oid, obj, related = inv.capacity_root(typ, oid, obj, active)
         elif cond in ("disk_health", "ems", "node_health"):
+            event = ""
             if cond == "ems":
-                oid = oid.rsplit(":", 1)[0]
+                oid, _, event = oid.rpartition(":")
             if cond == "node_health":
                 kind, typ, obj = "node_ha", "node", inv.nodes.get(oid)
-            elif oid in disks:
+            elif oid in disks and (cond == "disk_health" or
+                                   any(part.startswith(DISK_EVENT) for part in event.lower().split("."))):
                 kind, typ, obj = "disk", "node", inv.disks.get(oid)
         elif cond == "snapmirror":
             kind, typ, obj = "snapmirror", "snapmirror", inv.mirrors.get(oid)
@@ -475,6 +493,8 @@ def _causes(model, alerts):
                 cond == "cert_expiry" and a.get("source") == "host"):
             kind = {"snapshots": "vm_snapshot", "cert_expiry": "cert", "maint": "other"}.get(cond, cond)
             typ, obj = "host", inv.hosts.get(oid)
+        elif cond in ("cluster_ha", "cluster_n1"):
+            kind, typ, obj = "cluster_ha", "vmcluster", inv.cluster_ids.get(oid)
         elif cond in ("cert_expiry", "services") or (cond == "unreachable" and a.get("source") == "vcenter"):
             kind = "cert" if cond == "cert_expiry" else "vc_services"
             typ, obj = "vcenter", inv.vcs.get(oid)
@@ -537,6 +557,34 @@ def _read(model):
               for f in feeds if not _fresh(f)]
     return {"ok": len(feeds) - len(failed), "total": len(feeds), "not_read": failed,
             "oldest_text": _oldest(feeds).get("age_text") or "", "as_of": model.get("as_of") or ""}
+
+
+def _unknown(model):
+    """What was not read although its feed is fresh, in words."""
+    na, vm = model.get("netapp") or {}, model.get("vmware") or {}
+    hosts = [h for v in model.get("vcenters") or () for cl in v.get("clusters") or () for h in cl.get("hosts") or ()]
+    disks = na.get("disks") or {}
+    with_disks = {(d.get("cluster"), d.get("node")) for d in disks.get("rows") or ()}
+    nodes = na.get("nodes") or ()
+
+    def dark(rows):
+        return sum((r.get("sev") or "unknown") == "unknown" for r in rows or ())
+
+    rows = (
+        (sum((h.get("state") or "unknown") == "unknown" for h in hosts), "%d host%s"),
+        (sum((c.get("hosts_total") or 0) > 1 and (c.get("ha") is None or c.get("n_plus_one") is None)
+             for c in vm.get("clusters") or ()), "HA or spare room of %d cluster%s"),
+        (sum(max(c.get("cpu_unread") or 0, c.get("mem_unread") or 0) > (c.get("hosts_unknown") or 0)
+             for c in vm.get("clusters") or ()), "host load of %d cluster%s"),
+        (dark(model.get("datastores")), "%d datastore%s"),
+        (dark(na.get("aggregates")), "%d aggregate%s"),
+        (dark(na.get("volumes")), "%d volume%s"),
+        (dark(nodes), "%d NetApp node%s"),
+        (sum((n.get("cluster"), n.get("node")) not in with_disks for n in nodes) if disks.get("available") else 0,
+         "disks of %d NetApp node%s"),
+        (dark(na.get("snapmirror")), "%d SnapMirror cop%s", "y", "ies"),
+    )
+    return ", ".join(text % (n, (ends or ("", "s"))[n != 1]) for n, text, *ends in rows if n)
 
 
 def _worst(items, field="pct"):
@@ -651,8 +699,11 @@ def build_glance(model):
     incomplete = (not read["total"] or read["not_read"] or any(c.get("not_read") for c in causes)
                   or any(not v.get("up") or v.get("fresh") != "ok" for v in model.get("vcenters") or ())
                   or any((na.get(k) or {}).get("unread_count") for k in ("disks", "perf", "ems")))
+    unknown = _unknown(model)
+    incomplete = incomplete or bool(unknown)
     missing = ", ".join(f["name"] for f in read["not_read"])
-    gap = missing + " late or not read: unknown, not OK." if missing else "Some readings are missing: unknown, not OK."
+    gap = (missing + " late or not read: unknown, not OK." if missing else
+           unknown + " not read: unknown, not OK." if unknown else "Some readings are missing: unknown, not OK.")
     top = " · ".join(c["short"] for c in causes[:3] if c["pri"] != "P3")
     if counts["p1"]:
         # Open criticals stay red. A late feed is added to the headline, it never replaces them.

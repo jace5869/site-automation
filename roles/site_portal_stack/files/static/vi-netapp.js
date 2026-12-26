@@ -437,9 +437,9 @@
         "Check the cluster HA events to confirm whether VMs restarted on other hosts; tell the service owners about any failed restarts."
       ],
       then: [
-        "Change, only if the host answers and nothing runs on it: restart the management agents from the console (services.sh restart). Running vMotions and backups on that host abort.",
-        "Change, hardware: open the vendor case. Leave the host in the cluster so HA admission control still counts it; maintenance mode only after its VMs are confirmed on other hosts.",
-        "Change, network only: fix the uplink / VLAN first, then Reconnect in vCenter."
+        "Change, the VMware owner's, only if the host answers and nothing runs on it: restart the management agents from the console (services.sh restart). Running vMotions and backups on that host abort.",
+        "Hardware: open the vendor case. Leave the host in the cluster so HA admission control still counts it. Change, the VMware owner's: maintenance mode, only after its VMs are confirmed on other hosts.",
+        "Change, network only: the network team fixes the uplink / VLAN first, then the VMware owner agrees to Reconnect in vCenter."
       ],
       source: "Broadcom KB 344682 / 345273 (not responding vs disconnected), vSphere 8 HA"
     },
@@ -451,9 +451,9 @@
         "What changed? A LIF move, a firewall change, a volume rename, a switch upgrade. Check the change calendar."
       ],
       then: [
-        "No change on the datastore itself: once the export answers, it comes back by itself.",
-        "Change, owner's call: VMs whose OS gave up on the disk need a guest restart.",
-        "Change, no data touched: if only some hosts lost it, vMotion the VMs to hosts that still see it."
+        "No change on the datastore itself: once the export answers, it comes back by itself. Bringing a volume online or changing an export rule is the storage owner's.",
+        "Change, the VM owner's: VMs whose OS gave up on the disk need a guest restart.",
+        "Change, the VMware owner's, no data touched: if only some hosts lost it, vMotion the VMs to hosts that still see it."
       ],
       source: "vSphere 8 NFS datastore troubleshooting; ONTAP 9 export policies"
     },
@@ -466,10 +466,10 @@
         "Growth: 'days to full' says how urgent. Under 14 days = this week. Who owns the data?"
       ],
       then: [
-        "Change, volume full and the aggregate has room: grow the volume (Actions: NetApp - expand volume); the NFS datastore follows.",
-        "Change, owner agreed and not a base snapshot: delete the oldest snapshots (NetApp snapshots page).",
-        "Change, aggregate full: volume move to an aggregate with free space AND load headroom (latency, IOPS), outside peak hours; or add disks. Expanding is blocked above the expand limit.",
-        "Change, datastore full but the volume has room: Storage > Refresh capacity in vCenter."
+        "Change, the storage owner's, volume full and the aggregate has room: grow the volume (Actions: NetApp - expand volume); the NFS datastore follows.",
+        "Change, the storage owner's, only when it is not a base snapshot: delete the oldest snapshots (NetApp snapshots page).",
+        "Change, the storage owner's, aggregate full: volume move to an aggregate with free space AND load headroom (latency, IOPS), outside peak hours; or add disks. Expanding is blocked above the expand limit.",
+        "Datastore full but the volume has room: Storage > Refresh capacity in vCenter. It only reads the size again."
       ],
       source: "NetApp KB: Aggregate Space Full; ONTAP 9 snapshot autodelete and SnapMirror base snapshots"
     },
@@ -495,7 +495,7 @@
         "Is the rebuild running (storage aggregate show-status)? A stuck rebuild is urgent - call the storage owner."
       ],
       then: [
-        "Change, hardware only: open the case with the disk serial from the EMS event (disk.fail.reported) and replace the disk. ONTAP takes the new disk as a spare by itself."
+        "Open the hardware case with the disk serial from the EMS event (disk.fail.reported) and tell the storage owner before the disk is replaced. ONTAP takes the new disk as a spare by itself."
       ],
       source: "ONTAP 9 disk and aggregate management"
     },
@@ -517,7 +517,7 @@
         "Which VMs? Sort the host's VMs by CPU; one runaway VM is common - tell its owner."
       ],
       then: [
-        "Change, one host: let DRS move VMs (Run DRS now) or vMotion the biggest VM by hand - no downtime, but load moves.",
+        "Change, the VMware owner's, one host: let DRS move VMs (Run DRS now) or vMotion the biggest VM by hand - no downtime, but load moves.",
         "Whole cluster near its limit: no change on the host; that is a capacity request."
       ],
       source: "vSphere 8 DRS"
@@ -528,19 +528,36 @@
         "Who owns the renewal? It needs a change window: vCenter services restart and logins drop for minutes."
       ],
       then: [
-        "Change, in the window: Administration > Certificates > Certificate Management > Machine SSL - Renew.",
+        "Change, the VMware owner's, in the window: Administration > Certificates > Certificate Management > Machine SSL - Renew.",
         "Afterwards tell the portal admin if the portal pins the certificate."
       ],
       source: "vSphere 8 certificate management"
     },
-    lun_state: {
-      means: "The portal could not read the LUN's state. Unknown is not bad - it is just not known.",
+    cluster_ha: {
+      means: "Nothing is down. The cluster is not ready for a host failure: with HA off, the VMs of a failed host stay off until someone starts them; without a spare host the others have no room for them.",
       first: [
-        "Wait for the next refresh; one missed read is normal during a NetApp failover.",
-        "Still unknown: lun show on the cluster (read-only) and the portal's ONTAP account rights."
+        "HA off: vCenter > cluster > Configure > vSphere Availability. Recent Tasks says who switched it off. It is often off during work on the storage or the network - is that work still going on?",
+        "No spare host (N+1 lost): is a host in maintenance or missing? If all are there, the VMs have outgrown the cluster."
       ],
-      then: ["No change on the LUN."],
-      source: ""
+      then: [
+        "Change, the VMware owner's, when the work is done: switch HA on again. Running VMs are not touched.",
+        "Change, the VMware owner's: take the host out of maintenance. All hosts there and still no room: ask for capacity, or switch off VMs their owners no longer need."
+      ],
+      source: "vSphere 8 Availability guide"
+    },
+    lun_state: {
+      means: "The NetApp reports this LUN as not online (offline, or an error state). A server or datastore on it cannot read or write its disk now. This is a confirmed state, not a missed reading.",
+      first: [
+        "On the NetApp (read-only): lun show -fields state,volume,mapped. Offline by hand, or an error?",
+        "Is its volume online and not full (volume show)? A full volume can take a LUN offline.",
+        "What changed? Someone may have taken it offline on purpose: a migration, a clone, a retired server. Check the change calendar and ask the storage owner.",
+        "Which server uses it: lun mapping show. Tell its owner."
+      ],
+      then: [
+        "Change, the storage owner's: free or grow the volume first if it is full, then bring the LUN online.",
+        "Change, the VMware owner's or the server owner's, once the LUN is back: rescan the storage; a server that gave up on the disk needs a restart."
+      ],
+      source: "ONTAP 9 SAN administration: LUNs offline"
     },
     vc_services: {
       means: "Some services on this vCenter are stopped or degraded. Its hosts and VMs may be missing from this page.",
@@ -548,7 +565,7 @@
         "Appliance management (port 5480) > Services: what is stopped? Disk space on the appliance (a full /storage/log is the usual cause)?"
       ],
       then: [
-        "Change: start the stopped service; if it stops again, free the log partition first."
+        "Change, the VMware owner's: start the stopped service; if it stops again, free the log partition first."
       ],
       source: "vSphere 8 VAMI"
     },
@@ -583,7 +600,7 @@
     unmanaged: {
       means: "SolarWinds does not alert on this host. Fine during planned work; a risk when forgotten.",
       first: ["Is the maintenance over? Who set it?"],
-      then: ["Change: re-manage it (Actions: SolarWinds - unmanage / re-manage hosts)."],
+      then: ["Change, once whoever set it says the work is over: re-manage it (Actions: SolarWinds - unmanage / re-manage hosts)."],
       source: ""
     },
     other: {means: "", first: [], then: [], source: ""}
@@ -710,10 +727,17 @@
     if (sev === "ok" && nr.length) sev = "notread";
     if (sev === "ok" && ST.err) sev = "notread";
     var headline = sev === "ok" ? "All good" : sev === "notread" ? "Not fully read" : sev === "crit" ? "Action needed" : "Watch";
+    var text = String(v.text || "");
+    if (ST.err) {
+      /* the sentence of the last good read may no longer be true: "All good" goes, open problems stay as old values */
+      text = "The last refresh failed" + (ST.dataAtHm ? ": these are the values from " + ST.dataAtHm : "") + ". What changed since then is unknown, not OK." + (v.sev === "ok" ? "" : " Before that: " + text);
+    } else if (sev !== v.sev) {
+      text = nr.map(function (f) { return f.name; }).join(", ") + " late or not read: unknown, not OK.";
+    }
     return {
       sev: sev,
       headline: headline,
-      text: String(v.text || ""),
+      text: text,
       sub: String(v.sub || "")
     };
   }
@@ -846,19 +870,21 @@
 
   /* ---------- routing: hash = tab [/kind/id] ---------- */
   var scrollPos = {};
+  function decoded(x) {
+    try { return decodeURIComponent(x); } catch (e) { return x; }
+  }
+  /* the only place that decodes an id: "100%25 data" must not be decoded again on the next refresh */
   function parseHash(h) {
     h = String(h === undefined ? window.location.hash : h || "").replace(/^#/, "");
     if (ONLY_TAB) {
-      if (h.indexOf("aggr=") === 0) return {tab: ONLY_TAB, kind: "aggr", id: decodeURIComponent(h.slice(5))};
+      if (h.indexOf("aggr=") === 0) return {tab: ONLY_TAB, kind: "aggr", id: decoded(h.slice(5))};
       var po = h.split("/");
-      if (po[1]) return {tab: ONLY_TAB, kind: po[1], id: po.slice(2).join("/")};
+      if (po[1]) return {tab: ONLY_TAB, kind: po[1], id: decoded(po.slice(2).join("/"))};
       return {tab: ONLY_TAB, kind: "", id: ""};
     }
     if (h === "wall") return {tab: "overview", kind: "", id: "", wall: true};
     if (h.indexOf("aggr=") === 0) {
-      var aid = h.slice(5);
-      try { aid = decodeURIComponent(aid); } catch (e) {}
-      return {tab: "netapp", kind: "aggr", id: aid};
+      return {tab: "netapp", kind: "aggr", id: decoded(h.slice(5))};
     }
     if (h === "whatbreaks") {
       var d = ST.data;
@@ -874,7 +900,7 @@
     var p = h.split("/");
     var tab = TABS.indexOf(p[0]) >= 0 ? p[0] : (TABS.indexOf(ST.tab) >= 0 ? ST.tab : "overview");
     if (p[0] && TABS.indexOf(p[0]) < 0 && !p[1]) tab = "overview";
-    return {tab: tab, kind: p[1] || "", id: p.slice(2).join("/") || ""};
+    return {tab: tab, kind: p[1] || "", id: decoded(p.slice(2).join("/"))};
   }
   function hashOf(r) {
     return "#" + r.tab + (r.kind ? "/" + r.kind + "/" + encodeURIComponent(r.id || "") : "");
@@ -908,6 +934,20 @@
   }
 
   /* ---------- menus ---------- */
+  function closeMenus(except) {
+    document.querySelectorAll(".gl-menu-wrap.open").forEach(function (w) {
+      if (w === except) return;
+      w.classList.remove("open");
+      var mm = w.querySelector(".gl-menu");
+      if (mm) mm.hidden = true;
+      var bb = w.querySelector("[aria-expanded]");
+      if (bb) bb.setAttribute("aria-expanded", "false");
+    });
+  }
+  /* one listener for every menu: panels are drawn again on each refresh, and one per menu would pile up */
+  document.addEventListener("click", function (ev) {
+    closeMenus(ev.target.closest ? ev.target.closest(".gl-menu-wrap") : null);
+  });
   function menu(btn, items) {
     var wrap = el("div", "gl-menu-wrap");
     btn.setAttribute("aria-haspopup", "menu");
@@ -955,15 +995,7 @@
       });
     }
     function open() {
-      document.querySelectorAll(".gl-menu-wrap.open").forEach(function (w) {
-        if (w !== wrap) {
-          w.classList.remove("open");
-          var mm = w.querySelector(".gl-menu");
-          if (mm) mm.hidden = true;
-          var bb = w.querySelector("[aria-expanded]");
-          if (bb) bb.setAttribute("aria-expanded", "false");
-        }
-      });
+      closeMenus(wrap);
       build();
       m.hidden = false;
       btn.setAttribute("aria-expanded", "true");
@@ -974,9 +1006,6 @@
     btn.addEventListener("click", function (ev) {
       ev.stopPropagation();
       if (m.hidden) open(); else close();
-    });
-    document.addEventListener("click", function (ev) {
-      if (!wrap.contains(ev.target)) close();
     });
     m.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape") {
@@ -1589,17 +1618,20 @@
     var d = ST.data;
     if (!d) return null;
     var vcs = d.vcenters || [], metas = (d.vmware && d.vmware.clusters) || [];
+    var byName = null;
     for (var i = 0; i < vcs.length; i++) {
       var cls = vcs[i].clusters || [];
       for (var j = 0; j < cls.length; j++) {
         var cl = cls[j];
-        var m = metas.filter(function (x) { return x.id && x.id === cl.id || (x.name === cl.name && (!x.vc || x.vc === vcs[i].name)); })[0] || null;
-        if ((cl.id && cl.id === idOrName) || (m && m.id === idOrName) || cl.name === idOrName) {
-          return {cluster: cl, vc: vcs[i], meta: m};
-        }
+        /* two datacenters of one vCenter can both have a cluster of this name: the id decides */
+        var m = metas.filter(function (x) { return x.id && x.id === cl.id; })[0]
+          || metas.filter(function (x) { return !(x.id && cl.id) && x.name === cl.name && (!x.vc || x.vc === vcs[i].name); })[0] || null;
+        var hit = {cluster: cl, vc: vcs[i], meta: m};
+        if ((cl.id && cl.id === idOrName) || (m && m.id === idOrName)) return hit;
+        if (cl.name === idOrName) byName = byName || hit;
       }
     }
-    return null;
+    return byName;
   }
   function findDs(idOrName) {
     var dss = (ST.data && ST.data.datastores) || [];
@@ -2121,10 +2153,11 @@
       row.appendChild(box("host", "Hosts", hosts.length, hs,
         nr ? "not read" : !hosts.length ? "" : [(hosts.length - down - maint) + " up", down ? down + " down" : "", maint ? maint + " maint" : "", hot ? hot + " hot" : ""].filter(Boolean).join(" \u00B7 "),
         vmHash, badges(["host_down", "host_load"])));
-      var n1 = cls.filter(function (c) { return c.n_plus_one === false; }).length;
+      var n1 = cls.filter(function (c) { return c.n_plus_one === false && !alone(c); }).length;
+      var n1Unread = cls.some(function (c) { return typeof c.n_plus_one !== "boolean"; });
       row.appendChild(box("cluster", "Clusters", cls.length,
-        layer(cls, nr, n1 ? "crit" : layerState(cls, function (c) { return c.sev; })),
-        nr ? "not read" : !cls.length ? "" : [n1 ? n1 + " " : "", term("N+1"), n1 ? " lost" : " intact", cls.some(function (c) { return c.ha; }) ? " \u00B7 HA on" : ""].filter(Boolean),
+        layer(cls, nr, layerState(cls, function (c) { return c.sev; })),
+        nr ? "not read" : !cls.length ? "" : [n1 ? n1 + " " : "", term("N+1"), n1 ? " lost" : n1Unread ? " not read" : cls.every(alone) ? ": one host only" : " intact", cls.some(function (c) { return c.ha === false && c.hosts_total !== 1; }) ? " \u00B7 HA off" : cls.every(function (c) { return c.ha; }) ? " \u00B7 HA on" : ""].filter(Boolean),
         vmHash, null));
       var unr = dss.filter(function (x) { return x.accessible === false; }).length;
       var dsPcts = dss.map(function (x) { return x.used_pct; }).filter(isNum);
@@ -2832,6 +2865,12 @@
       ST.focusVm = "";
     }
   }
+  /* a cluster of one host never has a spare: said, but not a warning */
+  function alone(c) { return c.n_plus_one === false && c.hosts_total === 1; }
+  function loadGap(m) {
+    var n = Math.max(m.cpu_unread || 0, m.mem_unread || 0);
+    return n ? el("p", "gl-muted gl-wide", null, {text: "Average without " + plural(n, "host") + " that " + (n === 1 ? "was" : "were") + " not read"}) : null;
+  }
   function detailCluster(idOrName, tab, isRefresh) {
     var f = findCluster(idOrName);
     if (!f) return openSheet({title: idOrName, crumbs: crumbsFor(tab, idOrName), body: el("p", null, "Unknown cluster."), isRefresh: isRefresh});
@@ -2842,7 +2881,7 @@
     var body = [];
     body.push(kvList([
       kv("Hosts", [el("span", "num", (m.hosts_online || 0) + " of " + (m.hosts_total || (cl.hosts || []).length) + " up"), m.hosts_down ? el("span", null, " \u00B7 " + plural(m.hosts_down, "down")) : null, m.hosts_maint ? el("span", null, " \u00B7 " + m.hosts_maint + " in maintenance") : null]),
-      kv([term("N+1")], m.n_plus_one === true ? "Yes - one host can fail" : m.n_plus_one === false ? [sevChip("crit", "Lost", {cls: "xs"}), " one more failure leaves VMs down"] : "Not read"),
+      kv([term("N+1")], m.n_plus_one === true ? "Yes - one host can fail" : alone(m) ? "One host only, no spare" : m.n_plus_one === false ? [sevChip("warn", "Lost", {cls: "xs"}), " one more failure leaves VMs down"] : "Not read"),
       kv([term("HA")], m.ha === true ? "On (" + (m.ha_label || "Enabled") + ")" : m.ha === false ? "Off" : "Not read"),
       kv([term("DRS")], m.drs === true ? "On" : m.drs === false ? "Off" : "Not read"),
       kv("Where", (m.site || f.vc.site || "no center") + " \u00B7 " + (f.vc.short || f.vc.name) + (m.datacenter ? " \u00B7 " + m.datacenter : ""))
@@ -2852,7 +2891,8 @@
       el("div", "gl-load", [
         el("div", "gl-load-row", [el("span", "gl-lbl", "CPU"), bar(m.cpu_avg, cpuLim[0], cpuLim[1], {label: "CPU"})]),
         el("div", "gl-load-row", [el("span", "gl-lbl", "Memory"), bar(m.mem_avg, memLim[0], memLim[1], {label: "Memory"})])
-      ])
+      ]),
+      loadGap(m)
     ]));
     body.push(el("section", "gl-sec", [h3("Hosts"), hostRows(cl.hosts || [], {all: true})]));
     var dss = (d.datastores || []).filter(function (x) {
@@ -3086,7 +3126,6 @@
   }
   function detail(r, isRefresh) {
     var k = r.kind, id = r.id || "", tab = r.tab || ST.tab;
-    try { id = decodeURIComponent(id); } catch (e) {}
     ST.sheetRoute = {tab: tab, kind: k, id: id};
     if (k === "help") return detailHelp(tab, isRefresh);
     if (k === "cause") {
@@ -3180,7 +3219,7 @@
     function fullest(id, label, what, rows, key, kind, tab, part) {
       var known = rows.filter(function (x) { return isNum(x[key]); });
       if (!known.length) return nothing(id, label, what, part || rows.length > 0, tab);
-      part = part || known.length < rows.length || known.some(function (x) { return x.stale; });
+      part = part || known.length < rows.length || known.some(function (x) { return x.stale || x.part; });
       function rank(x) { return isNum(x.crit) && x[key] >= x.crit ? 2 : isNum(x.warn) && x[key] >= x.warn ? 1 : 0; }
       var w = known.slice().sort(function (a, b) { return rank(b) - rank(a) || b[key] - a[key]; })[0];
       var sev = judged(["ok", "warn", "crit"][rank(w)], part);
@@ -3189,7 +3228,7 @@
               sub: w.name + (w.stale ? " (old value)" : "") + days, lim: limLabel(w.warn, w.crit, " %"), hash: tab.split("/")[0] + "/" + kind + "/" + encodeURIComponent(w.id || w.name)};
     }
     /* parts in the order bad, worse known first; the arc and the words come from the same numbers */
-    function share(id, label, what, okN, bad, notRead, okWord, part, hash) {
+    function share(id, label, what, okN, bad, notRead, okWord, part, hash, plannedWord) {
       var total = okN + notRead + bad.reduce(function (m, b) { return m + b.n; }, 0);
       if (!total) return nothing(id, label, what, part, hash);
       var worst = bad.filter(function (b) { return b.n; })[0];
@@ -3197,7 +3236,7 @@
       var sev = judged(worst && worst.sev !== "maint" ? worst.sev : "ok", part);
       var said = bad.filter(function (b) { return b.n; }).map(function (b) { return b.n + " " + b.word; });
       if (notRead) said.push(notRead + " not read");
-      return {id: id, label: label, big: okN + " of " + total, sev: sev, word: wordOf(sev, okWord, part), sub: said.join(" · "),
+      return {id: id, label: label, big: okN + " of " + total, sev: sev, word: wordOf(sev, worst ? plannedWord : okWord, part), sub: said.join(" · "),
               parts: [{sev: ST.err ? "notread" : "ok", n: okN}].concat(bad, [{sev: "notread", n: notRead}]), hash: hash};
     }
     function count(rows, test) { return rows.filter(test).length; }
@@ -3207,8 +3246,8 @@
     var lim = (d.vmware && d.vmware.limits) || {};
     var load = [];
     cls.forEach(function (c) {
-      [["CPU", c.cpu_avg, lim.cpu], ["memory", c.mem_avg, lim.mem]].forEach(function (m) {
-        load.push({id: c.id, name: c.name + " " + m[0], load: m[1], warn: (m[2] || [])[0], crit: (m[2] || [])[1]});
+      [["CPU", c.cpu_avg, lim.cpu, c.cpu_unread], ["memory", c.mem_avg, lim.mem, c.mem_unread]].forEach(function (m) {
+        load.push({id: c.id, name: c.name + " " + m[0], load: m[1], part: m[3] > 0, warn: (m[2] || [])[0], crit: (m[2] || [])[1]});
       });
     });
     var nodes = (na.nodes || []).filter(function (n) { return inSite(n.site); });
@@ -3220,7 +3259,8 @@
     }));
     var failed = dRows.reduce(function (m, r) { return m + (r.failed || 0); }, 0);
     var sms = (na.snapmirror || []).filter(function (s) { return inSite(s.src_site) || inSite(s.dst_site); });
-    var n1Bad = count(cls, function (c) { return c.n_plus_one === false; });
+    var n1Bad = count(cls, function (c) { return c.n_plus_one === false && !alone(c); });
+    var n1One = count(cls, alone);
     var dk = share("disks", "NetApp disks", "NetApp nodes", count(dRows, function (r) { return r.sev === "ok"; }), [
       {sev: "crit", n: count(dRows, function (r) { return r.sev === "crit"; }), word: "need a disk"},
       {sev: "warn", n: count(dRows, function (r) { return r.sev === "warn" || r.sev === "info"; }), word: "to check"}
@@ -3232,10 +3272,11 @@
         share("hosts", "Hosts up", "hosts", count(hosts, function (h) { return h.state === "ok" || h.state === "warn"; }), [
           {sev: "crit", n: count(hosts, function (h) { return h.state === "down"; }), word: "down"},
           {sev: "maint", n: count(hosts, function (h) { return h.state === "maint"; }), word: "in maintenance"}
-        ], count(hosts, function (h) { return ["ok", "warn", "down", "maint"].indexOf(h.state) < 0; }), "All up", vmUnread, vmTab),
+        ], count(hosts, function (h) { return ["ok", "warn", "down", "maint"].indexOf(h.state) < 0; }), "All up", vmUnread, vmTab, "None down"),
         share("n1", "Room for a failure", "clusters", count(cls, function (c) { return c.n_plus_one === true; }), [
-          {sev: "warn", n: n1Bad, word: n1Bad === 1 ? "has no spare host" : "have no spare host"}
-        ], count(cls, function (c) { return c.n_plus_one !== true && c.n_plus_one !== false; }), "All have a spare", vmUnread, vmTab),
+          {sev: "warn", n: n1Bad, word: n1Bad === 1 ? "has no spare host" : "have no spare host"},
+          {sev: "maint", n: n1One, word: n1One === 1 ? "has one host only" : "have one host only"}
+        ], count(cls, function (c) { return c.n_plus_one !== true && c.n_plus_one !== false; }), "All have a spare", vmUnread, vmTab, "Others have a spare"),
         fullest("load", "Busiest cluster", "clusters", load, "load", "cluster", vmTab, vmUnread),
         fullest("ds", "Fullest datastore", "datastores", (d.datastores || []).filter(function (x) { return inSite(x.site); }), "used_pct", "ds", vmTab, vmUnread)
       ],
@@ -3420,14 +3461,15 @@
           el("span", null, null, {text: sev === "notread" ? plural(m.hosts_total || 0, "host") + " not read" : (m.hosts_online || 0) + " of " + (m.hosts_total || 0) + " hosts up"}),
           m.hosts_down ? sevChip("crit", plural(m.hosts_down, "down"), {cls: "xs"}) : null,
           m.hosts_maint ? sevChip("maint", m.hosts_maint + " maint", {cls: "xs"}) : null,
-          sev === "notread" ? null : (m.n_plus_one === true ? el("span", "gl-okmark", [el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}), term("N+1")]) : m.n_plus_one === false ? el("span", "gl-badword", [el("i", "gl-mark", "\u25CF", {"aria-hidden": "true"}), term("N+1"), " lost"]) : null),
+          sev === "notread" ? null : (m.n_plus_one === true ? el("span", "gl-okmark", [el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}), term("N+1")]) : alone(m) ? el("span", "gl-muted", "one host only") : m.n_plus_one === false ? el("span", "gl-badword", [el("i", "gl-mark", "\u25CF", {"aria-hidden": "true"}), term("N+1"), " lost"]) : null),
           typeof m.ha !== "boolean" && typeof m.drs !== "boolean"
             ? el("span", "gl-muted", [term("HA"), " / ", term("DRS"), " not read"])
             : el("span", "gl-muted", [term("HA"), " " + (m.ha === true ? "on" : m.ha === false ? "off" : "not read"), " \u00B7 ", term("DRS"), " " + (m.drs === true ? "on" : m.drs === false ? "off" : "not read")])
         ]);
         var bars = el("div", "gl-cluster-bars", sev === "notread" ? el("span", "gl-muted gl-wide", "CPU and memory not read") : [
           el("span", "gl-lbl", "CPU"), bar(m.cpu_avg, cpuLim[0], cpuLim[1], {label: "CPU avg", cls: "thin"}),
-          el("span", "gl-lbl", "Mem"), bar(m.mem_avg, memLim[0], memLim[1], {label: "Memory avg", cls: "thin"})
+          el("span", "gl-lbl", "Mem"), bar(m.mem_avg, memLim[0], memLim[1], {label: "Memory avg", cls: "thin"}),
+          loadGap(m)
         ]);
         box.appendChild(el("div", "gl-cluster-h", [a, facts]));
         box.appendChild(bars);

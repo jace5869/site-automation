@@ -11,11 +11,13 @@
   first, what to do then and who must agree, and the picture aggregate → volume → datastore → VMs. **Esc** or **Back**
   returns to the main page. **Help** explains the page; words with a small **?** explain themselves.
 - **Not read is never OK**: a feed, host or center that was not read is grey, is named in the headline and is a grey piece
-  in its gauge. A failed refresh keeps the last values and says so.
+  in its gauge. This also counts for a single host, volume, copy or average without a reading. A failed refresh keeps the last
+  values and says so.
 - **Ops wall** (`/portal/ops?wall=1`, in the **Operations** menu) shows the same headline, gauges, centers and top problems
   on one 1920x1080 screen. `?tv=1` opens it too. It replaces TV Mode, the tiles and the group rotation.
-- **Every 45 seconds only what changed is replaced**: scroll position, open panels, folds and keyboard focus stay, and an
-  unchanged answer is not sent again.
+- **Every 45 seconds only what changed is replaced**: scroll position, open panels, folds and keyboard focus stay.
+- **Two problems that had no row before**: a cluster with **HA off** and a cluster with **no spare host** are now warnings (P2)
+  in the list. One-host clusters are left out: they have nowhere to restart a VM.
 - **Two new guides** on the portal's Docs page and as PDFs: **VI for beginners** and **VI & NetApp monitoring SOP** (daily
   check, reaction times, who must agree to what, ticket, escalation, handover, weekly record). Chapter 1 of the SOP has
   blanks for your names and reaction times.

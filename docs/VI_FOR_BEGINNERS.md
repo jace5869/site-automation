@@ -110,6 +110,8 @@ The panel on the page has the full steps. This is the short version.
 | **Failed disk** | How many spare disks are left? Is the rebuild running? | A disk replacement case |
 | **Takeover is off** | Is planned work going on at the NetApp? | Turning it back on after the work |
 | **Host is overloaded** | Only this host, or the whole cluster? Which VM uses the most? | Moving a VM, or a request for capacity |
+| **HA is off, or no spare host** | Is work going on, or is a host in maintenance? | Switching HA on again after the work, or a request for capacity |
+| **LUN is offline** | Is its volume online and not full? Did someone switch it off on purpose? | The storage owner bringing it online |
 | **Certificate ends soon** | Who renews it, and when is the change window? | A renewal before the end date |
 | **vCenter or NetApp cannot be read** | Does its own web page open? Is the portal's read account locked? | A password fix, or a restarted service |
 | **Old VM snapshot** | Does the owner still need it? | Deleting it outside working hours |

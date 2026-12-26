@@ -156,7 +156,9 @@ class Glance(unittest.TestCase):
             src["at"] = NOW - age if age is not None else None
             doc = ops_model.build_ops_model({"sources": {"v": src}}, opts=OPTS, now=NOW)
             center = doc["center_health"][0]
-            self.assertEqual(doc["verdict"]["sev"], "ok" if age == 0 else "notread")
+            # A datastore without a size is not read, also when its vCenter answered a second ago.
+            self.assertEqual(doc["verdict"]["sev"], "notread")
+            self.assertEqual("1 datastore not read" in doc["verdict"]["text"], age == 0)
             self.assertIsNone(center["vmware"]["ds_worst"])
             self.assertIsNone(center["vmware"]["cert_days"])
             self.assertIsNone(center["netapp"]["vol_total"])
@@ -171,6 +173,84 @@ class Glance(unittest.TestCase):
         for a in doc["netapp"]["aggregates"]:
             a.update(pct=None, days=None, days_text="0 days")
         self.assertIsNone(ops_model.build_glance(doc)["center_health"][0]["netapp"]["aggr_worst"])
+
+    def healthy(self, **cluster):
+        """Two hosts with room for one failure; change one thing in a test."""
+        host = dict(state="connected", maint=False, cluster="CL", cpu_capacity=10000, cpu_used_mhz=2000,
+                    mem_capacity=100 << 30, mem_used_mb=20480, cpu_pct=20, mem_pct=20)
+        hosts = [dict(host, name="esx0%d.corp.example.mil" % i) for i in (1, 2)]
+        meta = dict(dict(name="CL", ha=True, drs=True, hosts=[h["name"] for h in hosts]), **cluster)
+        src = dict(kind="vcenter", name="SITEA-vc", at=NOW, state="ok",
+                   snap=dict(hosts=hosts, clusters=[meta], datastores=[], cert_days=300))
+        return src, hosts, meta
+
+    def model(self, *sources):
+        return ops_model.build_ops_model({"sources": {str(i): s for i, s in enumerate(sources)}}, opts=OPTS, now=NOW)
+
+    def test_all_good_needs_every_state(self):
+        src, hosts, meta = self.healthy()
+        doc = self.model(src)
+        self.assertEqual((doc["verdict"]["sev"], doc["causes"]), ("ok", []))
+        self.assertEqual([doc["vmware"]["clusters"][0][k] for k in ("sev", "cpu_unread", "mem_unread")], ["ok", 0, 0])
+
+        meta["ha"] = False
+        doc = self.model(src)
+        self.assertEqual((doc["verdict"]["sev"], doc["vmware"]["clusters"][0]["sev"]), ("warn", "warn"))
+        self.assertEqual([(c["kind"], c["pri"], c["title"], c["site"]) for c in doc["causes"]],
+                         [("cluster_ha", "P2", "CL: HA is off", "SITEA")])
+        self.assertIn("CL: HA is off", doc["verdict"]["text"])
+        for h in hosts:
+            h["mem_used_mb"] = 95 * 1024
+        doc = self.model(src)
+        self.assertEqual([c["title"] for c in doc["causes"]], ["CL: HA is off and no spare host"])
+        self.assertEqual(len(doc["causes"][0]["alerts"]), 2)
+        self.assert_partition_titles(doc)
+
+        src, hosts, meta = self.healthy(ha=None)
+        self.assertIn("HA or spare room of 1 cluster not read", self.model(src)["verdict"]["text"])
+        src, hosts, meta = self.healthy()
+        hosts[0].update(cpu_pct=None)
+        doc = self.model(src)
+        self.assertEqual((doc["verdict"]["sev"], doc["vmware"]["clusters"][0]["cpu_unread"]), ("notread", 1))
+
+        # HA has nothing to restart on in a one-host cluster.
+        src, hosts, meta = self.healthy(ha=False)
+        del hosts[1], meta["hosts"][1]
+        doc = self.model(src)
+        self.assertEqual((doc["verdict"]["sev"], doc["vmware"]["clusters"][0]["sev"], doc["causes"]), ("ok", "ok", []))
+
+    def assert_partition_titles(self, doc):
+        self.assertEqual(Counter(a for c in doc["causes"] for a in c["alerts"]),
+                         Counter(a["id"] for a in doc["alerts"]["items"]))
+        self.assertTrue(all(c["short"] and c["next"].startswith("Check first") and c["impact"]["text"] for c in doc["causes"]))
+
+    def test_unread_copy_is_named(self):
+        src = dict(kind="ontap", name="SITEA-na", at=NOW, state="ok", snap=dict(
+            cluster="SITEA-na", aggrs=[dict(name="aggr1", size=100, used=50)],
+            snapmirror=[dict(src="svm:v", dst="svm:v_dr", state="snapmirrored", healthy=True, lag=60)]))
+        doc = self.model(src)
+        self.assertEqual((doc["netapp"]["snapmirror"][0]["sev"], doc["verdict"]["sev"]), ("ok", "ok"))
+        src["snap"]["snapmirror"][0].update(healthy=None, lag=None)
+        doc = self.model(src)
+        self.assertEqual((doc["netapp"]["snapmirror"][0]["sev"], doc["verdict"]["sev"]), ("unknown", "notread"))
+        self.assertIn("1 SnapMirror copy not read: unknown, not OK", doc["verdict"]["text"])
+
+    def test_independent_faults_stay_apart(self):
+        doc = rich()
+        disk = next(c for c in doc["causes"] if c["kind"] == "disk")
+        down = next(c for c in doc["causes"] if c["kind"] == "host_down")
+        node, host = disk["obj_id"], down["obj_id"]
+        extra = [dict(id="nvram", pri="P1", condition="ems", source="ontap", object_id=node + ":nvram.battery.low", title="EMS nvram"),
+                 dict(id="spares", pri="P1", condition="ems", source="ontap", object_id=node + ":callhome.spares.low", title="EMS spares"),
+                 dict(id="heat", pri="P1", condition="host_alarm:Host hardware temperature status", source="vcenter", object_id=host, title="Too hot"),
+                 dict(id="lost", pri="P1", condition="host_alarm:Host connection and power state", source="vcenter", object_id=host, title="Lost")]
+        doc["alerts"]["items"] += extra
+        doc.update(ops_model.build_glance(doc))
+        self.assert_partition(doc)
+        of = {a: c for c in doc["causes"] for a in c["alerts"]}
+        self.assertEqual((of["spares"]["id"], of["lost"]["id"]), (disk["id"], down["id"]))
+        self.assertEqual([of[a]["alerts"] for a in ("nvram", "heat")], [["nvram"], ["heat"]])
+        self.assertEqual((of["nvram"]["title"], of["heat"]["title"]), ("EMS nvram", "Too hot"))
 
     def test_partial_and_stale_feeds_retain_causes(self):
         view, fleet, nal = fixture.make_rich_fixture()

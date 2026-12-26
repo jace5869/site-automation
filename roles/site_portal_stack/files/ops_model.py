@@ -1470,14 +1470,32 @@ def build_ops_model(
             cl_unk = sum(1 for h in cl_hosts if h["state"] == "unknown")
             cpus = [h["cpu"] for h in cl_hosts if h["state"] in ("ok", "warn") and isinstance(h["cpu"], (int, float))]
             mems = [h["mem"] for h in cl_hosts if h["state"] in ("ok", "warn") and isinstance(h["mem"], (int, float))]
+            cl_total = len(cl_hosts) or len(cm.get("hosts") or ())
+            cl_n1 = _n_plus_one(capacity_hosts.get(cl_key, []), cm.get("hosts"), cpu_crit, mem_crit) if cm and vc_current_ok else None
+            # HA has nowhere to restart the VMs of a one-host cluster: off is its normal state.
+            no_ha = raw_ha is False and cl_total > 1
+            no_n1 = cl_n1 is False and cl_total > 1
             raw_cl_sev = "unknown" if not cl_hosts else (
-                "crit" if (cl_down > 0 or raw_ha is False) else (
-                    "warn" if (cl_maint > 0 or cl_unk > 0 or any(h["state"] == "warn" for h in cl_hosts)) else "ok"
+                "crit" if cl_down > 0 else (
+                    "warn" if (no_ha or no_n1 or cl_maint > 0 or cl_unk > 0 or any(h["state"] == "warn" for h in cl_hosts)) else "ok"
                 )
             )
             cl_sev = _stale_sev(raw_cl_sev, fresh == "stale")
             cl_site = site_lbl
             cl_dc = str(cm.get("datacenter") or next((h.get("datacenter") for h in capacity_hosts.get(cl_key, []) if h.get("datacenter")), "") or "")
+            # A host that is down already says in its own row that no spare is left.
+            for cond, bad, words in (("cluster_ha", no_ha, "HA is off"),
+                                     ("cluster_n1", no_n1 and not cl_down, "no spare host")):
+                if bad:
+                    k_cl = _alert_key("vcenter", cl_id, cond)
+                    p2_alerts.append({
+                        "id": k_cl, "key": k_cl, "source": "vcenter", "object_id": cl_id, "condition": cond,
+                        "pri": "P2", "site": cl_site, "asset": "%s · %s" % (cl_name, vc_name),
+                        "title": "%s: %s" % (cl_name, words),
+                        "desc": "%s · %d hosts%s" % (vc_name, cl_total, (" · " + vc_stale_lbl) if vc_stale_lbl else ""),
+                        "age": "Active", "since": now, "stale": fresh == "stale", "stale_label": vc_stale_lbl,
+                        "ad_impact": False, "ad_dc": "", "target_slide": 0, "item_type": "alert",
+                    })
             vmware_clusters_out.append({
                 "id": cl_id,
                 "ask_key": _ask_row_key("cluster", vc_name, cl_name, cl_dc),
@@ -1488,16 +1506,18 @@ def build_ops_model(
                 "site": cl_site,
                 "vsan": is_vsan,
                 "drs": cm.get("drs"),
-                "n_plus_one": _n_plus_one(capacity_hosts.get(cl_key, []), cm.get("hosts"), cpu_crit, mem_crit) if cm and vc_current_ok else None,
+                "n_plus_one": cl_n1,
                 "ha": raw_ha,
                 "ha_label": ha_label,
-                "hosts_total": len(cl_hosts) or len(cm.get("hosts") or ()),
+                "hosts_total": cl_total,
                 "hosts_online": cl_online,
                 "hosts_down": cl_down,
                 "hosts_maint": cl_maint,
                 "hosts_unknown": cl_unk,
                 "cpu_avg": round(sum(cpus) / len(cpus), 1) if cpus else None,
                 "mem_avg": round(sum(mems) / len(mems), 1) if mems else None,
+                "cpu_unread": cl_online + cl_unk - len(cpus),
+                "mem_unread": cl_online + cl_unk - len(mems),
                 "sev": cl_sev,
             })
 

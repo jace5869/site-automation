@@ -113,11 +113,11 @@ The panel on the page has the full steps. These are the decisions.
 - **VMware owner agrees to:** restarting the management agents, and taking the host out of the cluster.
 - **Never:** put a second host of that cluster into maintenance.
 
-### 5.2 Datastore cannot be reached, or a volume is offline
+### 5.2 Datastore cannot be reached, or a volume or LUN is offline
 
-- **Check first:** is the volume online? Do all hosts lose it, or only some? What was changed today?
+- **Check first:** is the volume online and not full? Do all hosts lose it, or only some? What was changed today?
 - **Call:** the storage owner, and network when the storage address does not answer.
-- **Storage owner agrees to:** bringing a volume back online and changing export rules.
+- **Storage owner agrees to:** bringing a volume or LUN back online and changing export rules.
 - **Never:** remove the datastore from vCenter while VMs are on it.
 
 ### 5.3 Storage is nearly full
@@ -140,11 +140,12 @@ The panel on the page has the full steps. These are the decisions.
 - **Call:** hardware support for the disk. The storage owner at once when no spare is left, or a second disk fails.
 - **Storage owner agrees to:** switching takeover on again.
 
-### 5.6 Host or cluster is overloaded, or has no room for a failure
+### 5.6 Host or cluster is overloaded, has no spare host, or HA is off
 
-- **Check first:** one host or the whole cluster? Which VM uses the most? Is a host down or in maintenance?
+- **Check first:** one host or the whole cluster? Which VM uses the most? Is a host down or in maintenance? HA off: who
+  switched it off, and is that work still going on?
 - **Call:** the VMware owner, and the VM's owner when one VM is the cause.
-- **VMware owner agrees to:** moving VMs. A cluster that is always near its limit is a request for capacity.
+- **VMware owner agrees to:** moving VMs, and switching HA on again. A cluster that is always near its limit is a request for capacity.
 
 ### 5.7 Certificate ends, old snapshot, host unmanaged, other ONTAP version
 
