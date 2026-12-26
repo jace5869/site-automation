@@ -54,7 +54,7 @@ VIEWS = [
         "id": "overview",
         "label": "VI & NetApp Overview",
         "path": "/portal/ops?freeze=1#overview",
-        "wait_js": "document.querySelectorAll('#vi-netapp .vn-tile').length > 0",
+        "wait_js": "document.querySelectorAll('#vi-netapp .gl-verdict').length > 0",
         "expect_data": True,
     },
     {
@@ -729,10 +729,10 @@ MEASURE_JS = r"""((viewId, vpW) => {
   const rowLabels = [];
   let primaryDrawn = 0;
   if (viewId === 'overview') {
-    counts.tiles = visCount('#vi-netapp .vn-tile');
-    counts.host_cards = visCount('#vi-netapp .vn-host-card');
-    counts.p1_alerts = visCount('#vi-netapp .vn-alert-p1');
-    counts.p2_alerts = visCount('#vi-netapp .vn-alert-p2');
+    counts.tiles = visCount('#vi-netapp .gl-verdict');
+    counts.host_cards = visCount('#vi-netapp .gl-center');
+    counts.p1_alerts = visCount('#vi-netapp .gl-cause.s-crit');
+    counts.p2_alerts = visCount('#vi-netapp .gl-cause.s-warn');
     primaryDrawn = counts.tiles + counts.host_cards;
   } else if (viewId === 'sitemap') {
     counts.site_items = visCount('.sm-item');

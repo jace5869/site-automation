@@ -547,12 +547,17 @@ def _worst(items, field="pct"):
     return None
 
 
-def _lamp(name, feeds, problems, complete):
+def _lamp(name, feeds, problems, complete, present, family):
+    if not present and family and all(_fresh(f) for f in family):
+        # Every source of this kind was read and none of them has anything here.
+        return {"name": "", "present": False, "read": True, "age_text": "", "as_of": "", "state": "none", "problems": []}
     read = bool(feeds and complete and all(_fresh(f) for f in feeds) and not any(p.get("not_read") for p in problems))
     oldest = _oldest(feeds)
     state = next((p["sev"] for p in problems if p["pri"] != "P3"), "ok")
-    return {"name": name, "read": read, "age_text": oldest.get("age_text") or "", "as_of": oldest.get("as_of") or "",
-            "state": state if read else "notread", "problems": [p["id"] for p in problems]}
+    if not read and state != "crit":        # an open critical stays red, like the headline
+        state = "notread"
+    return {"name": name, "present": bool(present), "read": read, "age_text": oldest.get("age_text") or "", "as_of": oldest.get("as_of") or "",
+            "state": state, "problems": [p["id"] for p in problems]}
 
 
 def _centers(model, causes, by_id):
@@ -587,7 +592,9 @@ def _centers(model, causes, by_id):
         stores = local(model.get("datastores"))
         vm = _lamp(", ".join(v.get("short") or v.get("name") or "" for v in vcs), vm_feeds, vm_problems,
                    len(vm_feeds) == len(vcs) and all(v.get("up") and v.get("fresh") == "ok" for v in vcs)
-                   and not any(r.get("stale") for r in hosts + stores))
+                   and not any(r.get("stale") for r in hosts + stores),
+                   vcs or hosts or clusters or stores or vm_problems,
+                   [f for f in feeds if f.get("kind") == "vcenter"])
         states = Counter(h.get("state") or "unknown" for h in hosts)
         vm.update(hosts_total=len(hosts) if hosts or vm["read"] else None,
                   hosts_up=states["ok"] + states["warn"] if vm["read"] else None,
@@ -610,7 +617,9 @@ def _centers(model, causes, by_id):
         live = [f for f in feeds if f.get("kind") == "ontap" and _site(f) == code]
         net = _lamp(", ".join(owners) or center.get("netapp", ""), live + db, na_problems,
                     bool(live or items or copies or na_problems) and not na.get("db_old")
-                    and not any(r.get("stale") for r in items + copies))
+                    and not any(r.get("stale") for r in items + copies),
+                    center.get("netapp") or live or items or copies or na_problems,
+                    [] if na.get("db_old") else [f for f in feeds if f.get("kind") in ("ontap", "ontap_db")])
         known = net["read"]
         net.update(aggr_total=len(aggrs) if known else None, aggr_worst=_worst(aggrs) if known else None,
                    vol_total=len(vols) if known else None, vol_worst=_worst(vols) if known else None,

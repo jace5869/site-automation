@@ -185,7 +185,9 @@ class Glance(unittest.TestCase):
         self.assertEqual(doc["read"]["ok"], 0)
         self.assertTrue(doc["counts"]["p1"])
         for c in doc["center_health"]:
-            self.assertEqual((c["vmware"]["state"], c["netapp"]["state"]), ("notread", "notread"))
+            for block in (c["vmware"], c["netapp"]):             # red for an open critical, else never "OK"
+                red = any(x["pri"] == "P1" for x in doc["causes"] if x["id"] in block["problems"])
+                self.assertEqual((block["read"], block["state"]), (False, "crit" if red else "notread"))
             self.assertIsNone(c["netapp"]["sm_total"])
         for kind in ("ontap", "vcenter"):
             src = dict(kind=kind, name="SITEA-source", state="ok", at=NOW, snap={})
@@ -193,6 +195,17 @@ class Glance(unittest.TestCase):
             self.assertEqual(doc["read"]["ok"], 0)
             self.assertEqual(doc["verdict"]["sev"], "crit" if kind == "vcenter" else "notread")
             self.assertEqual(doc["verdict"]["text"].count("SITEA-source"), 1)
+
+    def test_a_center_without_storage_says_none_only_when_everything_was_read(self):
+        src = dict(kind="vcenter", name="SITEA-vc", at=NOW, state="ok", snap=dict(hosts=[], datastores=[]))
+        other = dict(kind="ontap", name="SITEB-na", at=NOW, state="ok", snap=dict(snapmirror=[], aggregates=[], volumes=[], cluster="cl-b"))
+
+        def netapp():
+            doc = ops_model.build_ops_model({"sources": {"v": src, "n": other}}, opts=OPTS, now=NOW)
+            return {c["code"]: c["netapp"] for c in doc["center_health"]}["SITEA"]
+        self.assertEqual((netapp()["state"], netapp()["present"]), ("none", False))
+        other["at"] = NOW - 7200                                 # the unread source could be the one serving SITEA
+        self.assertEqual(netapp()["state"], "notread")
 
     def test_a_milder_parent_never_hides_a_worse_problem(self):
         aggr = dict(id="cl1:a1", name="a1", cluster="cl1", site="SITEA", pct=78, warn=85)

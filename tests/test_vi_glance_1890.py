@@ -437,6 +437,7 @@ class ViGlanceChromeTests(unittest.TestCase):
             "PORTAL_RUNNERS": json.dumps([RUNNER_CN]),
             "PORTAL_OPS_GROUPS": json.dumps({"SQL": ["sql"]}),
         }
+        env.update(state.get("env") or {})
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(""), cache_catalog=False, start_ad=False)
         grant_pages(cfg, ["ops"], [ADMIN_CN, RUNNER_CN, VIEWER_CN])
@@ -823,6 +824,159 @@ class ViGlanceChromeTests(unittest.TestCase):
         self.assertNotIn("wall=1", exit_href)
 
         check_js_clean("final")
+
+    def _full_doc(self, centers=None):
+        """/api/ops of the big sample as the real server makes it."""
+        from test_no_side_scroll import start_full_portal
+        base, stop = start_full_portal(centers=centers)
+        try:
+            with urllib.request.urlopen(base + "/portal/api/ops", timeout=30) as r:
+                return json.loads(r.read().decode("utf-8"))
+        finally:
+            stop()
+
+    def _gauges(self, cdp):
+        return {g["id"]: g for g in json.loads(cdp.js("""JSON.stringify(Array.from(document.querySelectorAll('.gl-gauge')).map(function(n){ return {
+            id: n.getAttribute('data-gauge'), tag: n.tagName, href: n.getAttribute('href') || '', cls: n.className, text: n.textContent, tip: n.title,
+            green: n.classList.contains('s-ok') || !!n.querySelector('.gl-dial-val.s-ok') && !n.classList.contains('s-notread') && /Inside|All /.test(n.querySelector('.gl-gauge-w').textContent),
+            limits: n.querySelectorAll('.gl-dial-lim').length, parts: n.querySelectorAll('.gl-dial-val').length }; }))"""))}
+
+    def test_gauges_show_status_limits_and_never_a_false_green(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        full = self._full_doc()
+        state = {"doc": full, "fail_ops": False, "got_304": False, "actions": [], "cn": ADMIN_CN}
+        base_url, _tmp = self._start_server(state)
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+
+        def page(doc, tail="#overview", ready="document.querySelectorAll('.gl-gauge').length === 8"):
+            state["doc"] = doc
+            cdp.go("about:blank")
+            cdp.go(base_url + "/portal/ops?freeze=1" + tail)
+            self.assertTrue(cdp.wait_js(ready, timeout=15), tail)
+
+        page(full)
+        g = self._gauges(cdp)
+        self.assertEqual(set(g), {"hosts", "n1", "load", "ds", "aggr", "disks", "takeover", "copies"})
+        for gid in ("load", "ds", "aggr"):      # limits are drawn on the dial and written under it
+            self.assertEqual(g[gid]["limits"], 3, g[gid])
+            self.assertRegex(g[gid]["text"], r"\d+ / \d+ %")
+        worst = max(full["netapp"]["aggregates"], key=lambda a: a["pct"] or 0)
+        self.assertIn(worst["name"], g["aggr"]["text"])
+        self.assertIn("s-" + worst["sev"], g["aggr"]["cls"])
+        for gid, one in g.items():              # a word beside every color, and one click to what is behind it
+            self.assertEqual(one["tag"], "A", one)
+            self.assertTrue(one["tip"], one)
+            cdp.js("document.querySelector('[data-gauge=\"%s\"]').click()" % gid)
+            self.assertTrue(cdp.wait_js("location.hash === %s" % json.dumps(one["href"]), timeout=5), one)
+            if one["href"].count("/") == 2:
+                self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden", timeout=5), one)
+                self.assertNotIn("not in the list", cdp.js("document.querySelector('.gl-sheet').innerText").lower())
+            cdp.js("location.hash = '#overview'")
+            # closed means gone from the screen, not only marked hidden
+            self.assertTrue(cdp.wait_js("location.hash === '#overview' && (function(s){ return !s || s.hidden && getComputedStyle(s).display === 'none'; })(document.querySelector('.gl-sheet'))", timeout=5), gid)
+
+        # all fine and all read is green; the same numbers with one unread piece are not
+        good = copy.deepcopy(full)
+        for c in good["center_health"]:
+            for w in ("vmware", "netapp"):
+                if c.get(w) and c[w].get("present") is not False:
+                    c[w]["read"] = True
+        for vc in good["vcenters"]:
+            for cl in vc["clusters"]:
+                for h in cl["hosts"]:
+                    h["state"] = "ok"
+        for c in good["vmware"]["clusters"]:
+            c.update({"n_plus_one": True, "cpu_avg": 40, "mem_avg": 45})
+        for x in good["datastores"]:
+            x.update({"used_pct": 40.0, "stale": False})
+        for x in good["netapp"]["aggregates"]:
+            x.update({"pct": 40.0, "stale": False})
+        for x in good["netapp"]["nodes"]:
+            x["takeover_ok"] = True
+        ends = [c["code"] for c in good["center_health"] if c["code"]][:2]
+        good["netapp"]["snapmirror"] = [
+            {"id": "sm-%d" % i, "cluster": "na-example-01", "src": "svm_a:vol_%d" % i, "dst": "svm_b:vol_%d_dr" % i, "src_site": ends[0], "dst_site": ends[1],
+             "state": "snapmirrored", "healthy": True, "sev": "ok", "lag_h": 1.0, "limit_h": 24, "lag_text": "1h", "limit_text": "24h"} for i in (1, 2)]
+        proto = dict(good["netapp"]["disks"]["rows"][0], sev="ok", failed=0)
+        good["netapp"]["disks"].update({"available": True, "unread_count": 0, "rows": [
+            dict(proto, node=n["node"], cluster=n["cluster"], site=n["site"]) for n in good["netapp"]["nodes"]]})
+        page(good)
+        g = self._gauges(cdp)
+        self.assertEqual([v for v in g.values() if "s-ok" not in v["cls"]], [])
+
+        def drop(gid, change):
+            d = copy.deepcopy(good)
+            change(d)
+            page(d)
+            one = self._gauges(cdp)[gid]
+            self.assertNotIn("s-ok", one["cls"], one)
+            self.assertFalse(one["green"], one)
+            return one
+        drop("hosts", lambda d: d["vcenters"][0]["clusters"][0]["hosts"][0].update(state="unknown"))
+        drop("n1", lambda d: d["vmware"]["clusters"][0].update(n_plus_one=None))
+        drop("load", lambda d: d["vmware"]["clusters"][0].update(mem_avg=None))
+        drop("ds", lambda d: d["datastores"][0].update(used_pct=None))
+        drop("aggr", lambda d: d["netapp"]["aggregates"][0].update(stale=True))
+        self.assertIn("1 not read", drop("disks", lambda d: d["netapp"]["disks"]["rows"].pop())["text"])
+        drop("takeover", lambda d: d["netapp"]["nodes"][0].update(takeover_ok=None))
+        drop("copies", lambda d: d["netapp"]["snapmirror"][0].update(sev="notread"))
+        half = copy.deepcopy(good)
+        half["center_health"][0]["netapp"].update({"read": False, "present": True})
+        page(half)
+        g = self._gauges(cdp)
+        self.assertEqual([k for k in ("aggr", "disks", "takeover", "copies") if "s-ok" in g[k]["cls"]], [])
+        self.assertEqual([k for k in ("hosts", "n1", "load", "ds") if "s-ok" not in g[k]["cls"]], [])
+
+        # the next read fails: old numbers may stay, green may not
+        page(good)
+        state["fail_ops"] = True
+        cdp.js("Array.from(document.querySelectorAll('.gl-head-r button')).find(b => /More/.test(b.textContent)).click()")
+        cdp.js("Array.from(document.querySelectorAll('.gl-menu:not([hidden]) button')).find(b => /Refresh now/.test(b.textContent)).click()")
+        self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=5))
+        self.assertEqual([k for k, v in self._gauges(cdp).items() if "s-ok" in v["cls"] or v["green"]], [])
+        self.assertNotIn("All good", cdp.js("document.getElementById('vi-netapp').innerText"))
+        state["fail_ops"] = False
+
+    def test_wall_fits_one_screen_and_says_what_it_leaves_out(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        state = {"doc": None, "fail_ops": False, "got_304": False, "actions": [], "cn": ADMIN_CN}
+        base_url, _tmp = self._start_server(state)
+        cdp = rf.CdpClient(browser, width=1920, height=1080)
+        self.addCleanup(cdp.close)
+        for centers in (None, 5):
+            state["doc"] = doc = self._full_doc(centers)
+            cdp.go("about:blank")
+            cdp.go(base_url + "/portal/ops?freeze=1&wall=1")
+            self.assertTrue(cdp.wait_js("document.querySelectorAll('.a-wall .gl-gauge').length === 8", timeout=15))
+            self.assertLessEqual(cdp.js("document.documentElement.scrollHeight"), 1080, centers)
+            self.assertLessEqual(cdp.js("document.documentElement.scrollWidth"), 1920, centers)
+            self.assertEqual({v["tag"] for v in self._gauges(cdp).values()}, {"DIV"})      # nobody clicks a wall
+            txt = cdp.js("document.querySelector('.a-wall').innerText")
+            crit = [c for c in doc["causes"] if c["sev"] == "crit"]
+            shown = cdp.js("document.querySelectorAll('.a-wall .s-crit[data-vn-key^=\"wall:\"], .a-wall .a-wall-row.s-crit').length")
+            if shown < len(crit):
+                self.assertIn("%d more critical" % (len(crit) - shown), txt)
+
+    def test_netapp_only_reader_gets_the_netapp_gauges(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        doc = self._full_doc()
+        state = {"doc": doc, "fail_ops": False, "got_304": False, "actions": [], "cn": ADMIN_CN, "env": {"PORTAL_OPERATIONS": "0"}}
+        base_url, _tmp = self._start_server(state)
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+        cdp.go(base_url + "/portal/netapp?freeze=1")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.gl-gauge').length > 0", timeout=15), cdp.js("document.body.innerText.slice(0, 600)"))
+        self.assertEqual(set(self._gauges(cdp)), {"aggr", "disks", "takeover", "copies"})
+        self.assertEqual(check_no_overflow(cdp, 1280), [])
+        if os.environ.get("GLANCE_SHOTS"):
+            cdp.screenshot(os.path.join(os.environ["GLANCE_SHOTS"], "netapp-only-1280-light.png"))
 
 
 if __name__ == "__main__":

@@ -66,6 +66,29 @@ from test_portal_vinetapp_153 import (  # noqa: E402
 
 RUNNER_CN = "OPS.RUNNER.C.1000000003"
 
+# 1.189.0: "Refresh now" and the center filter live in the More menu
+_MENU_JS = ("(function(){ var b = Array.from(document.querySelectorAll('.gl-head-r button')).find(function(x){ return /More/.test(x.textContent); }); "
+            "if (b.getAttribute('aria-expanded') !== 'true') b.click(); "
+            "return Array.from(document.querySelectorAll('.gl-menu:not([hidden]) .gl-menu-item')).find(function(x){ return x.textContent.indexOf('__LABEL__') >= 0; }).click(); })()")
+REFRESH_JS = _MENU_JS.replace("__LABEL__", "Refresh now")
+FILTER_JS = "document.querySelector('.gl-site-pill').hidden ? 'ALL' : document.querySelector('.gl-site-pill').textContent"
+
+
+def pick_center(label):
+    return _MENU_JS.replace("__LABEL__", label)
+
+
+def glance_js(n):
+    """The 1.189.0 page keys: n=1 one critical cause, n=0 nothing wrong."""
+    if not n:
+        return ("causes: [], counts: {p1: 0, p2: 0, p3: 0, alerts: 0}, verdict: {sev: 'ok', text: 'All good', sub: ''}, "
+                "read: {ok: 1, total: 1, not_read: [], oldest_text: '1m ago', as_of: ''}, center_health: []")
+    return ("causes: [{id: 'c1', key: 'host_down:c1', kind: 'host_down', pri: 'P1', sev: 'crit', site: '', obj_kind: 'host', obj_id: 'esx99', obj_name: 'esx99', "
+            "alerts: ['vcenter|abc|host_down'], members: [], related: [], title: 'NEW P1 HOST DOWN', short: 'NEW P1 HOST DOWN', where: 'esx99', age: '', since: 1764500100, "
+            "chain: {}, impact: {services: [], vms: 0, p1_vms: null, ad_dcs: [], hosts: [], text: 'live'}, links: [], next: 'Check first: ping.'}], "
+            "counts: {p1: 1, p2: 0, p3: 0, alerts: 1}, verdict: {sev: 'crit', text: '1 critical problem needs action now: NEW P1 HOST DOWN.', sub: ''}, "
+            "read: {ok: 1, total: 1, not_read: [], oldest_text: '1m ago', as_of: ''}, center_health: []")
+
 
 
 class GateCutsAndAnccTests(unittest.TestCase):
@@ -88,7 +111,7 @@ class GateCutsAndAnccTests(unittest.TestCase):
             js = fh.read()
         self.assertNotIn("openExpandDialog", js)
         self.assertNotIn("Expand…", js)
-        self.assertIn("Expand: run NetApp - expand volume", js)
+        self.assertIn("na.expand_label", js)
 
     def test_a2_backed_by_live_only_single_host_vmfs_and_nfs(self):
         view, fleet, nal = make_rich_fixture()
@@ -421,7 +444,7 @@ class InPlaceRefreshAndAlertUiChromeTests(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         return "http://127.0.0.1:%d" % front.server_address[1]
 
-    def test_c_in_place_refresh_and_read_only_alert_list(self):
+    def test_c_in_place_refresh_and_read_only_cause_list(self):
         browser = rf.find_browser()
         if not browser:
             self.skipTest("no headless Chrome found")
@@ -434,44 +457,40 @@ class InPlaceRefreshAndAlertUiChromeTests(unittest.TestCase):
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
         cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length >= 3", timeout=15))
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .gl-cause[data-cause]').length >= 3", timeout=15))
 
-        # C: Mark a live tile & alert row DOM node, focus the row's jump button, scroll, mutate server value, trigger refresh!
+        # C: Mark a live datastore row & cause row DOM node, focus the cause, scroll, mutate server value, trigger refresh!
+        ds0_name = view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"][0]["name"]
         cdp.js("""(function(){
-          var row = document.querySelector('#vn-alert-workspace .vn-aw-row[data-alert-key]');
-          var tile = document.querySelector('.vn-tile[data-tile-id="t-ds"]');
+          var row = document.querySelector('#vi-netapp .gl-cause[data-cause]');
+          var tile = Array.from(document.querySelectorAll('[data-pane="vmware"] tr[data-vn-key^="dsrow:"]')).find(function (r) { return r.innerText.indexOf('%s') >= 0 || r.textContent.indexOf('%s') >= 0; });
           window.__markedRow = row;
           window.__markedTile = tile;
           row.__aliveMark = 'kept-1570';
-          row.setAttribute('data-probe-node', 'survived');
-          row.querySelector('[data-act="alert-jump"]').focus();
+          row.focus();
           window.scrollTo(0, 120);
-        })()""")
+        })()""" % (ds0_name, ds0_name))
 
         # Mutate datastore usage on server before triggering in-place refresh (capacity is 20 TB -> free=1.6 TB => 92.0%)
         ds0 = view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"][0]
         ds0["free"] = int(0.08 * ds0["capacity"])
-        cdp.js("document.getElementById('vn-now-btn').click()")
-        self.assertTrue(cdp.wait_js("document.querySelector('.vn-tile[data-tile-id=\"t-ds\"] .vn-tile-big').textContent.includes('92.0%')", timeout=10))
+        cdp.js(REFRESH_JS + "; window.__markedRow.focus({preventScroll: true});")      # the menu takes the focus; the answer lands after this
+        self.assertTrue(cdp.wait_js("window.__markedTile.isConnected && /(^|[^0-9])92 ?%/.test(window.__markedTile.textContent)", timeout=10))
 
         # Verify EXACT same DOM nodes survived refresh, focus kept, scroll kept!
         kept = cdp.js("""(function(){
-          var row = document.querySelector('#vn-alert-workspace .vn-aw-row[data-alert-key]');
-          var tile = document.querySelector('.vn-tile[data-tile-id="t-ds"]');
-          var btn = row && row.querySelector('[data-act="alert-jump"]');
+          var row = window.__markedRow;
           return {
-            sameRow: row === window.__markedRow,
-            sameTile: tile === window.__markedTile,
-            mark: row && row.__aliveMark,
-            probeAttr: row && row.getAttribute('data-probe-node'),
-            focused: document.activeElement === btn,
+            sameRow: row.isConnected && document.querySelectorAll('.gl-cause[data-cause="' + row.getAttribute('data-cause') + '"]').length === 1,
+            sameTile: window.__markedTile.isConnected,
+            mark: row.__aliveMark,
+            focused: document.activeElement === row,
             scrollY: window.scrollY
           };
         })()""")
         self.assertTrue(kept["sameRow"], kept)
         self.assertTrue(kept["sameTile"], kept)
         self.assertEqual(kept["mark"], "kept-1570")
-        self.assertEqual(kept["probeAttr"], "survived")
         self.assertTrue(kept["focused"])
         self.assertGreaterEqual(kept["scrollY"], 100)
 
@@ -479,12 +498,12 @@ class InPlaceRefreshAndAlertUiChromeTests(unittest.TestCase):
         for cn in (RUNNER_CN, VIEWER_CN):
             cn_box[0] = cn
             cdp.go(base + "/portal/ops?freeze=1&as=" + cn[:3].lower() + "#overview")
-            self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length >= 3", timeout=15))
+            self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .gl-cause[data-cause]').length >= 3", timeout=15))
             self.assertEqual(cdp.js("document.querySelectorAll('#vn-triage-strip, #vn-alert-drawer, #vn-alert-modal, #vn-snoozed-chip, .vn-aw-pick, [data-act=\"alert-ack\"], [data-act=\"alert-undo\"], [data-act=\"alert-snooze\"]').length"), 0)
-            ws_txt = cdp.js("document.getElementById('vn-alert-workspace').innerText")
+            ws_txt = cdp.js("document.getElementById('vi-netapp').innerText")
             for word in ("Acknowledge", "Snooze", "Undo"):
                 self.assertNotIn(word, ws_txt)
-            self.assertIn("Read-only alert list", ws_txt)
+            self.assertEqual(cdp.js("document.querySelectorAll('#vi-netapp .gl-cause button, #vi-netapp .gl-cause input').length"), 0)
 
 
 class Gate1SafetyRulesTests(unittest.TestCase):
@@ -692,7 +711,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
         cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .vn-tile').length === 6", timeout=15))
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#vi-netapp .gl-verdict') && !!document.querySelector('#vi-netapp .gl-center')", timeout=15))
 
         # Wrap fetch so request #1 (old all-clear) resolves AFTER request #2 (new 1 P1)
         cdp.js("""(function(){
@@ -711,7 +730,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
                       model_version: 1, now: 1764500100, as_of: 'old-time', zone: 'UTC', feeds: [],
                       summary: {p1: 0, p2: 0, p3: 0, hosts_total: 0, hosts_online: 0, hosts_down: 0, hosts_maint: 0, clusters: 0, datastores: 0, aggregates: 0, volumes: 0},
                       vcenters: [], vmware: {}, datastores: [], netapp: {configured: false, aggregates: [], volumes: [], snapmirror: [], nodes: [], disks: {rows: []}, ems: {rows: []}, versions: [], perf: {rows: []}},
-                      what_breaks: {hottest: null, sites: []}, alerts: {p1: [], p2: [], p3: [], items: [], counts: {open: 0}}, me: {can_act_alerts: true}
+                      what_breaks: {hottest: null, sites: []}, alerts: {p1: [], p2: [], p3: [], items: [], counts: {open: 0}}, me: {can_act_alerts: true}, __GLANCE0__
                     }), {status: 200, headers: {'Content-Type': 'application/json'}}));
                   };
                 });
@@ -722,19 +741,18 @@ class Gate1SafetyRulesTests(unittest.TestCase):
                 vcenters: [], vmware: {}, datastores: [], netapp: {configured: false, aggregates: [], volumes: [], snapmirror: [], nodes: [], disks: {rows: []}, ems: {rows: []}, versions: [], perf: {rows: []}},
                 what_breaks: {hottest: null, sites: []},
                 alerts: {p1: [{key: 'vcenter|abc|host_down', pri: 'P1', state: 'open', handled: false, first_seen: 1764500100, title: 'NEW P1 HOST DOWN', desc: 'live', asset: 'esx99', history: []}], p2: [], p3: [], items: [{key: 'vcenter|abc|host_down', pri: 'P1', state: 'open', handled: false, first_seen: 1764500100, title: 'NEW P1 HOST DOWN', desc: 'live', asset: 'esx99', history: []}], counts: {open: 1}},
-                me: {can_act_alerts: true}
+                me: {can_act_alerts: true}, __GLANCE1__
               }), {status: 200, headers: {'Content-Type': 'application/json'}}));
             }
             return orig.apply(this, arguments);
           };
-          document.getElementById('vn-now-btn').click();
-          document.getElementById('vn-now-btn').click();
-        })()""")
-        self.assertTrue(cdp.wait_js("document.getElementById('vn-alert-workspace').innerText.includes('NEW P1 HOST DOWN')", timeout=10))
+          %s; %s;
+        })()""".replace("__GLANCE0__", glance_js(0)).replace("__GLANCE1__", glance_js(1)) % (REFRESH_JS, REFRESH_JS))
+        self.assertTrue(cdp.wait_js("document.getElementById('vi-netapp').innerText.includes('NEW P1 HOST DOWN')", timeout=10))
         cdp.js("window.__releaseSlow()")
         time.sleep(0.3)
-        self.assertIn("NEW P1 HOST DOWN", cdp.js("document.getElementById('vn-alert-workspace').innerText"))
-        self.assertTrue(cdp.wait_js("(document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big')?.textContent || '').includes('1 P1')", timeout=10))
+        self.assertIn("NEW P1 HOST DOWN", cdp.js("document.getElementById('vi-netapp').innerText"))
+        self.assertTrue(cdp.wait_js("document.querySelector('a.gl-tab[data-tab=overview]').innerText.includes('1 critical') && document.querySelector('.gl-verdict').innerText.includes('NEW P1')", timeout=10))
 
     def test_gate1_h_empty_or_shapeless_200_keeps_last_snapshot_marked_stale(self):
         browser = rf.find_browser()
@@ -752,20 +770,21 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
         cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length >= 2", timeout=15))
-        p1_before = cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent")
-        self.assertNotEqual(p1_before.strip(), "0 P1")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .gl-cause[data-cause]').length >= 2", timeout=15))
+        p1_before = cdp.js("document.querySelector('a.gl-tab[data-tab=overview]').innerText")
+        self.assertRegex(p1_before, r"[1-9]\d* critical")
 
         # Return HTTP 200 with empty body -> MUST keep last snapshot, mark stale with time, never "All clear"!
         empty_mode[0] = True
-        cdp.js("document.getElementById('vn-now-btn').click()")
+        cdp.js(REFRESH_JS)
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=10))
-        self.assertEqual(cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent"), p1_before)
-        p1_tile_txt = cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"]').innerText")
+        self.assertEqual(cdp.js("document.querySelector('a.gl-tab[data-tab=overview]').innerText"), p1_before)
+        p1_tile_txt = cdp.js("document.querySelector('.gl-head, #vi-netapp').parentElement.innerText")
         self.assertNotIn("All clear", p1_tile_txt)
-        self.assertIn("Stale", p1_tile_txt)
+        self.assertNotIn("All good", p1_tile_txt)
         self.assertRegex(cdp.js("document.getElementById('vn-refresh-err').innerText"), r"Refresh failed \d\d:\d\d - showing data from \d\d:\d\d")
-        self.assertIn("last read", cdp.js("document.getElementById('vn-feeds').innerText").lower())
+        self.assertEqual(cdp.js("document.querySelectorAll('.gl-gauge.s-ok').length"), 0)     # an old value is never shown as OK
+        self.assertIn("error", cdp.js("document.querySelector('.gl-read-slot').innerText"))
 
     def test_gate1_i_keyed_patch_replaces_changed_tag_and_preserves_focus_on_reorder(self):
         browser = rf.find_browser()
@@ -776,35 +795,45 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
 
-        # Part 1: Tag change (<p data-vn-key="tab:whatbreaks"> -> <div data-vn-key="tab:whatbreaks">)
-        cdp.go(base + "/portal/ops?freeze=1&q=zzz-no-match-999#whatbreaks")
-        self.assertTrue(cdp.wait_js("document.getElementById('vn-body').innerText.includes('No dependency chains')", timeout=15))
-        self.assertEqual(cdp.js("document.querySelector('[data-vn-key=\"tab:whatbreaks\"]').tagName"), "P")
-        cdp.js("var q=document.getElementById('vn-global-q'); q.value=''; q.dispatchEvent(new Event('input',{bubbles:true}));")
-        self.assertTrue(cdp.wait_js("document.querySelector('[data-vn-key=\"tab:whatbreaks\"]').tagName === 'DIV' && !!document.querySelector('#vn-body .vn-wb-grid')", timeout=5))
+        # Part 1: a live node with the right key but another tag (<p> where the page draws <a>) is replaced, not patched
+        cdp.go(base + "/portal/ops?freeze=1#overview")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('a.gl-gauge[data-vn-key=\"gauge:ds\"]')", timeout=15))
+        cdp.js("var a=document.querySelector('[data-vn-key=\"gauge:ds\"]'), p=document.createElement('p'); p.setAttribute('data-vn-key','gauge:ds'); a.replaceWith(p);")
+        self.assertEqual(cdp.js("document.querySelector('[data-vn-key=\"gauge:ds\"]').tagName"), "P")
+        view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"][0]["free"] -= TB
+        cdp.js(REFRESH_JS)
+        self.assertTrue(cdp.wait_js("document.querySelector('[data-vn-key=\"gauge:ds\"]').tagName === 'A' && !!document.querySelector('a[data-vn-key=\"gauge:ds\"] svg')", timeout=10))
 
         # Part 2: Focus preserved when an alert row escalates and reorders earlier via insertBefore
         cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length >= 3", timeout=15))
-        # Find a P2 alert row (after P1 rows), focus its jump button, then escalate its underlying aggregate to P1
-        focused_key = cdp.js("""(function(){
-          var rows = Array.prototype.slice.call(document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]'));
-          var p2 = rows.find(function(r){ return r.innerText.includes('ds_sitea_app02') && r.querySelector('.vn-chip.warn'); });
-          if (!p2) return '';
-          var cb = p2.querySelector('[data-act="alert-jump"]');
-          cb.focus();
-          window.__focusCb = cb;
-          return p2.getAttribute('data-alert-key');
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .gl-cause[data-cause]').length >= 3", timeout=15))
+        # Find the warning about ds_sitea_app02 and its volume (after the critical rows), focus it, then escalate it to critical
+        focused = cdp.js("""(function(){
+          document.querySelectorAll('[data-fold-btn="ov:p2"][aria-expanded="false"]').forEach(function(b){ b.click(); });
+          var rows = Array.from(document.querySelectorAll('#vi-netapp .gl-cause[data-cause]'));
+          var w = rows.find(function(r){ return r.classList.contains('s-warn') && r.innerText.includes('vol_app_lun02 is'); });
+          if (!w) return rows.map(function(r){ return r.className + '|' + r.textContent.slice(0, 70); });
+          w.focus();
+          window.__focusRow = w;
+          window.__before = rows.indexOf(w);
+          return w.getAttribute('data-cause');
         })()""")
-        self.assertTrue(focused_key)
-        # Escalate aggr2_ssd_a02 (or ds_sitea_app02) from P2 to P1 so rows reorder!
-        for ag in view["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"]:
-            ag["used"] = int(0.99 * ag["size"])
+        self.assertIsInstance(focused, str, focused)
+        self.assertTrue(cdp.js("document.activeElement === window.__focusRow"))
+        # Escalate the volume and its datastore from P2 to P1 so rows reorder! (a full aggregate would take the row over)
+        for vol in view["sources"]["ontap:na-sitea-01"]["snap"]["volumes"]:
+            if vol["name"] == "vol_app_lun02":
+                vol["used"] = int(0.99 * vol["size"])
         for ds in view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"]:
-            ds["free"] = int(0.01 * ds["capacity"])
-        cdp.js("document.getElementById('vn-now-btn').click()")
-        self.assertTrue(cdp.wait_js("window.__focusCb.closest('.vn-aw-row')?.querySelector('.vn-chip.crit')?.textContent === 'P1'"))
-        self.assertTrue(cdp.js("document.activeElement === window.__focusCb"))
+            if ds["name"] == "ds_sitea_app02":
+                ds["free"] = int(0.01 * ds["capacity"])
+        cdp.js(REFRESH_JS + "; window.__focusRow.focus();")      # the menu takes the focus; the answer lands after this
+        # it leaves the warning list for the critical one: same cause, further up, and the keyboard focus goes with it
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.gl-cause.s-crit[data-cause=\"%s\"]')" % focused, timeout=10))
+        now = "document.querySelector('#vi-netapp .gl-cause[data-cause=\"%s\"]')" % focused
+        self.assertEqual(cdp.js("document.querySelectorAll('#vi-netapp .gl-cause[data-cause=\"%s\"]').length" % focused), 1)
+        self.assertLess(cdp.js("Array.from(document.querySelectorAll('#vi-netapp .gl-cause[data-cause]')).indexOf(%s)" % now), cdp.js("window.__before"))
+        self.assertTrue(cdp.js("document.activeElement === " + now))
 
     def test_gate1_j_stale_never_improves_keeps_severity_with_last_read_label(self):
         view = {
@@ -1018,27 +1047,33 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
         cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-site-filter button[data-site]').length >= 3", timeout=15))
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .gl-center').length >= 3", timeout=15))
+        pane = "document.querySelector('[data-pane=\"vmware\"]').textContent"
+        causes = "Array.from(document.querySelectorAll('#vi-netapp .gl-cause')).map(function(x){ return x.textContent; }).join(' ')"
+        gauge = "document.querySelector('[data-gauge=\"ds\"]').textContent"
+        for word in ("ds_sitea_ok", "ds_siteb_hot", "sharedds01"):
+            self.assertIn(word, cdp.js(pane))
 
-        # Select SITEA -> Overview blast-radius preview MUST show ONLY ds_sitea_ok, NOT SITEB's ds_siteb_hot!
-        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"SITEA\"]').click()")
-        self.assertTrue(cdp.wait_js("document.querySelector('[data-vn-key=\"panel:wb-prev\"]').innerText.includes('ds_sitea_ok')", timeout=5))
-        prev_txt = cdp.js("document.querySelector('[data-vn-key=\"panel:wb-prev\"]').innerText")
-        self.assertNotIn("ds_siteb_hot", prev_txt)
-        # gate-2 o: the hotter "VI"-labelled (unassigned) datastore is NOT admitted to SITEA's preview or its DATASTORES tile
-        self.assertNotIn("sharedds01", prev_txt)
-        self.assertNotIn("sharedds01", cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-ds\"]').innerText"))
-        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"ALL\"]').click()")
-        self.assertTrue(cdp.wait_js("document.querySelector('.vn-tile[data-tile-id=\"t-ds\"]').innerText.includes('sharedds01')", timeout=5))
-        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"SITEA\"]').click()")
-        self.assertTrue(cdp.wait_js("!document.querySelector('.vn-tile[data-tile-id=\"t-ds\"]').innerText.includes('sharedds01')", timeout=5))
+        # Select SITEA -> VMware rows, causes and the datastore gauge show ONLY ds_sitea_ok, NOT SITEB's ds_siteb_hot!
+        cdp.js(pick_center("SITEA"))
+        self.assertTrue(cdp.wait_js("%s.includes('ds_sitea_ok')" % gauge, timeout=5))
+        self.assertIn("SITEA", cdp.js(FILTER_JS))
+        self.assertIn("ds_sitea_ok", cdp.js(pane))
+        for where in (pane, causes, gauge):
+            self.assertNotIn("ds_siteb_hot", cdp.js(where))
+            # gate-2 o: the hotter "VI"-labelled (unassigned) datastore is NOT admitted to SITEA's rows, causes or gauge
+            self.assertNotIn("sharedds01", cdp.js(where))
+        cdp.js(pick_center("All centers"))
+        self.assertTrue(cdp.wait_js("%s.includes('sharedds01')" % gauge, timeout=5))
+        cdp.js(pick_center("SITEA"))
+        self.assertTrue(cdp.wait_js("!%s.includes('sharedds01')" % gauge, timeout=5))
 
         # A disappearing center resets the filter even with unassigned inventory.
         del view["sources"]["vc:SITEA"]
-        cdp.js("document.getElementById('vn-now-btn').click()")
+        cdp.js(REFRESH_JS)
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-site-reset-note')", timeout=10))
         self.assertIn("SITEA", cdp.js("document.getElementById('vn-site-reset-note').innerText"))
-        self.assertIn("esx01-siteb", cdp.js("document.getElementById('vn-alert-workspace').innerText"))
+        self.assertIn("esx01-siteb", cdp.js("document.getElementById('vi-netapp').innerText"))
 
     def test_gate1_p_sa_portal_47_warns_when_reader_groups_differ(self):
         # 1. /healthz local probe reports configured_groups from cfg.ad_groups.want
@@ -1661,8 +1696,9 @@ class Gate2CutTests(unittest.TestCase):
                   "what_breaks: {hottest: null, sites: []}, me: {can_act_alerts: true}")
     _P1 = "{key: 'vcenter|abc|host_down', pri: 'P1', state: 'open', handled: false, first_seen: 1764500100, title: 'NEW P1 HOST DOWN', desc: 'live', asset: 'esx99', history: []}"
 
-    def _board(self, alerts_js, extra=""):
-        return "{" + self._OLD_BOARD + ", alerts: " + alerts_js + extra + "}"
+    def _board(self, alerts_js, extra="", glance=None):
+        n = 0 if "p1: []" in alerts_js else 1
+        return "{" + self._OLD_BOARD + ", alerts: " + alerts_js + ", " + (glance or glance_js(n)) + extra + "}"
 
     def test_gate2_new_p1_2_failed_newer_refresh_does_not_advance_applied_seq(self):
         browser = rf.find_browser()
@@ -1673,7 +1709,7 @@ class Gate2CutTests(unittest.TestCase):
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
         cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .vn-tile').length === 6", timeout=15))
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#vi-netapp .gl-verdict') && !!document.querySelector('#vi-netapp .gl-center')", timeout=15))
         valid = self._board("{p1: [" + self._P1 + "], p2: [], p3: [], items: [" + self._P1 + "], counts: {open: 1}}")
         # Request #1 (valid, 1 P1) is slow; request #2 fails (500) at once
         cdp.js("""(function(){
@@ -1687,16 +1723,16 @@ class Gate2CutTests(unittest.TestCase):
             }
             return orig.apply(this, arguments);
           };
-          document.getElementById('vn-now-btn').click();
-          document.getElementById('vn-now-btn').click();
-        })()""" % valid)
+          %s; %s;
+        })()""" % (valid, REFRESH_JS, REFRESH_JS))
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=10))
-        self.assertIn("Stale", cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"]').innerText"))
+        self.assertNotIn("All good", cdp.js("document.getElementById('vi-netapp').innerText"))
+        self.assertEqual(cdp.js("document.querySelectorAll('.gl-gauge.s-ok').length"), 0)
         # The earlier in-flight VALID answer still lands: the failed refresh did not advance appliedSeq
         cdp.js("window.__releaseSlow()")
-        self.assertTrue(cdp.wait_js("document.getElementById('vn-alert-workspace').innerText.includes('NEW P1 HOST DOWN')", timeout=10))
+        self.assertTrue(cdp.wait_js("document.getElementById('vi-netapp').innerText.includes('NEW P1 HOST DOWN')", timeout=10))
         self.assertFalse(cdp.js("!!document.getElementById('vn-refresh-err')"))
-        self.assertTrue(cdp.wait_js("(document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big')?.textContent || '').includes('1 P1')", timeout=10))
+        self.assertTrue(cdp.wait_js("document.querySelector('a.gl-tab[data-tab=overview]').innerText.includes('1 critical') && document.querySelector('.gl-verdict').innerText.includes('NEW P1')", timeout=10))
 
     def test_gate2_new_p1_3_null_alert_or_render_throw_keeps_old_board_with_banner(self):
         browser = rf.find_browser()
@@ -1704,15 +1740,16 @@ class Gate2CutTests(unittest.TestCase):
             self.skipTest("no headless Chrome found")
         view, fleet, nal = make_rich_fixture()
         null_alert = self._board("{p1: [" + self._P1 + "], p2: [], p3: [], items: [null, " + self._P1 + "], counts: {open: 1}}")
-        throwing = self._board("{p1: [], p2: [], p3: [], items: [], counts: {open: 0}}").replace("datastores: []", "datastores: [{name: 'ds_bad', used_pct: 'not-a-number', site: 'SITEA'}]")
+        throwing = self._board("{p1: [], p2: [], p3: [], items: [], counts: {open: 0}}", glance=glance_js(0).replace("causes: []", "causes: [null]")).replace(
+            "datastores: []", "datastores: [{name: 'ds_bad', used_pct: 50, site: 'SITEA'}]")
 
         base = self._start_chrome_server([RUNNER_CN], [view], [fleet], [nal], self.tmp)
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
         cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length >= 2", timeout=15))
-        rows_before = cdp.js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length")
-        p1_before = cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .gl-cause[data-cause]').length >= 2", timeout=15))
+        rows_before = cdp.js("document.querySelectorAll('#vi-netapp .gl-cause[data-cause]').length")
+        p1_before = cdp.js("document.querySelector('a.gl-tab[data-tab=overview]').innerText")
         cdp.js("""(function(){
           var orig = window.fetch;
           window.__mode = null;
@@ -1723,29 +1760,31 @@ class Gate2CutTests(unittest.TestCase):
             return orig.apply(this, arguments);
           };
         })()""")
-        # 1. A 200 with a null alert beside a real P1 -> invalid as a whole: old board kept, banner, P1 tile Stale
-        cdp.js("window.__mode = %s; document.getElementById('vn-now-btn').click();" % null_alert)
+        # 1. A 200 with a null alert beside a real P1 -> invalid as a whole: old board kept, banner, nothing green
+        cdp.js("window.__mode = %s; %s;" % (null_alert, REFRESH_JS))
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=10))
-        self.assertEqual(cdp.js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length"), rows_before)
-        self.assertNotIn("NEW P1 HOST DOWN", cdp.js("document.getElementById('vn-alert-workspace').innerText"))
-        self.assertEqual(cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent"), p1_before)
-        tile_txt = cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"]').innerText")
-        self.assertIn("Stale", tile_txt)
+        self.assertEqual(cdp.js("document.querySelectorAll('#vi-netapp .gl-cause[data-cause]').length"), rows_before)
+        self.assertNotIn("NEW P1 HOST DOWN", cdp.js("document.getElementById('vi-netapp').innerText"))
+        self.assertEqual(cdp.js("document.querySelector('a.gl-tab[data-tab=overview]').innerText"), p1_before)
+        tile_txt = cdp.js("document.querySelector('.gl-head, #vi-netapp').parentElement.innerText")
+        self.assertNotIn("All good", tile_txt)
+        self.assertEqual(cdp.js("document.querySelectorAll('.gl-gauge.s-ok').length"), 0)
         self.assertNotIn("All clear", tile_txt)
         self.assertRegex(cdp.js("document.getElementById('vn-refresh-err').innerText"), r"Refresh failed \d\d:\d\d - showing data from \d\d:\d\d")
         # 2. A response that validates but throws while drawing -> same outcome (old board, banner), nothing half-drawn
-        cdp.js("window.__mode = %s; document.getElementById('vn-now-btn').click();" % throwing)
-        time.sleep(0.8)
+        cdp.js("window.__mode = %s; document.getElementById('vn-refresh-err').textContent = ''; %s;" % (throwing, REFRESH_JS))
+        self.assertTrue(cdp.wait_js("/Refresh failed .*(null|undefined)/.test((document.getElementById('vn-refresh-err') || {}).textContent || '')", timeout=10),
+                        cdp.js("(document.getElementById('vn-refresh-err') || {}).textContent"))
         self.assertTrue(cdp.js("!!document.getElementById('vn-refresh-err')"))
-        self.assertEqual(cdp.js("document.querySelectorAll('#vn-alert-workspace .vn-aw-row[data-alert-key]').length"), rows_before)
-        self.assertEqual(cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"] .vn-tile-big').textContent"), p1_before)
+        self.assertEqual(cdp.js("document.querySelectorAll('#vi-netapp .gl-cause[data-cause]').length"), rows_before)
+        self.assertEqual(cdp.js("document.querySelector('a.gl-tab[data-tab=overview]').innerText"), p1_before)
         self.assertNotIn("ds_bad", cdp.js("document.getElementById('vi-netapp').innerText"))
         # 3. A good answer again -> banner gone, appliedSeq moves on
-        cdp.js("window.__mode = null; document.getElementById('vn-now-btn').click();")
+        cdp.js("window.__mode = null; %s;" % REFRESH_JS)
         self.assertTrue(cdp.wait_js("!document.getElementById('vn-refresh-err')", timeout=10))
-        self.assertNotIn("Stale", cdp.js("document.querySelector('.vn-tile[data-tile-id=\"t-p1\"]').innerText"))
+        self.assertNotIn("Refresh failed", cdp.js("document.getElementById('vi-netapp').innerText"))
 
-    def test_gate3_m_expanded_host_row_looks_datastores_up_by_datacenter(self):
+    def test_gate3_m_host_panel_looks_datastores_up_by_datacenter(self):
         browser = rf.find_browser()
         if not browser:
             self.skipTest("no headless Chrome found")
@@ -1786,12 +1825,16 @@ class Gate2CutTests(unittest.TestCase):
         base = self._start_chrome_server([RUNNER_CN], [view], [None], [None], self.tmp)
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
-        cdp.go(base + "/portal/ops?freeze=1&q=esx-dc#vmware")      # a search keeps every matching host expanded
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('tr[data-vn-key^=\"hsub:\"]').length === 2", timeout=15))
-        rows = cdp.js("""Array.from(document.querySelectorAll('tr[data-vn-key^="hrow:"]')).map(function (tr) {
-          var txt = tr.innerText; var nxt = tr.nextElementSibling; return [txt.indexOf('esx-dc1') >= 0 ? 'dc1' : 'dc2', nxt ? nxt.innerText : ''];
-        })""")
-        by = dict(rows)
+        cdp.go(base + "/portal/ops?freeze=1#vmware")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-pane=\"vmware\"] .gl-csec')", timeout=15))
+        by = {}
+        for h in hosts:                                             # the host panel is where its datastores and volumes are shown
+            cdp.js("location.hash = '#vmware/host/' + encodeURIComponent(%s)" % json.dumps(h["id"]))
+            self.assertTrue(cdp.wait_js("!!document.querySelector('.gl-sheet') && document.querySelector('.gl-sheet').innerText.includes('%s')" % h["short"], timeout=10))
+            # its datastore row opens the datastore of ITS datacenter, and that panel names the volume
+            cdp.js("Array.from(document.querySelectorAll('.gl-sheet a[href*=\"/ds/\"]')).find(function(a){ return a.textContent.includes('ds01'); }).click()")
+            self.assertTrue(cdp.wait_js("location.hash.indexOf('#vmware/ds/') === 0 && document.querySelector('.gl-sheet').innerText.includes('Mounted on')", timeout=10))
+            by[h["short"][-3:]] = cdp.js("document.querySelector('.gl-sheet').textContent")
         self.assertIn("vol_dc1", by["dc1"])
         self.assertNotIn("vol_dc2", by["dc1"])
         self.assertIn("vol_dc2", by["dc2"])
@@ -1806,17 +1849,20 @@ class Gate2CutTests(unittest.TestCase):
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
         cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vn-site-filter button[data-site]').length >= 3", timeout=15))
-        site = cdp.js("document.querySelector('#vn-site-filter button[data-site]:not([data-site=\"ALL\"])').getAttribute('data-site')")
-        cdp.js("document.querySelector('#vn-site-filter button[data-site=\"%s\"]').click()" % site)
-        self.assertTrue(cdp.wait_js("document.querySelector('#vn-site-filter button[data-site=\"%s\"]').getAttribute('aria-pressed') === 'true'" % site, timeout=5))
-        # A response that no longer lists the selected site AND throws while drawing (used_pct is not a number)
-        bad = self._board("{p1: [], p2: [], p3: [], items: [], counts: {open: 0}}").replace("datastores: []", "datastores: [{name: 'ds_bad', used_pct: 'nope', site: 'ZZ99'}]")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .gl-center').length >= 2", timeout=15))
+        site = "SITEA"
+        cdp.js(pick_center(site))
+        self.assertIn(site, cdp.js(FILTER_JS))
+        shown = cdp.js(FILTER_JS)
+        # A response that no longer lists the selected site AND throws while drawing (a cause that is not an object)
+        bad = self._board("{p1: [], p2: [], p3: [], items: [], counts: {open: 0}}", glance=glance_js(0).replace("causes: []", "causes: [null]")).replace(
+            "datastores: []", "datastores: [{name: 'ds_bad', used_pct: 50, site: 'ZZ99'}]")
         cdp.js("""(function(){ var o = window.fetch; window.fetch = function(u, opts){
           if (String(u).indexOf('/api/ops') >= 0 && (!opts || !opts.method || opts.method === 'GET')) return Promise.resolve(new Response(JSON.stringify(%s), {status: 200, headers: {'Content-Type': 'application/json'}}));
-          return o.apply(this, arguments); }; document.getElementById('vn-now-btn').click(); })()""" % bad)
+          return o.apply(this, arguments); }; %s; })()""" % (bad, REFRESH_JS))
         self.assertTrue(cdp.wait_js("!!document.getElementById('vn-refresh-err')", timeout=10))
-        self.assertEqual(cdp.js("document.querySelector('#vn-site-filter button[aria-pressed=\"true\"]').getAttribute('data-site')"), site)
+        self.assertRegex(cdp.js("document.getElementById('vn-refresh-err').textContent"), r"null|undefined")     # it did fail while drawing
+        self.assertEqual(cdp.js(FILTER_JS), shown)
         self.assertFalse(cdp.js("!!document.getElementById('vn-site-reset-note')"))
         self.assertNotIn("ds_bad", cdp.js("document.getElementById('vi-netapp').innerText"))
 

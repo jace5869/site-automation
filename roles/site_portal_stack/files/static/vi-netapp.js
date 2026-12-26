@@ -211,6 +211,8 @@
   function patchChildrenByKey(curParent, nextParent, highlight) {
     var activeEl = document.activeElement;
     var keepFocus = (activeEl && activeEl !== document.body && curParent.contains(activeEl)) ? activeEl : null;
+    /* a row that moves to another list (a warning turns critical) is drawn new there: the focus follows its key */
+    var focusKey = keepFocus && keepFocus.getAttribute("data-vn-key");
     var selStart = null, selEnd = null;
     if (keepFocus && (keepFocus.tagName === "INPUT" || keepFocus.tagName === "TEXTAREA")) {
       try { selStart = keepFocus.selectionStart; selEnd = keepFocus.selectionEnd; } catch (e) {}
@@ -262,6 +264,9 @@
       } catch (e) {
         try { keepFocus.focus(); } catch (e2) {}
       }
+    } else if (focusKey && !keepFocus.isConnected) {
+      var again = curParent.querySelector('[data-vn-key="' + CSS.escape(focusKey) + '"]');
+      if (again) again.focus({preventScroll: true});
     }
   }
   function keyParts(node) {
@@ -287,6 +292,7 @@
     ok: {word: "OK", mark: "\u2713", cls: "ok", short: "OK"},
     notread: {word: "Not read", mark: "\u25A0", cls: "notread", short: "?"},
     unknown: {word: "Not read", mark: "\u25A0", cls: "notread", short: "?"},
+    none: {word: "None here", mark: "\u2013", cls: "none", short: "-"},
     maint: {word: "Maintenance", mark: "\u2692", cls: "maint", short: "M"},
     down: {word: "Down", mark: "\u25CF", cls: "crit", short: "DOWN"}
   };
@@ -695,6 +701,21 @@
       text: String(v.text || ""),
       sub: String(v.sub || "")
     };
+  }
+
+  function allOkLine(rows, one, many, what) {
+    if (!rows.length) return el("p", "gl-muted", null, {text: "No " + (many || one + "s") + " known here."});
+    return el("p", "gl-okline", [el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}), (rows.length === 1 ? "The " : "All ") + (rows.length === 1 ? one : plural(rows.length, one, many || undefined)) + " " + what + "."]);
+  }
+
+  function nothingAt(what, list, idPrefix) {
+    var p = el("p", "gl-muted gl-none-line", ["No " + what + " at "], {"data-vn-key": idPrefix + "none"});
+    list.forEach(function (c, i) {
+      if (i) p.appendChild(document.createTextNode(", "));
+      p.appendChild(el("span", "gl-site", null, {id: idPrefix + c.code, text: c.code}));
+    });
+    p.appendChild(document.createTextNode(" - every " + what + " source was read and has nothing there."));
+    return p;
   }
 
   /* ---------- center helpers (works even if center_health is missing) ---------- */
@@ -1338,9 +1359,11 @@
     var open = ST.folds[foldKey] !== undefined ? !!ST.folds[foldKey] : !!opts.open;
     target.hidden = !open;
     target.setAttribute("data-fold-key", foldKey);
+    /* "... - show them" reads "hide" while it is open, and "show it" for a single row */
+    function text() { return label.replace(/ - show them$/, open ? " - hide" : /^1 /.test(label) ? " - show it" : " - show them"); }
     var b = el("button", "gl-fold", [
       el("span", "gl-chev", open ? "\u25BE" : "\u25B8", {"aria-hidden": "true"}),
-      el("span", null, null, {text: label})
+      el("span", null, null, {text: text()})
     ], {type: "button", "aria-expanded": open ? "true" : "false", "data-fold-btn": foldKey});
     b.addEventListener("click", function () {
       open = !open;
@@ -1348,6 +1371,7 @@
       target.hidden = !open;
       b.setAttribute("aria-expanded", open ? "true" : "false");
       b.firstChild.textContent = open ? "\u25BE" : "\u25B8";
+      b.lastChild.textContent = text();
       if (opts.onToggle) opts.onToggle(open);
     });
     return b;
@@ -1799,7 +1823,7 @@
   }
 
   /* ---------- read line ---------- */
-  function readLine() {
+  function readLine(short) {
     var d = ST.data;
     var w = el("div", "gl-read num", null, {"data-vn-key": "read-line"});
     if (ST.err) {
@@ -1819,9 +1843,10 @@
     var r = d.read;
     var nr = r.not_read || [];
     if (nr.length) {
-      w.appendChild(sevChip("notread", nr.length + " of " + r.total + " feeds not read"));
-      nr.forEach(function (f) {
-        w.appendChild(el("span", "gl-read-why", null, {text: f.name + ": last read " + (f.age_text || "never") + (f.why ? " \u00B7 " + f.why : ""), title: f.why || ""}));
+      var whys = nr.map(function (f) { return f.name + ": last read " + (f.age_text || "never") + (f.why ? " \u00B7 " + f.why : ""); });
+      w.appendChild(sevChip("notread", nr.length + " of " + r.total + " feeds not read", {title: whys.join("\n")}));
+      if (!short) nr.forEach(function (f, i) {
+        w.appendChild(el("span", "gl-read-why", null, {text: whys[i], title: f.why || ""}));
       });
     } else {
       w.appendChild(el("span", "gl-read-ok", [
@@ -1876,11 +1901,14 @@
     var sevc = el("div", "gl-cause-sev", [sevChip(c.sev, sevOf(c.sev).word)]);
     var main = el("div", "gl-cause-main");
     main.appendChild(el("div", "gl-cause-title", null, {text: c.title, title: c.title}));
-    var whereTxt = String(c.where || "").replace(/^[A-Z0-9_-]+ \u00B7 /, "");
+    var siteTxt = c.site || "No center";
+    var whereTxt = String(c.where || "");
+    if (whereTxt === siteTxt) whereTxt = "";
+    else if (whereTxt.indexOf(siteTxt + " \u00B7 ") === 0) whereTxt = whereTxt.slice(siteTxt.length + 3);
     var where = el("div", "gl-cause-where", [
-      el("span", "gl-site", null, {text: c.site || "No center"}),
+      siteMark(c.site),
       whereTxt ? el("span", null, null, {text: " \u00B7 " + whereTxt}) : null,
-      c.age ? el("span", "gl-muted num", null, {text: " \u00B7 " + c.age}) : null
+      ageOf(c) ? el("span", "gl-muted num", null, {text: " \u00B7 " + ageOf(c)}) : null
     ]);
     var staleLbl = staleLabelFor(c);
     if (staleLbl) where.appendChild(sevChip("notread", staleLbl, {cls: "xs"}));
@@ -1909,7 +1937,14 @@
     return row;
   }
 
+  /* "Active" from the model means: open, start time not known */
+  function ageOf(c) { return c.age && c.age !== "Active" ? c.age : ""; }
+
   /* ---------- center cards ---------- */
+  function siteMark(code) { return el("span", "gl-site" + (code ? "" : " none"), null, {text: code || "No center"}); }
+  function siteHash(tab, code) { return "#" + tab + "/center/" + encodeURIComponent(code || "NONE"); }
+  function placeOf(ch) { return ch.code ? ch.place || "" : "not matched to a center"; }
+  function isRead(b) { return !!b && b.read !== false && b.state !== "notread"; }
   function lamp(sev, label, hash) {
     var s = sevOf(sev);
     var n = el("a", "gl-lamp s-" + s.cls, [
@@ -1927,6 +1962,11 @@
   function blockLines(ch, which) {
     var vm = ch.vmware || {}, na = ch.netapp || {};
     var reasons = blockReasons(ch, which), nums = [];
+    var blk = which === "vmware" ? vm : na;
+    if (blk.state === "none") return ["", ""];
+    if (blk.state === "crit" && !isRead(blk)) {
+      return [reasons.join(" \u00B7 "), "not fully read" + (/\d/.test(blk.age_text || "") ? " \u00B7 last read " + blk.age_text : "")];
+    }
     if (which === "vmware") {
       if (vm.state === "notread") {
         var age = String(vm.age_text || "").replace(" ago", "");
@@ -1963,14 +2003,14 @@
   }
   function centerCard(ch) {
     var vm = ch.vmware || {}, na = ch.netapp || {};
-    var worst = (vm.state === "notread" || na.state === "notread") ? "notread" :
-                (vm.state === "crit" || na.state === "crit") ? "crit" :
+    var worst = (vm.state === "crit" || na.state === "crit") ? "crit" :
+                (vm.state === "notread" || na.state === "notread") ? "notread" :
                 (vm.state === "warn" || na.state === "warn") ? "warn" : "ok";
-    var card = el("section", "gl-center s-" + worst, null, {"aria-label": ch.code, "data-vn-key": "center:" + ch.code});
-    var cntTxt = ((ch.p1 ? ch.p1 + " critical" : "") + (ch.p1 && ch.p2 ? " \u00B7 " : "") + (ch.p2 ? ch.p2 + " warnings" : "")) ||
+    var card = el("section", "gl-center s-" + worst, null, {"aria-label": ch.code || "No center", "data-vn-key": "center:" + (ch.code || "NONE")});
+    var cntTxt = ((ch.p1 ? ch.p1 + " critical" : "") + (ch.p1 && ch.p2 ? " \u00B7 " : "") + (ch.p2 ? plural(ch.p2, "warning") : "")) ||
                  ((vm.state === "notread" || na.state === "notread") ? "" : "no problems");
     card.appendChild(el("div", "gl-center-head", [
-      el("h3", null, [el("span", "gl-site", null, {text: ch.code}), el("small", null, null, {text: ch.place || ""})]),
+      el("h3", null, [siteMark(ch.code), el("small", null, null, {text: placeOf(ch)})]),
       el("span", "gl-center-cnt num", null, {text: cntTxt})
     ]));
     var vmLines = blockLines(ch, "vmware"), naLines = blockLines(ch, "netapp");
@@ -1986,8 +2026,9 @@
       if (lines[1]) b.appendChild(el("div", "gl-cblock-l2", null, {text: lines[1], title: lines[1]}));
       return b;
     }
-    card.appendChild(block("VMware", "vmware", vm.name, vm.state || "notread", vmLines, "#vmware/center/" + encodeURIComponent(ch.code), vm.age_text));
-    card.appendChild(block("NetApp", "netapp", na.name, na.state || "notread", naLines, "#netapp/center/" + encodeURIComponent(ch.code), na.age_text));
+    /* the "No center" card only shows the side that has something */
+    if (ch.code || vm.present !== false) card.appendChild(block("VMware", "vmware", vm.name, vm.state || "notread", vmLines, siteHash("vmware", ch.code), vm.age_text));
+    if (ch.code || na.present !== false) card.appendChild(block("NetApp", "netapp", na.name, na.state || "notread", naLines, siteHash("netapp", ch.code), na.age_text));
     return card;
   }
 
@@ -2009,16 +2050,19 @@
     var centers = centerHealthList(d).filter(function (c) { return inSite(c.code); });
     centers.forEach(function (ch) {
       var code = ch.code;
-      var hosts = [];
+      var hosts = [], vmHash = siteHash("vmware", code), naHash = siteHash("netapp", code);
+      function here(x) { return (x.site || "") === code; }
       (d.vcenters || []).forEach(function (vc) {
-        if (vc.site === code) (vc.clusters || []).forEach(function (cl) { hosts = hosts.concat(cl.hosts || []); });
+        if (here(vc)) (vc.clusters || []).forEach(function (cl) { hosts = hosts.concat(cl.hosts || []); });
       });
-      var cls = ((d.vmware && d.vmware.clusters) || []).filter(function (c) { return c.site === code; });
-      var dss = (d.datastores || []).filter(function (x) { return x.site === code; });
-      var vols = (na.volumes || []).filter(function (x) { return x.site === code; });
-      var ags = (na.aggregates || []).filter(function (x) { return x.site === code; });
-      var nr = ch.vmware && ch.vmware.state === "notread";
-      var causes = (d.causes || []).filter(function (c) { return c.site === code; });
+      var cls = ((d.vmware && d.vmware.clusters) || []).filter(here);
+      var dss = (d.datastores || []).filter(here);
+      var vols = (na.volumes || []).filter(here);
+      var ags = (na.aggregates || []).filter(here);
+      var nr = !isRead(ch.vmware), naNr = !isRead(ch.netapp);
+      var causes = (d.causes || []).filter(here);
+      /* nothing in a layer is "None here", never a green tick */
+      function layer(list, unread, sev) { return unread ? (sev === "crit" ? "crit" : "notread") : list.length ? sev : "none"; }
       function badges(kinds, objKinds) {
         var cs = causes.filter(function (c) { return kinds.indexOf(c.kind) >= 0 && (!objKinds || objKinds.indexOf(c.obj_kind) >= 0); }).slice(0, 2);
         if (!cs.length) return null;
@@ -2040,7 +2084,7 @@
           el("span", "gl-cmap-top", [el("b", "num", null, {text: String(count)}), el("span", "gl-cmap-lbl", [term(label, kind)])]),
           el("span", "gl-cmap-state", [el("i", "gl-mark", null, {text: s.mark, "aria-hidden": "true"}), el("span", null, null, {text: s.word})]),
           el("span", "gl-cmap-line num", typeof line === "string" ? null : line, typeof line === "string" ? {text: line, title: line} : {})
-        ], {href: hash, title: label + " in " + code + ": " + s.word + " - open the list"});
+        ], {href: hash, title: label + " in " + (code || "no center") + ": " + s.word + " - open the list"});
         a.addEventListener("click", function (ev) {
           if (ev.target.closest(".gl-term")) return;
           ev.preventDefault();
@@ -2050,50 +2094,50 @@
         if (bd) b.appendChild(bd);
         return b;
       }
-      var row = el("div", "gl-cmap-row", null, {"data-center": code});
+      var row = el("div", "gl-cmap-row", null, {"data-center": code || "NONE"});
       row.appendChild(el("div", "gl-cmap-center", [
-        el("span", "gl-site", null, {text: code}),
-        el("small", null, null, {text: ch.place || ""})
+        siteMark(code),
+        el("small", null, null, {text: placeOf(ch)})
       ]));
       var down = hosts.filter(function (h) { return h.state === "down"; }).length;
       var maint = hosts.filter(function (h) { return h.state === "maint"; }).length;
       var hot = hosts.filter(function (h) { return h.state === "warn"; }).length;
-      var hs = nr ? "notread" : down ? "crit" : hot ? "warn" : "ok";
+      var hs = layer(hosts, nr, down ? "crit" : hot ? "warn" : "ok");
       row.appendChild(box("host", "Hosts", hosts.length, hs,
-        nr ? "not read" : [(hosts.length - down - maint) + " up", down ? down + " down" : "", maint ? maint + " maint" : "", hot ? hot + " hot" : ""].filter(Boolean).join(" \u00B7 "),
-        "#vmware/center/" + encodeURIComponent(code), badges(["host_down", "host_load"])));
+        nr ? "not read" : !hosts.length ? "" : [(hosts.length - down - maint) + " up", down ? down + " down" : "", maint ? maint + " maint" : "", hot ? hot + " hot" : ""].filter(Boolean).join(" \u00B7 "),
+        vmHash, badges(["host_down", "host_load"])));
       var n1 = cls.filter(function (c) { return c.n_plus_one === false; }).length;
       row.appendChild(box("cluster", "Clusters", cls.length,
-        nr ? "notread" : n1 ? "crit" : layerState(cls, function (c) { return c.sev; }),
-        nr ? "not read" : [n1 ? n1 + " " : "", term("N+1"), n1 ? " lost" : " intact", cls.some(function (c) { return c.ha; }) ? " \u00B7 HA on" : ""].filter(Boolean),
-        "#vmware/center/" + encodeURIComponent(code), null));
+        layer(cls, nr, n1 ? "crit" : layerState(cls, function (c) { return c.sev; })),
+        nr ? "not read" : !cls.length ? "" : [n1 ? n1 + " " : "", term("N+1"), n1 ? " lost" : " intact", cls.some(function (c) { return c.ha; }) ? " \u00B7 HA on" : ""].filter(Boolean),
+        vmHash, null));
       var unr = dss.filter(function (x) { return x.accessible === false; }).length;
       var dsPcts = dss.map(function (x) { return x.used_pct; }).filter(isNum);
       var dsw = dsPcts.length ? Math.max.apply(null, dsPcts) : null;
       row.appendChild(box("datastore", "Datastores", dss.length,
-        nr ? "notread" : unr ? "crit" : layerState(dss, function (x) { return x.sev; }),
-        nr ? "not read" : [unr ? unr + " unreachable" : "", dsw !== null ? "fullest " + Math.round(dsw) + " %" : "none"].filter(Boolean).join(" \u00B7 "),
-        "#vmware/center/" + encodeURIComponent(code), badges(["ds_inaccessible", "capacity"], ["ds"])));
+        layer(dss, nr, unr ? "crit" : layerState(dss, function (x) { return x.sev; })),
+        nr ? "not read" : [unr ? unr + " unreachable" : "", dsw !== null ? "fullest " + Math.round(dsw) + " %" : ""].filter(Boolean).join(" \u00B7 "),
+        vmHash, badges(["ds_inaccessible", "capacity"], ["ds"])));
       var vPcts = vols.map(function (x) { return x.pct; }).filter(isNum);
       var vw = vPcts.length ? Math.max.apply(null, vPcts) : null;
       row.appendChild(box("volume", "Volumes", vols.length,
-        layerState(vols, function (x) { return x.sev; }),
-        vw !== null ? "fullest " + Math.round(vw) + " %" : "none",
-        "#netapp/center/" + encodeURIComponent(code), badges(["capacity", "lun_state", "snapmirror"], ["vol", "snapmirror"])));
+        layer(vols, naNr, layerState(vols, function (x) { return x.sev; })),
+        (naNr && vols.length ? "not fully read \u00B7 " : naNr ? "not read" : "") + (vw !== null ? "fullest " + Math.round(vw) + " %" : ""),
+        naHash, badges(["capacity", "lun_state", "snapmirror"], ["vol", "snapmirror"])));
       var aw = ags.length ? ags.reduce(function (m, x) { return (isNum(x.pct) ? x.pct : -1) > (m && isNum(m.pct) ? m.pct : -1) ? x : m; }, null) : null;
       row.appendChild(box("aggregate", "Aggregates", ags.length,
-        layerState(ags, function (x) { return x.sev; }),
-        aw && isNum(aw.pct) ? Math.round(aw.pct) + " %" + (aw.days_text && aw.days_text !== "\u2014" ? " \u00B7 " + aw.days_text + " to full" : "") : "none",
-        "#netapp/center/" + encodeURIComponent(code), badges(["capacity", "disk", "node_ha"], ["aggr", "node"])));
+        layer(ags, naNr, layerState(ags, function (x) { return x.sev; })),
+        aw && isNum(aw.pct) ? Math.round(aw.pct) + " %" + (aw.days_text && aw.days_text !== "\u2014" ? " \u00B7 " + aw.days_text + " to full" : "") : naNr ? "not read" : "",
+        naHash, badges(["capacity", "disk", "node_ha"], ["aggr", "node"])));
       map.appendChild(row);
     });
     var sms = na.snapmirror || [];
     var okc = sms.filter(function (x) { return x.sev === "ok"; }).length;
     var late = sms.filter(function (x) { return x.sev === "warn"; }).length;
     var broken = sms.filter(function (x) { return x.sev === "crit"; }).length;
-    var cp = el("a", "gl-cmap-copies s-" + (broken ? "crit" : late ? "warn" : "ok"), [
+    var cp = el("a", "gl-cmap-copies s-" + (broken ? "crit" : late ? "warn" : sms.length ? "ok" : "none"), [
       el("span", "gl-lbl", "Copies between centers"),
-      el("span", "num", null, {text: okc + " of " + sms.length + " on time" + (late ? " \u00B7 " + late + " late" : "") + (broken ? " \u00B7 " + broken + " broken" : "")}),
+      el("span", "num", null, {text: !sms.length ? "no copies known" : okc + " of " + sms.length + " on time" + (late ? " \u00B7 " + late + " late" : "") + (broken ? " \u00B7 " + broken + " broken" : "")}),
       el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})
     ], {href: "#netapp", title: "Every SnapMirror copy - open NetApp tab"});
     cp.addEventListener("click", function (ev) { ev.preventDefault(); nav("#netapp"); });
@@ -2186,7 +2230,7 @@
       w.appendChild(more);
     }
     if (!bad.length && !opts.all) {
-      w.insertBefore(el("p", "gl-okline", [el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}), "All " + plural(hosts.length, "host") + " up and under their limits."]), w.firstChild);
+      w.insertBefore(allOkLine(hosts, "host", "", "up and under their limits"), w.firstChild);
     }
     return w;
   }
@@ -2227,7 +2271,7 @@
     var w = el("div");
     var okLbl = isNum(vmw.ds_warn) ? ("under " + Math.round(vmw.ds_warn) + " %") : "OK";
     if (bad.length) w.appendChild(table(cols, bad.map(row)));
-    else w.appendChild(el("p", "gl-okline", [el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}), "All " + plural(rows.length, "datastore") + " reachable and " + okLbl + "."]));
+    else w.appendChild(allOkLine(rows, "datastore", "", "reachable and " + okLbl));
     if (ok.length) {
       var more = el("div", "gl-fold-body");
       more.appendChild(table(cols, ok.map(row)));
@@ -2264,7 +2308,7 @@
     var w = el("div");
     var okLbl = isNum(na.vol_warn) ? ("under " + Math.round(na.vol_warn) + " %") : "OK";
     if (bad.length) w.appendChild(table(cols, bad.map(row)));
-    else w.appendChild(el("p", "gl-okline", [el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}), "All " + plural(rows.length, "volume") + " " + okLbl + "."]));
+    else w.appendChild(allOkLine(rows, "volume", "", okLbl));
     if (ok.length) {
       var more = el("div", "gl-fold-body");
       more.appendChild(table(cols, ok.map(row)));
@@ -2300,7 +2344,7 @@
     var w = el("div");
     var okLbl = isNum(na.aggr_warn) ? ("under " + Math.round(na.aggr_warn) + " %") : "OK";
     if (bad.length) w.appendChild(table(cols, bad.map(row)));
-    else w.appendChild(el("p", "gl-okline", [el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}), "All " + plural(rows.length, "aggregate") + " " + okLbl + "."]));
+    else w.appendChild(allOkLine(rows, "aggregate", "", okLbl));
     if (ok.length) {
       var more = el("div", "gl-fold-body");
       more.appendChild(table(cols, ok.map(row)));
@@ -2341,7 +2385,7 @@
     var ok = rows.filter(function (x) { return x.sev === "ok"; });
     var w = el("div");
     if (bad.length) w.appendChild(table(cols, bad.map(row)));
-    else w.appendChild(el("p", "gl-okline", [el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}), "All " + plural(rows.length, "copy", "copies") + " on time."]));
+    else w.appendChild(allOkLine(rows, "copy", "copies", "on time"));
     if (ok.length) {
       var more = el("div", "gl-fold-body");
       more.appendChild(table(cols, ok.map(row)));
@@ -2353,7 +2397,7 @@
 
   function sectionHead(code, place, sub, sev, id) {
     var h = el("div", "gl-sec-head s-" + sevOf(sev).cls, null, {id: id});
-    h.appendChild(el("h2", null, [el("span", "gl-site", null, {text: code}), el("small", null, null, {text: place || ""})]));
+    h.appendChild(el("h2", null, [siteMark(code), el("small", null, null, {text: place || ""})]));
     h.appendChild(el("span", "gl-sec-sub num", null, {text: sub, title: sub}));
     h.appendChild(sevChip(sev, sevOf(sev).word));
     return h;
@@ -2691,7 +2735,7 @@
     var ra = rawAlerts(c.alerts);
     if (ra) body.push(ra);
     openSheet({
-      eyebrow: "Problem \u00B7 " + (c.site || "no center") + (c.age ? " \u00B7 " + c.age : ""),
+      eyebrow: "Problem \u00B7 " + (c.site || "no center") + (ageOf(c) ? " \u00B7 " + ageOf(c) : ""),
       title: c.title,
       sev: c.sev,
       sub: c.where,
@@ -2982,10 +3026,52 @@
     body.push(actionRow({links: [], what: "node " + n.node, pinId: "node:" + n.node}));
     openSheet({eyebrow: "NetApp node \u00B7 " + (n.site || "no center"), title: n.node, sev: n.sev, sub: n.cluster, crumbs: crumbsFor(tab, n.node), body: body, isRefresh: isRefresh});
   }
+  /* 1.189.0: Help = the page in one screen; the long version is docs/VI_FOR_BEGINNERS.md */
+  function detailHelp(tab, isRefresh) {
+    var inner = el("div", "gl-guide-inner gl-help");
+    function part(title, kids) { inner.appendChild(el("h4", null, title)); add(inner, kids); }
+    function list(tag, rows) {
+      var l = el(tag, tag === "ul" ? "gl-help-ul" : null);
+      rows.forEach(function (x) { l.appendChild(el("li", null, x)); });
+      return l;
+    }
+    function b(t) { return el("b", null, t); }
+    part("Read it from the top", [list("ol", ONLY_TAB ? [
+      [b("The cards"), " show each center's storage and the worst thing there."],
+      [b("The tables"), " show every aggregate, volume and copy, the fullest or latest first."],
+      [b("Click a name"), " to see its numbers, its limits and where it sits."]
+    ] : [
+      [b("The headline"), " says whether something needs action now."],
+      [b("The gauges"), " show the worst value of each kind. The thin outer band marks the limits: green, amber from the warn limit, red from the critical limit. A grey piece was not read. Click a gauge to open what is behind it."],
+      [b("The center cards"), " show VMware, NetApp and the worst thing at each center."],
+      [b("Needs attention"), " lists the problems, worst first, one row per cause: what it hits and what to do next."],
+      [b("Click a row"), " for what it means, what to check first, what to do then, and where it sits."]
+    ])]);
+    part("The states", [el("div", "gl-help-states", [
+      ["crit", "Down, or about to be. Open it now."],
+      ["warn", "Nothing is down yet. Plan it this week."],
+      ["info", "Housekeeping, when there is time."],
+      ["ok", "Read and inside its limits."],
+      ["notread", "No fresh data. It does not mean OK."]
+    ].map(function (x) { return el("div", "gl-help-state", [sevChip(x[0]), el("span", null, x[1])]); }))]);
+    part("Get around", [list("ul", [
+      [b("Back"), " or the ", b("Esc"), " key closes this panel. ", ONLY_TAB ? null : b("Overview"), ONLY_TAB ? null : " is always the main page."],
+      [b("Search"), " finds a host, VM or datastore by a part of its name."],
+      ["A word with a small ", b("?"), " explains itself: click it."],
+      [b("Guide"), " shows or hides the explanations and steps."]
+    ])]);
+    part("Is it safe?", [el("p", null, [b("Check first"), " steps only look. ", b("Then"), " steps are changes and say who must agree. " + (canRunOps() ? "Looking never changes anything: only Maintenance mode and Unmanage on a host start a job, after a form." : "This page only reads.")])]);
+    var links = el("p", "gl-help-links", [
+      el("a", "gl-btn", "VI for beginners: the full guide", {href: BASE + "docs/vi-for-beginners", title: "Opens the Docs page: the words, a five-minute morning check, what to do for each problem"}),
+      el("a", "gl-btn", "As a PDF", {href: BASE + "docs/pdf/Site-Automation-VI-for-Beginners.pdf", title: "The same guide to print"})
+    ]);
+    openSheet({title: "How to read this page", sub: "One screen, for someone new to VI", crumbs: crumbsFor(tab, "Help"), body: [inner, links], isRefresh: isRefresh});
+  }
   function detail(r, isRefresh) {
     var k = r.kind, id = r.id || "", tab = r.tab || ST.tab;
     try { id = decodeURIComponent(id); } catch (e) {}
     ST.sheetRoute = {tab: tab, kind: k, id: id};
+    if (k === "help") return detailHelp(tab, isRefresh);
     if (k === "cause") {
       var c = findCause(id);
       return c ? detailCause(c, tab, isRefresh) : openSheet({title: "Problem gone", crumbs: crumbsFor(tab, id), body: el("p", null, "This problem is no longer in the feed."), isRefresh: isRefresh});
@@ -2999,6 +3085,167 @@
     if (k === "sm") return detailSm(id, tab, isRefresh);
     if (k === "node") return detailNode(id, tab, isRefresh);
     closeSheet(false);
+  }
+
+  /* ---------- gauges: eight dials, the same on the Overview, the NetApp page and the wall ---------- */
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  function svgEl(tag, attrs, kids) {
+    var n = document.createElementNS(SVG_NS, tag);
+    Object.keys(attrs || {}).forEach(function (k) { n.setAttribute(k, String(attrs[k])); });
+    (kids || []).forEach(function (k) { n.appendChild(k); });
+    return n;
+  }
+  /* one piece of a half circle; from and to are parts of 100 */
+  function arcPart(cls, r, from, to) {
+    from = Math.max(0, Math.min(100, from));
+    to = Math.max(from, Math.min(100, to));
+    return svgEl("path", {
+      "class": cls, d: "M" + (60 - r) + " 60 A" + r + " " + r + " 0 0 1 " + (60 + r) + " 60", pathLength: 100,
+      "stroke-dasharray": (to - from).toFixed(2) + " 300", "stroke-dashoffset": (-from).toFixed(2)
+    });
+  }
+  /* g: {id, label, big, parts: [{sev, n}] of total or pct + warn + crit, sev, word, sub, lim, hash} */
+  function gaugeDial(g) {
+    var kids = [arcPart("gl-dial-trk", 44, 0, 100)];
+    if (isNum(g.pct)) {
+      if (isNum(g.warn) && isNum(g.crit)) {
+        kids.push(arcPart("gl-dial-lim s-ok", 55, 0, g.warn - 1), arcPart("gl-dial-lim s-warn", 55, g.warn, g.crit - 1), arcPart("gl-dial-lim s-crit", 55, g.crit, 100));
+      }
+      kids.push(arcPart("gl-dial-val s-" + sevOf(g.sev).cls, 44, 0, g.pct));
+    } else if (g.parts) {
+      var used = g.parts.filter(function (p) { return p.n > 0; });
+      var total = used.reduce(function (m, p) { return m + p.n; }, 0);
+      /* one failed host of 200 still has to be seen: no piece is smaller than 4 of 100 */
+      var small = used.filter(function (p) { return p.n / total < 0.04; });
+      var bigSum = total - small.reduce(function (m, p) { return m + p.n; }, 0);
+      var at = 0;
+      used.forEach(function (p, i) {
+        var len = small.indexOf(p) >= 0 ? 4 : (100 - 4 * small.length) * p.n / bigSum;
+        kids.push(arcPart("gl-dial-val s-" + sevOf(p.sev).cls, 44, at, at + len - (i < used.length - 1 ? 1.5 : 0)));
+        at += len;
+      });
+    }
+    var txt = svgEl("text", {"class": "gl-dial-num" + (String(g.big).length > 6 ? " long" : ""), x: 60, y: 57, "text-anchor": "middle"});
+    txt.textContent = g.big;
+    kids.push(txt);
+    return svgEl("svg", {"class": "gl-dial", viewBox: "0 0 120 64", "aria-hidden": "true", focusable: "false"}, kids);
+  }
+  function gaugeCard(g, still) {
+    var s = sevOf(g.sev);
+    var tip = g.label + ": " + g.big + (g.sub ? " · " + g.sub : "") + (g.lim ? " · " + g.lim : "") + " · " + g.word;
+    var link = !still && g.hash;
+    var n = el(link ? "a" : "div", "gl-gauge s-" + s.cls, [
+      el("span", "gl-gauge-l", null, {text: g.label}),
+      gaugeDial(g),
+      el("span", "gl-gauge-w", [el("i", "gl-mark", null, {text: s.mark, "aria-hidden": "true"}), el("b", null, null, {text: g.word})]),
+      el("span", "gl-gauge-s", null, {text: g.sub || ""}),
+      el("span", "gl-gauge-m num", null, {text: g.lim || ""})
+    ], {"data-vn-key": "gauge:" + g.id, "data-gauge": g.id, title: tip + (link ? " - open" : ""), "aria-label": tip, href: link ? g.hash : null, role: link ? null : "img"});
+    if (link) n.addEventListener("click", function (ev) { ev.preventDefault(); nav(this.getAttribute("href")); });
+    return n;
+  }
+  /* {vmware: [...], netapp: [...]}; a gauge is green only when everything behind it was read */
+  function gaugeList(d) {
+    var na = d.netapp || {}, health = centerHealthList(d).filter(function (c) { return inSite(c.code); });
+    function unread(which) {
+      return health.some(function (c) { var b = c[which] || {}; return b.present !== false && b.read === false; }) || !health.length;
+    }
+    var vmUnread = unread("vmware"), naUnread = unread("netapp");
+    var vmTab = ST.site === "ALL" ? "#vmware" : siteHash("vmware", ST.site === "NONE" ? "" : ST.site);
+    var naTab = ST.site === "ALL" ? "#netapp" : siteHash("netapp", ST.site === "NONE" ? "" : ST.site);
+    function judged(sev, part) { return (sev === "ok" || sev === "maint") && (part || ST.err) ? "notread" : sev; }
+    function wordOf(sev, okWord, part) {
+      return sev === "ok" ? okWord : sev === "notread" && part ? (ST.err ? "Old value" : "Not all read") : sevOf(sev).word;
+    }
+    function nothing(id, label, what, part, hash) {
+      return {id: id, label: label, big: part ? "?" : "–", sev: part ? "notread" : "none", word: part ? "Not read" : "None here", sub: part ? "no fresh data" : "no " + what, hash: hash};
+    }
+    function fullest(id, label, what, rows, key, kind, tab, part) {
+      var known = rows.filter(function (x) { return isNum(x[key]); });
+      if (!known.length) return nothing(id, label, what, part || rows.length > 0, tab);
+      part = part || known.length < rows.length || known.some(function (x) { return x.stale; });
+      function rank(x) { return isNum(x.crit) && x[key] >= x.crit ? 2 : isNum(x.warn) && x[key] >= x.warn ? 1 : 0; }
+      var w = known.slice().sort(function (a, b) { return rank(b) - rank(a) || b[key] - a[key]; })[0];
+      var sev = judged(["ok", "warn", "crit"][rank(w)], part);
+      var days = w.days_text && isNum(w.days) ? " · full in " + w.days_text : "";
+      return {id: id, label: label, big: pctTxt(w[key]), pct: w[key], warn: w.warn, crit: w.crit, sev: sev, word: wordOf(sev, "Inside limits", part),
+              sub: w.name + (w.stale ? " (old value)" : "") + days, lim: limLabel(w.warn, w.crit, " %"), hash: tab.split("/")[0] + "/" + kind + "/" + encodeURIComponent(w.id || w.name)};
+    }
+    /* parts in the order bad, worse known first; the arc and the words come from the same numbers */
+    function share(id, label, what, okN, bad, notRead, okWord, part, hash) {
+      var total = okN + notRead + bad.reduce(function (m, b) { return m + b.n; }, 0);
+      if (!total) return nothing(id, label, what, part, hash);
+      var worst = bad.filter(function (b) { return b.n; })[0];
+      part = part || notRead > 0;
+      var sev = judged(worst && worst.sev !== "maint" ? worst.sev : "ok", part);
+      var said = bad.filter(function (b) { return b.n; }).map(function (b) { return b.n + " " + b.word; });
+      if (notRead) said.push(notRead + " not read");
+      return {id: id, label: label, big: okN + " of " + total, sev: sev, word: wordOf(sev, okWord, part), sub: said.join(" · "),
+              parts: [{sev: ST.err ? "notread" : "ok", n: okN}].concat(bad, [{sev: "notread", n: notRead}]), hash: hash};
+    }
+    function count(rows, test) { return rows.filter(test).length; }
+
+    var hosts = allHosts(d).map(function (x) { return x.host; }).filter(function (h) { return inSite(h.site); });
+    var cls = ((d.vmware && d.vmware.clusters) || []).filter(function (c) { return inSite(c.site); });
+    var lim = (d.vmware && d.vmware.limits) || {};
+    var load = [];
+    cls.forEach(function (c) {
+      [["CPU", c.cpu_avg, lim.cpu], ["memory", c.mem_avg, lim.mem]].forEach(function (m) {
+        load.push({id: c.id, name: c.name + " " + m[0], load: m[1], warn: (m[2] || [])[0], crit: (m[2] || [])[1]});
+      });
+    });
+    var nodes = (na.nodes || []).filter(function (n) { return inSite(n.site); });
+    var disks = na.disks || {};
+    var dRows = (disks.rows || []).filter(function (r) { return inSite(r.site); });
+    /* a node whose disks were not read is a grey piece, not left out */
+    var noDisks = Math.max(disks.unread_count || 0, count(nodes, function (n) {
+      return !dRows.some(function (r) { return r.node === n.node && r.cluster === n.cluster; });
+    }));
+    var failed = dRows.reduce(function (m, r) { return m + (r.failed || 0); }, 0);
+    var sms = (na.snapmirror || []).filter(function (s) { return inSite(s.src_site) || inSite(s.dst_site); });
+    var n1Bad = count(cls, function (c) { return c.n_plus_one === false; });
+    var dk = share("disks", "NetApp disks", "NetApp nodes", count(dRows, function (r) { return r.sev === "ok"; }), [
+      {sev: "crit", n: count(dRows, function (r) { return r.sev === "crit"; }), word: "need a disk"},
+      {sev: "warn", n: count(dRows, function (r) { return r.sev === "warn" || r.sev === "info"; }), word: "to check"}
+    ], count(dRows, function (r) { return ["ok", "warn", "crit", "info"].indexOf(r.sev) < 0; }) + noDisks, "All healthy", naUnread || disks.available === false, naTab);
+    if (dRows.length) dk.sub = plural(failed, "failed disk") + " · " + plural(dRows.reduce(function (m, r) { return m + (r.spares || 0); }, 0), "spare") + (noDisks ? " · " + noDisks + " not read" : "");
+    if (dk.parts) dk.lim = "nodes without a problem";
+    return {
+      vmware: [
+        share("hosts", "Hosts up", "hosts", count(hosts, function (h) { return h.state === "ok" || h.state === "warn"; }), [
+          {sev: "crit", n: count(hosts, function (h) { return h.state === "down"; }), word: "down"},
+          {sev: "maint", n: count(hosts, function (h) { return h.state === "maint"; }), word: "in maintenance"}
+        ], count(hosts, function (h) { return ["ok", "warn", "down", "maint"].indexOf(h.state) < 0; }), "All up", vmUnread, vmTab),
+        share("n1", "Room for a failure", "clusters", count(cls, function (c) { return c.n_plus_one === true; }), [
+          {sev: "warn", n: n1Bad, word: n1Bad === 1 ? "has no spare host" : "have no spare host"}
+        ], count(cls, function (c) { return c.n_plus_one !== true && c.n_plus_one !== false; }), "All have a spare", vmUnread, vmTab),
+        fullest("load", "Busiest cluster", "clusters", load, "load", "cluster", vmTab, vmUnread),
+        fullest("ds", "Fullest datastore", "datastores", (d.datastores || []).filter(function (x) { return inSite(x.site); }), "used_pct", "ds", vmTab, vmUnread)
+      ],
+      netapp: [
+        fullest("aggr", "Fullest aggregate", "aggregates", (na.aggregates || []).filter(function (x) { return inSite(x.site); }), "pct", "aggr", naTab, naUnread),
+        dk,
+        share("takeover", "Takeover ready", "NetApp nodes", count(nodes, function (n) { return n.takeover_ok === true; }), [
+          {sev: "warn", n: count(nodes, function (n) { return n.takeover_ok === false; }), word: "switched off"}
+        ], count(nodes, function (n) { return n.takeover_ok !== true && n.takeover_ok !== false; }), "All ready", naUnread, naTab),
+        share("copies", "Copies on time", "copies between centers", count(sms, function (s) { return s.sev === "ok"; }), [
+          {sev: "crit", n: count(sms, function (s) { return s.sev === "crit"; }), word: "broken or far behind"},
+          {sev: "warn", n: count(sms, function (s) { return s.sev === "warn" || s.sev === "info"; }), word: "late"}
+        ], count(sms, function (s) { return ["ok", "warn", "crit", "info"].indexOf(s.sev) < 0; }), "All on time", naUnread, naTab)
+      ]
+    };
+  }
+  function gaugeStrip(d, opts) {
+    opts = opts || {};
+    var g = gaugeList(d);
+    var w = el("section", "gl-gauges" + (opts.still ? " still" : ""), null, {"aria-label": "Gauges", "data-vn-key": "gauges"});
+    [["vmware", "VMware"], ["netapp", "NetApp"]].forEach(function (x) {
+      if (opts.only && opts.only !== x[0]) return;
+      var row = el("div", "gl-gauge-row");
+      g[x[0]].forEach(function (one) { row.appendChild(gaugeCard(one, opts.still)); });
+      w.appendChild(el("div", "gl-gauge-grp", [el("h2", "gl-gauge-h", x[1]), row]));
+    });
+    return w;
   }
 
   /* ---------- tab renderers ---------- */
@@ -3020,6 +3267,7 @@
       patchChildrenByKey(pane, out, false);
       return;
     }
+    out.appendChild(gaugeStrip(d));
     var strip = el("section", "a-strip", null, {"aria-label": "Centers", "data-vn-key": "ov:strip"});
     var cards = el("div", "a-centers");
     centerHealthList(d).filter(function (c) { return inSite(c.code); }).forEach(function (ch) { cards.appendChild(centerCard(ch)); });
@@ -3122,10 +3370,14 @@
       if (dBands) out.appendChild(el("section", "gl-csec", [el("h2", "gl-h2", "Datastores by group")].concat(dBands), {"data-vn-key": "vm:grp-ds"}));
     }
     function renderVmCenterSec(code, place, sub, state, clusters, dss, keySuffix, vc) {
-      var sec = el("section", "gl-csec", null, {"aria-label": code + " VMware", "data-vn-key": "vm-sec:" + keySuffix});
+      var sec = el("section", "gl-csec", null, {"aria-label": (code || "No center") + " VMware", "data-vn-key": "vm-sec:" + keySuffix});
       sec.appendChild(sectionHead(code, place, sub, state, "vm-" + keySuffix));
+      if (!vc && !clusters.length && !dss.length) {
+        sec.appendChild(el("p", "gl-muted", null, {text: "VMware was not read at this center: unknown, not OK."}));
+        return sec;
+      }
       if (vc && state === "notread") {
-        sec.appendChild(el("p", "gl-notread-note", [sevChip("notread"), " " + (vc.why || "not read") + ". Hosts and datastores below are from the last successful read" + (vc.age_text ? " (" + vc.age_text + ")" : "") + " and may have changed."]));
+        sec.appendChild(el("p", "gl-notread-note", [sevChip("notread"), " " + (vc.why && !/^not read$/i.test(vc.why) ? vc.why + ". " : "") + "Hosts and datastores below are from the last successful read" + (vc.age_text ? " (" + vc.age_text + ")" : "") + " and may have changed."]));
       }
       var sortedClusters = clusters.slice().sort(function (a, b) {
         return ({crit: 0, unknown: 1, warn: 2, ok: 3}[a.sev] || 3) - ({crit: 0, unknown: 1, warn: 2, ok: 3}[b.sev] || 3);
@@ -3136,6 +3388,9 @@
       sortedClusters.forEach(function (m) {
         var f = findCluster(m.id || m.name);
         var sev = m.sev === "unknown" ? "notread" : (m.sev || "unknown");
+        /* no host of it was read: its numbers are unknown, only an open critical stays red */
+        var chosts = (f && f.cluster.hosts) || [];
+        if (sev !== "crit" && chosts.length && chosts.every(function (h) { return h.state === "unknown"; })) sev = "notread";
         var box = el("div", "gl-cluster s-" + sevOf(sev).cls, null, {
           "data-vn-key": "cl:" + (m.id || m.name),
           "data-ask-key": safeAskKey(m.ask_key) || null
@@ -3149,9 +3404,11 @@
           m.hosts_down ? sevChip("crit", plural(m.hosts_down, "down"), {cls: "xs"}) : null,
           m.hosts_maint ? sevChip("maint", m.hosts_maint + " maint", {cls: "xs"}) : null,
           sev === "notread" ? null : (m.n_plus_one === true ? el("span", "gl-okmark", [el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}), term("N+1")]) : m.n_plus_one === false ? el("span", "gl-badword", [el("i", "gl-mark", "\u25CF", {"aria-hidden": "true"}), term("N+1"), " lost"]) : null),
-          el("span", "gl-muted", [term("HA"), " " + (m.ha === true ? "on" : m.ha === false ? "off" : "?"), " \u00B7 ", term("DRS"), " " + (m.drs === true ? "on" : m.drs === false ? "off" : "?")])
+          typeof m.ha !== "boolean" && typeof m.drs !== "boolean"
+            ? el("span", "gl-muted", [term("HA"), " / ", term("DRS"), " not read"])
+            : el("span", "gl-muted", [term("HA"), " " + (m.ha === true ? "on" : m.ha === false ? "off" : "not read"), " \u00B7 ", term("DRS"), " " + (m.drs === true ? "on" : m.drs === false ? "off" : "not read")])
         ]);
-        var bars = el("div", "gl-cluster-bars", sev === "notread" ? el("span", "gl-muted", "load not read") : [
+        var bars = el("div", "gl-cluster-bars", sev === "notread" ? el("span", "gl-muted gl-wide", "CPU and memory not read") : [
           el("span", "gl-lbl", "CPU"), bar(m.cpu_avg, cpuLim[0], cpuLim[1], {label: "CPU avg", cls: "thin"}),
           el("span", "gl-lbl", "Mem"), bar(m.mem_avg, memLim[0], memLim[1], {label: "Memory avg", cls: "thin"})
         ]);
@@ -3167,6 +3424,10 @@
       sec.appendChild(dsTable(dss, {foldKey: "ok-ds:" + keySuffix}));
       return sec;
     }
+    /* the model's own "No center" entry is drawn by the block below, once */
+    centers = centers.filter(function (c) { return c.code; });
+    var vmNone = centers.filter(function (c) { return c.vmware && c.vmware.state === "none"; });
+    centers = centers.filter(function (c) { return vmNone.indexOf(c) < 0; });
     var uClusters = (ST.site === "ALL" || ST.site === "NONE") ? (vmw.clusters || []).filter(function (c) { return !c.site || !known[c.site]; }) : [];
     var uDss = (ST.site === "ALL" || ST.site === "NONE") ? (d.datastores || []).filter(function (x) { return !x.site || !known[x.site]; }) : [];
     if (!centers.length && !uClusters.length && !uDss.length) {
@@ -3190,8 +3451,9 @@
         var xs = x.accessible === false ? "crit" : x.stale ? "notread" : (x.sev === "unknown" ? "notread" : (x.sev || "ok"));
         if ((uRank[xs] !== undefined ? uRank[xs] : 1) < (uRank[uState] !== undefined ? uRank[uState] : 3)) uState = xs;
       });
-      out.appendChild(renderVmCenterSec("No center", "Unassigned to a center", plural(uClusters.length, "cluster") + " \u00B7 " + plural(uDss.length, "datastore"), uState, uClusters, uDss, "NONE", null));
+      out.appendChild(renderVmCenterSec("", "not matched to a center", plural(uClusters.length, "cluster") + " \u00B7 " + plural(uDss.length, "datastore"), uState, uClusters, uDss, "NONE", null));
     }
+    if (vmNone.length) out.appendChild(nothingAt("VMware", vmNone, "vm-"));
     /* Fleet checks card */
     var fc = el("section", "gl-csec gl-fleet", null, {"aria-label": "Fleet checks", "data-vn-key": "vm:fleet"});
     fc.appendChild(el("h2", "gl-h2", ["Fleet checks", el("small", "gl-muted", " \u00B7 build drift, certificates, alarms and housekeeping")]));
@@ -3231,6 +3493,7 @@
     var d = ST.data;
     var na = d.netapp || {};
     var out = el("div", "a-pane");
+    if (ONLY_TAB) out.appendChild(gaugeStrip(d, {only: "netapp"}));   /* this page has no Overview */
     if (!na.configured && !(na.aggregates || []).length && !(na.volumes || []).length && !(na.snapmirror || []).length) {
       out.appendChild(el("section", "gl-csec", [
         el("h2", "gl-h2", "NetApp ONTAP Storage"),
@@ -3245,8 +3508,12 @@
     allNaCh.forEach(function (c) { naKnown[c.code] = 1; });
     var centers = allNaCh.filter(function (c) { return inSite(c.code); });
     function renderNaCenterSec(code, place, sub, state, ags, vols, nodes, keySuffix) {
-      var sec = el("section", "gl-csec", null, {"aria-label": code + " NetApp", "data-vn-key": "na-sec:" + keySuffix});
+      var sec = el("section", "gl-csec", null, {"aria-label": (code || "No center") + " NetApp", "data-vn-key": "na-sec:" + keySuffix});
       sec.appendChild(sectionHead(code, place, sub, state, "na-" + keySuffix));
+      if (!ags.length && !vols.length && !nodes.length) {
+        sec.appendChild(el("p", "gl-muted", null, {text: "NetApp was not read at this center: unknown, not OK."}));
+        return sec;
+      }
       var agLim = limLabel(na.aggr_warn, na.aggr_crit, " %");
       var agMax = isNum(na.aggr_max_pct) ? (" \u00B7 expand blocked above " + Math.round(na.aggr_max_pct) + " %") : "";
       sec.appendChild(el("h3", "gl-h3", [term("Aggregates", "aggregate"), el("small", "gl-muted", " \u00B7 fullest first" + (agLim ? " \u00B7 " + agLim : "") + agMax)]));
@@ -3281,11 +3548,13 @@
       }
       return sec;
     }
+    var naNone = [];
     centers.forEach(function (ch) {
+      if (!ch.code) return;                    /* drawn below, once */
+      if (ch.netapp && ch.netapp.state === "none") { naNone.push(ch); return; }
       var ags = (na.aggregates || []).filter(function (a) { return a.site === ch.code; });
       var vols = (na.volumes || []).filter(function (v) { return v.site === ch.code; });
       var nodes = (na.nodes || []).filter(function (n) { return n.site === ch.code; });
-      if (!ags.length && !vols.length && !nodes.length && centers.length > 1) return;
       var ver = (na.versions || []).filter(function (v) { return v.site === ch.code; })[0];
       var sub = "ONTAP " + ((ch.netapp && ch.netapp.name) || "") +
                 (ver ? " \u00B7 " + ver.version + (ver.drift ? " (differs from " + (na.version_baseline || "") + ")" : "") : "") +
@@ -3303,9 +3572,10 @@
           var xs = x.stale ? "notread" : (x.sev === "unknown" ? "notread" : (x.sev || "ok"));
           if ((naRank[xs] !== undefined ? naRank[xs] : 1) < (naRank[uNaState] !== undefined ? naRank[uNaState] : 3)) uNaState = xs;
         });
-        out.appendChild(renderNaCenterSec("No center", "Unassigned to a center", plural(uAgs.length, "aggregate") + " \u00B7 " + plural(uVols.length, "volume"), uNaState, uAgs, uVols, uNodes, "NONE"));
+        out.appendChild(renderNaCenterSec("", "not matched to a center", plural(uAgs.length, "aggregate") + " \u00B7 " + plural(uVols.length, "volume"), uNaState, uAgs, uVols, uNodes, "NONE"));
       }
     }
+    if (naNone.length) out.appendChild(nothingAt("NetApp", naNone, "na-"));
     /* Replication */
     var rep = el("section", "gl-csec", null, {"aria-label": "Replication", "data-vn-key": "na:rep"});
     rep.appendChild(el("h2", "gl-h2", [term("Replication", "SnapMirror"), el("small", "gl-muted", " \u00B7 every copy between centers \u00B7 late and broken first")]));
@@ -3395,26 +3665,13 @@
       el("span", null, null, {text: label})
     ]);
   }
+  /* what no gauge shows */
   function calmFacts(d) {
-    var s = d.summary || {};
-    var cls = (d.vmware && d.vmware.clusters) || [];
-    var n1 = cls.filter(function (c) { return c.n_plus_one === false; }).length;
-    var ds = (d.datastores || []).filter(function (x) { return isNum(x.used_pct); }).sort(function (a, b) { return b.used_pct - a.used_pct; })[0];
-    var na = d.netapp || {};
-    var ag = (na.aggregates || []).filter(function (x) { return isNum(x.pct); }).sort(function (a, b) { return b.pct - a.pct; })[0];
-    var sms = na.snapmirror || [];
-    var okc = sms.filter(function (x) { return x.sev === "ok"; }).length;
     var vc = (d.vcenters || []).filter(function (v) { return isNum(v.cert_days); }).sort(function (a, b) { return a.cert_days - b.cert_days; })[0];
-    var dkRows = (na.disks && na.disks.rows) || [];
-    var spares = dkRows.reduce(function (m, r) { return m + (r.spares || 0); }, 0);
     var w = el("div", "a-wall-facts");
-    w.appendChild(factTile((s.hosts_online || 0) + " of " + (s.hosts_total || 0), "hosts up" + (s.hosts_maint ? " \u00B7 " + s.hosts_maint + " in planned maintenance" : "")));
-    if (cls.length) w.appendChild(factTile(n1 ? (cls.length - n1) + " of " + cls.length : "all " + cls.length, "clusters keep a spare host (N+1)"));
-    if (ds) w.appendChild(factTile(pctTxt(ds.used_pct), "fullest datastore " + ds.name + (limLabel(ds.warn, ds.crit, " %") ? " \u00B7 " + limLabel(ds.warn, ds.crit, " %") : "")));
-    if (ag) w.appendChild(factTile(pctTxt(ag.pct), "fullest aggregate " + ag.name + (ag.days_text && ag.days_text !== "\u2014" ? " \u00B7 " + ag.days_text + " to full" : "") + (limLabel(ag.warn, ag.crit, " %") ? " \u00B7 " + limLabel(ag.warn, ag.crit, " %") : "")));
-    if (sms.length) w.appendChild(factTile(okc + " of " + sms.length, "copies between centers on time"));
+    w.appendChild(factTile("Nothing to do", "every feed is read and inside its limits"));
     if (vc) w.appendChild(factTile(vc.cert_days + " d", "until the next vCenter certificate ends (" + (vc.short || vc.name) + ")"));
-    if (dkRows.length) w.appendChild(factTile(String(spares), "spare disks across " + plural(dkRows.length, "NetApp node")));
+    w.appendChild(factTile(String((d.datastores || []).length), "datastores read"));
     return w;
   }
   function renderWall() {
@@ -3459,6 +3716,8 @@
       w.appendChild(el("div", "gl-hidden"));
     }
 
+    w.appendChild(hasGlanceKeys(d) ? gaugeStrip(d, {still: true}) : el("div", "gl-hidden"));
+
     var body = el("div", "a-wall-body" + (topSev === "ok" ? " calm" : ""));
     var list = el("div", "a-wall-list");
     if (topSev === "ok" && !ST.err && hasGlanceKeys(d)) {
@@ -3474,30 +3733,33 @@
             el("b", null, null, {text: c.title}),
             el("span", null, null, {text: (c.site || "no center") + (c.impact && c.impact.text ? " \u00B7 " + c.impact.text : "")})
           ]),
-          el("span", "a-wall-age num", null, {text: c.age || ""})
+          el("span", "a-wall-age num", null, {text: ageOf(c)})
         ]));
       });
-      var rest = ((d.counts && d.counts.p1) || 0) + ((d.counts && d.counts.p2) || 0) - important.length;
-      if (rest > 0) list.appendChild(el("p", "a-wall-more", null, {text: "+ " + plural(rest, "smaller warning") + " on the page"}));
+      var restOf = function (pri) { return (d.causes || []).filter(function (c) { return c.pri === pri && important.indexOf(c) < 0; }).length; };
+      var moreP1 = restOf("P1"), moreP2 = restOf("P2");
+      if (moreP1 || moreP2) list.appendChild(el("p", "a-wall-more" + (moreP1 ? " s-crit" : ""), null, {text: "+ " + [moreP1 ? moreP1 + " more critical" : "", moreP2 ? plural(moreP2, moreP1 ? "warning" : "more warning", moreP1 ? "warnings" : "more warnings") : ""].filter(Boolean).join(" and ") + " on the page"}));
     }
     body.appendChild(list);
 
-    var cen = el("div", "a-wall-centers");
-    centerHealthList(d).forEach(function (ch) {
+    var cenList = centerHealthList(d);
+    /* one line per center; from five centers on, only the states (the rows beside them say what is wrong) */
+    var cen = el("div", "a-wall-centers" + (cenList.length > 4 ? " many" : ""));
+    cenList.forEach(function (ch) {
       var vm = ch.vmware || {}, na = ch.netapp || {};
       var card = el("div", "a-wall-center");
-      card.appendChild(el("div", "a-wall-center-h", [el("span", "gl-site", null, {text: ch.code}), el("small", null, null, {text: ch.place || ""})]));
+      card.appendChild(el("div", "a-wall-center-h", [siteMark(ch.code), ch.code && placeOf(ch) ? el("small", null, null, {text: placeOf(ch)}) : null]));
       function lampRow(label, state, line) {
         var s = sevOf(state || "notread");
-        return el("div", "a-wall-lamp s-" + s.cls, [
+        return el("div", "a-wall-lamp s-" + s.cls + (label === "NetApp" ? " na" : ""), [
           el("i", "gl-mark", null, {text: s.mark, "aria-hidden": "true"}),
           el("span", "a-wall-lamp-l", null, {text: label}),
           el("b", null, null, {text: s.word}),
-          el("span", "a-wall-lamp-line", null, {text: line || ""})
+          s.cls === "none" ? null : el("span", "a-wall-lamp-line", null, {text: line || ""})
         ]);
       }
-      card.appendChild(lampRow("VMware", vm.state, blockLine(ch, "vmware")));
-      card.appendChild(lampRow("NetApp", na.state, blockLine(ch, "netapp")));
+      if (ch.code || vm.present !== false) card.appendChild(lampRow("VMware", vm.state, blockLine(ch, "vmware")));
+      if (ch.code || na.present !== false) card.appendChild(lampRow("NetApp", na.state, blockLine(ch, "netapp")));
       cen.appendChild(card);
     });
     body.appendChild(cen);
@@ -3576,8 +3838,8 @@
           on: function () {
             ST.showGroupsBar = true;
             if (!GRP.loaded) grpFetch();
+            renderPane("vmware");
             if (ST.tab !== "vmware") nav("#vmware");
-            else renderPane("vmware");
           }
         });
       }
@@ -3628,6 +3890,12 @@
       UI.guideBtn.lastChild.textContent = on ? "Guide on" : "Guide off";
     });
     r.appendChild(UI.guideBtn);
+    var helpBtn = el("button", "gl-btn", [
+      el("i", "gl-act-ic", "?", {"aria-hidden": "true"}),
+      "Help"
+    ], {type: "button", title: "How to read this page, in one screen"});
+    helpBtn.addEventListener("click", function () { nav({tab: ST.tab, kind: "help", id: "page"}); });
+    r.appendChild(helpBtn);
     if (!ONLY_TAB) {
       r.appendChild(el("a", "gl-btn", [
         el("i", "gl-act-ic", "\u25A3", {"aria-hidden": "true"}),
@@ -3677,7 +3945,7 @@
   function renderReadSlot() {
     if (!UI.readSlot) return;
     var wrap = el("div", "gl-read-slot", [
-      readLine(),
+      readLine(true),
       el("span", "gl-live" + (ST.err ? " bad" : ST.paused ? " paused" : ""), [
         el("i", null, null, {"aria-hidden": "true"}),
         ST.err ? "error" : ST.paused ? "paused" : ("every " + REFRESH_SEC + " s")
@@ -3803,7 +4071,7 @@
     var changed = r.tab !== ST.tab;
     setTab(r.tab);
     if (r.kind && r.kind !== "center") {
-      if (ST.data) detail(r, false);
+      if (ST.data || r.kind === "help") detail(r, false);
       else ST.sheetRoute = {tab: r.tab, kind: r.kind, id: r.id};
     } else {
       closeSheet(false);
@@ -3842,12 +4110,13 @@
       .then(function (res) {
         if (seq <= ST.appliedSeq) { done(); return; }
         if (res.notModified) {
+          var failedBefore = !!ST.err;
           ST.etag = res.etag;
           ST.err = "";
           ST.dataAtHm = hmNow();
           ST.appliedSeq = seq;
           done();
-          if (WALL) renderWall();
+          if (WALL || failedBefore) renderAll(true);
           else renderHeaderState();
           if (manual) toast("Read again - nothing changed");
           return;
@@ -3886,11 +4155,8 @@
         if (seq <= ST.appliedSeq) return;
         ST.err = "Refresh failed " + hmNow() + " - showing data from " + (ST.dataAtHm || "earlier") + " (" + String((err && err.message) || err) + ")";
         try {
-          if (WALL) renderWall();
-          else {
-            renderHeaderState();
-            if (!ST.data) TABS.forEach(renderPane);
-          }
+          /* everything again from the kept data: "All good" goes, and nothing half drawn stays */
+          renderAll(true);
         } catch (e2) {}
       });
   }

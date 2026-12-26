@@ -1448,9 +1448,9 @@ class ViNetAppChromeTests(unittest.TestCase):
         cdp.call("Runtime.enable")
         cdp.call("Log.enable")
 
-        # 1. Overview loads honestly as Not fully read when model lacks glance summary keys
+        # 1. Overview opens on the verdict of what is really wrong (esx03 is down)
         cdp.go(base + "/portal/ops?freeze=1#overview")
-        self.assertTrue(cdp.wait_js("!!document.querySelector('#vi-netapp .gl-verdict.s-notread')", timeout=15))
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#vi-netapp .gl-verdict.s-crit')", timeout=15))
         ov_txt = cdp.js("document.getElementById('vi-netapp').innerText")
         self.assertNotIn("All good", ov_txt)
         self.assertIn("Read-only", ov_txt)
