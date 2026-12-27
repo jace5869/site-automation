@@ -3793,11 +3793,10 @@
             el("span", null, null, {text: (c.site || "no center") + (c.impact && c.impact.text ? " \u00B7 " + c.impact.text : "")})
           ]),
           el("span", "a-wall-age num", null, {text: ageOf(c)})
-        ]));
+        ], {"data-pri": c.pri}));
       });
       var restOf = function (pri) { return (d.causes || []).filter(function (c) { return c.pri === pri && important.indexOf(c) < 0; }).length; };
-      var moreP1 = restOf("P1"), moreP2 = restOf("P2");
-      if (moreP1 || moreP2) list.appendChild(el("p", "a-wall-more" + (moreP1 ? " s-crit" : ""), null, {text: "+ " + [moreP1 ? moreP1 + " more critical" : "", moreP2 ? plural(moreP2, moreP1 ? "warning" : "more warning", moreP1 ? "warnings" : "more warnings") : ""].filter(Boolean).join(" and ") + " on the page"}));
+      list.appendChild(el("p", "a-wall-more", null, {"data-p1": String(restOf("P1")), "data-p2": String(restOf("P2"))}));
     }
     body.appendChild(list);
 
@@ -3832,6 +3831,31 @@
     ]));
     keyParts(w);
     patchChildrenByKey(ROOT, el("div", "", [w]), ST.hasRendered);
+    fitWall();
+  }
+  /* nobody scrolls a wall: rows that do not fit are counted in the "+ more" line, the worst stay */
+  function fitWall() {
+    var more = ROOT.querySelector(".a-wall-more"), cen = ROOT.querySelector(".a-wall-centers");
+    var rows = Array.prototype.slice.call(ROOT.querySelectorAll(".a-wall-row"));
+    function say() {
+      if (!more) return;
+      var n = {P1: Number(more.getAttribute("data-p1")) || 0, P2: Number(more.getAttribute("data-p2")) || 0};
+      rows.forEach(function (r) { if (r.hidden) n[r.getAttribute("data-pri") === "P1" ? "P1" : "P2"]++; });
+      more.hidden = !(n.P1 || n.P2);
+      more.classList.toggle("s-crit", n.P1 > 0);
+      more.textContent = "+ " + [n.P1 ? n.P1 + " more critical" : "", n.P2 ? plural(n.P2, n.P1 ? "warning" : "more warning", n.P1 ? "warnings" : "more warnings") : ""].filter(Boolean).join(" and ") + " on the page";
+    }
+    function over() { return window.innerWidth > 1100 && document.documentElement.scrollHeight > window.innerHeight; }
+    rows.forEach(function (r) { r.hidden = false; });
+    if (cen) cen.classList.toggle("many", cen.children.length > 4);
+    say();
+    while (over()) {
+      var open = rows.filter(function (r) { return !r.hidden; });
+      var tall = cen ? cen.offsetHeight : 0, list = ROOT.querySelector(".a-wall-list");
+      if (cen && !cen.classList.contains("many") && (open.length < 2 || tall >= list.offsetHeight)) cen.classList.add("many");
+      else if (open.length > 1 && list.offsetHeight > tall) { open[open.length - 1].hidden = true; say(); }
+      else break;
+    }
   }
 
   /* ---------- persistent shell (normal view) ---------- */
@@ -4251,6 +4275,11 @@
     onRoute(parseHash());
   } else {
     renderWall();
+    window.addEventListener("resize", fitWall);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(fitWall);
+      document.fonts.addEventListener("loadingdone", fitWall);
+    }
   }
   fetchData(false);
 

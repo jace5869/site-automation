@@ -117,8 +117,8 @@ class Vcsim(unittest.TestCase):
             args = [browser(), "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--window-size=1920,1080", "--virtual-time-budget=8000"]
             page = url + "ops?freeze=1#overview"
             out = subprocess.run(args + ["--dump-dom", page], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=180).stdout
-            self.assertIn("HOST DOWN", out)
-            self.assertIn(host.name.split(".")[0], out)
+            self.assertIn("Action needed", out)
+            self.assertIn(host.name.split(".")[0] + " is down", out)
             wb_page = url + "ops?freeze=1#whatbreaks"
             out_wb = subprocess.run(args + ["--dump-dom", wb_page], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=180).stdout
             self.assertTrue(any(v in out_wb for v in vms[:3]), "No host VMs found in #whatbreaks DOM")

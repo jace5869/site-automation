@@ -1029,23 +1029,42 @@ class ViGlanceChromeTests(unittest.TestCase):
         browser = rf.find_browser()
         if not browser:
             self.skipTest("no headless Chrome found")
-        state = {"doc": None, "fail_ops": False, "got_304": False, "actions": [], "cn": ADMIN_CN}
+        # with the reports' banner on: its two bars take their part of the screen
+        state = {"doc": None, "fail_ops": False, "got_304": False, "actions": [], "cn": ADMIN_CN,
+                 "env": {"PORTAL_BANNER": json.dumps({"on": True, "text": "TEST BANNER", "bg": "#502b85", "fg": "#ffffff"})}}
         base_url, _tmp = self._start_server(state)
         cdp = rf.CdpClient(browser, width=1920, height=1080)
         self.addCleanup(cdp.close)
         for centers in (None, 5):
             state["doc"] = doc = self._full_doc(centers)
+            cdp.set_viewport(1920, 1080)
             cdp.go("about:blank")
             cdp.go(base_url + "/portal/ops?freeze=1&wall=1")
             self.assertTrue(cdp.wait_js("document.querySelectorAll('.a-wall .gl-gauge').length === 8", timeout=15))
+            self.assertEqual(cdp.js("document.querySelectorAll('.banner').length"), 2)
             self.assertLessEqual(cdp.js("document.documentElement.scrollHeight"), 1080, centers)
             self.assertLessEqual(cdp.js("document.documentElement.scrollWidth"), 1920, centers)
+            foot = cdp.js("document.querySelector('.a-wall-foot').getBoundingClientRect().bottom")
+            self.assertGreater(foot, 1000, "the wall does not fill the screen")
             self.assertEqual({v["tag"] for v in self._gauges(cdp).values()}, {"DIV"})      # nobody clicks a wall
             txt = cdp.js("document.querySelector('.a-wall').innerText")
             crit = [c for c in doc["causes"] if c["sev"] == "crit"]
-            shown = cdp.js("document.querySelectorAll('.a-wall .s-crit[data-vn-key^=\"wall:\"], .a-wall .a-wall-row.s-crit').length")
+            shown = cdp.js("document.querySelectorAll('.a-wall .s-crit[data-vn-key^=\"wall:\"], .a-wall .a-wall-row.s-crit:not([hidden])').length")
             if shown < len(crit):
                 self.assertIn("%d more critical" % (len(crit) - shown), txt)
+            rows = cdp.js("[...document.querySelectorAll('.a-wall-row')].filter(r => !r.hidden).length")
+            self.assertGreaterEqual(rows, 3, centers)
+            left = sum(1 for c in doc["causes"] if c["pri"] in ("P1", "P2")) - rows
+            more = cdp.js("document.querySelector('.a-wall-more').innerText")
+            self.assertEqual(sum(int(n) for n in re.findall(r"\d+", more)), left, more)
+            # a browser with its own bars leaves less: fewer rows, still no scrolling, the rest counted
+            cdp.set_viewport(1920, 940)
+            self.assertTrue(cdp.wait_js("document.documentElement.scrollHeight <= 940", timeout=5), centers)
+            less = cdp.js("[...document.querySelectorAll('.a-wall-row')].filter(r => !r.hidden).length")
+            more = cdp.js("document.querySelector('.a-wall-more').innerText")
+            self.assertLess(less, rows + 1)
+            self.assertEqual(sum(int(n) for n in re.findall(r"\d+", more)), left + rows - less, more)
+            cdp.set_viewport(1920, 1080)
 
     def test_netapp_only_reader_gets_the_netapp_gauges(self):
         browser = rf.find_browser()

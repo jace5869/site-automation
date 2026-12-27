@@ -712,6 +712,7 @@ class SiteWideNoSideScroll(unittest.TestCase):
                 cdp.go(base + "/portal/ops?freeze=1#whatbreaks")
                 cdp.js("document.documentElement.setAttribute('data-theme', %s)" % json.dumps(theme))
                 self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden && !!document.querySelector('.gl-sheet .gl-chain')"))
+                self.assertTrue(cdp.wait_js("document.querySelector('.gl-sheet').getAnimations().every(a => a.playState === 'finished')"))
                 self.assertEqual(cdp.js("%s(%d)" % (CHECK_JS, width))["offenders"], [], (width, theme, "whatbreaks"))
                 cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
                 cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
