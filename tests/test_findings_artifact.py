@@ -208,7 +208,9 @@ class ActionsFile(unittest.TestCase):
         self.assertEqual(acts["act_triage"]["kinds"], ["fapolicyd", "fapolicyd_deny", "eventlog"])
         self.assertEqual((acts["act_triage"]["fixes"], acts["stig_recheck"]["fixes"]), (False, False), "they only read")
         for name, a in acts.items():               # an action that takes a finding takes its reference, and the host is the Limit
-            if a["kinds"]:
+            if a["kinds"] == ["cert"]:             # 1.190.0: a link to the certificate request form, no launch of its own
+                self.assertEqual(a["vars"], {}, name)
+            elif a["kinds"]:
                 self.assertTrue({"target", "report_job", "finding_id"} <= set(a["vars"]), name)
                 self.assertEqual(a["limit_from"], "target", name)
 
