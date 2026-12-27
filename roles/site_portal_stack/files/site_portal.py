@@ -9336,9 +9336,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             troubleshooting = {k: a for k, a in actions.items() if a["aap"]["name"] in ("Troubleshoot", "Windows troubleshoot")}
             return scope, to_fix.snapshot(cfg.path, cn, actions, portal.cert_links, readers, time.time()), troubleshooting
 
-        saved_scope, (answer, hosts, sources), actions = portal.fix_cache.get(cn, read)
+        saved = portal.fix_cache.get(cn, read)
+        if saved[0] != scope:                               # built before the person's access changed: read again now
+            portal.fix_cache.drop(cn, saved)
+            saved = portal.fix_cache.get(cn, read)
+        saved_scope, (answer, hosts, sources), actions = saved
         if saved_scope != scope:
-            return 409, {"error": "Access changed. Try again in 45 seconds."}
+            return 409, {"error": "Access changed. Try again."}
         if path == "/api/tofix":
             return 200, answer
         if cfg.operations and cfg.page_allowed(cn, "containers"):

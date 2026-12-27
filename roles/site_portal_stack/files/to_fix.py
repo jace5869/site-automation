@@ -36,6 +36,13 @@ class Cache:
             hit = self.values.get(key)
             return hit[1] if hit else None
 
+    def drop(self, key, value):
+        """Forget this answer, not a newer one another request has already built."""
+        with self.condition:
+            hit = self.values.get(key)
+            if hit and hit[1] is value:
+                del self.values[key]
+
     def get(self, key, build):
         with self.condition:
             self.condition.wait_for(lambda: key not in self.busy)

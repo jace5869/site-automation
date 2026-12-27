@@ -104,8 +104,9 @@ class Scoped(unittest.TestCase):
             self.seed_pages({})
             self.assertIsNone(self.portal.summary(PERSON)["tofix"])
             code, text, _ = self.http("/api/tofix", PERSON)
-            self.assertEqual(code, 409)
-            self.assertEqual(set(json.loads(text)), {"error", "code"})
+            self.assertEqual(code, 200)                    # read again at once, without the pages taken away
+            self.assertEqual((json.loads(text)["n"], json.loads(text)["items"]), (0, []))
+            self.assertNotIn("app01", text)
             self.assertNotIn("INC0012345", self.http("/api/find?q=INC", PERSON)[1])
             ops.assert_called_once()
             tickets.assert_called_once()
