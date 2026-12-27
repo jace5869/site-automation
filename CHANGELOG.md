@@ -14,7 +14,7 @@
   in its gauge. This also counts for a single host, volume, copy or average without a reading. A failed refresh keeps the last
   values and says so.
 - **Ops wall** (`/portal/ops?wall=1`, in the **Operations** menu) shows the same headline, gauges, centers and top problems
-  on one 1920x1080 screen, also with the report banner on. Problems that do not fit are counted ("+ 3 more critical"), never
+  on one 1920x1080 screen, also with the report banner on. Problems that do not fit are counted ("More on the page: 3 critical"), never
   cut. `?tv=1` opens it too. It replaces TV Mode, the tiles and the group rotation.
 - **Every 45 seconds only what changed is replaced**: scroll position, open panels, folds and keyboard focus stay.
 - **Two problems that had no row before**: a cluster with **HA off** and a cluster with **no spare host** are now warnings (P2)

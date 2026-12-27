@@ -3796,7 +3796,7 @@
         ], {"data-pri": c.pri}));
       });
       var restOf = function (pri) { return (d.causes || []).filter(function (c) { return c.pri === pri && important.indexOf(c) < 0; }).length; };
-      list.appendChild(el("p", "a-wall-more", null, {"data-p1": String(restOf("P1")), "data-p2": String(restOf("P2"))}));
+      list.appendChild(el("p", "a-wall-more", null, {"data-p1": String(restOf("P1")), "data-p2": String(restOf("P2")), "data-p3": String(restOf("P3"))}));
     }
     body.appendChild(list);
 
@@ -3833,17 +3833,19 @@
     patchChildrenByKey(ROOT, el("div", "", [w]), ST.hasRendered);
     fitWall();
   }
-  /* nobody scrolls a wall: rows that do not fit are counted in the "+ more" line, the worst stay */
+  /* nobody scrolls a wall: rows that do not fit are counted in the "More on the page" line, the worst stay */
   function fitWall() {
     var more = ROOT.querySelector(".a-wall-more"), cen = ROOT.querySelector(".a-wall-centers");
     var rows = Array.prototype.slice.call(ROOT.querySelectorAll(".a-wall-row"));
     function say() {
       if (!more) return;
-      var n = {P1: Number(more.getAttribute("data-p1")) || 0, P2: Number(more.getAttribute("data-p2")) || 0};
-      rows.forEach(function (r) { if (r.hidden) n[r.getAttribute("data-pri") === "P1" ? "P1" : "P2"]++; });
-      more.hidden = !(n.P1 || n.P2);
+      var n = {};
+      ["P1", "P2", "P3"].forEach(function (p) { n[p] = Number(more.getAttribute("data-" + p.toLowerCase())) || 0; });
+      rows.forEach(function (r) { if (r.hidden) n[r.getAttribute("data-pri")]++; });
+      var parts = [n.P1 ? n.P1 + " critical" : "", n.P2 ? plural(n.P2, "warning") : "", n.P3 ? n.P3 + " housekeeping" : ""].filter(Boolean);
+      more.hidden = !parts.length;
       more.classList.toggle("s-crit", n.P1 > 0);
-      more.textContent = "+ " + [n.P1 ? n.P1 + " more critical" : "", n.P2 ? plural(n.P2, n.P1 ? "warning" : "more warning", n.P1 ? "warnings" : "more warnings") : ""].filter(Boolean).join(" and ") + " on the page";
+      more.textContent = "More on the page: " + parts.join(" \u00B7 ");
     }
     function over() { return window.innerWidth > 1100 && document.documentElement.scrollHeight > window.innerHeight; }
     rows.forEach(function (r) { r.hidden = false; });

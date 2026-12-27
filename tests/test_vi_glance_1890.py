@@ -1051,10 +1051,10 @@ class ViGlanceChromeTests(unittest.TestCase):
             crit = [c for c in doc["causes"] if c["sev"] == "crit"]
             shown = cdp.js("document.querySelectorAll('.a-wall .s-crit[data-vn-key^=\"wall:\"], .a-wall .a-wall-row.s-crit:not([hidden])').length")
             if shown < len(crit):
-                self.assertIn("%d more critical" % (len(crit) - shown), txt)
+                self.assertIn("More on the page: %d critical" % (len(crit) - shown), txt)
             rows = cdp.js("[...document.querySelectorAll('.a-wall-row')].filter(r => !r.hidden).length")
             self.assertGreaterEqual(rows, 3, centers)
-            left = sum(1 for c in doc["causes"] if c["pri"] in ("P1", "P2")) - rows
+            left = len(doc["causes"]) - rows
             more = cdp.js("document.querySelector('.a-wall-more').innerText")
             self.assertEqual(sum(int(n) for n in re.findall(r"\d+", more)), left, more)
             # a browser with its own bars leaves less: fewer rows, still no scrolling, the rest counted
@@ -1064,7 +1064,32 @@ class ViGlanceChromeTests(unittest.TestCase):
             more = cdp.js("document.querySelector('.a-wall-more').innerText")
             self.assertLess(less, rows + 1)
             self.assertEqual(sum(int(n) for n in re.findall(r"\d+", more)), left + rows - less, more)
+            # each hidden row under its own word
+            pris = cdp.js("JSON.stringify([...document.querySelectorAll('.a-wall-row')].filter(r => !r.hidden).map(r => r.dataset.pri))")
+            for pri, word in (("P1", "critical"), ("P2", "warning"), ("P3", "housekeeping")):
+                n = sum(c["pri"] == pri for c in doc["causes"]) - json.loads(pris).count(pri)
+                self.assertEqual(int((re.search(r"(\d+) " + word, more) or [0, 0])[1]), n, (pri, more))
             cdp.set_viewport(1920, 1080)
+
+    def test_wall_counts_a_hidden_housekeeping_row_as_housekeeping(self):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        doc = self._full_doc()
+        down = [c for c in doc["causes"] if c["pri"] == "P1"][:1]
+        doc["causes"] = down + [dict(down[0], id="p3-%d" % n, pri="P3", sev="info", kind="capacity", obj_kind="aggr", title="aggr%d: watch" % n)
+                                for n in range(4)]
+        state = {"doc": doc, "fail_ops": False, "got_304": False, "actions": [], "cn": ADMIN_CN}
+        base_url, _tmp = self._start_server(state)
+        cdp = rf.CdpClient(browser, width=1920, height=900)
+        self.addCleanup(cdp.close)
+        cdp.set_viewport(1920, 860)
+        cdp.go(base_url + "/portal/ops?freeze=1&wall=1")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.a-wall-row').length === 5", timeout=15))
+        hidden = cdp.js("document.querySelectorAll('.a-wall-row[hidden]').length")
+        self.assertGreater(hidden, 0)
+        self.assertEqual(cdp.js("document.querySelector('.a-wall-more').textContent"), "More on the page: %d housekeeping" % hidden)
+        self.assertEqual(cdp.js("document.querySelector('.a-wall-row').hidden"), False)
 
     def test_netapp_only_reader_gets_the_netapp_gauges(self):
         browser = rf.find_browser()
