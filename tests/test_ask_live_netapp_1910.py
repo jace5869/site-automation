@@ -126,6 +126,110 @@ class AskLiveNetApp1910(unittest.TestCase):
         for secret in ("vol_ds03", "sitea-ontap01", "aggr1", "svm_b:vol_a_dr", "daily.2026-11-01"):
             self.assertNotIn(secret, task + prompt)
 
+    def test_p2_4_unread_snapmirror_and_three_valued_logic(self):
+        # Unread empty SnapMirror doc must NOT report available ("0 broken")
+        sm_unread = {"rows": [], "source": "none", "reads": [], "not_read": ["sitea-ontap01"], "incomplete": True}
+        na_u = ask_vmware.netapp_records_from_ops({"netapp": {"configured": True, "snapmirror": []}}, snapmirror_doc=sm_unread)
+        self.assertFalse(na_u["available"]["snapmirror"])
+
+        # Failed cluster with empty rows (incomplete=True, source="live") -> also unavailable
+        sm_fail = {"rows": [], "source": "live", "reads": [{"cluster": "cl1", "state": "error"}], "not_read": ["cl1"], "incomplete": True}
+        na_f = ask_vmware.netapp_records_from_ops({}, snapmirror_doc=sm_fail)
+        self.assertFalse(na_f["available"]["snapmirror"])
+
+        # Healthy empty read (source="live", read ok, no not_read, not incomplete) -> available
+        sm_ok_empty = {"rows": [], "source": "live", "reads": [{"cluster": "cl1", "state": "ok"}], "not_read": [], "incomplete": False}
+        na_e = ask_vmware.netapp_records_from_ops({}, snapmirror_doc=sm_ok_empty)
+        self.assertTrue(na_e["available"]["snapmirror"])
+
+        # Three-valued logic: NOT + composite predicate on unknown (None) MUST NOT match!
+        na = ask_vmware.netapp_records_from_ops(_sample_ops_doc())
+        q_not_gt = ask_vmware.validate_query({
+            "object": "volume",
+            "where": [{"not": True, "any": [{"field": "used_pct", "op": "gt", "value": 85}]}],
+        })
+        self.assertEqual(q_not_gt["problems"], [])
+        res_not = ask_vmware.run_query(na["records"], q_not_gt["query"])
+        # vol_unknown has used_pct=None -> unknown, never matched!
+        self.assertEqual(res_not["rows"], [])
+        self.assertIn("could not be checked", res_not["sentence"])
+
+        # Also check `ne` on None never matches
+        q_ne = ask_vmware.validate_query({
+            "object": "volume",
+            "where": [{"field": "used_pct", "op": "ne", "value": 93.4}],
+        })
+        res_ne = ask_vmware.run_query(na["records"], q_ne["query"])
+        self.assertEqual(res_ne["rows"], [])
+        self.assertIn("could not be checked", res_ne["sentence"])
+
+    def test_p1_2_live_history_migration_and_scope_recheck(self):
+        t = chat_fixture.TestPortalActChatHTTP("test_opener_on_pages_and_scope_switch_on_reports")
+        t.setUp()
+        try:
+            # Create a LEGACY ask-act.sqlite WITHOUT req_pages / read_at / cards_json columns
+            db_path = t.root / "ask-act.sqlite"
+            import ask_store
+            with closing(sqlite3.connect(db_path)) as conn:
+                conn.execute("""CREATE TABLE ask_act_log (
+                    id CHAR(32) PRIMARY KEY, at VARCHAR(32) NOT NULL, user CHAR(64) NOT NULL,
+                    page_kind VARCHAR(12) NOT NULL, page_key CHAR(64) NOT NULL,
+                    question_masked TEXT NOT NULL, answer_chars INTEGER NOT NULL,
+                    model VARCHAR(255) NOT NULL, status VARCHAR(32) NOT NULL, seconds INTEGER NOT NULL
+                )""")
+                conn.execute("""CREATE TABLE ask_act_history (
+                    id CHAR(32) PRIMARY KEY, answer_masked MEDIUMTEXT NOT NULL,
+                    saved INTEGER NOT NULL DEFAULT 0, rating INTEGER NOT NULL DEFAULT 0
+                )""")
+                sc = ask_store.Store.scope(ALL_LIVE_CN, "vmware", "live")
+                legacy_id = "1" * 32
+                conn.execute(
+                    "INSERT INTO ask_act_log VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (legacy_id, "2026-12-01T00:00:00+00:00", sc[0], sc[1], sc[2], "Legacy secret?", 10, "m", "ok", 1),
+                )
+                conn.execute("INSERT INTO ask_act_history VALUES (?, ?, 0, 0)", (legacy_id, "legacy table"))
+                conn.commit()
+
+            # ALL_LIVE_CN initially has ops + snapmirror
+            active_rights = {ALL_LIVE_CN: {"ops", "snapmirror"}}
+            orig_pa = t.cfg.page_allowed
+            t.cfg.netapp = True
+            t.cfg.report_db = True
+            t.cfg.page_enforced = lambda k: k in ("ops", "snapmirror", "snapshots")
+            t.cfg.page_allowed = lambda cn, key, level="View": (key in active_rights[cn]) if cn in active_rights else orig_pa(cn, key, level)
+            t.cfg.ask_act = ask_act.Config({})
+            ops_doc = _sample_ops_doc()
+            with unittest.mock.patch.object(sp.ops_model, "build_ops_model", return_value=ops_doc):
+                code, out_v, _ = t.req("/api/ask-act/vmware", cn=ALL_LIVE_CN, body={"action": "suggestion", "suggestion_id": "vols-high"})
+                self.assertEqual(code, 200, out_v)
+                vol_id = json.loads(out_v)["id"]
+
+                code, out_sm, _ = t.req("/api/ask-act/vmware", cn=ALL_LIVE_CN, body={"action": "suggestion", "suggestion_id": "sm-behind"})
+                self.assertEqual(code, 200, out_sm)
+                sm_id = json.loads(out_sm)["id"]
+
+                # Revoke snapmirror (keep ops!)
+                active_rights[ALL_LIVE_CN] = {"ops"}
+
+                # History returns ONLY vol_id (ops); sm_id AND legacy_id are excluded!
+                code, htxt, _ = t.req("/api/ask-act/history?kind=vmware&key=live", cn=ALL_LIVE_CN)
+                self.assertEqual(code, 200, htxt)
+                ids = {it["id"] for it in json.loads(htxt)["history"]}
+                self.assertIn(vol_id, ids)
+                self.assertNotIn(sm_id, ids)
+                self.assertNotIn(legacy_id, ids)
+
+                # Rating sm_id or legacy_id after losing access -> 403
+                code, r_sm, _ = t.req("/api/ask-act/rate", cn=ALL_LIVE_CN, body={"kind": "vmware", "key": "live", "id": sm_id, "rating": 1})
+                self.assertEqual(code, 403, r_sm)
+                code, r_leg, _ = t.req("/api/ask-act/rate", cn=ALL_LIVE_CN, body={"kind": "vmware", "key": "live", "id": legacy_id, "rating": 1})
+                self.assertEqual(code, 403, r_leg)
+                # Rating vol_id still works
+                code, r_vol, _ = t.req("/api/ask-act/rate", cn=ALL_LIVE_CN, body={"kind": "vmware", "key": "live", "id": vol_id, "rating": 1})
+                self.assertEqual(code, 200, r_vol)
+        finally:
+            t.tearDown()
+
     def test_netapp_guard_and_stored_suggestions_filter_by_right(self):
         msg, tpls = ask_vmware.guard_question("expand NetApp volume vol_ds03")
         self.assertTrue(msg)

@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -330,7 +331,7 @@ _TOKEN = re.compile(
     r"(?!R\d+\b|DMNDN?\d+\b|CVE-\d)(?=[a-zA-Z])[\w-]{0,62}\d[\w-]*)|"
     rf"(?P<person>{_PERSON}(?:,?[ \t]+(?:[A-Z]\.?[ \t]+)?{_PERSON}){{1,2}})"
     r")(?![\w-])")
-_LABEL = re.compile(r"\b(host(?:name)?|server|node|machine|computer|vm|owner|author|ea[ _]lead|requested[ _]by|user|person|name)"
+_LABEL = re.compile(r"\b(host(?:name)?|server|node|machine|computer|vm|owner|author|ea[ _]lead|(?:requested|started)[ _]by|user|person|name)"
                     r"[ \t]*[:=][ \t]*([\w'’-]+(?:\.?[ \t]+[A-Z][\w'’-]*){0,3})", re.I)
 _WORD = re.compile(r"[\w-]+(?:['’][\w-]+)*")
 
@@ -409,12 +410,15 @@ class _Report(HTMLParser):
     def __init__(self):
         super().__init__()
         self.rows = []
+        self.row_hosts = []
+        self.row_finding_kinds = {}
         self.headers = []
         self.page = []
         self.depth = 0
         self.skip = False
         self.deferred = False
         self.cell = None
+        self._cur_finding_kind = ""
 
     def _unpack(self, data):
         # site_report_web._RowNodes encodes each element as [shape_id, *children].
@@ -446,6 +450,12 @@ class _Report(HTMLParser):
                 self.classes = (info.get("class") or "").split()
                 self.cells = []
                 self.is_data = False
+                self._cur_finding_kind = str(info.get("data-finding-kind") or "").strip().lower()
+        elif tag == "a" and self.depth >= 1 and not self._cur_finding_kind:
+            href = str(info.get("href") or "")
+            mf = re.search(r"[?&]finding_id=([a-z0-9_]+)(?:%3A|:)", href, re.I)
+            if mf:
+                self._cur_finding_kind = mf.group(1).lower()
         elif tag in ("td", "th") and self.depth == 1:
             self.cell = []
             self.label = info.get("data-l")
@@ -479,6 +489,7 @@ class _Report(HTMLParser):
                 return
             detail = "xr" in self.classes
             parts = []
+            hosts = set()
             for i, (label, value) in enumerate(self.cells):
                 if not value:
                     continue
@@ -486,13 +497,22 @@ class _Report(HTMLParser):
                     label = self.headers[i]
                 if label and re.search(_BIRTH, label, re.I):
                     value = _REMOVED
+                if not detail and label and re.fullmatch(r"(?:host(?:name)?|server|node|machine|computer|vm)", label.strip(), re.I):
+                    cand = value.split()[0].strip(".,;:").lower()
+                    if cand and not cand.isdigit() and cand not in ("unknown", "none", "true", "false"):
+                        hosts.add(cand)
                 parts.append((label + ": " if label else "") + value)
             line = " | ".join(parts)
             if detail:
                 if self.rows:
                     self.rows[-1] += " | Details: " + line
+                    if self._cur_finding_kind and len(self.rows) not in self.row_finding_kinds:
+                        self.row_finding_kinds[len(self.rows)] = self._cur_finding_kind
             else:
                 self.rows.append("R%d %s" % (len(self.rows) + 1, line))
+                self.row_hosts.append(hosts)
+                if self._cur_finding_kind:
+                    self.row_finding_kinds[len(self.rows)] = self._cur_finding_kind
 
 
 def publication(root, rel, revision, modified):
@@ -791,9 +811,18 @@ def actions_context(cards, filters=""):
     return header, rows, "rows"
 
 
+def approval_allowed(ap):
+    """P1-3: Only decidable approvals or verified self-started runs (never unknown_starter)."""
+    if not isinstance(ap, dict):
+        return False
+    if ap.get("may_decide"):
+        return True
+    return bool(ap.get("self")) and not bool(ap.get("unknown_starter"))
+
+
 def approval_context(approvals, approval_id=None):
     """Same (header, rows, 'rows') shape. Caller passes ONLY approvals this person may decide or started."""
-    items = [a for a in (approvals or ()) if isinstance(a, dict) and (a.get("may_decide") or a.get("self"))]
+    items = [a for a in (approvals or ()) if approval_allowed(a)]
     if approval_id is not None:
         items = [a for a in items if str(a.get("id")) == str(approval_id)]
         if not items:
@@ -801,11 +830,22 @@ def approval_context(approvals, approval_id=None):
     header = "Approvals (%d waiting for your decision or started by you)" % len(items)
     rows = []
     for i, a in enumerate(items, 1):
+        req_by = str(a.get("requested_by") or "").strip()
+        aap_u = str(a.get("aap_user") or "").strip()
+        launched = str(a.get("launched_in") or "").strip()
+        if req_by:
+            starter_part = "Requested by: %s" % _one_line(req_by, 120)
+        elif aap_u:
+            starter_part = "Requested by: %s (in AAP)" % _one_line(aap_u, 120)
+        elif launched.startswith("AAP: "):
+            starter_part = "Requested by: %s" % _one_line(launched[5:], 120)
+        else:
+            starter_part = "Launched in: %s" % _one_line(launched or "unknown", 120)
         parts = [
             "Approval #%s" % _one_line(a.get("id") or "", 20),
             "Workflow: %s (job %s)" % (_one_line(a.get("workflow") or a.get("title") or "", 160), _one_line(a.get("workflow_job") or "", 20)),
             "Step: %s" % _one_line(a.get("name") or "", 160),
-            "Started by: %s" % _one_line(a.get("requested_by") or a.get("launched_in") or "unknown", 120),
+            starter_part,
             "Waiting since: %s" % _one_line(a.get("created_text") or a.get("created") or "-", 60),
             "Decision: %s" % ("You may approve or deny" if a.get("may_decide") else "Started by you (cannot self-approve)"),
         ]
@@ -846,36 +886,157 @@ def approval_context(approvals, approval_id=None):
     return header, rows, "rows"
 
 
+def _finding_kind_from_value(val):
+    if not isinstance(val, str):
+        return ""
+    head = val.strip().split(":", 1)[0].strip().lower()
+    return head if head in FINDING_JOB_MAP else ""
+
+
+def _finding_kind_from_action(action_name):
+    if not isinstance(action_name, str):
+        return ""
+    low = action_name.strip().lower()
+    for fk, (akey, _tpl) in FINDING_JOB_MAP.items():
+        if akey and akey.lower() == low:
+            return fk
+    return ""
+
+
+def report_structured_meta(html, selection=None):
+    """Structured hosts and finding kinds from report table columns/links (never free prose)."""
+    page = _Report()
+    page.feed(html.decode("utf-8", "replace") if isinstance(html, bytes) else html)
+    page.close()
+    if selection is not None:
+        chosen = [n for n in dict.fromkeys(selection) if 1 <= n <= len(page.rows)]
+    else:
+        chosen = list(range(1, len(page.rows) + 1))
+    hosts = set()
+    row_fk = {}
+    fks = set()
+    for n in chosen:
+        if n - 1 < len(page.row_hosts):
+            hosts.update(page.row_hosts[n - 1])
+        fk = page.row_finding_kinds.get(n)
+        if fk and fk in FINDING_JOB_MAP:
+            row_fk[n] = fk
+            fks.add(fk)
+    return {"hosts": hosts, "finding_kinds": fks, "row_finding_kinds": row_fk}
+
+
+def container_structured_meta(doc, key, selection=None):
+    """Structured hosts from container inventory only (never logs/inspect text)."""
+    hosts = set()
+    host_rows = (doc or {}).get("hosts") or []
+    if key == "fleet":
+        index = []
+        for h in host_rows:
+            index.append(h.get("name"))
+            index.extend(h.get("name") for _c in (h.get("containers") or ()))
+        for n in dict.fromkeys(selection or ()):
+            if 1 <= n <= len(index) and index[n - 1]:
+                hosts.add(str(index[n - 1]).strip().lower())
+    else:
+        try:
+            parts = json.loads(key)
+            if isinstance(parts, list) and len(parts) == 3 and isinstance(parts[0], str) and parts[0].strip():
+                hosts.add(parts[0].strip().lower())
+        except ValueError:
+            pass
+    return {"hosts": hosts, "finding_kinds": {"container"} if hosts else set(), "row_finding_kinds": {}}
+
+
+def job_structured_meta(job, progress=None):
+    """Structured hosts and finding kind from job record ONLY (never readable/stdout output)."""
+    job = job if isinstance(job, dict) else {}
+    pg = progress if isinstance(progress, dict) else {}
+    hosts = set()
+    for h in pg.get("hosts") or job.get("hosts") or ():
+        if isinstance(h, dict) and h.get("host"):
+            cand = str(h["host"]).strip().lower()
+            if cand and not cand.isdigit():
+                hosts.add(cand)
+    vals = job.get("values") or {}
+    if isinstance(vals, dict):
+        tgt = str(vals.get("target") or "").strip().lower()
+        if tgt and not tgt.isdigit() and "," not in tgt and " " not in tgt:
+            hosts.add(tgt)
+    fks = set()
+    if isinstance(vals, dict):
+        fk = _finding_kind_from_value(vals.get("finding_id"))
+        if fk:
+            fks.add(fk)
+    if not fks:
+        fk = _finding_kind_from_action(job.get("action"))
+        if fk:
+            fks.add(fk)
+    return {"hosts": hosts, "finding_kinds": fks, "row_finding_kinds": {}}
+
+
+def approval_structured_meta(approvals, approval_id=None):
+    """Structured hosts and finding kinds from approved-view records ONLY."""
+    items = [a for a in (approvals or ()) if approval_allowed(a)]
+    if approval_id is not None:
+        items = [a for a in items if str(a.get("id")) == str(approval_id)]
+    hosts = set()
+    fks = set()
+    for a in items:
+        vals = a.get("values") or {}
+        if isinstance(vals, dict):
+            tgt = str(vals.get("target") or "").strip().lower()
+            if tgt and not tgt.isdigit() and "," not in tgt and " " not in tgt:
+                hosts.add(tgt)
+            fk = _finding_kind_from_value(vals.get("finding_id"))
+            if fk:
+                fks.add(fk)
+        plan = a.get("plan")
+        if isinstance(plan, dict):
+            for ch in (plan.get("changes") or ())[:20]:
+                if isinstance(ch, dict):
+                    h = str(ch.get("host") or ch.get("target") or "").strip().lower()
+                    if h and not h.isdigit():
+                        hosts.add(h)
+        af = _finding_kind_from_action(a.get("action"))
+        if af:
+            fks.add(af)
+    return {"hosts": hosts, "finding_kinds": fks, "row_finding_kinds": {}}
+
+
+def actions_structured_meta():
+    return {"hosts": set(), "finding_kinds": set(), "row_finding_kinds": {}}
+
+
 def extract_context_hosts(context):
-    """Return canonical hostnames (FQDN + short names) mentioned in context header/rows."""
+    """Return canonical hostnames (FQDN + short names) from explicit labelled host fields only."""
     if not context:
         return set()
     header, rows = context[0], context[1]
     blob = str(header or "") + "\n" + "\n".join(str(r) for r in (rows or ()))
     hosts = set()
-    # Explicit labelled host fields first
     for m in re.finditer(r"(?:^|[|\n])\s*(?:Host|Server|Node|Target|VM|Limit)\s*[:=]\s*([A-Za-z0-9][A-Za-z0-9_.-]{1,252})", blob, re.I):
         h = m.group(1).strip(".,;:").lower()
         if h and not h.isdigit() and h not in ("unknown", "none", "true", "false"):
             hosts.add(h)
-    # FQDN-like host tokens (exclude common non-host extensions)
-    for m in re.finditer(r"\b([a-zA-Z0-9][a-zA-Z0-9-]{0,62}(?:\.[a-zA-Z0-9-]{1,62}){2,})\b", blob):
-        tok = m.group(1).lower()
-        if tok.endswith((".html", ".htm", ".json", ".yml", ".yaml", ".py", ".js", ".css", ".csv", ".txt", ".docx", ".xlsx", ".pdf", ".service", ".timer", ".conf", ".log")):
-            continue
-        if re.fullmatch(r"\d+(?:\.\d+)+", tok):
-            continue
-        hosts.add(tok)
     return hosts
 
 
+def _row_ids_from_lines(lines):
+    out = set()
+    for ln in lines or ():
+        m = re.match(r"^R([1-9]\d*)(?:\s|$)", str(ln))
+        if m:
+            out.add(int(m.group(1)))
+    return out
+
+
 def context_limits(context):
-    """Return (max_row, valid_sections_set, valid_hosts_set) from a prepared context tuple."""
+    """Return (valid_row_ids_set, valid_sections_set, valid_hosts_set) from a prepared context tuple."""
     if not context:
-        return 0, set(), set()
+        return set(), set(), set()
     rows, unit = context[1] or [], context[2] if len(context) > 2 else "rows"
     files = context[3] if len(context) > 3 else []
-    max_row = len(rows) if unit == "rows" else 0
+    valid_rows = _row_ids_from_lines(rows) if unit == "rows" else set()
     sections = set()
     if unit == "sections":
         for row in rows:
@@ -885,64 +1046,168 @@ def context_limits(context):
     for item in files or ():
         if isinstance(item, dict) and item.get("id") is not None:
             sections.add("S:file-%d" % item["id"])
-    return max_row, sections, extract_context_hosts(context)
+    return valid_rows, sections, extract_context_hosts(context)
 
 
-# ---- Command safety check & ESXi certificate expiry fix-up ---------------------------------------------------------
+# ---- Command safety check (strict read-only allow-list) & ESXi certificate expiry fix-up ---------------------------
 ESXI_CERT_EXPIRY_CMD = "Get-VIMachineCertificate -VMHost <host> | Select-Object Subject,NotAfter"
 _BROKEN_ESXI_CERT_RX = re.compile(
     r"Get-View[^|\n]*\|[^|\n]*Out-Null.*Certificate|"
     r"Get-VMHost\b[^\n]*\.Config\.Certificate(?:\.Length)?\b",
     re.I,
 )
-# Fixed server-side word/pattern check on command text ONLY (never labels, never executed).
-# Errs on the side of tagging "changes the host".
-_CHANGE_CMD_RX = re.compile(
-    r"(?:"
-    # Linux / POSIX mutators
-    r"\b(?:rm|rmdir|mv|cp|chmod|chown|chgrp|chcon|restorecon|semanage|setsebool|sed\s+-i|tee|dd|"
-    r"mkfs(?:\.\w+)?|lvextend|lvresize|lvcreate|lvremove|vgextend|pvresize|xfs_growfs|resize2fs|"
-    r"fdisk|parted|gdisk|sfdisk|mount|umount|swapon|swapoff|kill|pkill|killall|"
-    r"reboot|shutdown|poweroff|halt|init\s+[06]|truncate|shred|touch|mkdir|ln\s+|"
-    r"useradd|usermod|userdel|groupadd|groupmod|groupdel|passwd|chage|visudo|"
-    r"sysctl\s+-w|hostnamectl\s+set-|timedatectl\s+set-|localectl\s+set-|"
-    r"ip\s+(?:addr|link|route)\s+(?:add|del|set|replace|flush)|nmcli\s+(?:con|dev)\s+(?:mod|add|del|up|down)|"
-    r"eval|crontab\s+-[er])\b|"
-    r"\bsystemctl\s+(?:re)?(?:start|stop|reload|enable|disable|mask|unmask|daemon-reload|isolate|reboot|poweroff|restart)\b|"
-    r"\bservice\s+\S+\s+(?:re)?(?:start|stop|reload)\b|"
-    r"\b(?:dnf|yum|apt(?:-get)?)\s+(?:install|remove|erase|update|upgrade|clean|purge|autoremove|reinstall|downgrade)\b|"
-    r"\brpm\s+-[a-zA-Z]*[ieU]|"
-    r"\bjournalctl\s+--(?:vacuum|rotate|flush)\S*|"
-    r"\bchronyc\s+(?:makestep|burst|online|offline|add|delete|reload)\b|"
-    r"\bfapolicyd-cli\s+--(?:file|update|delete)\b|"
-    r"\bfirewall-cmd\s+--(?:add|remove|reload|runtime-to-permanent|set-default-zone)\S*|"
-    r"\bpodman\s+(?:run|start|stop|restart|rm|rmi|kill|prune|exec|pull|create|load|build|update)\b|"
-    r"\bdocker\s+(?:run|start|stop|restart|rm|rmi|kill|prune|exec|pull|create|load|build|update)\b|"
-    r"\bfind\b[^\n]*\s-(?:delete|exec|execdir|ok)\b|"
-    r"\b(?:bash|sh|zsh|ksh)\s+-c\b|"
-    r"\bpython[23]?\s+-c\b|"
-    # Shell redirection (excluding 2>/dev/null and 2>&1)
-    r"(?<![2&])>{1,2}\s*(?!/dev/null\b|&1\b)\S|"
-    r"\$\(|`[^`]+`|"
-    # Windows / PowerCLI mutators
-    r"\b(?:Set|New|Remove|Add|Clear|Restart|Stop|Start|Disable|Enable|Move|Rename|Reset|Update|Install|Uninstall|Invoke|Register|Unregister|Enter|Exit)-[A-Za-z][A-Za-z0-9]*\b|"
-    r"\b(?:net\s+(?:start|stop|user|localgroup|share)|sc\s+(?:start|stop|config|delete|create)|icacls|reg\s+(?:add|delete|import)|bcdedit|diskpart)\b|"
-    # ONTAP mutators
-    r"\b(?:volume|vol|snapmirror|snapshot|aggregate|aggr|lun|node|vserver|lif|export-policy|network\s+interface)\s+(?:\S+\s+){0,3}(?:modify|create|delete|destroy|remove|resize|offline|online|resync|break|quiesce|abort|release|restore|revert|takeover|giveback|halt|reboot|migrate|move|update|add-rule|remove-rule)\b|"
-    r"\bset\s+-privilege\s+(?:advanced|diag(?:nostic)?)\b"
-    r")",
-    re.I,
-)
+_RO_SIMPLE_CMDS = frozenset((
+    "df", "du", "free", "uptime", "uname", "hostname", "date", "id", "whoami", "w", "who", "last",
+    "ps", "ls", "stat", "lsblk", "blkid", "findmnt", "lscpu", "lsmem", "lspci", "lsof", "ss",
+    "netstat", "dig", "nslookup", "host", "getent", "cat", "head", "tail", "grep", "egrep", "fgrep",
+    "wc", "file", "readlink", "realpath", "which", "getenforce", "sestatus", "ausearch", "aureport",
+    "pvs", "vgs", "lvs", "pvdisplay", "vgdisplay", "lvdisplay",
+))
+_RO_PIPE_CMDS = frozenset((
+    "grep", "egrep", "fgrep", "head", "tail", "uniq", "wc", "cut", "tr", "column", "cat", "nl", "fold",
+))
+_RO_PS_PIPE_CMDS = frozenset((
+    "select-object", "where-object", "sort-object", "format-table", "format-list",
+    "measure-object", "group-object", "out-string",
+))
+_RO_PS_CMD_RX = re.compile(r"^(?:Get|Test|Measure|Select|Format|Show|Find|Resolve)-[A-Za-z][A-Za-z0-9]*$", re.I)
+_RO_ONTAP_CMDS = frozenset((
+    "volume", "vol", "aggregate", "aggr", "snapmirror", "snapshot", "lun", "node", "vserver",
+    "network", "storage", "cluster", "system", "event",
+))
+_ONTAP_MUTATORS = frozenset((
+    "modify", "create", "delete", "destroy", "remove", "resize", "offline", "online", "resync",
+    "break", "quiesce", "abort", "release", "restore", "revert", "takeover", "giveback", "halt",
+    "reboot", "migrate", "move", "update", "add-rule", "remove-rule", "set", "start", "stop",
+))
+
+
+def _first_non_opt(args):
+    skip_next = False
+    for a in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if a in ("--enablerepo", "--disablerepo", "-u", "--unit", "--setopt", "-H", "-M", "-n"):
+            skip_next = True
+            continue
+        if a.startswith("-"):
+            continue
+        return a.lower()
+    return ""
+
+
+def _is_readonly_segment(seg, is_pipe=False):
+    if any(ch in seg for ch in ("{", "}")):
+        return False
+    try:
+        toks = shlex.split(seg)
+    except ValueError:
+        return False
+    if not toks:
+        return False
+    cmd0 = toks[0]
+    cmd = cmd0.lower()
+    args = toks[1:]
+    low_args = [a.lower() for a in args]
+
+    # PowerShell / PowerCLI filters & cmdlets
+    if "-outfile" in low_args or any(a.startswith("-outfile:") for a in low_args):
+        return False
+    if is_pipe:
+        if cmd in _RO_PS_PIPE_CMDS:
+            return True
+        if cmd == "sort":
+            return not any(a in ("-o", "--output") or a.startswith("--output=") for a in low_args)
+        return cmd in _RO_PIPE_CMDS
+
+    if cmd in _RO_SIMPLE_CMDS:
+        return True
+    if _RO_PS_CMD_RX.fullmatch(cmd0):
+        return True
+    if cmd == "systemctl":
+        return _first_non_opt(args) in {
+            "status", "is-active", "is-enabled", "is-failed", "list-units", "list-unit-files",
+            "list-timers", "list-sockets", "list-dependencies", "show", "cat",
+        }
+    if cmd == "journalctl":
+        bad_prefixes = ("--vacuum", "--rotate", "--flush", "--sync", "--relinquish",
+                        "--smart-relinquish", "--setup-keys", "--update-catalog")
+        return not any(a.startswith(bad_prefixes) for a in low_args)
+    if cmd == "chronyc":
+        return _first_non_opt(args) in {
+            "tracking", "sources", "sourcestats", "activity", "ntpdata", "rtcdata", "serverstats", "waitsync",
+        }
+    if cmd in ("dnf", "yum"):
+        sub = _first_non_opt(args)
+        if sub in {"list", "info", "check-update", "repolist", "provides", "whatprovides", "search", "repoquery"}:
+            return True
+        if sub == "history":
+            return not any(a in {"undo", "redo", "rollback"} for a in low_args)
+        return False
+    if cmd == "rpm":
+        if any(a.startswith(("--install", "--erase", "--upgrade", "--freshen", "--reinstall", "--setperms", "--setugids")) for a in low_args):
+            return False
+        if any(re.fullmatch(r"-[a-zA-Z]*[ieU][a-zA-Z]*", a) for a in args):
+            return False
+        return any(a in ("-V", "--verify", "--query") or a.startswith("-q") for a in args)
+    if cmd in ("podman", "docker"):
+        return _first_non_opt(args) in {"ps", "logs", "inspect", "images", "info", "version", "stats", "top", "port"}
+    if cmd == "ip":
+        obj = _first_non_opt(args)
+        if obj not in {"addr", "a", "address", "link", "l", "route", "r", "neigh", "n"}:
+            return False
+        return not any(a in {"add", "del", "delete", "set", "replace", "change", "flush", "append", "prepend"} for a in low_args)
+    if cmd == "firewall-cmd":
+        ok_prefix = ("--list-", "--get-", "--query-", "--zone=")
+        saw_ro = False
+        for a in low_args:
+            if a == "--state" or a.startswith(("--list-", "--get-", "--query-")):
+                saw_ro = True
+            elif a == "--permanent" or a.startswith(ok_prefix):
+                continue
+            else:
+                return False
+        return saw_ro
+    if cmd == "fapolicyd-cli":
+        return bool(low_args) and all(a in {"--list", "--check-config", "--check-status", "--check-trustdb", "--dump-db"} for a in low_args)
+    if cmd in ("timedatectl", "hostnamectl", "localectl"):
+        sub = _first_non_opt(args)
+        return (not sub) or sub in {"status", "show", "timesync-status"}
+    if cmd == "sysctl":
+        if any(a in ("-w", "--write", "-p", "--load", "--system") or "=" in a for a in low_args):
+            return False
+        return bool(args)
+    if cmd == "openssl":
+        sub = _first_non_opt(args)
+        if "-out" in low_args:
+            return False
+        return (sub == "x509" and "-noout" in low_args) or sub == "s_client"
+    if cmd in _RO_ONTAP_CMDS:
+        return "show" in low_args and not any(a in _ONTAP_MUTATORS for a in low_args)
+    return False
 
 
 def command_changes_host(cmd):
-    """Fixed server-side word check on command text only. Errs on the side of tagging True."""
+    """P2-3: Strict read-only allow-list. Returns False ONLY for single known read-only commands
+    (optionally piped into read-only filters). Everything else returns True ('changes the host')."""
     text = str(cmd or "").strip()
     if not text:
         return False
-    # Strip harmless stderr redirects before testing shell redirection
-    cleaned = re.sub(r"\b2\s*>\s*/dev/null\b|\b2\s*>&\s*1\b", " ", text)
-    return bool(_CHANGE_CMD_RX.search(cleaned))
+    if "\n" in text or "\r" in text:
+        return True
+    # Strip token-bounded harmless stderr redirects only
+    cleaned = re.sub(r"(?:^|\s)2\s*>\s*/dev/null(?=\s|$)|(?:^|\s)2\s*>&\s*1(?=\s|$)", " ", text).strip()
+    if not cleaned:
+        return True
+    if any(ch in cleaned for ch in (";", "&", ">", "<", "`")) or "$(" in cleaned or "${" in cleaned:
+        return True
+    segments = [s.strip() for s in cleaned.split("|")]
+    if not segments or any(not s for s in segments):
+        return True
+    if not _is_readonly_segment(segments[0], is_pipe=False):
+        return True
+    return any(not _is_readonly_segment(seg, is_pipe=True) for seg in segments[1:])
 
 
 def normalize_command(cmd):
@@ -1020,8 +1285,22 @@ def resolve_job_button(finding_kind, hosts, portal, cfg, cn, template_allowed_fn
         return None
     vars_map = picked_act.get("vars") or {}
     prefill = {}
-    if len(hosts or ()) == 1 and "target" in vars_map:
-        prefill["target"] = str(hosts[0])
+    if len(hosts or ()) == 1 and isinstance(vars_map.get("target"), dict):
+        cand = str(hosts[0])
+        tvar = vars_map["target"]
+        tkind = str(tvar.get("kind") or "")
+        tvals = tvar.get("values")
+        ok_target = False
+        if isinstance(tvals, (list, tuple, set)):
+            ok_target = cand in [str(x) for x in tvals]
+        elif tkind in ("inventory_host", "hosts") and hasattr(portal, "check") and getattr(portal, "aap", None) is not None:
+            try:
+                _v, probs = portal.check(picked_key, {"target": cand}, picked_act)
+                ok_target = "target" not in (probs or {})
+            except Exception:
+                ok_target = False
+        if ok_target:
+            prefill["target"] = cand
     base = getattr(cfg, "path", "/portal/")
     url = base + "actions/" + urllib.parse.quote(picked_key, safe="")
     if prefill:
@@ -1050,13 +1329,19 @@ def _clean_str(val, cap):
     return _CTRL_RX.sub("", val).strip()[:cap]
 
 
-def _clean_rows(raw_rows, max_row):
-    if not isinstance(raw_rows, list) or max_row <= 0:
+def _clean_rows(raw_rows, valid_rows):
+    if not isinstance(raw_rows, list) or not valid_rows:
+        return []
+    if isinstance(valid_rows, int):
+        allowed = set(range(1, valid_rows + 1)) if valid_rows > 0 else set()
+    else:
+        allowed = {int(x) for x in valid_rows if type(x) is int and x >= 1}
+    if not allowed:
         return []
     out = []
     seen = set()
     for item in raw_rows[:100]:
-        if type(item) is int and 1 <= item <= max_row and item not in seen:
+        if type(item) is int and item in allowed and item not in seen:
             seen.add(item)
             out.append(item)
     return sorted(out)
@@ -1133,14 +1418,20 @@ def _clean_commands(raw_cmds):
     return out
 
 
-def parse_answer_cards(text, valid_rows=0, valid_sections=(), valid_hosts=(), job_resolver=None):
+def parse_answer_cards(text, valid_rows=0, valid_sections=(), valid_hosts=(),
+                       structured_kinds=None, row_finding_kinds=None, job_resolver=None):
     """Parse NDJSON lines into strictly validated card blocks. Falls back to plain text safely.
 
-    Never executes commands. Never keeps model-supplied URLs or templates.
+    Never executes commands. Never keeps model-supplied URLs, links, job keys, or finding kinds.
+    Job buttons are derived strictly from trusted structured_kinds / row_finding_kinds.
     """
     raw = str(text or "")
     if not raw.strip():
         return {"format": "plain", "blocks": [], "plain_reason": "Shown as plain text"}
+
+    allowed_fks = {str(k).strip().lower() for k in (structured_kinds or ()) if str(k).strip().lower() in FINDING_JOB_MAP}
+    row_fks = {int(k): str(v).strip().lower() for k, v in (row_finding_kinds or {}).items()
+               if str(v).strip().lower() in FINDING_JOB_MAP}
 
     lines = raw.splitlines()
     blocks = []
@@ -1207,8 +1498,14 @@ def parse_answer_cards(text, valid_rows=0, valid_sections=(), valid_hosts=(), jo
             rows = _clean_rows(obj.get("rows"), valid_rows)
             sections = _clean_sections(obj.get("sections"), valid_sections)
             commands = _clean_commands(obj.get("commands"))
-            # Deterministic server-side finding_kind -> job button (never model-provided URL/template)
-            finding_kind = _clean_str(obj.get("finding_kind") or obj.get("finding"), 64).lower()
+            # P1-4 + P1-5: finding_kind comes STRICTLY from trusted structured record, NEVER from model output.
+            cited_fks = [row_fks[r] for r in rows if r in row_fks]
+            if cited_fks:
+                finding_kind = cited_fks[0] if len(set(cited_fks)) == 1 else ""
+            elif not row_fks and len(allowed_fks) == 1:
+                finding_kind = next(iter(allowed_fks))
+            else:
+                finding_kind = ""
             job = None
             if job_resolver is not None and finding_kind:
                 try:
@@ -1225,9 +1522,9 @@ def parse_answer_cards(text, valid_rows=0, valid_sections=(), valid_hosts=(), jo
                 "commands": commands,
                 "rows": rows,
                 "sections": sections,
-                "finding_kind": finding_kind if finding_kind in FINDING_JOB_MAP else "",
+                "finding_kind": finding_kind,
                 "job": job,
-                "no_job": bool(finding_kind and job is None),
+                "no_job": job is None,
             }
             blocks.append(block)
             counts["card"] += 1
@@ -1280,6 +1577,171 @@ def parse_answer_cards(text, valid_rows=0, valid_sections=(), valid_hosts=(), jo
         return {"format": "plain", "blocks": [], "plain_reason": "Shown as plain text"}
     if bad_lines > len(blocks) + 2 and not saw_done:
         return {"format": "plain", "blocks": [], "plain_reason": "Shown as plain text"}
+    return {"format": "cards", "blocks": blocks, "plain_reason": ""}
+
+
+def mask_cards_for_storage(cards_doc, masker):
+    """P1-4: Persist masked server-validated cards without any job URLs or raw hosts."""
+    if not isinstance(cards_doc, dict) or cards_doc.get("format") != "cards":
+        return None
+    m = masker.mask if masker is not None else (lambda s: scrub(str(s)))
+    out_blocks = []
+    for b in (cards_doc.get("blocks") or ())[:30]:
+        if not isinstance(b, dict):
+            continue
+        kind = _clean_str(b.get("kind"), 20).lower()
+        if kind == "summary":
+            out_blocks.append({
+                "kind": "summary",
+                "text": m(_clean_str(b.get("text"), 600)),
+                "rows": [r for r in (b.get("rows") or ()) if type(r) is int and r >= 1][:100],
+                "sections": [str(s) for s in (b.get("sections") or ())[:20]],
+            })
+        elif kind in ("item", "group"):
+            cmds = []
+            for cm in (b.get("commands") or ())[:4]:
+                if not isinstance(cm, dict):
+                    continue
+                cmd_txt = normalize_command(_clean_str(cm.get("cmd"), 500))
+                if not cmd_txt:
+                    continue
+                cmds.append({
+                    "label": m(_clean_str(cm.get("label"), 120) or "Command"),
+                    "cmd": m(cmd_txt),
+                    "os": _clean_str(cm.get("os"), 24),
+                    "changes": command_changes_host(cmd_txt),
+                })
+            fk = _clean_str(b.get("finding_kind"), 64).lower()
+            out_blocks.append({
+                "kind": kind,
+                "level": _clean_str(b.get("level"), 16).lower() or "info",
+                "title": m(_clean_str(b.get("title"), 180) or "Finding"),
+                "hosts": [m(str(h)) for h in (b.get("hosts") or ())[:50]],
+                "problem": m(_clean_str(b.get("problem"), 600)),
+                "do": m(_clean_str(b.get("do"), 600)),
+                "commands": cmds,
+                "rows": [r for r in (b.get("rows") or ()) if type(r) is int and r >= 1][:100],
+                "sections": [str(s) for s in (b.get("sections") or ())[:20]],
+                "finding_kind": fk if fk in FINDING_JOB_MAP else "",
+            })
+        elif kind == "compare":
+            cols = [m(_clean_str(c, 80)) for c in (b.get("columns") or ())[:8]]
+            rdata = [[m(_clean_str(cell, 200)) for cell in r[:len(cols)]]
+                     for r in (b.get("rows_data") or ())[:40] if isinstance(r, list)]
+            if cols and rdata:
+                out_blocks.append({
+                    "kind": "compare",
+                    "title": m(_clean_str(b.get("title"), 180)),
+                    "columns": cols,
+                    "rows_data": rdata,
+                    "rows": [r for r in (b.get("rows") or ()) if type(r) is int and r >= 1][:100],
+                    "sections": [str(s) for s in (b.get("sections") or ())[:20]],
+                })
+        elif kind == "note":
+            out_blocks.append({
+                "kind": "note",
+                "text": m(_clean_str(b.get("text"), 600)),
+                "rows": [r for r in (b.get("rows") or ()) if type(r) is int and r >= 1][:100],
+                "sections": [str(s) for s in (b.get("sections") or ())[:20]],
+            })
+    if not out_blocks:
+        return None
+    return {"format": "cards", "blocks": out_blocks, "plain_reason": ""}
+
+
+def revalidate_stored_cards(cards_json, portal, cfg, cn, template_allowed_fn):
+    """P1-4: Revalidate stored cards on history read and re-resolve job buttons against current rights."""
+    if not isinstance(cards_json, str) or not cards_json.strip():
+        return None
+    try:
+        raw_doc = json.loads(cards_json)
+    except ValueError:
+        return None
+    if not isinstance(raw_doc, dict) or raw_doc.get("format") != "cards" or not isinstance(raw_doc.get("blocks"), list):
+        return None
+    blocks = []
+    for b in raw_doc["blocks"][:30]:
+        if not isinstance(b, dict):
+            continue
+        kind = _clean_str(b.get("kind"), 20).lower()
+        if kind == "summary":
+            txt = _clean_str(b.get("text"), 600)
+            if txt:
+                blocks.append({
+                    "kind": "summary",
+                    "text": txt,
+                    "rows": [r for r in (b.get("rows") or ()) if type(r) is int and r >= 1][:100],
+                    "sections": [str(s) for s in (b.get("sections") or ())[:20]],
+                })
+        elif kind in ("item", "group"):
+            level = _clean_str(b.get("level"), 16).lower()
+            if level not in _CARD_LEVELS:
+                level = "info"
+            title = _clean_str(b.get("title"), 180)
+            problem = _clean_str(b.get("problem"), 600)
+            do_this = _clean_str(b.get("do"), 600)
+            if not (title or problem or do_this):
+                continue
+            cmds = []
+            for cm in (b.get("commands") or ())[:4]:
+                if not isinstance(cm, dict):
+                    continue
+                cmd_txt = normalize_command(_clean_str(cm.get("cmd"), 500))
+                if not cmd_txt:
+                    continue
+                cmds.append({
+                    "label": _clean_str(cm.get("label"), 120) or "Command",
+                    "cmd": cmd_txt,
+                    "os": _clean_str(cm.get("os"), 24),
+                    "changes": command_changes_host(cmd_txt),
+                })
+            fk = _clean_str(b.get("finding_kind"), 64).lower()
+            fk = fk if fk in FINDING_JOB_MAP else ""
+            job = None
+            if fk and portal is not None and template_allowed_fn is not None:
+                try:
+                    # Masked history never prefills a target host.
+                    job = resolve_job_button(fk, [], portal, cfg, cn, template_allowed_fn)
+                except Exception:
+                    job = None
+            blocks.append({
+                "kind": kind,
+                "level": level,
+                "title": title or "Finding",
+                "hosts": [_clean_str(h, 120) for h in (b.get("hosts") or ())[:50] if _clean_str(h, 120)],
+                "problem": problem,
+                "do": do_this,
+                "commands": cmds,
+                "rows": [r for r in (b.get("rows") or ()) if type(r) is int and r >= 1][:100],
+                "sections": [str(s) for s in (b.get("sections") or ())[:20]],
+                "finding_kind": fk,
+                "job": job,
+                "no_job": job is None,
+            })
+        elif kind == "compare":
+            cols = [_clean_str(c, 80) for c in (b.get("columns") or ())[:8] if _clean_str(c, 80)]
+            rdata = [[_clean_str(cell, 200) for cell in r[:len(cols)]]
+                     for r in (b.get("rows_data") or ())[:40] if isinstance(r, list)]
+            if cols and rdata:
+                blocks.append({
+                    "kind": "compare",
+                    "title": _clean_str(b.get("title"), 180),
+                    "columns": cols,
+                    "rows_data": rdata,
+                    "rows": [r for r in (b.get("rows") or ()) if type(r) is int and r >= 1][:100],
+                    "sections": [str(s) for s in (b.get("sections") or ())[:20]],
+                })
+        elif kind == "note":
+            txt = _clean_str(b.get("text"), 600)
+            if txt:
+                blocks.append({
+                    "kind": "note",
+                    "text": txt,
+                    "rows": [r for r in (b.get("rows") or ()) if type(r) is int and r >= 1][:100],
+                    "sections": [str(s) for s in (b.get("sections") or ())[:20]],
+                })
+    if not blocks:
+        return None
     return {"format": "cards", "blocks": blocks, "plain_reason": ""}
 
 
@@ -1418,7 +1880,8 @@ def _prepare(cfg, question, context, previous=None):
         sent["files"] = manifest
     if prev_text:
         sent["follow_up"] = True
-    return sent, masker.known(hidden), masker, max(0, len(lines) - (2 if prev_text else 1))
+    sent_rows = _row_ids_from_lines(lines[1:]) if unit == "rows" else set()
+    return sent, masker.known(hidden), masker, max(0, len(lines) - (2 if prev_text else 1)), sent_rows
 
 
 def preview(cfg, question, context, previous=None):
@@ -1576,13 +2039,15 @@ def ask(cfg, user, request_id, question, context, emit, audit=None, tone=None, p
         masker = Masker()
         hidden = masker.known(masker.mask(scrub(question)))
         sent = dict(text=hidden, notice="", count=len(masker.reverse))
-        task, rows, unit = _REWRITE % TONES[tone], 1, "draft"
+        task, rows, unit, sent_rows = _REWRITE % TONES[tone], 1, "draft", set()
     else:
-        sent, hidden, masker, rows = _prepare(cfg, question, context, previous=previous)
+        sent, hidden, masker, rows, sent_rows = _prepare(cfg, question, context, previous=previous)
         task = _TASK
         unit = context[2].rstrip("s") if rows == 1 else context[2]
     if audit is not None:
         audit["question_masked"] = hidden
+        audit["sent_rows"] = sent_rows
+        audit["masker"] = masker
     names = sent["count"]
     label = "Masking %d name%s" % (names, "" if names == 1 else "s") if masking else "Name masking off"
     status("masking", "%s, %d %s" % (label, rows, unit),
@@ -1597,4 +2062,5 @@ def ask(cfg, user, request_id, question, context, emit, audit=None, tone=None, p
     parts = re.split(r"(\[S:(?:file-[1-9]\d*|container|logs|inspect)\])", answer, flags=re.I)
     masked_answer = "".join(part if i % 2 else masker.mask(part) for i, part in enumerate(parts))
     return dict(question_masked=hidden, answer_masked=masked_answer,
-                answer=masker.unmask(answer) if masking else answer, model=used_model)
+                answer=masker.unmask(answer) if masking else answer, model=used_model,
+                sent_rows=sent_rows, masker=masker)

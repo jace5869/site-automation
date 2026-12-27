@@ -11,7 +11,24 @@ import uuid
 ADMIN_PAGE_KINDS = ("report", "container", "job", "actions", "approval", "vmware", "formalize", "demand")
 ADMIN_STATUSES = ("ok", "errors", "error", "timeout", "stopped", "refused", "missing", "interrupted")
 ADMIN_RATINGS = ("helpful", "unhelpful", "unrated")
+LIVE_PAGES = ("ops", "snapmirror", "snapshots")
 _FORMULA_CHARS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _norm_req_pages(req_pages):
+    if not req_pages:
+        return ""
+    if isinstance(req_pages, str):
+        items = req_pages.split(",")
+    else:
+        items = list(req_pages)
+    clean = sorted({str(p).strip().lower() for p in items if str(p).strip().lower() in LIVE_PAGES})
+    return ",".join(clean)
+
+
+def _is_missing_column(exc):
+    msg = str(exc).lower()
+    return (getattr(exc, "args", ())[:1] == (1054,) or "unknown column" in msg or "no such column" in msg)
 
 
 def _guard_csv_cell(value):
@@ -44,14 +61,32 @@ class Store:
                         id CHAR(32) PRIMARY KEY, at VARCHAR(32) NOT NULL, user CHAR(64) NOT NULL,
                         page_kind VARCHAR(12) NOT NULL, page_key CHAR(64) NOT NULL,
                         question_masked TEXT NOT NULL, answer_chars INTEGER NOT NULL,
-                        model VARCHAR(255) NOT NULL, status VARCHAR(32) NOT NULL, seconds INTEGER NOT NULL
+                        model VARCHAR(255) NOT NULL, status VARCHAR(32) NOT NULL, seconds INTEGER NOT NULL,
+                        req_pages VARCHAR(64) NOT NULL DEFAULT '',
+                        read_at VARCHAR(255) NOT NULL DEFAULT ''
                     """ + index + ")")
                     if sqlite:
                         execute("CREATE INDEX IF NOT EXISTS ask_page ON ask_act_log(page_key, page_kind, at)")
                     execute("""CREATE TABLE IF NOT EXISTS ask_act_history (
                         id CHAR(32) PRIMARY KEY, answer_masked MEDIUMTEXT NOT NULL,
-                        saved INTEGER NOT NULL DEFAULT 0, rating INTEGER NOT NULL DEFAULT 0
+                        saved INTEGER NOT NULL DEFAULT 0, rating INTEGER NOT NULL DEFAULT 0,
+                        cards_json MEDIUMTEXT
                     )""")
+                    # Plain MySQL 8.4 + SQLite safe migrations for pre-existing tables.
+                    for probe_sql, alter_sql in (
+                        ("SELECT req_pages FROM ask_act_log LIMIT 1",
+                         "ALTER TABLE ask_act_log ADD COLUMN req_pages VARCHAR(64) NOT NULL DEFAULT ''"),
+                        ("SELECT read_at FROM ask_act_log LIMIT 1",
+                         "ALTER TABLE ask_act_log ADD COLUMN read_at VARCHAR(255) NOT NULL DEFAULT ''"),
+                        ("SELECT cards_json FROM ask_act_history LIMIT 1",
+                         "ALTER TABLE ask_act_history ADD COLUMN cards_json MEDIUMTEXT"),
+                    ):
+                        try:
+                            execute(probe_sql).fetchall()
+                        except Exception as exc:
+                            if not _is_missing_column(exc):
+                                raise
+                            execute(alter_sql)
                     conn.commit()
                     self.ready = True
             yield execute
@@ -62,39 +97,82 @@ class Store:
         # Binary comparison avoids MySQL's case/accent-insensitive identity collisions.
         return (hashlib.sha256(user.encode()).hexdigest(), kind, hashlib.sha256(key.encode()).hexdigest())
 
-    def record(self, scope, question, model, status, seconds, answer=""):
+    def record(self, scope, question, model, status, seconds, answer="", req_pages=(), read_at="", cards_json=None):
         ident = uuid.uuid4().hex
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        pages_str = _norm_req_pages(req_pages)
+        read_str = str(read_at or "")[:255]
+        cards_str = cards_json if isinstance(cards_json, str) else None
         with self.session() as execute:
             execute("""INSERT INTO ask_act_log
-                (id, at, user, page_kind, page_key, question_masked, answer_chars, model, status, seconds)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                    (ident, now, *scope, question, len(answer), model[:255], status, int(seconds)))
+                (id, at, user, page_kind, page_key, question_masked, answer_chars, model, status, seconds, req_pages, read_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (ident, now, *scope, question, len(answer), model[:255], status, int(seconds), pages_str, read_str))
             if status == "ok":
-                execute("INSERT INTO ask_act_history (id, answer_masked) VALUES (%s,%s)", (ident, answer))
+                execute("INSERT INTO ask_act_history (id, answer_masked, cards_json) VALUES (%s,%s,%s)",
+                        (ident, answer, cards_str))
         return ident
 
-    def history(self, scope):
+    def history(self, scope, allowed_pages=None):
         user, kind, key = scope
         with self.session() as execute:
-            rows = execute("""SELECT l.id, l.at, l.question_masked, h.answer_masked, h.saved, h.rating, l.user
+            rows = execute("""SELECT l.id, l.at, l.question_masked, h.answer_masked, h.saved, h.rating, l.user,
+                l.req_pages, h.cards_json
                 FROM ask_act_log l JOIN ask_act_history h ON h.id=l.id
                 WHERE l.page_kind=%s AND l.page_key=%s AND (l.user=%s OR h.saved=1)
                 ORDER BY l.at DESC LIMIT 50""", (kind, key, user)).fetchall()
-        return [dict(id=i, at=at, question=q, answer=a, saved=bool(saved),
-                     rating=rating if owner == user else 0, shared=owner != user)
-                for i, at, q, a, saved, rating, owner in rows]
+        check_live = kind == "vmware" or allowed_pages is not None
+        allowed_set = set(allowed_pages or ())
+        out = []
+        for i, at, q, a, saved, rating, owner, req_pages, cards_json in rows:
+            if check_live:
+                req = [p for p in str(req_pages or "").split(",") if p]
+                # Legacy rows without stored scope are never shown.
+                if not req or not set(req).issubset(allowed_set):
+                    continue
+            out.append(dict(
+                id=i, at=at, question=q, answer=a, saved=bool(saved),
+                rating=rating if owner == user else 0, shared=owner != user,
+                cards_json=cards_json,
+            ))
+        return out
 
-    def update(self, scope, ident, save, rating):
+    def update(self, scope, ident, save, rating, allowed_pages=None):
         with self.session() as execute:
-            if not execute("""SELECT id FROM ask_act_log WHERE id=%s AND user=%s
-                            AND page_kind=%s AND page_key=%s AND status='ok'""", (ident, *scope)).fetchone():
+            row = execute("""SELECT id, req_pages FROM ask_act_log WHERE id=%s AND user=%s
+                            AND page_kind=%s AND page_key=%s AND status='ok'""", (ident, *scope)).fetchone()
+            if not row:
                 return False
+            if allowed_pages is not None or scope[1] == "vmware":
+                req = [p for p in str(row[1] or "").split(",") if p]
+                if not req or not set(req).issubset(set(allowed_pages or ())):
+                    return "forbidden"
             if save:
                 execute("UPDATE ask_act_history SET saved=1 WHERE id=%s", (ident,))
             else:
                 execute("UPDATE ask_act_history SET rating=%s WHERE id=%s", (rating, ident))
             return True
+
+    def get_previous(self, scope, ident, current_read_at):
+        """Load a prior masked answer ONLY when owner, kind, key and read_at all match."""
+        import re
+        if not isinstance(ident, str) or not re.fullmatch(r"[a-f0-9]{32}", ident):
+            return None
+        cur_read = str(current_read_at or "")[:255]
+        if not cur_read:
+            return None
+        with self.session() as execute:
+            row = execute("""SELECT h.answer_masked, l.read_at
+                FROM ask_act_log l JOIN ask_act_history h ON h.id=l.id
+                WHERE l.id=%s AND l.user=%s AND l.page_kind=%s AND l.page_key=%s AND l.status='ok'""",
+                          (ident, *scope)).fetchone()
+        if not row:
+            return None
+        answer_masked, stored_read_at = row
+        if not stored_read_at or str(stored_read_at) != cur_read:
+            return None
+        text = str(answer_masked or "").strip()
+        return text[:4000] if text else None
 
     def admin_list(self, rating="", status="", page_kind="", limit=200):
         """Admin-only list of masked questions, page kind, rating, status, seconds. Plain MySQL 8.4 SQL."""

@@ -10501,12 +10501,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 req = ask_vmware.required_right(q_obj)
                 if req not in allowed_pages:
                     lbl = portal_access.PAGES.get(req, {}).get("label", req)
-                    return self._send(403, {
+                    self._send(403, {
                         "error": "This question requires access to the %s page." % lbl,
                         "denied": True,
                         "request_item": {"kind": "page", "key": "page_" + req, "label": lbl},
                     })
-                return None
+                    return False
+                return True
 
             if action == "csv":
                 raw_q = body.get("query")
@@ -10514,9 +10515,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if chk["problems"]:
                     return self._send(400, {"error": "Query refused: " + "; ".join(chk["problems"])})
                 q = chk["query"]
-                denied = _check_right(q)
-                if denied:
-                    return denied
+                if not _check_right(q):
+                    return
                 ok_cov, _, cov_msg, _ = ask_vmware.check_live_coverage(q)
                 if not ok_cov:
                     return self._send(400, {"error": cov_msg})
@@ -10553,22 +10553,32 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             options = cfg.ask_act
             scope = conversations.scope(cn, "vmware", "live")
             started = time.monotonic()
-            snap_info = self._vmware_records() if ("ops" in allowed_pages) else {
-                "records": {o: [] for o in ask_vmware.vaf.OBJECTS},
-                "stale_vcenters": [], "warnings": [], "read_at": None, "read_at_text": "",
-                "read_hhmm": "", "tz_name": getattr(cfg, "tz_name", "") or "UTC",
-                "vcenters_seen": [], "vcenters_read": 0,
-            }
-            recs = dict(snap_info["records"])
+            snap_cache = {"loaded": False, "info": None}
+
+            def _get_snap_info():
+                if not snap_cache["loaded"]:
+                    snap_cache["loaded"] = True
+                    snap_cache["info"] = self._vmware_records() if ("ops" in allowed_pages) else {
+                        "records": {o: [] for o in ask_vmware.vaf.OBJECTS},
+                        "stale_vcenters": [], "warnings": [], "read_at": None, "read_at_text": "",
+                        "read_hhmm": "", "tz_name": getattr(cfg, "tz_name", "") or "UTC",
+                        "vcenters_seen": [], "vcenters_read": 0,
+                    }
+                return snap_cache["info"]
+
             limits_ov = dict(getattr(cfg, "wall_opts", None) or {})
 
             def _build_payload(used_q, used_model, sentence_override="", job_only=False, refused_tpls=(), missing_fields=(), alt_sugg="", extra_note=""):
                 obj_q = str(used_q.get("object") or "") if isinstance(used_q, dict) else ""
                 is_na = obj_q in ask_vmware.NETAPP_OBJECTS and not (obj_q == "snapshot" and ask_vmware._uses_vmware_snap_fields(used_q))
+                na_warn = ""
+                snap_info = _get_snap_info()
+                recs = dict(snap_info["records"])
                 if is_na and not job_only:
                     na_info = self._live_netapp_records(cn, allowed_pages, need_obj=obj_q)
+                    na_warn = str((na_info.get("warnings") or {}).get(obj_q) or "")
                     if not na_info["available"].get(obj_q):
-                        job_only, sentence_override = True, ask_vmware.NOTHING_READ_NETAPP % obj_q
+                        job_only, sentence_override = True, (na_warn or (ask_vmware.NOTHING_READ_NETAPP % obj_q))
                     else:
                         recs[obj_q] = na_info["records"][obj_q]
                 elif used_q and not job_only and not snap_info["vcenters_read"]:
@@ -10595,6 +10605,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     chips = ask_vmware.chips_for_query(used_q) if used_q else []
                     sentence = sentence_override
                     rows, row_meta, columns, total, title, limits_note, count_by, mark_keys, mark_summary = [], [], [], 0, "", "", None, [], ""
+                if na_warn and not extra_note:
+                    extra_note = na_warn
                 cards = ask_vmware.match_job_cards(
                     question, used_q, refused_tpls, missing_fields, portal, cfg, cn,
                     template_allowed, report_access_fn=report_access, recs=recs,
@@ -10616,16 +10628,20 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     }, separators=(",", ":"))
                 else:
                     hist_answer = masker_hist.mask(ask_act.scrub(sentence))
+                req_right = ask_vmware.required_right(used_q) if used_q else "ops"
+                req_pages = (req_right,) if used_q else tuple(sorted(allowed_pages))
                 ident = ""
                 try:
                     ident = conversations.record(
                         scope, masker_hist.mask(ask_act.scrub(question or title or "vmware")), used_model,
                         "refused" if refused_tpls else ("missing" if missing_fields else "ok"),
-                        time.monotonic() - started, hist_answer,
+                        time.monotonic() - started, hist_answer, req_pages=req_pages,
                     )
                 except Exception:
                     pass
-                req_right = ask_vmware.required_right(used_q) if used_q else "ops"
+                stale_warns = list(snap_info["warnings"])
+                if na_warn and na_warn not in stale_warns:
+                    stale_warns.append(na_warn)
                 return {
                     "id": ident,
                     "question": ask_act.scrub(question),
@@ -10645,8 +10661,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     "read_at": snap_info["read_at_text"],
                     "read_hhmm": snap_info["read_hhmm"],
                     "tz": snap_info["tz_name"],
-                    "stale_warnings": snap_info["warnings"],
-                    "has_stale": bool(snap_info["stale_vcenters"]),
+                    "stale_warnings": stale_warns,
+                    "has_stale": bool(snap_info["stale_vcenters"]) or bool(na_warn),
                     "model": used_model,
                     "note": extra_note,
                     "alt_suggestion": alt_sugg,
@@ -10664,9 +10680,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if chk_prev["problems"]:
                     return self._send(400, {"error": "Invalid previous reading: " + "; ".join(chk_prev["problems"])})
                 new_q = ask_vmware.remove_chip(chk_prev["query"], remove_chip_id) if remove_chip_id else chk_prev["query"]
-                denied = _check_right(new_q)
-                if denied:
-                    return denied
+                if not _check_right(new_q):
+                    return
                 ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(new_q)
                 if not ok_cov:
                     return self._send(200, _build_payload(new_q, "local", sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
@@ -10681,9 +10696,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 chk = ask_vmware.validate_query(sugg["query"])
                 if chk["problems"]:
                     return self._send(400, {"error": "Suggestion query invalid: " + "; ".join(chk["problems"])})
-                denied = _check_right(chk["query"])
-                if denied:
-                    return denied
+                if not _check_right(chk["query"]):
+                    return
                 ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(chk["query"])
                 if not ok_cov:
                     return self._send(200, _build_payload(chk["query"], "stored", sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
@@ -10727,9 +10741,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     chk = ask_vmware.validate_query(parsed["query"])
                     if chk["problems"]:
                         return self._send(400, {"error": "Query refused by whitelist: " + "; ".join(chk["problems"])})
-                    denied = _check_right(chk["query"])
-                    if denied:
-                        return denied
+                    if not _check_right(chk["query"]):
+                        return
                     ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(chk["query"])
                     if not ok_cov:
                         return self._send(200, _build_payload(chk["query"], used_model, sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
@@ -10828,13 +10841,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     ap_code, ap_got = portal.approvals(cn=cn, fresh=False, with_placements=False)
                     if ap_code != 200:
                         return self._send(502, {"error": (ap_got or {}).get("error") or "Approvals unavailable."})
-                    ap_allowed = [a for a in (ap_got.get("approvals") or ()) if a.get("may_decide") or a.get("self")]
+                    ap_allowed = [a for a in (ap_got.get("approvals") or ()) if ask_act.approval_allowed(a)]
                     if not any(str(a.get("id")) == key for a in ap_allowed):
                         return self._send(403, {"error": "You do not have access to this approval."})
                 elif not (cfg.has_approver(cn) or cfg.template_member(cn, "approve_groups")):
-                    # Check if the person started any pending approval; otherwise refuse
+                    # Check if the person started any pending approval (never unknown_starter); otherwise refuse
                     ap_code, ap_got = portal.approvals(cn=cn, fresh=False, with_placements=False)
-                    ap_mine = [a for a in (ap_got.get("approvals") or ()) if a.get("may_decide") or a.get("self")] if ap_code == 200 else []
+                    ap_mine = [a for a in (ap_got.get("approvals") or ()) if ask_act.approval_allowed(a)] if ap_code == 200 else []
                     if not ap_mine:
                         return self._send(403, {"error": "Approval access required."})
             elif kind == "vmware":
@@ -10871,15 +10884,26 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             missing = str(ask_act.AskError("missing_key")) if not ask_act.has_key(options) else ""
             if action in ("history", "save", "rate"):
                 try:
+                    allowed_live = self._live_pages_allowed(cn) if kind == "vmware" else None
                     if action == "history":
-                        return self._send(200, {"history": conversations.history(scope), "error": missing})
+                        items = conversations.history(scope, allowed_pages=allowed_live)
+                        for it in items:
+                            raw_cards = it.pop("cards_json", None)
+                            if kind != "vmware" and raw_cards:
+                                reval = ask_act.revalidate_stored_cards(raw_cards, portal, cfg, cn, template_allowed)
+                                if reval is not None:
+                                    it["cards"] = reval
+                        return self._send(200, {"history": items, "error": missing})
                     if action == "save" and (kind != "report" or not writable):
                         return self._send(403, {"error": "Saving requires report writer access."})
                     ident, rating = body.get("id"), body.get("rating")
                     if not isinstance(ident, str) or not re.fullmatch("[a-f0-9]{32}", ident) or (
                             action == "rate" and (type(rating) is not int or rating not in (-1, 1))):
                         return self._send(400, {"error": "Invalid answer or rating."})
-                    if not conversations.update(scope, ident, action == "save", rating):
+                    res_up = conversations.update(scope, ident, action == "save", rating, allowed_pages=allowed_live)
+                    if res_up == "forbidden":
+                        return self._send(403, {"error": "This answer requires page access you no longer have."})
+                    if not res_up:
                         return self._send(404, {"error": "Answer unavailable."})
                     return self._send(200, {"ok": True})
                 except Exception:
@@ -10904,24 +10928,26 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             # Dead end fix #1: fleet question with nothing ticked -> plain message (never 409 Container inventory changed)
             if kind == "container" and key == "fleet" and (selection is None or len(selection) == 0):
                 return self._send(400, {"error": "Tick rows or open a container first."})
-            prev_raw = body.get("previous")
-            if prev_raw is not None and not isinstance(prev_raw, str):
-                return self._send(400, {"error": "Invalid previous answer."})
-            if isinstance(prev_raw, str) and len(prev_raw) > 4000:
-                return self._send(400, {"error": "Previous answer too long (up to 4000 characters)."})
-            prev_key = body.get("previous_key") if isinstance(body.get("previous_key"), str) else ""
-            prev_read_at = body.get("previous_read_at") if isinstance(body.get("previous_read_at"), str) else ""
+            prev_id = body.get("previous_id")
+            if prev_id is not None and not isinstance(prev_id, str):
+                return self._send(400, {"error": "Invalid previous answer ID."})
+            prev_id = (prev_id or "").strip()
+            # Caller-supplied raw previous text is NEVER trusted.
+            caller_sent_raw_prev = isinstance(body.get("previous"), str) and bool(body.get("previous").strip())
             if not ask_act.reserve(options, cn, rid):
                 return self._send(429, {"error": "ACT is busy. Finish a question or try again shortly."})
             try:
                 current_read_at = ""
+                struct_meta = {"hosts": set(), "finding_kinds": set(), "row_finding_kinds": {}}
                 try:
                     if kind == "report":
                         current_read_at = revision
                         with open(full, "rb") as fh:
                             if report_revision(os.fstat(fh.fileno())) != revision:
                                 return self._send(409, {"error": "SA-ASK-07: Report changed. Reload the page."})
-                            context = ask_act.report_context(fh.read(), name, run, filters, selection)
+                            raw_html = fh.read()
+                            context = ask_act.report_context(raw_html, name, run, filters, selection)
+                            struct_meta = ask_act.report_structured_meta(raw_html, selection)
                     elif kind == "container":
                         import containers_page
                         doc = containers_page.read(AdDb(cfg).connect) if cfg.report_db else {"hosts": []}
@@ -10933,14 +10959,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             lambda *args: portal.container_output(cn, *args))
                         if context is None:
                             return self._send(409, {"error": "Container inventory changed. Reload the page."})
+                        struct_meta = ask_act.container_structured_meta(doc, key, selection)
                     elif kind == "job":
                         jid_k, via_k = job_ref
                         code_j, jdoc = portal.job(jid_k, via_k, cn)
                         if code_j != 200 or not isinstance(jdoc, dict):
                             return self._send(404 if code_j == 404 else 502, {"error": (jdoc or {}).get("error") or "Job unavailable."})
                         pg = portal.job_progress(jid_k, jdoc)
-                        current_read_at = "%s:%s" % (jdoc.get("status") or "", jdoc.get("finished") or "")
+                        current_read_at = "%s:%s" % (jdoc.get("status") or "", jdoc.get("finished") or jdoc.get("finished_text") or "")
                         context = ask_act.job_context(jdoc, pg)
+                        struct_meta = ask_act.job_structured_meta(jdoc, pg)
                     elif kind == "actions":
                         allowed_cards = portal.catalog(cn)
                         if key.startswith("action:"):
@@ -10950,15 +10978,17 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                 return self._send(403, {"error": "You do not have access to this action."})
                         current_read_at = str(getattr(portal, "last_at", None) or getattr(portal, "found_at", "") or "catalog")
                         context = ask_act.actions_context(allowed_cards, filters)
+                        struct_meta = ask_act.actions_structured_meta()
                     elif kind == "approval":
                         code_ap, ap_got = portal.approvals(cn=cn, fresh=False, with_placements=False)
                         if code_ap != 200:
                             return self._send(502, {"error": (ap_got or {}).get("error") or "Approvals unavailable."})
-                        all_aps = [a for a in (ap_got.get("approvals") or ()) if a.get("may_decide") or a.get("self")]
+                        all_aps = [a for a in (ap_got.get("approvals") or ()) if ask_act.approval_allowed(a)]
                         target_id = None if key == "list" else key
                         context = ask_act.approval_context(all_aps, approval_id=target_id)
                         if context is None:
                             return self._send(403, {"error": "You do not have access to this approval."})
+                        struct_meta = ask_act.approval_structured_meta(all_aps, approval_id=target_id)
                         current_read_at = ",".join(str(a.get("id")) for a in all_aps)
                     elif kind == "demand":
                         detail = demands.get_demand(key, user_cn=cn, can_write=portal.can_write_demands(cn))
@@ -10974,16 +11004,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         context = None if tone else ask_act.demand_context(detail)
                     else:
                         return self._send(403, {"error": "Ask ACT is not available for this page kind."})
-                    # Follow-ups: pass previous ONLY when same page key AND same read_at
+                    # Follow-ups: load previous answer ONLY by owner-bound previous_id + same kind/key/read_at.
                     previous = None
                     dropped_previous = False
-                    if prev_raw and prev_raw.strip():
-                        same_key = (not prev_key) or (prev_key == raw_key)
-                        same_read = bool(prev_read_at) and prev_read_at == current_read_at
-                        if same_key and same_read:
-                            previous = prev_raw
-                        else:
+                    if prev_id:
+                        previous = conversations.get_previous(scope, prev_id, current_read_at)
+                        if previous is None:
                             dropped_previous = True
+                    elif caller_sent_raw_prev:
+                        dropped_previous = True
                     if action == "preview":
                         pv = ask_act.preview(options, question, context, previous=previous)
                         pv["read_at"] = current_read_at
@@ -10993,7 +11022,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 except Exception:
                     return self._send(503, {"error": "SA-ASK-08: Cannot read this page. Reload and try again."})
                 return self._ask_stream(cn, rid, scope, question, context, tone,
-                                        previous=previous, read_at=current_read_at, dropped_previous=dropped_previous)
+                                        previous=previous, read_at=current_read_at,
+                                        dropped_previous=dropped_previous, struct_meta=struct_meta)
             finally:
                 ask_act.release(cn, rid)
 
@@ -11013,11 +11043,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
 
             return emit
 
-        def _ask_stream(self, cn, rid, scope, question, context, tone, previous=None, read_at="", dropped_previous=False):
+        def _ask_stream(self, cn, rid, scope, question, context, tone, previous=None, read_at="", dropped_previous=False, struct_meta=None):
             emit = self._event_stream()
             started = time.monotonic()
             options = cfg.ask_act
             result, status, error = {}, "ok", ""
+            cards_doc = None
+            cards_json = None
             try:
                 result.update(ask_act.ask(options, cn, rid, question, context, emit, audit=result, tone=tone, previous=previous))
             except ask_act.AskError as exc:
@@ -11026,28 +11058,37 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 status, error = "interrupted", "SA-ASK-05: Connection interrupted."
             except Exception:
                 status, error = "error", str(ask_act.AskError("error"))
+            if not error and not tone and context is not None:
+                _, valid_sections, _ = ask_act.context_limits(context)
+                sent_rows = set(result.get("sent_rows") or ())
+                smeta = struct_meta if isinstance(struct_meta, dict) else {}
+                cards_doc = ask_act.parse_answer_cards(
+                    result["answer"],
+                    valid_rows=sent_rows,
+                    valid_sections=valid_sections,
+                    valid_hosts=set(smeta.get("hosts") or ()),
+                    structured_kinds=set(smeta.get("finding_kinds") or ()),
+                    row_finding_kinds=dict(smeta.get("row_finding_kinds") or {}),
+                    job_resolver=lambda fk, hs: ask_act.resolve_job_button(
+                        fk, hs, portal, cfg, cn, template_allowed
+                    ),
+                )
+                if cards_doc.get("format") == "cards" and result.get("masker") is not None:
+                    cards_json = json.dumps(
+                        ask_act.mask_cards_for_storage(cards_doc, result["masker"]),
+                        separators=(",", ":"),
+                    )
             try:
                 masked = result.get("question_masked", "[removed]")
                 ident = conversations.record(scope, masked, ask_act.model(options), status,
-                                             time.monotonic() - started, result.get("answer_masked", ""))
+                                             time.monotonic() - started, result.get("answer_masked", ""),
+                                             read_at=read_at, cards_json=cards_json)
             except Exception:
                 error = error or ASK_DB_ERROR
             try:
                 if error:
                     emit("error", {"error": error})
                 else:
-                    cards_doc = None
-                    if not tone and context is not None:
-                        max_row, valid_sections, valid_hosts = ask_act.context_limits(context)
-                        cards_doc = ask_act.parse_answer_cards(
-                            result["answer"],
-                            valid_rows=max_row,
-                            valid_sections=valid_sections,
-                            valid_hosts=valid_hosts,
-                            job_resolver=lambda fk, hs: ask_act.resolve_job_button(
-                                fk, hs, portal, cfg, cn, template_allowed
-                            ),
-                        )
                     payload = {
                         "text": result["answer"],
                         "id": ident,

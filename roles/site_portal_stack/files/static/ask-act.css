@@ -21,7 +21,23 @@
 html.ask-panel-open{--ask-dock-w:460px}
 html.ask-panel-open.ask-panel-wide{--ask-dock-w:680px}
 @media (min-width:951px){
-  html.ask-panel-open body>main{margin-right:var(--ask-dock-w,460px);max-width:calc(100vw - var(--ask-dock-w,460px));transition:margin-right .16s ease}
+  html.ask-panel-open body>main{margin-right:var(--ask-dock-w,460px);max-width:calc(100vw - var(--ask-dock-w,460px));box-sizing:border-box}
+  html.ask-panel-open .acts{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+  html.ask-panel-open .tiles,html.ask-panel-open .ftiles{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}
+  html.ask-panel-open .res{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+  html.ask-panel-open .facts{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+  html.ask-panel-open .two-pane,html.ask-panel-open .two{grid-template-columns:minmax(0,1fr)}
+  html.ask-panel-open #approvals table,html.ask-panel-open #approvals tbody{display:block}
+  html.ask-panel-open #approvals thead{display:none}
+  html.ask-panel-open #approvals tbody>tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 16px;padding:12px 14px;border-bottom:1px solid var(--line)}
+  html.ask-panel-open #approvals tbody>tr>td{display:block;border:0;padding:0;min-width:0;background:transparent;box-shadow:none}
+  html.ask-panel-open #approvals tbody>tr>td:nth-child(3){grid-column:1/-1;margin-top:6px}
+  html.ask-panel-open #approvals tbody>tr>td.decs{grid-column:1/-1;margin-top:8px;white-space:normal}
+  html.ask-panel-open #approvals tbody>tr>td:nth-child(2)::before,html.ask-panel-open #approvals tbody>tr>td:nth-child(4)::before{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--label);font-weight:700;font-family:var(--sans)}
+  html.ask-panel-open #approvals tbody>tr>td:nth-child(2)::before{content:"Started by"}
+  html.ask-panel-open #approvals tbody>tr>td:nth-child(4)::before{content:"Waiting since"}
+  html.ask-panel-open #approvals tbody>tr.wicrow{display:none}
+  html.ask-panel-open #approvals td .apw details.wic>.wicp{display:block}
 }
 .ask-head,.ask-scope-bar,.ask-context{flex:none}
 .ask-vm-wrap{display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;overflow:hidden}

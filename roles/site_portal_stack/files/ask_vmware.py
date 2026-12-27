@@ -1287,6 +1287,7 @@ def netapp_records_from_ops(ops_doc=None, snapmirror_doc=None, snapshot_doc=None
     pages = set(allowed_pages) if allowed_pages is not None else {"ops", "snapmirror", "snapshots"}
     out = {o: [] for o in NETAPP_OBJECTS}
     avail = {"volume": False, "aggregate": False, "snapmirror": False, "snapshot": False, "cause": False}
+    warnings = {}
     ops_doc = ops_doc if isinstance(ops_doc, dict) else {}
     na = ops_doc.get("netapp") if isinstance(ops_doc.get("netapp"), dict) else {}
 
@@ -1358,10 +1359,20 @@ def netapp_records_from_ops(ops_doc=None, snapmirror_doc=None, snapshot_doc=None
         sm_rows = ()
         if isinstance(snapmirror_doc, dict) and isinstance(snapmirror_doc.get("rows"), list):
             sm_rows = snapmirror_doc["rows"]
-            avail["snapmirror"] = True
+            sm_src = str(snapmirror_doc.get("source") or "").strip().lower()
+            sm_reads = snapmirror_doc.get("reads") or ()
+            sm_not_read = snapmirror_doc.get("not_read") or ()
+            sm_incomplete = bool(snapmirror_doc.get("incomplete"))
+            any_ok_read = any(isinstance(r, dict) and (r.get("state") == "ok" or r.get("retained")) for r in sm_reads)
+            # P2-4: An unread/incomplete empty SnapMirror document is NOT available ("never 0 broken").
+            if sm_src != "none" and (bool(sm_rows) or (any_ok_read and not sm_not_read and not sm_incomplete)):
+                avail["snapmirror"] = True
+            if sm_not_read or sm_incomplete:
+                missing_lbl = ", ".join(str(x) for x in sm_not_read[:5]) or "one or more clusters"
+                warnings["snapmirror"] = "SnapMirror read incomplete (not read: %s)." % missing_lbl
         elif isinstance(na.get("snapmirror"), list):
             sm_rows = na["snapmirror"]
-            avail["snapmirror"] = bool(sm_rows) or bool(na.get("configured"))
+            avail["snapmirror"] = bool(sm_rows)
         for s in sm_rows:
             if not isinstance(s, dict):
                 continue
@@ -1410,7 +1421,7 @@ def netapp_records_from_ops(ops_doc=None, snapmirror_doc=None, snapshot_doc=None
                 "_ask_key": ask_row_key("snapshot", cl, "%s:%s" % (vol, name), str(sn.get("svm") or "")),
             })
 
-    return {"records": out, "available": avail}
+    return {"records": out, "available": avail, "warnings": warnings}
 
 
 def _netapp_field_label(obj, field):
@@ -1421,23 +1432,42 @@ def _netapp_field_label(obj, field):
     return field
 
 
-def _na_match(obj, rec, cond):
+def _na_eval(obj, rec, cond):
+    """P2-4: Three-valued logic (True / False / None for unknown), including NOT and composites."""
+    neg = bool(cond.get("not"))
     if "any" in cond:
-        val = any(_na_match(obj, rec, c) for c in cond["any"])
-        return (not val) if cond.get("not") else val
+        saw_none = False
+        for c in cond["any"]:
+            v = _na_eval(obj, rec, c)
+            if v is True:
+                return False if neg else True
+            if v is None:
+                saw_none = True
+        if saw_none:
+            return None
+        return True if neg else False
     if "all" in cond:
-        val = all(_na_match(obj, rec, c) for c in cond["all"])
-        return (not val) if cond.get("not") else val
+        saw_none = False
+        for c in cond["all"]:
+            v = _na_eval(obj, rec, c)
+            if v is False:
+                return True if neg else False
+            if v is None:
+                saw_none = True
+        if saw_none:
+            return None
+        return False if neg else True
     fld, op = cond["field"], cond["op"]
     rv = rec.get(fld)
-    neg = bool(cond.get("not"))
     if op == "empty":
         hit = rv in (None, "", [])
-    elif op == "not_empty":
+        return (not hit) if neg else hit
+    if op == "not_empty":
         hit = rv not in (None, "", [])
-    elif rv is None:
-        return False
-    elif op == "eq":
+        return (not hit) if neg else hit
+    if rv is None:
+        return None
+    if op == "eq":
         hit = (rv == cond["value"]) if isinstance(cond["value"], bool) or NETAPP_FTYPE[obj][fld] == "num" else str(rv).casefold() == str(cond["value"]).casefold()
     elif op == "ne":
         hit = (rv != cond["value"]) if isinstance(cond["value"], bool) or NETAPP_FTYPE[obj][fld] == "num" else str(rv).casefold() != str(cond["value"]).casefold()
@@ -1465,27 +1495,37 @@ def _na_match(obj, rec, cond):
     return (not hit) if neg else hit
 
 
+def _na_match(obj, rec, cond):
+    return _na_eval(obj, rec, cond) is True
+
+
+def _na_eval_all(obj, rec, where):
+    saw_none = False
+    for c in (where or ()):
+        v = _na_eval(obj, rec, c)
+        if v is False:
+            return False
+        if v is None:
+            saw_none = True
+    return None if saw_none else True
+
+
 def _na_all(obj, rec, where):
-    return all(_na_match(obj, rec, c) for c in (where or ()))
+    return _na_eval_all(obj, rec, where) is True
 
 
 def _run_netapp_query(recs, query, limits_override=None):
     obj = query["object"]
     where = query.get("where") or []
     raw_rows = list(recs.get(obj) or ())
-    used = set()
-    _collect_fields(where, used)
-    unread_fields = [f for f in MAY_BE_UNREAD.get(obj, ()) if f in used]
     skipped = []
     kept = []
     for r in raw_rows:
-        if any(r.get(f) is None for f in unread_fields) and not _na_all(obj, r, where):
-            # Only note rows whose unread field prevents checking a condition on it
-            if any(c.get("field") in unread_fields and r.get(c.get("field")) is None and c.get("op") not in vaf.VALUELESS for c in where):
-                skipped.append(r)
-                continue
-        if _na_all(obj, r, where):
+        verdict = _na_eval_all(obj, r, where)
+        if verdict is True:
             kept.append(r)
+        elif verdict is None:
+            skipped.append(r)
     sort = [(s["field"], bool(s.get("desc"))) for s in query.get("sort") or ()] or list(NETAPP_DEFAULT_SORT[obj])
     for fld, desc in reversed(sort):
         if NETAPP_FTYPE[obj][fld] == "num":

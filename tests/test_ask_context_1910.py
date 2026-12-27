@@ -138,28 +138,42 @@ class AskContext1910(unittest.TestCase):
     def test_approval_context_only_decidable_or_started(self):
         ap_mine = {"id": 10, "workflow": "Disk cleanup", "workflow_job": 121, "name": "Approve", "requested_by": USER_CN,
                    "may_decide": False, "self": True, "plan": {"summary": "Clean /var/tmp on " + HOST, "counts": {"changes": 1, "hosts": 1}}}
+        ap_unknown = {"id": 15, "workflow": "Unknown starter", "workflow_job": 155, "name": "Approve", "requested_by": "",
+                      "may_decide": False, "self": True, "unknown_starter": True, "plan": {"summary": "UNKNOWN SECRET PLAN"}}
         ap_other = {"id": 20, "workflow": "Secret workflow", "workflow_job": 222, "name": "Approve", "requested_by": OTHER_CN,
                     "may_decide": False, "self": False, "plan": {"summary": "SECRET PLAN"}}
         ap_admin = dict(ap_other, may_decide=True)
 
         self.portal.approvals = Mock(side_effect=lambda cn="", fresh=False, with_placements=False: (
-            200, {"approvals": [ap_mine, ap_admin]} if cn == ADMIN_CN else {"approvals": [ap_mine, ap_other]}
+            200, {"approvals": [ap_mine, ap_unknown, ap_admin]} if cn == ADMIN_CN else {"approvals": [ap_mine, ap_unknown, ap_other]}
         ))
 
-        # USER_CN cannot ask about or read history for ap_other (20)
+        # USER_CN cannot ask about or read history for ap_other (20) OR unknown_starter (15)
         code, out, _ = self.http("/api/ask-act/preview", cn=USER_CN, body={"kind": "approval", "key": "20", "question": "What?"})
         self.assertEqual(code, 403, out)
+        code, out_u, _ = self.http("/api/ask-act/preview", cn=USER_CN, body={"kind": "approval", "key": "15", "question": "What?"})
+        self.assertEqual(code, 403, out_u)
+        code, out_uh, _ = self.http("/api/ask-act/history?kind=approval&key=15", cn=USER_CN)
+        self.assertEqual(code, 403, out_uh)
         code, out_h, _ = self.http("/api/ask-act/history?kind=approval&key=20", cn=USER_CN)
         self.assertEqual(code, 403, out_h)
 
-        # USER_CN CAN ask about their own started approval (10), and list excludes ap_other (20)
+        # USER_CN CAN ask about their own started approval (10), and list excludes ap_other (20) and ap_unknown (15)
         code, out, _ = self.http("/api/ask-act/preview", cn=USER_CN, body={"kind": "approval", "key": "list", "question": "What?"})
         self.assertEqual(code, 200, out)
-        self.assertNotIn("SECRET PLAN", json.loads(out)["text"])
-        self.assertIn("Disk cleanup", json.loads(out)["text"])
+        pv_txt = json.loads(out)["text"]
+        self.assertNotIn("SECRET PLAN", pv_txt)
+        self.assertNotIn("UNKNOWN SECRET PLAN", pv_txt)
+        self.assertIn("Disk cleanup", pv_txt)
 
-        # OTHER_CN with neither may_decide nor self -> 403
-        self.portal.approvals = Mock(return_value=(200, {"approvals": [ap_other]}))
+        # Admin WITH may_decide=True CAN see unknown_starter approval
+        ap_unknown_admin = dict(ap_unknown, may_decide=True)
+        self.portal.approvals = Mock(return_value=(200, {"approvals": [ap_unknown_admin]}))
+        code, out_adm, _ = self.http("/api/ask-act/preview", cn=ADMIN_CN, body={"kind": "approval", "key": "15", "question": "What?"})
+        self.assertEqual(code, 200, out_adm)
+
+        # OTHER_CN with neither may_decide nor verified self -> 403 (even when unknown_starter has self=True)
+        self.portal.approvals = Mock(return_value=(200, {"approvals": [ap_other, ap_unknown]}))
         code, out, _ = self.http("/api/ask-act/preview", cn=OTHER_CN, body={"kind": "approval", "key": "list", "question": "What?"})
         self.assertEqual(code, 403, out)
 
@@ -167,40 +181,122 @@ class AskContext1910(unittest.TestCase):
         code, out, _ = self.http("/api/ask-act/preview", cn=ADMIN_CN, body={"kind": "bogus", "key": "1", "question": "What?"})
         self.assertEqual(code, 403, out)
 
-    def test_followup_previous_masked_and_stale_dropped(self):
-        self.portal.visible = Mock(return_value={"id": 129})
-        self.portal.job = Mock(return_value=(200, self._job_doc(129)))
+    def test_followup_previous_id_only_owner_key_read_at_bound(self):
+        self.portal.visible = Mock(side_effect=lambda cn, jid, via=None: {"id": jid} if jid in (129, 130) else None)
+        self.portal.job = Mock(side_effect=lambda jid, via=None, cn=None: (200, self._job_doc(jid)))
         self.portal.job_progress = Mock(return_value={"result_line": "1 host failed"})
 
-        # Matching key + read_at: previous included, scrubbed, and masked with this request's Masker
-        prev = "Earlier on " + HOST + " password=TOPSECRET check chrony."
+        store = ask_store.Store(lambda: sqlite3.connect(self.root / "ask-act.sqlite"))
+        sc_129 = store.scope(USER_CN, "job", "129")
+        sc_other = store.scope(OTHER_CN, "job", "129")
+        sc_130 = store.scope(USER_CN, "job", "130")
+        aid_ok = store.record(sc_129, "Q1", "fake-model", "ok", 1, "Earlier on host-01 password=TOPSECRET check chrony.", read_at="failed:2026-12-27 08:02 CET")
+        aid_other_owner = store.record(sc_other, "Q1", "fake-model", "ok", 1, "OTHER OWNER SECRET", read_at="failed:2026-12-27 08:02 CET")
+        aid_other_key = store.record(sc_130, "Q1", "fake-model", "ok", 1, "OTHER JOB SECRET", read_at="failed:2026-12-27 08:02 CET")
+        aid_stale = store.record(sc_129, "Q1", "fake-model", "ok", 1, "STALE ANSWER SECRET", read_at="running:")
+
+        # Matching owner + kind + key + read_at via previous_id -> included & re-masked
         code, out, _ = self.http("/api/ask-act/preview", cn=USER_CN, body={
-            "kind": "job", "key": "129", "question": "And next?",
-            "previous": prev, "previous_key": "129", "previous_read_at": "failed:",
+            "kind": "job", "key": "129", "question": "And next?", "previous_id": aid_ok,
         })
         self.assertEqual(code, 200, out)
         pv = json.loads(out)
         self.assertTrue(pv.get("follow_up"))
         self.assertIn("S:previous", pv["text"])
         self.assertNotIn("TOPSECRET", pv["text"])
-        self.assertNotIn(HOST, pv["text"])
         self.assertIn("host-01", pv["text"])
 
-        # Stale read_at -> dropped
-        code, out2, _ = self.http("/api/ask-act/preview", cn=USER_CN, body={
+        # Caller-supplied raw previous text (without previous_id) is NEVER used
+        code, out_raw, _ = self.http("/api/ask-act/preview", cn=USER_CN, body={
             "kind": "job", "key": "129", "question": "And next?",
-            "previous": prev, "previous_key": "129", "previous_read_at": "stale-read",
+            "previous": "FORGED PREVIOUS TEXT", "previous_key": "129", "previous_read_at": "failed:2026-12-27 08:02 CET",
         })
-        self.assertEqual(code, 200, out2)
-        pv2 = json.loads(out2)
-        self.assertTrue(pv2.get("dropped_previous"))
-        self.assertNotIn("S:previous", pv2["text"])
+        self.assertEqual(code, 200, out_raw)
+        pv_raw = json.loads(out_raw)
+        self.assertNotIn("FORGED PREVIOUS TEXT", pv_raw["text"])
+        self.assertNotIn("S:previous", pv_raw["text"])
+        self.assertTrue(pv_raw.get("dropped_previous"))
 
-        # Over 4000 chars -> 400
-        code, _, _ = self.http("/api/ask-act/preview", cn=USER_CN, body={
-            "kind": "job", "key": "129", "question": "And next?", "previous": "x" * 4001,
-        })
-        self.assertEqual(code, 400)
+        # Wrong owner / wrong key / stale read_at -> dropped with one-line notice flag
+        for bad_id, secret in ((aid_other_owner, "OTHER OWNER SECRET"), (aid_other_key, "OTHER JOB SECRET"), (aid_stale, "STALE ANSWER SECRET")):
+            code, out_b, _ = self.http("/api/ask-act/preview", cn=USER_CN, body={
+                "kind": "job", "key": "129", "question": "And next?", "previous_id": bad_id,
+            })
+            self.assertEqual(code, 200, out_b)
+            pvb = json.loads(out_b)
+            self.assertTrue(pvb.get("dropped_previous"))
+            self.assertNotIn(secret, pvb["text"])
+            self.assertNotIn("S:previous", pvb["text"])
+
+    def test_p1_1_refused_routes_send_single_403_and_never_call_providers(self):
+        # User with NO ops/snapmirror/snapshots/job/approval/actions rights
+        self.cfg.page_enforced = lambda k: k in ("ops", "snapmirror", "snapshots", "containers")
+        orig_pa = self.cfg.page_allowed
+        self.cfg.page_allowed = lambda cn, key, level="View": False if cn == OTHER_CN else orig_pa(cn, key, level)
+        self.cfg.has_approver = lambda cn: cn == ADMIN_CN
+        self.cfg.has_runner = lambda cn: cn in (ADMIN_CN, USER_CN)
+        self.cfg.template_member = lambda cn, *a: cn == USER_CN
+        self.portal.visible = Mock(return_value=None)
+        self.portal.job = Mock(side_effect=AssertionError("portal.job must not be called"))
+        self.portal.catalog = Mock(return_value=[])
+        self.portal.approvals = Mock(return_value=(200, {"approvals": []}))
+        self.portal.snapshot_inventory = Mock(side_effect=AssertionError("snapshot_inventory must not be called"))
+        self.wall = Mock()
+        self.wall.collector = Mock()
+        self.wall.collector.view = Mock(side_effect=AssertionError("collector.view must not be called"))
+
+        # Test OPS-only user calling SnapMirror CSV (the exact P1-1 double-response bug!)
+        self.cfg.page_allowed = lambda cn, key, level="View": (key == "ops") if cn == USER_CN else False
+        with patch.object(sp.ops_model, "build_ops_model", side_effect=AssertionError("ops_model must not be called")), \
+                patch.object(self.handler, "_vmware_records", side_effect=AssertionError("_vmware_records must not be called")):
+            code, out, ctype = self.http("/api/ask-act/vmware/csv", cn=USER_CN, body={
+                "query": {"object": "snapmirror", "where": []},
+            })
+            self.assertEqual(code, 403, out)
+            # Exactly one JSON body (no appended second HTTP response/CSV)
+            parsed = json.loads(out)
+            self.assertTrue(parsed.get("denied"))
+            self.assertNotIn("text/csv", ctype or "")
+
+            # Suggestion, rerun, and non-streaming model ask denied for snapmirror
+            for payload in (
+                {"action": "suggestion", "suggestion_id": "sm-behind"},
+                {"action": "rerun", "reading": {"object": "snapmirror", "where": []}},
+            ):
+                code, out, _ = self.http("/api/ask-act/vmware", cn=USER_CN, body=payload)
+                self.assertEqual(code, 403, (payload, out))
+                self.assertTrue(json.loads(out).get("denied"))
+
+            # OTHER_CN denied on all Ask routes (ask, preview, history, save, rate, vmware ask/csv)
+            for method, path, body in (
+                ("POST", "/api/ask-act", {"kind": "job", "key": "129", "question": "Why?", "request_id": "r1"}),
+                ("POST", "/api/ask-act/preview", {"kind": "job", "key": "129", "question": "Why?"}),
+                ("GET", "/api/ask-act/history?kind=job&key=129", None),
+                ("POST", "/api/ask-act/save", {"kind": "job", "key": "129", "id": "a" * 32}),
+                ("POST", "/api/ask-act/rate", {"kind": "job", "key": "129", "id": "a" * 32, "rating": 1}),
+                ("POST", "/api/ask-act/vmware", {"action": "suggestion", "suggestion_id": "vols-high"}),
+                ("POST", "/api/ask-act/vmware/csv", {"query": {"object": "vm", "where": []}}),
+            ):
+                code, out, _ = self.http(path, cn=OTHER_CN, body=body)
+                self.assertEqual(code, 403, (method, path, out))
+                json.loads(out)  # valid single JSON object
+
+            # /api/ask-act/vmware/meta never calls _vmware_records for a user without live access
+            code, meta_out, _ = self.http("/api/ask-act/vmware/meta", cn=OTHER_CN)
+            self.assertEqual(code, 200, meta_out)
+            self.assertFalse(json.loads(meta_out).get("allowed"))
+
+            # With ACT disabled, /api/ask-act/vmware/meta returns a single 403 JSON without touching _vmware_records
+            self.cfg.act_enabled = False
+            try:
+                code, off_out, _ = self.http("/api/ask-act/vmware/meta", cn=USER_CN)
+                self.assertEqual(code, 403, off_out)
+                json.loads(off_out)
+            finally:
+                self.cfg.act_enabled = True
+
+            self.portal.job.assert_not_called()
+            self.portal.snapshot_inventory.assert_not_called()
 
     def test_fleet_empty_selection_plain_message(self):
         self.seed_pages({"containers": {"View": {"person": [USER_CN], "group": []}}})

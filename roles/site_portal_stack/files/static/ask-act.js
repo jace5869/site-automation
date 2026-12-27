@@ -213,7 +213,12 @@
   }
   function setDockOpen(on) {
     document.documentElement.classList.toggle("ask-panel-open", !!on);
-    if (on) document.documentElement.classList.toggle("ask-panel-wide", readWide());
+    if (on) {
+      const w = readWide();
+      document.documentElement.classList.toggle("ask-panel-wide", w);
+      const p = document.getElementById("ask-panel");
+      if (p) p.classList.toggle("ask-wide", w);
+    }
   }
   function shortHostName(h, allHosts) {
     const s = String(h || "").trim();
@@ -238,39 +243,26 @@
       if (typeof h !== "string") return "";
       const c = h.trim().toLowerCase();
       if (!c) return "";
-      if (!hostSet.size) return "";
+      if (!hostSet.size) return c.slice(0, 120);
       if (hostSet.has(c)) return c;
       if (!c.includes(".") && shortMap.has(c)) return shortMap.get(c);
       return "";
     };
     const checkRows = arr => {
-      if (!Array.isArray(arr) || !maxRow) return [];
+      if (!Array.isArray(arr)) return [];
       const out = [], seen = new Set();
       for (const x of arr.slice(0, 100)) {
-        if (typeof x === "number" && Number.isInteger(x) && x >= 1 && x <= maxRow && !seen.has(x)) {
+        if (typeof x === "number" && Number.isInteger(x) && x >= 1 && (!maxRow || x <= maxRow) && !seen.has(x)) {
           seen.add(x); out.push(x);
         }
       }
       return out.sort((a, b) => a - b);
     };
-    let source = null;
-    if (serverCards && typeof serverCards === "object" && serverCards.format === "cards" && Array.isArray(serverCards.blocks)) {
-      source = serverCards.blocks;
-    } else if (typeof rawText === "string" && rawText.trim().startsWith("{")) {
-      source = [];
-      let bad = 0;
-      for (const line of rawText.split(/\r?\n/)) {
-        const s = line.trim();
-        if (!s || s.startsWith("```")) continue;
-        if (!s.startsWith("{")) { bad++; continue; }
-        try {
-          const obj = JSON.parse(s);
-          if (obj && typeof obj === "object" && !Array.isArray(obj)) source.push(obj);
-        } catch { bad++; }
-      }
-      if (!source.length || bad > source.length + 2) return {format: "plain", blocks: []};
+    // P1-4: Cards come EXCLUSIVELY from server-validated payloads; never parse raw model text into cards.
+    if (!serverCards || typeof serverCards !== "object" || serverCards.format !== "cards" || !Array.isArray(serverCards.blocks) || !serverCards.blocks.length) {
+      return {format: "plain", blocks: []};
     }
-    if (!source || !source.length) return {format: "plain", blocks: []};
+    const source = serverCards.blocks;
     const blocks = [];
     for (const b of source.slice(0, 30)) {
       if (!b || typeof b !== "object") continue;
@@ -299,10 +291,10 @@
             label: String(cm.label || "Command").trim().slice(0, 120),
             cmd,
             os: String(cm.os || "").trim().slice(0, 24),
-            changes: cm.changes === true,
+            changes: cm.changes !== false,
           });
         }
-        // Only accept server-resolved safe relative job links; never arbitrary model URLs
+        // Only accept server-resolved safe relative job links from serverCards; never arbitrary model URLs
         let job = null;
         if (b.job && typeof b.job === "object" && typeof b.job.url === "string" && b.job.url.startsWith(config.base + "actions/")) {
           job = {
@@ -728,12 +720,13 @@
       }
     };
     let request, items = [], blocked = false, lastContext, previewTimer, generation = 0;
-    let lastAnswer = "", lastReadAt = "", warnedOnce = false;
+    let lastAnswerId = "", warnedOnce = false;
+    const rowLastId = new Map();
     const inlineListeners = [];
     const turnsData = [];
     const notifyInline = () => { for (const fn of inlineListeners) { try { fn(); } catch {} } };
     const startOverPage = () => {
-      lastAnswer = ""; lastReadAt = ""; warnedOnce = false; turnsData.length = 0;
+      lastAnswerId = ""; warnedOnce = false; turnsData.length = 0; rowLastId.clear();
       if (fuBar) fuBar.hidden = true;
       clearPageMarks();
       thread.replaceChildren(el("b", "", "Suggested questions"));
@@ -745,16 +738,24 @@
     const fuReset = get(".ask-fu-reset");
     if (fuReset) fuReset.onclick = startOverPage;
     const disconnected = "SA-ASK-05: Connection interrupted. Try again.";
-    function post(path, values) {
+    function parseRowKey(rk) {
+      if (typeof rk !== "string" || !rk) return null;
+      const idx = rk.indexOf(":");
+      if (idx <= 0 || idx === rk.length - 1) return null;
+      const knd = rk.slice(0, idx), ky = rk.slice(idx + 1);
+      if (!["job", "actions", "approval"].includes(knd)) return null;
+      return {kind: knd, key: ky};
+    }
+    function post(path, values, pageOverride) {
       return fetch(endpoint + path, {
         method: "POST",
         headers: {"Content-Type": "application/json", "X-Portal-Token": config.token},
-        body: JSON.stringify({...page, ...values})
+        body: JSON.stringify({...(pageOverride || page), ...values})
       });
     }
-    async function update(path, data) {
+    async function update(path, data, pageOverride) {
       try {
-        const response = await post(path, data);
+        const response = await post(path, data, pageOverride);
         if (response.ok) return true;
         error.textContent = (await response.json()).error;
       } catch { error.textContent = disconnected; }
@@ -801,7 +802,7 @@
       sent.querySelector("small").textContent = "Preview · Not yet sent to ACT";
       previewTimer = setTimeout(async () => {
         try {
-          const prevFields = (lastAnswer && lastReadAt) ? {previous: lastAnswer.slice(0, 4000), previous_key: key, previous_read_at: lastReadAt} : {};
+          const prevFields = lastAnswerId ? {previous_id: lastAnswerId} : {};
           const res = await post("/preview", {...displayContext(), ...prevFields, question: box.value});
           const data = await res.json();
           if (seq !== generation) return;
@@ -852,7 +853,7 @@
         const entry = el("details", "ask-entry"), reply = el("div", "ask-reply");
         entry.append(el("summary", "", item.question), el("small", "", (item.saved ? "Saved to this run · " : "") + item.at),
           reply);
-        const cardRes = renderCards(reply, item.answer, null, {maxRow: rows.length, validHosts: contextHostsFromPage(), showSource});
+        const cardRes = renderCards(reply, item.answer, item.cards || null, {maxRow: rows.length, showSource});
         const refsEl = el("div", "ask-refs");
         if (cardRes.format !== "cards") {
           reply.replaceChildren();
@@ -865,7 +866,7 @@
         history.append(entry);
       }
     }
-    function actions(parent, item, refs) {
+    function actions(parent, item, refs, pageOverride) {
       const bar = el("div", "ask-actions");
       const copy = button("Copy", async () => {
         try { await navigator.clipboard.writeText(item.answer); copy.textContent = "Copied"; }
@@ -879,7 +880,7 @@
       }, "ask-link"));
       if (report && config.write === "1" && !item.shared) {
         const save = button(item.saved ? "Saved to this run" : "Save to this run", async () => {
-          if (await update("/save", {id: item.id})) {
+          if (await update("/save", {id: item.id}, pageOverride)) {
             save.disabled = true;
             save.textContent = "Saved to this run";
             refresh();
@@ -893,7 +894,7 @@
         rateRow.append(el("span", "", "Was this useful?"));
         for (const [rating, lbl] of [[1, "Helpful"], [-1, "Not helpful"]]) {
           const vote = button(lbl, async () => {
-            if (await update("/rate", {id: item.id, rating})) {
+            if (await update("/rate", {id: item.id, rating}, pageOverride)) {
               rateRow.querySelectorAll("[aria-pressed]").forEach(b => b.setAttribute("aria-pressed", String(b === vote)));
             }
           }, "", rating === 1 ? "up" : "down");
@@ -946,10 +947,13 @@
       turnsData.push(rec);
       notifyInline();
       let done = false, failure;
+      const rowTarget = parseRowKey(inlineRowKey);
+      const prevId = rowTarget ? (rowLastId.get(inlineRowKey) || "") : lastAnswerId;
       try {
         const ids = container && key === "fleet" ? new Map() : undefined;
-        const prevFields = (lastAnswer && lastReadAt) ? {previous: lastAnswer.slice(0, 4000), previous_key: key, previous_read_at: lastReadAt} : {};
-        const res = await post("", {...displayContext(ids), ...prevFields, question, request_id: active.request_id});
+        const prevFields = prevId ? {previous_id: prevId} : {};
+        const reqSel = rowTarget ? {filters: ""} : displayContext(ids);
+        const res = await post("", {...reqSel, ...prevFields, question, request_id: active.request_id}, rowTarget);
         if (!res.ok) {
           failure = (await res.json()).error;
           rec.error = failure;
@@ -960,7 +964,7 @@
             status.update(data);
             if (active.stopped && !active.retried) {
               active.retried = true;
-              await update("/stop", {request_id: active.request_id});
+              await update("/stop", {request_id: active.request_id}, rowTarget);
             }
           }
           if (event === "context") {
@@ -980,14 +984,16 @@
           rec.cards = data.cards || null;
           rec.id = data.id || "";
           rec.done = true;
-          if (data.read_at) lastReadAt = data.read_at;
-          if (data.text) lastAnswer = String(data.text).slice(0, 4000);
-          if (fuBar) fuBar.hidden = !lastAnswer;
-          if (data.dropped_previous) {
-            turn.append(el("div", "ask-card-note", "The page changed since the last answer; started a fresh question."));
+          if (rowTarget) {
+            if (data.id) rowLastId.set(inlineRowKey, data.id);
+          } else {
+            if (data.id) lastAnswerId = data.id;
+            if (fuBar) fuBar.hidden = !lastAnswerId;
           }
-          const validHosts = contextHostsFromPage();
-          const cardRes = renderCards(reply, data.text, data.cards, {maxRow: rows.length, validHosts, showSource});
+          if (data.dropped_previous) {
+            turn.append(el("div", "ask-card-note", "Previous answer could not be reused; started a fresh question."));
+          }
+          const cardRes = renderCards(reply, data.text, data.cards, {maxRow: rows.length, showSource});
           const refsEl = el("div", "ask-refs");
           if (cardRes.format !== "cards") {
             // Also preserve interactive citation links for legacy plain-text replies
@@ -1005,7 +1011,7 @@
             warnedOnce = true;
             turn.append(el("div", "ask-warn-once", "ACT can be wrong. Check a command before you run it; a job button only opens the Run form."));
           }
-          actions(turn, {id: data.id, answer: data.text, question: data.question}, refsEl);
+          actions(turn, {id: data.id, answer: data.text, question: data.question}, refsEl, rowTarget);
           scrollToTurnTop(thread, turn);
           notifyInline();
         });
@@ -1032,13 +1038,22 @@
       const draw = () => {
         card.replaceChildren();
         const hd = el("div", "ask-onrow-head");
-        hd.append(el("b", "", "Ask ACT"), el("span", "ask-muted", "same thread as the panel"));
+        hd.append(el("b", "", "Ask ACT"), el("span", "ask-muted", "this row"));
         const links = el("span", "ask-onrow-links");
+        if (rowLastId.get(rowKey)) {
+          links.append(button("Start over", () => {
+            rowLastId.delete(rowKey);
+            for (let i = turnsData.length - 1; i >= 0; i--) {
+              if (turnsData[i].rowKey === rowKey) turnsData.splice(i, 1);
+            }
+            draw();
+          }));
+        }
         links.append(button("Open in the panel ↗", () => { if (chat.setMode) chat.setMode("page"); open(); }));
         links.append(button("Close", () => { card.remove(); }));
         hd.append(links);
         card.append(hd);
-        const list = turnsData.filter(t => !t.rowKey || t.rowKey === rowKey);
+        const list = turnsData.filter(t => t.rowKey === rowKey);
         if (!list.length) card.append(el("p", "ask-muted", "Asking ACT…"));
         for (const t of list) {
           const tbox = el("div", "ask-turn");
@@ -1047,7 +1062,7 @@
           else if (!t.done) tbox.append(el("div", "ask-muted", "Waiting for ACT…"));
           else {
             const rb = el("div", "ask-reply");
-            renderCards(rb, t.text, t.cards, {maxRow: rows.length, validHosts: contextHostsFromPage(), showSource});
+            renderCards(rb, t.text, t.cards, {maxRow: rows.length, showSource});
             tbox.append(rb);
           }
           card.append(tbox);

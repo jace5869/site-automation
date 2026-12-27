@@ -112,6 +112,45 @@ class AskChrome1910(unittest.TestCase):
         st.update(sc, aid, False, 1)
         st.record(st.scope(USER_CN, "actions", "catalog"), "Which job cleans tmp?", "fake-model", "timeout", 180, "")
 
+        # Seed a minimal published report for Reports layout verification
+        rep_dir = self.t.root / "reports"
+        rep_dir.mkdir(parents=True, exist_ok=True)
+        (rep_dir / "sample.html").write_text(
+            '<!doctype html><html><head><title>Sample Report</title>'
+            '<style>body{margin:0;font-family:sans-serif}main{padding:16px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px;text-align:left}</style>'
+            '</head><body><main><h1>Sample Report</h1>'
+            '<table><thead><tr><th>Host</th><th>Status</th><th>Detail</th></tr></thead>'
+            '<tbody><tr><td>web01.corp.example.mil</td><td>Warning</td><td>Disk /var at 88%</td></tr></tbody>'
+            '</table></main></body></html>',
+            encoding="utf-8",
+        )
+        self.t.cfg.reports = str(rep_dir)
+
+        # Seed catalog action & pending approval for Actions / Approvals layout + P2-5 inline key checks
+        self.t.cfg.label = ""
+        self.t.cfg.self_approval = False
+        self.t.cfg.actions_ops_center = "off"
+        self.t.portal.found = {}
+        self.t.portal.whole_at = None
+        self.t.portal.found_at = None
+        self.t.portal.last_at = None
+        self.t.portal.catalog = Mock(return_value=[{
+            "name": "disk_cleanup", "title": "Clean up disk", "area": "Linux", "wf": True, "line": "Removes old tmp files.",
+            "labels": ["linux"], "changes_servers": True, "approval": True, "off": "", "dialog": False, "icon": "linux",
+            "last": {"status": "successful", "when_text": "2026-12-27 07:00 CET"},
+        }])
+        self.t.portal.approvals = Mock(return_value=(200, {
+            "approvals": [{
+                "id": 10, "name": "Approve cleanup", "description": "Check before running", "created": "2026-12-27T07:00:00Z",
+                "created_text": "2026-12-27 08:00 CET", "timeout_text": "2026-12-28 08:00 CET", "time_left": "23h",
+                "workflow_job": 129, "workflow": "Disk - clean up (approved)", "action": "disk_cleanup",
+                "title": "Clean up disk", "requested_by": USER_CN, "launched_in": "the portal",
+                "values": {"target": HOST}, "may_decide": True, "self": False, "permitted": True, "can_approve": True,
+                "why": "", "reason": "", "plan": {"summary": "Clean /var/tmp", "counts": {"changes": 1, "hosts": 1}},
+            }],
+            "self_approval": False, "approver": True,
+        }))
+
         # Seed sample live NetApp data for VI & NetApp shot
         self.t.portal.snapshot_inventory = Mock(return_value={"run_id": 1, "rows": []})
         ops_doc = {
@@ -138,15 +177,48 @@ class AskChrome1910(unittest.TestCase):
     def _no_overflow(self, chrome, label):
         res = chrome.js("""(() => {
             const de = document.documentElement;
+            const main = document.querySelector('main');
             const panel = document.getElementById('ask-panel');
-            const pOver = panel && !panel.hidden ? (panel.scrollWidth > panel.clientWidth + 1) : false;
-            const th = panel && !panel.hidden ? panel.querySelector('.ask-thread:not([hidden])') : null;
+            const pOpen = !!(panel && !panel.hidden);
+            const pOver = pOpen ? (panel.scrollWidth > panel.clientWidth + 1) : false;
+            const th = pOpen ? panel.querySelector('.ask-thread:not([hidden])') : null;
             const tOver = th ? (th.scrollWidth > th.clientWidth + 1) : false;
-            return {docOver: de.scrollWidth > de.clientWidth + 1, docSW: de.scrollWidth, docCW: de.clientWidth, pOver, tOver};
+            const mOver = main ? (main.scrollWidth > main.clientWidth + 1) : false;
+            const dockClip = (pOpen && window.innerWidth >= 951 && main)
+                ? (main.getBoundingClientRect().right > panel.getBoundingClientRect().left + 1) : false;
+            return {docOver: de.scrollWidth > de.clientWidth + 1, docSW: de.scrollWidth, docCW: de.clientWidth,
+                    mOver, mSW: main ? main.scrollWidth : 0, mCW: main ? main.clientWidth : 0,
+                    dockClip, pOver, tOver};
         })()""")
         self.assertFalse(res["docOver"], "%s page side scroll: %s" % (label, res))
+        self.assertFalse(res["mOver"], "%s main side scroll: %s" % (label, res))
+        self.assertFalse(res["dockClip"], "%s main overlaps docked panel: %s" % (label, res))
         self.assertFalse(res["pOver"], "%s panel side scroll: %s" % (label, res))
         self.assertFalse(res["tOver"], "%s thread side scroll: %s" % (label, res))
+
+    def _no_ma_overlap(self, chrome, label):
+        res = chrome.js("""(() => {
+            const overlaps = [];
+            const cards = Array.from(document.querySelectorAll('.ma-step'));
+            for (const c of cards) {
+                const b = c.querySelector('.ma-step-h b');
+                const p = c.querySelector('.ma-step-h .ma-pill');
+                if (!b || !p) continue;
+                const rb = b.getBoundingClientRect(), rp = p.getBoundingClientRect();
+                const hit = !(rb.right <= rp.left + 1 || rp.right <= rb.left + 1 || rb.bottom <= rp.top + 1 || rp.bottom <= rb.top + 1);
+                if (hit) overlaps.push({card: b.textContent, b: rb.toJSON(), p: rp.toJSON()});
+            }
+            for (let i = 0; i < cards.length; i++) {
+                for (let j = i + 1; j < cards.length; j++) {
+                    const ra = cards[i].getBoundingClientRect(), rb = cards[j].getBoundingClientRect();
+                    const hit = !(ra.right <= rb.left + 1 || rb.right <= ra.left + 1 || ra.bottom <= rb.top + 1 || rb.bottom <= ra.top + 1);
+                    if (hit) overlaps.push({pair: [i, j]});
+                }
+            }
+            return {count: cards.length, overlaps};
+        })()""")
+        self.assertGreater(res["count"], 0, "%s expected My access role cards" % label)
+        self.assertEqual(res["overlaps"], [], "%s My access badge/card overlap: %s" % (label, res["overlaps"]))
 
     def _wait_for(self, chrome, expr, timeout=8.0):
         end = time.monotonic() + timeout
@@ -233,6 +305,83 @@ class AskChrome1910(unittest.TestCase):
         self.assertTrue(chrome.js("document.body.innerText.includes('Why did host-01 fail chrony?')"))
         self._no_overflow(chrome, "admin-ask-feedback-1280")
         shot("6-admin-ask-feedback-1280.png")
+
+        # 7. Fix1 layout sweep: Actions, Jobs, Approvals, Reports, My access at 1280 docked, 1280 wider, 800 overlay
+        for pname, path in (
+            ("actions", "/"),
+            ("jobs", "/jobs/129"),
+            ("approvals", "/approvals"),
+            ("reports", "/reports/sample.html"),
+            ("my-access", "/access"),
+        ):
+            chrome.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+            chrome.go("http://127.0.0.1:%d%s" % (self.t.port, path))
+            chrome.js("localStorage.setItem('sa_act_wide_v1', '0')")
+            chrome.js("(document.getElementById('ask-global-trigger') || document.querySelector('button.ask-trigger'))?.click()")
+            self.assertTrue(self._wait_for(chrome, "document.getElementById('ask-panel') && !document.getElementById('ask-panel').hidden"), pname)
+            if pname == "my-access":
+                self.assertTrue(self._wait_for(chrome, "document.querySelectorAll('.ma-step').length >= 1"))
+            time.sleep(0.15)
+            self._no_overflow(chrome, pname + "-1280-docked")
+            if pname == "my-access":
+                self._no_ma_overlap(chrome, pname + "-1280-docked")
+
+            # Wider at 1280
+            chrome.js("(() => { const b = document.querySelector('#ask-panel .ask-wide-btn'); if (b && b.textContent === 'Wider') b.click(); })()")
+            time.sleep(0.15)
+            self._no_overflow(chrome, pname + "-1280-wider")
+            if pname == "my-access":
+                self._no_ma_overlap(chrome, pname + "-1280-wider")
+                shot("7-my-access-1280-wider.png")
+            if pname == "approvals":
+                shot("8-approvals-1280-wider.png")
+
+            # 800 px overlay
+            chrome.call("Emulation.setDeviceMetricsOverride", width=800, height=900, deviceScaleFactor=1, mobile=False)
+            time.sleep(0.15)
+            self._no_overflow(chrome, pname + "-800")
+            if pname == "my-access":
+                self._no_ma_overlap(chrome, pname + "-800")
+
+        # 8. P2-5: Inline action card sends {kind: "actions", key: "action:disk_cleanup"}, NOT "catalog"
+        chrome.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        chrome.go("http://127.0.0.1:%d/" % self.t.port)
+        chrome.js("""(() => {
+            window.__askPosts = [];
+            const origFetch = window.fetch.bind(window);
+            window.fetch = (url, opts) => {
+                if (String(url).includes('/api/ask-act') && opts && opts.body) {
+                    try { window.__askPosts.push(JSON.parse(opts.body)); } catch {}
+                }
+                return origFetch(url, opts);
+            };
+        })()""")
+        self.assertTrue(self._wait_for(chrome, "!!document.querySelector('[data-ask-key=\"actions:action:disk_cleanup\"] .ask-row-trigger')"))
+        chrome.js("document.querySelector('[data-ask-key=\"actions:action:disk_cleanup\"] .ask-row-trigger').click()")
+        self.assertTrue(self._wait_for(chrome, "window.__askPosts.length >= 1"))
+        first_post = chrome.js("window.__askPosts[0]")
+        self.assertEqual(first_post.get("kind"), "actions")
+        self.assertEqual(first_post.get("key"), "action:disk_cleanup")
+        self.assertNotIn("previous", first_post)
+
+        # Inline approval row sends {kind: "approval", key: "10"}, NOT "list"
+        chrome.go("http://127.0.0.1:%d/approvals" % self.t.port)
+        chrome.js("""(() => {
+            window.__askPosts = [];
+            const origFetch = window.fetch.bind(window);
+            window.fetch = (url, opts) => {
+                if (String(url).includes('/api/ask-act') && opts && opts.body) {
+                    try { window.__askPosts.push(JSON.parse(opts.body)); } catch {}
+                }
+                return origFetch(url, opts);
+            };
+        })()""")
+        self.assertTrue(self._wait_for(chrome, "!!document.querySelector('[data-ask-key=\"approval:10\"] .ask-row-trigger')"))
+        chrome.js("document.querySelector('[data-ask-key=\"approval:10\"] .ask-row-trigger').click()")
+        self.assertTrue(self._wait_for(chrome, "window.__askPosts.length >= 1"))
+        ap_post = chrome.js("window.__askPosts[0]")
+        self.assertEqual(ap_post.get("kind"), "approval")
+        self.assertEqual(ap_post.get("key"), "10")
 
 
 if __name__ == "__main__":
