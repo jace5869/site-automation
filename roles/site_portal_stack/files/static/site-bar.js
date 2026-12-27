@@ -24,7 +24,7 @@
   });
   function outside(e) {
     if (!user.contains(e.target) && !menu.contains(e.target)) toggleMenu(false);
-    if (!input.parentNode.contains(e.target)) closeList();
+    if (input && !input.parentNode.contains(e.target)) closeList();
   }
   document.addEventListener("click", outside);
   document.addEventListener("focusin", outside);
@@ -131,9 +131,9 @@
       if (data.more?.[key]) group.append(el("small", "b-hint", "+" + data.more[key] + " more"));
       if (group.querySelector(".b-option")) list.append(group);
     }
-    if (!options.length) list.append(el("p", "b-hint", "No host named “" + query + "”. Try 2 letters or more."));
+    if (!options.length) list.append(el("p", "b-hint", "No host named “" + query + "” - and no job, ticket or report with it. Try 2 letters or more."));
   }
-  input.addEventListener("input", () => {
+  if (input && list) input.addEventListener("input", () => {
     closeList();
     const q = input.value.trim(), request = serial;
     if (q.length < 2 || q.length > 80) return;
@@ -150,7 +150,7 @@
       input.setAttribute("aria-expanded", "true");
     }, 250);
   });
-  input.addEventListener("keydown", e => {
+  if (input && list) input.addEventListener("keydown", e => {
     if (e.key === "Escape") {
       e.preventDefault();
       closeList();

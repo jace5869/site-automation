@@ -57,7 +57,7 @@
   function safeHref(raw, fallback) {
     var s = String(raw || "").trim();
     if (!s || s.indexOf("\\") >= 0) return fallback || BASE;
-    if (s.charAt(0) === "/" && s.charAt(1) !== "/") return s;
+    if (s.charAt(0) === "/" && s.charAt(1) !== "/" && s.indexOf(BASE) === 0 && s.indexOf("/../") < 0 && s.indexOf("/./") < 0) return s;   // 1.190.0: portal paths only
     return fallback || BASE;
   }
   function safeAskKey(k) {

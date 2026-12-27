@@ -45,6 +45,7 @@ import threading
 import contextlib
 import time
 import urllib.parse
+import posixpath
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -6140,7 +6141,9 @@ def page_note(text):
     text = re.sub(r" \(portal_[^)]*\)|; portal_pick_max_hosts|\s+[-\u2013]\s+portal_\w+(?=\))", "", str(text))
     return (text.replace("portal_inventory", "the portal inventory")
             .replace("portal_requested_by", "the requester").replace("portal_inventories_max", "the inventory limit")
-            .replace("portal_logo ", ""))
+            .replace("portal_logo ", "")
+            .replace("portal_ad_card_matches and portal_ad_card_attribute / _match are both", "two kinds of card rule are both"))
+    return re.sub(r"\bportal_([a-z0-9_]+)", lambda m: "the setting '%s'" % m.group(1).replace("_", " "), text)   # a last resort: never a raw setting name
 
 
 def message_page(cfg, title, text, user="", kind="info"):
@@ -7555,7 +7558,9 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
         result = '<div><h3>Result</h3><div class="res one"><span class="chip %s">%s%s</span>%s</div></div>' % (kind[1], icon(kind[0]), esc(kind[2]), parts)
     again = again_link(cfg, portal, cn, j) if done else ""
     trouble = j.get("troubleshoot") or ""
-    if st in ("failed", "error") and trouble.startswith(cfg.path) and not trouble.startswith(("//", "/\\")):
+    # 1.190.0 gate: a portal path only - normalised (no /../ out of the portal), never a scheme or a host
+    if st in ("failed", "error") and trouble.startswith(cfg.path) and not trouble.startswith(("//", "/\\")) \
+            and "\\" not in trouble and posixpath.normpath(urllib.parse.urlsplit(trouble).path).startswith(cfg.path.rstrip("/") + "/"):
         values = j.get("values") or {}
         target = values.get("target") or values.get("host") or j.get("limit") or j.get("target") or j.get("host")
         if not target:
@@ -7634,7 +7639,7 @@ def deciders_html(cfg):
             return '<div class="note deciders"><b>Who can approve:</b> %s.</div>' % per_wf_t
         if cfg.ad_groups_why and cfg.approver_groups:
             return ('<div class="note warn deciders"><span class="chip s-warning">AD not read</span><b>Only people on the named list can approve</b>: %s. %s</div>'
-                    % (("%d on the approvers list (Admin &gt; Access)" % named) if named else "nobody (the list in Admin &gt; Access is empty)", esc(cfg.ad_groups_why)))
+                    % (("%d on the approvers list (Admin &gt; Access)" % named) if named else "nobody (the list in Admin &gt; Access is empty)", esc(page_note(cfg.ad_groups_why))))
         return '<div class="note deciders"><b>Who can approve:</b> %s.</div>' % (
             named_t or "nobody here (the list in Admin &gt; Access is empty) - AAP's own page still works")
     if st["ok"]:

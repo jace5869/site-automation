@@ -150,7 +150,9 @@
   function inventory() {
     const query = el("volume").value.trim().toLowerCase();
     const rows = doc.rows.filter(r => (el("cluster").value === "all" || r.cluster === el("cluster").value) &&
-      (el("svm").value === "all" || r.svm === el("svm").value) && (r.volume || "").toLowerCase().includes(query) &&
+      (el("svm").value === "all" || r.svm === el("svm").value) &&
+      // a volume linked from VI & NetApp matches exactly (vol01 is not vol010) until the box is edited; typed text matches as a part
+      (volume && query === volume.toLowerCase() ? (r.volume || "").toLowerCase() === query : (r.volume || "").toLowerCase().includes(query)) &&
       (!el("old").checked || r.age_days >= doc.min_age_days) && (band === null || inBand(r, band)));
     const remaining = Math.max(0, doc.max_picks - picked.size);
     bulk = rows.filter(r => selectable(r) && !picked.has(key(r))).slice(0, remaining);
