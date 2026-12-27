@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, "..", "roles", "check_certs", "library"))
@@ -372,6 +373,12 @@ class Folders(unittest.TestCase):
         self.assertEqual(made, sorted(made))
         self.assertEqual(len(set(made)), 5)
         self.assertEqual(oct(os.stat(os.path.join(d, made[0])).st_mode & 0o777), "0o700")
+
+    def test_the_last_millisecond_of_a_second_rolls_into_the_next(self):
+        d = os.path.join(W, "dirs-999")
+        with unittest.mock.patch.object(m.time, "time", return_value=1700000000.9995):
+            made = [os.path.basename(m.new_dir(d, "x")) for _ in range(3)]
+        self.assertEqual(made, ["20231114-221320.999-x", "20231114-221321.000-x", "20231114-221321.001-x"])
 
 
 if __name__ == "__main__":

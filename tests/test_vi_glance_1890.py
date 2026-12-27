@@ -2,7 +2,7 @@
 """1.189.0: VI & NetApp Glance UI (Layout A) tests.
 
 Covers:
-- Operations menu "Ops wall" link and /portal/wall -> /portal/ops?wall=1 redirect (access checks preserved)
+- One VI & NetApp page: no Ops wall in the menu, /portal/wall -> /portal/ops (access checks preserved)
 - data-only-tab="netapp" mode when portal_operations is off
 - Static CSP / offline / safety rules on vi-netapp.js and vi-netapp.css
 - Headless Chrome E2E against sample data (glance-3.json when present, built-in placeholder fallback otherwise):
@@ -12,7 +12,7 @@ Covers:
   * hostile names (<img src=x onerror=window.__xss=1>) rendered strictly as text
   * refresh keeps state (node identity, scrollY, open fold, search focus + typed text, open sheet), ETag 304, 503 banner
   * real wiring: feedback POST w/ CSRF, pin, center filter, Read-only chip, host action POST, Ask ACT marking, Share to Teams, groups
-  * wall view at 1920x1080: live, all good, not read, failed refresh stale banner, Exit wall
+  * wall view at 1920x1080: live, all good, not read, failed refresh stale banner, Exit TV view
   * zero side scroll and zero clipped text at 1280 and 800 light + dark
   * optional screenshots into GLANCE_SHOTS dir
 """
@@ -372,10 +372,12 @@ class StaticAndRouteTests(unittest.TestCase):
         hdrs = {k.strip().lower(): v.strip() for ln in lines[1:] if ":" in ln for k, v in [ln.split(":", 1)]}
         return code, hdrs, body.decode("utf-8", "replace")
 
-    def test_ops_nav_has_ops_wall_and_wall_redirects(self):
+    def test_one_vi_netapp_page_and_no_ops_wall(self):
         code, hdrs, _ = self._req("/wall")
         self.assertEqual(code, 302)
-        self.assertEqual(hdrs.get("location"), "/portal/ops?wall=1")
+        self.assertEqual(hdrs.get("location"), "/portal/ops")            # 1.189.1: no Ops wall page, one VI & NetApp page
+        for tv in ("?wall=1", "?tv=1"):                                  # a TV that is already set up keeps its view
+            self.assertEqual(self._req("/wall" + tv)[1].get("location"), "/portal/ops" + tv)
         code_v, hdrs_v, _ = self._req("/wall?view=vmware")
         self.assertEqual(code_v, 302)
         self.assertEqual(hdrs_v.get("location"), "/portal/ops#vmware")
@@ -384,7 +386,8 @@ class StaticAndRouteTests(unittest.TestCase):
         self.assertEqual(code_p, 200)
         self.assertIn("script-src 'self';", hdrs_p["content-security-policy"])
         self.assertIn("style-src 'self';", hdrs_p["content-security-policy"])
-        self.assertIn('href="/portal/ops?wall=1" role="menuitem">Ops wall</a>', html)
+        self.assertNotIn("Ops wall", html)
+        self.assertNotIn("ops?wall=1", html)
         self.assertNotIn('data-ops-view="wall"', html)
         self.assertNotIn("<script>", html)
         self.assertNotIn(" style=", html)
@@ -398,10 +401,15 @@ class StaticAndRouteTests(unittest.TestCase):
         self.assertEqual(self._req("/ops", cn=OUTSIDER_CN, handler=h_e)[0], 403)
         self.assertEqual(self._req("/wall", cn=OUTSIDER_CN, handler=h_e)[0], 403)
         self.assertEqual(self._req("/wall", cn=VIEWER_CN, handler=h_e)[0], 302)
-        self.assertEqual(self._req("/wall", cn=VIEWER_CN, handler=h_e)[1]["location"], "/portal/ops?wall=1")
-        # User with ops gets Ops wall in menu; outsider has empty menu
+        self.assertEqual(self._req("/wall", cn=VIEWER_CN, handler=h_e)[1]["location"], "/portal/ops")
+        # The old Ops wall right alone opens no page and shows no menu entry; outsider has empty menu
+        grant_pages(cfg_e, ["wall"], [RUNNER_CN])
+        self.assertEqual(self._req("/wall", cn=RUNNER_CN, handler=h_e)[0], 403)
+        self.assertEqual(sp._ops_nav(cfg_e, "ops", RUNNER_CN), "")
         grant_pages(cfg_e, ["ops"], [RUNNER_CN])
-        self.assertIn("Ops wall", sp._ops_nav(cfg_e, "ops", RUNNER_CN))
+        nav = sp._ops_nav(cfg_e, "ops", RUNNER_CN)
+        self.assertIn("NetApp", nav)
+        self.assertNotIn("wall", nav.lower())
         self.assertEqual(sp._ops_nav(cfg_e, "ops", OUTSIDER_CN), "")
 
     def test_static_csp_and_safety_rules(self):
@@ -822,7 +830,7 @@ class ViGlanceChromeTests(unittest.TestCase):
         self.assertNotIn("All good", cdp.js("document.querySelector('.a-wall').innerText"))
         state["fail_ops"] = False
 
-        # Exit wall returns to /portal/ops
+        # Exit TV view returns to /portal/ops
         exit_href = cdp.js("document.querySelector('.gl-wall-exit').getAttribute('href')")
         self.assertNotIn("wall=1", exit_href)
 

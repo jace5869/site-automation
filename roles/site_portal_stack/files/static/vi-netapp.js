@@ -3735,7 +3735,7 @@
   }
   function renderWall() {
     var d = ST.data;
-    var exitBtn = el("a", "gl-btn gl-wall-exit", ["Exit wall", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
+    var exitBtn = el("a", "gl-btn gl-wall-exit", ["Exit TV view", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
       href: wallUrl(false), title: "Back to the page view"
     });
     if (!d) {
@@ -3984,8 +3984,8 @@
     if (!ONLY_TAB) {
       r.appendChild(el("a", "gl-btn", [
         el("i", "gl-act-ic", "\u25A3", {"aria-hidden": "true"}),
-        "Wall view"
-      ], {href: wallUrl(true), title: "The same page for a TV: big, no clicks (Ops wall)"}));
+        "TV view"
+      ], {href: wallUrl(true), title: "This page for a TV: big, no clicks. Exit brings you back"}));
     }
     var moreBtn = el("button", "gl-btn", ["More", el("span", "gl-chev", "\u25BE", {"aria-hidden": "true"})], {
       type: "button", title: "Center filter, pause, pins, groups, share, feedback log"

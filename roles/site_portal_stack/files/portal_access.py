@@ -21,7 +21,7 @@ def _page(label, routes, editable=False, nav_label=None, reports=()):
 
 
 PAGES = {
-    "ops": _page("VI & NetApp", "/ops /ancc /ancc-ops /vi-netapp /esxi /netapp /api/netapp /api/ops /api/operations/esxi /api/ops/groups /api/ops/action /ops/feedback /ops/feedback.csv /api/ops/feedback",
+    "ops": _page("VI & NetApp", "/ops /wall /ancc /ancc-ops /vi-netapp /esxi /netapp /api/netapp /api/ops /api/operations/esxi /api/ops/groups /api/ops/action /ops/feedback /ops/feedback.csv /api/ops/feedback",
                  reports=("netapp-refresh-volume-list", "netapp-volume-list", "netapp-expand-a-volume", "netapp-expand",
                           "netapp-ontap-health-report", "netapp-ontap-hardware-inventory", "netapp-hardware",
                           "netapp-ontap-capacity-trends", "esxi-network-check", "esxi-security-settings")),
@@ -34,7 +34,8 @@ PAGES = {
     "ad": _page("Active Directory", "/ad /api/ad /static/world-land.js /static/wall-land.js",
                  reports=("active-directory-health-report",)),
     "sitemap": _page("Site map", "/sitemap /wall/map /api/sitemap /static/wall-land.js"),
-    "wall": _page("Ops wall", "/wall /api/wall /api/wall/summary /api/wall/health /wall/feedback /wall/feedback.csv /api/wall/feedback"),
+    "wall": _page("Monitoring data", "/api/wall /api/wall/summary /api/wall/health /wall/feedback /wall/feedback.csv /api/wall/feedback",
+                  reports=("ops-wall",)),      # 1.189.1: no page of its own; the network details in the job forms and the feedback list
     "zta": _page("Zero Trust tracker", "/zta /zero-trust /api/zta /api/zta/*", True, nav_label="Zero Trust"),
     "demands": _page("Demands", "/demands /api/demands /api/demands/*", True),
 }

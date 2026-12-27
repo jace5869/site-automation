@@ -640,7 +640,7 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
         controls.append({
             "id": "ctrl:wall-fb",
             "control": "Wall feedback button",
-            "page": "Ops center wall",
+            "page": "VI & NetApp",
             "state": "blocked",
             "reason": "Posting wall feedback requires membership in portal_wall_feedback_groups.",
             "fix": "Ask %s to add you to portal_wall_feedback_groups." % cfg.access_contact,

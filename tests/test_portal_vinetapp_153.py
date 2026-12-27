@@ -966,7 +966,7 @@ class ViNetAppModelAndRoutesTests(unittest.TestCase):
 
     def test_retired_urls_redirect_302_never_404(self):
         cases = [
-            ("/wall", "/portal/ops?wall=1"),
+            ("/wall", "/portal/ops"),
             ("/wall?view=opsboard", "/portal/ops"),
             ("/wall?view=lights", "/portal/ops"),
             ("/wall?view=cockpit", "/portal/ops"),
@@ -1524,7 +1524,7 @@ class ViNetAppChromeTests(unittest.TestCase):
         # Wall view toggles via ?wall=1
         cdp.go(base + "/portal/ops?freeze=1&wall=1")
         self.assertTrue(cdp.wait_js("document.documentElement.classList.contains('gl-wall') && !!document.querySelector('.a-wall')", timeout=10))
-        self.assertIn("Exit wall", cdp.js("document.querySelector('.gl-wall-exit').innerText"))
+        self.assertIn("Exit TV view", cdp.js("document.querySelector('.gl-wall-exit').innerText"))
 
     def test_p1_14_15_16_18_and_inspect_chrome_regressions(self):
         """Focused Chrome tests for P1 #14 (cluster-qualified aggr), P1 #15 (deduped VM counts),

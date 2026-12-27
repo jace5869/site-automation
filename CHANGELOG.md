@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.189.1 — 2026-12-27
+
+- **One page: VI & NetApp.** The separate **Ops wall** page and its entry in the **Operations** menu are gone. Old
+  `/portal/wall` links open **VI & NetApp**. The big-screen view is the **TV view** button on that page; a TV already set to
+  `?wall=1` or `?tv=1` keeps working. Only a site with `portal_operations: false` still gets the plain old wall there.
+- **Admin > Access**: the *Ops wall* row is now **Monitoring data** (network details in the job forms, feedback list). Saved
+  rights stay. It no longer opens a page: someone who had only that right needs **VI & NetApp**.
+- **Certificate install**: making two backup folders at the very end of a second could stop the job; the next name now rolls
+  into the next second.
+
+To set up: run **Site portal - deploy**. No new settings.
+
 ## 1.189.0 — 2026-12-27
 
 - **VI & NetApp, new page** (`static/vi-netapp.js`, `static/vi-netapp.css`, `ops_glance.py`): **Overview** answers "is

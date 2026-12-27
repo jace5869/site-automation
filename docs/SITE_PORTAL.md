@@ -2483,11 +2483,11 @@ One page to watch VMware and NetApp, made so that someone new to VI can work wit
 | **Not read** (grey) | No fresh data. It does not mean OK |
 | **None here** (dash) | This center has no VMware or no NetApp |
 
-**Ops wall.** `/portal/ops?wall=1` (menu **Operations → Ops wall**; the older `?tv=1` works too) shows the same headline, gauges, centers and top problems on one 1920x1080 screen without scrolling. It has no buttons to press apart from **Exit** and refreshes itself.
+**TV view.** The **TV view** button on the page (`/portal/ops?wall=1`; the older `?tv=1` works too) shows the same headline, gauges, centers and top problems on one 1920x1080 screen without scrolling. It has no buttons to press apart from **Exit TV view** and refreshes itself. The separate **Ops wall** page is gone (1.189.1): **VI & NetApp** is the one page, and old `/portal/wall` links open it. In **Admin > Access** the old *Ops wall* row is now **Monitoring data**: it opens no page, only the network details in the job forms and the wall feedback list. People who had only that right need **VI & NetApp**.
 
 **Refresh.** Every 45 seconds only the changed parts are replaced: scroll position, open panels, folds and keyboard focus stay. If a refresh fails, the page keeps the old values and says so in the headline.
 
-**Where the old controls went:** center filter, pause / refresh now, pins, *Group by*, share and the feedback log are in **More** (top right). Version drift, certificates, orphaned VMs, host alarms, unmanaged and maintenance hosts are in **VMware → Fleet checks**; disks, EMS, latency and versions in the **NetApp** tab. The tiles, the *What breaks* tab and TV Mode are gone: the gauges, the chain picture in each panel and the Ops wall replace them.
+**Where the old controls went:** center filter, pause / refresh now, pins, *Group by*, share and the feedback log are in **More** (top right). Version drift, certificates, orphaned VMs, host alarms, unmanaged and maintenance hosts are in **VMware → Fleet checks**; disks, EMS, latency and versions in the **NetApp** tab. The tiles, the *What breaks* tab and TV Mode are gone: the gauges, the chain picture in each panel and the TV view replace them.
 
 No new settings. The limits are the existing ones (`vm_datastore_warn_pct` / `_crit_pct`, `ontap_*`, `portal_wall_snapmirror_lag_*_hours`).
 

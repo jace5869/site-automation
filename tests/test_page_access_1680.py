@@ -234,9 +234,8 @@ class PageAccess(unittest.TestCase):
         fixture.Admin.save(self, "jt_1", add_run_groups=fixture.GROUP)
         self.seed_pages({"wall": {"View": {"person": [fixture.RUN], "group": []}}})
         self.portal.actions["example"]["limit_inv"] = 42
-        for path in ("/wall", "/api/wall"):
-            self.assertEqual(self.http(path, fixture.RUN)[0], 200)
-        for path in ("/ops", "/api/hosts?q=sw", "/api/inventory"):
+        self.assertEqual(self.http("/api/wall", fixture.RUN)[0], 200)
+        for path in ("/wall", "/ops", "/api/hosts?q=sw", "/api/inventory"):
             self.assertEqual(self.http(path, fixture.RUN)[0], 403)
         self.portal.aap.inventory_items.return_value = {"items": [{"kind": "host", "name": "sw01"}]}
         node = {"nodes": [{"name": "sw01", "is_network": True, "network_class": "Switch", "network_summary": "LLDP evidence"}]}
@@ -375,7 +374,7 @@ class PageAccess(unittest.TestCase):
         fixture.Admin.save(self, "jt_1", add_run_groups=fixture.GROUP)
         self.seed_pages({"wall": {"View": {"person": [fixture.RUN], "group": []}}})
         self.assertFalse(self.cfg.viewer_133(fixture.RUN))
-        self.assertEqual(self.http("/wall", fixture.RUN)[0], 200)
+        self.assertEqual(self.http("/api/wall", fixture.RUN)[0], 200)
         self.portal.actions["example"]["limit_inv"] = 42
         self.assertEqual(self.http("/api/inventory", fixture.RUN)[0], 403)
         self.assertEqual(self.http("/api/hosts?q=web", fixture.RUN)[0], 403)
@@ -470,7 +469,7 @@ class PageAccess(unittest.TestCase):
             "/api/demands/*": ["DMNDN0000001", "DMNDN0000001/revisions/1/download", "DMNDN0000001/attachments/1/download"],
             "/api/insights/*": ["view"],
         }
-        redirects = {"/operations", "/ancc", "/ancc-ops", "/vi-netapp", "/esxi", "/netapp"}
+        redirects = {"/operations", "/wall", "/ancc", "/ancc-ops", "/vi-netapp", "/esxi", "/netapp"}
         moderation = {"/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"}
         posts = {"/api/wall/feedback": {"area": sp.FEEDBACK_AREAS[0][0], "text": "Test feedback"}, "/api/ops/action": {}}
         self.cfg.ops_actions = True
@@ -482,6 +481,8 @@ class PageAccess(unittest.TestCase):
                 paths = [route[:-1] + x for x in expansions[route]] if route.endswith("*") else [route]
                 for path in paths:
                     with self.subTest(path=path, grant=key):
+                        if key == "wall" and path == "/operations":
+                            continue                        # 1.189.1: the monitoring data right has no page to open
                         kwargs = {"body": posts[path]} if path in posts else {}
                         code, text, _ = self.http(path, cn="OUTSIDER", **kwargs)
                         self.assertEqual(code, 403)
@@ -493,7 +494,7 @@ class PageAccess(unittest.TestCase):
                         else:
                             success = 302 if path in redirects else 200
                             for cn in (person, ADMIN):
-                                expected = 403 if cn == person and path in moderation else (302 if cn == ADMIN and path == "/wall" else success)
+                                expected = 403 if cn == person and path in moderation else success
                                 status, body, _ = self.http(path, cn=cn)
                                 self.assertEqual(status, expected, body[:200])
 

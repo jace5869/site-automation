@@ -599,7 +599,7 @@ $a"; fi
 rw="$(c "$k/jdoe" get /portal/wall)"; r="$(c "$k/jdoe" get /portal/ops)"; a="$(c "$k/jdoe" get /portal/api/ops)"
 js="$(c "$k/jdoe" get /portal/static/vi-netapp.js)"; oldjs="$(c "$k/jdoe" get /portal/static/wall-page.js)"; land="$(c "$k/jdoe" get /portal/static/wall-land.js)"
 al_gone="$(c "$k/jdoe" post_json /portal/api/ops/alerts /portal/ops '{"action":"ack","items":[]}')"
-if [ "$(echo "$rw" | jq_ 'd["code"], d["location"]')" = "302 /portal/ops?wall=1" ] \
+if [ "$(echo "$rw" | jq_ 'd["code"], d["location"]')" = "302 /portal/ops" ] \
     && echo "$r" | grep -q 'id=\\"vi-netapp\\"' && ! echo "$r" | grep -q 'ANCC' && ! echo "$r" | grep -q 'wall-share.js' \
     && echo "$a" | jq_ '"netapp" in d["json"] and "vcenters" in d["json"] and "alerts" in d["json"] and "expand_url" in d["json"]["netapp"] and d["json"].get("model_version") == 1' | grep -q True \
     && echo "$js" | jq_ 'd["code"]' | grep -q 200 && echo "$oldjs" | jq_ 'd["code"]' | grep -q 404 && echo "$land" | jq_ 'd["code"]' | grep -q 200 \

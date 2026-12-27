@@ -142,17 +142,16 @@ def new_dir(parent, name):
     if not os.path.isdir(parent):
         os.makedirs(parent, 0o700)
     os.chmod(parent, 0o700)
-    t = time.time()
-    ms = int((t - int(t)) * 1000)
-    stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime(t))
+    ms = first = int(time.time() * 1000)
     while True:
+        stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime(ms // 1000))
         d = os.path.join(parent, '%s.%03d-%s' % (stamp, ms % 1000, name))
         try:
             os.mkdir(d, 0o700)
             os.chmod(d, 0o700)
             return d
         except OSError:
-            if not os.path.isdir(d) or ms >= 999:
+            if not os.path.isdir(d) or ms - first >= 1000:
                 raise
             ms += 1
 

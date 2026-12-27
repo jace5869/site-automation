@@ -645,7 +645,7 @@ class RoutesAndAccessTests(unittest.TestCase):
         # Retired URLs redirect 302 (never 404)
         for old_p, expected_end in (
             ("/portal/ancc", "/portal/ops"),
-            ("/portal/wall", "/portal/ops?wall=1"),
+            ("/portal/wall", "/portal/ops"),
             ("/portal/operations", "/portal/ops"),
             ("/portal/esxi", "/portal/ops#vmware"),
             ("/portal/netapp", "/portal/ops#netapp"),
