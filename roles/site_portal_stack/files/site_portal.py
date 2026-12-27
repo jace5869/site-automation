@@ -9233,6 +9233,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return None
             with access_pinned(cfg):                    # Neon 1340 r3 #1: one answer, one read of the grants and of AD
                 path = urllib.parse.urlsplit(self.path).path
+                path = "/ops" if path == "/wall" else path         # 1.189.1: the old address admits whom VI & NetApp admits
                 matches = portal_access.page_routes(path, getattr(self, "command", "GET"))
                 may = portal.may_use(user)
                 # Shared assets and /operations accept any owner.
@@ -9412,8 +9413,6 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 frag = ("#" + tab) if tab else ""
                 return self._send(302, b"", "text/plain", [("Location", cfg.path + "ops" + qs_out + frag)])
 
-            if path == "/wall":
-                return _ops_redirect("")                         # 1.189.1: only an old address of VI & NetApp; /ops checks who may see it
             # nginx sets X-Forwarded-Proto. Only the in-container probe sees the AD cache.
             local_probe = (path == "/healthz" and self.client_address[0] == "127.0.0.1"
                            and "X-Forwarded-Proto" not in self.headers and VERIFY_HEADER not in self.headers)
@@ -9424,6 +9423,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     cn = self._who(api)
                     if not cn:
                         return
+            if path == "/wall":
+                return _ops_redirect("")                         # 1.189.1: only an old address of VI & NetApp; /ops checks who may see it
             if path == "/healthz":
                 health = {"ok": True, "actions": len(portal.actions), "aap": portal.aap.ready or "ok",
                           "logo": ("on" if cfg.logo else cfg.logo_why) if (cfg.logo or cfg.logo_why) else "",

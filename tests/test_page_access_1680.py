@@ -404,7 +404,7 @@ class PageAccess(unittest.TestCase):
                     self.assertEqual("network_class" in item, granted)
 
     def test_wall_is_only_an_old_address_of_vi_netapp(self):
-        """1.189.1: /wall names no page: the same 302 for everybody, in every mode; /ops decides who may see it"""
+        """1.189.1: /wall names no page: the same 302 for everybody who may enter; /ops decides who may see it"""
         def check(who):
             for path, to in (("/wall", "/portal/ops"), ("/wall?tv=1", "/portal/ops?tv=1"), ("/wall?view=storage", "/portal/ops#netapp")):
                 code, body, headers = self.http(path, who)

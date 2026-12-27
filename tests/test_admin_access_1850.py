@@ -215,6 +215,7 @@ class Access(unittest.TestCase):
         self.assertFalse(self.cfg.viewer_133(cn))
         self.assertEqual(self.http("/ops", cn)[0], 200)
         self.assertIn("Location: /portal/ops", self.http("/operations", cn)[2])
+        self.assertIn("Location: /portal/ops", self.http("/wall", cn)[2])          # 1.189.1: the old address admits whom /ops admits
         for path in ("/", "/jobs", "/docs", "/containers", "/api/containers", "/admin"):
             self.assertEqual(self.http(path, cn)[0], 403, path)
         self.assertIn('href="/portal/ops"', self.http("/my-access", cn)[1])
@@ -222,6 +223,7 @@ class Access(unittest.TestCase):
         self.assertEqual([p["label"] for p in pages if p["levels"]], ["VI & NetApp"])
         self.now += 8 * 3600
         self.assertEqual(self.http("/ops", cn)[0], 403)
+        self.assertEqual(self.http("/wall", cn)[0], 403)
 
     def test_access_layout(self):
         browser = rf.find_browser()
