@@ -9389,6 +9389,31 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             path = u.path
             api = path.lower().startswith("/api/")
             cn = None
+            # 1.153.0: Operations VI & NetApp redirects (old wall, ANCC, ESXi, NetApp URLs -> 302 to /portal/ops[#tab], never 404)
+            def _ops_redirect(default_tab=""):
+                qpairs = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
+                v_arg = next((val for k, val in qpairs if k == "view"), "").strip().lower()
+                a_arg = next((val for k, val in qpairs if k == "area"), "").strip().lower()
+                picked = v_arg or a_arg
+                tab = default_tab
+                if picked in ("vmware", "esxi"):
+                    tab = "vmware"
+                elif picked in ("storage", "capacity", "netapp"):
+                    tab = "netapp"
+                elif picked in ("whatbreaks", "chain"):
+                    tab = "whatbreaks"
+                kept = []
+                for k, val in qpairs:
+                    if k == "ds" and val:
+                        kept.append(("q", val))
+                    elif k in ("q", "site", "freeze", "tv", "wall") and val != "":
+                        kept.append((k, val))
+                qs_out = ("?" + urllib.parse.urlencode(kept)) if kept else ""
+                frag = ("#" + tab) if tab else ""
+                return self._send(302, b"", "text/plain", [("Location", cfg.path + "ops" + qs_out + frag)])
+
+            if path == "/wall":
+                return _ops_redirect("")                         # 1.189.1: only an old address of VI & NetApp; /ops checks who may see it
             # nginx sets X-Forwarded-Proto. Only the in-container probe sees the AD cache.
             local_probe = (path == "/healthz" and self.client_address[0] == "127.0.0.1"
                            and "X-Forwarded-Proto" not in self.headers and VERIFY_HEADER not in self.headers)
@@ -9622,38 +9647,6 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                       "text/html; charset=utf-8")
                 adl.viewed()
                 return self._send(200, ad_page(cfg, cn, statics, adl.initial_matrix(), token=portal.token(cn)), "text/html; charset=utf-8")
-            # 1.153.0: Operations VI & NetApp redirects (old wall, ANCC, ESXi, NetApp URLs -> 302 to /portal/ops[#tab], never 404)
-            def _ops_redirect(default_tab=""):
-                qpairs = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
-                v_arg = next((val for k, val in qpairs if k == "view"), "").strip().lower()
-                a_arg = next((val for k, val in qpairs if k == "area"), "").strip().lower()
-                picked = v_arg or a_arg
-                tab = default_tab
-                if picked in ("vmware", "esxi"):
-                    tab = "vmware"
-                elif picked in ("storage", "capacity", "netapp"):
-                    tab = "netapp"
-                elif picked in ("whatbreaks", "chain"):
-                    tab = "whatbreaks"
-                kept = []
-                for k, val in qpairs:
-                    if k == "ds" and val:
-                        kept.append(("q", val))
-                    elif k in ("q", "site", "freeze", "tv", "wall") and val != "":
-                        kept.append((k, val))
-                qs_out = ("?" + urllib.parse.urlencode(kept)) if kept else ""
-                frag = ("#" + tab) if tab else ""
-                return self._send(302, b"", "text/plain", [("Location", cfg.path + "ops" + qs_out + frag)])
-
-            if path == "/wall":
-                if getattr(cfg, "operations", True):
-                    return _ops_redirect("")                     # 1.189.1: no Ops wall page any more, VI & NetApp is the one page
-                if not wall:
-                    return self._send(404, message_page(cfg, "Ops wall", "The wall is off here.", cn), "text/html; charset=utf-8")
-                body = ('<section id="ops" data-src="%sapi/wall/summary" data-title="Ops wall" data-wall="">'
-                        '<h1>Ops wall</h1></section><script defer src="%sstatic/portal-looks.js"></script>'
-                        % (cfg.path, cfg.path))
-                return self._send(200, shell(cfg, "Ops wall", body, cn, page="wall"), "text/html; charset=utf-8")
             if path in ("/ancc", "/ancc-ops", "/vi-netapp"):
                 return _ops_redirect("")
             if path == "/esxi":

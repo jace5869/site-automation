@@ -1199,6 +1199,9 @@ the writer's on *NetApp - refresh volume list*. `portal_netapp: false` turns the
 
 ## The ops-center wall (1.130.0)
 
+> **Retired.** Since 1.189.1 there is no wall page: `/portal/wall` only opens **VI & NetApp**, with the **TV view** button for a
+> big screen. The layouts and links below are history; the wall's data feed and its settings still supply VI & NetApp.
+
 The **wall** (`/portal/wall`; its tab is named by `portal_wall_title`, by default your `outage_ops_center`, else
 "Ops center") is one page for a wall screen or a desk: only the *wall conditions* light it, routine alarms never do.
 Stage 1 has **VMware** (live) and **Storage** (NetApp); VDI, Active Directory, Outages & problems and Network show as
@@ -1276,7 +1279,7 @@ The monitor's CA goes to its reader only. The shared trust bundle stays the same
 
 1.138.0 adds two live operational views built for all ten portal looks, light and dark, at 800 px, 1280 px, and 1920 px board mode, using only the portal's existing read-only feeds (SolarWinds SWIS `SELECT` queries and the report database's AD health runs — never static data):
 
-- **Network and Active Directory health** are separate views (`/portal/wall?view=network` and `/portal/wall?view=ad`). Both use `/portal/api/wall/health` when enabled. See the networking switch below.
+- **Network and Active Directory health** were separate wall views (retired; the addresses open VI & NetApp). Both used `/portal/api/wall/health` when enabled. See the networking switch below.
   - Shows **only important wall conditions** grouped into three buckets: **Down / unreachable** (nodes confirmed down across `portal_wall_down_polls`, down WAN uplinks, DCs failing two consecutive AD checks, or critical AD service/FSMO faults), **Full / near capacity** (`Orion.Volumes` above `portal_wall_volume_warn` / `_crit` and sustained WAN utilization above `portal_wall_wan_util_warn` / `_crit`), and **Sustained errors** (AD replication failures/lag above `portal_wall_ad_repl_warn_hours` / `_crit_hours`, sustained interface errors above `portal_wall_if_err_warn` / `_crit`, and sustained WAN RTT/loss breaches holding for `portal_wall_sustained_minutes`). Short blips, unmanaged nodes, and leaf devices behind a down parent stay off the wall and are listed in the **Suppressed** drawer.
   - Includes live feed freshness pills, 4 KPI tiles with rolling 4 h sparklines, Spotlight strip, 4 h limit-banded trends, DC-to-DC AD replication matrix, monitored estate node squares, 4 h timeline, a slide-over detail drawer with **Copy Teams summary**, and a **1920 Board** mode (`?area=health&board=1`).
   - Missing, unconfigured, failed, or stale feeds always show grey **Not read** / **Not current** with the exact reason — never green.
@@ -1325,27 +1328,19 @@ The map draws only the WAN pairs listed in `portal_site_map_links`. It warns and
 
 With `portal_wall_network_views: false`, **Network** shows **Coming later - networking is being rebuilt** and its view does not fetch data. **Active Directory health** and the **Site map** remain available through their own settings.
 
-### Make a screen the ops wall (1.135.0)
+### Put VI & NetApp on a TV (1.189.1)
 
 1. **The screen:** a TV (1080p or 4K) and a small PC or thin client on the network; its power plan never sleeps and
    never turns the screen off.
-2. **Edge opens the wall full screen at start-up** - one address per screen picks its style, area and rotation:
+2. **Edge opens the TV view full screen at start-up:**
 
    ```
-   msedge --kiosk "https://<portal>/portal/wall?style=cockpit&kiosk=1&theme=dark" --edge-kiosk-type=fullscreen --no-first-run
+   msedge --kiosk "https://<portal>/portal/ops?wall=1" --edge-kiosk-type=fullscreen --no-first-run
    ```
 
-   For example: screen 1 the overview (`?style=cockpit&kiosk=1`), screen 2 Storage only
-   (`?style=cockpit&area=storage&kiosk=1`), screen 3 the Map (`?style=map&kiosk=1`), or one screen that cycles
-   (`?style=cockpit&kiosk=1&rotate=areas&every=60`).
-3. **Your logo and name:** `portal_logo_src` (kept in your own site files, never in the repository),
-   `portal_wall_title` (for example "Ops center") and `portal_wall_enclave`; `portal_wall_style` is the style when an
-   address names none. Run **Site portal - deploy**.
-4. **Who the screen signs in as:** an operator signs in with their card at the start of a shift; the wall needs view
-   access (`portal_viewers` / `portal_view_groups`).
-5. **What it shows:** each board says whether it rotates and how often; rotation pauses on a key and starts again after
-   20 s idle. In kiosk mode the wall's controls (Rotate, Exit kiosk) appear when the mouse is over the top right corner or
-   a key moves the focus there; Esc leaves kiosk mode.
+   Add `&site=SITEA` for one center. The old styles, areas and rotation (`?style=`, `?area=`, `?rotate=`) are gone.
+3. **Who the screen signs in as:** an operator signs in with their card at the start of a shift; the screen needs the
+   **VI & NetApp** right (Admin > Access).
 
 ### The preview banner (portal_wall_preview)
 
@@ -2483,7 +2478,7 @@ One page to watch VMware and NetApp, made so that someone new to VI can work wit
 | **Not read** (grey) | No fresh data. It does not mean OK |
 | **None here** (dash) | This center has no VMware or no NetApp |
 
-**TV view.** The **TV view** button on the page (`/portal/ops?wall=1`; the older `?tv=1` works too) shows the same headline, gauges, centers and top problems on one 1920x1080 screen without scrolling. It has no buttons to press apart from **Exit TV view** and refreshes itself. The separate **Ops wall** page is gone (1.189.1): **VI & NetApp** is the one page, and old `/portal/wall` links open it. In **Admin > Access** the old *Ops wall* row is now **Monitoring data**: it opens no page, only the network details in the job forms and the wall feedback list. People who had only that right need **VI & NetApp**.
+**TV view.** The **TV view** button on the page (`/portal/ops?wall=1`; the older `?tv=1` works too) shows the same headline, gauges, centers and top problems on one 1920x1080 screen without scrolling. It has no buttons to press apart from **Exit TV view** and refreshes itself. The separate **Ops wall** page is gone (1.189.1): **VI & NetApp** is the one page, and old `/portal/wall` links open it. In **Admin > Access** the old *Ops wall* row is now **Monitoring data**: it opens no page, only the live wall data (`/api/wall*`), the network details in the job forms and the wall feedback list. People who had only that right need **VI & NetApp**.
 
 **Refresh.** Every 45 seconds only the changed parts are replaced: scroll position, open panels, folds and keyboard focus stay. If a refresh fails, the page keeps the old values and says so in the headline.
 

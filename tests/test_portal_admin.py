@@ -1235,7 +1235,7 @@ class Neon1340R2(Codex1340R2):
         self.cfg.admin_groups = []
         self.cfg.ad_groups.want = dict(self.cfg.ad_groups.want, admins=[])      # (no admin group: RUN is no admin)
         self.save("jt_1", add_run_groups=GROUP)                                  # RUN: in by this group only
-        for path in ("/ad", "/wall"):
+        for path in ("/ad", "/ops", "/api/wall"):
             self.assertEqual(self.http(path, RUN)[0], 403)
         for path in ("/reports/", "/api/hosts?q=a", "/actions/flow"):
             for cn in (ADMIN, RUN):

@@ -4,11 +4,12 @@
 
 - **One page: VI & NetApp.** The separate **Ops wall** page and its entry in the **Operations** menu are gone. Old
   `/portal/wall` links open **VI & NetApp**. The big-screen view is the **TV view** button on that page; a TV already set to
-  `?wall=1` or `?tv=1` keeps working. Only a site with `portal_operations: false` still gets the plain old wall there.
+  `?wall=1` or `?tv=1` keeps working.
 - **Admin > Access**: the *Ops wall* row is now **Monitoring data** (network details in the job forms, feedback list). Saved
   rights stay. It no longer opens a page: someone who had only that right needs **VI & NetApp**.
 - **Certificate install**: making two backup folders at the very end of a second could stop the job; the next name now rolls
   into the next second.
+- **Deploy check SA-PORTAL-48** no longer fails when the *Ops wall* row in Admin > Access was locked.
 
 To set up: run **Site portal - deploy**. No new settings.
 

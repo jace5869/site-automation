@@ -392,19 +392,18 @@ class StaticAndRouteTests(unittest.TestCase):
         self.assertNotIn("<script>", html)
         self.assertNotIn(" style=", html)
 
-        # Enforced page access: outsider denied /ops and /wall
+        # Enforced page access: outsider denied /ops, where /wall sends everybody
         cfg_e = sp.Config(self.env)
         cfg_e.page_access_enforce = True
         p_e = sp.Portal(cfg_e, log=sp.Log(""), cache_catalog=False, start_ad=False)
         grant_pages(cfg_e, ["ops", "wall"], [VIEWER_CN])
         h_e = sp.make_handler(cfg_e, p_e, STATIC)
         self.assertEqual(self._req("/ops", cn=OUTSIDER_CN, handler=h_e)[0], 403)
-        self.assertEqual(self._req("/wall", cn=OUTSIDER_CN, handler=h_e)[0], 403)
         self.assertEqual(self._req("/wall", cn=VIEWER_CN, handler=h_e)[0], 302)
         self.assertEqual(self._req("/wall", cn=VIEWER_CN, handler=h_e)[1]["location"], "/portal/ops")
         # The old Ops wall right alone opens no page and shows no menu entry; outsider has empty menu
         grant_pages(cfg_e, ["wall"], [RUNNER_CN])
-        self.assertEqual(self._req("/wall", cn=RUNNER_CN, handler=h_e)[0], 403)
+        self.assertEqual(self._req("/ops", cn=RUNNER_CN, handler=h_e)[0], 403)
         self.assertEqual(sp._ops_nav(cfg_e, "ops", RUNNER_CN), "")
         grant_pages(cfg_e, ["ops"], [RUNNER_CN])
         nav = sp._ops_nav(cfg_e, "ops", RUNNER_CN)

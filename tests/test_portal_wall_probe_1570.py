@@ -118,8 +118,8 @@ class WallProbe(unittest.TestCase):
 
     def test_the_app_redirects_wall_to_ops(self):
         src = open(os.path.join(REPO, "roles", "site_portal_stack", "files", "site_portal.py"), encoding="utf-8").read()
-        wall = src.split('if path == "/wall":', 1)[1].split('if not wall:', 1)[0]
-        self.assertIn('if getattr(cfg, "operations", True):', wall)          # /wall is a VI & NetApp route: access is checked before
+        wall, rest = src.split('if path == "/wall":', 1)[1].split('cn = self._who(api)', 1)      # before any page right: the check's
+        self.assertNotIn('data-title="Ops wall"', rest)                      # own test person has none, and a locked page must not fail it
         self.assertIn('return _ops_redirect("")', wall)                      # 1.189.1: no Ops wall page
         self.assertIn('if path in ("/ancc", "/ancc-ops", "/vi-netapp"):\n                return _ops_redirect("")', src)
         self.assertIn('[("Location", cfg.path + "ops" + qs_out + frag)]', src)

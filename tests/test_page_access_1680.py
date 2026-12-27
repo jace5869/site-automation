@@ -235,7 +235,7 @@ class PageAccess(unittest.TestCase):
         self.seed_pages({"wall": {"View": {"person": [fixture.RUN], "group": []}}})
         self.portal.actions["example"]["limit_inv"] = 42
         self.assertEqual(self.http("/api/wall", fixture.RUN)[0], 200)
-        for path in ("/wall", "/ops", "/api/hosts?q=sw", "/api/inventory"):
+        for path in ("/ops", "/api/hosts?q=sw", "/api/inventory"):
             self.assertEqual(self.http(path, fixture.RUN)[0], 403)
         self.portal.aap.inventory_items.return_value = {"items": [{"kind": "host", "name": "sw01"}]}
         node = {"nodes": [{"name": "sw01", "is_network": True, "network_class": "Switch", "network_summary": "LLDP evidence"}]}
@@ -403,12 +403,23 @@ class PageAccess(unittest.TestCase):
                     self.assertEqual("network_summary" in item, granted)
                     self.assertEqual("network_class" in item, granted)
 
-    def test_wall_stays_available_when_operations_disabled(self):
+    def test_wall_is_only_an_old_address_of_vi_netapp(self):
+        """1.189.1: /wall names no page: the same 302 for everybody, in every mode; /ops decides who may see it"""
+        def check(who):
+            for path, to in (("/wall", "/portal/ops"), ("/wall?tv=1", "/portal/ops?tv=1"), ("/wall?view=storage", "/portal/ops#netapp")):
+                code, body, headers = self.http(path, who)
+                self.assertEqual((code, body), (302, ""))
+                self.assertIn("Location: %s\r\n" % to, headers + "\r\n")
+        for grants in ({}, {"ops": {"View": {"person": [PERSON], "group": []}}}, {"wall": {"View": {"person": [PERSON], "group": []}}}):
+            self.seed_pages(grants)
+            for who in (PERSON, "OUTSIDER", ADMIN):
+                with self.subTest(grants=list(grants), who=who):
+                    check(who)
+        self.assertEqual(self.http("/ops", PERSON)[0], 403)     # the last grants: monitoring data alone opens no page
         self.cfg.operations = False
-        self.assertTrue(self.cfg.page_allowed(ADMIN, "ops"))
-        code, body, _ = self.http("/wall", ADMIN)
-        self.assertEqual(code, 200)
-        self.assertIn("api/wall/summary", body)
+        for who in (PERSON, ADMIN):
+            check(who)
+        self.assertNotEqual(self.http("/ops", ADMIN)[0], 302)
 
     def test_outside_dn_rejected_on_save_and_import(self):
         self.cfg.ldap_opts["group_base"] = ["OU=Portal,DC=example,DC=mil"]
@@ -469,7 +480,7 @@ class PageAccess(unittest.TestCase):
             "/api/demands/*": ["DMNDN0000001", "DMNDN0000001/revisions/1/download", "DMNDN0000001/attachments/1/download"],
             "/api/insights/*": ["view"],
         }
-        redirects = {"/operations", "/wall", "/ancc", "/ancc-ops", "/vi-netapp", "/esxi", "/netapp"}
+        redirects = {"/operations", "/ancc", "/ancc-ops", "/vi-netapp", "/esxi", "/netapp"}
         moderation = {"/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"}
         posts = {"/api/wall/feedback": {"area": sp.FEEDBACK_AREAS[0][0], "text": "Test feedback"}, "/api/ops/action": {}}
         self.cfg.ops_actions = True
@@ -481,8 +492,6 @@ class PageAccess(unittest.TestCase):
                 paths = [route[:-1] + x for x in expansions[route]] if route.endswith("*") else [route]
                 for path in paths:
                     with self.subTest(path=path, grant=key):
-                        if key == "wall" and path == "/operations":
-                            continue                        # 1.189.1: the monitoring data right has no page to open
                         kwargs = {"body": posts[path]} if path in posts else {}
                         code, text, _ = self.http(path, cn="OUTSIDER", **kwargs)
                         self.assertEqual(code, 403)
@@ -495,6 +504,8 @@ class PageAccess(unittest.TestCase):
                             success = 302 if path in redirects else 200
                             for cn in (person, ADMIN):
                                 expected = 403 if cn == person and path in moderation else success
+                                if cn == person and key == "wall" and path == "/operations":
+                                    expected = 404          # 1.189.1: the monitoring data right has no page to open
                                 status, body, _ = self.http(path, cn=cn)
                                 self.assertEqual(status, expected, body[:200])
 
