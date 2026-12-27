@@ -9233,7 +9233,6 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return None
             with access_pinned(cfg):                    # Neon 1340 r3 #1: one answer, one read of the grants and of AD
                 path = urllib.parse.urlsplit(self.path).path
-                path = "/ops" if path == "/wall" else path         # 1.189.1: the old address admits whom VI & NetApp admits
                 matches = portal_access.page_routes(path, getattr(self, "command", "GET"))
                 may = portal.may_use(user)
                 # Shared assets and /operations accept any owner.
@@ -9243,7 +9242,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     keys = {t["key"][5:] for g in cfg.grant_store.matching_template_grants(cfg, user)
                             for t in g["templates"] if t["key"].startswith("page_")}
                     if keys and not matches and self.command in ("GET", "HEAD") and (
-                            path.startswith("/static/") or (cfg.my_access and path in ("/access", "/my-access", "/api/access"))):
+                            path.startswith("/static/") or path == "/wall"         # 1.189.1: only a redirect; /ops checks the page right
+                            or (cfg.my_access and path in ("/access", "/my-access", "/api/access"))):
                         return user
                     matches = [(key, level) for key, level in matches if key in keys]
                     self.applied_pages = {key for key, _ in matches}

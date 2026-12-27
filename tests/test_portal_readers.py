@@ -84,6 +84,13 @@ class Readers(unittest.TestCase):
         headers, body = req.wfile.getvalue().split(b"\r\n\r\n", 1)
         return int(headers.split()[1]), body.decode()
 
+    def test_old_wall_address_needs_the_readers_list_only(self):
+        """1.189.1: the deploy check SA-PORTAL-48 opens /wall as a listed reader; a locked VI & NetApp must not fail it"""
+        self.configure(PORTAL_PAGE_ACCESS_ENFORCE=True, PORTAL_READERS=["TEST.CHECK.0000000001"])
+        self.assertEqual(self.request("/ops", cn="TEST.CHECK.0000000001")[0], 403)
+        self.assertEqual(self.request("/wall", cn="TEST.CHECK.0000000001")[0], 302)
+        self.assertEqual(self.request("/wall", cn=OUTSIDER)[0], 403)
+
     def test_open_default_and_independent_action_rules(self):
         self.configure(PORTAL_REQUESTERS=["admin"])
         self.assertEqual(self.request(), (200, "example report"))
