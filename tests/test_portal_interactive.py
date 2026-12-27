@@ -203,8 +203,8 @@ class Interactive(unittest.TestCase):
         self.assertEqual(self.c.js("document.querySelector('#approvals tr.locked .dwhy').textContent"),
                          "You are not on the approvers list - Admin > Access says who decides.")   # 1.122.2: the groups too
         self.assertIsNone(self.c.js("document.querySelector('#approvals tr.locked .dwhy code')"))
-        # 1.162.4: only Share to Teams may stay - no decide buttons
-        self.assertEqual(self.c.js("[...document.querySelectorAll('#approvals button')].filter(b => !b.closest('.share-teams,.copy-split')).length"), 0)
+        # 1.162.4: only Share to Teams may stay, 1.191.0: and Ask ACT - no decide buttons
+        self.assertEqual(self.c.js("[...document.querySelectorAll('#approvals button')].filter(b => !b.closest('.share-teams,.copy-split,.ask-row-trigger')).length"), 0)
         self.assertGreater(self.c.js("document.querySelectorAll('#approvals tr.locked .share-teams').length"), 0)
 
     # ---- without scripts: the pages are what they were
