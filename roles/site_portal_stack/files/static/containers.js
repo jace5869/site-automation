@@ -670,19 +670,42 @@
   });
   root.querySelector(".pc-filters").addEventListener("input", e => { if (e.target===el("host")) detail=false; draw(); });
   addEventListener("hashchange", reopen);
+  function inventoryNote(message, code) {
+    previous = "";
+    if (dlg.open) dlg.close();
+    root.classList.add("b-empty");
+    const card = document.createElement("section"), heading = document.createElement("h1");
+    card.className = "card panel b-inventory";
+    card.setAttribute("role", "status");
+    heading.textContent = "Containers";
+    const next = document.createElement("p");
+    next.textContent = "What to do - Check the report database reader and the last Podman inventory run.";
+    const docs = document.createElement("a"), actions = document.createElement("a");
+    docs.href = base + "docs";
+    docs.textContent = "Docs";
+    actions.href = base + (document.body.dataset.start === "1" ? "actions" : "") + "?q=container";
+    actions.textContent = "Find container actions";
+    card.append(heading, (code ? code + " - " : "") + message, next, docs, " · ", actions);
+    root.querySelector(".b-inventory")?.remove();
+    root.append(card);
+  }
   async function refresh() {
     try {
       const res = await fetch(base + "api/containers"), data = await res.json();
-      if (!res.ok) throw Error(data.error || "Inventory unavailable");
+      if (!res.ok || !data.hosts?.length) {
+        inventoryNote(data.error || data.message || "No container inventory yet.", data.code || "HTTP " + res.status);
+        return;
+      }
+      root.classList.remove("b-empty");
+      root.querySelector(".b-inventory")?.remove();
       const signature = JSON.stringify(data);
       if (signature !== previous) { historyCache.clear(); doc = data; previous = signature; filterOptions(); draw(); reopen(); }
       else if (doc.read_at && !dlg.open) draw();
     } catch (e) {
-      previous = "";
-      el("fresh").textContent = "Inventory refresh failed · " + e.message;
-      fleetShare(["Inventory refresh failed"]);
+      inventoryNote(e.message, "Inventory refresh failed");
+    } finally {
+      setTimeout(refresh,45000);
     }
-    setTimeout(refresh,45000);
   }
   refresh();
 })();

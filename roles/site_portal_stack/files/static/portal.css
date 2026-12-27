@@ -874,3 +874,12 @@ body:has(#page-access) .nav > a, body:has(#page-access) .nav-dd > a {padding:5px
 .pa-denied {margin:36px auto; max-width:920px}
 .pa-denial h1 {margin-top:13px}
 .pa-denial {max-width:740px; margin:20px 0; padding:28px; overflow-wrap:anywhere}
+
+/* Findings need room for the description even when host names or status notes are long. */
+.findings table,#many{table-layout:fixed;width:100%}
+.findings th,.findings td,#many th,#many td{min-width:0;white-space:normal;overflow-wrap:anywhere}
+#many th:nth-child(2){width:45%}
+#many .chip{white-space:normal}
+.findings code,#many code,.pick code,.drawer table.q code{display:block;min-width:0;white-space:pre-wrap;word-break:normal;overflow-wrap:break-word}
+.drawer table.q,.drawer-page table.q{table-layout:fixed;width:100%}
+.drawer table.q td,.drawer-page table.q td{min-width:0;overflow-wrap:anywhere}

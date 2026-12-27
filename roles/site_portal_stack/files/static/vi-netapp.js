@@ -1527,11 +1527,12 @@
         row.appendChild(bu);
       } else if (k === "expand") {
         row.appendChild(el("a", "gl-btn sm", [expandLabel(), el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
-          href: expandHref(), "data-expand-link": "1", title: "Open the NetApp volume expand template page (no prefill)"
+          href: expandHref(), "data-expand-link": "1", title: "Open the NetApp volume expand form"
         }));
       } else if (k === "snapshots") {
         row.appendChild(el("a", "gl-btn sm", ["NetApp snapshots", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
-          href: BASE + "ops/snapshots", title: "Open NetApp snapshots page"
+          href: BASE + "ops/snapshots" + (ctx.volume && ctx.volume.cluster && ctx.volume.name ?
+            "?cluster=" + encodeURIComponent(ctx.volume.cluster) + "&volume=" + encodeURIComponent(ctx.volume.name) : ""), title: "Open NetApp snapshots page"
         }));
       } else if (k === "snapmirror") {
         row.appendChild(el("a", "gl-btn sm", ["SnapMirror page", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
@@ -2739,6 +2740,7 @@
     var hostMatch = (c.kind === "host_down" || c.kind === "host_load") ? findHost(c.obj_id || c.obj_name) : null;
     body.push(actionRow({
       links: c.links || [],
+      volume: c.obj_kind === "vol" ? findVol(c.obj_id || c.obj_name) : null,
       what: c.title,
       id: c.id,
       itemType: "alert",
@@ -2992,7 +2994,7 @@
     });
     if (sms.length) body.push(el("section", "gl-sec", [h3("Copies (" + plural(sms.length, "SnapMirror relationship") + ")"), smTable(sms, {compact: true})]));
     body.push(el("section", "gl-sec", [h3("Problems on it"), problemsOn("vol", v.name, v.id)]));
-    body.push(actionRow({links: ["expand", "snapshots"], what: "volume " + v.name, pinId: "vol:" + (v.id || v.name)}));
+    body.push(actionRow({links: ["expand", "snapshots"], volume: v, what: "volume " + v.name, pinId: "vol:" + (v.id || v.name)}));
     var dss = (v.ds_ids || []).map(findDs).filter(Boolean);
     if (!dss.length) dss = (v.ds_names || []).map(findDs).filter(Boolean);
     body.push(el("section", "gl-sec", [

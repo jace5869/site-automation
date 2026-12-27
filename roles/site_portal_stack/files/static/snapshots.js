@@ -5,6 +5,21 @@
   const K = window.OpsKit, esc = K.esc;
   const el = id => document.getElementById("sn-" + id);
   const base = root.dataset.base;
+  const query = new URLSearchParams(location.search);
+  const cluster = query.get("cluster"), volume = query.get("volume");
+  function resetLink(label) {
+    const link = document.createElement("a");
+    link.href = location.pathname;
+    link.textContent = label;
+    return link;
+  }
+  if (cluster || volume) {
+    const chip = document.createElement("div");
+    chip.className = "b-filterchip";
+    chip.append("Filtered from VI & NetApp - ", resetLink("Clear filter"));
+    root.querySelector(".sn-filters").before(chip);
+    el("volume").value = volume || "";
+  }
   const remove = "netapp_snapshot_delete", estimate = "netapp_snapshot_estimate";
   const volumeKey = r => JSON.stringify([r.cluster, r.volume_uuid]);
   const key = r => JSON.stringify([r.cluster, r.volume_uuid, r.uuid, r.name]);
@@ -146,7 +161,11 @@
     el("count").textContent = fmt(rows.length) + " snapshots";
     if (!rows.length) {
       const read = doc.reads.find(r => (r.address || r.cluster) === el("cluster").value);
-      el("register").innerHTML = '<p class="sn-empty">' + esc(read?.error || doc.message || "No snapshots match these filters.") + '</p>';
+      const empty = document.createElement("p");
+      empty.className = "sn-empty";
+      empty.textContent = read?.error || doc.message || "No snapshots match these filters.";
+      if (cluster || volume) empty.append(" ", resetLink("Show all"));
+      el("register").replaceChildren(empty);
       return;
     }
     let divided = false;
@@ -236,7 +255,16 @@
         const address = read.address || read.cluster;
         clusterNames.set(address, read.cluster && read.cluster !== address ? read.cluster + " (" + address + ")" : address);
       }
-      filterOptions("cluster", [...doc.rows.map(r => r.cluster), ...clusterNames.keys()], "All clusters", clusterLabel);
+      // Resolve the display name to the inventory address. An absent cluster must never widen the filter.
+      const addresses = doc.reads.filter(r => r.cluster === cluster);
+      const initial = addresses.length === 1 ? addresses[0].address || cluster : cluster;
+      const selectedCluster = el("cluster").value || initial;
+      filterOptions("cluster", [...doc.rows.map(r => r.cluster), ...clusterNames.keys(),
+        selectedCluster === "all" ? "" : selectedCluster], "All clusters", clusterLabel);
+      if (selectedCluster) {
+        el("cluster").value = selectedCluster;
+        el("cluster").classList.toggle("on", selectedCluster !== "all");
+      }
       filterOptions("svm", doc.rows.map(r => r.svm), "All SVMs");
       el("read-at").textContent = doc.message || "Inventory read · " + stamp(doc.read_at);
       overview();

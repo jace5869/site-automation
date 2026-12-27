@@ -3688,12 +3688,12 @@ def _template_allowed(cfg, cn, action, permission="run", key=None, entry=None):
     return default or bool(row.get(field) and cfg.ad_groups and any(cfg.ad_groups.group_matches("templates", cn, row[field])))
 
 
-RUN_REFUSAL = "You are not on the list of people who may run actions here (portal_run_groups)."
-APPROVE_REFUSAL = "You are not on the list of people who may approve this workflow (portal_approvers, portal_approve_groups)."
+RUN_REFUSAL = "You are not on the list of people who may run actions here - ask in My access."
+APPROVE_REFUSAL = "You are not on the approvers list - Admin > Access says who decides."
 
 
 def run_refusal(cfg, cn):
-    return (RUN_REFUSAL + " Access — checked portal_runners, portal_run_groups, the template’s run groups "
+    return (RUN_REFUSAL + " Checked the run lists, the template’s run groups "
             "and the action’s who list. " + cfg.ad_read_status(cn))
 
 
@@ -6021,15 +6021,23 @@ def _ops_nav(cfg, page, user=""):
         " is-cur" if cur_any else "", trig, btn, "".join(items))
 
 
+def actions_url(cfg):
+    return cfg.path + ("actions" if getattr(cfg, "start_page", False) else "")
+
+
 def shell(cfg, title, body, user="", token="", page="", data=None, head="", preview_denied=False):
     """A page in the report website's look: the banner, the bar (the portal's pages, who, the colours switch), the body; its
     scripts are static/portal-theme.js (the colours chosen last time) and static/portal.js (no inline script, no inline style)."""
     banner = ('<div class="banner">%s</div>' % esc(cfg.banner["text"])) if cfg.banner["on"] else ""
+    start = getattr(cfg, "start_page", False)
+    action_pages = ("actions", "action") if start else ("home", "action")
     nav_parts = ['<a href="%s%s"%s>%s</a>' % (cfg.path, href, ' aria-current="page"' if page in keys else "", esc(text))
-                 for keys, href, text in ((("home", "action"), "", "Actions"), (("jobs", "job"), "jobs", "Jobs"), (("reports",), "reports/", "Reports"),
+                 for keys, href, text in ((action_pages, "actions" if start else "", "Actions"),
+                                          (("jobs", "job"), "jobs", "Jobs"), (("reports",), "reports/", "Reports"),
                                           (("approvals",), "approvals", "Approvals"))]
-    if user:
-        nav_parts.append('<a href="%sdocs"%s>Docs</a>' % (cfg.path, ' aria-current="page"' if page == "docs" else ""))
+    if start:
+        nav_parts.insert(0, '<a href="%s"%s>Start</a>' % (cfg.path, ' aria-current="page"' if page == "home" else ""))
+    user_links = ""
     nav_user = "" if preview_denied else user
     page_allowed = getattr(cfg, "page_allowed", lambda *_: False)
     if not preview_denied:
@@ -6045,7 +6053,9 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
             nav_parts.append('<a href="%s%s"%s>%s</a>' % (cfg.path, entry["routes"][0][1:],
                              ' aria-current="page"' if page == key else "", esc(label)))
     if user and getattr(cfg, "my_access", False):
-        nav_parts.append('<a href="%saccess"%s>My access</a>' % (cfg.path, ' aria-current="page"' if page == "access" else ""))
+        user_links += '<a href="%saccess"%s>My access</a>' % (cfg.path, ' aria-current="page"' if page == "access" else "")
+    if user:
+        user_links += '<a href="%sdocs"%s>Docs</a>' % (cfg.path, ' aria-current="page"' if page == "docs" else "")
     nav = "".join(p for p in nav_parts if p)
     if nav_user and getattr(cfg, "admin_allowed", lambda _: False)(nav_user):
         nav += '<a href="%sadmin"%s>Admin</a>' % (cfg.path, ' aria-current="page"' if page == "admin" else "")
@@ -6086,12 +6096,25 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
                 % (esc(cfg.path), static_version("ask-act.css"), esc(cfg.path), esc(token), ask_user(user), esc(page),
                    esc(cfg.path), static_version("ask-act.js"))
             )
+    parts = user.split(".")
+    name = ("%s %s" % (parts[1].title(), parts[0].title())) if len(parts) >= 3 and parts[-1].isdigit() else user or "Account"
+    initials = "".join(w[0] for w in name.split())[:2].upper()
+    fix = "" if start else ('<button type="button" class="tofix-trigger" aria-controls="tofix-panel" aria-expanded="false" '
+                            'aria-haspopup="dialog">To fix<span id="tofix-n"></span></button>')
     bar = ('<div class="appbar">%s<div class="appbar-in"><a class="home" href="%s">%s%s%s</a>'
-           '<nav class="nav" aria-label="Portal">%s</nav><div class="tools">%s<span class="who" title="%s">%s</span>%s%s'
-           '<div class="seg" id="theme" role="group" aria-label="Colours">%s</div></div></div>%s</div>'
+           '<nav class="nav" aria-label="Portal">%s</nav><div class="tools">%s'
+           '<div class="b-find"><input type="search" role="combobox" id="b-find" placeholder="Find a host" aria-label="Find a host" '
+           'aria-autocomplete="list" aria-controls="b-findlist" aria-expanded="false" autocomplete="off" minlength="2" maxlength="80">'
+           '<div class="b-findlist" role="listbox" id="b-findlist" aria-label="Search results" hidden></div></div>%s%s'
+           '<button class="b-user" type="button" aria-haspopup="dialog" aria-controls="b-usermenu" aria-expanded="false" aria-label="%s">'
+           '<span class="b-av">%s</span><span class="b-name">%s</span> ▾</button>'
+           '<div class="b-usermenu" id="b-usermenu" role="dialog" aria-label="User menu" hidden>'
+           '<span class="who" title="%s">%s</span>%s<div class="seg" id="theme" role="group" aria-label="Colours">%s</div>'
+           '<div class="b-ulinks">%s</div></div></div></div>%s</div>'
            % (CONTOUR_SVG, cfg.path, ('<img class="logo" src="%sstatic/logo?v=%d" alt="%s">' % (cfg.path, cfg.logo_v, esc(cfg.title))) if cfg.logo
               else '<span class="mark" aria-hidden="true">%s</span>' % esc((cfg.title[:1] or "S").upper()), esc(cfg.title),
-              fz(until and site_festive.tree(st)), nav, bar_ask, esc(user), esc(user), fz(until and site_festive.menu(st, cfg.season_parts)), looks, seg,
+              fz(until and site_festive.tree(st)), nav, fix, bar_ask, fz(until and site_festive.menu(st, cfg.season_parts)),
+              esc(name), esc(initials), esc(name), esc(user), esc(user), looks, seg, user_links,
               fz(until and site_festive.lights(st, "sleigh" in site_festive.parts_of(st, cfg.season_parts)))))
     festive_head = ('<link rel="stylesheet" href="%sstatic/festive.css?v=%s"><script src="%sstatic/festive.js?v=%s"></script>'
                     % (cfg.path, site_festive.version(site_festive.CSS), cfg.path, site_festive.version(site_festive.JS))) if until else ""
@@ -6100,23 +6123,34 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
             '<link rel="stylesheet" href="%sstatic/portal.css"><link rel="stylesheet" href="%sstatic/portal-looks.css?v=%s">'
             '<link rel="stylesheet" href="%sstatic/depth.css?v=%s"><script src="%sstatic/depth.js?v=%s" defer></script>'
             '<link rel="stylesheet" href="%sstatic/banner.css">'
-            '<script src="%sstatic/portal-theme.js?v=%s"></script><script src="%sstatic/portal.js" defer></script>%s%s</head>'
-            '<body data-page="%s">%s%s%s%s<main>%s</main>%s</body></html>'
+            '<script src="%sstatic/portal-theme.js?v=%s"></script><script src="%sstatic/portal.js" defer></script>%s%s'
+            '<link rel="stylesheet" href="%sstatic/site-bar.css?v=%s"><script defer src="%sstatic/site-bar.js?v=%s"></script></head>'
+            '<body data-page="%s" data-start="%d">%s%s%s%s<main>%s</main>%s</body></html>'
             % (cfg.look, skin, skin, (' class="motion-%s"' % cfg.motion) if cfg.motion != "auto" else "",
                site_festive.html_attrs(until, st, cfg.season_parts, cfg.tz) if until else "", meta, esc(title), esc(cfg.title),
                cfg.path, cfg.path, static_version("portal-looks.css"),
                cfg.path, static_version("depth.css"), cfg.path, static_version("depth.js"), cfg.path,
-               cfg.path, static_version("portal-theme.js"), cfg.path, head, festive_head, esc(page),
+               cfg.path, static_version("portal-theme.js"), cfg.path, head, festive_head,
+               cfg.path, static_version("site-bar.css"), cfg.path, static_version("site-bar.js"), esc(page), int(start),
                CARD_SPRITE, fz(until and site_festive.snow(st)), banner, bar, body, banner))
+
+
+def page_note(text):
+    """Keep deployment setting names out of the diagnostics shown on forms."""
+    text = re.sub(r" \(portal_[^)]*\)|; portal_pick_max_hosts|\s+[-\u2013]\s+portal_\w+(?=\))", "", str(text))
+    return (text.replace("portal_inventory", "the portal inventory")
+            .replace("portal_requested_by", "the requester").replace("portal_inventories_max", "the inventory limit")
+            .replace("portal_logo ", ""))
 
 
 def message_page(cfg, title, text, user="", kind="info"):
     """The refused and not-here pages: a card in the look, the reason said."""
     chip = {"bad": '<span class="chip s-critical">%s%s</span>' % (icon("bad"), "Not accepted"),
             "info": '<span class="chip s-info">%s%s</span>' % (icon("skip"), "Not here")}[kind]
+    text = page_note(text)
     body = ('<div class="hero"><p class="crumb"><a href="%s">Actions</a></p><h1>%s</h1></div>'
             '<div class="note%s" role="alert"><p>%s %s</p><p class="muted-line"><a href="%s">Back to the actions</a></p></div>'
-            % (cfg.path, esc(title), " bad" if kind == "bad" else "", chip, esc(text), cfg.path))
+            % (actions_url(cfg), esc(title), " bad" if kind == "bad" else "", chip, esc(text), actions_url(cfg)))
     return shell(cfg, title, body, user, page="message")
 
 
@@ -6221,10 +6255,10 @@ AREA_OTHER = "Other"
 AREA_FIRST = rules.AREAS      # one section per platform, in this order (Linux, Windows, ... Admin); others by name; Other last
 
 
-def clock(cfg, t=None):
+def clock(cfg, t=None, seconds=False):
     """A time of day in report_time_zone (UTC without one): 06:01."""
     d = datetime.datetime.fromtimestamp(time.time() if t is None else t, cfg.tz or datetime.timezone.utc)
-    return d.strftime("%H:%M")
+    return d.strftime("%H:%M:%S" if seconds else "%H:%M")
 
 
 def last_run_html(cfg, last):
@@ -6254,7 +6288,7 @@ def why_panel(cfg, portal):
           '<li><b>%d</b> with the label <code>%s</code>%s</li>' % (f.get("labelled", 0), esc(cfg.label),
                                                               (" (%d without it)" % nolabel) if nolabel else "")]
     if skipped:
-        li.append('<li class="skip">Skipped:<ul>%s</ul></li>' % "".join('<li><b>%s</b> - %s</li>' % (esc(n), esc(w)) for n, w in skipped[:30]) +
+        li.append('<li class="skip">Skipped:<ul>%s</ul></li>' % "".join('<li><b>%s</b> - %s</li>' % (esc(n), esc(page_note(w))) for n, w in skipped[:30]) +
                   (("<p class=\"muted-line\">and %d more</p>" % (len(skipped) - 30)) if len(skipped) > 30 else ""))
     else:
         li.append('<li>Skipped: none</li>')
@@ -6265,9 +6299,9 @@ def why_panel(cfg, portal):
                   % (len(hidden), "".join('<li><b>%s</b> - %s</li>' % (esc(n), esc(w)) for n, w in hidden[:30]),
                      ("<p class=\"muted-line\">and %d more</p>" % (len(hidden) - 30)) if len(hidden) > 30 else "", esc(cfg.label_alone)))
     if cfg.logo_why:
-        li.append('<li class="muted-line">The logo is not shown: %s.</li>' % esc(cfg.logo_why.rstrip(".")))
+        li.append('<li class="muted-line">The logo is not shown: %s.</li>' % esc(page_note(cfg.logo_why.rstrip("."))))
     if not f.get("labelled") and cfg.publish_org and not f.get("no_execute") and not f.get("no_execute_why"):
-        li.append('<li class="warn">Nothing labelled yet: run <b>AAP - set up portal actions</b> (it applies <code>portal_publish_*</code>; Check first, then Run).</li>')
+        li.append('<li class="warn">Nothing labelled yet: run <b>AAP - set up portal actions</b> (Check first, then Run - see Docs).</li>')
     if f.get("no_execute_why"):
         li.append('<li>The labelled templates the account may not run could not be listed: %s</li>' % esc(f["no_execute_why"]))
     elif f.get("no_execute"):
@@ -6279,9 +6313,29 @@ def why_panel(cfg, portal):
             '<p class="muted-line">As of the last read of AAP.</p></div></details>' % "".join(li))
 
 
-def home_page(cfg, portal, cn, query=None):
+# Display order and the matching existing card artwork. Membership comes from the catalogue.
+PAGE_GROUPS = {"linux": "Linux", "windows": "Windows", "stig": "STIG", "storage": "VI & storage",
+               "certs": "Certificates", "network": "Network", "tickets": "Tickets", "act": "ACT", "admin": "Admin", "other": "Other"}
+
+
+def group_art(key):
+    area = {"storage": "NetApp", "tickets": "Tickets & incidents"}.get(key, PAGE_GROUPS.get(key, "Other"))
+    return CARD_GROUPS[area]
+
+
+def group_chip(group):
+    if not group:
+        return ""
+    return '<span class="b-gtag">%s%s</span> ' % (sprite_icon(group_art(group["key"])[0]), esc(group["label"]))
+
+
+def home_page(cfg, portal, cn, query=None, start=False):
     """The Actions page: the strip (AAP and its refresh), the filter tiles, the search, a card for each action. The tiles and the search are links and a form
     (they work without scripts); the page's script filters the same cards at once."""
+    if start:
+        body = ('<div class="hero"><h1>Start</h1><p class="lede">What to look at first</p></div>'
+                '<div id="tofix-start"></div><section id="b-recent"><h2>My last runs</h2></section>')
+        return shell(cfg, "Start", body, cn, token=portal.token(cn), page="home")
     q = query or {}
     show = (q.get("show") or [""])[-1]
     text = " ".join((q.get("q") or [""])[-1].split()).lower()[:80]
@@ -6303,12 +6357,12 @@ def home_page(cfg, portal, cn, query=None):
     strip = ('<div class="card strip"><div class="l">%s<span>%s</span></div><div class="r"><span>%s %s</span>'
              '<form method="post" action="%srefresh"><input type="hidden" name="portal-token" value="%s"><button type="submit" id="refresh">%s Refresh</button></form></div></div>'
              % (('<span class="chip s-ok">%s Connected</span>' % icon("ok")) if ok else ('<span class="chip s-critical">%s Not connected</span>' % icon("bad")),
-                ("AAP: <b>%d job%s found</b>" % (len(cards), "" if len(cards) == 1 else "s")) if ok else esc(err or portal.aap.ready or "AAP could not be asked"),
+                ("AAP: <b>%d job%s found</b>" % (len(cards), "" if len(cards) == 1 else "s")) if ok else esc(page_note(err or portal.aap.ready or "AAP could not be asked")),
                 ("Refreshed %d s ago, wait a minute between refreshes. Last refreshed" % int(wait)) if wait else "Last refreshed",
                 clock(cfg, getattr(portal, "last_at", None) or portal.whole_at or portal.found_at or None), cfg.path, esc(portal.token(cn)), icon("refresh")))
     def tile(key, word, n, extra=""):
         return '<a class="ft%s" href="%s%s" data-show="%s" aria-current="%s"><span class="k">%s</span><span class="v">%d</span></a>' % (
-            extra, cfg.path, ("?show=" + key) if key else "", key, "true" if show == key else "false", word, n)
+            extra, actions_url(cfg), ("?show=" + key) if key else "", key, "true" if show == key else "false", word, n)
     tiles = '<div class="ftiles" id="ftiles" role="group" aria-label="Filter">%s%s%s%s</div>' % (
         tile("", "All", len(cards)), tile("job", "Job templates", len(jt)), tile("workflow", "Workflows", len(wf)), tile("failed", "Last run failed", len(bad), " bad"))
     def shown_card(c):
@@ -6319,17 +6373,19 @@ def home_page(cfg, portal, cn, query=None):
     vis = [c for c in cards if shown_card(c)]
     find = ('<form class="find" method="get" action="%s"><input type="search" id="aq" name="q" value="%s" placeholder="Search name, description or label" aria-label="Search the actions" autocomplete="off">'
             '%s<kbd title="Press / to search">/</kbd><span class="cnt" id="acount" aria-live="polite">%d of %d</span></form>'
-            % (cfg.path, esc(text), ('<input type="hidden" name="show" value="%s">' % esc(show)) if show else "", len(vis), len(cards)))
+            % (actions_url(cfg), esc(text), ('<input type="hidden" name="show" value="%s">' % esc(show)) if show else "", len(vis), len(cards)))
     def card(c):
+        grp = c.get("grp") or {}
+        origin = ('<span class="b-gfrom">Group from: %s</span>' % esc(grp["from"])) if grp.get("key") == "other" else ""
         picks = "" if c["dialog"] else ' data-pick="1"'
         if c.get("view_only"):
             report = reports.get(portal.actions[c["name"]]["aap"]["name"])
             link = '<a class="btn" href="%s">Open report</a>' % esc(report) if report else ""
             return ('<li data-wf="%d" data-failed="0" data-q="%s" data-name="%s" data-title="%s"%s>'
                     '<article class="card tcard"><div class="top"><span class="ico">%s</span><h3>%s</h3></div>'
-                    '<div class="meta"><span class="badge">View only</span></div><p>%s</p>%s</article></li>' %
+                    '<div class="meta"><span class="badge">View only</span>%s</div><p>%s</p>%s</article></li>' %
                     (c["wf"], esc(" ".join([c["title"], c["line"]] + c["labels"]).lower()), esc(c["name"]), esc(c["title"].lower()),
-                     "" if c in vis else " hidden", sprite_icon(c["icon"]), esc(c["title"]), esc(c["line"]), link))
+                     "" if c in vis else " hidden", sprite_icon(c["icon"]), esc(c["title"]), origin, esc(c["line"]), link))
         off = c["off"]
         return ('<li data-wf="%d" data-failed="%d" data-q="%s" data-name="%s" data-title="%s"%s><article class="card tcard%s"><div class="top"><span class="ico">%s</span><h3>%s</h3></div>'
                 '<div class="meta"><span class="ty">%s</span>%s</div>%s%s%s<div class="acts2"><a class="btn" href="%sactions/%s/details" data-details>Details</a>%s</div></article></li>'
@@ -6337,25 +6393,44 @@ def home_page(cfg, portal, cn, query=None):
                    "" if c in vis else " hidden", " off" if off else "",
                    sprite_icon(c["icon"]), esc(c["title"]), "Workflow" if c["wf"] else "Job template",
                    ('<span class="changes-servers">%sChanges servers</span>' % sprite_icon("changes") if c["changes_servers"] else "")
-                   + ('<span class="badge">Approval</span>' if c["approval"] else "") + ('<span class="badge off">%s Off</span>' % icon("lock") if off else ""),
+                   + ('<span class="badge">Approval</span>' if c["approval"] else "") + ('<span class="badge off">%s Off</span>' % icon("lock") if off else "") + origin,
                    ('<p>%s</p>' % esc(c["line"])) if c["line"] else '<p class="none">No description</p>', last_run_html(cfg, c["last"]) if not off else
-                   '<p class="offline" title="%s">%s<span>Off: %s</span></p>' % (esc(off), icon("lock"), esc(off)),
+                   '<p class="offline" title="%s">%s<span>Off: %s</span></p>' % (esc(page_note(off)), icon("lock"), esc(page_note(off))),
                    ('<div class="lab">%s</div>' % "".join('<span class="tg">%s</span>' % esc(l) for l in c["labels"])) if c["labels"] else "",
                    cfg.path, esc(c["name"]),
                    ('<a class="btn pri" href="%sactions/%s"%s data-run>Run %s</a>' % (cfg.path, esc(c["name"]), picks, icon("arrow"))) if not off else ""))
     groups = {}
     for c in sorted(cards, key=lambda x: x["title"].lower()):
-        groups.setdefault(c.get("area") or AREA_OTHER, []).append(c)
-    order = sorted(groups, key=lambda g: (g == AREA_OTHER, AREA_FIRST.index(g) if g in AREA_FIRST else len(AREA_FIRST), g.lower()))
-    grid = '<div id="agrid">%s</div>' % "".join(
-        '<section class="grp tint-%s" data-area="%s"%s><h2>%s <span class="count">%d</span></h2><ul class="acts cols3">%s</ul></section>'
-        % (CARD_GROUPS.get(g, CARD_GROUPS["Other"])[1], esc(g), "" if any(c in vis for c in groups[g]) else " hidden",
-           esc(g), len([c for c in groups[g] if c in vis]), "".join(card(c) for c in groups[g])) for g in order)
+        grp = c.get("grp") or {}
+        key = grp.get("key") or c.get("area") or AREA_OTHER
+        groups.setdefault(key, {}).setdefault(grp.get("sub") or "", []).append(c)
+    order = list(PAGE_GROUPS) if any(c.get("grp") for c in cards) else []
+    order += sorted((g for g in groups if g not in order),
+                    key=lambda g: (g == AREA_OTHER, AREA_FIRST.index(g) if g in AREA_FIRST else len(AREA_FIRST), g.lower()))
+    sections = []
+    for key in order:
+        subs = groups.get(key, {})
+        label = PAGE_GROUPS.get(key, key)
+        glyph, tint = group_art(key) if key in PAGE_GROUPS else CARD_GROUPS.get(key, CARD_GROUPS["Other"])
+        count = sum(c in vis for rows in subs.values() for c in rows)
+        lists = []
+        # The unheaded list also receives cards moved here in this browser.
+        for sub in sorted(set(subs) | {""}, key=lambda v: (not v, v.lower())):
+            rows = subs.get(sub, [])
+            hidden = "" if any(c in vis for c in rows) else " hidden"
+            if sub and len(subs) > 1:
+                lists.append('<h3 class="b-sub"%s>%s</h3>' % (hidden, esc(sub)))
+            lists.append('<ul class="acts cols3"%s>%s</ul>' % (hidden, "".join(card(c) for c in rows)))
+        sections.append('<section class="grp tint-%s" data-area="%s"%s%s><h2>%s%s <span class="count">%d</span></h2>%s%s</section>'
+                        % (tint, esc(label), (' data-grp="%s"' % key) if key in PAGE_GROUPS else "", "" if count else " hidden",
+                           sprite_icon(glyph) if key in PAGE_GROUPS else "", esc(label), count,
+                           '<p class="muted-line">Groups never change who may see or run a job.</p>' if key == "other" else "", "".join(lists)))
+    grid = '<div id="agrid">%s</div>' % "".join(sections)
     body = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal</span></p><h1>What you can start</h1>'
             '<p class="lede">Every job from AAP that the portal\'s account may run and that carries the portal label, and the portal\'s own actions. Run asks you to confirm.</p></div>'
             '%s%s%s%s%s%s<dialog class="dlg" id="dlg" aria-labelledby="dlg-t"></dialog><dialog class="dlg drawer" id="drawer" aria-label="Details"></dialog>'
-            % (strip, why_panel(cfg, portal) if cfg.label and cfg.viewer_133(cn) else "", tiles, find, grid if cards else "", '' if cards else '<p class="empty">No action is open to you here. Check the run lists (portal_run_groups, portal_runners) and the action\'s own access settings.</p>'))
-    return shell(cfg, "Actions", body, cn, token=portal.token(cn), page="home")
+            % (strip, why_panel(cfg, portal) if cfg.label and cfg.viewer_133(cn) else "", tiles, find, grid if cards else "", '' if cards else '<p class="empty">No action is open to you here. Ask for access in My access.</p>'))
+    return shell(cfg, "Actions", body, cn, token=portal.token(cn), page="actions" if getattr(cfg, "start_page", False) else "home")
 
 
 def details_html(cfg, portal, cn, name):
@@ -6384,7 +6459,7 @@ def details_html(cfg, portal, cn, name):
     run = ('<a class="btn pri" href="%sactions/%s" data-run%s>Run %s</a>' % (cfg.path, esc(name), "" if not picker_vars(a) else ' data-pick="1"', icon("arrow")))
     return ('<div class="dbody"><div class="hd2"><h2 id="dt">%s</h2><a class="btn" href="%s" data-close>Close</a></div><div class="meta"><span class="ty">%s</span></div>%s'
             '<h3>Labels</h3>%s<h3>Asks for</h3><ul class="plain">%s</ul>%s<h3>Last 5 runs</h3><ul class="plain runs">%s</ul><div class="btns">%s</div></div>'
-            % (esc(a["title"]), cfg.path, "Workflow" if a["aap"]["type"] == "workflow" else "Job template",
+            % (esc(a["title"]), actions_url(cfg), "Workflow" if a["aap"]["type"] == "workflow" else "Job template",
                (("<p>%s</p>" % esc(line)) if line else '<p class="muted-line">No description</p>') + described_html(a) + area_line(a),
                ('<div class="lab">%s</div>' % labels) if labels else '<p class="muted-line">None</p>', asks,
                ('<h3>The form (from the survey in AAP)</h3><table class="q"><thead><tr><th>Question</th><th>Type</th></tr></thead><tbody>%s</tbody></table>' % qs) if qs else "",
@@ -6425,7 +6500,7 @@ def choice_label(c):
 def area_line(a):
     """Where a card's area came from (1.78.4): label, playbook, catalog, your rule, name - for a found template; the actions file for a built-in one."""
     src = {"label": "its portal-area: label", "playbook": "its playbook's area in the job catalog", "catalog": "its workflow's area in the job catalog",
-           "your rule": "your rule (portal_area_rules)",
+           "your rule": "your rule in the site settings",
            "name": "its name", "": ""}.get(a.get("area_from", "file" if not a.get("discovered") else ""), "")
     if not a.get("discovered"):
         src = "the actions file"
@@ -6437,7 +6512,7 @@ def details_page(cfg, portal, cn, name):
     frag = details_html(cfg, portal, cn, name)
     if frag is None:
         return message_page(cfg, "Not here", "There is no action %s here." % name, cn)
-    body = '<div class="hero"><p class="crumb"><a href="%s">Actions</a><span>/</span><span class="eyebrow">Details</span></p><h1>What this action is</h1></div><div class="card panel drawer-page">%s</div>' % (cfg.path, frag)
+    body = '<div class="hero"><p class="crumb"><a href="%s">Actions</a><span>/</span><span class="eyebrow">Details</span></p><h1>What this action is</h1></div><div class="card panel drawer-page">%s</div>' % (actions_url(cfg), frag)
     return shell(cfg, "Details", body, cn, page="action")
 
 
@@ -6505,7 +6580,7 @@ def action_page(cfg, portal, cn, name, query, embed=False):
                 '<div class="card panel field" id="lvg-host"><h2>Pick one Linux host</h2>%s'
                 '<button type="button" class="btn pri" id="lvg-start">Next · Check layout →</button></div>'
                 '<div id="lvg-body"></div><p role="alert" class="lvg-error" id="lvg-error"></p></section>'
-                % (esc(sent.get("report_job", "")), esc(sent.get("finding_id", "")), cfg.path, esc(a["title"]), esc(a["summary"]), picker))
+                % (esc(sent.get("report_job", "")), esc(sent.get("finding_id", "")), actions_url(cfg), esc(a["title"]), esc(a["summary"]), picker))
         return shell(cfg, a["title"], body, cn, token=portal.token(cn), page="action", head=head)
     # Refresh-volume-list can populate a site's own templates and question names.
     survey = {}
@@ -6572,16 +6647,16 @@ def action_page(cfg, portal, cn, name, query, embed=False):
             ctl = '<input id="f-%s" name="%s" value="%s" maxlength="%d" autocomplete="off" spellcheck="false"%s>' % (
                 esc(vn), esc(vn), esc(v), var.get("max", rules.HOST_MAX), ' aria-describedby="%s"' % pid if p else "")
         fields.append('<div class="field%s"><label id="l-%s" for="f-%s">%s</label>%s%s<p class="why" id="%s">%s</p></div>' % (
-            " bad" if p else "", esc(vn), esc(vn), esc(var["label"]) + (" *" if req else ""), hint, ctl, pid, esc(("%s %s" % (var["label"], p)) if p else "")))
+            " bad" if p else "", esc(vn), esc(vn), esc(var["label"]) + (" *" if req else ""), hint, ctl, pid, esc(("%s %s" % (var["label"], page_note(p))) if p else "")))
     general = problems.get("", "")
     busy = portal.running(name, values) if allowed else None
     status = []
     if not allowed:
         status.append('<p class="note bad" role="alert"><b>Not for you.</b> %s</p>' % esc(run_refusal(cfg, cn)))
     if off:
-        status.append('<p class="note bad" role="alert"><b>Off.</b> %s</p>' % esc(off))
+        status.append('<p class="note bad" role="alert"><b>Off.</b> %s</p>' % esc(page_note(off)))
     if general:
-        status.append('<p class="note bad" role="alert"><b>Not started.</b> %s</p>' % esc(general))
+        status.append('<p class="note bad" role="alert"><b>Not started.</b> %s</p>' % esc(page_note(general)))
     if busy:
         status.append('<p class="note bad" role="alert"><b>Running already.</b> Job <a href="%sjobs/%d">%d</a> (%s), started by %s, '
                       'is doing this for this finding now. Follow it there; Run is off until it ends.</p>'
@@ -6611,9 +6686,9 @@ def action_page(cfg, portal, cn, name, query, embed=False):
             '<div class="btns">%s<a class="btn" href="%s">Cancel</a>'
             '<span class="state" id="state" aria-live="polite"></span></div></form></div>'
             '<div class="card panel"><h2>What happens</h2><dl class="def">%s</dl></div></div>'
-            % (cfg.path, esc(a["title"]), ('<p class="lede">%s</p>' % esc(line)) if line else "", "".join(status), esc(name), cfg.path, esc(name),
+            % (actions_url(cfg), esc(a["title"]), ('<p class="lede">%s</p>' % esc(line)) if line else "", "".join(status), esc(name), cfg.path, esc(name),
                esc(portal.token(cn)), esc(a.get("sig", "")), ("".join(fields) or '<p class="sub">This action takes no values.</p>') + jt_html,
-               ('<button type="submit" class="pri" id="go"%s>Run</button>' % ("" if can else " disabled")) if allowed else "", cfg.path, dl))
+               ('<button type="submit" class="pri" id="go"%s>Run</button>' % ("" if can else " disabled")) if allowed else "", actions_url(cfg), dl))
     return shell(cfg, a["title"], body, cn, token=portal.token(cn), page="action")
 
 
@@ -6636,7 +6711,7 @@ def picker_html(portal, field, selected, cap, label_id="", described="", setting
     elif iid:
         inv = portal.aap.inventory_items("", PICK_SHOWN, iid=iid, os_=os_)
     else:
-        inv = portal.aap.inventory_items("", PICK_SHOWN, os_=os_) if portal.cfg.inventory else {"items": [], "matches": 0, "error": "portal_inventory is not set."}
+        inv = portal.aap.inventory_items("", PICK_SHOWN, os_=os_) if portal.cfg.inventory else {"items": [], "matches": 0, "error": "No inventory is set - see Docs."}
     chosen = set(selected)
 
     def opt(i):
@@ -6655,19 +6730,19 @@ def picker_html(portal, field, selected, cap, label_id="", described="", setting
                    for lab, part in (("Groups", gs), ("Hosts", hs)) if part)
     extra = "".join('<option value="%s" selected>%s</option>' % (esc(n), esc(n)) for n in selected if n not in set(i["name"] for i in inv["items"]))
     more = ('<p class="help">The first %d of %d are listed. With scripts on, the search box finds the rest.</p>' % (PICK_SHOWN, inv["matches"])) if inv["matches"] > PICK_SHOWN else ""
-    err = ('<p class="help bad">%s</p>' % esc(inv["error"])) if inv.get("error") else ""
+    err = ('<p class="help bad">%s</p>' % esc(page_note(inv["error"]))) if inv.get("error") else ""
     if inv.get("reading"):
         err = '<p class="help">Reading the inventory (the first time can take a minute)... Refresh to see the hosts.</p>'
-    osn = ('<p class="muted-line pk-os">%s</p>' % esc(inv["os_note"])) if inv.get("os_note") else (
-        '<p class="muted-line pk-os">Windows hosts only (portal_windows_hosts_from).</p>' if os_ == "windows" else "")
+    osn = ('<p class="muted-line pk-os">%s</p>' % esc(page_note(inv["os_note"]))) if inv.get("os_note") else (
+        '<p class="muted-line pk-os">Windows hosts only.</p>' if os_ == "windows" else "")
     inv_attr = (' data-inv="%s"' % ",".join(str(int(i)) for i in iid)) if multi else ((' data-inv="%d"' % iid) if iid else "")
     inv_word = "inventories" if multi else "inventory"
     return ('<div class="picker" data-picker="%s" data-max="%d" data-setting="%s" data-src="%sapi/inventory"%s%s%s>%s<select multiple size="8" id="f-%s" name="%s"%s>%s%s</select>%s%s'
-            '<p class="help">Hosts and groups of the AAP %s <b>%s</b>; hold Ctrl to pick several. At most %d hosts (a group counts by its hosts; %s).</p></div>'
+            '<p class="help">Hosts and groups of the AAP %s <b>%s</b>; hold Ctrl to pick several. At most %d hosts (a group counts by its hosts).</p></div>'
             % (esc(field), cap, esc(setting), portal.cfg.path, inv_attr, (' data-os="%s"' % esc(os_)) if os_ else "",
                (' data-action="%s"' % esc(action)) if action else "", osn,
                esc(field), esc(field), (' aria-describedby="%s"' % described) if described else "", opts, extra, err, more,
-               inv_word, esc(inv_name or portal.cfg.inventory or "of the portal"), cap, esc(setting)))
+               inv_word, esc(inv_name or portal.cfg.inventory or "of the portal"), cap))
 
 
 PICK = re.compile(r"^(\d{1,12})~([A-Za-z0-9_.:/@-]{1,200})$")
@@ -6688,7 +6763,7 @@ def steps_html(n):
 def pick_hero(cfg, a, step, lede):
     eyebrow = {1: "Pick the host", 2: "Pick the finding", 3: "Confirm"}[step]
     return ('<div class="hero"><p class="crumb"><a href="%s">Actions</a><span>/</span><span class="eyebrow">%s</span></p><h1>%s</h1><p class="lede">%s</p>%s</div>'
-            % (cfg.path, eyebrow, esc(a["title"]), esc(lede), steps_html(step)))
+            % (actions_url(cfg), eyebrow, esc(a["title"]), esc(lede), steps_html(step)))
 
 
 def parse_hosts(text):
@@ -6706,7 +6781,7 @@ def sev_chip(sev):
 
 
 def pick_step1(cfg, portal, cn, name, a, hv, texts="", problems=None):
-    notes = "".join('<p class="note bad" role="alert"><b>%s</b> %s</p>' % (esc(h), esc(w)) for h, w in (problems or {}).items())
+    notes = "".join('<p class="note bad" role="alert"><b>%s</b> %s</p>' % (esc(h), esc(page_note(w))) for h, w in (problems or {}).items())
     body = (pick_hero(cfg, a, 1, "Pick the host - or up to %d. The portal then shows what the reports found on it." % cfg.pick_max_hosts) + notes +
             '<div class="two one"><div class="card panel"><h2>Which host?</h2><form method="get" action="%sactions/%s">'
             '<div class="field hostbox"><label for="f-hosts">Host</label>%s<div class="btns"><button type="submit" class="pri">Find findings</button></div>'
@@ -6722,7 +6797,7 @@ def pick_row(i, host_i, it, checked, cfg, now):
     return ('<li><label class="pick%s"><input type="checkbox" name="pick%d" value="%d~%s"%s><span class="body"><span class="t"><b>%s</b><span>%s</span></span>'
             '<span class="m">%s \u00b7 %s \u00b7 job %d</span></span></label></li>'
             % (" sel" if checked else "", host_i, it["job"], esc(it["id"]), " checked" if checked else "", esc(it["title"]),
-               ('<span class="newest">newest</span> ' if checked else "") + sev_chip(it["severity"]), esc(it["report"]), esc(when_text(cfg, it["finished"], now)), it["job"]))
+               ('<span class="newest">newest</span> ' if checked else "") + sev_chip(it["severity"]), esc(it["report"]), esc(when_text(cfg, it["finished"], now).replace("-", "‑")), it["job"]))
 
 
 def pick_step2(cfg, portal, cn, name, a, hv, hosts, over_n=0):
@@ -6749,13 +6824,13 @@ def pick_step2(cfg, portal, cn, name, a, hv, hosts, over_n=0):
             groups.append('<div class="group">%s<div class="note" role="status"><p><span class="chip s-info">%s Nothing found</span> No finding of this action\'s kind on this host '
                           'in the reports of the last %d days.</p></div>%s</div>' % (head, icon("skip"), cfg.finding_days, older))
     looked_rows = "".join('<tr><td>%s</td><td class="num">%d</td><td class="mono nw">%s</td><td class="num">%d</td></tr>'
-                          % (esc(r["report"]), r["jobs"], esc(when_text(cfg, r["newest"], now)), r["found"]) for r in res["looked"])
-    looked = ('<section class="sec"><h2>What the portal looked at</h2><div class="tw"><table><thead><tr><th>Report</th><th class="num">Jobs read</th><th>Newest</th>'
+                          % (esc(r["report"]), r["jobs"], esc(when_text(cfg, r["newest"], now).replace("-", "‑")), r["found"]) for r in res["looked"])
+    looked = ('<section class="sec"><h2>What the portal looked at</h2><div class="tw findings"><table><thead><tr><th>Report</th><th class="num">Jobs read</th><th>Newest</th>'
               '<th class="num">Findings of this kind</th></tr></thead><tbody>%s</tbody></table></div></section>'
               % looked_rows) if res["looked"] else ('<p class="muted-line">No report job finished in the last %d days (%s).</p>'
                                                       % (cfg.finding_days, esc(", ".join(cfg.finding_playbooks) or "no report playbook is set")))
     notes = ('<div class="note warn" role="status"><p><b>Not everything could be read.</b> %s</p><p class="muted-line">The portal\'s AAP account needs Organization Auditor '
-             'to read the report jobs (portal_setup_portal_auditor, docs/SITE_PORTAL.md).</p></div>' % esc("; ".join(res["notes"][:6]))) if res["notes"] else ""
+             'to read the report jobs - see Docs.</p></div>' % esc("; ".join(res["notes"][:6]))) if res["notes"] else ""
     if any_pick:
         form = ('<form method="get" action="%sactions/%s"><input type="hidden" name="hosts" value="%s">%s<div class="btns"><button type="submit" class="pri">%s</button>'
                 '<a class="btn" href="%sactions/%s">Change host%s</a><span class="state">You can still change everything on the next page.</span></div></form>'
@@ -6766,7 +6841,7 @@ def pick_step2(cfg, portal, cn, name, a, hv, hosts, over_n=0):
                 % (cfg.path, cfg.path, esc(name)))
     lede = ("Nothing to act on for %s." % ("this host" if len(hosts) == 1 else "these hosts")) if not any_pick else (
         "Tick the findings to act on. The newest is ticked; each ticked one becomes its own job%s." % (" - or skip a host" if many else ""))
-    over = ('<div class="note bad" role="alert"><p><b>Too many.</b> %s jobs would start; at most %d can start from one page (portal_pick_max_launches). '
+    over = ('<div class="note bad" role="alert"><p><b>Too many.</b> %s jobs would start; at most %d can start from one page. '
             'Untick some, or do the rest in a second pass.</p></div>' % (esc(over_n), cfg.pick_max)) if over_n else ""
     body = pick_hero(cfg, a, 2, lede) + over + notes + form + looked
     return shell(cfg, a["title"], body, cn, page="action")
@@ -6914,20 +6989,41 @@ def ring_html(pg, done, waiting):
 def job_list_html(cfg, portal, cn, items, sel, scope):
     approver = cfg.has_approver(cn)
     counts = dict((g, len([x for x in items if x["group"] == g])) for g, _w in portal.GROUPS)
-    seg = '<div class="seg2" role="group" aria-label="Whose jobs"><a class="%s" href="%sjobs?scope=mine">My jobs</a>%s</div>' % (
-        "on" if scope != "all" else "", cfg.path,
-        ('<a class="%s" href="%sjobs?scope=all">All jobs</a>' % ("on" if scope == "all" else "", cfg.path)) if approver else "")
+    scopes = [("mine", "My jobs")] + ([("all", "All jobs")] if approver else []) + [("scheduled", "Scheduled")]
+    seg = '<div class="seg2" role="group" aria-label="Whose jobs">%s</div>' % "".join(
+        '<a class="%s" href="%sjobs?scope=%s">%s</a>' % ("on" if scope == key else "", cfg.path, key, label) for key, label in scopes)
+    if scope == "scheduled":
+        return ('<aside class="card jl" id="jl" data-scope="scheduled">%s<p role="status" id="schedule-note">Reading ...</p>'
+                '<ul id="scheduled" class="b-work"></ul></aside>') % seg
+    groups = {}
+    for item in items:
+        key = (item.get("grp") or {}).get("key")
+        if key:
+            groups[key] = groups.get(key, 0) + 1
+    group_filters = '<div class="chips" id="jgroups" role="group" aria-label="Job group">%s</div>' % (
+        ('<button type="button" data-grp="" aria-pressed="true">All %d</button>' % len(items) + "".join(
+            '<button type="button" data-grp="%s" aria-pressed="false">%s %d</button>' % (key, esc(label), groups[key])
+            for key, label in PAGE_GROUPS.items() if key in groups)) if groups else "")
     chips = '<button type="button" data-st="" aria-pressed="true">All %d</button>' % len(items) + "".join(
         '<button type="button" data-st="%s" aria-pressed="false">%s %d</button>' % (g, w, counts[g]) for g, w in portal.GROUPS)
-    rows = "".join('<li data-st="%s" data-status="%s" data-q="%s"%s%s><a href="%sjobs/%d?scope=%s"><span class="d %s" aria-hidden="true"></span><span class="t">%s<small>Job %d%s</small></span>'
+    def duration(x):
+        if x.get("waiting"):
+            return status_chip(x["status"], True)
+        if x["group"] == "running":
+            return "running" if x["status"] == "running" else "queued"
+        return esc(dur_text(x["elapsed"]))
+
+    rows = "".join('<li data-grp="%s" data-st="%s" data-status="%s" data-q="%s"%s%s><a href="%sjobs/%d?scope=%s"><span class="d %s" aria-hidden="true"></span><span class="t">%s<small>%sJob %d%s</small></span>'
                    '<span class="r">%s<small>%s</small></span></a></li>'
-                   % (x["group"], esc(x["status"]), esc(("%s %d %s" % (x["title"], x["id"], x["by"])).lower()), ' class="on" aria-current="true"' if x["id"] == sel else "", started_attr(x), cfg.path, x["id"],
-                      "all" if scope == "all" else "mine", GROUP_DOT[x["group"]], esc(x["title"]), x["id"],
-                      (" \u00b7 " + esc(x["by"])) if scope == "all" else "", esc(shown(cfg, x["started"])), esc(dur_text(x["elapsed"]) if x["group"] != "running" else "running" if x["status"] == "running" else "queued"))
+                   % (esc((x.get("grp") or {}).get("key", "")), x["group"], esc(x["status"]), esc(("%s %d %s" % (x["title"], x["id"], x["by"])).lower()),
+                      ' class="on" aria-current="true"' if x["id"] == sel else "", "" if x.get("waiting") else started_attr(x), cfg.path, x["id"],
+                      "all" if scope == "all" else "mine", GROUP_DOT[x["group"]], esc(x["title"]), group_chip(x.get("grp")), x["id"],
+                      (" \u00b7 " + esc(x["by"])) if scope == "all" else "", esc(shown(cfg, x["started"]).replace("-", "‑")),
+                      duration(x))
                    for x in items)
     return ('<aside class="card jl" id="jl" data-scope="%s">%s<div class="find"><input type="search" id="jq" placeholder="Search job, job id or who started it" aria-label="Search the jobs" autocomplete="off">'
-            '</div><div class="chips" id="jchips" role="group" aria-label="Status">%s</div><ul class="jrows" id="jrows">%s</ul>%s</aside>'
-            % (esc(scope), seg, chips, rows, "" if items else '<p class="empty">Nothing started yet.</p>'))
+            '</div><div class="chips" id="jchips" role="group" aria-label="Status">%s</div>%s<ul class="jrows" id="jrows">%s</ul>%s</aside>'
+            % (esc(scope), seg, chips, group_filters, rows, "" if items else '<p class="empty">Nothing started yet.</p>'))
 
 
 def note_pct(pc, est):
@@ -6970,8 +7066,8 @@ def job_results_html(buttons):
 
 CHEV = '<svg class="ic chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 LEVEL_CHIP = {"critical": ("bad", "s-critical", "Critical"), "warning": ("wait", "s-warning", "Warning"), "low": ("skip", "s-low", "Low"), "info": ("skip", "s-info", "Info")}
-WHY_HTML = {"approvers": "<b>You are not on the list of people who may approve this workflow</b> (<code>portal_approvers</code>, <code>portal_approve_groups</code>).",
-            "self": "<b>You started this run</b> - someone else must approve or deny it (<code>portal_allow_self_approval</code>).",
+WHY_HTML = {"approvers": "<b>You are not on the approvers list</b> - Admin &gt; Access says who decides.",
+            "self": "<b>You started this run</b> - someone else decides.",
             "role": "<b>The portal's account has no Approve role on this workflow</b> - give it Approve in AAP, or decide there."}
 
 
@@ -7335,7 +7431,10 @@ def job_answers_html(portal, j):
     for k, v in vals.items():
         label = str((avars.get(k) or {}).get("label") or "").strip()
         var_html = esc(k).replace("_", "_<wbr>")
-        if label and label != k:
+        if k.startswith("portal_"):
+            question = label if label and not label.startswith("portal_") else k[7:].replace("_", " ").capitalize()
+            dt = '<dt><span class="ans-q">%s</span></dt>' % esc(question)
+        elif label and label != k:
             dt = '<dt><span class="ans-q">%s</span><code class="ans-var">%s</code></dt>' % (esc(label), var_html)
         else:
             dt = '<dt><code class="ans-var ans-only">%s</code></dt>' % var_html
@@ -7446,7 +7545,7 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
     facts = ('<div class="facts"><div><div class="k">Job ID</div><div class="v mono"><span id="jid">%d</span> <button type="button" class="btn sm" data-copy="%d">Copy</button></div></div>'
              '<div><div class="k">Started</div><div class="v">%s</div></div><div><div class="k">Ended</div><div class="v">%s</div></div>'
              '<div><div class="k">Duration</div><div class="v">%s</div></div><div class="wide"><div class="k">Requested by</div><div class="v mono">%s</div></div></div>'
-             % (jid, jid, esc(when), esc(shown(cfg, j.get("finished")) or "-"), esc(dur_text(j.get("elapsed")) or "-"), esc(j.get("requested_by", ""))))
+             % (jid, jid, esc(when.replace("-", "‑") if when != "-" else when), esc(shown(cfg, j.get("finished")).replace("-", "‑") or "-"), esc(dur_text(j.get("elapsed")) or "-"), esc(j.get("requested_by", ""))))
     answers = job_answers_html(portal, j)
     result = ""
     r = j.get("result")
@@ -7455,6 +7554,13 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
         parts = "".join("<p>%s</p>" % esc(t) for t in (("Before: " + r["before"]) if r.get("before") else "", ("After: " + r["after"]) if r.get("after") else "", r.get("summary", "")) if t)
         result = '<div><h3>Result</h3><div class="res one"><span class="chip %s">%s%s</span>%s</div></div>' % (kind[1], icon(kind[0]), esc(kind[2]), parts)
     again = again_link(cfg, portal, cn, j) if done else ""
+    trouble = j.get("troubleshoot") or ""
+    if st in ("failed", "error") and trouble.startswith(cfg.path) and not trouble.startswith(("//", "/\\")):
+        values = j.get("values") or {}
+        target = values.get("target") or values.get("host") or j.get("limit") or j.get("target") or j.get("host")
+        if not target:
+            target = urllib.parse.parse_qs(urllib.parse.urlsplit(trouble).query).get("target", [""])[0]
+        again += '<a class="btn" href="%s">Troubleshoot %s</a>' % (esc(trouble), esc(target or "host"))
     nxt = ('<p class="next"><a class="btn pri" href="%s">%s</a></p>' % (esc(j["next"]["url"]), esc(j["next"]["label"]))) if j.get("next") else ""
     links = job_results_html(j.get("buttons"))                      # 1.78.2: known results as buttons; no known result, no heading
     query = {}
@@ -7474,7 +7580,7 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
     aap = ('<a class="btn" href="%s" rel="noopener">Open in AAP</a>' % esc(j["aap_link"])) if j.get("aap_link") else ""
     foot = ('<div class="btns pane-btns"><a class="btn" href="%s">%s Refresh</a>%s<button type="button" class="btn" data-copylink>Copy link</button><button type="button" class="btn" data-print>Print</button>%s'
             '<span class="foot" id="upd" data-at="%d">Updated %s%s</span></div>'
-            % (raw_url if raw else url, icon("refresh"), again, aap, int(time.time()), esc(time.strftime("%H:%M:%S", time.gmtime())) + " UTC",
+            % (raw_url if raw else url, icon("refresh"), again, aap, int(time.time()), esc(clock(cfg, seconds=True) + (" - " + cfg.tz_name if getattr(cfg, "tz_name", "") else "")),
                "" if done else " \u00b7 refreshes every 10 s while it waits" if approval_wait else " \u00b7 refreshes every 3 s while it runs"))
     return ('<section class="card jd" id="jd" data-job="%d"%s data-done="%d" data-status="%s"%s><div class="hd"><div><h2>%s</h2><p class="muted-line">%s \u00b7 asked for through the portal</p></div>%s</div>'
             '%s%s%s%s%s%s%s%s%s%s%s%s%s</section>'
@@ -7488,11 +7594,15 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
 
 
 def jobs_page(cfg, portal, cn, sel=None, scope="mine", via=None, raw=False):
-    scope = "all" if scope == "all" and cfg.has_approver(cn) else "mine"
-    items = portal.job_list(cn, scope)
+    scheduled = scope == "scheduled"
+    scope = "scheduled" if scheduled else "all" if scope == "all" and cfg.has_approver(cn) else "mine"
+    items = [] if scheduled else portal.job_list(cn, scope)
     if sel is None and items:
         sel = items[0]["id"]
-    right = job_pane_html(cfg, portal, cn, sel, via, raw, scope) if sel is not None else '<section class="card jd" id="jd" data-done="1"><p class="empty">Nothing started yet. Run an action from the Actions page.</p></section>'
+    right = ""
+    if not scheduled:
+        right = job_pane_html(cfg, portal, cn, sel, via, raw, scope) if sel is not None else (
+            '<section class="card jd" id="jd" data-done="1"><p class="empty">Nothing started yet. Run an action from the Actions page.</p></section>')
     body = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal</span></p><h1>Jobs</h1><p class="lede">What the portal started, and what AAP says about it now.</p></div>'
             '<div class="two-pane">%s%s</div>' % (job_list_html(cfg, portal, cn, items, sel, scope), right))
     return shell(cfg, "Jobs", body, cn, token=portal.token(cn), page="jobs",
@@ -7514,19 +7624,19 @@ def deciders_html(cfg):
     """1.120.0: who may decide here - the members of portal_approve_groups as last read from AD (nested groups count,
     disabled accounts never) and the named portal_approvers; when AD cannot be read, the named ones only, said."""
     named = len(cfg.approvers.named() if hasattr(cfg.approvers, "named") else cfg.approvers)
-    named_t = ("%d named in <code>portal_approvers</code>" % named) if named else ""
+    named_t = ("%d named on the approvers list (Admin &gt; Access)" % named) if named else ""
     st = cfg.ad_groups.status("approvers") if cfg.ad_groups is not None else None
     # Codex #20: per-workflow approval groups (the Admin page) count too
     per_wf = sum(bool(r.get("approve_groups")) for r in access_rows(cfg)[0].values())
-    per_wf_t = ("the approval groups of %d workflow%s (Admin page)" % (per_wf, "" if per_wf == 1 else "s")) if per_wf else ""
+    per_wf_t = ("the approval groups of %d workflow%s (Admin &gt; Access)" % (per_wf, "" if per_wf == 1 else "s")) if per_wf else ""
     if not st or not st["configured"]:
         if per_wf and not named and not (cfg.ad_groups_why and cfg.approver_groups):
             return '<div class="note deciders"><b>Who can approve:</b> %s.</div>' % per_wf_t
         if cfg.ad_groups_why and cfg.approver_groups:
             return ('<div class="note warn deciders"><span class="chip s-warning">AD not read</span><b>Only people on the named list can approve</b>: %s. %s</div>'
-                    % (("%d in <code>portal_approvers</code>" % named) if named else "nobody (<code>portal_approvers</code> is empty)", esc(cfg.ad_groups_why)))
+                    % (("%d on the approvers list (Admin &gt; Access)" % named) if named else "nobody (the list in Admin &gt; Access is empty)", esc(cfg.ad_groups_why)))
         return '<div class="note deciders"><b>Who can approve:</b> %s.</div>' % (
-            named_t or "nobody here (<code>portal_approvers</code> is empty) - AAP's own page still works")
+            named_t or "nobody here (the list in Admin &gt; Access is empty) - AAP's own page still works")
     if st["ok"]:
         parts = []
         for g in st["groups"]:
@@ -7538,7 +7648,7 @@ def deciders_html(cfg):
                    esc(", ".join(sorted(set(r["attribute"] for r in cfg.ad_groups.reader.matches))) if cfg.ad_groups else "")))
     return ('<div class="note warn deciders"><span class="chip s-warning">AD not read</span><b>Only people on the named list can approve</b>: %s. '
             '%s %s not counted until AD answers.<p class="muted-line">%s%s. Said in the portal\'s log too.</p></div>' % (
-                ("%d in <code>portal_approvers</code>" % named) if named else "nobody (<code>portal_approvers</code> is empty)",
+                ("%d on the approvers list (Admin &gt; Access)" % named) if named else "nobody (the list in Admin &gt; Access is empty)",
                 " and ".join("%s (AD)" % esc(g["name"]) for g in st["groups"]), "is" if len(st["groups"]) == 1 else "are",
                 esc(st["error"] or "not read yet"),
                 ((" - tried %s" % esc(_when(cfg, st["at"]))) + ((", again at %s" % esc(_when(cfg, st["next"]))) if st["next"] else ""))
@@ -7546,6 +7656,8 @@ def deciders_html(cfg):
 
 
 def approvals_page(cfg, portal, cn):
+    access = re.sub(r"\(portal_\w+ / ", "(", cfg.access_description(cn))
+    access = re.sub(r"\(portal_\w+\)", "(named list)", access)
     approver = cfg.has_approver(cn) or cfg.template_member(cn, "approve_groups")
     body = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal</span></p><h1>Approvals</h1><p class="lede">Every workflow waiting for a decision that the portal\'s account can see.%s</p></div>'
             '%s<p><b>Access</b> &mdash; %s</p><p class="note">AAP records each decision made here as the portal\'s own account. The portal\'s log keeps who decided: '
@@ -7553,7 +7665,7 @@ def approvals_page(cfg, portal, cn):
             '<div id="approvals" data-approver="%s"></div>'
             % ((" You may approve or deny - not a run you started yourself." if not cfg.self_approval else " You may approve or deny.")
                if approver else " You can view the workflows waiting for approval.",
-               deciders_html(cfg) if cfg.viewer_133(cn) else "", esc(cfg.access_description(cn)), "1" if approver else "0"))
+               deciders_html(cfg) if cfg.viewer_133(cn) else "", esc(access), "1" if approver else "0"))
     return shell(cfg, "Approvals", body, cn, token=portal.token(cn), page="approvals")
 
 
@@ -9146,7 +9258,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
               + (ZTA_STATIC if getattr(cfg, "zero_trust", False) else ())
               + (DEMANDS_STATIC if getattr(cfg, "demands", False) else ())
               + (("ask-act.css", "ask-act.js") if cfg.act_enabled else ())
-              + LOOKS_STATIC + ("admin.css", "admin.js", "docs.css", "docs.js")):
+              + LOOKS_STATIC + ("site-bar.js", "site-bar.css", "admin.css", "admin.js", "docs.css", "docs.js")):
         try:
             with open(os.path.join(static_dir, n), "rb") as fh:
                 statics[n] = hashlib.sha1(fh.read()).hexdigest()[:10]
