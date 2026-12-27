@@ -9552,7 +9552,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 limited = may and cfg.readers_restricted and not cfg.viewer_133(user) and not self._limited_ok(user)
             if limited:
                 # Neon 1340 r2: in only as an admin or by a template's saved group - exactly that, nothing else of the portal
-                path = urllib.parse.urlsplit(self.path).path
+                path, query = urllib.parse.urlsplit(self.path)[2:4]
+                if path == "/jobs" and not query and self.command in ("GET", "HEAD") and cfg.template_member(user):
+                    self._send(303, "", "text/plain; charset=utf-8", [("Location", cfg.path + "jobs?scope=scheduled")])   # the Jobs link of the bar: the list they may see
+                    return None
                 portal.log.add({"event": "refused", "user": user, "ip": self._ip(), "path": path[:200], "why": "limited access (admin page or saved templates only)"})
                 reason = ("Your access here is the Admin page and the templates your groups were given on it - not the rest of the portal. "
                           "Ask %s to add you to a view list (portal_viewers, portal_view_groups)." % cfg.access_contact)

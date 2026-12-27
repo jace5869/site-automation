@@ -97,7 +97,11 @@ class Routes(unittest.TestCase):
             code, body, _ = self.http("/jobs?scope=scheduled", "DEFAULT")
             self.assertEqual(code, 200)
             self.assertNotIn(">My jobs<", body)
-            self.assertNotEqual(self.http("/jobs", "DEFAULT")[0], 200)
+            code, _body, headers = self.http("/jobs", "DEFAULT")                 # the Jobs link of the bar
+            self.assertEqual((code, headers["Location"]), (303, self.cfg.path + "jobs?scope=scheduled"))
+            self.assertEqual(self.http("/jobs?scope=all", "DEFAULT")[0], 403)
+        with patch.object(self.cfg, "viewer_133", return_value=False), patch.object(self.cfg, "template_member", return_value=False):
+            self.assertEqual(self.http("/jobs", "DEFAULT")[0], 403)
 
     def test_start_switch(self):
         self.portal.last_at = sp.time.time()
