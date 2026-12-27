@@ -1451,6 +1451,7 @@ job_templates:
     variables_file: aap/extra_vars/cert_renew_csr.yml
     area: Certificates
     skip_areas: [Linux, Certificates]
+    portal_actions: [cert_linux]
     survey:
       - question_name: Assign the request to (team)
         variable: cert_request_team
@@ -1565,6 +1566,7 @@ job_templates:
     variables_file: aap/extra_vars/win_cert_renew_csr.yml
     area: Certificates
     skip_areas: [Windows, Certificates]
+    portal_actions: [cert_windows]
     survey:
       - question_name: Assign the request to (team)
         variable: cert_request_team

@@ -89,6 +89,12 @@ def health_entries(f, host, os_):
     base = {"look": look} if look else {}
     out = []
     kind = OLD_KIND.get(prefix)
+    # Windows machine-store expiry findings use certs:<thumbprint>.
+    # Endpoint probe errors and trust-store notices are not renewal targets.
+    if prefix == "certs" and os_ == "windows" and re.fullmatch(r"[0-9A-Fa-f]{40,64}", rest):
+        prefix = "cert"
+    if prefix == "cert":
+        base.update(os=os_, by_hand=bool(d.get("by_hand") or str(f.get("note") or "").startswith("Renewed by hand")))
     if kind == "disk_full":
         mount = d.get("mount") or rest
         pct = d.get("pct", _pct(title))

@@ -20,6 +20,25 @@
 #   fixes       false for an action that only reads (ACT triage, a recheck): its job page then always says Not checked
 #               (left out = true; its playbook's portal_result also refuses Fixed: portal_result_read_only)
 actions:
+  # Report links only. The portal resolves these to the person's existing
+  # survey, never to a second launch action or an additional Run grant.
+  cert_linux:
+    title: Renew a Linux certificate
+    area: Certificates
+    summary: Open the Linux certificate request form for this host.
+    aap: {type: job, name: "Certificate renewal - CSRs"}
+    kinds: [cert]
+    when: {os: linux, by_hand: false}
+    button: Renew
+  cert_windows:
+    title: Renew a Windows certificate
+    area: Certificates
+    summary: Open the Windows certificate request form for this host.
+    aap: {type: job, name: "Windows certificate renewal - CSRs"}
+    kinds: [cert]
+    when: {os: windows, by_hand: false}
+    button: Renew
+
   stig_recheck:
     title: STIG recheck of one host
     summary: Checks one host again against its STIG and shows what changed.

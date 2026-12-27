@@ -32,6 +32,7 @@ import gzip
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -52,6 +53,9 @@ APP = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP)
 import site_portal_filters as rules  # noqa: E402  the actions' loader and rules (the deploy checks with the same)
 import ask_act  # noqa: E402
+import job_groups  # noqa: E402
+import to_fix  # noqa: E402
+import host_sheet  # noqa: E402
 import ask_store  # noqa: E402
 import ask_vmware  # noqa: E402
 import access_requests  # noqa: E402
@@ -452,7 +456,15 @@ def _parse_script(win_rules, doc, limit=None):
             matches = [h for h in rows if h in win]
             if matches:
                 win_groups[g] = matches
-    return {"hosts": hosts[:limit], "groups": grouped, "bad": bad, "ambiguous": hv.keys() & names,
+    addresses = {}
+    for h in hosts[:limit]:
+        addr = hv[h].get("ansible_host")
+        if isinstance(addr, str) and "%" not in addr:
+            try:
+                addresses[h] = str(ipaddress.ip_address(addr))
+            except ValueError:
+                pass
+    return {"hosts": hosts[:limit], "addresses": addresses, "groups": grouped, "bad": bad, "ambiguous": hv.keys() & names,
             "truncated": len(hosts) > limit or len(names) > limit or bool(bad), "win": win, "win_groups": win_groups}
 
 
@@ -655,6 +667,7 @@ class Config(object):
         # 1.136.1 / 1.140.0: portal_look - the look every viewer starts with; admins may override it live (portal-look.json)
         requested_skin = str(g("PORTAL_LOOK", DEFAULT_SKIN)).strip().lower()
         self.configured_skin = rules.site_portal_skin(requested_skin)
+        self.configured_start = flag(g("PORTAL_START_PAGE", "0"))
         self.look_store = None
         if self.configured_skin != requested_skin:
             logging.getLogger(__name__).warning("portal_look %r is unavailable. Using %s.", requested_skin, self.configured_skin)
@@ -989,6 +1002,10 @@ class Config(object):
         sp = "/" + raw_sp.strip("/")
         self.stigman_path = ((sp.rstrip("/") + "/") if re.match(r"^/[A-Za-z0-9_./-]*\Z", sp) and not raw_sp.startswith("//")
                              and "//" not in sp and ".." not in sp else "/")
+
+    @property
+    def start_page(self):
+        return self.look_store.read()[0]["start_page"] if self.look_store else self.configured_start
 
     @property
     def skin(self):
@@ -1814,6 +1831,9 @@ class Aap(object):
         wf_areas = cfg.workflow_areas if typ == "workflow" else None
         lab = rules.area_label_pick(labs, tname, str(r.get("playbook") or ""), cfg.playbook_areas, wf_areas)
         area, area_from = rules.area_for(tname, str(r.get("playbook") or ""), lab, cfg.playbook_areas, cfg.area_rules, wf_areas)
+        if not area:
+            area = job_groups.credential_area((r.get("summary_fields") or {}).get("credentials"))
+            area_from = "credential" if area else ""
         name = "%s_%d" % ("wf" if typ == "workflow" else "jt", tid)         # the id never moves to another template
         title = cfg.titles.get(tname.casefold()) or next(
             (t for t in (rules.site_portal_title_label(l, cfg.label_title) for l in sorted(labels)) if t), "") or tname[:120]
@@ -3768,7 +3788,7 @@ class Portal(object):
             self.log.add({"event": "portal_grant_store_warning", "code": cfg.grant_store.warning_code, "warning": cfg.grant_store.warning})
         self.ad_search_limiter = portal_grants.SearchRateLimiter()
         # 1.140.0: server-side live default portal look (persisted in portal-look.json, audited in portal.log)
-        cfg.look_store = portal_access.LookStore(cfg.data, self.log, getattr(cfg, "configured_skin", DEFAULT_SKIN), rules.SKIN_KEYS, DEFAULT_SKIN)
+        cfg.look_store = portal_access.LookStore(cfg.data, self.log, getattr(cfg, "configured_skin", DEFAULT_SKIN), rules.SKIN_KEYS, DEFAULT_SKIN, cfg.configured_start)
         cfg.look_store.read()
         self.admin_catalog = cfg.admin_catalog = portal_admin.Catalog(self.aap, cfg)
         cfg.access_rows = lambda: access_rows(cfg)
@@ -3784,6 +3804,12 @@ class Portal(object):
             doc = json.load(fh)
         self.actions, problems = rules.check_actions((doc or {}).get("actions") if isinstance(doc, dict) else doc)
         self.actions = rules.site_portal_act_actions(self.actions, cfg.act_enabled)
+        self.cert_links = {k: self.actions.pop(k)["aap"]["name"] for k in ("cert_linux", "cert_windows")
+                           if k in self.actions and self.actions[k]["kinds"] == ["cert"]}
+        self.fix_cache = to_fix.Cache(45)
+        self.ticket_cache = to_fix.Cache(45)
+        self.schedule_cache = to_fix.Cache(300)
+        self.container_headlines = {}
         multi_host(self.actions, cfg)
         self.builtin = dict(self.actions)
         self.found = empty_discovery()
@@ -4695,7 +4721,7 @@ class Portal(object):
     # -- 1.78.0: the cards of the Actions page
     LAST_TTL = 60
 
-    def catalog(self, cn):
+    def catalog(self, cn, cached=False):
         """The actions visible to this person, including read-only cards: [{name, title, line, type, approval, labels, last: {status, finished}, off, dialog}]."""
         acts = self.mine(cn)
         runnable = {a["name"] for a in acts}
@@ -4704,7 +4730,7 @@ class Portal(object):
                 acts.extend(a for a in self.actions.values() if a["name"] not in runnable and template_allowed(self.cfg, cn, a, "view"))
         t = time.time()
         restoring = getattr(self, "restored", False)
-        if not restoring and t - getattr(self, "last_at", 0) > self.LAST_TTL:
+        if not cached and not restoring and t - getattr(self, "last_at", 0) > self.LAST_TTL:
             self.last_at = t
             # This cache serves every requester, including those who see different built-in actions.
             all_actions = list(self.actions.values())
@@ -4730,7 +4756,7 @@ class Portal(object):
             last = (getattr(self, "last", {}) or {}).get(a["name"]) or a.get("last") or {}
             template = a["aap"]["name"]
             override = a.get("icon_override") if a.get("discovered") else last.get("icon_override")
-            out.append({"view_only": a["name"] not in runnable, "icon": card_icon(template, a.get("area"), override), "changes_servers": changes_servers(template),
+            out.append({"grp": job_groups.for_action(a), "view_only": a["name"] not in runnable, "icon": card_icon(template, a.get("area"), override), "changes_servers": changes_servers(template),
                         "name": a["name"], "title": a["title"], "line": a.get("summary") or a.get("description") or "", "wf": a["aap"]["type"] == "workflow",
                         "approval": bool(a["approval"]) and a["aap"]["type"] == "workflow", "labels": a.get("labels") or [], "area": a.get("area") or AREA_OTHER,
                         "last": {"status": last.get("status", ""), "finished": last.get("finished", "")} if last.get("status") else {}, "off": off,
@@ -4859,11 +4885,19 @@ class Portal(object):
             code, data = self.aap.call("GET", "unified_jobs/?id__in=%s&page_size=%d" % (",".join(str(int(r["job_id"])) for r in recs), len(recs)))
             if code == 200:
                 rows = dict((int(x["id"]), x) for x in data.get("results") or [])
+        pending = self.pend
+        waiting = set()
+        if pending and time.time() - pending[0] < self.PENDING_TTL and pending[1][0] == 200:
+            waiting = {int(ap["summary_fields"]["source_workflow_job"]["id"]) for ap in pending[1][1]["rows"]}
         out = []
         for r in recs:
             u = rows.get(int(r["job_id"])) or {}
             st = u.get("status") or "unknown"
-            out.append({"id": int(r["job_id"]), "title": self.actions.get(r.get("action"), {}).get("title", r.get("action", "")), "status": st, "group": self.status_group(st),
+            grp = job_groups.for_action(self.actions.get(r.get("action")), r.get("template_name", ""))
+            out.append({"id": int(r["job_id"]), "title": self.actions.get(r.get("action"), {}).get("title", r.get("action", "")), "status_group": self.status_group(st),
+                        "status": "waiting for approval" if int(r["job_id"]) in waiting else st, "waiting": int(r["job_id"]) in waiting,
+                        "action": r.get("action", ""), "target": str(r.get("limit") or (r.get("values") or {}).get("target") or ""),
+                        "group": grp, "grp": grp,
                         "started": u.get("started") or r.get("at") or "", "aap_started": u.get("started") or "", "elapsed": u.get("elapsed"), "by": r.get("user", "")})
         return out
 
@@ -4876,19 +4910,31 @@ class Portal(object):
         cap = ((ap.get("summary_fields") or {}).get("user_capabilities") or {}).get("approve")
         return cap is True                      # 1.133.0 (Codex #8): no word from AAP - not decidable here (a placement goes to its own launch)
 
+    def fix_scope(self, cn):
+        """A previous answer (even its count) is invalid after access changes."""
+        with access_pinned(self.cfg):
+            cfg = self.cfg
+            pages = tuple((k, cfg.page_enforced(k), cfg.page_allowed(cn, k)) for k in portal_access.PAGES)
+            grants = tuple(tuple(sorted(cfg.template_grant_keys(cn, role).items())) for role in ("view", "run", "approve"))
+            return (cfg.viewer_133(cn), cfg.operations, cfg.insights, pages, grants, tuple(sorted(cfg.template_groups_for(cn))),
+                    json.dumps(access_rows(cfg), sort_keys=True),
+                    cfg.has_runner(cn), cfg.has_approver(cn), cfg.admin_allowed(cn))
+
     def summary(self, cn):
         """1.78.4, for the badges and toasts of every page: {running, recent: [{id, title, group}] (this person's newest 10), approvals (what this person may decide now),
         waiting (1.92.0: those approvals, for the toast "Approval waiting")}.
         Kept 10 seconds for each person, so a page that asks every 10 s costs AAP one read in that time."""
         t = time.time()
+        hit_fix = self.fix_cache.peek(cn)
+        count = hit_fix[1][0]["n"] if hit_fix and hit_fix[0] == self.fix_scope(cn) else None
         with self.lock:
             hit = self.summaries.get(cn)
             if hit and t - hit[0] < 10:
-                return hit[1]
+                return dict(hit[1], tofix=count)
         jobs = self.job_list(cn, "mine", 50)
-        out = {"running": len([j for j in jobs if j["group"] == "running"]),
-               "recent": [{"id": j["id"], "title": j["title"], "group": j["group"], "status": j["status"]} for j in jobs
-                          if j["group"] == "running" or j["id"] in set(x["id"] for x in jobs[:10])], "approvals": 0}
+        out = {"tofix": count, "running": len([j for j in jobs if j["status_group"] == "running"]),
+               "recent": [{"id": j["id"], "title": j["title"], "group": j["status_group"], "status": j["status"]} for j in jobs
+                          if j["status_group"] == "running" or j["id"] in set(x["id"] for x in jobs[:10])], "approvals": 0}
         if self.cfg.has_approver(cn) or self.cfg.template_member(cn, "approve_groups"):
             # 1.92.0: from the approvals every viewer shares (pending(): no AAP call of its own); the ones new to this person make a toast
             code, data = self.approvals(cn)
@@ -5121,6 +5167,15 @@ class Portal(object):
             view["hosts"] = [host_summary(h) for h in summaries if isinstance(h, dict)] if not why else []
         else:                           # an approval step and the like: its status only
             view["artifacts"], view["links"], view["buttons"] = {}, [], []
+        view["troubleshoot"] = ""
+        if cn and rec and view["status"] in ("failed", "error"):
+            target = str(view["limit"] or (view["values"] or {}).get("target") or "")
+            actions = {k: a for k, a in self.actions.items() if a["aap"]["name"] in ("Troubleshoot", "Windows troubleshoot")
+                       and not self.aap.ids.get(k, (None, ""))[1] and template_allowed(self.cfg, cn, a)}
+            group = job_groups.for_action(self.actions.get(view["action"]), view["name"])
+            links = to_fix.troubleshoot(self.cfg.path, actions, view["action_title"], group, target)
+            if links:
+                view["troubleshoot"] = links[0]["href"]
         return 200, view
 
     def outcome(self, view, arts, rec):
@@ -5350,7 +5405,7 @@ class Portal(object):
                 plan = self.placed_plan(wid, plan)
             out.append({"id": ap.get("id"), "name": ap.get("name") or "", "description": str(ap.get("description") or "")[:300], "created": ap.get("created") or "",
                         "timeout": ap.get("approval_expiration") or "", "workflow_job": wid, "workflow": wj.get("name", ""),
-                        "action": a["name"] if a else "", "title": a["title"] if a else (wj.get("name") or ""),
+                        "group": job_groups.for_action(a, wj.get("name", "")), "action": a["name"] if a else "", "title": a["title"] if a else (wj.get("name") or ""),
                         "requested_by": by, "values": rec.get("values") or {}, "launched_in": started,
                         "time_left": dur_text(left) if left is not None else "", "report": info.get("report") if cn else None,
                         "plan": info.get("plan") if cn else None, "deploy_plan": plan,
@@ -6279,9 +6334,25 @@ def why_panel(cfg, portal):
             '<p class="muted-line">As of the last read of AAP.</p></div></details>' % "".join(li))
 
 
-def home_page(cfg, portal, cn, query=None):
+def start_page(cfg, portal, cn):
+    """Start uses the same To fix reader as the bar."""
+    jobs = portal.job_list(cn, "mine", 5)
+    launched = portal.launched()
+    rows = "".join('<li><a href="%sjobs/%d">%s</a> · %s %s</li>' % (
+        cfg.path, j["id"], esc(j["title"]), esc(j["status"]),
+        again_link(cfg, portal, cn, launched.get(j["id"], {})) if j["status_group"] != "running" else "") for j in jobs)
+    off = [c for c in portal.catalog(cn, cached=True) if c["off"]]
+    body = ('<h1>Start</h1><section id="tofix-start" data-src="%sapi/tofix"><h2>To fix</h2></section>'
+            '<h2>My last runs</h2><ul>%s</ul><details><summary>%d actions are off · why</summary><ul>%s</ul></details>'
+            % (cfg.path, rows, len(off), "".join("<li>%s · %s</li>" % (esc(c["title"]), esc(c["off"])) for c in off)))
+    return shell(cfg, "Start", body, cn, token=portal.token(cn), page="home")
+
+
+def home_page(cfg, portal, cn, query=None, start=False):
     """The Actions page: the strip (AAP and its refresh), the filter tiles, the search, a card for each action. The tiles and the search are links and a form
     (they work without scripts); the page's script filters the same cards at once."""
+    if start:
+        return start_page(cfg, portal, cn)
     q = query or {}
     show = (q.get("show") or [""])[-1]
     text = " ".join((q.get("q") or [""])[-1].split()).lower()[:80]
@@ -6913,6 +6984,7 @@ def ring_html(pg, done, waiting):
 
 def job_list_html(cfg, portal, cn, items, sel, scope):
     approver = cfg.has_approver(cn)
+    items = [dict(x, group=x.get("status_group", x["group"])) for x in items]
     counts = dict((g, len([x for x in items if x["group"] == g])) for g, _w in portal.GROUPS)
     seg = '<div class="seg2" role="group" aria-label="Whose jobs"><a class="%s" href="%sjobs?scope=mine">My jobs</a>%s</div>' % (
         "on" if scope != "all" else "", cfg.path,
@@ -9061,12 +9133,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 "maint": getattr(cfg, "ops_maint_template", "VMware - host maintenance mode"),
             },
         }
-        return ops_model.build_ops_model(
+        doc = ops_model.build_ops_model(
             view, wall_m=wall_m, fleet_snap=fleet_snap, nal_shown=nal_shown, ad_dcs=ad_dcs,
             opts=ops_opts, now=now, zone=getattr(cfg, "tz_name", "") or "UTC",
             enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
             expand_url=expand_url, nal_msg=nal_msg,
         )
+
+        return host_sheet.volume_links(doc, nal_shown, cfg.path)
 
     def _build_snapmirror_doc(who_cn):
         """1.157.0: the current SnapMirror relationships from the same live reads as the VI & NetApp dashboard"""
@@ -9163,10 +9237,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
     except (AttributeError, TypeError):
         pass
 
-    def report_access(cn, root, rel):
+    def report_access(cn, root, rel, index=None):
         with access_pinned(cfg):
             restricted = {key for key in portal_access.PAGES if cfg.page_enforced(key)}
-            owners = restricted.intersection(portal_access.report_pages(root, rel)) if restricted else ()
+            owners = restricted.intersection(portal_access.report_pages(root, rel, index)) if restricted else ()
             for owner in owners:
                 if not cfg.page_allowed(cn, owner):
                     return owner, False
@@ -9174,6 +9248,102 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             writable = (all(cfg.page_allowed(cn, k, "Edit") for k in editors) if editors
                         else cfg.admin_allowed(cn) or cfg.has_runner(cn))
             return "", writable
+
+    def _bar_route(path):
+        return path in ("/api/tofix", "/api/find", "/api/jobs/scheduled") or path.startswith("/api/host/")
+
+    def _reports(cn):
+        viewer = cfg.viewer_133(cn)
+        names = set() if viewer else set(cfg.template_grant_keys(cn, "view").values())
+
+        def allowed(root, rel, index):
+            if not viewer and not portal_access.template_report(root, rel, names, index):
+                return False
+            return not report_access(cn, root, rel, index)[0]
+        return list(to_fix.reports(cfg.reports, cfg.path, allowed))
+
+    def _scheduled(cn, reports):
+        allowed = {}
+        for role in ("view", "run"):
+            for key, name in cfg.template_grant_keys(cn, role).items():
+                allowed[int(key.split("_")[1]), name] = dict(group=job_groups.group(name), run="")
+        for a in portal.actions.values():
+            tid, off = portal.aap.ids.get(a["name"], (None, ""))
+            pair = (a.get("tid") or tid, a["aap"]["name"])
+            if not pair[0]:
+                continue
+            run = template_allowed(cfg, cn, a)
+            if run or pair in allowed:
+                allowed[pair] = dict(group=job_groups.for_action(a), run=cfg.path + "actions/" + a["name"] if run and not off else "")
+        now = time.time()
+        try:
+            rows, runs, cutoff = portal.schedule_cache.get("all", lambda: host_sheet.schedule_data(portal.aap)) if allowed else ([], [], None)
+            return job_groups.scheduled(rows, runs, allowed, {r["name"]: r for r in reports}, now, dur_text, cutoff)
+        except Exception:
+            return dict(job_groups.scheduled([], [], {}, {}, now, dur_text), why="Could not read scheduled runs. Try again later.")
+
+    def _bar_answer(cn, path, query):
+        viewer = cfg.viewer_133(cn)  # /api/hosts has no _limited_ok exception
+        report_right = bool(cfg.reports and (viewer or cfg.template_grant_keys(cn, "view")))
+        insights_right = cfg.insights and cfg.page_allowed(cn, "insights")
+
+        def tickets():
+            return portal.ticket_cache.get("queue", lambda: to_fix.queue(insights.connect))
+
+        if path in ("/api/find", "/api/jobs/scheduled"):
+            try:
+                reports = _reports(cn) if report_right else []
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                reports = []
+            if path == "/api/jobs/scheduled":
+                return 200, _scheduled(cn, reports)
+            try:
+                q, = urllib.parse.parse_qs(query, keep_blank_values=True, max_num_fields=10).get("q", [])
+            except ValueError:
+                q = ""
+            q = q.strip()
+            if not 2 <= len(q) <= 80:
+                return 400, {"error": "Enter 2 to 80 characters."}
+            names = portal.aap.host_search(q, limit=200 * portal.aap.HOST_PAGES_MAX) if viewer else []
+            hosts = [host_sheet.inventory_host(n, portal.aap.listing or {}, wall_model.site_code_of) for n in names[:8]]
+            try:
+                queue = tickets() if insights_right else []
+            except Exception:
+                queue = []
+            saved = portal.fix_cache.peek(cn)
+            problems = saved[1][1] if saved and saved[0] == portal.fix_scope(cn) else {}
+            return 200, host_sheet.find(q, hosts, portal.catalog(cn, cached=True), reports, queue, problems, cfg.path, len(names))
+
+        if path.startswith("/api/host/"):
+            name = urllib.parse.unquote(path[len("/api/host/"):])
+            if not viewer or not to_fix.NAME.fullmatch(name) or name not in portal.aap.host_search(name, limit=200 * portal.aap.HOST_PAGES_MAX):
+                return 404, {"error": "Host not found."}
+            host = host_sheet.inventory_host(name, portal.aap.listing or {}, wall_model.site_code_of)
+
+        scope = portal.fix_scope(cn)
+
+        def read():
+            readers = {}
+            if cfg.operations and cfg.page_allowed(cn, "ops"):
+                readers["ops"] = lambda: _build_ops_doc(cn)
+            if report_right:
+                readers["reports"] = lambda: _reports(cn)
+            if insights_right:
+                readers["tickets"] = tickets
+            if viewer or cfg.template_member(cn, "run_groups") or cfg.template_member(cn, "approve_groups"):
+                readers["jobs"] = lambda: portal.job_list(cn, "mine", 200)
+            actions = {a["name"]: a for a in portal.mine(cn) if not portal.aap.ids.get(a["name"], (None, ""))[1]}
+            troubleshooting = {k: a for k, a in actions.items() if a["aap"]["name"] in ("Troubleshoot", "Windows troubleshoot")}
+            return scope, to_fix.snapshot(cfg.path, cn, actions, portal.cert_links, readers, time.time()), troubleshooting
+
+        saved_scope, (answer, hosts, sources), actions = portal.fix_cache.get(cn, read)
+        if saved_scope != scope:
+            return 409, {"error": "Access changed. Try again in 45 seconds."}
+        if path == "/api/tofix":
+            return 200, answer
+        if cfg.operations and cfg.page_allowed(cn, "containers"):
+            sources = dict(sources, containers=portal.container_headlines)
+        return 200, host_sheet.sheet(host, cfg.path, sources, actions, hosts.get(name, []))
 
     def report_revision(st):
         return "%x-%x" % (st.st_mtime_ns, st.st_size)
@@ -9190,6 +9360,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             pass
 
         def _send(self, code, body=b"", ctype="application/json", headers=None, csp=PAGE_CSP, cache="no-store"):
+            if code >= 400 and _bar_route(urllib.parse.urlsplit(self.path).path):
+                body = {"error": body.get("error", "Request refused.") if isinstance(body, dict) else "Request refused.", "code": code}
+                ctype = "application/json"
             if isinstance(body, (dict, list)):
                 body = json.dumps(body).encode("utf-8")
             elif isinstance(body, str):
@@ -9311,7 +9484,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return cfg.demands_read_allowed(cn)
             if path == "/admin" or path.startswith("/api/admin/"):
                 return cfg.admin_allowed(cn)
-            if path == "/" and method in ("GET", "HEAD"):
+            if path in ("/", "/actions", "/api/find", "/api/tofix", "/api/jobs/scheduled") and method in ("GET", "HEAD"):
                 return cfg.template_member(cn)
             if path.startswith("/reports/") and path != "/reports/" and method in ("GET", "HEAD"):
                 return bool(cfg.template_grant_keys(cn, "view"))
@@ -9321,6 +9494,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return portal.snapshots_by_template(cn)
             m = re.match(r"^/(?:api/)?actions/([A-Za-z0-9_]{1,64})(?:/details)?$", path)
             if m:
+                if m.group(1) in portal.cert_links and method in ("GET", "HEAD") and path.startswith("/actions/"):
+                    return any(a["aap"]["name"] == portal.cert_links[m.group(1)] and template_allowed(cfg, cn, a)
+                               for a in portal.actions.values())
                 a = portal.actions.get(m.group(1))
                 return a is not None and template_allowed(cfg, cn, a)
             if path == "/api/inventory":                 # Neon 1340 r3 #2: only an action's (or an inventory's) of their own - both checked there
@@ -9513,6 +9689,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             cn = cn or self._who(api)
             if not cn:
                 return None
+            if _bar_route(path):
+                if not portal.poll_ok(cn):
+                    return self._send(429, {"error": "Too many requests. Wait a few seconds."})
+                try:
+                    with access_pinned(cfg):
+                        code, data = _bar_answer(cn, path, u.query)
+                except Exception:
+                    _safe_add(portal.log, {"event": "portal_read_failed", "user": cn, "path": path[:100]})
+                    return self._send(503, {"error": "Could not read this page. Try again later."})
+                return self._send(code, data)
             if path == "/api/ask-act/vmware/meta":
                 if not cfg.act_enabled:
                     return self._send(403, {"error": ACT_OFF_ERROR})
@@ -9944,6 +10130,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         return self._send(503, {"error": "SA-PODINV-03: check the report database reader credential."})
                 if any((host.get("pcp") or {}).get("note") == "PCP not on this host" for host in doc["hosts"]):
                     doc["pcp_template_url"] = portal.pcp_template_link()
+                portal.container_headlines = host_sheet.container_headlines(doc)
                 doc["act_enabled"] = cfg.act_enabled
                 doc["allowed"] = [name for name in ("podman_action",)
                                   if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]
@@ -9952,13 +10139,17 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path in ("/ops/snapshots", "/api/ops/snapshots"):
                 if not cfg.operations:
                     return self._send(404, {"error": "Operations is disabled."})
+                import snapshots_page
+                try:
+                    selected = snapshots_page.filters(u.query)
+                except ValueError:
+                    return self._send(400, {"error": "Choose a valid cluster and volume.", "code": 400})
                 if path == "/ops/snapshots":
-                    import snapshots_page
-                    return self._send(200, shell(cfg, "NetApp snapshots", snapshots_page.page_body(cfg.path, statics), cn,
+                    return self._send(200, shell(cfg, "NetApp snapshots", snapshots_page.page_body(cfg.path, statics, selected), cn,
                                                  token=portal.token(cn), page="snapshots", head=snapshots_page.page_head(cfg.path, statics)),
                                       "text/html; charset=utf-8")
                 try:
-                    doc = portal.snapshot_inventory()
+                    doc = snapshots_page.filtered(portal.snapshot_inventory(), selected)
                 except Exception as exc:
                     _safe_add(portal.log, {"event": "snapshot_inventory_error", "why": str(exc)[:300]})
                     return self._send(503, {"error": "SA-SNAP-01: Check the report database reader and refresh job."})
@@ -10109,8 +10300,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if nal is not None:
                 nal.tab_soon()                              # the bar's NetApp tab: whether the database has a run (asked every 5 min)
             portal.refresh_soon()                           # 1.78.0: the actions AAP offers (portal_discover_seconds; 1.79.9: read in the background)
-            if path == "/":
-                return self._send(200, home_page(cfg, portal, cn, urllib.parse.parse_qs(u.query, max_num_fields=20)), "text/html; charset=utf-8")
+            if path in ("/", "/actions"):
+                query = urllib.parse.parse_qs(u.query, max_num_fields=20)
+                return self._send(200, home_page(cfg, portal, cn, query, start=path == "/" and cfg.start_page), "text/html; charset=utf-8")
             m = re.match(r"^/actions/([a-z][a-z0-9_]{0,63})/details$", path)
             if m:                                       # 1.78.0: what an action is (the Details panel fetches ?embed=1)
                 frag = details_html(cfg, portal, cn, m.group(1))
@@ -10121,10 +10313,30 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return self._send(200, details_page(cfg, portal, cn, m.group(1)), "text/html; charset=utf-8")
             m = re.match(r"^/actions/([a-z][a-z0-9_]{0,63})$", path)
             if m:
+                if m.group(1) in portal.cert_links:
+                    try:
+                        target, = urllib.parse.parse_qs(u.query, keep_blank_values=True, max_num_fields=10).get("target", [])
+                    except ValueError:
+                        return self._send(400, {"error": "Choose one host.", "code": 400})
+                    template = portal.cert_links[m.group(1)]
+                    renewal = {k: a for k, a in portal.actions.items() if a["aap"]["name"] == template
+                               and not portal.aap.ids.get(k, (None, ""))[1] and template_allowed(cfg, cn, a)}
+                    choices = to_fix.targeted(cfg.path, renewal, template, target)
+                    if not choices:
+                        return self._send(404, {"error": "Renewal form unavailable.", "code": 404})
+                    return self._send(302, headers=[("Location", choices[0]["href"])])
                 if m.group(1) not in portal.actions:
                     return self._send(404, message_page(cfg, "Not here", "There is no action %s here." % m.group(1), cn),
                                       "text/html; charset=utf-8")
                 q = urllib.parse.parse_qs(u.query, keep_blank_values=True, max_num_fields=50)
+                action = portal.actions[m.group(1)]
+                if any(k in q for k in ("cluster", "volume", "svm")) and any(
+                        choice_ids(v) for field in action["vars"].values() for v in field.get("values") or ()):
+                    if not cfg.page_allowed(cn, "ops") or not template_allowed(cfg, cn, action):
+                        return self._send(403, {"error": "Volume access required.", "code": 403})
+                    q = host_sheet.expand_query(action, q, choice_ids)
+                    if not q:
+                        return self._send(400, {"error": "Choose a volume from the current list.", "code": 400})
                 if q.get("embed") and portal.actions[m.group(1)] and not picker_vars(portal.actions[m.group(1)]):          # 1.78.0: the Run dialog's content
                     return self._send(200, action_page(cfg, portal, cn, m.group(1), dict((k, v) for k, v in q.items() if k != "embed"), True), "text/html; charset=utf-8")
                 step = picker_route(cfg, portal, cn, m.group(1), q)          # 1.75.3: pick a host, then a finding
@@ -10809,6 +11021,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         location += "#" + form["id"][-1]
                     elif op == "page-access":
                         location += "?tab=page-access"
+                    elif op == "start-page":
+                        location += "?tab=appearance"
                     elif op == "default-look":
                         location += "?tab=appearance&look_saved=applied"
                     elif op == "undo-default-look":
@@ -10913,6 +11127,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             cn = self._who(api=path.lower().startswith("/api/"))
             if not cn:
                 return
+            if _bar_route(path) or path == "/actions" or (path.startswith("/actions/") and path[9:] in portal.cert_links):
+                return self._send(405, {"error": "Read only.", "code": 405}, headers=[("Allow", "GET, HEAD")])
             if actions_off:
                 return self._send(404, {"error": "Actions off (portal_ops_actions)"})
             if path in ("/access", "/my-access", "/api/access"):          # 1.138.0: strictly read-only

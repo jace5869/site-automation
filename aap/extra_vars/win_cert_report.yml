@@ -121,6 +121,15 @@
 ## within this many days (or expired) -> critical
 # check_certs_crit_days: 14
 
+## Hosts whose certificates are renewed by hand (IdM, AAP ...): in the certificate report and its
+## tickets as usual - each ticket says it is renewed by hand - but the renewal makes no CSR for them
+## (listed, with why). The same forms as cert_skip_hosts / cert_skip_groups (which leave a host out
+## of the report too). e.g. [idm01, 'aap*'], or 'idm01, aap*'
+# cert_renew_skip_hosts: []
+
+## e.g. [idm]
+# cert_renew_skip_groups: []
+
 # ---- check_stig ----------------------------------------------------------------------------------
 ## ---- Findings
 ## ------------------------------------------------------------------------------------------------

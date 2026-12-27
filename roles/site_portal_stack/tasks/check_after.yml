@@ -35,7 +35,7 @@
     - name: After | probe /healthz inside site-portal-app (SA-PORTAL-40)
       ansible.builtin.command:
         argv: [podman, exec, site-portal-app, /bin/sh, -c,
-               "for p in python3.13 python3.12 python3.11 python3.9 python3; do command -v $p >/dev/null 2>&1 && exec $p -c 'import urllib.request; print(urllib.request.urlopen(\"http://127.0.0.1:8080/healthz\", timeout=5).read().decode())'; done; exit 1"]
+               "for p in python3.13 python3.12 python3.11 python3.9 python3; do command -v $p >/dev/null 2>&1 && exec $p -c 'import sys, urllib.request; sys.path.insert(0, \"/app\"); import job_groups, to_fix, host_sheet; print(urllib.request.urlopen(\"http://127.0.0.1:8080/healthz\", timeout=5).read().decode())'; done; exit 1"]
       register: _portal_after_healthz
       changed_when: false
       failed_when: false

@@ -226,7 +226,7 @@ def _storage_detail(row, own, inv, allowed):
     row["impact"] = imp
     row["chain"] = {
         "site": row["site"], "aggr": ag.get("name", ""), "aggr_id": ag.get("id", ""), "aggr_pct": ag.get("pct"),
-        "vols": [{"name": v.get("name"), "pct": v.get("pct"), "snap_pct": v.get("snap_pct")} for v in volumes],
+        "vols": [{"name": v.get("name"), "cluster": v.get("cluster"), "svm": v.get("svm"), "pct": v.get("pct"), "snap_pct": v.get("snap_pct")} for v in volumes],
         "dss": [{"name": d.get("name"), "pct": d.get("used_pct"), "vms": d.get("vm_count"),
                  "p1": d.get("p1_count")} for d in stores], "hosts": imp["hosts"],
     }

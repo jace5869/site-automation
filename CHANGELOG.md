@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.190.0 — 2026-12-27
+
+- **To fix** brings problems you can see into one list, with the most serious first. Open the source or
+  check a suggested next step. A button can fill in a form. You still decide whether to run it.
+- **Find a host** shows recent checks, tickets and jobs for one server. Search also finds actions and reports.
+- **Jobs** groups actions by area and shows scheduled runs, including missed runs. **Admin > Appearance**
+  lets you make **Start** the first page. **Actions** stays first until you change it.
+
+**To set up**, run **Site portal - deploy**.
+
 ## 1.189.1 — 2026-12-27
 
 - **One page: VI & NetApp.** The separate **Ops wall** page and its entry in the **Operations** menu are gone. Old

@@ -19,6 +19,56 @@ server of its own, the portal can bring its own nginx instead (*Its own nginx*, 
 |---|---|---|
 | Site portal - deploy | `playbooks/site_portal_deploy.yml` | Machine, Red Hat Ansible Automation Platform (the portal's own account, with a token) (Container registry login (hosts): optional) |
 
+## To fix and Start
+
+Open **To fix** in the bar to see problems you can act on. Critical problems come first, then warnings.
+Within each level, the oldest comes first. The number leaves out information and reports that have only
+got worse. A linked ticket appears on the problem's line. If a source cannot be read, check its warning
+before treating an empty list as an all clear. The portal keeps your list for 45 seconds.
+
+The list uses **VI & NetApp**, late or worsening reports, findings with actions from the latest published
+report, your due tickets in **Ticket insights**, and your failed runs in the last three days. A successful
+repeat of the same action on the same target clears the failure. Running jobs and approvals have their own
+badges. A report needs its published JSON for the portal to read individual findings.
+
+Open the source for evidence. **Troubleshoot** fills in the host and, when the survey asks, the problem area.
+**Renew** opens the platform's request form. Follow the instructions on certificates renewed by hand.
+The standard VMware renewal job covers **all due certificates**. **Expand** opens the current volume choice
+in Check mode. **NetApp snapshots** narrows the list to that cluster and volume. Use **Clear filter** to see
+the full list. Opening any of these links leaves the decision to run a job with you.
+
+**Actions** is the default at `/portal/`. To open **To fix** there instead, choose **Start** under
+**Admin > Appearance > First page** and save. Start also shows your last five runs and why actions are off.
+The separate **To fix** button disappears. `/portal/actions` always opens Actions. The deployment setting
+`portal_start_page` defaults to `false` and seeds the choice. Saving it in Admin applies site wide and
+records the change in the portal log.
+
+## Find a host
+
+Type at least two characters in the bar. Each section shows up to eight matches. Choose an inventory host
+to see a headline and a link for each available check, including health, patching, VMware and containers.
+The open count comes from your last To fix list. You can also search action titles, report titles and
+ticket numbers. A host must match the inventory exactly before the portal opens its page.
+
+**Who sees what** follows the source page. Inventory suggestions require the same access as the host picker
+on the portal. A grant for just one template does not open the inventory. You see only reports you can open,
+and a protected report still needs its page permission. Ticket information requires Ticket insights access.
+Only tickets assigned to your card name count as yours. Missing permissions leave out that source, its
+count and its links. A job button requires permission to run that template.
+
+## Job groups and scheduled runs
+
+Actions, runs and approvals use the same groups in order. They are **Linux**, **Windows**, **STIG**,
+**VI & storage**, **Certificates**, **Network**, **Tickets**, **ACT**, **Admin** and **Other**.
+Active Directory is under Windows. VMware, Horizon and NetApp are under VI & storage. The portal checks
+the area label, playbook or catalogue, site rule and template name in that order. A known vCenter or
+Windows credential can fill the gap. Grouping grants no access.
+
+Open **Jobs > Scheduled** for templates you may View or Run. Times use Europe/Berlin. The list refreshes
+from AAP every five minutes. A run is late more than 30 minutes after its expected time. A disabled schedule
+also shows as late if the report index still expects it. A View grant lets you inspect the schedule.
+Run permission opens the form, and the report link uses your usual report rights.
+
 ## Docs page
 
 Open **Docs** in the top navigation at `/portal/docs`. Every signed-in portal user can browse the
