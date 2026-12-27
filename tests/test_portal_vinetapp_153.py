@@ -1470,10 +1470,10 @@ class ViNetAppChromeTests(unittest.TestCase):
         vm_txt_all = cdp.js("document.getElementById('vi-netapp').innerText")
         self.assertIn("ds_sitea_local", vm_txt_all)
         self.assertIn("ds_local_unread", vm_txt_all)
-        # Datastore detail sheet has plain expand link (no prefill) & Share to Teams
+        # Datastore detail sheet & Share to Teams; Expand only when the server matched one volume (1.190.0, test_host_sheet_1900)
         cdp.js("Array.from(document.querySelectorAll('[data-pane=\"vmware\"] td.name a')).find(a => a.textContent === 'ds_sitea_prod01').click()")
-        self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden && document.querySelector('.gl-sheet').innerText.includes('Expand: run NetApp - expand volume')", timeout=5))
-        self.assertFalse(cdp.js("(document.querySelector('.gl-sheet a[data-expand-link]').getAttribute('href') || '').includes('?')"))
+        self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden && document.querySelector('.gl-sheet').innerText.includes('ds_sitea_prod01')", timeout=5))
+        self.assertFalse(cdp.js("!!document.querySelector('.gl-sheet a[data-expand-link]')"))
         open_share(self, cdp, ".gl-sheet .share-teams", "datastore ds_sitea_prod01")
         for width in (1280, 800):
             cdp.set_viewport(width, 900)
