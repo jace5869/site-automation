@@ -419,7 +419,9 @@ class PageAccess(unittest.TestCase):
         self.cfg.operations = False
         for who in (PERSON, ADMIN):
             check(who)
-        self.assertNotEqual(self.http("/ops", ADMIN)[0], 302)
+        code, body, _ = self.http("/ops", ADMIN)
+        self.assertEqual(code, 404)
+        self.assertIn("Operations off", body)
 
     def test_outside_dn_rejected_on_save_and_import(self):
         self.cfg.ldap_opts["group_base"] = ["OU=Portal,DC=example,DC=mil"]
