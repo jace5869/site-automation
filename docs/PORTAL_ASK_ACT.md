@@ -123,7 +123,7 @@ The stream was interrupted. Check the portal connection and retry.
 
 ### SA-ASK-06
 
-History is unavailable. Check database grants and portal data storage.
+History is unavailable. Check the database grants (`ask_act_log` and `ask_act_history`: from 1.191.0 on also ALTER, for three new columns) and portal data storage.
 
 ### SA-ASK-07
 
