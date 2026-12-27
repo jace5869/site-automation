@@ -258,6 +258,7 @@
     if (items.length) container.append(counts, main, quiet);
     else if (!errors.length) container.append(el("p", "empty", "Nothing to fix right now."));
     for (const s of errors) container.append(el("p", "note warn", s.label + " could not be read - " + s.why));
+    for (const s of data.sources) if (s.note) container.append(el("p", "note", s.note));
   }
 
   function loadFix(box) {

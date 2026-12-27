@@ -80,7 +80,8 @@ class Scoped(unittest.TestCase):
                 code, text, _ = self.http("/api/tofix", PERSON)
                 self.assertEqual(code, 200)
                 doc = json.loads(text)
-                self.assertEqual({s["key"] for s in doc["sources"]}, {"jobs", "reports"})
+                self.assertEqual({s["key"] for s in doc["sources"]}, {"jobs", "reports", "findings"})
+                self.assertFalse([s for s in doc["sources"] if s["key"] == "findings"][0]["ok"])   # no data file: not checked
                 self.assertEqual([x["title"] for x in doc["items"]], ["Health"])
                 self.assertEqual(doc["quiet"], 1)
             jobs.assert_called_once()
@@ -110,6 +111,34 @@ class Scoped(unittest.TestCase):
             self.assertNotIn("INC0012345", self.http("/api/find?q=INC", PERSON)[1])
             ops.assert_called_once()
             tickets.assert_called_once()
+
+    def test_unread_hosts_are_no_all_clear(self):
+        self.seed_pages({"ops": {"View": {"group": [], "person": [PERSON]}}})
+        for incomplete in (True, False):
+            verdict = dict(sev="notread" if incomplete else "ok", incomplete=incomplete)
+            doc = dict(causes=[], vcenters=[], read=dict(total=2, ok=2, not_read=[]), verdict=verdict)
+            self.portal.fix_cache.values.clear()
+            with patch.object(sp.ops_model, "build_ops_model", return_value=doc):
+                sources = json.loads(self.http("/api/tofix", PERSON)[1])["sources"]
+            self.assertEqual([s["ok"] for s in sources if s["key"] == "ops"], [not incomplete])
+
+    def test_queue_without_names_says_so(self):
+        for name, said in ((None, True), ("OTHER", False)):
+            rows = [dict(number="INC0012345", assignee=name, reasons="breached", age=2, title="Late")]
+            answer = tf.snapshot("/portal/", PERSON, {}, {}, {"tickets": lambda rows=rows: rows}, 0)[0]
+            self.assertEqual((answer["sources"][0]["ok"], bool(answer["sources"][0]["note"])), (True, said))
+
+    def test_summary_follows_a_revoked_grant_at_once(self):
+        self.seed_pages({})
+        with patch.object(self.portal, "job_list", return_value=[]) as jobs:
+            for _ in range(2):
+                self.portal.summary(PERSON)
+            jobs.assert_called_once()
+            with patch.object(self.cfg, "template_grant_keys", return_value={"job_1": "Example"}):
+                self.portal.summary(PERSON)
+            self.assertEqual(jobs.call_count, 2)
+            self.portal.summary(PERSON)
+            self.assertEqual(jobs.call_count, 3)
 
     def test_waiting_workflow_and_failed_run_cost(self):
         self.seed_pages({})
@@ -145,6 +174,11 @@ class Scoped(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertTrue(items[0]["buttons"][0]["href"].startswith(self.cfg.path + "actions/example?"))
         self.assertEqual(self.portal.summary("DEFAULT")["tofix"], 1)
+        self.assertEqual([s["ok"] for s in json.loads(text)["sources"] if s["key"] == "findings"], [True])
+        (self.root / "latest.json").write_text(json.dumps(dict(doc, job=16)))      # another run's data
+        self.portal.fix_cache.values.clear()
+        doc = json.loads(self.http("/api/tofix", "DEFAULT")[1])
+        self.assertEqual([s["ok"] for s in doc["sources"] if s["key"] == "findings"], [False])
 
 
 if __name__ == "__main__":

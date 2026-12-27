@@ -59,11 +59,12 @@ def sheet(host, base, sources, actions, problems):
              causes[0]["title"] if causes else state or "No VMware reading for this host", base + "ops?" + urlencode({"q": name}))
     if "containers" in sources:
         c = sources["containers"].get(name)
-        card("containers", "Containers", c["sev"] if c else "notread", c["headline"] if c else "No inventory read for this host",
+        card("containers", "Containers", c["sev"] if c else "notread", c["headline"] if c else "Open Containers for a current reading",
              base + "containers?" + urlencode({"host": name}))
     if "tickets" in sources:
         linked = [x["ticket"] for x in problems if x.get("ticket")]
-        card("tickets", "Tickets", "warn" if linked else "none", ", ".join(linked) or "No linked tickets", base + "insights")
+        if linked:                                      # most reports name no ticket: say nothing rather than "none"
+            card("tickets", "Tickets", "warn", ", ".join(linked), base + "insights")
     if "jobs" in sources:
         job = next((j for j in sources["jobs"] if name in j["target"].split(",")), None)
         card("jobs", "Jobs", "warn" if job and job["status_group"] == "failed" else "none",

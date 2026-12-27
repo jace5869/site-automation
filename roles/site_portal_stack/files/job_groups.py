@@ -107,6 +107,9 @@ def schedule_plan(row, now):
         simple = "BYDAY" not in parts or freq == "WEEKLY" and (step == 1 or len(days) == 1)
         if simple and not due and not any(k.startswith("BY") and k != "BYDAY" for k in parts) and "EXDATE" not in rule:
             due = previous.timestamp()
+            # Judge the last slot past the 30 minutes of grace, else a run every 15 minutes is never late.
+            while freq in ("HOURLY", "MINUTELY") and now - due <= 1800:
+                due -= step * dict(HOURLY=3600, MINUTELY=60)[freq]
         if freq == "DAILY" and step == 1 and "BYDAY" not in parts:
             plan = "daily at " + local(nxt, "%H:%M")
     if due and due < max(timestamp(row.get(k)) or 0 for k in ("created", "dtstart")):

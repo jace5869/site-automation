@@ -727,4 +727,4 @@ def build_glance(model):
     sub = "%d critical · %d warnings · %d housekeeping · %d of %d feeds fresh" % (
         counts["p1"], counts["p2"], counts["p3"], read["ok"], read["total"])
     return {"causes": causes, "center_health": centers, "read": read, "counts": counts,
-            "verdict": {"sev": sev, "text": text, "sub": sub}}
+            "verdict": {"sev": sev, "text": text, "sub": sub, "incomplete": bool(incomplete)}}
