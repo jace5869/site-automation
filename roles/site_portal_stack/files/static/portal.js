@@ -58,7 +58,7 @@ function mark(kind, cls, word) {      // a chip that is not a job's status (Fixe
 }
 // times come from the service as the report pages show them (report_time_zone, 24 h): "2026-11-15 20:06 CET"
 function when(text) {
-  return text || "";
+  return siteDate(text);
 }
 function took(sec) {
   if (sec === null || sec === undefined || sec === "") return "";
@@ -269,23 +269,95 @@ window.addEventListener("pageshow", (ev) => {
 
 // ---- the Jobs page (1.78.0): a list on the left (My jobs | All jobs, search, status chips), the job on the right. The server renders both
 // (the page reads the same without scripts); while the job runs this swaps the server's pane in every 3 s - and stops when it says it is done.
-function jobList() {                         // the chips and the search filter the rows on the page -> apply (again, after the rows change)
+function groupTag(group) {
+  if (!group || !group.label) return document.createTextNode("");
+  const names = {linux:"linux", windows:"windows", stig:"stig", storage:"storage", certs:"cert",
+                 network:"network", tickets:"ticket", act:"ask", admin:"admin", other:"job"};
+  const tag = el("span", "b-gtag"), svg = document.createElementNS(SVG, "svg"), use = document.createElementNS(SVG, "use");
+  svg.setAttribute("class", "card-glyph");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  use.setAttribute("href", "#i-" + (names[group.key] || "job"));
+  svg.append(use);
+  tag.append(svg, group.label);
+  return tag;
+}
+function siteLink(label, href, cls) {
+  if (typeof href !== "string" || !href.startsWith(BASE)) return null;
+  try {
+    const url = new URL(href, location.href);
+    if (url.origin !== location.origin || !url.pathname.startsWith(BASE)) return null;
+  } catch { return null; }
+  const link = el("a", cls, label);
+  link.href = href;
+  return link;
+}
+function siteDate(value) {
+  return String(value || "").replace(/(\d)-(?=\d)/g, "$1‑");
+}
+async function scheduledJobs() {
+  const box = $("scheduled"), note = $("schedule-note");
+  try {
+    const data = await call("api/jobs/scheduled");
+    note.textContent = data.why || "";
+    note.hidden = !data.why;
+    for (const job of data.items) {
+      const row = el("li", "card b-scard"), last = job.last, line = el("div", "b-where");
+      line.append(groupTag(job.group), job.plan);
+      if (job.late) line.append(mark("wait", "s-warning", "Late"));
+      if (!job.enabled) line.append(mark("skip", "s-info", "schedule off"));
+      row.append(el("b", "", job.template), line);
+      const times = el("div", "b-where");
+      if (last) times.append(el("span", "", "Last"), chip(last.status), el("span", "", siteDate(last.when)), el("span", "", last.took || ""));
+      if (job.next) times.append(el("span", "", "Next " + siteDate(job.next)));
+      row.append(times);
+      for (const [label, href] of [["Open report", job.report], ["Open run", job.run]]) {
+        const a = siteLink(label, href, "btn sm");
+        if (a) times.append(a);
+      }
+      box.append(row);
+    }
+    if (!data.items.length) box.append(el("li", "empty", "No scheduled run that you may see."));
+    if (data.at) box.after(el("p", "foot", "Updated " + siteDate(data.at) + " - " + data.tz));
+  } catch (e) {
+    note.hidden = false;
+    note.textContent = "Could not read the schedule - " + e.message;
+  }
+}
+function jobList() {
   const box = $("jl");
   if (!box) return () => {};
-  const q = $("jq");
-  let st = "";
+  const q = $("jq"), groups = $("jgroups"), key = "site-portal-jobs-group";
+  let st = "", group = "";
+  try { group = localStorage.getItem(key) || ""; } catch { /* browser storage off */ }
   const apply = () => {
     const t = (q.value || "").trim().toLowerCase();
-    for (const li of $("jrows").children) li.hidden = !((!st || li.dataset.st === st) && (!t || (li.dataset.q || "").indexOf(t) >= 0));
-    for (const b of $("jchips").children) b.setAttribute("aria-pressed", b.dataset.st === st ? "true" : "false");
+    if (!Array.from(groups.children).some(b => b.dataset.grp === group)) group = "";
+    for (const li of $("jrows").children) {
+      li.hidden = !!((st && li.dataset.st !== st) || (group && li.dataset.grp !== group) || (t && !li.dataset.q.includes(t)));
+    }
+    for (const b of $("jchips").children) b.setAttribute("aria-pressed", String(b.dataset.st === st));
+    for (const b of groups.children) b.setAttribute("aria-pressed", String(b.dataset.grp === group));
   };
   q.addEventListener("input", apply);
-  $("jchips").addEventListener("click", (ev) => { const b = ev.target.closest && ev.target.closest("button"); if (b) { st = b.dataset.st; apply(); } });
+  $("jchips").addEventListener("click", ev => {
+    const b = ev.target.closest("button");
+    if (b) { st = b.dataset.st; apply(); }
+  });
+  groups.addEventListener("click", ev => {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    group = b.dataset.grp;
+    try { localStorage.setItem(key, group); } catch { /* keep for this page */ }
+    apply();
+  });
+  apply();
   return apply;
 }
 // 1.79.6: a job is over for the page when AAP says so - its running mark (.d.run, .ic-run) never stays after that
 const LIVE = ["running", "pending", "waiting", "new"];
 function jobsPage() {
+  if ($("scheduled")) return scheduledJobs();
   const apply = jobList();
   document.addEventListener("click", (ev) => {
     const b = ev.target.closest && ev.target.closest("button");
@@ -354,6 +426,8 @@ function jobsPage() {
       chips.replaceChildren(...Array.from(nc.children).map((b) => document.importNode(b, true)));
       for (const b of chips.children) b.setAttribute("aria-pressed", pressed && b.dataset.st === pressed.dataset.st ? "true" : "false");
     }
+    const ng = fresh.querySelector("#jgroups");
+    if (ng) $("jgroups").replaceChildren(...Array.from(ng.children).map(b => document.importNode(b, true)));
     apply();
   }
   function gone() {                            // no longer this person's to see (403/404): said in place, nothing of the old view left
@@ -422,7 +496,7 @@ function hostPickers() {
     const sel = box.querySelector("select");
     if (!sel || box.dataset.on) continue;
     box.dataset.on = "1";
-    const field = box.dataset.picker, cap = parseInt(box.dataset.max, 10) || 50, src = box.dataset.src, setting = box.dataset.setting || "portal_action_max_hosts";
+    const field = box.dataset.picker, cap = parseInt(box.dataset.max, 10) || 50, src = box.dataset.src;
     // name -> {c: the hosts it stands for, m: its hosts when known (a host; a group opened in the Group drop-down)} - 1.129.0: the
     // count is the distinct union of the known ones (a host inside a picked group is not counted twice); the server counts again
     const single = box.dataset.action === "lvm_grow";
@@ -476,7 +550,7 @@ function hostPickers() {
     // the server counts the distinct hosts of the groups and says when it is too many; a name that is a host's and a group's is never
     // picked (a Limit cannot tell them apart).
     function fits(r) { return picked.has(r.name) || (!r.ambiguous && r.count <= cap); }
-    function why(r) { return r.ambiguous ? "Also a group's name in the inventory: a Limit cannot tell them apart" : "Too big: at most " + cap + " hosts (" + setting + ")"; }
+    function why(r) { return r.ambiguous ? "Also a group's name in the inventory: a Limit cannot tell them apart" : "Too big: at most " + cap + " hosts"; }
     let gInfo = null, nHosts = 0, nGroups = 0, emptyText = "Nothing matches.";
     function head(text, extra) {
       const li = el("li", "pk-head"); li.setAttribute("role", "presentation");
@@ -505,7 +579,7 @@ function hostPickers() {
         const step = r.step ? " · " + r.step : "";
         const kind = r.ambiguous ? r.kind + " · also a " + (r.kind === "group" ? "host's" : "group's") + " name - cannot be picked"
           : r.kind !== "group" ? "host" + step
-          : "group · " + r.count + " host" + (r.count === 1 ? "" : "s") + step + " · " + (fits(r) ? "fits" : "too big: at most " + cap + " (" + setting + ")");
+          : "group · " + r.count + " host" + (r.count === 1 ? "" : "s") + step + " · " + (fits(r) ? "fits" : "too big: at most " + cap);
         li.append(mark, el("span", "pk-name", r.name), el("span", "pk-kind", kind));
         li.addEventListener("mousedown", (ev) => { ev.preventDefault(); on = i; toggle(r); });
         list.append(li);
@@ -561,7 +635,7 @@ function hostPickers() {
       if (r.reading) { retry(0); return; }
       emptyText = "Nothing matches.";
       const osNote = box.querySelector(".pk-os");
-      if (osNote) osNote.textContent = r.os_note || (r.os === "windows" ? "Windows hosts only (portal_windows_hosts_from)." : "");
+      if (osNote) osNote.textContent = (r.os_note || (r.os === "windows" ? "Windows hosts only." : "")).replace(/ \(portal_[^)]*\)/g, "");
       if (wantGroups && r.groups) {
         groupsAsked = true;
         for (const g of r.groups) gsel.append(new Option(g.name + " (" + g.count + ")", g.name));
@@ -593,7 +667,7 @@ function hostPickers() {
         gsel.options[0].text = "All hosts";
       }
       draw();
-      if (r.error && !rows.length) { foot.textContent = r.error; all.disabled = true; }
+      if (r.error && !rows.length) { foot.textContent = r.error.replace(/ \(portal_[^)]*\)/g, ""); all.disabled = true; }
     }
     all.addEventListener("click", () => {
       for (const r of rows) if (!picked.has(r.name) && fits(r) && total(entry(r)) <= cap) picked.set(r.name, entry(r));
@@ -698,6 +772,34 @@ function homeActions() {
     const next = Array.from(ul.children).find((x) => (x.dataset.title || "") > (li.dataset.title || ""));
     ul.insertBefore(li, next || null);
   };
+  const destinations = groups.filter(g => g.dataset.grp);
+  function move(li, key) {
+    const group = destinations.find(g => g.dataset.grp === key);
+    if (!group) return;
+    li._home = key === "other" ? li._original : group.lastElementChild;
+    for (const c of Array.from(li.classList)) if (c.startsWith("tint-")) li.classList.remove(c);
+    li.classList.add(Array.from(group.classList).find(c => c.startsWith("tint-")));
+    if (li.parentNode !== pul) home(li);
+  }
+  for (const li of cards) {
+    if (!destinations.length) break;
+    li._original = li._home;
+    const dest = mem("site-portal-move-" + li.dataset.name);
+    if (typeof dest === "string" && dest !== "other") move(li, dest);
+  }
+  function movePicker(li, details) {
+    if (!li || !li._original || (!li.querySelector(".b-gfrom") && li._original === li._home)) return;
+    const select = el("select"), label = el("label", "b-move", "Move to group ");
+    for (const g of destinations) select.add(new Option(g.dataset.area, g.dataset.grp));
+    select.value = li._home.closest(".grp").dataset.grp;
+    select.addEventListener("change", () => {
+      keep("site-portal-move-" + li.dataset.name, select.value);
+      move(li, select.value);
+      apply();
+    });
+    label.append(select);
+    details.querySelector(".meta").after(label, el("p", "muted-line", "Groups never change who may see or run a job."));
+  }
   const place = () => {
     for (const li of cards) {
       const on = pins.indexOf(li.dataset.name) >= 0;
@@ -754,6 +856,11 @@ function homeActions() {
     for (const g of groups) {                                                 // a group with nothing to show hides; its count follows
       const k = g.querySelectorAll("li[data-wf]:not([hidden])").length;
       g.hidden = k === 0;
+      for (const list of g.querySelectorAll("ul.acts")) {
+        list.hidden = !list.querySelector("li[data-wf]:not([hidden])");
+        const h = list.previousElementSibling;
+        if (h?.classList.contains("b-sub")) h.hidden = list.hidden;
+      }
       const c = g.querySelector("h2 .count");
       if (c) c.textContent = String(k);
     }
@@ -797,7 +904,7 @@ function homeActions() {
     const d = t.closest && t.closest("a[data-details]");
     if (d) {
       ev.preventDefault();
-      const ok = await open(drawer, d.getAttribute("href") + "?embed=1");
+      const ok = await open(drawer, d.getAttribute("href") + "?embed=1", n => movePicker(d.closest("li"), n));
       if (!ok) location.assign(d.getAttribute("href"));
     }
   });
@@ -831,7 +938,8 @@ function homeLive(apply) {
     if (busy || !live() || document.hidden) return;
     busy = true;
     try {
-      const r = await fetch(BASE, {credentials: "same-origin", headers: {"Accept": "text/html"}});
+      const url = document.body.dataset.start === "1" ? BASE + "actions" : BASE;
+      const r = await fetch(url, {credentials: "same-origin", headers: {"Accept": "text/html"}});
       if (!r.ok) throw new Error("HTTP " + r.status);
       const doc = new DOMParser().parseFromString(await r.text(), "text/html");
       for (const li of grid.querySelectorAll("li[data-name]")) {
@@ -1256,13 +1364,11 @@ function deployPlanEl(plan) {
   return details;
 }
 
-// 1.92.0: why someone may not decide, with the setting's name to search for (the service says which: approvers, self, role)
+// The server decides who may approve. Say where to check the list.
 function whyEl(a) {
   const box = el("div", "dwhy"), t = el("span");
-  const code = (x) => el("code", "", x);
-  if (a.why === "approvers") t.append(el("b", "", "You are not on the list of people who may approve this workflow"), document.createTextNode(" ("), code("portal_approvers"), document.createTextNode(", "),
-                                      code("portal_approve_groups"), document.createTextNode(")."));
-  else if (a.why === "self") t.append(el("b", "", "You started this run"), document.createTextNode(" - someone else must approve or deny it ("), code("portal_allow_self_approval"), document.createTextNode(")."));
+  if (a.why === "approvers") t.append(el("b", "", "You are not on the approvers list"), " - Admin > Access says who decides.");
+  else if (a.why === "self") t.append(el("b", "", "You started this run"), " - someone else decides.");
   else if (a.why === "role") t.append(el("b", "", "The portal's account has no Approve role on this workflow"), document.createTextNode(" - give it Approve in AAP, or decide there."));
   else t.textContent = a.reason || "Decide it in AAP.";
   if (a.why === "approvers" && a.ad_status) t.append(" " + a.ad_status);
@@ -1307,7 +1413,7 @@ function approvalsPage() {
       wf.href = BASE + "jobs/" + a.workflow_job;
       const vals = Object.entries(a.values || {}).map(([k, x]) => k + ": " + (String(x).length > 200 ? String(x).slice(0, 200) + "…" : x)).join("; ");
       const what = el("td");
-      what.append(el("b", "", a.title), el("div", "sub", a.name));
+      what.append(el("b", "", a.title), el("div", "sub", a.name), groupTag(a.grp || a.group));
       if (a.description) what.append(el("div", "sub", a.description));
       what.append(window.SAPortalCopy.summaryButton("Approvals", a.title, [a.workflow + " (job " + a.workflow_job + ")",
         "Requested by " + (a.requested_by || a.launched_in || "unknown"), "Waiting since " + when(a.created_text)], wf.href));
@@ -1454,6 +1560,8 @@ function liveBadges() {
       fails = 0;
       show(bJobs, r.running);
       show(bAppr, r.approvals);
+      if ($("tofix-n")) $("tofix-n").textContent = r.tofix == null ? "" : " (" + r.tofix + ")";
+      if ($("b-recent")) window.SiteToFix?.recent(r);
       let seen = {};
       try { seen = JSON.parse(localStorage.getItem(key) || "{}"); } catch (e) { seen = {}; }
       const now = {};
@@ -1493,7 +1601,7 @@ function liveBadges() {
 // ---- 1.78.4: keyboard on every page: g a / g j / g p go to Actions, Jobs, Approvals; ? lists them (/ searches, on the Actions page)
 function keyboard() {
   let g = 0, dlg = null;
-  const go = { a: "", j: "jobs", p: "approvals", r: "reports/" };
+  const go = { a: document.body.dataset.start === "1" ? "actions" : "", j: "jobs", p: "approvals", r: "reports/" };
   const help = () => {
     if (dlg) { dlg.remove(); dlg = null; return; }
     dlg = el("div", "keys"); dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-label", "Keyboard shortcuts");
@@ -2713,7 +2821,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.documentElement.classList.add("js-on");
   portalNavDropdowns();
   if (p === "admin") pageAccessEditor();
-  if (p === "home") homePage();
+  if (p === "home" || p === "actions") homePage();
   if (p === "action") { actionPage(); hostPickers(); pickList(); manyPage(); }
   if (p === "docs") {
     const heading = document.querySelector(".docs-reader header h2");

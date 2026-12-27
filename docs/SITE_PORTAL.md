@@ -32,7 +32,7 @@ repeat of the same action on the same target clears the failure. Running jobs an
 badges. A report needs its published JSON for the portal to read individual findings.
 
 Open the source for evidence. **Troubleshoot** fills in the host and, when the survey asks, the problem area.
-**Renew** opens the platform's request form. Follow the instructions on certificates renewed by hand.
+**Renew** opens the platform's request form. Follow the instructions on certificates renewed by hand. **Copy** only copies text.
 The standard VMware renewal job covers **all due certificates**. **Expand** opens the current volume choice
 in Check mode. **NetApp snapshots** narrows the list to that cluster and volume. Use **Clear filter** to see
 the full list. Opening any of these links leaves the decision to run a job with you.
@@ -45,7 +45,10 @@ records the change in the portal log.
 
 ## Find a host
 
-Type at least two characters in the bar. Each section shows up to eight matches. Choose an inventory host
+Open your name in the bar for your card name, Look, colours, My access (when enabled) and Docs.
+
+Type at least two characters in **Find a host**, for example `we` for `web01.corp.example.mil`. Use the arrow
+keys and Enter to open a match. Esc takes you back to the search. Each section shows up to eight matches. Choose an inventory host
 to see a headline and a link for each available check, including health, patching, VMware and containers.
 The open count comes from your last To fix list. You can also search action titles, report titles and
 ticket numbers. A host must match the inventory exactly before the portal opens its page.
@@ -64,6 +67,8 @@ Active Directory is under Windows. VMware, Horizon and NetApp are under VI & sto
 the area label, playbook or catalogue, site rule and template name in that order. A known vCenter or
 Windows credential can fill the gap. Grouping grants no access.
 
+Moving an action to a group only changes how the page lists it. On **Jobs**, combine a group with a status.
+
 Open **Jobs > Scheduled** for templates you may View or Run. Times use Europe/Berlin. The list refreshes
 from AAP every five minutes. A run is late more than 30 minutes after its expected time. A disabled schedule
 also shows as late if the report index still expects it. A View grant lets you inspect the schedule.
@@ -71,7 +76,7 @@ Run permission opens the form, and the report link uses your usual report rights
 
 ## Docs page
 
-Open **Docs** in the top navigation at `/portal/docs`. Every signed-in portal user can browse the
+Open **Docs** from your name in the bar at `/portal/docs`. Every signed-in portal user can browse the
 library by area or search for a title, section heading or phrase. Press **Enter** to open the
 first search result. **On this page** jumps to a section of the current document. Copy the
 document or section URL to share it with another portal user.

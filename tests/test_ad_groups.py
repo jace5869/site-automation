@@ -1331,7 +1331,7 @@ class Portal(unittest.TestCase):
         self.assertTrue(rules.may_run(act, "OPERATOR.SAM.J.2345678901", c.requesters))
         self.assertFalse(rules.may_run(act, "SOMEONE.ELSE.X.9999999999", c.requesters))           # groups set: not anyone
         h = sp.deciders_html(c)
-        self.assertIn("<b>Who can approve:</b> AAP-Approvers (AD), 3 people &middot; 1 named in <code>portal_approvers</code>.", h)
+        self.assertIn("<b>Who can approve:</b> AAP-Approvers (AD), 3 people &middot; 1 named on the approvers list (Admin &gt; Access).", h)
         self.assertIn("disabled accounts never", h)
         self.assertIn("by its number (sAMAccountName, userPrincipalName)", h)
         self.assertNotIn("AD not read", h)
@@ -1366,13 +1366,13 @@ class Portal(unittest.TestCase):
         import site_portal_filters as rules
         self.assertFalse(rules.may_run({"who": None}, "OPERATOR.SAM.J.2345678901", c.requesters))   # never open: nobody but the named
         h = sp.deciders_html(c)
-        self.assertIn('<span class="chip s-warning">AD not read</span><b>Only people on the named list can approve</b>: 1 in <code>portal_approvers</code>.', h)
+        self.assertIn('<span class="chip s-warning">AD not read</span><b>Only people on the named list can approve</b>: 1 on the approvers list (Admin &gt; Access).', h)
         self.assertIn("AAP-Approvers (AD) is not counted until AD answers.", h)
         self.assertIn("dc01.corp.example.mil:636 no answer - tried ", h)
         sp2, none = self.cfg(PORTAL_APPROVERS="[]")
         none.ad_groups.reader.opener = opener(down=True)
         none.ad_groups.refresh()
-        self.assertIn("nobody (<code>portal_approvers</code> is empty)", sp2.deciders_html(none))
+        self.assertIn("nobody (the list in Admin &gt; Access is empty)", sp2.deciders_html(none))
         sp3, first = self.cfg()
         self.assertIn("not read yet - the first read is under way", sp3.deciders_html(first))
 
@@ -1381,7 +1381,7 @@ class Portal(unittest.TestCase):
         self.assertIsNone(c.ad_groups)
         import site_portal_filters as rules
         self.assertTrue(rules.may_run({"who": None}, "ANYONE.A.B.1212121212", c.requesters))       # [] = any person with a card, as before
-        self.assertEqual(sp.deciders_html(c), '<div class="note deciders"><b>Who can approve:</b> 1 named in <code>portal_approvers</code>.</div>')
+        self.assertEqual(sp.deciders_html(c), '<div class="note deciders"><b>Who can approve:</b> 1 named on the approvers list (Admin &gt; Access).</div>')
         self.assertNotIn("ANYONE.A.B.1212121212", c.approvers)
 
     def test_5_without_the_reader_closed_and_a_new_card_is_the_same_person(self):
@@ -1559,7 +1559,7 @@ class Review1122(unittest.TestCase):
         with open(os.path.join(REPO, "roles", "site_portal_stack", "files", "static", "portal.js")) as fh:
             js = fh.read()
         self.assertIn('if (typeof r.approver === "boolean") approver = r.approver;', js)
-        self.assertIn('code("portal_approve_groups")', js)
+        self.assertIn("Admin > Access says who decides.", js)
         with open(os.path.join(REPO, "roles", "site_portal_stack", "tasks", "main.yml")) as fh:
             t = fh.read()
         self.assertIn("'win_dc' if (groups.get('win_dc') or []) | length > 0 else 'domain_controllers'", t)   # an empty win_dc: the other

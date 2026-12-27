@@ -1,0 +1,247 @@
+{
+  "at": "17:02",
+  "n": 5,
+  "crit": 3,
+  "items": [
+    {
+      "id": "finding-0",
+      "sev": "crit",
+      "kind": "finding",
+      "title": "Only 2% free on /var",
+      "where": "web01.corp.example.mil",
+      "age": "2026-12-27 12:00",
+      "source": {
+        "label": "Reports",
+        "href": "/portal/reports/"
+      },
+      "ticket": "INC0012345",
+      "problem": "The log directory is almost full.",
+      "next": [
+        "Check which logs are growing."
+      ],
+      "commands": [
+        {
+          "label": "Check space",
+          "os": "RHEL",
+          "text": "df -h /var",
+          "changes": false
+        },
+        {
+          "label": "Approved change example",
+          "os": "RHEL",
+          "text": "example-cleanup --approved /var",
+          "changes": true
+        }
+      ],
+      "buttons": [
+        {
+          "label": "Open disk cleanup",
+          "href": "/portal/actions/disk_cleanup?target=web01.corp.example.mil",
+          "group": {
+            "key": "linux",
+            "label": "Linux",
+            "sub": "Disks",
+            "from": "label"
+          },
+          "approval": true
+        },
+        {
+          "label": "Troubleshoot web01",
+          "href": "/portal/actions/troubleshoot?target=web01.corp.example.mil",
+          "group": {
+            "key": "linux",
+            "label": "Linux",
+            "sub": "Disks",
+            "from": "label"
+          },
+          "approval": false
+        }
+      ],
+      "quiet": false,
+      "by_hand": ""
+    },
+    {
+      "id": "cert-1",
+      "sev": "crit",
+      "kind": "cert",
+      "title": "Certificate expires today",
+      "where": "web01.corp.example.mil",
+      "age": "8 h ago",
+      "source": {
+        "label": "Reports",
+        "href": "/portal/reports/"
+      },
+      "ticket": "",
+      "problem": "The service certificate expires at 19:00.",
+      "next": [
+        "Contact the certificate owner."
+      ],
+      "commands": [],
+      "buttons": [],
+      "quiet": false,
+      "by_hand": "Renew this certificate by hand."
+    },
+    {
+      "id": "job-2",
+      "sev": "crit",
+      "kind": "job",
+      "title": "Disk check failed",
+      "where": "web01.corp.example.mil",
+      "age": "7 h ago",
+      "source": {
+        "label": "Jobs",
+        "href": "/portal/jobs"
+      },
+      "ticket": "",
+      "problem": "The host did not answer.",
+      "next": [
+        "Check the job output."
+      ],
+      "commands": [],
+      "buttons": [],
+      "quiet": false,
+      "by_hand": ""
+    },
+    {
+      "id": "ticket-3",
+      "sev": "warn",
+      "kind": "ticket",
+      "title": "Ticket overdue",
+      "where": "SITEA",
+      "age": "6 h ago",
+      "source": {
+        "label": "Tickets",
+        "href": "/portal/insights"
+      },
+      "ticket": "",
+      "problem": "The owner has not replied.",
+      "next": [
+        "Check the latest ticket note."
+      ],
+      "commands": [],
+      "buttons": [],
+      "quiet": false,
+      "by_hand": ""
+    },
+    {
+      "id": "report-4",
+      "sev": "warn",
+      "kind": "report",
+      "title": "Patch report is late",
+      "where": "SITEA",
+      "age": "5 h ago",
+      "source": {
+        "label": "Reports",
+        "href": "/portal/reports/"
+      },
+      "ticket": "",
+      "problem": "The last report is two days old.",
+      "next": [
+        "Check the schedule."
+      ],
+      "commands": [],
+      "buttons": [],
+      "quiet": false,
+      "by_hand": ""
+    },
+    {
+      "id": "ops-5",
+      "sev": "info",
+      "kind": "ops",
+      "title": "Volume growing",
+      "where": "SITEA",
+      "age": "4 h ago",
+      "source": {
+        "label": "VI & NetApp",
+        "href": "/portal/ops"
+      },
+      "ticket": "",
+      "problem": "The volume grew overnight.",
+      "next": [
+        "Check its free space."
+      ],
+      "commands": [],
+      "buttons": [],
+      "quiet": true,
+      "by_hand": ""
+    },
+    {
+      "id": "report-6",
+      "sev": "info",
+      "kind": "report",
+      "title": "More hosts missed the check",
+      "where": "SITEA",
+      "age": "3 h ago",
+      "source": {
+        "label": "Reports",
+        "href": "/portal/reports/"
+      },
+      "ticket": "",
+      "problem": "Two hosts did not report.",
+      "next": [
+        "Open the health report."
+      ],
+      "commands": [],
+      "buttons": [],
+      "quiet": true,
+      "by_hand": ""
+    },
+    {
+      "id": "job-7",
+      "sev": "info",
+      "kind": "job",
+      "title": "Earlier inventory run failed",
+      "where": "web01.corp.example.mil",
+      "age": "2 h ago",
+      "source": {
+        "label": "Jobs",
+        "href": "/portal/jobs"
+      },
+      "ticket": "",
+      "problem": "The inventory was incomplete.",
+      "next": [
+        "Read the job log."
+      ],
+      "commands": [],
+      "buttons": [],
+      "quiet": true,
+      "by_hand": ""
+    },
+    {
+      "id": "report-8",
+      "sev": "info",
+      "kind": "report",
+      "title": "More packages pending",
+      "where": "web01.corp.example.mil",
+      "age": "1 h ago",
+      "source": {
+        "label": "Reports",
+        "href": "/portal/reports/"
+      },
+      "ticket": "",
+      "problem": "Updates are available.",
+      "next": [
+        "Check the next patch window."
+      ],
+      "commands": [],
+      "buttons": [],
+      "quiet": true,
+      "by_hand": ""
+    }
+  ],
+  "quiet": 4,
+  "sources": [
+    {
+      "key": "reports",
+      "label": "Reports",
+      "ok": true,
+      "why": ""
+    },
+    {
+      "key": "ops",
+      "label": "VI & NetApp",
+      "ok": false,
+      "why": "vCenter did not answer"
+    }
+  ]
+}

@@ -189,7 +189,7 @@ class Readers(unittest.TestCase):
 
     def test_named_access_and_implied_roles(self):
         self.configure(PORTAL_READERS=["reader"], PORTAL_REQUESTERS=["admin"], PORTAL_APPROVERS=["approver"])
-        for cn, grant in [("reader", "view (portal_viewers)"), ("admin", "run (portal_runners)"), ("approver", "approve (portal_approvers)")]:
+        for cn, grant in [("reader", "view (named list)"), ("admin", "run (named list)"), ("approver", "approve (named list)")]:
             self.assertEqual(self.request(cn=cn)[0], 200)
             code, page = self.request("/approvals", cn)
             self.assertEqual(code, 200)
@@ -231,9 +231,9 @@ class Readers(unittest.TestCase):
                 self.assertEqual("Only card names" in page, state != "fresh")
                 if state == "fresh":
                     own = self.request("/approvals", "EXAMPLE.PERSON.6789012345")[1]
-                    self.assertIn("view (portal_view_groups / %s)" % dn("Platform-Leads"), own)
-                    self.assertIn("approve (portal_approve_groups / AAP-Approvers)", own)
-                    self.assertNotIn("run (portal_run_groups / AAP-Operators)", own)
+                    self.assertIn("view (%s)" % dn("Platform-Leads"), own)
+                    self.assertIn("approve (AAP-Approvers)", own)
+                    self.assertNotIn("run (AAP-Operators)", own)
 
     def test_group_only_and_implied_approver_group(self):
         self.configure(PORTAL_READER_GROUPS=["AAP-Operators"], PORTAL_APPROVER_GROUPS=["AAP-Approvers"])
