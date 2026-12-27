@@ -745,7 +745,7 @@ class Live(unittest.TestCase):
         self.assertIn(b'data-approver="0"', raw)
         code, r = self.post("/api/approvals/%d/approve" % aid, {})
         self.assertEqual(code, 403)
-        self.assertIn("You are not on the list of people who may approve this workflow (portal_approvers, portal_approve_groups)", r["error"])
+        self.assertIn("You are not on the approvers list - Admin > Access says who decides", r["error"])
         code, r = self.post("/api/approvals/%d/approve" % aid, {}, dn=APPR, token="")
         self.assertEqual(code, 403)                                                   # the CSRF check for approvals too
         code, r = self.post("/api/approvals/%d/approve" % aid, {}, dn=APPR)
@@ -882,7 +882,7 @@ class Live(unittest.TestCase):
         wid, aid = self._scheduled_approval()
         try:
             a = next(x for x in json.loads(self.req("/api/approvals")[1])["approvals"] if x["id"] == aid)               # a person who is no approver sees it, cannot decide it
-            self.assertEqual((a["may_decide"], a["why"], a["reason"]), (False, "approvers", "You are not on the list of people who may approve this workflow (portal_approvers, portal_approve_groups)."))
+            self.assertEqual((a["may_decide"], a["why"], a["reason"]), (False, "approvers", "You are not on the approvers list - Admin > Access says who decides."))
             self.assertEqual(self.post("/api/approvals/%d/approve" % aid, {})[0], 403)
         finally:
             self._gone(wid, aid)
@@ -1813,7 +1813,8 @@ class Found(unittest.TestCase):
             step = sp.picker_route(self.cfg, self.portal, self.cn, "disk_cleanup", {"hosts": ["many"]})
             self.assertIn("Too many hosts.", step[1])                                                                      # 10 hosts at 5 at most
             self.assertIn("that is 10", step[1])
-            self.assertIn("portal_pick_max_hosts", step[1])
+            self.assertIn("Pick up to 5 at a time (that is 10, groups counted by their hosts).", step[1])
+            self.assertIn('data-setting="portal_pick_max_hosts"', step[1])
             self.cfg.pick_max_hosts = 50
             step = sp.picker_route(self.cfg, self.portal, self.cn, "disk_cleanup", {"hosts": ["many"]})
             self.assertNotIn("Too many hosts.", step[1])                                                                   # the default takes it
@@ -3446,7 +3447,7 @@ class DeployPlanPages(unittest.TestCase):
         self.assertNotIn("Change placement...", page)
         self.assertNotIn("<b><b>vm-app01", page)
         starter = self.get("/jobs/%d" % wid)
-        self.assertIn("portal_approvers", starter)
+        self.assertIn("You are not on the approvers list", starter)
         self.assertNotIn('data-d="approve"', starter)
         rows = self.get("/api/approvals", dn=APPR)["approvals"]
         self.assertEqual(next(a["deploy_plan"] for a in rows if a["workflow_job"] == wid), plan)
@@ -5194,10 +5195,10 @@ class Caps1782(unittest.TestCase):
     def test_9_the_picker_says_fits_or_too_big(self):
         with open(os.path.join(FILES, "static", "portal.js")) as fh:
             js = fh.read()
-        self.assertIn('(fits(r) ? "fits" : "too big: at most " + cap + " (" + setting + ")")', js)
+        self.assertIn('(fits(r) ? "fits" : "too big: at most " + cap)', js)
         h = sp.picker_html(self.portal, "target", [], 150)
         self.assertIn('data-max="150" data-setting="portal_action_max_hosts"', h)
-        self.assertIn("(a group counts by its hosts; portal_action_max_hosts)", h)
+        self.assertIn("(a group counts by its hosts)", h)
         h = sp.picker_html(self.portal, "hosts", [], 50, setting="portal_pick_max_hosts")
         self.assertIn('data-setting="portal_pick_max_hosts"', h)
         self.assertIn("linux_prod (120 hosts)", sp.picker_html(self.portal, "target", [], 150))               # the no-script list names the size too
@@ -5256,7 +5257,7 @@ class Follow1783(unittest.TestCase):
             found = {"seen": 5, "labelled": 0, "skipped": [("A", "no label portal")], "no_execute": [], "no_execute_why": "", "account": "svc_x", "error": ""}
         why = sp.why_panel(cfg, P())
         self.assertIn("Nothing labelled yet: run <b>AAP - set up portal actions</b>", why)
-        self.assertIn("portal_publish_*", why)
+        self.assertIn("Check first, then Run - see Docs", why)
         P.found = dict(P.found, labelled=3)
         self.assertNotIn("Nothing labelled yet", sp.why_panel(cfg, P()))                                    # something is labelled: no line
         P.found = dict(P.found, labelled=0, no_execute=["Needs Execute"])
@@ -5402,7 +5403,7 @@ class Areas1784(unittest.TestCase):
         acts = dict((x["aap"]["name"], x) for x in out["actions"].values())
         self.assertIn("Area: Chosen (from its portal-area: label)", sp.area_line(acts["Tagged"]))
         self.assertIn("Area: Reports (from its playbook's area in the job catalog)", sp.area_line(acts["Anything"]))
-        self.assertIn("Area: Custom (from your rule (portal_area_rules))", sp.area_line(acts["Mine - one"]))
+        self.assertIn("Area: Custom (from your rule in the site settings)", sp.area_line(acts["Mine - one"]))
         self.assertIn("Area: Linux (from its name)", sp.area_line(acts["Linux - two"]))
         self.assertIn("Area: Other (no label, rule or name says", sp.area_line(acts["Odd"]))
         self.assertIn("(from the actions file)", sp.area_line({"area": "STIG", "discovered": False}))
@@ -5819,7 +5820,7 @@ class Logo1783(unittest.TestCase):
         class P(object):
             found = {"seen": 2, "labelled": 2, "skipped": [], "no_execute": [], "no_execute_why": "", "account": "svc_x", "error": ""}
         why = sp.why_panel(cfg, P())
-        self.assertIn('<li class="muted-line">The logo is not shown: portal_logo crest.png is 1.0 MB, over 1 MB - save a smaller copy (about 200 px wide).</li>', why)
+        self.assertIn('<li class="muted-line">The logo is not shown: crest.png is 1.0 MB, over 1 MB - save a smaller copy (about 200 px wide).</li>', why)
         cfg = sp.Config({"PORTAL_DATA": os.path.join(d, "data"), "PORTAL_REPORTS": "/tmp", "PORTAL_ACTIONS": "/nonexistent", "PORTAL_AAP_URL": "http://127.0.0.1:9", "PORTAL_AAP_TOKEN": "x"})
         self.assertNotIn("The logo is not shown", sp.why_panel(cfg, P()))                                   # no logo set: no line
         shutil.rmtree(d, ignore_errors=True)

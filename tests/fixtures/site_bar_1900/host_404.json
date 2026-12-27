@@ -1,0 +1,4 @@
+{
+  "error": "No host named missing.corp.example.mil in the inventory.",
+  "code": "SA-HOST-01"
+}

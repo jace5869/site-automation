@@ -1,0 +1,74 @@
+{
+  "running": 1,
+  "approvals": 1,
+  "tofix": 5,
+  "recent": [
+    {
+      "id": 59,
+      "title": "Disk check",
+      "group": "failed",
+      "grp": {
+        "key": "linux",
+        "label": "Linux",
+        "sub": "Disks",
+        "from": "label"
+      },
+      "status": "failed",
+      "waiting": false,
+      "action": "disk_check"
+    },
+    {
+      "id": 58,
+      "title": "Renew certificate",
+      "group": "running",
+      "grp": {
+        "key": "certs",
+        "label": "Certificates",
+        "sub": "Linux",
+        "from": "label"
+      },
+      "status": "running",
+      "waiting": true
+    },
+    {
+      "id": 57,
+      "title": "Check storage",
+      "group": "succeeded",
+      "grp": {
+        "key": "storage",
+        "label": "VI & storage",
+        "sub": "NetApp",
+        "from": "label"
+      },
+      "status": "successful",
+      "waiting": false
+    },
+    {
+      "id": 56,
+      "title": "Renew certificate",
+      "group": "failed",
+      "grp": {
+        "key": "certs",
+        "label": "Certificates",
+        "sub": "Linux",
+        "from": "label"
+      },
+      "status": "failed",
+      "waiting": false
+    },
+    {
+      "id": 55,
+      "title": "Patch hosts",
+      "group": "succeeded",
+      "grp": {
+        "key": "linux",
+        "label": "Linux",
+        "sub": "Disks",
+        "from": "label"
+      },
+      "status": "successful",
+      "waiting": false
+    }
+  ],
+  "off": 2
+}

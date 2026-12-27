@@ -190,7 +190,7 @@ class Browser(unittest.TestCase):
                     else:
                         data = json.dumps(doc).encode()
                 elif path.startswith("/portal/static/") and path.rsplit("/", 1)[-1] in (
-                        "portal.js", "portal.css", "teams-share.css", "portal-looks.css", "containers.css", "containers.js", "ops-kit.js", "ask-act.js", "ask-act.css"):
+                        "portal.js", "portal.css", "site-bar.js", "site-bar.css", "teams-share.css", "portal-looks.css", "containers.css", "containers.js", "ops-kit.js", "ask-act.js", "ask-act.css"):
                     data = (FILES / "static" / Path(path).name).read_bytes()
                     kind = "text/css" if path.endswith(".css") else "application/javascript"
                 else:

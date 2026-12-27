@@ -19,9 +19,23 @@ server of its own, the portal can bring its own nginx instead (*Its own nginx*, 
 |---|---|---|
 | Site portal - deploy | `playbooks/site_portal_deploy.yml` | Machine, Red Hat Ansible Automation Platform (the portal's own account, with a token) (Container registry login (hosts): optional) |
 
+## The bar, Find a host, To fix, Start
+
+Open your name in the bar for your card name, Look, colours, My access (when enabled) and Docs.
+Type at least two letters in **Find a host**, for example `we` for `web01.corp.example.mil`.
+Use the arrow keys and Enter to open a host, job, ticket or report. Esc takes you back to the search.
+
+**To fix** shows problems first and folds quieter lines. Open **How to fix** for steps and commands.
+Copy only copies text. A job link opens a form where you can review the values before you run anything.
+If a source could not be read, check that source before assuming all is well.
+
+With **Start** enabled, the same list opens on the front page above your last five runs. Open **Actions**
+for the catalogue. Moving an action to a group only changes how this browser lists it.
+On **Jobs**, combine a group with a status or open **Scheduled** for the last and next runs.
+
 ## Docs page
 
-Open **Docs** in the top navigation at `/portal/docs`. Every signed-in portal user can browse the
+Open **Docs** from your name in the bar at `/portal/docs`. Every signed-in portal user can browse the
 library by area or search for a title, section heading or phrase. Press **Enter** to open the
 first search result. **On this page** jumps to a section of the current document. Copy the
 document or section URL to share it with another portal user.

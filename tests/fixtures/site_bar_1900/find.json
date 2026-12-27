@@ -1,0 +1,49 @@
+{
+  "q": "we",
+  "hosts": [
+    {
+      "name": "web01.corp.example.mil",
+      "os": "RHEL",
+      "site": "SITEA",
+      "group": "web",
+      "ip": "192.0.2.10",
+      "open": 2
+    },
+    {
+      "name": "<img src=x onerror=alert(1)>.corp.example.mil",
+      "os": "RHEL",
+      "site": "SITEA",
+      "group": "web",
+      "ip": "192.0.2.10",
+      "open": 0
+    }
+  ],
+  "jobs": [
+    {
+      "title": "Web check \"; rm -rf /",
+      "href": "/portal/actions/web_check",
+      "group": {
+        "key": "linux",
+        "label": "Linux",
+        "sub": "Disks",
+        "from": "label"
+      }
+    }
+  ],
+  "tickets": [
+    {
+      "number": "INC0012345",
+      "title": "Web service",
+      "href": "/portal/insights"
+    }
+  ],
+  "reports": [
+    {
+      "title": "Web health",
+      "href": "/portal/reports/"
+    }
+  ],
+  "more": {
+    "hosts": 3
+  }
+}

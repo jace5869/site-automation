@@ -1,0 +1,65 @@
+{
+  "at": "17:02",
+  "tz": "Europe/Berlin",
+  "why": "",
+  "items": [
+    {
+      "template": "Nightly storage check",
+      "group": {
+        "key": "storage",
+        "label": "VI & storage",
+        "sub": "NetApp",
+        "from": "label"
+      },
+      "plan": "daily at 06:10",
+      "last": {
+        "id": 57,
+        "status": "failed",
+        "when": "2026-12-26 06:10",
+        "took": "2 min"
+      },
+      "next": "2026-12-28 06:10",
+      "late": true,
+      "enabled": true,
+      "report": "",
+      "run": "/portal/jobs/57"
+    },
+    {
+      "template": "Certificate inventory",
+      "group": {
+        "key": "certs",
+        "label": "Certificates",
+        "sub": "Linux",
+        "from": "label"
+      },
+      "plan": "daily at 07:15",
+      "last": null,
+      "next": "",
+      "late": false,
+      "enabled": false,
+      "report": "",
+      "run": ""
+    },
+    {
+      "template": "Disk report",
+      "group": {
+        "key": "linux",
+        "label": "Linux",
+        "sub": "Disks",
+        "from": "label"
+      },
+      "plan": "daily at 08:15",
+      "last": {
+        "id": 55,
+        "status": "successful",
+        "when": "2026-12-27 08:15",
+        "took": "1 min"
+      },
+      "next": "2026-12-28 08:15",
+      "late": false,
+      "enabled": true,
+      "report": "/portal/reports/",
+      "run": "/portal/jobs/55"
+    }
+  ]
+}

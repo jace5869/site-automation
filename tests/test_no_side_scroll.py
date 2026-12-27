@@ -145,7 +145,7 @@ def _iso_dt(delta_s=0):
     return datetime.datetime.fromtimestamp(time.time() + delta_s, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def start_full_portal(centers=None):
+def start_full_portal(centers=None, fixture=None):
     """Start full site_portal HTTP server against field_148 with all portal & wall routes enabled."""
     fx = rf.load_fixture(rf.FIXTURE_DIR)
     pcfg = fx["portal_config"]
@@ -392,6 +392,19 @@ def start_full_portal(centers=None):
 
         def do_GET(self):
             path = self.path[len("/portal"):] if self.path.startswith("/portal/") else ("/" if self.path == "/portal" else self.path)
+            answer = fixture(path, cfg, portal) if fixture else None
+            if answer is not None:
+                code, payload = answer
+                page = isinstance(payload, str)
+                body = (payload if page else json.dumps(payload)).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "text/html; charset=utf-8" if page else "application/json")
+                self.send_header("Content-Security-Policy", sp.PAGE_CSP)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             hdrs = {"X-SSL-Client-Verify": "SUCCESS", "X-SSL-Client-S-DN": rf.DN, "Host": self.headers.get("Host") or "127.0.0.1"}
             if self.headers.get("If-None-Match"):
                 hdrs["If-None-Match"] = self.headers["If-None-Match"]
