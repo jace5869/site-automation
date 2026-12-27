@@ -9118,7 +9118,7 @@ def zta_page(cfg, cn, statics, token):
                  head='<link rel="stylesheet" href="%sstatic/zta.css?v=%s">' % (cfg.path, v("zta.css")))
 
 
-ASK_DB_ERROR = "SA-ASK-06: History unavailable. Check the Ask ACT table grants."
+ASK_DB_ERROR = "SA-ASK-06: History unavailable. Check the Ask ACT table grants (1.191.0 also needs ALTER)."
 
 
 def ask_user(cn):
