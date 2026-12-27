@@ -150,6 +150,7 @@ class AskCards1910(unittest.TestCase):
             "date 122712002026",
             "ss -K dst 192.0.2.9",
             "cat a | uniq - b",
+            "cat a | uniq - 123",
         ]
         readonly = [
             "lsof +L1",

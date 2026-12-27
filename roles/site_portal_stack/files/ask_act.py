@@ -1128,7 +1128,7 @@ def _is_readonly_segment(seg, is_pipe=False):
         if cmd == "sort":
             return not any(a in ("-o", "--output") or a.startswith("--output=") for a in low_args)
         if cmd == "uniq":                               # "uniq in out" writes a file
-            return all(a.startswith("-") or a.isdigit() for a in args)
+            return all(a.startswith("-") for a in args)
         return cmd in _RO_PIPE_CMDS
 
     if cmd == "hostname":                               # "hostname <name>" and -F set the name
