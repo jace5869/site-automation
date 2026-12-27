@@ -26,3 +26,23 @@
   ansible.builtin.set_fact:
     check_certs_inventory: >-
       {{ (win_facts.certs.inventory | default([])) | map('combine', {'host': inventory_hostname}) | list }}
+
+# Use the same host and group exclusions as csr.yml when publishing Renew.
+- name: Windows certs | mark certificates renewed by hand
+  ansible.builtin.set_fact:
+    site_findings: >-
+      {%- set rows = [] -%}
+      {%- for f in site_findings -%}
+      {%-   set _ = rows.append(f | combine({'note': 'Renewed by hand - follow the product instructions.'})
+                                if f.id | default('') is match('^certs:[A-Fa-f0-9]{40,64}$') else f) -%}
+      {%- endfor -%}
+      {{ rows }}
+  when: _manual | bool
+  vars:
+    _manual: >-
+      {%- set hosts = (cert_renew_skip_hosts | replace(',', ' ')).split() if cert_renew_skip_hosts | default([], true) is string
+                      else cert_renew_skip_hosts | default([], true) -%}
+      {%- set groups_ = (cert_renew_skip_groups | replace(',', ' ')).split() if cert_renew_skip_groups | default([], true) is string
+                        else cert_renew_skip_groups | default([], true) -%}
+      {{ group_names | intersect(groups_) | length > 0 or
+         (hosts | length > 0 and (inventory_hostname | name_matches(hosts) or inventory_hostname_short | name_matches(hosts))) }}

@@ -49,16 +49,17 @@ def report_slug(value):
 REPORT_NAMES = {key: {key, report_slug(page["label"]), report_slug(page["nav_label"]), *page["reports"]} for key, page in PAGES.items()}
 
 
-def template_reports(root, names):
+def template_reports(root, names, index=None):
     """Report links are matched by the publisher's exact template name, never a partial folder slug."""
     if not names:
         return
-    try:
-        with open(os.path.join(root, "index.json"), encoding="utf-8") as fh:
-            reports = json.load(fh)["reports"]
-    except FileNotFoundError:
-        return
-    for report in reports:
+    if index is None:
+        try:
+            with open(os.path.join(root, "index.json"), encoding="utf-8") as fh:
+                index = json.load(fh)
+        except FileNotFoundError:
+            return
+    for report in index["reports"]:
         if report.get("name") not in names:
             continue
         paths = [report.get("latest"), report.get("page")] + [run.get("page") for run in report.get("runs", [])]
@@ -67,22 +68,23 @@ def template_reports(root, names):
                 yield report["name"], path
 
 
-def template_report(root, rel, names):
+def template_report(root, rel, names, index=None):
     return any(path == rel or rel.startswith(os.path.splitext(path)[0] + "-files/")
-               for _, path in template_reports(root, names))
+               for _, path in template_reports(root, names, index))
 
 
-def report_pages(root, rel):
+def report_pages(root, rel, index=None):
     """Match historical runs, latest copies and their sidecars, including custom publication paths."""
     folders = rel.casefold().split("/")[:-1]
     owners = {key for key, names in REPORT_NAMES.items() if any(folder in names for folder in folders)}
     if rel in ("index.html", "index.json"):
         return owners
-    try:
-        with open(os.path.join(root, "index.json"), encoding="utf-8") as fh:
-            index = json.load(fh)
-    except FileNotFoundError:
-        index = {"reports": []}
+    if index is None:
+        try:
+            with open(os.path.join(root, "index.json"), encoding="utf-8") as fh:
+                index = json.load(fh)
+        except FileNotFoundError:
+            index = {"reports": []}
     # Hosted workbooks can outlive their run's entry in the history list.
     file_keys = {item["key"] for item in index.get("files", []) if item.get("key") and item.get("dir")
                  and rel.startswith(item["dir"] + "/")}
@@ -603,7 +605,8 @@ class Store:
 # 1.140.0: live site-wide default portal look stored in the portal data volume (portal-look.json).
 class LookStore:
     """Durable, admin-managed default portal look with one-step undo and audit logging."""
-    def __init__(self, folder, log, fallback_skin, valid_skins, default_skin="metro-atlas"):
+    def __init__(self, folder, log, fallback_skin, valid_skins, default_skin="metro-atlas", start_page=False):
+        self.start_page = start_page
         self.path = os.path.join(folder, "portal-look.json")
         self.lock = threading.RLock()
         self.log = log
@@ -615,7 +618,7 @@ class LookStore:
         self.warning = ""
 
     def _default_state(self):
-        return {"schema_version": 1, "look": self.fallback, "previous": None,
+        return {"schema_version": 1, "look": self.fallback, "previous": None, "start_page": self.start_page,
                 "changed_by": "", "changed_at": "", "saves": 0}
 
     def read(self, for_write=False):
@@ -649,15 +652,16 @@ class LookStore:
                 saves = doc.get("saves") if type(doc.get("saves")) is int and 0 <= doc.get("saves") < 2 ** 53 else 0
                 state = {"schema_version": 1, "look": look, "previous": prev,
                          "changed_by": changed_by[:256], "changed_at": changed_at[:64], "saves": saves}
+                state["start_page"] = doc.get("start_page", self.start_page) is True
                 warning = ""
             except FileNotFoundError:
                 stamp, state, warning = None, self._default_state(), ""
             except (OSError, ValueError, RecursionError) as exc:
                 state = self._default_state()
                 warning = "Stored default look could not be used (%s). Using %s." % (exc, self.fallback)
-            if not warning and isinstance(audit, dict) and audit.get("event") == "look_changed" and label(audit.get("id")):
+            if not warning and isinstance(audit, dict) and audit.get("event") in ("look_changed", "start_changed") and label(audit.get("id")):
                 try:
-                    recent = self.log.read("look_changed", limit=1)
+                    recent = self.log.read(audit["event"], limit=1)
                     if not recent or recent[-1].get("id") != audit["id"]:
                         self.log.add(audit)
                 except OSError:
@@ -669,6 +673,18 @@ class LookStore:
 
     def current(self):
         return self.read()[0]["look"]
+
+    def set_start(self, enabled, revision, cn, at):
+        with self.lock:
+            old, warning = self.read(for_write=True)
+            if revision != self.revision(old, warning):
+                raise ValueError("Appearance changed. Reload and check the current setting.")
+            if type(enabled) is not bool:
+                raise ValueError("Choose Start or Actions.")
+            if old["start_page"] != enabled:
+                self._write(dict(old, start_page=enabled), {
+                    "event": "start_changed", "id": os.urandom(16).hex(), "user": cn, "at": at,
+                    "before": old["start_page"], "after": enabled})
 
     def set_look(self, look, revision, cn, at):
         with self.lock:
@@ -704,6 +720,7 @@ class LookStore:
             return self.state
 
     def _write(self, new, audit):
+        new.setdefault("start_page", self.state["start_page"])
         folder = os.path.dirname(self.path)
         os.makedirs(folder, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=folder, prefix=".portal-look-")

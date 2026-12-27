@@ -1,0 +1,96 @@
+/* Keep the tools together. Long site titles and extra page links can wrap. */
+.appbar .appbar-in{position:relative;gap:6px 10px;padding-block:6px}
+.appbar-in .home{font-size:13px;gap:7px}
+.appbar-in .nav{gap:2px;align-items:center;padding:0}
+.appbar-in .nav>a,.appbar-in .nav-dd>a{padding:5px 6px}
+.appbar-in .tools{gap:7px;flex-wrap:wrap}
+.b-user,.tofix-trigger{font-size:13px;white-space:nowrap;padding:5px 9px}
+.tofix-trigger{gap:0;color:var(--accent)}
+#tofix-n{white-space:pre}
+.b-user{border-radius:24px;padding:3px 7px 3px 3px}
+.b-user[aria-expanded=true],.tofix-trigger[aria-expanded=true]{border-color:var(--accent)}
+.b-name{max-width:10em;white-space:normal;overflow-wrap:anywhere;line-height:1.2}
+.b-av{width:26px;height:26px;border-radius:50%;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-size:12px;font-weight:800}
+.b-usermenu,.b-findlist{position:absolute;top:calc(100% + 5px);right:clamp(16px,2.6vw,40px);width:300px;max-width:calc(100vw - 32px);max-height:70vh;overflow:auto;background:var(--card-solid,var(--card));border:1px solid var(--edge);border-radius:12px;box-shadow:var(--shadow);padding:14px;z-index:70;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;overflow-wrap:anywhere}
+.b-usermenu .who{display:block;max-width:none;white-space:normal;overflow:visible}
+.b-usermenu .lookpick,.b-move{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.b-usermenu .lookpick span{display:inline}
+.b-usermenu .seg{justify-self:start}
+.b-ulinks{display:grid;border-top:1px solid var(--line);padding-top:6px}
+.b-ulinks a,.b-findlist .b-option{padding:7px 9px;border-radius:8px;font:600 13px var(--sans);color:var(--ink);text-decoration:none}
+.b-ulinks a:hover{background:var(--accent-soft)}
+.b-find{position:relative}
+.b-find input{width:130px;font:inherit;font-size:13px;padding:6px 9px;border:1px solid var(--edge);border-radius:9px;background:var(--card);color:var(--ink)}
+.b-find input::placeholder{color:var(--muted)}
+.b-findlist{right:0;width:370px;padding:8px}
+.b-findlist .b-option{display:block;width:100%;text-align:left;background-color:inherit;border:0;white-space:normal}
+.b-findlist .b-option:is(:hover,[aria-selected=true]){background:var(--accent-soft)}
+.b-findlist small,.b-hint{display:block;font-size:12px;color:var(--muted);font-weight:500}
+.b-hint{padding:2px 9px}
+.b-results>b{color:var(--accent);font-weight:700}
+@media(max-width:1320px){
+  .tools button.ask-bar-trigger kbd{display:none}
+  .appbar-in .nav>a,.appbar-in .nav-dd>a{padding-inline:4px;font-size:12.5px}
+}
+@media(max-width:1000px){
+  .appbar-in .nav{order:3;flex:1 1 100%;min-width:0}
+  .b-find{position:static}
+  .b-findlist{right:16px}
+  .b-user .b-name{display:none}
+  .b-find input{width:145px}
+}
+
+/* Work list, also used in the To fix dialog. */
+dialog.b-sheet{position:fixed;inset:0 0 0 auto;margin:0;width:420px;max-width:calc(100vw - 32px);height:100vh;max-height:none;background:var(--card-solid,var(--card));color:var(--ink);border:1px solid var(--edge);padding:0;box-shadow:var(--shadow);overflow-wrap:anywhere}
+.b-sheet::backdrop{background:var(--ink);opacity:.2}
+.b-sheet[open]{display:flex;flex-direction:column}
+.b-shd,.b-where,.b-counts{display:flex;gap:6px 10px;align-items:center;flex-wrap:wrap}
+.b-shd{justify-content:space-between}
+.b-shd h2,.b-shd b{margin:0;flex:1;min-width:0}
+.b-sheet>header{border-bottom:1px solid var(--line);padding:14px 16px}
+.b-sbody{padding:14px;overflow:auto;overscroll-behavior:contain}
+.b-work,.b-sbody{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:10px}
+.b-work{list-style:none;padding:0;margin:0}
+.b-work:empty,#jgroups:empty{display:none}
+.b-counts{margin:10px 0}
+.b-counts .chip{padding:4px 10px}
+.b-counts .chip[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+.b-row,.b-scard,.b-off,#b-recent li{padding:12px 14px;overflow-wrap:anywhere}
+.b-row{--tone:var(--muted);display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;border-left:3px solid var(--tone)}
+.b-row[data-sev=crit]{--tone:var(--critical)}
+.b-row[data-sev=warn]{--tone:var(--warning)}
+.b-dot{height:10px;width:10px;margin-top:6px;border-radius:50%;background:var(--tone)}
+.b-title,.b-scard b{font-size:15px;line-height:1.3;color:var(--ink)}
+.b-where{font-size:13px;color:var(--muted);margin:4px 0}
+.b-where>*,.b-scard>*,.b-main{min-width:0;max-width:100%}
+.b-fix summary,.b-quiet summary,.b-off summary{color:var(--accent);cursor:pointer;font-size:13px;font-weight:650;padding:4px 0}
+.b-fix[open] summary{border-bottom:1px solid var(--line)}
+.b-fix:not([open])>:not(summary){display:none}   /* a closed fold takes no room in the Start grid (Chrome still sizes its hidden content) */
+.b-fix p,.b-fix ol{margin:8px 0}
+.b-fix ol{padding-left:22px}
+.b-command{background:var(--card-strong);border:1px solid var(--edge);border-radius:10px;padding:6px 10px;margin:10px 0}
+.b-command button{margin-left:auto}
+.b-command pre{white-space:pre-wrap;word-break:normal;overflow-wrap:break-word;margin:8px 0}
+.b-command code{font:13px var(--mono);white-space:pre-wrap;word-break:normal}
+.b-scard .btn,.b-off .btn{margin-top:5px}
+.b-quiet,.b-off{margin-top:12px}
+#b-recent{margin-top:24px}
+@media(max-width:1000px){dialog.b-sheet{width:calc(100vw - 32px);right:16px}}
+@media(min-width:1001px){
+  #tofix-start .b-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:baseline;gap:12px}
+  #tofix-start .b-fix[open]{grid-column:1/-1}
+}
+
+/* Groups, schedules and the volume filter. */
+.b-gtag,.b-filterchip{display:inline-flex;align-items:center;gap:5px;font-weight:600;font-size:12px;color:var(--accent);background:var(--accent-soft);border-radius:8px;padding:2px 7px;vertical-align:middle}
+.b-gtag .card-glyph,.grp>h2 .card-glyph{width:1.15em;height:1.15em;flex:none;align-self:center}
+.b-sub{margin:12px 0 6px;color:var(--muted);font-size:15px}
+.grp.folded:not(.peek)>.b-sub,.grp.folded:not(.peek)>p{display:none}
+.b-gfrom{font-size:12px;color:var(--muted)}
+.b-move{margin-top:12px}
+#jl .seg2{max-width:100%;flex-wrap:wrap}
+#jl .seg2 a{padding:6px 10px}
+#jl[data-scope=scheduled]{grid-column:1/-1}
+#jrows .r .chip{white-space:normal;max-width:13em}
+.b-filterchip{font-size:14px;padding:6px 10px;margin-bottom:10px}
+.b-usermenu[hidden],.b-findlist[hidden],.b-row[hidden],.b-quiet[hidden],.b-sub[hidden],#agrid .acts[hidden],#schedule-note[hidden],#containers.b-empty>:not(.b-inventory){display:none!important}

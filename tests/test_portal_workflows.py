@@ -691,10 +691,10 @@ class Live(unittest.TestCase):
         self.assertIn("Stopped on purpose: 2 changes wait for a decision", h)
         self.assertIn("The plan needs an approval", h)
         self.assertNotIn("s-critical\">" + sp.icon("bad") + "Failed", h)
-        # the one who started it is no approver: the plan, the reason by its setting's name, the way to Approvals - no buttons
+        # the one who started it is no approver: the plan, the reason and where to check, the way to Approvals - no buttons
         h = self.req("/jobs/%d" % wid)
         self.assertIn("<b>Waiting for approval</b>", h)
-        self.assertIn("<b>You are not on the list of people who may approve this workflow</b> (<code>portal_approvers</code>, <code>portal_approve_groups</code>).", h)
+        self.assertIn("<b>You are not on the approvers list</b> - Admin &gt; Access says who decides.", h)
         self.assertIn('<a href="%sapprovals">Approvals</a>' % self.cfg.path, h)
         self.assertNotIn('data-d="approve"', h)
         self.assertIn("What it will change", h)

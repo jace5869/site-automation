@@ -565,7 +565,7 @@ class TestPortalActChatHTTP(unittest.TestCase):
             banner={"on": False, "text": "", "bg": "", "fg": ""},
             tz=datetime.timezone(datetime.timedelta(hours=1), "CET"), tz_name="Europe/Berlin",
             reports=str(self.root / "reports"), data=str(self.root), report_db=None,
-            act_enabled=True, operations=True, netapp=False, netapp_tab=False, wall=True,
+            act_enabled=True, operations=True, start_page=False, netapp=False, netapp_tab=False, wall=True,
             wall_fleet=False, wall_health=False, site_map=False, my_access=True, zero_trust=False,
             demands=False, insights=False, ad=False, ops_actions=False, wall_feedback=True,
             wall_opts={"site_pattern": ""}, access_contact="portal-admin@corp.example.mil",

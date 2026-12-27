@@ -460,7 +460,11 @@ def appearance_tab(cfg, token, query):
     form_fields = hidden("portal-token", token) + hidden("look_revision", rev)
     undo_attrs = (' title="Restore %s"' % e(prev_name)) if previous else ' disabled title="Apply a change to enable undo"'
     warn_html = '<p class="note warn" role="alert">%s</p>' % e(warning) if warning else ""
-    return (
+    start = ('<form method="post" class="card panel">%s<label>First page <select name="first">'
+             '<option value="actions">Actions</option><option value="start"%s>Start (To fix)</option></select></label> '
+             '<button name="op" value="start-page">Save first page</button></form>'
+             % (form_fields, " selected" if state.get("start_page") else ""))
+    return start + (
         '<div class="look-app" data-current-look="%s" data-portal-name="%s">%s'
         '<div class="look-intro"><p class="look-kicker">Admin / Appearance</p>'
         '<h2>Default portal look</h2>'
@@ -891,7 +895,7 @@ def changed_templates(rec):
 
 def activity_tab(log, query):
     labels = {"launch": "Launched", "placement": "Launched", "placement_refused": "Refused", "refused": "Refused",
-              "access_changed": "Access changed", "look_changed": "Look changed", "export": "Exported",
+              "access_changed": "Access changed", "look_changed": "Look changed", "start_changed": "First page changed", "export": "Exported",
               "portal_grant_added": "Access changed", "portal_grant_removed": "Access changed",
               "portal_grant_expired": "Access changed", "portal_grant_changed": "Access changed",
               "ops_groups_changed": "Groups changed"}
@@ -908,6 +912,9 @@ def activity_tab(log, query):
             continue
         detail = rec.get("why") or rec.get("file") or ""
         target = rec.get("action") or rec.get("path") or rec.get("approval") or ""
+        if event == "start_changed":
+            target = "First page"
+            detail = "Start" if rec.get("after") else "Actions"
         if event == "look_changed":
             target = "Default portal look"
             before = LOOK_NAMES.get(rec.get("before"), rec.get("before") or "")
@@ -928,7 +935,7 @@ def activity_tab(log, query):
                 rows.append("<tr>%s</tr>" % "".join("<td>%s</td>" % e(c) for c in cells))
     filters = '<form class="filters2">%s<select name="event" aria-label="Event"><option value="">All events</option>%s</select>' % (
         hidden("tab", "activity"), "".join('<option%s>%s</option>' % (" selected" if query.get("event") == v else "", v)
-                                         for v in ("Launched", "Approved", "Denied", "Refused", "Access changed", "Groups changed", "Look changed", "Exported")))
+                                         for v in ("Launched", "Approved", "Denied", "Refused", "Access changed", "Groups changed", "Look changed", "First page changed", "Exported")))
     return filters + '<input type="search" name="q" aria-label="Search activity" value="%s"><button>Search</button></form>' % e(term) + table(
         ["Time (UTC)", "Who", "Event", "Template", "Detail"], "".join(rows)) + ("" if rows else '<p class="empty">No matching activity.</p>')
 
@@ -1360,12 +1367,16 @@ def submit(portal, cn, form, now):
         grant_store.remove_grant(get("grant_id"), cn, reason=get("reason"), cfg=cfg)
         return 303, "grant-remove", ""
     # 1.140.0: live site default portal look works independently of AAP availability.
-    if op in ("default-look", "undo-default-look"):
+    if op in ("default-look", "undo-default-look", "start-page"):
         look_store = getattr(cfg, "look_store", None)
         if look_store is None:
             raise ValueError("Default look storage is not available.")
         rev = get("look_revision")
-        if op == "default-look":
+        if op == "start-page":
+            if get("first") not in ("start", "actions"):
+                raise ValueError("Choose Start or Actions.")
+            look_store.set_start(get("first") == "start", rev, cn, now)
+        elif op == "default-look":
             look_store.set_look(get("look").strip().lower(), rev, cn, now)
         else:
             look_store.undo(rev, cn, now)

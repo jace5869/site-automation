@@ -199,10 +199,10 @@ class Interactive(unittest.TestCase):
         self.open("approvals")
         self.wait("document.querySelectorAll('#approvals tbody tr').length > 0", "the approvals were drawn")
         self.assertGreater(self.c.js("document.querySelectorAll('#approvals tr.locked').length"), 0)
-        # 1.92.0: why, in words to act on - the setting named
+        # 1.92.0: why, in words to act on - where to check
         self.assertEqual(self.c.js("document.querySelector('#approvals tr.locked .dwhy').textContent"),
-                         "You are not on the list of people who may approve this workflow (portal_approvers, portal_approve_groups).")   # 1.122.2: the groups too
-        self.assertEqual(self.c.js("document.querySelector('#approvals tr.locked .dwhy code').textContent"), "portal_approvers")
+                         "You are not on the approvers list - Admin > Access says who decides.")   # 1.122.2: the groups too
+        self.assertIsNone(self.c.js("document.querySelector('#approvals tr.locked .dwhy code')"))
         # 1.162.4: only Share to Teams may stay - no decide buttons
         self.assertEqual(self.c.js("[...document.querySelectorAll('#approvals button')].filter(b => !b.closest('.share-teams,.copy-split')).length"), 0)
         self.assertGreater(self.c.js("document.querySelectorAll('#approvals tr.locked .share-teams').length"), 0)

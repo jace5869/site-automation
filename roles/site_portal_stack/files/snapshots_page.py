@@ -1,10 +1,30 @@
 """Operations > NetApp snapshots, drawn from the portal's report database read."""
 from html import escape
+import re
+from urllib.parse import parse_qs
 
 
-def page_body(base, statics):
+def filters(query):
+    q = parse_qs(query, keep_blank_values=True, max_num_fields=20)
+    if "cluster" not in q and "volume" not in q:
+        return {}
+    if not all(len(q.get(k, [])) == 1 and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}", q[k][0])
+               for k in ("cluster", "volume")):
+        raise ValueError("Choose a cluster and volume.")
+    return {k: q[k][0] for k in ("cluster", "volume")}
+
+
+def filtered(doc, selected):
+    if not selected:
+        return doc
+    rows = [r for r in doc["rows"] if all(r.get(k) == v for k, v in selected.items())]
+    return dict(doc, rows=rows, filter=selected)
+
+
+def page_body(base, statics, selected=None):
+    selected = selected or {}
     return (
-        '<div id="snapshots" class="ok-root" data-base="{base}">'
+        '<div id="snapshots" class="ok-root" data-base="{base}" data-cluster="{cluster}" data-volume="{volume}">'
         '<header class="sn-heading"><div><small>Operations</small><h1>NetApp snapshots</h1>'
         '<p id="sn-read-at" role="status">Reading snapshot inventory…</p></div><div id="sn-share"></div></header>'
         '<div id="sn-tiles" class="ok-tiles"></div>'
@@ -23,7 +43,8 @@ def page_body(base, statics):
         '<noscript><p class="note warn">Enable scripts to view NetApp snapshots.</p></noscript>'
         '<script src="{base}static/ops-kit.js?v={kit}" defer></script>'
         '<script src="{base}static/snapshots.js?v={script}" defer></script>'
-    ).format(base=escape(base, quote=True), kit=escape(statics.get("ops-kit.js", ""), quote=True),
+    ).format(cluster=escape(selected.get("cluster", "")), volume=escape(selected.get("volume", "")),
+             base=escape(base, quote=True), kit=escape(statics.get("ops-kit.js", ""), quote=True),
              script=escape(statics.get("snapshots.js", ""), quote=True))
 
 

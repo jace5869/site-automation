@@ -3,7 +3,7 @@
 (static/portal.css), measured in headless Chrome at 360 to 1280 px, in the ops, atlas and brief looks, light and
 dark. Four bars each: every tab (Active Directory on) with both counts and a long user name, the usual portal
 name and a long one; four tabs; and the worst case - a logo, a long portal name, a long marking banner, a 150-character user
-name. In every bar: each tab, count, the portal's name and the Auto/Light/Dark switch is shown, whole,
+name. In every bar: each tab, count, the portal's name, tools and the open menu’s Auto/Light/Dark switch is shown, whole,
 inside the window and over nothing else in the bar; the page does not scroll sideways. At
 800 px the tabs take at most two rows; at 1280 px with the usual name the bar is one row. Each frame posts its own measures to
 the host page (file:// frames are not same-origin). Needs the portal's own Python (3.7+: site_portal is imported).
@@ -27,7 +27,7 @@ sys.path[:0] = [os.path.join(REPO, "plugins", "filter"), os.path.join(REPO, "plu
 WIDTHS = (360, 640, 700, 800, 900, 1000, 1001, 1100, 1280)
 LOOKS = ("ops", "atlas", "brief")
 THEMES = ("light", "dark")
-TABS = ["Actions", "Jobs", "Reports", "Approvals", "Docs", "Operations"]
+TABS = ["Actions", "Jobs", "Reports", "Approvals", "Operations"]
 USER = "WILLIAMS-JOHNSON.ALEXANDRA.Q.1234567890"                      # test data: a long certificate name (39 characters)
 LONG_USER = "WILLIAMS-JOHNSON-" * 7 + "ALEXANDRA.Q.1234567890"           # 141 + ...: the longest the portal takes is 200
 LONG_USER = LONG_USER + "9" * (150 - len(LONG_USER))
@@ -53,13 +53,18 @@ MEASURE = """<script>
     var de = document.documentElement, w = de.clientWidth, bad = [];
     var q = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
     var who = document.querySelector(".who"), seg = document.getElementById("theme");
-    var parts = [document.querySelector(".home"), who, seg].concat(q(".nav > a, .nav > .nav-dd")).filter(function (e) { return e && shown(e); });
+    var menu = document.getElementById("b-usermenu");
+    if (!menu.hidden) bad.push("user menu must start closed");
+    menu.hidden = false;
+    var parts = [document.querySelector(".home"), who, seg].concat(q(".nav > a, .nav > .nav-dd, .b-user, .tofix-trigger, #b-find, #ask-global-trigger, .lookpick, .b-ulinks a")).filter(function (e) { return e && shown(e); });
     parts.forEach(function (e, i) {
       var a = box(e);
       if (a.l < -0.5 || a.r > w + 0.5) bad.push(name(e) + " is cut by the window: " + Math.round(a.l) + ".." + Math.round(a.r) + " of " + w);
-      if (e !== who && e.scrollWidth > e.clientWidth + 1) bad.push(name(e) + " cuts its text: " + e.scrollWidth + " > " + e.clientWidth);
+      if (e.scrollWidth > e.clientWidth + 1) bad.push(name(e) + " cuts its text: " + e.scrollWidth + " > " + e.clientWidth);
       parts.slice(i + 1).forEach(function (f) { if (over(a, box(f))) bad.push(name(e) + " overlaps " + name(f)); });
     });
+    if (!shown(menu) || box(menu).l < 0 || box(menu).r > w || menu.scrollWidth > menu.clientWidth + 1) bad.push("user menu overflows");
+    if (!shown(menu.querySelector('a[href="docs"]'))) bad.push("Docs missing from menu");
     q(".nav a .bdg").forEach(function (b) { if (!shown(b) || !inside(box(b), box(b.parentNode))) bad.push("a count is not in its tab: " + b.parentNode.textContent); });
     if (de.scrollWidth > w + 1) bad.push("the page scrolls sideways: " + de.scrollWidth + " > " + w);
     var home = document.querySelector(".home"), bar = document.querySelector(".appbar");
@@ -123,7 +128,7 @@ def page(tmp, look, theme, bar):
         assert done == 1, href
     html = html.replace('<html lang="en"', '<html data-theme="%s" lang="en"' % theme, 1)
     frame = "%s-%s-%s" % (look, theme, kind)
-    html = html.replace('<body data-page="ad">', '<body data-page="ad" data-frame="%s">' % frame, 1)
+    html = html.replace('<body data-page="ad"', '<body data-page="ad" data-frame="%s"' % frame, 1)
     html = html.replace("</body>", MEASURE + "</body>", 1)
     with open(os.path.join(tmp, frame + ".html"), "w") as fh:
         fh.write(html)
@@ -137,7 +142,8 @@ class Bar(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="portal-bar-")
         st = os.path.join(cls.tmp, "static")
         os.makedirs(st)
-        shutil.copy(os.path.join(FILES, "static", "portal.css"), os.path.join(st, "portal.css"))
+        for file in ("portal.css", "portal-looks.css", "site-bar.css"):
+            shutil.copy(os.path.join(FILES, "static", file), os.path.join(st, file))
         with open(os.path.join(st, "banner.css"), "w") as fh:
             fh.write("")
         png(os.path.join(st, "logo"), 160, 40)                              # the widest logo the bar shows (max-width 160px)
@@ -179,7 +185,7 @@ class Bar(unittest.TestCase):
                 self.assertTrue(all(t["shown"] for t in r["tabs"]), f)
                 self.assertEqual(r["counts"], ["12", "3"], f)
                 self.assertEqual(r["labels"], ["Auto", "Light", "Dark"], f)
-                self.assertEqual(r["who"], w > 1000, f)                               # the user name: hidden at 1000 px and narrower
+                self.assertTrue(r["who"], f)  # full CN in the open menu at every width
                 worst = r["frame"].endswith("-worst")
                 self.assertEqual(r["whoTitle"], LONG_USER if worst else USER, f)       # a cut name is whole in its title
                 self.assertEqual((r["logo"], r["logoIn"], r["banner"]), (160, True, [BANNER, BANNER]) if worst else (None, None, []), f)

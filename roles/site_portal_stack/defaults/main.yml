@@ -38,6 +38,7 @@ portal_public_url: "https://{{ portal_server_name }}{{ (':' ~ portal_port) if po
 # moves, toasts slide in, panels open smoothly. auto: unless the system asks for reduced motion (as now); always: even then (their image may turn animations off
 # by policy - use it only if the site agrees); off: never. Print is still in every mode.
 portal_motion: auto                              # auto | always | off
+portal_start_page: false                         # Show To fix first. Admin > Appearance can override this.
 # The initial portal look. Viewers can pick another in the bar or open a link with ?look=KEY.
 # Contour: atlas | contour-lite; Metro: metro-atlas | metro-calm | metro-wall | metro; Others: atlas-clean | atlas-night | strata
 portal_look: metro-atlas

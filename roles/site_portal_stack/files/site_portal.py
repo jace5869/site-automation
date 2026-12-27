@@ -32,6 +32,7 @@ import gzip
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -45,6 +46,7 @@ import threading
 import contextlib
 import time
 import urllib.parse
+import posixpath
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -52,6 +54,9 @@ APP = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP)
 import site_portal_filters as rules  # noqa: E402  the actions' loader and rules (the deploy checks with the same)
 import ask_act  # noqa: E402
+import job_groups  # noqa: E402
+import to_fix  # noqa: E402
+import host_sheet  # noqa: E402
 import ask_store  # noqa: E402
 import ask_vmware  # noqa: E402
 import access_requests  # noqa: E402
@@ -452,7 +457,15 @@ def _parse_script(win_rules, doc, limit=None):
             matches = [h for h in rows if h in win]
             if matches:
                 win_groups[g] = matches
-    return {"hosts": hosts[:limit], "groups": grouped, "bad": bad, "ambiguous": hv.keys() & names,
+    addresses = {}
+    for h in hosts[:limit]:
+        addr = hv[h].get("ansible_host")
+        if isinstance(addr, str) and "%" not in addr:
+            try:
+                addresses[h] = str(ipaddress.ip_address(addr))
+            except ValueError:
+                pass
+    return {"hosts": hosts[:limit], "addresses": addresses, "groups": grouped, "bad": bad, "ambiguous": hv.keys() & names,
             "truncated": len(hosts) > limit or len(names) > limit or bool(bad), "win": win, "win_groups": win_groups}
 
 
@@ -655,6 +668,7 @@ class Config(object):
         # 1.136.1 / 1.140.0: portal_look - the look every viewer starts with; admins may override it live (portal-look.json)
         requested_skin = str(g("PORTAL_LOOK", DEFAULT_SKIN)).strip().lower()
         self.configured_skin = rules.site_portal_skin(requested_skin)
+        self.configured_start = flag(g("PORTAL_START_PAGE", "0"))
         self.look_store = None
         if self.configured_skin != requested_skin:
             logging.getLogger(__name__).warning("portal_look %r is unavailable. Using %s.", requested_skin, self.configured_skin)
@@ -989,6 +1003,10 @@ class Config(object):
         sp = "/" + raw_sp.strip("/")
         self.stigman_path = ((sp.rstrip("/") + "/") if re.match(r"^/[A-Za-z0-9_./-]*\Z", sp) and not raw_sp.startswith("//")
                              and "//" not in sp and ".." not in sp else "/")
+
+    @property
+    def start_page(self):
+        return self.look_store.read()[0]["start_page"] if self.look_store else self.configured_start
 
     @property
     def skin(self):
@@ -1814,6 +1832,9 @@ class Aap(object):
         wf_areas = cfg.workflow_areas if typ == "workflow" else None
         lab = rules.area_label_pick(labs, tname, str(r.get("playbook") or ""), cfg.playbook_areas, wf_areas)
         area, area_from = rules.area_for(tname, str(r.get("playbook") or ""), lab, cfg.playbook_areas, cfg.area_rules, wf_areas)
+        if not area:
+            area = job_groups.credential_area((r.get("summary_fields") or {}).get("credentials"))
+            area_from = "credential" if area else ""
         name = "%s_%d" % ("wf" if typ == "workflow" else "jt", tid)         # the id never moves to another template
         title = cfg.titles.get(tname.casefold()) or next(
             (t for t in (rules.site_portal_title_label(l, cfg.label_title) for l in sorted(labels)) if t), "") or tname[:120]
@@ -3688,12 +3709,12 @@ def _template_allowed(cfg, cn, action, permission="run", key=None, entry=None):
     return default or bool(row.get(field) and cfg.ad_groups and any(cfg.ad_groups.group_matches("templates", cn, row[field])))
 
 
-RUN_REFUSAL = "You are not on the list of people who may run actions here (portal_run_groups)."
-APPROVE_REFUSAL = "You are not on the list of people who may approve this workflow (portal_approvers, portal_approve_groups)."
+RUN_REFUSAL = "You are not on the list of people who may run actions here - ask in My access."
+APPROVE_REFUSAL = "You are not on the approvers list - Admin > Access says who decides."
 
 
 def run_refusal(cfg, cn):
-    return (RUN_REFUSAL + " Access — checked portal_runners, portal_run_groups, the template’s run groups "
+    return (RUN_REFUSAL + " Checked the run lists, the template’s run groups "
             "and the action’s who list. " + cfg.ad_read_status(cn))
 
 
@@ -3768,7 +3789,7 @@ class Portal(object):
             self.log.add({"event": "portal_grant_store_warning", "code": cfg.grant_store.warning_code, "warning": cfg.grant_store.warning})
         self.ad_search_limiter = portal_grants.SearchRateLimiter()
         # 1.140.0: server-side live default portal look (persisted in portal-look.json, audited in portal.log)
-        cfg.look_store = portal_access.LookStore(cfg.data, self.log, getattr(cfg, "configured_skin", DEFAULT_SKIN), rules.SKIN_KEYS, DEFAULT_SKIN)
+        cfg.look_store = portal_access.LookStore(cfg.data, self.log, getattr(cfg, "configured_skin", DEFAULT_SKIN), rules.SKIN_KEYS, DEFAULT_SKIN, cfg.configured_start)
         cfg.look_store.read()
         self.admin_catalog = cfg.admin_catalog = portal_admin.Catalog(self.aap, cfg)
         cfg.access_rows = lambda: access_rows(cfg)
@@ -3784,6 +3805,12 @@ class Portal(object):
             doc = json.load(fh)
         self.actions, problems = rules.check_actions((doc or {}).get("actions") if isinstance(doc, dict) else doc)
         self.actions = rules.site_portal_act_actions(self.actions, cfg.act_enabled)
+        self.cert_links = {k: self.actions.pop(k)["aap"]["name"] for k in ("cert_linux", "cert_windows")
+                           if k in self.actions and self.actions[k]["kinds"] == ["cert"]}
+        self.fix_cache = to_fix.Cache(45)
+        self.ticket_cache = to_fix.Cache(45)
+        self.schedule_cache = to_fix.Cache(300)
+        self.container_headlines = {}
         multi_host(self.actions, cfg)
         self.builtin = dict(self.actions)
         self.found = empty_discovery()
@@ -4695,7 +4722,7 @@ class Portal(object):
     # -- 1.78.0: the cards of the Actions page
     LAST_TTL = 60
 
-    def catalog(self, cn):
+    def catalog(self, cn, cached=False):
         """The actions visible to this person, including read-only cards: [{name, title, line, type, approval, labels, last: {status, finished}, off, dialog}]."""
         acts = self.mine(cn)
         runnable = {a["name"] for a in acts}
@@ -4704,7 +4731,7 @@ class Portal(object):
                 acts.extend(a for a in self.actions.values() if a["name"] not in runnable and template_allowed(self.cfg, cn, a, "view"))
         t = time.time()
         restoring = getattr(self, "restored", False)
-        if not restoring and t - getattr(self, "last_at", 0) > self.LAST_TTL:
+        if not cached and not restoring and t - getattr(self, "last_at", 0) > self.LAST_TTL:
             self.last_at = t
             # This cache serves every requester, including those who see different built-in actions.
             all_actions = list(self.actions.values())
@@ -4730,7 +4757,7 @@ class Portal(object):
             last = (getattr(self, "last", {}) or {}).get(a["name"]) or a.get("last") or {}
             template = a["aap"]["name"]
             override = a.get("icon_override") if a.get("discovered") else last.get("icon_override")
-            out.append({"view_only": a["name"] not in runnable, "icon": card_icon(template, a.get("area"), override), "changes_servers": changes_servers(template),
+            out.append({"grp": job_groups.for_action(a), "view_only": a["name"] not in runnable, "icon": card_icon(template, a.get("area"), override), "changes_servers": changes_servers(template),
                         "name": a["name"], "title": a["title"], "line": a.get("summary") or a.get("description") or "", "wf": a["aap"]["type"] == "workflow",
                         "approval": bool(a["approval"]) and a["aap"]["type"] == "workflow", "labels": a.get("labels") or [], "area": a.get("area") or AREA_OTHER,
                         "last": {"status": last.get("status", ""), "finished": last.get("finished", "")} if last.get("status") else {}, "off": off,
@@ -4859,11 +4886,19 @@ class Portal(object):
             code, data = self.aap.call("GET", "unified_jobs/?id__in=%s&page_size=%d" % (",".join(str(int(r["job_id"])) for r in recs), len(recs)))
             if code == 200:
                 rows = dict((int(x["id"]), x) for x in data.get("results") or [])
+        pending = self.pend
+        waiting = set()
+        if pending and time.time() - pending[0] < self.PENDING_TTL and pending[1][0] == 200:
+            waiting = {int(ap["summary_fields"]["source_workflow_job"]["id"]) for ap in pending[1][1]["rows"]}
         out = []
         for r in recs:
             u = rows.get(int(r["job_id"])) or {}
             st = u.get("status") or "unknown"
-            out.append({"id": int(r["job_id"]), "title": self.actions.get(r.get("action"), {}).get("title", r.get("action", "")), "status": st, "group": self.status_group(st),
+            grp = job_groups.for_action(self.actions.get(r.get("action")), r.get("template_name", ""))
+            out.append({"id": int(r["job_id"]), "title": self.actions.get(r.get("action"), {}).get("title", r.get("action", "")), "status_group": self.status_group(st),
+                        "status": "waiting for approval" if int(r["job_id"]) in waiting else st, "waiting": int(r["job_id"]) in waiting,
+                        "action": r.get("action", ""), "target": str(r.get("limit") or (r.get("values") or {}).get("target") or ""),
+                        "group": grp, "grp": grp,
                         "started": u.get("started") or r.get("at") or "", "aap_started": u.get("started") or "", "elapsed": u.get("elapsed"), "by": r.get("user", "")})
         return out
 
@@ -4876,19 +4911,33 @@ class Portal(object):
         cap = ((ap.get("summary_fields") or {}).get("user_capabilities") or {}).get("approve")
         return cap is True                      # 1.133.0 (Codex #8): no word from AAP - not decidable here (a placement goes to its own launch)
 
+    def fix_scope(self, cn):
+        """A previous answer (even its count) is invalid after access changes."""
+        with access_pinned(self.cfg):
+            cfg = self.cfg
+            pages = tuple((k, cfg.page_enforced(k), cfg.page_allowed(cn, k)) for k in portal_access.PAGES)
+            grants = tuple(tuple(sorted(cfg.template_grant_keys(cn, role).items())) for role in ("view", "run", "approve"))
+            return (cfg.viewer_133(cn), cfg.operations, cfg.insights, pages, grants, tuple(sorted(cfg.template_groups_for(cn))),
+                    json.dumps(access_rows(cfg), sort_keys=True),
+                    cfg.has_runner(cn), cfg.has_approver(cn), cfg.admin_allowed(cn))
+
     def summary(self, cn):
         """1.78.4, for the badges and toasts of every page: {running, recent: [{id, title, group}] (this person's newest 10), approvals (what this person may decide now),
         waiting (1.92.0: those approvals, for the toast "Approval waiting")}.
         Kept 10 seconds for each person, so a page that asks every 10 s costs AAP one read in that time."""
         t = time.time()
+        hit_fix = self.fix_cache.peek(cn)
+        count = hit_fix[1][0]["n"] if hit_fix and hit_fix[0] == self.fix_scope(cn) else None
         with self.lock:
             hit = self.summaries.get(cn)
             if hit and t - hit[0] < 10:
-                return hit[1]
-        jobs = self.job_list(cn, "mine", 50)
-        out = {"running": len([j for j in jobs if j["group"] == "running"]),
-               "recent": [{"id": j["id"], "title": j["title"], "group": j["group"], "status": j["status"]} for j in jobs
-                          if j["group"] == "running" or j["id"] in set(x["id"] for x in jobs[:10])], "approvals": 0}
+                return dict(hit[1], tofix=count)
+        jobs, launched = self.job_list(cn, "mine", 50), self.launched()
+        out = {"tofix": count, "running": len([j for j in jobs if j["status_group"] == "running"]),
+               "off": len([c for c in self.catalog(cn, cached=True) if c["off"]]),
+               "recent": [{"id": j["id"], "title": j["title"], "group": j["status_group"], "status": j["status"], "grp": j["grp"], "waiting": j["waiting"],
+                           "again": again_href(self.cfg, self, cn, launched.get(j["id"], {})) if j["status_group"] != "running" else ""} for j in jobs
+                          if j["status_group"] == "running" or j["id"] in set(x["id"] for x in jobs[:10])], "approvals": 0}
         if self.cfg.has_approver(cn) or self.cfg.template_member(cn, "approve_groups"):
             # 1.92.0: from the approvals every viewer shares (pending(): no AAP call of its own); the ones new to this person make a toast
             code, data = self.approvals(cn)
@@ -5121,6 +5170,15 @@ class Portal(object):
             view["hosts"] = [host_summary(h) for h in summaries if isinstance(h, dict)] if not why else []
         else:                           # an approval step and the like: its status only
             view["artifacts"], view["links"], view["buttons"] = {}, [], []
+        view["troubleshoot"] = ""
+        if cn and rec and view["status"] in ("failed", "error"):
+            target = str(view["limit"] or (view["values"] or {}).get("target") or "")
+            actions = {k: a for k, a in self.actions.items() if a["aap"]["name"] in ("Troubleshoot", "Windows troubleshoot")
+                       and not self.aap.ids.get(k, (None, ""))[1] and template_allowed(self.cfg, cn, a)}
+            group = job_groups.for_action(self.actions.get(view["action"]), view["name"])
+            links = to_fix.troubleshoot(self.cfg.path, actions, view["action_title"], group, target)
+            if links:
+                view["troubleshoot"] = links[0]["href"]
         return 200, view
 
     def outcome(self, view, arts, rec):
@@ -5350,7 +5408,7 @@ class Portal(object):
                 plan = self.placed_plan(wid, plan)
             out.append({"id": ap.get("id"), "name": ap.get("name") or "", "description": str(ap.get("description") or "")[:300], "created": ap.get("created") or "",
                         "timeout": ap.get("approval_expiration") or "", "workflow_job": wid, "workflow": wj.get("name", ""),
-                        "action": a["name"] if a else "", "title": a["title"] if a else (wj.get("name") or ""),
+                        "group": job_groups.for_action(a, wj.get("name", "")), "action": a["name"] if a else "", "title": a["title"] if a else (wj.get("name") or ""),
                         "requested_by": by, "values": rec.get("values") or {}, "launched_in": started,
                         "time_left": dur_text(left) if left is not None else "", "report": info.get("report") if cn else None,
                         "plan": info.get("plan") if cn else None, "deploy_plan": plan,
@@ -6021,15 +6079,23 @@ def _ops_nav(cfg, page, user=""):
         " is-cur" if cur_any else "", trig, btn, "".join(items))
 
 
+def actions_url(cfg):
+    return cfg.path + ("actions" if getattr(cfg, "start_page", False) else "")
+
+
 def shell(cfg, title, body, user="", token="", page="", data=None, head="", preview_denied=False, ask_kind="", ask_key=""):
     """A page in the report website's look: the banner, the bar (the portal's pages, who, the colours switch), the body; its
     scripts are static/portal-theme.js (the colours chosen last time) and static/portal.js (no inline script, no inline style)."""
     banner = ('<div class="banner">%s</div>' % esc(cfg.banner["text"])) if cfg.banner["on"] else ""
+    start = getattr(cfg, "start_page", False)
+    action_pages = ("actions", "action") if start else ("home", "action")
     nav_parts = ['<a href="%s%s"%s>%s</a>' % (cfg.path, href, ' aria-current="page"' if page in keys else "", esc(text))
-                 for keys, href, text in ((("home", "action"), "", "Actions"), (("jobs", "job"), "jobs", "Jobs"), (("reports",), "reports/", "Reports"),
+                 for keys, href, text in ((action_pages, "actions" if start else "", "Actions"),
+                                          (("jobs", "job"), "jobs", "Jobs"), (("reports",), "reports/", "Reports"),
                                           (("approvals",), "approvals", "Approvals"))]
-    if user:
-        nav_parts.append('<a href="%sdocs"%s>Docs</a>' % (cfg.path, ' aria-current="page"' if page == "docs" else ""))
+    if start:
+        nav_parts.insert(0, '<a href="%s"%s>Start</a>' % (cfg.path, ' aria-current="page"' if page == "home" else ""))
+    user_links = ""
     nav_user = "" if preview_denied else user
     page_allowed = getattr(cfg, "page_allowed", lambda *_: False)
     if not preview_denied:
@@ -6045,7 +6111,9 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
             nav_parts.append('<a href="%s%s"%s>%s</a>' % (cfg.path, entry["routes"][0][1:],
                              ' aria-current="page"' if page == key else "", esc(label)))
     if user and getattr(cfg, "my_access", False):
-        nav_parts.append('<a href="%saccess"%s>My access</a>' % (cfg.path, ' aria-current="page"' if page == "access" else ""))
+        user_links += '<a href="%saccess"%s>My access</a>' % (cfg.path, ' aria-current="page"' if page == "access" else "")
+    if user:
+        user_links += '<a href="%sdocs"%s>Docs</a>' % (cfg.path, ' aria-current="page"' if page == "docs" else "")
     nav = "".join(p for p in nav_parts if p)
     if nav_user and getattr(cfg, "admin_allowed", lambda _: False)(nav_user):
         nav += '<a href="%sadmin"%s>Admin</a>' % (cfg.path, ' aria-current="page"' if page == "admin" else "")
@@ -6088,12 +6156,25 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
                    (' data-ask-key="%s"' % esc(ask_key)) if ask_key else "",
                    esc(cfg.path), static_version("ask-act.js"))
             )
+    parts = user.split(".")
+    name = ("%s %s" % (parts[1].title(), parts[0].title())) if len(parts) >= 3 and parts[-1].isdigit() else user or "Account"
+    initials = "".join(w[0] for w in name.split())[:2].upper()
+    fix = "" if start else ('<button type="button" class="tofix-trigger" aria-controls="tofix-panel" aria-expanded="false" '
+                            'aria-haspopup="dialog">To fix<span id="tofix-n"></span></button>')
     bar = ('<div class="appbar">%s<div class="appbar-in"><a class="home" href="%s">%s%s%s</a>'
-           '<nav class="nav" aria-label="Portal">%s</nav><div class="tools">%s<span class="who" title="%s">%s</span>%s%s'
-           '<div class="seg" id="theme" role="group" aria-label="Colours">%s</div></div></div>%s</div>'
+           '<nav class="nav" aria-label="Portal">%s</nav><div class="tools">%s'
+           '<div class="b-find"><input type="search" role="combobox" id="b-find" placeholder="Find a host" aria-label="Find a host" '
+           'aria-autocomplete="list" aria-controls="b-findlist" aria-expanded="false" autocomplete="off" minlength="2" maxlength="80">'
+           '<div class="b-findlist" role="listbox" id="b-findlist" aria-label="Search results" hidden></div></div>%s%s'
+           '<button class="b-user" type="button" aria-haspopup="dialog" aria-controls="b-usermenu" aria-expanded="false" aria-label="%s">'
+           '<span class="b-av">%s</span><span class="b-name">%s</span> ▾</button>'
+           '<div class="b-usermenu" id="b-usermenu" role="dialog" aria-label="User menu" hidden>'
+           '<span class="who" title="%s">%s</span>%s<div class="seg" id="theme" role="group" aria-label="Colours">%s</div>'
+           '<div class="b-ulinks">%s</div></div></div></div>%s</div>'
            % (CONTOUR_SVG, cfg.path, ('<img class="logo" src="%sstatic/logo?v=%d" alt="%s">' % (cfg.path, cfg.logo_v, esc(cfg.title))) if cfg.logo
               else '<span class="mark" aria-hidden="true">%s</span>' % esc((cfg.title[:1] or "S").upper()), esc(cfg.title),
-              fz(until and site_festive.tree(st)), nav, bar_ask, esc(user), esc(user), fz(until and site_festive.menu(st, cfg.season_parts)), looks, seg,
+              fz(until and site_festive.tree(st)), nav, fix, bar_ask, fz(until and site_festive.menu(st, cfg.season_parts)),
+              esc(name), esc(initials), esc(name), esc(user), esc(user), looks, seg, user_links,
               fz(until and site_festive.lights(st, "sleigh" in site_festive.parts_of(st, cfg.season_parts)))))
     festive_head = ('<link rel="stylesheet" href="%sstatic/festive.css?v=%s"><script src="%sstatic/festive.js?v=%s"></script>'
                     % (cfg.path, site_festive.version(site_festive.CSS), cfg.path, site_festive.version(site_festive.JS))) if until else ""
@@ -6102,23 +6183,36 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
             '<link rel="stylesheet" href="%sstatic/portal.css"><link rel="stylesheet" href="%sstatic/portal-looks.css?v=%s">'
             '<link rel="stylesheet" href="%sstatic/depth.css?v=%s"><script src="%sstatic/depth.js?v=%s" defer></script>'
             '<link rel="stylesheet" href="%sstatic/banner.css">'
-            '<script src="%sstatic/portal-theme.js?v=%s"></script><script src="%sstatic/portal.js" defer></script>%s%s</head>'
-            '<body data-page="%s">%s%s%s%s<main>%s</main>%s</body></html>'
+            '<script src="%sstatic/portal-theme.js?v=%s"></script><script src="%sstatic/portal.js" defer></script>%s%s'
+            '<link rel="stylesheet" href="%sstatic/site-bar.css?v=%s"><script defer src="%sstatic/site-bar.js?v=%s"></script></head>'
+            '<body data-page="%s" data-start="%d">%s%s%s%s<main>%s</main>%s</body></html>'
             % (cfg.look, skin, skin, (' class="motion-%s"' % cfg.motion) if cfg.motion != "auto" else "",
                site_festive.html_attrs(until, st, cfg.season_parts, cfg.tz) if until else "", meta, esc(title), esc(cfg.title),
                cfg.path, cfg.path, static_version("portal-looks.css"),
                cfg.path, static_version("depth.css"), cfg.path, static_version("depth.js"), cfg.path,
-               cfg.path, static_version("portal-theme.js"), cfg.path, head, festive_head, esc(page),
+               cfg.path, static_version("portal-theme.js"), cfg.path, head, festive_head,
+               cfg.path, static_version("site-bar.css"), cfg.path, static_version("site-bar.js"), esc(page), int(start),
                CARD_SPRITE, fz(until and site_festive.snow(st)), banner, bar, body, banner))
+
+
+def page_note(text):
+    """Keep deployment setting names out of the diagnostics shown on forms."""
+    text = re.sub(r" \(portal_[^)]*\)|; portal_pick_max_hosts|\s+[-\u2013]\s+portal_\w+(?=\))", "", str(text))
+    return (text.replace("portal_inventory", "the portal inventory")
+            .replace("portal_requested_by", "the requester").replace("portal_inventories_max", "the inventory limit")
+            .replace("portal_logo ", "")
+            .replace("portal_ad_card_matches and portal_ad_card_attribute / _match are both", "two kinds of card rule are both"))
+    return re.sub(r"\bportal_([a-z0-9_]+)", lambda m: "the setting '%s'" % m.group(1).replace("_", " "), text)   # a last resort: never a raw setting name
 
 
 def message_page(cfg, title, text, user="", kind="info"):
     """The refused and not-here pages: a card in the look, the reason said."""
     chip = {"bad": '<span class="chip s-critical">%s%s</span>' % (icon("bad"), "Not accepted"),
             "info": '<span class="chip s-info">%s%s</span>' % (icon("skip"), "Not here")}[kind]
+    text = page_note(text)
     body = ('<div class="hero"><p class="crumb"><a href="%s">Actions</a></p><h1>%s</h1></div>'
             '<div class="note%s" role="alert"><p>%s %s</p><p class="muted-line"><a href="%s">Back to the actions</a></p></div>'
-            % (cfg.path, esc(title), " bad" if kind == "bad" else "", chip, esc(text), cfg.path))
+            % (actions_url(cfg), esc(title), " bad" if kind == "bad" else "", chip, esc(text), actions_url(cfg)))
     return shell(cfg, title, body, user, page="message")
 
 
@@ -6223,10 +6317,10 @@ AREA_OTHER = "Other"
 AREA_FIRST = rules.AREAS      # one section per platform, in this order (Linux, Windows, ... Admin); others by name; Other last
 
 
-def clock(cfg, t=None):
+def clock(cfg, t=None, seconds=False):
     """A time of day in report_time_zone (UTC without one): 06:01."""
     d = datetime.datetime.fromtimestamp(time.time() if t is None else t, cfg.tz or datetime.timezone.utc)
-    return d.strftime("%H:%M")
+    return d.strftime("%H:%M:%S" if seconds else "%H:%M")
 
 
 def last_run_html(cfg, last):
@@ -6256,7 +6350,7 @@ def why_panel(cfg, portal):
           '<li><b>%d</b> with the label <code>%s</code>%s</li>' % (f.get("labelled", 0), esc(cfg.label),
                                                               (" (%d without it)" % nolabel) if nolabel else "")]
     if skipped:
-        li.append('<li class="skip">Skipped:<ul>%s</ul></li>' % "".join('<li><b>%s</b> - %s</li>' % (esc(n), esc(w)) for n, w in skipped[:30]) +
+        li.append('<li class="skip">Skipped:<ul>%s</ul></li>' % "".join('<li><b>%s</b> - %s</li>' % (esc(n), esc(page_note(w))) for n, w in skipped[:30]) +
                   (("<p class=\"muted-line\">and %d more</p>" % (len(skipped) - 30)) if len(skipped) > 30 else ""))
     else:
         li.append('<li>Skipped: none</li>')
@@ -6267,9 +6361,9 @@ def why_panel(cfg, portal):
                   % (len(hidden), "".join('<li><b>%s</b> - %s</li>' % (esc(n), esc(w)) for n, w in hidden[:30]),
                      ("<p class=\"muted-line\">and %d more</p>" % (len(hidden) - 30)) if len(hidden) > 30 else "", esc(cfg.label_alone)))
     if cfg.logo_why:
-        li.append('<li class="muted-line">The logo is not shown: %s.</li>' % esc(cfg.logo_why.rstrip(".")))
+        li.append('<li class="muted-line">The logo is not shown: %s.</li>' % esc(page_note(cfg.logo_why.rstrip("."))))
     if not f.get("labelled") and cfg.publish_org and not f.get("no_execute") and not f.get("no_execute_why"):
-        li.append('<li class="warn">Nothing labelled yet: run <b>AAP - set up portal actions</b> (it applies <code>portal_publish_*</code>; Check first, then Run).</li>')
+        li.append('<li class="warn">Nothing labelled yet: run <b>AAP - set up portal actions</b> (Check first, then Run - see Docs).</li>')
     if f.get("no_execute_why"):
         li.append('<li>The labelled templates the account may not run could not be listed: %s</li>' % esc(f["no_execute_why"]))
     elif f.get("no_execute"):
@@ -6281,9 +6375,29 @@ def why_panel(cfg, portal):
             '<p class="muted-line">As of the last read of AAP.</p></div></details>' % "".join(li))
 
 
-def home_page(cfg, portal, cn, query=None):
+# Display order and the matching existing card artwork. Membership comes from the catalogue.
+PAGE_GROUPS = {"linux": "Linux", "windows": "Windows", "stig": "STIG", "storage": "VI & storage",
+               "certs": "Certificates", "network": "Network", "tickets": "Tickets", "act": "ACT", "admin": "Admin", "other": "Other"}
+
+
+def group_art(key):
+    area = {"storage": "NetApp", "tickets": "Tickets & incidents"}.get(key, PAGE_GROUPS.get(key, "Other"))
+    return CARD_GROUPS[area]
+
+
+def group_chip(group):
+    if not group:
+        return ""
+    return '<span class="b-gtag">%s%s</span> ' % (sprite_icon(group_art(group["key"])[0]), esc(group["label"]))
+
+
+def home_page(cfg, portal, cn, query=None, start=False):
     """The Actions page: the strip (AAP and its refresh), the filter tiles, the search, a card for each action. The tiles and the search are links and a form
     (they work without scripts); the page's script filters the same cards at once."""
+    if start:
+        body = ('<div class="hero"><h1>Start</h1><p class="lede">What to look at first</p></div>'
+                '<div id="tofix-start"></div><section id="b-recent"><h2>My last runs</h2></section>')
+        return shell(cfg, "Start", body, cn, token=portal.token(cn), page="home")
     q = query or {}
     show = (q.get("show") or [""])[-1]
     text = " ".join((q.get("q") or [""])[-1].split()).lower()[:80]
@@ -6305,12 +6419,12 @@ def home_page(cfg, portal, cn, query=None):
     strip = ('<div class="card strip"><div class="l">%s<span>%s</span></div><div class="r"><span>%s %s</span>'
              '<form method="post" action="%srefresh"><input type="hidden" name="portal-token" value="%s"><button type="submit" id="refresh">%s Refresh</button></form></div></div>'
              % (('<span class="chip s-ok">%s Connected</span>' % icon("ok")) if ok else ('<span class="chip s-critical">%s Not connected</span>' % icon("bad")),
-                ("AAP: <b>%d job%s found</b>" % (len(cards), "" if len(cards) == 1 else "s")) if ok else esc(err or portal.aap.ready or "AAP could not be asked"),
+                ("AAP: <b>%d job%s found</b>" % (len(cards), "" if len(cards) == 1 else "s")) if ok else esc(page_note(err or portal.aap.ready or "AAP could not be asked")),
                 ("Refreshed %d s ago, wait a minute between refreshes. Last refreshed" % int(wait)) if wait else "Last refreshed",
                 clock(cfg, getattr(portal, "last_at", None) or portal.whole_at or portal.found_at or None), cfg.path, esc(portal.token(cn)), icon("refresh")))
     def tile(key, word, n, extra=""):
         return '<a class="ft%s" href="%s%s" data-show="%s" aria-current="%s"><span class="k">%s</span><span class="v">%d</span></a>' % (
-            extra, cfg.path, ("?show=" + key) if key else "", key, "true" if show == key else "false", word, n)
+            extra, actions_url(cfg), ("?show=" + key) if key else "", key, "true" if show == key else "false", word, n)
     tiles = '<div class="ftiles" id="ftiles" role="group" aria-label="Filter">%s%s%s%s</div>' % (
         tile("", "All", len(cards)), tile("job", "Job templates", len(jt)), tile("workflow", "Workflows", len(wf)), tile("failed", "Last run failed", len(bad), " bad"))
     def shown_card(c):
@@ -6321,17 +6435,19 @@ def home_page(cfg, portal, cn, query=None):
     vis = [c for c in cards if shown_card(c)]
     find = ('<form class="find" method="get" action="%s"><input type="search" id="aq" name="q" value="%s" placeholder="Search name, description or label" aria-label="Search the actions" autocomplete="off">'
             '%s<kbd title="Press / to search">/</kbd><span class="cnt" id="acount" aria-live="polite">%d of %d</span></form>'
-            % (cfg.path, esc(text), ('<input type="hidden" name="show" value="%s">' % esc(show)) if show else "", len(vis), len(cards)))
+            % (actions_url(cfg), esc(text), ('<input type="hidden" name="show" value="%s">' % esc(show)) if show else "", len(vis), len(cards)))
     def card(c):
+        grp = c.get("grp") or {}
+        origin = ('<span class="b-gfrom">Group from: %s</span>' % esc(grp["from"])) if grp.get("key") == "other" else ""
         picks = "" if c["dialog"] else ' data-pick="1"'
         if c.get("view_only"):
             report = reports.get(portal.actions[c["name"]]["aap"]["name"])
             link = '<a class="btn" href="%s">Open report</a>' % esc(report) if report else ""
             return ('<li data-wf="%d" data-failed="0" data-q="%s" data-name="%s" data-title="%s"%s>'
                     '<article class="card tcard"><div class="top"><span class="ico">%s</span><h3>%s</h3></div>'
-                    '<div class="meta"><span class="badge">View only</span></div><p>%s</p>%s</article></li>' %
+                    '<div class="meta"><span class="badge">View only</span>%s</div><p>%s</p>%s</article></li>' %
                     (c["wf"], esc(" ".join([c["title"], c["line"]] + c["labels"]).lower()), esc(c["name"]), esc(c["title"].lower()),
-                     "" if c in vis else " hidden", sprite_icon(c["icon"]), esc(c["title"]), esc(c["line"]), link))
+                     "" if c in vis else " hidden", sprite_icon(c["icon"]), esc(c["title"]), origin, esc(c["line"]), link))
         off = c["off"]
         ask_attr = (' data-ask-key="actions:action:%s"' % esc(c["name"])) if (getattr(cfg, "act_enabled", False) and not off) else ""
         return ('<li data-wf="%d" data-failed="%d" data-q="%s" data-name="%s" data-title="%s"%s><article class="card tcard%s"><div class="top"><span class="ico">%s</span><h3>%s</h3></div>'
@@ -6340,26 +6456,45 @@ def home_page(cfg, portal, cn, query=None):
                    "" if c in vis else " hidden", " off" if off else "",
                    sprite_icon(c["icon"]), esc(c["title"]), "Workflow" if c["wf"] else "Job template",
                    ('<span class="changes-servers">%sChanges servers</span>' % sprite_icon("changes") if c["changes_servers"] else "")
-                   + ('<span class="badge">Approval</span>' if c["approval"] else "") + ('<span class="badge off">%s Off</span>' % icon("lock") if off else ""),
+                   + ('<span class="badge">Approval</span>' if c["approval"] else "") + ('<span class="badge off">%s Off</span>' % icon("lock") if off else "") + origin,
                    ('<p>%s</p>' % esc(c["line"])) if c["line"] else '<p class="none">No description</p>', last_run_html(cfg, c["last"]) if not off else
-                   '<p class="offline" title="%s">%s<span>Off: %s</span></p>' % (esc(off), icon("lock"), esc(off)),
+                   '<p class="offline" title="%s">%s<span>Off: %s</span></p>' % (esc(page_note(off)), icon("lock"), esc(page_note(off))),
                    ('<div class="lab">%s</div>' % "".join('<span class="tg">%s</span>' % esc(l) for l in c["labels"])) if c["labels"] else "",
                    ask_attr,
                    cfg.path, esc(c["name"]),
                    ('<a class="btn pri" href="%sactions/%s"%s data-run>Run %s</a>' % (cfg.path, esc(c["name"]), picks, icon("arrow"))) if not off else ""))
     groups = {}
     for c in sorted(cards, key=lambda x: x["title"].lower()):
-        groups.setdefault(c.get("area") or AREA_OTHER, []).append(c)
-    order = sorted(groups, key=lambda g: (g == AREA_OTHER, AREA_FIRST.index(g) if g in AREA_FIRST else len(AREA_FIRST), g.lower()))
-    grid = '<div id="agrid">%s</div>' % "".join(
-        '<section class="grp tint-%s" data-area="%s"%s><h2>%s <span class="count">%d</span></h2><ul class="acts cols3">%s</ul></section>'
-        % (CARD_GROUPS.get(g, CARD_GROUPS["Other"])[1], esc(g), "" if any(c in vis for c in groups[g]) else " hidden",
-           esc(g), len([c for c in groups[g] if c in vis]), "".join(card(c) for c in groups[g])) for g in order)
+        grp = c.get("grp") or {}
+        key = grp.get("key") or c.get("area") or AREA_OTHER
+        groups.setdefault(key, {}).setdefault(grp.get("sub") or "", []).append(c)
+    order = list(PAGE_GROUPS) if any(c.get("grp") for c in cards) else []
+    order += sorted((g for g in groups if g not in order),
+                    key=lambda g: (g == AREA_OTHER, AREA_FIRST.index(g) if g in AREA_FIRST else len(AREA_FIRST), g.lower()))
+    sections = []
+    for key in order:
+        subs = groups.get(key, {})
+        label = PAGE_GROUPS.get(key, key)
+        glyph, tint = group_art(key) if key in PAGE_GROUPS else CARD_GROUPS.get(key, CARD_GROUPS["Other"])
+        count = sum(c in vis for rows in subs.values() for c in rows)
+        lists = []
+        # The unheaded list also receives cards moved here in this browser.
+        for sub in sorted(set(subs) | {""}, key=lambda v: (not v, v.lower())):
+            rows = subs.get(sub, [])
+            hidden = "" if any(c in vis for c in rows) else " hidden"
+            if sub and len(subs) > 1:
+                lists.append('<h3 class="b-sub"%s>%s</h3>' % (hidden, esc(sub)))
+            lists.append('<ul class="acts cols3"%s>%s</ul>' % (hidden, "".join(card(c) for c in rows)))
+        sections.append('<section class="grp tint-%s" data-area="%s"%s%s><h2>%s%s <span class="count">%d</span></h2>%s%s</section>'
+                        % (tint, esc(label), (' data-grp="%s"' % key) if key in PAGE_GROUPS else "", "" if count else " hidden",
+                           sprite_icon(glyph) if key in PAGE_GROUPS else "", esc(label), count,
+                           '<p class="muted-line">Groups never change who may see or run a job.</p>' if key == "other" else "", "".join(lists)))
+    grid = '<div id="agrid">%s</div>' % "".join(sections)
     body = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal</span></p><h1>What you can start</h1>'
             '<p class="lede">Every job from AAP that the portal\'s account may run and that carries the portal label, and the portal\'s own actions. Run asks you to confirm.</p></div>'
             '%s%s%s%s%s%s<dialog class="dlg" id="dlg" aria-labelledby="dlg-t"></dialog><dialog class="dlg drawer" id="drawer" aria-label="Details"></dialog>'
-            % (strip, why_panel(cfg, portal) if cfg.label and cfg.viewer_133(cn) else "", tiles, find, grid if cards else "", '' if cards else '<p class="empty">No action is open to you here. Check the run lists (portal_run_groups, portal_runners) and the action\'s own access settings.</p>'))
-    return shell(cfg, "Actions", body, cn, token=portal.token(cn), page="home",
+            % (strip, why_panel(cfg, portal) if cfg.label and cfg.viewer_133(cn) else "", tiles, find, grid if cards else "", '' if cards else '<p class="empty">No action is open to you here. Ask for access in My access.</p>'))
+    return shell(cfg, "Actions", body, cn, token=portal.token(cn), page="actions" if getattr(cfg, "start_page", False) else "home",
                  ask_kind="actions" if cards else "", ask_key="catalog" if cards else "")
 
 
@@ -6389,7 +6524,7 @@ def details_html(cfg, portal, cn, name):
     run = ('<a class="btn pri" href="%sactions/%s" data-run%s>Run %s</a>' % (cfg.path, esc(name), "" if not picker_vars(a) else ' data-pick="1"', icon("arrow")))
     return ('<div class="dbody"><div class="hd2"><h2 id="dt">%s</h2><a class="btn" href="%s" data-close>Close</a></div><div class="meta"><span class="ty">%s</span></div>%s'
             '<h3>Labels</h3>%s<h3>Asks for</h3><ul class="plain">%s</ul>%s<h3>Last 5 runs</h3><ul class="plain runs">%s</ul><div class="btns">%s</div></div>'
-            % (esc(a["title"]), cfg.path, "Workflow" if a["aap"]["type"] == "workflow" else "Job template",
+            % (esc(a["title"]), actions_url(cfg), "Workflow" if a["aap"]["type"] == "workflow" else "Job template",
                (("<p>%s</p>" % esc(line)) if line else '<p class="muted-line">No description</p>') + described_html(a) + area_line(a),
                ('<div class="lab">%s</div>' % labels) if labels else '<p class="muted-line">None</p>', asks,
                ('<h3>The form (from the survey in AAP)</h3><table class="q"><thead><tr><th>Question</th><th>Type</th></tr></thead><tbody>%s</tbody></table>' % qs) if qs else "",
@@ -6430,7 +6565,7 @@ def choice_label(c):
 def area_line(a):
     """Where a card's area came from (1.78.4): label, playbook, catalog, your rule, name - for a found template; the actions file for a built-in one."""
     src = {"label": "its portal-area: label", "playbook": "its playbook's area in the job catalog", "catalog": "its workflow's area in the job catalog",
-           "your rule": "your rule (portal_area_rules)",
+           "your rule": "your rule in the site settings",
            "name": "its name", "": ""}.get(a.get("area_from", "file" if not a.get("discovered") else ""), "")
     if not a.get("discovered"):
         src = "the actions file"
@@ -6442,7 +6577,7 @@ def details_page(cfg, portal, cn, name):
     frag = details_html(cfg, portal, cn, name)
     if frag is None:
         return message_page(cfg, "Not here", "There is no action %s here." % name, cn)
-    body = '<div class="hero"><p class="crumb"><a href="%s">Actions</a><span>/</span><span class="eyebrow">Details</span></p><h1>What this action is</h1></div><div class="card panel drawer-page">%s</div>' % (cfg.path, frag)
+    body = '<div class="hero"><p class="crumb"><a href="%s">Actions</a><span>/</span><span class="eyebrow">Details</span></p><h1>What this action is</h1></div><div class="card panel drawer-page">%s</div>' % (actions_url(cfg), frag)
     return shell(cfg, "Details", body, cn, page="action")
 
 
@@ -6510,7 +6645,7 @@ def action_page(cfg, portal, cn, name, query, embed=False):
                 '<div class="card panel field" id="lvg-host"><h2>Pick one Linux host</h2>%s'
                 '<button type="button" class="btn pri" id="lvg-start">Next · Check layout →</button></div>'
                 '<div id="lvg-body"></div><p role="alert" class="lvg-error" id="lvg-error"></p></section>'
-                % (esc(sent.get("report_job", "")), esc(sent.get("finding_id", "")), cfg.path, esc(a["title"]), esc(a["summary"]), picker))
+                % (esc(sent.get("report_job", "")), esc(sent.get("finding_id", "")), actions_url(cfg), esc(a["title"]), esc(a["summary"]), picker))
         return shell(cfg, a["title"], body, cn, token=portal.token(cn), page="action", head=head)
     # Refresh-volume-list can populate a site's own templates and question names.
     survey = {}
@@ -6577,16 +6712,16 @@ def action_page(cfg, portal, cn, name, query, embed=False):
             ctl = '<input id="f-%s" name="%s" value="%s" maxlength="%d" autocomplete="off" spellcheck="false"%s>' % (
                 esc(vn), esc(vn), esc(v), var.get("max", rules.HOST_MAX), ' aria-describedby="%s"' % pid if p else "")
         fields.append('<div class="field%s"><label id="l-%s" for="f-%s">%s</label>%s%s<p class="why" id="%s">%s</p></div>' % (
-            " bad" if p else "", esc(vn), esc(vn), esc(var["label"]) + (" *" if req else ""), hint, ctl, pid, esc(("%s %s" % (var["label"], p)) if p else "")))
+            " bad" if p else "", esc(vn), esc(vn), esc(var["label"]) + (" *" if req else ""), hint, ctl, pid, esc(("%s %s" % (var["label"], page_note(p))) if p else "")))
     general = problems.get("", "")
     busy = portal.running(name, values) if allowed else None
     status = []
     if not allowed:
         status.append('<p class="note bad" role="alert"><b>Not for you.</b> %s</p>' % esc(run_refusal(cfg, cn)))
     if off:
-        status.append('<p class="note bad" role="alert"><b>Off.</b> %s</p>' % esc(off))
+        status.append('<p class="note bad" role="alert"><b>Off.</b> %s</p>' % esc(page_note(off)))
     if general:
-        status.append('<p class="note bad" role="alert"><b>Not started.</b> %s</p>' % esc(general))
+        status.append('<p class="note bad" role="alert"><b>Not started.</b> %s</p>' % esc(page_note(general)))
     if busy:
         status.append('<p class="note bad" role="alert"><b>Running already.</b> Job <a href="%sjobs/%d">%d</a> (%s), started by %s, '
                       'is doing this for this finding now. Follow it there; Run is off until it ends.</p>'
@@ -6616,9 +6751,9 @@ def action_page(cfg, portal, cn, name, query, embed=False):
             '<div class="btns">%s<a class="btn" href="%s">Cancel</a>'
             '<span class="state" id="state" aria-live="polite"></span></div></form></div>'
             '<div class="card panel"><h2>What happens</h2><dl class="def">%s</dl></div></div>'
-            % (cfg.path, esc(a["title"]), ('<p class="lede">%s</p>' % esc(line)) if line else "", "".join(status), esc(name), cfg.path, esc(name),
+            % (actions_url(cfg), esc(a["title"]), ('<p class="lede">%s</p>' % esc(line)) if line else "", "".join(status), esc(name), cfg.path, esc(name),
                esc(portal.token(cn)), esc(a.get("sig", "")), ("".join(fields) or '<p class="sub">This action takes no values.</p>') + jt_html,
-               ('<button type="submit" class="pri" id="go"%s>Run</button>' % ("" if can else " disabled")) if allowed else "", cfg.path, dl))
+               ('<button type="submit" class="pri" id="go"%s>Run</button>' % ("" if can else " disabled")) if allowed else "", actions_url(cfg), dl))
     return shell(cfg, a["title"], body, cn, token=portal.token(cn), page="action")
 
 
@@ -6641,7 +6776,7 @@ def picker_html(portal, field, selected, cap, label_id="", described="", setting
     elif iid:
         inv = portal.aap.inventory_items("", PICK_SHOWN, iid=iid, os_=os_)
     else:
-        inv = portal.aap.inventory_items("", PICK_SHOWN, os_=os_) if portal.cfg.inventory else {"items": [], "matches": 0, "error": "portal_inventory is not set."}
+        inv = portal.aap.inventory_items("", PICK_SHOWN, os_=os_) if portal.cfg.inventory else {"items": [], "matches": 0, "error": "No inventory is set - see Docs."}
     chosen = set(selected)
 
     def opt(i):
@@ -6660,19 +6795,19 @@ def picker_html(portal, field, selected, cap, label_id="", described="", setting
                    for lab, part in (("Groups", gs), ("Hosts", hs)) if part)
     extra = "".join('<option value="%s" selected>%s</option>' % (esc(n), esc(n)) for n in selected if n not in set(i["name"] for i in inv["items"]))
     more = ('<p class="help">The first %d of %d are listed. With scripts on, the search box finds the rest.</p>' % (PICK_SHOWN, inv["matches"])) if inv["matches"] > PICK_SHOWN else ""
-    err = ('<p class="help bad">%s</p>' % esc(inv["error"])) if inv.get("error") else ""
+    err = ('<p class="help bad">%s</p>' % esc(page_note(inv["error"]))) if inv.get("error") else ""
     if inv.get("reading"):
         err = '<p class="help">Reading the inventory (the first time can take a minute)... Refresh to see the hosts.</p>'
-    osn = ('<p class="muted-line pk-os">%s</p>' % esc(inv["os_note"])) if inv.get("os_note") else (
-        '<p class="muted-line pk-os">Windows hosts only (portal_windows_hosts_from).</p>' if os_ == "windows" else "")
+    osn = ('<p class="muted-line pk-os">%s</p>' % esc(page_note(inv["os_note"]))) if inv.get("os_note") else (
+        '<p class="muted-line pk-os">Windows hosts only.</p>' if os_ == "windows" else "")
     inv_attr = (' data-inv="%s"' % ",".join(str(int(i)) for i in iid)) if multi else ((' data-inv="%d"' % iid) if iid else "")
     inv_word = "inventories" if multi else "inventory"
     return ('<div class="picker" data-picker="%s" data-max="%d" data-setting="%s" data-src="%sapi/inventory"%s%s%s>%s<select multiple size="8" id="f-%s" name="%s"%s>%s%s</select>%s%s'
-            '<p class="help">Hosts and groups of the AAP %s <b>%s</b>; hold Ctrl to pick several. At most %d hosts (a group counts by its hosts; %s).</p></div>'
+            '<p class="help">Hosts and groups of the AAP %s <b>%s</b>; hold Ctrl to pick several. At most %d hosts (a group counts by its hosts).</p></div>'
             % (esc(field), cap, esc(setting), portal.cfg.path, inv_attr, (' data-os="%s"' % esc(os_)) if os_ else "",
                (' data-action="%s"' % esc(action)) if action else "", osn,
                esc(field), esc(field), (' aria-describedby="%s"' % described) if described else "", opts, extra, err, more,
-               inv_word, esc(inv_name or portal.cfg.inventory or "of the portal"), cap, esc(setting)))
+               inv_word, esc(inv_name or portal.cfg.inventory or "of the portal"), cap))
 
 
 PICK = re.compile(r"^(\d{1,12})~([A-Za-z0-9_.:/@-]{1,200})$")
@@ -6693,7 +6828,7 @@ def steps_html(n):
 def pick_hero(cfg, a, step, lede):
     eyebrow = {1: "Pick the host", 2: "Pick the finding", 3: "Confirm"}[step]
     return ('<div class="hero"><p class="crumb"><a href="%s">Actions</a><span>/</span><span class="eyebrow">%s</span></p><h1>%s</h1><p class="lede">%s</p>%s</div>'
-            % (cfg.path, eyebrow, esc(a["title"]), esc(lede), steps_html(step)))
+            % (actions_url(cfg), eyebrow, esc(a["title"]), esc(lede), steps_html(step)))
 
 
 def parse_hosts(text):
@@ -6711,7 +6846,7 @@ def sev_chip(sev):
 
 
 def pick_step1(cfg, portal, cn, name, a, hv, texts="", problems=None):
-    notes = "".join('<p class="note bad" role="alert"><b>%s</b> %s</p>' % (esc(h), esc(w)) for h, w in (problems or {}).items())
+    notes = "".join('<p class="note bad" role="alert"><b>%s</b> %s</p>' % (esc(h), esc(page_note(w))) for h, w in (problems or {}).items())
     body = (pick_hero(cfg, a, 1, "Pick the host - or up to %d. The portal then shows what the reports found on it." % cfg.pick_max_hosts) + notes +
             '<div class="two one"><div class="card panel"><h2>Which host?</h2><form method="get" action="%sactions/%s">'
             '<div class="field hostbox"><label for="f-hosts">Host</label>%s<div class="btns"><button type="submit" class="pri">Find findings</button></div>'
@@ -6727,7 +6862,7 @@ def pick_row(i, host_i, it, checked, cfg, now):
     return ('<li><label class="pick%s"><input type="checkbox" name="pick%d" value="%d~%s"%s><span class="body"><span class="t"><b>%s</b><span>%s</span></span>'
             '<span class="m">%s \u00b7 %s \u00b7 job %d</span></span></label></li>'
             % (" sel" if checked else "", host_i, it["job"], esc(it["id"]), " checked" if checked else "", esc(it["title"]),
-               ('<span class="newest">newest</span> ' if checked else "") + sev_chip(it["severity"]), esc(it["report"]), esc(when_text(cfg, it["finished"], now)), it["job"]))
+               ('<span class="newest">newest</span> ' if checked else "") + sev_chip(it["severity"]), esc(it["report"]), esc(when_text(cfg, it["finished"], now).replace("-", "‑")), it["job"]))
 
 
 def pick_step2(cfg, portal, cn, name, a, hv, hosts, over_n=0):
@@ -6754,13 +6889,13 @@ def pick_step2(cfg, portal, cn, name, a, hv, hosts, over_n=0):
             groups.append('<div class="group">%s<div class="note" role="status"><p><span class="chip s-info">%s Nothing found</span> No finding of this action\'s kind on this host '
                           'in the reports of the last %d days.</p></div>%s</div>' % (head, icon("skip"), cfg.finding_days, older))
     looked_rows = "".join('<tr><td>%s</td><td class="num">%d</td><td class="mono nw">%s</td><td class="num">%d</td></tr>'
-                          % (esc(r["report"]), r["jobs"], esc(when_text(cfg, r["newest"], now)), r["found"]) for r in res["looked"])
-    looked = ('<section class="sec"><h2>What the portal looked at</h2><div class="tw"><table><thead><tr><th>Report</th><th class="num">Jobs read</th><th>Newest</th>'
+                          % (esc(r["report"]), r["jobs"], esc(when_text(cfg, r["newest"], now).replace("-", "‑")), r["found"]) for r in res["looked"])
+    looked = ('<section class="sec"><h2>What the portal looked at</h2><div class="tw findings"><table><thead><tr><th>Report</th><th class="num">Jobs read</th><th>Newest</th>'
               '<th class="num">Findings of this kind</th></tr></thead><tbody>%s</tbody></table></div></section>'
               % looked_rows) if res["looked"] else ('<p class="muted-line">No report job finished in the last %d days (%s).</p>'
                                                       % (cfg.finding_days, esc(", ".join(cfg.finding_playbooks) or "no report playbook is set")))
     notes = ('<div class="note warn" role="status"><p><b>Not everything could be read.</b> %s</p><p class="muted-line">The portal\'s AAP account needs Organization Auditor '
-             'to read the report jobs (portal_setup_portal_auditor, docs/SITE_PORTAL.md).</p></div>' % esc("; ".join(res["notes"][:6]))) if res["notes"] else ""
+             'to read the report jobs - see Docs.</p></div>' % esc("; ".join(res["notes"][:6]))) if res["notes"] else ""
     if any_pick:
         form = ('<form method="get" action="%sactions/%s"><input type="hidden" name="hosts" value="%s">%s<div class="btns"><button type="submit" class="pri">%s</button>'
                 '<a class="btn" href="%sactions/%s">Change host%s</a><span class="state">You can still change everything on the next page.</span></div></form>'
@@ -6771,7 +6906,7 @@ def pick_step2(cfg, portal, cn, name, a, hv, hosts, over_n=0):
                 % (cfg.path, cfg.path, esc(name)))
     lede = ("Nothing to act on for %s." % ("this host" if len(hosts) == 1 else "these hosts")) if not any_pick else (
         "Tick the findings to act on. The newest is ticked; each ticked one becomes its own job%s." % (" - or skip a host" if many else ""))
-    over = ('<div class="note bad" role="alert"><p><b>Too many.</b> %s jobs would start; at most %d can start from one page (portal_pick_max_launches). '
+    over = ('<div class="note bad" role="alert"><p><b>Too many.</b> %s jobs would start; at most %d can start from one page. '
             'Untick some, or do the rest in a second pass.</p></div>' % (esc(over_n), cfg.pick_max)) if over_n else ""
     body = pick_hero(cfg, a, 2, lede) + over + notes + form + looked
     return shell(cfg, a["title"], body, cn, page="action")
@@ -6918,21 +7053,43 @@ def ring_html(pg, done, waiting):
 
 def job_list_html(cfg, portal, cn, items, sel, scope):
     approver = cfg.has_approver(cn)
+    items = [dict(x, group=x.get("status_group", x["group"])) for x in items]
     counts = dict((g, len([x for x in items if x["group"] == g])) for g, _w in portal.GROUPS)
-    seg = '<div class="seg2" role="group" aria-label="Whose jobs"><a class="%s" href="%sjobs?scope=mine">My jobs</a>%s</div>' % (
-        "on" if scope != "all" else "", cfg.path,
-        ('<a class="%s" href="%sjobs?scope=all">All jobs</a>' % ("on" if scope == "all" else "", cfg.path)) if approver else "")
+    scopes = [("mine", "My jobs")] + ([("all", "All jobs")] if approver else []) + [("scheduled", "Scheduled")]
+    seg = '<div class="seg2" role="group" aria-label="Whose jobs">%s</div>' % "".join(
+        '<a class="%s" href="%sjobs?scope=%s">%s</a>' % ("on" if scope == key else "", cfg.path, key, label) for key, label in scopes)
+    if scope == "scheduled":
+        return ('<aside class="card jl" id="jl" data-scope="scheduled">%s<p role="status" id="schedule-note">Reading ...</p>'
+                '<ul id="scheduled" class="b-work"></ul></aside>') % seg
+    groups = {}
+    for item in items:
+        key = (item.get("grp") or {}).get("key")
+        if key:
+            groups[key] = groups.get(key, 0) + 1
+    group_filters = '<div class="chips" id="jgroups" role="group" aria-label="Job group">%s</div>' % (
+        ('<button type="button" data-grp="" aria-pressed="true">All %d</button>' % len(items) + "".join(
+            '<button type="button" data-grp="%s" aria-pressed="false">%s %d</button>' % (key, esc(label), groups[key])
+            for key, label in PAGE_GROUPS.items() if key in groups)) if groups else "")
     chips = '<button type="button" data-st="" aria-pressed="true">All %d</button>' % len(items) + "".join(
         '<button type="button" data-st="%s" aria-pressed="false">%s %d</button>' % (g, w, counts[g]) for g, w in portal.GROUPS)
-    rows = "".join('<li data-st="%s" data-status="%s" data-q="%s"%s%s><a href="%sjobs/%d?scope=%s"><span class="d %s" aria-hidden="true"></span><span class="t">%s<small>Job %d%s</small></span>'
+    def duration(x):
+        if x.get("waiting"):
+            return status_chip(x["status"], True)
+        if x["group"] == "running":
+            return "running" if x["status"] == "running" else "queued"
+        return esc(dur_text(x["elapsed"]))
+
+    rows = "".join('<li data-grp="%s" data-st="%s" data-status="%s" data-q="%s"%s%s><a href="%sjobs/%d?scope=%s"><span class="d %s" aria-hidden="true"></span><span class="t">%s<small>%sJob %d%s</small></span>'
                    '<span class="r">%s<small>%s</small></span></a></li>'
-                   % (x["group"], esc(x["status"]), esc(("%s %d %s" % (x["title"], x["id"], x["by"])).lower()), ' class="on" aria-current="true"' if x["id"] == sel else "", started_attr(x), cfg.path, x["id"],
-                      "all" if scope == "all" else "mine", GROUP_DOT[x["group"]], esc(x["title"]), x["id"],
-                      (" \u00b7 " + esc(x["by"])) if scope == "all" else "", esc(shown(cfg, x["started"])), esc(dur_text(x["elapsed"]) if x["group"] != "running" else "running" if x["status"] == "running" else "queued"))
+                   % (esc((x.get("grp") or {}).get("key", "")), x["group"], esc(x["status"]), esc(("%s %d %s" % (x["title"], x["id"], x["by"])).lower()),
+                      ' class="on" aria-current="true"' if x["id"] == sel else "", "" if x.get("waiting") else started_attr(x), cfg.path, x["id"],
+                      "all" if scope == "all" else "mine", GROUP_DOT[x["group"]], esc(x["title"]), group_chip(x.get("grp")), x["id"],
+                      (" \u00b7 " + esc(x["by"])) if scope == "all" else "", esc(shown(cfg, x["started"]).replace("-", "‑")),
+                      duration(x))
                    for x in items)
     return ('<aside class="card jl" id="jl" data-scope="%s">%s<div class="find"><input type="search" id="jq" placeholder="Search job, job id or who started it" aria-label="Search the jobs" autocomplete="off">'
-            '</div><div class="chips" id="jchips" role="group" aria-label="Status">%s</div><ul class="jrows" id="jrows">%s</ul>%s</aside>'
-            % (esc(scope), seg, chips, rows, "" if items else '<p class="empty">Nothing started yet.</p>'))
+            '</div><div class="chips" id="jchips" role="group" aria-label="Status">%s</div>%s<ul class="jrows" id="jrows">%s</ul>%s</aside>'
+            % (esc(scope), seg, chips, group_filters, rows, "" if items else '<p class="empty">Nothing started yet.</p>'))
 
 
 def note_pct(pc, est):
@@ -6943,7 +7100,7 @@ def note_pct(pc, est):
     return "%s (estimated from this job's last good run)." % word
 
 
-def again_link(cfg, portal, cn, j):
+def again_href(cfg, portal, cn, j):
     """1.78.4: 'Run again with the same answers' on a finished job: the confirm page of its action with the answers filled in (never a password, nothing that was hidden);
     the person still presses Run there. '' when the action is gone or off, the person may not run it, or it was a step of another job."""
     a = portal.actions.get(j.get("action") or "")
@@ -6961,8 +7118,13 @@ def again_link(cfg, portal, cn, j):
         v = ",".join(str(x) for x in v) if isinstance(v, list) else str(v)
         if len(v) <= 1000:
             q.append((k, v))
-    return '<a class="btn pri" href="%sactions/%s%s" data-again title="Opens the confirm page with the same answers; you press Run there">%s Run again with the same answers</a>' % (
-        cfg.path, esc(j["action"]), ("?" + urllib.parse.urlencode(q)) if q else "", icon("refresh"))
+    return "%sactions/%s%s" % (cfg.path, j["action"], ("?" + urllib.parse.urlencode(q)) if q else "")
+
+
+def again_link(cfg, portal, cn, j):
+    href = again_href(cfg, portal, cn, j)
+    return href and ('<a class="btn pri" href="%s" data-again title="Opens the confirm page with the same answers; you press Run there">%s Run again with the same answers</a>'
+                     % (esc(href), icon("refresh")))
 
 
 def job_results_html(buttons):
@@ -6975,8 +7137,8 @@ def job_results_html(buttons):
 
 CHEV = '<svg class="ic chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 LEVEL_CHIP = {"critical": ("bad", "s-critical", "Critical"), "warning": ("wait", "s-warning", "Warning"), "low": ("skip", "s-low", "Low"), "info": ("skip", "s-info", "Info")}
-WHY_HTML = {"approvers": "<b>You are not on the list of people who may approve this workflow</b> (<code>portal_approvers</code>, <code>portal_approve_groups</code>).",
-            "self": "<b>You started this run</b> - someone else must approve or deny it (<code>portal_allow_self_approval</code>).",
+WHY_HTML = {"approvers": "<b>You are not on the approvers list</b> - Admin &gt; Access says who decides.",
+            "self": "<b>You started this run</b> - someone else decides.",
             "role": "<b>The portal's account has no Approve role on this workflow</b> - give it Approve in AAP, or decide there."}
 
 
@@ -7340,7 +7502,10 @@ def job_answers_html(portal, j):
     for k, v in vals.items():
         label = str((avars.get(k) or {}).get("label") or "").strip()
         var_html = esc(k).replace("_", "_<wbr>")
-        if label and label != k:
+        if k.startswith("portal_"):
+            question = label if label and not label.startswith("portal_") else k[7:].replace("_", " ").capitalize()
+            dt = '<dt><span class="ans-q">%s</span></dt>' % esc(question)
+        elif label and label != k:
             dt = '<dt><span class="ans-q">%s</span><code class="ans-var">%s</code></dt>' % (esc(label), var_html)
         else:
             dt = '<dt><code class="ans-var ans-only">%s</code></dt>' % var_html
@@ -7454,7 +7619,7 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
     facts = ('<div class="facts"><div><div class="k">Job ID</div><div class="v mono"><span id="jid">%d</span> <button type="button" class="btn sm" data-copy="%d">Copy</button></div></div>'
              '<div><div class="k">Started</div><div class="v">%s</div></div><div><div class="k">Ended</div><div class="v">%s</div></div>'
              '<div><div class="k">Duration</div><div class="v">%s</div></div><div class="wide"><div class="k">Requested by</div><div class="v mono">%s</div></div></div>'
-             % (jid, jid, esc(when), esc(shown(cfg, j.get("finished")) or "-"), esc(dur_text(j.get("elapsed")) or "-"), esc(j.get("requested_by", ""))))
+             % (jid, jid, esc(when.replace("-", "‑") if when != "-" else when), esc(shown(cfg, j.get("finished")).replace("-", "‑") or "-"), esc(dur_text(j.get("elapsed")) or "-"), esc(j.get("requested_by", ""))))
     answers = job_answers_html(portal, j)
     result = ""
     r = j.get("result")
@@ -7463,6 +7628,15 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
         parts = "".join("<p>%s</p>" % esc(t) for t in (("Before: " + r["before"]) if r.get("before") else "", ("After: " + r["after"]) if r.get("after") else "", r.get("summary", "")) if t)
         result = '<div><h3>Result</h3><div class="res one"><span class="chip %s">%s%s</span>%s</div></div>' % (kind[1], icon(kind[0]), esc(kind[2]), parts)
     again = again_link(cfg, portal, cn, j) if done else ""
+    trouble = j.get("troubleshoot") or ""
+    # 1.190.0 gate: a portal path only - normalised (no /../ out of the portal), never a scheme or a host
+    if st in ("failed", "error") and trouble.startswith(cfg.path) and not trouble.startswith(("//", "/\\")) \
+            and "\\" not in trouble and posixpath.normpath(urllib.parse.urlsplit(trouble).path).startswith(cfg.path.rstrip("/") + "/"):
+        values = j.get("values") or {}
+        target = values.get("target") or values.get("host") or j.get("limit") or j.get("target") or j.get("host")
+        if not target:
+            target = urllib.parse.parse_qs(urllib.parse.urlsplit(trouble).query).get("target", [""])[0]
+        again += '<a class="btn" href="%s">Troubleshoot %s</a>' % (esc(trouble), esc(target or "host"))
     nxt = ('<p class="next"><a class="btn pri" href="%s">%s</a></p>' % (esc(j["next"]["url"]), esc(j["next"]["label"]))) if j.get("next") else ""
     links = job_results_html(j.get("buttons"))                      # 1.78.2: known results as buttons; no known result, no heading
     query = {}
@@ -7482,7 +7656,7 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
     aap = ('<a class="btn" href="%s" rel="noopener">Open in AAP</a>' % esc(j["aap_link"])) if j.get("aap_link") else ""
     foot = ('<div class="btns pane-btns"><a class="btn" href="%s">%s Refresh</a>%s<button type="button" class="btn" data-copylink>Copy link</button><button type="button" class="btn" data-print>Print</button>%s'
             '<span class="foot" id="upd" data-at="%d">Updated %s%s</span></div>'
-            % (raw_url if raw else url, icon("refresh"), again, aap, int(time.time()), esc(time.strftime("%H:%M:%S", time.gmtime())) + " UTC",
+            % (raw_url if raw else url, icon("refresh"), again, aap, int(time.time()), esc(clock(cfg, seconds=True) + (" - " + cfg.tz_name if getattr(cfg, "tz_name", "") else "")),
                "" if done else " \u00b7 refreshes every 10 s while it waits" if approval_wait else " \u00b7 refreshes every 3 s while it runs"))
     return ('<section class="card jd" id="jd" data-job="%d"%s data-done="%d" data-status="%s"%s><div class="hd"><div><h2>%s</h2><p class="muted-line">%s \u00b7 asked for through the portal</p></div>%s</div>'
             '%s%s%s%s%s%s%s%s%s%s%s%s%s</section>'
@@ -7496,11 +7670,15 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
 
 
 def jobs_page(cfg, portal, cn, sel=None, scope="mine", via=None, raw=False):
-    scope = "all" if scope == "all" and cfg.has_approver(cn) else "mine"
-    items = portal.job_list(cn, scope)
+    scheduled = scope == "scheduled"
+    scope = "scheduled" if scheduled else "all" if scope == "all" and cfg.has_approver(cn) else "mine"
+    items = [] if scheduled else portal.job_list(cn, scope)
     if sel is None and items:
         sel = items[0]["id"]
-    right = job_pane_html(cfg, portal, cn, sel, via, raw, scope) if sel is not None else '<section class="card jd" id="jd" data-done="1"><p class="empty">Nothing started yet. Run an action from the Actions page.</p></section>'
+    right = ""
+    if not scheduled:
+        right = job_pane_html(cfg, portal, cn, sel, via, raw, scope) if sel is not None else (
+            '<section class="card jd" id="jd" data-done="1"><p class="empty">Nothing started yet. Run an action from the Actions page.</p></section>')
     body = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal</span></p><h1>Jobs</h1><p class="lede">What the portal started, and what AAP says about it now.</p></div>'
             '<div class="two-pane">%s%s</div>' % (job_list_html(cfg, portal, cn, items, sel, scope), right))
     ask_job_key = ("%d:%d" % (sel, via)) if (sel is not None and via) else (str(sel) if sel is not None else "")
@@ -7524,19 +7702,19 @@ def deciders_html(cfg):
     """1.120.0: who may decide here - the members of portal_approve_groups as last read from AD (nested groups count,
     disabled accounts never) and the named portal_approvers; when AD cannot be read, the named ones only, said."""
     named = len(cfg.approvers.named() if hasattr(cfg.approvers, "named") else cfg.approvers)
-    named_t = ("%d named in <code>portal_approvers</code>" % named) if named else ""
+    named_t = ("%d named on the approvers list (Admin &gt; Access)" % named) if named else ""
     st = cfg.ad_groups.status("approvers") if cfg.ad_groups is not None else None
     # Codex #20: per-workflow approval groups (the Admin page) count too
     per_wf = sum(bool(r.get("approve_groups")) for r in access_rows(cfg)[0].values())
-    per_wf_t = ("the approval groups of %d workflow%s (Admin page)" % (per_wf, "" if per_wf == 1 else "s")) if per_wf else ""
+    per_wf_t = ("the approval groups of %d workflow%s (Admin &gt; Access)" % (per_wf, "" if per_wf == 1 else "s")) if per_wf else ""
     if not st or not st["configured"]:
         if per_wf and not named and not (cfg.ad_groups_why and cfg.approver_groups):
             return '<div class="note deciders"><b>Who can approve:</b> %s.</div>' % per_wf_t
         if cfg.ad_groups_why and cfg.approver_groups:
             return ('<div class="note warn deciders"><span class="chip s-warning">AD not read</span><b>Only people on the named list can approve</b>: %s. %s</div>'
-                    % (("%d in <code>portal_approvers</code>" % named) if named else "nobody (<code>portal_approvers</code> is empty)", esc(cfg.ad_groups_why)))
+                    % (("%d on the approvers list (Admin &gt; Access)" % named) if named else "nobody (the list in Admin &gt; Access is empty)", esc(page_note(cfg.ad_groups_why))))
         return '<div class="note deciders"><b>Who can approve:</b> %s.</div>' % (
-            named_t or "nobody here (<code>portal_approvers</code> is empty) - AAP's own page still works")
+            named_t or "nobody here (the list in Admin &gt; Access is empty) - AAP's own page still works")
     if st["ok"]:
         parts = []
         for g in st["groups"]:
@@ -7548,7 +7726,7 @@ def deciders_html(cfg):
                    esc(", ".join(sorted(set(r["attribute"] for r in cfg.ad_groups.reader.matches))) if cfg.ad_groups else "")))
     return ('<div class="note warn deciders"><span class="chip s-warning">AD not read</span><b>Only people on the named list can approve</b>: %s. '
             '%s %s not counted until AD answers.<p class="muted-line">%s%s. Said in the portal\'s log too.</p></div>' % (
-                ("%d in <code>portal_approvers</code>" % named) if named else "nobody (<code>portal_approvers</code> is empty)",
+                ("%d on the approvers list (Admin &gt; Access)" % named) if named else "nobody (the list in Admin &gt; Access is empty)",
                 " and ".join("%s (AD)" % esc(g["name"]) for g in st["groups"]), "is" if len(st["groups"]) == 1 else "are",
                 esc(st["error"] or "not read yet"),
                 ((" - tried %s" % esc(_when(cfg, st["at"]))) + ((", again at %s" % esc(_when(cfg, st["next"]))) if st["next"] else ""))
@@ -7556,6 +7734,8 @@ def deciders_html(cfg):
 
 
 def approvals_page(cfg, portal, cn):
+    access = re.sub(r"\(portal_\w+ / ", "(", cfg.access_description(cn))
+    access = re.sub(r"\(portal_\w+\)", "(named list)", access)
     approver = cfg.has_approver(cn) or cfg.template_member(cn, "approve_groups")
     body = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal</span></p><h1>Approvals</h1><p class="lede">Every workflow waiting for a decision that the portal\'s account can see.%s</p></div>'
             '%s<p><b>Access</b> &mdash; %s</p><p class="note">AAP records each decision made here as the portal\'s own account. The portal\'s log keeps who decided: '
@@ -7563,7 +7743,7 @@ def approvals_page(cfg, portal, cn):
             '<div id="approvals" data-approver="%s"></div>'
             % ((" You may approve or deny - not a run you started yourself." if not cfg.self_approval else " You may approve or deny.")
                if approver else " You can view the workflows waiting for approval.",
-               deciders_html(cfg) if cfg.viewer_133(cn) else "", esc(cfg.access_description(cn)), "1" if approver else "0"))
+               deciders_html(cfg) if cfg.viewer_133(cn) else "", esc(access), "1" if approver else "0"))
     return shell(cfg, "Approvals", body, cn, token=portal.token(cn), page="approvals",
                  ask_kind="approval", ask_key="list")
 
@@ -9164,12 +9344,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 "maint": getattr(cfg, "ops_maint_template", "VMware - host maintenance mode"),
             },
         }
-        return ops_model.build_ops_model(
+        doc = ops_model.build_ops_model(
             view, wall_m=wall_m, fleet_snap=fleet_snap, nal_shown=nal_shown, ad_dcs=ad_dcs,
             opts=ops_opts, now=now, zone=getattr(cfg, "tz_name", "") or "UTC",
             enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
             expand_url=expand_url, nal_msg=nal_msg,
         )
+
+        return host_sheet.volume_links(doc, nal_shown, cfg.path)
 
     def _build_snapmirror_doc(who_cn):
         """1.157.0: the current SnapMirror relationships from the same live reads as the VI & NetApp dashboard"""
@@ -9249,7 +9431,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
               + (ZTA_STATIC if getattr(cfg, "zero_trust", False) else ())
               + (DEMANDS_STATIC if getattr(cfg, "demands", False) else ())
               + (("ask-act.css", "ask-act.js") if cfg.act_enabled else ())
-              + LOOKS_STATIC + ("admin.css", "admin.js", "docs.css", "docs.js")):
+              + LOOKS_STATIC + ("site-bar.js", "site-bar.css", "admin.css", "admin.js", "docs.css", "docs.js")):
         try:
             with open(os.path.join(static_dir, n), "rb") as fh:
                 statics[n] = hashlib.sha1(fh.read()).hexdigest()[:10]
@@ -9266,10 +9448,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
     except (AttributeError, TypeError):
         pass
 
-    def report_access(cn, root, rel):
+    def report_access(cn, root, rel, index=None):
         with access_pinned(cfg):
             restricted = {key for key in portal_access.PAGES if cfg.page_enforced(key)}
-            owners = restricted.intersection(portal_access.report_pages(root, rel)) if restricted else ()
+            owners = restricted.intersection(portal_access.report_pages(root, rel, index)) if restricted else ()
             for owner in owners:
                 if not cfg.page_allowed(cn, owner):
                     return owner, False
@@ -9277,6 +9459,106 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             writable = (all(cfg.page_allowed(cn, k, "Edit") for k in editors) if editors
                         else cfg.admin_allowed(cn) or cfg.has_runner(cn))
             return "", writable
+
+    def _bar_route(path):
+        return path in ("/api/tofix", "/api/find", "/api/jobs/scheduled") or path.startswith("/api/host/")
+
+    def _reports(cn):
+        viewer = cfg.viewer_133(cn)
+        names = set() if viewer else set(cfg.template_grant_keys(cn, "view").values())
+
+        def allowed(root, rel, index):
+            if not viewer and not portal_access.template_report(root, rel, names, index):
+                return False
+            return not report_access(cn, root, rel, index)[0]
+        return list(to_fix.reports(cfg.reports, cfg.path, allowed))
+
+    def _scheduled(cn, reports):
+        allowed = {}
+        for role in ("view", "run"):
+            for key, name in cfg.template_grant_keys(cn, role).items():
+                allowed[int(key.split("_")[1]), name] = dict(group=job_groups.group(name), run="")
+        for a in portal.actions.values():
+            tid, off = portal.aap.ids.get(a["name"], (None, ""))
+            pair = (a.get("tid") or tid, a["aap"]["name"])
+            if not pair[0]:
+                continue
+            run = template_allowed(cfg, cn, a)
+            if run or pair in allowed:
+                allowed[pair] = dict(group=job_groups.for_action(a), run=cfg.path + "actions/" + a["name"] if run and not off else "")
+        now = time.time()
+        try:
+            rows, runs, cutoff = portal.schedule_cache.get("all", lambda: host_sheet.schedule_data(portal.aap)) if allowed else ([], [], None)
+            return job_groups.scheduled(rows, runs, allowed, {r["name"]: r for r in reports}, now, dur_text, cutoff)
+        except Exception:
+            return dict(job_groups.scheduled([], [], {}, {}, now, dur_text), why="Could not read scheduled runs. Try again later.")
+
+    def _bar_answer(cn, path, query):
+        viewer = cfg.viewer_133(cn)  # /api/hosts has no _limited_ok exception
+        report_right = bool(cfg.reports and (viewer or cfg.template_grant_keys(cn, "view")))
+        insights_right = cfg.insights and cfg.page_allowed(cn, "insights")
+
+        def tickets():
+            return portal.ticket_cache.get("queue", lambda: to_fix.queue(insights.connect))
+
+        if path in ("/api/find", "/api/jobs/scheduled"):
+            try:
+                reports = _reports(cn) if report_right else []
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                reports = []
+            if path == "/api/jobs/scheduled":
+                return 200, _scheduled(cn, reports)
+            try:
+                q, = urllib.parse.parse_qs(query, keep_blank_values=True, max_num_fields=10).get("q", [])
+            except ValueError:
+                q = ""
+            q = q.strip()
+            if not 2 <= len(q) <= 80:
+                return 400, {"error": "Enter 2 to 80 characters."}
+            names = portal.aap.host_search(q, limit=200 * portal.aap.HOST_PAGES_MAX) if viewer else []
+            hosts = [host_sheet.inventory_host(n, portal.aap.listing or {}, wall_model.site_code_of) for n in names[:8]]
+            try:
+                queue = tickets() if insights_right else []
+            except Exception:
+                queue = []
+            saved = portal.fix_cache.peek(cn)
+            problems = saved[1][1] if saved and saved[0] == portal.fix_scope(cn) else {}
+            return 200, host_sheet.find(q, hosts, portal.catalog(cn, cached=True), reports, queue, problems, cfg.path, len(names))
+
+        if path.startswith("/api/host/"):
+            name = urllib.parse.unquote(path[len("/api/host/"):])
+            if not viewer or not to_fix.NAME.fullmatch(name) or name not in portal.aap.host_search(name, limit=200 * portal.aap.HOST_PAGES_MAX):
+                return 404, {"error": "Host not found."}
+            host = host_sheet.inventory_host(name, portal.aap.listing or {}, wall_model.site_code_of)
+
+        scope = portal.fix_scope(cn)
+
+        def read():
+            readers = {}
+            if cfg.operations and cfg.page_allowed(cn, "ops"):
+                readers["ops"] = lambda: _build_ops_doc(cn)
+            if report_right:
+                readers["reports"] = lambda: _reports(cn)
+            if insights_right:
+                readers["tickets"] = tickets
+            if viewer or cfg.template_member(cn, "run_groups") or cfg.template_member(cn, "approve_groups"):
+                readers["jobs"] = lambda: portal.job_list(cn, "mine", 200)
+            actions = {a["name"]: a for a in portal.mine(cn) if not portal.aap.ids.get(a["name"], (None, ""))[1]}
+            troubleshooting = {k: a for k, a in actions.items() if a["aap"]["name"] in ("Troubleshoot", "Windows troubleshoot")}
+            return scope, to_fix.snapshot(cfg.path, cn, actions, portal.cert_links, readers, time.time()), troubleshooting
+
+        saved = portal.fix_cache.get(cn, read)
+        if saved[0] != scope:                               # built before the person's access changed: read again now
+            portal.fix_cache.drop(cn, saved)
+            saved = portal.fix_cache.get(cn, read)
+        saved_scope, (answer, hosts, sources), actions = saved
+        if saved_scope != scope:
+            return 409, {"error": "Access changed. Try again."}
+        if path == "/api/tofix":
+            return 200, answer
+        if cfg.operations and cfg.page_allowed(cn, "containers"):
+            sources = dict(sources, containers=portal.container_headlines)
+        return 200, host_sheet.sheet(host, cfg.path, sources, actions, hosts.get(name, []))
 
     def report_revision(st):
         return "%x-%x" % (st.st_mtime_ns, st.st_size)
@@ -9293,6 +9575,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             pass
 
         def _send(self, code, body=b"", ctype="application/json", headers=None, csp=PAGE_CSP, cache="no-store"):
+            if code >= 400 and _bar_route(urllib.parse.urlsplit(self.path).path):
+                body = {"error": body.get("error", "Request refused.") if isinstance(body, dict) else "Request refused.", "code": code}
+                ctype = "application/json"
             if isinstance(body, (dict, list)):
                 body = json.dumps(body).encode("utf-8")
             elif isinstance(body, str):
@@ -9423,7 +9708,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return cfg.demands_read_allowed(cn)
             if path == "/admin" or path.startswith("/api/admin/"):
                 return cfg.admin_allowed(cn)
-            if path == "/" and method in ("GET", "HEAD"):
+            if path in ("/", "/actions", "/api/find", "/api/tofix", "/api/jobs/scheduled") and method in ("GET", "HEAD"):
                 return cfg.template_member(cn)
             if path.startswith("/reports/") and path != "/reports/" and method in ("GET", "HEAD"):
                 return bool(cfg.template_grant_keys(cn, "view"))
@@ -9433,6 +9718,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return portal.snapshots_by_template(cn)
             m = re.match(r"^/(?:api/)?actions/([A-Za-z0-9_]{1,64})(?:/details)?$", path)
             if m:
+                if m.group(1) in portal.cert_links and method in ("GET", "HEAD") and path.startswith("/actions/"):
+                    return any(a["aap"]["name"] == portal.cert_links[m.group(1)] and template_allowed(cfg, cn, a)
+                               for a in portal.actions.values())
                 a = portal.actions.get(m.group(1))
                 return a is not None and template_allowed(cfg, cn, a)
             if path == "/api/inventory":                 # Neon 1340 r3 #2: only an action's (or an inventory's) of their own - both checked there
@@ -9625,6 +9913,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             cn = cn or self._who(api)
             if not cn:
                 return None
+            if _bar_route(path):
+                if not portal.poll_ok(cn):
+                    return self._send(429, {"error": "Too many requests. Wait a few seconds."})
+                try:
+                    with access_pinned(cfg):
+                        code, data = _bar_answer(cn, path, u.query)
+                except Exception:
+                    _safe_add(portal.log, {"event": "portal_read_failed", "user": cn, "path": path[:100]})
+                    return self._send(503, {"error": "Could not read this page. Try again later."})
+                return self._send(code, data)
             if path == "/api/ask-act/vmware/meta":
                 if not cfg.act_enabled:
                     return self._send(403, {"error": ACT_OFF_ERROR})
@@ -10072,6 +10370,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         return self._send(503, {"error": "SA-PODINV-03: check the report database reader credential."})
                 if any((host.get("pcp") or {}).get("note") == "PCP not on this host" for host in doc["hosts"]):
                     doc["pcp_template_url"] = portal.pcp_template_link()
+                portal.container_headlines = host_sheet.container_headlines(doc)
                 doc["act_enabled"] = cfg.act_enabled
                 doc["allowed"] = [name for name in ("podman_action",)
                                   if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]
@@ -10080,13 +10379,17 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path in ("/ops/snapshots", "/api/ops/snapshots"):
                 if not cfg.operations:
                     return self._send(404, {"error": "Operations is disabled."})
+                import snapshots_page
+                try:
+                    selected = snapshots_page.filters(u.query)
+                except ValueError:
+                    return self._send(400, {"error": "Choose a valid cluster and volume.", "code": 400})
                 if path == "/ops/snapshots":
-                    import snapshots_page
-                    return self._send(200, shell(cfg, "NetApp snapshots", snapshots_page.page_body(cfg.path, statics), cn,
+                    return self._send(200, shell(cfg, "NetApp snapshots", snapshots_page.page_body(cfg.path, statics, selected), cn,
                                                  token=portal.token(cn), page="snapshots", head=snapshots_page.page_head(cfg.path, statics)),
                                       "text/html; charset=utf-8")
                 try:
-                    doc = portal.snapshot_inventory()
+                    doc = snapshots_page.filtered(portal.snapshot_inventory(), selected)
                 except Exception as exc:
                     _safe_add(portal.log, {"event": "snapshot_inventory_error", "why": str(exc)[:300]})
                     return self._send(503, {"error": "SA-SNAP-01: Check the report database reader and refresh job."})
@@ -10257,8 +10560,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if nal is not None:
                 nal.tab_soon()                              # the bar's NetApp tab: whether the database has a run (asked every 5 min)
             portal.refresh_soon()                           # 1.78.0: the actions AAP offers (portal_discover_seconds; 1.79.9: read in the background)
-            if path == "/":
-                return self._send(200, home_page(cfg, portal, cn, urllib.parse.parse_qs(u.query, max_num_fields=20)), "text/html; charset=utf-8")
+            if path in ("/", "/actions"):
+                query = urllib.parse.parse_qs(u.query, max_num_fields=20)
+                return self._send(200, home_page(cfg, portal, cn, query, start=path == "/" and cfg.start_page), "text/html; charset=utf-8")
             m = re.match(r"^/actions/([a-z][a-z0-9_]{0,63})/details$", path)
             if m:                                       # 1.78.0: what an action is (the Details panel fetches ?embed=1)
                 frag = details_html(cfg, portal, cn, m.group(1))
@@ -10269,10 +10573,30 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return self._send(200, details_page(cfg, portal, cn, m.group(1)), "text/html; charset=utf-8")
             m = re.match(r"^/actions/([a-z][a-z0-9_]{0,63})$", path)
             if m:
+                if m.group(1) in portal.cert_links:
+                    try:
+                        target, = urllib.parse.parse_qs(u.query, keep_blank_values=True, max_num_fields=10).get("target", [])
+                    except ValueError:
+                        return self._send(400, {"error": "Choose one host.", "code": 400})
+                    template = portal.cert_links[m.group(1)]
+                    renewal = {k: a for k, a in portal.actions.items() if a["aap"]["name"] == template
+                               and not portal.aap.ids.get(k, (None, ""))[1] and template_allowed(cfg, cn, a)}
+                    choices = to_fix.targeted(cfg.path, renewal, template, target)
+                    if not choices:
+                        return self._send(404, {"error": "Renewal form unavailable.", "code": 404})
+                    return self._send(302, headers=[("Location", choices[0]["href"])])
                 if m.group(1) not in portal.actions:
                     return self._send(404, message_page(cfg, "Not here", "There is no action %s here." % m.group(1), cn),
                                       "text/html; charset=utf-8")
                 q = urllib.parse.parse_qs(u.query, keep_blank_values=True, max_num_fields=50)
+                action = portal.actions[m.group(1)]
+                if any(k in q for k in ("cluster", "volume", "svm")) and any(
+                        choice_ids(v) for field in action["vars"].values() for v in field.get("values") or ()):
+                    if not cfg.page_allowed(cn, "ops") or not template_allowed(cfg, cn, action):
+                        return self._send(403, {"error": "Volume access required.", "code": 403})
+                    q = host_sheet.expand_query(action, q, choice_ids)
+                    if not q:
+                        return self._send(400, {"error": "Choose a volume from the current list.", "code": 400})
                 if q.get("embed") and portal.actions[m.group(1)] and not picker_vars(portal.actions[m.group(1)]):          # 1.78.0: the Run dialog's content
                     return self._send(200, action_page(cfg, portal, cn, m.group(1), dict((k, v) for k, v in q.items() if k != "embed"), True), "text/html; charset=utf-8")
                 step = picker_route(cfg, portal, cn, m.group(1), q)          # 1.75.3: pick a host, then a finding
@@ -11228,6 +11552,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         location += "#" + form["id"][-1]
                     elif op == "page-access":
                         location += "?tab=page-access"
+                    elif op == "start-page":
+                        location += "?tab=appearance"
                     elif op == "default-look":
                         location += "?tab=appearance&look_saved=applied"
                     elif op == "undo-default-look":
@@ -11332,6 +11658,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             cn = self._who(api=path.lower().startswith("/api/"))
             if not cn:
                 return
+            if _bar_route(path) or path == "/actions" or (path.startswith("/actions/") and path[9:] in portal.cert_links):
+                return self._send(405, {"error": "Read only.", "code": 405}, headers=[("Allow", "GET, HEAD")])
             if actions_off:
                 return self._send(404, {"error": "Actions off (portal_ops_actions)"})
             if path in ("/access", "/my-access", "/api/access"):          # 1.138.0: strictly read-only

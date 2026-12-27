@@ -1,0 +1,81 @@
+{
+  "name": "web01.corp.example.mil",
+  "os": "RHEL",
+  "site": "SITEA",
+  "group": "web",
+  "ip": "192.0.2.10",
+  "cards": [
+    {
+      "key": "health",
+      "label": "Health",
+      "sev": "crit",
+      "headline": "Only 2% free on /var",
+      "href": "/portal/reports/",
+      "open_label": "Open Health"
+    },
+    {
+      "key": "vmware",
+      "label": "VMware",
+      "sev": "ok",
+      "headline": "Powered on",
+      "href": "/portal/ops",
+      "open_label": "Open VMware"
+    },
+    {
+      "key": "containers",
+      "label": "Containers",
+      "sev": "none",
+      "headline": "No containers",
+      "href": "/portal/containers",
+      "open_label": "Open Containers"
+    },
+    {
+      "key": "patching",
+      "label": "Patching",
+      "sev": "notread",
+      "headline": "No recent report",
+      "href": "/portal/reports/",
+      "open_label": "Open Patching"
+    },
+    {
+      "key": "tickets",
+      "label": "Tickets",
+      "sev": "warn",
+      "headline": "INC0012345 is open",
+      "href": "/portal/insights",
+      "open_label": "Open Tickets"
+    },
+    {
+      "key": "jobs",
+      "label": "Jobs",
+      "sev": "ok",
+      "headline": "Inventory finished",
+      "href": "/portal/jobs",
+      "open_label": "Open Jobs"
+    }
+  ],
+  "next": [
+    {
+      "label": "Open disk cleanup",
+      "href": "/portal/actions/disk_cleanup?target=web01.corp.example.mil",
+      "group": {
+        "key": "linux",
+        "label": "Linux",
+        "sub": "Disks",
+        "from": "label"
+      },
+      "approval": true
+    },
+    {
+      "label": "Troubleshoot web01",
+      "href": "/portal/actions/troubleshoot?target=web01.corp.example.mil",
+      "group": {
+        "key": "linux",
+        "label": "Linux",
+        "sub": "Disks",
+        "from": "label"
+      },
+      "approval": false
+    }
+  ]
+}

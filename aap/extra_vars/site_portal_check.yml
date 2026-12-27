@@ -62,6 +62,9 @@
 ## still in every mode. auto | always | off
 # portal_motion: auto
 
+## Show To fix first. Admin > Appearance can override this.
+# portal_start_page: false
+
 ## The initial portal look. Viewers can pick another in the bar or open a link with ?look=KEY.
 ## Contour: atlas | contour-lite; Metro: metro-atlas | metro-calm | metro-wall | metro; Others:
 ## atlas-clean | atlas-night | strata

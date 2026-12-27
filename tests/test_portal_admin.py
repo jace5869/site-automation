@@ -215,10 +215,10 @@ class Admin(unittest.TestCase):
         for cn, grant in ((APPROVE, "approve (template approve_groups / %s)" % APP_GROUP),
                           (RUN, "run (template run_groups / %s)" % GROUP)):
             self.assertIn(grant + " via userPrincipalName", self.http("/approvals", cn)[1])
-        blocked = "You are not on the list of people who may run actions here (portal_run_groups)."
+        blocked = "You are not on the list of people who may run actions here - ask in My access."
         page = self.http("/actions/example", APPROVE)[1]
         self.assertIn(blocked, page)
-        self.assertIn("Access — checked portal_runners, portal_run_groups", page)
+        self.assertIn("Checked the run lists, the template’s run groups", page)
         self.assertIn("AD read. Card matched via userPrincipalName.", page)
         code, body, _ = self.http("/api/actions/example", APPROVE, body={"vars": {}})
         self.assertEqual(code, 403)
@@ -335,7 +335,7 @@ class Admin(unittest.TestCase):
             for cn in (ADMIN, RUN, "DEFAULT"):
                 code, body, _ = self.http(path, cn, body={})
                 self.assertEqual(code, 403)
-                self.assertIn("may approve this workflow (portal_approvers, portal_approve_groups)", body)
+                self.assertIn("You are not on the approvers list - Admin > Access says who decides", body)
                 if cn == RUN:
                     self.assertIn("Card matched via userPrincipalName.", body)
             for cn in (APPROVE, "DECIDER"):

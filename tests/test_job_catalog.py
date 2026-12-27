@@ -167,7 +167,8 @@ class Catalog(unittest.TestCase):
         self.assertEqual((question["variable"], question["type"], question["required"], question["max"]),
                          ("demands_publish_id", "text", False, 19))
         self.assertEqual([e["name"] for e in self.catalog() if e.get("portal_actions")],
-                         ["Disk - space request", "Site portal - open ticket", "Podman - container action",
+                         ["Disk - space request", "Site portal - open ticket", "Certificate renewal - CSRs",
+                          "Windows certificate renewal - CSRs", "Podman - container action",
                           "NetApp - delete snapshots", "NetApp - snapshot reclaim estimate", "ServiceNow - demand publish"])
         for template, action, credential in (("NetApp - delete snapshots", "delete", "ontap_write"),
                                              ("NetApp - snapshot reclaim estimate", "estimate", "ontap")):

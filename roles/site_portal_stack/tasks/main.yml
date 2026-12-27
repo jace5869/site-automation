@@ -713,6 +713,8 @@
       - {src: static/lvm-grow.js, dest: static/lvm-grow.js}
       - {src: static/lvm-grow.css, dest: static/lvm-grow.css}
       - {src: static/portal.js, dest: static/portal.js}
+      - {src: static/site-bar.js, dest: static/site-bar.js}
+      - {src: static/site-bar.css, dest: static/site-bar.css}
       - {src: static/teams-share.css, dest: static/teams-share.css}
       - {src: static/portal.css, dest: static/portal.css}
       - {src: static/portal-theme.js, dest: static/portal-theme.js}       # 1.75.2: the colours chosen last time
@@ -804,6 +806,9 @@
       - {src: access_requests.py, dest: access_requests.py}
       - {src: "{{ role_path }}/../../plugins/filter/vmware_ask_filters.py", dest: vmware_ask_filters.py}
       - {src: "{{ role_path }}/../../plugins/module_utils/site_redact.py", dest: site_redact.py}
+      - {src: job_groups.py, dest: job_groups.py}
+      - {src: to_fix.py, dest: to_fix.py}
+      - {src: host_sheet.py, dest: host_sheet.py}
       - {src: ask_store.py, dest: ask_store.py}
       - {src: static/ask-act.js, dest: static/ask-act.js}
       - {src: static/ask-act.css, dest: static/ask-act.css}
@@ -1446,6 +1451,7 @@
       PORTAL_WORKFLOW_AREAS: "{{ _portal_workflow_areas | default({}) | to_json }}"
       PORTAL_MOTION: "{{ _portal_motion }}"
       PORTAL_ACTIONS_OPS_CENTER: "{{ portal_actions_ops_center | default('line') | string | lower | trim }}"  # 1.136.1
+      PORTAL_START_PAGE: "{{ '1' if portal_start_page | default(false) | bool else '0' }}"
       PORTAL_LOOK: "{{ portal_look | default('metro-atlas') | site_portal_skin }}"                 # 1.135.0
       PORTAL_SEASON: "{{ _portal_season }}"
       PORTAL_SEASON_STYLE: "{{ report_theme_season_style | default('16bit') | string | trim | lower }}"
