@@ -53,7 +53,10 @@ class Access(unittest.TestCase):
         self.assertEqual(self.cfg.template_grant_keys(cn, "view"), {"jt_1": fixture.JOB})
         self.assertEqual(self.http("/api/actions/health", cn, body={"vars": {}})[0], 403)
         self.assertFalse(self.portal.mine(cn))
-        for path in ("/jobs", "/approvals", "/api/inventory?inv=42", "/actions/health/details", "/ops"):
+        status, _, headers = self.http("/jobs", cn)             # 1.190.0: the Jobs link opens the scheduled list they may see
+        self.assertEqual(status, 303)
+        self.assertIn("jobs?scope=scheduled", str(headers))
+        for path in ("/jobs?scope=all", "/approvals", "/api/inventory?inv=42", "/actions/health/details", "/ops"):
             self.assertEqual(self.http(path, cn)[0], 403, path)
         self.cfg.reports = str(self.root)
         (self.root / "index.json").write_text(json.dumps({"reports": [{"name": fixture.JOB, "page": "job.html"}]}))
