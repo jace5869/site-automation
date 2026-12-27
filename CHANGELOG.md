@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.191.0 — 2026-12-27
+
+- **Ask ACT that helps** (`ask_act.py`, `ask_store.py`, `ask_vmware.py`, `site_portal.py`, `static/ask-act.js`, `static/ask-act.css`):
+  - **This page contexts**: adds `job_context`, `actions_context`, and `approval_context` with strict per-kind route clauses in `/api/ask-act` (default refuse), reusing scrubbing, `Masker`, and the 120 000-character budget notice.
+  - **Answers as fix-first cards**: NDJSON format (`summary | item | group | compare | note | done`) validated on both server and client (text nodes only, context-checked hosts and rows, size caps, plain-text fallback labeled **Shown as plain text**). Command boxes show **Copy**, OS chip, and server-checked **changes the host** tag (never executed). Known broken ESXi certificate expiry commands normalize to `Get-VIMachineCertificate -VMHost <host> | Select-Object Subject,NotAfter`.
+  - **Fixed job buttons**: `Open <job>` buttons come only from a fixed finding-kind table checked against the person's catalogue and always state **Opens the Run form, never starts the job.** Missing templates show one grey line **No job for this yet**.
+  - **Follow-ups**: accepts `previous` (<= 4 000 chars, same page key and `read_at` only), scrubbed and re-masked with this request's `Masker`, with **Follow-up uses the last answer — Start over** and 3 page-derived suggestion chips.
+  - **One button, docked panel, row mount**: one Ask ACT button per page, docked panel narrowing the page at 1280 px and overlaying with **Close** at 800 px, pinned **ACT sees** line, new answers scrolled to top, sticky **Ask ACT marked N rows — Clear** bar, `localStorage` **Wider**, and `[data-ask-key]` row cards sharing the same thread.
+  - **VI & NetApp live objects**: adds `volume`, `aggregate`, `snapmirror`, `snapshot`, and `cause` to the whitelist engine with per-object rights (`ops` / `snapmirror` / `snapshots`), stored suggestions that work without a model key, unknown values kept unknown, and `data-ask-key` marking on the NetApp and Overview tabs.
+  - **Dead-end fixes**: fleet with nothing ticked says **Tick rows or open a container first.**; limits aligned at **4096** characters; VMware/NetApp history keeps masked table JSON; stale warning shown once in the pinned bar.
+  - **Ratings & admin list**: **Was this useful? Helpful / Not helpful** under answers; admin-only (`admin_allowed`) **Ask ACT** tab at `/portal/ops/feedback?tab=ask-act` (plus `/api/admin/ask-act-feedback` and CSV export) with plain MySQL 8.4 (`ONLY_FULL_GROUP_BY`-safe) queries.
+- **To set up:**
+  1. Run **Site portal - deploy** to ship the updated Ask ACT backend and static assets. No new settings or database tables are required (existing `ask_act_log` and `ask_act_history` tables are reused).
+  2. Portal admins can review masked Ask ACT questions, ratings, statuses, and durations at **Operations feedback → Ask ACT** (`/portal/ops/feedback?tab=ask-act`).
+
 ## 1.189.1 — 2026-12-27
 
 - **One page: VI & NetApp.** The separate **Ops wall** page and its entry in the **Operations** menu are gone. Old

@@ -1,12 +1,31 @@
 # Ask ACT
 
-Open Containers or a report run and choose **Ask ACT** or press **Alt+A**. Choose a prompt or type a question. Enter sends it and Shift+Enter adds a line. The portal runs ACT directly without launching an AAP job. Stop ends the current request.
+Open Containers, Jobs, Actions, Approvals, or a report run and choose **Ask ACT** or press **Alt+A**. Choose a prompt or type a question. Enter sends it and Shift+Enter adds a line. The portal runs ACT directly without launching an AAP job. Stop ends the current request.
 
-From 1.188.0, the **Ask ACT** button (and **Alt+A**) appears in the top bar of every portal page. One VMware live conversation survives page changes in the current browser session (**Start over** clears it, **Wider** / **Narrower** resizes the fly-out, **Esc** closes and returns focus). Report and container pages keep their **This page** mode and add a **This page** / **VMware live** switcher.
+From 1.188.0, the **Ask ACT** button (and **Alt+A**) appears in the top bar of every portal page (one button per page). The docked panel narrows the page beside it at **1280 px** and overlays full-width with a **Close** button at **800 px**, keeping the **ACT sees** line pinned on top and scrolling new answers to their top. **Wider** / **Narrower** persists in `localStorage`. On pages with a row mount point (`data-ask-key="<kind>:<id>"`), clicking Ask ACT on the row opens the same thread inline under the row.
 
-## Live VMware questions
+From 1.191.0 (**Ask ACT that helps**):
 
-Live VMware questions answer strictly from the portal's existing live vCenter read (no new vCenter session per question and no writes to vCenter). The model receives only the scrubbed new question, the previous validated query reading (for follow-ups), and the field schema from `vmware_ask_filters.py` — never vCenter rows, VM names, host names, or IP addresses. Every reply is checked against the whitelist before execution; unknown objects, fields, operators, or sizes are refused.
+- **This page contexts**: `job` (only jobs `portal.visible(cn, id)` allows), `actions` (only `template_allowed` cards), and `approval` (only approvals the person may decide or started). Each kind has its own server-side route clause in `/api/ask-act` with default refuse. All context text stays scrubbed, masked with the request's `Masker`, and capped at `portal_ask_act_max_chars` (120 000 characters) with the **ACT sees the first N** notice.
+- **Answers as cards**: `_TASK` asks for one JSON object per line (`summary | item | group | compare | note | done`), with integer row numbers. Both server (`ask_act.parse_answer_cards`) and browser (`static/ask-act.js`) validate every block: unknown kinds are ignored, levels are whitelisted, row numbers must exist in the context, host names must belong to the context, sizes are capped, and content is rendered with text nodes only. Anything else falls back to clean paragraphs with **Shown as plain text**. Each card shows **Problem**, **Do this**, command boxes with **Copy** and OS chip, and folded **Evidence** with **Show on page** (sticky **Ask ACT marked N rows — Clear** bar).
+- **Command safety tag**: every command is displayed as text only (never executed, never linked to a run) and checked server-side by a fixed pattern list (`ask_act.command_changes_host`) that errs on the side of tagging **changes the host**. Broken ESXi certificate expiry snippets normalize to `Get-VIMachineCertificate -VMHost <host> | Select-Object Subject,NotAfter`.
+- **Job buttons (`Open <job>`)**: resolved exclusively from a fixed server-side table (`ask_act.FINDING_JOB_MAP`) against the person's allowed catalogue — never model-picked or model-linked. Opens the prefilled Run form with one quiet line: **Opens the Run form, never starts the job.** Missing or unpublished templates render one grey line: **No job for this yet**.
+- **Follow-ups**: sending `previous` (up to 4 000 characters, accepted only for the same page key and `read_at`) scrubs and masks it again with the current request's `Masker`, labels it as data (`S:previous`), and shows **Follow-up uses the last answer — Start over**.
+- **Ratings & admin list**: under each answer, **Was this useful? Helpful / Not helpful** records a vote via `/api/ask-act/rate`. Portal admins (`admin_allowed`, never feedback readers) see the **Ask ACT** tab at `/portal/ops/feedback?tab=ask-act` (and JSON at `/api/admin/ask-act-feedback`, CSV at `/portal/ops/feedback.csv?tab=ask-act`) showing masked questions, page kind, rating, status, seconds, and model.
+
+## Live VI & NetApp questions
+
+Live VI & NetApp questions answer strictly from the portal's existing live vCenter, ONTAP, SnapMirror, and snapshot reads (no new vCenter/ONTAP session per question and no writes). The model receives only the scrubbed new question, the previous validated query reading (for follow-ups), and the field schema — never rows, VM names, host names, or IP addresses. Every reply is checked against the whitelist before execution; unknown objects, fields, operators, or sizes are refused.
+
+Objects and per-object page rights:
+
+| Object | Required page right |
+| --- | --- |
+| `vm`, `host`, `cluster`, `datastore`, `alarm`, `room`, `volume`, `aggregate`, `cause` | `ops` (VI & NetApp) |
+| `snapmirror` | `snapmirror` (SnapMirror) |
+| `snapshot` (NetApp) | `snapshots` (NetApp snapshots) |
+
+History stores masked table JSON (`columns` + `rows`) so tables return when reopening history. Stale warnings show once in the pinned context bar. Container fleet questions with nothing ticked answer **Tick rows or open a container first.** Input limits match server limits at **4096** characters.
 
 - **Stored suggestions** run saved queries with no API key and no model call.
 - **How I read it** chips show active filters; **×** removes a filter and re-runs without calling the model.

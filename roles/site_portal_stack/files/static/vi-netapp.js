@@ -1125,8 +1125,15 @@
     if (!cleaned.length) { clearAskMarks(); return; }
     ASK_MARK = {user: askUser(), keys: cleaned, summary: String(payload.summary || "").slice(0, 180)};
     try { sessionStorage.setItem(ASK_MARK_STORE, JSON.stringify(ASK_MARK)); } catch (e) {}
-    if (!ONLY_TAB && ST.tab !== "vmware") {
-      nav({tab: "vmware"}, {replace: true});
+    if (!ONLY_TAB) {
+      var hasNa = cleaned.some(function (k) { return /^(vol|ag|sm|ns)-/.test(k); });
+      var hasCa = cleaned.some(function (k) { return /^ca-/.test(k); });
+      var wantTab = hasCa ? "overview" : (hasNa ? "netapp" : "vmware");
+      if (ST.tab !== wantTab) {
+        nav({tab: wantTab}, {replace: true});
+      } else if (ST.data) {
+        renderAll(false);
+      }
     } else if (ST.data) {
       renderAll(false);
     }
@@ -1939,6 +1946,7 @@
     var pMap = pins();
     var pinned = !!pMap["cause:" + c.id];
     var row = el("button", "gl-cause s-" + sevOf(c.sev).cls + (opts.compact ? " compact" : "") + (pinned ? " pinned" : ""), null, {
+      "data-ask-key": safeAskKey(c.ask_key) || null,
       type: "button",
       "data-cause": c.id,
       "data-vn-key": (opts.prefix || "cause:") + c.id,
@@ -2334,7 +2342,7 @@
     var na = (ST.data && ST.data.netapp) || {};
     var rows = vols.slice().sort(function (a, b) { return (isNum(b.pct) ? b.pct : -1) - (isNum(a.pct) ? a.pct : -1); });
     function row(v) {
-      var tr = el("tr", "s-" + sevOf(v.sev).cls, null, {"data-vn-key": "vol:" + (v.id || v.name)});
+      var tr = el("tr", "s-" + sevOf(v.sev).cls, null, {"data-vn-key": "vol:" + (v.id || v.name), "data-ask-key": safeAskKey(v.ask_key) || null});
       tr.appendChild(nameCell(v.name, "#netapp/vol/" + encodeURIComponent(v.id || v.name), opts.compact ? null : [v.svm, v.proto].filter(Boolean).join(" \u00B7 ")));
       tr.appendChild(td("bar", bar(v.pct, isNum(v.warn) ? v.warn : na.vol_warn, isNum(v.crit) ? v.crit : na.vol_crit, {label: "Used", extra: v.cap_text})));
       tr.appendChild(td("bar c2", isNum(v.snap_pct) ? bar(v.snap_pct, 90, 100, {label: "Snapshot reserve used", cls: "thin"}) : el("span", "gl-muted", v.snap_sev === "info" ? "no reserve" : "not read")));
@@ -2371,7 +2379,7 @@
     var na = (ST.data && ST.data.netapp) || {};
     var rows = ags.slice().sort(function (a, b) { return (isNum(b.pct) ? b.pct : -1) - (isNum(a.pct) ? a.pct : -1); });
     function row(a) {
-      var tr = el("tr", "s-" + sevOf(a.sev).cls, null, {"data-vn-key": "aggr:" + (a.id || a.name)});
+      var tr = el("tr", "s-" + sevOf(a.sev).cls, null, {"data-vn-key": "aggr:" + (a.id || a.name), "data-ask-key": safeAskKey(a.ask_key) || null});
       tr.appendChild(nameCell(a.name, "#netapp/aggr/" + encodeURIComponent(a.id || a.name), a.node));
       tr.appendChild(td("bar", bar(a.pct, isNum(a.warn) ? a.warn : na.aggr_warn, isNum(a.crit) ? a.crit : na.aggr_crit, {label: "Used", extra: (a.free_text || "") + " free of " + (a.size_text || "")})));
       tr.appendChild(td("num c2", isNum(a.days) && a.days <= 30 ? el("span", "gl-badword num", [el("i", "gl-mark", "\u25CF", {"aria-hidden": "true"}), " " + (a.days_text || "\u2014")], {title: "under 30 days"}) : (a.days_text || "\u2014"), {title: a.growth_text || ""}));
@@ -2415,7 +2423,7 @@
     function row(s) {
       var dVol = String(s.dst || "").split(":")[1] || s.dst || "";
       var sVol = String(s.src || "").split(":")[1] || s.src || "";
-      var tr = el("tr", "s-" + sevOf(s.sev).cls, null, {"data-vn-key": "sm:" + (s.id || s.dst)});
+      var tr = el("tr", "s-" + sevOf(s.sev).cls, null, {"data-vn-key": "sm:" + (s.id || s.dst), "data-ask-key": safeAskKey(s.ask_key) || null});
       tr.appendChild(nameCell(dVol, "#netapp/sm/" + encodeURIComponent(s.id || s.dst), (s.src_site || "?") + " \u2192 " + (s.dst_site || "?") + (opts.compact ? "" : " \u00B7 from " + sVol)));
       tr.appendChild(td("state", s.sev === "ok" ? okMark(s.health_label || "OK") : sevChip(s.sev, s.health_label || sevOf(s.sev).word)));
       tr.appendChild(td("bar", [lagBar(s), el("small", "num", null, {text: (s.lag_text || "\u2014") + " of " + (s.limit_text || "\u2014")})]));

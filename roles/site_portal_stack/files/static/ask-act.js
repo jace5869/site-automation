@@ -3,10 +3,13 @@
   "use strict";
   const config = document.getElementById("ask-act").dataset;
   const endpoint = config.base + "api/ask-act";
-  const report = !!config.key;
+  const pageKindCfg = config.askKind || (config.key ? "report" : "");
+  const pageKeyCfg = config.askKey || config.key || "";
+  const report = !config.askKind && !!config.key;
+  const hasPageContext = !!pageKindCfg && !!pageKeyCfg && pageKindCfg !== "demand";
   const $ = sel => document.querySelector(sel);
   const all = sel => Array.from(document.querySelectorAll(sel));
-  const containers = !report && $("#containers");
+  const containers = !report && !config.askKind && $("#containers");
   const paths = {
     ai: "M10 3Q10 11 2 12Q10 13 10 21Q11 13 19 12Q11 11 10 3Z M19 2v6 M16 5h6 M19 17v4 M17 19h4",
     clock: "M3 12a9 9 0 1 0 3-6L3 9m0-5v5h5m4-2v5l4 2", close: "M5 5l14 14M19 5 5 19",
@@ -183,18 +186,340 @@
       (filtered ? "filters applied · " + visible.length + " shown" : "no filters") + ", " +
       (current.row ? "R" + current.row + " selected" : selected.length ? selected.length + " selected" : "no selection")};
   }
-  function prompts(title) {
-    if (containers) return ["What needs attention first?", "Explain the warnings", "What should I check next?"];
-    if (!report) return ["What is missing from the TAP?", "Summarize the discussion"];
+  function prompts(title, kind) {
+    if (containers || kind === "container") return ["What needs attention first?", "Explain the warnings", "What should I check next?"];
+    if (kind === "job") return ["Why did it fail?", "What do I check first?", "Did other hosts hit this?"];
+    if (kind === "actions") return ["Which action fits my task?", "Which actions need approval?", "Which actions failed recently?"];
+    if (kind === "approval") return ["What does this plan change?", "Is anything risky here?", "Which hosts are affected?"];
+    if (!report && !kind) return ["What is missing from the TAP?", "Summarize the discussion"];
     if (/log analysis|logs/i.test(title)) return ["Summarize the errors", "Which hosts are related?", "Draft a ticket"];
     if (/vmware|storage|netapp/i.test(title)) return ["Where is capacity tight?", "Explain storage alarms", "Which cluster needs review?"];
     if (/AAP/i.test(title)) return ["What needs fixing first?", "Why did these jobs fail?", "Explain capacity"];
     return ["What needs fixing first?", "Summarize the findings", "Draft a ticket"];
   }
+
+  /* ---- 1.191.0: Client-side card validator & renderer (Format A + C command box, text nodes only) ---- */
+  const CARD_KINDS = new Set(["summary", "item", "group", "compare", "note", "done"]);
+  const CARD_LEVELS = new Set(["critical", "warning", "ok", "info", "unknown"]);
+  const ESXI_CERT_CMD = "Get-VIMachineCertificate -VMHost <host> | Select-Object Subject,NotAfter";
+  const WIDE_STORE = "sa_act_wide_v1";
+
+  function readWide() {
+    try { return localStorage.getItem(WIDE_STORE) === "1"; } catch { return false; }
+  }
+  function saveWide(on) {
+    try { localStorage.setItem(WIDE_STORE, on ? "1" : "0"); } catch {}
+    document.documentElement.classList.toggle("ask-panel-wide", !!on);
+  }
+  function setDockOpen(on) {
+    document.documentElement.classList.toggle("ask-panel-open", !!on);
+    if (on) document.documentElement.classList.toggle("ask-panel-wide", readWide());
+  }
+  function shortHostName(h, allHosts) {
+    const s = String(h || "").trim();
+    if (!s || /^\d+(?:\.\d+)+$/.test(s) || !s.includes(".")) return s;
+    const parts = s.split(".");
+    if (parts.length < 3) return s;
+    const dom = parts.slice(1).join(".").toLowerCase();
+    const shared = (allHosts || []).filter(x => String(x || "").toLowerCase().endsWith("." + dom)).length;
+    return shared >= 1 ? parts[0] : s;
+  }
+  function validateClientCards(rawText, serverCards, maxRow, validHosts) {
+    const hostSet = new Set();
+    const shortMap = new Map();
+    for (const vh of validHosts || []) {
+      const low = String(vh || "").trim().toLowerCase();
+      if (!low) continue;
+      hostSet.add(low);
+      const sh = low.split(".")[0];
+      if (sh && !shortMap.has(sh)) shortMap.set(sh, low);
+    }
+    const checkHost = h => {
+      if (typeof h !== "string") return "";
+      const c = h.trim().toLowerCase();
+      if (!c) return "";
+      if (!hostSet.size) return "";
+      if (hostSet.has(c)) return c;
+      if (!c.includes(".") && shortMap.has(c)) return shortMap.get(c);
+      return "";
+    };
+    const checkRows = arr => {
+      if (!Array.isArray(arr) || !maxRow) return [];
+      const out = [], seen = new Set();
+      for (const x of arr.slice(0, 100)) {
+        if (typeof x === "number" && Number.isInteger(x) && x >= 1 && x <= maxRow && !seen.has(x)) {
+          seen.add(x); out.push(x);
+        }
+      }
+      return out.sort((a, b) => a - b);
+    };
+    let source = null;
+    if (serverCards && typeof serverCards === "object" && serverCards.format === "cards" && Array.isArray(serverCards.blocks)) {
+      source = serverCards.blocks;
+    } else if (typeof rawText === "string" && rawText.trim().startsWith("{")) {
+      source = [];
+      let bad = 0;
+      for (const line of rawText.split(/\r?\n/)) {
+        const s = line.trim();
+        if (!s || s.startsWith("```")) continue;
+        if (!s.startsWith("{")) { bad++; continue; }
+        try {
+          const obj = JSON.parse(s);
+          if (obj && typeof obj === "object" && !Array.isArray(obj)) source.push(obj);
+        } catch { bad++; }
+      }
+      if (!source.length || bad > source.length + 2) return {format: "plain", blocks: []};
+    }
+    if (!source || !source.length) return {format: "plain", blocks: []};
+    const blocks = [];
+    for (const b of source.slice(0, 30)) {
+      if (!b || typeof b !== "object") continue;
+      const kind = String(b.kind || "").toLowerCase();
+      if (!CARD_KINDS.has(kind) || kind === "done") continue;
+      if (kind === "summary") {
+        const txt = String(b.text || b.summary || "").trim().slice(0, 600);
+        if (txt) blocks.push({kind, text: txt, rows: checkRows(b.rows)});
+      } else if (kind === "item" || kind === "group") {
+        const level = CARD_LEVELS.has(String(b.level || "").toLowerCase()) ? String(b.level).toLowerCase() : "info";
+        const title = String(b.title || "").trim().slice(0, 180);
+        const problem = String(b.problem || "").trim().slice(0, 600);
+        const doThis = String(b.do || b.do_this || "").trim().slice(0, 600);
+        if (!title && !problem && !doThis) continue;
+        const hosts = [];
+        for (const h of (Array.isArray(b.hosts) ? b.hosts.slice(0, 50) : [])) {
+          const ch = checkHost(h);
+          if (ch && !hosts.includes(ch)) hosts.push(ch);
+        }
+        const commands = [];
+        for (const cm of (Array.isArray(b.commands) ? b.commands.slice(0, 4) : [])) {
+          if (!cm || typeof cm !== "object") continue;
+          const cmd = String(cm.cmd || "").trim().slice(0, 500);
+          if (!cmd) continue;
+          commands.push({
+            label: String(cm.label || "Command").trim().slice(0, 120),
+            cmd,
+            os: String(cm.os || "").trim().slice(0, 24),
+            changes: cm.changes === true,
+          });
+        }
+        // Only accept server-resolved safe relative job links; never arbitrary model URLs
+        let job = null;
+        if (b.job && typeof b.job === "object" && typeof b.job.url === "string" && b.job.url.startsWith(config.base + "actions/")) {
+          job = {
+            label: String(b.job.label || "Open job").slice(0, 120),
+            url: b.job.url,
+            approval: !!b.job.approval,
+            note: String(b.job.note || "Opens the Run form, never starts the job.").slice(0, 160),
+          };
+        }
+        blocks.push({kind, level, title: title || "Finding", hosts, problem, do: doThis, commands, rows: checkRows(b.rows), job, no_job: !!b.no_job && !job});
+      } else if (kind === "compare" && Array.isArray(b.columns) && Array.isArray(b.rows_data)) {
+        const cols = b.columns.slice(0, 8).map(c => String(c || "").slice(0, 80)).filter(Boolean);
+        const rdata = b.rows_data.slice(0, 40).filter(Array.isArray).map(r => r.slice(0, cols.length).map(x => String(x || "").slice(0, 200)));
+        if (cols.length && rdata.length) blocks.push({kind, title: String(b.title || "").slice(0, 180), columns: cols, rows_data: rdata, rows: checkRows(b.rows)});
+      } else if (kind === "note") {
+        const txt = String(b.text || "").trim().slice(0, 600);
+        if (txt) blocks.push({kind, text: txt, rows: checkRows(b.rows)});
+      }
+    }
+    return blocks.length ? {format: "cards", blocks} : {format: "plain", blocks: []};
+  }
+
+  let markBarEl = null;
+  function clearPageMarks() {
+    for (const node of all(".ask-highlight")) node.classList.remove("ask-highlight");
+    if (markBarEl) { markBarEl.remove(); markBarEl = null; }
+  }
+  function showMarksOnPage(rowNums, closeOnNarrow) {
+    clearPageMarks();
+    const matched = [];
+    for (const n of rowNums || []) {
+      const node = rows[n - 1]?.();
+      if (node) { node.classList.add("ask-highlight"); matched.push(node); }
+    }
+    if (!matched.length) return 0;
+    markBarEl = el("div", "ask-mark-bar");
+    const txt = el("span", "ask-fill", "Ask ACT marked " + matched.length + (matched.length === 1 ? " row" : " rows"));
+    const clr = button("Clear", clearPageMarks);
+    markBarEl.append(txt, clr);
+    const main = $("main") || document.body;
+    main.insertBefore(markBarEl, main.firstChild);
+    if (closeOnNarrow && window.innerWidth <= 950) close();
+    matched[0].scrollIntoView({block: "center"});
+    return matched.length;
+  }
+
+  function renderPlainFallback(container, text, showSourceFn) {
+    const wrap = el("div", "ask-plain");
+    wrap.append(el("span", "ask-plain-badge", "Shown as plain text"));
+    const appendInline = (parent, line) => {
+      const rx = /(\*\*[^*]+\*\*|`[^`]+`|\[R\d+\])/g;
+      let last = 0, m;
+      while ((m = rx.exec(line))) {
+        if (m.index > last) parent.append(document.createTextNode(line.slice(last, m.index)));
+        const tok = m[0];
+        if (tok.startsWith("**")) parent.append(el("strong", "", tok.slice(2, -2)));
+        else if (tok.startsWith("`")) parent.append(el("code", "", tok.slice(1, -1)));
+        else {
+          const ref = tok.slice(1, -1).toUpperCase();
+          const b = button("Row " + ref.slice(1), () => showSourceFn && showSourceFn(ref), "ask-cite");
+          parent.append(b);
+        }
+        last = m.index + tok.length;
+      }
+      if (last < line.length) parent.append(document.createTextNode(line.slice(last)));
+    };
+    for (const para of String(text || "").split(/\n\s*\n/)) {
+      const lines = para.split(/\r?\n/).filter(l => l.trim());
+      if (!lines.length) continue;
+      if (lines.every(l => /^\s*(\d+\.|-|\*)\s+/.test(l))) {
+        const list = el(/^\s*\d+\./.test(lines[0]) ? "ol" : "ul", "");
+        for (const l of lines) {
+          const li = el("li", "");
+          appendInline(li, l.replace(/^\s*(\d+\.|-|\*)\s+/, ""));
+          list.append(li);
+        }
+        wrap.append(list);
+      } else {
+        const p = el("p", "");
+        appendInline(p, lines.join(" ").replace(/^#+\s*/, ""));
+        wrap.append(p);
+      }
+    }
+    container.append(wrap);
+  }
+
+  function renderCards(container, rawText, serverCards, opts) {
+    opts = opts || {};
+    const parsed = validateClientCards(rawText, serverCards, opts.maxRow || rows.length, opts.validHosts || []);
+    if (parsed.format !== "cards") {
+      renderPlainFallback(container, rawText, opts.showSource);
+      return parsed;
+    }
+    const wrap = el("div", "ask-cards");
+    const allHosts = parsed.blocks.flatMap(b => b.hosts || []);
+    let sawJobBtn = false;
+    for (const b of parsed.blocks) {
+      if (b.kind === "summary") {
+        wrap.append(el("p", "ask-summary", b.text));
+      } else if (b.kind === "note") {
+        wrap.append(el("div", "ask-card-note", b.text));
+      } else if (b.kind === "compare") {
+        const box = el("div", "ask-tbl-box");
+        if (b.title) box.append(el("div", "ask-tbl-hd", b.title));
+        const tbl = el("table", "ask-tbl"), th = el("thead", ""), htr = el("tr", ""), tb = el("tbody", "");
+        for (const col of b.columns) htr.append(el("th", "", col));
+        th.append(htr);
+        for (const r of b.rows_data) {
+          const tr = el("tr", "");
+          for (const cell of r) tr.append(el("td", "", cell));
+          tb.append(tr);
+        }
+        tbl.append(th, tb);
+        box.append(tbl);
+        wrap.append(box);
+      } else if (b.kind === "item" || b.kind === "group") {
+        const card = el("article", "ask-card lvl-" + b.level);
+        const hd = el("div", "ask-card-hd");
+        hd.append(el("span", "ask-lvl lvl-" + b.level, b.level), el("h4", "", b.title));
+        card.append(hd);
+        if (b.hosts && b.hosts.length) {
+          const hRow = el("div", "ask-hosts");
+          for (const h of b.hosts.slice(0, 6)) {
+            const chip = el("span", "ask-host-chip", shortHostName(h, allHosts));
+            chip.title = h;
+            hRow.append(chip);
+          }
+          if (b.hosts.length > 6) {
+            const more = el("span", "ask-host-chip", "+" + (b.hosts.length - 6) + " more");
+            more.title = b.hosts.slice(6).join(", ");
+            hRow.append(more);
+          }
+          card.append(hRow);
+        }
+        const kv = el("div", "ask-kv");
+        if (b.problem) { kv.append(el("b", "", "Problem"), el("span", "", b.problem)); }
+        if (b.do) { kv.append(el("b", "", "Do this"), el("span", "", b.do)); }
+        if (kv.childNodes.length) card.append(kv);
+        if (b.commands && b.commands.length) {
+          const cs = el("div", "ask-cmds");
+          for (const cm of b.commands) {
+            const cbox = el("div", "ask-cmd");
+            const top = el("div", "ask-cmd-top");
+            top.append(el("span", "ask-fill", cm.label || "Command"));
+            if (cm.os) top.append(el("span", "ask-os", cm.os));
+            if (cm.changes) {
+              const tag = el("span", "ask-change-tag", "changes the host");
+              tag.title = "Server-side safety check: this command may modify the host.";
+              top.append(tag);
+            }
+            const body = el("div", "ask-cmd-body");
+            const code = el("code", "", cm.cmd);
+            const cp = button("Copy", async () => {
+              try { await navigator.clipboard.writeText(cm.cmd); cp.textContent = "Copied"; }
+              catch { cp.textContent = "Copy unavailable"; }
+              setTimeout(() => { cp.textContent = "Copy"; }, 1400);
+            }, "ask-cp", "copy");
+            body.append(code, cp);
+            cbox.append(top, body);
+            cs.append(cbox);
+          }
+          card.append(cs);
+        }
+        if (b.job) {
+          sawJobBtn = true;
+          const jrow = el("div", "ask-job-row");
+          const a = el("a", "ask-btn-link ask-primary", b.job.label);
+          a.href = b.job.url;
+          a.title = b.job.note || "Opens the Run form, never starts the job.";
+          jrow.append(a);
+          if (b.job.approval) jrow.append(el("span", "ask-badge info", "needs approval"));
+          card.append(jrow);
+        } else if (b.no_job) {
+          card.append(el("div", "ask-nojob", "No job for this yet"));
+        }
+        if (b.rows && b.rows.length) {
+          const ev = el("details", "ask-ev-fold");
+          const sum = el("summary", "", "Evidence · " + b.rows.length + (b.rows.length === 1 ? " row" : " rows"));
+          const evRow = el("div", "ask-ev-row");
+          evRow.append(el("span", "ask-muted", "Row" + (b.rows.length === 1 ? " " : "s ") + b.rows.join(", ")));
+          if (report) {
+            evRow.append(button("Show on page", () => showMarksOnPage(b.rows, true)));
+          }
+          ev.append(sum, evRow);
+          card.append(ev);
+        }
+        wrap.append(card);
+      }
+    }
+    if (sawJobBtn) wrap.append(el("div", "ask-job-note", "Opens the Run form, never starts the job."));
+    container.append(wrap);
+    return parsed;
+  }
+
+  function scrollToTurnTop(scroller, node) {
+    if (!scroller || !node) return;
+    const top = node.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    scroller.scrollTop = Math.max(0, scroller.scrollTop + top - 8);
+  }
+
+  function contextHostsFromPage() {
+    const out = new Set();
+    const rx = /\b([a-zA-Z0-9][a-zA-Z0-9-]{0,62}(?:\.[a-zA-Z0-9-]{1,62}){2,})\b/g;
+    const main = $("main") || document.body;
+    const text = (main && main.textContent ? main.textContent : "").slice(0, 120000);
+    let m;
+    while ((m = rx.exec(text))) {
+      const h = m[1].toLowerCase();
+      if (!/\.(html|json|yml|yaml|css|js|csv|txt|service|pdf)$/.test(h) && !/^\d+(\.\d+)+$/.test(h)) out.add(h);
+    }
+    return Array.from(out);
+  }
   function close() {
     if (!current) return;
     current.cancel();
     current.panel.hidden = true;
+    setDockOpen(false);
     current.trigger.setAttribute("aria-expanded", "false");
     current.trigger.focus({preventScroll: true});
   }
@@ -301,23 +626,26 @@
     return {update, finish, words};
   }
 
-  function attach(key, title, quote, container) {
+  function attach(key, title, quote, container, kindOverride) {
     if (current && current.key !== key) {
       current.cancel();
       current.panel.remove();
-      current.trigger.remove();
+      if (!current.reusedGlobal) current.trigger.remove();
       current = null;
     }
     if (!key) return;
     if (current) {
-      if (!container) $(".dm-coverintro .dm-tools")?.prepend(current.trigger);
+      if (!container && !current.reusedGlobal) $(".dm-coverintro .dm-tools")?.prepend(current.trigger);
       return;
     }
-    const page = {kind: container ? "container" : report ? "report" : "demand", key};
+    const pageKind = kindOverride || (container ? "container" : report ? "report" : "demand");
+    const page = {kind: pageKind, key};
+    const isCtxPage = pageKind === "job" || pageKind === "actions" || pageKind === "approval";
     const panel = el("aside", "ask-panel");
     panel.hidden = true;
     panel.id = "ask-panel";
     panel.setAttribute("aria-label", "Ask ACT");
+    if (readWide()) panel.classList.add("ask-wide");
     panel.innerHTML = `
       <div class="ask-head ask-line"><span class="ask-icon"></span><div class="ask-fill"><strong>Ask ACT</strong><div class="ask-about"></div></div></div>
       <div class="ask-scope-bar" hidden></div>
@@ -328,8 +656,9 @@
       <div class="ask-history" hidden></div>
       <div class="ask-message" role="alert"></div>
       <div class="ask-compose">
+        <div class="ask-follow-bar" hidden><span class="ask-fu-chip"><span class="ask-fu-lbl">Follow-up uses the last answer</span><button type="button" class="ask-fu-reset">Start over</button></span></div>
         <div class="ask-write">
-          <textarea aria-label="Ask ACT" rows="2" maxlength="2000"></textarea>
+          <textarea aria-label="Ask ACT" rows="2" maxlength="4096"></textarea>
           <div class="ask-line"><small class="ask-fill">Enter to send · Shift + Enter for a new line</small></div>
         </div>
         <div class="ask-fine">ACT can be wrong - check the rows it cites</div>
@@ -337,38 +666,57 @@
     const get = selector => panel.querySelector(selector);
     const thread = get(".ask-thread"), history = get(".ask-history"), composer = get(".ask-compose");
     const box = get("textarea"), error = get(".ask-message"), sent = get("details"), payload = get("pre");
-    const trigger = button("Ask ACT", open, "ask-trigger", "ai");
-    trigger.append(el("kbd", "", "Alt A"));
+    const fuBar = get(".ask-follow-bar");
+    const existingGlobal = !container && document.getElementById("ask-global-trigger");
+    const reusedGlobal = !!existingGlobal;
+    const trigger = existingGlobal || button("Ask ACT", open, "ask-trigger", "ai");
+    if (!reusedGlobal) {
+      trigger.append(el("kbd", "", "Alt A"));
+      trigger.setAttribute("aria-controls", panel.id);
+      trigger.setAttribute("aria-expanded", "false");
+    } else {
+      trigger.setAttribute("aria-controls", panel.id);
+      trigger.setAttribute("aria-expanded", "false");
+      trigger.addEventListener("click", () => {
+        if (panel.hidden) {
+          if (chat.setMode) chat.setMode("page");
+          open();
+        } else close();
+      });
+    }
     const saved = button("", () => {
       open();
       if (history.hidden) toggleHistory();
     }, "ask-saved", "save");
     saved.hidden = true;
-    trigger.setAttribute("aria-controls", panel.id);
-    trigger.setAttribute("aria-expanded", "false");
-    const chat = current = {key, open, panel, trigger, container, cancel() {
+    const chat = current = {key, kind: pageKind, open, panel, trigger, container, reusedGlobal, cancel() {
       clearTimeout(previewTimer);
       stopRequest();
     }};
     if (container) container.tools.append(trigger);
-    else if (report) {
+    else if (!reusedGlobal) {
+      if (report) {
+        const h1 = $("h1");
+        if (h1) h1.after(trigger, saved);
+        else ($("header") || document.body).prepend(trigger);
+      } else $(".dm-coverintro .dm-tools")?.prepend(trigger);
+    } else if (report) {
       const h1 = $("h1");
-      if (h1) h1.after(trigger, saved);
-      else ($("header") || document.body).prepend(trigger);
-    } else $(".dm-coverintro .dm-tools").prepend(trigger);
+      if (h1) h1.after(saved);
+    }
     (container?.dialog || document.body).append(panel);
     get(".ask-icon").append(icon("ai"));
     get(".ask-about").textContent = "About " + title;
     get(".ask-head").append(button("Conversation history", toggleHistory, "", "clock", true),
       button("Close Ask ACT", close, "", "close", true));
     if (config.vmware === "1" && typeof window.askActMountSwitch === "function") {
-      window.askActMountSwitch(panel, get(".ask-scope-bar"), trigger, close, title);
+      window.askActMountSwitch(panel, get(".ask-scope-bar"), trigger, close, title, chat);
     }
     get("summary").prepend(icon("lock"));
-    for (const prompt of prompts(title)) {
+    for (const prompt of prompts(title, pageKind)) {
       get(".ask-prompts").append(button(prompt, () => send(prompt)));
     }
-    box.placeholder = "Ask about this " + page.kind + "…";
+    box.placeholder = "Ask about this " + (pageKind === "actions" ? "Actions page" : pageKind) + "…";
     const submit = button("Send", () => send(box.value), "ask-primary", "send");
     const stop = button("■ Stop", stopRequest);
     stop.hidden = true;
@@ -380,6 +728,22 @@
       }
     };
     let request, items = [], blocked = false, lastContext, previewTimer, generation = 0;
+    let lastAnswer = "", lastReadAt = "", warnedOnce = false;
+    const inlineListeners = [];
+    const turnsData = [];
+    const notifyInline = () => { for (const fn of inlineListeners) { try { fn(); } catch {} } };
+    const startOverPage = () => {
+      lastAnswer = ""; lastReadAt = ""; warnedOnce = false; turnsData.length = 0;
+      if (fuBar) fuBar.hidden = true;
+      clearPageMarks();
+      thread.replaceChildren(el("b", "", "Suggested questions"));
+      const pw = el("div", "ask-prompts");
+      for (const p of prompts(title, pageKind)) pw.append(button(p, () => send(p)));
+      thread.append(pw);
+      notifyInline();
+    };
+    const fuReset = get(".ask-fu-reset");
+    if (fuReset) fuReset.onclick = startOverPage;
     const disconnected = "SA-ASK-05: Connection interrupted. Try again.";
     function post(path, values) {
       return fetch(endpoint + path, {
@@ -401,6 +765,13 @@
         const {description, ...selectors} = container.scope(ids);
         get(".ask-context span").textContent = description;
         return selectors;
+      }
+      if (isCtxPage) {
+        const desc = pageKind === "job" ? "this job's status, hosts, steps, answers and redacted output" :
+                     pageKind === "actions" ? "the actions you may open on this page" :
+                     "the approvals you may decide or started";
+        get(".ask-context span").textContent = desc;
+        return {filters: ""};
       }
       const {description, filters, selection} = scope();
       get(".ask-context span").textContent = description;
@@ -430,7 +801,8 @@
       sent.querySelector("small").textContent = "Preview · Not yet sent to ACT";
       previewTimer = setTimeout(async () => {
         try {
-          const res = await post("/preview", {...displayContext(), question: box.value});
+          const prevFields = (lastAnswer && lastReadAt) ? {previous: lastAnswer.slice(0, 4000), previous_key: key, previous_read_at: lastReadAt} : {};
+          const res = await post("/preview", {...displayContext(), ...prevFields, question: box.value});
           const data = await res.json();
           if (seq !== generation) return;
           payload.textContent = evidence(data);
@@ -441,6 +813,7 @@
     sent.ontoggle = box.oninput = preview;
     function open() {
       panel.hidden = false;
+      setDockOpen(true);
       trigger.setAttribute("aria-expanded", "true");
       if (!request) { displayContext(); preview(); }
       if (!history.hidden) toggleHistory();
@@ -479,9 +852,16 @@
         const entry = el("details", "ask-entry"), reply = el("div", "ask-reply");
         entry.append(el("summary", "", item.question), el("small", "", (item.saved ? "Saved to this run · " : "") + item.at),
           reply);
-        const links = citations(reply, null, [], fleetIds.get(item.id));
-        links.append(item.answer);
-        actions(entry, item, links.refs);
+        const cardRes = renderCards(reply, item.answer, null, {maxRow: rows.length, validHosts: contextHostsFromPage(), showSource});
+        const refsEl = el("div", "ask-refs");
+        if (cardRes.format !== "cards") {
+          reply.replaceChildren();
+          const links = citations(reply, null, [], fleetIds.get(item.id));
+          links.append(item.answer);
+          actions(entry, item, links.refs);
+        } else {
+          actions(entry, item, refsEl);
+        }
         history.append(entry);
       }
     }
@@ -509,15 +889,19 @@
         bar.append(save);
       }
       if (!item.shared) {
-        for (const rating of [1, -1]) {
-          const vote = button(rating === 1 ? "Helpful" : "Unhelpful", async () => {
+        const rateRow = el("div", "ask-rate-row");
+        rateRow.append(el("span", "", "Was this useful?"));
+        for (const [rating, lbl] of [[1, "Helpful"], [-1, "Not helpful"]]) {
+          const vote = button(lbl, async () => {
             if (await update("/rate", {id: item.id, rating})) {
-              bar.querySelectorAll("[aria-pressed]").forEach(b => b.setAttribute("aria-pressed", String(b === vote)));
+              rateRow.querySelectorAll("[aria-pressed]").forEach(b => b.setAttribute("aria-pressed", String(b === vote)));
             }
-          }, "", rating === 1 ? "up" : "down", true);
+          }, "", rating === 1 ? "up" : "down");
           vote.setAttribute("aria-pressed", String(item.rating === rating));
-          bar.append(vote);
+          rateRow.append(vote);
         }
+        parent.append(refs, bar, rateRow);
+        return;
       }
       parent.append(refs, bar);
     }
@@ -545,7 +929,7 @@
       active.status.finish("stopped");
       if (!active.revealing) await update("/stop", {request_id: active.request_id});
     }
-    async function send(question) {
+    async function send(question, inlineRowKey) {
       if (request || blocked || !question.trim()) return;
       const active = request = {request_id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-")};
       ++generation;
@@ -556,20 +940,24 @@
       turn.append(el("div", "ask-query", question), reply);
       const status = active.status = progress(turn, reply);
       thread.append(turn);
-      thread.scrollTop = thread.scrollHeight;
+      scrollToTurnTop(thread, turn);
       box.value = "";
+      const rec = {question, text: "", cards: null, id: "", error: "", rowKey: inlineRowKey || "", done: false};
+      turnsData.push(rec);
+      notifyInline();
       let done = false, failure;
       try {
         const ids = container && key === "fleet" ? new Map() : undefined;
-        const res = await post("", {...displayContext(ids), question, request_id: active.request_id});
+        const prevFields = (lastAnswer && lastReadAt) ? {previous: lastAnswer.slice(0, 4000), previous_key: key, previous_read_at: lastReadAt} : {};
+        const res = await post("", {...displayContext(ids), ...prevFields, question, request_id: active.request_id});
         if (!res.ok) {
           failure = (await res.json()).error;
+          rec.error = failure;
           return;
         }
         await stream(res, async (event, data) => {
           if (event === "status") {
             status.update(data);
-            // A very fast Stop can arrive before the first POST reserves its slot.
             if (active.stopped && !active.retried) {
               active.retried = true;
               await update("/stop", {request_id: active.request_id});
@@ -581,31 +969,52 @@
             get(".ask-cut").textContent = data.notice || "";
             sent.querySelector("small").textContent = "Last question sent to ACT";
           }
-          if (event === "error" && !active.stopped) failure = data.error;
+          if (event === "error" && !active.stopped) {
+            failure = data.error;
+            rec.error = failure;
+          }
           if (event !== "answer") return;
           active.revealing = true;
           if (ids && data.id) fleetIds.set(data.id, ids);
-          const links = citations(reply, lastContext.text, lastContext.files, ids);
-          const words = data.text.match(/\s+|\S+\s*/g) || [];
-          const step = Math.max(3, Math.ceil(words.length / 80));
-          for (let i = 0; i < words.length && !active.stopped; i += step) {
-            links.append(words.slice(i, i + step).join(""));
-            status.words(Math.min(i + step, words.length));
-            thread.scrollTop = thread.scrollHeight;
-            if (!matchMedia("(prefers-reduced-motion: reduce)").matches) await new Promise(resolve => setTimeout(resolve, 35));
+          rec.text = data.text || "";
+          rec.cards = data.cards || null;
+          rec.id = data.id || "";
+          rec.done = true;
+          if (data.read_at) lastReadAt = data.read_at;
+          if (data.text) lastAnswer = String(data.text).slice(0, 4000);
+          if (fuBar) fuBar.hidden = !lastAnswer;
+          if (data.dropped_previous) {
+            turn.append(el("div", "ask-card-note", "The page changed since the last answer; started a fresh question."));
           }
-          if (active.stopped) return;
+          const validHosts = contextHostsFromPage();
+          const cardRes = renderCards(reply, data.text, data.cards, {maxRow: rows.length, validHosts, showSource});
+          const refsEl = el("div", "ask-refs");
+          if (cardRes.format !== "cards") {
+            // Also preserve interactive citation links for legacy plain-text replies
+            reply.replaceChildren();
+            reply.append(el("span", "ask-plain-badge", "Shown as plain text"));
+            const bodyP = el("div", "");
+            const links = citations(bodyP, lastContext && lastContext.text, lastContext && lastContext.files, ids);
+            links.append(data.text);
+            reply.append(bodyP);
+            refsEl.append(links.refs);
+          }
           done = true;
           status.finish("done");
-          actions(turn, {id: data.id, answer: data.text, question: data.question}, links.refs);
-          thread.scrollTop = thread.scrollHeight;
+          if (!warnedOnce) {
+            warnedOnce = true;
+            turn.append(el("div", "ask-warn-once", "ACT can be wrong. Check a command before you run it; a job button only opens the Run form."));
+          }
+          actions(turn, {id: data.id, answer: data.text, question: data.question}, refsEl);
+          scrollToTurnTop(thread, turn);
+          notifyInline();
         });
-      } catch { failure = disconnected; }
+      } catch { failure = disconnected; rec.error = failure; }
       finally {
         if (!done && !active.stopped) {
           status.finish("failed", failure || disconnected);
-          thread.scrollTop = thread.scrollHeight;
           box.value = question;
+          notifyInline();
         }
         request = null;
         busy(false);
@@ -613,6 +1022,57 @@
         if (!panel.hidden && history.hidden) box.focus();
       }
     }
+    chat.send = send;
+    chat.turnsData = turnsData;
+    chat.onInline = fn => inlineListeners.push(fn);
+    chat.validHosts = contextHostsFromPage;
+    chat.showSource = showSource;
+    chat.renderInlineCard = (hostEl, rowKey, defaultQuestion) => {
+      const card = el("div", "ask-onrow");
+      const draw = () => {
+        card.replaceChildren();
+        const hd = el("div", "ask-onrow-head");
+        hd.append(el("b", "", "Ask ACT"), el("span", "ask-muted", "same thread as the panel"));
+        const links = el("span", "ask-onrow-links");
+        links.append(button("Open in the panel ↗", () => { if (chat.setMode) chat.setMode("page"); open(); }));
+        links.append(button("Close", () => { card.remove(); }));
+        hd.append(links);
+        card.append(hd);
+        const list = turnsData.filter(t => !t.rowKey || t.rowKey === rowKey);
+        if (!list.length) card.append(el("p", "ask-muted", "Asking ACT…"));
+        for (const t of list) {
+          const tbox = el("div", "ask-turn");
+          tbox.append(el("div", "ask-query", t.question));
+          if (t.error) tbox.append(el("div", "ask-failed", "✗ " + t.error));
+          else if (!t.done) tbox.append(el("div", "ask-muted", "Waiting for ACT…"));
+          else {
+            const rb = el("div", "ask-reply");
+            renderCards(rb, t.text, t.cards, {maxRow: rows.length, validHosts: contextHostsFromPage(), showSource});
+            tbox.append(rb);
+          }
+          card.append(tbox);
+        }
+        const frow = el("div", "ask-write");
+        const finp = el("input", "");
+        finp.type = "text";
+        finp.maxLength = 4096;
+        finp.placeholder = "Ask a follow-up…";
+        finp.setAttribute("aria-label", "Follow-up question");
+        const fbtn = button("Ask", () => {
+          const q = finp.value.trim();
+          if (q) { finp.value = ""; send(q, rowKey); }
+        }, "ask-primary");
+        finp.onkeydown = ev => { if (ev.key === "Enter") { ev.preventDefault(); fbtn.click(); } };
+        frow.append(finp, fbtn);
+        card.append(frow);
+      };
+      inlineListeners.push(() => { if (card.isConnected) draw(); });
+      draw();
+      if (!turnsData.some(t => t.rowKey === rowKey)) {
+        send(defaultQuestion || ("Explain " + rowKey), rowKey);
+      }
+      return card;
+    };
   }
 
   /* 1.188.0: Global Layout A fly-out for live VMware questions (every portal page, sessionStorage persistence) */
@@ -653,18 +1113,17 @@
     const base = config.base;
     const token = config.token;
     const state = loadVmState();
-    let meta = null, activeReq = null, wide = false, openerEl = opts.opener || null;
-    try { wide = sessionStorage.getItem(VM_WIDE) === "1"; } catch {}
+    let meta = null, activeReq = null, wide = readWide(), openerEl = opts.opener || null;
 
     const wrap = el("div", "ask-vm-wrap");
     const vAbout = opts.aboutEl;
     const ctxBar = el("div", "ask-context");
-    const ctxTxt = el("span", "", "Loading live VMware status…");
+    const ctxTxt = el("span", "", "Loading VI & NetApp live status…");
     const ctxCut = el("div", "ask-cut");
     const sentDet = el("details", "");
     const sentSum = el("summary", "", " What is sent");
     sentSum.prepend(icon("lock"));
-    const sentSmall = el("small", "", "Preview · Zero vCenter rows sent to the model");
+    const sentSmall = el("small", "", "Rows are read by the portal and are not sent to the model.");
     const sentPre = el("pre", "", "");
     sentDet.append(sentSum, sentSmall, sentPre);
     ctxBar.append(el("b", "", "ACT sees "), ctxTxt, ctxCut, sentDet);
@@ -684,10 +1143,10 @@
     const comp = el("div", "ask-compose");
     const write = el("div", "ask-write");
     const ta = el("textarea", "");
-    ta.setAttribute("aria-label", "Ask ACT about VMware live");
+    ta.setAttribute("aria-label", "Ask ACT about VI & NetApp live");
     ta.rows = 2;
-    ta.maxLength = 2000;
-    ta.placeholder = "Ask about live VMware (hosts, clusters, datastores, VMs, alarms)…";
+    ta.maxLength = 4096;
+    ta.placeholder = "Ask about hosts, clusters, datastores, VMs, volumes, aggregates, SnapMirror, snapshots, or causes…";
     const foot = el("div", "ask-line");
     foot.append(el("small", "ask-fill", "Enter to send · Shift+Enter for a new line"));
     const stopBtn = button("■ Stop", stopActive);
@@ -695,7 +1154,7 @@
     const sendBtn = button("Send", () => sendQuestion(ta.value), "ask-primary", "send");
     foot.append(stopBtn, sendBtn);
     write.append(ta, foot);
-    const fine = el("div", "ask-fine", "ACT only reads live vCenter data and never launches jobs.");
+    const fine = el("div", "ask-fine", "Rows are read by the portal and are not sent to the model. ACT never launches jobs.");
     comp.append(followBar, write, fine);
     wrap.append(ctxBar, thread, histPane, errBox, comp);
 
@@ -809,6 +1268,10 @@
         renderAccessForm(parent, card.request_item, card.template + ": " + (card.desc || "You do not have access to this template."));
         return;
       }
+      if (!card.available) {
+        parent.append(el("div", "ask-nojob", "No job for this yet"));
+        return;
+      }
       const box = el("div", "ask-job-card");
       if ((card.badges || []).includes("Changes things")) {
         box.append(el("div", "ask-job-eye", "ACT cannot do this itself"));
@@ -879,14 +1342,10 @@
         card.append(el("div", "ask-failed", "✗ " + turn.error));
         return card;
       }
-      if (turn.stale_warnings && turn.stale_warnings.length) {
-        for (const w of turn.stale_warnings) {
-          card.append(el("div", "ask-stale-note", w));
-        }
-      }
       const metaLine = [];
       if (turn.model) metaLine.push(turn.model === "stored" ? "Stored query" : turn.model === "local" ? "Filtered locally" : turn.model === "guard" ? "Read-only guard" : turn.model);
       if (turn.read_at) metaLine.push("read " + turn.read_at);
+      if (turn.has_stale) metaLine.push("stale source");
       if (metaLine.length) card.append(el("div", "ask-meta-line", metaLine.join(" · ")));
       if (turn.sentence) card.append(el("div", "ask-reply", turn.sentence));
 
@@ -1019,6 +1478,22 @@
       if (turn.job_cards && turn.job_cards.length) {
         for (const jc of turn.job_cards) renderJobCard(card, jc);
       }
+      if (turn.id) {
+        const rateRow = el("div", "ask-rate-row");
+        rateRow.append(el("span", "", "Was this useful?"));
+        for (const [rating, lbl] of [[1, "Helpful"], [-1, "Not helpful"]]) {
+          const vb = button(lbl, async () => {
+            const res = await apiPost("api/ask-act/rate", {kind: "vmware", key: "live", id: turn.id, rating}).catch(() => null);
+            if (res && res.ok) {
+              turn._rating = rating;
+              rateRow.querySelectorAll("[aria-pressed]").forEach(b => b.setAttribute("aria-pressed", String(b === vb)));
+            }
+          }, "", rating === 1 ? "up" : "down");
+          vb.setAttribute("aria-pressed", String(turn._rating === rating));
+          rateRow.append(vb);
+        }
+        card.append(rateRow);
+      }
       return card;
     }
 
@@ -1053,7 +1528,9 @@
       } else {
         followBar.hidden = true;
       }
-      thread.scrollTop = thread.scrollHeight;
+      if (state.turns.length && thread.lastElementChild) {
+        scrollToTurnTop(thread, thread.lastElementChild);
+      }
     }
 
     function setBusy(on) {
@@ -1200,16 +1677,47 @@
       histPane.hidden = !histPane.hidden;
       thread.hidden = comp.hidden = !histPane.hidden;
       if (histPane.hidden) { ta.focus(); return; }
-      histPane.replaceChildren(el("strong", "", "VMware Ask history"), button("Back to chat", toggleHistory, "ask-link"));
+      histPane.replaceChildren(el("strong", "", "VI & NetApp Ask history"), button("Back to chat", toggleHistory, "ask-link"));
       if (!meta || !meta.allowed) { histPane.append(el("p", "ask-muted", "VI & NetApp access required.")); return; }
       try {
         const res = await fetch(base + "api/ask-act/history?" + new URLSearchParams({kind: "vmware", key: "live"}));
         const data = await res.json();
         const items = data.history || [];
-        if (!items.length) histPane.append(el("p", "ask-muted", "No VMware questions yet."));
+        if (!items.length) histPane.append(el("p", "ask-muted", "No live questions yet."));
         for (const it of items) {
           const det = el("details", "ask-entry");
-          det.append(el("summary", "", it.question || ""), el("small", "", it.at || ""), el("div", "ask-reply", it.answer || ""));
+          det.append(el("summary", "", it.question || ""), el("small", "", it.at || ""));
+          let parsedTbl = null;
+          if (typeof it.answer === "string" && it.answer.trim().startsWith("{")) {
+            try {
+              const obj = JSON.parse(it.answer);
+              if (obj && obj.kind === "table" && Array.isArray(obj.columns) && Array.isArray(obj.rows)) parsedTbl = obj;
+            } catch {}
+          }
+          if (parsedTbl) {
+            if (parsedTbl.sentence) det.append(el("div", "ask-reply", parsedTbl.sentence));
+            const tblBox = el("div", "ask-tbl-box");
+            if (parsedTbl.title) tblBox.append(el("div", "ask-tbl-hd", parsedTbl.title + (parsedTbl.total != null ? " (" + parsedTbl.total + ")" : "")));
+            const tbl = el("table", "ask-tbl"), th = el("thead", ""), htr = el("tr", ""), tb = el("tbody", "");
+            for (const c of parsedTbl.columns) htr.append(el("th", "", c.label || c.key || ""));
+            th.append(htr);
+            for (const r of parsedTbl.rows.slice(0, PAGE_ROWS)) {
+              const tr = el("tr", "");
+              parsedTbl.columns.forEach((c, idx) => {
+                const td = el("td", c.key === "site" ? "ask-col-nowrap" : "");
+                if (c.type === "bar") td.append(renderBarCell(r[idx], c));
+                else td.textContent = r[idx] === null || r[idx] === undefined || r[idx] === "" ? "—" : String(r[idx]);
+                tr.append(td);
+              });
+              tb.append(tr);
+            }
+            tbl.append(th, tb);
+            tblBox.append(tbl);
+            if (parsedTbl.limits_note) tblBox.append(el("div", "ask-limits-note", parsedTbl.limits_note));
+            det.append(tblBox);
+          } else {
+            det.append(el("div", "ask-reply", it.answer || ""));
+          }
           histPane.append(det);
         }
       } catch {
@@ -1221,7 +1729,7 @@
       wide = !wide;
       if (opts.panel) opts.panel.classList.toggle("ask-wide", wide);
       if (btn) btn.textContent = wide ? "Narrower" : "Wider";
-      try { sessionStorage.setItem(VM_WIDE, wide ? "1" : "0"); } catch {}
+      saveWide(wide);
     }
 
     ta.onkeydown = e => {
@@ -1234,16 +1742,17 @@
     return {wrap, loadMeta, toggleHistory, toggleWide, startOver, stopActive, isWide: () => wide, focusInput: () => ta.focus()};
   }
 
-  window.askActMountSwitch = (panel, scopeBar, trigger, closeFn, pageTitle) => {
+  window.askActMountSwitch = (panel, scopeBar, trigger, closeFn, pageTitle, chatObj) => {
     const aboutEl = panel.querySelector(".ask-about");
     const pageEls = [panel.querySelector(".ask-context"), panel.querySelector(".ask-thread"), panel.querySelector(".ask-history"), panel.querySelector(".ask-message"), panel.querySelector(".ask-compose")];
     let vmCtrl = null, mode = "page";
     const head = panel.querySelector(".ask-head");
-    const wideBtn = button("Wider", () => {
+    const wideBtn = button(readWide() ? "Narrower" : "Wider", () => {
       if (vmCtrl) vmCtrl.toggleWide(wideBtn);
       else {
         const w = panel.classList.toggle("ask-wide");
         wideBtn.textContent = w ? "Narrower" : "Wider";
+        saveWide(w);
       }
     }, "ask-wide-btn");
     const resetBtn = button("Start over", () => { if (vmCtrl && mode === "vmware") vmCtrl.startOver(); }, "ask-reset-btn");
@@ -1252,7 +1761,7 @@
     head.insertBefore(resetBtn, wideBtn);
 
     const bPage = button("This page", () => setMode("page"), "ask-scope-btn");
-    const bVm = button("VMware live", () => setMode("vmware"), "ask-scope-btn");
+    const bVm = button("VI & NetApp live", () => setMode("vmware"), "ask-scope-btn");
     scopeBar.hidden = false;
     scopeBar.append(bPage, bVm);
 
@@ -1277,13 +1786,14 @@
         if (aboutEl) aboutEl.textContent = "About " + pageTitle;
       }
     }
-    setMode("page");
+    if (chatObj) chatObj.setMode = setMode;
+    setMode(config.page === "ops" ? "vmware" : "page");
     const globalBtn = document.getElementById("ask-global-trigger");
-    if (globalBtn) {
+    if (globalBtn && (!chatObj || !chatObj.reusedGlobal)) {
       globalBtn.addEventListener("click", () => {
         if (panel.hidden) {
           trigger.click();
-          setMode("vmware");
+          setMode(config.page === "ops" || !hasPageContext ? "vmware" : "page");
         } else closeFn();
       });
     }
@@ -1296,11 +1806,12 @@
     panel.hidden = true;
     panel.id = "ask-panel";
     panel.setAttribute("aria-label", "Ask ACT");
+    if (readWide()) panel.classList.add("ask-wide");
     const head = el("div", "ask-head ask-line");
     const iconBox = el("span", "ask-icon");
     iconBox.append(icon("ai"));
     const titleWrap = el("div", "ask-fill");
-    const aboutEl = el("div", "ask-about", "Live VMware data");
+    const aboutEl = el("div", "ask-about", "VI & NetApp live");
     titleWrap.append(el("strong", "", "Ask ACT"), aboutEl);
     const vmCtrl = createVmController({panel, aboutEl, opener: globalBtn, close: closeGlobal});
     const wideBtn = button(vmCtrl.isWide() ? "Narrower" : "Wider", () => vmCtrl.toggleWide(wideBtn), "ask-wide-btn");
@@ -1313,6 +1824,7 @@
 
     function openGlobal() {
       panel.hidden = false;
+      setDockOpen(true);
       globalBtn.setAttribute("aria-expanded", "true");
       vmCtrl.loadMeta();
       vmCtrl.focusInput();
@@ -1320,6 +1832,7 @@
     function closeGlobal() {
       vmCtrl.stopActive();
       panel.hidden = true;
+      setDockOpen(false);
       globalBtn.setAttribute("aria-expanded", "false");
       globalBtn.focus({preventScroll: true});
     }
@@ -1327,6 +1840,52 @@
     globalBtn.setAttribute("aria-controls", panel.id);
     globalBtn.addEventListener("click", () => { if (panel.hidden) openGlobal(); else closeGlobal(); });
   }
+
+  // Row mount point: data-ask-key="<kind>:<id>" opens the card under the row sharing the same thread
+  function mountAskRows() {
+    if (!current || typeof current.renderInlineCard !== "function") return;
+    for (const host of all("[data-ask-key]")) {
+      const rk = host.getAttribute("data-ask-key") || "";
+      if (!rk || host.dataset.askMounted === "1") continue;
+      if (config.page === "ops") continue; // VI & NetApp uses its own side-panel Ask ACT button
+      host.dataset.askMounted = "1";
+      const btn = button("Ask ACT", e => {
+        e.stopPropagation();
+        const existing = host.nextElementSibling?.matches(".ask-onrow,.ask-onrow-tr") ? host.nextElementSibling : null;
+        if (existing) { existing.remove(); btn.setAttribute("aria-expanded", "false"); return; }
+        btn.setAttribute("aria-expanded", "true");
+        const q = rk.startsWith("job:") ? "Why did this job fail and what should I check first?" :
+                  rk.startsWith("approval:") ? "What does this approval change and is anything risky?" :
+                  rk.startsWith("actions:action:") ? "What does this action do and when should I use it?" :
+                  "Explain this item";
+        const card = current.renderInlineCard(host, rk, q);
+        if (host.tagName === "TR") {
+          const tr = el("tr", "ask-onrow-tr"), td = el("td", "");
+          td.colSpan = host.cells ? Math.max(1, host.cells.length) : 5;
+          td.append(card);
+          tr.append(td);
+          host.after(tr);
+        } else if (host.tagName === "LI") {
+          host.append(card);
+        } else {
+          host.after(card);
+        }
+      }, "ask-row-trigger", "ai");
+      btn.setAttribute("aria-expanded", "false");
+      if (host.tagName === "TR") {
+        const lastCell = host.cells && host.cells[0];
+        if (lastCell) lastCell.append(btn);
+      } else if (host.matches(".banner2")) {
+        host.append(btn);
+      } else {
+        const acts = host.querySelector(".acts2") || host;
+        acts.append(btn);
+      }
+    }
+  }
+  window.askActMountRows = mountAskRows;
+  window.askActValidateCards = validateClientCards;
+  window.askActEsxiCertCmd = ESXI_CERT_CMD;
 
   if (containers) {
     Object.assign(sections, {
@@ -1338,6 +1897,13 @@
     if (gBtn && config.vmware === "1") {
       gBtn.addEventListener("click", () => { if (!current) attachGlobalOnly(); }, {once: true});
     }
+    return;
+  }
+  if (config.askKind && config.askKey && config.askKind !== "demand") {
+    attach(config.askKey, $("h1")?.textContent.trim() || document.title, null, null, config.askKind);
+    mountAskRows();
+    const obs = new MutationObserver(() => mountAskRows());
+    obs.observe(document.body, {childList: true, subtree: true});
     return;
   }
   if (!report) {

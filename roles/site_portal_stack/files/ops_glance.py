@@ -515,7 +515,7 @@ def _causes(model, alerts):
                                              obj.get("cluster") if obj.get("cluster") != name else "")))
             cid = hashlib.sha256(key.encode()).hexdigest()[:24]
             groups[key] = (obj, [], {
-                "id": cid, "key": kind + ":" + cid,
+                "id": cid, "key": kind + ":" + cid, "ask_key": "ca-" + cid[:16],
                 "kind": kind, "pri": a["pri"], "sev": ALERT_SEV_CSS[a["pri"]], "site": site,
                 "obj_kind": typ, "obj_id": oid, "obj_name": name, "alerts": [], "members": [], "related": [],
                 "title": a.get("title") or name or "Alert", "where": where, "age": a.get("age") or "",

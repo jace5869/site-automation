@@ -6021,7 +6021,7 @@ def _ops_nav(cfg, page, user=""):
         " is-cur" if cur_any else "", trig, btn, "".join(items))
 
 
-def shell(cfg, title, body, user="", token="", page="", data=None, head="", preview_denied=False):
+def shell(cfg, title, body, user="", token="", page="", data=None, head="", preview_denied=False, ask_kind="", ask_key=""):
     """A page in the report website's look: the banner, the bar (the portal's pages, who, the colours switch), the body; its
     scripts are static/portal-theme.js (the colours chosen last time) and static/portal.js (no inline script, no inline style)."""
     banner = ('<div class="banner">%s</div>' % esc(cfg.banner["text"])) if cfg.banner["on"] else ""
@@ -6081,9 +6081,11 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
         if "ask-act.js" not in head and "ask-act.js" not in body:
             head += (
                 '<link rel="stylesheet" href="%sstatic/ask-act.css?v=%s">'
-                '<script id="ask-act" defer data-base="%s" data-token="%s" data-user="%s" data-write="0" data-vmware="1" data-page="%s" '
+                '<script id="ask-act" defer data-base="%s" data-token="%s" data-user="%s" data-write="0" data-vmware="1" data-page="%s"%s%s '
                 'src="%sstatic/ask-act.js?v=%s"></script>'
                 % (esc(cfg.path), static_version("ask-act.css"), esc(cfg.path), esc(token), ask_user(user), esc(page),
+                   (' data-ask-kind="%s"' % esc(ask_kind)) if ask_kind else "",
+                   (' data-ask-key="%s"' % esc(ask_key)) if ask_key else "",
                    esc(cfg.path), static_version("ask-act.js"))
             )
     bar = ('<div class="appbar">%s<div class="appbar-in"><a class="home" href="%s">%s%s%s</a>'
@@ -6331,8 +6333,9 @@ def home_page(cfg, portal, cn, query=None):
                     (c["wf"], esc(" ".join([c["title"], c["line"]] + c["labels"]).lower()), esc(c["name"]), esc(c["title"].lower()),
                      "" if c in vis else " hidden", sprite_icon(c["icon"]), esc(c["title"]), esc(c["line"]), link))
         off = c["off"]
+        ask_attr = (' data-ask-key="actions:action:%s"' % esc(c["name"])) if (getattr(cfg, "act_enabled", False) and not off) else ""
         return ('<li data-wf="%d" data-failed="%d" data-q="%s" data-name="%s" data-title="%s"%s><article class="card tcard%s"><div class="top"><span class="ico">%s</span><h3>%s</h3></div>'
-                '<div class="meta"><span class="ty">%s</span>%s</div>%s%s%s<div class="acts2"><a class="btn" href="%sactions/%s/details" data-details>Details</a>%s</div></article></li>'
+                '<div class="meta"><span class="ty">%s</span>%s</div>%s%s%s<div class="acts2"%s><a class="btn" href="%sactions/%s/details" data-details>Details</a>%s</div></article></li>'
                 % (1 if c["wf"] else 0, 1 if c in bad else 0, esc(" ".join([c["title"], c["line"]] + c["labels"]).lower()), esc(c["name"]), esc(c["title"].lower()),
                    "" if c in vis else " hidden", " off" if off else "",
                    sprite_icon(c["icon"]), esc(c["title"]), "Workflow" if c["wf"] else "Job template",
@@ -6341,6 +6344,7 @@ def home_page(cfg, portal, cn, query=None):
                    ('<p>%s</p>' % esc(c["line"])) if c["line"] else '<p class="none">No description</p>', last_run_html(cfg, c["last"]) if not off else
                    '<p class="offline" title="%s">%s<span>Off: %s</span></p>' % (esc(off), icon("lock"), esc(off)),
                    ('<div class="lab">%s</div>' % "".join('<span class="tg">%s</span>' % esc(l) for l in c["labels"])) if c["labels"] else "",
+                   ask_attr,
                    cfg.path, esc(c["name"]),
                    ('<a class="btn pri" href="%sactions/%s"%s data-run>Run %s</a>' % (cfg.path, esc(c["name"]), picks, icon("arrow"))) if not off else ""))
     groups = {}
@@ -6355,7 +6359,8 @@ def home_page(cfg, portal, cn, query=None):
             '<p class="lede">Every job from AAP that the portal\'s account may run and that carries the portal label, and the portal\'s own actions. Run asks you to confirm.</p></div>'
             '%s%s%s%s%s%s<dialog class="dlg" id="dlg" aria-labelledby="dlg-t"></dialog><dialog class="dlg drawer" id="drawer" aria-label="Details"></dialog>'
             % (strip, why_panel(cfg, portal) if cfg.label and cfg.viewer_133(cn) else "", tiles, find, grid if cards else "", '' if cards else '<p class="empty">No action is open to you here. Check the run lists (portal_run_groups, portal_runners) and the action\'s own access settings.</p>'))
-    return shell(cfg, "Actions", body, cn, token=portal.token(cn), page="home")
+    return shell(cfg, "Actions", body, cn, token=portal.token(cn), page="home",
+                 ask_kind="actions" if cards else "", ask_key="catalog" if cards else "")
 
 
 def details_html(cfg, portal, cn, name):
@@ -7410,7 +7415,10 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
         job = handoff.get("workflow_job") if handoff.get("outcome") == "sent_to_approval" else None
         decide = deploy_card(cfg, vm_plan, workflow_visible=job and portal.visible(cn, job))
     ring = ring_html(pg, done, approval_wait)
-    banner = '<div class="banner2 %s%s">%s<span>%s</span></div>' % (cls, " has-ring" if ring else "", ring or icon(ik), msg)
+    banner = '<div class="banner2 %s%s"%s>%s<span>%s</span></div>' % (
+        cls, " has-ring" if ring else "",
+        (' data-ask-key="job:%d%s"' % (jid, (":%d" % via) if via else "")) if getattr(cfg, "act_enabled", False) else "",
+        ring or icon(ik), msg)
     nowbox = ""
     if not done and pg.get("now") and not approval_wait:          # 1.92.0: waiting - the banner and the decision box say it
         pc = pg.get("pct")
@@ -7495,8 +7503,10 @@ def jobs_page(cfg, portal, cn, sel=None, scope="mine", via=None, raw=False):
     right = job_pane_html(cfg, portal, cn, sel, via, raw, scope) if sel is not None else '<section class="card jd" id="jd" data-done="1"><p class="empty">Nothing started yet. Run an action from the Actions page.</p></section>'
     body = ('<div class="hero"><p class="crumb"><span class="eyebrow">Portal</span></p><h1>Jobs</h1><p class="lede">What the portal started, and what AAP says about it now.</p></div>'
             '<div class="two-pane">%s%s</div>' % (job_list_html(cfg, portal, cn, items, sel, scope), right))
+    ask_job_key = ("%d:%d" % (sel, via)) if (sel is not None and via) else (str(sel) if sel is not None else "")
     return shell(cfg, "Jobs", body, cn, token=portal.token(cn), page="jobs",
-                 head='<link rel="stylesheet" href="%sstatic/lvm-grow.css">' % cfg.path)      # 1.92.0 review: the job page's Approve / Deny post
+                 head='<link rel="stylesheet" href="%sstatic/lvm-grow.css">' % cfg.path,
+                 ask_kind="job" if ask_job_key else "", ask_key=ask_job_key)      # 1.92.0 review: the job page's Approve / Deny post
 
 
 def job_page(cfg, portal, cn, jid, via, scope="mine", raw=False):
@@ -7554,7 +7564,8 @@ def approvals_page(cfg, portal, cn):
             % ((" You may approve or deny - not a run you started yourself." if not cfg.self_approval else " You may approve or deny.")
                if approver else " You can view the workflows waiting for approval.",
                deciders_html(cfg) if cfg.viewer_133(cn) else "", esc(cfg.access_description(cn)), "1" if approver else "0"))
-    return shell(cfg, "Approvals", body, cn, token=portal.token(cn), page="approvals")
+    return shell(cfg, "Approvals", body, cn, token=portal.token(cn), page="approvals",
+                 ask_kind="approval", ask_key="list")
 
 
 def etag_matches(header, tag):
@@ -8406,8 +8417,100 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
 ancc_ops_page = vi_netapp_page
 
 
-def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token=""):
-    """1.150.0: /portal/ops/feedback - Admin-visible list of per-tile/alert feedback with rating & type filters and CSV."""
+def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token="", tab="ops", ask_store_obj=None, ask_status="", ask_kind=""):
+    """1.150.0 / 1.191.0: /portal/ops/feedback - Admin-visible list of Operations feedback and Ask ACT ratings/outcomes."""
+    tab = "ask-act" if tab == "ask-act" else "ops"
+    tabs_nav = (
+        '<nav class="ask-fb-tabs" aria-label="Feedback views">'
+        '<a href="%sops/feedback"%s>Operations feedback</a>'
+        '<a href="%sops/feedback?tab=ask-act"%s>Ask ACT</a></nav>'
+        % (cfg.path, ' aria-current="page"' if tab == "ops" else "",
+           cfg.path, ' aria-current="page"' if tab == "ask-act" else "")
+    )
+    if tab == "ask-act":
+        valid_r = ("", "helpful", "unhelpful", "unrated")
+        valid_s = ("", "ok", "errors", "error", "timeout", "stopped", "refused", "missing")
+        valid_k = ("",) + (ask_store.ADMIN_PAGE_KINDS if ask_store is not None else ("report", "container", "job", "actions", "approval", "vmware"))
+        rt = rating if rating in valid_r else ""
+        st_f = ask_status if ask_status in valid_s else ""
+        pk = ask_kind if ask_kind in valid_k else ""
+        rows = ask_store_obj.admin_list(rating=rt, status=st_f, page_kind=pk) if ask_store_obj else []
+        counts = ask_store_obj.admin_counts() if ask_store_obj else {"total": 0, "helpful": 0, "unhelpful": 0, "errors": 0}
+        r_opts = "".join(
+            '<option value="%s"%s>%s</option>' % (k, " selected" if k == rt else "", esc(lbl))
+            for k, lbl in (("", "All ratings"), ("helpful", "Helpful"), ("unhelpful", "Not helpful"), ("unrated", "Unrated"))
+        )
+        s_opts = "".join(
+            '<option value="%s"%s>%s</option>' % (k, " selected" if k == st_f else "", esc(lbl))
+            for k, lbl in (("", "All statuses"), ("ok", "OK"), ("errors", "Errors / non-OK"), ("timeout", "Timeout"), ("stopped", "Stopped"), ("refused", "Refused"))
+        )
+        k_opts = "".join(
+            '<option value="%s"%s>%s</option>' % (k, " selected" if k == pk else "", esc(k.capitalize() if k else "All page kinds"))
+            for k in valid_k
+        )
+        qs_parts = ["tab=ask-act"]
+        if rt:
+            qs_parts.append("rating=" + rt)
+        if st_f:
+            qs_parts.append("status=" + st_f)
+        if pk:
+            qs_parts.append("page_kind=" + pk)
+        qs = "?" + "&".join(qs_parts)
+
+        def _rt_chip(val):
+            if val == 1:
+                return '<span class="chip s-ok">Helpful</span>'
+            if val == -1:
+                return '<span class="chip s-critical">Not helpful</span>'
+            return '<span class="muted-line">—</span>'
+
+        def _st_chip(val):
+            cls = "s-ok" if val == "ok" else ("s-warning" if val in ("stopped", "refused", "missing") else "s-critical")
+            return '<span class="chip %s">%s</span>' % (cls, esc(val))
+
+        trs = "".join(
+            '<tr><td class="mono">%s</td><td>%s</td><td class="fbt">%s</td><td>%s</td><td>%s</td><td class="num mono">%ds</td><td class="mono">%s</td></tr>'
+            % (
+                esc(in_zone(str(r.get("at") or "")[:16].replace("T", " ") + " UTC", cfg.tz) if r.get("at") else ""),
+                esc(r.get("page_kind", "")),
+                esc(r.get("question_masked", "")),
+                _rt_chip(int(r.get("rating") or 0)),
+                _st_chip(r.get("status", "")),
+                int(r.get("seconds") or 0),
+                esc(r.get("model", "")),
+            )
+            for r in rows
+        )
+        summary = (
+            '<div class="ops-fb-summary">'
+            '<span class="chip s-info">Total: %d</span> '
+            '<span class="chip s-ok">Helpful: %d</span> '
+            '<span class="chip s-critical">Not helpful: %d</span> '
+            '<span class="chip s-warning">Errors: %d</span></div>'
+            % (counts["total"], counts["helpful"], counts["unhelpful"], counts["errors"])
+        )
+        body = (
+            '<div class="hero"><p class="crumb"><a href="%sops">VI &amp; NetApp</a> · <a href="%sadmin">Admin</a></p>'
+            '<h1>Operations feedback</h1>'
+            '<p class="sub">%d %s shown, newest first. Questions are masked and pages are unnamed (page kind only). Visible to portal admins only.</p></div>'
+            '%s%s'
+            '<form class="fbf" method="get" action="%sops/feedback">'
+            '<input type="hidden" name="tab" value="ask-act">'
+            '<label>Rating <select name="rating">%s</select></label> '
+            '<label>Status <select name="status">%s</select></label> '
+            '<label>Page kind <select name="page_kind">%s</select></label> '
+            '<button class="btn" type="submit">Filter</button> '
+            '<a class="btn" href="%sops/feedback.csv%s">Download CSV</a></form>'
+            '<div class="tablewrap"><table class="fbtab"><thead><tr>'
+            '<th>When</th><th>Page kind</th><th>Masked question</th><th>Rating</th><th>Status</th><th>Seconds</th><th>Model</th>'
+            '</tr></thead><tbody>%s</tbody></table></div>'
+            % (
+                cfg.path, cfg.path, len(rows), "entry" if len(rows) == 1 else "entries",
+                tabs_nav, summary, cfg.path, r_opts, s_opts, k_opts, cfg.path, qs,
+                trs or '<tr><td colspan="7">No Ask ACT questions recorded yet.</td></tr>',
+            )
+        )
+        return shell(cfg, "Ask ACT feedback", body, cn, token=token, page="ops-feedback")
     valid_r = ops_model.VALID_RATINGS if ops_model is not None else ("useful", "wrong", "noisy")
     valid_t = ops_model.VALID_ITEM_TYPES if ops_model is not None else ("tile", "alert", "host", "datastore", "netapp", "page")
     rating = rating if rating in valid_r else ""
@@ -8455,7 +8558,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token=""):
         '<div class="hero"><p class="crumb"><a href="%sops">VI &amp; NetApp</a> · <a href="%sadmin">Admin</a></p>'
         '<h1>Operations feedback</h1>'
         '<p class="sub">%d %s shown, newest first. Stored on the portal server; visible to portal admins.</p></div>'
-        '%s'
+        '%s%s'
         '<form class="fbf" method="get" action="%sops/feedback">'
         '<label>Rating <select name="rating">%s</select></label> '
         '<label>Item <select name="type">%s</select></label> '
@@ -8466,7 +8569,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token=""):
         '</tr></thead><tbody>%s</tbody></table></div>'
         % (
             cfg.path, cfg.path, len(rows), "entry" if len(rows) == 1 else "entries",
-            summary, cfg.path, r_opts, t_opts, cfg.path, qs,
+            tabs_nav, summary, cfg.path, r_opts, t_opts, cfg.path, qs,
             trs or '<tr><td colspan="7">No operations feedback recorded yet.</td></tr>',
         )
     )
@@ -9302,7 +9405,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path == "/api/access-requests":
                 return True
             if path == "/api/ask-act" or path.startswith("/api/ask-act/"):
-                return (cfg.demands and cfg.demands_read_allowed(cn)) or self._can_ask_containers(cn) or path == "/api/ask-act/vmware/meta" or (path.startswith("/api/ask-act/vmware") and self._can_ask_vmware(cn))
+                return (
+                    (cfg.demands and cfg.demands_read_allowed(cn))
+                    or self._can_ask_containers(cn)
+                    or path == "/api/ask-act/vmware/meta"
+                    or (path.startswith("/api/ask-act/vmware") and self._can_ask_live_any(cn))
+                    or cfg.template_member(cn)
+                    or cfg.has_approver(cn)
+                    or cfg.has_runner(cn)
+                    or cfg.admin_allowed(cn)
+                )
             # Applied routes have already returned from _who.
             if path in ("/containers", "/api/containers", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback",
                         "/insights", "/api/insights/view"):
@@ -9516,12 +9628,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if path == "/api/ask-act/vmware/meta":
                 if not cfg.act_enabled:
                     return self._send(403, {"error": ACT_OFF_ERROR})
-                allowed = self._can_ask_vmware(cn)
-                snap_info = self._vmware_records() if allowed else None
+                pages = self._live_pages_allowed(cn)
+                allowed = bool(pages)
+                snap_info = self._vmware_records() if ("ops" in pages) else None
                 return self._send(200, {
                     "allowed": allowed,
+                    "allowed_pages": sorted(pages),
                     "has_key": ask_act.has_key(cfg.ask_act),
-                    "suggestions": ask_vmware.public_suggestions() if allowed else [],
+                    "suggestions": ask_vmware.public_suggestions(pages) if allowed else [],
                     "read_at": snap_info["read_at_text"] if snap_info else "",
                     "read_hhmm": snap_info["read_hhmm"] if snap_info else "",
                     "tz": getattr(cfg, "tz_name", "") or "UTC",
@@ -9530,8 +9644,22 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     "room_mem_pct": cfg.ask_act.room_mem_pct,
                     "room_cpu_pct": cfg.ask_act.room_cpu_pct,
                     "request_item": None if allowed else {"kind": "page", "key": "page_ops", "label": "VI & NetApp"},
-                    "message": "" if allowed else "Ask ACT live VMware questions require access to the VI & NetApp page.",
+                    "message": "" if allowed else "Ask ACT VI & NetApp live questions require access to VI & NetApp, SnapMirror, or NetApp snapshots.",
                 })
+            if path == "/api/admin/ask-act-feedback":
+                if not self._admin_allowed_api(cn, path):
+                    return
+                q_af = urllib.parse.parse_qs(u.query, max_num_fields=10)
+                rt = (q_af.get("rating") or [""])[-1].strip().lower()
+                st_f = (q_af.get("status") or [""])[-1].strip().lower()
+                pk = (q_af.get("page_kind") or [""])[-1].strip().lower()
+                try:
+                    return self._send(200, {
+                        "rows": conversations.admin_list(rating=rt, status=st_f, page_kind=pk),
+                        "counts": conversations.admin_counts(),
+                    }, "application/json", cache="no-store")
+                except Exception:
+                    return self._send(503, {"error": ASK_DB_ERROR})
             if path == "/api/ask-act/history":
                 params = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
                 return self._ask_page(cn, params, "history")
@@ -10030,16 +10158,36 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 doc = _build_ops_doc(cn, netapp_scope=netapp_scope)
                 return self._send(200, doc, "application/json", cache="no-store")
             if path in ("/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"):
-                if not getattr(cfg, "operations", True) or ops_feedback is None:
-                    msg = "Operations feedback is off here."
-                    return self._send(404, {"error": msg}) if path == "/api/ops/feedback" else self._send(
-                        404, message_page(cfg, "Feedback off", msg, cn), "text/html; charset=utf-8")
+                q = urllib.parse.parse_qs(u.query, max_num_fields=10)
+                fb_tab = (q.get("tab") or ["ops"])[-1].strip().lower()
                 if not cfg.admin_allowed(cn):
                     portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": "not portal admin"})
                     msg = "Operations feedback is visible to portal admins only (portal_admins / portal_admin_groups)."
                     return self._send(403, {"error": msg}) if path == "/api/ops/feedback" else self._send(
                         403, message_page(cfg, "Admin only", msg, cn, kind="bad"), "text/html; charset=utf-8")
-                q = urllib.parse.parse_qs(u.query, max_num_fields=10)
+                if fb_tab == "ask-act" and path in ("/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"):
+                    rt = (q.get("rating") or [""])[-1].strip().lower()
+                    st_f = (q.get("status") or [""])[-1].strip().lower()
+                    pk = (q.get("page_kind") or [""])[-1].strip().lower()
+                    try:
+                        af_rows = conversations.admin_list(rating=rt, status=st_f, page_kind=pk)
+                        af_counts = conversations.admin_counts()
+                    except Exception:
+                        msg = ASK_DB_ERROR
+                        return self._send(503, {"error": msg}) if path == "/api/ops/feedback" else self._send(
+                            503, message_page(cfg, "Ask ACT feedback", msg, cn, kind="bad"), "text/html; charset=utf-8")
+                    if path == "/api/ops/feedback":
+                        return self._send(200, {"rows": af_rows, "counts": af_counts}, "application/json", cache="no-store")
+                    if path == "/ops/feedback.csv":
+                        return self._send(200, ask_store.Store.admin_csv(af_rows).encode("utf-8"), "text/csv; charset=utf-8",
+                                          [("Content-Disposition", 'attachment; filename="ask-act-feedback.csv"')])
+                    return self._send(200, ops_feedback_page(cfg, cn, ops_feedback, rating=rt, token=portal.token(cn),
+                                                             tab="ask-act", ask_store_obj=conversations, ask_status=st_f, ask_kind=pk),
+                                      "text/html; charset=utf-8")
+                if not getattr(cfg, "operations", True) or ops_feedback is None:
+                    msg = "Operations feedback is off here."
+                    return self._send(404, {"error": msg}) if path == "/api/ops/feedback" else self._send(
+                        404, message_page(cfg, "Feedback off", msg, cn), "text/html; charset=utf-8")
                 rt = (q.get("rating") or [""])[-1].strip().lower()
                 it = (q.get("type") or [""])[-1].strip().lower()
                 if path == "/api/ops/feedback":
@@ -10230,6 +10378,26 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         def _can_ask_vmware(self, cn):
             return bool(getattr(cfg, "operations", True) and cfg.page_allowed(cn, "ops"))
 
+        def _live_pages_allowed(self, cn):
+            pages = set()
+            if not getattr(cfg, "operations", True):
+                return pages
+            if cfg.page_allowed(cn, "ops"):
+                pages.add("ops")
+            if cfg.page_allowed(cn, "snapmirror") and (
+                getattr(cfg, "netapp", False) or nal is not None or cfg.page_enforced("snapmirror")
+            ):
+                pages.add("snapmirror")
+            if (cfg.page_allowed(cn, "snapshots") and (
+                getattr(cfg, "report_db", None) or getattr(cfg, "netapp", False)
+                or nal is not None or cfg.page_enforced("snapshots")
+            )) or (hasattr(portal, "snapshots_by_template") and portal.snapshots_by_template(cn)):
+                pages.add("snapshots")
+            return pages
+
+        def _can_ask_live_any(self, cn):
+            return bool(self._live_pages_allowed(cn))
+
         def _vmware_records(self):
             view = None
             if wall is not None and getattr(wall, "collector", None) is not None:
@@ -10242,6 +10410,31 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 tz=getattr(cfg, "tz", None),
                 tz_name=getattr(cfg, "tz_name", "") or "UTC",
             )
+
+        def _live_netapp_records(self, cn, allowed_pages, need_obj=""):
+            """Load NetApp/glance/SnapMirror/snapshot live records strictly for allowed_pages."""
+            ops_doc = None
+            sm_doc = None
+            sn_doc = None
+            if "ops" in allowed_pages and ops_model is not None and (not need_obj or need_obj in ("volume", "aggregate", "cause")):
+                try:
+                    ops_doc = _build_ops_doc(cn)
+                except Exception:
+                    ops_doc = None
+            if "snapmirror" in allowed_pages and (not need_obj or need_obj == "snapmirror"):
+                try:
+                    if snapmirror_page is not None:
+                        sm_doc = _build_snapmirror_doc(cn)
+                    elif ops_doc is None and ops_model is not None:
+                        ops_doc = _build_ops_doc(cn)
+                except Exception:
+                    sm_doc = None
+            if "snapshots" in allowed_pages and (not need_obj or need_obj == "snapshot"):
+                try:
+                    sn_doc = portal.snapshot_inventory()
+                except Exception:
+                    sn_doc = None
+            return ask_vmware.netapp_records_from_ops(ops_doc, snapmirror_doc=sm_doc, snapshot_doc=sn_doc, allowed_pages=allowed_pages)
 
         def _validate_access_request_item(self, kind, key):
             kind = str(kind or "").strip().lower()
@@ -10296,33 +10489,58 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         def _vmware_ask(self, cn, body, action):
             if not cfg.act_enabled:
                 return self._send(403, {"error": ACT_OFF_ERROR})
-            if not self._can_ask_vmware(cn):
+            allowed_pages = self._live_pages_allowed(cn)
+            if not allowed_pages:
                 return self._send(403, {
-                    "error": "VMware live questions require access to the VI & NetApp page.",
+                    "error": "VI & NetApp live questions require access to VI & NetApp, SnapMirror, or NetApp snapshots.",
                     "denied": True,
                     "request_item": {"kind": "page", "key": "page_ops", "label": "VI & NetApp"},
                 })
+
+            def _check_right(q_obj):
+                req = ask_vmware.required_right(q_obj)
+                if req not in allowed_pages:
+                    lbl = portal_access.PAGES.get(req, {}).get("label", req)
+                    return self._send(403, {
+                        "error": "This question requires access to the %s page." % lbl,
+                        "denied": True,
+                        "request_item": {"kind": "page", "key": "page_" + req, "label": lbl},
+                    })
+                return None
+
             if action == "csv":
                 raw_q = body.get("query")
                 chk = ask_vmware.validate_query(raw_q)
                 if chk["problems"]:
                     return self._send(400, {"error": "Query refused: " + "; ".join(chk["problems"])})
                 q = chk["query"]
+                denied = _check_right(q)
+                if denied:
+                    return denied
                 ok_cov, _, cov_msg, _ = ask_vmware.check_live_coverage(q)
                 if not ok_cov:
                     return self._send(400, {"error": cov_msg})
-                snap_info = self._vmware_records()
-                if not snap_info["vcenters_read"]:
-                    return self._send(503, {"error": ask_vmware.NOTHING_READ})
+                obj_name = str(q.get("object") or "")
+                is_na = obj_name in ask_vmware.NETAPP_OBJECTS and not (obj_name == "snapshot" and ask_vmware._uses_vmware_snap_fields(q))
+                if is_na:
+                    na_info = self._live_netapp_records(cn, allowed_pages, need_obj=obj_name)
+                    if not na_info["available"].get(obj_name):
+                        return self._send(503, {"error": ask_vmware.NOTHING_READ_NETAPP % obj_name})
+                    recs_use = na_info["records"]
+                else:
+                    snap_info = self._vmware_records()
+                    if not snap_info["vcenters_read"]:
+                        return self._send(503, {"error": ask_vmware.NOTHING_READ})
+                    recs_use = snap_info["records"]
                 res = ask_vmware.run_query(
-                    snap_info["records"], q,
+                    recs_use, q,
                     room_mem_pct=cfg.ask_act.room_mem_pct,
                     room_cpu_pct=cfg.ask_act.room_cpu_pct,
                     limits_override=dict(getattr(cfg, "wall_opts", None) or {}),
                 )
                 data = ask_vmware.csv_bytes(res["columns"], res["rows"])
                 return self._send(200, data, "text/csv; charset=utf-8",
-                                  [("Content-Disposition", 'attachment; filename="vmware-ask.csv"')])
+                                  [("Content-Disposition", 'attachment; filename="vi-netapp-ask.csv"')])
 
             mode = str(body.get("action") or "ask").strip().lower()
             question = str(body.get("question") or "").strip()
@@ -10335,12 +10553,25 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             options = cfg.ask_act
             scope = conversations.scope(cn, "vmware", "live")
             started = time.monotonic()
-            snap_info = self._vmware_records()
-            recs = snap_info["records"]
+            snap_info = self._vmware_records() if ("ops" in allowed_pages) else {
+                "records": {o: [] for o in ask_vmware.vaf.OBJECTS},
+                "stale_vcenters": [], "warnings": [], "read_at": None, "read_at_text": "",
+                "read_hhmm": "", "tz_name": getattr(cfg, "tz_name", "") or "UTC",
+                "vcenters_seen": [], "vcenters_read": 0,
+            }
+            recs = dict(snap_info["records"])
             limits_ov = dict(getattr(cfg, "wall_opts", None) or {})
 
             def _build_payload(used_q, used_model, sentence_override="", job_only=False, refused_tpls=(), missing_fields=(), alt_sugg="", extra_note=""):
-                if used_q and not job_only and not snap_info["vcenters_read"]:
+                obj_q = str(used_q.get("object") or "") if isinstance(used_q, dict) else ""
+                is_na = obj_q in ask_vmware.NETAPP_OBJECTS and not (obj_q == "snapshot" and ask_vmware._uses_vmware_snap_fields(used_q))
+                if is_na and not job_only:
+                    na_info = self._live_netapp_records(cn, allowed_pages, need_obj=obj_q)
+                    if not na_info["available"].get(obj_q):
+                        job_only, sentence_override = True, ask_vmware.NOTHING_READ_NETAPP % obj_q
+                    else:
+                        recs[obj_q] = na_info["records"][obj_q]
+                elif used_q and not job_only and not snap_info["vcenters_read"]:
                     job_only, sentence_override = True, ask_vmware.NOTHING_READ
                 if used_q and not job_only:
                     ans = ask_vmware.run_query(
@@ -10368,15 +10599,33 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     question, used_q, refused_tpls, missing_fields, portal, cfg, cn,
                     template_allowed, report_access_fn=report_access, recs=recs,
                 )
+                # Dead end fix: history keeps masked table JSON (columns + rows) so tables come back in history.
+                masker_hist = ask_act.Masker()
+                if columns and rows:
+                    masked_cols = [{"key": c.get("key", ""), "label": c.get("label", ""), "type": c.get("type", "text"),
+                                    **({k: c[k] for k in ("warn", "crit", "limit") if k in c})} for c in columns]
+                    masked_rows = [[masker_hist.mask(ask_act.scrub(str(cell))) if isinstance(cell, str) else cell for cell in r] for r in rows[:50]]
+                    hist_answer = json.dumps({
+                        "kind": "table",
+                        "sentence": masker_hist.mask(ask_act.scrub(sentence)),
+                        "title": title,
+                        "columns": masked_cols,
+                        "rows": masked_rows,
+                        "total": total,
+                        "limits_note": limits_note,
+                    }, separators=(",", ":"))
+                else:
+                    hist_answer = masker_hist.mask(ask_act.scrub(sentence))
                 ident = ""
                 try:
                     ident = conversations.record(
-                        scope, ask_act.scrub(question or title or "vmware"), used_model,
+                        scope, masker_hist.mask(ask_act.scrub(question or title or "vmware")), used_model,
                         "refused" if refused_tpls else ("missing" if missing_fields else "ok"),
-                        time.monotonic() - started, sentence,
+                        time.monotonic() - started, hist_answer,
                     )
                 except Exception:
                     pass
+                req_right = ask_vmware.required_right(used_q) if used_q else "ops"
                 return {
                     "id": ident,
                     "question": ask_act.scrub(question),
@@ -10401,13 +10650,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     "model": used_model,
                     "note": extra_note,
                     "alt_suggestion": alt_sugg,
-                    "can_mark": bool(mark_keys and self._can_ask_vmware(cn)),
+                    "can_mark": bool(mark_keys and req_right in allowed_pages),
                 }
 
-            # 1. Preview (zero vCenter rows ever sent!)
+            # 1. Preview (zero vCenter or NetApp rows ever sent!)
             if mode == "preview":
                 task, prompt_text = ask_vmware.build_model_prompt(ask_act.scrub(question), last_reading=last_reading)
-                return self._send(200, {"text": prompt_text, "notice": "Zero vCenter rows, VM names, or host names are sent to the model.", "count": 0})
+                return self._send(200, {"text": prompt_text, "notice": "Rows are read by the portal and are not sent to the model.", "count": 0})
 
             # 2. Chip removal re-run (NO model call)
             if mode == "rerun" or remove_chip_id:
@@ -10415,6 +10664,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if chk_prev["problems"]:
                     return self._send(400, {"error": "Invalid previous reading: " + "; ".join(chk_prev["problems"])})
                 new_q = ask_vmware.remove_chip(chk_prev["query"], remove_chip_id) if remove_chip_id else chk_prev["query"]
+                denied = _check_right(new_q)
+                if denied:
+                    return denied
                 ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(new_q)
                 if not ok_cov:
                     return self._send(200, _build_payload(new_q, "local", sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
@@ -10429,6 +10681,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 chk = ask_vmware.validate_query(sugg["query"])
                 if chk["problems"]:
                     return self._send(400, {"error": "Suggestion query invalid: " + "; ".join(chk["problems"])})
+                denied = _check_right(chk["query"])
+                if denied:
+                    return denied
                 ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(chk["query"])
                 if not ok_cov:
                     return self._send(200, _build_payload(chk["query"], "stored", sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
@@ -10472,6 +10727,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     chk = ask_vmware.validate_query(parsed["query"])
                     if chk["problems"]:
                         return self._send(400, {"error": "Query refused by whitelist: " + "; ".join(chk["problems"])})
+                    denied = _check_right(chk["query"])
+                    if denied:
+                        return denied
                     ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(chk["query"])
                     if not ok_cov:
                         return self._send(200, _build_payload(chk["query"], used_model, sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
@@ -10479,7 +10737,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
 
                 emit = self._event_stream()
                 emit("status", {"step": "scrubbing", "text": "Scrubbing question", "elapsed": 0})
-                emit("context", {"text": prompt_text, "notice": "Zero vCenter rows, VM names, or host names are sent to the model.", "count": 0})
+                emit("context", {"text": prompt_text, "notice": "Rows are read by the portal and are not sent to the model.", "count": 0})
 
                 def _status(step, text, **fields):
                     emit("status", dict(step=step, text=text, elapsed=time.monotonic() - started, **fields))
@@ -10506,6 +10764,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if chk["problems"]:
                     emit("error", {"error": "Query refused by whitelist: " + "; ".join(chk["problems"])})
                     return
+                req_r = ask_vmware.required_right(chk["query"])
+                if req_r not in allowed_pages:
+                    lbl = portal_access.PAGES.get(req_r, {}).get("label", req_r)
+                    emit("error", {"error": "This question requires access to the %s page." % lbl})
+                    return
                 ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(chk["query"])
                 if not ok_cov:
                     emit("answer", _build_payload(chk["query"], used_model, sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
@@ -10529,6 +10792,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return self._send(404, {"error": "Ask ACT is not on Demands - use ACT review."})
             if not isinstance(key, str) or not key or len(key) > 1024 or "\x00" in key:
                 return self._send(400, {"error": "Choose a page."})
+            raw_key = key
+            job_ref = None
             if kind == "demand":
                 if not cfg.demands or not portal.can_read_demands(cn):
                     return self._send(403, {"error": "Demands access required."})
@@ -10537,10 +10802,45 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             elif kind == "container":
                 if not self._can_ask_containers(cn):
                     return self._send(403, {"error": "Containers access required."})
+            elif kind == "job":
+                m_jk = re.fullmatch(r"([1-9][0-9]{0,11})(?::([1-9][0-9]{0,11}))?", key)
+                if not m_jk:
+                    return self._send(400, {"error": "Choose a valid job."})
+                jid_k = int(m_jk.group(1))
+                via_k = int(m_jk.group(2)) if m_jk.group(2) else None
+                if not portal.visible(cn, jid_k, via=via_k):
+                    return self._send(403, {"error": "You do not have access to this job."})
+                job_ref = (jid_k, via_k)
+            elif kind == "actions":
+                if key != "catalog" and not re.fullmatch(r"action:[A-Za-z0-9_]{1,64}", key):
+                    return self._send(400, {"error": "Choose a valid Actions page."})
+                allowed_cards = portal.catalog(cn)
+                if not allowed_cards:
+                    return self._send(403, {"error": "No actions are open to you."})
+                if key.startswith("action:"):
+                    act_k = key.split(":", 1)[1]
+                    if not any(c.get("name") == act_k for c in allowed_cards):
+                        return self._send(403, {"error": "You do not have access to this action."})
+            elif kind == "approval":
+                if key != "list" and not re.fullmatch(r"[1-9][0-9]{0,11}", key):
+                    return self._send(400, {"error": "Choose a valid approval."})
+                if key != "list":
+                    ap_code, ap_got = portal.approvals(cn=cn, fresh=False, with_placements=False)
+                    if ap_code != 200:
+                        return self._send(502, {"error": (ap_got or {}).get("error") or "Approvals unavailable."})
+                    ap_allowed = [a for a in (ap_got.get("approvals") or ()) if a.get("may_decide") or a.get("self")]
+                    if not any(str(a.get("id")) == key for a in ap_allowed):
+                        return self._send(403, {"error": "You do not have access to this approval."})
+                elif not (cfg.has_approver(cn) or cfg.template_member(cn, "approve_groups")):
+                    # Check if the person started any pending approval; otherwise refuse
+                    ap_code, ap_got = portal.approvals(cn=cn, fresh=False, with_placements=False)
+                    ap_mine = [a for a in (ap_got.get("approvals") or ()) if a.get("may_decide") or a.get("self")] if ap_code == 200 else []
+                    if not ap_mine:
+                        return self._send(403, {"error": "Approval access required."})
             elif kind == "vmware":
-                if not self._can_ask_vmware(cn):
+                if not self._can_ask_live_any(cn):
                     return self._send(403, {"error": "VI & NetApp access required."})
-                if action != "stop":                # the live questions have their own address: api/ask-act/vmware
+                if action not in ("stop", "history", "rate"):                # the live questions have their own address: api/ask-act/vmware
                     return self._send(404, {"error": "Ask live VMware questions on /api/ask-act/vmware."})
             elif kind == "report":
                 # Demand-only readers are allowed through _limited_ok for this API.
@@ -10562,7 +10862,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if action != "stop" and revision != report_revision(st):
                     return self._send(409, {"error": "SA-ASK-07: Report changed. Reload the page."})
             else:
-                return self._send(400, {"error": "Choose a report, demand or container."})
+                return self._send(403, {"error": "Ask ACT is not available for this page kind."})
 
             if kind == "report":
                 name, run, key = ask_act.publication(root, rel, revision, self.date_time_string(st.st_mtime))
@@ -10601,11 +10901,23 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     or not isinstance(filters, str) or len(filters) > 4096 or (selection is not None and
                     (not isinstance(selection, list) or any(type(i) is not int or i < 1 for i in selection)))):
                 return self._send(400, {"error": "Check the selected rows and question (up to 4096 characters)."})
+            # Dead end fix #1: fleet question with nothing ticked -> plain message (never 409 Container inventory changed)
+            if kind == "container" and key == "fleet" and (selection is None or len(selection) == 0):
+                return self._send(400, {"error": "Tick rows or open a container first."})
+            prev_raw = body.get("previous")
+            if prev_raw is not None and not isinstance(prev_raw, str):
+                return self._send(400, {"error": "Invalid previous answer."})
+            if isinstance(prev_raw, str) and len(prev_raw) > 4000:
+                return self._send(400, {"error": "Previous answer too long (up to 4000 characters)."})
+            prev_key = body.get("previous_key") if isinstance(body.get("previous_key"), str) else ""
+            prev_read_at = body.get("previous_read_at") if isinstance(body.get("previous_read_at"), str) else ""
             if not ask_act.reserve(options, cn, rid):
                 return self._send(429, {"error": "ACT is busy. Finish a question or try again shortly."})
             try:
+                current_read_at = ""
                 try:
                     if kind == "report":
+                        current_read_at = revision
                         with open(full, "rb") as fh:
                             if report_revision(os.fstat(fh.fileno())) != revision:
                                 return self._send(409, {"error": "SA-ASK-07: Report changed. Reload the page."})
@@ -10615,11 +10927,39 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         doc = containers_page.read(AdDb(cfg).connect) if cfg.report_db else {"hosts": []}
                         if body.get("read_at") != doc.get("read_at"):
                             return self._send(409, {"error": "Container inventory changed. Reload the page."})
+                        current_read_at = str(doc.get("read_at") or "")
                         context = ask_act.container_context(
                             doc, key, selection, body.get("pane"), body.get("job_id"),
                             lambda *args: portal.container_output(cn, *args))
                         if context is None:
                             return self._send(409, {"error": "Container inventory changed. Reload the page."})
+                    elif kind == "job":
+                        jid_k, via_k = job_ref
+                        code_j, jdoc = portal.job(jid_k, via_k, cn)
+                        if code_j != 200 or not isinstance(jdoc, dict):
+                            return self._send(404 if code_j == 404 else 502, {"error": (jdoc or {}).get("error") or "Job unavailable."})
+                        pg = portal.job_progress(jid_k, jdoc)
+                        current_read_at = "%s:%s" % (jdoc.get("status") or "", jdoc.get("finished") or "")
+                        context = ask_act.job_context(jdoc, pg)
+                    elif kind == "actions":
+                        allowed_cards = portal.catalog(cn)
+                        if key.startswith("action:"):
+                            act_k = key.split(":", 1)[1]
+                            allowed_cards = [c for c in allowed_cards if c.get("name") == act_k]
+                            if not allowed_cards:
+                                return self._send(403, {"error": "You do not have access to this action."})
+                        current_read_at = str(getattr(portal, "last_at", None) or getattr(portal, "found_at", "") or "catalog")
+                        context = ask_act.actions_context(allowed_cards, filters)
+                    elif kind == "approval":
+                        code_ap, ap_got = portal.approvals(cn=cn, fresh=False, with_placements=False)
+                        if code_ap != 200:
+                            return self._send(502, {"error": (ap_got or {}).get("error") or "Approvals unavailable."})
+                        all_aps = [a for a in (ap_got.get("approvals") or ()) if a.get("may_decide") or a.get("self")]
+                        target_id = None if key == "list" else key
+                        context = ask_act.approval_context(all_aps, approval_id=target_id)
+                        if context is None:
+                            return self._send(403, {"error": "You do not have access to this approval."})
+                        current_read_at = ",".join(str(a.get("id")) for a in all_aps)
                     elif kind == "demand":
                         detail = demands.get_demand(key, user_cn=cn, can_write=portal.can_write_demands(cn))
                         if not detail:
@@ -10630,14 +10970,30 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                             # The display extraction truncates tables and can omit a secret header.
                             _, raw = demands.get_tap_revision_bytes(key, detail["revisions"][0]["rev"])
                             detail["tap"] = demands_store.extract_docx(raw, full=True)
+                        current_read_at = str((detail.get("demand") or {}).get("updated_at") or key)
                         context = None if tone else ask_act.demand_context(detail)
                     else:
-                        return self._send(400, {"error": "Choose a report, demand or container."})
+                        return self._send(403, {"error": "Ask ACT is not available for this page kind."})
+                    # Follow-ups: pass previous ONLY when same page key AND same read_at
+                    previous = None
+                    dropped_previous = False
+                    if prev_raw and prev_raw.strip():
+                        same_key = (not prev_key) or (prev_key == raw_key)
+                        same_read = bool(prev_read_at) and prev_read_at == current_read_at
+                        if same_key and same_read:
+                            previous = prev_raw
+                        else:
+                            dropped_previous = True
                     if action == "preview":
-                        return self._send(200, ask_act.preview(options, question, context))
+                        pv = ask_act.preview(options, question, context, previous=previous)
+                        pv["read_at"] = current_read_at
+                        if dropped_previous:
+                            pv["dropped_previous"] = True
+                        return self._send(200, pv)
                 except Exception:
                     return self._send(503, {"error": "SA-ASK-08: Cannot read this page. Reload and try again."})
-                return self._ask_stream(cn, rid, scope, question, context, tone)
+                return self._ask_stream(cn, rid, scope, question, context, tone,
+                                        previous=previous, read_at=current_read_at, dropped_previous=dropped_previous)
             finally:
                 ask_act.release(cn, rid)
 
@@ -10657,13 +11013,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
 
             return emit
 
-        def _ask_stream(self, cn, rid, scope, question, context, tone):
+        def _ask_stream(self, cn, rid, scope, question, context, tone, previous=None, read_at="", dropped_previous=False):
             emit = self._event_stream()
             started = time.monotonic()
             options = cfg.ask_act
             result, status, error = {}, "ok", ""
             try:
-                result.update(ask_act.ask(options, cn, rid, question, context, emit, audit=result, tone=tone))
+                result.update(ask_act.ask(options, cn, rid, question, context, emit, audit=result, tone=tone, previous=previous))
             except ask_act.AskError as exc:
                 status, error = exc.status, str(exc)
             except OSError:
@@ -10680,7 +11036,29 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if error:
                     emit("error", {"error": error})
                 else:
-                    emit("answer", {"text": result["answer"], "id": ident, "question": ask_act.scrub(question)})
+                    cards_doc = None
+                    if not tone and context is not None:
+                        max_row, valid_sections, valid_hosts = ask_act.context_limits(context)
+                        cards_doc = ask_act.parse_answer_cards(
+                            result["answer"],
+                            valid_rows=max_row,
+                            valid_sections=valid_sections,
+                            valid_hosts=valid_hosts,
+                            job_resolver=lambda fk, hs: ask_act.resolve_job_button(
+                                fk, hs, portal, cfg, cn, template_allowed
+                            ),
+                        )
+                    payload = {
+                        "text": result["answer"],
+                        "id": ident,
+                        "question": ask_act.scrub(question),
+                        "read_at": read_at,
+                    }
+                    if cards_doc is not None:
+                        payload["cards"] = cards_doc
+                    if dropped_previous:
+                        payload["dropped_previous"] = True
+                    emit("answer", payload)
             except OSError:
                 pass
 

@@ -1303,6 +1303,7 @@ function approvalsPage() {
     const tb = el("tbody");
     for (const a of list) {
       const tr = el("tr", a.may_decide ? "hot-warning" : "locked");
+      if (a.may_decide || a.self) tr.dataset.askKey = "approval:" + a.id;
       const wf = el("a", "", a.workflow + " (job " + a.workflow_job + ")");
       wf.href = BASE + "jobs/" + a.workflow_job;
       const vals = Object.entries(a.values || {}).map(([k, x]) => k + ": " + (String(x).length > 200 ? String(x).slice(0, 200) + "…" : x)).join("; ");

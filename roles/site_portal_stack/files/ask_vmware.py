@@ -36,7 +36,117 @@ except ImportError:
 # Exact objects & fields populated by wall_live.py's live vCenter read.
 # Queries asking for anything outside these sets are NOT guessed or silently narrowed:
 # the engine says what the live read lacks and offers the matching AAP report/job card.
-LIVE_OBJECTS = frozenset(("vm", "host", "cluster", "datastore", "alarm"))
+LIVE_OBJECTS = frozenset(("vm", "host", "cluster", "datastore", "alarm",
+                          "volume", "aggregate", "snapmirror", "snapshot", "cause"))
+NETAPP_OBJECTS = frozenset(("volume", "aggregate", "snapmirror", "snapshot", "cause"))
+OBJECT_PAGE_RIGHT = {
+    "vm": "ops",
+    "host": "ops",
+    "cluster": "ops",
+    "datastore": "ops",
+    "alarm": "ops",
+    "room": "ops",
+    "volume": "ops",
+    "aggregate": "ops",
+    "cause": "ops",
+    "snapmirror": "snapmirror",
+    "snapshot": "snapshots",
+}
+NETAPP_NOUN = {
+    "volume": ("volume", "volumes"),
+    "aggregate": ("aggregate", "aggregates"),
+    "snapmirror": ("SnapMirror copy", "SnapMirror copies"),
+    "snapshot": ("NetApp snapshot", "NetApp snapshots"),
+    "cause": ("cause", "causes"),
+}
+NETAPP_FIELDS = {
+    "volume": [
+        ("name", "str", "Volume", "NetApp volume name"),
+        ("cluster", "str", "Cluster", "ONTAP cluster name"),
+        ("svm", "str", "SVM", "Storage virtual machine"),
+        ("site", "str", "Site", "site code, e.g. SITEA"),
+        ("aggregate", "str", "Aggregate", "parent aggregate"),
+        ("proto", "str", "Protocol", "NFS, VMFS LUN or Volume"),
+        ("used_pct", "num", "Used %", "volume used percentage"),
+        ("snap_pct", "num", "Snap reserve %", "snapshot reserve used percentage"),
+        ("days_full", "num", "Days to full", "estimated days until full"),
+        ("state", "str", "State", "online, offline, restricted"),
+        ("severity", "str", "Severity", "critical, warning, ok, unknown"),
+        ("datastore", "str", "Datastore", "backed VMware datastore(s)"),
+        ("vms", "num", "VMs", "VMs using this volume"),
+    ],
+    "aggregate": [
+        ("name", "str", "Aggregate", "ONTAP aggregate name"),
+        ("cluster", "str", "Cluster", "ONTAP cluster name"),
+        ("node", "str", "Node", "owning ONTAP node"),
+        ("site", "str", "Site", "site code, e.g. SITEA"),
+        ("used_pct", "num", "Used %", "aggregate used percentage"),
+        ("free_text", "str", "Free", "free space text"),
+        ("days_full", "num", "Days to full", "estimated days until full"),
+        ("expand_blocked", "bool", "Expand blocked", "true when over max expand limit"),
+        ("severity", "str", "Severity", "critical, warning, ok, unknown"),
+    ],
+    "snapmirror": [
+        ("src", "str", "Source", "source SVM:volume path"),
+        ("dst", "str", "Destination", "destination SVM:volume path"),
+        ("src_cluster", "str", "Source cluster", ""),
+        ("dst_cluster", "str", "Destination cluster", ""),
+        ("src_site", "str", "Source site", ""),
+        ("dst_site", "str", "Destination site", ""),
+        ("site", "str", "Site", "destination site code"),
+        ("state", "str", "State", "snapmirrored, broken-off, uninitialized, etc."),
+        ("health", "str", "Health", "Healthy, Lagging, Broken off, Unknown"),
+        ("healthy", "bool", "Healthy flag", "true when ONTAP reports healthy"),
+        ("lag_hours", "num", "Lag (hours)", "replication lag in hours"),
+        ("kind", "str", "Kind", "Mirror, Vault, Mirror-vault, SVM-DR"),
+        ("severity", "str", "Severity", "critical, warning, ok, unknown"),
+    ],
+    "snapshot": [
+        ("name", "str", "Snapshot", "ONTAP snapshot name"),
+        ("cluster", "str", "Cluster", "ONTAP cluster name"),
+        ("svm", "str", "SVM", "Storage virtual machine"),
+        ("volume", "str", "Volume", "parent volume"),
+        ("site", "str", "Site", "site code"),
+        ("created", "str", "Created", "creation timestamp"),
+        ("age_days", "num", "Age (days)", "snapshot age in days"),
+        ("size_gb", "num", "Size (GB)", "snapshot size in GB"),
+        ("eligible", "bool", "Eligible", "true when eligible for cleanup"),
+        ("protected_reason", "str", "Protected reason", "why it cannot be deleted"),
+        ("label", "str", "Label", "snapshot policy label"),
+    ],
+    "cause": [
+        ("pri", "str", "Priority", "P1, P2 or P3"),
+        ("sev", "str", "Severity", "critical, warning, info, notread"),
+        ("kind", "str", "Kind", "cause category (capacity, snapmirror, cert, ...)"),
+        ("title", "str", "Problem", "short problem title"),
+        ("center", "str", "Center", "center or location"),
+        ("site", "str", "Site", "site code"),
+        ("object", "str", "Object", "affected object name"),
+        ("hits", "str", "Impact", "what is impacted"),
+        ("vms", "num", "VMs hit", "number of VMs impacted"),
+        ("next_step", "str", "Next step", "what to check first"),
+        ("not_read", "bool", "Not read", "true when source could not be read"),
+    ],
+}
+NETAPP_FTYPE = {o: {f[0]: f[1] for f in flds} for o, flds in NETAPP_FIELDS.items()}
+NETAPP_FLABEL = {o: {f[0]: f[2] for f in flds} for o, flds in NETAPP_FIELDS.items()}
+NETAPP_DEFAULT_COLUMNS = {
+    "volume": ["name", "cluster", "site", "used_pct", "days_full", "state", "severity", "datastore"],
+    "aggregate": ["name", "cluster", "node", "site", "used_pct", "free_text", "days_full", "severity"],
+    "snapmirror": ["dst", "src", "site", "state", "health", "lag_hours", "severity"],
+    "snapshot": ["name", "cluster", "volume", "age_days", "size_gb", "eligible", "protected_reason"],
+    "cause": ["pri", "title", "center", "hits", "next_step"],
+}
+NETAPP_DEFAULT_SORT = {
+    "volume": [("used_pct", True), ("name", False)],
+    "aggregate": [("used_pct", True), ("name", False)],
+    "snapmirror": [("lag_hours", True), ("dst", False)],
+    "snapshot": [("age_days", True), ("name", False)],
+    "cause": [("pri", False), ("title", False)],
+}
+_VMWARE_SNAP_ONLY_FIELDS = frozenset(("vm", "vcenter", "datacenter", "folder", "description"))
+_SEV_CANON = {"crit": "critical", "critical": "critical", "warn": "warning", "warning": "warning",
+              "ok": "ok", "info": "info", "notread": "unknown", "unknown": "unknown", "": "unknown"}
 LIVE_FIELDS = {
     "vm": frozenset((
         "name", "vcenter", "datacenter", "site", "cluster", "host", "power", "template",
@@ -61,6 +171,11 @@ LIVE_FIELDS = {
         "alarm", "entity", "entity_type", "severity", "vcenter", "datacenter",
         "site", "cluster",
     )),          # not time or acknowledged: the live read has only an alarm's name and color
+    "volume": frozenset(NETAPP_FTYPE["volume"]),
+    "aggregate": frozenset(NETAPP_FTYPE["aggregate"]),
+    "snapmirror": frozenset(NETAPP_FTYPE["snapmirror"]),
+    "snapshot": frozenset(NETAPP_FTYPE["snapshot"]),
+    "cause": frozenset(NETAPP_FTYPE["cause"]),
 }
 # read by the collector, but empty when a host or vCenter did not give them: never answered as "no" or left out unsaid
 MAY_BE_UNREAD = {
@@ -69,8 +184,15 @@ MAY_BE_UNREAD = {
     "cluster": ("ha", "drs", "effective_hosts", "cpu_used_pct", "mem_used_pct"),
     "datastore": ("accessible", "capacity_gb", "free_gb", "free_pct", "used_pct"),
     "alarm": (),
+    "volume": ("used_pct", "snap_pct", "days_full"),
+    "aggregate": ("used_pct", "days_full", "expand_blocked"),
+    "snapmirror": ("healthy", "lag_hours"),
+    "snapshot": ("age_days", "size_gb", "eligible"),
+    "cause": ("vms",),
 }
 NOTHING_READ = "SA-ASK-14: Nothing was checked - the portal has no vCenter read yet."
+NOTHING_READ_NETAPP = "SA-ASK-14: Nothing was checked - no %s read is available yet."
+ESXI_CERT_EXPIRY_CMD = "Get-VIMachineCertificate -VMHost <host> | Select-Object Subject,NotAfter"
 
 SNAPSHOT_WORKFLOW = "VM snapshot cleanup (with approval)"
 BARE_SNAPSHOT_CLEANUP = "VM - snapshot cleanup"
@@ -80,7 +202,10 @@ CAPACITY_REPORT = "VM - capacity planning"
 
 # Safe, deterministic row key matching vi-netapp.js data-ask-key attributes.
 # Purely lowercase ASCII alphanumeric and hyphen — free of quotes and HTML.
-_KEY_PREFIX = {"vm": "vm", "host": "h", "cluster": "cl", "datastore": "ds", "alarm": "al"}
+_KEY_PREFIX = {
+    "vm": "vm", "host": "h", "cluster": "cl", "datastore": "ds", "alarm": "al",
+    "volume": "vol", "aggregate": "ag", "snapmirror": "sm", "snapshot": "ns", "cause": "ca",
+}
 
 
 def ask_row_key(kind, vc="", name="", dc=""):
@@ -524,6 +649,14 @@ _MAINT_CHANGE_RX = re.compile(
     r"\b(?:enter|exit|leave|put|place|take|bring|set)\b[^.;!?\n]{0,60}?\bmaintenance(?:\s+mode)?\b",
     re.I,
 )
+_VOL_CHANGE_RX = re.compile(
+    r"\b(?:expand|grow|resize|extend|delete|destroy|offline|modify)\b[^.;!?\n]{0,60}?\b(?:netapp|ontap|vol(?:ume)?s?|aggr(?:egate)?s?)\b",
+    re.I,
+)
+_SM_CHANGE_RX = re.compile(
+    r"\b(?:resync|break|quiesce|abort|release|restore|revert|update)\b[^.;!?\n]{0,60}?\bsnap\s*mirror\b",
+    re.I,
+)
 
 
 def guard_question(question):
@@ -534,10 +667,27 @@ def guard_question(question):
     """
     q = str(question or "").strip()
     if _SNAP_CHANGE_RX.search(q):
+        if re.search(r"\b(?:netapp|ontap)\b", q, re.I):
+            return (
+                "Deleting NetApp snapshots changes storage, so ACT cannot do it itself. "
+                "Use NetApp - delete snapshots to review and confirm deletion.",
+                ["NetApp - delete snapshots"],
+            )
         return (
             "Deleting snapshots changes things, so ACT cannot do it itself. "
             "Use %s to review the list and approve deletion first." % SNAPSHOT_WORKFLOW,
             [SNAPSHOT_WORKFLOW],
+        )
+    if _VOL_CHANGE_RX.search(q):
+        return (
+            "Changing NetApp volumes or aggregates modifies storage, so ACT cannot do it itself. "
+            "Use NetApp - expand a volume instead.",
+            ["NetApp - expand a volume"],
+        )
+    if _SM_CHANGE_RX.search(q):
+        return (
+            "Changing SnapMirror relationships modifies replication (resync can lose destination data), so ACT cannot do it itself.",
+            ["NetApp ONTAP health"],
         )
     if _MAINT_CHANGE_RX.search(q):
         return (
@@ -650,13 +800,79 @@ SUGGESTIONS = [
         },
     },
     {
-        "id": "snaps-old",
-        "label": "Snapshots older than 7 days",
-        "question": "Snapshots older than 7 days",
-        "kind": "job",
+        "id": "needs-attention",
+        "label": "What needs attention now?",
+        "question": "What needs attention now?",
+        "kind": "live",
+        "right": "ops",
+        "query": {
+            "object": "cause",
+            "where": [],
+            "columns": ["pri", "title", "center", "hits", "next_step"],
+            "sort": [{"field": "pri", "desc": False}],
+        },
+    },
+    {
+        "id": "vols-high",
+        "label": "Volumes over 85%",
+        "question": "Which NetApp volumes are over 85% used?",
+        "kind": "live",
+        "right": "ops",
+        "query": {
+            "object": "volume",
+            "where": [{"field": "used_pct", "op": "gt", "value": 85}],
+            "columns": ["name", "cluster", "site", "used_pct", "days_full", "state", "datastore"],
+            "sort": [{"field": "used_pct", "desc": True}],
+        },
+    },
+    {
+        "id": "aggrs-high",
+        "label": "Aggregates near critical",
+        "question": "Which aggregates are near critical?",
+        "kind": "live",
+        "right": "ops",
+        "query": {
+            "object": "aggregate",
+            "where": [{"field": "used_pct", "op": "gte", "value": 85}],
+            "columns": ["name", "cluster", "node", "site", "used_pct", "free_text", "days_full"],
+            "sort": [{"field": "used_pct", "desc": True}],
+        },
+    },
+    {
+        "id": "sm-behind",
+        "label": "SnapMirror copies behind",
+        "question": "Which SnapMirror copies are behind or broken?",
+        "kind": "live",
+        "right": "snapmirror",
+        "query": {
+            "object": "snapmirror",
+            "where": [{"field": "severity", "op": "in", "value": ["critical", "warning"]}],
+            "columns": ["dst", "src", "site", "state", "health", "lag_hours"],
+            "sort": [{"field": "lag_hours", "desc": True}],
+        },
+    },
+    {
+        "id": "na-snaps-old",
+        "label": "Snapshots older than 30 days",
+        "question": "Which NetApp snapshots are older than 30 days?",
+        "kind": "live",
+        "right": "snapshots",
         "query": {
             "object": "snapshot",
-            "where": [{"field": "age_days", "op": "gt", "value": 7}],
+            "where": [{"field": "age_days", "op": "gt", "value": 30}],
+            "columns": ["name", "cluster", "volume", "age_days", "size_gb", "eligible", "protected_reason"],
+            "sort": [{"field": "age_days", "desc": True}],
+        },
+    },
+    {
+        "id": "snaps-old",
+        "label": "VM snapshots older than 7 days",
+        "question": "VM snapshots older than 7 days",
+        "kind": "job",
+        "right": "ops",
+        "query": {
+            "object": "snapshot",
+            "where": [{"field": "vm", "op": "not_empty"}, {"field": "age_days", "op": "gt", "value": 7}],
         },
     },
 ]
@@ -664,8 +880,15 @@ _SUGG_BY_ID = {s["id"]: s for s in SUGGESTIONS}
 _SUGG_BY_Q = {s["question"].casefold(): s for s in SUGGESTIONS}
 
 
-def public_suggestions():
-    return [{"id": s["id"], "label": s["label"], "question": s["question"], "kind": s["kind"]} for s in SUGGESTIONS]
+def public_suggestions(allowed_pages=None):
+    pages = set(allowed_pages) if allowed_pages is not None else None
+    out = []
+    for s in SUGGESTIONS:
+        req = s.get("right") or OBJECT_PAGE_RIGHT.get(s["query"].get("object", "room"), "ops")
+        if pages is not None and req not in pages:
+            continue
+        out.append({"id": s["id"], "label": s["label"], "question": s["question"], "kind": s["kind"], "right": req})
+    return out
 
 
 def lookup_suggestion(suggestion_id="", question=""):
@@ -744,8 +967,175 @@ def validate_query(raw):
             clean["limit"] = lim_int
         return {"query": clean, "problems": []}
 
+    # ---- NetApp / glance live objects (strict whitelist, same operators as vmware_ask_filters) ----
+    obj_raw = str(raw.get("object") or "").strip().lower()
+    if obj_raw in NETAPP_OBJECTS:
+        # Distinguish VMware VM snapshot requests (vm/vcenter/datacenter/folder/description) from NetApp snapshots
+        if obj_raw == "snapshot" and _uses_vmware_snap_fields(raw):
+            return vaf.vm_ask_check(raw)
+        return _validate_netapp_query(obj_raw, raw)
+
     chk = vaf.vm_ask_check(raw)
     return chk
+
+
+def _uses_vmware_snap_fields(raw):
+    used = set()
+    _collect_fields(raw.get("where"), used)
+    for col in raw.get("columns") or ():
+        if isinstance(col, str):
+            used.add(col.split(".", 1)[0])
+    for s in raw.get("sort") or ():
+        if isinstance(s, dict) and isinstance(s.get("field"), str):
+            used.add(s["field"].split(".", 1)[0])
+    return bool(used & _VMWARE_SNAP_ONLY_FIELDS)
+
+
+_NA_QUERY_KEYS = frozenset(("object", "where", "columns", "sort", "limit", "count_by"))
+_NA_COND_KEYS = frozenset(("field", "op", "value", "not", "any", "all"))
+
+
+def _check_na_cond(obj, cond, problems, depth=0):
+    if depth > 6 or not isinstance(cond, dict):
+        problems.append("invalid filter condition")
+        return None
+    extra = sorted(set(cond) - _NA_COND_KEYS)
+    if extra:
+        problems.append("unknown condition key(s): %s" % ", ".join(extra))
+        return None
+    neg = bool(cond.get("not"))
+    if "any" in cond or "all" in cond:
+        kind = "any" if "any" in cond else "all"
+        sub = cond.get(kind)
+        if not isinstance(sub, list) or len(sub) > 30:
+            problems.append("%s must be a list of up to 30 conditions" % kind)
+            return None
+        items = [x for x in (_check_na_cond(obj, c, problems, depth + 1) for c in sub) if x is not None]
+        out = {kind: items}
+        if neg:
+            out["not"] = True
+        return out
+    fld = str(cond.get("field") or "").strip()
+    op = str(cond.get("op") or "").strip().lower()
+    if fld not in NETAPP_FTYPE[obj]:
+        problems.append("unknown field '%s' on %s" % (fld, obj))
+        return None
+    if op not in vaf.OPS:
+        problems.append("unknown operator '%s'" % op)
+        return None
+    ftype = NETAPP_FTYPE[obj][fld]
+    if op in vaf.VALUELESS:
+        out = {"field": fld, "op": op}
+        if neg:
+            out["not"] = True
+        return out
+    val = cond.get("value")
+    if op in ("gt", "gte", "lt", "lte"):
+        if ftype != "num" or _num_or_none(val) is None:
+            problems.append("operator '%s' requires a number on '%s'" % (op, fld))
+            return None
+        val = float(val)
+    elif op == "in":
+        if not isinstance(val, list) or not val or len(val) > 50:
+            problems.append("operator 'in' requires a non-empty list")
+            return None
+        if ftype == "num":
+            nums = [_num_or_none(x) for x in val]
+            if any(x is None for x in nums):
+                problems.append("list values for '%s' must be numbers" % fld)
+                return None
+            val = nums
+        else:
+            val = [str(x)[:120] for x in val]
+    elif ftype == "bool":
+        if not isinstance(val, bool):
+            problems.append("field '%s' expects true or false" % fld)
+            return None
+    elif ftype == "num":
+        n = _num_or_none(val)
+        if n is None:
+            problems.append("field '%s' expects a number" % fld)
+            return None
+        val = n
+    else:
+        if not isinstance(val, (str, int, float)) or isinstance(val, bool):
+            problems.append("field '%s' expects text" % fld)
+            return None
+        val = str(val)[:200]
+    out = {"field": fld, "op": op, "value": val}
+    if neg:
+        out["not"] = True
+    return out
+
+
+def _validate_netapp_query(obj, raw):
+    problems = []
+    extra = sorted(set(raw) - _NA_QUERY_KEYS)
+    if extra:
+        problems.append("unknown key(s): %s" % ", ".join(extra))
+    where_raw = raw.get("where") or []
+    if not isinstance(where_raw, list) or len(where_raw) > 30:
+        return {"query": {}, "problems": problems + ["where must be a list of up to 30 conditions"]}
+    where = [x for x in (_check_na_cond(obj, c, problems) for c in where_raw) if x is not None]
+    cols_out = []
+    if raw.get("columns"):
+        if not isinstance(raw["columns"], list):
+            problems.append("columns must be a list")
+        else:
+            for c in raw["columns"][:16]:
+                cs = str(c or "").strip()
+                if cs not in NETAPP_FTYPE[obj]:
+                    problems.append("unknown column '%s' on %s" % (cs, obj))
+                elif cs not in cols_out:
+                    cols_out.append(cs)
+    sort_out = []
+    if raw.get("sort"):
+        if not isinstance(raw["sort"], list):
+            problems.append("sort must be a list")
+        else:
+            for s in raw["sort"][:4]:
+                if not isinstance(s, dict):
+                    problems.append("invalid sort entry")
+                    continue
+                sf = str(s.get("field") or "").strip()
+                if sf not in NETAPP_FTYPE[obj]:
+                    problems.append("unknown sort field '%s' on %s" % (sf, obj))
+                else:
+                    sort_out.append({"field": sf, "desc": bool(s.get("desc"))})
+    limit = 0
+    if raw.get("limit") not in (None, "", 0):
+        ln = _pos_num(raw.get("limit"), 1, 500)
+        if ln is None or int(ln) != ln:
+            problems.append("limit must be a whole number from 1 to 500")
+        else:
+            limit = int(ln)
+    cb = str(raw.get("count_by") or "").strip()
+    if cb and cb not in NETAPP_FTYPE[obj]:
+        problems.append("unknown count_by field '%s' on %s" % (cb, obj))
+    if problems:
+        return {"query": {}, "problems": problems}
+    q = {"object": obj, "where": where}
+    if cols_out:
+        q["columns"] = cols_out
+    if sort_out:
+        q["sort"] = sort_out
+    if limit:
+        q["limit"] = limit
+    if cb:
+        q["count_by"] = cb
+    return {"query": q, "problems": []}
+
+
+def required_right(query):
+    """Return the portal page right key required to run this query ('ops', 'snapmirror', or 'snapshots')."""
+    if not isinstance(query, dict):
+        return "ops"
+    if "room" in query:
+        return "ops"
+    obj = str(query.get("object") or "").strip().lower()
+    if obj == "snapshot" and _uses_vmware_snap_fields(query):
+        return "ops"
+    return OBJECT_PAGE_RIGHT.get(obj, "ops")
 
 
 def _collect_fields(conds, out):
@@ -769,12 +1159,19 @@ def check_live_coverage(query):
         return True, [], "", ""
 
     obj = query.get("object", "")
-    if obj not in LIVE_OBJECTS:
+    if obj == "snapshot" and not _uses_vmware_snap_fields(query):
+        used = set()
+        _collect_fields(query.get("where"), used)
+        missing = sorted(used - LIVE_FIELDS["snapshot"])
+        if missing:
+            return False, missing, "The live NetApp snapshot read does not collect %s." % ", ".join(missing), ""
+        return True, [], "", ""
+    if obj not in LIVE_OBJECTS or (obj == "snapshot" and _uses_vmware_snap_fields(query)):
         hint = {
-            "snapshot": "The live vCenter read does not collect snapshots. Run VM - snapshot report for live snapshot details.",
+            "snapshot": "The live vCenter read does not collect VM snapshots. Run VM - snapshot report for VM snapshot details.",
             "disk": "The live vCenter read does not collect virtual disks. Run VM - ask a question or VM - inventory report.",
             "drive": "The live vCenter read does not collect guest drive free space. Run VM - ask a question or VM - right-sizing report.",
-        }.get(obj, "The live vCenter read does not collect %s." % obj)
+        }.get(obj, "The live read does not collect %s." % obj)
         return False, [obj], hint, ""
 
     missing = []
@@ -840,19 +1237,24 @@ def check_live_coverage(query):
     return False, missing, msg, alt
 
 
-# ---- Model prompt (NEVER contains vCenter rows, names, hosts, or IPs) ----------------------------------------------
 def build_model_prompt(question_scrubbed, last_reading=None):
     """Build (task, input_text) containing ONLY field rules, previous query reading, and the scrubbed question."""
     extra_rules = (
-        "\nSite portal live mode rules:\n"
+        "\nSite portal VI & NetApp live mode rules:\n"
         "- A site filter (e.g. 'in SITEA') uses {\"field\": \"site\", \"op\": \"eq\", \"value\": \"SITEA\"}.\n"
         "- Host TLS certificate expiry uses host field cert_days (num; negative = expired).\n"
+        "- Additional live objects (rows are never sent to you):\n"
+        "  volume: name, cluster, svm, site, aggregate, proto, used_pct (num), snap_pct (num), days_full (num), state, severity (critical|warning|ok|unknown), datastore, vms (num)\n"
+        "  aggregate: name, cluster, node, site, used_pct (num), free_text, days_full (num), expand_blocked (bool), severity\n"
+        "  snapmirror: src, dst, src_cluster, dst_cluster, src_site, dst_site, site, state, health, healthy (bool), lag_hours (num), kind, severity\n"
+        "  snapshot (NetApp): name, cluster, svm, volume, site, created, age_days (num), size_gb (num), eligible (bool), protected_reason, label\n"
+        "  cause (Needs attention): pri (P1|P2|P3), sev, kind, title, center, site, object, hits, vms (num), next_step, not_read (bool)\n"
         "- For capacity/fit questions ('which cluster has room for N VMs of C CPU / M GB'), reply with:\n"
         '  {"room": {"count": N, "vcpus": C, "memory_gb": M}, "where": []}\n'
         "  (where filters clusters, e.g. site).\n"
         "- When 'Previous reading' is supplied and the new question is a follow-up (e.g. 'only in SITEA', "
         "'sort by memory', 'only powered off', 'and with 256 GB'), merge it into Previous reading and return the FULL query.\n"
-        "- Remember: you only get the field schema and the previous query reading, never vCenter rows."
+        "- Remember: you only get the field schema and the previous query reading, never vCenter or NetApp rows."
     )
     task = vaf.vm_ask_task({"extra": extra_rules})
     lines = []
@@ -865,8 +1267,9 @@ def build_model_prompt(question_scrubbed, last_reading=None):
 def parse_model_reply(raw):
     """Parse model reply into {'query', 'refused', 'missing', 'error'}."""
     v = vaf._json_in(raw)
-    if isinstance(v, dict) and "room" in v and not v.get("refused"):
-        return {"query": v, "refused": "", "missing": "", "error": ""}
+    if isinstance(v, dict) and not v.get("refused") and not v.get("missing"):
+        if "room" in v or str(v.get("object") or "").lower() in NETAPP_OBJECTS:
+            return {"query": v, "refused": "", "missing": "", "error": ""}
     parsed = vaf.vm_ask_parse(raw)
     return {
         "query": parsed.get("query") or {},
@@ -876,12 +1279,299 @@ def parse_model_reply(raw):
     }
 
 
+def netapp_records_from_ops(ops_doc=None, snapmirror_doc=None, snapshot_doc=None, allowed_pages=None):
+    """Adapt portal live ops/snapmirror/snapshots docs into ask_vmware records, gated by allowed_pages.
+
+    Unknown / unread values remain None (never 0 or 'ok').
+    """
+    pages = set(allowed_pages) if allowed_pages is not None else {"ops", "snapmirror", "snapshots"}
+    out = {o: [] for o in NETAPP_OBJECTS}
+    avail = {"volume": False, "aggregate": False, "snapmirror": False, "snapshot": False, "cause": False}
+    ops_doc = ops_doc if isinstance(ops_doc, dict) else {}
+    na = ops_doc.get("netapp") if isinstance(ops_doc.get("netapp"), dict) else {}
+
+    if "ops" in pages:
+        for v in na.get("volumes") or ():
+            if not isinstance(v, dict):
+                continue
+            avail["volume"] = True
+            cl = str(v.get("cluster") or "")
+            svm = str(v.get("svm") or "")
+            name = str(v.get("name") or "")
+            pct = _r1(v.get("pct"))
+            snap_pct = _r1(v.get("snap_pct"))
+            days = _r1(v.get("days"))
+            sev = _SEV_CANON.get(str(v.get("sev") or "").lower(), "unknown")
+            out["volume"].append({
+                "name": name, "cluster": cl, "svm": svm, "site": str(v.get("site") or ""),
+                "aggregate": str(v.get("aggr") or ""), "proto": str(v.get("proto") or ""),
+                "used_pct": pct, "snap_pct": snap_pct, "days_full": days,
+                "state": str(v.get("state") or "unknown"), "severity": sev,
+                "datastore": str(v.get("ds_name") or ""), "vms": _num_or_none(v.get("vm_count")),
+                "_stale": bool(v.get("stale")), "_stale_at": str(v.get("stale_label") or ""),
+                "_ask_key": str(v.get("ask_key") or ask_row_key("volume", cl, name, svm)),
+            })
+        for a in na.get("aggregates") or ():
+            if not isinstance(a, dict):
+                continue
+            avail["aggregate"] = True
+            cl = str(a.get("cluster") or "")
+            name = str(a.get("name") or "")
+            pct = _r1(a.get("pct"))
+            days = _r1(a.get("days"))
+            sev = _SEV_CANON.get(str(a.get("sev") or "").lower(), "unknown")
+            out["aggregate"].append({
+                "name": name, "cluster": cl, "node": str(a.get("node") or ""),
+                "site": str(a.get("site") or ""), "used_pct": pct,
+                "free_text": str(a.get("free_text") or "Unknown"), "days_full": days,
+                "expand_blocked": _bool_or_none(a.get("expand_blocked")) if pct is not None else None,
+                "severity": sev,
+                "_stale": bool(a.get("stale")), "_stale_at": str(a.get("stale_label") or ""),
+                "_ask_key": str(a.get("ask_key") or ask_row_key("aggregate", cl, name, "")),
+            })
+        glance = ops_doc.get("glance") if isinstance(ops_doc.get("glance"), dict) else {}
+        causes = glance.get("causes") or ()
+        if causes or ops_doc.get("glance"):
+            avail["cause"] = True
+        for c in causes:
+            if not isinstance(c, dict):
+                continue
+            imp = c.get("impact") if isinstance(c.get("impact"), dict) else {}
+            cid = str(c.get("id") or "")
+            out["cause"].append({
+                "pri": str(c.get("pri") or "P3"),
+                "sev": _SEV_CANON.get(str(c.get("sev") or "").lower(), "unknown"),
+                "kind": str(c.get("kind") or "other"),
+                "title": str(c.get("title") or ""),
+                "center": str(c.get("where") or c.get("site") or "No center"),
+                "site": str(c.get("site") or ""),
+                "object": str(c.get("obj_name") or ""),
+                "hits": str(imp.get("text") or ""),
+                "vms": _num_or_none(imp.get("vms")),
+                "next_step": str(c.get("next") or ""),
+                "not_read": bool(c.get("not_read")),
+                "_stale": bool(c.get("not_read")), "_stale_at": "",
+                "_ask_key": str(c.get("ask_key") or ("ca-" + cid[:16] if cid else ask_row_key("cause", "", str(c.get("title") or "")))),
+            })
+
+    if "snapmirror" in pages:
+        sm_rows = ()
+        if isinstance(snapmirror_doc, dict) and isinstance(snapmirror_doc.get("rows"), list):
+            sm_rows = snapmirror_doc["rows"]
+            avail["snapmirror"] = True
+        elif isinstance(na.get("snapmirror"), list):
+            sm_rows = na["snapmirror"]
+            avail["snapmirror"] = bool(sm_rows) or bool(na.get("configured"))
+        for s in sm_rows:
+            if not isinstance(s, dict):
+                continue
+            avail["snapmirror"] = True
+            lag_s = _num_or_none(s.get("lag"))
+            lag_min = _num_or_none(s.get("lag_min"))
+            lag_h = round(lag_s / 3600.0, 2) if lag_s is not None else (round(lag_min / 60.0, 2) if lag_min is not None else None)
+            sev_raw = s.get("sev") or s.get("st") or ""
+            sev = _SEV_CANON.get(str(sev_raw).lower(), "unknown")
+            dst = str(s.get("dst") or "")
+            dst_cl = str(s.get("dst_cluster") or s.get("cluster") or "")
+            out["snapmirror"].append({
+                "src": str(s.get("src") or ""), "dst": dst,
+                "src_cluster": str(s.get("src_cluster") or ""), "dst_cluster": dst_cl,
+                "src_site": str(s.get("src_site") or ""), "dst_site": str(s.get("dst_site") or s.get("site") or ""),
+                "site": str(s.get("site") or s.get("dst_site") or ""),
+                "state": str(s.get("state") or "unknown"),
+                "health": str(s.get("health_label") or s.get("word") or "Unknown"),
+                "healthy": _bool_or_none(s.get("healthy")),
+                "lag_hours": lag_h, "kind": str(s.get("kind") or "Mirror"), "severity": sev,
+                "_stale": bool(s.get("stale")), "_stale_at": str(s.get("stale_label") or ""),
+                "_ask_key": str(s.get("ask_key") or ask_row_key("snapmirror", dst_cl, dst, "")),
+            })
+
+    if "snapshots" in pages and isinstance(snapshot_doc, dict):
+        if snapshot_doc.get("run_id") is not None or snapshot_doc.get("rows"):
+            avail["snapshot"] = True
+        for sn in snapshot_doc.get("rows") or ():
+            if not isinstance(sn, dict):
+                continue
+            avail["snapshot"] = True
+            cl = str(sn.get("cluster") or "")
+            vol = str(sn.get("volume") or "")
+            name = str(sn.get("name") or "")
+            sz_b = _num_or_none(sn.get("size_bytes"))
+            age = _num_or_none(sn.get("age_days"))
+            out["snapshot"].append({
+                "name": name, "cluster": cl, "svm": str(sn.get("svm") or ""),
+                "volume": vol, "site": _site_of(name=cl),
+                "created": str(sn.get("created") or ""), "age_days": round(age, 1) if age is not None else None,
+                "size_gb": round(sz_b / (1024.0 ** 3), 2) if sz_b is not None else None,
+                "eligible": _bool_or_none(sn.get("eligible")),
+                "protected_reason": str(sn.get("protected_reason") or ""),
+                "label": str(sn.get("label") or ""),
+                "_stale": False, "_stale_at": "",
+                "_ask_key": ask_row_key("snapshot", cl, "%s:%s" % (vol, name), str(sn.get("svm") or "")),
+            })
+
+    return {"records": out, "available": avail}
+
+
+def _netapp_field_label(obj, field):
+    if obj in NETAPP_FLABEL and field in NETAPP_FLABEL[obj]:
+        return NETAPP_FLABEL[obj][field]
+    if obj in vaf.FLABEL and field in vaf.FLABEL[obj]:
+        return vaf.FLABEL[obj][field]
+    return field
+
+
+def _na_match(obj, rec, cond):
+    if "any" in cond:
+        val = any(_na_match(obj, rec, c) for c in cond["any"])
+        return (not val) if cond.get("not") else val
+    if "all" in cond:
+        val = all(_na_match(obj, rec, c) for c in cond["all"])
+        return (not val) if cond.get("not") else val
+    fld, op = cond["field"], cond["op"]
+    rv = rec.get(fld)
+    neg = bool(cond.get("not"))
+    if op == "empty":
+        hit = rv in (None, "", [])
+    elif op == "not_empty":
+        hit = rv not in (None, "", [])
+    elif rv is None:
+        return False
+    elif op == "eq":
+        hit = (rv == cond["value"]) if isinstance(cond["value"], bool) or NETAPP_FTYPE[obj][fld] == "num" else str(rv).casefold() == str(cond["value"]).casefold()
+    elif op == "ne":
+        hit = (rv != cond["value"]) if isinstance(cond["value"], bool) or NETAPP_FTYPE[obj][fld] == "num" else str(rv).casefold() != str(cond["value"]).casefold()
+    elif op == "contains":
+        hit = str(cond["value"]).casefold() in str(rv).casefold()
+    elif op == "startswith":
+        hit = str(rv).casefold().startswith(str(cond["value"]).casefold())
+    elif op == "endswith":
+        hit = str(rv).casefold().endswith(str(cond["value"]).casefold())
+    elif op == "in":
+        if NETAPP_FTYPE[obj][fld] == "num":
+            hit = float(rv) in [float(x) for x in cond["value"]]
+        else:
+            hit = str(rv).casefold() in [str(x).casefold() for x in cond["value"]]
+    elif op == "gt":
+        hit = float(rv) > float(cond["value"])
+    elif op == "gte":
+        hit = float(rv) >= float(cond["value"])
+    elif op == "lt":
+        hit = float(rv) < float(cond["value"])
+    elif op == "lte":
+        hit = float(rv) <= float(cond["value"])
+    else:
+        hit = False
+    return (not hit) if neg else hit
+
+
+def _na_all(obj, rec, where):
+    return all(_na_match(obj, rec, c) for c in (where or ()))
+
+
+def _run_netapp_query(recs, query, limits_override=None):
+    obj = query["object"]
+    where = query.get("where") or []
+    raw_rows = list(recs.get(obj) or ())
+    used = set()
+    _collect_fields(where, used)
+    unread_fields = [f for f in MAY_BE_UNREAD.get(obj, ()) if f in used]
+    skipped = []
+    kept = []
+    for r in raw_rows:
+        if any(r.get(f) is None for f in unread_fields) and not _na_all(obj, r, where):
+            # Only note rows whose unread field prevents checking a condition on it
+            if any(c.get("field") in unread_fields and r.get(c.get("field")) is None and c.get("op") not in vaf.VALUELESS for c in where):
+                skipped.append(r)
+                continue
+        if _na_all(obj, r, where):
+            kept.append(r)
+    sort = [(s["field"], bool(s.get("desc"))) for s in query.get("sort") or ()] or list(NETAPP_DEFAULT_SORT[obj])
+    for fld, desc in reversed(sort):
+        if NETAPP_FTYPE[obj][fld] == "num":
+            kept.sort(key=lambda r: (r.get(fld) is None, -(float(r[fld])) if (desc and r.get(fld) is not None) else (float(r[fld]) if r.get(fld) is not None else 0)))
+        else:
+            kept.sort(key=lambda r: (r.get(fld) in (None, ""), str(r.get(fld) or "").casefold()), reverse=desc)
+    total = len(kept)
+    if query.get("limit"):
+        kept = kept[:int(query["limit"])]
+    cols_keys = list(query.get("columns") or NETAPP_DEFAULT_COLUMNS[obj])
+    limits_cfg = limits_override or {}
+    columns = []
+    limit_notes = []
+    for fld in cols_keys:
+        lbl = _netapp_field_label(obj, fld)
+        spec = {k: float(limits_cfg.get(opt, usual)) for k, (opt, usual) in zip(("warn", "crit"), _BAR_SPECS.get((obj, fld)) or ())}
+        if spec:
+            columns.append({"key": fld, "label": lbl, "type": "bar", "warn": spec["warn"], "crit": spec["crit"]})
+            limit_notes.append("%s: warn %g%% | crit %g%%" % (lbl, spec["warn"], spec["crit"]))
+        elif NETAPP_FTYPE[obj][fld] == "num":
+            columns.append({"key": fld, "label": lbl, "type": "num"})
+        else:
+            columns.append({"key": fld, "label": lbl, "type": "text"})
+    rows = []
+    row_meta = []
+    for r in kept:
+        row_vals = []
+        for fld in cols_keys:
+            v = r.get(fld)
+            if isinstance(v, bool):
+                row_vals.append("Yes" if v else "No")
+            elif v is None:
+                row_vals.append("")
+            else:
+                row_vals.append(v)
+        rows.append(row_vals)
+        row_meta.append({"ask_key": str(r.get("_ask_key") or ""), "stale": bool(r.get("_stale")), "stale_at": str(r.get("_stale_at") or "")})
+    noun = NETAPP_NOUN[obj][0] if total == 1 else NETAPP_NOUN[obj][1]
+    if total == 0:
+        sentence = "No %s match this question in the live read." % NETAPP_NOUN[obj][1]
+    elif len(kept) < total:
+        sentence = "Showing the first %d of %d matching %s." % (len(kept), total, noun)
+    else:
+        sentence = "Found %d %s." % (total, noun)
+    if skipped:
+        sentence += " %d %s could not be checked (unknown reading)." % (
+            len(skipped), NETAPP_NOUN[obj][0] if len(skipped) == 1 else NETAPP_NOUN[obj][1])
+    return {
+        "sentence": sentence,
+        "title": noun.capitalize(),
+        "columns": columns,
+        "rows": rows,
+        "row_meta": row_meta,
+        "total": total,
+        "limits_note": " | ".join(limit_notes),
+        "count_by": None,
+        "mark_keys": [m["ask_key"] for m in row_meta if m["ask_key"]],
+        "mark_summary": noun,
+    }
+
+
 # ---- "How I read it" chips & local chip removal (no model call) ----------------------------------------------------
 _OBJ_LABEL = {
     "vm": "VMs", "host": "Hosts", "cluster": "Clusters",
     "datastore": "Datastores", "alarm": "Alarms", "snapshot": "Snapshots",
     "disk": "Virtual disks", "drive": "Guest drives",
+    "volume": "Volumes", "aggregate": "Aggregates", "snapmirror": "SnapMirror copies", "cause": "Needs attention",
 }
+
+
+def _cond_chip_label(obj, c):
+    if obj in NETAPP_OBJECTS and not (obj == "snapshot" and c.get("field") in _VMWARE_SNAP_ONLY_FIELDS):
+        if "any" in c:
+            return " or ".join(_cond_chip_label(obj, x) for x in c["any"])
+        if "all" in c:
+            return " and ".join(_cond_chip_label(obj, x) for x in c["all"])
+        fl = _netapp_field_label(obj, c.get("field", ""))
+        op = c.get("op", "")
+        op_w = {"eq": "=", "ne": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<=",
+                "contains": "contains", "in": "in", "empty": "is empty", "not_empty": "is set"}.get(op, op)
+        if op in vaf.VALUELESS:
+            return "%s %s" % (fl, op_w)
+        val = c.get("value")
+        val_s = ", ".join(str(x) for x in val) if isinstance(val, list) else str(val)
+        return "%s%s %s %s" % ("not " if c.get("not") else "", fl, op_w, val_s)
+    return vaf._cond_text(obj, c)
 
 
 def chips_for_query(query):
@@ -904,19 +1594,19 @@ def chips_for_query(query):
     obj = query.get("object", "vm")
     chips.append({"id": "obj", "label": _OBJ_LABEL.get(obj, obj), "removable": False})
     for i, c in enumerate(query.get("where") or ()):
-        chips.append({"id": "w:%d" % i, "label": vaf._cond_text(obj, c), "removable": True})
+        chips.append({"id": "w:%d" % i, "label": _cond_chip_label(obj, c), "removable": True})
     for i, j in enumerate(query.get("join") or ()):
         jw = " and ".join(vaf._cond_text(j["object"], c) for c in (j.get("where") or ()))
         prefix = "With %s" % _OBJ_LABEL.get(j["object"], j["object"]).lower() if j.get("has", True) else "Without %s" % _OBJ_LABEL.get(j["object"], j["object"]).lower()
         chips.append({"id": "j:%d" % i, "label": prefix + (": " + jw if jw else ""), "removable": True})
     if query.get("sort"):
         for i, s in enumerate(query["sort"]):
-            fl = vaf._label(obj, s["field"])
+            fl = _netapp_field_label(obj, s["field"])
             chips.append({"id": "s:%d" % i, "label": "Sort: %s%s" % (fl, " ↓" if s.get("desc") else " ↑"), "removable": True})
     if query.get("limit"):
         chips.append({"id": "limit", "label": "First %d" % int(query["limit"]), "removable": True})
     if query.get("count_by"):
-        chips.append({"id": "count_by", "label": "Count by %s" % vaf._label(obj, query["count_by"]), "removable": True})
+        chips.append({"id": "count_by", "label": "Count by %s" % _netapp_field_label(obj, query["count_by"]), "removable": True})
     return chips
 
 
@@ -1124,6 +1814,8 @@ _BAR_SPECS = {
     ("host", "cpu_used_pct"): (("host_cpu_warn", 80), ("host_cpu_crit", 92)),
     ("host", "mem_used_pct"): (("host_mem_warn", 85), ("host_mem_crit", 95)),
     ("datastore", "used_pct"): (("ds_warn", 85), ("ds_crit", 95)),
+    ("volume", "used_pct"): (("ds_warn", 85), ("ds_crit", 95)),
+    ("aggregate", "used_pct"): (("aggr_warn", 85), ("aggr_crit", 97)),
 }
 
 
@@ -1303,6 +1995,8 @@ def run_query(recs, query, room_mem_pct=90, room_cpu_pct=85, limits_override=Non
         return run_room_query(recs, query, room_mem_pct=room_mem_pct, room_cpu_pct=room_cpu_pct)
 
     obj = query["object"]
+    if obj in NETAPP_OBJECTS and not (obj == "snapshot" and _uses_vmware_snap_fields(query)):
+        return _run_netapp_query(recs, query, limits_override=limits_override)
     asked = query
     recs, not_checked = _drop_undetermined(recs, query)
     if not query.get("columns"):          # the report's usual columns, without those the live read lacks
@@ -1505,10 +2199,19 @@ def match_job_cards(question, query, refused_templates, missing_fields, portal, 
     if not candidates:
         if isinstance(query, dict) and "room" in query:
             candidates.append(CAPACITY_REPORT)
+        elif isinstance(query, dict) and query.get("object") in ("volume", "aggregate"):
+            candidates.append("NetApp - expand a volume")
+        elif isinstance(query, dict) and query.get("object") == "snapmirror":
+            candidates.append("NetApp ONTAP health")
         elif isinstance(query, dict) and query.get("object") == "snapshot":
-            candidates.append(SNAPSHOT_REPORT)
-            if re.search(r"old|clean|delete|remove|week|month|\d+\s*day", q_low):
-                candidates.append(SNAPSHOT_WORKFLOW)
+            if _uses_vmware_snap_fields(query):
+                candidates.append(SNAPSHOT_REPORT)
+                if re.search(r"old|clean|delete|remove|week|month|\d+\s*day", q_low):
+                    candidates.append(SNAPSHOT_WORKFLOW)
+            else:
+                candidates.append("NetApp - snapshot reclaim estimate")
+                if re.search(r"old|clean|delete|remove|30\s*day", q_low):
+                    candidates.append("NetApp - delete snapshots")
         elif isinstance(query, dict) and query.get("object") == "datastore":
             candidates.append(DATASTORE_REPORT)
         elif isinstance(query, dict) and query.get("object") == "alarm":
@@ -1543,7 +2246,7 @@ def match_job_cards(question, query, refused_templates, missing_fields, portal, 
                 "denied": False,
                 "workflow": name == SNAPSHOT_WORKFLOW,
                 "badges": (["Changes things", "Needs approval"] if name == SNAPSHOT_WORKFLOW else ["Read-only"]),
-                "desc": "Not yet published in the portal's AAP catalog.",
+                "desc": "No job for this yet",
                 "run_url": "",
                 "prefill_summary": [],
                 "last_report": _last_report(cfg, cn, name, report_access_fn),

@@ -2001,7 +2001,8 @@ def build_ops_model(
                 ag_site = cl_site
                 ag_id = _chain_id(cl, aname)
                 aggrs_out.append({
-                    "id": ag_id, "age_text": _fmt_dur(age_s) + " ago" if age_s is not None else "Not read",
+                    "id": ag_id, "ask_key": _ask_row_key("aggregate", cl, aname, ""),
+                    "age_text": _fmt_dur(age_s) + " ago" if age_s is not None else "Not read",
                     "name": aname, "node": str(a.get("node") or cl), "cluster": cl, "site": ag_site,
                     "pct": pct, "cap_text": ("%s / %s" % (_fmt_tb(used), _fmt_tb(sz))) if pct is not None else "Unknown",
                     "free_text": _fmt_tb(free_b) if free_b is not None else "Unknown",
@@ -2093,7 +2094,8 @@ def build_ops_model(
                 proto = "VMFS LUN" if (lun_names or any((ld.get("backed_by") or {}).get("is_san") for ld in linked_dss)) else ("NFS" if (v.get("junction") or linked_dss) else "Volume")
                 v_site = cl_site
                 vols_out.append({
-                    "id": vid, "name": vname, "svm": svm, "node": cl, "cluster": cl, "site": v_site,
+                    "id": vid, "ask_key": _ask_row_key("volume", cl, vname, svm),
+                    "name": vname, "svm": svm, "node": cl, "cluster": cl, "site": v_site,
                     "aggr": ag_n, "aggr_id": _chain_id(cl, ag_n) if ag_n else "",
                     "aggr_ids": [_chain_id(cl, name) for name in v.get("aggrs") or ([ag_n] if ag_n else [])],
                     "proto": proto,
@@ -2156,7 +2158,7 @@ def build_ops_model(
                 lag_txt = _fmt_dur(lag_s) if isinstance(lag_s, (int, float)) else "Unknown"
                 sm_id = _chain_id("sm", sm_cl, dst_p)
                 sm_obj = {
-                    "id": sm_id,
+                    "id": sm_id, "ask_key": _ask_row_key("snapmirror", sm_cl, dst_p, ""),
                     **route, "src": src_p, "dst": dst_p, "cluster": sm_cl, "site": route["dst_site"],
                     "lag_text": lag_txt, "lag_min": lag_min,
                     "limit_min": int(round(sm_warn_h * 60.0)),
@@ -2219,7 +2221,8 @@ def build_ops_model(
             rep_sev = st_map_rep.get(str(a.get("st") or "").lower(), "")
             asev = "unknown" if pct is None else (_worst_sev(pct_sev, rep_sev) if rep_sev else pct_sev)
             aggrs_out.append({
-                "id": _chain_id(cl, aname), "age_text": _fmt_dur(db_age_s) + " ago" if db_age_s is not None else "Not read",
+                "id": _chain_id(cl, aname), "ask_key": _ask_row_key("aggregate", cl, aname, ""),
+                "age_text": _fmt_dur(db_age_s) + " ago" if db_age_s is not None else "Not read",
                 "name": aname, "node": str(a.get("node") or cl), "cluster": cl,
                 "site": _site_of_name(cl, site_pat),
                 "pct": pct, "cap_text": ("%s free" % _fmt_tb(a.get("free"))) if (pct is not None and isinstance(a.get("free"), (int, float))) else "Unknown",
@@ -2271,7 +2274,8 @@ def build_ops_model(
             ag_n = str(v.get("aggr") or "")
             has_cap = isinstance(v.get("size"), (int, float)) and v.get("size") > 0 and isinstance(v.get("used"), (int, float))
             vols_out.append({
-                "id": _vol_id(cl, svm, vname), "name": vname,
+                "id": _vol_id(cl, svm, vname), "ask_key": _ask_row_key("volume", cl, vname, svm),
+                "name": vname,
                 "svm": svm, "node": cl, "cluster": cl,
                 "site": _site_of_name(cl, site_pat),
                 "aggr": ag_n, "aggr_id": _chain_id(cl, ag_n) if ag_n else "",
@@ -2336,7 +2340,7 @@ def build_ops_model(
                 lag_txt = _fmt_dur(lag_s) if isinstance(lag_s, (int, float)) else "Unknown"
                 sm_id = _chain_id("sm", sm_cl, sm_dst)
                 sm_obj = {
-                    "id": sm_id,
+                    "id": sm_id, "ask_key": _ask_row_key("snapmirror", sm_cl, sm_dst, ""),
                     "src": str(s.get("src") or ""), "dst": sm_dst,
                     **route, "cluster": sm_cl, "site": sm_site,
                     "lag_text": lag_txt,
