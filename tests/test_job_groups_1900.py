@@ -98,7 +98,8 @@ class Routes(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertNotIn(">My jobs<", body)
             code, _body, headers = self.http("/jobs", "DEFAULT")                 # the Jobs link of the bar
-            self.assertEqual((code, headers["Location"]), (303, self.cfg.path + "jobs?scope=scheduled"))
+            self.assertEqual(code, 303)
+            self.assertIn("Location: %sjobs?scope=scheduled\r\n" % self.cfg.path, headers + "\r\n")
             self.assertEqual(self.http("/jobs?scope=all", "DEFAULT")[0], 403)
         with patch.object(self.cfg, "viewer_133", return_value=False), patch.object(self.cfg, "template_member", return_value=False):
             self.assertEqual(self.http("/jobs", "DEFAULT")[0], 403)
