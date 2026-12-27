@@ -963,7 +963,7 @@ class Live(unittest.TestCase):
         self.assertRegex(v["requested_at_text"], r"^\d{4}-\d\d-\d\d \d\d:\d\d E[SD]T$")
         code, raw, _ = self.req("/jobs/%d" % jid)
         self.assertIn(b"E", raw)                                                         # the Jobs page: a time says its zone (the same shown())
-        self.assertRegex(raw.decode(), r"\d{4}-\d\d-\d\d \d\d:\d\d E[SD]T")
+        self.assertRegex(raw.decode(), "\\d{4}[-\u2011]\\d\\d[-\u2011]\\d\\d \\d\\d:\\d\\d E[SD]T")      # 1.190.0: the job rows write dates with non-breaking hyphens
         self.assertEqual(sp.shown(sp.Config({}), "2026-11-15T19:06:30.123456Z"), "2026-11-15 19:06 UTC")
         self.assertEqual(sp.shown(self.cfg, "2026-07-15T19:06:30Z"), "2026-07-15 15:06 EDT")
         self.assertEqual(sp.shown(self.cfg, None), "")
