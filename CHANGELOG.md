@@ -2,18 +2,23 @@
 
 ## 1.191.0 — 2026-12-27
 
-- **Ask ACT that helps** (`ask_act.py`, `ask_store.py`, `ask_vmware.py`, `site_portal.py`, `static/ask-act.js`, `static/ask-act.css`):
-  - **This page contexts**: adds `job_context`, `actions_context`, and `approval_context` with strict per-kind route clauses in `/api/ask-act` (default refuse; denials return one HTTP 403 and never read data providers; `unknown_starter` approvals require `may_decide`), reusing scrubbing, `Masker` (including `Requested by` / `Started by`), and the 120 000-character budget notice.
-  - **Answers as fix-first cards**: NDJSON format (`summary | item | group | compare | note | done`) validated on the server (`ask_act.parse_answer_cards`) and persisted as masked `cards_json` that is revalidated on history read (the browser never parses raw model text into cards; text nodes only, hosts from structured records only, transmitted row IDs only, model URLs/links/job keys dropped, size caps, plain-text fallback labeled **Shown as plain text**). Command boxes show **Copy**, OS chip, and a strict read-only allow-list tag (**changes the host** for anything not matching a single read-only command + optional read-only filter pipe; never executed). Known broken ESXi certificate expiry commands normalize to `Get-VIMachineCertificate -VMHost <host> | Select-Object Subject,NotAfter`.
-  - **Fixed job buttons**: `Open <job>` buttons come only from a fixed finding-kind table using trusted structured finding kinds (never model output), checked against the person's catalogue with target prefill validated against the template's real survey choices, opening the GET confirm form with **Opens the Run form, never starts the job.** Missing structured kind or template shows **No job for this yet**.
-  - **Follow-ups**: the browser sends `previous_id` (an answer ID, never raw text), resolved server-side only for the same owner, kind, key, current right, and `read_at`, with **Follow-up uses the last answer — Start over** and per-row inline `previous_id` tracking.
-  - **One button, docked panel, row mount**: one Ask ACT button per page, docked panel narrowing the page at 1280 px and overlaying with **Close** at 800 px (content-width wrapping on My access cards and stacked layouts for docked/wider panels), pinned **ACT sees** line, new answers scrolled to top, sticky **Ask ACT marked N rows — Clear** bar, `localStorage` **Wider**, and `[data-ask-key]` row cards sending that row's key.
-  - **VI & NetApp live objects**: adds `volume`, `aggregate`, `snapmirror`, `snapshot`, and `cause` to the whitelist engine with per-object rights (`ops` / `snapmirror` / `snapshots`), stored suggestions that work without a model key, unread empty SnapMirror kept not-read, three-valued logic on unknown (`None`) values (including negated/composite predicates), per-page live history scoping (`req_pages` re-checked on history/rate; legacy unscoped rows excluded), and `data-ask-key` marking on the NetApp and Overview tabs.
-  - **Dead-end fixes**: fleet with nothing ticked says **Tick rows or open a container first.**; limits aligned at **4096** characters; VMware/NetApp history keeps masked table JSON; stale warning shown once in the pinned bar.
-  - **Ratings & admin list**: **Was this useful? Helpful / Not helpful** under answers; admin-only (`admin_allowed`) **Ask ACT** tab at `/portal/ops/feedback?tab=ask-act` (plus `/api/admin/ask-act-feedback` and CSV export) with plain MySQL 8.4 (`ONLY_FULL_GROUP_BY`-safe) queries.
-- **To set up:**
-  1. Run **Site portal - deploy** to ship the updated Ask ACT backend and static assets. On existing MySQL 8.4 report databases, ensure the portal login has `ALTER` (one-time safe column migration adds `req_pages` and `read_at` to `ask_act_log` and `cards_json` to `ask_act_history`).
-  2. Portal admins can review masked Ask ACT questions, ratings, statuses, and durations at **Operations feedback → Ask ACT** (`/portal/ops/feedback?tab=ask-act`).
+- **Ask ACT answers are cards**: what is wrong, on which hosts, what to do, and the command with **Copy**. A command that
+  is not known to be read-only is tagged **changes the host**.
+- **Ask ACT works on more pages**: a job, the actions, an approval, and one row of a list. It only sees what you may see.
+- **Open the job from the answer**: a card can open the matching form with the host filled in. It never starts the job.
+- **Follow-up questions** use the last answer until the page has newer data. **Start over** drops it.
+- **More room**: the panel docks beside the page, **Wider** is remembered. At 800 px it lies over the page with **Close**.
+- **VI & NetApp questions** also cover volumes, aggregates, SnapMirror, snapshots and likely causes. The suggested
+  questions work without a model key.
+- **Was this useful?** under each answer. Admins see questions and ratings under **Operations feedback > Ask ACT**.
+
+**To set up**:
+
+1. Before the deploy, on the report database (own database, login and host names):
+   `GRANT ALTER ON site_reports.ask_act_log TO 'portal_user'@'%';`
+   `GRANT ALTER ON site_reports.ask_act_history TO 'portal_user'@'%';`
+   The portal adds three columns by itself. Without the grant Ask ACT says **SA-ASK-06**.
+2. Run **Site portal - deploy**.
 
 ## 1.190.0 — 2026-12-27
 

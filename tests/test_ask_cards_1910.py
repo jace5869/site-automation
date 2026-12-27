@@ -53,7 +53,7 @@ class AskCards1910(unittest.TestCase):
         doc = ask_act.parse_answer_cards(
             raw, valid_rows=5, valid_sections={"S:logs"}, valid_hosts={HOST1, HOST2},
             structured_kinds={"disk_full"},
-            row_finding_kinds={1: "disk_full"},
+            row_finding_kinds={1: "disk_full"}, row_hosts={1: {HOST1}},
             job_resolver=lambda fk, hs: {"label": "Open Clean up", "url": "/portal/actions/disk_cleanup?target=" + hs[0], "approval": True, "note": "Opens the Run form, never starts the job."} if fk == "disk_full" else None,
         )
         self.assertEqual(doc["format"], "cards")
@@ -143,6 +143,13 @@ class AskCards1910(unittest.TestCase):
             "chronyc tracking && systemctl restart chronyd",
             "echo $(whoami)",
             "echo `id`",
+            "hostname newname",
+            "hostname -F /etc/hostname",
+            "date -s 12:00",
+            "date --set=12:00",
+            "date 122712002026",
+            "ss -K dst 192.0.2.9",
+            "cat a | uniq - b",
         ]
         readonly = [
             "lsof +L1",
@@ -154,11 +161,35 @@ class AskCards1910(unittest.TestCase):
             "dnf list installed chrony",
             "volume show -fields size,used",
             "ls -la /var/log | head -n 20",
+            "hostname -f",
+            "date -u +%F",
+            "ss -tlnp",
+            "cat a | uniq -c",
         ]
         for cmd in mutating:
             self.assertTrue(ask_act.command_changes_host(cmd), "expected changes=True for %r" % cmd)
         for cmd in readonly:
             self.assertFalse(ask_act.command_changes_host(cmd), "expected changes=False for %r" % cmd)
+
+    def test_job_form_is_only_filled_with_a_host_of_the_cited_row(self):
+        got = []
+        def answer(hosts, rows):
+            got.clear()
+            ask_act.parse_answer_cards(
+                json.dumps({"kind": "item", "level": "critical", "title": "Disk full", "hosts": hosts, "do": "fix", "rows": rows}),
+                valid_rows={1, 2}, valid_hosts={HOST1, "db01.corp.example.mil"},
+                structured_kinds={"disk_full"}, row_finding_kinds={1: "disk_full"},
+                row_hosts={1: {HOST1}, 2: {"db01.corp.example.mil"}},
+                job_resolver=lambda fk, hs: got.append((fk, hs)))
+            return got[0]
+        self.assertEqual(answer([HOST1], [1]), ("disk_full", [HOST1]))
+        self.assertEqual(answer(["db01.corp.example.mil"], [1]), ("disk_full", []))
+        self.assertEqual(answer(["db01.corp.example.mil"], [1, 2]), ("disk_full", []))
+        self.assertEqual(answer([HOST1, "db01.corp.example.mil"], [1, 2]), ("disk_full", [HOST1]))
+        meta = ask_act.report_structured_meta(
+            "<table><thead><tr><th>Host</th><th>State</th></tr></thead><tbody>"
+            "<tr><td>%s</td><td>full</td></tr><tr><td>db01.corp.example.mil</td><td>ok</td></tr></tbody></table>" % HOST1)
+        self.assertEqual(meta["row_hosts"], {1: {HOST1}, 2: {"db01.corp.example.mil"}})
 
     def test_model_cannot_forge_links_or_finding_kind_or_hosts(self):
         # P1-4 + P1-5: model-supplied url/link/job/job_key/finding_kind never yield a button without structured kind

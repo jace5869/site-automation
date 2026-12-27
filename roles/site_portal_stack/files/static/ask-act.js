@@ -520,7 +520,7 @@
     if (e.altKey && e.code === "KeyA") {
       e.preventDefault();
       if (current.panel.hidden) current.open(); else close();
-    } else if (e.key === "Escape" && !current.panel.hidden) { e.preventDefault(); close(); }
+    } else if (e.key === "Escape" && !current.panel.hidden && !document.querySelector("dialog[open]")) { e.preventDefault(); close(); }
   });
 
   async function stream(response, onEvent) {
@@ -1202,6 +1202,18 @@
       }
     }
 
+    // answers kept in this tab whose page the person may no longer open go before anything is shown
+    function dropLostPages() {
+      if (!Array.isArray(meta.allowed_pages)) return;
+      const kept = state.turns.filter(t => t.error || (Array.isArray(t.pages) && t.pages.length && t.pages.every(p => meta.allowed_pages.includes(p))));
+      if (kept.length === state.turns.length) return;
+      state.turns = kept;
+      state.lastReading = null;
+      state.lastSummary = "";
+      try { sessionStorage.removeItem(MARK_STORE); } catch {}
+      saveVmState(state);
+    }
+
     async function loadMeta() {
       try {
         const res = await fetch(base + "api/ask-act/vmware/meta", {cache: "no-store"});
@@ -1209,6 +1221,7 @@
       } catch {
         meta = {allowed: false, message: "SA-ASK-05: Could not check Ask ACT status.", suggestions: [], request_item: null};
       }
+      dropLostPages();
       updateHeader();
       updateContext();
       renderThread();

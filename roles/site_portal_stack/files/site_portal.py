@@ -11000,6 +11000,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     "note": extra_note,
                     "alt_suggestion": alt_sugg,
                     "can_mark": bool(mark_keys and req_right in allowed_pages),
+                    "pages": list(req_pages),
                 }
 
             # 1. Preview (zero vCenter or NetApp rows ever sent!)
@@ -11301,6 +11302,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         pg = portal.job_progress(jid_k, jdoc)
                         current_read_at = "%s:%s" % (jdoc.get("status") or "", jdoc.get("finished") or jdoc.get("finished_text") or "")
                         context = ask_act.job_context(jdoc, pg)
+                        if not (jdoc.get("finished") or jdoc.get("finished_text")):     # still running: new output is a new reading
+                            current_read_at += hashlib.sha256(repr(context).encode("utf-8", "replace")).hexdigest()[:32]
                         struct_meta = ask_act.job_structured_meta(jdoc, pg)
                     elif kind == "actions":
                         allowed_cards = portal.catalog(cn)
@@ -11402,6 +11405,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     valid_hosts=set(smeta.get("hosts") or ()),
                     structured_kinds=set(smeta.get("finding_kinds") or ()),
                     row_finding_kinds=dict(smeta.get("row_finding_kinds") or {}),
+                    row_hosts=dict(smeta.get("row_hosts") or {}),
                     job_resolver=lambda fk, hs: ask_act.resolve_job_button(
                         fk, hs, portal, cfg, cn, template_allowed
                     ),

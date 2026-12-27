@@ -914,15 +914,17 @@ def report_structured_meta(html, selection=None):
         chosen = list(range(1, len(page.rows) + 1))
     hosts = set()
     row_fk = {}
+    row_hosts = {}
     fks = set()
     for n in chosen:
         if n - 1 < len(page.row_hosts):
-            hosts.update(page.row_hosts[n - 1])
+            row_hosts[n] = set(page.row_hosts[n - 1])
+            hosts.update(row_hosts[n])
         fk = page.row_finding_kinds.get(n)
         if fk and fk in FINDING_JOB_MAP:
             row_fk[n] = fk
             fks.add(fk)
-    return {"hosts": hosts, "finding_kinds": fks, "row_finding_kinds": row_fk}
+    return {"hosts": hosts, "finding_kinds": fks, "row_finding_kinds": row_fk, "row_hosts": row_hosts}
 
 
 def container_structured_meta(doc, key, selection=None):
@@ -1000,6 +1002,8 @@ def approval_structured_meta(approvals, approval_id=None):
         af = _finding_kind_from_action(a.get("action"))
         if af:
             fks.add(af)
+    if len(items) != 1:
+        fks = set()                                     # a list: a host of one request never fills the form of another
     return {"hosts": hosts, "finding_kinds": fks, "row_finding_kinds": {}}
 
 
@@ -1063,6 +1067,10 @@ _RO_SIMPLE_CMDS = frozenset((
     "wc", "file", "readlink", "realpath", "which", "getenforce", "sestatus", "ausearch", "aureport",
     "pvs", "vgs", "lvs", "pvdisplay", "vgdisplay", "lvdisplay",
 ))
+_RO_HOSTNAME_OPTS = frozenset((
+    "-f", "-s", "-d", "-i", "-I", "-A", "--fqdn", "--long", "--short", "--domain", "--ip-address",
+    "--all-ip-addresses", "--all-fqdns",
+))
 _RO_PIPE_CMDS = frozenset((
     "grep", "egrep", "fgrep", "head", "tail", "uniq", "wc", "cut", "tr", "column", "cat", "nl", "fold",
 ))
@@ -1119,8 +1127,16 @@ def _is_readonly_segment(seg, is_pipe=False):
             return True
         if cmd == "sort":
             return not any(a in ("-o", "--output") or a.startswith("--output=") for a in low_args)
+        if cmd == "uniq":                               # "uniq in out" writes a file
+            return all(a.startswith("-") or a.isdigit() for a in args)
         return cmd in _RO_PIPE_CMDS
 
+    if cmd == "hostname":                               # "hostname <name>" and -F set the name
+        return all(a in _RO_HOSTNAME_OPTS for a in args)
+    if cmd == "date" and any(re.match(r"--s|-[a-zA-Z]*s|\d{8,}(?:\.\d+)?$", a) for a in args):
+        return False
+    if cmd == "ss" and any(a.startswith("--k") or re.match(r"-[a-zA-Z0-9]*K", a) for a in args):
+        return False
     if cmd in _RO_SIMPLE_CMDS:
         return True
     if _RO_PS_CMD_RX.fullmatch(cmd0):
@@ -1419,7 +1435,7 @@ def _clean_commands(raw_cmds):
 
 
 def parse_answer_cards(text, valid_rows=0, valid_sections=(), valid_hosts=(),
-                       structured_kinds=None, row_finding_kinds=None, job_resolver=None):
+                       structured_kinds=None, row_finding_kinds=None, job_resolver=None, row_hosts=None):
     """Parse NDJSON lines into strictly validated card blocks. Falls back to plain text safely.
 
     Never executes commands. Never keeps model-supplied URLs, links, job keys, or finding kinds.
@@ -1500,8 +1516,12 @@ def parse_answer_cards(text, valid_rows=0, valid_sections=(), valid_hosts=(),
             commands = _clean_commands(obj.get("commands"))
             # P1-4 + P1-5: finding_kind comes STRICTLY from trusted structured record, NEVER from model output.
             cited_fks = [row_fks[r] for r in rows if r in row_fks]
+            job_hosts = hosts
             if cited_fks:
                 finding_kind = cited_fks[0] if len(set(cited_fks)) == 1 else ""
+                # the form is only filled with a host of the cited finding's own row
+                own = {h for r in rows if r in row_fks for h in (row_hosts or {}).get(r, ())}
+                job_hosts = [h for h in hosts if h in own]
             elif not row_fks and len(allowed_fks) == 1:
                 finding_kind = next(iter(allowed_fks))
             else:
@@ -1509,7 +1529,7 @@ def parse_answer_cards(text, valid_rows=0, valid_sections=(), valid_hosts=(),
             job = None
             if job_resolver is not None and finding_kind:
                 try:
-                    job = job_resolver(finding_kind, hosts)
+                    job = job_resolver(finding_kind, job_hosts)
                 except Exception:
                     job = None
             block = {

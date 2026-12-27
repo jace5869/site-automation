@@ -228,6 +228,29 @@ class AskContext1910(unittest.TestCase):
             self.assertNotIn(secret, pvb["text"])
             self.assertNotIn("S:previous", pvb["text"])
 
+    def test_running_job_with_new_output_is_a_new_reading(self):
+        doc = dict(self._job_doc(status="running"), finished_text="")
+        progress = {"result_line": "1 of 5 hosts done"}
+        self.portal.visible = Mock(return_value={"id": 129})
+        self.portal.job = Mock(side_effect=lambda jid, via=None, cn=None: (200, dict(doc)))
+        self.portal.job_progress = Mock(side_effect=lambda *a: dict(progress))
+
+        def preview(previous=None):
+            code, out, _ = self.http("/api/ask-act/preview", cn=USER_CN, body=dict(
+                {"kind": "job", "key": "129", "question": "And next?"}, **({"previous_id": previous} if previous else {})))
+            self.assertEqual(code, 200, out)
+            return json.loads(out)
+        first = preview()["read_at"]
+        self.assertTrue(first.startswith("running:"), first)
+        store = ask_store.Store(lambda: sqlite3.connect(self.root / "ask-act.sqlite"))
+        ident = store.record(store.scope(USER_CN, "job", "129"), "Q1", "fake-model", "ok", 1, "earlier: check chrony first", read_at=first)
+        self.assertIn("earlier: check chrony first", preview(ident)["text"])      # same output: still the same reading
+        progress["result_line"] = "3 of 5 hosts done"
+        later = preview(ident)
+        self.assertNotEqual(later["read_at"], first)
+        self.assertTrue(later.get("dropped_previous"))
+        self.assertNotIn("earlier: check chrony first", later["text"])
+
     def test_p1_1_refused_routes_send_single_403_and_never_call_providers(self):
         # User with NO ops/snapmirror/snapshots/job/approval/actions rights
         self.cfg.page_enforced = lambda k: k in ("ops", "snapmirror", "snapshots", "containers")

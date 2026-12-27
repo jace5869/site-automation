@@ -300,6 +300,24 @@ class AskChrome1910(unittest.TestCase):
         self._no_overflow(chrome, "live-netapp-1280")
         shot("5-vi-netapp-live-1280.png")
 
+        # an answer kept in the tab goes when its page is no longer allowed; the others stay
+        self.assertEqual(chrome.js("JSON.parse(sessionStorage.getItem('sa_act_vmware_chat_v1')).turns.map(t => t.pages.join()).join()"), "ops")
+        chrome.js("""(() => {
+            const st = JSON.parse(sessionStorage.getItem('sa_act_vmware_chat_v1'));
+            st.turns.push({...st.turns[0], pages: ['lost_page'], title: 'LOST TABLE'}, {...st.turns[0], pages: undefined, title: 'OLD TABLE'});
+            sessionStorage.setItem('sa_act_vmware_chat_v1', JSON.stringify(st));
+        })()""")
+        chrome.go("http://127.0.0.1:%d/access" % self.t.port)
+        chrome.js("document.getElementById('ask-global-trigger').click()")
+        self.assertTrue(self._wait_for(chrome, "document.querySelector('#ask-panel').innerText.includes('vol_ds03')"))
+        self.assertFalse(chrome.js("/LOST TABLE|OLD TABLE/.test(document.querySelector('#ask-panel').innerText + sessionStorage.getItem('sa_act_vmware_chat_v1'))"))
+
+        # Escape closes a window on top of the docked panel, not the panel under it
+        chrome.js("(() => { const d = document.createElement('dialog'); d.id = 'top-window'; d.append('x'); document.body.append(d); d.showModal(); })()")
+        chrome.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+        self.assertFalse(chrome.js("document.getElementById('ask-panel').hidden"))
+        chrome.js("document.getElementById('top-window').remove()")
+
         # 6. Admin-only Ask ACT feedback tab at 1280
         chrome.go("http://127.0.0.1:%d/ops/feedback?tab=ask-act" % self.t.port)
         self.assertTrue(chrome.js("document.body.innerText.includes('Why did host-01 fail chrony?')"))
