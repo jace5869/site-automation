@@ -541,6 +541,8 @@ class ViGlanceChromeTests(unittest.TestCase):
         if not browser:
             self.skipTest("no headless Chrome found")
         base_doc = load_base_sample()
+        for v in base_doc["netapp"]["volumes"]:             # as host_sheet.volume_links adds it
+            v["snapshots_href"] = "/portal/ops/snapshots?volume=" + v["name"]
         state = {"doc": base_doc, "fail_ops": False, "got_304": False, "actions": [], "cn": ADMIN_CN}
         base_url, tmp = self._start_server(state)
         shots = os.environ.get("GLANCE_SHOTS", "")

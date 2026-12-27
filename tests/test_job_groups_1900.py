@@ -59,6 +59,14 @@ class Groups(unittest.TestCase):
         self.assertTrue(result(row)["late"])
         self.assertEqual(result(row)["plan"], "daily at 06:10")
         self.assertFalse(result(row, jobs=[dict(id=4, name="Daily", schedule=11, launch_type="scheduled", started=now-1250)])["late"])
+        for rule, step in (("FREQ=MINUTELY;INTERVAL=15", 900), ("FREQ=HOURLY", 3600)):
+            row = dict(a, next_run=now + 300, rrule="DTSTART:20261220T000500Z RRULE:" + rule)
+            def ran(ago, row=row):
+                return [dict(id=4, name="Daily", schedule=11, launch_type="scheduled", started=now - ago)]
+            self.assertTrue(result(row)["late"], rule)
+            self.assertFalse(result(row, jobs=ran(step - 300))["late"], rule)
+            self.assertTrue(result(row, jobs=ran(3 * 3600))["late"], rule)
+            self.assertFalse(result(dict(row, created=now - 600))["late"], rule)
 
 
 class Routes(unittest.TestCase):
@@ -80,6 +88,16 @@ class Routes(unittest.TestCase):
                 visible = items("READER")
                 self.assertEqual([(x["template"], x["run"]) for x in visible], [(fixture.JOB, "")])
             read.assert_called_once()
+
+    def test_scheduled_page_with_view_only(self):
+        def member(cn, *roles):
+            return not roles or "view_groups" in roles
+        self.cfg.reader_groups = ["Readers"]                 # "View" is not open to every card
+        with patch.object(self.cfg, "viewer_133", return_value=False), patch.object(self.cfg, "template_member", side_effect=member):
+            code, body, _ = self.http("/jobs?scope=scheduled", "DEFAULT")
+            self.assertEqual(code, 200)
+            self.assertNotIn(">My jobs<", body)
+            self.assertNotEqual(self.http("/jobs", "DEFAULT")[0], 200)
 
     def test_start_switch(self):
         self.portal.last_at = sp.time.time()

@@ -265,15 +265,17 @@ def changes(reports, now):
                        "Open the latest report.", quiet=not late)
 
 
-def servers(reports):
+def servers(reports, skipped=None):
+    """skipped collects the reports whose data file is gone or belongs to another run: they were not checked."""
+    skipped = [] if skipped is None else skipped
     for r in sorted(reports, key=lambda r: r["when"] or 0, reverse=True):
         if not os.path.isfile(r["path"]) or os.path.realpath(r["path"]) != r["path"]:
+            skipped.append(r["name"])
             continue
         with open(r["path"], encoding="utf-8") as f:
             data = json.load(f)
-        if r["job"] and str(data.get("job")) != r["job"]:
-            continue
-        if data.get("template") and data["template"] != r["name"]:
+        if (r["job"] and str(data.get("job")) != r["job"]) or (data.get("template") and data["template"] != r["name"]):
+            skipped.append(r["name"])
             continue
         for section in data["report"].get("sections", []):
             if section.get("server_view"):
@@ -332,13 +334,13 @@ def findings(servers, base, actions, aliases, insights):
 def snapshot(base, cn, actions, aliases, readers, now):
     """Keep only headline data for the host sheet, never cache whole reports or ops documents."""
     data = {}
-    incomplete = set()
+    incomplete, notes = set(), {}
     providers = {}
     if "ops" in readers:
         def read_ops():
             doc = readers["ops"]()
             rows = list(ops(doc, base, actions))
-            if "read" in doc and (not doc["read"].get("total") or doc["read"].get("not_read")):
+            if (doc.get("verdict") or {}).get("incomplete") or "read" in doc and (not doc["read"].get("total") or doc["read"].get("not_read")):
                 incomplete.add("ops")
             data["ops"] = {h["name"]: (h.get("sev"), h.get("state")) for vc in doc.get("vcenters", []) for c in vc.get("clusters", [])
                            for h in c.get("hosts", [])}
@@ -353,19 +355,24 @@ def snapshot(base, cn, actions, aliases, readers, now):
             if "reports" not in data:
                 return []
             def capture():
-                for r, server in servers(data["reports"]):
+                for r, server in servers(data["reports"], skipped):
                     data["published"] = True
                     if "status" in server and re.search("health|patch", r["name"], re.I):
                         headlines.append((r, {k: server.get(k) for k in ("host", "status", "worst", "status_label")}))
                     yield r, server
-            headlines = []
+            headlines, skipped = [], []
             rows = list(findings(capture(), base, actions, aliases, "tickets" in readers))
             data["servers"] = headlines
+            if skipped:
+                incomplete.add("findings")
             return rows
         providers.update(reports=read_reports, findings=read_findings)
     if "tickets" in readers:
         def read_tickets():
-            rows = list(tickets(readers["tickets"](), cn, base))
+            listed = readers["tickets"]()
+            if listed and not any(t["assignee"] for t in listed):
+                notes["tickets"] = "Your tickets are not listed: the queue carries no assignee names (servicenow_insights_portal_queue_assignee)."
+            rows = list(tickets(listed, cn, base))
             data["tickets"] = True
             return rows
         providers["tickets"] = read_tickets
@@ -379,8 +386,9 @@ def snapshot(base, cn, actions, aliases, readers, now):
         providers["jobs"] = read_jobs
     answer, hosts = build(providers, now)
     if not data.pop("published", False):
-        answer["sources"] = [s for s in answer["sources"] if s["key"] != "findings" or not s["ok"]]
+        answer["sources"] = [s for s in answer["sources"] if s["key"] != "findings" or not s["ok"] or "findings" in incomplete]
     for source in answer["sources"]:
+        source["note"] = notes.get(source["key"], "") if source["ok"] else ""
         if source["ok"] and source["key"] in incomplete:
             source.update(ok=False, why="Some readings are missing. Try again later.")
     return answer, hosts, data

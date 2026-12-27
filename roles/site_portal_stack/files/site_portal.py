@@ -3810,7 +3810,7 @@ class Portal(object):
         self.fix_cache = to_fix.Cache(45)
         self.ticket_cache = to_fix.Cache(45)
         self.schedule_cache = to_fix.Cache(300)
-        self.container_headlines = {}
+        self.container_headlines = (0, {})             # when the Containers page was last read, host -> headline
         multi_host(self.actions, cfg)
         self.builtin = dict(self.actions)
         self.found = empty_discovery()
@@ -4927,10 +4927,11 @@ class Portal(object):
         Kept 10 seconds for each person, so a page that asks every 10 s costs AAP one read in that time."""
         t = time.time()
         hit_fix = self.fix_cache.peek(cn)
-        count = hit_fix[1][0]["n"] if hit_fix and hit_fix[0] == self.fix_scope(cn) else None
+        scope = self.fix_scope(cn)                      # taken before the reads: an answer built while access changes is not kept for the new access
+        count = hit_fix[1][0]["n"] if hit_fix and hit_fix[0] == scope else None
         with self.lock:
             hit = self.summaries.get(cn)
-            if hit and t - hit[0] < 10:
+            if hit and t - hit[0] < 10 and hit[2] == scope:
                 return dict(hit[1], tofix=count)
         jobs, launched = self.job_list(cn, "mine", 50), self.launched()
         out = {"tofix": count, "running": len([j for j in jobs if j["status_group"] == "running"]),
@@ -4947,7 +4948,7 @@ class Portal(object):
             out["waiting"] = [{"id": a["id"], "workflow_job": a["workflow_job"], "title": a["title"], "left": a["time_left"],
                                "portal": a["launched_in"] == "the portal"} for a in mine[:20]]
         with self.lock:
-            self.summaries[cn] = (t, out)
+            self.summaries[cn] = (t, out, scope)
             if len(self.summaries) > 500:
                 self.summaries.pop(next(iter(self.summaries)))
         return out
@@ -7055,7 +7056,8 @@ def job_list_html(cfg, portal, cn, items, sel, scope):
     approver = cfg.has_approver(cn)
     items = [dict(x, group=x.get("status_group", x["group"])) for x in items]
     counts = dict((g, len([x for x in items if x["group"] == g])) for g, _w in portal.GROUPS)
-    scopes = [("mine", "My jobs")] + ([("all", "All jobs")] if approver else []) + [("scheduled", "Scheduled")]
+    own = cfg.viewer_133(cn) or cfg.template_member(cn, "run_groups") or cfg.template_member(cn, "approve_groups")
+    scopes = ([("mine", "My jobs")] if own else []) + ([("all", "All jobs")] if approver else []) + [("scheduled", "Scheduled")]
     seg = '<div class="seg2" role="group" aria-label="Whose jobs">%s</div>' % "".join(
         '<a class="%s" href="%sjobs?scope=%s">%s</a>' % ("on" if scope == key else "", cfg.path, key, label) for key, label in scopes)
     if scope == "scheduled":
@@ -9557,7 +9559,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         if path == "/api/tofix":
             return 200, answer
         if cfg.operations and cfg.page_allowed(cn, "containers"):
-            sources = dict(sources, containers=portal.container_headlines)
+            when, headlines = portal.container_headlines
+            sources = dict(sources, containers=headlines if time.monotonic() - when < 300 else {})
         return 200, host_sheet.sheet(host, cfg.path, sources, actions, hosts.get(name, []))
 
     def report_revision(st):
@@ -9712,6 +9715,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return cfg.template_member(cn)
             if path.startswith("/reports/") and path != "/reports/" and method in ("GET", "HEAD"):
                 return bool(cfg.template_grant_keys(cn, "view"))
+            if path == "/jobs" and method in ("GET", "HEAD") and urllib.parse.parse_qs(
+                    urllib.parse.urlsplit(self.path).query).get("scope", [""])[-1] == "scheduled":
+                return cfg.template_member(cn)
             if not (cfg.template_member(cn, "run_groups") or cfg.template_member(cn, "approve_groups")):
                 return False
             if path in ("/ops/snapshots", "/api/ops/snapshots"):
@@ -10370,7 +10376,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         return self._send(503, {"error": "SA-PODINV-03: check the report database reader credential."})
                 if any((host.get("pcp") or {}).get("note") == "PCP not on this host" for host in doc["hosts"]):
                     doc["pcp_template_url"] = portal.pcp_template_link()
-                portal.container_headlines = host_sheet.container_headlines(doc)
+                portal.container_headlines = (time.monotonic(), host_sheet.container_headlines(doc))
                 doc["act_enabled"] = cfg.act_enabled
                 doc["allowed"] = [name for name in ("podman_action",)
                                   if cfg.admin_allowed(cn) and name in portal.actions and template_allowed(cfg, cn, portal.actions[name])]

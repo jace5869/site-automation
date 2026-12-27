@@ -29,7 +29,10 @@ before treating an empty list as an all clear. The portal keeps your list for 45
 The list uses **VI & NetApp**, late or worsening reports, findings with actions from the latest published
 report, your due tickets in **Ticket insights**, and your failed runs in the last three days. A successful
 repeat of the same action on the same target clears the failure. Running jobs and approvals have their own
-badges. A report needs its published JSON for the portal to read individual findings.
+badges. A report needs its published JSON for the portal to read individual findings. When the file is
+missing or belongs to another run, Findings says that some readings are missing. Your tickets need the
+assignee names in the queue: set `servicenow_insights_portal_queue_assignee: true` for the ticket insights
+job. While it is off, the list says so.
 
 Open the source for evidence. **Troubleshoot** fills in the host and, when the survey asks, the problem area.
 **Renew** opens the platform's request form. Follow the instructions on certificates renewed by hand. **Copy** only copies text.

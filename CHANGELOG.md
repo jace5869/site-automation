@@ -23,7 +23,8 @@
 - **Jobs** groups actions by area and shows scheduled runs, including missed runs. **Admin > Appearance**
   lets you make **Start** the first page. **Actions** stays first until you change it.
 
-**To set up**, run **Site portal - deploy**.
+**To set up**, run **Site portal - deploy**. Optional: your own tickets show in **To fix** only when the
+ticket queue carries assignee names (`servicenow_insights_portal_queue_assignee: true`, then run the ticket insights job).
 
 ## 1.189.1 — 2026-12-27
 

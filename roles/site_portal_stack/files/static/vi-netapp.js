@@ -1516,6 +1516,10 @@
     });
     return b;
   }
+  // Only what the server matched to this one volume, for a person who may open it.
+  function volLinks(v) {
+    return (v && v.expand_href ? ["expand"] : []).concat(v && v.snapshots_href ? ["snapshots"] : []);
+  }
   function actionRow(ctx) {
     var row = el("div", "gl-actions");
     var ab = askActBtn(ctx.what);
@@ -2954,7 +2958,8 @@
     ]));
     body.push(el("section", "gl-sec", [h3("Problems on it"), problemsOn("ds", x.name, x.id)]));
     body.push(actionRow({
-      links: ["expand", "snapshots"],
+      links: x.vol_id ? volLinks(volObj) : [],
+      volume: volObj,
       what: "datastore " + x.name,
       pinId: "ds:" + (x.id || x.name),
       shareLines: [(x.free_text || "?") + " free / " + (x.size_text || "?"), (x.vm_count || 0) + " VMs", x.days_text || ""]
@@ -3001,7 +3006,7 @@
     });
     if (sms.length) body.push(el("section", "gl-sec", [h3("Copies (" + plural(sms.length, "SnapMirror relationship") + ")"), smTable(sms, {compact: true})]));
     body.push(el("section", "gl-sec", [h3("Problems on it"), problemsOn("vol", v.name, v.id)]));
-    body.push(actionRow({links: ["expand", "snapshots"], volume: v, what: "volume " + v.name, pinId: "vol:" + (v.id || v.name)}));
+    body.push(actionRow({links: volLinks(v), volume: v, what: "volume " + v.name, pinId: "vol:" + (v.id || v.name)}));
     var dss = (v.ds_ids || []).map(findDs).filter(Boolean);
     if (!dss.length) dss = (v.ds_names || []).map(findDs).filter(Boolean);
     body.push(el("section", "gl-sec", [
