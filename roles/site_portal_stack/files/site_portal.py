@@ -1058,6 +1058,15 @@ class Config(object):
     def page_enforced(self, key):
         return portal_access.page_mode(self, key, self._page_policy()[0]) == "locked"
 
+    def page_blocked(self, cn, key):
+        return bool(portal_access.block_for(cn, key, self._page_policy()[0])) and not self.admin_allowed(cn)
+
+    def page_restricted(self, cn, key):
+        return self.page_enforced(key) or self.page_blocked(cn, key)
+
+    def has_blocks(self, key):
+        return bool((self._page_policy()[0] or {}).get(key, {}).get("blocked"))
+
     def page_allowed(self, cn, key, level="View"):
         with access_pinned(self):
             return bool(portal_access.page_reason(self, cn, key, level))
@@ -4198,9 +4207,9 @@ class Portal(object):
             return doc
         return snapshot_inventory.Inventory(AdDb(self.cfg).connect).read(self.cfg.snapshot_floor, self.cfg.snapshot_cap)
 
-    def snapshots_by_template(self, cn):
+    def snapshots_by_template(self, cn, blocks=True):
         """An open (not locked) snapshots page is also for a person who may run one of its templates."""
-        return not self.cfg.page_enforced("snapshots") and any(
+        return not (self.cfg.page_restricted(cn, "snapshots") if blocks else self.cfg.page_enforced("snapshots")) and any(
             k in self.actions and template_allowed(self.cfg, cn, self.actions[k]) for k in snapshot_inventory.ACTIONS)
 
     def snapshot_selection(self, cn, sent):
@@ -4915,7 +4924,7 @@ class Portal(object):
         """A previous answer (even its count) is invalid after access changes."""
         with access_pinned(self.cfg):
             cfg = self.cfg
-            pages = tuple((k, cfg.page_enforced(k), cfg.page_allowed(cn, k)) for k in portal_access.PAGES)
+            pages = tuple((k, cfg.page_restricted(cn, k), cfg.page_allowed(cn, k)) for k in portal_access.PAGES)
             grants = tuple(tuple(sorted(cfg.template_grant_keys(cn, role).items())) for role in ("view", "run", "approve"))
             return (cfg.viewer_133(cn), cfg.operations, cfg.insights, pages, grants, tuple(sorted(cfg.template_groups_for(cn))),
                     json.dumps(access_rows(cfg), sort_keys=True),
@@ -5672,7 +5681,7 @@ class Portal(object):
         if not cn:
             return False
         with access_pinned(self.cfg):
-            if not self.cfg.page_enforced("zta"):
+            if not self.cfg.page_restricted(cn, "zta"):
                 return bool(self.cfg.has_approver(cn))
             return self.can_edit_zta(cn) and (self.cfg.admin_allowed(cn) or self.cfg.has_approver(cn))
 
@@ -6418,8 +6427,12 @@ def home_page(cfg, portal, cn, query=None, start=False):
     if any(c.get("view_only") for c in cards):
         try:
             names = set(cfg.template_grant_keys(cn, "view").values())
-            for name, path in portal_access.template_reports(cfg.reports, names):
-                reports.setdefault(name, cfg.path + "reports/" + urllib.parse.quote(path))
+            with open(os.path.join(cfg.reports, "index.json"), encoding="utf-8") as fh:
+                index = json.load(fh)
+            for name, path in portal_access.template_reports(cfg.reports, names, index):
+                if name not in reports and not any(cfg.page_restricted(cn, k) and not cfg.page_allowed(cn, k)
+                                                   for k in portal_access.report_pages(cfg.reports, path, index)):
+                    reports[name] = cfg.path + "reports/" + urllib.parse.quote(path)
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             reports.clear()
     jt = [c for c in cards if not c["wf"]]
@@ -6624,7 +6637,7 @@ def action_page(cfg, portal, cn, name, query, embed=False):
     if a is None:                                   # taken off just now (a refresh of the cards)
         return message_page(cfg, "Not here", "There is no action %s here." % name, cn)
     if snapshot_inventory.action_id(a):
-        if cfg.page_enforced("snapshots") and not cfg.page_allowed(cn, "snapshots"):
+        if cfg.page_restricted(cn, "snapshots") and not cfg.page_allowed(cn, "snapshots"):
             message = esc(portal_access.denied_message(cfg, "snapshots"))
             return message if embed else shell(cfg, a["title"], message, cn, page="actions")
         link = '<a class="btn" href="%sops/snapshots">Choose snapshots</a>' % esc(cfg.path)
@@ -9078,13 +9091,14 @@ def feedback_page(cfg, cn, fb, area="", token=""):
     trs = "".join('<tr><td class="mono">%s</td><td>%s</td><td>%s</td><td>%s</td><td class="fbt">%s</td></tr>'
                   % (when_cell(in_zone(datetime.datetime.fromtimestamp(int(r.get("at") or 0), datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), cfg.tz)),
                      breakable_name(r.get("user", "")), esc(names.get(r.get("area"), r.get("area", ""))), esc(r.get("ref", "")), esc(r.get("text", ""))) for r in rows)
-    body = ('<div class="hero"><p class="crumb"><a href="%sops">VI &amp; NetApp</a></p><h1>Wall feedback</h1>'
+    crumb = '<a href="%sops">VI &amp; NetApp</a>' % cfg.path if cfg.page_allowed(cn, "ops") else ""
+    body = ('<div class="hero"><p class="crumb">%s</p><h1>Wall feedback</h1>'
             '<p class="sub">%d %s, newest first. Kept on the portal server; no email.</p></div>'
             '<form class="fbf" method="get" action="%swall/feedback"><label>Area <select name="area">%s</select></label> '
             '<button class="btn" type="submit">Show</button> <a class="btn" href="%swall/feedback.csv%s">Download CSV</a></form>'
             '<div class="tablewrap"><table class="fbtab"><thead><tr><th>When</th><th>Who</th><th>Area</th><th>Card</th><th>Feedback</th></tr></thead>'
             '<tbody>%s</tbody></table></div>'
-            % (cfg.path, len(rows), "entry" if len(rows) == 1 else "entries", cfg.path, opts, cfg.path,
+            % (crumb, len(rows), "entry" if len(rows) == 1 else "entries", cfg.path, opts, cfg.path,
                ("?area=" + area) if area else "", trs or '<tr><td colspan="5">No feedback yet.</td></tr>'))
     return shell(cfg, "Wall feedback", body, cn, token=token, page="wall-feedback")
 
@@ -9473,7 +9487,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
 
     def report_access(cn, root, rel, index=None):
         with access_pinned(cfg):
-            restricted = {key for key in portal_access.PAGES if cfg.page_enforced(key)}
+            restricted = {key for key in portal_access.PAGES if cfg.page_restricted(cn, key)}
             owners = restricted.intersection(portal_access.report_pages(root, rel, index)) if restricted else ()
             for owner in owners:
                 if not cfg.page_allowed(cn, owner):
@@ -9646,9 +9660,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             with access_pinned(cfg):                    # Neon 1340 r3 #1: one answer, one read of the grants and of AD
                 path = urllib.parse.urlsplit(self.path).path
                 matches = portal_access.page_routes(path, getattr(self, "command", "GET"))
+                if path == "/wall" and cfg.page_blocked(user, "ops"):
+                    matches = [("ops", "View")]
                 may = portal.may_use(user)
                 # Shared assets and /operations accept any owner.
-                self.applied_pages = {key for key, _ in matches if cfg.page_enforced(key)}
+                self.applied_pages = {key for key, _ in matches if cfg.page_restricted(user, key)}
                 if not may and cfg.grant_store:
                     # A page grant alone admits only that page, its assets and My access.
                     keys = {t["key"][5:] for g in cfg.grant_store.matching_template_grants(cfg, user)
@@ -9846,8 +9862,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             # nginx sets X-Forwarded-Proto. Only the in-container probe sees the AD cache.
             local_probe = (path == "/healthz" and self.client_address[0] == "127.0.0.1"
                            and "X-Forwarded-Proto" not in self.headers and VERIFY_HEADER not in self.headers)
-            if cfg.readers_restricted or any(cfg.page_enforced(key) for key, _ in
-                                             portal_access.page_routes(path, getattr(self, "command", "GET"))):
+            matches = portal_access.page_routes(path, getattr(self, "command", "GET"))
+            if (cfg.readers_restricted or (path == "/wall" and cfg.has_blocks("ops"))
+                    or any(cfg.page_enforced(key) or cfg.has_blocks(key) for key, _ in matches)):
                 refusal_asset = path == "/static/portal.css" or (cfg.banner["on"] and path == "/static/banner.css")
                 if not refusal_asset and not local_probe:
                     cn = self._who(api)
@@ -10046,8 +10063,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if not portal_access.label(person):
                     return self._send(400, {"error": "Enter a card name."})
                 with access_pinned(cfg):
-                    return self._send(200, {key: {level: portal_access.page_reason(cfg, person, key, level)
-                                        for level in page["levels"]} for key, page in portal_access.PAGES.items()})
+                    result = {}
+                    for key, page in portal_access.PAGES.items():
+                        result[key] = {level: portal_access.page_reason(cfg, person, key, level) for level in page["levels"]}
+                        message = portal_access.block_message(cfg, person, key)
+                        if message:
+                            result[key]["blocked"] = message
+                    return self._send(200, result)
             if path == "/api/admin/ad-search":
                 if not self._admin_allowed_api(cn, path):
                     return
@@ -10057,6 +10079,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 q = (urllib.parse.parse_qs(u.query).get("q") or [""])[-1]
                 res = portal_grants.search_directory(cfg, q, actor_cn=cn, skip_limiter=True)
                 for item in res.get("results") or []:
+                    if item.get("target_type") == "person":
+                        item["edipi"] = portal_access.account_card(item)
                     try:
                         is_self, self_warn = portal_grants.check_self_target_warning(cfg, cn, item, skip_limiter=True)
                         item["is_self"] = is_self
@@ -10076,7 +10100,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if not ok:
                     return self._send(429, {"error": "Too many AD searches: wait %d seconds." % retry})
                 q = (urllib.parse.parse_qs(u.query).get("q") or [""])[-1]
-                return self._send(200, portal_grants.effective_access(cfg, q, actor_cn=cn, skip_limiter=True))
+                return self._send(200, portal_admin.check_person(cfg, q, cn, skip_limiter=True))
             # 1.79.9: the report website's files need nothing of AAP - served before the actions are looked at
             if path == "/reports" or path.startswith("/reports/"):
                 return self._report(path[len("/reports"):] or "/", cn)
@@ -11687,7 +11711,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 self.command = "POST"
             path = urllib.parse.urlsplit(self.path).path
             actions_off = path == "/api/ops/action" and not cfg.ops_actions
-            if actions_off and not cfg.page_enforced("ops"):
+            if actions_off and not cfg.page_enforced("ops") and not cfg.has_blocks("ops"):
                 return self._send(404, {"error": "Actions off (portal_ops_actions)"})
             cn = self._who(api=path.lower().startswith("/api/"))
             if not cn:

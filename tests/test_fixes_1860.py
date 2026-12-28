@@ -551,7 +551,7 @@ class TestPortalAndProxySecret(unittest.TestCase):
 
     def test_c_g1_and_p3_fixes(self):
         sp_text = (ROOT / "roles/site_portal_stack/files/site_portal.py").read_text()
-        self.assertIn('if cfg.page_enforced("snapshots") and not cfg.page_allowed(cn, "snapshots"):', sp_text)
+        self.assertIn('if cfg.page_restricted(cn, "snapshots") and not cfg.page_allowed(cn, "snapshots"):', sp_text)
         # Unreachable leftover removed from do_GET
         self.assertEqual(sp_text.count('if path.startswith("/reports/") and path != "/reports/" and method in ("GET", "HEAD"):'), 1)
         # visible_operations hides wall when both wall and ops are not enforced

@@ -2938,6 +2938,11 @@ function pageAccessEditor() {
         for (const page of config.pages) {
           const result = el("div", "result");
           result.append(el("strong", "", page.label));
+          if (grants[page.id].blocked) {
+            result.append(el("small", "", grants[page.id].blocked));
+            field("results").append(result);
+            continue;
+          }
           if (!page.applied) result.append(el("small", "", page.legacy));
           for (const level of page.levels) {
             const reason = grants[page.id][level], verdict = el("div", "verdict");

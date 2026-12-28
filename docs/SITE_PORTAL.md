@@ -191,14 +191,16 @@ another organization; templates in more than one organization cannot be exported
 In **Admin > Access**, search for a person or AD group with two or more characters, name words in any order, or a ten-digit EDIPI. **Card matched** follows the site's card rules. You can also pick a holder under **With access now** or start from **Who has access**.
 
 - **Templates** · View shows the Actions card and that template's indexed reports. Run and Approve include View. Approve requires a workflow approval step. Column and area boxes affect visible rows only. Locked rights show their source. Change them on the group or in the named settings.
-- **Pages** · Open lets portal viewers in. Locked requires View or Edit, with admins always admitted. Edit includes View. Existing Demands groups still count. On upgrade, pages with saved grants, Ticket insights and Demands start Locked. With `portal_page_access_enforce: true`, all start Locked. A saved mode overrides the default.
+- **Take one page from one person.** Pick their AD account, open **Pages**, clear **View** beside the page and save with a reason. This removes their direct page ticks. If they could still open it, the portal blocks View and Edit for their card only. The block also covers reports and Ask ACT for that page, even when AD is down. Groups and portal admins cannot be blocked.
+- **Give the page back.** Tick **View** again. The portal removes the block and adds a tick only if needed. To remove just the block, pick the page in **Who has access?** and choose **Unblock**. Edit includes View. Clearing **Edit** removes a direct tick but leaves group rights in place.
+- **Change a page for everyone.** In **Who has access?**, pick a page and choose **Everyone who can use the portal** or **Only chosen people**. Review who keeps access and save with a reason. Blocks stay in place. Portal admins always have access. Demands groups still count. On upgrade, pages with saved name lists, Ticket insights and Demands start restricted. With `portal_page_access_enforce: true`, all start restricted. A saved choice overrides the default.
 - **Save** · Review one person or group, enter a reason and optionally expire new ticks after 8 hours, 1 day, 7 days or on a date. **Undo all** clears pending edits. Use **Check a person** for role explanations and **Activity** for the audit log.
 
 New ticks use the scoped list in `/data/portal-grants.json`, bound to the AD objectGUID. Template ticks also check the AAP controller, ID and name. Existing whole-portal grants and deploy policy still apply. Page modes and older name-based grants stay in `/data/access.json`. Back up both files. The YAML export covers only access.json.
 
 **Access list (`/data/access.json`):**
 
-1. Page modes, template settings and legacy name lists live in `/data/access.json` on the named data volume. Each file is replaced atomically. A save that also changes GUID grants writes the grant file first. If the second write fails, check Activity before retrying.
+1. Page modes, personal blocks, template settings and legacy name lists live in `/data/access.json` on the named data volume. Each file is replaced atomically. A save that also changes GUID grants writes the grant file first. If the second write fails, check Activity before retrying. Older versions cannot read a file with blocks. Before rolling back, restore the pre-upgrade copies of both files. The older portal cannot enforce personal blocks.
 2. If the file is damaged or unreadable, a banner shows and only the default lists in `all.yml` (and an action's own `who` list) apply. The open run default never applies, and saved restrictions from the last good read still hold (if none was read since startup, nothing launches until recovered). A file whose rows differ from its last recorded change is treated as damaged.
 3. To back up: copy both `/data/access.json` and `/data/portal-grants.json` (the YAML export button **Export as YAML (.txt)** covers legacy `access.json` only).
 4. To restore: copy both `/data/access.json` and `/data/portal-grants.json` back, or re-add the grants in **Admin > Access**. **Import (.txt)** validates legacy `access.json` entries against AAP and refuses template groups or page people that are not already present; a concurrent save requires a fresh preview. Behind an existing reverse proxy, update its generated nginx include to allow imports larger than 64 KiB.
@@ -2467,6 +2469,10 @@ Since 1.179.2 the deploy waits for the restarted app (up to `portal_ready_retrie
 ### SA-PORTAL-50
 
 A SnapMirror history link contains an invalid run ID, the run has expired, or the portal could not read the report database. Select a saved day and time or use **Back to now**. For a database read error, check the portal log and the **Report database** reader credential on **Site portal - deploy**.
+
+### SA-PORTAL-51
+
+AD could not tie the selected account to one card. Check the AD connection and search again by the ten-digit EDIPI. Pick the matching card account. If the number is missing or conflicting, ask the directory team to correct it and try again.
 
 ## ANCC & Operations unified portal (1.144.0)
 

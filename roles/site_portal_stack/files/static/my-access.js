@@ -244,7 +244,7 @@
     ]));
     var tBody = h("tbody", "", roles.map(function (r) {
       return h("tr", S.selRole === r.id ? "hi" : "", [
-        h("td", "", [h("b", "", [r.title])]),
+        h("td", "nb", [h("b", "", [r.title])]),
         h("td", "", [h("span", "ma-pill " + r.status, [statusWord(r.status)])]),
         h("td", "ma-mono", [r.kind]),
         h("td", "ma-mono", [r.via]),
@@ -267,7 +267,7 @@
     if (doc.pages) {
       tplCard.appendChild(h("h2", "", ["Page access"]));
       doc.pages.forEach(function (page) {
-        tplCard.appendChild(h("p", "", [page.label + " · " + (page.levels.join(", ") || "Locked")]));
+        tplCard.appendChild(h("p", "", [page.label + " · " + (page.blocked || page.levels.join(", ") || "Locked")]));
       });
     }
     tplCard.appendChild(h("div", "ma-ch", [

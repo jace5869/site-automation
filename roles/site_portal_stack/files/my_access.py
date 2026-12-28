@@ -503,7 +503,8 @@ def build_my_access(cfg, portal, cn, access_rows_fn, template_allowed_fn, run_re
     aap_ids = getattr(getattr(portal, "aap", None), "ids", None) or {}
     cached_off = getattr(portal, "cached_off", None) or {}
     import portal_access
-    pages = [{"label": page["label"], "levels": [level for level in page["levels"] if cfg.page_allowed(cn, key, level)]}
+    pages = [{"label": page["label"], "blocked": portal_access.block_message(cfg, cn, key),
+              "levels": [level for level in page["levels"] if cfg.page_allowed(cn, key, level)]}
              for key, page in portal_access.PAGES.items()] if hasattr(cfg, "page_allowed") else []
     templates = []
     controls = []

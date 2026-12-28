@@ -183,6 +183,7 @@ def access_model(portal, cn, rows, doc, state):
         if ident not in subjects:
             subjects[ident] = dict(target_type=kind, name=g.get("display_name") or name, cn=g.get("cn") or name,
                                    sam=g.get("sam") or name, dn=g.get("dn", ""), object_guid=guid,
+                                   edipi=access.account_card(g) if g else grants_mod.extract_edipi(name),
                                    member_count=g.get("member_count"), account_kind=g.get("account_kind"),
                                    is_self=(name.casefold() == cn.casefold() or bool(g and grants_mod.is_self_target(
                                        cfg, cn, g, check_ad=False))), direct={}, inherited=[], until="")
@@ -226,8 +227,11 @@ def access_model(portal, cn, rows, doc, state):
     page_rows = []
     for key, page in access.PAGES.items():
         page_key = "page_" + key
+        blocked = pages.get(key, {}).get("blocked", [])
+        for b in blocked:
+            subject("person", b["cn"], b)
         page_rows.append(dict(key=page_key, label=page["label"], menu=page["category"], edit="Edit" in page["levels"],
-                              mode=access.page_mode(cfg, key, pages)))
+                              mode=access.page_mode(cfg, key, pages), blocked={b["edipi"]: b["object_guid"] for b in blocked}))
         for level in page["levels"]:
             for kind, names in pages.get(key, {}).get(level, {}).items():
                 for name in names:
@@ -235,6 +239,8 @@ def access_model(portal, cn, rows, doc, state):
             for name in cfg.page_seeds.get(key, {}).get(level, []):
                 subject("group", name)["inherited"].append([page_key, [level.lower()], "all.yml"])
     grants_mod.cached_memberships(cfg, subjects.values())
+    for s in subjects.values():
+        s["until"] = _req_when(s["until"], cfg)                # shown as is: site time, not the stored stamp
     return dict(templates=templates, pages=page_rows, subjects=list(subjects.values()), path=cfg.path,
                 self_grant=cfg.access_allow_self_grant, actor=cn, open_run=not cfg.requesters and not cfg.requester_groups,
                 open_view=not cfg.readers_restricted)
@@ -352,9 +358,10 @@ def grants_tab(portal, cn, query, rows, doc, fields):
     if query.get("msg") == "grant-add-check-warn":
         banner += '<p class="note warn">Saved. AD group membership could not be verified.</p>'
     if query.get("eff"):
-        eff = grants_mod.effective_access(cfg, query["eff"], actor_cn=cn)
+        eff = check_person(cfg, query["eff"], cn)
         check = "<p>%s</p>" % e(eff["summary"]) + "".join(
             "<p><b>%s · %s</b> %s</p>" % (e(r["label"]), "Allowed" if r["allowed"] else "Denied", e(r["why"])) for r in eff["roles"])
+        check += "".join("<p><b>%s</b> · %s</p>" % (e(label), e(message)) for label, message in eff["blocked_pages"].items())
     reqs_html = access_requests_section(portal, cn, fields)
     return (banner + reqs_html + '<div class="acx-root" id="acx-app" data-model="%s"></div>'
             '<form hidden id="access-save" method="post">%s%s%s</form>'
@@ -364,6 +371,22 @@ def grants_tab(portal, cn, query, rows, doc, fields):
             '<p class="hint">Deploy policy · %s · read-only (set in all.yml + Site portal - deploy)</p>' %
             (e(json.dumps(data)), fields, hidden("op", "access-save"), hidden("revision_grants", state["saves"]),
              " open" if check else "", hidden("tab", "grants"), e(query.get("eff", "")), check, e(policy)))
+
+
+def check_person(cfg, query, cn, skip_limiter=False):
+    eff = grants_mod.effective_access(cfg, query, actor_cn=cn, skip_limiter=skip_limiter)
+    person = eff["person"]
+    card = query if grants_mod.extract_edipi(query) else person["cn"]
+    if not grants_mod.extract_edipi(card) and person["object_guid"]:
+        rows = cfg._page_policy()[0] or {}
+        card = next((b["edipi"] for row in rows.values() for b in row.get("blocked", [])
+                     if b["object_guid"] == person["object_guid"]), "")
+    eff["blocked_pages"] = {}
+    for key, page in access.PAGES.items():
+        message = access.block_message(cfg, card, key)
+        if message:
+            eff["blocked_pages"][page["label"]] = message
+    return eff
 
 
 def grant_activity(store):
@@ -880,6 +903,10 @@ def changed_templates(rec):
         detail = []
         if change["before"].get("mode") != change["after"].get("mode"):
             detail.append("Mode " + change["after"].get("mode", "default"))
+        for prev, curr, verb in (("before", "after", "Blocked"), ("after", "before", "Unblocked")):
+            for b in change[curr].get("blocked", []):
+                if b not in change[prev].get("blocked", []):
+                    detail.append("%s %s from %s" % (verb, b["display_name"], access.PAGES[key]["label"]))
         if rec.get("reason"):
             detail.append(rec["reason"])
         for level in access.PAGES[key]["levels"]:
@@ -1012,8 +1039,6 @@ def render(portal, cn, query, metadata):
               '<div class="r hdr-btns">%s%s</div></div><nav class="atabs" aria-label="Admin">%s</nav>' %
               (e(cfg.access_description(cn)), status, len(rows), default_count, e(when(at)),
                button(fields, "refresh", "Refresh from AAP"), button(fields, "export", "Export (.txt)"), nav))
-    if tab == "grants":
-        header = '<nav class="atabs" aria-label="Admin">%s</nav>' % nav
     if error:
         header += '<p class="note bad">AAP read failed. %s</p>' % e(error)
     elif stale_read:
@@ -1104,7 +1129,7 @@ def _current_catalog(portal):
 def validate_page_groups(cfg, pages):
     access.validate_pages(pages)
     ad = grants_mod.site_ad_groups
-    dns = [name for levels in pages.values() for level, row in levels.items() if level != "mode" for name in row["group"]
+    dns = [name for levels in pages.values() for level, row in levels.items() if level not in ("mode", "blocked") for name in row["group"]
            if (ad.is_page_group_dn(name) if ad else "=" in name and "," in name)]
     if not dns:
         return
@@ -1167,6 +1192,77 @@ def _posted_expiry(cfg, store, get):
     return expiry, None
 
 
+def page_person(cfg, actor, target):
+    """Bind the selection to a single AD object and a card we can recognize even during an AD outage."""
+    if target["target_type"] != "person":
+        raise ValueError("Only a person can be blocked from a page.")
+    try:
+        selected_card = grants_mod.extract_edipi(target["subject"])
+        if not target["object_guid"] and (not selected_card or target["expected_name"] not in ("", target["subject"])):
+            raise ValueError()
+        person, _, _ = grants_mod._resolve_grant_target(
+            cfg, "person", target["subject"], actor_cn=actor, object_guid=target["object_guid"],
+            expected_name=target["expected_name"] if target["object_guid"] else "")
+        block = {k: person[k] for k in ("object_guid", "cn", "sam", "upn", "display_name")}
+        block["edipi"] = access.account_card(person)
+        if person["target_type"] != "person" or (selected_card and selected_card != block["edipi"]):
+            raise ValueError()
+        access.validate_blocks([block])
+    except (ValueError, KeyError) as exc:
+        raise ValueError("SA-PORTAL-51: AD could not verify one card for this person. Search AD and pick the card account.") from exc
+    return block
+
+
+def page_identities(cfg, pages, page, person, deny):
+    card = person["edipi"]
+    identities = [person["cn"], card]
+    for names in (cfg.admins, cfg.readers, cfg.requesters, cfg.approvers):
+        identities.extend(n for n in names if grants_mod.extract_edipi(n) == card)
+    for level in access.PAGES[page]["levels"]:
+        identities.extend(n for n in pages.get(page, {}).get(level, {}).get("person", [])
+                          if grants_mod.extract_edipi(n) == card)
+    identities = list(dict.fromkeys(identities))
+    if deny and (any(cfg.admin_allowed(cn) for cn in identities)
+                 or cfg.grant_store.matching_grants(cfg, card, "admin", acct_guid_hint=person["object_guid"])):
+        raise ValueError("A portal admin cannot be blocked.")
+    return identities
+
+
+def change_person_view(portal, pages, page, person, role, value, adds, drops):
+    """Unblock alone leaves all rights intact. A View tick requests the effective result after direct ticks change."""
+    cfg = portal.cfg
+    key = "page_" + page
+    guid = person["object_guid"]
+    deny = value if role == "block" else not value
+    identities = page_identities(cfg, pages, page, person, deny)
+    previous = pages.get(page, {}).get("blocked", [])
+    existing = access.block_for(person["edipi"], page, pages)
+    if existing and existing["object_guid"] != guid:
+        raise ValueError("This card is blocked under another account. Check Who has access.")
+    if role == "view":
+        direct = [dict(key=key, role=r, grant_id=g["id"]) for g in cfg.grant_store.active_template_grants()
+                  if g["target_type"] == "person" and g["object_guid"] == guid
+                  for tick in g["templates"] if tick["key"] == key for r in ("view", "edit") if tick.get(r)]
+        inherited = any(access.page_source(cfg, cn, page, "View", pages, pages, omit_guid=guid) for cn in identities)
+        if not inherited and page == "snapshots":
+            inherited = any(portal.snapshots_by_template(cn, blocks=False) for cn in identities)
+        dropped = {(d["key"], d["role"], d["grant_id"]) for d in drops}
+        left = [d for d in direct if (d["key"], d["role"], d["grant_id"]) not in dropped]
+        if deny:
+            drops.extend(left)
+            deny = inherited or not direct
+        elif not inherited and not left:
+            adds.setdefault(key, dict(key=key, name=access.PAGES[page]["label"]))["view"] = True
+    if deny and not existing:
+        pages.setdefault(page, {})["blocked"] = previous + [person]
+    elif not deny and existing:
+        previous.remove(existing)
+        if not previous:
+            del pages[page]["blocked"]
+            if not pages[page]:
+                del pages[page]
+
+
 def save_access(portal, cn, get, now):
     """Review one target at a time. Never trust a browser-supplied catalog or grant identity."""
     cfg = portal.cfg
@@ -1179,23 +1275,39 @@ def save_access(portal, cn, get, now):
         raise ValueError("No changes to save.")
     target = {key: get(key) for key in ("subject", "object_guid", "target_type", "expected_name")}
     kind = target["target_type"]
-    if kind not in ("person", "group"):
-        raise ValueError("Select a person or group.")
     doc, warning = cfg.access.read()
     if warning or cfg.access.revision(doc, warning) != get("revision"):
         raise ValueError(warning or "Access settings changed. Reload and review your changes.")
     new = copy.deepcopy(doc)
     pages = new.get("portal_page_access", {})
+    person, seen = None, set()
+    mode_change = False
     adds, drops, catalog = {}, [], None
-    for change in changes:
-        if not isinstance(change, dict):
+    # The effective View is worked out last: it must see the other ticks this save takes away.
+    for change in sorted(changes, key=lambda c: isinstance(c, dict) and c.get("effective") is True):
+        if not isinstance(change, dict) or set(change) - {"key", "role", "value", "name", "ids", "effective"}:
             raise ValueError("Invalid change.")
         key, role, value = str(change.get("key")), str(change.get("role")), change.get("value")
+        if "effective" in change and (role != "view" or change["effective"] is not True):
+            raise ValueError("Invalid change.")
+        if (key, role) in seen:
+            raise ValueError("Duplicate change.")
+        seen.add((key, role))
         page = key[5:] if key.startswith("page_") else ""
+        if page in access.PAGES and role == "mode" and value in ("open", "locked"):
+            mode_change = True
+            pages.setdefault(page, {})["mode"] = value
+            continue
+        if kind not in ("person", "group"):
+            raise ValueError("Select a person or group.")
         if page in access.PAGES:
-            if role == "mode" and value in ("open", "locked"):
-                new["portal_page_access"] = pages
-                pages.setdefault(page, {})["mode"] = value
+            if role == "block" or (role == "view" and change.get("effective") is True):
+                if type(value) is not bool or "ids" in change or (key, "view" if role == "block" else "block") in seen:
+                    raise ValueError("Invalid page change.")
+                if person is None:
+                    person = page_person(cfg, cn, target)
+                    target.update(subject=person["cn"], object_guid=person["object_guid"], expected_name=person["display_name"])
+                change_person_view(portal, pages, page, person, role, value, adds, drops)
                 continue
             if role not in [level.lower() for level in access.PAGES[page]["levels"]]:
                 raise ValueError("Invalid page right.")
@@ -1224,34 +1336,46 @@ def save_access(portal, cn, get, now):
                     names = new["portal_template_access"].get(key, {}).get(role + "_groups", [])
                 else:
                     raise ValueError("Invalid stored grant.")
-                if gid[7:] not in names:
+                if gid[7:] not in names or (page and gid[7:].casefold() != target["subject"].casefold()):
                     raise ValueError("This saved right has changed. Reload the page.")
                 names.remove(gid[7:])
         else:
             raise ValueError("Invalid change.")
+    if mode_change and any(role != "mode" for _, role in seen):
+        raise ValueError("save pages and templates as separate changes")
+    if pages:
+        new["portal_page_access"] = pages
     access.validate(new)
     expiry, until = _posted_expiry(cfg, store, get)
     result = {}
     with cfg.access.lock:
         if cfg.access.revision(*cfg.access.read()) != get("revision"):
             raise ValueError("Access changed. Reload and review your changes.")
-        if new != doc:
-            if adds or drops:
+        if adds or drops:
+            if new != doc and (not person or any(not key.startswith("page_") for key, _ in seen)):
                 raise ValueError("save pages and templates as separate changes")
-            cfg.access.save(new, get("revision"), cn, now, reason=reason)
-        elif adds or drops:
             result = store.save_sheet(cfg, cn, target, list(adds.values()), drops, expiry, reason, get("revision_grants"), until_ts=until)
+        if new != doc:
+            cfg.access.save(new, get("revision"), cn, now, reason=reason)
         message = "grant-sheet-self-warn" if result.get("self_grant") and not cfg.access_allow_self_grant else "grant-sheet"
         if get("split_save"):
-            return 200, json.dumps(dict(revision=cfg.access.revision(*cfg.access.read()), message=message)), ""
+            reply = dict(revision=cfg.access.revision(*cfg.access.read()), message=message)
+            if person:
+                state = store.read()
+                model = access_model(portal, cn, {}, new, state)
+                reply["blocked"] = {p["key"]: p["blocked"] for p in model["pages"]}
+                reply["direct"] = next((s["direct"] for s in model["subjects"]
+                                        if s["object_guid"] == person["object_guid"]), {})
+                reply["revision_grants"] = state["saves"]
+            return 200, json.dumps(reply), ""
     return 303, message, ""
 
 
-def check_legacy_pages(cfg, doc, pages):
+def check_legacy_pages(cfg, doc, pages, import_actor="", recover=False):
     previous = doc.get("portal_page_access", {})
     for key, levels in pages.items():
         for level, row in levels.items():
-            if level == "mode":
+            if level in ("mode", "blocked"):
                 continue
             saved = previous.get(key, {}).get(level, {})
             for kind, names in row.items():
@@ -1259,9 +1383,24 @@ def check_legacy_pages(cfg, doc, pages):
                     raise ValueError("Use the Access tab to add page grants (%s %s %s %s)." % (key, level, kind, name))
     # Removing the last legacy name must not implicitly unlock a page.
     for key in previous.keys() | pages.keys():
+        blocked = list(previous.get(key, {}).get("blocked", []))
+        for b in pages.get(key, {}).get("blocked", []):
+            if b in blocked:
+                continue
+            if not import_actor:
+                raise ValueError("Use the Access tab to block a person.")
+            # A backup can restore a block, but cannot supply the identity or clear a newer block.
+            target = dict(target_type="person", subject=b["cn"], object_guid=b["object_guid"], expected_name=b["display_name"])
+            person = page_person(cfg, import_actor, target)
+            if person != b:
+                raise ValueError("Card details changed. Check the person in Access.")
+            page_identities(cfg, pages, key, person, deny=True)
+            blocked.append(person)
+        if blocked:
+            pages.setdefault(key, {})["blocked"] = blocked
         before = access.page_mode(cfg, key, previous)
-        if pages.get(key, {}).get("mode") == "open" and before == "locked":
-            raise ValueError("Use the Access tab to open a locked page (%s)." % key)
+        if not recover and pages.get(key, {}).get("mode", before) != before:
+            raise ValueError("Use Who has access? to change a page for everyone (%s)." % key)
         if "mode" in previous.get(key, {}) or before != access.page_mode(cfg, key, pages):
             pages.setdefault(key, {}).setdefault("mode", before)
 
@@ -1274,6 +1413,10 @@ def submit(portal, cn, form, now):
     cfg, op = portal.cfg, get("op")
     # 1.154.0: Live portal access grants work independently of AAP availability; policy switches are deploy-only.
     if op == "access-save":
+        if (any(len(v) != 1 for v in form.values()) or
+                set(form) - {"op", "portal-token", "revision", "revision_grants", "subject", "object_guid", "target_type",
+                             "expected_name", "changes", "reason", "expiry", "until", "split_save"}):
+            raise ValueError("Invalid access fields.")
         return save_access(portal, cn, get, now)
     if op == "access-req-decide":
         req_store = getattr(portal, "access_requests", None)
@@ -1446,7 +1589,7 @@ def submit(portal, cn, form, now):
                 for name in set(row[field]) - set(previous):
                     raise ValueError("Use the Access tab to add template groups (%s %s %s)." % (key, field, name))
         pages = new.get("portal_page_access", {})
-        check_legacy_pages(cfg, doc, pages)
+        check_legacy_pages(cfg, doc, pages, import_actor=cn, recover=bool(warning))   # a damaged file has no modes to compare with
         if pages:
             new["portal_page_access"] = pages
         validate_page_groups(cfg, pages)

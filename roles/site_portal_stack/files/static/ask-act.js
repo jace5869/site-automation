@@ -199,11 +199,6 @@
   }
 
   /* ---- 1.191.0: Client-side card validator & renderer (Format A + C command box, text nodes only) ---- */
-  const CARD_KINDS = new Set(["summary", "item", "group", "compare", "note", "done"]);
-  const CARD_LEVELS = new Set(["critical", "warning", "ok", "info", "unknown"]);
-  const ESXI_CERT_CMD = "Get-VIMachineCertificate -VMHost <host> | Select-Object Subject,NotAfter";
-  const WIDE_STORE = "sa_act_wide_v1";       // 1.191.0 kept a "Wider" choice here; the window form has one size, the key is dropped
-  try { localStorage.removeItem(WIDE_STORE); } catch {}
   // A table too wide for the panel shows each row as a block of name and value: nothing is cut, no side scroll.
   const tableRoom = new ResizeObserver(entries => {
     for (const {target: box} of entries) {
@@ -215,6 +210,11 @@
     }
   });
   function fitTable(box) { tableRoom.observe(box); }
+  const CARD_KINDS = new Set(["summary", "item", "group", "compare", "note", "done"]);
+  const CARD_LEVELS = new Set(["critical", "warning", "ok", "info", "unknown"]);
+  const ESXI_CERT_CMD = "Get-VIMachineCertificate -VMHost <host> | Select-Object Subject,NotAfter";
+  const WIDE_STORE = "sa_act_wide_v1";       // 1.191.0 kept a "Wider" choice here; the window form has one size, the key is dropped
+  try { localStorage.removeItem(WIDE_STORE); } catch {}
   // 1.191.1: one form on every width - a centred workspace window over the page. The page under it is not moved or
   // narrowed; the backdrop and Esc close it; Tab stays inside while it is open.
   function setOpen(panel, on) {

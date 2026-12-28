@@ -151,6 +151,15 @@ class AskCards1910(unittest.TestCase):
             "ss -K dst 192.0.2.9",
             "cat a | uniq - b",
             "cat a | uniq - 123",
+            "sudo systemctl restart chronyd",
+            "sudo -u root systemctl status chronyd",
+            "sudo sudo rm /tmp/x",
+            "df -h && rm /tmp/x",
+            "df -h &&& id",
+            "df -h &&",
+            "df -h & systemctl status chronyd",
+            "df -h || systemctl restart chronyd",
+            "ls | sudo tee /etc/motd",
         ]
         readonly = [
             "lsof +L1",
@@ -166,6 +175,8 @@ class AskCards1910(unittest.TestCase):
             "date -u +%F",
             "ss -tlnp",
             "cat a | uniq -c",
+            "sudo systemctl status chronyd",
+            "systemctl status chronyd --no-pager && journalctl -u chronyd --since -1h | tail -50",
         ]
         for cmd in mutating:
             self.assertTrue(ask_act.command_changes_host(cmd), "expected changes=True for %r" % cmd)

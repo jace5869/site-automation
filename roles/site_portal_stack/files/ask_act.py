@@ -1112,6 +1112,8 @@ def _is_readonly_segment(seg, is_pipe=False):
         toks = shlex.split(seg)
     except ValueError:
         return False
+    if toks and toks[0] == "sudo" and not is_pipe:       # "sudo <command>" only: sudo's own options stay "changes"
+        toks = toks[1:]
     if not toks:
         return False
     cmd0 = toks[0]
@@ -1205,8 +1207,8 @@ def _is_readonly_segment(seg, is_pipe=False):
 
 
 def command_changes_host(cmd):
-    """P2-3: Strict read-only allow-list. Returns False ONLY for single known read-only commands
-    (optionally piped into read-only filters). Everything else returns True ('changes the host')."""
+    """P2-3: Strict read-only allow-list. Returns False ONLY for known read-only commands (optionally piped
+    into read-only filters, or joined by "&&"). Everything else returns True ('changes the host')."""
     text = str(cmd or "").strip()
     if not text:
         return False
@@ -1216,14 +1218,18 @@ def command_changes_host(cmd):
     cleaned = re.sub(r"(?:^|\s)2\s*>\s*/dev/null(?=\s|$)|(?:^|\s)2\s*>&\s*1(?=\s|$)", " ", text).strip()
     if not cleaned:
         return True
-    if any(ch in cleaned for ch in (";", "&", ">", "<", "`")) or "$(" in cleaned or "${" in cleaned:
+    steps = cleaned.split("&&")
+    if any(ch in cleaned.replace("&&", " ") for ch in (";", "&", ">", "<", "`")) or "$(" in cleaned or "${" in cleaned:
         return True
-    segments = [s.strip() for s in cleaned.split("|")]
-    if not segments or any(not s for s in segments):
-        return True
-    if not _is_readonly_segment(segments[0], is_pipe=False):
-        return True
-    return any(not _is_readonly_segment(seg, is_pipe=True) for seg in segments[1:])
+    for step in steps:
+        segments = [s.strip() for s in step.split("|")]
+        if any(not s for s in segments):
+            return True
+        if not _is_readonly_segment(segments[0], is_pipe=False):
+            return True
+        if any(not _is_readonly_segment(seg, is_pipe=True) for seg in segments[1:]):
+            return True
+    return False
 
 
 def normalize_command(cmd):

@@ -2,6 +2,10 @@
 
 ## 1.191.1 — 2026-12-28
 
+- **Taking a page away from one person takes it from that person only** (Admin > Access). Until now, taking Demands from one
+  person locked the page for everybody else. An open page stays open; the person is marked **Blocked** on it, by the
+  number on their card, and the page, its data and Ask ACT are closed to them. Ticking View again lifts the block.
+  Admins cannot be blocked. A person whose AD account has no card number cannot be blocked: **SA-PORTAL-51**.
 - **Ask ACT is one window over the page**: centred, about 1240 px wide and 88 % of the screen high at 1280 px, the whole
   screen at 800 px. Answers read at full width, tables keep their columns, and the questions of the conversation are a
   list on the left (folded away under 1100 px). **Close**, **Esc** or a click beside the window close it; the page under
@@ -18,10 +22,19 @@
   inventory, estimate, trends). *NetApp - delete snapshots* and *NetApp - expand a volume* say *Changes things*.
 - **To fix** names a source that could not be read once ("My jobs could not be read - Try again later").
 - **Feedback tables** keep words whole in their short columns at 800 px.
+- **Read-only commands lose the wrong tag**: `sudo systemctl status ...`, or two checks joined by `&&`, no longer say
+  *changes the host*.
+- **Admin > Access** has the same head as the other Admin tabs and shows end times in site time.
 - Render tests: the window's answer area is at least 60 % of its height and no table cell is clipped at 1280 and 800;
   which page shows which bar tool; the banner rule.
 
-**To set up**: run **Site portal - deploy**.
+**To set up**:
+
+1. Run **Site portal - deploy**.
+2. A page that a change for one person has locked before stays locked: open **Admin > Access**, choose the page and set it
+   to **Open** again.
+3. Going back to an older portal: it cannot read saved blocks. Copy back `/data/access.json` and
+   `/data/portal-grants.json` from before the update.
 
 ## 1.191.0 — 2026-12-27
 

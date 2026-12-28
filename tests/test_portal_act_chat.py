@@ -595,6 +595,9 @@ class TestPortalActChatHTTP(unittest.TestCase):
         self.cfg.grant_store.audit.read.return_value = []
         self.cfg.access_rows = lambda: ({}, {}, "")
         self.cfg.page_enforced = lambda key: key == "ops"
+        self.cfg.page_restricted = lambda cn, key: self.cfg.page_enforced(key)
+        self.cfg.page_blocked = lambda cn, key: False
+        self.cfg.has_blocks = lambda key: False
         self.cfg.page_allowed = lambda cn, key, level="View": (cn in (ADMIN_CN, RUNNER_CN, VIEWER_CN)) if key == "ops" else True
 
         self.portal = SimpleNamespace(

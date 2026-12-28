@@ -239,9 +239,10 @@ class Access(unittest.TestCase):
         from test_no_side_scroll import CHECK_JS
         page = self.http("/admin?tab=grants")[1].replace("/portal/static/banner.css", "data:text/css,")
         page = page.replace("/portal/static/", STATIC.as_uri() + "/")
-        reply = self.http("/api/admin/ad-search?q=doe+j")[1]
+        replies = [self.http("/api/admin/ad-search?q=" + q)[1] for q in ("reid", "doe+j")]
         source = self.root / "layout.html"
-        source.write_text(page.replace("<head>", "<head><script>window.fetch=async()=>new Response(%s)</script>" % json.dumps(reply)))
+        source.write_text(page.replace(
+            "<head>", "<head><script>window.fetch=async u=>new Response(%s[/reid/.test(u)?0:1])</script>" % json.dumps(replies)))
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
         shots = os.environ.get("ACCESS_SHOTS")
@@ -274,9 +275,27 @@ class Access(unittest.TestCase):
                     self.assertEqual(cdp.js("document.querySelector('#acx-bar:not([hidden]) [data-action=save]')?.textContent"), "Save 1 change")
                     check("save")
                     cdp.js("document.querySelector('[data-tab=pages]').click()")
-                    for mode in ("open", "locked"):
-                        self.assertEqual(cdp.js("document.querySelector('[data-mode$=\"/%s\"]')?.textContent" % mode), mode.title())
+                    self.assertFalse(cdp.js("!!document.querySelector('[data-mode]')"))
+                    self.assertTrue(cdp.js("document.querySelector('.acx-pages').textContent.includes('Only chosen people')"))
                     check("pages")
+                    cdp.js("document.querySelector('[data-action=reset]').click()")
+                    cdp.js("const p=document.querySelector('#acx-query'); p.value='reid'; p.dispatchEvent(new Event('input'))")
+                    self.assertTrue(cdp.wait_js("/reid/i.test(document.querySelector('#acx-results .acx-match')?.textContent)"))
+                    cdp.js("document.querySelector('#acx-results .acx-match').click()")
+                    cdp.js("document.querySelector('[data-tab=pages]').click()")
+                    cdp.js("document.querySelector('[data-right$=\"/view\"]:enabled:checked').click()")
+                    self.assertTrue(cdp.js("document.querySelector('.acx-pages').textContent.includes('Blocked for this person')"))
+                    check("blocked")
+                    cdp.js("document.querySelector('[data-action=reset]').click()")
+                    cdp.js("document.querySelector('[data-tab=who]').click()")
+                    cdp.js("const s=document.querySelector('#acx-panel select'); s.value='page_demands'; s.dispatchEvent(new Event('change'))")
+                    self.assertEqual(cdp.js("document.querySelectorAll('[data-mode]').length"), 2)
+                    check("who")
+                    cdp.js("document.querySelector('[data-mode][aria-pressed=false]').click()")
+                    cdp.js("document.querySelector('[data-action=save]').click()")
+                    self.assertTrue(cdp.js("document.querySelector('dialog[open]').textContent.includes('for everyone')"))
+                    check("site-save")
+                    cdp.js("document.querySelector('dialog[open] button[type=button]').click()")
 
     def test_browser_save_undo_and_fit(self):
         browser = rf.find_browser()
@@ -340,8 +359,8 @@ addEventListener('load', async () => {
     click('[data-tab=pages]');
     check();
     click('[data-right="page_ops/view"]');
-    if (!get('dialog[open]').textContent.includes('Lock')) throw Error('Missing prompt');
-    click('dialog button');
+    if (get('dialog[open]') || get('[data-mode]')) throw Error('Unexpected page switch');
+    click('[data-action=reset]');
     click('[data-tab=who]');
     check();
     click('[data-tab=templates]');
