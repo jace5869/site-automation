@@ -586,6 +586,8 @@ vmware-snapshot-cleanup/
 
 From 1.145.0, report web pages (`atlas`, `brief`, `ops`) and the index board also share the portal's looks and fonts (`report_portal_look` and live browser choice `site-portal-look` / `site-report-theme`, plus same-origin portal font loading). The link only: the pages' **Ask ACT**, **Recheck** and **Import checklists** buttons stay with `report_portal_url`. It is written into the page (no script); a value that is not an `http(s)://` address or a path from the root is left out.
 
+From 1.192.0, plain published report pages (when `report_portal_link` resolves to a valid address and `site_act_enabled` is true) also show an **Ask ACT in the portal** link right after the heading, pointing to `<portal>/reports/<page path>` with each path part URL-encoded. It is never shown when the page is served by the portal (`data-portal-url` or `#ask-act`, hidden immediately by CSS with no flash), on the index page, in `*-files/` pages, in email or attachments, or when printing.
+
 ### The index page: tabs, and each report's last runs
 
 Since 1.72.0 the index is calm: red only when a run needs a look. Findings are counts in plain ink, so a report with

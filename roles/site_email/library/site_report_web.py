@@ -1176,6 +1176,29 @@ BACK_LINE = 'margin:0 auto 10px;text-align:left;color:#1f2937;font-family:\'Sego
 PORTAL_ICON = ('<svg class="ic" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true" style="flex:none"><path d="M6 3.5L10.5 8 6 12.5" '
                'fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>')
 PORTAL_TITLE = 'The site portal: run jobs, follow them, approvals'
+# 1.192.0: "Ask ACT in the portal" right after <h1> on plain published report pages (hidden inside the portal and in print)
+ASK_TITLE = 'Opens this report in the site portal, with Ask ACT'
+ASK_ICON = ('<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" '
+            'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+            '<path d="M5 12h14M13 6l6 6-6 6"/></svg>')
+ASK_STYLE = (
+    '.sr-ask-link{display:inline-flex;align-items:center;gap:6px;margin:8px 0 2px;padding:7px 12px;'
+    'border:1px solid transparent;border-radius:7px;'
+    'background:var(--pri,var(--accent,#1d4ed8));'
+    'color:var(--pri-ink,var(--accent-ink,var(--on-accent,#fff)))!important;'
+    'font:600 13px/1.35 var(--sans,"Segoe UI",system-ui,sans-serif);text-decoration:none;'
+    'letter-spacing:normal;text-transform:none;white-space:normal;max-width:100%;'
+    'box-sizing:border-box;vertical-align:middle}'
+    '.sr-ask-link:hover{background:var(--pri-hover,var(--pri,var(--accent,#1d4ed8)));'
+    'filter:brightness(.95);text-decoration:none}'
+    '.sr-ask-link:focus-visible{outline:2px solid var(--accent,#1d4ed8);outline-offset:2px}'
+    '.sr-ask-link svg{width:14px;height:14px;flex:none}'
+    'html[data-portal-url] .sr-ask-link{display:none!important}'
+    '@media print{.sr-ask-link{display:none!important}}'
+)
+PORTAL_HTML_RE = re.compile(r'<html\b[^>]*\bdata-portal-url\s*=', re.I)
+ASK_SCRIPT_RE = re.compile(r'<script\b[^>]*\bid=["\']?ask-act(?=[\s>"\'])', re.I)
+H1_CLOSE_RE = re.compile(r'</h1>', re.I)
 
 
 def portal_href(link):
@@ -1223,6 +1246,43 @@ def back_link(page, rel, index, banner=None, portal=''):
         out = out[:at] + '<div class="sr-backbar" style="padding:10px 16px 0;%s">%s</div>' % (BACK_LINE, a) + out[at:]
     if href:
         out = re.sub(r'<html\b', '<html data-site-index="%s"' % href, out, count=1, flags=re.I)
+    return out
+
+
+def portal_report_href(portal, rel, index='', act_enabled=True):
+    """The report's own address inside the site portal (<portal>/reports/<rel>), each path part URL-encoded.
+    '' when ACT is off, no valid portal address is known, rel is the index or a *-files page, or rel is not HTML."""
+    if not act_enabled:
+        return ''
+    p_href = portal_href(portal)
+    if not p_href or '?' in p_href or '#' in p_href:
+        return ''
+    if not isinstance(rel, str) or not rel or rel == index or rel.lower() == 'index.html':
+        return ''
+    if not safe_name(rel.lower(), ('.html', '.htm')):
+        return ''
+    parts = rel.split('/')
+    if any(part.endswith('-files') for part in parts):
+        return ''
+    return p_href.rstrip('/') + '/reports/' + '/'.join(quote(part, safe='') for part in parts)
+
+
+def ask_link(page, rel, index, portal='', act_enabled=True):
+    """Insert "Ask ACT in the portal" right after the first </h1> on a plain published report page.
+    Never added when ACT is off, without a valid portal address, on the index or *-files pages,
+    without an </h1> (e.g. email looks), or when data-portal-url / <script id="ask-act"> is already present."""
+    if not page or PORTAL_HTML_RE.search(page) or ASK_SCRIPT_RE.search(page) or 'class="sr-ask-link"' in page:
+        return page
+    href = portal_report_href(portal, rel, index, act_enabled)
+    if not href or not H1_CLOSE_RE.search(page):
+        return page
+    link = ('<a class="sr-ask-link" href="%s" title="%s">Ask ACT in the portal %s</a>'
+            % (htmllib.escape(href, quote=True), ASK_TITLE, ASK_ICON))
+    out = H1_CLOSE_RE.sub(lambda m: m.group(0) + link, page, count=1)
+    if 'id="sr-ask-style"' not in out:
+        style_tag = '<style id="sr-ask-style">%s</style>' % ASK_STYLE
+        if re.search(r'</head>', out, re.I):
+            out = re.sub(r'</head>', lambda m: style_tag + m.group(0), out, count=1, flags=re.I)
     return out
 
 
@@ -2523,6 +2583,7 @@ def main():
             motion=dict(type='str', default='auto'),
             portal_link=dict(type='str', default=''),          # 1.118.0: report_portal_link, resolved (vars/main.yml _web_portal_link)
             portal_look=dict(type='str', default=''),          # 1.145.0: report_portal_look, resolved (vars/main.yml _web_portal_look)
+            act_enabled=dict(type='bool', default=True),       # 1.192.0: site_act_enabled (false hides "Ask ACT in the portal")
         ),
         supports_check_mode=True,
     )
@@ -2712,6 +2773,7 @@ def main():
                 continue
             h = rf.put_files(html, step['hosted'], step['refused'], rel, folder, web_look)   # the latest page links the run's
             h = back_link(h, rel, back_to if inside(back_to) else '', banner, p['portal_link'])   # 1.87.2: the way back to the index, from this page's place
+            h = ask_link(h, rel, back_to if inside(back_to) else '', p['portal_link'], p['act_enabled'])
             h = deck(h, rel, 'report')                   # 1.115.0: the Christmas theme, when it is on
             publish_page(h, rel, js, js_name, rel == latest)
             if p['json']:
@@ -2726,7 +2788,9 @@ def main():
             if not rel:
                 continue
             h = rf.put_files(banner_inject(web_page(str(sp.get('html') or ''), p['images'], p['theme']), banner), [], [], rel, '')
-            h = deck(back_link(h, rel, back_to if inside(back_to) else '', banner, p['portal_link']), rel, 'report')
+            h = back_link(h, rel, back_to if inside(back_to) else '', banner, p['portal_link'])
+            h = ask_link(h, rel, back_to if inside(back_to) else '', p['portal_link'], p['act_enabled'])
+            h = deck(h, rel, 'report')
             sjs, sname = page_script(h), page_script_name(h)
             if sjs and not (js and sname == js_name) and (sname != SCRIPT or ready(sjs)):
                 scripts[sname] = sjs

@@ -57,6 +57,10 @@
   function ready(f){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',f);else f()}
   ready(function(){
   function all(s,el){return [].slice.call((el||document).querySelectorAll(s))}
+  /* 1.192.0: hide the plain website's "Ask ACT in the portal" link inside the portal */
+  if(root.hasAttribute('data-portal-url')||document.getElementById('ask-act')){
+    all('.sr-ask-link').forEach(function(n){if(n.parentNode)n.parentNode.removeChild(n)});
+  }
   /* 1.145.0: load portal look fonts when served same-origin and guarantee visible Site portal header link */
   (function(){
     var portalAttr=root.getAttribute('data-portal-url')||'';

@@ -6,6 +6,7 @@
   crash dumps and rotated audit logs. The plan estimates space after cleanup and lists the biggest files left.
 - Audit copies need evidence of forwarding by default. Check the warning before you approve.
 - Workflow 42 and the standalone tmp cleanup are unchanged.
+- **Ask ACT in the portal**: plain report website pages show an **Ask ACT in the portal** link right after the heading that opens the same report in the site portal (never shown inside the portal, on the index, in `*-files/` pages, in email/attachments, in print, without a portal address, or when `site_act_enabled: false`).
 
 **To set up**
 

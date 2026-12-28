@@ -2721,5 +2721,135 @@ class Lock17914(unittest.TestCase):
         self.assertIn("ad/latest.html", [r["key"] for r in site.index()["reports"]])
 
 
+class AskLink1920(unittest.TestCase):
+    """1.192.0: plain report pages link "Ask ACT in the portal" right after <h1>; hidden inside the portal, on index,
+    in *-files pages, in email/attachments, in print, without a portal address, or when site_act_enabled is false."""
+
+    def test_href_cases(self):
+        self.assertEqual(
+            rw.portal_report_href("/portal/", "vm/latest.html", "index.html"),
+            "/portal/reports/vm/latest.html",
+        )
+        self.assertEqual(
+            rw.portal_report_href("/portal", "vm/2026-12-28_0600_job-42.html", "index.html"),
+            "/portal/reports/vm/2026-12-28_0600_job-42.html",
+        )
+        self.assertEqual(
+            rw.portal_report_href("https://portal.example.mil/portal/", "sub folder/my report #1 & 2?.html", "index.html"),
+            "https://portal.example.mil/portal/reports/sub%20folder/my%20report%20%231%20%26%202%3F.html",
+        )
+        self.assertEqual(
+            rw.portal_report_href("https://portal.example.mil", "a/b/c.HTML", "index.html"),
+            "https://portal.example.mil/reports/a/b/c.HTML",
+        )
+        self.assertEqual(
+            rw.portal_report_href("https://portal.example.mil:8443/site/portal/", "top page.htm", ""),
+            "https://portal.example.mil:8443/site/portal/reports/top%20page.htm",
+        )
+
+    def test_never_shown_cases(self):
+        page = '<!doctype html><html lang="en"><head></head><body><header><h1>My report</h1><p>sub</p></header></body></html>'
+        shown = rw.ask_link(page, "vm/latest.html", "index.html", "/portal/", True)
+        self.assertIn(
+            '<h1>My report</h1><a class="sr-ask-link" href="/portal/reports/vm/latest.html" '
+            'title="Opens this report in the site portal, with Ask ACT">Ask ACT in the portal ',
+            shown,
+        )
+        self.assertIn('html[data-portal-url] .sr-ask-link{display:none!important}', shown)
+        self.assertIn('@media print{.sr-ask-link{display:none!important}}', shown)
+        self.assertIn(':focus-visible{', shown)
+
+        # Served by the portal: data-portal-url on <html> or <script id="ask-act">
+        self.assertEqual(
+            rw.ask_link(page.replace('<html lang="en">', '<html lang="en" data-portal-url="/portal/">'),
+                        "vm/latest.html", "index.html", "/portal/", True),
+            page.replace('<html lang="en">', '<html lang="en" data-portal-url="/portal/">'),
+        )
+        self.assertEqual(
+            rw.ask_link(page.replace('</head>', '<script id="ask-act" src="/portal/static/ask-act.js"></script></head>'),
+                        "vm/latest.html", "index.html", "/portal/", True),
+            page.replace('</head>', '<script id="ask-act" src="/portal/static/ask-act.js"></script></head>'),
+        )
+        self.assertEqual(
+            rw.ask_link(page.replace('</head>', '<script id=ask-act src="/portal/static/ask-act.js"></script></head>'),
+                        "vm/latest.html", "index.html", "/portal/", True),
+            page.replace('</head>', '<script id=ask-act src="/portal/static/ask-act.js"></script></head>'),
+        )
+        # Index page (default and custom)
+        self.assertEqual(rw.ask_link(page, "index.html", "index.html", "/portal/", True), page)
+        self.assertEqual(rw.ask_link(page, "reports-index.html", "reports-index.html", "/portal/", True), page)
+        # *-files detail pages
+        self.assertEqual(rw.ask_link(page, "vm/run-1-files/detail.html", "index.html", "/portal/", True), page)
+        self.assertEqual(rw.ask_link(page, "run-files/nested/page.html", "index.html", "/portal/", True), page)
+        # No <h1> (email look)
+        mail = '<html><head></head><body><table><tr><td>Report</td></tr></table></body></html>'
+        self.assertEqual(rw.ask_link(mail, "vm/latest.html", "index.html", "/portal/", True), mail)
+        # No portal address / invalid portal address / query or fragment
+        for bad in ("", "javascript:alert(1)", "//other.example.mil/", "https://portal.example.mil/portal?x=1",
+                    "https://portal.example.mil/portal#frag"):
+            self.assertEqual(rw.ask_link(page, "vm/latest.html", "index.html", bad, True), page, bad)
+        # ACT off
+        self.assertEqual(rw.ask_link(page, "vm/latest.html", "index.html", "/portal/", False), page)
+        # Unsafe rel / non-HTML
+        for bad_rel in ("../secret.html", "/vm/latest.html", "vm\\latest.html", "vm/data.json"):
+            self.assertEqual(rw.portal_report_href("/portal/", bad_rel, "index.html", True), "", bad_rel)
+        # Idempotent
+        self.assertEqual(rw.ask_link(shown, "vm/latest.html", "index.html", "/portal/", True), shown)
+
+        # Templates have both print-hide and zero-flash portal-hide CSS rules
+        for tpl in ("report_atlas.html.j2", "report_brief.html.j2", "report_ops.html.j2"):
+            with open(os.path.join(REPO, "roles", "site_email", "templates", tpl), encoding="utf-8") as fh:
+                css = fh.read()
+            self.assertIn("html[data-portal-url] .sr-ask-link{display:none!important}", css, tpl)
+            self.assertRegex(css, r"@media print\{[^}]*\.sr-ask-link[^}]*display:none!important", tpl)
+
+    def test_published_pages_and_task_wiring(self):
+        html = '<html><head></head><body><div class="appbar-in"><!--site-report-back--></div><h1>Health</h1></body></html>'
+        d = tempfile.mkdtemp()
+        try:
+            out = run_module(web_args(d, html=html, portal_link="https://portal.example.mil/portal/", act_enabled=True,
+                                      pages=[{"page": "team space/part 1.html", "html": html}]))
+            self.assertFalse(out.get("failed"), out)
+            for rel, enc in (
+                ("vm/2026-10-01_0600_job-1.html", "vm/2026-10-01_0600_job-1.html"),
+                ("vm/latest.html", "vm/latest.html"),
+                ("team space/part 1.html", "team%20space/part%201.html"),
+            ):
+                with open(os.path.join(d, rel), encoding="utf-8") as fh:
+                    h = fh.read()
+                self.assertIn('href="https://portal.example.mil/portal/reports/%s"' % enc, h, rel)
+            with open(os.path.join(d, "index.html"), encoding="utf-8") as fh:
+                self.assertNotIn("sr-ask-link", fh.read())
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+        for label, extra in (
+            ("act_off", dict(portal_link="/portal/", act_enabled=False)),
+            ("no_portal", dict(portal_link="", act_enabled=True)),
+        ):
+            e = tempfile.mkdtemp()
+            try:
+                out = run_module(web_args(e, html=html, pages=[{"page": "vm/sub.html", "html": html}], **extra))
+                self.assertFalse(out.get("failed"), (label, out))
+                for rel in ("vm/2026-10-01_0600_job-1.html", "vm/latest.html", "vm/sub.html", "index.html"):
+                    with open(os.path.join(e, rel), encoding="utf-8") as fh:
+                        self.assertNotIn("sr-ask-link", fh.read(), (label, rel))
+            finally:
+                shutil.rmtree(e, ignore_errors=True)
+
+        # Task files pass site_act_enabled
+        for name in ("main.yml", "copy_page.yml", "pages.yml"):
+            with open(os.path.join(REPO, "roles", "site_email", "tasks", name), encoding="utf-8") as fh:
+                self.assertIn('act_enabled: "{{ site_act_enabled | default(true) | bool }}"', fh.read(), name)
+
+        # site_report.js stays ASCII-only and removes .sr-ask-link inside the portal
+        with open(os.path.join(REPO, "roles", "site_email", "templates", "site_report.js"), encoding="utf-8") as fh:
+            js = fh.read()
+        self.assertTrue(all(ord(ch) < 128 for ch in js))
+        self.assertIn("data-portal-url", js)
+        self.assertIn("getElementById('ask-act')", js)
+        self.assertIn(".sr-ask-link", js)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
