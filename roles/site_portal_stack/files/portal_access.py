@@ -202,7 +202,6 @@ def page_source(cfg, cn, key, level, restrictions, rows, omit_guid=""):
         if key == "zta" and level == "Edit":
             if cfg.has_runner(cn) or (not cfg.requesters and not cfg.requester_groups and cfg.viewer_133(cn)):
                 return "portal runner"
-            return ""
     if key == "demands" and cfg.ad_groups:
         for role, groups in (("demands_write", cfg.demands_write_groups), ("demands_read", cfg.demands_read_groups)):
             if groups and (level == "View" or role == "demands_write") and cfg.ad_groups.has(role, cn, groups):
@@ -553,7 +552,8 @@ class Store:
             if stamp != self.stamp:
                 self.doc, self.error, self.stamp = doc, error, stamp
                 # Codex 1340 #6: a file gone for a moment (a restore) never clears what the last good one restricted
-                if not error and not missing and doc.get("controller", self.controller) == self.controller:
+                if not error and not missing and (doc.get("controller", self.controller) == self.controller
+                                                  or not doc["portal_template_access"]):   # page rights hold on any controller
                     self.good = doc
                 self.groups_changed(doc["portal_template_access"])
             return self.doc, self.error

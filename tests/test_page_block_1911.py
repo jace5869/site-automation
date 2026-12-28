@@ -157,6 +157,59 @@ class PageBlock(unittest.TestCase):
         self.check(BOB, True)
         self.assertFalse(self.cfg.demands_write_allowed(BOB))
 
+    def test_edit_down_to_view_in_one_save(self):
+        self.save("edit", True)
+        grant = self.cfg.grant_store.active_template_grants()[0]["id"]
+        change = [dict(key="page_demands", role="view", value=True, effective=True),
+                  dict(key="page_demands", role="edit", value=False, ids=[grant])]
+        for changes in (change, change[::-1]):
+            self.save(changes=json.dumps(changes))
+            self.check(BOB, True)
+            self.assertFalse(self.cfg.demands_write_allowed(BOB))
+            self.save("edit", True)
+            grants = [g["id"] for g in self.cfg.grant_store.active_template_grants()
+                      for tick in g["templates"] if tick.get("edit")]
+            change[1]["ids"] = grants
+
+    def test_edit_tick_counts_on_an_open_page(self):
+        self.cfg.requesters = [ADMIN]
+        self.save("mode", "open", "zta")
+        self.assertTrue(self.cfg.page_allowed(BOB, "zta"))
+        self.assertFalse(self.cfg.page_allowed(BOB, "zta", "Edit"))
+        self.save("edit", True, "zta")
+        self.assertTrue(self.cfg.page_allowed(BOB, "zta", "Edit"))
+        self.assertFalse(self.cfg.page_allowed(ALICE, "zta", "Edit"))
+        self.save("view", False, "zta")
+        self.assertFalse(self.cfg.page_allowed(BOB, "zta", "Edit"))
+        self.assertFalse(self.cfg.page_allowed(BOB, "zta"))
+
+    def test_blocks_outlive_a_new_controller_and_a_missing_file(self):
+        self.save("mode", "open")
+        self.save()
+        store = self.cfg.access
+        again = access.Store(str(self.root), Mock(), lambda *a: None)
+        again.path, again.controller, again.log = store.path, "https://new.corp.example.mil", store.log
+        self.cfg.access = again
+        self.check(BOB, False)
+        Path(store.path).rename(store.path + ".away")
+        self.check(BOB, False)
+        self.assertNotEqual(self.change("mode", "locked", "ops")[0], 303)
+
+    def test_import_restores_page_modes_of_a_damaged_file(self):
+        self.save("mode", "open")
+        self.save("mode", "locked", "ops")
+        store = self.cfg.access
+        backup = self.http("/admin", form={"op": "export"})[1]
+        form = dict(op="preview", document=backup.replace("open", "locked"), revision=store.revision(*store.read()))
+        self.assertEqual(self.http("/admin", form=form)[0], 400)               # a good file: never by import
+        Path(store.path).write_text("{")
+        form = dict(op="preview", document=backup, revision=store.revision(*store.read()))
+        status, body, _ = self.http("/admin", form=form)
+        self.assertEqual(status, 200, body[-600:])
+        form.update({k: html.unescape(v) for k, v in re.findall(r'name="(proof|document|portal-token)" value="([^"]*)"', body)})
+        self.assertEqual(self.http("/admin", form=dict(form, op="apply"))[0], 303)
+        self.assertEqual((self.pages()["demands"]["mode"], self.pages()["ops"]["mode"]), ("open", "locked"))
+
     def test_inherited_group_and_split_save(self):
         group = dict(subject=base.ONCALL_DN, object_guid=base.ONCALL_GUID, target_type="group")
         status, _, _ = editor.Access.change(self, [dict(key="page_demands", role="edit", value=True)], **group)

@@ -4207,9 +4207,9 @@ class Portal(object):
             return doc
         return snapshot_inventory.Inventory(AdDb(self.cfg).connect).read(self.cfg.snapshot_floor, self.cfg.snapshot_cap)
 
-    def snapshots_by_template(self, cn):
+    def snapshots_by_template(self, cn, blocks=True):
         """An open (not locked) snapshots page is also for a person who may run one of its templates."""
-        return not self.cfg.page_restricted(cn, "snapshots") and any(
+        return not (self.cfg.page_restricted(cn, "snapshots") if blocks else self.cfg.page_enforced("snapshots")) and any(
             k in self.actions and template_allowed(self.cfg, cn, self.actions[k]) for k in snapshot_inventory.ACTIONS)
 
     def snapshot_selection(self, cn, sent):

@@ -1245,11 +1245,13 @@ def change_person_view(portal, pages, page, person, role, value, adds, drops):
                   for tick in g["templates"] if tick["key"] == key for r in ("view", "edit") if tick.get(r)]
         inherited = any(access.page_source(cfg, cn, page, "View", pages, pages, omit_guid=guid) for cn in identities)
         if not inherited and page == "snapshots":
-            inherited = any(portal.snapshots_by_template(cn) for cn in identities)
+            inherited = any(portal.snapshots_by_template(cn, blocks=False) for cn in identities)
+        dropped = {(d["key"], d["role"], d["grant_id"]) for d in drops}
+        left = [d for d in direct if (d["key"], d["role"], d["grant_id"]) not in dropped]
         if deny:
-            drops.extend(direct)
+            drops.extend(left)
             deny = inherited or not direct
-        elif not inherited and not direct:
+        elif not inherited and not left:
             adds.setdefault(key, dict(key=key, name=access.PAGES[page]["label"]))["view"] = True
     if deny and not existing:
         pages.setdefault(page, {})["blocked"] = previous + [person]
@@ -1281,7 +1283,8 @@ def save_access(portal, cn, get, now):
     person, seen = None, set()
     mode_change = False
     adds, drops, catalog = {}, [], None
-    for change in changes:
+    # The effective View is worked out last: it must see the other ticks this save takes away.
+    for change in sorted(changes, key=lambda c: isinstance(c, dict) and c.get("effective") is True):
         if not isinstance(change, dict) or set(change) - {"key", "role", "value", "name", "ids", "effective"}:
             raise ValueError("Invalid change.")
         key, role, value = str(change.get("key")), str(change.get("role")), change.get("value")
@@ -1368,7 +1371,7 @@ def save_access(portal, cn, get, now):
     return 303, message, ""
 
 
-def check_legacy_pages(cfg, doc, pages, import_actor=""):
+def check_legacy_pages(cfg, doc, pages, import_actor="", recover=False):
     previous = doc.get("portal_page_access", {})
     for key, levels in pages.items():
         for level, row in levels.items():
@@ -1396,7 +1399,7 @@ def check_legacy_pages(cfg, doc, pages, import_actor=""):
         if blocked:
             pages.setdefault(key, {})["blocked"] = blocked
         before = access.page_mode(cfg, key, previous)
-        if pages.get(key, {}).get("mode", before) != before:
+        if not recover and pages.get(key, {}).get("mode", before) != before:
             raise ValueError("Use Who has access? to change a page for everyone (%s)." % key)
         if "mode" in previous.get(key, {}) or before != access.page_mode(cfg, key, pages):
             pages.setdefault(key, {}).setdefault("mode", before)
@@ -1586,7 +1589,7 @@ def submit(portal, cn, form, now):
                 for name in set(row[field]) - set(previous):
                     raise ValueError("Use the Access tab to add template groups (%s %s %s)." % (key, field, name))
         pages = new.get("portal_page_access", {})
-        check_legacy_pages(cfg, doc, pages, import_actor=cn)
+        check_legacy_pages(cfg, doc, pages, import_actor=cn, recover=bool(warning))   # a damaged file has no modes to compare with
         if pages:
             new["portal_page_access"] = pages
         validate_page_groups(cfg, pages)
