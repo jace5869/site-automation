@@ -113,7 +113,7 @@ class Disk(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("DISK_TEST_GUARD"), "run by tests/disk/run_disk_cleanup_test.sh")
     def test_real_extra_vars(self):
         guard = yaml.safe_load((ROLE / "tasks/guard.yml").read_text())[0]
-        names = set(re.findall(r"\w+", guard["vars"]["_pattern"])) | {"_target_in_inventory", "_target_in_limit"}
+        names = set(re.findall(r"\w+", re.search(r"\^\((.*?)\)\$", guard["when"], re.S)[1])) | {"_target_in_inventory", "_target_in_limit"}
         self.assertTrue({"_script", "_approved", "_kinds", "_ages", "_names", "_dc_rules",
                          "_dc", "_dc_run", "_dc_phase", "_tmp_dirs", "_target_pattern"} <= names)
         for book in ("disk_cleanup_plan", "disk_cleanup"):
@@ -121,7 +121,7 @@ class Disk(unittest.TestCase):
                 for name in sorted(names):
                     with self.subTest(book=book, check=check, name=name):
                         cmd = [os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook"), "-i", "app01,",
-                               "-e", "target=app01", "-e", name + "=apply", *check, "playbooks/" + book + ".yml"]
+                               "-e", "target=app01", "-e", name + "=apply", "-e", "_pattern=^$", *check, "playbooks/" + book + ".yml"]
                         run = subprocess.run(cmd, cwd=ROOT, text=True, stdout=subprocess.PIPE,
                                              stderr=subprocess.STDOUT, timeout=30)
                         self.assertNotEqual(run.returncode, 0)

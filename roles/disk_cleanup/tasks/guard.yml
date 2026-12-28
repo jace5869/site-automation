@@ -3,14 +3,16 @@
 - name: Disk | refuse overrides of internal variables
   ansible.builtin.fail:
     msg: "SA-DISK-04: Internal variable supplied - remove it and run workflow 49 again."
-  when: lookup('ansible.builtin.varnames', _pattern | replace(' ', '')) | length > 0
-  vars:
-    _pattern: >-
-      ^(_script|_approved|_kinds|_ages|_names|_dc_rules|_dc|_dc_run|_dc_phase|_target_pattern|_site_host_is_windows|
-      site_os|_tmp_dirs|item|_fref|finding|finding_job|_fixed|_portal_values|_portal_by|_portal_problems|portal_result|
-      portal_result_fixed|portal_result_before|portal_result_after|portal_result_summary|approval_summary_title|
-      approval_summary_items|portal_request_spec|portal_request_always|portal_request_action|portal_request_limit_from|
-      finding_ref_host|finding_ref_kinds)$
+  # The list stands in the condition itself: a variable could be overridden too.
+  when: >-
+    lookup('ansible.builtin.varnames', '^(
+    _script|_approved|_kinds|_ages|_names|_dc_rules|_dc|_dc_run|_dc_phase|_target_pattern|
+    _site_host_is_windows|site_os|_tmp_dirs|item|_fref|finding|finding_job|_fixed|_portal_values|
+    _portal_by|_portal_problems|portal_result|portal_result_fixed|portal_result_before|
+    portal_result_after|portal_result_summary|approval_summary_title|approval_summary_items|
+    portal_request_spec|portal_request_always|portal_request_action|portal_request_limit_from|
+    finding_ref_host|finding_ref_kinds
+    )$' | replace(' ', '')) | length > 0
 
 - name: Disk | only tmp folders may be set
   ansible.builtin.include_role:

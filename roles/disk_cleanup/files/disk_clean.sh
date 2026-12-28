@@ -111,7 +111,7 @@ evidence() {
         if (FILENAME ~ /\/app\.conf$/ && key=="state" && v ~ /^disabled/) skip[app]=1
         if (FILENAME ~ /\/outputs\.conf$/ && (section=="" || section ~ /^\[tcpout(:[^]]+)?\]$/)) {
             if (key=="server") output[app,section]=server(v)
-            if (key=="disabled" && off) muted[app]=1
+            if (key=="disabled") muted[app,section]=off
         }
         if (FILENAME ~ /\/inputs\.conf$/ && (section=="[monitor://" folder "]" ||
             section=="[monitor://" folder "/audit.log]" || section=="[monitor://" folder "/audit.log*]" ||
@@ -121,15 +121,17 @@ evidence() {
         }
         next
     }
+    # rsyslog.d is included somewhere inside rsyslog.conf: a drop rule in one voids the routes of the other.
     {
+        part=(FILENAME ~ /\/rsyslog\.conf$/ ? "main" : "extra")
         gsub(/#[^\n]*|\/\*([^*]|\*+[^*/])*\*+\//," ")
         n=split($0,lines,/\n/)
         for (i=1;i<=n;i++) {
             s=lines[i]; gsub(/^[ \t]+|[ \t]+$/,"",s)
-            if (tolower(s) ~ /[{}]|\/\*|^(if|ruleset|then)([ \t(]|$)|^((&|\*\.\*)[ \t]*)?stop([ \t]|$)/) halt=1
-            if (halt) next
+            if (tolower(s) ~ /[{}]|\/\*|^(if|ruleset|then|\$ruleset)([ \t(]|$)|(^|[ \t&])(stop|~)([ \t;]|$)|omdiscard/) halt[part]=1
+            if (halt[part]) next
             send=sub(/^\*\.(\*|info|debug)(;(mail|cron|news|uucp|lpr|ftp)\.none)*[ \t]+/,"",s)
-            if (send && sub(/^@@?(\([^()]*\))?/,"",s)) {if (server(s)) sends=1; continue}
+            if (send && sub(/^@@?(\([^()]*\))?/,"",s)) {if (server(s)) sent[part]=1; continue}
             if (send ? !sub(/^action[ \t]*\(/," ",s) : !sub(/^input[ \t]*\(/," ",s)) continue
             while (s !~ /\)/ && i<n) s=s " " lines[++i]
             delete arg
@@ -137,16 +139,20 @@ evidence() {
                 key=tolower(a[1]); if (key in arg) break
                 arg[key]=substr(a[2],2,length(a[2])-2); s=substr(s,RLENGTH+1)
             }
-            if (s !~ /^[ \t]*\)[ \t]*$/) {halt=1; next}
-            if (send && arg["type"]=="omfwd" && remote(arg["target"])) sends=1
+            if (s !~ /^[ \t]*\)[ \t]*$/) {halt[part]=1; next}
+            if (send && arg["type"]=="omfwd" && remote(arg["target"])) sent[part]=1
             if (!send && arg["type"]=="imfile" && !("ruleset" in arg) &&
                 (arg["file"]==folder "/audit.log" || arg["file"]==folder "/audit.log*")) reads=1
         }
     }
     END {
         if (remote(dest)) {print "audisp-remote"; exit}
+        sends=(sent["main"] && !halt["extra"]) || (sent["extra"] && !halt["main"])
         if ((syslog || reads) && sends) {print "syslog+rsyslog"; exit}
-        for (s in output) {split(s,a,SUBSEP); if (!skip[a[1]] && !muted[a[1]] && output[s]) out=1}
+        # Any app may switch off or redirect the output of another one.
+        for (s in muted) {split(s,a,SUBSEP); if (!skip[a[1]] && muted[s]) {dead[a[2]]=1; if (a[2] !~ /:/) none=1}}
+        for (s in output) {split(s,a,SUBSEP); if (!skip[a[1]] && !output[s]) dead[a[2]]=1}
+        for (s in output) {split(s,a,SUBSEP); if (!skip[a[1]] && !dead[a[2]] && !none) out=1}
         for (s in watch) {
             for (app in watch[s]) if (!skip[app]) {
                 if (watch[s][app]==1) enabled[s]=1; else bad[s]=1

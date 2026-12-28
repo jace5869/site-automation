@@ -93,6 +93,19 @@ for conf in 'mail.* @@192.0.2.1' 'authpriv.* @relay' '*.*;local6.none @relay' 'l
     echo "$conf" > "$site"
     run scan audit | grep -q '^blocked'
 done
+# rsyslog.conf includes rsyslog.d: a drop rule in either file voids a route in the other.
+main="$r/etc/rsyslog.conf"
+drops=('if $programname == "audispd" then stop' 'user.* stop' ':msg, contains, "x" ~' '& ~' '$RuleSet other' '*.* action(type="omdiscard")')
+for conf in "${drops[@]}"; do
+    echo '*.* @@192.0.2.1' > "$main"; echo "$conf" > "$site"
+    run scan audit | grep -q '^blocked'
+    echo "$conf" > "$main"; echo '*.* @@192.0.2.1' > "$site"
+    run scan audit | grep -q '^blocked'
+done
+printf '*.* @@192.0.2.1\nuser.* stop\n' > "$site"
+echo 'mail.* /var/log/maillog' > "$main"
+run scan audit | grep -q 'syslog+rsyslog'
+rm -- "$main"
 hosts=(localhost LOCALHOST.localdomain 127.0.0.1 127.3.4.5 ::1 0:0:0:0:0:0:0:1 0.0.0.0 :: "$HOSTNAME")
 for host in "${hosts[@]}"; do
     for conf in "*.* @@(o)[$host]:514" "*.* action(type=\"omfwd\" target=\"$host\")"; do
@@ -135,6 +148,17 @@ for path in /var/log /var/log/audit/audit.log '/var/log/audit/audit.log*' /var/l
     printf '[monitor://%s]\ndisabled=0\n' "$path" > "$input"
     run scan audit | grep -q 'Splunk'
 done
+# Another app can switch the output off or send it somewhere else.
+other="$splunk/system/local/outputs.conf"
+for conf in $'[tcpout]\ndisabled = true' 'disabled = 1' $'[tcpout:site]\ndisabled = true' $'[tcpout:site]\nserver = localhost:9997'; do
+    echo "$conf" > "$other"
+    run scan audit | grep -q '^blocked'
+done
+for conf in $'[tcpout]\ndisabled = false' $'[tcpout:old]\ndisabled = true'; do
+    echo "$conf" > "$other"
+    run scan audit | grep -q 'Splunk'
+done
+rm -- "$other"
 rm -- "$r/splunkd"
 run scan audit | grep -q '^blocked'
 touch "$r/splunkd"
