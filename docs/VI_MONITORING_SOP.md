@@ -43,8 +43,8 @@ About five minutes. Tick each step on the record sheet in chapter 9.
 |---|---|---|---|
 | **1** | Open **Operations → VI & NetApp** and read the headline | Nothing needs action now | Go on with step 4 |
 | **2** | Top right: were all feeds read, and is the time recent? | All feeds read | A center you cannot see is **unknown**, not OK. Do 5.8 |
-| **3** | Look at the eight gauges | All green | Click the gauge that is not green |
-| **4** | Open every **Critical** row in **Needs attention** | None | Chapter 4, for each row |
+| **3** | Look at the eight gauges and the **Pinned** column | All green | Click the gauge or pin that is not green |
+| **4** | Open every **Critical** row in **Needs attention** (short rows; **hits** and **next** are inside **Details**). Volumes over the warning limit appear as one row: click **Show all N** to filter the **NetApp** tab | None | Chapter 4, for each row |
 | **5** | Go through the **Warning** rows. Which are new since yesterday? | None new | Ticket for each new one |
 | **6** | Check that every open ticket for this page still has an owner | Yes | Ask in the team |
 | **7** | Write the one-line report and sign | | |

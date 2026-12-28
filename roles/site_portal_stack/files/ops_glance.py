@@ -685,8 +685,13 @@ def _centers(model, causes, by_id):
                    sm_broken=sum((s.get("state") or "").lower().replace("_", "-") == "broken-off"
                                  for s in copies) if known else None)
         counts = Counter(p["pri"] for p in problems)
+        # 1.194.0: volume warnings roll up into one row per Overview view so tab/banner counts match rows.
+        local_warn_vols = [v for v in vols if v.get("id") and v.get("sev") == "warn" and not v.get("stale")]
+        local_warn_ids = {v["id"] for v in local_warn_vols}
+        local_other_p2 = [p for p in problems if p["pri"] == "P2" and not (
+            p["kind"] == "capacity" and p["obj_kind"] == "vol" and p["obj_id"] in local_warn_ids)]
         result.append(dict(code=code, place=center.get("place") or "", vmware=vm, netapp=net,
-                           p1=counts["P1"], p2=counts["P2"], p3=counts["P3"]))
+                           p1=counts["P1"], p2=len(local_other_p2) + (1 if local_warn_vols else 0), p3=counts["P3"]))
     return result
 
 
@@ -696,9 +701,14 @@ def build_glance(model):
     causes = _causes(model, alerts)
     centers = _centers(model, causes, {a.get("id") or a.get("key") or "": a for a in alerts})
     read = _read(model)
-    counts = {pri.lower(): sum(c["pri"] == pri for c in causes) for pri in ALERT_SEV_RANK}
-    counts["alerts"] = len(alerts)
     na = model.get("netapp") or {}
+    warn_vols = [v for v in (na.get("volumes") or ()) if v.get("id") and v.get("sev") == "warn" and not v.get("stale")]
+    warn_vol_ids = {v["id"] for v in warn_vols}
+    other_p2 = [c for c in causes if c["pri"] == "P2" and not (
+        c["kind"] == "capacity" and c["obj_kind"] == "vol" and c["obj_id"] in warn_vol_ids)]
+    counts = {pri.lower(): sum(c["pri"] == pri for c in causes) for pri in ALERT_SEV_RANK}
+    counts["p2"] = len(other_p2) + (1 if warn_vols else 0)
+    counts["alerts"] = len(alerts)
     incomplete = (not read["total"] or read["not_read"] or any(c.get("not_read") for c in causes)
                   or any(not v.get("up") or v.get("fresh") != "ok" for v in model.get("vcenters") or ())
                   or any((na.get(k) or {}).get("unread_count") for k in ("disks", "perf", "ems")))
@@ -707,7 +717,11 @@ def build_glance(model):
     missing = ", ".join(f["name"] for f in read["not_read"])
     gap = (missing + " late or not read: unknown, not OK." if missing else
            unknown + " not read: unknown, not OK." if unknown else "Some readings are missing: unknown, not OK.")
-    top = " · ".join(c["short"] for c in causes[:3] if c["pri"] != "P3")
+    if counts["p1"]:
+        top = " · ".join(c["short"] for c in causes[:3] if c["pri"] == "P1")
+    else:
+        p2_items = (["%s over warn limit" % _count(len(warn_vols), "volume")] if warn_vols else []) + [c["short"] for c in other_p2]
+        top = " · ".join(p2_items[:3])
     if counts["p1"]:
         # Open criticals stay red. A late feed is added to the headline, it never replaces them.
         sev = "crit"

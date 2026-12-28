@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.194.0 — 2026-12-28
+
+- **Pins on the VI & NetApp page** are now shared by the whole team and stored in `/data/ops-pins.json` on the
+  portal data volume (no database table, max 40 pins).
+- **Overview** puts **Needs attention** on the left and **Pinned** on the right (8 rows, then a fold; center cards
+  below). Problem rows are short; **hits** and **next** stay inside **Details**. Volumes over the warning limit
+  roll into one row with the count per center, the three fullest, and **Show all N** (opens the NetApp tab
+  filtered). Critical volumes keep a row; from the 6th on they fold. Banner and tab counts match the rows.
+- **NetApp tab** opens with one **Aggregates and volumes** list: over-limit volumes first, then all aggregates
+  with their remaining volumes. Search, filter by center, aggregate, SVM or state (`#netapp/list/<filters>`,
+  **Back** works), tick several and press **Pin N to overview**.
+- **Pin / Pinned** appears on every aggregate, volume and datastore row and inside its detail. Use **Arrange**
+  to drag or move pins up/down and unpin; **Undo** lasts 6 seconds. Unread clusters stay grey with the last
+  known value; removed items say **Not found** with the last seen date and value and never vanish by themselves.
+- **TV view** shows up to 8 pins (worst first, the rest counted) with no pin buttons.
+- **Pin right** on **VI & NetApp** in **Admin > Access** (needs **View**; portal admins always have it; does not
+  lock the page for others). People without **Pin** still see the pins and a quiet line naming who to ask.
+- The old per-browser pins (`sa.viglance.pins`, **Pin** on problem rows, **Pinned rows on top** in **More**) are
+  removed and the stored key is deleted. A damaged `ops-pins.json` stops writes with **SA-OPS-06** while the page
+  keeps opening.
+
+**To set up** — Admin > Access, tick **Pin** for the people who may pin.
+
 ## 1.193.0 — 2026-12-28
 
 - **VM right-sizing** keeps enough vCPUs for the busiest interval average, including 5 minutes over the last day

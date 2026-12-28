@@ -88,7 +88,7 @@ if (lookApp) {
   const item = key => items.find(x => x.key === key);
   const subject = id => subjects.find(x => x.id === id);
   const title = x => x.label || x.name;
-  const roles = x => x.menu ? (x.edit ? ['view','edit'] : ['view']) :
+  const roles = x => x.menu ? (x.levels || (x.edit ? ['view','edit'] : ['view'])) :
     (x.approval ? ['view','run','approve'] : ['view','run']);
   const columns = ['view','run','approve'];
   const cap = s => s[0].toUpperCase() + s.slice(1);
@@ -121,7 +121,7 @@ if (lookApp) {
     const result = {};
     function add(list, source) {
       for (const r of valid) {
-        if (list.includes(r) || (r === 'view' && valid.some(v => list.includes(v)))) {
+        if (list.includes(r) || (r === 'view' && list.some(v => v !== 'pin' && valid.includes(v)))) {
           (result[r] ||= []).push(source);
         }
       }
@@ -184,7 +184,7 @@ if (lookApp) {
     }
     if (current.too_big || current.ambiguous || !roles(x).includes(r) ||
         (inherited(access(current,x),r) && !(personal(current,x) && direct(current,x)[r]))) return;
-    if (on && r !== 'view' && direct(current,x).view) changes.delete(x.key+'/view');
+    if (on && r === 'edit' && direct(current,x).view) changes.delete(x.key+'/view');
     stage(x,r,on);
     if (r === 'view' && !on) roles(x).slice(1).forEach(v => stage(x,v,false));
   }
@@ -338,7 +338,7 @@ if (lookApp) {
     const hint = via || (a.blocked || a[r] || []).join(' · ');
     const cardView = canChange && s.edipi && r==='view' && (a.view || a.blocked || changes.get(x.key+'/view')?.effective);
     const pickAD = (!s.object_guid && !direct(s,x)[r]) ? 'disabled' : '';
-    const disabled = via || s.too_big || s.ambiguous || (a.blocked && r==='edit') || (!cardView && pickAD);
+    const disabled = via || s.too_big || s.ambiguous || (a.blocked && r!=='view') || (!cardView && pickAD);
     return `<label class="acx-box" title="${esc(hint || cap(r))}">
       <input type="checkbox" data-owner="${s.id}" data-right="${x.key}/${r}" ${s === current && changes.has(x.key+'/'+r) ? 'class="acx-changed"' : ''} aria-label="${cap(r)} · ${esc(title(x)+' '+hint)}"
       ${a[r] ? 'checked' : ''} ${disabled ? 'disabled' : ''}>${via ? lock : ''}</label>`;
@@ -391,15 +391,16 @@ if (lookApp) {
   function pagePanel() {
     panel.innerHTML = `<div class="acx-tools acx-line acx-muted">
       <span>Only for ${esc(current.name)}</span>
-      <span class="acx-end">Edit includes View</span></div>
+      <span class="acx-end">Edit includes View · Pin needs View</span></div>
       <table class="acx-pages"><thead><tr><th>Page</th><th class="acx-mode">Who can open</th><th class="acx-view">View</th>
-      <th class="acx-role">Edit</th><th class="acx-source">Source</th></tr></thead><tbody>` +
-      menus.map(menu => `<tr class="acx-area"><td colspan="5">${esc(menu)}</td></tr>` +
+      <th class="acx-role">Edit</th><th class="acx-role">Pin</th><th class="acx-source">Source</th></tr></thead><tbody>` +
+      menus.map(menu => `<tr class="acx-area"><td colspan="6">${esc(menu)}</td></tr>` +
         pages.filter(x => x.menu===menu).map(x => {
           const open = mode(x)==='open', a = access(current,x,true);
           return `<tr><td>${clip(x.label)}</td><td class="acx-mode">${open ? 'Everyone' : 'Only chosen people'}</td>
             <td class="acx-view">${box(x,'view',a)}</td>
-            <td class="acx-role">${box(x,'edit',a)}</td>${sourceCell(a)}</tr>`;
+            <td class="acx-role">${box(x,'edit',a)}</td>
+            <td class="acx-role">${box(x,'pin',a)}</td>${sourceCell(a)}</tr>`;
         }).join('')).join('') + '</tbody></table>';
   }
   function whoPanel() {
@@ -422,7 +423,7 @@ if (lookApp) {
       picker.title = title(picked);
       const rows = subjects.map(s => {
         const a = access(s,picked,true);
-        if (!a.view && s !== current) return '';
+        if (!a.view && !a.pin && s !== current) return '';
         return `<tr><td><button class="acx-link" data-select="${s.id}">${clip(s.name)}</button> ${info(s)}</td>
           ${roles(picked).map(r => '<td class="acx-role">'+box(picked,r,a,s)+'</td>').join('')}${sourceCell(a)}</tr>`;
       }).join('');

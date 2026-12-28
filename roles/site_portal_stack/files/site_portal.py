@@ -112,6 +112,10 @@ try:
 except ImportError:
     ops_groups = None
 try:
+    import ops_pins  # noqa: E402  1.194.0: team-shared VI & NetApp pins (ops-pins.json)
+except ImportError:
+    ops_pins = None
+try:
     import ops_model  # noqa: E402  1.150.0: ANCC Operations (VI & NetApp) model & per-tile/alert feedback store
 except ImportError:
     ops_model = None
@@ -8597,7 +8601,7 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     body = (
         '<div id="vi-netapp" class="gl-root vn-root ok-vars" data-src="%s" '
         'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
-        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s>'
+        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s>'
         '<p class="note" id="ops-wait">%s</p></div>'
         '<noscript><p class="note warn">VI &amp; NetApp Operations draws with a script: turn scripts on for this site.</p></noscript>'
         '<script src="%sstatic/ops-kit.js?v=%s" defer></script>'
@@ -8610,6 +8614,7 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
             ' data-test="1"' if getattr(cfg, "wall_test", False) else "",
             only_attr,
             "" if netapp_only else ' data-groups-src="%sapi/ops/groups"' % cfg.path,   # 1.159.0: dashboard groups
+            "" if netapp_only else ' data-pins-src="%sapi/ops/pins"' % cfg.path,       # 1.194.0: shared pins
             wait_txt,
             cfg.path, v("ops-kit.js"),
             cfg.path, v("vi-netapp.js"),
@@ -9262,6 +9267,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
     feedback = WallFeedback(os.path.join(cfg.data, "wall-feedback.jsonl"))       # 1.130.0: the wall's feedback (the portal's own volume)
     ops_feedback = ops_model.OpsFeedback(os.path.join(cfg.data, "ops-feedback.jsonl")) if ops_model is not None else None   # 1.150.0: per-tile/alert feedback
     ops_group_store = ops_groups.GroupStore(cfg.data, log=getattr(portal, "log", None)) if ops_groups is not None else None   # 1.159.0: shared page groups
+    ops_pin_store = ops_pins.PinStore(cfg.data, log=getattr(portal, "log", None)) if ops_pins is not None else None          # 1.194.0: shared pins
     zta = zta_store
     if zta is None and getattr(cfg, "zero_trust", False) and zta_tracker is not None and getattr(cfg, "report_db", None):
         zta = zta_tracker.ZtaStore(AdDb(cfg).connect)
@@ -9377,6 +9383,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             "links": links,
             "user": who_cn,
             "can_run": can_run,
+            "can_pin": bool(cfg.page_allowed(who_cn, "ops", "Pin")),
+            "access_contact": cfg.access_contact,
             "actions_enabled": cfg.ops_actions,
             "is_admin": is_admin,
             "can_feedback": bool(getattr(cfg, "wall_feedback", True)),
@@ -9391,8 +9399,18 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
             expand_url=expand_url, nal_msg=nal_msg,
         )
-
-        return host_sheet.volume_links(doc, nal_shown, cfg.path)
+        doc = host_sheet.volume_links(doc, nal_shown, cfg.path)
+        if ops_pin_store is not None:
+            ops_pin_store.refresh_last(ops_pins.inventory_from_ops_doc(doc), now=now)
+            pdoc = ops_pin_store.read()
+            doc["pins"] = pdoc["pins"]
+            doc["pins_revision"] = pdoc["revision"]
+            doc["pins_error"] = pdoc["error"]
+        else:
+            doc["pins"] = []
+            doc["pins_revision"] = 0
+            doc["pins_error"] = ""
+        return doc
 
     def _build_snapmirror_doc(who_cn):
         """1.157.0: the current SnapMirror relationships from the same live reads as the VI & NetApp dashboard"""
@@ -9670,9 +9688,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 # Shared assets and /operations accept any owner.
                 self.applied_pages = {key for key, _ in matches if cfg.page_restricted(user, key)}
                 if not may and cfg.grant_store:
-                    # A page grant alone admits only that page, its assets and My access.
+                    # A page grant alone admits only that page, its assets and My access. A Pin-only grant never admits.
                     keys = {t["key"][5:] for g in cfg.grant_store.matching_template_grants(cfg, user)
-                            for t in g["templates"] if t["key"].startswith("page_")}
+                            for t in g["templates"] if t["key"].startswith("page_") and (t.get("view") or t.get("edit"))}
                     if keys and not matches and self.command in ("GET", "HEAD") and (
                             path.startswith("/static/") or path == "/wall"         # 1.189.1: only a redirect; /ops checks the page right
                             or (cfg.my_access and path in ("/access", "/my-access", "/api/access"))):
@@ -10487,6 +10505,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                                  show_ops=cfg.page_allowed(cn, "ops")), cn,
                                                  token=portal.token(cn), page="snapmirror", head=snapmirror_page.page_head(cfg.path, statics)), "text/html; charset=utf-8")
                 return self._send(200, _build_snapmirror_doc(cn), "application/json", cache="no-store")
+            if path == "/api/ops/pins":                   # 1.194.0: team-shared VI & NetApp pins
+                if not getattr(cfg, "operations", True) or ops_pin_store is None:
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                pdoc = ops_pin_store.read()
+                return self._send(200, {"pins": pdoc["pins"], "revision": pdoc["revision"],
+                                        "can_pin": bool(cfg.page_allowed(cn, "ops", "Pin")),
+                                        "error": pdoc["error"]},
+                                  "application/json", cache="no-store")
             if path == "/api/ops/groups":                 # 1.159.0: the dashboard groups - word rules + the shared page groups
                 if not getattr(cfg, "operations", True) or ops_group_store is None:
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
@@ -10822,9 +10848,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             kind = str(kind or "").strip().lower()
             key = str(key or "").strip()
             if kind == "page":
-                pkey = key[5:] if key.startswith("page_") else key
+                raw_key, _sep, raw_lvl = key.partition(":")
+                pkey = raw_key[5:] if raw_key.startswith("page_") else raw_key
                 if pkey not in portal_access.PAGES:
                     return None
+                if raw_lvl:
+                    want = next((lvl for lvl in portal_access.PAGES[pkey]["levels"] if lvl.lower() == raw_lvl.lower()), None)
+                    if not want:
+                        return None
+                    return ("page", "page_%s:%s" % (pkey, want.lower()), "%s (%s)" % (portal_access.PAGES[pkey]["label"], want))
                 return ("page", "page_" + pkey, portal_access.PAGES[pkey]["label"])
             if kind == "template":
                 if key in portal.actions:
@@ -11739,6 +11771,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_ops_act = path == "/api/ops/action"               # 1.150.0: Operations host actions (AAP launch)
             m_ops_fb = path == "/api/ops/feedback"              # 1.150.0: Operations per-tile/alert feedback
             m_ops_grp = path == "/api/ops/groups"               # 1.159.0: shared dashboard groups (admins)
+            m_ops_pins = path == "/api/ops/pins"                # 1.194.0: team-shared VI & NetApp pins (Pin right)
             m_zta_item = re.match(r"^/api/zta/items/(\d{1,12})$", path)
             m_zta_sub = re.match(r"^/api/zta/items/(\d{1,12})/(notes|validate|revoke)$", path)
             m_zta_imp = re.match(r"^/api/zta/import/(preview|apply)$", path)
@@ -11757,7 +11790,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_dm_att_tap = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/use-as-tap$", path, re.IGNORECASE | re.ASCII)
             m_dm_att_lbl = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/label$", path, re.IGNORECASE | re.ASCII)
             m_dm_any = bool(m_dm_root or m_dm_tap_any or m_dm_one or m_dm_sub or m_dm_msg_edit or m_dm_att_tap or m_dm_att_lbl)
-            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action and not vmware_action and not is_access_req:
+            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_ops_pins and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action and not vmware_action and not is_access_req:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON
             if not self._same_origin() or not portal.token_ok(cn, self.headers.get("X-Portal-Token")) \
@@ -12007,6 +12040,25 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if code == 201:
                     portal.log.add({"event": "wall_feedback", "user": cn, "area": str(body.get("area"))[:20]})
                 return self._send(code, out)
+            if m_ops_pins:
+                if not getattr(cfg, "operations", True) or ops_pin_store is None:
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                if not cfg.page_allowed(cn, "ops", "Pin"):
+                    msg = portal_access.denied_message(cfg, "ops", "Pin")
+                    portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": msg})
+                    return self._send(403, {"error": msg})
+                inv = ops_pins.inventory_from_ops_doc(_build_ops_doc(cn))
+                try:
+                    out = ops_pin_store.change(cn, body, inv)
+                except ops_pins.PinConflictError as exc:
+                    return self._send(409, {"error": str(exc), "conflict": True, "pins": exc.pins, "revision": exc.revision})
+                except ops_pins.PinStoreDamagedError as exc:
+                    return self._send(503, {"error": str(exc), "code": exc.code})
+                except ValueError as exc:
+                    return self._send(400, {"error": str(exc)})
+                except OSError:
+                    return self._send(503, {"error": "Not saved - the portal data volume could not be written."})
+                return self._send(200, out)
             if m_ops_grp:
                 if not getattr(cfg, "operations", True) or ops_group_store is None:
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})

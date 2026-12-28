@@ -14,6 +14,7 @@
   var FB_SRC = ROOT.getAttribute("data-feedback-src") || "/portal/api/ops/feedback";
   var FB_LIST = ROOT.getAttribute("data-feedback-list") || "/portal/ops/feedback";
   var GROUPS_SRC = ROOT.getAttribute("data-groups-src") || "";
+  var PINS_SRC = ROOT.getAttribute("data-pins-src") || "";
   var BASE = ROOT.getAttribute("data-base") || "/portal/";
   var ENCLAVE = ROOT.getAttribute("data-enclave") || "";
   var ONLY_TAB = (ROOT.getAttribute("data-only-tab") || "").trim().toLowerCase();
@@ -31,8 +32,8 @@
   var TABS = ONLY_TAB ? [ONLY_TAB] : ["overview", "vmware", "netapp"];
   var LS_TAB = "sa.vinetapp.tab";
   var LS_GUIDE = "sa.viglance.guide";
-  var LS_PINS = "sa.viglance.pins";
   var LS_GRP = "sa.vinetapp.grp";
+  try { localStorage.removeItem("sa.viglance.pins"); } catch (e) {}
   var ASK_MARK_STORE = "sa_ask_mark_v1";
   var REFRESH_SEC = 45;
   var KIT = window.OpsKit || null;
@@ -616,10 +617,13 @@
     q: (QS.get("q") || "").trim(),
     paused: FREEZE,
     countdown: REFRESH_SEC,
-    pinnedTop: true,
     showP2: false,
     showP3: false,
     folds: {},
+    pins: [],
+    pinsRev: 0,
+    pinsError: "",
+    pendingRefresh: null,
     dataAtHm: "",
     hasRendered: false,
     fetching: false,
@@ -815,14 +819,6 @@
     document.documentElement.classList.toggle("gl-guide-off", !on);
   }
   document.documentElement.classList.toggle("gl-guide-off", !guideOn());
-
-  function pins() { return readLsJson(LS_PINS, {}); }
-  function togglePin(id) {
-    var p = pins();
-    if (p[id]) delete p[id]; else p[id] = 1;
-    writeLs(LS_PINS, p);
-    return !!p[id];
-  }
 
   /* ---------- toasts ---------- */
   var toastBox = null;
@@ -1500,22 +1496,6 @@
     }
     return w;
   }
-  function pinBtn(id) {
-    var on = !!pins()[id];
-    var b = el("button", "gl-btn sm" + (on ? " on" : ""), [
-      el("i", "gl-pin-ic", "\u2302", {"aria-hidden": "true"}),
-      el("span", null, null, {text: on ? "Pinned" : "Pin"})
-    ], {type: "button", "aria-pressed": on ? "true" : "false", title: "Pinned rows stay on top for you"});
-    b.addEventListener("click", function () {
-      var now = togglePin(id);
-      b.classList.toggle("on", now);
-      b.setAttribute("aria-pressed", now ? "true" : "false");
-      b.lastChild.textContent = now ? "Pinned" : "Pin";
-      toast(now ? "Pinned - it stays on top for you" : "Unpinned");
-      renderAll(false);
-    });
-    return b;
-  }
   // Only what the server matched to this one volume, for a person who may open it.
   function volLinks(v) {
     return (v && v.expand_href ? ["expand"] : []).concat(v && v.snapshots_href ? ["snapshots"] : []);
@@ -1551,7 +1531,6 @@
       }
     });
     row.appendChild(shareButton(ctx.what, ctx.shareLines || [ctx.what], {key: "sh-share:" + (ctx.pinId || ctx.what)}));
-    if (ctx.pinId) row.appendChild(pinBtn(ctx.pinId));
     if (ctx.feedback) {
       var fm = feedbackMenu(ctx.id, ctx.what, ctx.itemType || "alert");
       if (fm) row.appendChild(fm);
@@ -1947,9 +1926,7 @@
   }
   function causeRow(c, opts) {
     opts = opts || {};
-    var pMap = pins();
-    var pinned = !!pMap["cause:" + c.id];
-    var row = el("button", "gl-cause s-" + sevOf(c.sev).cls + (opts.compact ? " compact" : "") + (pinned ? " pinned" : ""), null, {
+    var row = el("button", "gl-cause s-" + sevOf(c.sev).cls + (opts.compact ? " compact" : ""), null, {
       "data-ask-key": safeAskKey(c.ask_key) || null,
       type: "button",
       "data-cause": c.id,
@@ -2001,7 +1978,7 @@
 
   /* ---------- center cards ---------- */
   function siteMark(code) { return el("span", "gl-site" + (code ? "" : " none"), null, {text: code || "No center"}); }
-  function siteHash(tab, code) { return "#" + tab + "/center/" + encodeURIComponent(code || "NONE"); }
+  function siteHash(tab, code) { return tab === "netapp" && code ? vfHash({site: code}) : "#" + tab + "/center/" + encodeURIComponent(code || "NONE"); }
   function placeOf(ch) { return ch.code ? ch.place || "" : "not matched to a center"; }
   function isRead(b) { return !!b && b.read !== false && b.state !== "notread"; }
   function lamp(sev, label, hash) {
@@ -2314,6 +2291,7 @@
       tr.appendChild(td("num", (x.vm_count || 0) + (x.p1_count ? " (" + x.p1_count + " P1)" : "")));
       if (!opts.compact) {
         tr.appendChild(td("c3", x.backed_by && x.backed_by.matched ? [el("small", null, null, {text: (x.vol_name || "") + " / " + (x.aggr_name || "")})] : el("small", "gl-muted", "no volume match")));
+        tr.appendChild(td("vp-pcol", objPinBtn("ds", x)));
       }
       return tr;
     }
@@ -2324,7 +2302,7 @@
       {label: "To full", cls: "c2", num: true},
       {label: "VMs", num: true}
     ];
-    if (!opts.compact) cols.push({label: "Volume / aggregate", cls: "c3"});
+    if (!opts.compact) cols.push({label: "Volume / aggregate", cls: "c3"}, {label: canPin() ? "Pin" : "Pinned", cls: "vp-pcol"});
     if (opts.compact) return table(cols, rows.map(row), {cls: "compact"});
     var bad = rows.filter(function (x) { return x.accessible === false || x.sev !== "ok" || x.stale; });
     var ok = rows.filter(function (x) { return x.accessible !== false && x.sev === "ok" && !x.stale; });
@@ -2348,10 +2326,11 @@
     function row(v) {
       var tr = el("tr", "s-" + sevOf(v.sev).cls, null, {"data-vn-key": "vol:" + (v.id || v.name), "data-ask-key": safeAskKey(v.ask_key) || null});
       tr.appendChild(nameCell(v.name, "#netapp/vol/" + encodeURIComponent(v.id || v.name), opts.compact ? null : [v.svm, v.proto].filter(Boolean).join(" \u00B7 ")));
-      tr.appendChild(td("bar", bar(v.pct, isNum(v.warn) ? v.warn : na.vol_warn, isNum(v.crit) ? v.crit : na.vol_crit, {label: "Used", extra: v.cap_text})));
+      tr.appendChild(td("bar", bar(v.pct, isNum(v.warn) ? v.warn : na.vol_warn, isNum(v.crit) ? v.crit : na.vol_crit, {label: "Used", sev: v.stale ? "notread" : null, extra: v.cap_text})));
       tr.appendChild(td("bar c2", isNum(v.snap_pct) ? bar(v.snap_pct, 90, 100, {label: "Snapshot reserve used", cls: "thin"}) : el("span", "gl-muted", v.snap_sev === "info" ? "no reserve" : "not read")));
       tr.appendChild(td("c3", (v.ds_names || []).length ? el("small", null, null, {text: v.ds_names.join(", ")}) : el("small", "gl-muted", /_(dr|vlt)$/.test(v.name) ? "DR copy" : "no datastore")));
       if (!opts.compact) tr.appendChild(td("num", (v.vm_count || 0) + (v.p1_count ? " (" + v.p1_count + " P1)" : "")));
+      tr.appendChild(td("vp-pcol", objPinBtn("vol", v)));
       return tr;
     }
     var limStr = limLabel(na.vol_warn, na.vol_crit, " %");
@@ -2362,6 +2341,7 @@
       {label: "Datastore", cls: "c3"}
     ];
     if (!opts.compact) cols.push({label: "VMs", num: true});
+    cols.push({label: canPin() ? "Pin" : "Pinned", cls: "vp-pcol"});
     if (opts.all) return table(cols, rows.map(row), {cls: opts.compact ? "compact" : ""});
     var bad = rows.filter(function (x) { return x.sev !== "ok"; });
     var ok = rows.filter(function (x) { return x.sev === "ok"; });
@@ -2373,42 +2353,6 @@
       var more = el("div", "gl-fold-body");
       more.appendChild(table(cols, ok.map(row)));
       w.appendChild(foldBtn(opts.foldKey || ("ok-vol:" + (rows[0] && rows[0].site || "all")), plural(ok.length, "volume") + " " + okLbl + " - show them", more));
-      w.appendChild(more);
-    }
-    return w;
-  }
-
-  function aggrTable(ags, opts) {
-    opts = opts || {};
-    var na = (ST.data && ST.data.netapp) || {};
-    var rows = ags.slice().sort(function (a, b) { return (isNum(b.pct) ? b.pct : -1) - (isNum(a.pct) ? a.pct : -1); });
-    function row(a) {
-      var tr = el("tr", "s-" + sevOf(a.sev).cls, null, {"data-vn-key": "aggr:" + (a.id || a.name), "data-ask-key": safeAskKey(a.ask_key) || null});
-      tr.appendChild(nameCell(a.name, "#netapp/aggr/" + encodeURIComponent(a.id || a.name), a.node));
-      tr.appendChild(td("bar", bar(a.pct, isNum(a.warn) ? a.warn : na.aggr_warn, isNum(a.crit) ? a.crit : na.aggr_crit, {label: "Used", extra: (a.free_text || "") + " free of " + (a.size_text || "")})));
-      tr.appendChild(td("num c2", isNum(a.days) && a.days <= 30 ? el("span", "gl-badword num", [el("i", "gl-mark", "\u25CF", {"aria-hidden": "true"}), " " + (a.days_text || "\u2014")], {title: "under 30 days"}) : (a.days_text || "\u2014"), {title: a.growth_text || ""}));
-      tr.appendChild(td("num c3", a.free_text || "\u2014"));
-      tr.appendChild(td("num", plural(a.ds_count || 0, "DS") + " \u00B7 " + plural(a.vm_count || 0, "VM")));
-      return tr;
-    }
-    var limStr = limLabel(na.aggr_warn, na.aggr_crit, " %");
-    var cols = [
-      {label: "Aggregate", cls: "name"},
-      {label: limStr ? ("Used (" + limStr.replace("limits ", "") + ")") : "Used", cls: "bar"},
-      {label: function () { return [term("days to full")]; }, cls: "c2", num: true},
-      {label: "Free", cls: "c3", num: true},
-      {label: "Holds", num: true}
-    ];
-    var bad = rows.filter(function (x) { return x.sev !== "ok"; });
-    var ok = rows.filter(function (x) { return x.sev === "ok"; });
-    var w = el("div");
-    var okLbl = isNum(na.aggr_warn) ? ("under " + Math.round(na.aggr_warn) + " %") : "OK";
-    if (bad.length) w.appendChild(table(cols, bad.map(row)));
-    else w.appendChild(allOkLine(rows, "aggregate", "", okLbl));
-    if (ok.length) {
-      var more = el("div", "gl-fold-body");
-      more.appendChild(table(cols, ok.map(row)));
-      w.appendChild(foldBtn(opts.foldKey || ("ok-aggr:" + (rows[0] && rows[0].site || "all")), plural(ok.length, "aggregate") + " " + okLbl + " - show them", more));
       w.appendChild(more);
     }
     return w;
@@ -2939,15 +2883,17 @@
   }
   function detailDs(idOrName, tab, isRefresh) {
     var x = findDs(idOrName);
+    if (!x && goneDetail("ds", idOrName, tab, isRefresh)) return;
     if (!x) return openSheet({title: idOrName, crumbs: crumbsFor(tab, idOrName), body: el("p", null, "Unknown datastore."), isRefresh: isRefresh});
     var sev = x.accessible === false ? "crit" : x.stale ? "notread" : x.sev;
     var volObj = x.vol_id ? findVol(x.vol_id) : findVol(x.vol_name);
     var agObj = x.aggr_id ? findAggr(x.aggr_id) : findAggr(x.aggr_name);
     var body = [];
     body.push(el("div", "gl-bigbar", [
-      bar(x.used_pct, x.warn, x.crit, {label: "Used", extra: x.cap_text}),
+      bar(x.used_pct, x.warn, x.crit, {label: "Used", sev: x.stale ? "notread" : null, extra: x.cap_text}),
       el("span", "gl-muted num", null, {text: (x.cap_text || x.size_text || "") + " \u00B7 " + (x.free_text || "?") + " free"})
     ]));
+    body.push(pinLine("ds", x));
     body.push(kvList([
       kv("State", x.accessible === false ? [sevChip("crit", "Unreachable"), " on " + plural((x.hosts || []).length, "host")] : x.stale ? [sevChip("notread"), " " + (x.stale_label || "stale")] : sevChip(x.sev, sevOf(x.sev).word)),
       kv([term("days to full")], (x.days_text || "\u2014") + (x.growth_text && x.growth_text !== "\u2014" ? " \u00B7 " + x.growth_text : ""), {num: true}),
@@ -2984,14 +2930,17 @@
   }
   function detailVol(idOrName, tab, isRefresh) {
     var v = findVol(idOrName);
+    if (!v && goneDetail("vol", idOrName, tab, isRefresh)) return;
     if (!v) return openSheet({title: idOrName, crumbs: crumbsFor(tab, idOrName), body: el("p", null, "Unknown volume."), isRefresh: isRefresh});
     var na = (ST.data && ST.data.netapp) || {};
     var agObj = v.aggr_id ? findAggr(v.aggr_id) : findAggr(v.aggr);
     var body = [];
     body.push(el("div", "gl-bigbar", [
-      bar(v.pct, isNum(v.warn) ? v.warn : na.vol_warn, isNum(v.crit) ? v.crit : na.vol_crit, {label: "Used", extra: v.cap_text || v.size_text}),
+      v.stale ? sevChip("notread", v.stale_label) : null,
+      bar(v.pct, isNum(v.warn) ? v.warn : na.vol_warn, isNum(v.crit) ? v.crit : na.vol_crit, {label: "Used", sev: v.stale ? "notread" : null, extra: v.cap_text || v.size_text}),
       el("span", "gl-muted num", null, {text: (v.cap_text || v.size_text || "") + " \u00B7 " + (v.free_text || "?") + " free"})
     ]));
+    body.push(pinLine("vol", v));
     body.push(kvList([
       kv([term("snap reserve")], isNum(v.snap_pct) ? [bar(v.snap_pct, 90, 100, {label: "Snapshot reserve used", cls: "inline"}), el("span", "num", " " + (isNum(v.snap_reserve) ? v.snap_reserve + " % reserved" : ""))] : (v.snap_note || "not read")),
       kv([term("days to full")], (v.days_text || "\u2014") + (v.growth_text && v.growth_text !== "\u2014" ? " \u00B7 " + v.growth_text : ""), {num: true}),
@@ -3021,19 +2970,22 @@
         hosts: dss.length ? (dss[0].hosts || []).map(function (h) { return h.split(".")[0]; }) : []
       })
     ]));
-    openSheet({eyebrow: "Volume \u00B7 " + (v.site || "no center"), title: v.name, sev: v.sev, sub: (v.cluster || "") + " / " + (v.svm || ""), crumbs: crumbsFor(tab, v.name), body: body, isRefresh: isRefresh});
+    openSheet({eyebrow: "Volume \u00B7 " + (v.site || "no center"), title: v.name, sev: objState(v), sub: (v.cluster || "") + " / " + (v.svm || ""), crumbs: crumbsFor(tab, v.name), body: body, isRefresh: isRefresh});
   }
   function detailAggr(idOrName, tab, isRefresh) {
     var a = findAggr(idOrName);
+    if (!a && goneDetail("aggr", idOrName, tab, isRefresh)) return;
     if (!a) return openSheet({title: idOrName, crumbs: crumbsFor(tab, idOrName), body: el("p", null, "This aggregate is missing from the current inventory."), isRefresh: isRefresh});
     var na = (ST.data && ST.data.netapp) || {};
     var maxPct = isNum(a.expand_max_pct) ? a.expand_max_pct : na.aggr_max_pct;
     var vols = (na.volumes || []).filter(function (v) { return (v.aggr_id && v.aggr_id === a.id) || (!v.aggr_id && v.aggr === a.name && v.cluster === a.cluster); });
     var body = [];
     body.push(el("div", "gl-bigbar", [
-      bar(a.pct, isNum(a.warn) ? a.warn : na.aggr_warn, isNum(a.crit) ? a.crit : na.aggr_crit, {label: "Used", extra: (a.size_text || "") + " total"}),
+      a.stale ? sevChip("notread", a.stale_label) : null,
+      bar(a.pct, isNum(a.warn) ? a.warn : na.aggr_warn, isNum(a.crit) ? a.crit : na.aggr_crit, {label: "Used", sev: a.stale ? "notread" : null, extra: (a.size_text || "") + " total"}),
       el("span", "gl-muted num", null, {text: (a.free_text || "?") + " free of " + (a.size_text || "?")})
     ]));
+    body.push(pinLine("aggr", a));
     body.push(kvList([
       kv([term("days to full")], (a.days_text || "\u2014") + (a.growth_text && a.growth_text !== "\u2014" ? " \u00B7 " + a.growth_text : ""), {num: true}),
       isNum(maxPct) ? kv("Expand limit", a.expand_blocked ? [sevChip("crit", "Blocked", {cls: "xs"}), " volumes cannot grow above " + Math.round(maxPct) + " % aggregate use"] : "Volumes may grow up to " + Math.round(maxPct) + " % aggregate use", {num: true}) : null,
@@ -3048,7 +3000,7 @@
       shareLines: [sevOf(a.sev).word, (a.free_text || "?") + " free / " + (a.size_text || "?"), a.days_text || ""]
     }));
     body.push(el("section", "gl-sec", [h3("Volumes in it", el("small", "gl-muted", " \u00B7 fullest first")), volTable(vols, {compact: true, all: true})]));
-    openSheet({eyebrow: "Aggregate \u00B7 " + (a.site || "no center"), title: a.name, sev: a.sev, sub: a.cluster, crumbs: crumbsFor(tab, a.name), body: body, isRefresh: isRefresh});
+    openSheet({eyebrow: "Aggregate \u00B7 " + (a.site || "no center"), title: a.name, sev: objState(a), sub: a.cluster, crumbs: crumbsFor(tab, a.name), body: body, isRefresh: isRefresh});
   }
   function detailSm(id, tab, isRefresh) {
     var s = findSm(id);
@@ -3320,18 +3272,817 @@
     return w;
   }
 
-  /* ---------- tab renderers ---------- */
-  function causesSorted(list) {
-    var p = pins();
-    return list.slice().sort(function (a, b) {
-      var pa = ST.pinnedTop && p["cause:" + a.id] ? 1 : 0;
-      var pb = ST.pinnedTop && p["cause:" + b.id] ? 1 : 0;
-      return pb - pa;
+  /* ---------- 1.194.0: team-shared pins (aggregates, volumes, datastores) ----------
+     Backed by GET/POST /portal/api/ops/pins (ops-pins.json on the portal data volume).
+     One pin = {kind: aggr|vol|ds, id, name, site, cluster, by, at, last?}; array order is the team's order. */
+  var PIN_MAX = 40;
+  var PIN_WORD = {aggr: "Aggregate", vol: "Volume", ds: "Datastore"};
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var TICK = {};
+  var dragKey = "";
+  var undoBox = null, undoTimer = 0;
+
+  function pinKey(kind, id) { return kind + "|" + id; }
+  function pinRef(key) {
+    var i = key.indexOf("|");
+    return {kind: key.slice(0, i), id: key.slice(i + 1)};
+  }
+  function pinList() { return Array.isArray(ST.pins) ? ST.pins : []; }
+  function pinFind(key) {
+    var list = pinList();
+    for (var i = 0; i < list.length; i++) {
+      if (pinKey(list[i].kind, list[i].id) === key) return list[i];
+    }
+    return null;
+  }
+  function pinHas(kind, id) { return !!pinFind(pinKey(kind, id)); }
+  function canPin() {
+    return !WALL && !!(PINS_SRC && ST.data && ST.data.me && ST.data.me.can_pin && !ST.pinsError);
+  }
+  function pinContact() {
+    return (ST.data && ST.data.me && ST.data.me.access_contact) || "your portal administrator";
+  }
+  function byId(list, id) {
+    for (var i = 0; i < (list || []).length; i++) {
+      if (list[i].id === id) return list[i];
+    }
+    return null;
+  }
+  function findVolId(id) { return byId(ST.data && ST.data.netapp && ST.data.netapp.volumes, id); }
+  function findAggrId(id) { return byId(ST.data && ST.data.netapp && ST.data.netapp.aggregates, id); }
+  function findDsId(id) { return byId(ST.data && ST.data.datastores, id); }
+  function pinObj(kind, id) {
+    return kind === "vol" ? findVolId(id) : kind === "aggr" ? findAggrId(id) : findDsId(id);
+  }
+  function applyPinsReply(doc) {
+    if (Array.isArray(doc.pins)) ST.pins = doc.pins;
+    if (typeof doc.revision === "number") ST.pinsRev = doc.revision;
+    if (typeof doc.error === "string") ST.pinsError = doc.error;
+    if (ST.data) {
+      ST.data.pins = ST.pins;
+      ST.data.pins_revision = ST.pinsRev;
+      ST.data.pins_error = ST.pinsError;
+    }
+  }
+  function pinPost(payload, onOk) {
+    if (!PINS_SRC) return;
+    var body = Object.assign({revision: ST.pinsRev}, payload);
+    fetch(PINS_SRC, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/json", "X-Portal-Token": csrfToken()},
+      body: JSON.stringify(body)
+    })
+      .then(function (r) {
+        return readResponseJson(r).then(function (doc) { return {status: r.status, ok: r.ok, doc: doc || {}}; });
+      })
+      .then(function (res) {
+        if (res.ok) {
+          applyPinsReply(res.doc);
+          ST.etag = "";
+          renderAll(false);
+          if (typeof onOk === "function") onOk(res.doc);
+          return;
+        }
+        if (res.status === 409 && res.doc.conflict && Array.isArray(res.doc.pins)) {
+          applyPinsReply(res.doc);
+          ST.etag = "";
+          renderAll(false);
+          toast(res.doc.error || "Pins changed since this page loaded - showing the current list.");
+          return;
+        }
+        if (res.status === 503 && res.doc.code === "SA-OPS-06") {
+          ST.pinsError = res.doc.error || "SA-OPS-06: Pinned items file could not be read.";
+          renderAll(false);
+        }
+        toast(res.doc.error || "Could not save pins.");
+      })
+      .catch(function (err) {
+        toast("Could not save pins (" + String((err && err.message) || err) + ")");
+      });
+  }
+  function pinUndo(undoId) {
+    if (!undoId) return;
+    pinPost({op: "restore", undo_id: undoId});
+  }
+  function pinAdd(keys, onDone) {
+    if (!canPin()) return 0;
+    var list = pinList(), have = Object.create(null), items = [], firstObj = null;
+    list.forEach(function (p) { have[pinKey(p.kind, p.id)] = 1; });
+    keys.forEach(function (k) {
+      if (have[k]) return;
+      have[k] = 1;
+      var ref = pinRef(k);
+      var o = pinObj(ref.kind, ref.id);
+      if (o) {
+        if (!firstObj) firstObj = o;
+        items.push(ref);
+      }
+    });
+    var room = Math.max(0, PIN_MAX - list.length);
+    if (items.length > room) {
+      toast("The overview holds " + PIN_MAX + " pins. Unpin some first (" + room + " free).");
+      return 0;
+    }
+    if (!items.length) return 0;
+    pinPost({op: "add", items: items}, function (doc) {
+      var n = doc.added || items.length;
+      var msg = n === 1 && firstObj ? "Pinned for the team: " + firstObj.name : n + " pinned for the team";
+      if (doc.undo_id) toastUndo(msg, function () { pinUndo(doc.undo_id); });
+      else toast(msg);
+      if (typeof onDone === "function") onDone();
+    });
+    return items.length;
+  }
+  function pinRemove(keys) {
+    if (!canPin()) return;
+    var gone = pinList().filter(function (p) { return keys.indexOf(pinKey(p.kind, p.id)) >= 0; });
+    if (!gone.length) return;
+    var items = gone.map(function (p) { return {kind: p.kind, id: p.id}; });
+    pinPost({op: "remove", items: items}, function (doc) {
+      var n = doc.removed || gone.length;
+      var msg = n === 1 ? "Unpinned for the team: " + gone[0].name : n + " unpinned for the team";
+      if (doc.undo_id) toastUndo(msg, function () { pinUndo(doc.undo_id); });
+      else toast(msg);
     });
   }
+  function pinPlace(key, target, after) {
+    if (!canPin() || key === target) return;
+    pinPost({op: "move", item: pinRef(key), target: pinRef(target), after: !!after});
+  }
+  function clusterRead(kind, name) {
+    var d = ST.data;
+    if (!d || !d.read || !Array.isArray(d.read.not_read)) return false;
+    var target = String(name || "").toLowerCase();
+    var targetShort = target.split(".")[0];
+    if (kind === "ds") {
+      var vcs = d.vcenters || [];
+      for (var i = 0; i < vcs.length; i++) {
+        var vc = vcs[i];
+        var vShort = String(vc.short || vc.name || "").toLowerCase().split(".")[0];
+        if (targetShort && vShort === targetShort && (vc.state === "notread" || vc.up === false)) return false;
+      }
+    } else if (d.netapp && d.netapp.db_old && d.netapp.source !== "live") {
+      return false;
+    }
+    var notRead = d.read.not_read;
+    for (var j = 0; j < notRead.length; j++) {
+      var fn = String((notRead[j] && notRead[j].name) || "").toLowerCase();
+      if (!fn) continue;
+      if (kind !== "ds" && d.netapp && d.netapp.source === "db" && fn === "ontap db") return false;
+      if (target && (fn === "ontap " + target || fn === "vcenter " + target || fn === target)) return false;
+      if (targetShort && (fn === "vcenter " + targetShort || fn.indexOf("vcenter " + targetShort + ".") === 0 || fn === targetShort)) return false;
+    }
+    return true;
+  }
+  function dayText(at) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(at || ""));
+    return m ? Number(m[3]) + " " + MONTHS[Number(m[2]) - 1] : "date unknown";
+  }
+  function pinWho(p) {
+    var s = String(p.at || "");
+    return "Pinned by " + (p.by || "someone") + ", " + dayText(s) + (s.length >= 16 ? " " + s.slice(11, 16) : "");
+  }
+  function goneText(kind) {
+    return kind === "ds" ? "No longer in vCenter" : "No longer on the NetApp";
+  }
+  /* Everything a pin row draws; a pin never vanishes by itself. */
+  function pinView(p) {
+    var o = pinObj(p.kind, p.id), na = (ST.data && ST.data.netapp) || {};
+    var v = {
+      key: pinKey(p.kind, p.id), pin: p, kind: p.kind, kindWord: PIN_WORD[p.kind] || p.kind,
+      name: p.name, site: p.site || "", cluster: p.cluster || "", obj: o,
+      hash: "#" + (p.kind === "ds" ? "vmware/ds/" : "netapp/" + p.kind + "/") + encodeURIComponent(p.id),
+      sub: p.kind === "vol" && o ? o.aggr : "", pct: null, warn: null, crit: null,
+      free: "\u2014", size: "", days: "\u2014", daysLow: false, state: "ok", sev: "ok", word: "OK", note: ""
+    };
+    if (!o) {
+      var read = clusterRead(p.kind, p.cluster);
+      v.state = read ? "gone" : "notread";
+      v.sev = "notread";
+      v.word = read ? "Not found" : "Not read";
+      v.note = (read ? goneText(p.kind) : "Not read") +
+        (p.last ? " \u00B7 last seen " + dayText(p.last.at) + (isNum(p.last.pct) ? ", " + pctTxt(p.last.pct) + " used" : "") : "");
+      return v;
+    }
+    v.pct = p.kind === "ds" ? o.used_pct : o.pct;
+    v.warn = isNum(o.warn) ? o.warn : p.kind === "vol" ? na.vol_warn : na.aggr_warn;
+    v.crit = isNum(o.crit) ? o.crit : p.kind === "vol" ? na.vol_crit : na.aggr_crit;
+    v.free = o.free_text || "\u2014";
+    v.size = o.size_text || "";
+    v.days = o.days_text || "\u2014";
+    v.daysLow = isNum(o.days) && o.days <= 30;
+    if (o.stale) {
+      v.state = "notread";
+      v.sev = "notread";
+      v.word = "Not read";
+      var wasPct = isNum(v.pct) ? pctTxt(v.pct) + " used" : (p.last && isNum(p.last.pct) ? pctTxt(p.last.pct) + " used" : "unknown");
+      v.note = (o.stale_label || (p.last ? "last seen " + dayText(p.last.at) : "last read unknown")) + " \u00B7 was " + wasPct;
+    } else if (p.kind === "ds" && o.accessible === false) {
+      v.sev = "crit";
+      v.word = "Unreachable";
+    } else {
+      v.sev = o.sev === "unknown" ? "notread" : (o.sev || "notread");
+      v.word = sevOf(v.sev).word;
+      if (v.sev === "notread") v.state = "notread";
+    }
+    return v;
+  }
+  function pinViews() { return pinList().map(pinView).filter(function (v) { return inSite(v.site); }); }
+  function pinCounts(vs) {
+    var n = {crit: 0, warn: 0, notread: 0, gone: 0, ok: 0};
+    vs.forEach(function (v) { n[v.state === "gone" ? "gone" : v.sev] += 1; });
+    return n;
+  }
+  function pinCountsText(vs) {
+    var n = pinCounts(vs);
+    return [n.crit ? n.crit + " critical" : "", n.warn ? plural(n.warn, "warning") : "",
+      n.notread ? n.notread + " not read" : "", n.gone ? n.gone + " not found" : "",
+      n.ok ? n.ok + " OK" : ""].filter(Boolean).join(" \u00B7 ");
+  }
+  function pinBar(v, opts) {
+    opts = opts || {};
+    if (v.state === "gone") return el("span", "vp-note", null, {text: v.note, title: v.note});
+    return bar(v.pct, v.warn, v.crit, {
+      label: v.kindWord + " " + v.name,
+      sev: v.sev === "notread" ? "notread" : null,
+      extra: v.state === "notread" ? v.note : v.free + " free of " + v.size,
+      cls: opts.cls || ""
+    });
+  }
+  function pinIcon() {
+    return svgEl("svg", {"class": "vp-ic", viewBox: "0 0 16 16", width: 13, height: 13, "aria-hidden": "true"},
+      [svgEl("path", {d: "M5 1.5h6M6 1.5v4.6L3.8 9h8.4L10 6.1V1.5M8 9v5.5"})]);
+  }
+  function objPinBtn(kind, obj, opts) {
+    opts = opts || {};
+    var p = pinFind(pinKey(kind, obj.id)), on = !!p;
+    if (!canPin()) {
+      return on ? el("span", "vp-pinned-ro", [pinIcon(), "Pinned"], {title: pinWho(p)}) : (opts.quiet ? null : el("span", "gl-muted", ""));
+    }
+    return el("button", "gl-btn sm vp-pin" + (on ? " on" : ""), [pinIcon(), el("span", null, null, {text: on ? "Pinned" : "Pin"})], {
+      type: "button", "data-pin": pinKey(kind, obj.id), "aria-pressed": on ? "true" : "false",
+      "data-vn-key": "pb:" + pinKey(kind, obj.id),
+      title: on ? pinWho(p) + ". Click to unpin for the team" : "Pin " + obj.name + " to the overview for the whole team"
+    });
+  }
+  function unpinBtn(v, text) {
+    if (!canPin()) return null;
+    return el("button", "gl-btn sm vp-unpin", [text || "Unpin"], {
+      type: "button", "data-unpin": v.key,
+      title: pinWho(v.pin) + ". Unpin " + v.name + " for the team",
+      "aria-label": "Unpin " + v.name
+    });
+  }
+  function moveBtns(v) {
+    if (!canPin()) return null;
+    return el("span", "vp-move", [
+      el("button", "vp-mv", "\u25B2", {type: "button", "data-pin-up": v.key, title: "Move up", "aria-label": "Move " + v.name + " up"}),
+      el("button", "vp-mv", "\u25BC", {type: "button", "data-pin-down": v.key, title: "Move down", "aria-label": "Move " + v.name + " down"})
+    ]);
+  }
+  function dragGrip() {
+    return canPin() ? el("span", "vp-grip", "\u2807", {title: "Drag to change the order", "aria-hidden": "true"}) : null;
+  }
+  function pinLine(kind, obj) {
+    var p = pinFind(pinKey(kind, obj.id));
+    if (!p && !canPin()) return null;
+    return el("div", "vp-line" + (p ? " on" : ""), [
+      objPinBtn(kind, obj, {quiet: true}),
+      el("span", "gl-muted", null, {
+        text: p ? pinWho(p) + " \u00B7 on the team's overview and the TV view" : "Shows it on the team's overview and the TV view"
+      })
+    ], {"data-vn-key": "pinline"});
+  }
+  function goneDetail(kind, id, tab, isRefresh) {
+    var p = pinFind(pinKey(kind, id));
+    if (!p) return false;
+    var v = pinView(p);
+    openSheet({
+      eyebrow: v.kindWord + " \u00B7 " + (p.site || "no center"), title: p.name,
+      sev: "notread", sevText: v.word, sub: p.cluster, crumbs: crumbsFor(tab, p.name), isRefresh: isRefresh,
+      body: [
+        el("p", "gl-notread-note", null, {text: v.note}),
+        el("div", "vp-line on", [unpinBtn(v), el("span", "gl-muted", null, {text: pinWho(p)})]),
+        el("p", null, v.state === "gone" ?
+          "The cluster was read and this name is not on it any more: deleted, renamed or moved. The pin stays until someone removes it." :
+          "The cluster was not read, so its state is unknown.")
+      ]
+    });
+    return true;
+  }
+
+  /* ---------- ticks: pin several ---------- */
+  function tickBox(kind, obj) {
+    if (!canPin()) return null;
+    var k = pinKey(kind, obj.id);
+    return el("label", "vp-tick", [el("input", null, null, {type: "checkbox", "data-tick": k, checked: !!TICK[k], "aria-label": "Tick " + obj.name})], {title: "Tick to pin several at once"});
+  }
+  function tickAllBox(keys, what) {
+    if (!canPin() || !keys.length) return null;
+    return el("label", "vp-tick", [el("input", null, null, {type: "checkbox", "data-tick-all": JSON.stringify(keys), checked: keys.every(function (k) { return TICK[k]; }), "aria-label": "Tick " + what})], {title: "Tick " + what});
+  }
+  function tickedKeys() { return Object.keys(TICK).filter(function (k) { return TICK[k]; }); }
+  function tickBar() {
+    var ks = tickedKeys();
+    if (!ks.length) return null;
+    var fresh = ks.filter(function (k) { return !pinFind(k); });
+    return el("div", "vp-tickbar", [
+      el("b", "num", null, {text: ks.length + " ticked"}),
+      fresh.length < ks.length && fresh.length ? el("span", "gl-muted", null, {text: (ks.length - fresh.length) + " already pinned"}) : null,
+      fresh.length ? el("button", "gl-btn vp-go", [pinIcon(), el("span", null, null, {text: "Pin " + fresh.length + " to overview"})], {type: "button", "data-pin-ticked": "1"}) :
+        el("button", "gl-btn", null, {type: "button", "data-unpin-ticked": "1", text: "Unpin " + ks.length}),
+      el("button", "gl-btn", null, {type: "button", "data-tick-clear": "1", text: "Clear ticks"})
+    ], {role: "status", "data-vn-key": "tickbar"});
+  }
+
+  /* ---------- volume list: one filter state, kept in the address (#netapp/list/state=warn&site=SITEA) ---------- */
+  var VF = {q: "", site: "", aggr: "", svm: "", state: ""};
+  var VF_STATES = [["", "Any state"], ["over", "Over a limit"], ["crit", "Critical"], ["warn", "Warning"], ["ok", "OK"], ["notread", "Not read"], ["pinned", "Pinned"]];
+  function vfRead(s) {
+    Object.keys(VF).forEach(function (k) { VF[k] = ""; });
+    new URLSearchParams(s || "").forEach(function (v, k) { if (k in VF) VF[k] = v; });
+  }
+  function vfHash(o) {
+    var u = new URLSearchParams();
+    Object.keys(VF).forEach(function (k) { var v = o ? o[k] : VF[k]; if (v) u.set(k, v); });
+    var s = u.toString();
+    return "#netapp" + (s ? "/list/" + encodeURIComponent(s) : "");
+  }
+  function vfActive() { return Object.keys(VF).some(function (k) { return VF[k]; }); }
+  function vfApply() {
+    history.replaceState(history.state || {gl: 1, depth: 0}, "", vfHash());
+    renderPane("netapp");
+  }
+  function vfSet(k, v) { VF[k] = v; if (k === "site") { VF.aggr = ""; VF.svm = ""; } vfApply(); }
+  function objState(o) { return o.stale ? "notread" : o.sev === "unknown" ? "notread" : o.sev; }
+  function stateMatch(kind, o) {
+    var s = objState(o);
+    return !VF.state || (VF.state === "over" ? s === "warn" || s === "crit" : VF.state === "pinned" ? pinHas(kind, o.id) : s === VF.state);
+  }
+  function volMatch(v) {
+    if (!inSite(v.site) || (VF.site && v.site !== VF.site) || (VF.aggr && v.aggr_id !== VF.aggr) || (VF.svm && v.svm !== VF.svm)) return false;
+    if (VF.q && (v.name + " " + v.svm + " " + v.aggr + " " + v.cluster + " " + (v.ds_names || []).join(" ")).toLowerCase().indexOf(VF.q.toLowerCase().trim()) < 0) return false;
+    return stateMatch("vol", v);
+  }
+  var ST_RANK = {crit: 0, warn: 1, notread: 2, ok: 3};
+  function worstFirst(a, b) {
+    return (ST_RANK[objState(a)] - ST_RANK[objState(b)]) || ((isNum(b.pct) ? b.pct : -1) - (isNum(a.pct) ? a.pct : -1));
+  }
+  function volsShown() { return ((ST.data.netapp || {}).volumes || []).filter(volMatch).sort(worstFirst); }
+  function aggrGroups() {
+    var na = ST.data.netapp || {}, by = Object.create(null), shown = Object.create(null);
+    (na.volumes || []).forEach(function (v) { (by[v.aggr_id] = by[v.aggr_id] || []).push(v); });
+    volsShown().forEach(function (v) { (shown[v.aggr_id] = shown[v.aggr_id] || []).push(v); });
+    var narrow = !!(VF.q || VF.svm || VF.state);
+    return (na.aggregates || []).filter(function (a) {
+      return inSite(a.site) && (!VF.site || a.site === VF.site) && (!VF.aggr || a.id === VF.aggr) &&
+        (!narrow || (shown[a.id] || []).length || (VF.state && !VF.q && !VF.svm && stateMatch("aggr", a)));
+    }).sort(worstFirst).map(function (a) { return {aggr: a, all: by[a.id] || [], shown: shown[a.id] || []}; });
+  }
+  function overCount(vs) {
+    var n = {crit: 0, warn: 0, notread: 0, ok: 0};
+    vs.forEach(function (v) { n[objState(v)] += 1; });
+    return n;
+  }
+  function vfSelect(k, label, opts) {
+    var s = el("select", "vp-sel" + (VF[k] ? " on" : ""), opts.map(function (o) {
+      return el("option", null, null, {value: o[0], text: o[1], selected: o[0] === VF[k]});
+    }), {"data-vf": k, "aria-label": label, "data-vn-key": "vf:" + k + ":" + opts.length});
+    s.value = VF[k];
+    s.setAttribute("value", VF[k]);
+    return s;
+  }
+  function filterBar() {
+    var na = ST.data.netapp || {};
+    function uniq(rows, f) { var m = Object.create(null); rows.forEach(function (r) { m[f(r)] = 1; }); return Object.keys(m).sort(); }
+    var vs = (na.volumes || []).filter(function (v) { return inSite(v.site) && (!VF.site || v.site === VF.site); });
+    var ags = (na.aggregates || []).filter(function (a) { return inSite(a.site) && (!VF.site || a.site === VF.site); }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    return el("div", "vp-filters", [
+      el("input", "vp-q", null, {type: "search", placeholder: "Search volume, SVM, aggregate, datastore", "aria-label": "Search volumes", "data-vf": "q", value: VF.q, id: "vp-q", autocomplete: "off", "data-vn-key": "vf:q"}),
+      vfSelect("site", "Center", [["", "All centers"]].concat(uniq((na.volumes || []).filter(function (v) { return inSite(v.site); }), function (v) { return v.site; }).map(function (c) { return [c, c]; }))),
+      vfSelect("aggr", "Aggregate", [["", "All aggregates"]].concat(ags.map(function (a) { return [a.id, a.name]; }))),
+      vfSelect("svm", "SVM", [["", "All SVMs"]].concat(uniq(vs, function (v) { return v.svm; }).map(function (c) { return [c, c]; }))),
+      vfSelect("state", "State", VF_STATES),
+      vfActive() ? el("button", "gl-btn sm", "Clear filters", {type: "button", "data-vf-clear": "1"}) : null
+    ], {"data-vn-key": "vf:bar", role: "search"});
+  }
+  function stateChips() {
+    var n = {over: 0, crit: 0, warn: 0, notread: 0, pinned: 0};
+    ((ST.data.netapp || {}).volumes || []).forEach(function (v) {
+      if (!inSite(v.site) || (VF.site && v.site !== VF.site)) return;
+      var s = objState(v);
+      if (s in n) n[s] += 1;
+      if (s === "crit" || s === "warn") n.over += 1;
+      if (pinHas("vol", v.id)) n.pinned += 1;
+    });
+    return el("div", "vp-chips", [["crit", "Critical"], ["warn", "Warning"], ["notread", "Not read"], ["pinned", "Pinned"]].map(function (x) {
+      var on = VF.state === x[0];
+      return el("button", "vp-chip s-" + x[0] + (on ? " on" : ""), [
+        x[0] === "pinned" ? pinIcon() : el("i", "gl-mark", null, {text: sevOf(x[0]).mark, "aria-hidden": "true"}),
+        el("span", null, null, {text: x[1]}),
+        el("b", "num", null, {text: String(n[x[0]])})
+      ], {
+        type: "button", "data-vf-set": "state:" + (on ? "" : x[0]), "aria-pressed": on ? "true" : "false",
+        "data-vn-key": "vfc:" + x[0], title: on ? "Show every state again" : "Show only these volumes"
+      });
+    }), {"data-vn-key": "vf:chips"});
+  }
+  function foldOpen(key, def) { return ST.folds[key] === undefined ? !!def : !!ST.folds[key]; }
+
+  /* ---------- overview: volume warnings as one row, critical volumes fold after five ---------- */
+  function isVolCause(c) { return c.kind === "capacity" && c.obj_kind === "vol"; }
+  function isRolledVolWarn(c) {
+    if (c.pri !== "P2" || !isVolCause(c)) return false;
+    var v = findVolId(c.obj_id);
+    return !!(v && objState(v) === "warn");
+  }
+  function volPct(c) { var v = findVolId(c.obj_id); return v && isNum(v.pct) ? v.pct : 0; }
+  function volWarnRow() {
+    var vs = ((ST.data.netapp || {}).volumes || []).filter(function (v) { return inSite(v.site) && objState(v) === "warn"; }).sort(worstFirst);
+    if (!vs.length) return null;
+    var per = Object.create(null);
+    vs.forEach(function (v) { per[v.site || "No center"] = (per[v.site || "No center"] || 0) + 1; });
+    var hash = vfHash({state: "warn", site: ST.site === "ALL" || ST.site === "NONE" ? "" : ST.site});
+    return el("button", "gl-cause s-warn vp-roll", [
+      el("div", "gl-cause-sev", [sevChip("warn")]),
+      el("div", "gl-cause-main", [
+        el("div", "gl-cause-title", null, {text: plural(vs.length, "volume") + " over " + (vs.length === 1 ? "its" : "their") + " warn limit"}),
+        el("div", "gl-cause-where num", null, {text: Object.keys(per).sort().map(function (k) { return k + " " + per[k]; }).join(" \u00B7 ")})
+      ]),
+      el("div", "gl-cause-cta", [el("span", "gl-btn sm ghost", ["Show " + (vs.length === 1 ? "it" : "all " + vs.length), el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})])]),
+      el("div", "gl-cause-body vp-worst", [el("div", "vp-worst-in", [el("span", "gl-lbl", "Fullest")].concat(vs.slice(0, 3).map(function (v) {
+        return el("span", "vp-w1", [el("span", "vp-w1-n", null, {text: v.name, title: v.name}), el("b", "num", null, {text: pctTxt(v.pct)})]);
+      })))])
+    ], {type: "button", "data-go": hash, "data-vn-key": "ov:volwarn", title: "Open the NetApp tab with these volumes", "aria-label": plural(vs.length, "volume") + " over the warn limit - open the list"});
+  }
+
+  /* ---------- TV view: up to 8 pins, worst first, rest counted ---------- */
+  function wallPins(max) {
+    var vs = pinViews();
+    if (!vs.length) return null;
+    max = max || 8;
+    var show = vs;
+    if (vs.length > max) {
+      var rank = {crit: 0, warn: 1, notread: 2};
+      show = vs.map(function (v, i) { return [rank[v.sev] === undefined ? 3 : rank[v.sev], i, v]; })
+        .sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; })
+        .slice(0, max).map(function (x) { return x[2]; });
+    }
+    var rest = vs.filter(function (v) { return show.indexOf(v) < 0; });
+    return el("section", "vp-wall", [
+      el("div", "vp-wall-h", [el("h2", null, "Pinned"), el("span", "num", null, {text: rest.length ? show.length + " of " + vs.length + " \u00B7 more on the page: " + pinCountsText(rest) : pinCountsText(vs)})]),
+      el("div", "vp-wall-grid", show.map(function (v) {
+        return el("div", "vp-wall-pin s-" + sevOf(v.sev).cls, [
+          el("div", "vp-wall-n", null, {text: v.name, title: v.name}),
+          v.state === "gone" ? el("div", "vp-note", null, {text: goneText(v.kind)}) : pinBar(v),
+          el("div", "vp-wall-m num", [
+            el("b", "s-" + sevOf(v.sev).cls, [el("i", "gl-mark", null, {text: sevOf(v.sev).mark, "aria-hidden": "true"}), " " + v.word]),
+            v.state === "ok" ? el("span", null, null, {text: v.free + " free"}) : null,
+            el("span", null, null, {text: v.site})
+          ])
+        ], {"data-vn-key": "wp:" + v.key});
+      }))
+    ], {"data-vn-key": "wall:pins", "aria-label": "Pinned"});
+  }
+
+  /* ---------- toast with Undo (6 s) ---------- */
+  function toastUndo(msg, fn) {
+    if (!undoBox) {
+      undoBox = el("div", "vp-undo", null, {role: "status", "aria-live": "polite", hidden: true});
+      document.body.appendChild(undoBox);
+    }
+    clear(undoBox);
+    var b = el("button", "gl-btn sm", "Undo", {type: "button"});
+    b.addEventListener("click", function () { undoBox.hidden = true; fn(); });
+    add(undoBox, [el("span", null, null, {text: msg}), b]);
+    undoBox.hidden = false;
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(function () { undoBox.hidden = true; }, 6000);
+  }
+
+  /* ---------- delegated listeners (survive live refresh) ---------- */
+  function neighbour(key, dir) {
+    var it = ROOT.querySelector('[data-pin-item="' + CSS.escape(key) + '"]');
+    var box = it && it.closest("[data-pin-list]");
+    if (!box) return null;
+    var all = Array.prototype.slice.call(box.querySelectorAll("[data-pin-item]"));
+    var n = all[all.indexOf(it) + dir];
+    return n ? n.getAttribute("data-pin-item") : null;
+  }
+  document.addEventListener("click", function (ev) {
+    var t = ev.target && ev.target.closest ? ev.target.closest("[data-pin],[data-unpin],[data-pin-up],[data-pin-down],[data-pin-ticked],[data-unpin-ticked],[data-tick-clear],[data-vf-set],[data-vf-clear],[data-fold-tog],[data-go]") : null;
+    if (!t) return;
+    function at(n) { return t.getAttribute("data-" + n); }
+    if (t.hasAttribute("data-pin")) {
+      ev.preventDefault();
+      if (pinFind(at("pin"))) pinRemove([at("pin")]);
+      else pinAdd([at("pin")]);
+    } else if (t.hasAttribute("data-unpin")) {
+      ev.preventDefault();
+      pinRemove([at("unpin")]);
+    } else if (t.hasAttribute("data-pin-up") || t.hasAttribute("data-pin-down")) {
+      var up = t.hasAttribute("data-pin-up"), k = at(up ? "pin-up" : "pin-down"), n = neighbour(k, up ? -1 : 1);
+      if (n) {
+        pinPlace(k, n, !up);
+        var again = ROOT.querySelector((up ? '[data-pin-up="' : '[data-pin-down="') + CSS.escape(k) + '"]');
+        if (again) again.focus({preventScroll: true});
+      } else {
+        toast(up ? "Already first" : "Already last");
+      }
+    } else if (t.hasAttribute("data-pin-ticked")) {
+      pinAdd(tickedKeys(), function () { TICK = {}; renderPane("netapp"); });
+    } else if (t.hasAttribute("data-unpin-ticked")) {
+      var ks = tickedKeys();
+      TICK = {};
+      pinRemove(ks);
+    } else if (t.hasAttribute("data-tick-clear")) {
+      TICK = {};
+      renderPane("netapp");
+    } else if (t.hasAttribute("data-vf-set")) {
+      var s = at("vf-set"), i = s.indexOf(":");
+      vfSet(s.slice(0, i), s.slice(i + 1));
+    } else if (t.hasAttribute("data-vf-clear")) {
+      vfRead("");
+      var qi = document.getElementById("vp-q");
+      if (qi) qi.value = "";
+      vfApply();
+    } else if (t.hasAttribute("data-fold-tog")) {
+      var f = at("fold-tog");
+      ST.folds[f] = t.getAttribute("aria-expanded") !== "true";
+      renderPane(ST.tab);
+    } else if (t.hasAttribute("data-go")) {
+      ev.preventDefault();
+      nav(at("go"));
+    }
+  });
+  document.addEventListener("input", function (ev) {
+    if (ev.target && ev.target.getAttribute && ev.target.getAttribute("data-vf") === "q") vfSet("q", ev.target.value);
+  });
+  document.addEventListener("change", function (ev) {
+    var t = ev.target;
+    if (!t || !t.getAttribute) return;
+    if (t.tagName === "SELECT" && t.hasAttribute("data-vf")) vfSet(t.getAttribute("data-vf"), t.value);
+    else if (t.hasAttribute("data-tick")) { TICK[t.getAttribute("data-tick")] = t.checked; renderPane("netapp"); }
+    else if (t.hasAttribute("data-tick-all")) {
+      JSON.parse(t.getAttribute("data-tick-all")).forEach(function (k) { TICK[k] = t.checked; });
+      renderPane("netapp");
+    }
+  });
+  document.addEventListener("dragstart", function (ev) {
+    var it = ev.target && ev.target.closest && ev.target.closest("[data-pin-item]");
+    if (!it || !canPin()) return;
+    dragKey = it.getAttribute("data-pin-item");
+    if (ev.dataTransfer) {
+      ev.dataTransfer.effectAllowed = "move";
+      ev.dataTransfer.setData("text/plain", dragKey);
+    }
+    it.classList.add("vp-dragging");
+  });
+  function dropSpot(ev) {
+    var it = dragKey && ev.target && ev.target.closest && ev.target.closest("[data-pin-item]");
+    if (!it || it.getAttribute("data-pin-item") === dragKey) return null;
+    var r = it.getBoundingClientRect();
+    var listEl = it.closest("[data-pin-list]");
+    var across = listEl && listEl.getAttribute("data-pin-list") === "grid";
+    return {it: it, after: across ? ev.clientX > r.left + r.width / 2 : ev.clientY > r.top + r.height / 2};
+  }
+  function dropClear() {
+    ROOT.querySelectorAll(".vp-drop-a,.vp-drop-b").forEach(function (n) { n.classList.remove("vp-drop-a", "vp-drop-b"); });
+  }
+  document.addEventListener("dragover", function (ev) {
+    var s = dropSpot(ev);
+    dropClear();
+    if (s) { ev.preventDefault(); s.it.classList.add(s.after ? "vp-drop-a" : "vp-drop-b"); }
+  });
+  document.addEventListener("drop", function (ev) {
+    var s = dropSpot(ev);
+    dropClear();
+    if (s) { ev.preventDefault(); pinPlace(dragKey, s.it.getAttribute("data-pin-item"), s.after); }
+  });
+  document.addEventListener("dragend", function () {
+    dragKey = "";
+    dropClear();
+    ROOT.querySelectorAll(".vp-dragging").forEach(function (n) { n.classList.remove("vp-dragging"); });
+    if (ST.pendingRefresh) {
+      var pending = ST.pendingRefresh;
+      ST.pendingRefresh = null;
+      applyOpsRefresh(pending.res, pending.manual, pending.seq, pending.done);
+    }
+  });
+
+  /* ---------- Site C layout: side column pins on Overview, unified list on NetApp ---------- */
+  function vpFold(key, open, label, cls, title) {
+    return el("button", cls || "gl-fold", [
+      el("span", "pc-chevron", open ? "\u2304" : "\u203A", {"aria-hidden": "true"}), label
+    ], {
+      type: "button", "data-vn-key": "toggle:" + key, "data-fold-tog": key,
+      "aria-expanded": String(open), title: title
+    });
+  }
+  function pinNote(note) {
+    return el("span", "vp-note", note.split(" \u00B7 ").map(function (part, i) {
+      return el("span", null, (i ? " \u00B7 " : "") + part, {"data-vn-key": "note:" + i});
+    }), {title: note});
+  }
+  function pinRow(v, arrange) {
+    var live = v.state === "ok";
+    var title = v.kindWord + " \u00B7 " + v.name + " \u00B7 " + v.cluster;
+    var metrics = live ? [
+      el("span", "num", v.free + " free"),
+      el("span", "num" + (v.daysLow ? " pc-low" : ""), v.days + " to full")
+    ] : pinNote(v.note);
+    return el("div", "pc-row pc-" + v.sev, [
+      dragGrip(v),
+      el("button", "pc-open", [
+        el("span", "pc-first", [
+          sevChip(v.sev, v.word, {cls: "xs"}),
+          el("span", "pc-name", v.name, {title: v.name}),
+          live ? el("b", "pc-pct num", pctTxt(v.pct)) : null
+        ]),
+        el("span", "pc-second", [
+          v.state === "gone" ? null : pinBar(v),
+          metrics, siteMark(v.site)
+        ])
+      ], {type: "button", "data-go": v.hash, title: title + " \u00B7 " + pinWho(v.pin)}),
+      arrange ? el("div", "pc-tools", [moveBtns(v), unpinBtn(v)]) : null
+    ], {
+      "data-vn-key": "pin:" + v.key + ":" + v.state + ":" + arrange,
+      "data-pin-item": v.key, draggable: canPin() ? "true" : null
+    });
+  }
+  function pinnedSection() {
+    var views = pinViews(), edit = canPin();
+    var arrange = edit && foldOpen("pc:arrange");
+    var open = foldOpen("pc:more");
+    var first = views.slice(0, 8);
+    var rest = views.filter(function (v) { return first.indexOf(v) < 0; });
+    var more = null;
+    if (rest.length) {
+      var c = pinCounts(rest), counts = [];
+      if (c.crit) counts.push(c.crit + " critical");
+      if (c.warn) counts.push(plural(c.warn, "warning"));
+      if (c.ok) counts.push(c.ok + " OK");
+      if (c.notread) counts.push(c.notread + " not read");
+      if (c.gone) counts.push(c.gone + " not found");
+      more = vpFold("pc:more", open, open ? "Show fewer pins" : [
+        el("span", "num", plural(rest.length, "more pin")),
+        el("span", "gl-muted", counts.join(" \u00B7 "))
+      ], "gl-fold pc-more");
+    }
+    var head = el("div", "a-sec-head pc-head", [
+      el("h2", "gl-h2", [pinIcon(), "Pinned", el("small", "num", views.length)]),
+      ST.pinsError ? null : el("span", "gl-muted", "Shared by the team"),
+      edit && views.length ? vpFold("pc:arrange", arrange, arrange ? "Done" : "Arrange",
+        "gl-btn sm", "Move or unpin items for the team") : null,
+      !edit && !ST.pinsError && PINS_SRC ? el("span", "gl-muted vp-ro-note", null, {text: "Ask " + pinContact() + " for Pin access"}) : null
+    ]);
+    var body;
+    if (ST.pinsError) {
+      body = el("div", "gl-card pc-empty vp-err", [
+        el("span", null, null, {text: ST.pinsError})
+      ], {role: "alert", "data-vn-key": "pc:error"});
+    } else if (views.length) {
+      body = el("div", "gl-card pc-list", [
+        open ? more : null,
+        el("div", "pc-items", (open ? views : first).map(function (v) { return pinRow(v, arrange); }),
+          {"data-pin-list": "rows", "data-vn-key": "pc:items"}),
+        open ? null : more
+      ], {"data-vn-key": "pc:list"});
+    } else {
+      body = el("div", "gl-card pc-empty", [
+        el("span", "gl-muted", edit ?
+          "Nothing pinned yet. Press Pin beside an aggregate, volume or datastore and the whole team sees it here." :
+          "The team can pin aggregates and volumes here from NetApp."),
+        el("button", "gl-btn sm", "Open NetApp", {type: "button", "data-go": "#netapp"})
+      ], {"data-vn-key": "pc:empty"});
+    }
+    return el("section", "pc-pins", [head, body], {"data-vn-key": "ov:pins", "aria-label": "Pinned"});
+  }
+  function vpOverLimit(v) {
+    var s = objState(v);
+    return s === "crit" || s === "warn";
+  }
+  function vpHeading(label, detail) {
+    return el("div", "a-sec-head pc-heading", [
+      el("h2", "gl-h2", label), el("span", "gl-muted num", detail)
+    ]);
+  }
+  function vpColumns(kind, objects, scope, nested) {
+    var ag = kind === "aggr";
+    var cols = [
+      {label: "State", cls: "pc-state"},
+      {label: ag ? "Aggregate" : "Volume", cls: "name"},
+      {label: "Used", cls: "pc-used"},
+      {label: "Free", cls: "pc-free", num: true},
+      {label: "Days to full", cls: "pc-days", num: true}
+    ];
+    if (!ag && !nested) cols.splice(2, 0, {label: "Aggregate", cls: "pc-context"});
+    if (canPin()) {
+      cols.unshift({cls: "pc-check", label: function () {
+        return tickAllBox(objects.map(function (o) { return pinKey(kind, o.id); }), scope);
+      }});
+    }
+    if (ag) cols.push({label: "Volumes", cls: "pc-count"});
+    cols.push({label: canPin() ? "Pin" : "Pinned", cls: "vp-pcol"});
+    return cols;
+  }
+  function vpObjectRow(kind, o, volumes, nested) {
+    var ag = kind === "aggr", na = ST.data.netapp || {};
+    var state = objState(o), stale = state === "notread";
+    var hash = "#netapp/" + kind + "/" + encodeURIComponent(o.id);
+    var context = ag ? o.cluster : o.aggr;
+    var sub = [o.site, context].filter(Boolean).join(" \u00B7 ");
+    var name = nameCell(o.name, hash, ag ? null : o.svm);
+    name.appendChild(el("small", "gl-muted pc-short", sub, {title: sub}));
+    var used = bar(o.pct, isNum(o.warn) ? o.warn : na[kind + "_warn"],
+      isNum(o.crit) ? o.crit : na[kind + "_crit"], {
+        label: o.name, sev: stale ? "notread" : null,
+        extra: stale ? o.stale_label : o.cap_text
+      });
+    return el("tr", "pc-object s-" + sevOf(state).cls, [
+      canPin() ? td("pc-check", tickBox(kind, o)) : null,
+      td("pc-state", sevChip(state, null, {cls: "xs", title: o.stale_label || null})),
+      name,
+      ag || nested ? null : td("pc-context", [
+        el("span", "pc-context-name", context, {title: context}), siteMark(o.site)
+      ]),
+      td("pc-used", used),
+      td("pc-free num", o.stale ? "\u2014" : o.free_text || "\u2014", {title: o.stale_label || o.cap_text}),
+      td("pc-days num" + (!stale && isNum(o.days) && o.days <= 30 ? " pc-low" : ""),
+        o.stale ? "\u2014" : o.days_text || "\u2014", {title: o.stale_label || o.growth_text}),
+      ag ? td("pc-count", volumes) : null,
+      td("vp-pcol", objPinBtn(kind, o))
+    ], {"data-vn-key": "pc:" + kind + ":" + o.id + ":" + state, "data-ask-key": safeAskKey(o.ask_key) || null});
+  }
+  function vpVolumeTable(vols, scope, nested) {
+    return table(vpColumns("vol", vols, scope, nested), vols.map(function (v) {
+      return vpObjectRow("vol", v, null, nested);
+    }), {cls: "pc-table pc-volumes" + (nested ? " pc-in" : "")});
+  }
+  function vpOverSection(vols) {
+    var open = foldOpen("pc:over"), more = vols.slice(10), c = overCount(more);
+    var label = open ? "Show only the first 10 volumes" :
+      "Show " + plural(more.length, "more volume") + " \u00B7 " +
+      (c.crit ? c.crit + " critical \u00B7 " : "") + plural(c.warn, "warning");
+    return el("section", "pc-over", [
+      vpHeading("Over a limit", plural(vols.length, "volume") + " \u00B7 fullest first"),
+      vols.length ? vpVolumeTable(open ? vols : vols.slice(0, 10), "visible volumes over a limit") : null,
+      more.length ? vpFold("pc:over", open, label) : null
+    ], {"data-vn-key": "pc:over"});
+  }
+  function vpGroupCount(key, open, a, n, above) {
+    var text = plural(n, "volume");
+    return [
+      n ? vpFold(key, open, text, "gl-fold pc-toggle", (open ? "Hide " : "Show ") + text + " in " + a.name) :
+        el("span", "gl-muted num", text),
+      above ? el("small", "gl-muted", [
+        "+ " + above, el("span", "pc-long", " over a limit, listed"), " above"
+      ], {title: above + " over a limit, listed above"}) : null
+    ];
+  }
+  function vpAggregateTable(groups, filtered, total) {
+    var cols = vpColumns("aggr", groups.map(function (g) { return g.aggr; }), "listed aggregates");
+    var rows = [];
+    groups.forEach(function (g) {
+      var a = g.aggr;
+      var vols = filtered ? g.shown : g.shown.filter(function (v) { return !vpOverLimit(v); });
+      var key = (filtered ? "pc:results:" : "pc:all:") + a.id;
+      var open = foldOpen(key, filtered && total <= 30);
+      var counts = vpGroupCount(key, open, a, vols.length, g.shown.length - vols.length);
+      rows.push(vpObjectRow("aggr", a, counts));
+      if (open && vols.length) {
+        rows.push(el("tr", "pc-detail", [
+          td("pc-nested", vpVolumeTable(vols, "listed volumes in " + a.name, true), {colspan: cols.length})
+        ], {"data-vn-key": "pc:children:" + a.id}));
+      }
+    });
+    return table(cols, rows, {cls: "pc-table pc-aggregates"});
+  }
+  function vpStorageSection() {
+    var filtered = vfActive(), groups = aggrGroups(), vols = volsShown();
+    var over = filtered ? [] : vols.filter(vpOverLimit);
+    var totals = plural(groups.length, "aggregate") + " \u00B7 " + plural(vols.length, "volume");
+    return el("section", "gl-csec pc-store", [
+      el("div", "pc-filter-head", [
+        vpHeading("Aggregates and volumes", filtered ? "Filtered" : totals), stateChips()
+      ]),
+      filterBar(),
+      filtered ? null : vpOverSection(over),
+      el("section", "pc-groups", [
+        vpHeading(filtered ? "Filter results" : "All aggregates",
+          filtered ? totals : plural(vols.length - over.length, "volume") + " below"),
+        groups.length ? vpAggregateTable(groups, filtered, vols.length) :
+          el("p", "gl-muted", filtered ? "No matches. Try a different search or clear the filters." : "No aggregates in this center.")
+      ], {"data-vn-key": "pc:groups:" + filtered}),
+      canPin() ? tickBar() : null
+    ], {id: "vp-vols", "data-vn-key": "na:store"});
+  }
+
+  /* ---------- tab renderers ---------- */
   function renderOverview(pane) {
     var d = ST.data;
-    var out = el("div", "a-pane");
+    var out = el("div", "a-pane pc-overview");
     out.appendChild(verdictLine());
     if (!hasGlanceKeys(d)) {
       pane.replaceChildren();
@@ -3344,20 +4095,20 @@
     var cards = el("div", "a-centers");
     centerHealthList(d).filter(function (c) { return inSite(c.code); }).forEach(function (ch) { cards.appendChild(centerCard(ch)); });
     strip.appendChild(cards);
-    out.appendChild(strip);
 
-    var grid = el("div", "a-grid", null, {"data-vn-key": "ov:grid"});
+    var grid = el("div", "a-grid pc-grid", null, {"data-vn-key": "ov:grid"});
     var left = el("section", "a-attn", null, {"aria-label": "Needs attention"});
     var all = (d.causes || []).filter(function (c) { return inSite(c.site); });
-    var p1 = causesSorted(all.filter(function (c) { return c.pri === "P1"; }));
-    var p2 = causesSorted(all.filter(function (c) { return c.pri === "P2"; }));
-    var p3 = causesSorted(all.filter(function (c) { return c.pri === "P3"; }));
+    var p1 = all.filter(function (c) { return c.pri === "P1"; });
+    var p2 = all.filter(function (c) { return c.pri === "P2" && !isRolledVolWarn(c); });
+    var p3 = all.filter(function (c) { return c.pri === "P3"; });
+    var roll = volWarnRow();
     left.appendChild(el("div", "a-sec-head", [
       el("h2", "gl-h2", "Needs attention"),
-      all.length ? el("span", "gl-muted", ["worst first \u00B7 one row per cause \u00B7 ", term("P1"), " / P2 / P3 = service priority \u00B7 a row opens what it hits, the steps and where it sits"]) : null
+      (all.length || roll) ? el("span", "gl-muted", ["worst first \u00B7 one row per cause \u00B7 ", term("P1"), " / P2 / P3 = service priority \u00B7 a row opens what it hits, the steps and where it sits"]) : null
     ]));
     var v = effectiveVerdict(d);
-    if (!all.length) {
+    if (!all.length && !roll) {
       if (v.sev === "ok" && !ST.err) {
         left.appendChild(el("div", "a-empty s-ok", [
           el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}),
@@ -3375,13 +4126,26 @@
     }
     if (p1.length) {
       var l1 = el("div", "gl-causes", null, {"data-vn-key": "ov:p1"});
-      p1.forEach(function (c) { l1.appendChild(causeRow(c, {tab: "overview"})); });
+      var vc = p1.filter(isVolCause).sort(function (a, b) { return volPct(b) - volPct(a); });
+      var extra = vc.length > 5 ? vc.slice(5) : [];
+      p1.filter(function (c) { return !isVolCause(c); }).concat(vc.slice(0, 5)).forEach(function (c) {
+        l1.appendChild(causeRow(c, {tab: "overview", compact: true}));
+      });
       left.appendChild(l1);
+      if (extra.length) {
+        var lx = el("div", "gl-causes a-fold", null, {"data-vn-key": "ov:volcrit"});
+        extra.forEach(function (c) { lx.appendChild(causeRow(c, {compact: true, tab: "overview"})); });
+        var bx = foldBtn("ov:volcrit", extra.length + " more critical volume" + (extra.length === 1 ? "" : "s") + " - show them", lx);
+        bx.classList.add("a-foldbtn", "s-crit");
+        left.appendChild(bx);
+        left.appendChild(lx);
+      }
     }
+    if (roll) left.appendChild(el("div", "gl-causes", [roll], {"data-vn-key": "ov:roll"}));
     if (p2.length) {
       var l2 = el("div", "gl-causes a-fold", null, {"data-vn-key": "ov:p2"});
       p2.forEach(function (c) { l2.appendChild(causeRow(c, {compact: true, tab: "overview"})); });
-      var b2 = foldBtn("ov:p2", plural(p2.length, "warning") + " to plan this week", l2, {
+      var b2 = foldBtn("ov:p2", p2.length + " other warning" + (p2.length === 1 ? "" : "s") + " to plan this week", l2, {
         open: ST.showP2 || !p1.length,
         onToggle: function (o) { ST.showP2 = o; }
       });
@@ -3401,13 +4165,15 @@
       left.appendChild(l3);
     }
     grid.appendChild(left);
+    grid.appendChild(pinnedSection());
     out.appendChild(grid);
+    out.appendChild(strip);
     out.appendChild(guideCard());
     var notes = el("details", "a-notes", null, {"data-vn-key": "ov:notes"});
     notes.appendChild(el("summary", null, "Where the old controls went"));
     notes.appendChild(el("ul", null, [
-      el("li", null, "Center filter, pause / refresh now, pinned on top, group by, share to Teams, feedback log: the More menu (top right)."),
-      el("li", null, "Pin, Share to Teams, Useful / Wrong / Noisy, Ask ACT, host actions, expand volume, snapshots and SnapMirror pages: inside each row's Details."),
+      el("li", null, "Center filter, pause / refresh now, group by, share to Teams, feedback log: the More menu (top right)."),
+      el("li", null, "Share to Teams, Useful / Wrong / Noisy, Ask ACT, host actions, expand volume, snapshots and SnapMirror pages: inside each row's Details."),
       el("li", null, "What breaks: the chain picture in every problem and object detail, and the guide card above."),
       el("li", null, "Build drift, certificates, orphaned VMs, host alarms, unmanaged, maintenance: VMware tab > Fleet checks. Disks, EMS, latency, versions: NetApp tab.")
     ]));
@@ -3587,12 +4353,6 @@
         sec.appendChild(el("p", "gl-muted", null, {text: "NetApp was not read at this center: unknown, not OK."}));
         return sec;
       }
-      var agLim = limLabel(na.aggr_warn, na.aggr_crit, " %");
-      var agMax = isNum(na.aggr_max_pct) ? (" \u00B7 expand blocked above " + Math.round(na.aggr_max_pct) + " %") : "";
-      sec.appendChild(el("h3", "gl-h3", [term("Aggregates", "aggregate"), el("small", "gl-muted", " \u00B7 fullest first" + (agLim ? " \u00B7 " + agLim : "") + agMax)]));
-      sec.appendChild(aggrTable(ags, {foldKey: "ok-aggr:" + keySuffix}));
-      sec.appendChild(el("h3", "gl-h3", [term("Volumes", "volume"), el("small", "gl-muted", " \u00B7 fullest first \u00B7 OK volumes folded")]));
-      sec.appendChild(volTable(vols, {foldKey: "ok-vol:" + keySuffix}));
       if (nodes.length) {
         var minSp = (na.disks && isNum(na.disks.min_spares)) ? na.disks.min_spares : null;
         var nl = el("div", "gl-nodes");
@@ -3621,6 +4381,7 @@
       }
       return sec;
     }
+    out.appendChild(vpStorageSection());
     var naNone = [];
     centers.forEach(function (ch) {
       if (!ch.code) return;                    /* drawn below, once */
@@ -3836,6 +4597,8 @@
     });
     body.appendChild(cen);
     w.appendChild(body);
+    var wp = wallPins(8);
+    if (wp) w.appendChild(wp);
     w.appendChild(el("div", "a-wall-foot num", [
       readLine(),
       el("span", "gl-live" + (ST.err ? " bad" : ST.paused ? " paused" : ""), [
@@ -3925,11 +4688,6 @@
     items.push({label: "Refresh now", on: function () { ST.countdown = REFRESH_SEC; fetchData(true); }});
     if (!ONLY_TAB) {
       items.push({sep: true}, {head: "List"});
-      items.push({
-        label: "Pinned rows on top",
-        checked: ST.pinnedTop,
-        on: function () { ST.pinnedTop = !ST.pinnedTop; renderPane("overview"); }
-      });
       if (GRP.on) {
         items.push({
           label: "Group by \u2026",
@@ -4169,7 +4927,11 @@
     if (WALL) return;
     var changed = r.tab !== ST.tab;
     setTab(r.tab);
-    if (r.kind && r.kind !== "center") {
+    if (r.tab === "netapp" && (!r.kind || r.kind === "list")) {
+      vfRead(r.kind === "list" ? r.id : "");
+      if (ST.data) renderPane("netapp");
+    }
+    if (r.kind && r.kind !== "center" && r.kind !== "list") {
       if (ST.data || r.kind === "help") detail(r, false);
       else ST.sheetRoute = {tab: r.tab, kind: r.kind, id: r.id};
     } else {
@@ -4178,13 +4940,67 @@
         var elId = (r.tab === "vmware" ? "vm-" : "na-") + r.id;
         var target = document.getElementById(elId);
         if (target && target.scrollIntoView) target.scrollIntoView({block: "start"});
+      } else if (r.kind === "list" && changed) {
+        var vl = document.getElementById("vp-vols");
+        if (vl && vl.scrollIntoView) vl.scrollIntoView({block: "start"});
       } else if (changed) {
+        if (scrollPos[r.tab] === undefined) window.scrollTo(0, 0);
         restoreScroll(r.tab);
       }
     }
   }
 
   /* ---------- fetching with ETag & sequence ordering ---------- */
+  function applyOpsRefresh(res, manual, seq, done) {
+    if (seq <= ST.appliedSeq) { done(); return; }
+    if (res.notModified) {
+      var failedBefore = !!ST.err;
+      ST.etag = res.etag;
+      ST.err = "";
+      ST.dataAtHm = hmNow();
+      ST.appliedSeq = seq;
+      done();
+      if (WALL || failedBefore) renderAll(true);
+      else renderHeaderState();
+      if (manual) toast("Read again - nothing changed");
+      return;
+    }
+    var prev = {
+      data: ST.data, etag: ST.etag, err: ST.err, at: ST.dataAtHm,
+      site: ST.site, note: ST.siteResetNote,
+      pins: ST.pins, pinsRev: ST.pinsRev, pinsError: ST.pinsError
+    };
+    ST.data = res.doc;
+    ST.etag = res.etag;
+    ST.err = "";
+    ST.dataAtHm = hmNow();
+    if (Array.isArray(res.doc.pins)) ST.pins = res.doc.pins;
+    if (typeof res.doc.pins_revision === "number") ST.pinsRev = res.doc.pins_revision;
+    if (typeof res.doc.pins_error === "string") ST.pinsError = res.doc.pins_error;
+    try {
+      renderAll(ST.hasRendered);
+      if (!WALL && ST.sheetRoute && !sheetState.open) {
+        detail(ST.sheetRoute, false);
+      } else if (!WALL && String(window.location.hash || "").toLowerCase() === "#whatbreaks") {
+        onRoute(parseHash("#whatbreaks"));
+      }
+    } catch (e) {
+      ST.data = prev.data;
+      ST.etag = prev.etag;
+      ST.err = prev.err;
+      ST.dataAtHm = prev.at;
+      ST.site = prev.site;
+      ST.siteResetNote = prev.note;
+      ST.pins = prev.pins;
+      ST.pinsRev = prev.pinsRev;
+      ST.pinsError = prev.pinsError;
+      throw e;
+    }
+    ST.appliedSeq = seq;
+    done();
+    if (GRP.on) grpFetch();
+    if (manual) toast("Refreshed VI & NetApp telemetry");
+  }
   function fetchData(manual) {
     var seq = ++ST.reqSeq;
     ST.inflight += 1;
@@ -4207,47 +5023,11 @@
         });
       })
       .then(function (res) {
-        if (seq <= ST.appliedSeq) { done(); return; }
-        if (res.notModified) {
-          var failedBefore = !!ST.err;
-          ST.etag = res.etag;
-          ST.err = "";
-          ST.dataAtHm = hmNow();
-          ST.appliedSeq = seq;
-          done();
-          if (WALL || failedBefore) renderAll(true);
-          else renderHeaderState();
-          if (manual) toast("Read again - nothing changed");
+        if (dragKey) {
+          ST.pendingRefresh = {res: res, manual: manual, seq: seq, done: done};
           return;
         }
-        var prev = {
-          data: ST.data, etag: ST.etag, err: ST.err, at: ST.dataAtHm,
-          site: ST.site, note: ST.siteResetNote
-        };
-        ST.data = res.doc;
-        ST.etag = res.etag;
-        ST.err = "";
-        ST.dataAtHm = hmNow();
-        try {
-          renderAll(ST.hasRendered);
-          if (!WALL && ST.sheetRoute && !sheetState.open) {
-            detail(ST.sheetRoute, false);
-          } else if (!WALL && String(window.location.hash || "").toLowerCase() === "#whatbreaks") {
-            onRoute(parseHash("#whatbreaks"));
-          }
-        } catch (e) {
-          ST.data = prev.data;
-          ST.etag = prev.etag;
-          ST.err = prev.err;
-          ST.dataAtHm = prev.at;
-          ST.site = prev.site;
-          ST.siteResetNote = prev.note;
-          throw e;
-        }
-        ST.appliedSeq = seq;
-        done();
-        if (GRP.on) grpFetch();
-        if (manual) toast("Refreshed VI & NetApp telemetry");
+        applyOpsRefresh(res, manual, seq, done);
       })
       .catch(function (err) {
         done();

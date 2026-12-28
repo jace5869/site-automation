@@ -37,14 +37,17 @@ Work from the top down. You can stop as soon as you know enough.
 1. **The headline** says in one sentence whether something needs action now.
 2. **The gauges** show the worst value of each kind, four for VMware and four for NetApp. The thin outer band marks the
    limits. A grey piece was not read. Click a gauge to open what is behind it.
-3. **The center cards** show each site: VMware state, NetApp state, and the worst thing there.
-4. **Needs attention** lists the problems, worst first, one row per cause. Each row says what it **hits** and what
-   to do **next**. When a host is down and that leaves its cluster without a spare, that is one row, not two.
+3. **Needs attention (left) and Pinned (right):** *Needs attention* lists the problems, worst first, as short rows
+   (open **Details** for what it **hits** and what to do **next**). Volumes over their warning limit are rolled into one
+   row with **Show all N**. *Pinned* shows up to 8 aggregates, volumes or datastores pinned for the whole team (drag or
+   **Arrange** if you have the **Pin** right). A pin that cannot be read stays grey; a removed item says **Not found**.
+4. **The center cards** sit below and show each site: VMware state, NetApp state, and the worst thing there.
 5. **Click a row.** A panel opens with what it means, what to check first, what to do then, and where it sits.
 6. **To get back:** the **Back** button in the panel, or the **Esc** key. The **Overview** tab is always the main page.
 
-The **VMware** and **NetApp** tabs show everything, healthy or not. Use them, or the search box, to look up one
-host, VM or datastore.
+The **VMware** tab shows hosts, clusters and datastores; the **NetApp** tab opens with one **Aggregates and volumes**
+list where you can search, filter, tick several items and pin them to the overview. Use them, or the search box, to
+look up one host, VM or datastore.
 
 | You see | It means | What you do |
 |---|---|---|

@@ -711,8 +711,9 @@ class ViGlanceChromeTests(unittest.TestCase):
         cdp.js("Array.from(document.querySelectorAll('.gl-head-r button')).find(b => /More/.test(b.textContent)).click()")
         self.assertTrue(cdp.wait_js("!!document.querySelector('.gl-menu:not([hidden])')", timeout=5))
         menu_txt = cdp.js("document.querySelector('.gl-menu:not([hidden])').innerText")
-        for word in ("All centers", "Resume auto-refresh", "Refresh now", "Pinned rows on top", "Group by", "Share to Teams", "Feedback log"):
+        for word in ("All centers", "Resume auto-refresh", "Refresh now", "Group by", "Share to Teams", "Feedback log"):
             self.assertIn(word, menu_txt, word)
+        self.assertNotIn("Pinned rows on top", menu_txt)
         cdp.js("Array.from(document.querySelectorAll('.gl-menu:not([hidden]) button')).find(b => /Refresh now/.test(b.textContent)).click()")
         self.assertTrue(cdp.wait_js("document.body.innerText.includes('nothing changed')", timeout=5))
         self.assertTrue(state["got_304"])

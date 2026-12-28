@@ -2864,7 +2864,7 @@ function pageAccessEditor() {
 
   function counts(page, level) {
     const groups = new Set(), people = new Set();
-    for (const source of level === "View" ? page.levels : [level]) {
+    for (const source of level === "View" ? page.levels.filter(l => l !== "Pin") : [level]) {
       const row = rows[page.id][source];
       for (const name of [...row.group, ...seeds(page, source)]) groups.add(name.toUpperCase());
       for (const name of row.person) people.add(name.toUpperCase());

@@ -51,7 +51,7 @@ def _templates_text(templates, limit=6):
     for t in templates or ():
         if not isinstance(t, dict):
             continue
-        what = " + ".join(w for w, on in (("View", t.get("view")), ("Run", t.get("run")), ("Approve", t.get("approve")), ("Edit", t.get("edit"))) if on)
+        what = " + ".join(w for w, on in (("View", t.get("view")), ("Run", t.get("run")), ("Approve", t.get("approve")), ("Edit", t.get("edit")), ("Pin", t.get("pin"))) if on)
         parts.append("%s (%s)" % (t.get("name") or t.get("key") or "?", what or "nothing"))
     more = len(parts) - limit
     return ", ".join(parts[:limit]) + (" +%d more" % more if more > 0 else "")
@@ -95,7 +95,7 @@ def _until_text(g, now):
 
 
 def _gives(t):
-    return " + ".join(w for w, on in (("View", t.get("view")), ("Run", t.get("run")), ("Approve", t.get("approve")), ("Edit", t.get("edit"))) if on)
+    return " + ".join(w for w, on in (("View", t.get("view")), ("Run", t.get("run")), ("Approve", t.get("approve")), ("Edit", t.get("edit")), ("Pin", t.get("pin"))) if on)
 
 
 def _src(kind, text, title=""):
@@ -206,7 +206,7 @@ def access_model(portal, cn, rows, doc, state):
                                                  or rows.get(key, {}).get("name") != t["name"]):
                 continue
             target = subject(g["target_type"], g["subject"], g)
-            for role in ("view", "run", "approve", "edit"):
+            for role in ("view", "run", "approve", "edit", "pin"):
                 if t.get(role):
                     target["direct"].setdefault(key + "/" + role, []).append(g["id"])
 
@@ -231,6 +231,7 @@ def access_model(portal, cn, rows, doc, state):
         for b in blocked:
             subject("person", b["cn"], b)
         page_rows.append(dict(key=page_key, label=page["label"], menu=page["category"], edit="Edit" in page["levels"],
+                              levels=[lvl.lower() for lvl in page["levels"]],
                               mode=access.page_mode(cfg, key, pages), blocked={b["edipi"]: b["object_guid"] for b in blocked}))
         for level in page["levels"]:
             for kind, names in pages.get(key, {}).get(level, {}).items():
@@ -261,7 +262,8 @@ def _grant_screen_href(cfg, req):
     key = str(req.get("item_key") or "")
     label = str(req.get("item_label") or "")
     if kind == "page":
-        pkey = key if key.startswith("page_") else "page_" + key
+        base_key = key.split(":", 1)[0]
+        pkey = base_key if base_key.startswith("page_") else "page_" + base_key
         return "?tab=grants&tpl=" + quote(pkey, safe="")
     # Template request: match by action key or template name if known
     if key.startswith("tpl:"):
@@ -925,7 +927,8 @@ def activity_tab(log, query):
               "access_changed": "Access changed", "look_changed": "Look changed", "start_changed": "First page changed", "export": "Exported",
               "portal_grant_added": "Access changed", "portal_grant_removed": "Access changed",
               "portal_grant_expired": "Access changed", "portal_grant_changed": "Access changed",
-              "ops_groups_changed": "Groups changed"}
+              "ops_groups_changed": "Groups changed",
+              "ops_pins_changed": "Pins changed"}
     rows = []
     term = query.get("q", "")
     for rec in reversed(log.read(limit=5000)):
@@ -950,6 +953,9 @@ def activity_tab(log, query):
         if event == "ops_groups_changed":
             target = "Operations groups (%s)" % (rec.get("page") or "VI & NetApp")
             detail = rec.get("detail") or ""
+        if event == "ops_pins_changed":
+            target = "VI & NetApp pins"
+            detail = rec.get("detail") or ""
         if event in ("portal_grant_added", "portal_grant_removed", "portal_grant_expired", "portal_grant_changed"):
             target = rec.get("display_name") or rec.get("subject") or "Portal access"
             detail = _grant_audit_detail(rec)
@@ -962,7 +968,7 @@ def activity_tab(log, query):
                 rows.append("<tr>%s</tr>" % "".join("<td>%s</td>" % e(c) for c in cells))
     filters = '<form class="filters2">%s<select name="event" aria-label="Event"><option value="">All events</option>%s</select>' % (
         hidden("tab", "activity"), "".join('<option%s>%s</option>' % (" selected" if query.get("event") == v else "", v)
-                                         for v in ("Launched", "Approved", "Denied", "Refused", "Access changed", "Groups changed", "Look changed", "First page changed", "Exported")))
+                                         for v in ("Launched", "Approved", "Denied", "Refused", "Access changed", "Groups changed", "Pins changed", "Look changed", "First page changed", "Exported")))
     return filters + '<input type="search" name="q" aria-label="Search activity" value="%s"><button>Search</button></form>' % e(term) + table(
         ["Time (UTC)", "Who", "Event", "Template", "Detail"], "".join(rows)) + ("" if rows else '<p class="empty">No matching activity.</p>')
 
@@ -975,6 +981,7 @@ def page_access_tab(cfg, cn, nav, doc, fields, groups):
     notice = "Legacy name lists. Use Admin > Access for page modes and timed grants."
     legacy = {"demands": "Portal admins and configured groups" if any(cfg.page_seeds.get("demands", {}).values())
               else "Portal admins only",
+              "ops": "Portal readers can view. Portal admins can pin.",
               "zta": "Portal readers can view. " + ("Runners can edit." if cfg.requesters or cfg.requester_groups
                                                    else "Readers can edit.")}
     audit = doc.get("page_audit", {})
@@ -1242,7 +1249,7 @@ def change_person_view(portal, pages, page, person, role, value, adds, drops):
     if role == "view":
         direct = [dict(key=key, role=r, grant_id=g["id"]) for g in cfg.grant_store.active_template_grants()
                   if g["target_type"] == "person" and g["object_guid"] == guid
-                  for tick in g["templates"] if tick["key"] == key for r in ("view", "edit") if tick.get(r)]
+                  for tick in g["templates"] if tick["key"] == key for r in ("view", "edit", "pin") if tick.get(r)]
         inherited = any(access.page_source(cfg, cn, page, "View", pages, pages, omit_guid=guid) for cn in identities)
         if not inherited and page == "snapshots":
             inherited = any(portal.snapshots_by_template(cn, blocks=False) for cn in identities)

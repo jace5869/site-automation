@@ -17,16 +17,18 @@ FIELDS = {*GROUP_FIELDS, "template", "on_portal", "confirm_again"}
 
 
 # The first route is the navigation target. A trailing /* covers an API namespace.
-def _page(label, routes, editable=False, nav_label=None, reports=()):
+def _page(label, routes, editable=False, nav_label=None, reports=(), levels=None):
     return {"label": label, "reports": reports, "nav_label": nav_label or label, "category": "Zero Trust & Demands" if editable else "Operations",
-            "routes": routes.split() + ([] if editable else ["/operations"]), "levels": ("View", "Edit") if editable else ("View",)}
+            "routes": routes.split() + ([] if editable else ["/operations"]),
+            "levels": tuple(levels) if levels is not None else (("View", "Edit") if editable else ("View",))}
 
 
 PAGES = {
-    "ops": _page("VI & NetApp", "/ops /ancc /ancc-ops /vi-netapp /esxi /netapp /api/netapp /api/ops /api/operations/esxi /api/ops/groups /api/ops/action /ops/feedback /ops/feedback.csv /api/ops/feedback",
+    "ops": _page("VI & NetApp", "/ops /ancc /ancc-ops /vi-netapp /esxi /netapp /api/netapp /api/ops /api/operations/esxi /api/ops/groups /api/ops/pins /api/ops/action /ops/feedback /ops/feedback.csv /api/ops/feedback",
                  reports=("netapp-refresh-volume-list", "netapp-volume-list", "netapp-expand-a-volume", "netapp-expand",
                           "netapp-ontap-health-report", "netapp-ontap-hardware-inventory", "netapp-hardware",
-                          "netapp-ontap-capacity-trends", "esxi-network-check", "esxi-security-settings")),
+                          "netapp-ontap-capacity-trends", "esxi-network-check", "esxi-security-settings"),
+                 levels=("View", "Pin")),
     "snapmirror": _page("SnapMirror", "/ops/snapmirror /api/ops/snapmirror /api/ops/snapmirror/*"),
     "snapshots": _page("NetApp snapshots", "/ops/snapshots /api/ops/snapshots",
                  reports=("netapp-delete-snapshots", "netapp-snapshot-reclaim-estimate")),
@@ -131,13 +133,16 @@ def page_routes(path, method):
                 edit = method == "POST" and "Edit" in page["levels"]
                 if key == "demands" and re.fullmatch(r"/api/demands/DMNDN[0-9]{7}/read", path, re.I | re.ASCII):
                     edit = False  # A reader's own read receipt.
-                matches.append((key, "Edit" if edit else "View"))
+                if key == "ops" and path == "/api/ops/pins" and method == "POST":
+                    matches.append((key, "Pin"))
+                else:
+                    matches.append((key, "Edit" if edit else "View"))
                 break
     return matches
 
 
 def page_role(key, level):
-    suffix = "read" if level == "View" else "write"
+    suffix = {"View": "read", "Edit": "write", "Pin": "pin"}.get(level, level.lower())
     return ("demands_" if key == "demands" else "page_" + key + "_") + suffix
 
 
@@ -158,7 +163,7 @@ def page_mode(cfg, key, rows):
         return row["mode"]
     if getattr(cfg, "page_access_enforce", False) or key in ("insights", "demands"):
         return "locked"
-    return "locked" if any(any(row.get(level, {}).values()) for level in PAGES[key]["levels"]) else "open"
+    return "locked" if any(any(row.get(level, {}).values()) for level in PAGES[key]["levels"] if level != "Pin") else "open"
 
 
 def block_for(cn, key, rows):
@@ -195,6 +200,8 @@ def page_reason(cfg, cn, key, level="View", rows=None):
 
 def page_source(cfg, cn, key, level, restrictions, rows, omit_guid=""):
     """Positive sources only. The Access editor can preview removal of one person's direct ticks."""
+    if level == "Pin" and not page_source(cfg, cn, key, "View", restrictions, rows, omit_guid=omit_guid):
+        return ""
     opened = page_mode(cfg, key, restrictions) == "open"
     if opened:
         # A scoped template tick alone never confers whole-portal View.
@@ -213,11 +220,18 @@ def page_source(cfg, cn, key, level, restrictions, rows, omit_guid=""):
             if omit_guid and grant["target_type"] == "person" and grant.get("object_guid") == omit_guid:
                 continue
             for tick in grant["templates"]:
-                if tick["key"] == "page_" + key and (tick.get("edit") or (level == "View" and tick.get("view"))):
+                if tick["key"] != "page_" + key:
+                    continue
+                if level == "Pin":
+                    ok = bool(tick.get("pin"))
+                elif level == "Edit":
+                    ok = bool(tick.get("edit"))
+                else:
+                    ok = bool(tick.get("view") or tick.get("edit"))
+                if ok:
                     return "via " + grant["subject"]
-    for check in PAGES[key]["levels"]:
-        if level == "Edit" and check != level:
-            continue
+    checks = [c for c in (("View", "Edit") if level == "View" else (level,)) if c in PAGES[key]["levels"]]
+    for check in checks:
         row = rows.get(key, {}).get(check, {})
         suffix = " via Edit" if check != level else ""
         if any(cn.casefold() == name.casefold() for name in row.get("person", [])):
@@ -277,7 +291,9 @@ def validate_pages(rows):
                     raise ValueError("Invalid or duplicate page grant for " + key)
 
 
-def denied_message(cfg, key):
+def denied_message(cfg, key, level="View"):
+    if level == "Pin":
+        return "You do not have Pin access on %s. Ask %s to add Pin in Admin > Access." % (PAGES[key]["label"], cfg.access_contact)
     return "You do not have access to %s. Ask %s to add you in Admin > Access." % (PAGES[key]["label"], cfg.access_contact)
 
 
