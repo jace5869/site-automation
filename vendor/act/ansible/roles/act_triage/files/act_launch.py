@@ -44,7 +44,7 @@ def refuse(args, error=None):
                            "finished_at": stamp, "duration_s": 0, "exit_code": 2, "status": "error", "summary": "",
                            "stop_reason": message, "changed": False, "commands": [], "denied": [], "files_changed": [],
                            "pre_approved_patterns": [], "race": None, "tokens": None, "model_retries": 0,
-                           "delegations": []}, f)
+                           "delegations": [], "steps": []}, f)
         except OSError as write_error:
             print("act_launch: could not write the result (%s)" % type(write_error).__name__, file=sys.stderr)
     return 2

@@ -15,6 +15,9 @@
   stops and asks at a failed step, saves the result table, and `:runbook resume` goes on later. A normal
   request with two or more steps shows the same step lines. ACT for Windows stays at 0.7.3.
   Details: ACT changelog 0.7.4.
+  A result that the ACT launcher writes when it refuses its input now carries the new `steps` list (empty), like
+  every other ACT result. ACT 0.7.4 also sends the model no action tools when it only reads piped evidence
+  (alarm, outage and log analysis); the jobs keep their own setting for that as a second guard.
 
 **To set up** — Sync the AAP project and run **Site portal - deploy** for the Access change. No template setup
 is needed. For ACT 0.7.4 on your Linux servers, run **ACT - find and replace old copies** (Check first); jobs

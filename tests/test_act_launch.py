@@ -177,7 +177,7 @@ class Launch(unittest.TestCase):
                                   "model": "", "started_at": stamp, "finished_at": stamp, "duration_s": 0, "exit_code": 2,
                                   "status": "error", "summary": "", "stop_reason": REFUSAL, "changed": False, "commands": [],
                                   "denied": [], "files_changed": [], "pre_approved_patterns": [], "race": None,
-                                  "tokens": None, "model_retries": 0, "delegations": []})      # 0.6.28: delegations
+                                  "tokens": None, "model_retries": 0, "delegations": [], "steps": []})      # 0.6.28: delegations, 0.7.4: steps
 
     def test_exec_failure(self):
         self.assert_refused(self.launch(payload(GENAI_KEY="private"), python=str(self.dump)), REFUSAL + " (FileNotFoundError)")
