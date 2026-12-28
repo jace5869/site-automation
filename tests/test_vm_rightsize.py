@@ -570,6 +570,13 @@ class StoredPeaks(unittest.TestCase):
         self.assertFalse(peaks(["2026-10-24T00:00", "2026-10-25T00:00", "2026-10-25T01:00"])["recurring"])
         self.assertIn("02:00-03:00", peaks(["2026-10-24T00:00", "2026-10-25T01:00", "2026-10-26T01:00"])["pattern"])
         self.assertIn("first day", peaks(["2026-03-31T22:00", "2026-04-30T22:00"])["pattern"])
+        start = datetime.datetime(2026, 10, 10, 22, tzinfo=datetime.timezone.utc)   # the 25-hour day: 12 h 15 min is not most of it
+        times = [start + datetime.timedelta(minutes=i * 5) for i in range(288 * 20)]
+        local = [t.astimezone(tz) for t in times]
+        values = [(8500 if t.day == 25 else 10000) if t.day in (22, 23, 24, 25) and (3, 0) <= (t.hour, t.minute) < (15, 15) else 1000
+                  for t in local]
+        long_days = rs.cpu_peaks(values, times, 85, times[-1].timestamp(), tz)
+        self.assertEqual((long_days["pattern"], long_days["recurring_hits"]), ("most of the day on 3 days", 3))
 
     def test_outputs_share_history(self):
         from test_full_on_purpose import render, tasks

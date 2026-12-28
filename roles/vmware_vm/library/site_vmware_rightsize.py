@@ -258,8 +258,10 @@ def cpu_peaks(values, times, high, now, tz):
             label = "%s %02d:00-%02d:00" % (when, hour, (hour + 1) % 24)
     # The long days carry the label only when three of them reached the level printed beside it.
     reached = set(d for (kind, _), days in groups.items() if kind == "hour" for d, v in days.items() if v >= best[0])
-    # A long day has more than 12 hours of busy readings; a quarter of an hour in each of 13 hours is not one.
-    full = [d for d, hours in hot_hours.items() if len(hours) > 12 and daily.get(d.strftime("%Y-%m-%d"), (0, 0))[1] > 144]
+    # A long day is busy for more than half of its readings (a clock-change day has 276 or 300, a full day 288);
+    # a quarter of an hour in each of 13 hours is not one.
+    full = [d for d, hours in hot_hours.items() if len(hours) > 12
+            and daily[d.strftime("%Y-%m-%d")][1] * 2 > max(daily[d.strftime("%Y-%m-%d")][0], 288)]
     if best[0] and len(reached.intersection(full)) >= 3 and len(full) * 2 >= len(dates):    # no single hour to name
         label, hits = "most of the day on %d days" % len(full), len(reached.intersection(full))
     # The thresholds compare the exact value: 84.99% is not 85%. summarize() rounds it for display.
