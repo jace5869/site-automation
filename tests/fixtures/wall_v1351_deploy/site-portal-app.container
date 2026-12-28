@@ -15,6 +15,11 @@ Volume=@WORK@/etc/app:/app:ro,Z
 Volume=@WORK@/etc/settings.json:/etc/site-portal/settings.json:ro,Z
 Volume=@WORK@/etc/actions.json:/etc/site-portal/actions.json:ro,Z
 Volume=site-portal-data.volume:/data:U,Z
+Volume=site-portal-sources-secret:/app/sources-secret:U,Z
+Environment=PORTAL_SOURCES_SECRET_DIR=/app/sources-secret
+Environment=PORTAL_SOURCES=1
+Environment=PORTAL_SOURCES_DOMAINS=@DOMAIN@
+Environment="PORTAL_OPS_SOURCES_TEMPLATE=Site portal - sources"
 # the report website, read-only
 Volume=@WORK@/reports:/reports:ro,z
 Environment=PORTAL_SETTINGS=/etc/site-portal/settings.json
