@@ -91,7 +91,7 @@
   vars:
     _report: "{{ _mr_doc }}"
     report_web_dest: "{{ _mr_web_dest }}"
-  when: report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0
+  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0
 
 - name: Mail relay | stop before approval in an old workflow
   ansible.builtin.fail:

@@ -635,16 +635,16 @@
              if ansible_check_mode else '' }}
         _report_web_folder: "{{ 'dry-run' if ansible_check_mode else '' }}"
       when: >-
-        report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0
-        or report_web_dest | default('') | length > 0
+        report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0
+        or report_web_dest | default('', true) | length > 0
 
     - name: Patch hosts | no report sent (report_email_to and report_web_dest are not set)
       ansible.builtin.debug:
         msg: "No report sent: set report_email_to (the template's Variables) or report_web_dest (docs/EMAIL_REPORTS.md)."
       run_once: true
       when: >-
-        report_email_to | default([]) | length == 0 and report_email_also | default([]) | length == 0
-        and report_web_dest | default('') | length == 0
+        report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | length == 0
+        and report_web_dest | default('', true) | length == 0
 
     # the job's end: failed when a host could not be patched or needs a look - after every other host and the report
     - name: Patch hosts | the job fails - hosts could not be patched or need a look (patch_fail_on_could_not)

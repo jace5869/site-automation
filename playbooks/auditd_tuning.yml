@@ -52,7 +52,7 @@
         _report: >-
           {{ ansible_play_hosts_all | map('extract', hostvars) | list
              | auditd_tune_report(ansible_play_hosts_all, ansible_check_mode, auditd_tuning_workflow | default(false) | bool) }}
-      when: report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0 or report_web_dest | default('') | length > 0
+      when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or report_web_dest | default('', true) | length > 0
 
 - name: Linux - auditd tuning - after the report
   hosts: "{{ target | default('all') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
@@ -62,7 +62,7 @@
       ansible.builtin.debug:
         msg: "No email: report_email_to is not set (docs/EMAIL_REPORTS.md)."
       run_once: true
-      when: report_email_to | default([]) | length == 0 and report_email_also | default([]) | length == 0
+      when: report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | length == 0
 
     - name: Auditd tuning | not read, or a change failed or was put back, on this host
       ansible.builtin.fail:

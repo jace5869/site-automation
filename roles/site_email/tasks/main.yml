@@ -73,14 +73,14 @@
     _email_to: >-
       {{ (_report_to_only if _report_to_only is defined
           else _report_email_to_override | email_recipients([], report_email_also_domains) if _report_email_to_override is defined
-          else report_email_to | email_recipients(report_email_also | default([]), _email_also_domains))
+          else report_email_to | email_recipients(report_email_also | default([], true), _email_also_domains))
          if not _report_email_skip | default(false) | bool else [] }}
     _email_cc: >-
       {{ [] if _report_to_only is defined else
          ((report_email_cc | replace(',', ' ') | replace(';', ' ')).split() if report_email_cc is string
           else report_email_cc) | map('string') | map('trim') | select | unique | list }}
     _email_also_refused: >-
-      {{ report_email_also | default([]) | email_also_refused(_email_also_domains)
+      {{ report_email_also | default([], true) | email_also_refused(_email_also_domains)
          if not _report_email_skip | default(false) | bool and _report_email_to_override is not defined else [] }}
 
 - name: Email | not sent to these, from "Also email the report to" (report_email_also)
@@ -121,10 +121,10 @@
 
 - name: Email | the report website (report_web_dest)
   ansible.builtin.set_fact:
-    _web_on: "{{ (report_web_dest | default('') | string | trim | length > 0 and not _report_web_skip | default(false) | bool) }}"
-    _web_copy: "{{ (report_web_dest | default('') | string | trim | length > 0 and not _report_web_skip | default(false) | bool) and report_web_copy | default(false) | bool }}"
+    _web_on: "{{ (report_web_dest | default('', true) | string | trim | length > 0 and not _report_web_skip | default(false) | bool) }}"
+    _web_copy: "{{ (report_web_dest | default('', true) | string | trim | length > 0 and not _report_web_skip | default(false) | bool) and report_web_copy | default(false) | bool }}"
     _web_win: >-
-      {{ (report_web_dest | default('') | string | trim | length > 0 and not _report_web_skip | default(false) | bool) and report_web_host | default('') | string | trim | length > 0
+      {{ (report_web_dest | default('', true) | string | trim | length > 0 and not _report_web_skip | default(false) | bool) and report_web_host | default('') | string | trim | length > 0
          and not report_web_copy | default(false) | bool }}
     _web_theme: "{{ report_web_theme | default('atlas') | report_web_look }}"
     _web_report: >-
@@ -138,7 +138,7 @@
           {'title': _report_subject | default('Report'), 'status': 'info',
            'sections': [{'title': 'Report', 'lines': (_report_body | default('')).splitlines()}]}) | report_act_off(_act_off | bool)
           | report_act_old(_act_old) }}
-    _email_any: "{{ _email_to | length > 0 or (report_web_dest | default('') | string | trim | length > 0 and not _report_web_skip | default(false) | bool) }}"
+    _email_any: "{{ _email_to | length > 0 or (report_web_dest | default('', true) | string | trim | length > 0 and not _report_web_skip | default(false) | bool) }}"
     # set below when the website copy still failed (report_web_required: false); '' again for each report of a play
     _web_failed: ""
     _email_notice: ""
@@ -346,7 +346,7 @@
         or report_email_xlsx | bool) and not _email_dry
         and (_email_to | length > 0 or (_web_on | bool and report_web_files | default(true) | bool))
 
-    - name: Email | publish the report on the report website ({{ report_web_dest | default('') }})
+    - name: Email | publish the report on the report website ({{ report_web_dest | default('', true) }})
       site_report_web:
         dest: "{{ report_web_dest | trim }}"
         url: "{{ report_web_url | default('') | trim }}"

@@ -36,7 +36,7 @@
     _inc_suggest: "{{ incident_act_suggest | default(false) | string | lower in ['yes', 'true', '1', 'on', 'y'] }}"
     _inc_sop_write: "{{ incident_act_sop | default(false) | string | lower in ['yes', 'true', '1', 'on', 'y'] }}"
     _inc_to: >-
-      {{ incident_docs_email_to | email_recipients(report_email_also | default([]), report_email_also_domains | default([])) }}
+      {{ incident_docs_email_to | email_recipients(report_email_also | default([], true), report_email_also_domains | default([])) }}
 
 # 1.112.0: the AAR from an outage review - the boxes left empty are filled from the review's draft; what was typed wins
 - name: Incident docs | the outage review to fill from (incident_review)
@@ -85,7 +85,7 @@
     fail_msg: >-
       Not made: "Email the documents to" (report_email_also) is empty
       {{- (', and refused: ' ~ (report_email_also | email_also_refused(report_email_also_domains | default([])) | join('; ')))
-          if report_email_also | default('') | string | trim | length > 0 else '' }}. Type one or more email addresses.
+          if report_email_also | default('', true) | string | trim | length > 0 else '' }}. Type one or more email addresses.
     quiet: true
 
 - name: Incident docs | the SOP is left out

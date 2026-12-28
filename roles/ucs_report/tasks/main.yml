@@ -56,12 +56,12 @@
           | chrome_report_view({'kind_label': 'Compute · native UCS domain & chassis view'}))
          if report_servers_view | default(true) | bool else {} }}
     _report_xlsx: "{{ _ucs_xlsx }}"
-  when: report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0 or report_web_dest | default('') | length > 0
+  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or report_web_dest | default('', true) | length > 0
 
 - name: UCS | no email
   ansible.builtin.debug:
     msg: "No email: report_email_to is not set (docs/EMAIL_REPORTS.md)."
-  when: report_email_to | default([]) | length == 0 and report_email_also | default([]) | length == 0
+  when: report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | length == 0
 
 - name: UCS | the models and counts as job artifacts (ucs_inventory)
   ansible.builtin.set_stats:

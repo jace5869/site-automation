@@ -133,7 +133,7 @@
     report_web_names: "{{ _war_web.names }}"
     report_web_page: "{{ _war_web.page }}"
     report_web_latest: "{{ _war_web.latest }}"
-  when: report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0 or _war_web.dest | length > 0
+  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or _war_web.dest | length > 0
 
 - name: WAR | ServiceNow read, every group there (servicenow_war_fail)
   ansible.builtin.assert:

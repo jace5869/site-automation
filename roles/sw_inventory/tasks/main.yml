@@ -79,7 +79,7 @@
             keep_days: "{{ sw_inventory_keep_days | int }}"
             xlsx_max_rows: "{{ sw_inventory_xlsx_max_rows | int }}"
             web_max_packages: "{{ sw_inventory_web_max_packages | int }}"
-            web_server_view: "{{ report_web_dest | default('') | trim | length > 0 and report_servers_view | default(true) | bool }}"
+            web_server_view: "{{ report_web_dest | default('', true) | trim | length > 0 and report_servers_view | default(true) | bool }}"
             email_max_mb: "{{ sw_inventory_email_max_mb | float }}"
             top: "{{ sw_inventory_report_top | int }}"
           register: _sw_run
@@ -115,7 +115,7 @@
 
     # the website and the email on their own: a mail setting missing never keeps the page off the website, and back
     - name: Software inventory | the report website (report_web_dest)
-      when: report_web_dest | default('') | length > 0
+      when: report_web_dest | default('', true) | length > 0
       block:
         - name: Software inventory | publish it
           ansible.builtin.include_role:
@@ -149,7 +149,7 @@
     - name: Software inventory | the email (report_email_to)
       when:
         - sw_inventory_email | bool
-        - report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0
+        - report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0
       block:
         - name: Software inventory | email it
           ansible.builtin.include_role:
@@ -170,7 +170,7 @@
     - name: Software inventory | no email
       ansible.builtin.debug:
         msg: "No email: {{ 'sw_inventory_email is false' if not sw_inventory_email | bool else 'report_email_to is not set (docs/EMAIL_REPORTS.md)' }}."
-      when: not sw_inventory_email | bool or (report_email_to | default([]) | length == 0 and report_email_also | default([]) | length == 0)
+      when: not sw_inventory_email | bool or (report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | length == 0)
   always:
     - name: Software inventory | the hosts' reads, deleted (only the folder this run made)
       ansible.builtin.file:

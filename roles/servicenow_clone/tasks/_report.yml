@@ -20,4 +20,4 @@
     name: site_email
   when:
     - snclone_report_enabled | bool
-    - (report_email_to | default([]) | length > 0) or (report_email_also | default([]) | length > 0) or (report_web_dest | default('') | trim | length > 0)
+    - (report_email_to | default([], true) | length > 0) or (report_email_also | default([], true) | length > 0) or (report_web_dest | default('', true) | trim | length > 0)

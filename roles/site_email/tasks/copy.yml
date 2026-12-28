@@ -10,7 +10,7 @@
 # of the run. A dry run (Check) lists what it would copy and writes nothing. One page: copy_page.yml.
 - name: Copy | report_web_dest is set
   ansible.builtin.assert:
-    that: report_web_dest | default('') | string | trim | length > 0
+    that: report_web_dest | default('', true) | string | trim | length > 0
     fail_msg: >-
       Set report_web_dest (and report_web_url) in playbooks/group_vars/all.yml, as for the report jobs: where the pages go
       (docs/WEB_REPORTS.md, "The copy job").

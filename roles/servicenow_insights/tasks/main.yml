@@ -557,7 +557,7 @@
   when: >-
     servicenow_insights_backlog_docx | bool and _sni.ok | default(false) | bool and not ansible_check_mode and
     (((_sni_model.scopes | default({})).all | default({})).autobl | default({})).rows | default([]) | length > 0 and
-    (report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0)
+    (report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0)
   block:
     - name: Insights | a temporary folder on the AAP side
       ansible.builtin.tempfile:
@@ -627,9 +627,9 @@
                                   'db': _sni_db_say if servicenow_insights_db | bool else {},
                                   'store_line': (_sni_store_say | default({})).page | default(''),
                                   'backlog_docx': _sni_bk_attach | default([]) | length > 0,
-                                  'backlog_xlsx': servicenow_insights_xlsx | bool and (report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0)}) }}
+                                  'backlog_xlsx': servicenow_insights_xlsx | bool and (report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0)}) }}
       when: >-
-        _sni.ok | default(false) | bool and (report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0
+        _sni.ok | default(false) | bool and (report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0
         or _sni_web.on | bool)
 
   always:

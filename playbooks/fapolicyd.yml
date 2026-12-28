@@ -97,7 +97,7 @@
         _fa_actions: >-
           {{ portal_actions if portal_actions | default({}) | length > 0
              else (lookup('ansible.builtin.file', playbook_dir ~ '/../roles/site_portal_stack/files/actions.yml') | from_yaml).actions | default({}, true) | portal_action_modes(portal_ticket_mode | default('dry_run')) }}
-      when: report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0 or report_web_dest | default('') | length > 0
+      when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or report_web_dest | default('', true) | length > 0
 
 - name: Fapolicyd - after the report
   hosts: "{{ target | default('all') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
@@ -107,7 +107,7 @@
       ansible.builtin.debug:
         msg: "No email: report_email_to is not set (docs/EMAIL_REPORTS.md)."
       run_once: true
-      when: report_email_to | default([]) | length == 0 and report_email_also | default([]) | length == 0
+      when: report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | length == 0
 
     - name: Fapolicyd | not changed on this host (after the report)
       ansible.builtin.fail:

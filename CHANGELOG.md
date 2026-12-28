@@ -20,6 +20,8 @@
 - The old per-browser pins (`sa.viglance.pins`, **Pin** on problem rows, **Pinned rows on top** in **More**) are
   removed and the stored key is deleted. A damaged `ops-pins.json` stops writes with **SA-OPS-06** while the page
   keeps opening.
+- **An empty report setting no longer stops a job.** `report_email_to:`, `report_email_also:` or `report_web_dest:` with
+  nothing after it counts as not set. Before, the job ended with *object of type 'NoneType' has no len()*.
 
 **To set up** — Admin > Access, tick **Pin** for the people who may pin.
 

@@ -50,7 +50,7 @@
     name: site_email
   vars:
     _report: "{{ _tva_report }}"
-  when: report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0 or report_web_dest | default('') | length > 0
+  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or report_web_dest | default('', true) | length > 0
 
 - name: Template audit | AAP could not be read
   ansible.builtin.fail:

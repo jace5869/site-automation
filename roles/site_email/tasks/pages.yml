@@ -5,7 +5,7 @@
 # Input: _pages_chunks (lists of {key, v}), _pages_model, _pages_web, _pages_opts (the page's settings less the links),
 # _pages_doc_opts (the report's). Only where site_report_web writes the website itself: not report_web_copy, not
 # report_web_host.
-- name: Email | the pages, {{ _pages_chunks | map('length') | sum }} in {{ _pages_chunks | length }} calls ({{ report_web_dest | default('') }})
+- name: Email | the pages, {{ _pages_chunks | map('length') | sum }} in {{ _pages_chunks | length }} calls ({{ report_web_dest | default('', true) }})
   site_report_web:
     dest: "{{ report_web_dest | trim }}"
     url: "{{ report_web_url | default('') | trim }}"

@@ -87,7 +87,7 @@
                           {'label': 'Hosts with nothing old', 'value': _old_clean | int},
                           {'label': 'Not reached', 'value': (ansible_play_hosts_all | length) - (ansible_play_hosts | length)}],
               'sections': [{'title': 'ACT old copies', 'status': _old_status, 'columns': ['Host', 'What'], 'rows': _old_rows}]} }}
-      when: report_email_to | default([]) | length > 0 or report_email_also | default([]) | length > 0 or report_web_dest | default('') | length > 0
+      when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or report_web_dest | default('', true) | length > 0
 
 # after the report is written: a real error on any host (a disk error, ...) ends the job failed (red in AAP); a refused
 # folder (a link) is "not changed" in the report and does not
