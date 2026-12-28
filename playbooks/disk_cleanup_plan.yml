@@ -7,6 +7,12 @@
   hosts: "all{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   tasks:
+    - name: Disk | reserve the target check variables before use
+      ansible.builtin.fail:
+        msg: "SA-DISK-04: Internal variable supplied - remove it and run workflow 49 again."
+      when: _target_pattern is defined or _target_in_inventory is defined or _target_in_limit is defined
+      run_once: true
+
     - name: The target leaves at least one host to run on
       ansible.builtin.include_role:
         name: site_findings
@@ -18,8 +24,6 @@
   hosts: "{{ target | default('no-target-given') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"     # without target the check above has stopped the job
   gather_facts: false
   become: true
-  vars:
-    site_os: linux
   pre_tasks:
     - name: Disk | check the settings before reading the host
       ansible.builtin.include_role:
@@ -30,6 +34,8 @@
       ansible.builtin.include_role:
         name: site_findings
         tasks_from: os_guard.yml
+      vars:
+        site_os: linux
   tasks:
     - name: Disk plan | the request (target, report_job, finding_id; who asked)
       ansible.builtin.include_role:
@@ -71,7 +77,7 @@
     - name: Disk plan | nothing to approve
       ansible.builtin.fail:
         msg: "{{ _dc.stop }}"
-      when: not _dc.plan.kinds and not _dc.errors
+      when: _dc.blocked or (not _dc.plan.kinds and not _dc.errors)
 
     - name: Disk plan | what would be deleted and what stays
       ansible.builtin.debug:

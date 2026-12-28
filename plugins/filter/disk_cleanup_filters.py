@@ -16,6 +16,7 @@ def disk_cleanup_result(stdout, rules, finding, job, phase, check=False):
     mount, warn = data["mount"], int(data.get("warn") or 0)
     kinds, tmp, rows, left, errors, freed = [], [], [], [], [], []
     covered = blocked = partial = False
+    folders = []
     total = 0
     for line in stdout.splitlines():
         c = line.split()
@@ -23,6 +24,10 @@ def disk_cleanup_result(stdout, rules, finding, job, phase, check=False):
             continue
         if c[0] == "df":
             used, avail, before = map(int, (c[1], c[2], c[3].rstrip("%")))
+        elif c[0] == "plan":
+            now, audit_dir = int(c[1]), line.split(" ", 2)[2]
+        elif c[0] == "folder":
+            folders.append(line.split(" ", 1)[1])
         elif c[0] == "after":
             after = int(c[1].rstrip("%"))
         elif c[0] == "big":
@@ -36,7 +41,7 @@ def disk_cleanup_result(stdout, rules, finding, job, phase, check=False):
         elif c[0] == "kind":
             _, kind, here, failed, files, size, gain, oldest, newest, proof = c
             covered |= here == "1"
-            if failed == "1" or (phase == "apply" and here != "1"):
+            if failed == "1":
                 errors.append(kind)
             freed.append("%s %s B" % (kind, gain))
             if failed == "1" or not int(size):
@@ -72,8 +77,9 @@ def disk_cleanup_result(stdout, rules, finding, job, phase, check=False):
              "SA-DISK-01: nothing old enough" if covered else "SA-DISK-03: mount not covered")
     status = ("Failed: %s. " % ", ".join(errors)) if errors else ""
     return {"plan": {"mount": mount, "finding": finding["id"], "job": str(job), "rules": rules,
+                     "now": now, "audit_dir": audit_dir, "folders": folders,
                      "kinds": kinds, "tmp": [path for path, _ in tmp]},
-            "title": title, "items": rows + info, "errors": errors,
+            "title": title, "blocked": blocked, "items": rows + info, "errors": errors,
             "stop": "%s - Grow a Linux volume. %s: %s" % (cause, biggest, ", ".join(left) or "none"),
             "before": before, "after": after, "warn": warn,
             "summary": status + ("Check only. Nothing deleted." if check else "Freed " + ", ".join(freed))}

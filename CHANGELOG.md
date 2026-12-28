@@ -4,7 +4,10 @@
 
 - **Clean up** on a full Linux mount (workflow 49) now covers package caches, old journals, rotated logs,
   crash dumps and rotated audit logs. The plan estimates space after cleanup and lists the biggest files left.
-- Audit copies need evidence of forwarding by default. Check the warning before you approve.
+- Audit copies need a verified forwarding setup by default. If the site forwards by other means, confirm
+  that route before setting `disk_cleanup_audit: always`.
+- Plans keep the original age limits and audit folder for up to 14 days. Internal variable overrides stop
+  the job. The portal shows **Fixed** only when all kinds succeed and use is below the warning level.
 - Workflow 42 and the standalone tmp cleanup are unchanged.
 - **Ask ACT in the portal**: plain report website pages show an **Ask ACT in the portal** link right after the heading that opens the same report in the site portal (never shown inside the portal, on the index, in `*-files/` pages, in email/attachments, in print, without a portal address, or when `site_act_enabled: false`).
 

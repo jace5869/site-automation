@@ -9,5 +9,5 @@ disk_cleanup_keep: ['maillog*']
 disk_cleanup_crash_days: 30
 # Keep at least this many days of rotated audit logs.
 disk_cleanup_audit_days: 7
-# Clean audit copies only with forwarding set up (forwarded), always, or never.
+# Require proof of audit forwarding (forwarded). Use always if the site confirms another route, or never to keep all copies.
 disk_cleanup_audit: forwarded

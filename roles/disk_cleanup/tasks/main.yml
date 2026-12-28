@@ -19,6 +19,10 @@
       - _approved.finding == finding.id and _approved.mount == finding.data.mount
       - _approved.job | string == finding_job.id | string
       - _approved.rules == _dc_rules
+      - _approved.now is integer and _approved.now > 0
+      - _approved.audit_dir is string and _approved.audit_dir.startswith('/')
+      - _approved.folders is sequence and _approved.folders is not string and _approved.folders is not mapping
+      - _approved.folders | length > 0 and _approved.folders | reject('string') | list | length == 0
       - _approved.kinds is sequence and _approved.kinds is not string and _approved.kinds is not mapping
       - _approved.kinds | length > 0
       - _approved.kinds | difference(['tmp', 'dnf', 'journal', 'rotated', 'crash', 'audit']) | length == 0
@@ -42,6 +46,10 @@
     {{ _dc_rules.crash | int }} {{ _dc_rules.audit | int }}
     {{ _dc_rules.keep | length }} {{ _dc_rules.keep | map('quote') | join(' ') }}
     {{ _dc_rules.tmp_keep | length }} {{ _dc_rules.tmp_keep | map('quote') | join(' ') }}
+    {% if _dc_phase == 'apply' %}
+    --plan {{ _approved.now }} {{ _approved.audit_dir | quote }}
+    {{ _approved.folders | length }} {{ _approved.folders | map('quote') | join(' ') }}
+    {% endif %}
     {% for d in _dc_rules.tmp if _dc_phase == 'plan' or d.path.rstrip('/') in _approved.tmp %}
     {{ d.path | quote }} {{ d.days | int }}
     {% endfor %}

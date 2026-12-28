@@ -2072,14 +2072,31 @@ age by kind, the estimated use after cleanup, the warning level and up to five b
 Only folders on the reported mount count. A shared `/` or `/var` can cover several rows. See
 `disk_cleanup_keep` and `disk_cleanup_*_days` to change what stays. No files are truncated.
 
-- `disk_cleanup_audit: forwarded` (default) needs audisp-remote, audisp syslog or an rsyslog `imfile` on `audit.log`
-  with rsyslog forwarding to another server, or a running Splunk forwarder monitoring the folder or `/var/log`. The plan names the evidence.
-  It proves sending is set up, not that every record arrived.
-- `always` allows loss of the only copies. `never` keeps every audit file.
-- After deleting audit copies the job asks auditd to resume logging. It never restarts it or changes its settings.
+The plan is valid for 14 days. Cleanup uses the plan time for all age limits, even if approval takes days.
+It checks the rules and audit folder again and skips folders outside the plan. It reports failed kinds and bytes
+freed. **Fixed** means every kind succeeded and use fell below the warning level.
 
-The job checks the rules again after approval. It reports failed kinds and bytes freed. **Fixed** means use is
-below the warning level. If nothing can go, no approval is requested.
+#### How the job checks audit forwarding
+
+With `disk_cleanup_audit: forwarded` (the default), the job needs one of these routes to another server.
+A local address or this host's name does not count. The check cannot confirm delivery of every record.
+
+- **audisp-remote** needs an active remote plugin in `/etc/audit/plugins.d` and a remote server in
+  `/etc/audit/audisp-remote.conf`. The job ignores the old `/etc/audisp` folder.
+- **rsyslog** must be running. It needs an active `syslog.conf` or `au-syslog.conf` in the default audit
+  plugin folder, or one `imfile` input for the exact audit log or `audit.log*` with no separate ruleset.
+  A plain `*.*`, `*.info` or `*.debug` rule must send to `@host`, `@@host` or an `omfwd` action with a target.
+  Only mail, cron, news, uucp, lpr and ftp may be excluded with `.none`. Conditional rules, named rulesets
+  and routes after a stop do not count.
+- **Splunk** must be running with a remote server in `outputs.conf` and an enabled monitor for the audit
+  folder, its `audit.log` or `audit.log*`, or the containing `/var/log`. Folder paths may end in `/*` or `/...`.
+  The job checks system settings and enabled apps. Local settings override defaults within each app.
+  A whitelist, blacklist, recursive setting or conflicting disabled monitor for that path rules it out.
+
+If the job cannot verify forwarding for eligible audit copies, it stops before deletion with **SA-DISK-02**.
+For any other forwarding setup, use `disk_cleanup_audit: always` only when the site confirms it forwards
+by other means. This bypasses the check and can lose the only copy. Use `disk_cleanup_audit: never` to keep
+all audit files. After deleting audit copies the job asks auditd to resume logging. It never restarts it.
 
 #### Troubleshooting
 
@@ -2096,6 +2113,15 @@ and use **Grow a Linux volume** if you cannot verify forwarding.
 
 No cleanup folder is on the mount. Check `df --output=target` for the folders above. Use **Grow a Linux volume**
 on the full mount.
+
+##### SA-DISK-04
+
+The job received an internal variable. Remove it from inventory or extra variables and run workflow 49 again.
+
+##### SA-DISK-05
+
+The plan expired, its time is invalid or the audit folder changed. Check the host clock and audit settings,
+then run workflow 49 again.
 
 ### Restart (workflow 50)
 

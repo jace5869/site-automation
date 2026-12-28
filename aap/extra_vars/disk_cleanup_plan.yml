@@ -33,7 +33,8 @@
 ## Keep at least this many days of rotated audit logs.
 # disk_cleanup_audit_days: 7
 
-## Clean audit copies only with forwarding set up (forwarded), always, or never.
+## Require proof of audit forwarding (forwarded). Use always if the site confirms another route, or
+## never to keep all copies.
 # disk_cleanup_audit: forwarded
 
 # ---- tmp_cleanup ---------------------------------------------------------------------------------
@@ -111,6 +112,19 @@
 
 ## a CA file for AAP's own HTTPS certificate
 # finding_ref_aap_ca_path: "{{ report_history_aap_ca_path | default('') }}"
+
+# ---- portal_result -------------------------------------------------------------------------------
+## true (Fixed), false (Still there), or unknown (Not checked)
+# portal_result_fixed: unknown
+
+## what the fix found before, short (e.g. "/var 93% full")
+# portal_result_before: ""
+
+## what it found after (e.g. "/var 71% full")
+# portal_result_after: ""
+
+## one line for the person who asked
+# portal_result_summary: ""
 
 # ---- site_exclude --------------------------------------------------------------------------------
 ## ---- Leave hosts out of every job (1.67.0; playbooks/site_exclude.yml, README "Leave hosts out of

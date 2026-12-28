@@ -1,5 +1,7 @@
 """Workflow 49. Check the real assertions, approval artifact and portal result without AAP."""
+import os
 import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -17,6 +19,9 @@ HOST = "app01"
 FINDING = {"id": "disk_full:app01:/var", "host": HOST, "data": {"mount": "/var", "warn": 85}}
 RULES = dict(journal=30, crash=30, rotated=30, audit=7, policy="forwarded")
 ROWS = """df 9000 1000 90%
+plan 1798000000 /var/log/audit
+folder /var/log
+folder /var/log/audit
 kind tmp 0 0 0 0 0 - - -
 kind rotated 1 0 2 800 750 - - -
 kind audit 1 0 3 200 200 2026-01-03 2026-02-02 syslog+rsyslog
@@ -37,6 +42,9 @@ class Disk(unittest.TestCase):
 
     def test_plan_and_approval(self):
         result = self.result()
+        self.assertEqual(result["plan"]["now"], 1798000000)
+        self.assertEqual(result["plan"]["audit_dir"], "/var/log/audit")
+        self.assertEqual(result["plan"]["folders"], ["/var/log", "/var/log/audit"])
         self.assertEqual(result["plan"]["kinds"], ["rotated", "audit"])
         summary = site_approval_summary(site_approval_items({HOST: result["items"]}), result["title"])
         self.assertIn("estimated 80%", summary["title"])
@@ -69,7 +77,7 @@ class Disk(unittest.TestCase):
             self.assertNotIn("\n", result["stop"])
 
     def test_guard(self):
-        guard = yaml.safe_load((ROLE / "tasks/guard.yml").read_text())[1]
+        guard = yaml.safe_load((ROLE / "tasks/guard.yml").read_text())[2]
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
         defaults.update(yaml.safe_load((ROOT / "roles/tmp_cleanup/defaults/main.yml").read_text()))
 
@@ -97,13 +105,39 @@ class Disk(unittest.TestCase):
         for change in (dict(awx_workflow_job_id=18), dict(disk_cleanup_plan={"app02": plan}),
                        dict(disk_cleanup_plan={HOST: plan, "app02": plan}), dict(_approved=dict(plan, mount="/")),
                        dict(_approved=dict(plan, kinds=["other"])), dict(_dc_rules=dict(RULES, policy="always")),
+                       dict(_approved=dict(plan, now=True)), dict(_approved=dict(plan, now=1.5)),
+                       dict(_approved=dict(plan, folders=[])), dict(_approved=dict(plan, audit_dir=None)),
                        dict(finding_job={"id": 42})):
             self.assertFalse(assertions(task, **dict(args, **change)))
+
+    @unittest.skipUnless(os.environ.get("DISK_TEST_GUARD"), "run by tests/disk/run_disk_cleanup_test.sh")
+    def test_real_extra_vars(self):
+        guard = yaml.safe_load((ROLE / "tasks/guard.yml").read_text())[0]
+        names = set(re.findall(r"\w+", guard["vars"]["_pattern"])) | {"_target_in_inventory", "_target_in_limit"}
+        self.assertTrue({"_script", "_approved", "_kinds", "_ages", "_names", "_dc_rules",
+                         "_dc", "_dc_run", "_dc_phase", "_tmp_dirs", "_target_pattern"} <= names)
+        for book in ("disk_cleanup_plan", "disk_cleanup"):
+            for check in ([], ["--check"]):
+                for name in sorted(names):
+                    with self.subTest(book=book, check=check, name=name):
+                        cmd = [os.environ.get("ANSIBLE_PLAYBOOK", "ansible-playbook"), "-i", "app01,",
+                               "-e", "target=app01", "-e", name + "=apply", *check, "playbooks/" + book + ".yml"]
+                        run = subprocess.run(cmd, cwd=ROOT, text=True, stdout=subprocess.PIPE,
+                                             stderr=subprocess.STDOUT, timeout=30)
+                        self.assertNotEqual(run.returncode, 0)
+                        self.assertIn("SA-DISK-04:", run.stdout, run.stdout[-1200:])
+                        self.assertNotIn("check mount, age and open files", run.stdout)
 
     def test_partial_result(self):
         result = self.result(ROWS.replace("kind tmp 0 0 0 0 0 - - -\n", "").replace("rotated 1 0", "rotated 1 1"), phase="apply")
         self.assertEqual((result["before"], result["after"]), (90, 80))
         self.assertIn("Failed: rotated", result["summary"])
+        tasks = yaml.safe_load((ROOT / "playbooks/disk_cleanup.yml").read_text())[-1]["tasks"]
+        fixed = next(t["vars"]["portal_result_fixed"] for t in tasks if "portal_result_fixed" in t.get("vars", {}))
+        expr = jinja2.Environment().compile_expression(fixed[2:-2].strip())
+        self.assertFalse(expr(_dc=result, ansible_check_mode=False))
+        self.assertTrue(expr(_dc=dict(result, errors=[]), ansible_check_mode=False))
+        self.assertEqual(expr(_dc=result, ansible_check_mode=True), "unknown")
         self.assertIn("audit 200 B", result["summary"])
         self.assertIn("Nothing deleted", self.result(phase="apply", check=True)["summary"])
 

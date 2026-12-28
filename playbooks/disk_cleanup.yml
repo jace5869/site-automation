@@ -7,6 +7,12 @@
   hosts: "all{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   tasks:
+    - name: Disk | reserve the target check variables before use
+      ansible.builtin.fail:
+        msg: "SA-DISK-04: Internal variable supplied - remove it and run workflow 49 again."
+      when: _target_pattern is defined or _target_in_inventory is defined or _target_in_limit is defined
+      run_once: true
+
     - name: The target leaves at least one host to run on
       ansible.builtin.include_role:
         name: site_findings
@@ -18,8 +24,6 @@
   hosts: "{{ target | default('no-target-given') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   become: true
-  vars:
-    site_os: linux
   pre_tasks:
     - name: Disk | check the settings before reading the host
       ansible.builtin.include_role:
@@ -30,6 +34,8 @@
       ansible.builtin.include_role:
         name: site_findings
         tasks_from: os_guard.yml
+      vars:
+        site_os: linux
   tasks:
     - name: Disk clean up | the request (target, report_job, finding_id; who asked)
       ansible.builtin.include_role:
@@ -78,7 +84,7 @@
       vars:
         ansible_connection: local
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
-        portal_result_fixed: "{{ (_dc.after < _dc.warn) if _dc.warn > 0 and not ansible_check_mode else 'unknown' }}"
+        portal_result_fixed: "{{ (_dc.errors | length == 0 and _dc.after < _dc.warn) if _dc.warn > 0 and not ansible_check_mode else 'unknown' }}"
         portal_result_before: "{{ finding.data.mount }} {{ _dc.before }}% used"
         portal_result_after: "{{ finding.data.mount }} {{ _dc.after }}% used (warning at {{ _dc.warn }}%)"
         portal_result_summary: "{{ _dc.summary }}"

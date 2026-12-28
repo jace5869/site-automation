@@ -1030,7 +1030,7 @@ File: `roles/disk_cleanup/defaults/main.yml`
 | `disk_cleanup_keep` | `['maillog*']` | Keep these log names and folders (the mail reports need maillog). |
 | `disk_cleanup_crash_days` | `30` | Keep crash dumps this many days after their last write. |
 | `disk_cleanup_audit_days` | `7` | Keep at least this many days of rotated audit logs. |
-| `disk_cleanup_audit` | `forwarded` | Clean audit copies only with forwarding set up (forwarded), always, or never. |
+| `disk_cleanup_audit` | `forwarded` | Require proof of audit forwarding (forwarded). Use always if the site confirms another route, or never to keep all copies. |
 
 ## evaluate_stig_update
 
