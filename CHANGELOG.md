@@ -19,8 +19,8 @@
 - The two new jobs are not offered under Actions and cannot be started from there.
 
 **To set up** — Sync the AAP project. Run **AAP - set up job templates** (the two new templates:
-**Site portal - sources**, **Site portal - source login**), then **AAP - portal setup**, then **Site portal -
-deploy**. In **Admin > Access**, VI & NetApp row, tick **Sources** for the people who may add sources.
+**Site portal - sources**, **Site portal - source login**), then **AAP - set up portal actions**, then
+**Site portal - deploy**. In **Admin > Access**, VI & NetApp row, tick **Sources** for the people who may add sources.
 Optional settings for the deploy: `portal_sources: false` switches the feature off;
 `portal_sources_domains` lists allowed DNS domains, each with at least one dot. An empty list uses the
 domains of the portal server and settings sources whose names have at least three labels.
