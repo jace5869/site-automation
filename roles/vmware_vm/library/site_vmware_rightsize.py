@@ -255,10 +255,10 @@ def cpu_peaks(values, times, high, now, tz):
             when = "on %d days" % len(days) if kind == "hour" else "on " + (
                 "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays")[kind]
             label = "%s %02d:00-%02d:00" % (when, hour, (hour + 1) % 24)
-    # Long days carry the label only if they reached the level it is printed with.
+    # The long days carry the label only when three of them reached the level printed beside it.
     reached = set(d for (kind, _), days in groups.items() if kind == "hour" for d, v in days.items() if v >= best[0])
-    full = [d for d, hours in hot_hours.items() if len(hours) > 12 and d in reached]
-    if best[0] and len(full) >= 3 and len(full) * 2 >= len(dates):    # no single hour to name
+    full = [d for d, hours in hot_hours.items() if len(hours) > 12]
+    if best[0] and len(reached.intersection(full)) >= 3 and len(full) * 2 >= len(dates):    # no single hour to name
         label = "most of the day on %d days" % len(full)
     # The thresholds compare the exact value: 84.99% is not 85%. summarize() rounds it for display.
     exact = percentile(values, 95)
