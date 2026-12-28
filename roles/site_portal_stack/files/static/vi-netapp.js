@@ -1376,6 +1376,7 @@
     if (!sheet || !sheetState.open) return;
     sheetState.open = false;
     ST.sheetRoute = null;
+    ST.focusLun = "";
     sheet.hidden = true;
     document.documentElement.classList.remove("gl-sheet-open");
     var lf = sheetState.lastFocus;
@@ -2169,24 +2170,32 @@
         layer(cls, nr, layerState(cls, function (c) { return c.sev; })),
         nr ? "not read" : !cls.length ? "" : [n1 ? n1 + " " : "", term("N+1"), n1 ? " lost" : n1Unread ? " not read" : cls.every(alone) ? ": one host only" : " intact", cls.some(function (c) { return c.ha === false && c.hosts_total !== 1; }) ? " \u00B7 HA off" : cls.every(function (c) { return c.ha; }) ? " \u00B7 HA on" : ""].filter(Boolean),
         vmHash, null));
-      var unr = dss.filter(function (x) { return !isQuiet(x) && x.accessible === false; }).length;
-      var countedDss = dss.filter(function (x) { return !isQuiet(x); });
+      var chScope = (ch.counted && ch.totals && ch.fullest) ? ch : null;
+      var countedDss = hxCountedRows(dss, chScope, "ds");
+      var dsTotal = chScope ? chScope.totals.ds : countedDss.length;
+      var unr = countedDss.filter(function (x) { return x.accessible === false; }).length;
+      var dsWin = (chScope && chScope.fullest.ds) ? countedDss.filter(function (x) { return x.id === chScope.fullest.ds; })[0] : null;
       var dsPcts = countedDss.map(function (x) { return x.used_pct; }).filter(isNum);
-      var dsw = dsPcts.length ? Math.max.apply(null, dsPcts) : null;
-      row.appendChild(box("datastore", "Datastores", countedDss.length,
+      var dsw = dsWin && isNum(dsWin.used_pct) ? dsWin.used_pct : (chScope ? null : (dsPcts.length ? Math.max.apply(null, dsPcts) : null));
+      row.appendChild(box("datastore", "Datastores", dsTotal,
         layer(countedDss, nr, unr ? "crit" : layerState(countedDss, function (x) { return x.sev; })),
         nr ? "not read" : [unr ? unr + " unreachable" : "", dsw !== null ? "fullest " + Math.round(dsw) + " %" : ""].filter(Boolean).join(" \u00B7 "),
         vmHash, badges(["ds_inaccessible", "capacity"], ["ds"])));
-      var countedVols = vols.filter(function (x) { return !isQuiet(x); });
+      var countedVols = hxCountedRows(vols, chScope, "vol");
+      var volTotal = chScope ? chScope.totals.vol : countedVols.length;
+      var vWin = (chScope && chScope.fullest.vol) ? countedVols.filter(function (x) { return x.id === chScope.fullest.vol; })[0] : null;
       var vPcts = countedVols.map(function (x) { return x.pct; }).filter(isNum);
-      var vw = vPcts.length ? Math.max.apply(null, vPcts) : null;
-      row.appendChild(box("volume", "Volumes", countedVols.length,
+      var vw = vWin && isNum(vWin.pct) ? vWin.pct : (chScope ? null : (vPcts.length ? Math.max.apply(null, vPcts) : null));
+      row.appendChild(box("volume", "Volumes", volTotal,
         layer(countedVols, naNr, layerState(countedVols, function (x) { return x.sev; })),
         (naNr && countedVols.length ? "not fully read \u00B7 " : naNr ? "not read" : "") + (vw !== null ? "fullest " + Math.round(vw) + " %" : ""),
         naHash, badges(["capacity", "lun_state", "snapmirror"], ["vol", "snapmirror"])));
-      var countedAgs = ags.filter(function (x) { return !isQuiet(x); });
-      var aw = countedAgs.length ? countedAgs.reduce(function (m, x) { return (isNum(x.pct) ? x.pct : -1) > (m && isNum(m.pct) ? m.pct : -1) ? x : m; }, null) : null;
-      row.appendChild(box("aggregate", "Aggregates", countedAgs.length,
+      var countedAgs = hxCountedRows(ags, chScope, "aggr");
+      var agTotal = chScope ? chScope.totals.aggr : countedAgs.length;
+      var aw = chScope
+        ? (chScope.fullest.aggr ? countedAgs.filter(function (x) { return x.id === chScope.fullest.aggr; })[0] || null : null)
+        : (countedAgs.length ? countedAgs.reduce(function (m, x) { return (isNum(x.pct) ? x.pct : -1) > (m && isNum(m.pct) ? m.pct : -1) ? x : m; }, null) : null);
+      row.appendChild(box("aggregate", "Aggregates", agTotal,
         layer(countedAgs, naNr, layerState(countedAgs, function (x) { return x.sev; })),
         aw && isNum(aw.pct) ? Math.round(aw.pct) + " %" + (aw.days_text && aw.days_text !== "\u2014" ? " \u00B7 " + aw.days_text + " to full" : "") : naNr ? "not read" : "",
         naHash, badges(["capacity", "disk", "node_ha"], ["aggr", "node"])));
@@ -2921,6 +2930,7 @@
     var x = findDs(idOrName);
     if (!x && hxMaybeFetchDetail("ds", idOrName, tab, isRefresh)) return;
     if (!x && goneDetail("ds", idOrName, tab, isRefresh)) return;
+    if (!x && hxUnavailableDetail("ds", idOrName, tab, isRefresh)) return;
     if (!x) return openSheet({title: idOrName, crumbs: crumbsFor(tab, idOrName), body: el("p", null, "Unknown datastore."), isRefresh: isRefresh});
     var sev = x.accessible === false ? "crit" : x.stale ? "notread" : x.sev;
     var volObj = x.vol_id ? findVol(x.vol_id) : findVol(x.vol_name);
@@ -2970,6 +2980,7 @@
     var v = findVol(idOrName);
     if (!v && hxMaybeFetchDetail("vol", idOrName, tab, isRefresh)) return;
     if (!v && goneDetail("vol", idOrName, tab, isRefresh)) return;
+    if (!v && hxUnavailableDetail("vol", idOrName, tab, isRefresh)) return;
     if (!v) return openSheet({title: idOrName, crumbs: crumbsFor(tab, idOrName), body: el("p", null, "Unknown volume."), isRefresh: isRefresh});
     var na = (ST.data && ST.data.netapp) || {};
     var agObj = v.aggr_id ? findAggr(v.aggr_id) : findAggr(v.aggr);
@@ -3016,13 +3027,13 @@
     if (ST.focusLun) {
       var lunHit = document.querySelector('.gl-sheet [data-hx-lun-id="' + CSS.escape(ST.focusLun) + '"]');
       if (lunHit) lunHit.scrollIntoView({block: "center"});
-      if (!isRefresh) ST.focusLun = "";
     }
   }
   function detailAggr(idOrName, tab, isRefresh) {
     var a = findAggr(idOrName);
     if (!a && hxMaybeFetchDetail("aggr", idOrName, tab, isRefresh)) return;
     if (!a && goneDetail("aggr", idOrName, tab, isRefresh)) return;
+    if (!a && hxUnavailableDetail("aggr", idOrName, tab, isRefresh)) return;
     if (!a) return openSheet({title: idOrName, crumbs: crumbsFor(tab, idOrName), body: el("p", null, "This aggregate is missing from the current inventory."), isRefresh: isRefresh});
     var na = (ST.data && ST.data.netapp) || {};
     var maxPct = isNum(a.expand_max_pct) ? a.expand_max_pct : na.aggr_max_pct;
@@ -3172,6 +3183,9 @@
   function detail(r, isRefresh) {
     var k = r.kind, id = r.id || "", tab = r.tab || ST.tab;
     ST.sheetRoute = {tab: tab, kind: k, id: id};
+    if (k !== "lun" && !(k === "vol" && ST.focusLun && ST.focusLun.indexOf(id + ":") === 0)) {
+      ST.focusLun = "";
+    }
     if (k === "hidden") return hxSheetRoute(r, tab, isRefresh);
     if (k === "lun") return hxOpenLunVolume(id, tab, isRefresh);
     if (k === "help") return detailHelp(tab, isRefresh);
@@ -3263,12 +3277,19 @@
     function nothing(id, label, what, part, hash) {
       return {id: id, label: label, big: part ? "?" : "–", sev: part ? "notread" : "none", word: part ? "Not read" : "None here", sub: part ? "no fresh data" : "no " + what, hash: hash};
     }
-    function fullest(id, label, what, rows, key, kind, tab, part) {
+    function fullest(id, label, what, rows, key, kind, tab, part, winnerId) {
       var known = rows.filter(function (x) { return isNum(x[key]); });
       if (!known.length) return nothing(id, label, what, part || rows.length > 0, tab);
       part = part || known.length < rows.length || known.some(function (x) { return x.stale || x.part; });
       function rank(x) { return isNum(x.crit) && x[key] >= x.crit ? 2 : isNum(x.warn) && x[key] >= x.warn ? 1 : 0; }
-      var w = known.slice().sort(function (a, b) { return rank(b) - rank(a) || b[key] - a[key]; })[0];
+      var w;
+      if (winnerId !== undefined) {
+        if (!winnerId) return nothing(id, label, what, part || rows.length > 0, tab);
+        w = known.filter(function (x) { return x.id === winnerId; })[0];
+        if (!w) return nothing(id, label, what, part || rows.length > 0, tab);
+      } else {
+        w = known.slice().sort(function (a, b) { return rank(b) - rank(a) || b[key] - a[key]; })[0];
+      }
       var sev = judged(["ok", "warn", "crit"][rank(w)], part);
       var days = w.days_text && isNum(w.days) ? " · full in " + w.days_text : "";
       return {id: id, label: label, big: pctTxt(w[key]), pct: w[key], warn: w.warn, crit: w.crit, sev: sev, word: wordOf(sev, "Inside limits", part),
@@ -3314,6 +3335,7 @@
     ], count(dRows, function (r) { return ["ok", "warn", "crit", "info"].indexOf(r.sev) < 0; }) + noDisks, "All healthy", naUnread || disks.available === false, naTab);
     if (dRows.length) dk.sub = plural(failed, "failed disk") + " · " + plural(dRows.reduce(function (m, r) { return m + (r.spares || 0); }, 0), "spare") + (noDisks ? " · " + noDisks + " not read" : "");
     if (dk.parts) dk.lim = "nodes without a problem";
+    var scope = hxStorageScope(d);
     return {
       vmware: [
         share("hosts", "Hosts up", "hosts", count(hosts, function (h) { return h.state === "ok" || h.state === "warn"; }), [
@@ -3325,10 +3347,10 @@
           {sev: "maint", n: n1One, word: n1One === 1 ? "has one host only" : "have one host only"}
         ], count(cls, function (c) { return c.n_plus_one !== true && c.n_plus_one !== false; }), "All have a spare", vmUnread, vmTab, "Others have a spare"),
         fullest("load", "Busiest cluster", "clusters", load, "load", "cluster", vmTab, vmUnread),
-        fullest("ds", "Fullest datastore", "datastores", (d.datastores || []).filter(function (x) { return inSite(x.site) && !isQuiet(x); }), "used_pct", "ds", vmTab, vmUnread)
+        fullest("ds", "Fullest datastore", "datastores", hxCountedRows(d.datastores, scope, "ds"), "used_pct", "ds", vmTab, vmUnread, scope ? scope.fullest.ds : undefined)
       ],
       netapp: [
-        fullest("aggr", "Fullest aggregate", "aggregates", (na.aggregates || []).filter(function (x) { return inSite(x.site) && !isQuiet(x); }), "pct", "aggr", naTab, naUnread),
+        fullest("aggr", "Fullest aggregate", "aggregates", hxCountedRows(na.aggregates, scope, "aggr"), "pct", "aggr", naTab, naUnread, scope ? scope.fullest.aggr : undefined),
         dk,
         share("takeover", "Takeover ready", "NetApp nodes", count(nodes, function (n) { return n.takeover_ok === true; }), [
           {sev: "warn", n: count(nodes, function (n) { return n.takeover_ok === false; }), word: "switched off"}
@@ -3842,8 +3864,8 @@
   }
   function volPct(c) { var v = findVolId(c.obj_id); return v && isNum(v.pct) ? v.pct : 0; }
   function volWarnRow() {
-    var vs = ((ST.data.netapp || {}).volumes || []).filter(function (v) {
-      return inSite(v.site) && !isQuiet(v) && objState(v) === "warn" && vpOverLimit(v);
+    var vs = hxCountedRows((ST.data.netapp || {}).volumes, hxStorageScope(ST.data), "vol").filter(function (v) {
+      return objState(v) === "warn" && vpOverLimit(v);
     }).sort(worstFirst);
     if (!vs.length) return null;
     var per = Object.create(null);
@@ -4659,7 +4681,10 @@
     var w = el("div", "a-wall-facts");
     w.appendChild(factTile("Nothing to do", "every feed is read and inside its limits"));
     if (vc) w.appendChild(factTile(vc.cert_days + " d", "until the next vCenter certificate ends (" + (vc.short || vc.name) + ")"));
-    w.appendChild(factTile(String((d.datastores || []).filter(function (x) { return !isQuiet(x); }).length), "datastores read"));
+    var dsCnt = (d.totals && typeof d.totals.ds === "number")
+      ? String(d.totals.ds)
+      : String((d.datastores || []).filter(function (x) { return !isQuiet(x); }).length);
+    w.appendChild(factTile(dsCnt, "datastores read"));
     return w;
   }
   function renderWall() {
@@ -5146,6 +5171,11 @@
     if (Array.isArray(res.doc.pins)) ST.pins = res.doc.pins;
     if (typeof res.doc.pins_revision === "number") ST.pinsRev = res.doc.pins_revision;
     if (typeof res.doc.pins_error === "string") ST.pinsError = res.doc.pins_error;
+    if (res.doc.hx && typeof res.doc.hx.revision === "number" && HX.rev !== res.doc.hx.revision) {
+      HX.rev = res.doc.hx.revision;
+      HX.detailCache = Object.create(null);
+      HX.detailMissing = Object.create(null);
+    }
     try {
       renderAll(ST.hasRendered);
       if (!WALL && ST.sheetRoute && !sheetState.open) {
@@ -5168,7 +5198,7 @@
     ST.appliedSeq = seq;
     done();
     if (GRP.on) grpFetch();
-    if (HIDE_SRC) hxFetchSheet(false);
+    if (hasHide()) hxFetchSheet(false);
     if (manual) toast("Refreshed VI & NetApp telemetry");
   }
   function fetchData(manual) {
@@ -5262,6 +5292,9 @@
   var HX = {
     doc: null,
     rev: 0,
+    sheetRev: -1,
+    sheetSeq: 0,
+    waiters: [],
     loaded: false,
     loading: false,
     error: "",
@@ -5284,7 +5317,27 @@
   };
 
   function hasHide() {
-    return !!(HIDE_SRC || (ST.data && ST.data.hx));
+    return !!(HIDE_SRC && ST.data && ST.data.hx);
+  }
+  function hxStorageScope(d) {
+    if (!d) return null;
+    if (ST.site === "ALL") return (d.counted && d.totals && d.fullest) ? d : null;
+    var want = ST.site === "NONE" ? "" : ST.site;
+    var ch = centerHealthList(d).filter(function (c) { return (c.code || "") === want; })[0];
+    return (ch && ch.counted && ch.totals && ch.fullest) ? ch : null;
+  }
+  function hxCountedRows(rows, scope, kind) {
+    var list = rows || [];
+    if (scope && scope.counted && Array.isArray(scope.counted[kind])) {
+      var allow = new Set(scope.counted[kind]);
+      return list.filter(function (x) { return allow.has(x.id); });
+    }
+    return list.filter(function (x) { return inSite(x.site) && !isQuiet(x); });
+  }
+  function hxErrLine(code, msg) {
+    var s = String(msg || "");
+    if (code && s.indexOf(code) !== 0) return code + ": " + s;
+    return s;
   }
   function hxMeta() {
     return (ST.data && ST.data.hx) || {};
@@ -5306,7 +5359,7 @@
     return String(hxMeta().error || HX.error || "");
   }
   function canHide() {
-    return !WALL && !!(HIDE_SRC && ST.data && ST.data.me && ST.data.me.can_hide && !hxError());
+    return !WALL && !!(hasHide() && ST.data.me && ST.data.me.can_hide && !hxError());
   }
   function hideContact() {
     return (ST.data && ST.data.me && ST.data.me.access_contact) || "your portal administrator";
@@ -5390,7 +5443,7 @@
   }
   function hxSrcEntry(state) {
     if (!state || !state.src) return null;
-    return HX.byId[state.src] || state.entry || null;
+    return HX.byId[state.src] || null;
   }
   function hxSrcLine(state) {
     if (!state) return "";
@@ -5418,7 +5471,7 @@
     if (kind === "lun") {
       if (o.sev) return o.sev === "unknown" ? "notread" : o.sev;
       var st = String(o.state || "").toLowerCase();
-      return st === "online" ? "ok" : (!st || st === "unknown" || st === "not_read") ? "notread" : "crit";
+      return st === "online" ? "ok" : (!st || st === "unknown" || st === "state unknown") ? "notread" : "crit";
     }
     return o.stale ? "notread" : (o.sev === "unknown" ? "notread" : (o.sev || "notread"));
   }
@@ -5519,7 +5572,7 @@
       list = na.volumes || [];
       for (i = 0; i < list.length; i++) {
         var v = list[i];
-        var lrows = (Array.isArray(v.lun_rows) ? v.lun_rows : []).concat(Array.isArray(v.hidden_luns) ? v.hidden_luns : []);
+        var lrows = Array.isArray(v.lun_rows) ? v.lun_rows : [];
         for (var j = 0; j < lrows.length; j++) {
           if (lrows[j].id === id) {
             return Object.assign({vol_id: v.id, vol: v.name, cluster: v.cluster, svm: v.svm, site: v.site}, lrows[j]);
@@ -5535,30 +5588,39 @@
   }
 
   /* ---------- API calls ---------- */
+  function hxFlushWaiters(ok) {
+    var ws = HX.waiters.slice();
+    HX.waiters = [];
+    ws.forEach(function (fn) { try { fn(ok); } catch (e) {} });
+  }
   function hxFetchSheet(force, cb) {
-    if (!HIDE_SRC || WALL) { if (cb) cb(); return; }
+    if (!hasHide() || WALL) { if (cb) cb(false); return; }
     var metaRev = hxMeta().revision;
-    if (!force && HX.loaded && typeof metaRev === "number" && metaRev === HX.rev) {
-      if (cb) cb();
+    if (!force && HX.loaded && typeof metaRev === "number" && metaRev === HX.sheetRev) {
+      if (cb) cb(true);
       return;
     }
+    if (cb) HX.waiters.push(cb);
     if (HX.loading && !force) return;
+    var seq = ++HX.sheetSeq;
     HX.loading = true;
     fetch(HIDE_SRC, {credentials: "same-origin", cache: "no-store"})
       .then(function (r) {
         return readResponseJson(r).then(function (doc) { return {ok: r.ok, status: r.status, doc: doc || {}}; });
       })
       .then(function (res) {
+        if (seq !== HX.sheetSeq) return;
         HX.loading = false;
         if (!res.ok) {
           HX.error = res.doc.error || ("SA-HIDE-07: Hide list cannot be read (HTTP " + res.status + ").");
           renderHeaderState();
           if (sheetState.open && ST.sheetRoute && ST.sheetRoute.kind === "hidden") refreshOpenSheet();
-          if (cb) cb(false);
+          hxFlushWaiters(false);
           return;
         }
         HX.doc = res.doc;
-        HX.rev = typeof res.doc.revision === "number" ? res.doc.revision : 0;
+        HX.sheetRev = typeof res.doc.revision === "number" ? res.doc.revision : 0;
+        HX.rev = HX.sheetRev;
         HX.error = res.doc.error || "";
         HX.loaded = true;
         hxRebuildIndex();
@@ -5570,25 +5632,79 @@
           if (ST.sheetRoute.kind === "hidden") hxSheetRoute(ST.sheetRoute, ST.sheetRoute.tab, true);
           else if (["vol", "aggr", "ds"].indexOf(ST.sheetRoute.kind) >= 0) refreshOpenSheet();
         }
-        if (cb) cb(true);
+        hxFlushWaiters(true);
       })
       .catch(function (err) {
+        if (seq !== HX.sheetSeq) return;
         HX.loading = false;
         HX.error = "Hide list cannot be read (" + String((err && err.message) || err) + ").";
         renderHeaderState();
-        if (cb) cb(false);
+        hxFlushWaiters(false);
       });
   }
+  function hxFetchLunDetail(lunId) {
+    if (!hasHide() || !lunId) return;
+    var key = "lun|" + lunId;
+    if (HX.detailCache[key] || HX.detailLoading[key] || HX.detailMissing[key]) return;
+    var row = hxFindRow("lun", lunId);
+    if (!row || !row.state || !row.state.hidden) return;
+    HX.detailLoading[key] = true;
+    var url = HIDE_SRC + "?kind=lun&id=" + encodeURIComponent(lunId);
+    fetch(url, {credentials: "same-origin", cache: "no-store"})
+      .then(function (r) {
+        return readResponseJson(r).then(function (doc) { return {ok: r.ok, status: r.status, doc: doc || {}}; });
+      })
+      .then(function (res) {
+        delete HX.detailLoading[key];
+        if (!res.ok || !res.doc.object) {
+          HX.detailMissing[key] = true;
+          return;
+        }
+        HX.detailCache[key] = {object: res.doc.object, state: res.doc.state || res.doc.object.hx || null, rev: res.doc.revision};
+        if (sheetState.open && ST.sheetRoute && ST.sheetRoute.kind === "vol") refreshOpenSheet();
+      })
+      .catch(function () {
+        delete HX.detailLoading[key];
+        HX.detailMissing[key] = true;
+      });
+  }
+  function hxUnavailableDetail(kind, idOrName, tab, isRefresh) {
+    if (!hasHide() || !idOrName) return false;
+    var row = hxFindRow(kind, idOrName);
+    if (!row || (row.availability !== "Not found" && row.availability !== "Not read")) return false;
+    var obj = {kind: row.kind, id: row.id, name: row.name, site: row.site, where: row.where, sev: row.sev, availability: row.availability, hx: row.state};
+    var body = [
+      el("p", "gl-muted", row.availability === "Not found" ? "This object was not found in the last successful read. Its saved choice is kept until you bring it back." : "Its source was not read. Its saved choice is kept until the next successful read."),
+      hxDetailLine(kind, obj),
+      kvList([
+        kv("Status", sevChip("notread", row.availability)),
+        kv("Where", row.where || row.site || "\u2014")
+      ])
+    ];
+    openSheet({eyebrow: (HX_KIND_WORD[kind] || kind) + " \u00B7 " + (row.site || "no center"), title: row.name || row.id, sev: "notread", sub: row.where || "", crumbs: crumbsFor(tab, row.name || row.id), body: body, isRefresh: isRefresh});
+    return true;
+  }
   function hxMaybeFetchDetail(kind, id, tab, isRefresh) {
-    if (!HIDE_SRC || !id) return false;
+    if (!hasHide() || !id || hxCounts().hidden <= 0) return false;
     var key = kind + "|" + id;
     if (HX.detailMissing[key]) return false;
-    if (HX.detailLoading[key]) {
+    if (!HX.loaded || (typeof hxMeta().revision === "number" && HX.sheetRev !== hxMeta().revision)) {
       openSheet({eyebrow: HX_KIND_WORD[kind] || kind, title: id, crumbs: crumbsFor(tab, id), body: [el("p", "gl-muted", "Loading object details\u2026")], isRefresh: isRefresh});
+      hxFetchSheet(false, function () {
+        if (sheetState.open && ST.sheetRoute && ST.sheetRoute.kind === kind && ST.sheetRoute.id === id) {
+          detail(ST.sheetRoute, true);
+        }
+      });
+      return true;
+    }
+    var row = hxFindRow(kind, id);
+    if (!row || !row.state || !row.state.hidden) return false;
+    if (HX.detailLoading[key]) {
+      openSheet({eyebrow: HX_KIND_WORD[kind] || kind, title: row.name || id, crumbs: crumbsFor(tab, row.name || id), body: [el("p", "gl-muted", "Loading object details\u2026")], isRefresh: isRefresh});
       return true;
     }
     HX.detailLoading[key] = true;
-    openSheet({eyebrow: HX_KIND_WORD[kind] || kind, title: id, crumbs: crumbsFor(tab, id), body: [el("p", "gl-muted", "Loading object details\u2026")], isRefresh: isRefresh});
+    openSheet({eyebrow: HX_KIND_WORD[kind] || kind, title: row.name || id, crumbs: crumbsFor(tab, row.name || id), body: [el("p", "gl-muted", "Loading object details\u2026")], isRefresh: isRefresh});
     var url = HIDE_SRC + "?kind=" + encodeURIComponent(kind) + "&id=" + encodeURIComponent(id);
     fetch(url, {credentials: "same-origin", cache: "no-store"})
       .then(function (r) {
@@ -5598,6 +5714,8 @@
         delete HX.detailLoading[key];
         if (!res.ok || !res.doc.object) {
           HX.detailMissing[key] = true;
+          hxFetchSheet(true);
+          fetchData(false);
         } else {
           HX.detailCache[key] = {object: res.doc.object, state: res.doc.state || res.doc.object.hx || null, rev: res.doc.revision};
         }
@@ -5660,7 +5778,7 @@
           renderHeaderState();
         }
         if (opts.onErr) opts.onErr(code, errMsg, res.status, res.doc);
-        if (!opts.quietErr) toast((code ? code + ": " : "") + errMsg);
+        if (!opts.quietErr) toast(hxErrLine(code, errMsg));
       })
       .catch(function (err) {
         var nMsg = "Changes could not be saved (" + String((err && err.message) || err) + ").";
@@ -5668,13 +5786,13 @@
         if (!opts.quietErr) toast(nMsg);
       });
   }
-  function hxFetchPreview(draft) {
-    if (!HIDE_SRC || !draft || !draft.scope || !draft.value) {
+  function hxFetchPreview(draft, isRetry) {
+    if (!hasHide() || !draft || !draft.scope || !draft.value) {
       HX.rulePreview = {key: "", loading: false, error: "", data: null, seq: HX.rulePreview.seq + 1};
       return;
     }
     var key = [draft.scope, draft.what || "", draft.value, draft.mode || "ignore", draft.crit || "back", HX.rev].join("|");
-    if (HX.rulePreview.key === key && (HX.rulePreview.loading || HX.rulePreview.data || HX.rulePreview.error)) return;
+    if (!isRetry && HX.rulePreview.key === key && (HX.rulePreview.loading || HX.rulePreview.data || HX.rulePreview.error)) return;
     var seq = HX.rulePreview.seq + 1;
     HX.rulePreview = {key: key, loading: true, error: "", data: null, seq: seq};
     hxUpdatePreviewBox();
@@ -5698,6 +5816,11 @@
       })
       .then(function (res) {
         if (seq !== HX.rulePreview.seq) return;
+        if (res.status === 409 && !isRetry && typeof res.doc.revision === "number") {
+          HX.rev = res.doc.revision;
+          hxFetchPreview(draft, true);
+          return;
+        }
         if (!res.ok) {
           HX.rulePreview = {key: key, loading: false, error: res.doc.error || ("Preview failed (HTTP " + res.status + ")"), data: null, seq: seq};
         } else {
@@ -5726,14 +5849,8 @@
         (d.ok || 0) + " OK"
       ].join(" \u00B7 ") + (d.pinned ? " \u00B7 " + d.pinned + " pinned (stay on the page)" : "") + (d.exceptions ? " \u00B7 " + d.exceptions + " exception" + (d.exceptions === 1 ? "" : "s") : ""))
     ];
-    if (Array.isArray(d.overlaps) && d.overlaps.length) {
-      var ovText = d.overlaps.map(function (ov) {
-        if (ov && typeof ov === "object") return String(ov.label || ov.name || ov.id || "");
-        return String(ov || "");
-      }).filter(Boolean).join(", ");
-      if (ovText) {
-        kids.push(el("div", "hx-pv-overlap", "Overlaps existing rule" + (d.overlaps.length === 1 ? "" : "s") + ": " + ovText));
-      }
+    if (typeof d.overlaps === "number" && d.overlaps > 0) {
+      kids.push(el("div", "hx-pv-overlap", "Overlaps existing rules on " + plural(d.overlaps, "object") + " (first saved rule wins)."));
     }
     var sample = Array.isArray(d.sample) ? d.sample.slice(0, 6) : [];
     if (sample.length) {
@@ -5869,16 +5986,23 @@
     ], {"data-vn-key": "hx:d:none:" + (isPin ? "p" : "u")});
   }
   function hxHiddenLunsFor(v) {
-    if (Array.isArray(v.hidden_luns)) return v.hidden_luns;
     var cnt = typeof v.hidden_luns === "number" ? v.hidden_luns : 0;
     if (!cnt || !HX.doc || !Array.isArray(HX.doc.rows)) return [];
     var prefix = String(v.id || "") + ":";
     var out = [];
     HX.doc.rows.forEach(function (r) {
       if (r.kind !== "lun" || !r.state || !r.state.hidden) return;
-      if (prefix && String(r.id || "").indexOf(prefix) === 0) {
-        out.push({id: r.id, name: r.name, path: r.where || "", size_text: "", state: r.availability === "not_found" ? "not found" : "unknown", sev: r.sev || "notread", hx: r.state});
+      if (!prefix || String(r.id || "").indexOf(prefix) !== 0) return;
+      var cached = hxCachedObj("lun", r.id);
+      if (cached) {
+        out.push(cached);
+        return;
       }
+      var stWord = r.availability === "Not found" ? "not found"
+        : (r.availability === "Not read" || r.sev === "unknown") ? "state unknown"
+        : r.sev === "ok" ? "online"
+        : sevOf(r.sev).word;
+      out.push({id: r.id, name: r.name, path: r.where || "", size_text: "", state: stWord, sev: r.sev || "notread", hx: r.state});
     });
     return out;
   }
@@ -5886,7 +6010,7 @@
     if (!v) return null;
     var vis = Array.isArray(v.lun_rows) ? v.lun_rows : [];
     var hid = hxHiddenLunsFor(v);
-    var hidCount = typeof v.hidden_luns === "number" ? v.hidden_luns : hid.length;
+    var hidCount = typeof v.hidden_luns === "number" ? v.hidden_luns : 0;
     if (!vis.length && !hidCount) return null;
     var cols = [
       {label: "LUN", cls: "name"},
@@ -5898,7 +6022,7 @@
       var lv = Object.assign({vol_id: v.id, vol: v.name, cluster: v.cluster, svm: v.svm, site: v.site}, l);
       var stLow = String(l.state || "").toLowerCase();
       var stChip = stLow === "online" ? okMark("Online")
-        : (!stLow || stLow === "unknown" || stLow === "not_read") ? sevChip("notread", "Not read", {cls: "xs"})
+        : (!stLow || stLow === "unknown" || stLow === "state unknown") ? sevChip("notread", "Not read", {cls: "xs"})
         : sevChip(l.sev || "crit", l.state || "Offline", {cls: "xs"});
       var sel = ST.focusLun && ST.focusLun === l.id;
       var trCls = (l.hx && l.hx.quiet ? "hx-quiet" : "") + (sel ? " hx-lun-selected" : "");
@@ -5918,7 +6042,10 @@
     else kids.push(el("p", "gl-muted", "All LUNs on this volume are hidden."));
     if (hidCount > 0) {
       var wantOpen = !!HX.lunOpen[v.id] || (ST.focusLun && hid.some(function (l) { return l.id === ST.focusLun; }));
-      if (wantOpen) HX.lunOpen[v.id] = true;
+      if (wantOpen) {
+        HX.lunOpen[v.id] = true;
+        hid.forEach(function (l) { hxFetchLunDetail(l.id); });
+      }
       var foldLbl = hidCount + " hidden LUN" + (hidCount === 1 ? "" : "s") + (wantOpen ? " \u2014 hide" : " \u2014 show");
       var fbtn = el("button", "gl-fold", [
         el("span", "pc-chevron", wantOpen ? "\u2304" : "\u203A", {"aria-hidden": "true"}),
@@ -5937,7 +6064,7 @@
     var na = (ST.data && ST.data.netapp) || {};
     var vols = na.volumes || [];
     for (var i = 0; i < vols.length; i++) {
-      var ls = (Array.isArray(vols[i].lun_rows) ? vols[i].lun_rows : []).concat(Array.isArray(vols[i].hidden_luns) ? vols[i].hidden_luns : []);
+      var ls = Array.isArray(vols[i].lun_rows) ? vols[i].lun_rows : [];
       if (ls.some(function (l) { return l.id === lunId; })) { volId = vols[i].id; break; }
     }
     if (!volId) {
@@ -6271,7 +6398,7 @@
                 hxPost({op: "edit", id: st.src, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit}, {
                   undoMsg: "Saved changes for " + o.name,
                   onOk: function () { hxClosePop(true); },
-                  onErr: function (c, msg) { showPopErr((c ? c + ": " : "") + msg); }
+                  onErr: function (c, msg) { showPopErr(hxErrLine(c, msg)); }
                 });
               }}
             }),
@@ -6280,7 +6407,7 @@
                 hxPost({op: "remove", ids: [st.src]}, {
                   undoMsg: "Brought back " + o.name,
                   onOk: function () { hxClosePop(true); },
-                  onErr: function (c, msg) { showPopErr((c ? c + ": " : "") + msg); }
+                  onErr: function (c, msg) { showPopErr(hxErrLine(c, msg)); }
                 });
               }}
             })
@@ -6335,7 +6462,7 @@
                   if (targets.length > 1) TICK = {};
                   hxClosePop(true);
                 },
-                onErr: function (c, msg) { showPopErr((c ? c + ": " : "") + msg); }
+                onErr: function (c, msg) { showPopErr(hxErrLine(c, msg)); }
               });
             }}
           })
@@ -6389,7 +6516,7 @@
           onErr: function (code, msg) {
             state.busy = false;
             state.stepMsg = "Step 1 done (unpinned). Step 2 failed.";
-            state.error = "Unpinned, but Hide failed (" + (code ? code + ": " : "") + msg + "). The object stays unpinned and shown on the page.";
+            state.error = "Unpinned, but Hide failed (" + hxErrLine(code, msg) + "). The object stays unpinned and shown on the page.";
             buildBody();
             fetchData(false);
           }
@@ -6595,8 +6722,8 @@
         var st = r.state || {};
         var e = hxSrcEntry(st) || {};
         var isDirect = st.via === "item" && !!st.src;
-        var availChip = r.availability === "not_found" ? sevChip("notread", "Not found", {cls: "xs"})
-          : r.availability === "not_read" ? sevChip("notread", "Not read", {cls: "xs"}) : null;
+        var availChip = r.availability === "Not found" ? sevChip("notread", "Not found", {cls: "xs"})
+          : r.availability === "Not read" ? sevChip("notread", "Not read", {cls: "xs"}) : null;
         var acts = [];
         if (canHide()) {
           if (st.via !== "rule" && st.via !== "aggr" && st.via !== "vol" && st.src && !st.exception) {
@@ -6802,8 +6929,8 @@
           return c.scope === dr.scope && (dr.scope !== "prefix" || c.what === dr.what);
         });
         var valSel = el("select", "hx-sel", [el("option", null, null, {value: "", text: "2. Pick which one (" + opts.length + ")"})].concat(opts.map(function (c) {
-          var noun = c.what === "ds" ? "datastores" : "volumes";
-          var txt = c.label + " \u00B7 " + c.n + " " + noun + (c.where ? " \u00B7 " + c.where : "");
+          var countTxt = c.scope === "aggr" ? plural(c.n, "object") : (c.n + " " + (c.what === "ds" ? "datastores" : "volumes"));
+          var txt = c.label + " \u00B7 " + countTxt + (c.where ? " \u00B7 " + c.where : "");
           return el("option", null, null, {value: c.value, text: txt, selected: dr.value === c.value});
         })), {"aria-label": "Which group"});
         valSel.value = dr.value || "";
@@ -6845,7 +6972,7 @@
             hxPost(payload, {
               undoMsg: dr.editId ? "Saved rule changes" : ("Rule saved for the team: " + dr.value),
               onOk: function () { HX.ruleDraft = null; },
-              onErr: function (code, msg) { rErr.textContent = (code ? code + ": " : "") + msg; rErr.hidden = false; }
+              onErr: function (code, msg) { rErr.textContent = hxErrLine(code, msg); rErr.hidden = false; }
             });
           }}
         }),
@@ -6862,29 +6989,27 @@
   }
   function hxHistoryLine(h) {
     var op = String(h.op || "");
-    var base = h.what || "";
-    if (!base) {
-      if (op === "expire") base = "End date passed" + (h.until ? " (" + hxDayText(h.until) + ")" : "");
-      else if (op === "add_rule") base = "Rule added (" + hxModeWord(h.mode) + ")";
-      else if (op === "set") base = hxModeWord(h.mode) + " for the team";
-      else if (op === "edit") {
-        base = "Edited";
-        if (h.prev && h.next) {
-          var diffs = [];
-          ["mode", "reason", "until", "crit"].forEach(function (k) {
-            if (h.prev[k] !== undefined && h.prev[k] !== h.next[k]) {
-              diffs.push(k + ": " + (h.prev[k] || "none") + " \u2192 " + (h.next[k] || "none"));
-            }
-          });
-          if (diffs.length) base += " (" + diffs.join(", ") + ")";
-        }
-      } else if (op === "except") base = "Exception added (kept shown)";
-      else if (op === "remove") base = "Brought back";
-      else if (op === "restore") base = "Undone";
-      else if (op === "crit_back") base = "Returned automatically: turned critical";
-      else if (op === "crit_rehide") base = "Exclusion renewed automatically: no longer critical";
-      else base = op || "Changed";
-    }
+    var base = "";
+    if (op === "expire") base = "End date passed" + (h.until ? " (" + hxDayText(h.until) + ")" : "");
+    else if (op === "add_rule") base = "Rule added (" + hxModeWord(h.mode) + ")";
+    else if (op === "set") base = hxModeWord(h.mode) + " for the team";
+    else if (op === "edit") {
+      base = "Edited";
+      if (h.previous && h.new) {
+        var diffs = [];
+        ["mode", "reason", "note", "until", "crit"].forEach(function (k) {
+          if (h.previous[k] !== undefined && h.previous[k] !== h.new[k]) {
+            diffs.push(k + ": " + (h.previous[k] || "none") + " \u2192 " + (h.new[k] || "none"));
+          }
+        });
+        if (diffs.length) base += " (" + diffs.join(", ") + ")";
+      }
+    } else if (op === "except") base = "Exception added (kept shown)";
+    else if (op === "remove") base = "Brought back";
+    else if (op === "restore") base = "Undone";
+    else if (op === "back") base = "Returned automatically: turned critical";
+    else if (op === "renew") base = "Exclusion renewed automatically: no longer critical";
+    else base = op || "Changed";
     if (h.reason) base += " \u00B7 " + hxReasonText(h);
     return base;
   }
@@ -6897,7 +7022,7 @@
     }
     var slice = hist.slice(0, HX.histLimit);
     out.push(el("div", "hx-list", slice.map(function (r, idx) {
-      var kindLbl = r.kind ? (HX_KIND_WORD[r.kind] || r.kind) : (String(r.id || "").indexOf("r") === 0 ? "Rule" : "Item");
+      var kindLbl = r.kind ? (HX_KIND_WORD[r.kind] || r.kind) : "Rule";
       var line = hxHistoryLine(r) + " \u00B7 " + (r.by || "automatic") + " \u00B7 " + hxStampText(r.at);
       return el("div", "hx-row hist", [
         el("span", "hx-tick"),
@@ -6928,8 +7053,9 @@
       el("div", "hx-k" + (n.critKept ? " crit" : ""), [el("b", "num", String(n.back + n.critKept)), el("span", null, "Critical"), el("small", "num", n.back + " back \u00B7 " + n.critKept + " kept")]),
       el("div", "hx-k", [el("b", "num", String(n.notCounted)), el("span", null, "Problems not counted now"), el("small", null, "excluded right now")])
     ]);
+    var objCnt = (HX.doc && Array.isArray(HX.doc.rows)) ? HX.doc.rows.length : (n.hidden + n.ignored + n.back + n.pinKept);
     var tabs = el("div", "hx-tabs", [
-      ["objects", "Objects", n.hidden + n.ignored],
+      ["objects", "Objects", objCnt],
       ["rules", "Rules", n.rules],
       ["history", "History", histLen]
     ].map(function (t) {

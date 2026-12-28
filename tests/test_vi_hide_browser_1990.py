@@ -24,6 +24,7 @@ if FILES not in sys.path:
 if os.path.join(REPO, "tests") not in sys.path:
     sys.path.insert(0, os.path.join(REPO, "tests"))
 
+import ops_glance  # noqa: E402
 import ops_model  # noqa: E402
 import render_field_148 as rf  # noqa: E402
 import site_portal as sp  # noqa: E402
@@ -207,7 +208,7 @@ class HideStub:
             if st:
                 ac["hx"] = st
                 bump(st, ac["sev"])
-                rows.append({"kind": "aggr", "id": ac["id"], "name": ac["name"], "site": ac["site"], "where": ac["cluster"], "sev": ac["sev"], "availability": "present", "state": st})
+                rows.append({"kind": "aggr", "id": ac["id"], "name": ac["name"], "site": ac["site"], "where": ac["cluster"], "sev": ac["sev"], "availability": "", "state": st})
                 if st["hidden"]:
                     continue
             vis_aggrs.append(ac)
@@ -219,7 +220,7 @@ class HideStub:
             if st:
                 lc["hx"] = st
                 bump(st, lc["sev"])
-                rows.append({"kind": "lun", "id": lc["id"], "name": lc["name"], "site": lc["site"], "where": lc["where"], "sev": lc["sev"], "availability": "present", "state": st})
+                rows.append({"kind": "lun", "id": lc["id"], "name": lc["name"], "site": lc["site"], "where": lc["where"], "sev": lc["sev"], "availability": "", "state": st})
             luns_by_vol.setdefault(lc["vol_id"], []).append(lc)
 
         for v in self.vols:
@@ -227,12 +228,12 @@ class HideStub:
             v_luns = luns_by_vol.get(vc["id"], [])
             if v_luns:
                 vc["lun_rows"] = [l for l in v_luns if not (l.get("hx") and l["hx"]["hidden"])]
-                vc["hidden_luns"] = [l for l in v_luns if l.get("hx") and l["hx"]["hidden"]]
+                vc["hidden_luns"] = sum(1 for l in v_luns if l.get("hx") and l["hx"]["hidden"])
             st = self._resolve("vol", vc)
             if st:
                 vc["hx"] = st
                 bump(st, vc["sev"])
-                rows.append({"kind": "vol", "id": vc["id"], "name": vc["name"], "site": vc["site"], "where": vc["cluster"] + " \u00b7 " + vc["svm"], "sev": vc["sev"], "availability": "present", "state": st})
+                rows.append({"kind": "vol", "id": vc["id"], "name": vc["name"], "site": vc["site"], "where": vc["cluster"] + " \u00b7 " + vc["svm"], "sev": vc["sev"], "availability": "", "state": st})
                 if st["hidden"]:
                     continue
             vis_vols.append(vc)
@@ -243,7 +244,7 @@ class HideStub:
             if st:
                 dc["hx"] = st
                 bump(st, dc["sev"])
-                rows.append({"kind": "ds", "id": dc["id"], "name": dc["name"], "site": dc["site"], "where": dc["vc"].split(".")[0], "sev": dc["sev"], "availability": "present", "state": st})
+                rows.append({"kind": "ds", "id": dc["id"], "name": dc["name"], "site": dc["site"], "where": dc["vc"].split(".")[0], "sev": dc["sev"], "availability": "", "state": st})
                 if st["hidden"]:
                     continue
             vis_dss.append(dc)
@@ -285,6 +286,20 @@ class HideStub:
             "netapp": {"configured": True, "aggr_warn": 80, "aggr_crit": 90, "vol_warn": 80, "vol_crit": 90, "aggregates": vis_aggrs, "volumes": vis_vols, "snapmirror": [], "nodes": [], "disks": {"available": True, "rows": []}, "ems": {"available": True, "rows": [], "counts": {"events": 0, "hours": 24}, "errors": []}, "versions": []},
             "hx": {"revision": self.rev, "today": TODAY, "n": n, "error": err},
         })
+        def _counted(rows_in):
+            return [r for r in rows_in if not (r.get("hx") and r["hx"]["quiet"])]
+        c_model = {"datastores": _counted(vis_dss), "netapp": {"aggregates": _counted(vis_aggrs), "volumes": _counted(vis_vols)}}
+        doc.update(ops_glance.counted_storage(c_model))
+        for ch in doc["center_health"]:
+            code = ch["code"]
+            ch_model = {
+                "datastores": [r for r in c_model["datastores"] if r["site"] == code],
+                "netapp": {
+                    "aggregates": [r for r in c_model["netapp"]["aggregates"] if r["site"] == code],
+                    "volumes": [r for r in c_model["netapp"]["volumes"] if r["site"] == code],
+                },
+            }
+            ch.update(ops_glance.counted_storage(ch_model))
         return doc
 
     def hide_doc(self):
@@ -329,7 +344,14 @@ class HideStub:
             elif scope == "prefix":
                 src_list = self.dss if what == "ds" else self.vols
                 hits = [o for o in src_list if o["name"].startswith(val or "")]
-            overlaps = [r["label"] for r in self.rules if r["scope"] == scope and r["value"] == val]
+            def _rule_hits(r, h):
+                kind = "ds" if h in self.dss else "aggr" if h in self.aggrs else "vol"
+                if r["scope"] == "svm":
+                    return kind == "vol" and h.get("svm") == r["value"]
+                if r["scope"] == "aggr":
+                    return (kind == "aggr" and h["id"] == r["value"]) or (kind == "vol" and h.get("aggr_id") == r["value"])
+                return r["what"] == kind and h["name"].startswith(r["value"])
+            overlaps = sum(1 for h in hits if any(_rule_hits(r, h) for r in self.rules))
             return 200, {
                 "revision": self.rev,
                 "n": len(hits),
@@ -403,7 +425,7 @@ class HideStub:
                     target[k] = body[k]
             new_p = {k: target.get(k) for k in ("mode", "reason", "until", "crit")}
             changed = 1
-            self.history.insert(0, {"revision": self.rev + 1, "op": "edit", "id": tid, "name": target.get("name") or target.get("label"), "prev": old_p, "next": new_p, "by": OP1, "at": NOW_ISO})
+            self.history.insert(0, {"revision": self.rev + 1, "op": "edit", "id": tid, "name": target.get("name") or target.get("label"), "previous": old_p, "new": new_p, "by": OP1, "at": NOW_ISO})
         elif op == "except":
             it = body["item"]
             self.entry_seq += 1
@@ -484,7 +506,6 @@ class ViHideBrowserTests(unittest.TestCase):
                 qs = full.split("?", 1)[1] if "?" in full else ""
                 if path in ("/portal/ops", "/portal/"):
                     html = sp.vi_netapp_page(cfg, OP1, statics, token="tok")
-                    html = html.replace("data-pins-src=", 'data-hide-src="/portal/api/ops/hide" data-pins-src=')
                     return self._send(200, html, "text/html; charset=utf-8")
                 if path == "/portal/static/banner.css":
                     return self._send(200, "", "text/css")
@@ -510,7 +531,7 @@ class ViHideBrowserTests(unittest.TestCase):
                         p = parse_qs(qs)
                         code, payload = stub.detail(p["kind"][0], p["id"][0])
                         return self._send(code, payload)
-                    return self._send(503 if stub.damaged else 200, {"code": "SA-HIDE-07", "error": "SA-HIDE-07: Hide list cannot be read \u2014 fix or restore ops-hide.json. See docs/SITE_PORTAL.md#sa-hide-07"} if stub.damaged else stub.hide_doc())
+                    return self._send(200, stub.hide_doc())
                 if path == "/portal/api/ops/pins":
                     return self._send(200, {"pins": stub.pins, "revision": stub.pins_rev, "can_pin": stub.can_pin, "error": ""})
                 if path == "/portal/api/ops/groups":
@@ -770,7 +791,7 @@ class ViHideBrowserTests(unittest.TestCase):
         # Inject 5,000 rows into stub hide doc to verify chunked folding stays fast and fits
         extra_rows = []
         for i in range(5000):
-            extra_rows.append({"kind": "vol", "id": "na-sitea-01:svm_bulk:v%05d" % i, "name": "v%05d" % i, "site": "SITEA", "where": "na-sitea-01 \u00b7 svm_bulk", "sev": "ok", "availability": "present", "state": {"mode": "hide", "via": "item", "src": "e2", "quiet": True, "hidden": True, "back": False, "pinKept": False, "critKept": False, "exception": False}})
+            extra_rows.append({"kind": "vol", "id": "na-sitea-01:svm_bulk:v%05d" % i, "name": "v%05d" % i, "site": "SITEA", "where": "na-sitea-01 \u00b7 svm_bulk", "sev": "ok", "availability": "", "state": {"mode": "hide", "via": "item", "src": "e2", "quiet": True, "hidden": True, "back": False, "pinKept": False, "critKept": False, "exception": False}})
         orig_hide_doc = stub.hide_doc
         stub.hide_doc = lambda: dict(orig_hide_doc(), rows=extra_rows)
         port = self._start(stub)

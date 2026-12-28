@@ -52,61 +52,51 @@
 ### Every working day
 
 1. Check the headline, the feed line and the center filter under **More**.
-2. Open any gauge or pin that is not green.
-3. In **Needs attention**, unfold extra volumes. Check **Details** for each critical row.
-4. Check for planned work. Use the table below for what to check first.
-5. Review new warnings. Confirm recovery before closing tickets.
+2. Open any gauge or pin that is not green. In **Needs attention**, check **Details** for each critical row.
+3. Check for planned work. Confirm recovery before closing tickets.
 
 ### Once a week
 
-Review old VM snapshots, certificates with 30 days or less left and storage with 30 days or less to full.
+Review old VM snapshots, and certificates and storage with 30 days or less left.
 
 | What you see | Check first |
 |---|---|
-| Host down | Power, hardware lights, ping, VM restarts |
-| Datastore lost or volume/LUN offline | Volume online? Which hosts lost access? |
-| Storage nearly full | Which layer grew? Old snapshots? |
+| Host down | Power, lights, ping, VM restarts |
+| Datastore lost or volume/LUN offline | Volume online? Hosts lost access? |
+| Storage nearly full | What grew? Old snapshots? |
 | Copy late or broken | Planned break? Transfer running? |
-| Disk failed or takeover off | Spares, rebuild or planned work |
-| Overload, no spare host or HA off | Busiest VM, hosts down or in maintenance |
-| Certificate, snapshot, host or ONTAP | Expiry, age, unmanaged host or version |
+| Disk failed or takeover off | Spares, rebuild, planned work |
+| Overload, no spare host, HA off | Busiest VM, hosts down/maint |
+| Cert, snapshot, host or ONTAP | Expiry, age, unmanaged, version |
 | vCenter or NetApp unreadable | Does its own page open? |
 
 ### Pins
 
-Admins and viewers with **Pin** in **Admin > Access** edit the shared list.
-Press **Pin** to add or **Pinned** to remove.
-**Not found** stays pinned until confirmed gone.
+People with **Pin** press **Pin** to add and **Pinned** to remove. **Not found** stays until confirmed gone.
 
 ### Sources
 
-Admins and users with **Sources** in **Admin > Access** add, test and remove portal sources.
-Test first; settings sources stay locked. Portal sources show live here and in tables, not in e-mail reports.
+People with **Sources** test first, then add or remove live sources. E-mail reports do not read them.
 
 ### Hidden and ignored
 
-With **Hide** in **Admin > Access**, pick **Hide** (off page) or **Ignore** (grey, not counted); e-mail reports still list these objects.
-Pick a reason, end date and **Bring it back if it turns critical** (on by default).
-Pinned items allow **Ignore**; **Unpin and hide** needs **Pin** and **Hide**.
-Use **Rules** for groups, **Bring back** to restore; readers see who and why.
+With **Hide**: **Hide** takes an item off the page, **Ignore** leaves it in grey; neither counts. Give a reason, and an end date if wanted. **Bring it back if it turns critical** is on. A pinned item needs **Unpin and hide**. **Hidden and ignored** opens the list, **Rules** and **Bring back**. E-mail reports still list these objects.
 
 ### Data looks old or Not read
 
-Hover over the unread feed count for each feed's age and reason. Try **More > Refresh now**.
-Check vCenter or System Manager. If still unread, tell the portal admin.
+Hover over the unread count for age and reason. Try **More > Refresh now**, then tell the portal admin.
 
 ## 3. Change record
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
-| 1.199.0 | 2026-12-28 | Hide or ignore objects, rules, LUN list, history | 1–3 |
-| 1.198.0 | 2026-12-28 | Sources panel for live vCenters and NetApp | 1–3 |
-| 1.197.0 | 2026-12-28 | Short how-to-use SOP, new Help link text | 1–3 |
-| 1.194.0 | 2026-12-28 | Shared pins, volume list and clearer events | 2 |
-| 1.191.1 | 2026-12-28 | Own finder and list, Ask ACT on problems | None |
-| 1.191.0 | 2026-12-27 | Ask ACT covers storage and likely causes | None |
+| 1.199.0 | 2026-12-29 | Hide or ignore, rules, LUN list, history | 1–3 |
+| 1.198.0 | 2026-12-28 | Sources panel for live vCenters/NetApp | 1–3 |
+| 1.197.0 | 2026-12-28 | Short SOP, new Help link text | 1–3 |
+| 1.194.0 | 2026-12-28 | Shared pins, volume list, events | 2 |
+| 1.191.1 | 2026-12-28 | Own finder/list, Ask ACT on problems | None |
+| 1.191.0 | 2026-12-27 | Ask ACT storage and likely causes | None |
 | 1.189.1 | 2026-12-27 | Old wall links open VI & NetApp | None |
-| 1.189.0 | 2026-12-27 | Overview, gauges, tabs, help and wall view | 1–10 |
+| 1.189.0 | 2026-12-27 | Overview, gauges, tabs, help, wall | 1–10 |
 
-Every release that changes the page changes this SOP and adds a row here.
-A test stops the release otherwise.
+Every release that changes the page adds a row here. A test checks it.

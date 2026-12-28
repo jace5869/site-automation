@@ -847,6 +847,7 @@ html.gl-wall body { font-size: 20px; }
 .pc-table .pc-state { white-space: nowrap; }
 .pc-table th.pc-days { white-space: normal; overflow-wrap: normal; }
 .gl-root .pc-table td.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.gl-root .pc-table td.pc-days.num { white-space: normal; overflow-wrap: break-word; line-height: 1.25; }
 .pc-table td { padding-block: 5px; overflow-wrap: normal; }
 .pc-table td.name a.gl-name { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--edge); }
 .pc-table td.name a.gl-name:hover { text-decoration-color: var(--accent); }
