@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -23,6 +24,7 @@ for p in (HERE, FILES, os.path.join(ROOT, "plugins", "module_utils"), os.path.jo
         sys.path.insert(0, p)
 
 import ops_glance  # noqa: E402
+import ops_model  # noqa: E402
 import ops_pins  # noqa: E402
 import portal_access  # noqa: E402
 import render_field_148 as rf  # noqa: E402
@@ -342,6 +344,13 @@ class PinStoreTests(unittest.TestCase):
         with open(path, "rb") as fh:
             self.assertEqual(fh.read(), bad_bytes)
 
+    def test_oversized_number_is_damaged(self):
+        for field in ("last_written_at", "revision"):
+            doc = {"schema": 1, "revision": 0, "pins": [], field: 10 ** 400}
+            with open(self.store.path, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            self.assertIn("SA-OPS-06", self.store.read()["error"])
+
     def test_bad_schema_and_symlink_damaged(self):
         path = os.path.join(self.tmp, "ops-pins.json")
         with open(path, "w", encoding="utf-8") as fh:
@@ -394,6 +403,14 @@ class PinStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.change(BOB, {"op": "restore", "undo_id": rm2["undo_id"]}, self.inv)
 
+    def test_undo_add_keeps_same_item_repinned_by_someone_else(self):
+        items = [dict(kind=k, id=i) for k, i in self._keys("vol")[:2]]
+        first = self.store.change(ALICE, {"op": "add", "items": items}, self.inv)
+        self.store.change(BOB, {"op": "remove", "items": items[:1]}, self.inv)
+        self.store.change(BOB, {"op": "add", "items": items[:1]}, self.inv)
+        result = self.store.change(ALICE, {"op": "restore", "undo_id": first["undo_id"]}, self.inv)
+        self.assertEqual([(p["id"], p["by"]) for p in result["pins"]], [(items[0]["id"], BOB)])
+
     def test_last_refresh_throttled_and_kept_when_unread(self):
         good_k = self._keys("aggr")[0]
         self.store.change(ALICE, {"op": "add", "items": [{"kind": good_k[0], "id": good_k[1]}]}, self.inv)
@@ -444,6 +461,16 @@ class PinRightsTests(unittest.TestCase):
         doc = make_large_ops_doc()
         ag = doc["netapp"]["aggregates"][0]
         return ag
+
+    def test_locked_page_effective_view_after_pin_only(self):
+        for role, value in (("mode", "locked"), ("pin", True)):
+            self.assertEqual(self._save_access([dict(key="page_ops", role=role, value=value)])[0], 303)
+        self.assertTrue(self.cfg.page_enforced("ops"))
+        self.assertFalse(self.cfg.page_allowed(ALICE, "ops", "View"))
+        st, body, _ = self._save_access([dict(key="page_ops", role="view", effective=True, value=True)])
+        self.assertEqual(st, 303, body)
+        self.assertTrue(self.cfg.page_allowed(ALICE, "ops", "View"))
+        self.assertTrue(self.cfg.page_allowed(ALICE, "ops", "Pin"))
 
     def test_pin_right_traps_admin_blocked_expired_and_export(self):
         # Role name distinct from read/write
@@ -541,6 +568,110 @@ class PinRightsTests(unittest.TestCase):
         d2.update(ops_glance.build_glance(d2))
         self.assertEqual(d2["counts"]["p2"], 2)
         self.assertIn("23 volumes over warn limit", d2["verdict"]["text"])
+
+
+class PinPageTests(unittest.TestCase):
+    def page(self, doc, check):
+        # Exercise the page functions before boot, with no browser or sockets.
+        with open(os.path.join(FILES, "static", "vi-netapp.js"), encoding="utf-8") as fh:
+            source = fh.read().split("  /* ---------- boot ---------- */")[0]
+        setup = """
+        const assert = require('node:assert/strict');
+        const window = {location:{}, addEventListener(){}};
+        const node = () => ({children:[], style:{}, classList:{toggle(){}}, addEventListener(k,f){this[k]=f},
+            appendChild(n){this.children.push(n)}, setAttribute(k,v){this[k]=v},
+            getAttribute(k){return k==='data-pins-src' ? '/pins' : ''}});
+        const document = {documentElement:node(), getElementById:node, createElement:node,
+            createElementNS:node, createTextNode:textContent=>({textContent}), addEventListener(){}, querySelector(){}};
+        const nodes = n => [n, ...(n.children || []).flatMap(nodes)];
+        const text = n => nodes(n).map(x=>x.textContent).join('');
+        """
+        source += "\nST.data = " + json.dumps(doc) + ";\n" + check + "\n})();"
+        subprocess.run(["node"], input=setup + source, text=True, check=True, timeout=10)
+
+    def test_move_conflict_keeps_current_pins_visible(self):
+        self.page({"me": {"can_pin": True}}, """
+            const reply = {conflict:true, pins:[{kind:'vol',id:'v'}], revision:3, error:'Pins changed'};
+            global.fetch = async () => ({status:409, text:async () => JSON.stringify(reply)});
+            let messages = [];
+            toast = msg => messages.push(msg);
+            renderAll = () => {};
+            pinPost({op:'move'});
+            setImmediate(() => {
+                assert.deepEqual(messages, ['Pins changed']);
+                assert.equal(ST.pinsRev, 3);
+                assert.deepEqual(pinList(), reply.pins);
+                assert.ok(canPin());
+            });
+        """)
+
+    def test_unmatched_volumes_have_rows(self):
+        doc = make_large_ops_doc()
+        na = doc["netapp"]
+        na["volumes"] = na["volumes"][42:44]
+        na["volumes"][0]["aggr_id"] = ""
+        na["volumes"][1]["aggr_id"] = "missing"
+        self.page(doc, """
+            for (const q of ['', 'state=ok']) {
+                vfRead(q);
+                const list = vpStorageSection();
+                assert.ok(text(list).includes('Aggregate not read'));
+                assert.ok(text(list).includes('2 volumes'));
+                assert.equal(nodes(list).filter(x=>x['data-vn-key']?.startsWith('pc:vol:')).length, 2);
+            }
+        """)
+
+    def test_rollup_only_counts_capacity_warnings(self):
+        doc = make_large_ops_doc()
+        for v, pct in zip(doc["netapp"]["volumes"][4:6], (50, 85)):
+            v.update(pct=pct, reason="Snapshot reserve high")
+        doc.update(ops_glance.build_glance(doc))
+        self.assertEqual(doc["counts"]["p2"], 4)
+        self.assertEqual(doc["center_health"][0]["p2"], 3)
+        self.assertEqual(sum("snapshot reserve high" in c["title"] for c in doc["causes"]), 2)
+        self.page(doc, """
+            const roll = volWarnRow();
+            assert.ok(text(roll).includes('21 volumes over'));
+            assert.equal(ST.data.causes.filter(c=>c.pri==='P2' && !isRolledVolWarn(c)).length, 3);
+            vfRead(parseHash(roll['data-go']).id);
+            assert.equal(volsShown().length, 21);
+            vfRead('state=warn');
+            assert.equal(volsShown().length, 23);
+            assert.ok(volsShown().filter(vpOverLimit).every(v=>v.pct>v.warn));
+        """)
+
+    def test_aggregate_details_link_all_grouped_critical_volumes(self):
+        doc = make_large_ops_doc()
+        vols = doc["netapp"]["volumes"]
+        vols[1].update(aggr=vols[0]["aggr"], aggr_id=vols[0]["aggr_id"])
+        vols.reverse()  # both critical members beyond the first three chain boxes
+        doc.update(ops_glance.build_glance(doc))
+        self.page(doc, """
+            const c = ST.data.causes.find(c=>c.obj_kind==='aggr');
+            const row = causeRow(c, {compact:true});
+            assert.ok(text(row).includes('2 critical volumes'));
+            let opened;
+            openSheet = opts => opened = el('div', null, opts.body);
+            nav = hash => detail(parseHash(hash), false);
+            row.click();
+            for (const v of ST.data.netapp.volumes.slice(-2))
+                assert.ok(nodes(opened).some(x=>x.href==='#netapp/vol/'+encodeURIComponent(v.id)));
+        """)
+
+    def test_missing_pin_requires_successful_cluster_read(self):
+        doc = make_large_ops_doc()
+        src = dict(kind="ontap", name="192.0.2.1", state="ok", at=doc["now"], snap={"cluster": "na-sitea-01"})
+        doc["feeds"] = ops_model.build_ops_model({"sources": {"na:a": src}}, now=doc["now"])["feeds"]
+        self.page(doc, """
+            const word = (cluster, kind='vol') => pinView({kind,id:'missing',cluster}).word;
+            assert.equal(word('na-absent'), 'Not read');
+            assert.equal(word('na-siteb-02'), 'Not read');
+            assert.equal(word('na-sitea-01'), 'Not found');
+            assert.equal(word('missing', 'ds'), 'Not read');
+            assert.equal(word('sitea-vc01', 'ds'), 'Not found');
+            ST.data.feeds.find(f=>f.key==='na:a').read = false;
+            assert.equal(word('na-sitea-01'), 'Not read');
+        """)
 
 
 class PinChromeE2ETests(unittest.TestCase):

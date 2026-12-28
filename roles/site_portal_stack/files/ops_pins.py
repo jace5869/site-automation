@@ -154,7 +154,7 @@ def _validate_doc(doc):
     if type(doc.get("schema")) is not int or doc.get("schema") != SCHEMA:
         raise ValueError("unsupported ops-pins.json schema")
     rev = doc.get("revision")
-    if type(rev) is not int or rev < 0:
+    if type(rev) is not int or rev < 0 or not math.isfinite(rev):
         raise ValueError("invalid revision")
     last_written_at = doc.get("last_written_at")
     if last_written_at is not None and not _is_num(last_written_at):
@@ -275,7 +275,7 @@ class PinStore(object):
             self.doc = self._empty()
             self.stamp = None
             self.error = ""
-        except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        except (OSError, ValueError, OverflowError, UnicodeDecodeError, RecursionError):
             self.doc = self._empty()
             self.stamp = object()
             self.error = DAMAGED_MSG
@@ -517,7 +517,9 @@ class PinStore(object):
                     raise ValueError("Undo has expired or is no longer available.")
                 self._undos.pop(undo_id, None)
                 if rec["action"] == "add":
-                    drop_keys = set(rec["keys"])
+                    added_at = _iso_utc(rec["at"])
+                    drop_keys = {k for k in rec["keys"] if k in by_key
+                                 and by_key[k]["by"] == rec["actor"] and by_key[k]["at"] == added_at}
                     kept = [p for p in pins if _pin_key(p["kind"], p["id"]) not in drop_keys]
                     dropped = [p["name"] for p in pins if _pin_key(p["kind"], p["id"]) in drop_keys]
                     if not dropped:

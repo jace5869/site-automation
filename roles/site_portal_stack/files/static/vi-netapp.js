@@ -1924,6 +1924,11 @@
     var found = ((d.alerts && d.alerts.items) || []).filter(function (a) { return (idSet[a.id] || idSet[a.key]) && a.stale; })[0];
     return found ? (found.stale_label || "stale read") : "";
   }
+  function groupedCriticalVolumes(c) {
+    if (c.obj_kind !== "aggr" || c.pri !== "P1") return [];
+    var ids = new Set((c.members || []).filter(function (m) { return m.kind === "vol"; }).map(function (m) { return m.id; }));
+    return ((ST.data.netapp || {}).volumes || []).filter(function (v) { return ids.has(v.id) && v.sev === "crit"; });
+  }
   function causeRow(c, opts) {
     opts = opts || {};
     var row = el("button", "gl-cause s-" + sevOf(c.sev).cls + (opts.compact ? " compact" : ""), null, {
@@ -1946,6 +1951,12 @@
       whereTxt ? el("span", null, null, {text: " \u00B7 " + whereTxt}) : null,
       ageOf(c) ? el("span", "gl-muted num", null, {text: " \u00B7 " + ageOf(c)}) : null
     ]);
+    var critical = groupedCriticalVolumes(c).length;
+    if (critical) {
+      var label = plural(critical, "critical volume");
+      where.appendChild(el("span", "num", " \u00B7 " + label));
+      row.setAttribute("aria-label", c.title + " - " + label + " - details");
+    }
     var staleLbl = staleLabelFor(c);
     if (staleLbl) where.appendChild(sevChip("notread", staleLbl, {cls: "xs"}));
     main.appendChild(where);
@@ -2692,6 +2703,8 @@
       impBox.appendChild(el("p", "gl-related", [sevChip("warn", "Related", {cls: "xs"}), " " + r.text]));
     });
     body.push(impBox);
+    var critical = groupedCriticalVolumes(c);
+    if (critical.length) body.push(el("section", "gl-sec", [h3("Critical volumes"), volTable(critical, {compact: true, all: true})]));
     var hostMatch = (c.kind === "host_down" || c.kind === "host_load") ? findHost(c.obj_id || c.obj_name) : null;
     body.push(actionRow({
       links: c.links || [],
@@ -3317,7 +3330,7 @@
   function applyPinsReply(doc) {
     if (Array.isArray(doc.pins)) ST.pins = doc.pins;
     if (typeof doc.revision === "number") ST.pinsRev = doc.revision;
-    if (typeof doc.error === "string") ST.pinsError = doc.error;
+    ST.pinsError = "";
     if (ST.data) {
       ST.data.pins = ST.pins;
       ST.data.pins_revision = ST.pinsRev;
@@ -3414,26 +3427,42 @@
     var d = ST.data;
     if (!d || !d.read || !Array.isArray(d.read.not_read)) return false;
     var target = String(name || "").toLowerCase();
+    if (!target) return false;
     var targetShort = target.split(".")[0];
+    var read = false;
     if (kind === "ds") {
       var vcs = d.vcenters || [];
       for (var i = 0; i < vcs.length; i++) {
         var vc = vcs[i];
         var vShort = String(vc.short || vc.name || "").toLowerCase().split(".")[0];
-        if (targetShort && vShort === targetShort && (vc.state === "notread" || vc.up === false)) return false;
+        if (vShort === targetShort) {
+          if (!vc.up || vc.state !== "ok" || vc.fresh !== "ok") return false;
+          read = true;
+        }
       }
     } else if (d.netapp && d.netapp.db_old && d.netapp.source !== "live") {
       return false;
+    } else {
+      var na = d.netapp || {};
+      read = (d.feeds || []).some(function (f) {
+        if (f.state !== "ok" || f.fresh !== "ok" || f.read === false || !isNum(f.age_s) || f.age_s < 0) return false;
+        if (f.kind === "ontap_db" && na.source === "report_db") {
+          return (na.aggregates || []).concat(na.volumes || []).some(function (o) {
+            return !o.stale && String(o.cluster || "").toLowerCase() === target;
+          });
+        }
+        return f.kind === "ontap" && String(f.cluster || (f.name || "").replace(/^ONTAP /i, "")).toLowerCase() === target;
+      });
     }
     var notRead = d.read.not_read;
     for (var j = 0; j < notRead.length; j++) {
       var fn = String((notRead[j] && notRead[j].name) || "").toLowerCase();
       if (!fn) continue;
-      if (kind !== "ds" && d.netapp && d.netapp.source === "db" && fn === "ontap db") return false;
+      if (kind !== "ds" && d.netapp && d.netapp.source === "report_db" && fn === "ontap db") return false;
       if (target && (fn === "ontap " + target || fn === "vcenter " + target || fn === target)) return false;
       if (targetShort && (fn === "vcenter " + targetShort || fn.indexOf("vcenter " + targetShort + ".") === 0 || fn === targetShort)) return false;
     }
-    return true;
+    return read;
   }
   function dayText(at) {
     var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(at || ""));
@@ -3597,7 +3626,7 @@
   }
 
   /* ---------- volume list: one filter state, kept in the address (#netapp/list/state=warn&site=SITEA) ---------- */
-  var VF = {q: "", site: "", aggr: "", svm: "", state: ""};
+  var VF = {q: "", site: "", aggr: "", svm: "", state: "", capacity: ""};
   var VF_STATES = [["", "Any state"], ["over", "Over a limit"], ["crit", "Critical"], ["warn", "Warning"], ["ok", "OK"], ["notread", "Not read"], ["pinned", "Pinned"]];
   function vfRead(s) {
     Object.keys(VF).forEach(function (k) { VF[k] = ""; });
@@ -3614,11 +3643,17 @@
     history.replaceState(history.state || {gl: 1, depth: 0}, "", vfHash());
     renderPane("netapp");
   }
-  function vfSet(k, v) { VF[k] = v; if (k === "site") { VF.aggr = ""; VF.svm = ""; } vfApply(); }
+  function vfSet(k, v) {
+    VF[k] = v;
+    if (k === "site") { VF.aggr = ""; VF.svm = ""; }
+    if (k === "state") VF.capacity = "";
+    vfApply();
+  }
   function objState(o) { return o.stale ? "notread" : o.sev === "unknown" ? "notread" : o.sev; }
   function stateMatch(kind, o) {
     var s = objState(o);
-    return !VF.state || (VF.state === "over" ? s === "warn" || s === "crit" : VF.state === "pinned" ? pinHas(kind, o.id) : s === VF.state);
+    if (VF.capacity && (kind !== "vol" || !vpOverLimit(o))) return false;
+    return !VF.state || (VF.state === "over" ? vpOverLimit(o, kind) : VF.state === "pinned" ? pinHas(kind, o.id) : s === VF.state);
   }
   function volMatch(v) {
     if (!inSite(v.site) || (VF.site && v.site !== VF.site) || (VF.aggr && v.aggr_id !== VF.aggr) || (VF.svm && v.svm !== VF.svm)) return false;
@@ -3695,15 +3730,17 @@
   function isRolledVolWarn(c) {
     if (c.pri !== "P2" || !isVolCause(c)) return false;
     var v = findVolId(c.obj_id);
-    return !!(v && objState(v) === "warn");
+    return !!(v && objState(v) === "warn" && vpOverLimit(v));
   }
   function volPct(c) { var v = findVolId(c.obj_id); return v && isNum(v.pct) ? v.pct : 0; }
   function volWarnRow() {
-    var vs = ((ST.data.netapp || {}).volumes || []).filter(function (v) { return inSite(v.site) && objState(v) === "warn"; }).sort(worstFirst);
+    var vs = ((ST.data.netapp || {}).volumes || []).filter(function (v) {
+      return inSite(v.site) && objState(v) === "warn" && vpOverLimit(v);
+    }).sort(worstFirst);
     if (!vs.length) return null;
     var per = Object.create(null);
     vs.forEach(function (v) { per[v.site || "No center"] = (per[v.site || "No center"] || 0) + 1; });
-    var hash = vfHash({state: "warn", site: ST.site === "ALL" || ST.site === "NONE" ? "" : ST.site});
+    var hash = vfHash({state: "warn", capacity: "1", site: ST.site === "ALL" || ST.site === "NONE" ? "" : ST.site});
     return el("button", "gl-cause s-warn vp-roll", [
       el("div", "gl-cause-sev", [sevChip("warn")]),
       el("div", "gl-cause-main", [
@@ -3959,9 +3996,10 @@
     }
     return el("section", "pc-pins", [head, body], {"data-vn-key": "ov:pins", "aria-label": "Pinned"});
   }
-  function vpOverLimit(v) {
+  function vpOverLimit(v, kind) {
     var s = objState(v);
-    return s === "crit" || s === "warn";
+    var limit = isNum(v.warn) ? v.warn : (ST.data.netapp || {})[kind === "aggr" ? "aggr_warn" : "vol_warn"];
+    return (s === "crit" || s === "warn") && isNum(v.pct) && isNum(limit) && v.pct > limit;
   }
   function vpHeading(label, detail) {
     return el("div", "a-sec-head pc-heading", [
@@ -4062,6 +4100,8 @@
   function vpStorageSection() {
     var filtered = vfActive(), groups = aggrGroups(), vols = volsShown();
     var over = filtered ? [] : vols.filter(vpOverLimit);
+    var listed = new Set(groups.map(function (g) { return g.aggr.id; }));
+    var unmatched = vols.filter(function (v) { return !listed.has(v.aggr_id) && (filtered || !vpOverLimit(v)); });
     var totals = plural(groups.length, "aggregate") + " \u00B7 " + plural(vols.length, "volume");
     return el("section", "gl-csec pc-store", [
       el("div", "pc-filter-head", [
@@ -4072,9 +4112,13 @@
       el("section", "pc-groups", [
         vpHeading(filtered ? "Filter results" : "All aggregates",
           filtered ? totals : plural(vols.length - over.length, "volume") + " below"),
-        groups.length ? vpAggregateTable(groups, filtered, vols.length) :
+        groups.length ? vpAggregateTable(groups, filtered, vols.length) : unmatched.length ? null :
           el("p", "gl-muted", filtered ? "No matches. Try a different search or clear the filters." : "No aggregates in this center.")
       ], {"data-vn-key": "pc:groups:" + filtered}),
+      unmatched.length ? el("section", "pc-groups", [
+        vpHeading("Aggregate not read", plural(unmatched.length, "volume")),
+        vpVolumeTable(unmatched, "volumes without an aggregate")
+      ], {"data-vn-key": "pc:unmatched"}) : null,
       canPin() ? tickBar() : null
     ], {id: "vp-vols", "data-vn-key": "na:store"});
   }

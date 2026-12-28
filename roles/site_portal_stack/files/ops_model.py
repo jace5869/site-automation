@@ -1923,7 +1923,7 @@ def build_ops_model(
             cl = str(snap.get("cluster") or addr)
             cl_site = _site_of_name(cl, site_pat, "")
             feeds_out.append({
-                "key": src_key, "kind": "ontap", "name": "ONTAP " + addr,
+                "key": src_key, "kind": "ontap", "name": "ONTAP " + addr, "cluster": cl,
                 "site": cl_site, "read": bool(snap) and state == "ok" and fresh == "ok",
                 "state": state, "fresh": fresh, "age_s": round(age_s, 1) if age_s is not None else None,
                 "age_text": _fmt_dur(age_s) + " ago" if age_s is not None else "Not read",

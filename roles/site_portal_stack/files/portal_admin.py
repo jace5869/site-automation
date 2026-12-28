@@ -1258,7 +1258,7 @@ def change_person_view(portal, pages, page, person, role, value, adds, drops):
         if deny:
             drops.extend(left)
             deny = inherited or not direct
-        elif not inherited and not left:
+        elif not inherited and not any(d["role"] in ("view", "edit") for d in left):
             adds.setdefault(key, dict(key=key, name=access.PAGES[page]["label"]))["view"] = True
     if deny and not existing:
         pages.setdefault(page, {})["blocked"] = previous + [person]

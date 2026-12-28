@@ -274,8 +274,8 @@ def _storage_title(row, obj, own):
         return "%s is slow: %s" % (name, raw.rsplit(" latency ", 1)[1]) if " latency " in raw else raw
     if not _number(used):
         return raw
-    # Below the limit something else is wrong with the volume. Say that, not a harmless fill level.
-    if kind == "vol" and obj.get("reason") and _number(obj.get("warn")) and used < obj["warn"]:
+    # Keep the reported reason when usage has not exceeded the warning limit.
+    if kind == "vol" and obj.get("reason") and _number(obj.get("warn")) and used <= obj["warn"]:
         return "%s: %s" % (name, obj["reason"][:1].lower() + obj["reason"][1:])
     days = obj.get("days")
     soon = " · full in " + obj["days_text"] if _number(days) and 0 < days <= 30 and obj.get("days_text") else ""
@@ -611,6 +611,12 @@ def _lamp(name, feeds, problems, complete, present, family):
             "state": state, "problems": [p["id"] for p in problems]}
 
 
+def _over_volume_warn_limit(v, na):
+    limit = v.get("warn") if _number(v.get("warn")) else na.get("vol_warn")
+    return (v.get("id") and v.get("sev") == "warn" and not v.get("stale")
+            and _number(v.get("pct")) and _number(limit) and v["pct"] > limit)
+
+
 def _centers(model, causes, by_id):
     na = model.get("netapp") or {}
     feeds = model.get("feeds") or ()
@@ -686,7 +692,7 @@ def _centers(model, causes, by_id):
                                  for s in copies) if known else None)
         counts = Counter(p["pri"] for p in problems)
         # 1.194.0: volume warnings roll up into one row per Overview view so tab/banner counts match rows.
-        local_warn_vols = [v for v in vols if v.get("id") and v.get("sev") == "warn" and not v.get("stale")]
+        local_warn_vols = [v for v in vols if _over_volume_warn_limit(v, na)]
         local_warn_ids = {v["id"] for v in local_warn_vols}
         local_other_p2 = [p for p in problems if p["pri"] == "P2" and not (
             p["kind"] == "capacity" and p["obj_kind"] == "vol" and p["obj_id"] in local_warn_ids)]
@@ -702,7 +708,7 @@ def build_glance(model):
     centers = _centers(model, causes, {a.get("id") or a.get("key") or "": a for a in alerts})
     read = _read(model)
     na = model.get("netapp") or {}
-    warn_vols = [v for v in (na.get("volumes") or ()) if v.get("id") and v.get("sev") == "warn" and not v.get("stale")]
+    warn_vols = [v for v in (na.get("volumes") or ()) if _over_volume_warn_limit(v, na)]
     warn_vol_ids = {v["id"] for v in warn_vols}
     other_p2 = [c for c in causes if c["pri"] == "P2" and not (
         c["kind"] == "capacity" and c["obj_kind"] == "vol" and c["obj_id"] in warn_vol_ids)]
