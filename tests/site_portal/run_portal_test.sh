@@ -47,6 +47,7 @@ for c in portal-test-aap portal-test-nginx; do
 done
 for n in "$net" site-portal; do podman network exists "$n" && { echo "ABORT - a podman network $n exists already"; exit 1; }; done
 podman volume exists site-portal-data && { echo "ABORT - a podman volume site-portal-data exists already"; exit 1; }
+podman volume exists site-portal-sources-secret && { echo "ABORT - a podman volume site-portal-sources-secret exists already"; exit 1; }
 podman secret inspect site-portal-aap-token >/dev/null 2>&1 && { echo "ABORT - a podman secret site-portal-aap-token exists already"; exit 1; }
 podman secret inspect site-portal-reportdb >/dev/null 2>&1 && { echo "ABORT - a podman secret site-portal-reportdb exists already"; exit 1; }
 podman secret inspect site-portal-ldap >/dev/null 2>&1 && { echo "ABORT - a podman secret site-portal-ldap exists already"; exit 1; }
@@ -58,6 +59,7 @@ cleanup() {
     systemctl --user reset-failed site-portal-nginx.service site-portal-app.service site-portal-network.service >/dev/null 2>&1
     podman rm -f site-portal-app site-portal-nginx portal-test-aap portal-test-nginx >/dev/null 2>&1
     podman volume rm -f site-portal-data >/dev/null 2>&1
+    podman volume rm -f site-portal-sources-secret >/dev/null 2>&1
     podman network rm -f "$net" site-portal >/dev/null 2>&1
     podman secret rm site-portal-aap-token >/dev/null 2>&1
     podman secret rm site-portal-reportdb >/dev/null 2>&1

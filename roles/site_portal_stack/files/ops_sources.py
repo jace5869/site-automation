@@ -20,6 +20,15 @@ import time
 import urllib.parse
 import uuid
 
+try:
+    import site_time
+except ImportError:
+    site_time = None
+try:
+    import zoneinfo
+except ImportError:
+    zoneinfo = None
+
 SCHEMA = 1
 MAX_BYTES = 512 * 1024
 VALID_KINDS = ("vcenter", "ontap")
@@ -621,31 +630,59 @@ class SourcesManager(object):
         }, None
 
 
-def _fmt_age_time(ts):
+def _resolve_zone(cfg):
+    tz = getattr(cfg, "tz", None)
+    raw_name = str(getattr(cfg, "tz_name", "") or "").strip()
+    if tz is None and raw_name:
+        if site_time is not None:
+            tz, _ = site_time.zone(raw_name)
+        elif zoneinfo is not None and raw_name.upper() not in ("UTC", "Z", "ETC/UTC", "GMT"):
+            try:
+                tz = zoneinfo.ZoneInfo(raw_name)
+            except Exception:  # noqa: BLE001 - unknown name or missing tzdata
+                tz = None
+    if tz is not None:
+        zone_name = getattr(tz, "key", None) or raw_name or "UTC"
+    else:
+        zone_name = "UTC"
+    return tz, zone_name
+
+
+def _fmt_stamp(ts, tz=None):
     if not isinstance(ts, (int, float)) or isinstance(ts, bool):
         return ""
     try:
-        return datetime.datetime.fromtimestamp(float(ts), datetime.timezone.utc).strftime("%H:%M UTC")
+        dt = datetime.datetime.fromtimestamp(float(ts), datetime.timezone.utc)
+        if site_time is not None:
+            return site_time.stamp(tz, dt)
+        if tz is None:
+            return dt.strftime("%Y-%m-%d %H:%M UTC")
+        return dt.astimezone(tz).strftime("%Y-%m-%d %H:%M %Z").strip()
     except (ValueError, OSError, OverflowError):
         return ""
 
 
-def _map_state(st, origin, entry, stopped_why, now, stale_s):
+def _fmt_age_time(ts, tz=None):
+    stamp = _fmt_stamp(ts, tz)
+    return stamp.split(" ", 1)[1] if " " in stamp else stamp
+
+
+def _map_state(st, origin, entry, stopped_why, now, stale_s, tz=None):
     if stopped_why:
         why = (str((st or {}).get("why") or "").strip()) or stopped_why
-        last = _fmt_age_time((st or {}).get("at"))
+        last = _fmt_age_time((st or {}).get("at"), tz)
         return "stopped", why, last
     if origin == "portal" and entry and entry.get("state"):
         note = str(entry.get("state") or "").strip()
         if "login missing" in note.lower():
-            return "login", note, _fmt_age_time((st or {}).get("at"))
+            return "login", note, _fmt_age_time((st or {}).get("at"), tz)
     if not isinstance(st, dict):
         if origin == "portal":
             return "first", "", ""
         return "stale", "Not read yet", ""
     raw_state = str(st.get("state") or "never")
     at = st.get("at")
-    last = _fmt_age_time(at)
+    last = _fmt_age_time(at, tz)
     why = str(st.get("why") or "").strip()
     if raw_state == "ok":
         if isinstance(at, (int, float)) and not isinstance(at, bool) and (now - float(at)) > stale_s:
@@ -666,6 +703,7 @@ def build_sources_doc(cfg, store, collector, aap_ok=True, can_sources=False, now
     Section 7.1: `user`, `cred_name`, `cred_id`, and top-level `logins` are included ONLY when `can_sources` is True.
     """
     cur = float(time.time() if now is None else now)
+    tz, zone_name = _resolve_zone(cfg)
     stale_s = int((getattr(cfg, "wall_opts", None) or {}).get("stale", 600))
     enabled = bool(getattr(cfg, "portal_sources", True))
     domains = list(getattr(cfg, "portal_sources_domains", ()) or ())
@@ -691,7 +729,7 @@ def build_sources_doc(cfg, store, collector, aap_ok=True, can_sources=False, now
         seen_ids.add(sid_low)
         kind = str((st or {}).get("kind") or sid.split(":", 1)[0]).lower()
         name = str((st or {}).get("name") or (sid.split(":", 1)[1] if ":" in sid else sid))
-        state, why, last = _map_state(st, "settings", None, stopped_why, cur, stale_s)
+        state, why, last = _map_state(st, "settings", None, stopped_why, cur, stale_s, tz=tz)
         row = {
             "id": sid,
             "kind": kind if kind in VALID_KINDS else "vcenter",
@@ -704,6 +742,7 @@ def build_sources_doc(cfg, store, collector, aap_ok=True, can_sources=False, now
             "version": "",
             "by": "",
             "at": None,
+            "at_text": "",
             "live_only": False,
         }
         if can_sources:
@@ -724,7 +763,7 @@ def build_sources_doc(cfg, store, collector, aap_ok=True, can_sources=False, now
                 if str(k).lower() == sid_low:
                     st = v
                     break
-        state, why, last = _map_state(st, "portal", entry, stopped_why, cur, stale_s)
+        state, why, last = _map_state(st, "portal", entry, stopped_why, cur, stale_s, tz=tz)
         row = {
             "id": sid,
             "kind": entry["kind"],
@@ -737,6 +776,7 @@ def build_sources_doc(cfg, store, collector, aap_ok=True, can_sources=False, now
             "version": entry.get("version") or "",
             "by": entry.get("by") or "",
             "at": entry.get("at"),
+            "at_text": _fmt_stamp(entry.get("at"), tz),
             "live_only": True,
         }
         if can_sources:
@@ -753,12 +793,14 @@ def build_sources_doc(cfg, store, collector, aap_ok=True, can_sources=False, now
         "stopped": {"on": bool(stopped_why), "why": stopped_why},
         "aap": {"ok": bool(aap_ok), "code": "" if aap_ok else "SA-SRC-08"},
         "domains": domains,
+        "zone": zone_name,
         "contact": str(getattr(cfg, "access_contact", "") or "your portal admin"),
         "sources": items,
     }
     if can_sources:
         doc["logins"] = {
             "at": logins_doc.get("at"),
+            "at_text": _fmt_age_time(logins_doc.get("at"), tz),
             "items": list(logins_doc.get("items") or []),
         }
         if logins_why:

@@ -7,6 +7,7 @@ AAP down, PORTAL_SOURCES=0, reader), Add/Test/first-read/toast/Remove flows, zer
 side scroll on page and sheet, zero console/JS errors, labelled buttons, and lock cue.
 """
 import copy
+import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -25,6 +26,7 @@ if os.path.join(REPO, "tests") not in sys.path:
     sys.path.insert(0, os.path.join(REPO, "tests"))
 
 import ops_model  # noqa: E402
+import ops_sources  # noqa: E402
 import render_field_148 as rf  # noqa: E402
 import site_portal as sp  # noqa: E402
 
@@ -50,7 +52,7 @@ def _make_empty_ops_doc():
 
 
 def _make_sources_doc(mode="normal"):
-    now = time.time()
+    winter = int(datetime.datetime(2025, 12, 28, 19, 44, tzinfo=datetime.timezone.utc).timestamp())
     base_sources = [
         {
             "id": "vcenter:vc01.sitea.corp.example.mil",
@@ -59,11 +61,12 @@ def _make_sources_doc(mode="normal"):
             "origin": "settings",
             "lock": "From settings (group_vars/all.yml or deploy credential). Change there and run Site portal - deploy.",
             "state": "stopped" if mode == "stopped" else "read",
-            "why": "Logins stopped at 14:53" if mode == "stopped" else "",
-            "last": "14:52 UTC",
+            "why": "Logins stopped at 15:53" if mode == "stopped" else "",
+            "last": "15:52 CET",
             "version": "",
             "by": "",
             "at": None,
+            "at_text": "",
             "live_only": False,
             "cred_id": 0,
             "cred_name": "",
@@ -77,10 +80,11 @@ def _make_sources_doc(mode="normal"):
             "lock": "",
             "state": "login" if mode == "stopped" else "read",
             "why": "Login refused" if mode == "stopped" else "",
-            "last": "14:51 UTC",
+            "last": "15:51 CET",
             "version": "9.14.1",
             "by": "Alex Rivera",
-            "at": now - 600,
+            "at": winter,
+            "at_text": "2025-12-28 20:44 CET",
             "live_only": True,
             "cred_id": 52,
             "cred_name": "SITEA NetApp read",
@@ -92,13 +96,15 @@ def _make_sources_doc(mode="normal"):
         "enabled": mode != "disabled",
         "damaged": False,
         "damaged_why": "",
-        "stopped": {"on": mode == "stopped", "why": "Logins stopped at 14:53: na01 login refused" if mode == "stopped" else ""},
+        "stopped": {"on": mode == "stopped", "why": "Logins stopped at 15:53: na01 login refused" if mode == "stopped" else ""},
         "aap": {"ok": mode != "aap", "code": "SA-SRC-08" if mode == "aap" else ""},
         "domains": ["sitea.corp.example.mil", "corp.example.mil"],
+        "zone": "Europe/Berlin",
         "contact": "Team Ops",
         "sources": [] if mode == "empty" else base_sources,
         "logins": {
-            "at": now - 120,
+            "at": winter,
+            "at_text": "20:44 CET",
             "items": [] if mode == "empty" else [
                 {"id": 41, "name": "SITEA vCenter read", "kind": "vcenter", "user": "svc-vc-read"},
                 {"id": 52, "name": "SITEA NetApp read", "kind": "ontap", "user": "svc-na-read"},
@@ -197,6 +203,8 @@ class SourcesBrowserTests(unittest.TestCase):
                     op = body.get("op")
                     rid = "r-%d" % (len(state["runs"]) + 1)
                     job = 4400 + len(state["runs"])
+                    if op == "test" and str(body.get("name") or "").endswith(".other.example.net"):
+                        return self._send(400, ops_sources.code_error("SA-SRC-13", domains="sitea.corp.example.mil, corp.example.mil"))
                     if op == "test":
                         res = {
                             "op": "test", "ok": True, "code": "", "text": "All checks passed",
@@ -362,6 +370,241 @@ class SourcesBrowserTests(unittest.TestCase):
         dlg_txt = cdp.js("document.querySelector('dialog.sa-dlg').innerText")
         self.assertIn("Live reads stop. Pins show Not read. The AAP login stays in AAP.", dlg_txt)
         self.assertEqual(cdp.console_errors, [])
+
+    def test_look_fixes_1_to_5(self):
+        tmp = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        winter = int(datetime.datetime(2025, 12, 28, 19, 44, tzinfo=datetime.timezone.utc).timestamp())
+        long_host = "vcenter-dr-recovery-very-long-cluster-name-01.sitea.corp.example.mil"
+        job_cred = "Site portal source - vcenter vcenter-dr-recovery-cluster02.siteb.corp.example.mil - 4412"
+
+        def make_doc():
+            doc = _make_sources_doc("normal")
+            doc["sources"] = [
+                {
+                    "id": "vcenter:" + long_host,
+                    "kind": "vcenter",
+                    "name": long_host,
+                    "origin": "portal",
+                    "lock": "",
+                    "state": "read",
+                    "why": "",
+                    "last": "20:44 CET",
+                    "version": "8.0.3",
+                    "by": "Alex Rivera",
+                    "at": winter,
+                    "at_text": "2025-12-28 20:44 CET",
+                    "live_only": True,
+                    "cred_id": 44,
+                    "cred_name": job_cred,
+                    "user": "svc-vc-dr-read",
+                },
+                {
+                    "id": "ontap:na01.sitea.corp.example.mil",
+                    "kind": "ontap",
+                    "name": "na01.sitea.corp.example.mil",
+                    "origin": "portal",
+                    "lock": "",
+                    "state": "stale",
+                    "why": "HTTP 503",
+                    "last": "16:33 CET",
+                    "version": "9.14.1",
+                    "by": "Sam Okafor",
+                    "at": winter,
+                    "at_text": "2025-12-28 20:44 CET",
+                    "live_only": True,
+                    "cred_id": 52,
+                    "cred_name": "SITEA NetApp read",
+                    "user": "svc-na-read",
+                },
+            ]
+            # Omit logins.at_text so JS fmtTs() is exercised using doc.zone.
+            doc["logins"] = {
+                "at": winter,
+                "items": [
+                    {"id": 41, "name": "SITEA vCenter read", "kind": "vcenter", "user": "svc-vc-read"},
+                    {"id": 44, "name": job_cred, "kind": "vcenter", "user": "svc-vc-dr-read"},
+                ],
+            }
+            return doc
+
+        ops_notread = _make_empty_ops_doc()
+        ops_notread["read"] = {
+            "total": 2,
+            "ok": 1,
+            "not_read": [{"name": "na01.sitea.corp.example.mil", "age_text": "3h", "why": "HTTP 503"}],
+            "oldest_text": "3h",
+            "as_of": "2025-12-28 20:44 CET",
+        }
+
+        state = {"mode": "normal", "ops_doc": _make_empty_ops_doc(), "sources_doc": make_doc(), "runs": {}}
+        port = self._start_server(tmp, state)
+        cdp = rf.CdpClient(BROWSER, width=1280, height=900)
+        self.addCleanup(cdp.close)
+        cdp.call("Runtime.enable")
+        cdp.call("Log.enable")
+        base_url = "http://127.0.0.1:%d/portal/ops" % port
+
+        # Item 4: chevron cue on "No feeds yet" chip
+        cdp.console_errors.clear()
+        cdp.go(base_url)
+        cdp.wait_js("!!document.querySelector('.gl-read .gl-chip.s-notread.sa-click .gl-chev')", timeout=10)
+        self.assertIn("No feeds yet", cdp.js("document.querySelector('.gl-read .gl-chip.s-notread').textContent"))
+        self.assertEqual(cdp.js("document.querySelector('.gl-read .gl-chip.s-notread .gl-chev').textContent"), "\u203A")
+
+        # Item 4: chevron cue on "1 of 2 feeds not read" chip
+        state["ops_doc"] = ops_notread
+        for width in (1280, 800):
+            cdp.set_viewport(width, 900)
+            state["sources_doc"] = make_doc()
+            cdp.console_errors.clear()
+            cdp.go(base_url)
+            cdp.wait_js("!!document.querySelector('.gl-read .gl-chip.s-notread.sa-click .gl-chev')", timeout=10)
+            chip_txt = cdp.js("document.querySelector('.gl-read .gl-chip.s-notread').textContent")
+            self.assertIn("1 of 2 feeds not read", chip_txt)
+            self.assertEqual(cdp.js("document.querySelector('.gl-read .gl-chip.s-notread .gl-chev').textContent"), "\u203A")
+
+            # Open Sources list sheet
+            cdp.js("document.querySelector('.sa-entry').click()")
+            cdp.wait_js("!!document.querySelector('.sa-sheet') && !document.querySelector('.sa-sheet').hidden", timeout=10)
+
+            # Item 1: Berlin times, no UTC
+            sheet_txt = cdp.js("document.querySelector('.sa-sheet').innerText")
+            self.assertIn("Not read since 16:33 CET", sheet_txt)
+            self.assertIn("last read 20:44 CET", sheet_txt)
+            self.assertIn("2025-12-28 20:44 CET", sheet_txt)
+            self.assertNotIn("UTC", sheet_txt)
+
+            # Item 3 (row): long hyphenated host name stays on 1 line with ellipsis + title
+            row_check = cdp.js("""((full) => {
+              const els = [...document.querySelectorAll('.sa-name')];
+              const el = els.find(n => n.textContent === full);
+              if (!el) return {found: false};
+              const cs = getComputedStyle(el);
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              const rects = [...range.getClientRects()];
+              const lineTops = new Set(rects.map(r => Math.round(r.top)));
+              return {
+                found: true,
+                title: el.getAttribute('title'),
+                whiteSpace: cs.whiteSpace,
+                textOverflow: cs.textOverflow,
+                lineCount: lineTops.size
+              };
+            })(%s)""" % json.dumps(long_host))
+            self.assertTrue(row_check["found"], width)
+            self.assertEqual(row_check["title"], long_host)
+            self.assertEqual(row_check["whiteSpace"], "nowrap")
+            self.assertEqual(row_check["textOverflow"], "ellipsis")
+            self.assertEqual(row_check["lineCount"], 1, row_check)
+            self._assert_fit_and_clean(cdp, "look-list", width)
+
+            # Open Add form
+            cdp.js("[...document.querySelectorAll('.sa-tools button')].find(b => b.textContent.includes('Add')).click()")
+            cdp.wait_js("!!document.querySelector('.sa-what')", timeout=10)
+
+            # Item 1 (Add form): JS fmtTs renders Berlin time, no UTC
+            add_txt = cdp.js("document.querySelector('.sa-sheet').innerText")
+            self.assertIn("List read 20:44 CET", add_txt)
+            self.assertNotIn("UTC", add_txt)
+
+            # Item 3 (pick list): job-made login name stays on 1 line, trailing " - 4412" visible, head ellipsized with title
+            cred_check = cdp.js("""((full) => {
+              const nameEl = [...document.querySelectorAll('.sa-cred-name')].find(n => n.getAttribute('title') === full);
+              if (!nameEl) return {found: false};
+              const head = nameEl.querySelector('.sa-cred-head');
+              const tail = nameEl.querySelector('.sa-cred-tail');
+              if (!head || !tail) return {found: false, split: false};
+              const nr = nameEl.getBoundingClientRect();
+              const tr = tail.getBoundingClientRect();
+              const hcs = getComputedStyle(head);
+              const range = document.createRange();
+              range.selectNodeContents(head);
+              const headLines = new Set([...range.getClientRects()].map(r => Math.round(r.top))).size;
+              const trange = document.createRange();
+              trange.selectNodeContents(tail);
+              const tailLines = new Set([...trange.getClientRects()].map(r => Math.round(r.top))).size;
+              return {
+                found: true,
+                split: true,
+                title: nameEl.getAttribute('title'),
+                headTitle: head.getAttribute('title'),
+                headOverflow: hcs.textOverflow,
+                headWhiteSpace: hcs.whiteSpace,
+                headLines,
+                tailText: tail.textContent,
+                tailLines,
+                tailWidth: tr.width,
+                tailVisible: tr.right <= nr.right + 1 && tr.left >= nr.left - 1,
+                sameLine: Math.abs(head.getBoundingClientRect().top - tr.top) < 4
+              };
+            })(%s)""" % json.dumps(job_cred))
+            self.assertTrue(cred_check["found"] and cred_check.get("split"), cred_check)
+            self.assertEqual(cred_check["title"], job_cred)
+            self.assertEqual(cred_check["headTitle"], job_cred)
+            self.assertEqual(cred_check["headOverflow"], "ellipsis")
+            self.assertEqual(cred_check["headWhiteSpace"], "nowrap")
+            self.assertEqual(cred_check["headLines"], 1, cred_check)
+            self.assertEqual(cred_check["tailText"], " - 4412")
+            self.assertEqual(cred_check["tailLines"], 1, cred_check)
+            self.assertGreater(cred_check["tailWidth"], 0)
+            self.assertTrue(cred_check["tailVisible"], cred_check)
+            self.assertTrue(cred_check["sameLine"], cred_check)
+
+            # Item 2: existing login wording vs New login wording
+            stores_js = "(() => { const dts = [...document.querySelectorAll('.sa-what dt')]; const i = dts.findIndex(d => d.textContent.trim() === 'Stores'); return i >= 0 && dts[i].nextElementSibling ? dts[i].nextElementSibling.textContent : ''; })()"
+            self.assertIn("Nothing is saved before you press Add.", add_txt)
+            self.assertIn("Reads only, saves nothing until Add.", add_txt)
+            self.assertNotIn("new AAP credential", cdp.js(stores_js))
+
+            cdp.js("document.querySelector('input[type=\"radio\"][value=\"0\"]').click()")
+            new_txt = cdp.js("document.querySelector('.sa-sheet').innerText")
+            new_stores = cdp.js(stores_js)
+            self.assertIn("Nothing is added to this page before you press Add.", new_txt)
+            self.assertIn("Stores the new login in AAP; adds nothing to this page until Add.", new_txt)
+            self.assertIn("new AAP credential", new_stores)
+            self.assertIn("stays in AAP", new_stores)
+            self.assertIn("The new login is stored in AAP and stays there.", new_txt)
+            self._assert_fit_and_clean(cdp, "look-add-new", width)
+
+            # Switch back to existing login -> wording restored + test Item 5 (SA-SRC-13 error format)
+            cdp.js("document.querySelector('input[type=\"radio\"][value=\"41\"]').click()")
+            back_txt = cdp.js("document.querySelector('.sa-sheet').innerText")
+            self.assertIn("Nothing is saved before you press Add.", back_txt)
+            self.assertIn("Reads only, saves nothing until Add.", back_txt)
+            self.assertNotIn("new AAP credential", cdp.js(stores_js))
+
+            cdp.js("""(() => {
+              const nameIn = document.querySelector('input[aria-label="Host name"]');
+              nameIn.value = 'vc99.other.example.net';
+              nameIn.dispatchEvent(new Event('input'));
+            })()""")
+            cdp.js("[...document.querySelectorAll('.sa-testbox button')].find(b => b.textContent.trim() === 'Test').click()")
+            cdp.wait_js("!!document.querySelector('.sa-testbox .sa-code.s-crit p.sa-fix')", timeout=10)
+            err_info = cdp.js("""(() => {
+              const box = document.querySelector('.sa-testbox .sa-code.s-crit');
+              const b = box.querySelector('b');
+              const p = box.querySelector('p.sa-fix');
+              return {
+                bold: b ? b.textContent : '',
+                fix: p ? p.textContent : '',
+                fixWeight: p ? parseInt(getComputedStyle(p).fontWeight, 10) : 999,
+                below: b && p ? p.getBoundingClientRect().top >= b.getBoundingClientRect().bottom - 2 : false
+              };
+            })()""")
+            self.assertTrue(err_info["bold"].startswith("SA-SRC-13: Name is outside the allowed domains"), err_info)
+            self.assertNotIn(" - Use a name", err_info["bold"])
+            self.assertTrue(err_info["fix"].startswith("Fix: Use a name in these domains"), err_info)
+            self.assertLess(err_info["fixWeight"], 600, err_info)
+            self.assertTrue(err_info["below"], err_info)
+
+            # Filter only Chrome's expected HTTP 400 log entry for the deliberate SA-SRC-13 refusal.
+            cdp.console_errors[:] = [
+                e for e in cdp.console_errors
+                if not (e.startswith("log.error: Failed to load resource") and "400" in e)
+            ]
+            self._assert_fit_and_clean(cdp, "look-add-err", width)
 
 
 if __name__ == "__main__":

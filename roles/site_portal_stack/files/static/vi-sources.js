@@ -30,7 +30,8 @@
     "SA-SRC-10": "See aap/credential_types/README.md",
     "SA-SRC-11": "Give it organization admin",
     "SA-SRC-12": "Test again, then Add",
-    "SA-SRC-13": "Use a name in the allowed domains, or add the domain to portal_sources_domains and run Site portal - deploy"
+    "SA-SRC-13": "Use a name in the allowed domains, or add the domain to portal_sources_domains and run Site portal - deploy",
+    "SA-SRC-14": "Create the credential in AAP and pick it"
   };
 
   var ST = {
@@ -95,23 +96,69 @@
     return chip(sev, word, s.why || word);
   }
 
-  function fmtTs(ts) {
+  function portalZone() {
+    return (ST.doc && ST.doc.zone) || "UTC";
+  }
+
+  function fmtParts(ts, withDate) {
     if (typeof ts !== "number" || !isFinite(ts)) return "";
+    var z = portalZone();
     try {
-      var d = new Date(ts * 1000);
-      return d.toISOString().slice(11, 16) + " UTC";
+      var opts = withDate
+        ? {year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: z, timeZoneName: "short"}
+        : {hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: z, timeZoneName: "short"};
+      var parts = new Intl.DateTimeFormat("en-GB", opts).formatToParts(new Date(ts * 1000));
+      var p = {};
+      parts.forEach(function (part) { p[part.type] = part.value; });
+      var hh = p.hour === "24" ? "00" : (p.hour || "00");
+      var mm = p.minute || "00";
+      var tz = p.timeZoneName ? " " + p.timeZoneName : "";
+      if (withDate) return (p.year || "") + "-" + (p.month || "") + "-" + (p.day || "") + " " + hh + ":" + mm + tz;
+      return hh + ":" + mm + tz;
     } catch (e) {
-      return "";
+      var iso = new Date(ts * 1000).toISOString();
+      return withDate ? (iso.slice(0, 16).replace("T", " ") + " UTC") : (iso.slice(11, 16) + " UTC");
     }
   }
 
+  function fmtTs(ts) {
+    return fmtParts(ts, false);
+  }
+
   function fmtDate(ts) {
-    if (typeof ts !== "number" || !isFinite(ts)) return "";
-    try {
-      return new Date(ts * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
-    } catch (e) {
-      return "";
+    return fmtParts(ts, true);
+  }
+
+  function credNameNode(name) {
+    var s = String(name || "");
+    var m = /^(.+)( - \d+)$/.exec(s);
+    if (m) {
+      return el("span", "sa-cred-name sa-cred-split", [
+        el("span", "sa-cred-head", m[1], {title: s}),
+        el("span", "sa-cred-tail", m[2])
+      ], {title: s});
     }
+    return el("span", "sa-cred-name", s, {title: s});
+  }
+
+  function parseError(data, fallback) {
+    if (!data) return {code: "", text: fallback || "Request failed.", fix: ""};
+    if (typeof data === "string") return {code: "", text: data, fix: ""};
+    var code = typeof data.code === "string" ? data.code.trim() : "";
+    var text = typeof data.text === "string" ? data.text.trim() : "";
+    var fix = typeof data.fix === "string" ? data.fix.trim() : "";
+    if (!fix && code && CODE_FIX[code]) fix = CODE_FIX[code];
+    if (!text) text = (typeof data.error === "string" && data.error.trim()) || fallback || "Request failed.";
+    return {code: code, text: text, fix: fix};
+  }
+
+  function renderErrorBox(err) {
+    var e = parseError(err);
+    var head = e.code ? (e.code + ": " + e.text) : e.text;
+    return el("div", "sa-code s-crit", [
+      el("b", null, head),
+      e.fix ? el("p", "sa-fix", "Fix: " + e.fix) : null
+    ]);
   }
 
   function isEnabled() { return !!(ST.doc && ST.doc.enabled !== false); }
@@ -250,6 +297,9 @@
     if (!c || c.dataset.saHooked) return;
     c.dataset.saHooked = "1";
     c.classList.add("sa-click");
+    if (!c.querySelector(".gl-chev")) {
+      c.appendChild(el("span", "gl-chev", "\u203A", {"aria-hidden": "true"}));
+    }
     c.setAttribute("role", "button");
     c.tabIndex = 0;
     c.title = (c.title ? c.title + "\n" : "") + "Click: open Sources";
@@ -369,7 +419,7 @@
         testResult: null,
         testJob: 0,
         testRunning: false,
-        msg: ""
+        msg: null
       }, arg || {});
     }
     drawSheet();
@@ -530,8 +580,9 @@
 
   function sourceRow(s) {
     var open = !!ST.open[s.id];
+    var addedAt = s.at_text || fmtDate(s.at);
     var origin = s.origin === "portal"
-      ? el("span", "sa-origin", ["Added by " + (s.by || "portal"), s.at ? ", " + fmtDate(s.at) : ""])
+      ? el("span", "sa-origin", ["Added by " + (s.by || "portal"), addedAt ? ", " + addedAt : ""])
       : el("span", "sa-origin sa-locked", [el("span", "sa-lock", "\uD83D\uDD12\uFE0E", {"aria-hidden": "true"}), "Settings"], {
           title: s.lock || "From settings"
         });
@@ -633,7 +684,7 @@
       if (!resp.ok) {
         delete ST.busyIds[s.id];
         statusBox.textContent = "";
-        statusBox.appendChild(el("div", "sa-code s-crit", el("b", null, (resp.data && resp.data.error) || "Request failed")));
+        statusBox.appendChild(renderErrorBox(parseError(resp.data, "Request failed.")));
         return;
       }
       var runId = resp.data.run, jobId = resp.data.job;
@@ -668,7 +719,9 @@
     body.appendChild(el("div", "gl-sheet-title", [
       el("div", "gl-eyebrow", "Sources \u00B7 add"),
       el("div", "gl-sheet-trow", [el("h2", null, "Add a vCenter or NetApp", {id: "sa-title"})]),
-      el("p", "gl-sub", "Enter the host name, pick or add a login, test, then add. Nothing is saved before you press Add.")
+      el("p", "gl-sub", a.isNew
+        ? "Enter the host name, pick or add a login, test, then add. Nothing is added to this page before you press Add."
+        : "Enter the host name, pick or add a login, test, then add. Nothing is saved before you press Add.")
     ]));
 
     if (!isEnabled()) {
@@ -690,7 +743,7 @@
       a.testRun = null;
       a.testResult = null;
       a.testJob = 0;
-      a.msg = "";
+      a.msg = null;
     }
 
     /* 1. What */
@@ -756,7 +809,7 @@
           }
         }),
         el("span", "sa-cred-main", [
-          el("span", "sa-cred-name", c.name, {title: c.name}),
+          credNameNode(c.name),
           el("span", "sa-cred-meta", c.user || "")
         ])
       ]));
@@ -810,8 +863,9 @@
       ]));
     }
 
+    var listAt = loginsMeta.at_text || fmtTs(loginsMeta.at);
     var loginMetaLine = el("p", "sa-help sa-login-meta", [
-      loginsMeta.at ? "List read " + fmtTs(loginsMeta.at) + ". " : "List not read yet. ",
+      listAt ? "List read " + listAt + ". " : "List not read yet. ",
       el("button", "gl-btn sm sa-read-again", ST.reloadingLogins ? "Reading\u2026" : "Read again", {
         type: "button",
         disabled: (!aapOk() || !canEdit() || ST.reloadingLogins) ? true : null,
@@ -830,7 +884,9 @@
       el("h3", "sa-what-h", "What happens"),
       el("dl", "sa-dl", [
         el("dt", null, "Runs in AAP"), el("dd", null, "Site portal - sources"),
-        el("dt", null, "Stores"), el("dd", null, "Name and credential ID in the portal; login stays in AAP and on the portal server"),
+        el("dt", null, "Stores"), el("dd", null, a.isNew
+          ? "Name and credential ID in the portal, plus a new AAP credential (stays in AAP); login stays in AAP and on the portal server"
+          : "Name and credential ID in the portal; login stays in AAP and on the portal server"),
         el("dt", null, "Approval"), el("dd", null, "none")
       ])
     ]);
@@ -849,7 +905,11 @@
           disabled: testReady ? null : true,
           onclick: function () { runAddTest(newPassIn); }
         }),
-        el("span", "sa-help", a.testRunning ? ("Job " + (a.testJob || "\u2026") + " in AAP") : "Reads only, saves nothing until Add.")
+        el("span", "sa-help", a.testRunning
+          ? ("Job " + (a.testJob || "\u2026") + " in AAP")
+          : (a.isNew
+            ? "Stores the new login in AAP; adds nothing to this page until Add."
+            : "Reads only, saves nothing until Add."))
       ]));
       if (a.testRunning) {
         testBox.appendChild(el("div", "sa-run-line", [
@@ -858,7 +918,7 @@
         ]));
       }
       if (a.msg) {
-        testBox.appendChild(el("div", "sa-code s-crit", el("b", null, a.msg)));
+        testBox.appendChild(renderErrorBox(a.msg));
       }
       if (a.testResult) {
         testBox.appendChild(renderChecks(a.testResult, a.testJob));
@@ -893,13 +953,13 @@
       a.testRun = null;
       a.tested = null;
       a.testJob = 0;
-      a.msg = "";
+      a.msg = null;
       syncControls();
       postSources(payload).then(function (resp) {
         payload.new = null;
         if (!resp.ok) {
           a.testRunning = false;
-          a.msg = (resp.data && resp.data.error) || "Test did not start.";
+          a.msg = parseError(resp.data, "Test did not start.");
           syncControls();
           return;
         }
@@ -929,12 +989,12 @@
     function doAdd() {
       if (!a.testRun) return;
       a.testRunning = true;
-      a.msg = "";
+      a.msg = null;
       syncControls();
       postSources({op: "add", run: a.testRun}).then(function (resp) {
         if (!resp.ok) {
           a.testRunning = false;
-          a.msg = (resp.data && resp.data.error) || "Could not add source.";
+          a.msg = parseError(resp.data, "Could not add source.");
           syncControls();
           return;
         }
@@ -951,8 +1011,7 @@
               openSheet("list");
             });
           } else {
-            var res = done.result || {};
-            a.msg = (res.code ? res.code + ": " : "") + (res.text || "Add failed.");
+            a.msg = parseError(done.result, "Add failed.");
             syncControls();
           }
         });
@@ -1044,7 +1103,7 @@
             rmBtn.disabled = false;
             cancelBtn.disabled = false;
             status.textContent = "";
-            status.appendChild(el("div", "sa-code s-crit", el("b", null, (resp.data && resp.data.error) || "Remove failed")));
+            status.appendChild(renderErrorBox(parseError(resp.data, "Remove failed.")));
             return;
           }
           pollRun(resp.data.run, function (p) {
@@ -1066,9 +1125,8 @@
             } else {
               rmBtn.disabled = false;
               cancelBtn.disabled = false;
-              var res = done.result || {};
               status.textContent = "";
-              status.appendChild(el("div", "sa-code s-crit", el("b", null, (res.code ? res.code + " " : "") + (res.text || "Remove failed"))));
+              status.appendChild(renderErrorBox(parseError(done.result, "Remove failed.")));
             }
           });
         });

@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """1.198.0 Piece 1: Sources module, rights, API, Actions block, canary password, and empty WallLive tests."""
 import copy
+import datetime
 import io
 import json
 import logging
@@ -376,6 +377,78 @@ class OpsSourcesRightsAndApiTests(unittest.TestCase):
         self.assertIn("logins", admin_doc)
         self.assertEqual(admin_doc["sources"][0]["cred_id"], 41)
         self.assertEqual(admin_doc["sources"][0]["user"], "svc-secret-name")
+
+    def test_time_zone_in_doc_and_texts(self):
+        winter = int(datetime.datetime(2025, 12, 28, 19, 44, tzinfo=datetime.timezone.utc).timestamp())
+        summer = int(datetime.datetime(2026, 7, 15, 19, 44, tzinfo=datetime.timezone.utc).timestamp())
+        store = ops_sources.SourcesStore(self.cfg.data)
+        with open(store.sources_path, "w", encoding="utf-8") as fh:
+            json.dump({"schema": 1, "sources": [{
+                "id": "vcenter:vc02.sitea.corp.example.mil",
+                "kind": "vcenter",
+                "name": "vc02.sitea.corp.example.mil",
+                "cred_id": 41,
+                "cred_name": "SITEA vCenter read",
+                "user": "svc-read",
+                "version": "8.0.3",
+                "uuid": "u-tz",
+                "by": "Alex Rivera",
+                "at": winter,
+                "job": 100,
+            }]}, fh)
+        with open(store.logins_path, "w", encoding="utf-8") as fh:
+            json.dump({"schema": 1, "at": winter, "items": [
+                {"id": 41, "name": "SITEA vCenter read", "kind": "vcenter", "user": "svc-read"}
+            ]}, fh)
+        col = FakeCollector(sources={
+            "vcenter:vc02.sitea.corp.example.mil": {
+                "kind": "vcenter", "name": "vc02.sitea.corp.example.mil", "state": "error", "at": winter, "why": "HTTP 503",
+            },
+            "ontap:na02.sitea.corp.example.mil": {
+                "kind": "ontap", "name": "na02.sitea.corp.example.mil", "state": "ok", "at": summer,
+            },
+        })
+
+        def make_cfg(tz_name):
+            act_path = os.path.join(self.cfg.data, "actions.json")
+            if not os.path.exists(act_path):
+                with open(act_path, "w", encoding="utf-8") as fh:
+                    json.dump({"actions": {}}, fh)
+            return sp.Config({
+                "PORTAL_DATA": self.cfg.data,
+                "PORTAL_REPORTS": self.cfg.data,
+                "PORTAL_ACTIONS": act_path,
+                "PORTAL_AAP_URL": "http://127.0.0.1:9",
+                "PORTAL_AAP_TOKEN": "tok",
+                "PORTAL_PATH": "/portal/",
+                "PORTAL_WALL": "1",
+                "PORTAL_OPERATIONS": "1",
+                "PORTAL_SOURCES": "1",
+                "PORTAL_SOURCES_DOMAINS": "sitea.corp.example.mil",
+                "PORTAL_TIME_ZONE": tz_name,
+                "PORTAL_ADMINS": json.dumps([ADMIN]),
+                "PORTAL_READERS": json.dumps([ADMIN, VIEWER]),
+            })
+
+        cfg_berlin = make_cfg("Europe/Berlin")
+        doc_berlin = ops_sources.build_sources_doc(cfg_berlin, store, col, can_sources=True, now=summer + 60)
+        self.assertEqual(doc_berlin["zone"], "Europe/Berlin")
+        by_id_berlin = {s["id"]: s for s in doc_berlin["sources"]}
+        self.assertEqual(by_id_berlin["vcenter:vc02.sitea.corp.example.mil"]["last"], "20:44 CET")
+        self.assertEqual(by_id_berlin["vcenter:vc02.sitea.corp.example.mil"]["at_text"], "2025-12-28 20:44 CET")
+        self.assertEqual(by_id_berlin["ontap:na02.sitea.corp.example.mil"]["last"], "21:44 CEST")
+        self.assertEqual(doc_berlin["logins"]["at_text"], "20:44 CET")
+        self.assertNotIn("UTC", json.dumps(doc_berlin))
+
+        for utc_val in ("UTC", ""):
+            cfg_utc = make_cfg(utc_val)
+            doc_utc = ops_sources.build_sources_doc(cfg_utc, store, col, can_sources=True, now=summer + 60)
+            self.assertEqual(doc_utc["zone"], "UTC")
+            by_id_utc = {s["id"]: s for s in doc_utc["sources"]}
+            self.assertEqual(by_id_utc["vcenter:vc02.sitea.corp.example.mil"]["last"], "19:44 UTC")
+            self.assertEqual(by_id_utc["vcenter:vc02.sitea.corp.example.mil"]["at_text"], "2025-12-28 19:44 UTC")
+            self.assertEqual(by_id_utc["ontap:na02.sitea.corp.example.mil"]["last"], "19:44 UTC")
+            self.assertEqual(doc_utc["logins"]["at_text"], "19:44 UTC")
 
     def test_launch_validations_disabled_stopped_dup_add_mismatch_rate_limit(self):
         # 1. PORTAL_SOURCES=0 -> 403
