@@ -153,6 +153,14 @@ vm_hardware_vibs: true                   # also read every installed VIB of each
 vm_hardware_max_rows: 2000               # ESXi hosts listed in the email and the page at most (the workbook always has every host)
 vm_hardware_xlsx: true                   # attach every host, NIC, storage adapter, software component and VIB as an Excel workbook
 
+# ---- VM performance history (playbooks/vm_metrics_collect.yml) ----
+vm_metrics_batch: 8                      # VMs per query, capped at 64 divided by the number of counters
+vm_metrics_workers: 4                    # concurrent QueryPerf calls
+vm_metrics_db_create: true               # first run makes vm_metric_day and registers vm_metrics
+vm_metrics_db_timeout: 10                # seconds to connect
+vm_metrics_point_days: 100               # clear older blobs (0 = never)
+vm_metrics_summary_days: 400             # remove older rows including any points (0 = never)
+
 # ---- VM right-sizing report (playbooks/vm_rightsizing_report.yml) ----
 # vCenter's own statistics only (statistics level 1, vCenter's default, is enough). Suggestions only: nothing is changed.
 vm_rightsize_days: 30                    # days of history (at most 30: what vCenter keeps of 2-hour averages)

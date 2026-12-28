@@ -565,6 +565,11 @@ templates:
     targets: "vCenter via its API (VMware vCenter credential, read-only is enough); runs on the AAP side, no Limit."
     produces: "A Tools inventory report with every VM in an Excel workbook (vm_tools_xlsx), emailed and on the report website."
     supports: "Run constraint=Reads only (no hosts); writes the report email (report_email_to) and the report website (report_web_dest) when set"
+  "VM - collect performance":
+    does: "Keeps each VM's five-minute CPU and memory samples at 04:00 and 16:00 Europe/Berlin."
+    targets: "Every VM in the credential's vCenter and vmware_vcenters. Requires VMware vCenter and Report database."
+    produces: "VM history in vm_metric_day and a vm_metrics job artifact with coverage, size and timing."
+    supports: "Run constraint=Reads vCenter only. Writes and expires rows in the report database. Check reads only."
   "VM - right-sizing report":
     does: "Compares each powered-on VM's vCPUs and memory with vCenter's usage statistics and suggests a size; suggestions only, nothing is resized."
     targets: "vCenter via its API (VMware vCenter credential); with vm_rightsize_act: true also the ACT model (ACT model key credential)."

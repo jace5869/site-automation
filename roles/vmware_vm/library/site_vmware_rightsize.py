@@ -63,31 +63,25 @@ info: {description: "What is expected and only said (a level-2 counter not colle
 
 import concurrent.futures
 import datetime
-import fnmatch
 import math
 import time
 
 from ansible.module_utils import site_time
 from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.site_vcenters import each_vcenter
+from ansible.module_utils.site_vm_perf import MAX_METRICS, _list, _query, _r, _series
 
 try:
-    from pyVmomi import vim, vmodl
+    from pyVmomi import vim
     HAS_PYVMOMI = True
 except ImportError:
     HAS_PYVMOMI = False
 
-PROPS = ["name", "config.template", "config.guestFullName", "config.guestId", "runtime.powerState", "runtime.host",
-         "runtime.bootTime", "guest.hostName", "guest.ipAddress", "guest.disk", "config.hardware.numCPU",
-         "config.hardware.numCoresPerSocket", "config.hardware.memoryMB", "config.cpuAllocation.limit",
-         "config.memoryAllocation.limit", "config.cpuAllocation.reservation", "config.memoryAllocation.reservation",
-         "config.cpuHotAddEnabled", "config.memoryHotAddEnabled"]
 # what is read, and how: (counter, rollup) -> our name. Percent counters come in hundredths.
 COUNTERS = {"cpu.usage.average": "cpu", "cpu.usagemhz.average": "mhz", "cpu.ready.summation": "ready", "mem.usage.average": "mem",
             "mem.consumed.average": "consumed", "mem.vmmemctl.average": "balloon", "mem.swapped.average": "swapped"}
 CPU = ("cpu.usage.average", "cpu.usagemhz.average")
 YEAR = CPU + ("mem.usage.average",)
-MAX_METRICS = 64            # VMs x counters per query: what vpxd.stats.maxQueryMetrics allows where it is lowest
 
 
 def percentile(values, p):
@@ -97,10 +91,6 @@ def percentile(values, p):
         return None
     k = max(int(math.ceil(p / 100.0 * len(v))) - 1, 0)
     return v[min(k, len(v) - 1)]
-
-
-def _r(x, n=1):
-    return None if x is None else round(float(x), n)
 
 
 def _date(t, tz):
@@ -169,134 +159,6 @@ def busiest_day(values, times, tz=None):
     """Daily averages -> (the highest in %, its report date)."""
     top = top_days(values, times, 1, tz)
     return (top[0][1], top[0][0]) if top else (None, "")
-
-
-def _match(name, patterns):
-    return any(fnmatch.fnmatchcase(str(name).lower(), str(p).strip().lower()) for p in patterns or [] if str(p).strip())
-
-
-def _folder(obj):
-    names, x = [], getattr(obj, "parent", None)
-    while x is not None and not isinstance(x, vim.Datacenter):
-        names.append(x.name)
-        x = getattr(x, "parent", None)
-    dc = x.name if x is not None else ""
-    return "/" + "/".join([dc] + list(reversed(names))) if dc else "/" + "/".join(reversed(names)), dc
-
-
-def _host(host, seen):
-    if host is None:
-        return "", ""
-    if host._moId not in seen:
-        try:
-            parent = host.parent
-            seen[host._moId] = (host.name, parent.name if isinstance(parent, vim.ClusterComputeResource) else "")
-        except Exception:                       # noqa: BLE001
-            seen[host._moId] = ("", "")
-    return seen[host._moId]
-
-
-def _host_mhz(content, hosts):
-    """One property read for all the hosts. Without it we still have cpu.usage."""
-    if not hosts:
-        return {}
-    pc = vmodl.query.PropertyCollector
-    spec = pc.FilterSpec(objectSet=[pc.ObjectSpec(obj=h) for h in hosts.values()],
-                         propSet=[pc.PropertySpec(type=vim.HostSystem, pathSet=["summary.hardware.cpuMhz"])])
-    try:
-        return {o.obj._moId: int(x.val) for o in content.propertyCollector.RetrieveContents([spec]) or []
-                for x in o.propSet or [] if x.name == "summary.hardware.cpuMhz" and x.val and int(x.val) > 0}
-    except Exception:                       # noqa: BLE001 - a host may have gone away
-        return {}
-
-
-def _list(content, p):
-    """The powered-on VMs to check -> ([(vm object, entry)], {off, templates, left_out})."""
-    view = content.viewManager.CreateContainerView(content.rootFolder, [vim.VirtualMachine], True)
-    try:
-        spec = vmodl.query.PropertyCollector.FilterSpec(
-            objectSet=[vmodl.query.PropertyCollector.ObjectSpec(
-                obj=view, skip=True,
-                selectSet=[vmodl.query.PropertyCollector.TraversalSpec(name="v", path="view", skip=False, type=vim.view.ContainerView)])],
-            propSet=[vmodl.query.PropertyCollector.PropertySpec(type=vim.VirtualMachine, pathSet=PROPS)])
-        got = content.propertyCollector.RetrieveContents([spec]) or []
-    finally:
-        view.Destroy()
-    mhz = _host_mhz(content, {x.val._moId: x.val for o in got for x in o.propSet or [] if x.name == "runtime.host" and x.val})
-    out, hosts, folders, skipped = [], {}, {}, {"off": 0, "templates": 0}
-    for o in got:
-        pr = {x.name: x.val for x in o.propSet}
-        vm, name = o.obj, pr.get("name", "")
-        parent = getattr(vm, "parent", None)
-        key = parent._moId if parent is not None else ""
-        if key not in folders:
-            folders[key] = _folder(vm)
-        folder, dc = folders[key]
-        if p["datacenter"] and dc != p["datacenter"]:
-            continue
-        if p["vms"] and not _match(name, p["vms"]) or _match(name, p["exclude"]):
-            continue
-        esxi, cluster = _host(pr.get("runtime.host"), hosts)
-        if p["clusters"] and not _match(cluster, p["clusters"]):
-            continue
-        if pr.get("config.template"):
-            skipped["templates"] += 1
-            continue
-        if str(pr.get("runtime.powerState") or "") != "poweredOn":
-            skipped["off"] += 1
-            continue
-        boot = pr.get("runtime.bootTime")
-        if boot is not None and boot.tzinfo is None:
-            boot = boot.replace(tzinfo=datetime.timezone.utc)
-        guest = pr.get("config.guestFullName") or ""
-        windows = (pr.get("config.guestId") or "").lower().startswith("win") or "windows" in guest.lower()
-        disks = [{"path": str(getattr(d, "diskPath", "") or ""), "capacity_gb": _r((getattr(d, "capacity", 0) or 0) / 1024.0 ** 3),
-                  "free_gb": _r((getattr(d, "freeSpace", 0) or 0) / 1024.0 ** 3)}
-                 for d in pr.get("guest.disk") or [] if (getattr(d, "capacity", 0) or 0) > 0]
-        out.append((vm, {"name": name, "moid": vm._moId, "datacenter": dc, "folder": folder, "cluster": cluster, "esxi_host": esxi,
-                         "guest_os": guest, "windows": windows,
-                         "host_mhz": mhz.get(getattr(pr.get("runtime.host"), "_moId", None)),
-                         "cpu_reservation_mhz": int(pr.get("config.cpuAllocation.reservation") or 0),
-                         "mem_reservation_mb": int(pr.get("config.memoryAllocation.reservation") or 0),
-                         "hostname": pr.get("guest.hostName") or "", "ip": pr.get("guest.ipAddress") or "",
-                         "cpus": int(pr.get("config.hardware.numCPU") or 0),
-                         "cores_per_socket": int(pr.get("config.hardware.numCoresPerSocket") or 1),
-                         "memory_mb": int(pr.get("config.hardware.memoryMB") or 0),
-                         "cpu_limit_mhz": int(pr["config.cpuAllocation.limit"]) if pr.get("config.cpuAllocation.limit") is not None else -1,
-                         "mem_limit_mb": int(pr["config.memoryAllocation.limit"]) if pr.get("config.memoryAllocation.limit") is not None else -1,
-                         "cpu_hot_add": bool(pr.get("config.cpuHotAddEnabled")), "mem_hot_add": bool(pr.get("config.memoryHotAddEnabled")),
-                         "boot_time": boot.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if boot else "",
-                         "disks": sorted(disks, key=lambda d: d["path"])}))
-    return out, skipped
-
-
-def _query(pm, specs):
-    """One QueryPerf; when vCenter refuses the batch, each VM on its own. -> (results, VMs that could not be read, error)."""
-    try:
-        return pm.QueryPerf(querySpec=specs) or [], 0, ""
-    except Exception as e:                      # noqa: BLE001
-        if len(specs) == 1:
-            return [], 1, str(getattr(e, "msg", "") or e)
-        res, bad, err = [], 0, str(getattr(e, "msg", "") or e)
-        for s in specs:
-            r, b, _ = _query(pm, [s])
-            res += r
-            bad += b
-        return res, bad, err if bad else ""
-
-
-def _series(results, ids):
-    """QueryPerf's results -> {moid: ({our name: [values]}, [sample times])}."""
-    out = {}
-    for r in results or []:
-        times = [s.timestamp for s in (r.sampleInfo or [])]
-        vals = {}
-        for s in r.value or []:
-            k = ids.get(s.id.counterId)
-            if k is not None and str(s.id.instance or "") == "":
-                vals[k] = list(s.value or [])
-        out[r.entity._moId] = (vals, times)
-    return out
 
 
 def _read(content, p, now, vcenter):

@@ -141,6 +141,7 @@ ready-made workflows and schedules in [docs/WORKFLOWS_AND_SCHEDULES.md](docs/WOR
 | Job template | Playbook | What |
 |---|---|---|
 | **VMware (vCenter)** jobs and reports | `playbooks/vm_*.yml`, `playbooks/esxi_security.yml`, `playbooks/vmware_cert_report.yml`, `playbooks/vmware_cert_renew.yml` | VM actions (never the AAP VM), health/alarms/ACT analysis, snapshots, capacity planning, ESXi security, certificates and VM deploys; Check supported ([docs/VMWARE.md](docs/VMWARE.md), [docs/VM_DEPLOY_GUIDE.md](docs/VM_DEPLOY_GUIDE.md)) |
+| VM performance history | `playbooks/vm_metrics_collect.yml` | Keeps five-minute VM CPU and memory samples in the report database at 04:00 and 16:00 Berlin time ([VMware](docs/VMWARE.md#vm-performance-history)) |
 | VMware inventories and ESXi network check | `playbooks/vmware_version_report.yml`, `vmware_hardware_report.yml`, `vm_inventory_report.yml`, `vm_tools_report.yml`, `vm_rightsizing_report.yml`, `esxi_network_check.yml` | Read-only vCenter/ESXi versions, hardware, VMs, VMware Tools, right-sizing and vMotion/MTU network checks across vCenters ([docs/VMWARE.md](docs/VMWARE.md)) |
 | **VM outage watch** | `playbooks/vm_outage_watch.yml` | Watches hosts, datastores, HA and hung VMs every 5–15 minutes; reports and tickets only on problems, with optional outage timeline review ([docs/VM_OUTAGE_WATCH.md](docs/VM_OUTAGE_WATCH.md)) |
 | **VM - ask a question** | `playbooks/vm_ask.yml` | Plain-English read-only vCenter queries checked against a whitelist; refuses any change request ([docs/VM_ASK.md](docs/VM_ASK.md)) |

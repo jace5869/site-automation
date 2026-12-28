@@ -376,6 +376,7 @@ draws the lines into each page.
 | `ad_repl_point` | 1.63.0: one row per run and AD site - its worst replication age (*The replication trend's points*) |
 | `ad_run`, `ad_dc`, `ad_link` | 1.101.2: each AD run, its DCs and its replication links, for the portal's live AD page (*The AD runs for the portal*) |
 | `vm_heat_point` | 1.65.0: one row per run and cluster - its CPU and memory used; the hosts not OK (*The heat grid's points*) |
+| `vm_metric_day` | [VM performance history](#vm-performance-history) by vCenter, VM, UTC day and interval |
 | `vm_watch_email_state` | 1.118.8: one row per outage watch template - its last email (*The outage watch's last email*) |
 | `insights_v_service`, `_volume`, `_process`, `_lifecycle`, `_quality` | A row per run and node, a column per figure of that set |
 | `insights_v_labelled` | The figures with an item: outcomes, categories, backlog age, hot CIs |
@@ -1563,6 +1564,72 @@ INSERT INTO schema_version (component, version, applied_at) VALUES ('vm_heat', 1
 | `vm_heat_db_create` | `true` | Make the table on the first run |
 | `vm_heat_db_timeout` | `10` | Seconds to connect |
 | `vm_heat_db_keep_days` | `400` | Delete older points. `0`: never |
+
+## VM performance history
+
+[VM - collect performance](VMWARE.md#vm-performance-history) records CPU and memory for each VM twice a day.
+A monthly percentile needs the underlying samples. Combining daily percentiles would give the wrong answer.
+The key uses both instance UUIDs, UTC date and step in seconds. A UTC day always has 288 five-minute slots,
+including when Berlin changes clocks. The first observed configuration for that day and step stays with the row.
+Historical backfill uses the configuration visible at collection time. No operator or guest account is stored.
+
+Each counter has a zlib blob of little-endian unsigned 32-bit integers. Divide seconds since UTC midnight by
+the step and round down for the slot. `0xFFFFFFFF` marks a missing value. A counter with no values has a NULL
+blob and zero count. Incoming samples fill empty slots only. Each VM batch commits together.
+The suffixes `_p50`, `_p95`, `_p99`, `_max` and `_n` give nearest-rank percentiles, maximum and count
+of valid samples. `cpu_run_85` counts consecutive points at or above 85% in the longest run that day.
+A missing point breaks the run. `last_sample` is the latest slot in Unix seconds.
+
+| Columns | vCenter counters in native units |
+|---|---|
+| `cpu`, `mhz`, `ready` | cpu.usage (hundredths of a percent, including above 100%), cpu.usagemhz, cpu.ready (ms) |
+| `mem`, `consumed`, `balloon` | mem.usage (hundredths of a percent), mem.consumed and mem.vmmemctl (KB) |
+| `swap_in`, `swap_out` | mem.swapinRate and mem.swapoutRate (KB/s) |
+| `demand`, `costop`, `active`, `swapped`, `maxlimited` | Where kept, cpu.demand, cpu.costop, mem.active, mem.swapped and cpu.maxlimited |
+
+**Size.** About 5 KB per VM-day before packing is a rough estimate for eight 16-bit values per point.
+The required 32-bit layout uses exactly 9,216 bytes before compression (288 × 8 × 4).
+The 3,000-VM test (`python3 tests/test_vm_metrics.py --bench`, five varying counters, three idle)
+measured **3,887.8 bytes** per VM-day with zlib-ng (core 2.22) and **3,992.3 bytes** with zlib 1.3.2
+(core 2.16) for the eight compressed blobs alone. Allow extra space for configuration,
+summaries, indexes, optional counters and initial coarser history. Database statistics for table size can lag.
+After 100 days the job clears blobs in batches of 500, retaining summaries. After 400 days it deletes whole rows
+in batches of 500. Zero disables the corresponding action. Deleting a row always deletes any remaining points.
+
+**Making the table by hand.** Normally the job creates the table and registers component `vm_metrics` version 1.
+For a restricted writer, run these statements once as the database administrator in `site_reports` and set
+`vm_metrics_db_create: false`. Use the host part of the existing writer account.
+
+```sql
+CREATE TABLE IF NOT EXISTS schema_version (component VARCHAR(64) NOT NULL PRIMARY KEY, version INT NOT NULL, applied_at DATETIME NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE IF NOT EXISTS vm_metric_day (
+  vc_uuid CHAR(36) NOT NULL, vm_uuid CHAR(36) NOT NULL, utc_day DATE NOT NULL, step_seconds SMALLINT UNSIGNED NOT NULL,
+  name VARCHAR(255) NOT NULL, cpus INT, memory_mb INT, cores_per_socket INT, host_mhz INT,
+  cpu_limit_mhz BIGINT, mem_limit_mb BIGINT, cpu_reservation_mhz BIGINT, mem_reservation_mb BIGINT, boot_time DATETIME,
+  last_sample BIGINT NOT NULL, cpu_run_85 SMALLINT UNSIGNED NOT NULL, has_points TINYINT NOT NULL DEFAULT 1,
+  cpu BLOB, cpu_p50 INT UNSIGNED, cpu_p95 INT UNSIGNED, cpu_p99 INT UNSIGNED, cpu_max INT UNSIGNED, cpu_n INT UNSIGNED,
+  mhz BLOB, mhz_p50 INT UNSIGNED, mhz_p95 INT UNSIGNED, mhz_p99 INT UNSIGNED, mhz_max INT UNSIGNED, mhz_n INT UNSIGNED,
+  ready BLOB, ready_p50 INT UNSIGNED, ready_p95 INT UNSIGNED, ready_p99 INT UNSIGNED, ready_max INT UNSIGNED, ready_n INT UNSIGNED,
+  mem BLOB, mem_p50 INT UNSIGNED, mem_p95 INT UNSIGNED, mem_p99 INT UNSIGNED, mem_max INT UNSIGNED, mem_n INT UNSIGNED,
+  consumed BLOB, consumed_p50 INT UNSIGNED, consumed_p95 INT UNSIGNED, consumed_p99 INT UNSIGNED, consumed_max INT UNSIGNED, consumed_n INT UNSIGNED,
+  balloon BLOB, balloon_p50 INT UNSIGNED, balloon_p95 INT UNSIGNED, balloon_p99 INT UNSIGNED, balloon_max INT UNSIGNED, balloon_n INT UNSIGNED,
+  swap_in BLOB, swap_in_p50 INT UNSIGNED, swap_in_p95 INT UNSIGNED, swap_in_p99 INT UNSIGNED, swap_in_max INT UNSIGNED, swap_in_n INT UNSIGNED,
+  swap_out BLOB, swap_out_p50 INT UNSIGNED, swap_out_p95 INT UNSIGNED, swap_out_p99 INT UNSIGNED, swap_out_max INT UNSIGNED, swap_out_n INT UNSIGNED,
+  demand BLOB, demand_p50 INT UNSIGNED, demand_p95 INT UNSIGNED, demand_p99 INT UNSIGNED, demand_max INT UNSIGNED, demand_n INT UNSIGNED,
+  costop BLOB, costop_p50 INT UNSIGNED, costop_p95 INT UNSIGNED, costop_p99 INT UNSIGNED, costop_max INT UNSIGNED, costop_n INT UNSIGNED,
+  active BLOB, active_p50 INT UNSIGNED, active_p95 INT UNSIGNED, active_p99 INT UNSIGNED, active_max INT UNSIGNED, active_n INT UNSIGNED,
+  swapped BLOB, swapped_p50 INT UNSIGNED, swapped_p95 INT UNSIGNED, swapped_p99 INT UNSIGNED, swapped_max INT UNSIGNED, swapped_n INT UNSIGNED,
+  maxlimited BLOB, maxlimited_p50 INT UNSIGNED, maxlimited_p95 INT UNSIGNED, maxlimited_p99 INT UNSIGNED, maxlimited_max INT UNSIGNED, maxlimited_n INT UNSIGNED,
+  PRIMARY KEY (vc_uuid, vm_uuid, utc_day, step_seconds),
+  KEY vm_metric_latest (vc_uuid, step_seconds, vm_uuid, last_sample),
+  KEY vm_metric_age (utc_day), KEY vm_metric_points (has_points, utc_day)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+INSERT INTO schema_version (component, version, applied_at) VALUES ('vm_metrics', 1, UTC_TIMESTAMP());
+GRANT SELECT ON site_reports.schema_version TO 'report_writer'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON site_reports.vm_metric_day TO 'report_writer'@'%';
+```
 
 ## The outage watch's last email (1.118.8)
 

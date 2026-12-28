@@ -26,6 +26,12 @@ _mod = importlib.util.module_from_spec(_spec)
 sys.modules["ansible.module_utils.site_time"] = _mod
 _spec.loader.exec_module(_mod)
 
+_spec = importlib.util.spec_from_file_location("ansible.module_utils.site_vm_perf",
+                                               os.path.join(REPO, "roles", "vmware_vm", "module_utils", "site_vm_perf.py"))
+perf = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = perf
+_spec.loader.exec_module(perf)
+
 import site_vmware_rightsize as rs  # noqa: E402
 import vmware_rightsize_filters as f  # noqa: E402
 
@@ -111,7 +117,7 @@ class Module(unittest.TestCase):
         content = NS(viewManager=NS(CreateContainerView=lambda *args: NS(Destroy=lambda: None)), rootFolder=None,
                      propertyCollector=NS(RetrieveContents=retrieve))
         vim = NS(VirtualMachine=object, HostSystem=object, view=NS(ContainerView=object), ClusterComputeResource=NS)
-        with patch.object(rs, "vmodl", NS(query=NS(PropertyCollector=pc)), create=True), patch.object(rs, "vim", vim, create=True):
+        with patch.object(perf, "vmodl", NS(query=NS(PropertyCollector=pc))), patch.object(perf, "vim", vim):
             entries, _ = rs._list(content, dict(datacenter="", clusters=[], vms=[], exclude=[]))
         self.assertEqual(len(calls), 2)
         self.assertEqual(len(calls[1].objectSet), 2)

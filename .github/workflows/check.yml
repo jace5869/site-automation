@@ -165,6 +165,8 @@ jobs:
           python tests/test_vm_inventory.py
           python tests/test_esxi_network.py
           python tests/test_vm_rightsize.py
+          python tests/test_vm_metrics.py
+          /tmp/ac216/bin/python tests/test_vm_metrics.py
           python tests/test_vm_versions.py
           python tests/test_vm_hardware.py
           python tests/test_vm_tools.py

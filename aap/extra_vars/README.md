@@ -163,6 +163,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | VM - ask a question | `playbooks/vm_ask.yml` | [vm_ask.yml](vm_ask.yml) |
 | VM - capacity planning | `playbooks/vm_capacity_report.yml` | [vm_capacity_report.yml](vm_capacity_report.yml) |
 | VM - change VLAN | `playbooks/vm_vlan.yml` | [vm_vlan.yml](vm_vlan.yml) |
+| VM - collect performance | `playbooks/vm_metrics_collect.yml` | [vm_metrics_collect.yml](vm_metrics_collect.yml) |
 | VM - datastore report | `playbooks/vm_datastore_report.yml` | [vm_datastore_report.yml](vm_datastore_report.yml) |
 | VM - delete picked snapshots | `playbooks/vm_snapshot_delete_picked.yml` | [vm_snapshot_delete_picked.yml](vm_snapshot_delete_picked.yml) |
 | VM - delete snapshot | `playbooks/vm_snapshot_delete.yml` | [vm_snapshot_delete.yml](vm_snapshot_delete.yml) |

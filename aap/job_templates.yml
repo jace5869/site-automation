@@ -18,6 +18,7 @@
 #   keep_attached         1.159.2: the credential kinds whose type, once on a template, stays: never taken off, never
 #                         replaced by the mapped one (even with aap_templates_overwrite); said as kept. A new template gets
 #                         the mapped one (the site portal's own AAP credential, attached by AAP - set up credentials)
+#   schedule              initial recurrence (only when making a new template)
 #   allow_simultaneous    Concurrent jobs, set where the catalog names it (Windows - schedule a restart, NetApp - expand a volume: false)
 #   survey                1.107.0: the survey questions its workflows' nodes answer - each added when missing, never one
 #                         changed or taken off
@@ -2391,6 +2392,24 @@ job_templates:
       produces: A Tools inventory report with every VM in an Excel workbook (vm_tools_xlsx), emailed and on the report website.
       supports: Run constraint=Reads only (no hosts); writes the report email (report_email_to) and the report website (report_web_dest)
         when set
+  - name: VM - collect performance
+    playbook: playbooks/vm_metrics_collect.yml
+    credentials: [vmware, report_db]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/vm_metrics_collect.yml
+    area: VMware
+    ask_job_type: true
+    allow_simultaneous: false
+    schedule: DTSTART;TZID=Europe/Berlin:20260101T040000 RRULE:FREQ=HOURLY;INTERVAL=12
+    description:
+      does: Keeps each VM's five-minute CPU and memory samples at 04:00 and 16:00 Europe/Berlin.
+      targets: Every VM in the credential's vCenter and vmware_vcenters. Requires VMware vCenter and Report database.
+      produces: VM history in vm_metric_day and a vm_metrics job artifact with coverage, size and timing.
+      supports: Run constraint=Reads vCenter only. Writes and expires rows in the report database. Check reads only.
   - name: VM - right-sizing report
     playbook: playbooks/vm_rightsizing_report.yml
     credentials: [vmware]

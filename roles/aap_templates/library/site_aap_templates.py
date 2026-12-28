@@ -3,7 +3,7 @@
 """AAP - set up job templates (playbooks/aap_templates_setup.yml): the job templates of aap/job_templates.yml (the catalog,
 one per template of docs/JOB_TEMPLATES.md), made in AAP through its own API, or checked against it. A missing one is made;
 one that differs is listed field by field and brought right only with overwrite. Adds catalog survey questions and
-refreshes certificate team choices from inventory. Never deletes a template or touches its schedules. A
+refreshes certificate team choices from inventory. Adds a catalog schedule on creation only. Never changes existing schedules. A
 template running the same playbook under another name is listed, not made twice. Everything is read and checked first;
 in check mode nothing is written. Only a credential's id, name and type are read out. 1.79.19: match brings named
 fields right without overwrite (credentials only added); renamed reads a Check run's renames (site_aap_rename) as done;
@@ -1027,6 +1027,8 @@ class Templates(object):
                     d = dict((SHOW[k], [None, self.show(k, v)]) for k, v in st[2].items() if not k.startswith("ask_"))
                     d["credentials"] = [None, ", ".join(c[1] for c in st[3]) or "none"]
                     d["prompts"] = [None, ", ".join(SHOW[k][len("prompt for "):] for k, v in st[2].items() if k.startswith("ask_") and v) or "none"]
+                    if e.get("schedule"):
+                        d["schedule"] = [None, e["schedule"]]
                     self.note(name, "create", d, "would make it")
                 else:
                     self.note(name, "fix", st[5], "would bring it right")
@@ -1043,6 +1045,9 @@ class Templates(object):
                     for c in st[3]:
                         self.write("POST", "job_templates/%d/credentials/" % tid, {"id": c[0]})
                         done.append("attached %s" % c[1])
+                    if e.get("schedule"):
+                        self.write("POST", "job_templates/%d/schedules/" % tid,
+                                   {"name": name, "rrule": e["schedule"], "enabled": True, "extra_data": {}})
                     self.note(name, "create", why="made")
                 else:
                     tid = st[4]

@@ -12,9 +12,14 @@
   gets the Windows minimum.
 - **Full on purpose** lists tempdb, quorum, witness, page file and MSDTC disks separately. Their space use
   no longer raises alerts, opens tickets or starts cleanup. System disks, inodes and LVM stay checked.
+- **VM - collect performance** keeps five-minute VM samples in the report database. Right-sizing still reads vCenter directly.
 
 **To set up** — Run the reports again and redeploy the portal. See [Full on purpose](docs/DISK_SPACE.md#full-on-purpose)
 for optional site rules. No new vCenter permissions are needed.
+Map **VMware vCenter** and **Report database** (writer) and run **AAP - set up job templates** to create
+**VM - collect performance** with its 04:00 and 16:00 Europe/Berlin schedule. If making tables by hand,
+[register vm_metrics version 1](docs/REPORT_DATABASE.md#vm-performance-history), set `vm_metrics_db_create: false`
+and grant `report_writer` SELECT on `schema_version` and SELECT, INSERT, UPDATE, DELETE on `vm_metric_day`.
 
 ## 1.192.0 — 2026-12-28
 

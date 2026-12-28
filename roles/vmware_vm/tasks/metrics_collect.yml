@@ -1,0 +1,42 @@
+---
+- name: VM metrics | require the report writer
+  ansible.builtin.fail:
+    msg: 'SA-VMET-01: No report writer - attach the Report database credential. See docs/VMWARE.md#sa-vmet-01'
+  when: >-
+    lookup('ansible.builtin.env', 'REPORT_DB_HOST') | trim | length == 0 or
+    lookup('ansible.builtin.env', 'REPORT_DB_USER') | trim | length == 0 or
+    lookup('ansible.builtin.env', 'REPORT_DB_PASSWORD') | length == 0
+
+- name: VM metrics | require the vCenter credential
+  ansible.builtin.include_tasks: credential.yml
+
+- name: VM metrics | read vCenter and keep each batch in the report database
+  site_vm_metrics_read:
+    host: "{{ lookup('ansible.builtin.env', 'REPORT_DB_HOST') | trim }}"
+    port: "{{ lookup('ansible.builtin.env', 'REPORT_DB_PORT') | default('3309', true) | int }}"
+    database: "{{ lookup('ansible.builtin.env', 'REPORT_DB_NAME') | default('site_reports', true) | trim }}"
+    user: "{{ lookup('ansible.builtin.env', 'REPORT_DB_USER') | trim }}"
+    password: "{{ lookup('ansible.builtin.env', 'REPORT_DB_PASSWORD') }}"
+    tls: "{{ lookup('ansible.builtin.env', 'REPORT_DB_TLS') | default('false', true) | bool }}"
+    ca_file: "{{ lookup('ansible.builtin.env', 'REPORT_DB_CA_FILE') | trim }}"
+    connect_timeout: "{{ vm_metrics_db_timeout | int }}"
+    create: "{{ vm_metrics_db_create | bool }}"
+    point_days: "{{ vm_metrics_point_days | int }}"
+    summary_days: "{{ vm_metrics_summary_days | int }}"
+    workers: "{{ vm_metrics_workers | int }}"
+    batch: "{{ vm_metrics_batch | int }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+  register: _vm_metrics
+
+- name: VM metrics | coverage, vCenters, history and cost of this run
+  ansible.builtin.debug:
+    msg: "{{ _vm_metrics.metrics }}"
+
+- name: VM metrics | job artifact
+  ansible.builtin.set_stats:
+    data:
+      vm_metrics: "{{ _vm_metrics.metrics }}"
+    aggregate: false
+    per_host: false
+  when: not ansible_check_mode

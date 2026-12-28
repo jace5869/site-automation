@@ -1,0 +1,198 @@
+# -*- coding: utf-8 -*-
+"""The vm_metrics component of the report database. Only a VM batch lives in memory."""
+import datetime as dt
+import struct
+import zlib
+
+from ansible.module_utils import site_report_db as db
+
+COMPONENT = "vm_metrics"
+SCHEMA_VERSION = 1
+TABLE = "vm_metric_day"
+MISSING = 0xffffffff
+BASE = {"cpu.usage.average": "cpu", "cpu.usagemhz.average": "mhz", "cpu.ready.summation": "ready",
+        "mem.usage.average": "mem", "mem.consumed.average": "consumed", "mem.vmmemctl.average": "balloon",
+        "mem.swapinRate.average": "swap_in", "mem.swapoutRate.average": "swap_out"}
+OPTIONAL = {"cpu.demand.average": "demand", "cpu.costop.summation": "costop", "mem.active.average": "active",
+            "mem.swapped.average": "swapped", "cpu.maxlimited.summation": "maxlimited"}
+COUNTERS = dict(BASE, **OPTIONAL)
+NAMES = tuple(COUNTERS.values())
+CONFIG = ("name", "cpus", "memory_mb", "cores_per_socket", "host_mhz", "cpu_limit_mhz", "mem_limit_mb",
+          "cpu_reservation_mhz", "mem_reservation_mb", "boot_time")
+KEY = ("vc_uuid", "vm_uuid", "utc_day", "step_seconds")
+STATS = ("_p50", "_p95", "_p99", "_max", "_n")
+CREATE = """CREATE TABLE IF NOT EXISTS vm_metric_day (
+  vc_uuid CHAR(36) NOT NULL, vm_uuid CHAR(36) NOT NULL, utc_day DATE NOT NULL, step_seconds SMALLINT UNSIGNED NOT NULL,
+  name VARCHAR(255) NOT NULL, cpus INT, memory_mb INT, cores_per_socket INT, host_mhz INT,
+  cpu_limit_mhz BIGINT, mem_limit_mb BIGINT, cpu_reservation_mhz BIGINT, mem_reservation_mb BIGINT, boot_time DATETIME,
+  last_sample BIGINT NOT NULL, cpu_run_85 SMALLINT UNSIGNED NOT NULL, has_points TINYINT NOT NULL DEFAULT 1,
+  """ + ",\n  ".join(k + " BLOB, " + ", ".join(k + s + " INT UNSIGNED" for s in STATS) for k in NAMES) + """,
+  PRIMARY KEY (vc_uuid, vm_uuid, utc_day, step_seconds),
+  KEY vm_metric_latest (vc_uuid, step_seconds, vm_uuid, last_sample),
+  KEY vm_metric_age (utc_day), KEY vm_metric_points (has_points, utc_day)
+) """ + db.TABLE_OPTS
+# Only column names from the constants above enter SQL. Values always go through the driver.
+DATA = ("last_sample", "cpu_run_85") + tuple(k + s for k in NAMES for s in ("",) + STATS)
+COLUMNS = KEY + CONFIG + DATA
+INSERT = ("INSERT INTO vm_metric_day (" + ",".join(COLUMNS) + ") VALUES (" + ",".join(["%s"] * len(COLUMNS)) +
+          ") ON DUPLICATE KEY UPDATE " + ",".join(k + "=VALUES(" + k + ")" for k in DATA))
+PACK = {step: struct.Struct("<%dI" % (86400 // step)) for step in (300, 1800, 7200)}
+
+
+def schema(conn, create):
+    cur = conn.cursor()
+    cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (%s,%s)",
+                (TABLE, "schema_version"))
+    tables = {r[0] for r in cur.fetchall()}
+    if "schema_version" not in tables and create:
+        cur.execute(db.SCHEMA_VERSION_TABLE)
+    version = None
+    if "schema_version" in tables or create:
+        cur.execute("SELECT version FROM schema_version WHERE component=%s", (COMPONENT,))
+        version = cur.fetchone()
+        if version and version[0] != SCHEMA_VERSION:
+            raise RuntimeError("unsupported vm_metrics schema version %s" % version[0])
+    if create:
+        if TABLE not in tables:
+            cur.execute(CREATE)
+        if not version:
+            cur.execute("INSERT INTO schema_version (component,version,applied_at) VALUES (%s,%s,UTC_TIMESTAMP())",
+                        (COMPONENT, SCHEMA_VERSION))
+        conn.commit()
+    return TABLE in tables or create, create and (TABLE not in tables or not version)
+
+
+def latest(conn, vc):
+    """Last actual five-minute slot per VM. A coarse-only first read also counts as a backfill."""
+    cur = conn.cursor()
+    cur.execute("SELECT vm_uuid,step_seconds,MAX(last_sample) FROM vm_metric_day WHERE vc_uuid=%s "
+                "GROUP BY step_seconds,vm_uuid", (vc,))
+    result = {}
+    for vm, step, last in cur.fetchall():
+        result.setdefault(vm, None)
+        if step == 300:
+            result[vm] = int(last)
+    conn.commit()
+    return result
+
+
+def days(series, step, start, end):
+    """QueryPerf (exclusive start, inclusive end) -> UTC date -> counter -> slot -> raw value."""
+    values, times = series
+    result = {}
+    for i, t in enumerate(times):
+        if t is None:
+            continue
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=dt.timezone.utc)
+        sec = int(t.timestamp())
+        if not start < sec <= end:
+            continue
+        day = dt.datetime.fromtimestamp(sec, dt.timezone.utc).date()
+        slot = sec % 86400 // step
+        for k, seq in values.items():
+            value = seq[i] if i < len(seq) else None
+            if value is not None and 0 <= value < MISSING:
+                result.setdefault(day, {}).setdefault(k, {}).setdefault(slot, value)
+    return result
+
+
+def unpack(blob, step):
+    return list(PACK[step].unpack(zlib.decompress(blob))) if blob else [MISSING] * (86400 // step)
+
+
+def summary(points):
+    good = sorted(v for v in points if v != MISSING)
+    n = len(good)
+    if not n:
+        return None, None, None, None, 0
+    return tuple(good[(n * p - 1) // 100] for p in (50, 95, 99)) + (good[-1], n)
+
+
+def merge(day, step, incoming, prior):
+    """Fill holes only. Recompute from actual slots, never from earlier percentiles."""
+    packed = []
+    longest = run = 0
+    last = -1
+    changed = False
+    for k in NAMES:
+        points = unpack(prior.get(k), step)
+        for i, v in incoming.get(k, {}).items():
+            if points[i] == MISSING:
+                points[i] = v
+                changed = True
+        if k == "cpu":
+            for value in points:
+                run = run + 1 if 8500 <= value < MISSING else 0
+                longest = max(longest, run)
+        stats = summary(points)
+        if stats[-1]:
+            last = max(last, next(i for i in reversed(range(len(points))) if points[i] != MISSING))
+            blob = zlib.compress(PACK[step].pack(*points))
+        else:
+            blob = None
+        packed.extend((blob,) + stats)
+    if changed:
+        midnight = dt.datetime.combine(day, dt.time(), dt.timezone.utc)
+        return (int(midnight.timestamp()) + last * step, longest) + tuple(packed)
+
+
+def write(conn, batch):
+    """Lock and merge exactly the rows in this batch. The first observed configuration stays with its day."""
+    if not batch:
+        return 0
+    cur = conn.cursor()
+    keys = sorted(batch)
+    try:
+        cols = KEY + ("has_points",) + NAMES
+        cur.execute("SELECT " + ",".join(cols) + " FROM vm_metric_day WHERE (" + ",".join(KEY) + ") IN (" +
+                    ",".join(["(%s,%s,%s,%s)"] * len(keys)) + ") FOR UPDATE", tuple(v for key in keys for v in key))
+        existing = {row[:4]: dict(zip(cols, row)) for row in cur.fetchall()}
+        rows = []
+        for key in keys:
+            old = existing.get(key, {})
+            if old and not old["has_points"]:
+                continue
+            config, incoming = batch[key]
+            data = merge(key[2], key[3], incoming, old)
+            if data:
+                boot = config.get("boot_time")
+                boot = dt.datetime.strptime(boot, "%Y-%m-%dT%H:%M:%SZ") if boot else None
+                rows.append(key + tuple(config.get(k) for k in CONFIG[:-1]) + (boot,) + data)
+        if rows:
+            cur.executemany(INSERT, rows)
+        conn.commit()
+        return len(rows)
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def prune(conn, today, points, summaries, limit=500):
+    removed = [0, 0]
+    for i, (age, sql) in enumerate((
+            (summaries, "DELETE FROM vm_metric_day WHERE utc_day < %s"),
+            (points, "UPDATE vm_metric_day SET has_points=0," + ",".join(k + "=NULL" for k in NAMES) +
+             " WHERE has_points=1 AND utc_day < %s"))):
+        if age > 0:
+            while True:
+                n = conn.cursor().execute(sql + " ORDER BY utc_day LIMIT %s", (today - dt.timedelta(days=age), limit))
+                conn.commit()
+                removed[i] += n
+                if n < limit:
+                    break
+    return removed
+
+
+def stats(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT MIN(utc_day), COUNT(DISTINCT utc_day) FROM vm_metric_day")
+    first, count = cur.fetchone()
+    cur.execute("SELECT step_seconds,MIN(utc_day),COUNT(DISTINCT utc_day) FROM vm_metric_day "
+                "WHERE has_points=1 GROUP BY step_seconds")
+    intervals = {str(step): dict(since=str(day), days=n) for step, day, n in cur.fetchall()}
+    points = min((v["since"] for v in intervals.values()), default="")
+    cur.execute("SELECT data_length+index_length FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=%s",
+                (TABLE,))
+    return dict(days=count, since=str(first or ""), points_since=points, intervals=intervals,
+                table_bytes=int(cur.fetchone()[0] or 0))

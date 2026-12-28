@@ -1,0 +1,11 @@
+---
+# Read vCenter only. Keep the samples in the report database. See docs/VMWARE.md.
+- name: VM performance history
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: VM performance history
+      ansible.builtin.include_role:
+        name: vmware_vm
+        tasks_from: metrics_collect.yml

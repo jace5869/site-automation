@@ -15,6 +15,7 @@ System Center Orchestrator):
 | VM - datastore report | `playbooks/vm_datastore_report.yml` | read-only: every datastore's capacity, free space, used and provisioned %; the ones at 85 / 90 % used listed apart |
 | VM - inventory report | `playbooks/vm_inventory_report.yml` | read-only: every VM of every vCenter, by vCenter and folder - power, the ESXi host it runs on, cluster, guest OS, IP address, vCPUs, memory - and the count; the VMs without encryption, EFI or a vTPM; the hardware versions and VMware Tools; the email attaches every VM as an Excel workbook ("The VM inventory report") |
 | VM - VMware Tools inventory | `playbooks/vm_tools_report.yml` | read-only: every VM's VMware Tools version and status (current, upgrade available, not installed, not running, guest managed), hardware version and guest OS, by vCenter and folder; the Tools versions, hardware versions and guest OSes in use with how many VMs each; the email attaches every VM as an Excel workbook ("The VMware Tools inventory") |
+| VM - collect performance | `playbooks/vm_metrics_collect.yml` | [Keep VM samples](#vm-performance-history) twice daily in the report database. Reads vCenter only. |
 | VM - right-sizing report | `playbooks/vm_rightsizing_report.yml` | read-only: every powered-on VM's vCPUs and memory next to what vCenter's statistics say it used (30 days, and its busiest days of the year) - too big, about right or too small, with a suggested size and how sure it is (High, Medium, Low); memory the host took back, guest disks nearly full; optional ACT review. Suggestions only ("The VM right-sizing report") |
 | VMware - version report | `playbooks/vmware_version_report.yml` | read-only: the version and build of each vCenter and every ESXi host, the builds in use and how many hosts run each, the hosts by vCenter and cluster; amber when a host is newer than its vCenter; the email attaches every host as an Excel workbook ("The VMware version report") |
 | VMware - hardware inventory | `playbooks/vmware_hardware_report.yml` | read-only: every ESXi host's vendor, model, serial number, BIOS version and date, CPUs, memory, ESXi build, image profile, NICs and storage adapters with their drivers, the drivers and firmware its hardware status shows, and every VIB; the models in use with their BIOS versions; the email attaches all of it as an Excel workbook ("The VMware hardware inventory") |
@@ -357,6 +358,36 @@ VMware tab.
 | `vm_tools_by_folder` | `true` | `false` = one table of every VM, with vCenter and folder columns |
 | `vm_tools_max_rows` | `2000` | VMs listed in the email and on the page at most - the workbook always has every VM |
 | `vm_tools_xlsx` | `true` | `false` = no workbook attached |
+
+### VM performance history
+
+*VM - collect performance* reads every VM, including VMs switched off since the previous run. It skips templates.
+The right-sizing report still uses its own vCenter reads in 1.193.0. Collecting history changes no verdict.
+
+1. Map `vmware` to **VMware vCenter** (read-only) and `report_db` to **Report database** (`report_writer`)
+   in `aap_templates_credentials`. The all-in-one EE includes pyVmomi and PyMySQL.
+2. Run **AAP - set up job templates**. On creation it schedules this VMware job at **04:00 and 16:00 Europe/Berlin**
+   with concurrent runs off. Existing schedules stay as set. No Limit or survey is needed.
+3. Launch **Check** to read without creating tables, writing points or pruning. Launch **Run** to start history.
+   See [the table and grants](REPORT_DATABASE.md#vm-performance-history) if a database administrator creates tables.
+
+Each VM starts with up to 24 hours of five-minute samples, seven days of 30-minute averages and 30 days
+of two-hour averages where available. Each interval stays separate. Later runs start at the VM's last
+five-minute sample, going back at most 24 hours. After a longer interruption the older five-minute values
+have already expired in vCenter. A rename keeps history. A new VM instance UUID starts new history.
+
+The output and `vm_metrics` artifact count VMs read, those with gaps in the eight base counters or a late run,
+and VMs without an instance UUID or readable five-minute values. A VM already current counts as read.
+They show each vCenter's status, QueryPerf calls including retries, seconds, days stored, earliest dates for
+summaries and points, coverage by interval and estimated table bytes. A vCenter without the 300-second interval is named and skipped.
+Check its historical statistics settings. Other vCenters in `vmware_vcenters` continue. If none can supply
+five-minute history, or if the report database fails, the job fails.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `vm_metrics_batch` / `vm_metrics_workers` | 8 / 4 | VMs per query and parallel queries. VMs times counters never exceeds 64. A refused batch retries one VM at a time. |
+| `vm_metrics_db_create` / `vm_metrics_db_timeout` | true / 10 | Create missing tables and wait up to this many seconds to connect. |
+| `vm_metrics_point_days` / `vm_metrics_summary_days` | 100 / 400 | Clear older blobs and delete older rows respectively. Zero disables that action. |
 
 ### The VM right-sizing report
 
@@ -2530,6 +2561,11 @@ failed. This sends the report itself.
 
 Find the message in the job's output (the red task near the end), or in the email, then do what
 the last column says.
+
+### SA-VMET-01
+
+*VM - collect performance* cannot find the report writer. Check the template's **Report database** credential
+and its host, user and password fields. Attach the writer credential and run again. The job stops before reading vCenter.
 
 ### Every VMware job
 

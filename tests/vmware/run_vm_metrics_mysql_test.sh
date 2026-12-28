@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Local cached image only. No published ports or network. Root only provisions the disposable database.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+image=docker.io/library/mysql:8.4
+rt=(podman --cgroup-manager=cgroupfs)
+"${rt[@]}" image exists "$image" || { echo "mysql:8.4 unavailable locally"; exit 1; }
+python3 -c 'import pymysql, cryptography'
+export MYSQL_ROOT_PASSWORD="Test-Only-root-$$"
+export VM_TEST_SOCKET
+sockdir=$(mktemp -d)
+chmod 755 "$sockdir"
+VM_TEST_SOCKET="$sockdir/mysql.sock"
+cid=$("${rt[@]}" run --pull=never --network=none -d --name "sa-vm-metrics-$$" \
+    -v "$sockdir:/var/run/mysqld:Z" -e MYSQL_ROOT_PASSWORD -e MYSQL_DATABASE=site_reports "$image" \
+    --socket=/var/run/mysqld/mysql.sock)
+trap '"${rt[@]}" rm -f -v "${cid:?}" >/dev/null; podman unshare rm -rf "${sockdir:?}"' EXIT
+# The entrypoint runs a temporary server while it sets up accounts. Wait for the final exec.
+for attempt in {1..120}; do
+    if "${rt[@]}" exec "$cid" grep -qx mysqld /proc/1/comm; then break; fi
+    sleep 1
+done
+python3 - <<'PY'
+import os
+import sys
+import time
+import pymysql
+
+sys.path.insert(0, "tests")
+from test_vm_metrics import bench, db, exercise_rows, read, center, NOW
+
+def connect(user, password):
+    return pymysql.connect(unix_socket=os.environ["VM_TEST_SOCKET"], user=user, password=password,
+                           database="site_reports", charset="utf8mb4", connect_timeout=3)
+
+for attempt in range(120):
+    try:
+        root = connect("root", os.environ["MYSQL_ROOT_PASSWORD"])
+        break
+    except pymysql.MySQLError:
+        if attempt == 119:
+            raise
+        time.sleep(1)
+
+pw = "Test-Only-writer"
+with root.cursor() as cur:
+    cur.execute("SELECT VERSION(), @@SESSION.sql_mode")
+    version, mode = cur.fetchone()
+    print(version, mode)
+    assert version.startswith("8.4.") and "STRICT_TRANS_TABLES" in mode
+    cur.execute("CREATE USER 'report_writer'@'%%' IDENTIFIED BY %s", (pw,))
+    cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW "
+                "ON site_reports.* TO 'report_writer'@'%'")
+root.close()
+
+conn = connect("report_writer", pw)
+assert db.schema(conn, False) == (False, False)
+assert db.schema(conn, True) == (True, True)
+assert db.schema(conn, True) == (True, False)
+assert db.schema(conn, False) == (True, False)
+exercise_rows(conn)
+assert db.stats(conn)["days"] == 0
+bench(conn)
+assert db.stats(conn)["days"] == 1
+assert len(db.latest(conn, "vc")) == 3000
+result = read(center(1, (300, 1800, 7200)), {}, lambda batch: db.write(conn, batch), NOW)
+assert result["written"] == 37, result
+assert {k: v["days"] for k, v in db.stats(conn)["intervals"].items()} == {"300": 1, "1800": 7, "7200": 30}
+assert db.latest(conn, "vc")["vm-0"] == NOW
+conn.close()
+print("PASS - VM performance history on MySQL 8.4 as report_writer")
+PY
