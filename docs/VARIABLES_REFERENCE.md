@@ -3118,6 +3118,12 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_hardware_vibs` | `true` | ---- VMware hardware inventory (playbooks/vmware_hardware_report.yml) ---- also read every installed VIB of each host (the workbook's VIBs sheet; one call per host) |
 | `vm_hardware_max_rows` | `2000` | ESXi hosts listed in the email and the page at most (the workbook always has every host) |
 | `vm_hardware_xlsx` | `true` | attach every host, NIC, storage adapter, software component and VIB as an Excel workbook |
+| `vm_metrics_batch` | `8` | ---- VM performance history (playbooks/vm_metrics_collect.yml) ---- VMs per query, capped at 64 divided by the number of counters |
+| `vm_metrics_workers` | `4` | concurrent QueryPerf calls |
+| `vm_metrics_db_create` | `true` | first run makes vm_metric_day and registers vm_metrics |
+| `vm_metrics_db_timeout` | `10` | seconds to connect |
+| `vm_metrics_point_days` | `100` | clear older blobs (0 = never) |
+| `vm_metrics_summary_days` | `400` | remove older rows including any points (0 = never) |
 | `vm_rightsize_days` | `30` | ---- VM right-sizing report (playbooks/vm_rightsizing_report.yml) ---- vCenter's own statistics only (statistics level 1, vCenter's default, is enough). Suggestions only: nothing is changed. days of history (at most 30: what vCenter keeps of 2-hour averages) |
 | `vm_rightsize_year` | `true` | also each VM's busiest days of the last year (daily averages): month-end and yearly peaks - they only hold a cut back |
 | `vm_rightsize_year_near_pts` | `10` | the reason counts the days of the year within this many points of the busiest one: a pattern, or a single day |
