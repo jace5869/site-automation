@@ -623,8 +623,9 @@ class PinPageTests(unittest.TestCase):
 
     def test_rollup_only_counts_capacity_warnings(self):
         doc = make_large_ops_doc()
-        for v, pct in zip(doc["netapp"]["volumes"][4:6], (50, 85)):
+        for v, pct in zip(doc["netapp"]["volumes"][4:6], (50, 84.9)):
             v.update(pct=pct, reason="Snapshot reserve high")
+        doc["netapp"]["volumes"][6]["pct"] = 85  # exactly at the limit counts, as in ops_model
         doc.update(ops_glance.build_glance(doc))
         self.assertEqual(doc["counts"]["p2"], 4)
         self.assertEqual(doc["center_health"][0]["p2"], 3)
@@ -637,7 +638,7 @@ class PinPageTests(unittest.TestCase):
             assert.equal(volsShown().length, 21);
             vfRead('state=warn');
             assert.equal(volsShown().length, 23);
-            assert.ok(volsShown().filter(vpOverLimit).every(v=>v.pct>v.warn));
+            assert.ok(volsShown().filter(vpOverLimit).every(v=>v.pct>=v.warn));
         """)
 
     def test_aggregate_details_link_all_grouped_critical_volumes(self):

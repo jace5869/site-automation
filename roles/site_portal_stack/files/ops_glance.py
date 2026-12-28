@@ -274,8 +274,8 @@ def _storage_title(row, obj, own):
         return "%s is slow: %s" % (name, raw.rsplit(" latency ", 1)[1]) if " latency " in raw else raw
     if not _number(used):
         return raw
-    # Keep the reported reason when usage has not exceeded the warning limit.
-    if kind == "vol" and obj.get("reason") and _number(obj.get("warn")) and used <= obj["warn"]:
+    # Below the limit something else is wrong with the volume. Say that, not a harmless fill level.
+    if kind == "vol" and obj.get("reason") and _number(obj.get("warn")) and used < obj["warn"]:
         return "%s: %s" % (name, obj["reason"][:1].lower() + obj["reason"][1:])
     days = obj.get("days")
     soon = " · full in " + obj["days_text"] if _number(days) and 0 < days <= 30 and obj.get("days_text") else ""
@@ -614,7 +614,7 @@ def _lamp(name, feeds, problems, complete, present, family):
 def _over_volume_warn_limit(v, na):
     limit = v.get("warn") if _number(v.get("warn")) else na.get("vol_warn")
     return (v.get("id") and v.get("sev") == "warn" and not v.get("stale")
-            and _number(v.get("pct")) and _number(limit) and v["pct"] > limit)
+            and _number(v.get("pct")) and _number(limit) and v["pct"] >= limit)
 
 
 def _centers(model, causes, by_id):

@@ -3999,7 +3999,7 @@
   function vpOverLimit(v, kind) {
     var s = objState(v);
     var limit = isNum(v.warn) ? v.warn : (ST.data.netapp || {})[kind === "aggr" ? "aggr_warn" : "vol_warn"];
-    return (s === "crit" || s === "warn") && isNum(v.pct) && isNum(limit) && v.pct > limit;
+    return (s === "crit" || s === "warn") && isNum(v.pct) && isNum(limit) && v.pct >= limit;
   }
   function vpHeading(label, detail) {
     return el("div", "a-sec-head pc-heading", [
