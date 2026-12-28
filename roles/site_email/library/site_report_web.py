@@ -1182,18 +1182,18 @@ ASK_ICON = ('<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" 
             'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
             '<path d="M5 12h14M13 6l6 6-6 6"/></svg>')
 ASK_STYLE = (
-    '.sr-ask-link{display:inline-flex;align-items:center;gap:6px;margin:8px 0 2px;padding:3px 10px;'
+    '.sr-ask-act{display:inline-flex;align-items:center;gap:6px;margin:8px 0 2px;padding:3px 10px;'
     'border:1px solid var(--edge,var(--line,#c9d2de));border-radius:999px;'
     'background:var(--card,#fff);'
     'color:var(--accent,#1d4ed8)!important;'
     'font:600 12px/1.5 var(--sans,"Segoe UI",system-ui,sans-serif);text-decoration:none;'
     'letter-spacing:normal;text-transform:none;white-space:normal;max-width:100%;'
     'box-sizing:border-box;vertical-align:middle}'
-    '.sr-ask-link:hover{border-color:var(--accent,#1d4ed8);text-decoration:none}'
-    '.sr-ask-link:focus-visible{outline:2px solid var(--accent,#1d4ed8);outline-offset:2px}'
-    '.sr-ask-link svg{width:14px;height:14px;flex:none}'
-    'html[data-portal-url] .sr-ask-link{display:none!important}'
-    '@media print{.sr-ask-link{display:none!important}}'
+    '.sr-ask-act:hover{border-color:var(--accent,#1d4ed8);text-decoration:none}'
+    '.sr-ask-act:focus-visible{outline:2px solid var(--accent,#1d4ed8);outline-offset:2px}'
+    '.sr-ask-act svg{width:14px;height:14px;flex:none}'
+    'html[data-portal-url] .sr-ask-act{display:none!important}'
+    '@media print{.sr-ask-act{display:none!important}}'
 )
 PORTAL_HTML_RE = re.compile(r'<html\b[^>]*\bdata-portal-url\s*=', re.I)
 ASK_SCRIPT_RE = re.compile(r'<script\b[^>]*\bid=["\']?ask-act(?=[\s>"\'])', re.I)
@@ -1270,12 +1270,12 @@ def ask_link(page, rel, index, portal='', act_enabled=True):
     """Insert "Ask ACT in the portal" right after the first </h1> on a plain published report page.
     Never added when ACT is off, without a valid portal address, on the index or *-files pages,
     without an </h1> (e.g. email looks), or when data-portal-url / <script id="ask-act"> is already present."""
-    if not page or PORTAL_HTML_RE.search(page) or ASK_SCRIPT_RE.search(page) or 'class="sr-ask-link"' in page:
+    if not page or PORTAL_HTML_RE.search(page) or ASK_SCRIPT_RE.search(page) or 'class="sr-ask-act"' in page:
         return page
     href = portal_report_href(portal, rel, index, act_enabled)
     if not href or not H1_CLOSE_RE.search(page):
         return page
-    link = ('<a class="sr-ask-link" href="%s" title="%s">Ask ACT in the portal %s</a>'
+    link = ('<a class="sr-ask-act" href="%s" title="%s">Ask ACT in the portal %s</a>'
             % (htmllib.escape(href, quote=True), ASK_TITLE, ASK_ICON))
     out = H1_CLOSE_RE.sub(lambda m: m.group(0) + link, page, count=1)
     if 'id="sr-ask-style"' not in out:

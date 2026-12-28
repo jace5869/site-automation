@@ -2751,12 +2751,12 @@ class AskLink1920(unittest.TestCase):
         page = '<!doctype html><html lang="en"><head></head><body><header><h1>My report</h1><p>sub</p></header></body></html>'
         shown = rw.ask_link(page, "vm/latest.html", "index.html", "/portal/", True)
         self.assertIn(
-            '<h1>My report</h1><a class="sr-ask-link" href="/portal/reports/vm/latest.html" '
+            '<h1>My report</h1><a class="sr-ask-act" href="/portal/reports/vm/latest.html" '
             'title="Opens this report in the site portal, with Ask ACT">Ask ACT in the portal ',
             shown,
         )
-        self.assertIn('html[data-portal-url] .sr-ask-link{display:none!important}', shown)
-        self.assertIn('@media print{.sr-ask-link{display:none!important}}', shown)
+        self.assertIn('html[data-portal-url] .sr-ask-act{display:none!important}', shown)
+        self.assertIn('@media print{.sr-ask-act{display:none!important}}', shown)
         self.assertIn(':focus-visible{', shown)
 
         # Served by the portal: data-portal-url on <html> or <script id="ask-act">
@@ -2800,8 +2800,8 @@ class AskLink1920(unittest.TestCase):
         for tpl in ("report_atlas.html.j2", "report_brief.html.j2", "report_ops.html.j2"):
             with open(os.path.join(REPO, "roles", "site_email", "templates", tpl), encoding="utf-8") as fh:
                 css = fh.read()
-            self.assertIn("html[data-portal-url] .sr-ask-link{display:none!important}", css, tpl)
-            self.assertRegex(css, r"@media print\{[^}]*\.sr-ask-link[^}]*display:none!important", tpl)
+            self.assertIn("html[data-portal-url] .sr-ask-act{display:none!important}", css, tpl)
+            self.assertRegex(css, r"@media print\{[^}]*\.sr-ask-act[^}]*display:none!important", tpl)
 
     def test_published_pages_and_task_wiring(self):
         html = '<html><head></head><body><div class="appbar-in"><!--site-report-back--></div><h1>Health</h1></body></html>'
@@ -2819,7 +2819,7 @@ class AskLink1920(unittest.TestCase):
                     h = fh.read()
                 self.assertIn('href="https://portal.example.mil/portal/reports/%s"' % enc, h, rel)
             with open(os.path.join(d, "index.html"), encoding="utf-8") as fh:
-                self.assertNotIn("sr-ask-link", fh.read())
+                self.assertNotIn("sr-ask-act", fh.read())
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
@@ -2833,7 +2833,7 @@ class AskLink1920(unittest.TestCase):
                 self.assertFalse(out.get("failed"), (label, out))
                 for rel in ("vm/2026-10-01_0600_job-1.html", "vm/latest.html", "vm/sub.html", "index.html"):
                     with open(os.path.join(e, rel), encoding="utf-8") as fh:
-                        self.assertNotIn("sr-ask-link", fh.read(), (label, rel))
+                        self.assertNotIn("sr-ask-act", fh.read(), (label, rel))
             finally:
                 shutil.rmtree(e, ignore_errors=True)
 
@@ -2842,13 +2842,13 @@ class AskLink1920(unittest.TestCase):
             with open(os.path.join(REPO, "roles", "site_email", "tasks", name), encoding="utf-8") as fh:
                 self.assertIn('act_enabled: "{{ site_act_enabled | default(true) | bool }}"', fh.read(), name)
 
-        # site_report.js stays ASCII-only and removes .sr-ask-link inside the portal
+        # site_report.js stays ASCII-only and removes .sr-ask-act inside the portal
         with open(os.path.join(REPO, "roles", "site_email", "templates", "site_report.js"), encoding="utf-8") as fh:
             js = fh.read()
         self.assertTrue(all(ord(ch) < 128 for ch in js))
         self.assertIn("data-portal-url", js)
         self.assertIn("getElementById('ask-act')", js)
-        self.assertIn(".sr-ask-link", js)
+        self.assertIn(".sr-ask-act", js)
 
 
 if __name__ == "__main__":

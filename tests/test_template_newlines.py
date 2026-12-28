@@ -235,7 +235,7 @@ class TheFixedTasks(unittest.TestCase):
          "Request: more space on localhost, /var\n"
          "Now: 91% used. The health check warns at 80% and is critical at 90%.\n"
          "Growth: not known (the capacity history has less than a day, or none for this mount).\n"
-         "Nothing in the tmp folders can be cleaned to make room. Reported by the health check, AAP job 7."),
+         "Check the cleanup plan for space that can be freed. Reported by the health check, AAP job 7."),
         # 1.136.0: all rules in one ask (answer_keys_cross_act.yml, evidence_many.yml); the reason on its own line still
         ("roles/check_stig/tasks/answer_keys_cross_act.yml", "Answer keys cross-check | ACT's answers, rule by rule",
          ["ansible.builtin.set_fact", "_akx_answers"],
