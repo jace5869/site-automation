@@ -129,11 +129,11 @@ def _cpu_high(st, days):
                 (st.get("cpu_max_5m") or 0, "5 min, 24 hours")), key=lambda x: x[0])
 
 
-def _history(st, cpus, high):
+def _history(st, cpus):
     source = {300: "5-minute values", 1800: "vCenter 30-minute averages"}.get(st.get("interval"), "vCenter 2-hour averages")
     days = _num(st.get("days") or 0)
     lines = ["%s, %s day%s" % (source, days, "" if days == 1 else "s")]
-    if st.get("recurring") and (st.get("cpu_p95_exact") or 0) < high:     # busy all day: no single hour to name
+    if st.get("recurring"):
         lines.append("Busy %s, %s of %d vCPUs" % (st["pattern"], _num(cpus * st["recurring"] / 100), cpus))
     return lines
 
@@ -184,7 +184,7 @@ def rightsize(vm, opts=None):
 
     stored = st.get("interval") == 300
     if stored or st.get("db_checked"):
-        out["history"] = _history(st, cpus, o["cpu_high_pct"])
+        out["history"] = _history(st, cpus)
 
     # memory the host took back, a limit, and full guest disks: said whatever the history
     balloon, swapped = st.get("balloon_mb_max") or 0, st.get("swapped_mb_max") or 0
@@ -440,7 +440,7 @@ def _change(part, gap=" "):
 def _used(st, k):
     high, window = _cpu_high(st, 30) if k == "cpu" else (st.get("mem_max"), _window(st, 30))
     if k == "cpu" and st.get("interval") == 300:
-        high = st.get("peak") or None
+        high = st.get("peak")
     if st.get(k + "_p95") is None and high is None:
         return "-"
     return "%s / %s (%s)" % (_pct(st.get(k + "_p95")), _pct(high), window)

@@ -478,7 +478,11 @@ class StoredPeaks(unittest.TestCase):
     def test_rows_read_well(self):
         row = f._size_row(f.vm_rightsize([self.workload(base=9200)])[0], False)
         self.assertEqual((row[2], row[6]), ("8\u00a0→\u00a012", "-"))              # one line; no memory readings: no window
-        self.assertNotIn("Busy ", row[-1])                                  # busy all day: no single hour to name
+        self.assertIn("Busy most of the day on 30 days", row[-1])            # no single hour to name
+        nightly = f.vm_rightsize([self.workload((day, [9200] * 24) for day in range(30))])[0]
+        self.assertGreater(nightly["stats"]["cpu_p95_exact"], 85)
+        self.assertIn("Busy on 30 days 0", f._size_row(nightly, False)[-1])   # two hours a night: the hour stays
+        self.assertIn("0% / 0%", f._size_row(f.vm_rightsize([self.workload(base=0)])[0], False)[3])
         d = f.vm_rightsize_doc(Report.RES, f.vm_rightsize([self.workload(base=9200)]))
         self.assertIn("Together: 4 vCPUs more.", str(d))
         self.assertIn(". Memory: about", f._size_row(f.vm_rightsize([vm("w", cpus=8, mem_gb=32, cpu=10.0, mem=10.0)])[0], False)[-1])
