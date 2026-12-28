@@ -502,6 +502,8 @@ class StoredPeaks(unittest.TestCase):
         peaks = rs.cpu_peaks(values, times, 85, times[-1].timestamp(), None)
         self.assertEqual((peaks["pattern"], peaks["recurring"], peaks["recurring_hits"]), ("on 6 days 20:00-21:00", 100, 3))
         self.assertEqual(f._history(dict(peaks, interval=300, days=30), 8)[-1], "Busy on 6 days 20:00-21:00, 8 of 8 vCPUs on 3 of them")
+        stored = {k: v for k, v in peaks.items() if k != "recurring_levels"}     # figures kept without the day levels
+        self.assertEqual(f._history(dict(stored, interval=300, days=30), 8)[-1], "Busy on 6 days 20:00-21:00, 8 of 8 vCPUs on 3 of them")
         values = [1000] * (288 * 30)                                         # a quarter of an hour in 13 hours is not a long day
         for day in range(6):
             for hour in range(13):
