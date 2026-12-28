@@ -397,7 +397,7 @@ if (lookApp) {
       menus.map(menu => `<tr class="acx-area"><td colspan="6">${esc(menu)}</td></tr>` +
         pages.filter(x => x.menu===menu).map(x => {
           const open = mode(x)==='open', a = access(current,x,true);
-          return `<tr><td>${clip(x.label)}</td><td class="acx-mode">${open ? 'Everyone' : 'Only chosen people'}</td>
+          return `<tr><td>${clip(x.label)}${x.note ? '<small class="acx-page-note">'+esc(x.note)+'</small>' : ''}</td><td class="acx-mode">${open ? 'Everyone' : 'Only chosen people'}</td>
             <td class="acx-view">${box(x,'view',a)}</td>
             <td class="acx-role">${box(x,'edit',a)}</td>
             <td class="acx-role">${box(x,'pin',a)}</td>${sourceCell(a)}</tr>`;
@@ -410,7 +410,7 @@ if (lookApp) {
     function options(q) {
       picker.innerHTML = [...areas,...menus].map(name => {
         const list = items.filter(x => (x.area || x.menu)===name && words(q).every(t => (name+' '+title(x)+' '+x.key).toLowerCase().includes(t)));
-        return list.length ? `<optgroup label="${areas.includes(name) ? 'Templates' : 'Pages'} · ${esc(name)}">${list.map(x =>
+        return list.length ? `<optgroup label="${areas.includes(name) ? 'Templates' : (name === 'Data rights' ? '' : 'Pages · ')}${esc(name)}">${list.map(x =>
           `<option value="${x.key}" ${picked===x ? 'selected' : ''}>${esc(title(x))}</option>`).join('')}</optgroup>` : '';
       }).join('');
       picker.disabled = !picker.value;
@@ -429,7 +429,8 @@ if (lookApp) {
       }).join('');
       const policy = picked.menu ? `<div class="acx-line acx-tools"><strong>Changes ${esc(picked.label)} for everyone</strong>
         <div class="acx-segments acx-mode">${[['open','Everyone who can use the portal'],['locked','Only chosen people']].map(([m,label]) =>
-          `<button data-mode="${picked.key}/${m}" aria-label="${label} · ${esc(picked.label)}" aria-pressed="${mode(picked)===m}">${label}</button>`).join('')}</div></div>
+          `<button data-mode="${picked.key}/${m}" aria-label="${label} · ${esc(picked.label)}" aria-pressed="${mode(picked)===m}">${label}</button>`).join('')}</div>
+        ${picked.note ? '<small class="acx-page-note acx-who-note">'+esc(picked.note)+'</small>' : ''}</div>
         ${subjects.filter(s => s.object_guid && picked.blocked[s.edipi] === s.object_guid).map(s =>
           `<div class="acx-line acx-tools">Blocked · ${clip(s.name)} ${clip(s.sam)}
           <button class="btn sm" data-unblock="${s.id}" aria-label="Unblock ${esc(s.name)} · ${esc(picked.label)}">Unblock</button></div>`).join('')}` : '';

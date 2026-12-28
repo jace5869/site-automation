@@ -250,6 +250,48 @@ class Access(unittest.TestCase):
         self.assertEqual(self.http("/ops", cn)[0], 403)
         self.assertEqual(self.http("/wall", cn)[0], 403)
 
+    def test_monitoring_data_under_data_rights(self):
+        note = "No page of its own: unlocks monitoring data, the network details in job forms, the wall feedback list and the ops-wall report."
+        cats = list(dict.fromkeys(p["category"] for p in portal_access.PAGES.values()))
+        self.assertEqual(cats, ["Operations", "Zero Trust & Demands", "Data rights"])
+        self.assertEqual(portal_access.PAGES["wall"]["category"], "Data rights")
+        self.assertEqual(portal_access.PAGES["wall"]["note"], note)
+        self.assertEqual(portal_access.PAGES["wall"]["label"], "Monitoring data")
+        self.assertEqual(portal_access.PAGES["wall"]["levels"], ("View",))
+        self.assertEqual(portal_access.PAGES["wall"]["reports"], ("ops-wall",))
+        self.assertNotIn("wall", [k for k, p in portal_access.PAGES.items() if p["category"] == "Operations"])
+
+        html_grants = self.http("/admin?tab=grants")[1]
+        model = json.loads(html.unescape(re.search(r'id="acx-app" data-model="([^"]+)"', html_grants)[1]))
+        wall_rows = [p for p in model["pages"] if p["key"] == "page_wall"]
+        self.assertEqual(len(wall_rows), 1)
+        self.assertEqual(wall_rows[0]["menu"], "Data rights")
+        self.assertEqual(wall_rows[0]["note"], note)
+        self.assertEqual(list(dict.fromkeys(p["menu"] for p in model["pages"])), ["Operations", "Zero Trust & Demands", "Data rights"])
+        self.assertEqual(model["pages"][-1]["key"], "page_wall")
+
+        html_legacy = self.http("/admin?tab=page-access")[1]
+        legacy_cfg = json.loads(html.unescape(re.search(r'id="page-access" data-config="([^"]+)"', html_legacy)[1]))
+        legacy_wall = [p for p in legacy_cfg["pages"] if p["id"] == "wall"]
+        self.assertEqual(len(legacy_wall), 1)
+        self.assertEqual(legacy_wall[0]["category"], "Data rights")
+        self.assertEqual(legacy_wall[0]["note"], note)
+        self.assertEqual(legacy_cfg["pages"][-1]["id"], "wall")
+
+        # Same access decisions with and without the right; no menu entry created.
+        self.assertNotIn("wall", dict(fixture.sp.visible_operations(self.cfg, fixture.ADMIN)))
+        self.assertEqual(self.change([dict(key="page_wall", role="mode", value="locked")])[0], 303)
+        self.assertFalse(self.cfg.page_allowed(fixture.ALICE, "wall"))
+        self.assertFalse(self.cfg.page_allowed(fixture.BOB, "wall"))
+        self.assertEqual(self.change([dict(key="page_wall", role="view", value=True)],
+                                     subject=fixture.ALICE, object_guid=fixture.ALICE_GUID)[0], 303)
+        self.cfg.grant_store.reload()
+        self.assertTrue(self.cfg.page_allowed(fixture.ALICE, "wall"))
+        self.assertFalse(self.cfg.page_allowed(fixture.BOB, "wall"))
+        self.assertNotIn("wall", dict(fixture.sp.visible_operations(self.cfg, fixture.ALICE)))
+        self.assertEqual(self.http("/ops", fixture.ALICE)[0], 403)
+        self.assertEqual(self.http("/operations", fixture.ALICE)[0], 404)
+
     def test_access_layout(self):
         browser = rf.find_browser()
         if not browser:
@@ -299,6 +341,11 @@ class Access(unittest.TestCase):
                     cdp.js("document.querySelector('[data-tab=pages]').click()")
                     self.assertFalse(cdp.js("!!document.querySelector('[data-mode]')"))
                     self.assertTrue(cdp.js("document.querySelector('.acx-pages').textContent.includes('Only chosen people')"))
+                    self.assertEqual(cdp.js("[...document.querySelectorAll('.acx-pages .acx-area td')].map(e=>e.textContent.trim())"),
+                                     ["Operations", "Zero Trust & Demands", "Data rights"])
+                    self.assertEqual(cdp.js("document.querySelectorAll('.acx-pages tr:last-child .acx-page-note').length"), 1)
+                    self.assertEqual(cdp.js("document.querySelector('.acx-pages .acx-page-note').textContent.trim()"),
+                                     portal_access.PAGES["wall"]["note"])
                     check("pages")
                     cdp.js("document.querySelector('[data-action=reset]').click()")
                     cdp.js("const p=document.querySelector('#acx-query'); p.value='reid'; p.dispatchEvent(new Event('input'))")
@@ -310,6 +357,10 @@ class Access(unittest.TestCase):
                     check("blocked")
                     cdp.js("document.querySelector('[data-action=reset]').click()")
                     cdp.js("document.querySelector('[data-tab=who]').click()")
+                    cdp.js("const s=document.querySelector('#acx-panel select'); s.value='page_wall'; s.dispatchEvent(new Event('change'))")
+                    self.assertTrue(cdp.js("!!document.querySelector('#acx-panel optgroup[label=\"Data rights\"]')"))
+                    self.assertEqual(cdp.js("document.querySelector('.acx-who-note')?.textContent.trim()"),
+                                     portal_access.PAGES["wall"]["note"])
                     cdp.js("const s=document.querySelector('#acx-panel select'); s.value='page_demands'; s.dispatchEvent(new Event('change'))")
                     self.assertEqual(cdp.js("document.querySelectorAll('[data-mode]').length"), 2)
                     check("who")

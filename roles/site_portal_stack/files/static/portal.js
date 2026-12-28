@@ -2971,7 +2971,9 @@ function pageAccessEditor() {
       if (page.category !== category) {
         category = page.category;
         const heading = el("h3", "category", category);
-        heading.append(el("span", "", config.pages.filter(p => p.category === category).length + " pages"));
+        const n = config.pages.filter(p => p.category === category).length;
+        const unit = category === "Data rights" ? (n === 1 ? "right" : "rights") : (n === 1 ? "page" : "pages");
+        heading.append(el("span", "", n + " " + unit));
         list.append(heading);
       }
       const article = el("article", "page");
@@ -2980,6 +2982,7 @@ function pageAccessEditor() {
       heading.append(el("span", page.applied ? "chip s-plan" : "chip n",
         page.applied ? "Applied" : "Not set - today's access"));
       article.append(heading);
+      if (page.note) article.append(el("small", "page-note", page.note));
       if (!page.applied) article.append(el("small", "", page.legacy));
       for (const level of page.levels) {
         article.append(levelRow(page, level));

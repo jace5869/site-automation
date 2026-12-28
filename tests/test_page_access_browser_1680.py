@@ -19,6 +19,8 @@ try {
   report.width = window.innerWidth;
   report.theme = document.documentElement.dataset.theme;
   report.rows = document.querySelectorAll('#pa-rows article').length;
+  report.cats = [...document.querySelectorAll('#pa-rows .category')].map(e => e.textContent.trim());
+  report.wallNote = find('[data-page-id="wall"] .page-note')?.textContent.trim() || '';
   report.chips = find('[data-page-id="zta"] .chip').textContent === "Not set - today's access" &&
     find('[data-page-id="ops"] .chip').textContent === "Applied";
   report.seed = find('#pa-rows').innerText.includes('Reviewers · from settings');
@@ -100,6 +102,8 @@ class PageAccessBrowser(unittest.TestCase):
                     result = json.loads(html.unescape(match[1]))
                     self.assertNotIn("error", result)
                     self.assertEqual((result["width"], result["theme"], result["rows"]), (width, theme, 10))  # Network map retired in 1.174.0; Ticket insights added in 1.181.0
+                    self.assertEqual(result["cats"], ["Operations7 pages", "Zero Trust & Demands2 pages", "Data rights1 right"])
+                    self.assertIn("No page of its own:", result["wallNote"])
                     for key in ("chips", "seed", "dialog", "search", "picked", "inherited", "confirm", "checked"):
                         self.assertTrue(result[key], key)
                     self.assertEqual(result["overflow"], [])

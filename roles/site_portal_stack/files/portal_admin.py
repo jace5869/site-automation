@@ -230,7 +230,8 @@ def access_model(portal, cn, rows, doc, state):
         blocked = pages.get(key, {}).get("blocked", [])
         for b in blocked:
             subject("person", b["cn"], b)
-        page_rows.append(dict(key=page_key, label=page["label"], menu=page["category"], edit="Edit" in page["levels"],
+        page_rows.append(dict(key=page_key, label=page["label"], menu=page["category"], note=page.get("note", ""),
+                              edit="Edit" in page["levels"],
                               levels=[lvl.lower() for lvl in page["levels"]],
                               mode=access.page_mode(cfg, key, pages), blocked={b["edipi"]: b["object_guid"] for b in blocked}))
         for level in page["levels"]:
@@ -986,6 +987,7 @@ def page_access_tab(cfg, cn, nav, doc, fields, groups):
                                                    else "Readers can edit.")}
     audit = doc.get("page_audit", {})
     data = {"pages": [{"id": key, "label": page["label"], "levels": page["levels"], "category": page["category"],
+                       "note": page.get("note", ""),
                        "applied": cfg.page_enforced(key), "legacy": legacy.get(key, "Portal readers")}
                       for key, page in access.PAGES.items()],
             "saved": doc.get("portal_page_access", {}), "seeds": cfg.page_seeds, "groups": groups,

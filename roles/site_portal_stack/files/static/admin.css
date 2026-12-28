@@ -400,6 +400,8 @@ body:has(.acx-tall-nav) .appbar { position: static }
 .acx-root .acx-mode { width: 176px }
 .acx-root .acx-segments.acx-mode { width: auto; flex-wrap: wrap }
 .acx-pages .acx-source .acx-clip { white-space: normal; overflow-wrap: anywhere }
+.acx-page-note { display: block; margin-top: 2px; font-size: 12px; line-height: 1.35; color: var(--muted); white-space: normal; overflow-wrap: break-word }
+.acx-who-note { flex-basis: 100%; margin: 0 }
 .acx-root .acx-view { width: 114px }
 .acx-mode button { padding: 3px 12px; font-size: 12.5px }
 .acx-mode button[aria-pressed=true] { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-bd); box-shadow: none }

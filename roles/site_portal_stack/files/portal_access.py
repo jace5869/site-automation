@@ -17,8 +17,10 @@ FIELDS = {*GROUP_FIELDS, "template", "on_portal", "confirm_again"}
 
 
 # The first route is the navigation target. A trailing /* covers an API namespace.
-def _page(label, routes, editable=False, nav_label=None, reports=(), levels=None):
-    return {"label": label, "reports": reports, "nav_label": nav_label or label, "category": "Zero Trust & Demands" if editable else "Operations",
+def _page(label, routes, editable=False, nav_label=None, reports=(), levels=None, category=None, note=""):
+    return {"label": label, "reports": reports, "nav_label": nav_label or label,
+            "category": category or ("Zero Trust & Demands" if editable else "Operations"),
+            "note": note,
             "routes": routes.split() + ([] if editable else ["/operations"]),
             "levels": tuple(levels) if levels is not None else (("View", "Edit") if editable else ("View",))}
 
@@ -38,10 +40,12 @@ PAGES = {
     "ad": _page("Active Directory", "/ad /api/ad /static/world-land.js /static/wall-land.js",
                  reports=("active-directory-health-report",)),
     "sitemap": _page("Site map", "/sitemap /wall/map /api/sitemap /static/wall-land.js"),
-    "wall": _page("Monitoring data", "/api/wall /api/wall/summary /api/wall/health /wall/feedback /wall/feedback.csv /api/wall/feedback",
-                  reports=("ops-wall",)),      # 1.189.1: no page of its own; the network details in the job forms and the feedback list
     "zta": _page("Zero Trust tracker", "/zta /zero-trust /api/zta /api/zta/*", True, nav_label="Zero Trust"),
     "demands": _page("Demands", "/demands /api/demands /api/demands/*", True),
+    "wall": _page("Monitoring data", "/api/wall /api/wall/summary /api/wall/health /wall/feedback /wall/feedback.csv /api/wall/feedback",
+                  reports=("ops-wall",),
+                  category="Data rights",
+                  note="No page of its own: unlocks monitoring data, the network details in job forms, the wall feedback list and the ops-wall report."),
 }
 
 
