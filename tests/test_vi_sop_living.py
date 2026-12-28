@@ -31,7 +31,7 @@ def shape(sop):
         yield "SOP must have exactly these chapters in order: " + ", ".join(CHAPTERS)
     # Keep retired topics out even if brought back as subheadings.
     allowed = {"# SOP: monitoring VMware and NetApp", "### Every working day", "### Once a week",
-               "### Pins", "### Sources", "### Data looks old or Not read"}
+               "### Pins", "### Sources", "### Hidden and ignored", "### Data looks old or Not read"}
     for heading in re.findall(r"^ *#{1,6}[ \t]+.+$", sop, re.M):
         if heading not in allowed and heading not in ["## " + t for t in CHAPTERS]:
             yield "unexpected SOP heading: " + heading
@@ -105,6 +105,28 @@ def page_parts(js, sop):
     for name in (pin, pinned):
         if "**" + name + "**" not in pins:
             yield "missing control in SOP: " + name
+    # 1.199.0: Hide / Ignore controls and meanings checked against vi-netapp.js.
+    for part_name in ("Hidden and ignored", "Hide"):
+        if part_name not in parts:
+            yield "missing hide part in SOP: " + part_name
+    hx_sheet = body("hxSheetRoute")
+    hx_form = body("hxForm")
+    hx_pop = body("hxOpenPop")
+    hx_cmp = body("hxCompareTable")
+    if '"Hidden and ignored"' not in hx_sheet or "E-mail reports still list these objects." not in hx_cmp:
+        yield "expected Hidden and ignored sheet/email notice not found in vi-netapp.js"
+    for label in ("Hide", "Ignore", "Bring it back if it turns critical"):
+        if '"' + label + '"' not in hx_form:
+            yield "expected hide control %s not found in hxForm" % label
+    for label in ("Unpin and hide", "Bring back"):
+        if '"' + label + '"' not in hx_pop:
+            yield "expected hide control %s not found in hxOpenPop" % label
+    hide_sec = match(r"^### Hidden and ignored\n(.*?)(?=^### |\Z)", chapter(sop, 2), "Hidden and ignored")
+    for term_txt in ("**Hide**", "**Ignore**", "**Bring it back if it turns critical**", "**Unpin and hide**", "**Bring back**"):
+        if term_txt not in hide_sec:
+            yield "missing hide control in SOP: " + term_txt
+    if "e-mail reports still list these objects" not in hide_sec.lower():
+        yield "SOP must state that e-mail reports still list hidden/ignored objects"
 
 
 def version(v):

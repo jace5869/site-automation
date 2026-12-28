@@ -15,6 +15,7 @@
   var FB_LIST = ROOT.getAttribute("data-feedback-list") || "/portal/ops/feedback";
   var GROUPS_SRC = ROOT.getAttribute("data-groups-src") || "";
   var PINS_SRC = ROOT.getAttribute("data-pins-src") || "";
+  var HIDE_SRC = ROOT.getAttribute("data-hide-src") || "";
   var BASE = ROOT.getAttribute("data-base") || "/portal/";
   var ENCLAVE = ROOT.getAttribute("data-enclave") || "";
   var ONLY_TAB = (ROOT.getAttribute("data-only-tab") || "").trim().toLowerCase();
@@ -199,6 +200,9 @@
     }
     if (cur.nodeType !== 1 || next.nodeType !== 1 || cur.tagName !== next.tagName || cur.namespaceURI !== next.namespaceURI) {
       return next;
+    }
+    if (next.getAttribute("data-hx-preserve") === "1" && cur.id && cur.id === next.id && cur.getAttribute("data-vn-key") === next.getAttribute("data-vn-key")) {
+      return cur;
     }
     if (cur.tagName === "DIV" && cur.classList.contains("gl-bar-fill") && next.style.width) {
       cur.style.width = next.style.width;
@@ -638,6 +642,7 @@
     actMsg: null,
     sheetRoute: null,
     focusVm: "",
+    focusLun: "",
     showGroupsBar: false
   };
 
@@ -1626,17 +1631,20 @@
   function findDs(idOrName) {
     var dss = (ST.data && ST.data.datastores) || [];
     return dss.filter(function (x) { return x.id === idOrName; })[0] ||
-           dss.filter(function (x) { return x.name === idOrName; })[0] || null;
+           dss.filter(function (x) { return x.name === idOrName; })[0] ||
+           hxCachedObj("ds", idOrName) || null;
   }
   function findVol(idOrName) {
     var vols = (ST.data && ST.data.netapp && ST.data.netapp.volumes) || [];
     return vols.filter(function (x) { return x.id === idOrName; })[0] ||
-           vols.filter(function (x) { return x.name === idOrName; })[0] || null;
+           vols.filter(function (x) { return x.name === idOrName; })[0] ||
+           hxCachedObj("vol", idOrName) || null;
   }
   function findAggr(idOrName) {
     var ags = (ST.data && ST.data.netapp && ST.data.netapp.aggregates) || [];
     return ags.filter(function (x) { return x.id === idOrName; })[0] ||
-           ags.filter(function (x) { return x.name === idOrName; })[0] || null;
+           ags.filter(function (x) { return x.name === idOrName; })[0] ||
+           hxCachedObj("aggr", idOrName) || null;
   }
   function findSm(id) {
     var sms = (ST.data && ST.data.netapp && ST.data.netapp.snapmirror) || [];
@@ -2161,22 +2169,25 @@
         layer(cls, nr, layerState(cls, function (c) { return c.sev; })),
         nr ? "not read" : !cls.length ? "" : [n1 ? n1 + " " : "", term("N+1"), n1 ? " lost" : n1Unread ? " not read" : cls.every(alone) ? ": one host only" : " intact", cls.some(function (c) { return c.ha === false && c.hosts_total !== 1; }) ? " \u00B7 HA off" : cls.every(function (c) { return c.ha; }) ? " \u00B7 HA on" : ""].filter(Boolean),
         vmHash, null));
-      var unr = dss.filter(function (x) { return x.accessible === false; }).length;
-      var dsPcts = dss.map(function (x) { return x.used_pct; }).filter(isNum);
+      var unr = dss.filter(function (x) { return !isQuiet(x) && x.accessible === false; }).length;
+      var countedDss = dss.filter(function (x) { return !isQuiet(x); });
+      var dsPcts = countedDss.map(function (x) { return x.used_pct; }).filter(isNum);
       var dsw = dsPcts.length ? Math.max.apply(null, dsPcts) : null;
-      row.appendChild(box("datastore", "Datastores", dss.length,
-        layer(dss, nr, unr ? "crit" : layerState(dss, function (x) { return x.sev; })),
+      row.appendChild(box("datastore", "Datastores", countedDss.length,
+        layer(countedDss, nr, unr ? "crit" : layerState(countedDss, function (x) { return x.sev; })),
         nr ? "not read" : [unr ? unr + " unreachable" : "", dsw !== null ? "fullest " + Math.round(dsw) + " %" : ""].filter(Boolean).join(" \u00B7 "),
         vmHash, badges(["ds_inaccessible", "capacity"], ["ds"])));
-      var vPcts = vols.map(function (x) { return x.pct; }).filter(isNum);
+      var countedVols = vols.filter(function (x) { return !isQuiet(x); });
+      var vPcts = countedVols.map(function (x) { return x.pct; }).filter(isNum);
       var vw = vPcts.length ? Math.max.apply(null, vPcts) : null;
-      row.appendChild(box("volume", "Volumes", vols.length,
-        layer(vols, naNr, layerState(vols, function (x) { return x.sev; })),
-        (naNr && vols.length ? "not fully read \u00B7 " : naNr ? "not read" : "") + (vw !== null ? "fullest " + Math.round(vw) + " %" : ""),
+      row.appendChild(box("volume", "Volumes", countedVols.length,
+        layer(countedVols, naNr, layerState(countedVols, function (x) { return x.sev; })),
+        (naNr && countedVols.length ? "not fully read \u00B7 " : naNr ? "not read" : "") + (vw !== null ? "fullest " + Math.round(vw) + " %" : ""),
         naHash, badges(["capacity", "lun_state", "snapmirror"], ["vol", "snapmirror"])));
-      var aw = ags.length ? ags.reduce(function (m, x) { return (isNum(x.pct) ? x.pct : -1) > (m && isNum(m.pct) ? m.pct : -1) ? x : m; }, null) : null;
-      row.appendChild(box("aggregate", "Aggregates", ags.length,
-        layer(ags, naNr, layerState(ags, function (x) { return x.sev; })),
+      var countedAgs = ags.filter(function (x) { return !isQuiet(x); });
+      var aw = countedAgs.length ? countedAgs.reduce(function (m, x) { return (isNum(x.pct) ? x.pct : -1) > (m && isNum(m.pct) ? m.pct : -1) ? x : m; }, null) : null;
+      row.appendChild(box("aggregate", "Aggregates", countedAgs.length,
+        layer(countedAgs, naNr, layerState(countedAgs, function (x) { return x.sev; })),
         aw && isNum(aw.pct) ? Math.round(aw.pct) + " %" + (aw.days_text && aw.days_text !== "\u2014" ? " \u00B7 " + aw.days_text + " to full" : "") : naNr ? "not read" : "",
         naHash, badges(["capacity", "disk", "node_ha"], ["aggr", "node"])));
       map.appendChild(row);
@@ -2294,8 +2305,8 @@
     });
     function row(x) {
       var st = x.accessible === false ? "crit" : x.stale ? "notread" : x.sev;
-      var tr = el("tr", "s-" + sevOf(st).cls, null, {
-        "data-vn-key": "dsrow:" + (x.id || x.name),
+      var tr = el("tr", "s-" + sevOf(st).cls + hxRowCls(x), null, {
+        "data-vn-key": "dsrow:" + (x.id || x.name) + hxRowKey(x),
         "data-ask-key": safeAskKey(x.ask_key) || null
       });
       tr.appendChild(nameCell(x.name, "#vmware/ds/" + encodeURIComponent(x.id || x.name), opts.compact ? null : (x.type || "") + " \u00B7 " + plural((x.hosts || []).length, "host")));
@@ -2305,6 +2316,7 @@
       if (!opts.compact) {
         tr.appendChild(td("c3", x.backed_by && x.backed_by.matched ? [el("small", null, null, {text: (x.vol_name || "") + " / " + (x.aggr_name || "")})] : el("small", "gl-muted", "no volume match")));
         tr.appendChild(td("vp-pcol", objPinBtn("ds", x)));
+        if (hasHide()) tr.appendChild(td("hx-col", hxRowCell("ds", x)));
       }
       return tr;
     }
@@ -2315,14 +2327,21 @@
       {label: "To full", cls: "c2", num: true},
       {label: "VMs", num: true}
     ];
-    if (!opts.compact) cols.push({label: "Volume / aggregate", cls: "c3"}, {label: canPin() ? "Pin" : "Pinned", cls: "vp-pcol"});
+    if (!opts.compact) {
+      cols.push({label: "Volume / aggregate", cls: "c3"}, {label: canPin() ? "Pin" : "Pinned", cls: "vp-pcol"});
+      if (hasHide()) cols.push({label: canHide() ? "Hide" : "Hidden", cls: "hx-col"});
+    }
     if (opts.compact) return table(cols, rows.map(row), {cls: "compact"});
-    var bad = rows.filter(function (x) { return x.accessible === false || x.sev !== "ok" || x.stale; });
-    var ok = rows.filter(function (x) { return x.accessible !== false && x.sev === "ok" && !x.stale; });
+    var bad = rows.filter(function (x) { return !isQuiet(x) && (x.accessible === false || x.sev !== "ok" || x.stale); });
+    var ign = rows.filter(isQuiet);
+    var ok = rows.filter(function (x) { return !isQuiet(x) && x.accessible !== false && x.sev === "ok" && !x.stale; });
     var w = el("div");
     var okLbl = isNum(vmw.ds_warn) ? ("under " + Math.round(vmw.ds_warn) + " %") : "OK";
-    if (bad.length) w.appendChild(table(cols, bad.map(row)));
-    else w.appendChild(allOkLine(rows, "datastore", "", "reachable and " + okLbl));
+    if (bad.length) w.appendChild(table(cols, bad.concat(ign).map(row)));
+    else {
+      w.appendChild(allOkLine(rows.filter(function (x) { return !isQuiet(x); }), "datastore", "", "reachable and " + okLbl));
+      if (ign.length) w.appendChild(table(cols, ign.map(row)));
+    }
     if (ok.length) {
       var more = el("div", "gl-fold-body");
       more.appendChild(table(cols, ok.map(row)));
@@ -2337,13 +2356,14 @@
     var na = (ST.data && ST.data.netapp) || {};
     var rows = vols.slice().sort(function (a, b) { return (isNum(b.pct) ? b.pct : -1) - (isNum(a.pct) ? a.pct : -1); });
     function row(v) {
-      var tr = el("tr", "s-" + sevOf(v.sev).cls, null, {"data-vn-key": "vol:" + (v.id || v.name), "data-ask-key": safeAskKey(v.ask_key) || null});
+      var tr = el("tr", "s-" + sevOf(v.sev).cls + hxRowCls(v), null, {"data-vn-key": "vol:" + (v.id || v.name) + hxRowKey(v), "data-ask-key": safeAskKey(v.ask_key) || null});
       tr.appendChild(nameCell(v.name, "#netapp/vol/" + encodeURIComponent(v.id || v.name), opts.compact ? null : [v.svm, v.proto].filter(Boolean).join(" \u00B7 ")));
       tr.appendChild(td("bar", bar(v.pct, isNum(v.warn) ? v.warn : na.vol_warn, isNum(v.crit) ? v.crit : na.vol_crit, {label: "Used", sev: v.stale ? "notread" : null, extra: v.cap_text})));
       tr.appendChild(td("bar c2", isNum(v.snap_pct) ? bar(v.snap_pct, 90, 100, {label: "Snapshot reserve used", cls: "thin"}) : el("span", "gl-muted", v.snap_sev === "info" ? "no reserve" : "not read")));
       tr.appendChild(td("c3", (v.ds_names || []).length ? el("small", null, null, {text: v.ds_names.join(", ")}) : el("small", "gl-muted", /_(dr|vlt)$/.test(v.name) ? "DR copy" : "no datastore")));
       if (!opts.compact) tr.appendChild(td("num", (v.vm_count || 0) + (v.p1_count ? " (" + v.p1_count + " P1)" : "")));
       tr.appendChild(td("vp-pcol", objPinBtn("vol", v)));
+      if (hasHide()) tr.appendChild(td("hx-col", hxRowCell("vol", v)));
       return tr;
     }
     var limStr = limLabel(na.vol_warn, na.vol_crit, " %");
@@ -2355,6 +2375,7 @@
     ];
     if (!opts.compact) cols.push({label: "VMs", num: true});
     cols.push({label: canPin() ? "Pin" : "Pinned", cls: "vp-pcol"});
+    if (hasHide()) cols.push({label: canHide() ? "Hide" : "Hidden", cls: "hx-col"});
     if (opts.all) return table(cols, rows.map(row), {cls: opts.compact ? "compact" : ""});
     var bad = rows.filter(function (x) { return x.sev !== "ok"; });
     var ok = rows.filter(function (x) { return x.sev === "ok"; });
@@ -2898,6 +2919,7 @@
   }
   function detailDs(idOrName, tab, isRefresh) {
     var x = findDs(idOrName);
+    if (!x && hxMaybeFetchDetail("ds", idOrName, tab, isRefresh)) return;
     if (!x && goneDetail("ds", idOrName, tab, isRefresh)) return;
     if (!x) return openSheet({title: idOrName, crumbs: crumbsFor(tab, idOrName), body: el("p", null, "Unknown datastore."), isRefresh: isRefresh});
     var sev = x.accessible === false ? "crit" : x.stale ? "notread" : x.sev;
@@ -2909,6 +2931,7 @@
       el("span", "gl-muted num", null, {text: (x.cap_text || x.size_text || "") + " \u00B7 " + (x.free_text || "?") + " free"})
     ]));
     body.push(pinLine("ds", x));
+    body.push(hxDetailLine("ds", x));
     body.push(kvList([
       kv("State", x.accessible === false ? [sevChip("crit", "Unreachable"), " on " + plural((x.hosts || []).length, "host")] : x.stale ? [sevChip("notread"), " " + (x.stale_label || "stale")] : sevChip(x.sev, sevOf(x.sev).word)),
       kv([term("days to full")], (x.days_text || "\u2014") + (x.growth_text && x.growth_text !== "\u2014" ? " \u00B7 " + x.growth_text : ""), {num: true}),
@@ -2945,6 +2968,7 @@
   }
   function detailVol(idOrName, tab, isRefresh) {
     var v = findVol(idOrName);
+    if (!v && hxMaybeFetchDetail("vol", idOrName, tab, isRefresh)) return;
     if (!v && goneDetail("vol", idOrName, tab, isRefresh)) return;
     if (!v) return openSheet({title: idOrName, crumbs: crumbsFor(tab, idOrName), body: el("p", null, "Unknown volume."), isRefresh: isRefresh});
     var na = (ST.data && ST.data.netapp) || {};
@@ -2956,6 +2980,7 @@
       el("span", "gl-muted num", null, {text: (v.cap_text || v.size_text || "") + " \u00B7 " + (v.free_text || "?") + " free"})
     ]));
     body.push(pinLine("vol", v));
+    body.push(hxDetailLine("vol", v));
     body.push(kvList([
       kv([term("snap reserve")], isNum(v.snap_pct) ? [bar(v.snap_pct, 90, 100, {label: "Snapshot reserve used", cls: "inline"}), el("span", "num", " " + (isNum(v.snap_reserve) ? v.snap_reserve + " % reserved" : ""))] : (v.snap_note || "not read")),
       kv([term("days to full")], (v.days_text || "\u2014") + (v.growth_text && v.growth_text !== "\u2014" ? " \u00B7 " + v.growth_text : ""), {num: true}),
@@ -2965,6 +2990,8 @@
       kv([term("SVM")], v.svm || "\u2014"),
       kv("VMs", (v.vm_count || 0) + " (" + (v.p1_count || 0) + " P1)", {num: true})
     ]));
+    var lunSec = hxLunSection(v);
+    if (lunSec) body.push(lunSec);
     var sms = (na.snapmirror || []).filter(function (s) {
       return String(s.src || "").split(":")[1] === v.name || String(s.dst || "").split(":")[1] === v.name;
     });
@@ -2986,9 +3013,15 @@
       })
     ]));
     openSheet({eyebrow: "Volume \u00B7 " + (v.site || "no center"), title: v.name, sev: objState(v), sub: (v.cluster || "") + " / " + (v.svm || ""), crumbs: crumbsFor(tab, v.name), body: body, isRefresh: isRefresh});
+    if (ST.focusLun) {
+      var lunHit = document.querySelector('.gl-sheet [data-hx-lun-id="' + CSS.escape(ST.focusLun) + '"]');
+      if (lunHit) lunHit.scrollIntoView({block: "center"});
+      if (!isRefresh) ST.focusLun = "";
+    }
   }
   function detailAggr(idOrName, tab, isRefresh) {
     var a = findAggr(idOrName);
+    if (!a && hxMaybeFetchDetail("aggr", idOrName, tab, isRefresh)) return;
     if (!a && goneDetail("aggr", idOrName, tab, isRefresh)) return;
     if (!a) return openSheet({title: idOrName, crumbs: crumbsFor(tab, idOrName), body: el("p", null, "This aggregate is missing from the current inventory."), isRefresh: isRefresh});
     var na = (ST.data && ST.data.netapp) || {};
@@ -3001,6 +3034,7 @@
       el("span", "gl-muted num", null, {text: (a.free_text || "?") + " free of " + (a.size_text || "?")})
     ]));
     body.push(pinLine("aggr", a));
+    body.push(hxDetailLine("aggr", a));
     body.push(kvList([
       kv([term("days to full")], (a.days_text || "\u2014") + (a.growth_text && a.growth_text !== "\u2014" ? " \u00B7 " + a.growth_text : ""), {num: true}),
       isNum(maxPct) ? kv("Expand limit", a.expand_blocked ? [sevChip("crit", "Blocked", {cls: "xs"}), " volumes cannot grow above " + Math.round(maxPct) + " % aggregate use"] : "Volumes may grow up to " + Math.round(maxPct) + " % aggregate use", {num: true}) : null,
@@ -3138,6 +3172,8 @@
   function detail(r, isRefresh) {
     var k = r.kind, id = r.id || "", tab = r.tab || ST.tab;
     ST.sheetRoute = {tab: tab, kind: k, id: id};
+    if (k === "hidden") return hxSheetRoute(r, tab, isRefresh);
+    if (k === "lun") return hxOpenLunVolume(id, tab, isRefresh);
     if (k === "help") return detailHelp(tab, isRefresh);
     if (k === "cause") {
       var c = findCause(id);
@@ -3289,10 +3325,10 @@
           {sev: "maint", n: n1One, word: n1One === 1 ? "has one host only" : "have one host only"}
         ], count(cls, function (c) { return c.n_plus_one !== true && c.n_plus_one !== false; }), "All have a spare", vmUnread, vmTab, "Others have a spare"),
         fullest("load", "Busiest cluster", "clusters", load, "load", "cluster", vmTab, vmUnread),
-        fullest("ds", "Fullest datastore", "datastores", (d.datastores || []).filter(function (x) { return inSite(x.site); }), "used_pct", "ds", vmTab, vmUnread)
+        fullest("ds", "Fullest datastore", "datastores", (d.datastores || []).filter(function (x) { return inSite(x.site) && !isQuiet(x); }), "used_pct", "ds", vmTab, vmUnread)
       ],
       netapp: [
-        fullest("aggr", "Fullest aggregate", "aggregates", (na.aggregates || []).filter(function (x) { return inSite(x.site); }), "pct", "aggr", naTab, naUnread),
+        fullest("aggr", "Fullest aggregate", "aggregates", (na.aggregates || []).filter(function (x) { return inSite(x.site) && !isQuiet(x); }), "pct", "aggr", naTab, naUnread),
         dk,
         share("takeover", "Takeover ready", "NetApp nodes", count(nodes, function (n) { return n.takeover_ok === true; }), [
           {sev: "warn", n: count(nodes, function (n) { return n.takeover_ok === false; }), word: "switched off"}
@@ -3369,7 +3405,7 @@
       ST.data.pins_error = ST.pinsError;
     }
   }
-  function pinPost(payload, onOk) {
+  function pinPost(payload, onOk, onErr) {
     if (!PINS_SRC) return;
     var body = Object.assign({revision: ST.pinsRev}, payload);
     fetch(PINS_SRC, {
@@ -3393,17 +3429,23 @@
           applyPinsReply(res.doc);
           ST.etag = "";
           renderAll(false);
-          toast(res.doc.error || "Pins changed since this page loaded - showing the current list.");
+          var cMsg = res.doc.error || "Pins changed since this page loaded - showing the current list.";
+          if (typeof onErr === "function") onErr(res.status, cMsg, res.doc);
+          else toast(cMsg);
           return;
         }
         if (res.status === 503 && res.doc.code === "SA-OPS-06") {
           ST.pinsError = res.doc.error || "SA-OPS-06: Pinned items file could not be read.";
           renderAll(false);
         }
-        toast(res.doc.error || "Could not save pins.");
+        var eMsg = res.doc.error || "Could not save pins.";
+        if (typeof onErr === "function") onErr(res.status, eMsg, res.doc);
+        else toast(eMsg);
       })
       .catch(function (err) {
-        toast("Could not save pins (" + String((err && err.message) || err) + ")");
+        var nMsg = "Could not save pins (" + String((err && err.message) || err) + ")";
+        if (typeof onErr === "function") onErr(0, nMsg, {});
+        else toast(nMsg);
       });
   }
   function pinUndo(undoId) {
@@ -3546,19 +3588,21 @@
       v.word = sevOf(v.sev).word;
       if (v.sev === "notread") v.state = "notread";
     }
+    v.quiet = isQuiet(o);
     return v;
   }
   function pinViews() { return pinList().map(pinView).filter(function (v) { return inSite(v.site); }); }
   function pinCounts(vs) {
-    var n = {crit: 0, warn: 0, notread: 0, gone: 0, ok: 0};
-    vs.forEach(function (v) { n[v.state === "gone" ? "gone" : v.sev] += 1; });
+    var n = {crit: 0, warn: 0, notread: 0, gone: 0, ok: 0, ignored: 0};
+    vs.forEach(function (v) { n[v.quiet ? "ignored" : v.state === "gone" ? "gone" : v.sev] += 1; });
     return n;
   }
   function pinCountsText(vs) {
     var n = pinCounts(vs);
     return [n.crit ? n.crit + " critical" : "", n.warn ? plural(n.warn, "warning") : "",
       n.notread ? n.notread + " not read" : "", n.gone ? n.gone + " not found" : "",
-      n.ok ? n.ok + " OK" : ""].filter(Boolean).join(" \u00B7 ");
+      n.ok ? n.ok + " OK" : "",
+      n.ignored ? n.ignored + " ignored, not counted" : ""].filter(Boolean).join(" \u00B7 ");
   }
   function pinBar(v, opts) {
     opts = opts || {};
@@ -3632,26 +3676,32 @@
     return true;
   }
 
-  /* ---------- ticks: pin several ---------- */
+  /* ---------- ticks: pin, hide or ignore several ---------- */
+  function canTick() { return canPin() || canHide(); }
   function tickBox(kind, obj) {
-    if (!canPin()) return null;
+    if (!canTick()) return null;
     var k = pinKey(kind, obj.id);
-    return el("label", "vp-tick", [el("input", null, null, {type: "checkbox", "data-tick": k, checked: !!TICK[k], "aria-label": "Tick " + obj.name})], {title: "Tick to pin several at once"});
+    return el("label", "vp-tick", [el("input", null, null, {type: "checkbox", "data-tick": k, checked: !!TICK[k], "aria-label": "Tick " + obj.name})], {
+      title: canPin() && canHide() ? "Tick to pin, hide or ignore several at once" : canHide() ? "Tick to hide or ignore several at once" : "Tick to pin several at once"
+    });
   }
   function tickAllBox(keys, what) {
-    if (!canPin() || !keys.length) return null;
+    if (!canTick() || !keys.length) return null;
     return el("label", "vp-tick", [el("input", null, null, {type: "checkbox", "data-tick-all": JSON.stringify(keys), checked: keys.every(function (k) { return TICK[k]; }), "aria-label": "Tick " + what})], {title: "Tick " + what});
   }
   function tickedKeys() { return Object.keys(TICK).filter(function (k) { return TICK[k]; }); }
   function tickBar() {
     var ks = tickedKeys();
-    if (!ks.length) return null;
+    if (!canTick() || !ks.length) return null;
     var fresh = ks.filter(function (k) { return !pinFind(k); });
     return el("div", "vp-tickbar", [
       el("b", "num", null, {text: ks.length + " ticked"}),
-      fresh.length < ks.length && fresh.length ? el("span", "gl-muted", null, {text: (ks.length - fresh.length) + " already pinned"}) : null,
-      fresh.length ? el("button", "gl-btn vp-go", [pinIcon(), el("span", null, null, {text: "Pin " + fresh.length + " to overview"})], {type: "button", "data-pin-ticked": "1"}) :
+      canPin() && fresh.length < ks.length && fresh.length ? el("span", "gl-muted", null, {text: (ks.length - fresh.length) + " already pinned"}) : null,
+      !canPin() ? null : fresh.length ? el("button", "gl-btn vp-go", [pinIcon(), el("span", null, null, {text: "Pin " + fresh.length + " to overview"})], {type: "button", "data-pin-ticked": "1"}) :
         el("button", "gl-btn", null, {type: "button", "data-unpin-ticked": "1", text: "Unpin " + ks.length}),
+      canHide() ? el("button", "gl-btn hx-tickbtn", [hxIcon("hide"), el("span", null, "Hide or ignore " + ks.length), el("span", "hx-car", "\u25BE", {"aria-hidden": "true"})], {
+        type: "button", "data-hx-ticked": "1", title: "One reason, end date and critical switch for all ticked objects"
+      }) : null,
       el("button", "gl-btn", null, {type: "button", "data-tick-clear": "1", text: "Clear ticks"})
     ], {role: "status", "data-vn-key": "tickbar"});
   }
@@ -3682,8 +3732,10 @@
   }
   function objState(o) { return o.stale ? "notread" : o.sev === "unknown" ? "notread" : o.sev; }
   function stateMatch(kind, o) {
+    if (VF.state === "ignored") return isQuiet(o);
     var s = objState(o);
-    if (VF.capacity && (kind !== "vol" || !vpOverLimit(o))) return false;
+    if (VF.capacity && (kind !== "vol" || isQuiet(o) || !vpOverLimit(o))) return false;
+    if (VF.state && ["over", "crit", "warn", "notread"].indexOf(VF.state) >= 0 && isQuiet(o)) return false;
     return !VF.state || (VF.state === "over" ? vpOverLimit(o, kind) : VF.state === "pinned" ? pinHas(kind, o.id) : s === VF.state);
   }
   function volMatch(v) {
@@ -3729,20 +3781,21 @@
       vfSelect("site", "Center", [["", "All centers"]].concat(uniq((na.volumes || []).filter(function (v) { return inSite(v.site); }), function (v) { return v.site; }).map(function (c) { return [c, c]; }))),
       vfSelect("aggr", "Aggregate", [["", "All aggregates"]].concat(ags.map(function (a) { return [a.id, a.name]; }))),
       vfSelect("svm", "SVM", [["", "All SVMs"]].concat(uniq(vs, function (v) { return v.svm; }).map(function (c) { return [c, c]; }))),
-      vfSelect("state", "State", VF_STATES),
+      vfSelect("state", "State", hasHide() ? VF_STATES.concat([["ignored", "Ignored (grey)"]]) : VF_STATES),
       vfActive() ? el("button", "gl-btn sm", "Clear filters", {type: "button", "data-vf-clear": "1"}) : null
     ], {"data-vn-key": "vf:bar", role: "search"});
   }
   function stateChips() {
-    var n = {over: 0, crit: 0, warn: 0, notread: 0, pinned: 0};
+    var n = {over: 0, crit: 0, warn: 0, notread: 0, pinned: 0, ignored: 0};
     ((ST.data.netapp || {}).volumes || []).forEach(function (v) {
       if (!inSite(v.site) || (VF.site && v.site !== VF.site)) return;
+      if (pinHas("vol", v.id)) n.pinned += 1;
+      if (isQuiet(v)) { n.ignored += 1; return; }
       var s = objState(v);
       if (s in n) n[s] += 1;
       if (s === "crit" || s === "warn") n.over += 1;
-      if (pinHas("vol", v.id)) n.pinned += 1;
     });
-    return el("div", "vp-chips", [["crit", "Critical"], ["warn", "Warning"], ["notread", "Not read"], ["pinned", "Pinned"]].map(function (x) {
+    var list = [["crit", "Critical"], ["warn", "Warning"], ["notread", "Not read"], ["pinned", "Pinned"]].map(function (x) {
       var on = VF.state === x[0];
       return el("button", "vp-chip s-" + x[0] + (on ? " on" : ""), [
         x[0] === "pinned" ? pinIcon() : el("i", "gl-mark", null, {text: sevOf(x[0]).mark, "aria-hidden": "true"}),
@@ -3752,7 +3805,31 @@
         type: "button", "data-vf-set": "state:" + (on ? "" : x[0]), "aria-pressed": on ? "true" : "false",
         "data-vn-key": "vfc:" + x[0], title: on ? "Show every state again" : "Show only these volumes"
       });
-    }), {"data-vn-key": "vf:chips"});
+    });
+    if (hasHide()) {
+      var onIgn = VF.state === "ignored";
+      if (n.ignored || onIgn) {
+        list.push(el("button", "vp-chip hx-c" + (onIgn ? " on" : ""), [
+          hxIcon("ignore"),
+          el("span", null, "Ignored"),
+          el("b", "num", String(n.ignored))
+        ], {
+          type: "button", "data-vf-set": "state:" + (onIgn ? "" : "ignored"), "aria-pressed": onIgn ? "true" : "false",
+          "data-vn-key": "vfc:ignored", title: "Show only ignored volumes (grey, not counted)"
+        }));
+      }
+      var hidN = (hxMeta().n && hxMeta().n.hidden) || 0;
+      list.push(el("button", "vp-chip hx-c", [
+        hxIcon("hide"),
+        el("span", null, "Hidden"),
+        el("b", "num", String(hidN)),
+        el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})
+      ], {
+        type: "button", "data-hx-sheet": "objects", "data-vn-key": "vfc:hidden",
+        title: "Open the Hidden and ignored sheet"
+      }));
+    }
+    return el("div", "vp-chips", list, {"data-vn-key": "vf:chips"});
   }
   function foldOpen(key, def) { return ST.folds[key] === undefined ? !!def : !!ST.folds[key]; }
 
@@ -3766,7 +3843,7 @@
   function volPct(c) { var v = findVolId(c.obj_id); return v && isNum(v.pct) ? v.pct : 0; }
   function volWarnRow() {
     var vs = ((ST.data.netapp || {}).volumes || []).filter(function (v) {
-      return inSite(v.site) && objState(v) === "warn" && vpOverLimit(v);
+      return inSite(v.site) && !isQuiet(v) && objState(v) === "warn" && vpOverLimit(v);
     }).sort(worstFirst);
     if (!vs.length) return null;
     var per = Object.create(null);
@@ -3792,8 +3869,8 @@
     max = max || 8;
     var show = vs;
     if (vs.length > max) {
-      var rank = {crit: 0, warn: 1, notread: 2};
-      show = vs.map(function (v, i) { return [rank[v.sev] === undefined ? 3 : rank[v.sev], i, v]; })
+      var rank = {crit: 0, warn: 1, notread: 2, ok: 3, ignored: 4};
+      show = vs.map(function (v, i) { return [v.quiet ? 4 : (rank[v.sev] === undefined ? 3 : rank[v.sev]), i, v]; })
         .sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; })
         .slice(0, max).map(function (x) { return x[2]; });
     }
@@ -3801,15 +3878,17 @@
     return el("section", "vp-wall", [
       el("div", "vp-wall-h", [el("h2", null, "Pinned"), el("span", "num", null, {text: rest.length ? show.length + " of " + vs.length + " \u00B7 more on the page: " + pinCountsText(rest) : pinCountsText(vs)})]),
       el("div", "vp-wall-grid", show.map(function (v) {
-        return el("div", "vp-wall-pin s-" + sevOf(v.sev).cls, [
+        var tileCls = v.quiet ? "hx-quiet" : ("s-" + sevOf(v.sev).cls);
+        return el("div", "vp-wall-pin " + tileCls, [
           el("div", "vp-wall-n", null, {text: v.name, title: v.name}),
           v.state === "gone" ? el("div", "vp-note", null, {text: goneText(v.kind)}) : pinBar(v),
           el("div", "vp-wall-m num", [
-            el("b", "s-" + sevOf(v.sev).cls, [el("i", "gl-mark", null, {text: sevOf(v.sev).mark, "aria-hidden": "true"}), " " + v.word]),
-            v.state === "ok" ? el("span", null, null, {text: v.free + " free"}) : null,
+            v.quiet ? el("b", "hx-ign-lbl", "Ignored, not counted") :
+              el("b", "s-" + sevOf(v.sev).cls, [el("i", "gl-mark", null, {text: sevOf(v.sev).mark, "aria-hidden": "true"}), " " + v.word]),
+            !v.quiet && v.state === "ok" ? el("span", null, null, {text: v.free + " free"}) : null,
             el("span", null, null, {text: v.site})
           ])
-        ], {"data-vn-key": "wp:" + v.key});
+        ], {"data-vn-key": "wp:" + v.key + (v.quiet ? ":q" : "")});
       }))
     ], {"data-vn-key": "wall:pins", "aria-label": "Pinned"});
   }
@@ -3960,11 +4039,11 @@
       el("span", "num", v.free + " free"),
       el("span", "num" + (v.daysLow ? " pc-low" : ""), v.days + " to full")
     ] : pinNote(v.note);
-    return el("div", "pc-row pc-" + v.sev, [
+    return el("div", "pc-row pc-" + v.sev + (v.quiet ? " hx-quiet" : ""), [
       dragGrip(v),
       el("button", "pc-open", [
         el("span", "pc-first", [
-          sevChip(v.sev, v.word, {cls: "xs"}),
+          v.quiet ? el("span", "hx-tag ignore", [hxIcon("ignore"), "Ignored"]) : sevChip(v.sev, v.word, {cls: "xs"}),
           el("span", "pc-name", v.name, {title: v.name}),
           live ? el("b", "pc-pct num", pctTxt(v.pct)) : null
         ]),
@@ -3972,10 +4051,10 @@
           v.state === "gone" ? null : pinBar(v),
           metrics, siteMark(v.site)
         ])
-      ], {type: "button", "data-go": v.hash, title: title + " \u00B7 " + pinWho(v.pin)}),
+      ], {type: "button", "data-go": v.hash, title: title + " \u00B7 " + pinWho(v.pin) + (v.quiet ? " \u00B7 Ignored, not counted" : "")}),
       arrange ? el("div", "pc-tools", [moveBtns(v), unpinBtn(v)]) : null
     ], {
-      "data-vn-key": "pin:" + v.key + ":" + v.state + ":" + arrange,
+      "data-vn-key": "pin:" + v.key + ":" + v.state + ":" + arrange + (v.quiet ? ":q" : ""),
       "data-pin-item": v.key, draggable: canPin() ? "true" : null
     });
   }
@@ -3993,6 +4072,7 @@
       if (c.ok) counts.push(c.ok + " OK");
       if (c.notread) counts.push(c.notread + " not read");
       if (c.gone) counts.push(c.gone + " not found");
+      if (c.ignored) counts.push(c.ignored + " ignored");
       more = vpFold("pc:more", open, open ? "Show fewer pins" : [
         el("span", "num", plural(rest.length, "more pin")),
         el("span", "gl-muted", counts.join(" \u00B7 "))
@@ -4028,6 +4108,7 @@
     return el("section", "pc-pins", [head, body], {"data-vn-key": "ov:pins", "aria-label": "Pinned"});
   }
   function vpOverLimit(v, kind) {
+    if (isQuiet(v)) return false;
     var s = objState(v);
     var limit = isNum(v.warn) ? v.warn : (ST.data.netapp || {})[kind === "aggr" ? "aggr_warn" : "vol_warn"];
     return (s === "crit" || s === "warn") && isNum(v.pct) && isNum(limit) && v.pct >= limit;
@@ -4047,13 +4128,14 @@
       {label: "Days to full", cls: "pc-days", num: true}
     ];
     if (!ag && !nested) cols.splice(2, 0, {label: "Aggregate", cls: "pc-context"});
-    if (canPin()) {
+    if (canTick()) {
       cols.unshift({cls: "pc-check", label: function () {
         return tickAllBox(objects.map(function (o) { return pinKey(kind, o.id); }), scope);
       }});
     }
     if (ag) cols.push({label: "Volumes", cls: "pc-count"});
     cols.push({label: canPin() ? "Pin" : "Pinned", cls: "vp-pcol"});
+    if (hasHide()) cols.push({label: canHide() ? "Hide" : "Hidden", cls: "hx-col"});
     return cols;
   }
   function vpObjectRow(kind, o, volumes, nested) {
@@ -4069,9 +4151,9 @@
         label: o.name, sev: stale ? "notread" : null,
         extra: stale ? o.stale_label : o.cap_text
       });
-    return el("tr", "pc-object s-" + sevOf(state).cls, [
-      canPin() ? td("pc-check", tickBox(kind, o)) : null,
-      td("pc-state", sevChip(state, null, {cls: "xs", title: o.stale_label || null})),
+    return el("tr", "pc-object s-" + sevOf(state).cls + hxRowCls(o), [
+      canTick() ? td("pc-check", tickBox(kind, o)) : null,
+      td("pc-state", hxStateCell(o) || sevChip(state, null, {cls: "xs", title: o.stale_label || null})),
       name,
       ag || nested ? null : td("pc-context", [
         el("span", "pc-context-name", context, {title: context}), siteMark(o.site)
@@ -4081,8 +4163,9 @@
       td("pc-days num" + (!stale && isNum(o.days) && o.days <= 30 ? " pc-low" : ""),
         o.stale ? "\u2014" : o.days_text || "\u2014", {title: o.stale_label || o.growth_text}),
       ag ? td("pc-count", volumes) : null,
-      td("vp-pcol", objPinBtn(kind, o))
-    ], {"data-vn-key": "pc:" + kind + ":" + o.id + ":" + state, "data-ask-key": safeAskKey(o.ask_key) || null});
+      td("vp-pcol", objPinBtn(kind, o)),
+      hasHide() ? td("hx-col", hxRowCell(kind, o)) : null
+    ], {"data-vn-key": "pc:" + kind + ":" + o.id + ":" + state + hxRowKey(o), "data-ask-key": safeAskKey(o.ask_key) || null});
   }
   function vpVolumeTable(vols, scope, nested) {
     return table(vpColumns("vol", vols, scope, nested), vols.map(function (v) {
@@ -4139,6 +4222,7 @@
         vpHeading("Aggregates and volumes", filtered ? "Filtered" : totals), stateChips()
       ]),
       filterBar(),
+      hxFilterRuleBar(),
       filtered ? null : vpOverSection(over),
       el("section", "pc-groups", [
         vpHeading(filtered ? "Filter results" : "All aggregates",
@@ -4150,7 +4234,7 @@
         vpHeading("Aggregate not read", plural(unmatched.length, "volume")),
         vpVolumeTable(unmatched, "volumes without an aggregate")
       ], {"data-vn-key": "pc:unmatched"}) : null,
-      canPin() ? tickBar() : null
+      canTick() ? tickBar() : null
     ], {id: "vp-vols", "data-vn-key": "na:store"});
   }
 
@@ -4335,6 +4419,8 @@
       sec.appendChild(grid);
       var dsLim = limLabel(vmw.ds_warn, vmw.ds_crit, " %");
       sec.appendChild(el("h3", "gl-h3", ["Datastores", el("small", "gl-muted", " \u00B7 fullest first" + (dsLim ? " \u00B7 " + dsLim : ""))]));
+      var dsRb = hxDsRuleBar(dss);
+      if (dsRb) sec.appendChild(dsRb);
       sec.appendChild(dsTable(dss, {foldKey: "ok-ds:" + keySuffix}));
       return sec;
     }
@@ -4573,7 +4659,7 @@
     var w = el("div", "a-wall-facts");
     w.appendChild(factTile("Nothing to do", "every feed is read and inside its limits"));
     if (vc) w.appendChild(factTile(vc.cert_days + " d", "until the next vCenter certificate ends (" + (vc.short || vc.name) + ")"));
-    w.appendChild(factTile(String((d.datastores || []).length), "datastores read"));
+    w.appendChild(factTile(String((d.datastores || []).filter(function (x) { return !isQuiet(x); }).length), "datastores read"));
     return w;
   }
   function renderWall() {
@@ -4617,6 +4703,8 @@
     } else {
       w.appendChild(el("div", "gl-hidden"));
     }
+    var hxWallCrit = hxWallCritBanner();
+    if (hxWallCrit) w.appendChild(hxWallCrit);
 
     w.appendChild(hasGlanceKeys(d) ? gaugeStrip(d, {still: true}) : el("div", "gl-hidden"));
 
@@ -4667,6 +4755,8 @@
     w.appendChild(body);
     var wp = wallPins(8);
     if (wp) w.appendChild(wp);
+    var hxWallNote = hxWallSummary();
+    if (hxWallNote) w.appendChild(hxWallNote);
     w.appendChild(el("div", "a-wall-foot num", [
       readLine(),
       el("span", "gl-live" + (ST.err ? " bad" : ST.paused ? " paused" : ""), [
@@ -4870,6 +4960,7 @@
   function renderReadSlot() {
     if (!UI.readSlot) return;
     var wrap = el("div", "gl-read-slot", [
+      hxHeaderChip(),
       readLine(true),
       el("span", "gl-live" + (ST.err ? " bad" : ST.paused ? " paused" : ""), [
         el("i", null, null, {"aria-hidden": "true"}),
@@ -4938,6 +5029,13 @@
     if (ST.siteResetNote) {
       var dis = el("button", "gl-btn sm", "Dismiss", {type: "button", on: {click: function () { ST.siteResetNote = ""; renderHeaderState(); }}});
       banners.push(el("div", "gl-note-banner", [el("span", null, null, {text: ST.siteResetNote}), dis], {role: "status", id: "vn-site-reset-note", "data-vn-key": "bn:site"}));
+    }
+    var hxErrMsg = hxError();
+    if (hasHide() && hxErrMsg) {
+      banners.push(el("div", "gl-err-banner", [
+        el("span", null, null, {text: hxErrMsg}),
+        HIDE_SRC ? el("button", "gl-btn sm", "\u21BB Retry", {type: "button", on: {click: function () { hxFetchSheet(true); fetchData(true); }}}) : null
+      ], {role: "alert", id: "vn-hide-err", "data-vn-key": "bn:hide"}));
     }
     patchChildrenByKey(UI.bannerSlot, el("div", "", banners), false);
     if (document.dispatchEvent && typeof CustomEvent === "function") {
@@ -5070,6 +5168,7 @@
     ST.appliedSeq = seq;
     done();
     if (GRP.on) grpFetch();
+    if (HIDE_SRC) hxFetchSheet(false);
     if (manual) toast("Refreshed VI & NetApp telemetry");
   }
   function fetchData(manual) {
@@ -5129,6 +5228,1792 @@
   });
   window.addEventListener("popstate", function () { onRoute(parseHash()); });
   window.addEventListener("hashchange", function () { onRoute(parseHash()); });
+
+  /* ---------- 1.199.0: Hide or ignore objects (shared team list, /api/ops/hide) ---------- */
+  var HX_REASONS = [
+    ["full", "Full on purpose"],
+    ["test", "Test or lab"],
+    ["retire", "Being retired"],
+    ["ticket", "Known issue, ticket open"],
+    ["team", "Another team's"],
+    ["copy", "DR copy or vault"],
+    ["other", "Other (short note)"]
+  ];
+  var HX_UNTIL = [
+    ["", "No end date"],
+    ["1", "1 day"],
+    ["7", "1 week"],
+    ["30", "30 days"],
+    ["90", "90 days"],
+    ["date", "Pick a date"]
+  ];
+  var HX_SCOPES = [
+    ["svm", "All volumes on one SVM"],
+    ["aggr", "An aggregate and its volumes"],
+    ["prefix:vol", "Volumes whose name starts with\u2026"],
+    ["prefix:ds", "Datastores whose name starts with\u2026"]
+  ];
+  var HX_KIND_WORD = {aggr: "Aggregate", vol: "Volume", lun: "LUN", ds: "Datastore"};
+  var HX_KIND_PLURAL = {aggr: "Aggregates", vol: "Volumes", lun: "LUNs", ds: "Datastores"};
+  var HX_MAX_BATCH = 100;
+  var HX_HIST_PAGE = 30;
+  var HX_FOLD_STEP = 50;
+
+  var HX = {
+    doc: null,
+    rev: 0,
+    loaded: false,
+    loading: false,
+    error: "",
+    byId: Object.create(null),
+    detailCache: Object.create(null),
+    detailMissing: Object.create(null),
+    detailLoading: Object.create(null),
+    tab: "objects",
+    filter: "all",
+    ticks: Object.create(null),
+    gShown: Object.create(null),
+    histLimit: HX_HIST_PAGE,
+    ruleDraft: null,
+    rulePreview: {key: "", loading: false, error: "", data: null, seq: 0},
+    ruleCoverOpen: Object.create(null),
+    flashRule: "",
+    pop: null,
+    lunOpen: Object.create(null),
+    dsPrefix: Object.create(null)
+  };
+
+  function hasHide() {
+    return !!(HIDE_SRC || (ST.data && ST.data.hx));
+  }
+  function hxMeta() {
+    return (ST.data && ST.data.hx) || {};
+  }
+  function hxCounts() {
+    var m = hxMeta().n || (HX.doc && HX.doc.n) || {};
+    return {
+      hidden: m.hidden || 0,
+      ignored: m.ignored || 0,
+      back: m.back || 0,
+      pinKept: m.pinKept || 0,
+      critKept: m.critKept || 0,
+      notCounted: m.notCounted || 0,
+      items: m.items || 0,
+      rules: m.rules || 0
+    };
+  }
+  function hxError() {
+    return String(hxMeta().error || HX.error || "");
+  }
+  function canHide() {
+    return !WALL && !!(HIDE_SRC && ST.data && ST.data.me && ST.data.me.can_hide && !hxError());
+  }
+  function hideContact() {
+    return (ST.data && ST.data.me && ST.data.me.access_contact) || "your portal administrator";
+  }
+  function isQuiet(o) {
+    return !!(o && o.hx && o.hx.quiet);
+  }
+  function hxRowCls(o) {
+    if (!o || !o.hx) return "";
+    if (o.hx.quiet) return " hx-quiet hx-" + (o.hx.mode || "ignore");
+    if (o.hx.back) return " hx-back";
+    if (o.hx.pinKept) return " hx-pinkept";
+    return "";
+  }
+  function hxRowKey(o) {
+    if (!o || !o.hx) return "";
+    return ":hx" + (o.hx.mode || "") + (o.hx.quiet ? "q" : o.hx.back ? "b" : o.hx.pinKept ? "p" : o.hx.exception ? "e" : "");
+  }
+  function hxToday() {
+    var t = hxMeta().today || (HX.doc && HX.doc.today) || "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+    var z = (ST.data && ST.data.zone) || "Europe/Berlin";
+    try {
+      return new Intl.DateTimeFormat("en-CA", {year: "numeric", month: "2-digit", day: "2-digit", timeZone: z}).format(new Date());
+    } catch (e) {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }
+  function hxAddDays(iso, days) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ""))) return "";
+    var d = new Date(iso + "T12:00:00Z");
+    d.setUTCDate(d.getUTCDate() + Number(days || 0));
+    return d.toISOString().slice(0, 10);
+  }
+  function hxDayText(iso) {
+    var s = String(iso || "");
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    if (!m) return s || "date unknown";
+    var curYear = hxToday().slice(0, 4);
+    return Number(m[3]) + " " + MONTHS[Number(m[2]) - 1] + (m[1] !== curYear ? " " + m[1] : "");
+  }
+  function hxStampText(iso) {
+    var s = String(iso || "");
+    var day = hxDayText(s);
+    var tm = /T(\d{2}:\d{2})/.exec(s) || /\s(\d{2}:\d{2})/.exec(s);
+    return tm ? day + " " + tm[1] : day;
+  }
+  function hxUntilIso(sel, dateVal) {
+    if (!sel) return "";
+    if (sel === "date") return /^\d{4}-\d{2}-\d{2}$/.test(String(dateVal || "")) ? dateVal : "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(sel))) return sel;
+    return hxAddDays(hxToday(), Number(sel));
+  }
+  function hxReturnDateText(untilIso) {
+    if (!untilIso) return "no end date";
+    var ret = hxAddDays(untilIso, 1);
+    return "last day " + hxDayText(untilIso) + (ret ? " \u00B7 returns " + hxDayText(ret) : "");
+  }
+  function hxEndsSoon(untilIso) {
+    if (!untilIso || !/^\d{4}-\d{2}-\d{2}$/.test(untilIso)) return false;
+    var td = hxToday();
+    return untilIso >= td && untilIso <= hxAddDays(td, 7);
+  }
+  function hxReasonText(e) {
+    if (!e) return "";
+    if (e.reason === "other" && e.note) return String(e.note);
+    for (var i = 0; i < HX_REASONS.length; i++) {
+      if (HX_REASONS[i][0] === e.reason) return HX_REASONS[i][1];
+    }
+    return e.reason ? String(e.reason) : "No reason";
+  }
+  function hxModeWord(m) {
+    return m === "hide" ? "Hidden" : m === "ignore" ? "Ignored" : "Shown";
+  }
+  function hxRuleText(r) {
+    if (!r) return "";
+    if (r.scope === "svm") return "All volumes on SVM " + (r.label || r.value || "");
+    if (r.scope === "aggr") return "Aggregate and its volumes: " + (r.label || r.value || "");
+    if (r.scope === "prefix") return (r.what === "ds" ? "Datastores" : "Volumes") + " starting with " + (r.label || r.value || "");
+    return String(r.label || r.value || "");
+  }
+  function hxSrcEntry(state) {
+    if (!state || !state.src) return null;
+    return HX.byId[state.src] || state.entry || null;
+  }
+  function hxSrcLine(state) {
+    if (!state) return "";
+    var e = hxSrcEntry(state);
+    if (!e) {
+      if (state.via === "rule") return "Covered by a rule";
+      if (state.via === "aggr") return "Inherited from its aggregate";
+      if (state.via === "vol") return "Inherited from its volume";
+      return state.exception ? "Exception" : hxModeWord(state.mode);
+    }
+    var by;
+    if (state.via === "rule") by = "Rule: " + hxRuleText(e);
+    else if (state.via === "aggr") by = "With aggregate " + (e.name || e.label || "");
+    else if (state.via === "vol") by = "With volume " + (e.name || e.label || "");
+    else by = hxReasonText(e);
+    var parts = [by];
+    if (e.by) parts.push(e.by);
+    if (e.at) parts.push(hxDayText(e.at));
+    parts.push(e.until ? "until " + hxDayText(e.until) : "no end date");
+    return parts.join(" \u00B7 ");
+  }
+  function hxObjSev(kind, o) {
+    if (!o) return "notread";
+    if (kind === "ds") return o.accessible === false ? "crit" : o.stale ? "notread" : (o.sev === "unknown" ? "notread" : (o.sev || "notread"));
+    if (kind === "lun") {
+      if (o.sev) return o.sev === "unknown" ? "notread" : o.sev;
+      var st = String(o.state || "").toLowerCase();
+      return st === "online" ? "ok" : (!st || st === "unknown" || st === "not_read") ? "notread" : "crit";
+    }
+    return o.stale ? "notread" : (o.sev === "unknown" ? "notread" : (o.sev || "notread"));
+  }
+  function hxObjWhere(kind, o) {
+    if (!o) return "";
+    if (kind === "lun") return [o.cluster, o.svm, o.vol || o.vol_name].filter(Boolean).join(" \u00B7 ");
+    if (kind === "ds") return [o.site, String(o.vc || "").split(".")[0]].filter(Boolean).join(" \u00B7 ");
+    return [o.site, o.cluster, o.svm].filter(Boolean).join(" \u00B7 ");
+  }
+  function hxHashFor(kind, id, o) {
+    if (kind === "lun") return "#netapp/lun/" + encodeURIComponent(id);
+    if (kind === "ds") return "#vmware/ds/" + encodeURIComponent(id);
+    return "#netapp/" + kind + "/" + encodeURIComponent(id);
+  }
+  function hxIsPinned(kind, id) {
+    return kind !== "lun" && pinHas(kind, id);
+  }
+  function hxIcon(kind) {
+    var d = kind === "hide"
+      ? "M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8zM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM2.5 13.5l11-11"
+      : kind === "ignore"
+        ? "M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM4.5 8h7"
+        : kind === "back"
+          ? "M3 8a5 5 0 1 0 1.5-3.6M3 2.5v2.5h2.5"
+          : "M3 5h10M3 8h10M3 11h6";
+    return svgEl("svg", {"class": "hx-ic", viewBox: "0 0 16 16", width: 14, height: 14, "aria-hidden": "true"}, [svgEl("path", {d: d})]);
+  }
+  function hxTag(state) {
+    if (!state) return null;
+    if (state.exception) {
+      return el("span", "hx-tag", [hxIcon("back"), "Exception"], {title: "A rule or parent covers this object, but the team keeps this one shown"});
+    }
+    if (state.back) {
+      return el("span", "hx-tag back", [hxIcon("back"), "Back: critical"], {title: "Hidden or ignored by the team, back on the page and counted because it is critical now"});
+    }
+    if (state.pinKept) {
+      return el("span", "hx-tag pin", [pinIcon(), "Pinned, kept"], {title: "A hide rule matches it, but pinned objects stay on the page"});
+    }
+    var m = state.mode === "hide" ? "hide" : "ignore";
+    return el("span", "hx-tag " + m, [hxIcon(m), hxModeWord(m)], {
+      title: m === "hide" ? "Off the page and out of the counts." : "Stays grey on the page and out of the counts."
+    });
+  }
+  function hxStateCell(o) {
+    if (!o || !o.hx) return null;
+    var st = o.hx;
+    if (st.back || st.pinKept || st.exception || st.mode === "ignore" || st.mode === "hide") return hxTag(st);
+    return null;
+  }
+  function hxRebuildIndex() {
+    var m = Object.create(null);
+    if (HX.doc) {
+      (HX.doc.entries || []).forEach(function (e) { if (e && e.id) m[e.id] = e; });
+      (HX.doc.rules || []).forEach(function (r) { if (r && r.id) m[r.id] = r; });
+    }
+    HX.byId = m;
+  }
+  function hxCachedObj(kind, idOrName) {
+    var direct = HX.detailCache[kind + "|" + idOrName];
+    if (direct && direct.object) {
+      var obj = Object.assign({}, direct.object);
+      if (direct.state) obj.hx = direct.state;
+      return obj;
+    }
+    var keys = Object.keys(HX.detailCache);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].indexOf(kind + "|") !== 0) continue;
+      var hit = HX.detailCache[keys[i]];
+      if (hit && hit.object && (hit.object.id === idOrName || hit.object.name === idOrName)) {
+        var copy = Object.assign({}, hit.object);
+        if (hit.state) copy.hx = hit.state;
+        return copy;
+      }
+    }
+    return null;
+  }
+  function hxFindRow(kind, id) {
+    if (!HX.doc || !Array.isArray(HX.doc.rows)) return null;
+    for (var i = 0; i < HX.doc.rows.length; i++) {
+      var r = HX.doc.rows[i];
+      if (r.kind === kind && r.id === id) return r;
+    }
+    return null;
+  }
+  function hxFindObj(kind, id) {
+    var d = ST.data, na = (d && d.netapp) || {};
+    var i, list;
+    if (kind === "vol") {
+      list = na.volumes || [];
+      for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    } else if (kind === "aggr") {
+      list = na.aggregates || [];
+      for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    } else if (kind === "ds") {
+      list = (d && d.datastores) || [];
+      for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    } else if (kind === "lun") {
+      list = na.volumes || [];
+      for (i = 0; i < list.length; i++) {
+        var v = list[i];
+        var lrows = (Array.isArray(v.lun_rows) ? v.lun_rows : []).concat(Array.isArray(v.hidden_luns) ? v.hidden_luns : []);
+        for (var j = 0; j < lrows.length; j++) {
+          if (lrows[j].id === id) {
+            return Object.assign({vol_id: v.id, vol: v.name, cluster: v.cluster, svm: v.svm, site: v.site}, lrows[j]);
+          }
+        }
+      }
+    }
+    var cached = hxCachedObj(kind, id);
+    if (cached) return cached;
+    var row = hxFindRow(kind, id);
+    if (row) return {kind: row.kind, id: row.id, name: row.name, site: row.site, where: row.where, sev: row.sev, availability: row.availability, hx: row.state};
+    return null;
+  }
+
+  /* ---------- API calls ---------- */
+  function hxFetchSheet(force, cb) {
+    if (!HIDE_SRC || WALL) { if (cb) cb(); return; }
+    var metaRev = hxMeta().revision;
+    if (!force && HX.loaded && typeof metaRev === "number" && metaRev === HX.rev) {
+      if (cb) cb();
+      return;
+    }
+    if (HX.loading && !force) return;
+    HX.loading = true;
+    fetch(HIDE_SRC, {credentials: "same-origin", cache: "no-store"})
+      .then(function (r) {
+        return readResponseJson(r).then(function (doc) { return {ok: r.ok, status: r.status, doc: doc || {}}; });
+      })
+      .then(function (res) {
+        HX.loading = false;
+        if (!res.ok) {
+          HX.error = res.doc.error || ("SA-HIDE-07: Hide list cannot be read (HTTP " + res.status + ").");
+          renderHeaderState();
+          if (sheetState.open && ST.sheetRoute && ST.sheetRoute.kind === "hidden") refreshOpenSheet();
+          if (cb) cb(false);
+          return;
+        }
+        HX.doc = res.doc;
+        HX.rev = typeof res.doc.revision === "number" ? res.doc.revision : 0;
+        HX.error = res.doc.error || "";
+        HX.loaded = true;
+        hxRebuildIndex();
+        renderHeaderState();
+        if (ST.data && !WALL) {
+          if (ST.tab === "netapp" || ST.tab === "vmware") renderPane(ST.tab);
+        }
+        if (sheetState.open && ST.sheetRoute) {
+          if (ST.sheetRoute.kind === "hidden") hxSheetRoute(ST.sheetRoute, ST.sheetRoute.tab, true);
+          else if (["vol", "aggr", "ds"].indexOf(ST.sheetRoute.kind) >= 0) refreshOpenSheet();
+        }
+        if (cb) cb(true);
+      })
+      .catch(function (err) {
+        HX.loading = false;
+        HX.error = "Hide list cannot be read (" + String((err && err.message) || err) + ").";
+        renderHeaderState();
+        if (cb) cb(false);
+      });
+  }
+  function hxMaybeFetchDetail(kind, id, tab, isRefresh) {
+    if (!HIDE_SRC || !id) return false;
+    var key = kind + "|" + id;
+    if (HX.detailMissing[key]) return false;
+    if (HX.detailLoading[key]) {
+      openSheet({eyebrow: HX_KIND_WORD[kind] || kind, title: id, crumbs: crumbsFor(tab, id), body: [el("p", "gl-muted", "Loading object details\u2026")], isRefresh: isRefresh});
+      return true;
+    }
+    HX.detailLoading[key] = true;
+    openSheet({eyebrow: HX_KIND_WORD[kind] || kind, title: id, crumbs: crumbsFor(tab, id), body: [el("p", "gl-muted", "Loading object details\u2026")], isRefresh: isRefresh});
+    var url = HIDE_SRC + "?kind=" + encodeURIComponent(kind) + "&id=" + encodeURIComponent(id);
+    fetch(url, {credentials: "same-origin", cache: "no-store"})
+      .then(function (r) {
+        return readResponseJson(r).then(function (doc) { return {ok: r.ok, status: r.status, doc: doc || {}}; });
+      })
+      .then(function (res) {
+        delete HX.detailLoading[key];
+        if (!res.ok || !res.doc.object) {
+          HX.detailMissing[key] = true;
+        } else {
+          HX.detailCache[key] = {object: res.doc.object, state: res.doc.state || res.doc.object.hx || null, rev: res.doc.revision};
+        }
+        if (sheetState.open && ST.sheetRoute && ST.sheetRoute.kind === kind && ST.sheetRoute.id === id) {
+          detail(ST.sheetRoute, true);
+        }
+      })
+      .catch(function () {
+        delete HX.detailLoading[key];
+        HX.detailMissing[key] = true;
+        if (sheetState.open && ST.sheetRoute && ST.sheetRoute.kind === kind && ST.sheetRoute.id === id) {
+          detail(ST.sheetRoute, true);
+        }
+      });
+    return true;
+  }
+  function hxPost(payload, opts) {
+    opts = opts || {};
+    if (!HIDE_SRC) return;
+    var body = Object.assign({revision: HX.rev}, payload);
+    fetch(HIDE_SRC, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: {"Content-Type": "application/json", "X-Portal-Token": csrfToken()},
+      body: JSON.stringify(body)
+    })
+      .then(function (r) {
+        return readResponseJson(r).then(function (doc) { return {ok: r.ok, status: r.status, doc: doc || {}}; });
+      })
+      .then(function (res) {
+        if (res.ok) {
+          if (typeof res.doc.revision === "number") HX.rev = res.doc.revision;
+          HX.error = "";
+          HX.detailCache = Object.create(null);
+          HX.detailMissing = Object.create(null);
+          ST.etag = "";
+          if (opts.onOk) opts.onOk(res.doc);
+          hxFetchSheet(true);
+          fetchData(false);
+          if (res.doc.undo_id && opts.undoMsg) {
+            var uid = res.doc.undo_id;
+            toastUndo(opts.undoMsg, function () {
+              hxPost({op: "restore", undo_id: uid}, {msg: "Change undone for the team"});
+            });
+          } else if (opts.msg) {
+            toast(opts.msg);
+          }
+          return;
+        }
+        var code = res.doc.code || "";
+        var errMsg = res.doc.error || ("Could not save (HTTP " + res.status + ").");
+        if (typeof res.doc.revision === "number") {
+          HX.rev = res.doc.revision;
+          hxFetchSheet(true);
+          fetchData(false);
+        }
+        if (code === "SA-HIDE-07") {
+          HX.error = errMsg;
+          renderHeaderState();
+        }
+        if (opts.onErr) opts.onErr(code, errMsg, res.status, res.doc);
+        if (!opts.quietErr) toast((code ? code + ": " : "") + errMsg);
+      })
+      .catch(function (err) {
+        var nMsg = "Changes could not be saved (" + String((err && err.message) || err) + ").";
+        if (opts.onErr) opts.onErr("SA-HIDE-08", nMsg, 0, {});
+        if (!opts.quietErr) toast(nMsg);
+      });
+  }
+  function hxFetchPreview(draft) {
+    if (!HIDE_SRC || !draft || !draft.scope || !draft.value) {
+      HX.rulePreview = {key: "", loading: false, error: "", data: null, seq: HX.rulePreview.seq + 1};
+      return;
+    }
+    var key = [draft.scope, draft.what || "", draft.value, draft.mode || "ignore", draft.crit || "back", HX.rev].join("|");
+    if (HX.rulePreview.key === key && (HX.rulePreview.loading || HX.rulePreview.data || HX.rulePreview.error)) return;
+    var seq = HX.rulePreview.seq + 1;
+    HX.rulePreview = {key: key, loading: true, error: "", data: null, seq: seq};
+    hxUpdatePreviewBox();
+    fetch(HIDE_SRC, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: {"Content-Type": "application/json", "X-Portal-Token": csrfToken()},
+      body: JSON.stringify({
+        revision: HX.rev,
+        op: "preview",
+        scope: draft.scope,
+        what: draft.what || "vol",
+        value: draft.value,
+        mode: draft.mode || "ignore",
+        crit: draft.crit || "back"
+      })
+    })
+      .then(function (r) {
+        return readResponseJson(r).then(function (doc) { return {ok: r.ok, status: r.status, doc: doc || {}}; });
+      })
+      .then(function (res) {
+        if (seq !== HX.rulePreview.seq) return;
+        if (!res.ok) {
+          HX.rulePreview = {key: key, loading: false, error: res.doc.error || ("Preview failed (HTTP " + res.status + ")"), data: null, seq: seq};
+        } else {
+          HX.rulePreview = {key: key, loading: false, error: "", data: res.doc, seq: seq};
+        }
+        hxUpdatePreviewBox();
+      })
+      .catch(function (err) {
+        if (seq !== HX.rulePreview.seq) return;
+        HX.rulePreview = {key: key, loading: false, error: "Preview failed (" + String((err && err.message) || err) + ")", data: null, seq: seq};
+        hxUpdatePreviewBox();
+      });
+  }
+  function hxPreviewContent() {
+    var pv = HX.rulePreview;
+    if (pv.loading) return [el("span", "gl-muted", "Calculating preview\u2026")];
+    if (pv.error) return [el("span", "hx-crit", pv.error)];
+    var d = pv.data;
+    if (!d) return [el("span", "gl-muted", "Pick a group to preview what it covers.")];
+    var kids = [
+      el("b", "num", "Covers " + (d.n || 0) + " now, and new ones later"),
+      el("span", "num gl-muted", [
+        (d.critical || 0) + " critical",
+        (d.warning || 0) + " warning",
+        (d.notread || 0) + " not read",
+        (d.ok || 0) + " OK"
+      ].join(" \u00B7 ") + (d.pinned ? " \u00B7 " + d.pinned + " pinned (stay on the page)" : "") + (d.exceptions ? " \u00B7 " + d.exceptions + " exception" + (d.exceptions === 1 ? "" : "s") : ""))
+    ];
+    if (Array.isArray(d.overlaps) && d.overlaps.length) {
+      var ovText = d.overlaps.map(function (ov) {
+        if (ov && typeof ov === "object") return String(ov.label || ov.name || ov.id || "");
+        return String(ov || "");
+      }).filter(Boolean).join(", ");
+      if (ovText) {
+        kids.push(el("div", "hx-pv-overlap", "Overlaps existing rule" + (d.overlaps.length === 1 ? "" : "s") + ": " + ovText));
+      }
+    }
+    var sample = Array.isArray(d.sample) ? d.sample.slice(0, 6) : [];
+    if (sample.length) {
+      var names = sample.map(function (nm) { return el("span", "hx-pv", null, {text: String(nm), title: String(nm)}); });
+      if ((d.n || 0) > sample.length) names.push(el("span", "gl-muted num", "+" + ((d.n || 0) - sample.length) + " more"));
+      kids.push(el("div", "hx-pv-names", names));
+    }
+    return kids;
+  }
+  function hxUpdatePreviewBox() {
+    var box = document.getElementById("hx-rule-preview-box");
+    if (!box) return;
+    clear(box);
+    add(box, hxPreviewContent());
+    var warnEl = document.getElementById("hx-rule-crit-warn");
+    if (warnEl && HX.ruleDraft) {
+      var hasCrit = !!(HX.rulePreview.data && HX.rulePreview.data.critical > 0);
+      var showWarn = hasCrit && HX.ruleDraft.crit === "back";
+      warnEl.hidden = !hasCrit;
+      warnEl.className = "hx-means" + (showWarn ? " warn" : "");
+      warnEl.textContent = showWarn
+        ? "Some matching objects are critical right now, so with the switch on they stay on the page and counted. Turn the switch off to quiet them now."
+        : "Some matching objects are critical right now; with the switch off they will stay out of sight even while critical.";
+    }
+  }
+
+  /* ---------- header chip & TV view cues ---------- */
+  function hxHeaderChip() {
+    if (!hasHide()) return null;
+    var n = hxCounts();
+    var total = n.hidden + n.ignored;
+    var err = hxError();
+    var kids = [hxIcon("hide")];
+    if (err) {
+      kids.push(el("span", "hx-crit-txt", "Hide list unavailable"));
+    } else if (total) {
+      kids.push(el("span", "num", n.hidden + " hidden"));
+      if (n.ignored) kids.push(el("span", "hx-sep num", " \u00B7 " + n.ignored + " ignored"));
+    } else {
+      kids.push(el("span", null, "Nothing hidden"));
+    }
+    if (!err && n.critKept > 0) {
+      kids.push(" ");
+      kids.push(el("span", "hx-dot", null, {"aria-hidden": "true"}));
+      kids.push(el("span", "hx-crit-cue num", " " + n.critKept + " critical kept out of sight"));
+    }
+    kids.push(" ");
+    kids.push(el("span", "gl-chev", "\u203A", {"aria-hidden": "true"}));
+    var title = err ? err : ("Hidden and ignored by the team: open to review or bring back" + (n.critKept ? " \u00B7 " + n.critKept + " critical kept out of sight" : ""));
+    return el("button", "hx-chip" + (err || n.critKept > 0 ? " crit" : ""), kids, {
+      type: "button",
+      "data-hx-sheet": "objects",
+      "data-vn-key": "hx:chip:" + n.hidden + ":" + n.ignored + ":" + n.critKept + (err ? ":err" : ""),
+      title: title
+    });
+  }
+  function hxWallCritBanner() {
+    if (!hasHide()) return null;
+    var n = hxCounts();
+    if (!n.critKept) return null;
+    return el("div", "hx-wall-crit", [
+      el("span", "hx-dot", null, {"aria-hidden": "true"}),
+      el("span", "num", n.critKept + " critical kept out of sight (hidden or ignored with Bring back off)")
+    ], {role: "alert", "data-vn-key": "hx:wall-crit:" + n.critKept});
+  }
+  function hxWallSummary() {
+    if (!hasHide()) return null;
+    var n = hxCounts();
+    if (!n.hidden && !n.ignored && !n.notCounted) return null;
+    var parts = [];
+    if (n.notCounted) parts.push(plural(n.notCounted, "problem") + " not counted");
+    parts.push(n.hidden + " hidden");
+    parts.push(n.ignored + " ignored");
+    return el("div", "hx-wall num", [
+      hxIcon("hide"),
+      el("span", null, "Not counted on this screen: " + parts.join(" \u00B7 "))
+    ], {"data-vn-key": "hx:wall:" + n.hidden + ":" + n.ignored + ":" + n.notCounted});
+  }
+
+  /* ---------- row button, detail line, LUN table ---------- */
+  function hxRowCell(kind, o) {
+    if (!hasHide()) return null;
+    var id = o.id || o.name;
+    if (o.hx) {
+      return el("button", "hx-state-btn", [
+        hxTag(o.hx),
+        canHide() ? el("span", "hx-car", "\u25BE", {"aria-hidden": "true"}) : null
+      ], {
+        type: "button",
+        "data-hx-open": kind + "|" + id,
+        title: hxSrcLine(o.hx) + (canHide() ? " \u00B7 click to change or bring back" : " \u00B7 click for details"),
+        "aria-label": o.name + " is " + (o.hx.exception ? "an exception" : o.hx.back ? "back because critical" : o.hx.pinKept ? "pinned, kept" : hxModeWord(o.hx.mode).toLowerCase()) + (canHide() ? " - change or bring back" : " - details"),
+        "data-vn-key": "hxbtn:" + kind + ":" + id + ":" + (o.hx.mode || "") + (o.hx.quiet ? "q" : "")
+      });
+    }
+    if (!canHide()) return el("span", "gl-muted", "");
+    var isPin = hxIsPinned(kind, id);
+    return el("button", "gl-btn sm hx-hide-btn" + (isPin ? " pinned" : ""), [
+      hxIcon("hide"),
+      el("span", "hx-t", "Hide"),
+      el("span", "hx-car", "\u25BE", {"aria-hidden": "true"})
+    ], {
+      type: "button",
+      "data-hx-open": kind + "|" + id,
+      "data-vn-key": "hxbtn:" + kind + ":" + id + ":none:" + (isPin ? "p" : "u"),
+      "aria-label": "Hide or ignore " + o.name,
+      title: isPin ? "Pinned: unpin first or pick Ignore" : "Hide or ignore " + o.name + " for the whole team"
+    });
+  }
+  function hxDetailLine(kind, o) {
+    if (!hasHide() || !o) return null;
+    var id = o.id || o.name;
+    if (o.hx) {
+      var st = o.hx;
+      var prefix = st.exception ? "Exception: shown and counted. " : st.back ? "Critical, so back on the page and counted. " : st.pinKept ? "Pinned, so kept on the page. " : st.hidden ? "Not on the page. " : st.quiet ? "Grey on the page, not counted. " : "";
+      return el("div", "hx-dline " + (st.back ? "back" : st.pinKept ? "pin" : (st.mode || "ignore")), [
+        hxTag(st),
+        el("span", "hx-dtext", null, {text: prefix + hxSrcLine(st)}),
+        canHide() ? el("button", "gl-btn sm", ["Change", el("span", "hx-car", "\u25BE", {"aria-hidden": "true"})], {
+          type: "button", "data-hx-open": kind + "|" + id, title: "Change or bring back"
+        }) : el("span", "gl-muted hx-ro-inline", "Read-only")
+      ], {"data-vn-key": "hx:d:" + (st.mode || "") + (st.quiet ? "q" : "")});
+    }
+    if (!canHide()) return null;
+    var isPin = hxIsPinned(kind, id);
+    return el("div", "hx-dline", [
+      el("button", "gl-btn sm hx-hide-btn" + (isPin ? " pinned" : ""), [
+        hxIcon("hide"),
+        el("span", "hx-t", "Hide or ignore"),
+        el("span", "hx-car", "\u25BE", {"aria-hidden": "true"})
+      ], {type: "button", "data-hx-open": kind + "|" + id, title: isPin ? "Pinned: unpin first or pick Ignore" : "Hide or ignore for the whole team"}),
+      el("span", "gl-muted", isPin ? "Pinned: unpin first to hide, or pick Ignore." : "Hide: off the page \u00B7 Ignore: grey, not counted.")
+    ], {"data-vn-key": "hx:d:none:" + (isPin ? "p" : "u")});
+  }
+  function hxHiddenLunsFor(v) {
+    if (Array.isArray(v.hidden_luns)) return v.hidden_luns;
+    var cnt = typeof v.hidden_luns === "number" ? v.hidden_luns : 0;
+    if (!cnt || !HX.doc || !Array.isArray(HX.doc.rows)) return [];
+    var prefix = String(v.id || "") + ":";
+    var out = [];
+    HX.doc.rows.forEach(function (r) {
+      if (r.kind !== "lun" || !r.state || !r.state.hidden) return;
+      if (prefix && String(r.id || "").indexOf(prefix) === 0) {
+        out.push({id: r.id, name: r.name, path: r.where || "", size_text: "", state: r.availability === "not_found" ? "not found" : "unknown", sev: r.sev || "notread", hx: r.state});
+      }
+    });
+    return out;
+  }
+  function hxLunSection(v) {
+    if (!v) return null;
+    var vis = Array.isArray(v.lun_rows) ? v.lun_rows : [];
+    var hid = hxHiddenLunsFor(v);
+    var hidCount = typeof v.hidden_luns === "number" ? v.hidden_luns : hid.length;
+    if (!vis.length && !hidCount) return null;
+    var cols = [
+      {label: "LUN", cls: "name"},
+      {label: "Size", num: true, cls: "c2"},
+      {label: "State", cls: "state"}
+    ];
+    if (hasHide()) cols.push({label: canHide() ? "Hide" : "Hidden", cls: "hx-col"});
+    function lunRow(l) {
+      var lv = Object.assign({vol_id: v.id, vol: v.name, cluster: v.cluster, svm: v.svm, site: v.site}, l);
+      var stLow = String(l.state || "").toLowerCase();
+      var stChip = stLow === "online" ? okMark("Online")
+        : (!stLow || stLow === "unknown" || stLow === "not_read") ? sevChip("notread", "Not read", {cls: "xs"})
+        : sevChip(l.sev || "crit", l.state || "Offline", {cls: "xs"});
+      var sel = ST.focusLun && ST.focusLun === l.id;
+      var trCls = (l.hx && l.hx.quiet ? "hx-quiet" : "") + (sel ? " hx-lun-selected" : "");
+      return el("tr", trCls.trim(), [
+        el("td", "name", [
+          el("span", "gl-name hx-lun-name", null, {text: l.name || l.path || l.id, title: l.path || l.name || l.id}),
+          l.path && l.path !== l.name ? el("small", "gl-muted hx-lun-path", null, {text: l.path, title: l.path}) : null
+        ]),
+        el("td", "num c2", l.size_text || "\u2014"),
+        el("td", "state", stChip),
+        hasHide() ? td("hx-col", hxRowCell("lun", lv)) : null
+      ], {"data-vn-key": "lun:" + l.id + hxRowKey(l), "data-hx-lun-id": l.id});
+    }
+    var subText = " \u00B7 " + vis.length + (hidCount ? " shown, " + hidCount + " hidden" : "");
+    var kids = [h3("LUNs on it", el("small", "gl-muted num", subText))];
+    if (vis.length) kids.push(table(cols, vis.map(lunRow), {cls: "hx-luns"}));
+    else kids.push(el("p", "gl-muted", "All LUNs on this volume are hidden."));
+    if (hidCount > 0) {
+      var wantOpen = !!HX.lunOpen[v.id] || (ST.focusLun && hid.some(function (l) { return l.id === ST.focusLun; }));
+      if (wantOpen) HX.lunOpen[v.id] = true;
+      var foldLbl = hidCount + " hidden LUN" + (hidCount === 1 ? "" : "s") + (wantOpen ? " \u2014 hide" : " \u2014 show");
+      var fbtn = el("button", "gl-fold", [
+        el("span", "pc-chevron", wantOpen ? "\u2304" : "\u203A", {"aria-hidden": "true"}),
+        foldLbl
+      ], {type: "button", "data-hx-lunfold": v.id, "aria-expanded": wantOpen ? "true" : "false"});
+      kids.push(fbtn);
+      if (wantOpen) {
+        if (hid.length) kids.push(table(cols, hid.map(lunRow), {cls: "hx-luns"}));
+        else kids.push(el("p", "gl-muted", "Open Hidden and ignored to view hidden LUNs."));
+      }
+    }
+    return el("section", "gl-sec", kids, {"data-vn-key": "hx:luns:" + v.id + ":" + vis.length + ":" + hidCount + ":" + (HX.lunOpen[v.id] ? "1" : "0")});
+  }
+  function hxOpenLunVolume(lunId, tab, isRefresh) {
+    var volId = "";
+    var na = (ST.data && ST.data.netapp) || {};
+    var vols = na.volumes || [];
+    for (var i = 0; i < vols.length; i++) {
+      var ls = (Array.isArray(vols[i].lun_rows) ? vols[i].lun_rows : []).concat(Array.isArray(vols[i].hidden_luns) ? vols[i].hidden_luns : []);
+      if (ls.some(function (l) { return l.id === lunId; })) { volId = vols[i].id; break; }
+    }
+    if (!volId) {
+      var parts = String(lunId || "").split(":");
+      if (parts.length >= 3) volId = parts.slice(0, 3).join(":");
+    }
+    if (!volId) {
+      return openSheet({title: lunId, crumbs: crumbsFor(tab, lunId), body: el("p", null, "Parent volume not found for this LUN."), isRefresh: isRefresh});
+    }
+    ST.focusLun = lunId;
+    return detailVol(volId, tab, isRefresh);
+  }
+
+  /* ---------- shared form (pop-up + Rules tab) ---------- */
+  var hxFormSeq = 0;
+  function hxForm(opts) {
+    opts = opts || {};
+    var val0 = Object.assign({mode: "hide", reason: "", note: "", until: "", date: "", crit: "back"}, opts.value || {});
+    var fid = "hxf" + (++hxFormSeq);
+    var wrap = el("div", "hx-form" + (opts.compact ? " compact" : ""));
+    var modes = el("div", "hx-modes", null, {role: "radiogroup", "aria-label": "Hide or ignore"});
+    [
+      ["hide", "Hide", "Off the page and out of the counts."],
+      ["ignore", "Ignore", "Stays grey on the page and out of the counts."]
+    ].forEach(function (m) {
+      var dis = !!(opts.noHide && m[0] === "hide");
+      var inp = el("input", null, null, {type: "radio", name: fid + "m", value: m[0], checked: val0.mode === m[0], disabled: dis});
+      modes.appendChild(el("label", "hx-mode" + (val0.mode === m[0] ? " on" : "") + (dis ? " off" : ""), [
+        inp,
+        el("span", "hx-mode-ic", hxIcon(m[0])),
+        el("b", null, m[1]),
+        el("small", null, dis ? opts.noHide : m[2])
+      ], {title: dis ? opts.noHide : m[2]}));
+    });
+    if (!opts.modeFixed) wrap.appendChild(modes);
+
+    var rs = el("select", "hx-sel", [el("option", null, null, {value: "", text: "Pick a reason"})].concat(HX_REASONS.map(function (r) {
+      return el("option", null, null, {value: r[0], text: r[1], selected: val0.reason === r[0]});
+    })), {"aria-label": "Why"});
+    rs.value = val0.reason || "";
+    var note = el("input", "hx-note", null, {
+      type: "text", maxLength: 60, value: val0.note || "",
+      placeholder: "Short note (1\u201360 characters)",
+      "aria-label": "Short note"
+    });
+    var us = el("select", "hx-sel", HX_UNTIL.map(function (u) {
+      return el("option", null, null, {value: u[0], text: u[1], selected: val0.until === u[0]});
+    }), {"aria-label": "Until"});
+    us.value = val0.until || "";
+    var minDate = hxAddDays(hxToday(), 1);
+    var dt = el("input", "hx-date", null, {
+      type: "date", min: minDate, value: val0.date || hxAddDays(hxToday(), 14),
+      "aria-label": "End date"
+    });
+    var fDate = el("label", "hx-f hx-f-date", [el("span", "hx-lbl", "End date"), dt]);
+    var fNote = el("label", "hx-f hx-f-note", [el("span", "hx-lbl", "Note (for Other)"), note]);
+    wrap.appendChild(el("div", "hx-fields", [
+      el("label", "hx-f", [el("span", "hx-lbl", "Why"), rs]),
+      el("label", "hx-f", [el("span", "hx-lbl", "Until"), us]),
+      fDate,
+      fNote
+    ]));
+    var critCb = el("input", null, null, {type: "checkbox", checked: val0.crit !== "stay"});
+    wrap.appendChild(el("label", "hx-switch", [
+      critCb,
+      el("span", "hx-sw", null, {"aria-hidden": "true"}),
+      el("span", null, "Bring it back if it turns critical")
+    ], {title: "On by default: critical objects come back to the page and counts"}));
+
+    var said = el("p", "hx-means");
+    wrap.appendChild(said);
+
+    function getVal() {
+      var m = wrap.querySelector('input[name="' + fid + 'm"]:checked');
+      var untilSel = us.value;
+      var iso = hxUntilIso(untilSel, dt.value);
+      return {
+        mode: opts.modeFixed || (m ? m.value : val0.mode),
+        reason: rs.value,
+        note: rs.value === "other" ? note.value.trim() : "",
+        until: untilSel,
+        date: dt.value,
+        untilIso: iso,
+        crit: critCb.checked ? "back" : "stay"
+      };
+    }
+    function sync() {
+      var x = getVal();
+      modes.querySelectorAll(".hx-mode").forEach(function (lbl) {
+        var inp = lbl.querySelector("input");
+        lbl.classList.toggle("on", !!(inp && inp.checked));
+      });
+      fDate.hidden = x.until !== "date";
+      fNote.hidden = x.reason !== "other";
+      var parts = [x.mode === "hide" ? "Hide: off the page and out of the counts." : "Ignore: stays grey on the page and out of the counts."];
+      parts.push(x.untilIso ? "End date: " + hxReturnDateText(x.untilIso) + "." : "No end date.");
+      if (opts.critNow) {
+        parts.push(x.crit === "back"
+          ? "It is critical now: with this switch on, it stays on the page and counted. Turn it off to quiet it now."
+          : "It is critical now: with this switch off, it stays out of sight and out of the counts.");
+      }
+      said.textContent = parts.join(" ");
+      said.classList.toggle("warn", !!(opts.critNow && x.crit === "back"));
+      if (opts.onChange) opts.onChange(x);
+    }
+    wrap.addEventListener("change", sync);
+    wrap.addEventListener("input", sync);
+    sync();
+    return {
+      node: wrap,
+      value: getVal,
+      valid: function () {
+        var x = getVal();
+        if (!x.reason) return {ok: false, msg: "Pick a reason first.", focus: rs};
+        if (x.reason === "other" && (x.note.length < 1 || x.note.length > 60)) {
+          return {ok: false, msg: "Enter a short note (1\u201360 characters) for Other.", focus: note};
+        }
+        if (x.until === "date" && (!/^\d{4}-\d{2}-\d{2}$/.test(x.date) || x.date < hxToday())) {
+          return {ok: false, msg: "Pick a valid end date (today or later).", focus: dt};
+        }
+        return {ok: true};
+      }
+    };
+  }
+
+  /* ---------- pop-up ("Hide or ignore") ---------- */
+  function hxClosePop(restoreFocus) {
+    if (!HX.pop) return;
+    var p = HX.pop;
+    HX.pop = null;
+    if (p.el && p.el.parentNode) p.el.parentNode.removeChild(p.el);
+    if (restoreFocus && p.lastFocus && p.lastFocus.isConnected && p.lastFocus.focus) {
+      try { p.lastFocus.focus({preventScroll: true}); } catch (e) {}
+    }
+  }
+  function hxPlacePop(popEl, anchor) {
+    var vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    var w = Math.min(430, vw - 24);
+    popEl.style.width = w + "px";
+    var left = 12, top = 12;
+    if (anchor && anchor.getBoundingClientRect) {
+      var r = anchor.getBoundingClientRect();
+      left = Math.min(Math.max(12, r.right - w), vw - w - 12);
+      var ph = popEl.offsetHeight || 320;
+      top = r.bottom + 6;
+      if (top + ph > vh - 8) top = Math.max(8, r.top - ph - 6);
+    }
+    popEl.style.left = left + "px";
+    popEl.style.top = top + "px";
+  }
+  function hxOpenPop(anchor, targets, key) {
+    if (HX.pop && key && HX.pop.key === key) { hxClosePop(true); return; }
+    hxClosePop(false);
+    var one = targets.length === 1 ? targets[0] : null;
+    var o = one && one.obj;
+    var st = o && o.hx;
+    var pinnedOnes = targets.filter(function (t) { return hxIsPinned(t.kind, t.id); });
+    var popEl = el("div", "hx-pop", null, {role: "dialog", "aria-label": "Hide or ignore"});
+    var state = {
+      el: popEl, anchor: anchor, targets: targets, key: key || "",
+      form: null, confirmUnpin: false, busy: false, error: "", stepMsg: "",
+      lastFocus: (document.activeElement && document.activeElement !== document.body) ? document.activeElement : anchor
+    };
+    HX.pop = state;
+
+    function showPopErr(msg) {
+      state.error = msg;
+      var box = popEl.querySelector(".hx-pop-err");
+      if (!box) {
+        box = el("div", "hx-pop-err", null, {role: "alert"});
+        var foot = popEl.querySelector(".hx-foot");
+        popEl.insertBefore(box, foot);
+      }
+      box.textContent = msg;
+    }
+    function setStepStatus(msg) {
+      var box = popEl.querySelector(".hx-pop-status");
+      if (!box) {
+        box = el("div", "hx-pop-status", null, {role: "status"});
+        var foot = popEl.querySelector(".hx-foot");
+        popEl.insertBefore(box, foot);
+      }
+      box.textContent = msg;
+    }
+    function buildBody() {
+      clear(popEl);
+      var titleTxt = targets.length > 1 ? ("Hide or ignore (" + targets.length + ")") : "Hide or ignore";
+      var xBtn = el("button", "hx-x", "\u00D7", {type: "button", "aria-label": "Close", title: "Close (Esc)"});
+      xBtn.addEventListener("click", function () { hxClosePop(true); });
+      popEl.appendChild(el("div", "hx-pop-h", [el("b", null, titleTxt), xBtn]));
+
+      if (one) {
+        var loc = hxObjWhere(one.kind, o);
+        popEl.appendChild(el("div", "hx-pop-target", [
+          el("div", "hx-pop-n", null, {text: o.name || one.id, title: o.name || one.id}),
+          loc ? el("div", "hx-pop-loc", null, {text: (HX_KIND_WORD[one.kind] || one.kind) + " \u00B7 " + loc}) : null
+        ]));
+      } else {
+        var firstNames = targets.slice(0, 3).map(function (t) { return (t.obj && t.obj.name) || t.id; }).join(", ");
+        var more = targets.length > 3 ? " +" + (targets.length - 3) + " more" : "";
+        popEl.appendChild(el("div", "hx-pop-n", null, {text: targets.length + " objects: " + firstNames + more, title: firstNames + more}));
+      }
+
+      if (targets.length > HX_MAX_BATCH) {
+        popEl.appendChild(el("p", "hx-note back", "Too many objects at once (at most " + HX_MAX_BATCH + " per save). Use a rule to cover a whole group instead."));
+        popEl.appendChild(el("div", "hx-btns", [
+          el("button", "gl-btn sm hx-go", ["Make a rule", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
+            type: "button", on: {click: function () { hxClosePop(false); HX.tab = "rules"; HX.ruleDraft = {scope: "svm", what: "vol", value: "", mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back"}; nav("#" + (ST.tab || "netapp") + "/hidden/rules"); }}
+          }),
+          el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { hxClosePop(true); }}})
+        ]));
+        popEl.appendChild(el("p", "hx-foot", "One shared list for the whole team."));
+        hxPlacePop(popEl, anchor);
+        return;
+      }
+
+      if (state.confirmUnpin) {
+        var vSave = state.savedVal;
+        popEl.appendChild(el("div", "hx-unpin-steps", [
+          el("b", null, "Two separate steps (not atomic)"),
+          el("ol", null, [
+            el("li", null, "Step 1: Unpin " + plural(pinnedOnes.length, "object") + " for the team."),
+            el("li", null, "Step 2: Hide " + plural(targets.length, "object") + " for the team.")
+          ]),
+          el("p", "hx-note", "If Step 1 succeeds and Step 2 fails, the object stays unpinned and shown on the page. You will see the exact result.")
+        ]));
+        if (state.stepMsg) popEl.appendChild(el("div", "hx-pop-status", state.stepMsg, {role: "status"}));
+        if (state.error) popEl.appendChild(el("div", "hx-pop-err", state.error, {role: "alert"}));
+        var go2 = el("button", "gl-btn sm hx-go", state.busy ? "Working\u2026" : "Confirm: unpin then hide", {
+          type: "button", disabled: state.busy,
+          on: {click: function () { runTwoStepUnpinHide(vSave); }}
+        });
+        var back2 = el("button", "gl-btn sm", "Back", {
+          type: "button", disabled: state.busy,
+          on: {click: function () { state.confirmUnpin = false; state.error = ""; state.stepMsg = ""; buildBody(); }}
+        });
+        var cancel2 = el("button", "gl-btn sm", "Cancel", {
+          type: "button", disabled: state.busy,
+          on: {click: function () { hxClosePop(true); }}
+        });
+        popEl.appendChild(el("div", "hx-btns", [go2, back2, cancel2]));
+        popEl.appendChild(el("p", "hx-foot", "Requires both Pin and Hide rights."));
+        hxPlacePop(popEl, anchor);
+        return;
+      }
+
+      if (one && st) {
+        popEl.appendChild(el("div", "hx-who", [hxTag(st), el("span", null, null, {text: hxSrcLine(st)})]));
+        if (st.back) popEl.appendChild(el("p", "hx-note back", "It turned critical, so it is back on the page and counted."));
+        if (st.pinKept) popEl.appendChild(el("p", "hx-note", "Pinned objects stay on the page even when a hide rule matches. Unpin it first to let the rule hide it."));
+        if (!canHide()) {
+          popEl.appendChild(el("p", "hx-note", "You can look, not change. Ask " + hideContact() + " for Hide in Admin > Access."));
+          popEl.appendChild(el("div", "hx-btns", [el("button", "gl-btn sm", "Close", {type: "button", on: {click: function () { hxClosePop(true); }}})]));
+        } else if (st.via === "rule") {
+          popEl.appendChild(el("div", "hx-btns", [
+            el("button", "gl-btn sm", ["Open rule", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
+              type: "button", on: {click: function () { hxClosePop(false); HX.tab = "rules"; HX.flashRule = st.src || ""; nav("#" + (ST.tab || "netapp") + "/hidden/rules"); }}
+            }),
+            el("button", "gl-btn sm hx-go", "Bring back only this one", {
+              type: "button", on: {click: function () {
+                hxPost({op: "except", item: {kind: one.kind, id: one.id}, src: st.src}, {
+                  undoMsg: "Exception saved: " + o.name + " stays shown",
+                  onOk: function () { hxClosePop(true); }
+                });
+              }}
+            }),
+            el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { hxClosePop(true); }}})
+          ]));
+        } else if (st.via === "aggr" || st.via === "vol") {
+          var pLabel = st.via === "aggr" ? "Open aggregate" : "Open volume";
+          popEl.appendChild(el("div", "hx-btns", [
+            el("button", "gl-btn sm", [pLabel, el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
+              type: "button", on: {click: function () {
+                var srcE = hxSrcEntry(st);
+                var pid = (srcE && srcE.ref) || st.src;
+                hxClosePop(false);
+                nav("#netapp/" + st.via + "/" + encodeURIComponent(pid));
+              }}
+            }),
+            el("button", "gl-btn sm hx-go", "Bring back only this one", {
+              type: "button", on: {click: function () {
+                hxPost({op: "except", item: {kind: one.kind, id: one.id}, src: st.src}, {
+                  undoMsg: "Exception saved: " + o.name + " stays shown",
+                  onOk: function () { hxClosePop(true); }
+                });
+              }}
+            }),
+            el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { hxClosePop(true); }}})
+          ]));
+        } else if (st.exception) {
+          popEl.appendChild(el("p", "hx-note", "This object is kept visible as an exception. Bring back removes the exception so the rule or parent applies again."));
+          popEl.appendChild(el("div", "hx-btns", [
+            el("button", "gl-btn sm hx-go", [hxIcon("back"), "Bring back"], {
+              type: "button", on: {click: function () {
+                hxPost({op: "remove", ids: [st.src]}, {
+                  undoMsg: "Exception removed for " + o.name,
+                  onOk: function () { hxClosePop(true); }
+                });
+              }}
+            }),
+            el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { hxClosePop(true); }}})
+          ]));
+        } else {
+          var eObj = hxSrcEntry(st) || {};
+          var isPinEdit = hxIsPinned(one.kind, one.id);
+          var fEdit = hxForm({
+            compact: true,
+            critNow: hxObjSev(one.kind, o) === "crit",
+            noHide: isPinEdit ? "Pinned: unpin first" : "",
+            value: {
+              mode: eObj.mode || st.mode || "ignore",
+              reason: eObj.reason || "",
+              note: eObj.note || "",
+              until: eObj.until ? "date" : "",
+              date: eObj.until || "",
+              crit: eObj.crit || "back"
+            }
+          });
+          state.form = fEdit;
+          popEl.appendChild(fEdit.node);
+          if (one.kind === "aggr") {
+            popEl.appendChild(el("p", "hx-note", "Hiding an aggregate hides its volumes too. Ignoring it keeps its volumes counted."));
+          }
+          if (state.error) popEl.appendChild(el("div", "hx-pop-err", state.error, {role: "alert"}));
+          var btnsE = [
+            el("button", "gl-btn sm hx-go", "Save changes", {
+              type: "button", on: {click: function () {
+                var chk = fEdit.valid();
+                if (!chk.ok) { showPopErr(chk.msg); if (chk.focus) chk.focus.focus(); return; }
+                var v = fEdit.value();
+                hxPost({op: "edit", id: st.src, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit}, {
+                  undoMsg: "Saved changes for " + o.name,
+                  onOk: function () { hxClosePop(true); },
+                  onErr: function (c, msg) { showPopErr((c ? c + ": " : "") + msg); }
+                });
+              }}
+            }),
+            el("button", "gl-btn sm", [hxIcon("back"), "Bring back"], {
+              type: "button", on: {click: function () {
+                hxPost({op: "remove", ids: [st.src]}, {
+                  undoMsg: "Brought back " + o.name,
+                  onOk: function () { hxClosePop(true); },
+                  onErr: function (c, msg) { showPopErr((c ? c + ": " : "") + msg); }
+                });
+              }}
+            })
+          ];
+          if (isPinEdit && canPin() && canHide()) {
+            btnsE.push(el("button", "gl-btn sm", [pinIcon(), "Unpin and hide"], {
+              type: "button", title: "Two steps: unpin first, then hide",
+              on: {click: function () {
+                var chk = fEdit.valid();
+                if (!chk.ok) { showPopErr(chk.msg); if (chk.focus) chk.focus.focus(); return; }
+                state.savedVal = Object.assign({}, fEdit.value(), {mode: "hide"});
+                state.confirmUnpin = true;
+                state.error = "";
+                buildBody();
+              }}
+            }));
+          }
+          btnsE.push(el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { hxClosePop(true); }}}));
+          popEl.appendChild(el("div", "hx-btns", btnsE));
+        }
+      } else {
+        var anyCrit = targets.some(function (t) { return hxObjSev(t.kind, t.obj) === "crit"; });
+        var fNew = hxForm({
+          compact: targets.length > 1,
+          critNow: anyCrit,
+          value: {mode: pinnedOnes.length ? "ignore" : "hide", crit: "back"},
+          noHide: pinnedOnes.length ? "Pinned: unpin first" : ""
+        });
+        state.form = fNew;
+        popEl.appendChild(fNew.node);
+        if (targets.some(function (t) { return t.kind === "aggr"; })) {
+          popEl.appendChild(el("p", "hx-note", "Hiding an aggregate hides its volumes too. Ignoring it keeps its volumes counted."));
+        }
+        if (pinnedOnes.length && !canPin()) {
+          popEl.appendChild(el("p", "hx-note", "To unpin and hide, you need both Pin and Hide rights. Pick Ignore instead, or ask " + hideContact() + " for Pin access."));
+        }
+        if (state.error) popEl.appendChild(el("div", "hx-pop-err", state.error, {role: "alert"}));
+        var btnsN = [
+          el("button", "gl-btn sm hx-go", "Save for the team", {
+            type: "button", on: {click: function () {
+              var chk = fNew.valid();
+              if (!chk.ok) { showPopErr(chk.msg); if (chk.focus) chk.focus.focus(); return; }
+              var v = fNew.value();
+              if (v.mode === "hide" && pinnedOnes.length) { showPopErr("Pinned objects cannot be hidden: unpin first or pick Ignore."); return; }
+              hxPost({
+                op: "set",
+                items: targets.map(function (t) { return {kind: t.kind, id: t.id}; }),
+                mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit
+              }, {
+                undoMsg: (v.mode === "hide" ? "Hidden" : "Ignored") + " for the team: " + (one ? o.name : targets.length + " objects"),
+                onOk: function () {
+                  if (targets.length > 1) TICK = {};
+                  hxClosePop(true);
+                },
+                onErr: function (c, msg) { showPopErr((c ? c + ": " : "") + msg); }
+              });
+            }}
+          })
+        ];
+        if (pinnedOnes.length && canPin() && canHide()) {
+          btnsN.push(el("button", "gl-btn sm", [pinIcon(), "Unpin and hide"], {
+            type: "button", title: "Two steps: unpin first, then hide",
+            on: {click: function () {
+              var chk = fNew.valid();
+              if (!chk.ok) { showPopErr(chk.msg); if (chk.focus) chk.focus.focus(); return; }
+              state.savedVal = Object.assign({}, fNew.value(), {mode: "hide"});
+              state.confirmUnpin = true;
+              state.error = "";
+              buildBody();
+            }}
+          }));
+        }
+        btnsN.push(el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { hxClosePop(true); }}}));
+        popEl.appendChild(el("div", "hx-btns", btnsN));
+      }
+      popEl.appendChild(el("p", "hx-foot", "One list for the whole team \u00B7 e-mail reports still list these objects."));
+      hxPlacePop(popEl, anchor);
+    }
+
+    function runTwoStepUnpinHide(vSave) {
+      if (state.busy) return;
+      state.busy = true;
+      state.error = "";
+      state.stepMsg = "Step 1 of 2: Unpinning\u2026";
+      buildBody();
+      var pinItems = pinnedOnes.map(function (t) { return {kind: t.kind, id: t.id}; });
+      pinPost({op: "remove", items: pinItems}, function () {
+        state.stepMsg = "Step 1 done (unpinned). Step 2 of 2: Hiding\u2026";
+        setStepStatus(state.stepMsg);
+        hxPost({
+          op: "set",
+          items: targets.map(function (t) { return {kind: t.kind, id: t.id}; }),
+          mode: "hide",
+          reason: vSave.reason,
+          note: vSave.note,
+          until: vSave.untilIso,
+          crit: vSave.crit
+        }, {
+          quietErr: true,
+          undoMsg: "Unpinned and hidden: " + (one ? o.name : targets.length + " objects"),
+          onOk: function () {
+            state.busy = false;
+            if (targets.length > 1) TICK = {};
+            hxClosePop(true);
+          },
+          onErr: function (code, msg) {
+            state.busy = false;
+            state.stepMsg = "Step 1 done (unpinned). Step 2 failed.";
+            state.error = "Unpinned, but Hide failed (" + (code ? code + ": " : "") + msg + "). The object stays unpinned and shown on the page.";
+            buildBody();
+            fetchData(false);
+          }
+        });
+      }, function (status, msg) {
+        state.busy = false;
+        state.stepMsg = "";
+        state.error = "Could not unpin (" + msg + "). Nothing was hidden; the object stays pinned and shown.";
+        buildBody();
+      });
+    }
+
+    document.body.appendChild(popEl);
+    buildBody();
+    var first = popEl.querySelector(".hx-mode.on input:not(:disabled), select, button.hx-go, button");
+    if (first) first.focus({preventScroll: true});
+  }
+
+  /* ---------- B's rule bar ("Make these N a rule ›") ---------- */
+  function hxChoices() {
+    return (HX.doc && Array.isArray(HX.doc.choices)) ? HX.doc.choices : [];
+  }
+  function hxFindChoice(scope, what, value) {
+    var list = hxChoices();
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      if (c.scope === scope && c.value === value && (!what || c.what === what)) return c;
+    }
+    return null;
+  }
+  function hxOpenRulePrefill(scope, what, value, tab) {
+    HX.tab = "rules";
+    HX.ruleDraft = {scope: scope, what: what || (scope === "prefix" ? "vol" : "vol"), value: value, mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back", editId: ""};
+    HX.rulePreview = {key: "", loading: false, error: "", data: null, seq: HX.rulePreview.seq + 1};
+    nav("#" + (tab || ST.tab || "netapp") + "/hidden/rules");
+    hxFetchPreview(HX.ruleDraft);
+  }
+  function hxFilterRuleBar() {
+    if (!canHide() || !HX.doc) return null;
+    if (VF.state || VF.capacity) return null;
+    var globalFiltered = ST.site !== "ALL";
+    var localSite = VF.site || (globalFiltered ? ST.site : "");
+    var cand = null;
+    if (VF.aggr && !VF.svm && !VF.q) {
+      var cAg = hxFindChoice("aggr", "", VF.aggr);
+      if (cAg) cand = cAg;
+    } else if (VF.svm && !VF.aggr && !VF.q) {
+      var cSvm = hxFindChoice("svm", "vol", VF.svm);
+      if (cSvm) {
+        if (!localSite) cand = cSvm;
+        else {
+          var allInSite = ((ST.data.netapp || {}).volumes || []).filter(function (v) { return v.svm === VF.svm; }).every(function (v) { return v.site === localSite; });
+          if (allInSite && cSvm.n === ((ST.data.netapp || {}).volumes || []).filter(function (v) { return v.svm === VF.svm; }).length) cand = cSvm;
+        }
+      }
+    } else if (VF.q && !VF.aggr && !VF.svm && !localSite) {
+      var cPf = hxFindChoice("prefix", "vol", VF.q);
+      if (cPf) cand = cPf;
+    }
+    if (!cand) return null;
+    var label = cand.scope === "aggr" ? ("Aggregate " + cand.label) : cand.scope === "svm" ? ("SVM " + cand.label) : ("Name starts with " + cand.label);
+    return el("div", "hx-rulebar", [
+      el("span", "hx-rbar-txt", [
+        el("b", null, label),
+        el("span", "gl-muted", " \u00B7 Rules cover objects added later too.")
+      ]),
+      el("button", "gl-btn sm hx-rbar-btn", [
+        hxIcon("hide"),
+        el("span", null, "Make these " + cand.n + " a rule"),
+        el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})
+      ], {
+        type: "button",
+        "data-vn-key": "hx:rbar:" + cand.scope + ":" + cand.value,
+        on: {click: function () { hxOpenRulePrefill(cand.scope, cand.what, cand.value, "netapp"); }}
+      })
+    ], {"data-vn-key": "hx:rulebar:" + cand.scope + ":" + cand.value});
+  }
+  function hxDsRuleBar(dss) {
+    if (!canHide() || !HX.doc) return null;
+    var prefixes = hxChoices().filter(function (c) {
+      if (c.scope !== "prefix" || c.what !== "ds") return false;
+      return !dss || !dss.length || dss.some(function (d) { return String(d.name || "").indexOf(c.value) === 0; });
+    });
+    if (!prefixes.length) return null;
+    var key = (dss && dss[0] && dss[0].site) || "ALL";
+    var curVal = HX.dsPrefix[key] || (prefixes.length === 1 ? prefixes[0].value : "");
+    var curChoice = prefixes.filter(function (p) { return p.value === curVal; })[0] || null;
+    var sel = el("select", "hx-sel hx-ds-pref-sel", [el("option", null, null, {value: "", text: "Pick datastore name start\u2026"})].concat(prefixes.map(function (c) {
+      return el("option", null, null, {value: c.value, text: c.label + " \u00B7 " + c.n + " datastores" + (c.where ? " \u00B7 " + c.where : ""), selected: c.value === curVal});
+    })), {"aria-label": "Datastore name start for a rule"});
+    sel.value = curVal;
+    var btn = el("button", "gl-btn sm hx-rbar-btn", [
+      hxIcon("hide"),
+      el("span", null, curChoice ? ("Make these " + curChoice.n + " a rule") : "Make a rule"),
+      el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})
+    ], {
+      type: "button",
+      disabled: !curChoice,
+      title: "Opens the Rules tab with this datastore prefix prefilled",
+      on: {click: function () {
+        var chosen = prefixes.filter(function (p) { return p.value === sel.value; })[0];
+        if (chosen) hxOpenRulePrefill("prefix", "ds", chosen.value, "vmware");
+      }}
+    });
+    sel.addEventListener("change", function () {
+      HX.dsPrefix[key] = sel.value;
+      var chosen = prefixes.filter(function (p) { return p.value === sel.value; })[0] || null;
+      btn.disabled = !chosen;
+      btn.querySelector("span").textContent = chosen ? ("Make these " + chosen.n + " a rule") : "Make a rule";
+    });
+    return el("div", "hx-rulebar hx-ds-rulebar", [
+      el("span", "hx-rbar-txt", [el("b", null, "Datastore rule"), el("span", "gl-muted", " \u00B7 pick a name start")]),
+      sel,
+      btn
+    ], {"data-vn-key": "hx:dsrbar:" + key});
+  }
+
+  /* ---------- the single "Hidden and ignored" sheet ---------- */
+  function hxCompareTable() {
+    var cols = [
+      {label: "Where", cls: "hx-vs-w"},
+      {label: "Show", cls: "hx-vs-c"},
+      {label: "Ignore", cls: "hx-vs-c"},
+      {label: "Hide", cls: "hx-vs-c"}
+    ];
+    var data = [
+      ["Lists and tables", "Normal", "Shown grey", "Not shown"],
+      ["Tiles and To fix", "Counted", "Not counted", "Not counted"],
+      ["TV view", "Counted", "Not counted", "Not shown"],
+      ["Pinned objects", "Allowed", "Allowed, grey", "Unpin first"]
+    ];
+    return el("div", "hx-vs-wrap", [
+      el("h3", "gl-h3 hx-vsh", "Hide vs Ignore: what counts where"),
+      table(cols, data.map(function (r) {
+        return el("tr", "", r.map(function (txt, idx) { return el("td", idx ? "hx-vs-c" : "hx-vs-w", txt); }));
+      }), {cls: "hx-vs"}),
+      el("p", "hx-email-note", [el("b", null, "E-mail reports still list these objects.")])
+    ], {"data-vn-key": "hx:vs"});
+  }
+  function hxObjectsTab() {
+    var rows = (HX.doc && Array.isArray(HX.doc.rows)) ? HX.doc.rows : [];
+    var n = hxCounts();
+    var critN = rows.filter(function (r) { return r.state && (r.state.back || r.state.critKept); }).length;
+    var soonN = rows.filter(function (r) { var e = hxSrcEntry(r.state); return e && hxEndsSoon(e.until); }).length;
+    var fl = [
+      ["all", "All", rows.length],
+      ["hidden", "Hidden", n.hidden],
+      ["ignored", "Ignored", n.ignored],
+      ["crit", "Critical", critN],
+      ["soon", "Ends soon", soonN]
+    ];
+    var barEl = el("div", "hx-filters", fl.map(function (f) {
+      var on = HX.filter === f[0];
+      return el("button", "vp-chip" + (on ? " on" : "") + (f[0] === "crit" && n.critKept ? " crit" : ""), [
+        el("span", null, f[1]),
+        el("b", "num", String(f[2] || 0))
+      ], {
+        type: "button", "data-hx-filter": f[0], "aria-pressed": on ? "true" : "false",
+        title: f[0] === "soon" ? "Ends in the next 7 days" : ("Show " + f[1].toLowerCase())
+      });
+    }));
+
+    var filtered = rows.filter(function (r) {
+      var st = r.state || {};
+      var e = hxSrcEntry(st);
+      if (HX.filter === "hidden") return !!st.hidden;
+      if (HX.filter === "ignored") return !!(st.quiet && !st.hidden);
+      if (HX.filter === "crit") return !!(st.back || st.critKept);
+      if (HX.filter === "soon") return !!(e && hxEndsSoon(e.until));
+      return true;
+    }).sort(function (a, b) {
+      var sa = a.state || {}, sb = b.state || {};
+      var ra = sa.critKept ? 0 : sa.back ? 1 : sa.hidden ? 2 : sa.quiet ? 3 : 4;
+      var rb = sb.critKept ? 0 : sb.back ? 1 : sb.hidden ? 2 : sb.quiet ? 3 : 4;
+      return ra - rb || String(a.name || a.id).localeCompare(String(b.name || b.id));
+    });
+
+    var out = [barEl];
+    var sel = Object.keys(HX.ticks).filter(function (k) { return HX.ticks[k]; });
+    if (canHide() && sel.length) {
+      out.push(el("div", "vp-tickbar hx-tickbar", [
+        el("b", "num", sel.length + " ticked"),
+        el("button", "gl-btn sm hx-go", [hxIcon("back"), "Bring back " + sel.length], {
+          type: "button", on: {click: function () {
+            hxPost({op: "remove", ids: sel}, {
+              undoMsg: "Brought back " + plural(sel.length, "entry", "entries"),
+              onOk: function () { HX.ticks = Object.create(null); }
+            });
+          }}
+        }),
+        el("button", "gl-btn sm", "Clear", {type: "button", on: {click: function () { HX.ticks = Object.create(null); refreshOpenSheet(); }}})
+      ], {role: "status", "data-vn-key": "hx:otick:" + sel.length}));
+    }
+
+    var groups = ["aggr", "vol", "lun", "ds"];
+    groups.forEach(function (gk) {
+      var gr = filtered.filter(function (r) { return r.kind === gk; });
+      if (!gr.length) return;
+      var limit = HX.gShown[gk] || 8;
+      var slice = gr.slice(0, limit);
+      out.push(el("div", "hx-ghead", [el("h3", null, HX_KIND_PLURAL[gk]), el("span", "gl-muted num", String(gr.length))]));
+      out.push(el("div", "hx-list", slice.map(function (r) {
+        var st = r.state || {};
+        var e = hxSrcEntry(st) || {};
+        var isDirect = st.via === "item" && !!st.src;
+        var availChip = r.availability === "not_found" ? sevChip("notread", "Not found", {cls: "xs"})
+          : r.availability === "not_read" ? sevChip("notread", "Not read", {cls: "xs"}) : null;
+        var acts = [];
+        if (canHide()) {
+          if (st.via !== "rule" && st.via !== "aggr" && st.via !== "vol" && st.src && !st.exception) {
+            var nextCrit = (e.crit || "back") === "back" ? "stay" : "back";
+            acts.push(el("button", "hx-critbtn" + (nextCrit === "stay" ? " on" : ""), [
+              el("span", "hx-sw", null, {"aria-hidden": "true"}),
+              el("span", null, nextCrit === "stay" ? "Back if critical" : "Stays if critical")
+            ], {
+              type: "button", "aria-pressed": nextCrit === "stay" ? "true" : "false",
+              on: {click: function () {
+                hxPost({op: "edit", id: st.src, mode: e.mode || st.mode, reason: e.reason, note: e.note || "", until: e.until || "", crit: nextCrit}, {
+                  undoMsg: nextCrit === "back" ? "Comes back when critical" : "Stays out of sight when critical"
+                });
+              }}
+            }));
+          }
+          if (st.via === "rule") {
+            acts.push(el("button", "gl-btn sm", ["Rule", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
+              type: "button", on: {click: function () { HX.tab = "rules"; HX.flashRule = st.src || ""; nav("#" + (ST.tab || "netapp") + "/hidden/rules", {replace: true}); }}
+            }));
+            acts.push(el("button", "gl-btn sm", "Bring back only this one", {
+              type: "button", on: {click: function () {
+                hxPost({op: "except", item: {kind: r.kind, id: r.id}, src: st.src}, {
+                  undoMsg: "Exception saved: " + (r.name || r.id) + " stays shown"
+                });
+              }}
+            }));
+          } else if (st.via === "aggr" || st.via === "vol") {
+            acts.push(el("button", "gl-btn sm", "Bring back only this one", {
+              type: "button", on: {click: function () {
+                hxPost({op: "except", item: {kind: r.kind, id: r.id}, src: st.src}, {
+                  undoMsg: "Exception saved: " + (r.name || r.id) + " stays shown"
+                });
+              }}
+            }));
+          } else if (isDirect) {
+            acts.push(el("button", "gl-btn sm", ["Change", el("span", "hx-car", "\u25BE", {"aria-hidden": "true"})], {
+              type: "button", "data-hx-open": r.kind + "|" + r.id, title: "Change or bring back"
+            }));
+            acts.push(el("button", "gl-btn sm", [hxIcon("back"), "Bring back"], {
+              type: "button", on: {click: function () {
+                hxPost({op: "remove", ids: [st.src]}, {
+                  undoMsg: "Brought back " + (r.name || r.id)
+                });
+              }}
+            }));
+          }
+        }
+        return el("div", "hx-row" + (st.critKept ? " crit" : ""), [
+          canHide() && isDirect ? el("label", "hx-tick", [
+            el("input", null, null, {
+              type: "checkbox", checked: !!HX.ticks[st.src], "aria-label": "Tick " + (r.name || r.id),
+              on: {change: function (ev) {
+                if (ev.target.checked) HX.ticks[st.src] = true; else delete HX.ticks[st.src];
+                refreshOpenSheet();
+              }}
+            })
+          ]) : el("span", "hx-tick"),
+          el("div", "hx-main", [
+            el("div", "hx-l1", [
+              el("span", "hx-kind", HX_KIND_WORD[r.kind] || r.kind),
+              el("a", "hx-name", null, {
+                href: hxHashFor(r.kind, r.id), text: r.name || r.id, title: (r.name || r.id) + " \u2014 open details",
+                on: {click: function (ev) { ev.preventDefault(); nav(hxHashFor(r.kind, r.id)); }}
+              }),
+              hxTag(st),
+              availChip,
+              r.sev === "crit" ? sevChip("crit", st.critKept ? "Critical, kept" : "Critical", {cls: "xs"}) : null
+            ]),
+            el("div", "hx-l2", null, {text: [r.where || r.site, hxSrcLine(st)].filter(Boolean).join(" \u00B7 "), title: [r.where || r.site, hxSrcLine(st)].filter(Boolean).join(" \u00B7 ")})
+          ]),
+          acts.length ? el("div", "hx-acts", acts) : null
+        ], {"data-vn-key": "hx:or:" + r.kind + ":" + r.id + ":" + (st.mode || "") + (st.quiet ? "q" : "")});
+      })));
+      if (gr.length > limit) {
+        var rem = gr.length - limit;
+        var nextAdd = Math.min(rem, HX_FOLD_STEP);
+        out.push(el("button", "gl-fold", [
+          el("span", "pc-chevron", "\u203A", {"aria-hidden": "true"}),
+          "Show " + nextAdd + " more " + HX_KIND_PLURAL[gk].toLowerCase() + (rem > nextAdd ? " (" + rem + " left)" : "")
+        ], {type: "button", on: {click: function () { HX.gShown[gk] = limit + HX_FOLD_STEP; refreshOpenSheet(); }}}));
+      } else if (limit > 8 && gr.length > 8) {
+        out.push(el("button", "gl-fold", [
+          el("span", "pc-chevron", "\u2304", {"aria-hidden": "true"}),
+          "Show fewer"
+        ], {type: "button", on: {click: function () { delete HX.gShown[gk]; refreshOpenSheet(); }}}));
+      }
+    });
+
+    if (!filtered.length) {
+      out.push(el("p", "gl-muted hx-empty", rows.length ? "Nothing matches this filter." : "Nothing is hidden or ignored. Use Hide beside an aggregate, volume, LUN or datastore."));
+    }
+    return out;
+  }
+  function hxRulesTab(preserveDraft) {
+    var rules = (HX.doc && Array.isArray(HX.doc.rules)) ? HX.doc.rules : [];
+    var rows = (HX.doc && Array.isArray(HX.doc.rows)) ? HX.doc.rows : [];
+    var out = [el("p", "hx-lede", "A rule covers a whole group, including new objects added later.")];
+    rules.forEach(function (r) {
+      var covered = rows.filter(function (x) { return x.state && x.state.via === "rule" && x.state.src === r.id; });
+      var excCount = rows.filter(function (x) { var e = hxSrcEntry(x.state); return x.state && x.state.exception && e && e.src === r.id; }).length;
+      var critCnt = covered.filter(function (x) { return x.sev === "crit"; }).length;
+      var pinCnt = covered.filter(function (x) { return x.state && x.state.pinKept; }).length;
+      var openCov = !!HX.ruleCoverOpen[r.id];
+      var cardKids = [
+        el("div", "hx-l1", [el("b", "hx-rname", null, {text: hxRuleText(r), title: hxRuleText(r)}), hxTag({mode: r.mode})]),
+        el("div", "hx-l2", null, {text: [hxReasonText(r) + (r.note && r.reason !== "other" ? " (" + r.note + ")" : ""), r.by, r.at ? hxDayText(r.at) : "", r.until ? "until " + hxDayText(r.until) : "no end date"].filter(Boolean).join(" \u00B7 ")}),
+        el("div", "hx-l3 num", [
+          el("span", null, "Covers " + covered.length + " now"),
+          critCnt ? el("span", "hx-crit", " \u00B7 " + critCnt + " critical (" + (r.crit === "back" ? "back" : "kept out of sight") + ")") : null,
+          pinCnt ? el("span", null, " \u00B7 " + pinCnt + " pinned, kept") : null,
+          excCount ? el("span", null, " \u00B7 " + excCount + " exception" + (excCount === 1 ? "" : "s")) : null
+        ])
+      ];
+      if (canHide()) {
+        var rBtns = [
+          el("button", "hx-critbtn" + (r.crit === "back" ? " on" : ""), [
+            el("span", "hx-sw", null, {"aria-hidden": "true"}),
+            el("span", null, r.crit === "back" ? "Back if critical" : "Stays if critical")
+          ], {
+            type: "button", "aria-pressed": r.crit === "back" ? "true" : "false",
+            on: {click: function () {
+              var nextC = r.crit === "back" ? "stay" : "back";
+              hxPost({op: "edit", id: r.id, mode: r.mode, reason: r.reason, note: r.note || "", until: r.until || "", crit: nextC}, {
+                undoMsg: nextC === "back" ? "Rule brings critical objects back" : "Rule keeps critical objects out of sight"
+              });
+            }}
+          }),
+          el("button", "gl-btn sm", "Edit", {type: "button", on: {click: function () {
+            HX.ruleDraft = {scope: r.scope, what: r.what || "vol", value: r.value, label: r.label || r.value, mode: r.mode, reason: r.reason, note: r.note || "", until: r.until ? "date" : "", date: r.until || "", crit: r.crit || "back", editId: r.id};
+            hxFetchPreview(HX.ruleDraft);
+            hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false);
+          }}}),
+          el("button", "gl-btn sm", [hxIcon("back"), "Remove rule"], {
+            type: "button", on: {click: function () {
+              hxPost({op: "remove", ids: [r.id]}, {undoMsg: "Removed rule: " + hxRuleText(r)});
+            }}
+          })
+        ];
+        if (covered.length) {
+          rBtns.push(el("button", "gl-btn sm ghost", [openCov ? "Hide objects" : "Not this one (" + covered.length + ")", el("span", "gl-chev", openCov ? "\u2304" : "\u203A", {"aria-hidden": "true"})], {
+            type: "button", on: {click: function () { HX.ruleCoverOpen[r.id] = !openCov; refreshOpenSheet(); }}
+          }));
+        }
+        cardKids.push(el("div", "hx-btns", rBtns));
+      }
+      if (canHide() && openCov && covered.length) {
+        cardKids.push(el("div", "hx-rule-cov", covered.slice(0, 30).map(function (obj) {
+          return el("div", "hx-rule-cov-row", [
+            el("span", "hx-name", null, {text: obj.name || obj.id, title: obj.name || obj.id}),
+            el("button", "gl-btn sm", "Not this one", {
+              type: "button", on: {click: function () {
+                hxPost({op: "except", item: {kind: obj.kind, id: obj.id}, src: r.id}, {
+                  undoMsg: "Exception saved: " + (obj.name || obj.id) + " stays shown"
+                });
+              }}
+            })
+          ]);
+        })));
+      }
+      out.push(el("div", "hx-rule" + (HX.flashRule === r.id ? " flash" : ""), cardKids, {"data-vn-key": "hx:rule:" + r.id + ":" + r.crit}));
+    });
+    if (!rules.length) out.push(el("p", "gl-muted", "No rules yet."));
+    if (!canHide()) return out;
+
+    if (!HX.ruleDraft) {
+      out.push(el("button", "gl-btn hx-newrule", ["+ Add a rule", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
+        type: "button", on: {click: function () {
+          HX.ruleDraft = {scope: "", what: "vol", value: "", mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back", editId: ""};
+          HX.rulePreview = {key: "", loading: false, error: "", data: null, seq: HX.rulePreview.seq + 1};
+          hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false);
+        }}
+      }));
+      return out;
+    }
+
+    if (preserveDraft && document.getElementById("hx-rule-form-wrap")) {
+      out.push(el("div", "hx-ruleform", null, {id: "hx-rule-form-wrap", "data-vn-key": "hx:rf:" + ((HX.ruleDraft && HX.ruleDraft.editId) || "new"), "data-hx-preserve": "1"}));
+      return out;
+    }
+
+    var dr = HX.ruleDraft;
+    var rfWrap = el("div", "hx-ruleform", null, {id: "hx-rule-form-wrap", "data-vn-key": "hx:rf:" + (dr.editId || "new")});
+    rfWrap.appendChild(el("h3", null, dr.editId ? "Edit rule" : "New rule"));
+    var scopeKey = dr.scope === "prefix" ? ("prefix:" + (dr.what || "vol")) : (dr.scope || "");
+    if (!dr.editId) {
+      var scopeSel = el("select", "hx-sel", [el("option", null, null, {value: "", text: "1. Pick what kind of group"})].concat(HX_SCOPES.map(function (s) {
+        return el("option", null, null, {value: s[0], text: s[1], selected: scopeKey === s[0]});
+      })), {"aria-label": "Kind of group"});
+      scopeSel.value = scopeKey;
+      scopeSel.addEventListener("change", function () {
+        var v = scopeSel.value;
+        if (v.indexOf("prefix:") === 0) { dr.scope = "prefix"; dr.what = v.slice(7); }
+        else { dr.scope = v; dr.what = "vol"; }
+        dr.value = "";
+        HX.rulePreview = {key: "", loading: false, error: "", data: null, seq: HX.rulePreview.seq + 1};
+        hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false);
+      });
+      rfWrap.appendChild(scopeSel);
+
+      if (dr.scope) {
+        var opts = hxChoices().filter(function (c) {
+          return c.scope === dr.scope && (dr.scope !== "prefix" || c.what === dr.what);
+        });
+        var valSel = el("select", "hx-sel", [el("option", null, null, {value: "", text: "2. Pick which one (" + opts.length + ")"})].concat(opts.map(function (c) {
+          var noun = c.what === "ds" ? "datastores" : "volumes";
+          var txt = c.label + " \u00B7 " + c.n + " " + noun + (c.where ? " \u00B7 " + c.where : "");
+          return el("option", null, null, {value: c.value, text: txt, selected: dr.value === c.value});
+        })), {"aria-label": "Which group"});
+        valSel.value = dr.value || "";
+        valSel.addEventListener("change", function () {
+          dr.value = valSel.value;
+          hxFetchPreview(dr);
+          hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false);
+        });
+        rfWrap.appendChild(valSel);
+      }
+    } else {
+      rfWrap.appendChild(el("div", "hx-rname", null, {text: hxRuleText(dr)}));
+    }
+
+    if (dr.value) {
+      rfWrap.appendChild(el("div", "hx-preview", hxPreviewContent(), {id: "hx-rule-preview-box", "data-vn-key": "hx:pv"}));
+      rfWrap.appendChild(el("p", "hx-means", "", {id: "hx-rule-crit-warn", hidden: true}));
+      var rForm = hxForm({
+        value: {mode: dr.mode, reason: dr.reason, note: dr.note, until: dr.until, date: dr.date, crit: dr.crit},
+        onChange: function (x) {
+          var modeOrCritChanged = x.mode !== dr.mode || x.crit !== dr.crit;
+          dr.mode = x.mode; dr.reason = x.reason; dr.note = x.note; dr.until = x.until; dr.date = x.date; dr.crit = x.crit;
+          if (modeOrCritChanged) hxFetchPreview(dr);
+        }
+      });
+      rfWrap.appendChild(rForm.node);
+      var rErr = el("div", "hx-pop-err", "", {role: "alert", hidden: true});
+      rfWrap.appendChild(rErr);
+      rfWrap.appendChild(el("div", "hx-btns", [
+        el("button", "gl-btn sm hx-go", dr.editId ? "Save changes" : "Save the rule for the team", {
+          type: "button", on: {click: function () {
+            var chk = rForm.valid();
+            if (!chk.ok) { rErr.textContent = chk.msg; rErr.hidden = false; if (chk.focus) chk.focus.focus(); return; }
+            rErr.hidden = true;
+            var v = rForm.value();
+            var payload = dr.editId
+              ? {op: "edit", id: dr.editId, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit}
+              : {op: "add_rule", scope: dr.scope, what: dr.what || "vol", value: dr.value, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit};
+            hxPost(payload, {
+              undoMsg: dr.editId ? "Saved rule changes" : ("Rule saved for the team: " + dr.value),
+              onOk: function () { HX.ruleDraft = null; },
+              onErr: function (code, msg) { rErr.textContent = (code ? code + ": " : "") + msg; rErr.hidden = false; }
+            });
+          }}
+        }),
+        el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { HX.ruleDraft = null; hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false); }}})
+      ]));
+      hxFetchPreview(dr);
+    } else {
+      rfWrap.appendChild(el("div", "hx-btns", [
+        el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { HX.ruleDraft = null; hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false); }}})
+      ]));
+    }
+    out.push(rfWrap);
+    return out;
+  }
+  function hxHistoryLine(h) {
+    var op = String(h.op || "");
+    var base = h.what || "";
+    if (!base) {
+      if (op === "expire") base = "End date passed" + (h.until ? " (" + hxDayText(h.until) + ")" : "");
+      else if (op === "add_rule") base = "Rule added (" + hxModeWord(h.mode) + ")";
+      else if (op === "set") base = hxModeWord(h.mode) + " for the team";
+      else if (op === "edit") {
+        base = "Edited";
+        if (h.prev && h.next) {
+          var diffs = [];
+          ["mode", "reason", "until", "crit"].forEach(function (k) {
+            if (h.prev[k] !== undefined && h.prev[k] !== h.next[k]) {
+              diffs.push(k + ": " + (h.prev[k] || "none") + " \u2192 " + (h.next[k] || "none"));
+            }
+          });
+          if (diffs.length) base += " (" + diffs.join(", ") + ")";
+        }
+      } else if (op === "except") base = "Exception added (kept shown)";
+      else if (op === "remove") base = "Brought back";
+      else if (op === "restore") base = "Undone";
+      else if (op === "crit_back") base = "Returned automatically: turned critical";
+      else if (op === "crit_rehide") base = "Exclusion renewed automatically: no longer critical";
+      else base = op || "Changed";
+    }
+    if (h.reason) base += " \u00B7 " + hxReasonText(h);
+    return base;
+  }
+  function hxHistoryTab() {
+    var hist = (HX.doc && Array.isArray(HX.doc.history)) ? HX.doc.history : [];
+    var out = [el("p", "hx-lede", "Newest first. Keeps the newest 10,000 rows or 90 days, whichever comes first.")];
+    if (!hist.length) {
+      out.push(el("p", "gl-muted", "No history yet."));
+      return out;
+    }
+    var slice = hist.slice(0, HX.histLimit);
+    out.push(el("div", "hx-list", slice.map(function (r, idx) {
+      var kindLbl = r.kind ? (HX_KIND_WORD[r.kind] || r.kind) : (String(r.id || "").indexOf("r") === 0 ? "Rule" : "Item");
+      var line = hxHistoryLine(r) + " \u00B7 " + (r.by || "automatic") + " \u00B7 " + hxStampText(r.at);
+      return el("div", "hx-row hist", [
+        el("span", "hx-tick"),
+        el("div", "hx-main", [
+          el("div", "hx-l1", [el("span", "hx-kind", kindLbl), el("span", "hx-name", null, {text: r.name || r.id || "", title: r.name || r.id || ""})]),
+          el("div", "hx-l2", null, {text: line, title: line})
+        ])
+      ], {"data-vn-key": "hx:h:" + (r.revision || idx) + ":" + (r.id || idx)});
+    })));
+    if (hist.length > HX.histLimit) {
+      out.push(el("button", "gl-fold", [
+        el("span", "pc-chevron", "\u203A", {"aria-hidden": "true"}),
+        "Show more (" + (hist.length - HX.histLimit) + " older)"
+      ], {type: "button", on: {click: function () { HX.histLimit += HX_HIST_PAGE; refreshOpenSheet(); }}}));
+    }
+    return out;
+  }
+  function hxSheetRoute(r, tab, isRefresh) {
+    if (r && r.id && ["objects", "rules", "history"].indexOf(r.id) >= 0) HX.tab = r.id;
+    if (HIDE_SRC && !HX.loaded && !HX.loading) hxFetchSheet(true);
+    var n = hxCounts();
+    var histLen = (HX.doc && Array.isArray(HX.doc.history)) ? HX.doc.history.length : 0;
+    var err = hxError();
+    var preserveDraft = !!(isRefresh && HX.tab === "rules" && HX.ruleDraft);
+    var sum = el("div", "hx-sum", [
+      el("div", "hx-k", [el("b", "num", String(n.hidden)), el("span", null, "Hidden"), el("small", null, "not on the page")]),
+      el("div", "hx-k", [el("b", "num", String(n.ignored)), el("span", null, "Ignored"), el("small", null, "grey, not counted")]),
+      el("div", "hx-k" + (n.critKept ? " crit" : ""), [el("b", "num", String(n.back + n.critKept)), el("span", null, "Critical"), el("small", "num", n.back + " back \u00B7 " + n.critKept + " kept")]),
+      el("div", "hx-k", [el("b", "num", String(n.notCounted)), el("span", null, "Problems not counted now"), el("small", null, "excluded right now")])
+    ]);
+    var tabs = el("div", "hx-tabs", [
+      ["objects", "Objects", n.hidden + n.ignored],
+      ["rules", "Rules", n.rules],
+      ["history", "History", histLen]
+    ].map(function (t) {
+      var on = HX.tab === t[0];
+      return el("button", "hx-tab" + (on ? " on" : ""), [t[1], el("span", "gl-cnt num", String(t[2] || 0))], {
+        type: "button", "data-hx-tab": t[0], "aria-pressed": on ? "true" : "false", role: "tab", "aria-selected": on ? "true" : "false"
+      });
+    }), {role: "tablist"});
+    var body = [
+      err ? el("div", "gl-err-banner", [el("span", null, null, {text: err})], {role: "alert"}) : null,
+      sum,
+      hxCompareTable(),
+      canHide() ? null : el("p", "hx-ro", [hxIcon("hide"), "You can look, not change. Ask " + hideContact() + " for Hide in Admin > Access."]),
+      tabs
+    ].concat(HX.tab === "rules" ? hxRulesTab(preserveDraft) : HX.tab === "history" ? hxHistoryTab() : hxObjectsTab());
+    body.push(el("p", "hx-foot", "One shared list for everybody \u00B7 Changes affect VI & NetApp, TV view and To fix only. E-mail reports still list these objects."));
+    openSheet({
+      eyebrow: "VI & NetApp \u00B7 shared by the team",
+      title: "Hidden and ignored",
+      crumbs: crumbsFor(tab, "Hidden and ignored"),
+      body: body,
+      isRefresh: isRefresh
+    });
+    if (HX.flashRule) setTimeout(function () { HX.flashRule = ""; }, 1600);
+  }
+
+  /* ---------- delegated listeners for Hide / Ignore ---------- */
+  document.addEventListener("click", function (ev) {
+    var t = ev.target && ev.target.closest ? ev.target.closest("[data-hx-open],[data-hx-sheet],[data-hx-tab],[data-hx-filter],[data-hx-ticked],[data-hx-lunfold]") : null;
+    if (HX.pop && ev.target && ev.target.isConnected && !ev.target.closest(".hx-pop") && !(t && (t.hasAttribute("data-hx-open") || t.hasAttribute("data-hx-ticked")))) {
+      hxClosePop(false);
+    }
+    if (!t) return;
+    function at(n) { return t.getAttribute("data-" + n); }
+    if (t.hasAttribute("data-hx-open")) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var key = at("hx-open"), idx = key.indexOf("|");
+      var kind = key.slice(0, idx), id = key.slice(idx + 1);
+      var obj = hxFindObj(kind, id);
+      if (obj) hxOpenPop(t, [{kind: kind, id: id, obj: obj}], key);
+    } else if (t.hasAttribute("data-hx-ticked")) {
+      ev.preventDefault();
+      var ts = tickedKeys().map(function (k) {
+        var ref = pinRef(k), obj = hxFindObj(ref.kind, ref.id);
+        return obj ? {kind: ref.kind, id: ref.id, obj: obj} : null;
+      }).filter(Boolean);
+      if (ts.length) hxOpenPop(t, ts, "ticked:" + ts.length);
+    } else if (t.hasAttribute("data-hx-sheet")) {
+      ev.preventDefault();
+      HX.tab = at("hx-sheet") || HX.tab;
+      hxFetchSheet(true);
+      nav("#" + (ST.tab || "netapp") + "/hidden/" + HX.tab);
+    } else if (t.hasAttribute("data-hx-tab")) {
+      HX.tab = at("hx-tab");
+      nav("#" + (ST.tab || "netapp") + "/hidden/" + HX.tab, {replace: true});
+    } else if (t.hasAttribute("data-hx-filter")) {
+      HX.filter = at("hx-filter");
+      refreshOpenSheet();
+    } else if (t.hasAttribute("data-hx-lunfold")) {
+      var vid = at("hx-lunfold");
+      HX.lunOpen[vid] = !HX.lunOpen[vid];
+      refreshOpenSheet();
+    }
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && HX.pop) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      hxClosePop(true);
+    }
+  }, true);
+  window.addEventListener("resize", function () { if (HX.pop) hxClosePop(false); });
+  window.addEventListener("hashchange", function () { if (HX.pop) hxClosePop(false); });
+  window.addEventListener("popstate", function () { if (HX.pop) hxClosePop(false); });
+  window.addEventListener("scroll", function (ev) {
+    if (!HX.pop || (ev.target && ev.target.closest && ev.target.closest(".hx-pop"))) return;
+    var a = HX.pop.anchor;
+    if ((!a || !a.isConnected) && HX.pop.key) {
+      a = document.querySelector('[data-hx-open="' + CSS.escape(HX.pop.key) + '"]');
+      if (a) HX.pop.anchor = a;
+    }
+    if (a && a.isConnected) hxPlacePop(HX.pop.el, a);
+  }, true);
 
   /* ---------- boot ---------- */
   window.__viOps = {

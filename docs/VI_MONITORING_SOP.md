@@ -1,8 +1,6 @@
 # SOP: monitoring VMware and NetApp
 
-**Operations > VI & NetApp** shows problems and affected services.
-
-New here? Read **VI for beginners** first.
+**Operations > VI & NetApp** shows problems and services. New here? Read **VI for beginners**.
 
 ## 1. What things are
 
@@ -14,27 +12,29 @@ New here? Read **VI for beginners** first.
 | Right now | Urgent work | Read only |
 | Gauges | Counts and worst percentages | Opens the item or its tab |
 | Needs attention | Causes, worst first | **Details** shows impact |
-| Volume warnings | Fullest warning volumes | **Show all** or **Show it** filters NetApp |
+| Volume warnings | Fullest warning volumes | **Show all** or **Show it** filters |
 | Pinned | Space and days to full | Opens the item |
 | Centers | Site health | Opens the selected system |
-| How the parts hang together, live | Hosts to storage | Box opens list, badge opens issue |
+| How the parts hang together, live | Hosts to storage | Box or badge opens item |
 | Where the old controls went | Tool locations | Expands list |
-| Feed line | Age of the data, or unread feeds | Hover an unread count for ages and reasons |
-| Find host, VM, datastore, volume | Matches in the current view | Opens the item or the VM's host |
+| Feed line | Data age or unread feeds | Hover for ages and reasons |
+| Find host, VM, datastore, volume | Matches in view | Opens item or VM host |
 | Help | States, steps and guides | Opens guides and PDFs |
-| Sources | vCenters and NetApp clusters | Opens the Sources panel |
-| TV view | Wall display with up to eight pins | **Exit TV view** returns to the page |
+| Sources | vCenters and NetApp | Opens Sources panel |
+| Hidden and ignored | Excluded counts | Opens list, rules, history |
+| Hide | Item or group status | Opens **Hide or ignore** |
+| TV view | Wall, up to eight pins | **Exit TV view** returns |
 
 | Gauge | Green means | Look when |
 |---|---|---|
 | Hosts up | No host down | A host disconnects |
-| Room for a failure | Every cluster with two or more hosts can lose one | A cluster **has no spare host** |
-| Busiest cluster | Load below limits | CPU or memory hits its limit |
-| Fullest datastore | Space used below warning level | Usage reaches the marked limit |
-| Fullest aggregate | Pool usage below warning level | The pool reaches its limit |
-| NetApp disks | No disk problems | A node needs attention |
-| Takeover ready | Nodes can cover their partners | Takeover is off |
-| Copies on time | Copies are current | A copy is late or broken |
+| Room for a failure | Clusters of 2+ can lose one | **Has no spare host** |
+| Busiest cluster | Load below limits | CPU or memory hits limit |
+| Fullest datastore | Below warn level | Hits marked limit |
+| Fullest aggregate | Below warn level | Hits pool limit |
+| NetApp disks | No disk problems | Node needs attention |
+| Takeover ready | Partners covered | Takeover is off |
+| Copies on time | Copies current | Copy late or broken |
 
 | State | Means | Do |
 |---|---|---|
@@ -83,6 +83,13 @@ Press **Pin** to add or **Pinned** to remove.
 Admins and users with **Sources** in **Admin > Access** add, test and remove portal sources.
 Test first; settings sources stay locked. Portal sources show live here and in tables, not in e-mail reports.
 
+### Hidden and ignored
+
+With **Hide** in **Admin > Access**, pick **Hide** (off page) or **Ignore** (grey, not counted); e-mail reports still list these objects.
+Pick a reason, end date and **Bring it back if it turns critical** (on by default).
+Pinned items allow **Ignore**; **Unpin and hide** needs **Pin** and **Hide**.
+Use **Rules** for groups, **Bring back** to restore; readers see who and why.
+
 ### Data looks old or Not read
 
 Hover over the unread feed count for each feed's age and reason. Try **More > Refresh now**.
@@ -92,6 +99,7 @@ Check vCenter or System Manager. If still unread, tell the portal admin.
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
+| 1.199.0 | 2026-12-28 | Hide or ignore objects, rules, LUN list, history | 1–3 |
 | 1.198.0 | 2026-12-28 | Sources panel for live vCenters and NetApp | 1–3 |
 | 1.197.0 | 2026-12-28 | Short how-to-use SOP, new Help link text | 1–3 |
 | 1.194.0 | 2026-12-28 | Shared pins, volume list and clearer events | 2 |
