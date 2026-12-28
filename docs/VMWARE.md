@@ -403,9 +403,10 @@ what the guest touched recently. Check the application's own settings and use in
 With an optional **Report database** credential (reader or writer), the report reads the last 60 days of
 [stored samples](#vm-performance-history) in batches. It matches powered-on VMs by the vCenter and VM instance
 UUIDs. It only selects data, even with a writer login. Each VM needs seven full days of usable five-minute CPU
-values (7 × 288 samples). Gaps add no time. A VM with fewer samples or an ambiguous or missing UUID stays on
-vCenter history. The 30-minute and two-hour backfill never enters a five-minute percentile. With enough CPU data
-but too few active memory readings, the report makes no memory change.
+values (7 × 288 samples), including at least half the expected samples in the last three days (432 of 864).
+For a shorter window, half of that window must be present. Gaps add no time. A VM with too few samples
+or an ambiguous or missing UUID stays on vCenter history. The 30-minute and two-hour backfill never enters a
+five-minute percentile. With enough CPU data but too few active memory readings, the report makes no memory change.
 
 The fallback uses vCenter's 2-hour averages over 30 days, or 30-minute averages over 7 days where needed.
 Both paths keep daily averages over the year and guest disks from VMware Tools.
@@ -420,21 +421,25 @@ How it decides with the default settings:
 
 - **CPU** targets 70% use at the 95th percentile (p95), with at least 2 vCPUs, even sizes from 4 up and at most
   half removed at once. With vCenter history the busiest available interval average must fit at 100%.
-- **Stored CPU peaks** need three consecutive five-minute values at or above 85%. A gap breaks the run.
-  Shorter bursts set no peak floor. Use the highest three-point average in the run. A sustained peak must fit
-  at 100%. A one-off keeps full weight for 30 days, then drops to half and fades linearly to zero at 90 days.
-- **Recurring peaks** keep full weight and must fit at 85%. They occur in the same local hour on three separate
+- **Stored CPU peaks** use the average of every three consecutive five-minute readings. A gap breaks the run.
+  Even a peak below 85% can hold back a cut. The peak must fit at 100% CPU. A one-off keeps full weight for
+  30 days, then drops to half and fades linearly to zero at 90 days. The report shows its age and weight.
+- **Recurring peaks** keep full weight throughout the window. They occur in the same local hour on three separate
   days, on the same weekday and hour in three weeks, or on the first day of two months or the last day of two months.
   Elapsed time follows UTC slots across clock changes. The repeated local hour counts once per date.
+  For growth, all three readings must reach 85%. Use the third-highest daily peak in the pattern, or the
+  second-highest for the first or last day of the month. That repeated high level must fit at 85% CPU.
   Take the largest of the p95, sustained and recurring CPU needs before rounding and applying the limits.
   A nightly 20-minute run at 100% on 8 vCPUs calls for 10 vCPUs once it meets the growth rule.
 - **Size changes** can make old percentages misleading. Where available, the report divides CPU MHz used
-  (`cpu.usagemhz.average`) by today's vCPU count times the host's MHz per core. Otherwise it uses the recorded percentage.
+  (`cpu.usagemhz.average`) by today's vCPU count times the host's MHz per core. Without MHz, it multiplies
+  the stored percentage by that day's vCPU count and divides by today's count.
   Stored CPU ready uses that UTC day's vCPU count. Active memory percentages use that day's memory in MB
   before comparison with today's size.
-- **Limited** appears when the busiest use reaches 90% of a CPU limit. Check the limit before changing vCPUs.
+- **Limited** appears when the highest observed CPU use reaches 90% of a CPU limit. Even one stored five-minute
+  reading counts at full weight. Check the limit before changing vCPUs.
   For example, 25% of 8 vCPUs at 2500 MHz reaches a 5000 MHz limit. All 8 stay. CPU and memory cuts respect reservations.
-  Without host speed, the report checks p95 CPU MHz directly. Without either reading it keeps all vCPUs.
+  Without host speed, the report checks the highest stored CPU MHz or vCenter's p95 MHz. Without either reading it keeps all vCPUs.
   A VM that also needs memory appears under *Too small* with the limit in its reasons.
 - **The year's busiest day** can only hold back a cut. Turbo and I/O threads can take CPU over 100%. The report
   shows the reading and counts it as 100% for sizing. A memory day above 100% is suspect and left out. The reason
@@ -444,7 +449,9 @@ How it decides with the default settings:
   blocks memory cuts. Otherwise keep at least 90% of consumed p95. Keep at least 2 GB (Windows 4 GB),
   remove at most half and only suggest cuts of at least 25% and 2 GB.
 - **Growth** needs 85% CPU or 90% active memory at p95, or a recurring high CPU peak, and that much use on
-  at least 3 separate days (`vm_rightsize_grow_days`) in the selected window. A one-off peak cannot cause growth. Calendar days use `report_time_zone` when set, otherwise UTC.
+  at least 3 separate days (`vm_rightsize_grow_days`) in the selected window. A stored CPU day counts as busy
+  if its own p95 reaches 85% or three consecutive readings reach 85%. A one-off peak cannot cause growth.
+  Calendar days use `report_time_zone` when set, otherwise UTC.
   Fewer busy days go under *Watch*. Growth uses the memory minimum and the CPU reservation and busiest interval.
   Growth stops at twice the current size. The report says when the CPU need is higher.
 - **Not enough history** means vCenter also has less than 90% of `vm_rightsize_min_days` (7 days by default).
@@ -2601,7 +2608,8 @@ or set `vm_rightsize_db: false` to skip the check. For a connection error, check
 `vm_metrics_db_timeout` and PyMySQL in the execution environment. For missing tables, start
 [VM - collect performance](#vm-performance-history) on the same database. For read errors or a missing
 or unsupported version, check SELECT on `vm_metric_day` and `schema_version`, the `vm_metrics` version
-(1) and the collector release. The report never creates or repairs tables.
+(1) and the collector release. An empty sample blob also triggers fallback for the whole report.
+Only SQL NULL means the counter was not collected. The report never creates or repairs tables.
 
 ### SA-VMET-01
 

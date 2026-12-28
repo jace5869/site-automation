@@ -398,10 +398,10 @@ class Suggestions(unittest.TestCase):
 
 
 class StoredPeaks(unittest.TestCase):
-    def workload(self, bursts=(), days=30):
+    def workload(self, bursts=(), days=30, base=1000):
         start = datetime.datetime(2026, 1, 5, tzinfo=datetime.timezone.utc)
         times = [start + datetime.timedelta(minutes=i * 5) for i in range(288 * days)]
-        values = [1000] * len(times)
+        values = [base] * len(times)
         for day, slots in bursts:
             i = day * 288 + 24
             values[i:i + len(slots)] = slots
@@ -430,11 +430,47 @@ class StoredPeaks(unittest.TestCase):
         v["stats"]["recurring"] = 200
         self.assertEqual(size(v)["cpu"]["suggested"], 16)
 
+    def test_below_threshold_runs_hold_cuts_even_when_repeated_only_long_ago(self):
+        for days in (range(60), range(3)):
+            v = self.workload([(day, [8000] * 6) for day in days], days=60)
+            st = v["stats"]
+            self.assertEqual((st["cpu_p95"], st["sustained"], st["busy_days"], st["recurring"]), (10, 80, 0, 0))
+            self.assertEqual(size(v)["cpu"]["suggested"], 8)
+
+    def test_growth_uses_level_reached_on_separate_days(self):
+        for days in ((0, 1, 2), (26, 54)):
+            v = self.workload([(d, [8500, 15000 if d == days[0] else 8500, 8500]) for d in days], days=60)
+            self.assertEqual(v["stats"]["recurring"], 85)
+            self.assertGreater(v["stats"]["peak"], 100)
+            self.assertEqual(size(v, grow_days=len(days))["cpu"]["suggested"], 8)
+
+    def test_limit_uses_observed_maximum(self):
+        for bursts in ([(d, [2500] * 12) for d in range(30)], [(0, [2500])]):
+            v = self.workload(bursts, base=500)
+            v.update(host_mhz=2500, cpu_limit_mhz=5000)
+            v["stats"].update(cpu_max_5m=None, cpu_max_30m=None)
+            self.assertEqual(v["stats"]["cpu_p95"], 5)
+            self.assertEqual(size(v)["verdict"], f.LIMITED)
+
+    def test_daily_p95_counts_without_high_runs(self):
+        v = self.workload([(d, [9500, 9500, 8000] * 80) for d in range(30)])
+        st = v["stats"]
+        self.assertEqual((st["cpu_p95"], st["busy_days"], st["recurring"]), (95, 30, 0))
+        self.assertIn("CPU: busy on 30 of 30 days", size(v)["why"])
+
+    def test_discount_note_and_email_sentences(self):
+        v = self.workload([(0, [10000] * 3)], days=41)
+        row = f._size_row(f.vm_rightsize([v])[0], False)
+        self.assertIn("40 days ago", row[-1])
+        self.assertIn("weight.\n5-minute values", row[-1])
+        v = self.workload([(day, [9500] * 3) for day in range(3)])
+        self.assertIn("30 days.\nBusy", f._size_row(f.vm_rightsize([v])[0], False)[-1])
+
     def test_flat_spike_gap_year_and_confidence(self):
-        for slots in ([], [10000], [10000, 10000, None, 10000, 10000]):
+        for slots, average in [([], 10), ([10000], 40), ([10000, 10000, None, 10000, 10000], 70)]:
             v = self.workload([(0, slots)])
-            self.assertFalse(v["stats"]["sustained"])
-            self.assertEqual(size(v)["cpu"]["suggested"], 4)
+            self.assertEqual(v["stats"]["sustained"], average)
+            self.assertEqual(size(v)["cpu"]["suggested"], 6 if None in slots else 4)
             self.assertEqual(size(v, conf_days=30 if None not in slots else 29)["confidence"], "High")
             if None in slots:
                 self.assertIn("history", size(v, conf_days=30)["doubts"][0])

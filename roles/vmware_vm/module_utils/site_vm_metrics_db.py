@@ -103,7 +103,7 @@ def days(series, step, start, end):
 
 
 def unpack(blob, step):
-    return list(PACK[step].unpack(zlib.decompress(blob))) if blob else [MISSING] * (86400 // step)
+    return list(PACK[step].unpack(zlib.decompress(blob))) if blob is not None else [MISSING] * (86400 // step)
 
 
 def summary(points):

@@ -73,6 +73,7 @@ import datetime
 import math
 import os
 import time
+from bisect import bisect_right
 from functools import lru_cache
 
 from ansible.module_utils import site_report_db as db
@@ -93,6 +94,7 @@ COUNTERS = {"cpu.usage.average": "cpu", "cpu.usagemhz.average": "mhz", "cpu.read
             "mem.consumed.average": "consumed", "mem.vmmemctl.average": "balloon", "mem.swapped.average": "swapped"}
 CPU = ("cpu.usage.average", "cpu.usagemhz.average")
 YEAR = CPU + ("mem.usage.average",)
+RECENT_DAYS = 3
 
 
 def percentile(values, p):
@@ -175,46 +177,74 @@ def busiest_day(values, times, tz=None):
 
 def cpu_peaks(values, times, high, now, tz):
     """UTC slots keep runs continuous across clock changes. Classify them by local calendar."""
-    groups, busy = {}, set()
+    groups, older, busy = {}, {}, set()
     sustained = peak = 0.0
-    start = 0
+    discount = {}
+    threshold = high * 100
     step = datetime.timedelta(seconds=300)
-    for i, value in enumerate(values):
-        if value is None or value < high * 100:
-            start = i + 1
+    # Newest first: a lower, older run cannot raise the cut floor.
+    for i in range(len(values) - 3, -1, -1):
+        a, b, c = values[i], values[i + 1], values[i + 2]
+        if a is None or b is None or c is None:
             continue
-        if i > start and times[i] - times[i - 1] != step:
-            start = i
-        if i - start < 2:
+        level = (a + b + c) / 300.0
+        hot = a >= threshold and b >= threshold and c >= threshold
+        if level <= sustained and not hot:
             continue
-        # Overlapping triples let a long run qualify in each hour it covers.
-        level = (value + values[i - 1] + values[i - 2]) / 300.0
-        stamp = times[i - 2]
-        age = (now - stamp.timestamp()) / 86400
-        peak = max(peak, level)
-        # One-offs older than 30 days start at half weight and fade to zero at 90.
-        weight = 1 if age <= 30 else max(0, (90 - age) / 120)
-        sustained = max(sustained, level * weight)
+        stamp = times[i]
+        if times[i + 1] - stamp != step or times[i + 2] - times[i + 1] != step:
+            continue
+        if level > sustained:
+            # One-offs older than 30 days start at half weight and fade to zero at 90.
+            age = (now - stamp.timestamp()) / 86400
+            weight = 1 if age <= 30 else max(0, (90 - age) / 120)
+            if level > peak:
+                peak = level
+                if weight < 1:
+                    discount = dict(peak_age=int(age), peak_weight=weight * 100)
+            sustained = max(sustained, level * weight)
+        if not hot and level <= sustained:
+            continue
         local = stamp.astimezone(tz or datetime.timezone.utc)
         day, hour = local.date(), local.hour
-        busy.add(day)
+        if hot:
+            busy.add(_date(stamp, tz))
         keys = [("hour", hour), (day.weekday(), hour)]
         if day.day == 1:
             keys.append(("first", None))
         if (day + datetime.timedelta(days=1)).day == 1:
             keys.append(("last", None))
         for key in keys:
-            days = groups.setdefault(key, {})
-            days[day] = max(days.get(day, 0), level)
+            if level > sustained:  # Repeated older runs keep full weight, even below the growth threshold.
+                days = older.setdefault(key, {})
+                days[day] = max(days.get(day, 0), level)
+            if hot:
+                days = groups.setdefault(key, {})
+                days[day] = max(days.get(day, 0), level)
+
+    # Nearest-rank daily p95 is high if more than 5% of that day's readings are high.
+    daily = {}
+    for t, value in zip(times, values):
+        if value is not None:
+            counts = daily.setdefault(_date(t, tz), [0, 0])
+            counts[0] += 1
+            counts[1] += value >= threshold
+    busy.update(d for d, (n, hits) in daily.items() if hits * 20 > n)
+
+    for (_, hour), days in older.items():
+        need = 2 if hour is None else 3
+        if len(days) >= need:
+            sustained = max(sustained, sorted(days.values(), reverse=True)[need - 1])
 
     best, label, dates = (0.0, 0, False), "", set()
     for (kind, hour), days in groups.items():
         # A weekday on three distinct dates necessarily spans three weeks.
         # First (or last) days on two distinct dates span two months.
-        if len(days) < (2 if hour is None else 3):
+        need = 2 if hour is None else 3
+        if len(days) < need:
             continue
         dates.update(days)
-        rank = (max(days.values()), len(days), kind != "hour")
+        rank = (sorted(days.values(), reverse=True)[need - 1], len(days), kind != "hour")
         if rank <= best:
             continue
         best = rank
@@ -224,7 +254,8 @@ def cpu_peaks(values, times, high, now, tz):
             when = "on %d days" % len(days) if kind == "hour" else "on " + (
                 "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays")[kind]
             label = "%s %02d:00-%02d:00" % (when, hour, (hour + 1) % 24)
-    return dict(sustained=sustained, peak=peak, busy_days=len(busy), recurring=best[0], recurring_days=len(dates), pattern=label)
+    return dict(sustained=sustained, peak=peak, busy_days=len(busy), recurring=best[0],
+                recurring_days=len(dates), pattern=label, **discount)
 
 
 def stored_stats(rows, vm, p, now, tz, calendar):
@@ -242,7 +273,9 @@ def stored_stats(rows, vm, p, now, tz, calendar):
         times.extend(stamps)
         for k, blob in zip(samples, blobs):
             points = store.unpack(blob, 300)[first:stop]
-            if k == "ready":
+            if k == "cpu" and old_cpus and cpus and old_cpus != cpus:
+                scale = old_cpus / cpus
+            elif k == "ready":
                 scale = cpus / old_cpus if old_cpus and cpus else None
             elif k == "mem":
                 scale = old_mb / memory if old_mb and memory else None
@@ -253,11 +286,16 @@ def stored_stats(rows, vm, p, now, tz, calendar):
     count = sum(x is not None for x in usage)
     if not count or count < p["min_days"] * 288:
         return None
+    recent = min(RECENT_DAYS, p["db_days"])
+    cutoff = datetime.datetime.fromtimestamp(now - recent * 86400, datetime.timezone.utc)
+    if sum(x is not None for x in usage[bisect_right(times, cutoff):]) < recent * 288 / 2:
+        return None
     # Do not recommend a memory change on a handful of active memory readings.
     if sum(x is not None for x in samples["mem"]) < p["min_days"] * 288:
         samples["mem"] = []
     samples["cpu"] = usage
     st = summarize(samples, 300, cpus, times, tz=tz)
+    st["cpu_mhz_max"] = max((x for x in samples["mhz"] if x is not None), default=None)
     st.update(cpu_peaks(usage, times, p["cpu_high_pct"], now, tz))
     st.update(samples=count, days=_r(count / 288), window_days=p["db_days"])
     return st

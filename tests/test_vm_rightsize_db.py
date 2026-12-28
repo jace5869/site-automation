@@ -67,7 +67,35 @@ class Reader(unittest.TestCase):
         done = inventory()
         self.assertEqual(rs.read_history(conn, done, dict(PARAMS, min_days=1, db_days=1, point_days=0), NOW - 43200), 1)
         st = done[0][1]["vms"][0]["stats"]
-        self.assertEqual((st["samples"], st["cpu_p95"], st["cpu_max"], st["peak"]), (288, 10, 80, 0))
+        self.assertEqual((st["samples"], st["cpu_p95"], st["cpu_max"]), (288, 10, 80))
+        self.assertAlmostEqual(st["peak"], (80 + 80 + 10) / 3)
+
+    def test_recent_half_window_required_per_vm(self):
+        conn = Local()
+        self.addCleanup(conn.conn.close)
+        config = dict(name="app01", cpus=8, memory_mb=16384)
+        batch = {}
+        for uid, recent in (("vm-0", 0), ("vm-1", 431), ("vm-2", 432)):
+            for i in range(53, 60):
+                batch["vc", uid, DAY - dt.timedelta(days=i), 300] = config, dict(cpu=samples(1000))
+            if recent:
+                batch["vc", uid, DAY, 300] = config, dict(cpu=samples(1000))
+                batch["vc", uid, DAY - dt.timedelta(days=2), 300] = config, dict(cpu=samples(1000, recent - 288))
+        db.write(conn, batch)
+        done = inventory(3)
+        self.assertEqual(rs.read_history(conn, done, PARAMS, NOW), 1)
+        self.assertEqual([v["stats"]["interval"] for v in done[0][1]["vms"]], [7200, 7200, 300])
+
+    def test_percent_fallback_after_resize(self):
+        conn = Local()
+        self.addCleanup(conn.conn.close)
+        config = dict(name="app01", cpus=4, memory_mb=16384)
+        db.write(conn, {("vc", "vm-0", DAY - dt.timedelta(days=i), 300):
+                        (config, dict(cpu=samples(8000), mhz={0: 16000})) for i in range(7)})
+        done = inventory()
+        self.assertEqual(rs.read_history(conn, done, PARAMS, NOW), 1)
+        st = done[0][1]["vms"][0]["stats"]
+        self.assertEqual((st["cpu_p95"], st["cpu_max"]), (40, 80))
 
     def test_inventory_identity(self):
         content = center(3)
@@ -85,10 +113,10 @@ class Reader(unittest.TestCase):
             vms, _ = perf._list(content, dict(PARAMS, datacenter="", vms=[], clusters=[], exclude=[]))
         self.assertEqual([v.get("vm_uuid") for _, v in vms], [None, "vm-1"])
 
-    def report(self, env, enabled=True, version=1, missing=False, down=False, broken=False):
+    def report(self, env, enabled=True, version=1, missing=False, down=False, broken=False, batches=None):
         conn, module = Mock(), Mock(params=dict(PARAMS, db=enabled))
         cur = conn.cursor.return_value
-        cur.fetchall.side_effect = [[] if missing else [("vm_metric_day",), ("schema_version",)], [], []]
+        cur.fetchall.side_effect = [[] if missing else [("vm_metric_day",), ("schema_version",)]] + (batches or [[], []])
         cur.fetchone.return_value = (version,) if version else None
         done = inventory() + inventory(vc="vc02")
         if broken:
@@ -122,6 +150,17 @@ class Reader(unittest.TestCase):
                 self.assertNotIn("test-only", line)
                 self.assertEqual(dict(result, info=[]), baseline)
         self.assertEqual(self.report(ENV)["info"], [])
+
+    def test_empty_blob_rejects_whole_report(self):
+        packed = db.merge(DAY, 300, {"cpu": samples(1000)}, {})[2::6]
+        self.assertNotIn(b"", packed)
+        self.assertIsNone(packed[1])
+        rows = [("vm-0", DAY - dt.timedelta(days=i), 8, 16384, packed[0]) + (None,) * 6 for i in reversed(range(7))]
+        broken = [("vm-0", DAY, 8, 16384, b"") + (None,) * 6]
+        result = self.report(ENV, batches=[rows, broken])
+        line, = result["info"]
+        self.assertIn("SA-RIGHT-01", line)
+        self.assertEqual(dict(result, info=[]), self.report(ENV, enabled=False))
 
     def test_lost_second_batch_keeps_vcenter(self):
         done = inventory(2)
