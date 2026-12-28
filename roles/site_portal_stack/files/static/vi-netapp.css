@@ -497,6 +497,16 @@ a.gl-chain-node:hover { transform: translateY(-1px); box-shadow: var(--shadow); 
 .gl-none-line { margin: 0; padding: 2px 4px; }
 .gl-plain { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; text-align: left; font-size: 13px; }
 .gl-plain.num, .gl-root .gl-plain.num { white-space: normal; text-align: left; }
+.gl-ems { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; font-size: 13px; line-height: 1.45; }
+.gl-ems > li { display: grid; gap: 4px; min-width: 0; padding: 8px 12px; border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; }
+.gl-ems p { margin: 0; max-width: 80ch; text-align: left; white-space: normal; }
+.gl-ems-h { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; }
+.gl-ems-h > b { min-width: 0; }
+.gl-ems .gl-kvs { font-size: 13px; }
+.gl-ems summary { cursor: pointer; width: fit-content; color: var(--accent); font-weight: 600; }
+.gl-ems summary:hover { text-decoration: underline; }
+.gl-ems .gl-ems-raw { margin-top: 4px; color: var(--muted); font-size: 12.5px; }
+.gl-ems .gl-ems-raw b { color: var(--ink); }
 .gl-checks { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 4px 16px; font-size: 13px; }
 .gl-checks li { display: flex; gap: 8px; align-items: baseline; }
 .gl-checks li.s-ok .gl-mark { color: var(--ok); }
