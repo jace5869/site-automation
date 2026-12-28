@@ -871,6 +871,8 @@ vmware_ask_image: aap.example.mil/site-ee-all:1
 ## The page's address, as people open it
 vmware_ask_public_url: https://stigman.example.mil/ask/
 """),
+    "site_portal_sources.yml": ("Site portal - sources", "Red Hat Ansible Automation Platform", "", ""),
+    "site_portal_source_login.yml": ("Site portal - source login", "Machine", "", ""),
     "site_portal_refresh_ldap.yml": ("Site portal - refresh LDAP login", "Machine, LDAP Bind Account", "", ""),
     "site_portal_refresh_act_key.yml": ("Site portal - refresh ACT key", "Machine, ACT model key", "", ""),
     "site_portal_deploy.yml": ("Site portal - deploy", "Machine, Red Hat Ansible Automation Platform (the portal's own account, with a token), "

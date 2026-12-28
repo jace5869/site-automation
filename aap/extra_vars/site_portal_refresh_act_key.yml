@@ -81,6 +81,9 @@
 ## seconds between those tries
 # portal_ready_delay: 4
 
+## AAP job launched by the Sources sheet
+# portal_ops_sources_template: "Site portal - sources"
+
 ## Seconds to wait for ACT
 # portal_ask_act_timeout: 180
 

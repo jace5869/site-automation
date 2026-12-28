@@ -58,4 +58,4 @@ portal_publish_max: 50                            # the most one pattern may mat
 portal_unpublish_templates: []
 # 1.129.0: never on the portal (exact names, any case): never published by a pattern, and the label is taken off one that has
 # it. Windows - trust store report removes certificates when check_trust_remove is true.
-portal_setup_never_published: ["Windows - trust store report"]
+portal_setup_never_published: ["Windows - trust store report", "Site portal - sources", "Site portal - source login"]

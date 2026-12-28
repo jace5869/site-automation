@@ -24,6 +24,11 @@ Volume={{ portal_config_dir }}/actions.json:/etc/site-portal/actions.json:ro,Z
 Volume={{ _portal_logo_dest }}:/etc/site-portal/logo:ro,Z
 {% endif %}
 Volume=site-portal-data.volume:/data:U,Z
+Volume=site-portal-sources-secret:/app/sources-secret:U,Z
+Environment=PORTAL_SOURCES_SECRET_DIR=/app/sources-secret
+Environment=PORTAL_SOURCES={{ '1' if _portal_sources_on | default(false) | bool else '0' }}
+Environment=PORTAL_SOURCES_DOMAINS={{ _portal_sources_domains | default('') }}
+Environment="PORTAL_OPS_SOURCES_TEMPLATE={{ portal_ops_sources_template | default('Site portal - sources') }}"
 # the report website, read-only
 Volume={{ portal_reports_dir }}:/reports:{{ portal_reports_mount }}
 Environment=PORTAL_SETTINGS=/etc/site-portal/settings.json

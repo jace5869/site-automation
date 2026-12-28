@@ -1,0 +1,24 @@
+---
+- name: Sources | run the check with the selected AAP credential
+  site_aap_sources:
+    op: "{{ src_op }}"
+    kind: "{{ vars.get('src_kind', '') }}"
+    name: "{{ vars.get('src_name', '') }}"
+    cred_id: "{{ vars.get('src_cred_id', 0) | int }}"
+    new_user: "{{ vars.get('src_new_user', '') }}"
+    src_new_password: "{{ vars.get('src_new_password', '') }}"
+    by: "{{ src_by }}"
+    job: "{{ awx_job_id | default(tower_job_id | default(0)) | int }}"
+    ca_path: "{{ portal_sources_aap_ca_path }}"
+  register: _sources_job
+  no_log: true
+  diff: false
+  when: not ansible_check_mode
+
+- name: Sources | publish the result for the requester
+  ansible.builtin.set_stats:
+    data:
+      portal_sources: "{{ _sources_job.portal_sources }}"
+    per_host: false
+    aggregate: false
+  when: not ansible_check_mode

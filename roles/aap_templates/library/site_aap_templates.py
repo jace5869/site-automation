@@ -70,18 +70,21 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils.site_aap import Api, connection, portal_inventory_warnings
 from ansible.module_utils.site_aap_workflows import NEVER_ALONE, limit_misses_localhost, survey_question
 
+NEVER_ALONE = NEVER_ALONE + ("playbooks/site_portal_sources.yml", "playbooks/site_portal_source_login.yml")
+
 NO_CREDENTIAL = ('No AAP connection: attach a credential of type "Red Hat Ansible Automation Platform" to this job template '
                  '(an AAP user with Admin on the organization - it makes job templates)')
 DESC = "Made by AAP - set up job templates (aap/job_templates.yml)"
 SHOW = {"playbook": "playbook", "project": "project", "execution_environment": "execution environment",
         "ask_limit_on_launch": "prompt for Limit", "limit": "Limit", "ask_variables_on_launch": "prompt for Variables",
+        "ask_credential_on_launch": "prompt for Credentials",
         "ask_inventory_on_launch": "prompt for Inventory", "ask_job_type_on_launch": "prompt for Job Type", "inventory": "inventory",
         "ask_diff_mode_on_launch": "prompt for Show changes", "job_type": "Job type", "diff_mode": "Show changes",
         "extra_vars": "Variables", "allow_simultaneous": "Concurrent jobs"}
 # 1.79.19: aap_templates_match's words -> the fields (credentials and labels apart); playbook and project never: they are
 # what a template is found by
 MATCH = {"inventory": ("inventory",), "prompts": ("ask_limit_on_launch", "ask_variables_on_launch", "ask_inventory_on_launch",
-                                                  "ask_job_type_on_launch", "ask_diff_mode_on_launch"),
+                                                  "ask_job_type_on_launch", "ask_diff_mode_on_launch", "ask_credential_on_launch"),
          "ee": ("execution_environment",), "credentials": (), "labels": ()}
 
 
@@ -557,6 +560,8 @@ class Templates(object):
             fields = {"playbook": e["playbook"], "project": self.project, "ask_limit_on_launch": bool(e.get("ask_limit")),
                       "ask_variables_on_launch": bool(e.get("ask_variables")), "ask_inventory_on_launch": bool(e.get("ask_inventory")),
                       "ask_job_type_on_launch": bool(e.get("ask_job_type"))}
+            if "ask_credential" in e:
+                fields["ask_credential_on_launch"] = bool(e["ask_credential"])
             if "allow_simultaneous" in e:       # Concurrent jobs - set only where the catalog says (Windows - schedule a restart: off)
                 fields["allow_simultaneous"] = bool(e["allow_simultaneous"])
             if e.get("ask_diff_mode"):          # 1.107.0: Show changes (STIG Manager - deploy's dry run) - set only where the catalog asks

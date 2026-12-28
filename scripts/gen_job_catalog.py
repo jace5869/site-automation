@@ -86,6 +86,8 @@ OPTIONAL = re.compile(r"optional|\bwith\b|\bonly\b", re.I)
 # Variables (a schedule or a first try gives them), or none for Limit (it runs on the controller)
 LAUNCH_DOCS = {
     "Linux - volume layout check": {"ask_variables": True},
+    "Site portal - sources": {"ask_limit": False, "allow_simultaneous": False},
+    "Site portal - source login": {"ask_limit": False, "ask_variables": True, "ask_credential": True, "allow_simultaneous": False},
     "Site portal - refresh LDAP login": {"ask_job_type": True, "allow_simultaneous": False},
     "Site portal - refresh ACT key": {"ask_job_type": True, "allow_simultaneous": False},
     "Linux - grow volume": {"ask_variables": True, "ask_job_type": True},
@@ -218,6 +220,18 @@ MAIL_RELAY_PLAN_SURVEY = [
      "variable": "mail_relay_green_no_change", "type": "multiplechoice", "choices": ["true", "false"], "required": False},
 ]
 SURVEYS = {
+    "Site portal - sources": [
+        {"question_name": "Action", "variable": "src_op", "type": "multiplechoice",
+         "choices": ["test", "add", "again", "remove", "logins"], "required": True},
+        {"question_name": "Source type", "variable": "src_kind", "type": "multiplechoice",
+         "choices": ["vcenter", "ontap"], "required": False},
+        {"question_name": "DNS name in an allowed domain", "variable": "src_name", "type": "text", "max": 253, "required": False},
+        {"question_name": "Credential ID (0 for a new login)", "variable": "src_cred_id", "type": "integer",
+         "min": 0, "default": 0, "required": False},
+        {"question_name": "New user", "variable": "src_new_user", "type": "text", "required": False},
+        {"question_name": "New password", "variable": "src_new_password", "type": "password", "required": False},
+        {"question_name": "Requested by", "variable": "src_by", "type": "text", "required": True},
+    ],
     "Mail relay - whitelist plan": MAIL_RELAY_PLAN_SURVEY,
     "Mail relay - unused addresses plan": MAIL_RELAY_PLAN_SURVEY,
     "ServiceNow - demand publish": [

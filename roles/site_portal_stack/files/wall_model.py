@@ -716,6 +716,7 @@ class Tracker(object):
     def __init__(self, keep=KEEP_CLEARED_S):
         self.keep, self.open, self.cleared = keep, {}, collections.OrderedDict()
         self.aliases = set()
+        self.portal_sources = set()
         self.first = None                      # the first read it saw: "watching since" (memory only)
         self.host_vms = {}                     # 1.141.0: (vc, host) -> {vm_key: {id, name, power, service}} while host connected
         self.outage_vms = {}                   # 1.141.0: (vc, host) -> frozen pre-outage VMs while host is unexpectedly down
@@ -748,6 +749,25 @@ class Tracker(object):
                     c["start"] = min(previous["start"], c["start"])
                 del conditions[old_id]
                 conditions[cid] = c
+
+    def reconcile_sources(self, keys, now):
+        """Only explicit removals close a last-known alert. An unavailable view never does."""
+        current = set(keys)
+        removed = self.portal_sources - current
+        self.portal_sources = current
+        if not removed:
+            return
+        for cid, c in list(self.open.items()):
+            key = "vcenter:" + c["vc"] if c.get("vc") else c.get("feed") or ""
+            if not key and cid.startswith("node:"):
+                key = "ontap:" + cid[5:]
+            if key in removed:
+                self.cleared[cid] = dict(self.open.pop(cid), end=now, why="source removed")
+        for store in (self.host_vms, self.outage_vms):
+            for key in list(store):
+                if "vcenter:" + key[0] in removed:
+                    del store[key]
+        self.aliases = {(a, b) for a, b in self.aliases if not {"vcenter:" + a, "vcenter:" + b} & removed}
 
     def update(self, conds, now, ok=()):
         ok = set(ok or ())
@@ -1853,6 +1873,8 @@ def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why=""
     cur = dict((k, f.get("state") == "ok" and f.get("asof") is not None and now - float(f["asof"]) <= o["stale"]) for k, f in fall.items())
     ok_ids = set(cid for fk, cid in ok1 + ok2 if cur.get(fk))
     if tracker is not None:
+        if "portal_sources" in (view or {}):
+            tracker.reconcile_sources(view["portal_sources"], now)
         for src in ((view or {}).get("sources") or {}).values():
             for alias in src.get("aliases", []):
                 tracker.merge_vcenter(alias, src["name"])

@@ -530,6 +530,15 @@ portal_public_url: https://stigman.example.mil/portal/
 ## feeding Operations -> VI & NetApp (legacy /portal/wall redirects to /portal/ops)
 # portal_wall: true
 
+## allow adding live sources on this portal host when portal_wall is on
+# portal_sources: true
+
+## allowed DNS suffixes, empty uses this server's and configured sources' domains
+# portal_sources_domains: []
+
+## AAP job launched by the Sources sheet
+# portal_ops_sources_template: "Site portal - sources"
+
 ## legacy wall title setting (ANCC tab retired in 1.153.0)
 # portal_wall_title: "{{ outage_ops_center | default('Ops center', true) }}"
 

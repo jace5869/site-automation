@@ -1,0 +1,7 @@
+---
+- name: Site portal - sources
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  roles:
+    - role: portal_sources
