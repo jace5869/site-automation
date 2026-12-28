@@ -81,6 +81,7 @@
       {%-   elif c[0] == 'NETUSE' and tgt not in (_mounts_purpose | map(attribute='1') | list) and (c[1] | int) >= check_mounts_warn_pct | int -%}
       {%-     set crit = (c[1] | int) >= check_mounts_crit_pct | int -%}
       {%-     set _ = f.append({'check': 'mounts', 'id': 'mount-full:' ~ tgt, 'severity': 'critical' if crit else 'warning',
+                                'data': {'disk_override': tgt in (check_disk_overrides | default({}))},
                                 'summary': 'network mount ' ~ tgt ~ ' (' ~ c[3] ~ ') is ' ~ c[1] ~ '% full ('
                                            ~ ('critical at ' ~ check_mounts_crit_pct if crit else 'warning at ' ~ check_mounts_warn_pct) ~ '%)',
                                 'hint': 'timeout 10 df -h ' ~ (tgt | quote)}) -%}

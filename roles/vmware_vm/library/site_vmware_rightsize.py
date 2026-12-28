@@ -204,17 +204,21 @@ def _read(content, p, now, vcenter):
         for i in range(0, len(vms), step):
             jobs.append((kind, [vim.PerformanceManager.QuerySpec(entity=v, metricId=metric, intervalId=seconds, startTime=start)
                                 for v, _ in vms[i:i + step]]))
-    unread, errors = 0, []
+    failed = {k: set() for k in got}
+    errors = {}
+    labels = {"days": "main", "year": "year", "cpu_max_5m": "5 min", "cpu_max_30m": "30 min"}
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(int(p["workers"]), 1)) as pool:
-        for kind, (res, bad, err) in zip([k for k, _ in jobs], pool.map(lambda j: _query(pm, j[1]), jobs)):
-            got[kind].update(_series(res, ids))
-            if kind == "days":
-                unread += bad
-                if err and err not in errors:
-                    errors.append(err)
-    if unread:
-        notes.append("the statistics of %d VM(s) could not be read: %s" % (unread, "; ".join(errors[:2])))
-    if p["year_days"] and (86400 not in intervals or (vms and not got["year"])):
+        for (kind, specs), (res, bad, err) in zip(jobs, pool.map(lambda j: _query(pm, j[1]), jobs)):
+            batch = _series(res, ids, step=specs[0].intervalId)
+            got[kind].update(batch)
+            if bad or err:
+                failed[kind].update(s.entity._moId for s in specs if s.entity._moId not in batch)
+                if err:
+                    errors.setdefault(kind, " ".join(err.split())[:160])
+    for kind, missed in failed.items():
+        if missed:
+            notes.append("%s statistics could not be read for %d VM(s): %s" % (labels[kind], len(missed), errors.get(kind, "QueryPerf failed")))
+    if p["year_days"] and not failed["year"] and (86400 not in intervals or (vms and not got["year"])):
         info.append("vCenter keeps no past-year statistics (daily averages): no busiest day of the year")
 
     out = []
@@ -223,6 +227,7 @@ def _read(content, p, now, vcenter):
         cpus, mhz = e["cpus"], e.get("host_mhz")
         st = summarize(vals, interval or 7200, cpus, times, mhz, tz)
         st["window_days"] = days
+        st["failed_windows"] = [k for k in failed if v._moId in failed[k]]
         for key in ("cpu_max_5m", "cpu_max_30m"):
             short, _ = got[key].get(v._moId, ({}, []))
             values = _cpu(short, cpus, mhz)

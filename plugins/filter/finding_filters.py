@@ -87,6 +87,8 @@ def health_entries(f, host, os_):
     sev, title = f.get("severity", "warning"), f.get("summary", "")
     look = str(f.get("hint") or "")
     base = {"look": look} if look else {}
+    if d.get("disk_override"):
+        base["disk_override"] = True
     out = []
     kind = OLD_KIND.get(prefix)
     # Windows machine-store expiry findings use certs:<thumbprint>.
@@ -96,8 +98,6 @@ def health_entries(f, host, os_):
     if prefix == "cert":
         base.update(os=os_, by_hand=bool(d.get("by_hand") or str(f.get("note") or "").startswith("Renewed by hand")))
     if kind == "disk_full":
-        if d.get("disk_override"):
-            base["disk_override"] = True
         if d.get("label"):
             base["label"] = d["label"]
         mount = d.get("mount") or rest

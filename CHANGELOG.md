@@ -5,14 +5,18 @@
 - **VM right-sizing** keeps enough vCPUs for the busiest interval average, including 5 minutes over the last day
   and 30 minutes over the last week where available. CPU days above 100% now hold back cuts. Historical MHz
   account for changes in size. The year alone never adds vCPUs.
-- **Limited** flags VMs near a CPU limit. Suggestions respect reservations and growth stops at twice the current size.
+- **Limited** flags VMs near a CPU limit, including in job output, ACT review and artifacts. Memory growth still
+  shows under **Too small**. Growth stops at twice the current size. Failed history reads block affected cuts.
 - **Check in the guest** replaces a memory cut when little is active but most is consumed. The workbook and ACT
-  review include the new readings. Never resize databases or Java on this report alone.
+  review include the new readings. No memory cut when the host took memory back. Smaller amounts still keep
+  the 90% consumed floor. Never resize databases or Java on this report alone.
 - A few missing samples no longer rule out a suggestion. Busy days use the report time zone. Darwin no longer
   gets the Windows minimum.
 - **Full on purpose** lists tempdb, quorum, witness, page file and MSDTC disks separately. Their space use
-  no longer raises alerts, opens tickets or starts cleanup. System disks, inodes and LVM stay checked.
-- **VM - collect performance** keeps five-minute VM samples in the report database. Right-sizing still reads vCenter directly.
+  no longer raises alerts, opens tickets or starts cleanup. System disks, per-disk overrides, inodes and LVM stay checked.
+  Site rules need a path or label. Default matches use the label or last folder.
+- **VM - collect performance** merges 24 hours of five-minute samples for powered-on VMs each run. A failed
+  vCenter fails the job after saving available samples. Right-sizing still reads vCenter directly.
 
 **To set up** — Run the reports again and redeploy the portal. See [Full on purpose](docs/DISK_SPACE.md#full-on-purpose)
 for optional site rules. No new vCenter permissions are needed.

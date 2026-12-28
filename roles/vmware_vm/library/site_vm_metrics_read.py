@@ -79,8 +79,8 @@ def query(pm, step, ids, group, now):
         nonlocal calls
         calls += 1
 
-    results, _, _ = _query(pm, specs, sent)
-    return _series(results, ids, step), calls
+    results, bad, err = _query(pm, specs, sent)
+    return _series(results, ids, step), calls, bad, err
 
 
 def collect(content, p, now, latest, save):
@@ -89,10 +89,16 @@ def collect(content, p, now, latest, save):
         raise RuntimeError("vCenter did not return its instance UUID")
     pm = content.perfManager
     available = windows(pm)
-    inventory, _ = _list(content, p, metrics=True)
-    vms = [(vm, e) for vm, e in inventory if e["vm_uuid"]]
+    inventory, skipped = _list(content, p, metrics=True)
+    names = skipped.get("off_names", {})
+    for _, e in inventory:
+        if e["vm_uuid"]:
+            names.setdefault(e["vm_uuid"], []).append(e["name"])
+    vms = [(vm, e) for vm, e in inventory if e["vm_uuid"] and len(names[e["vm_uuid"]]) == 1]
+    notes = ["Duplicate instanceUuid, skipped " + ", ".join(group) for group in names.values() if len(group) > 1]
     last = latest(vc)
-    counts = dict(read=0, with_gaps=0, unreadable=len(inventory) - len(vms), queries=0, written=0)
+    counts = dict(read=0, with_gaps=0, unreadable=len(inventory) - len(vms), queries=0, written=0, read_errors=0)
+    error = ""
     workers = max(1, p["workers"])
     size = min(max(p["batch"], 1), MAX_METRICS // max(map(len, available.values())))
     # Bound the pending futures even on Python versions whose pool.map queues the entire iterable.
@@ -106,19 +112,17 @@ def collect(content, p, now, latest, save):
                 group = []
                 for vm, e in block:
                     uid = e["vm_uuid"]
-                    if step != 300 and uid in last:
+                    if step != 300 and step in last.get(uid, {}):
                         continue
-                    start = max(now - span * 86400, last.get(uid) or 0)
-                    if start // step >= now // step:
-                        counts["read"] += 1
-                        continue
-                    group.append((vm, e, start))
+                    group.append((vm, e, now - span * 86400))
                 for j in range(0, len(group), size):
                     part = group[j:j + size]
                     jobs.append((step, part, pool.submit(query, pm, step, available[step], part, now)))
             for step, group, future in jobs:
-                series, calls = future.result()
+                series, calls, bad, err = future.result()
                 counts["queries"] += calls
+                counts["read_errors"] += bad
+                error = error or err
                 for vm, e, start in group:
                     uid = e["vm_uuid"]
                     data = store.days(series.get(vm._moId, ({}, [])), step, start, now)
@@ -130,15 +134,35 @@ def collect(content, p, now, latest, save):
                             continue
                         counts["read"] += 1
                         expected = now // step - start // step
-                        late = last.get(uid) and last[uid] // step < start // step
+                        previous = last.get(uid, {}).get(step)
+                        late = previous is not None and previous // step < start // step
                         if late or any(sum(len(d.get(k, ())) for d in data.values()) < expected for k in store.BASE.values()):
                             counts["with_gaps"] += 1
             if rows:
                 counts["written"] += save(rows)
-    return counts
+    if counts["unreadable"]:
+        notes.append("%d unreadable VM(s)" % counts["unreadable"])
+    if counts["read_errors"]:
+        notes.append("%d failed VM reads: %s" % (counts["read_errors"], " ".join(error.split())[:160]))
+    return dict(counts, vc_uuid=vc, note=". ".join(notes))
 
 
 def run(module, conn, now):
+    cur = conn.cursor()
+    lock = "SHA2(CONCAT(DATABASE(), '.vm_metrics'), 256)"
+    cur.execute("SELECT GET_LOCK(" + lock + ", 2)")
+    if cur.fetchone()[0] != 1:
+        module.fail_json(msg="SA-VMET-03: VM metrics database busy - wait for the other run and retry. See docs/VMWARE.md#sa-vmet-03")
+    try:
+        return collect_locked(module, conn, now)
+    finally:
+        try:
+            cur.execute("SELECT RELEASE_LOCK(" + lock + ")")
+        except Exception:                       # a lost connection has released it, keep the first error
+            pass
+
+
+def collect_locked(module, conn, now):
     p = module.params
     check = module.check_mode
     there, created = store.schema(conn, p["create"] and not check)
@@ -156,11 +180,22 @@ def run(module, conn, now):
         return collect(content, p, now, lambda vc: database(store.latest, vc) if there else {},
                        lambda rows: 0 if check else database(store.write, rows))
 
-    done, statuses = each_vcenter(module, read, p["vcenters"], p["validate_certs"], "VM performance")
-    summary = {k: sum(part[k] for _, part in done) for k in done[0][1]}
+    done, statuses = each_vcenter(module, read, p["vcenters"], p["validate_certs"], "VM performance", fail_empty=False)
+    summary = {k: sum(part[k] for _, part in done) for k in ("read", "with_gaps", "unreadable", "queries", "written", "read_errors")}
     summary["vcenters"] = statuses
-    summary["deleted"], summary["points_pruned"] = (0, 0) if check else store.prune(
-        conn, utc(now).date(), p["point_days"], p["summary_days"])
+    summary["deleted"] = summary["points_pruned"] = 0
+    by_name = dict(done)
+    for status in statuses:
+        part = by_name.get(status["name"])
+        if not part:
+            continue
+        status["note"] = part["note"]
+        if not part["read"] and part["unreadable"]:
+            status.update(ok=False, error="No five-minute samples from %d powered-on VM(s)" % part["unreadable"])
+        elif part["read"] and not check:
+            deleted, points = store.prune(conn, part["vc_uuid"], utc(now).date(), p["point_days"], p["summary_days"])
+            summary["deleted"] += deleted
+            summary["points_pruned"] += points
     summary.update(store.stats(conn) if there else dict(days=0, since="", points_since="", intervals={}, table_bytes=0))
     return bool(created or summary["written"] or summary["deleted"] or summary["points_pruned"]), summary
 

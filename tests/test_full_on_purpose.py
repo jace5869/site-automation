@@ -49,6 +49,72 @@ def render(expr, data):
 
 
 class Purpose(unittest.TestCase):
+    def test_refuse_host_only_empty_and_universal_patterns(self):
+        for rule in (dict(host="^app01$", why="tempdb"), dict(host="^app01$", path=""), dict(path=""),
+                     dict(label=" "), dict(path=".*"), dict(label="^.*$"), dict(host="", path="^D:$")):
+            with self.subTest(rule=rule), redirect_stderr(io.StringIO()) as buf:
+                policy = sd.Policy({sd.SETTING: [rule]})
+                self.assertFalse(policy.match("app01", "D:", "SQL_DATA"))
+                self.assertIn("SA-DISK-06", buf.getvalue())
+
+    def test_tempdb_boundaries_mount_leaf_and_system_caption(self):
+        policy = sd.Policy()
+        for path in ("/data/tempdba", "/srv/tempdbbackup", "/srv/witness/backups", "/opt/quorum/data"):
+            self.assertFalse(policy.row("app01", dict(path=path, used_pct=99)))
+        for label in ("TEMPDBBACKUP", "TEMPDBA"):
+            self.assertFalse(policy.match("app01", "D:", label))
+        self.assertTrue(policy.match("app01", "/sql/tempdb/"))
+        self.assertTrue(sd.Policy({sd.SETTING: [dict(path="^/srv/witness/backups$")]}).match("app01", "/srv/witness/backups"))
+        disk = dict(caption="C:\\ OS Pagefile", used_pct=99)
+        self.assertEqual(sd.identity(disk)[0], "C:")
+        self.assertFalse(policy.row("app01", disk))
+
+    def test_a_folder_mount_in_a_caption_is_not_its_drive(self):
+        data = dict(caption="E:\\SQL\\Data Label:SQL_DATA Serial Number 1", used_pct=99)
+        self.assertEqual(sd.identity(data), (sd.path_key("E:\\SQL\\Data"), "SQL_DATA"))
+        self.assertFalse(sd.Policy({sd.SETTING: [dict(path="^E:$")]}).row("sql01", data))
+        self.assertTrue(sd.Policy().row("sql01", dict(caption="E:\\SQL\\TempDB", used_pct=99)))
+        self.assertFalse(sd.Policy({"win_check_disk_overrides": {"E:\\SQL\\TempDB": dict(warn=98)}}).row(
+            "sql01", dict(caption="E:\\SQL\\TempDB Label:TempDB", used_pct=99)))
+        for caption in ("E:", "E:\\", "E:\\ Label:DATA Serial Number 1", "E: Label:DATA"):
+            self.assertEqual(sd.identity(dict(caption=caption))[0], "E:", caption)
+
+    def test_saved_label_short_name_must_be_unique_and_agree(self):
+        guest = dict(name="app01", hostname="app01.prod.corp.example.mil", disks=[dict(path="D:", capacity_gb=100, free_gb=2)])
+        saved = dict(host="app01", fqdn="app01.dev.corp.example.mil", node=dict(node_id=1),
+                     volumes=[dict(drive="D:", label="TempDB")])
+        labels = vm.saved_disk_labels({}, dict(hosts=[saved]))
+        node = dict(saved, fqdn="", node=dict(node_id=1, name=saved["fqdn"]))
+        for source in (labels, vm.saved_disk_labels({}, dict(hosts=[node]))):
+            self.assertEqual(vm.rightsize(guest, dict(disk_labels=source))["disk"]["used_pct"], 98)
+        self.assertIsNone(vm.rightsize(dict(guest, hostname=saved["fqdn"]), dict(disk_labels=labels))["disk"])
+        self.assertIsNone(vm.rightsize(guest, dict(disk_labels={"app01": {"D:": "TempDB"}}))["disk"])
+        labels = vm.saved_disk_labels({}, dict(hosts=[saved, dict(saved, fqdn=guest["hostname"])]))
+        self.assertTrue(vm.rightsize(dict(guest, hostname=""), dict(disk_labels=labels))["disk"]["full"])
+
+    def test_override_reaches_portal_for_forecast_mount_and_console(self):
+        path = "/mnt/tempdb"
+        data = tasks("roles/check_disk/defaults/main.yml")
+        data.update(tasks("roles/check_mounts/defaults/main.yml"))
+        data.update(inventory_hostname="app01", check_disk_overrides={path: dict(warn=98, crit=99)},
+                    _disk_now=100000, _disk_hist={path: [[1, 0]]}, _disk_lvm=dict(pools=[]),
+                    _disk=dict(stdout_lines=["S xfs 100 98 2 98% " + path]), _mounts=dict(stdout_lines=["NETUSE 99 /mnt/tempdb nfs"]))
+        for role in ("check_disk", "check_mounts"):
+            for task in tasks("roles/" + role + "/tasks/main.yml"):
+                for k, expr in task.get("ansible.builtin.set_fact", {}).items():
+                    if k in ("_disk_rows", "_disk_findings", "_mounts_purpose", "_mounts_findings"):
+                        data[k] = render(expr, data)
+        profile = console.collect(dict(host="app01", graphroot=path, df="@@ /mnt/tempdb\n/dev/sda 100 99 1 99% /mnt/tempdb"),
+                                  dict(check_disk_overrides=data["check_disk_overrides"]))
+        findings = data["_disk_findings"] + data["_mounts_findings"] + console.findings(profile)
+        for prefix in ("disk-forecast:", "mount-full:", "console:disk:"):
+            with self.subTest(prefix=prefix):
+                finding = next(f for f in findings if f["id"] == prefix + path)
+                self.assertFalse(sd.Policy().finding("app01", finding))
+                self.assertFalse(sd.Policy().finding("app01", sv._normalize_finding("app01", finding)))
+                entry, = finding_filters.health_entries(finding, "app01", "linux")
+                self.assertTrue(entry["data"].get("disk_override"))
+
     def purpose(self, sections, count=1):
         sec, = [s for s in sections if s.get("full_on_purpose")]
         self.assertEqual(sec["title"], "Full on purpose (%d)" % count)

@@ -178,9 +178,9 @@
       {%-       set text = r.mount ~ ' will be full in about ' ~ days ~ ' days at its current growth ('
                            ~ (per_day | int | filesizeformat(true)) ~ '/day; now ' ~ r.pct ~ '% full)' -%}
       {%-       if days <= check_disk_forecast_crit_days | float -%}
-      {%-         set _ = f.append({'check': 'disk', 'id': 'disk-forecast:' ~ r.mount, 'severity': 'critical', 'summary': text, 'hint': look}) -%}
+      {%-         set _ = f.append({'check': 'disk', 'id': 'disk-forecast:' ~ r.mount, 'severity': 'critical', 'summary': text, 'hint': look, 'data': data}) -%}
       {%-       elif days <= check_disk_forecast_warn_days | float -%}
-      {%-         set _ = f.append({'check': 'disk', 'id': 'disk-forecast:' ~ r.mount, 'severity': 'warning', 'summary': text, 'hint': look}) -%}
+      {%-         set _ = f.append({'check': 'disk', 'id': 'disk-forecast:' ~ r.mount, 'severity': 'warning', 'summary': text, 'hint': look, 'data': data}) -%}
       {%-       endif -%}
       {%-     endif -%}
       {%-   endif -%}

@@ -361,7 +361,8 @@ VMware tab.
 
 ### VM performance history
 
-*VM - collect performance* reads every VM, including VMs switched off since the previous run. It skips templates.
+*VM - collect performance* reads powered-on VMs and skips templates. If VMs in one vCenter share an
+instance UUID, the job names them and skips them all.
 The right-sizing report still uses its own vCenter reads in 1.193.0. Collecting history changes no verdict.
 
 1. Map `vmware` to **VMware vCenter** (read-only) and `report_db` to **Report database** (`report_writer`)
@@ -371,17 +372,19 @@ The right-sizing report still uses its own vCenter reads in 1.193.0. Collecting 
 3. Launch **Check** to read without creating tables, writing points or pruning. Launch **Run** to start history.
    See [the table and grants](REPORT_DATABASE.md#vm-performance-history) if a database administrator creates tables.
 
-Each VM starts with up to 24 hours of five-minute samples, seven days of 30-minute averages and 30 days
-of two-hour averages where available. Each interval stays separate. Later runs start at the VM's last
-five-minute sample, going back at most 24 hours. After a longer interruption the older five-minute values
+Each run reads 24 hours of five-minute samples and fills missing slots without replacing saved values.
+Where available, the job also reads seven days of 30-minute averages and 30 days of two-hour averages.
+It retries each of those intervals while the powered-on VM has no rows for that interval.
+After a longer interruption the older five-minute values
 have already expired in vCenter. A rename keeps history. A new VM instance UUID starts new history.
 
 The output and `vm_metrics` artifact count VMs read, those with gaps in the eight base counters or a late run,
-and VMs without an instance UUID or readable five-minute values. A VM already current counts as read.
+and VMs without a unique instance UUID or readable five-minute values. Failed VM reads are counted by interval.
 They show each vCenter's status, QueryPerf calls including retries, seconds, days stored, earliest dates for
 summaries and points, coverage by interval and estimated table bytes. A vCenter without the 300-second interval is named and skipped.
-Check its historical statistics settings. Other vCenters in `vmware_vcenters` continue. If none can supply
-five-minute history, or if the report database fails, the job fails.
+Check its historical statistics settings. A few unreadable VMs get a note. If a vCenter fails or none of its
+powered-on VMs returns five-minute data, the job saves available results and ends **FAILED**. Only vCenters
+that supplied five-minute data are pruned. Database failures stop the job.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -398,10 +401,12 @@ with vCenter's statistics. It needs only the VMware vCenter credential. It makes
 what the guest touched recently. Check the application's own settings and use inside the guest.
 
 The report reads 2-hour averages over 30 days, daily averages over the year and guest disks from VMware Tools.
-[Full on purpose](DISK_SPACE.md#full-on-purpose) uses VM names and paths, plus any Windows or SolarWinds label already available for that host and drive. It makes no extra connection.
+[Full on purpose](DISK_SPACE.md#full-on-purpose) uses VM names and paths, plus Windows or SolarWinds labels
+already available for that host and drive. A short name must be unique and cannot bridge different domains.
 It also reads 5-minute CPU averages over 24 hours and 30-minute averages over 7 days where available.
 **Bursts under 5 minutes are not seen.** A missing interval is noted once per vCenter. Statistics level 1 is enough
-for sizing. Swapped memory needs level 2.
+for sizing. Swapped memory needs level 2. Samples from a different interval are skipped. A failed yearly read
+blocks CPU and memory cuts for affected VMs. A failed 5- or 30-minute CPU read blocks their CPU cuts.
 
 How it decides with the default settings:
 
@@ -412,15 +417,19 @@ How it decides with the default settings:
   (`cpu.usagemhz.average`) by today's vCPU count times the host's MHz per core. Otherwise it uses the recorded percentage.
 - **Limited** appears when the busiest use reaches 90% of a CPU limit. Check the limit before changing vCPUs.
   For example, 25% of 8 vCPUs at 2500 MHz reaches a 5000 MHz limit. All 8 stay. CPU and memory cuts respect reservations.
+  Without host speed, the report checks p95 CPU MHz directly. Without either reading it keeps all vCPUs.
+  A VM that also needs memory appears under *Too small* with the limit in its reasons.
 - **The year's busiest day** can only hold back a cut. Turbo and I/O threads can take CPU over 100%. The report
   shows the reading and counts it as 100% for sizing. A memory day above 100% is suspect and left out. The reason
   counts days within 10 points of the busiest (`vm_rightsize_year_near_pts`).
 - **Memory** starts at active memory plus 100%. At p95, 25% active or less with 85% consumed or more means
-  *Check in the guest* and no memory cut. Otherwise keep at least 90% of consumed p95 if nothing was ballooned
-  or swapped. Keep at least 2 GB (Windows 4 GB), remove at most half and only suggest cuts of at least 25% and 2 GB.
+  *Check in the guest* and no memory cut. Ballooning or swapping at or above `vm_rightsize_taken_mb` also
+  blocks memory cuts. Otherwise keep at least 90% of consumed p95. Keep at least 2 GB (Windows 4 GB),
+  remove at most half and only suggest cuts of at least 25% and 2 GB.
 - **Growth** needs 85% CPU or 90% active memory at p95 and that much use on at least 3 separate days
   (`vm_rightsize_grow_days`) in the main window. Calendar days use `report_time_zone` when set, otherwise UTC.
-  Fewer busy days go under *Watch*. Growth stops at twice the current size.
+  Fewer busy days go under *Watch*. Growth uses the memory minimum and the CPU reservation and busiest interval.
+  Growth stops at twice the current size. The report says when the CPU need is higher.
 - **Not enough history** means less than 90% of `vm_rightsize_min_days` (7 days by default).
 - **CPU ready** of 5% or more means the VM spent time waiting for a physical CPU. Check the host before adding vCPUs.
 - **Memory taken back** lists ballooning or swapping of 100 MB or more and limits below the VM's size. Check the host
@@ -444,14 +453,14 @@ worked out*. Each size table has a *Confidence* column. The workbook it attaches
 memory, the busiest day, ballooned and swapped memory, the fullest
 disk) on one sheet and every guest disk on another, to sort and filter. The job's output lists each VM to change:
 `app01: Too big (High) - vCPUs 8 → 4, memory 32 → 16 GB`; the job artifact `vm_rightsize` has the counts and the
-changes, each with its confidence.
+changes, each with its confidence. Both include *Limited* VMs even when no size change is suggested.
 
 Before you resize a VM: check its own peaks the statistics may not show (patching, backups, a yearly job older than a
 year), and plan the change - removing vCPUs or memory needs the VM shut down, and adding them too unless CPU / memory
 hot add is on (the report says so).
 
 **ACT's review** (`vm_rightsize_act: true`, an ACT model key credential on the template, as for the capacity
-planning): ACT reads the same numbers and the job's suggestion for each VM to change (too small first, then the most
+planning): ACT reads the same numbers and the job's suggestion for each VM to change (too small first, then limited, then the most
 freed, at most `vm_rightsize_act_max_items`) - with the job's own confidence and its doubts - and answers *Agree* or
 *Adjust* with its own size, its reasoning and a confidence of its own; it often knows that a name or guest OS means a database or Java and keeps more memory. Its review comes
 after the job's own tables, as a table with a line per VM, and then ACT's short summary (a line per batch it was asked
@@ -479,7 +488,7 @@ template's Variables (`aap/extra_vars/vm_rightsizing_report.yml` has them all):
 | `vm_rightsize_mem_max_cut_pct` | `50` | never more than this % less memory at once |
 | `vm_rightsize_min_change_pct` | `25` | a smaller memory size only when this % (and 2 GB) smaller or more |
 | `vm_rightsize_min_mem_gb` / `vm_rightsize_min_mem_gb_windows` | `2` / `4` | never less memory (GB) |
-| `vm_rightsize_taken_mb` | `100` | ballooned or swapped memory from this many MB is said |
+| `vm_rightsize_taken_mb` | `100` | ballooning or swapping from this many MB is reported and blocks memory cuts |
 | `vm_rightsize_conf_days` / `vm_rightsize_conf_margin_pts` | `21` / `10` | confidence: fewer days of history, or the 95th percentile within this many points of its line, is a doubt |
 | `vm_rightsize_conf_mem_large_gb` / `vm_rightsize_conf_mem_low_pct` | `32` / `10` | confidence: less memory for a VM this large with this little active is a doubt |
 | `vm_rightsize_disk_warn_pct` | `90` | guest disks this % used or more are listed |
@@ -2566,6 +2575,17 @@ the last column says.
 
 *VM - collect performance* cannot find the report writer. Check the template's **Report database** credential
 and its host, user and password fields. Attach the writer credential and run again. The job stops before reading vCenter.
+
+### SA-VMET-02
+
+The named vCenter could not be read or returned no five-minute data for any powered-on VM. Check its
+error and note in the job output, verify the credential and read access, and check that the 300-second
+interval is enabled. Run again within 24 hours to fill gaps.
+
+### SA-VMET-03
+
+The collector could not get the database lock within two seconds. Check for another *VM - collect performance*
+run using this report database. Wait for it to finish and retry. The blocked run changes nothing.
 
 ### Every VMware job
 

@@ -47,11 +47,13 @@ Settings (the template's Variables, `aap/extra_vars/disk_report.yml`):
 ## Full on purpose
 
 A collapsed **Full on purpose (n)** line shows the host, disk, label, used percentage and reason. Names
-in the label or mount path that count: `tempdb`, `quorum`, `witness`, `pagefile` and `msdtc`, also written like
+in the label or last folder of the mount path include `tempdb`, `quorum`, `witness`, `pagefile` and `msdtc`, also written like
 `SQL_TEMPDB`, `TempDB01`, `Temp DB`, `Quorum1` or `Page File`.
-These disks generate no space warning, forecast, ticket or cleanup plan. Inodes and LVM still count.
+For example, `/sql/tempdb` qualifies. `/srv/witness/backups` and `TEMPDBBACKUP` still alert.
+Qualifying disks generate no space warning, forecast, ticket or cleanup plan. Inodes and LVM still count.
 
-Add rules in `playbooks/group_vars/all.yml`. All regexes in a rule must match, ignoring case. Use `T:` for
+Add rules in `playbooks/group_vars/all.yml`. Each needs a full path pattern or a label pattern. A host pattern
+can narrow the match. All regexes in a rule must match, ignoring case. Use `T:` for
 a drive. The first matching site rule wins. Each example is a complete list.
 
 ```yaml
@@ -62,8 +64,9 @@ site_disks_full_on_purpose: [{label: '^SQL scratch$', why: 'Preallocated SQL wor
 site_disks_full_on_purpose: [{host: '^db01$', path: '^T:$', why: 'SQL tempdb'}]
 ```
 
-Set `site_disks_full_on_purpose_defaults: false` to use only your list. **SA-DISK-06** skips a rule with a bad
-regex. Fix the numbered rule and rerun. Existing ignore lists and per-disk overrides take precedence.
+Set `site_disks_full_on_purpose_defaults: false` to use only your list. **SA-DISK-06** skips rules missing both
+path and label, and any rule with an invalid, blank or empty-string-matching regex. Fix the numbered rule and rerun.
+Existing ignore lists and per-disk overrides take precedence, including in the portal.
 These rules never exempt `C:`, `/`, `/boot`, `/usr`, `/var`, `/var/log`, `/var/log/audit`, `/tmp` or `/home`.
 
 ## What the cleanup deletes

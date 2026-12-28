@@ -48,7 +48,7 @@ def _host(host, seen):
 
 
 def _host_mhz(content, hosts):
-    """One property read for all the hosts. Without it we still have cpu.usage."""
+    """Try one property read, then isolate a missing host."""
     if not hosts:
         return {}
     pc = vmodl.query.PropertyCollector
@@ -58,11 +58,15 @@ def _host_mhz(content, hosts):
         return {o.obj._moId: int(x.val) for o in content.propertyCollector.RetrieveContents([spec]) or []
                 for x in o.propSet or [] if x.name == "summary.hardware.cpuMhz" and x.val and int(x.val) > 0}
     except Exception:                       # noqa: BLE001 - a host may have gone away
-        return {}
+        speeds = {}
+        if len(hosts) > 1:
+            for key, host in hosts.items():
+                speeds.update(_host_mhz(content, {key: host}))
+        return speeds
 
 
 def _list(content, p, metrics=False):
-    """The report checks powered-on VMs. History includes VMs switched off since the previous read."""
+    """Both the report and the collector check powered-on VMs only."""
     view = content.viewManager.CreateContainerView(content.rootFolder, [vim.VirtualMachine], True)
     try:
         spec = vmodl.query.PropertyCollector.FilterSpec(
@@ -95,8 +99,11 @@ def _list(content, p, metrics=False):
         if pr.get("config.template"):
             skipped["templates"] += 1
             continue
-        if not metrics and str(pr.get("runtime.powerState") or "") != "poweredOn":
+        if str(pr.get("runtime.powerState") or "") != "poweredOn":
             skipped["off"] += 1
+            # A powered-off copy still makes the running VM's history key ambiguous.
+            if metrics and pr.get("config.instanceUuid"):
+                skipped.setdefault("off_names", {}).setdefault(str(pr["config.instanceUuid"]), []).append(name)
             continue
         boot = pr.get("runtime.bootTime")
         if boot is not None and boot.tzinfo is None:
@@ -156,6 +163,6 @@ def _series(results, ids, step=None):
         for s in r.value or []:
             k = ids.get(s.id.counterId)
             if k is not None and str(s.id.instance or "") == "":
-                vals[k] = list(s.value or [])
+                vals[k] = [v if t is not None else None for v, t in zip(s.value or [], times)]
         out[r.entity._moId] = (vals, times)
     return out

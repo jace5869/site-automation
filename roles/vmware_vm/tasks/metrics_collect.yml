@@ -40,3 +40,11 @@
     aggregate: false
     per_host: false
   when: not ansible_check_mode
+
+- name: VM metrics | fail after saving the other vCenters
+  ansible.builtin.fail:
+    msg: |-
+      {% for vc in _vm_metrics.metrics.vcenters if not vc.ok %}
+      SA-VMET-02: {{ vc.name }} not read - check access and five-minute history. See docs/VMWARE.md#sa-vmet-02
+      {% endfor %}
+  when: _vm_metrics.metrics.vcenters | rejectattr('ok') | list | length > 0

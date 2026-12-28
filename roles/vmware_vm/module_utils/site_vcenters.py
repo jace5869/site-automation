@@ -173,13 +173,13 @@ def disconnect(si):
 
 
 def each_vcenter(module, read, extra=None, validate_certs=True, what="vCenter", timeout=None,
-                 error_format="Reading {what} from vCenter {name} failed: {error}"):
+                 error_format="Reading {what} from vCenter {name} failed: {error}", fail_empty=True):
     """read(si, content, name) for every vCenter -> ([(name, what read returned)], statuses).
 
     statuses: one per vCenter, in order: {name, ok, error, note}. ok = read; error = could not log
     in, connect or read (the others are still read); note = read but nothing from it (Skip), or the
     same vCenter as an earlier name. When not one vCenter could be read, the module fails with the
-    reasons (the single-vCenter messages of before, word for word)."""
+    reasons unless fail_empty is false so the caller can report each failure itself."""
     names = vcenter_list(extra)
     if not names:
         module.fail_json(msg=NO_VCENTER)
@@ -218,7 +218,7 @@ def each_vcenter(module, read, extra=None, validate_certs=True, what="vCenter", 
                 Disconnect(si)
             except Exception:                   # noqa: BLE001
                 pass
-    if not done:
+    if not done and fail_empty:
         notes = [s["note"] for s in statuses if s["note"] and not s.get("same_as")]
         module.fail_json(msg="; ".join([s["error"] for s in statuses if s["error"]] + notes) or NO_VCENTER, vcenters=statuses)
     return done, statuses

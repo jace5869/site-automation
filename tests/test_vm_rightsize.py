@@ -66,6 +66,55 @@ def size(v, **opts):
 
 
 class Module(unittest.TestCase):
+    def test_bad_host_and_cpu_limit_without_host_speed(self):
+        hosts = {k: NS(_moId=k) for k in ("ok", "gone")}
+
+        def retrieve(specs):
+            if any(s.obj is hosts["gone"] for s in specs[0].objectSet):
+                raise RuntimeError("gone")
+            return [NS(obj=hosts["ok"], propSet=[NS(name="summary.hardware.cpuMhz", val=2500)])]
+
+        pc = NS(FilterSpec=NS, ObjectSpec=NS, PropertySpec=NS)
+        with patch.object(perf, "vmodl", NS(query=NS(PropertyCollector=pc))), patch.object(perf, "vim", NS(HostSystem=object)):
+            self.assertEqual(perf._host_mhz(NS(propertyCollector=NS(RetrieveContents=retrieve)), hosts), {"ok": 2500})
+        v = dict(vm("app01", cpu=20, mem=50), host_mhz=None, cpu_limit_mhz=2000)
+        v["stats"].update(cpu_max=20, cpu_mhz_p95=2000)
+        self.assertEqual(size(v)["verdict"], f.LIMITED)
+        v["stats"]["cpu_mhz_p95"] = None
+        self.assertEqual(size(v)["cpu"]["suggested"], 4)
+        v["stats"]["cpu_mhz_p95"] = 1000
+        self.assertEqual(size(v)["cpu"]["suggested"], 2)
+
+    def test_wrong_interval_and_failed_second_batch(self):
+        stamp = datetime.datetime(2026, 12, 28, tzinfo=datetime.timezone.utc)
+        counters = [NS(groupInfo=NS(key=g), nameInfo=NS(key=k), rollupType=r, key=i) for i, (g, k, r) in enumerate(
+                    (n.split(".") for n in rs.COUNTERS))]
+        vms = [(NS(_moId=i), dict(cpus=4, memory_mb=16384)) for i in range(4)]
+
+        def query(querySpec):
+            spec, = querySpec
+            step = spec.intervalId
+            if (None, 86400, 300, 1800)[spec.entity._moId] == step:
+                raise RuntimeError("read failed")
+            n = 360 if step == 7200 else 1
+            times = [NS(timestamp=stamp, interval=step)] * n
+            times.append(NS(timestamp=stamp, interval=1800 if step == 300 else 86400 if step == 7200 else 7200))
+            values = [NS(id=m, value=[v] * n + [bad]) for m in spec.metricId
+                      for v, bad in [((2000, 10000), (-1, -1), (720000, 8640000), (2000, 10000),
+                                      (0, 0), (0, 0), (0, 0))[m.counterId]]]
+            return [NS(entity=spec.entity, sampleInfo=times, value=values)]
+
+        pm = NS(QueryPerf=query, perfCounter=counters, historicalInterval=[NS(enabled=True, samplingPeriod=i)
+                                                                         for i in (7200, 86400, 300, 1800)])
+        with patch.object(rs, "_list", return_value=(vms, {})), patch.object(rs, "vim", NS(PerformanceManager=NS(MetricId=NS, QuerySpec=NS)), create=True):
+            result = rs._read(NS(perfManager=pm), dict(days=30, year_days=365, workers=1, batch=1), stamp.timestamp(), "SITEA")
+        st = result["vms"][0]["stats"]
+        self.assertEqual((st["samples"], st["ready_avg"], st["cpu_max_5m"]), (360, 2.5, 20))
+        for label in ("year", "5 min", "30 min"):
+            self.assertIn(label, " ".join(result["notes"]))
+        self.assertEqual([(size(v)["cpu"]["suggested"], size(v)["mem"]["suggested"]) for v in result["vms"]],
+                         [(2, 8), (4, 16), (4, 8), (4, 8)])
+
     def test_percentile(self):
         self.assertEqual(rs.percentile(list(range(1, 101)), 95), 95)
         self.assertEqual(rs.percentile([5], 95), 5)
@@ -176,6 +225,36 @@ class Module(unittest.TestCase):
 
 
 class Suggestions(unittest.TestCase):
+    def test_taken_never_cuts_and_small_reclamation_keeps_consumed_floor(self):
+        for amount in (0, 1, 100, 500):
+            for key in ("balloon_mb_max", "swapped_mb_max"):
+                with self.subTest(amount=amount, key=key):
+                    v = vm("app01", mem_gb=32, mem=30, cpu=50, balloon=0, swapped=0)
+                    v["stats"].update(consumed_mb_p95=30720, **{key: amount})
+                    s = size(v)
+                    self.assertEqual((s["verdict"], s["mem"]["suggested"], s["taken"]), (f.RIGHT, 32, amount >= 100))
+                    if s["taken"]:
+                        self.assertIn("Memory taken back", s["notes"][0])
+                        v["stats"]["consumed_mb_p95"] = 0
+                        self.assertEqual(size(v)["mem"]["suggested"], 32)
+
+    def test_cpu_growth_keeps_busiest_average_and_reservation(self):
+        v = dict(vm("app01", cpu=85, busy_cpu=5), host_mhz=2500)
+        v["stats"].update(cpu_max=85, cpu_max_5m=175)
+        self.assertEqual(size(v)["cpu"]["suggested"], 8)
+        v["stats"]["cpu_max_5m"] = 85
+        self.assertEqual(size(dict(v, cpu_reservation_mhz=16000))["cpu"]["suggested"], 8)
+        v["stats"]["cpu_max_5m"] = 250
+        s = size(v)
+        self.assertEqual(s["cpu"]["suggested"], 8)
+        self.assertIn("at least", " ".join(s["why"] + s["notes"]))
+
+    def test_memory_growth_minimum_and_rounded_cap(self):
+        v = vm("app01", mem_gb=2, win=True, mem=95, busy_mem=10)
+        self.assertEqual(size(v)["mem"]["suggested"], 4)
+        self.assertEqual(size(dict(v, windows=False), min_mem_gb=4)["mem"]["suggested"], 4)
+        self.assertEqual(size(dict(v, memory_mb=400))["mem"]["suggested"], 0.8)
+
     def test_too_big_cpu_and_memory(self):
         s = size(vm("web01", cpus=8, mem_gb=32, cpu=10.0, mem=10.0))
         self.assertEqual(s["verdict"], f.TOO_BIG)
@@ -283,7 +362,7 @@ class Suggestions(unittest.TestCase):
         self.assertEqual(size(v)["mem"]["suggested"], 12)  # used to be 8
         for key in ("balloon_mb_max", "swapped_mb_max"):
             v["stats"][key] = 1
-            self.assertEqual(size(v)["mem"]["suggested"], 8)
+            self.assertEqual(size(v)["mem"]["suggested"], 12)
             v["stats"][key] = 0
 
     def test_nightly_half_hour_used_to_cut_8_to_4(self):
@@ -316,6 +395,20 @@ class Suggestions(unittest.TestCase):
 
 
 class Report(unittest.TestCase):
+    def test_limited_with_and_without_memory_growth(self):
+        from test_full_on_purpose import render, tasks
+        limited = dict(vm("app01", mem=50), host_mhz=2500, cpu_limit_mhz=2000)
+        grow = dict(vm("app02", mem=95, busy_mem=10), host_mhz=2500, cpu_limit_mhz=2000)
+        sized = f.vm_rightsize([limited, grow])
+        self.assertEqual([v["size"]["verdict"] for v in sized], [f.TOO_SMALL, f.LIMITED])
+        self.assertIn("4 GB more", str(f.vm_rightsize_doc({}, sized)["sections"]))
+        self.assertIn("Limited", " ".join(f.vm_rightsize_lines(sized)))
+        self.assertEqual(f.vm_rightsize_items(sized)[1]["verdict"], f.LIMITED)
+        expr = next(t["ansible.builtin.set_stats"]["data"]["vm_rightsize"] for t in tasks("roles/vmware_vm/tasks/rightsize.yml")
+                    if "ansible.builtin.set_stats" in t)
+        artifact = render(expr, dict(_vm_rs=sized, _vm_rs_read=dict(vcenters=[]), _vm_rs_doc=dict(summary=[])))
+        self.assertEqual([v["verdict"] for v in artifact["changes"]], [f.TOO_SMALL, f.LIMITED])
+
     VMS = [vm("web01", cpus=8, mem_gb=32, cpu=10.0, mem=10.0), vm("busy", cpus=8, cpu=90.0, mem=50.0), vm("ok01", cpus=2, mem_gb=8, cpu=40.0, mem=40.0),
            vm("new", days=2.0), vm("bal", cpus=2, mem_gb=8, cpu=40.0, mem=40.0, balloon=1024, vc="vc02.example.mil"),
            vm("disk", cpus=2, mem_gb=8, cpu=40.0, mem=40.0, disks=[{"path": "C:\\", "capacity_gb": 100.0, "free_gb": 3.0}])]

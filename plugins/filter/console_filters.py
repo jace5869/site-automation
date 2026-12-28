@@ -303,6 +303,7 @@ def collect(raw, opts=None):
                 purpose.append(row)
                 continue
             disks.append({"label": "Disk: %s (%s)" % (ddir if kind == "data" else graph, "agent data" if kind == "data" else "podman"),
+                          "disk_override": site_disks.path_key(d["mount"]) in policy.overrides,
                           "path": path, "mount": d["mount"], "pct": d["pct"], "avail_gb": d["avail_gb"], "kind": kind})
     den = [l for l in str(r.get("fapolicyd_denials") or "").splitlines() if l.strip()]
     paths = ([ddir] if ddir else []) + srcs + [graph]
@@ -442,6 +443,8 @@ def findings(d, existing=None, opts=None):
             add("disk:" + k["mount"], worst, "%s: %s is %d%% full (%s GB free)%s" % (host, "the NetApp Console data folder %s" % d["data_dir"] if k["kind"] == "data" else "podman's storage %s" % k["path"],
                                                                                    k["pct"], k["avail_gb"], " - on %s" % k["mount"] if k["mount"] not in (d["data_dir"], k["path"]) else ""),
                 "", "see what fills it: du -xh --max-depth=2 %s | sort -h | tail; df -h %s; then free space on %s (old logs, images, backups), or grow the filesystem" % (_q(k["path"]), _q(k["path"]), k["mount"]))
+            if k.get("disk_override"):
+                out[-1]["data"] = {"disk_override": True}
     if d["selinux"] and d["selinux"] != "enforcing" and not has("selinux:"):
         add("selinux", "warning", "%s: SELinux is %s, not enforcing" % (host, d["selinux"]), "", "getenforce shows it; setenforce 1, and make /etc/selinux/config say enforcing")
     h = d["https"]

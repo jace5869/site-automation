@@ -129,13 +129,17 @@ def saved_disk_labels(hostvars, swr=None):
 
     for host in hostvars:
         facts = hostvars[host].get("win_facts") or {}
+        target = str(hostvars[host].get("ansible_host") or "")
         for disk in (facts.get("disk") or {}).get("volumes") or []:
-            add(host, disk)
+            add(target if "." in target and _short(target).lower() == host.lower() else host, disk)
     for h in (swr or {}).get("hosts") or []:
         if not h.get("uncertain") and h.get("node"):
+            host = h.get("fqdn") or h.get("host") or ""
+            node = h["node"].get("name") or ""
+            if "." in node and _short(node).lower() == host.lower():
+                host = node
             for disk in h.get("volumes") or []:
-                add(h.get("host"), disk)
-                add(h.get("fqdn"), disk)
+                add(host, disk)
     return labels
 
 
@@ -152,10 +156,10 @@ def rightsize(vm, opts=None):
 
     # memory the host took back, a limit, and full guest disks: said whatever the history
     balloon, swapped = st.get("balloon_mb_max") or 0, st.get("swapped_mb_max") or 0
-    reclaimed = balloon > 0 or swapped > 0
     limit = int(vm.get("mem_limit_mb") if vm.get("mem_limit_mb") is not None else -1)
     balloon, swapped = (x if x >= o["taken_mb"] else 0 for x in (balloon, swapped))      # a few MB now and then: not worth saying
-    if balloon > 0 or swapped > 0 or 0 <= limit < (vm.get("memory_mb") or 0):
+    reclaimed = balloon > 0 or swapped > 0
+    if reclaimed or 0 <= limit < (vm.get("memory_mb") or 0):
         out["taken"] = True
         bits = []
         if balloon > 0:
@@ -166,6 +170,8 @@ def rightsize(vm, opts=None):
             bits.append("a memory limit of %s GB is set, below its %s GB: the guest cannot use the rest" % (_num(limit / 1024.0), _num(mem_gb)))
         elif bits:
             bits.append("the ESXi host was short of memory (its other VMs, or the host itself): check the host before resizing")
+        if reclaimed:
+            bits.append("no memory cut suggested")
         out["notes"].append("Memory taken back: " + "; ".join(bits) + ".")
     cpu_limit = vm.get("cpu_limit_mhz")
     mhz = vm.get("host_mhz") or 0
@@ -175,9 +181,11 @@ def rightsize(vm, opts=None):
     name = vm.get("name") or vm.get("hostname") or ""
     hostname = (vm.get("hostname") or name).lower().rstrip(".")
     labels = o.get("disk_labels") or {}
-    known = labels.get(hostname, {})
-    if "." in hostname and _short(hostname) == name.lower() and hostname not in labels:
-        known = labels.get(name.lower(), {})
+    known = labels.get(hostname, {}) if "." in hostname else {}
+    short = _short(hostname)
+    if not known and short in labels and (hostname == short or short == name.lower()):
+        if not any(other != short and _short(other) == short for other in labels):
+            known = labels[short]
     disks = []
     for d in vm.get("disks") or []:
         if not d.get("capacity_gb"):
@@ -232,10 +240,14 @@ def rightsize(vm, opts=None):
     minimum = max(reserve, int(math.ceil(cpus * high / 100.0 - 1e-9)))
     need, need_p95 = vcpus_for(use, minimum), vcpus_for(p95, minimum)
     limited = False
+    unchecked = False
     if cpu_limit is not None and cpu_limit >= 0:
-        busiest_mhz = max(high, p95, day or 0) * cpus * mhz / 100.0
-        limited = bool(mhz and cpus and busiest_mhz >= 0.9 * cpu_limit)
-        if limited:
+        busiest_mhz = max(high, p95, day or 0) * cpus * mhz / 100.0 if mhz and cpus else st.get("cpu_mhz_p95")
+        unchecked = busiest_mhz is None
+        limited = not unchecked and busiest_mhz >= 0.9 * cpu_limit
+        if unchecked:
+            out["notes"].append("CPU limit %d MHz could not be checked. No CPU cut suggested." % cpu_limit)
+        elif limited:
             out["why"].append("CPU reached at least 90%% of its %d MHz limit" % cpu_limit)
         else:
             out["notes"].append("CPU limit %d MHz." % cpu_limit)
@@ -246,13 +258,18 @@ def rightsize(vm, opts=None):
     busy = _busy_days(st.get("cpu_days"), o["cpu_high_pct"])
     ready = st.get("ready_p95")
     cpu_doubts = []
+    failed = st.get("failed_windows") or []
+    if failed:
+        out["notes"].append("Statistics read failed. No %s cut suggested." % ("CPU or memory" if "year" in failed else "CPU"))
     if limited:
         out["verdict"] = LIMITED
     elif p95 >= o["cpu_high_pct"] and busy[0] is not None and busy[0] >= o["grow_days"]:
-        sug = max(vcpus_for(p95), cpus + 1)
+        sug = max(need_p95, cpus + 1)
         sug += sug % 2 if sug > 2 else 0
         out["cpu"].update(suggested=min(sug, cpus * 2), change="up")
         out["why"].append("CPU: busy on %d of %d days" % busy)
+        if sug > cpus * 2:
+            out["why"].append("CPU needs at least %d vCPUs. Growth stops at twice the current size" % sug)
         if p95 < o["cpu_high_pct"] + o["conf_margin_pts"] and busy[0] * 2 < busy[1]:
             cpu_doubts.append("CPU just over the line")
         if ready is not None and ready >= o["ready_warn_pct"]:
@@ -261,7 +278,7 @@ def rightsize(vm, opts=None):
         out["watch"].append("CPU")
         out["why"].append("CPU: busy on %d day(s): watch, not enough to grow" % busy[0] if busy[0] is not None else
                           "CPU: busy, its busy days not read: watch")
-    elif need < cpus:
+    elif need < cpus and not unchecked and not failed:
         out["cpu"].update(suggested=need, change="down")
         out["why"].append("CPU: about %s of %d vCPUs used%s" % (_num(round(used_vcpus, 1)), cpus,
                                                                "; at most %d%% fewer at once" % o["cpu_max_cut_pct"]
@@ -294,7 +311,7 @@ def rightsize(vm, opts=None):
         if mp95 <= 25 and consumed >= 0.85 * mem_gb:
             out["why"].append("Check in the guest. Only %s active, but %s consumed at p95." % (_pct(mp95), _pct(100 * consumed / mem_gb)))
         elif mp95 >= o["mem_high_pct"] and mbusy[0] is not None and mbusy[0] >= o["grow_days"]:
-            out["mem"].update(suggested=min(mem_size(mem_gb * 1.25), 2 * mem_gb), change="up")
+            out["mem"].update(suggested=_num(min(mem_size(max(mfloor, mem_gb * 1.25)), 2 * mem_gb)), change="up")
             out["why"].append("memory: nearly all active on %d of %d days" % mbusy)
             if mp95 < o["mem_high_pct"] + o["conf_margin_pts"] and mbusy[0] * 2 < mbusy[1]:
                 mem_doubts.append("memory just over the line")
@@ -302,14 +319,14 @@ def rightsize(vm, opts=None):
             out["watch"].append("memory")
             out["why"].append("memory: busy on %d day(s): watch, not enough to grow" % mbusy[0] if mbusy[0] is not None else
                               "memory: busy, its busy days not read: watch")
-        else:
+        elif not reclaimed and "year" not in failed:
             muse = max(mp95, float(myb["value"] or 0))
             active = mem_gb * muse / 100.0
             cut = mem_gb * (1 - o["mem_max_cut_pct"] / 100.0)
 
-            if not reclaimed and 0.9 * consumed > max(cut, mfloor, reserved_mem, active * (1 + o["mem_headroom_pct"] / 100.0)):
+            if 0.9 * consumed > max(cut, mfloor, reserved_mem, active * (1 + o["mem_headroom_pct"] / 100.0)):
                 out["notes"].append("Kept at least 90%% of consumed memory (%s GB at p95)." % _num(consumed))
-            mfloor = max(mfloor, reserved_mem, 0 if reclaimed else 0.9 * consumed)
+            mfloor = max(mfloor, reserved_mem, 0.9 * consumed)
 
             def gb_for(pct):
                 return mem_size(max(mem_gb * pct / 100.0 * (1 + o["mem_headroom_pct"] / 100.0), mfloor, cut))
@@ -336,12 +353,11 @@ def rightsize(vm, opts=None):
     if out["mem"]["change"] == "down" and mhigh is not None and mem_gb * float(mhigh) / 100.0 > out["mem"]["suggested"]:
         out["notes"].append("Busiest %s averaged %s GB active. Check before cutting." % (
             _window(st, o["days"]), _num(mem_gb * float(mhigh) / 100.0)))
-    if not limited:
-        changes = (out["cpu"]["change"], out["mem"]["change"])
-        if "up" in changes:
-            out["verdict"] = TOO_SMALL
-        elif "down" in changes:
-            out["verdict"] = TOO_BIG
+    changes = (out["cpu"]["change"], out["mem"]["change"])
+    if "up" in changes:
+        out["verdict"] = TOO_SMALL
+    elif not limited and "down" in changes:
+        out["verdict"] = TOO_BIG
     out["freed_vcpus"] = cpus - out["cpu"]["suggested"] if out["cpu"]["change"] == "down" else 0
     out["freed_gb"] = _num(mem_gb - out["mem"]["suggested"]) if out["mem"]["change"] == "down" else 0
     cold = [w for w, k, hot in (("vCPUs", "cpu", "cpu_hot_add"), ("memory", "mem", "mem_hot_add"))
@@ -509,8 +525,8 @@ def vm_rightsize_doc(result, sized, opts=None):
         "Allow %d%% extra on active memory. Cut at most %d%% and keep at least %d GB (Windows %d). "
         "A cut must save at least %d%% and 2 GB." % (o["mem_headroom_pct"], o["mem_max_cut_pct"], o["min_mem_gb"],
                                                       o["min_mem_gb_windows"], o["min_change_pct"]),
-        "At p95, 25% active or less and 85% consumed or more means check in the guest. Otherwise keep at least 90% of "
-        "consumed p95 when the host ballooned or swapped nothing.",
+        "At p95, 25%% active or less and 85%% consumed or more means check in the guest. Otherwise keep at least 90%% of "
+        "consumed p95. No memory cut with %d MB or more ballooned or swapped." % o["taken_mb"],
         "Confidence is High with no doubts, Medium with one and Low with more. The workbook lists the doubts.",
         ] + list(r.get("info") or []) + [
         "Nothing was changed. Check backups and month-end work before resizing. Removing vCPUs or memory needs a shutdown."]})
@@ -595,17 +611,17 @@ def vm_rightsize_change(v):
 def vm_rightsize_lines(sized):
     """A line per VM to change, for the job's output: 'web01 (vc01): Too big - vCPUs 8 → 4, memory 32 → 16 GB'."""
     multi = len(set(v.get("vcenter") for v in sized or [])) > 1
-    return ["%s%s: %s (%s) - vCPUs %s, memory %s GB" % (v.get("name", ""), " (%s)" % _short(v.get("vcenter")) if multi else "",
-                                                        v["size"]["verdict"], v["size"]["confidence"], _change(v["size"]["cpu"]),
-                                                        _change(v["size"]["mem"]))
-            for v in sized or [] if v["size"]["confidence"]]
+    return ["%s%s: %s%s - vCPUs %s, memory %s GB" % (v.get("name", ""), " (%s)" % _short(v.get("vcenter")) if multi else "",
+                                                     v["size"]["verdict"], " (%s)" % v["size"]["confidence"] if v["size"]["confidence"] else "",
+                                                     _change(v["size"]["cpu"]), _change(v["size"]["mem"]))
+            for v in sized or [] if v["size"]["confidence"] or v["size"]["verdict"] == LIMITED]
 
 
 # ---- ACT ------------------------------------------------------------------------------------------
 def vm_rightsize_items(sized, opts=None):
     """The suggestions ACT reviews: too small first, then too big (the most freed first), at most max_items. [{id, name, ...}]"""
     n = int((opts or {}).get("max_items") or 40)
-    pick = [v for v in sized or [] if v["size"]["confidence"]][:n]
+    pick = [v for v in sized or [] if v["size"]["confidence"] or v["size"]["verdict"] == LIMITED][:n]
     return [{"id": "P%d" % (i + 1), "name": v.get("name", ""), "vcenter": v.get("vcenter", ""), "verdict": v["size"]["verdict"],
              "status": "warning" if v["size"]["verdict"] in (TOO_SMALL, LIMITED) else ""} for i, v in enumerate(pick)]
 
@@ -617,7 +633,7 @@ def vm_rightsize_evidence(items, sized, opts=None):
     L = ["VM right-sizing over %d days. CPU target %d%% at p95. Keep the busiest interval average and reservations. "
          "Check a CPU limit at 90%%. The year can only hold a cut back (CPU above 100%% counts as 100%%, memory above 100%% is suspect). "
          "Growth needs %d busy days and stops at twice the current size. Active memory plus %d%%, cut at most %d%%. "
-         "Keep 90%% of consumed p95 without ballooning or swapping. Check in the guest at <=25%% active and >=85%% consumed. "
+         "Keep 90%% of consumed p95. No memory cut when the host took memory back. Check in the guest at <=25%% active and >=85%% consumed. "
          "Never resize databases or Java on this report alone. Bursts under 5 minutes are not seen."
          % (o["days"], o["cpu_target_pct"], o["grow_days"], o["mem_headroom_pct"], o["mem_max_cut_pct"]), ""]
     for it in items or []:

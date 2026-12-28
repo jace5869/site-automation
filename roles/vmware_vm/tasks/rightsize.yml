@@ -110,7 +110,7 @@
     data:
       vm_rightsize: >-
         {{ {'vcenters': _vm_rs_read.vcenters, 'counts': _vm_rs_doc.summary | items2dict(key_name='label', value_name='value'),
-            'changes': _vm_rs | selectattr('size.confidence')
+            'changes': _vm_rs | selectattr('size.verdict', 'in', ['Too small', 'Too big', 'Limited'])
                        | map('vm_rightsize_change') | list} }}
 
 - name: VMware | ACT made its review

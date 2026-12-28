@@ -35,7 +35,8 @@ CREATE = """CREATE TABLE IF NOT EXISTS vm_metric_day (
 DATA = ("last_sample", "cpu_run_85") + tuple(k + s for k in NAMES for s in ("",) + STATS)
 COLUMNS = KEY + CONFIG + DATA
 INSERT = ("INSERT INTO vm_metric_day (" + ",".join(COLUMNS) + ") VALUES (" + ",".join(["%s"] * len(COLUMNS)) +
-          ") ON DUPLICATE KEY UPDATE " + ",".join(k + "=VALUES(" + k + ")" for k in DATA))
+          ") ON DUPLICATE KEY UPDATE host_mhz=COALESCE(vm_metric_day.host_mhz,VALUES(host_mhz))," +
+          ",".join(k + "=VALUES(" + k + ")" for k in DATA))
 PACK = {step: struct.Struct("<%dI" % (86400 // step)) for step in (300, 1800, 7200)}
 
 
@@ -56,22 +57,20 @@ def schema(conn, create):
         if TABLE not in tables:
             cur.execute(CREATE)
         if not version:
-            cur.execute("INSERT INTO schema_version (component,version,applied_at) VALUES (%s,%s,UTC_TIMESTAMP())",
+            cur.execute("INSERT IGNORE INTO schema_version (component,version,applied_at) VALUES (%s,%s,UTC_TIMESTAMP())",
                         (COMPONENT, SCHEMA_VERSION))
         conn.commit()
     return TABLE in tables or create, create and (TABLE not in tables or not version)
 
 
 def latest(conn, vc):
-    """Last actual five-minute slot per VM. A coarse-only first read also counts as a backfill."""
+    """Last actual slot per VM and interval. Retry each missing backfill separately."""
     cur = conn.cursor()
     cur.execute("SELECT vm_uuid,step_seconds,MAX(last_sample) FROM vm_metric_day WHERE vc_uuid=%s "
                 "GROUP BY step_seconds,vm_uuid", (vc,))
     result = {}
     for vm, step, last in cur.fetchall():
-        result.setdefault(vm, None)
-        if step == 300:
-            result[vm] = int(last)
+        result.setdefault(vm, {})[step] = int(last)
     conn.commit()
     return result
 
@@ -109,12 +108,12 @@ def summary(points):
     return tuple(good[(n * p - 1) // 100] for p in (50, 95, 99)) + (good[-1], n)
 
 
-def merge(day, step, incoming, prior):
+def merge(day, step, incoming, prior, fill_speed=False):
     """Fill holes only. Recompute from actual slots, never from earlier percentiles."""
     packed = []
     longest = run = 0
     last = -1
-    changed = False
+    changed = fill_speed
     for k in NAMES:
         points = unpack(prior.get(k), step)
         for i, v in incoming.get(k, {}).items():
@@ -144,17 +143,21 @@ def write(conn, batch):
     cur = conn.cursor()
     keys = sorted(batch)
     try:
-        cols = KEY + ("has_points",) + NAMES
-        cur.execute("SELECT " + ",".join(cols) + " FROM vm_metric_day WHERE (" + ",".join(KEY) + ") IN (" +
-                    ",".join(["(%s,%s,%s,%s)"] * len(keys)) + ") FOR UPDATE", tuple(v for key in keys for v in key))
-        existing = {row[:4]: dict(zip(cols, row)) for row in cur.fetchall()}
+        cols = KEY + ("has_points", "host_mhz") + NAMES
+        existing = {}
+        for i in range(0, len(keys), 200):
+            part = keys[i:i + 200]
+            cur.execute("SELECT " + ",".join(cols) + " FROM vm_metric_day WHERE (" + ",".join(KEY) + ") IN (" +
+                        ",".join(["(%s,%s,%s,%s)"] * len(part)) + ") FOR UPDATE", tuple(v for key in part for v in key))
+            existing.update({row[:4]: dict(zip(cols, row)) for row in cur.fetchall()})
         rows = []
         for key in keys:
             old = existing.get(key, {})
             if old and not old["has_points"]:
                 continue
             config, incoming = batch[key]
-            data = merge(key[2], key[3], incoming, old)
+            fill_speed = bool(old) and old.get("host_mhz") is None and bool(config.get("host_mhz"))
+            data = merge(key[2], key[3], incoming, old, fill_speed)
             if data:
                 boot = config.get("boot_time")
                 boot = dt.datetime.strptime(boot, "%Y-%m-%dT%H:%M:%SZ") if boot else None
@@ -168,7 +171,7 @@ def write(conn, batch):
         raise
 
 
-def prune(conn, today, points, summaries, limit=500):
+def prune(conn, vc, today, points, summaries, limit=500):
     removed = [0, 0]
     for i, (age, sql) in enumerate((
             (summaries, "DELETE FROM vm_metric_day WHERE utc_day < %s"),
@@ -176,7 +179,7 @@ def prune(conn, today, points, summaries, limit=500):
              " WHERE has_points=1 AND utc_day < %s"))):
         if age > 0:
             while True:
-                n = conn.cursor().execute(sql + " ORDER BY utc_day LIMIT %s", (today - dt.timedelta(days=age), limit))
+                n = conn.cursor().execute(sql + " AND vc_uuid=%s ORDER BY utc_day LIMIT %s", (today - dt.timedelta(days=age), vc, limit))
                 conn.commit()
                 removed[i] += n
                 if n < limit:

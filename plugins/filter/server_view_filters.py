@@ -482,7 +482,7 @@ def _normalize_finding(host, f, ask=None, tz=None):
         "check_label": chk_label,
         "id": fid,
         **({k: f["data"][k] for k in ("disk_override", "label") if f["data"].get(k)}
-           if fid.startswith("disk:") and isinstance(f.get("data"), dict) else {}),
+           if fid.startswith(("disk:", "disk-forecast:", "mount-full:", "console:disk:")) and isinstance(f.get("data"), dict) else {}),
         "title": title,
         "evidence": evidence,
         "since": since,

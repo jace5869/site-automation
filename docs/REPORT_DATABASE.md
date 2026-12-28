@@ -1567,15 +1567,17 @@ INSERT INTO schema_version (component, version, applied_at) VALUES ('vm_heat', 1
 
 ## VM performance history
 
-[VM - collect performance](VMWARE.md#vm-performance-history) records CPU and memory for each VM twice a day.
+[VM - collect performance](VMWARE.md#vm-performance-history) records CPU and memory for powered-on VMs twice a day.
 A monthly percentile needs the underlying samples. Combining daily percentiles would give the wrong answer.
 The key uses both instance UUIDs, UTC date and step in seconds. A UTC day always has 288 five-minute slots,
 including when Berlin changes clocks. The first observed configuration for that day and step stays with the row.
-Historical backfill uses the configuration visible at collection time. No operator or guest account is stored.
+If the host speed was missing, a later read can fill it in. Historical backfill uses the configuration visible
+at collection time. No operator or guest account is stored.
 
 Each counter has a zlib blob of little-endian unsigned 32-bit integers. Divide seconds since UTC midnight by
 the step and round down for the slot. `0xFFFFFFFF` marks a missing value. A counter with no values has a NULL
-blob and zero count. Incoming samples fill empty slots only. Each VM batch commits together.
+blob and zero count. Each run reads the last 24 hours again and fills empty slots only. A MySQL named lock
+allows one collector per database. Each VM batch commits together.
 The suffixes `_p50`, `_p95`, `_p99`, `_max` and `_n` give nearest-rank percentiles, maximum and count
 of valid samples. `cpu_run_85` counts consecutive points at or above 85% in the longest run that day.
 A missing point breaks the run. `last_sample` is the latest slot in Unix seconds.
@@ -1593,7 +1595,8 @@ The 3,000-VM test (`python3 tests/test_vm_metrics.py --bench`, five varying coun
 measured **3,887.8 bytes** per VM-day with zlib-ng (core 2.22) and **3,992.3 bytes** with zlib 1.3.2
 (core 2.16) for the eight compressed blobs alone. Allow extra space for configuration,
 summaries, indexes, optional counters and initial coarser history. Database statistics for table size can lag.
-After 100 days the job clears blobs in batches of 500, retaining summaries. After 400 days it deletes whole rows
+Only vCenters with readable five-minute samples are pruned. After 100 days the job clears blobs in batches of 500,
+retaining summaries. After 400 days it deletes whole rows
 in batches of 500. Zero disables the corresponding action. Deleting a row always deletes any remaining points.
 
 **Making the table by hand.** Normally the job creates the table and registers component `vm_metrics` version 1.
@@ -1626,7 +1629,7 @@ CREATE TABLE IF NOT EXISTS vm_metric_day (
   KEY vm_metric_age (utc_day), KEY vm_metric_points (has_points, utc_day)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
-INSERT INTO schema_version (component, version, applied_at) VALUES ('vm_metrics', 1, UTC_TIMESTAMP());
+INSERT IGNORE INTO schema_version (component, version, applied_at) VALUES ('vm_metrics', 1, UTC_TIMESTAMP());
 GRANT SELECT ON site_reports.schema_version TO 'report_writer'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON site_reports.vm_metric_day TO 'report_writer'@'%';
 ```

@@ -2,9 +2,9 @@
 # Local cached image only. No published ports or network. Root only provisions the disposable database.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-image=docker.io/library/mysql:8.4
+image=${VM_METRICS_DB_IMAGE:-docker.io/library/mysql:8.4}      # also run it with mysql:8.0 and mariadb:10.6
 rt=(podman --cgroup-manager=cgroupfs)
-"${rt[@]}" image exists "$image" || { echo "mysql:8.4 unavailable locally"; exit 1; }
+"${rt[@]}" image exists "$image" || { echo "$image unavailable locally"; exit 1; }
 python3 -c 'import pymysql, cryptography'
 export MYSQL_ROOT_PASSWORD="Test-Only-root-$$"
 export VM_TEST_SOCKET
@@ -17,7 +17,7 @@ cid=$("${rt[@]}" run --pull=never --network=none -d --name "sa-vm-metrics-$$" \
 trap '"${rt[@]}" rm -f -v "${cid:?}" >/dev/null; podman unshare rm -rf "${sockdir:?}"' EXIT
 # The entrypoint runs a temporary server while it sets up accounts. Wait for the final exec.
 for attempt in {1..120}; do
-    if "${rt[@]}" exec "$cid" grep -qx mysqld /proc/1/comm; then break; fi
+    if "${rt[@]}" exec "$cid" grep -qxE "mysqld|mariadbd" /proc/1/comm; then break; fi
     sleep 1
 done
 python3 - <<'PY'
@@ -47,7 +47,7 @@ with root.cursor() as cur:
     cur.execute("SELECT VERSION(), @@SESSION.sql_mode")
     version, mode = cur.fetchone()
     print(version, mode)
-    assert version.startswith("8.4.") and "STRICT_TRANS_TABLES" in mode
+    assert "STRICT_TRANS_TABLES" in mode
     cur.execute("CREATE USER 'report_writer'@'%%' IDENTIFIED BY %s", (pw,))
     cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW "
                 "ON site_reports.* TO 'report_writer'@'%'")
@@ -66,7 +66,7 @@ assert len(db.latest(conn, "vc")) == 3000
 result = read(center(1, (300, 1800, 7200)), {}, lambda batch: db.write(conn, batch), NOW)
 assert result["written"] == 37, result
 assert {k: v["days"] for k, v in db.stats(conn)["intervals"].items()} == {"300": 1, "1800": 7, "7200": 30}
-assert db.latest(conn, "vc")["vm-0"] == NOW
+assert db.latest(conn, "vc")["vm-0"][300] == NOW
 conn.close()
-print("PASS - VM performance history on MySQL 8.4 as report_writer")
+print("PASS - VM performance history as report_writer")
 PY

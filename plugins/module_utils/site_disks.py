@@ -5,7 +5,7 @@ from functools import lru_cache
 
 PROTECTED = {"c:", "/", "/boot", "/usr", "/var", "/var/log", "/var/log/audit", "/tmp", "/home"}
 # SQL_TEMPDB, TempDB01 and Quorum1 count as well; "myquorum" or "Witnesses" do not.
-NAMES = r"temp[\s_-]*db|(?<![a-z])(?:quorum|witness|page[\s_-]*files?|msdtc)(?![a-z])"
+NAMES = r"(?<![a-z])(?:temp[\s_-]*db|quorum|witness|page[\s_-]*files?|msdtc)(?![a-z])"
 SETTING = "site_disks_full_on_purpose"
 
 
@@ -30,10 +30,16 @@ def path_key(path):
 @lru_cache(maxsize=256)
 def _compile(number, fields):
     try:
-        return [(key, re.compile(pattern, re.I)) for key, pattern in fields]
+        tests = [(key, re.compile(pattern, re.I)) for key, pattern in fields]
     except (re.error, OverflowError, RecursionError):
         print("SA-DISK-06: invalid regex in %s rule %d - skipped." % (SETTING, number), file=sys.stderr)
         return []
+    if not any(k in ("path", "label") for k, _ in tests) or any(
+            not rx.pattern.strip() or rx.search("") for _, rx in tests):
+        print("SA-DISK-06: %s rule %d skipped - require a path or label and patterns that cannot match empty text."
+              % (SETTING, number), file=sys.stderr)
+        return []
+    return tests
 
 
 class Policy:
@@ -45,12 +51,12 @@ class Policy:
             for i, rule in enumerate(rules, 1):
                 if not isinstance(rule, dict) or set(rule) - {"host", "path", "label", "why"}:
                     continue
-                fields = tuple((k, str(rule[k])) for k in ("host", "path", "label") if k in rule)
+                fields = tuple((k, str(rule[k] or "")) for k in ("host", "path", "label") if k in rule)
                 tests = _compile(i, fields)
                 if tests:
                     self.rules.append((tests, rule.get("why") or "Site rule %d" % i))
         if str(opts.get(SETTING + "_defaults", True)).lower() not in ("false", "0", "off", "no"):
-            for k in ("label", "path"):
+            for k in ("label", "leaf"):
                 self.rules.append(([(k, re.compile(NAMES, re.I))], ""))
         self.overrides = {path_key(k) for name in ("win_check_disk_overrides", "check_disk_overrides")
                           for k in opts.get(name) or {}}
@@ -59,7 +65,8 @@ class Policy:
         key = path_key(path)
         if not key or key.lower() in PROTECTED or key in self.overrides:
             return ""
-        values = {"host": str(host or ""), "path": key, "label": str(label or "")}
+        values = {"host": str(host or ""), "path": key, "label": str(label or ""),
+                  "leaf": key.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]}
         for tests, why in self.rules:
             for field, regex in tests:
                 hit = regex.search(values[field]) if values[field] else None
@@ -106,7 +113,8 @@ def identity(disk):
     caption = str(disk.get("caption") or "").strip()
     parts = re.split(r"\s*Label:\s*", caption, maxsplit=1, flags=re.I)
     label = re.split(r"\s*Serial Number\b", parts[1], flags=re.I)[0].strip() if len(parts) == 2 else ""
-    return path_key(path or parts[0]), disk.get("label") or label
+    drive = re.match(r"^[A-Za-z]:(?=[\\/]?(?:\s|$))", caption)        # a folder mount keeps its path
+    return path_key(path or (drive.group() if drive else parts[0])), disk.get("label") or label
 
 
 def sections(rows):
