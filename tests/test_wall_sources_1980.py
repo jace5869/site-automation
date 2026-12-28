@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -190,17 +191,13 @@ sys.exit(w.main())
         self.call("logins")
         self.assertFalse(sources.read_sources(self.secret, sources.SECRET))
 
-    @patch.object(live.VcenterSource, "poll", return_value={})
-    def test_retry_cannot_land_between_the_two_reads(self, poll):
-        self.call()                                              # login A is saved ...
-        sources.write(self.data, sources.LIST, {"sources": []})  # ... but its Add never reached the list
-        self.c.cycle()
-        poll.assert_not_called()
+    def reads_a_writer_cannot_enter(self):
+        """One collector cycle -> the files it read while a writer could not have had the lock."""
         real, blocked = sources.read_sources, []
 
         def reading(directory, filename):
-            # A writer asks for the exclusive lock first. While the collector reads, it must not get it.
-            fd = os.open(str(self.secret / ".lock"), os.O_RDWR)
+            # A writer makes the lock file and asks for the exclusive lock first.
+            fd = os.open(str(self.secret / ".lock"), os.O_CREAT | os.O_RDWR, 0o600)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -209,10 +206,26 @@ sys.exit(w.main())
                 os.close(fd)
             return real(directory, filename)
 
-        os.utime(str(self.path), ns=(1, 1))
         with patch.object(sources, "read_sources", reading):
             self.c.cycle()
-        self.assertEqual(blocked, [sources.SECRET, sources.LIST])
+        return blocked
+
+    @patch.object(live.VcenterSource, "poll", return_value={})
+    def test_first_read_without_a_lock_file_is_locked_too(self, poll):
+        self.call()
+        (self.secret / ".lock").unlink()                         # as on a first start: no writer has left its lock file
+        self.assertEqual(self.reads_a_writer_cannot_enter(), [sources.SECRET, sources.LIST])
+        self.assertEqual(stat.S_IMODE((self.secret / ".lock").stat().st_mode), 0o600)
+        self.assertEqual(len(self.c.sources), 1)
+
+    @patch.object(live.VcenterSource, "poll", return_value={})
+    def test_retry_cannot_land_between_the_two_reads(self, poll):
+        self.call()                                              # login A is saved ...
+        sources.write(self.data, sources.LIST, {"sources": []})  # ... but its Add never reached the list
+        self.c.cycle()
+        poll.assert_not_called()
+        os.utime(str(self.path), ns=(1, 1))
+        self.assertEqual(self.reads_a_writer_cannot_enter(), [sources.SECRET, sources.LIST])
         # The retry with another login is at work: the collector keeps its list and blames no file.
         self.assertTrue(self.call(password="login-B")["ok"])
         fd = os.open(str(self.secret / ".lock"), os.O_RDWR)

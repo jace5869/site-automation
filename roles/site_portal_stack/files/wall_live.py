@@ -1427,21 +1427,23 @@ class Collector(object):
             revision = None
             if enabled:
                 # The writer replaces the two files one after the other under an exclusive lock.
-                # Read both under the shared lock, or not at all in this cycle.
+                # Read both under the shared lock, or not at all in this cycle. The lock file is made
+                # here too, as the writer makes it: a first writer can then never be missed.
                 try:
-                    lock = os.open(os.path.join(directory, ".lock"), os.O_RDONLY | os.O_NOFOLLOW)
+                    lock = os.open(os.path.join(directory, ".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
                     fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except FileNotFoundError:
-                    pass                                        # no writer has run yet
+                    pass                                        # no folder yet: nothing to read
                 except BlockingIOError:
                     return                                      # a writer is at work: keep the list, look again next cycle
-                try:
-                    info = os.stat(os.path.join(directory, wall_sources.SECRET), follow_symlinks=False)
-                    public = os.stat(os.path.join(data, wall_sources.LIST), follow_symlinks=False)
-                    revision = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, public.st_ino,
-                                public.st_mtime_ns, public.st_ctime_ns, os.environ.get("PORTAL_SOURCES_DOMAINS"))
-                except FileNotFoundError:
-                    pass
+                else:
+                    try:
+                        info = os.stat(os.path.join(directory, wall_sources.SECRET), follow_symlinks=False)
+                        public = os.stat(os.path.join(data, wall_sources.LIST), follow_symlinks=False)
+                        revision = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, public.st_ino,
+                                    public.st_mtime_ns, public.st_ctime_ns, os.environ.get("PORTAL_SOURCES_DOMAINS"))
+                    except FileNotFoundError:
+                        pass
             if revision == self.portal_revision:
                 return
             rows = wall_sources.read_sources(directory, wall_sources.SECRET) if revision else {}
