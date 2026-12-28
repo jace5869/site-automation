@@ -120,8 +120,9 @@ class NoSources131(unittest.TestCase):
         return w, recs
 
     def test_login_without_addresses(self):
-        w, recs = self.run_with({"vcenter": {"user": "svc", "password": "pw", "hosts": []},
-                                 "ontap": {"user": "svc", "password": "pw", "clusters": ["https://"]}})
+        secret = "fictional-wall-canary-131"                  # long enough never to show up in a temp folder name
+        w, recs = self.run_with({"vcenter": {"user": "svc", "password": secret, "hosts": []},
+                                 "ontap": {"user": "svc", "password": secret, "clusters": ["https://"]}})
         no = [r for r in recs if r.get("collector") == "no sources"]
         self.assertEqual(len(no), 1, recs)
         self.assertIn("VMware: vCenter login present but no vCenter address", no[0]["why"])
@@ -130,7 +131,7 @@ class NoSources131(unittest.TestCase):
         self.assertEqual(areas["vmware"]["why"], "vCenter login present but no vCenter address: set portal_wall_vcenters")
         self.assertTrue(areas["storage"]["why"].startswith("ONTAP login present but the cluster list is empty or not usable: "),
                         areas["storage"]["why"])
-        self.assertNotIn("pw", json.dumps(recs))
+        self.assertNotIn(secret, json.dumps(recs))
 
     def test_logins_error_is_logged(self):
         from unittest import mock

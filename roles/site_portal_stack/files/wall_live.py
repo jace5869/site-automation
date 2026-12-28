@@ -1419,11 +1419,22 @@ class Collector(object):
         if not enabled and not self.portal:
             self.portal_revision = None
             return
+        import fcntl
         import wall_sources
         data = os.environ.get("PORTAL_DATA", "/data")
+        lock = None
         try:
             revision = None
             if enabled:
+                # The writer replaces the two files one after the other under an exclusive lock.
+                # Read both under the shared lock, or not at all in this cycle.
+                try:
+                    lock = os.open(os.path.join(directory, ".lock"), os.O_RDONLY | os.O_NOFOLLOW)
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except FileNotFoundError:
+                    pass                                        # no writer has run yet
+                except BlockingIOError:
+                    return                                      # a writer is at work: keep the list, look again next cycle
                 try:
                     info = os.stat(os.path.join(directory, wall_sources.SECRET), follow_symlinks=False)
                     public = os.stat(os.path.join(data, wall_sources.LIST), follow_symlinks=False)
@@ -1451,6 +1462,9 @@ class Collector(object):
         except Exception:
             self._say("sources unreadable", "The source logins file is damaged. Keeping the last good list.")
             return
+        finally:
+            if lock is not None:
+                os.close(lock)
         if wanted == self.portal:
             return
         previous = {**self.settings, **self.portal}

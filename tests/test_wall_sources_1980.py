@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline tests of the Sources command, volume and live reload."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -188,6 +189,43 @@ sys.exit(w.main())
         self.assertFalse(self.c.sources)
         self.call("logins")
         self.assertFalse(sources.read_sources(self.secret, sources.SECRET))
+
+    @patch.object(live.VcenterSource, "poll", return_value={})
+    def test_retry_cannot_land_between_the_two_reads(self, poll):
+        self.call()                                              # login A is saved ...
+        sources.write(self.data, sources.LIST, {"sources": []})  # ... but its Add never reached the list
+        self.c.cycle()
+        poll.assert_not_called()
+        real, blocked = sources.read_sources, []
+
+        def reading(directory, filename):
+            # A writer asks for the exclusive lock first. While the collector reads, it must not get it.
+            fd = os.open(str(self.secret / ".lock"), os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                blocked.append(filename)
+            finally:
+                os.close(fd)
+            return real(directory, filename)
+
+        os.utime(str(self.path), ns=(1, 1))
+        with patch.object(sources, "read_sources", reading):
+            self.c.cycle()
+        self.assertEqual(blocked, [sources.SECRET, sources.LIST])
+        # The retry with another login is at work: the collector keeps its list and blames no file.
+        self.assertTrue(self.call(password="login-B")["ok"])
+        fd = os.open(str(self.secret / ".lock"), os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.c.cycle()
+            self.assertFalse(self.c.sources)
+        finally:
+            os.close(fd)
+        self.assertFalse([line for line in self.logs if "damaged" in str(line)])
+        self.c.cycle()
+        self.assertEqual([s.secret for s in self.c.sources], [("svc-read", "login-B")])
+        poll.assert_called_once()
 
     def test_ontap_and_repair(self):
         with patch.object(live.OntapSource, "_get", return_value={"name": "SITEA", "version": {"full": "9.12"}}):
