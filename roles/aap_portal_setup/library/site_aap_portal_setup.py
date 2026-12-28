@@ -322,14 +322,18 @@ class Setup(Sync):
             self.problems.append("portal_publish_templates and portal_unpublish_templates both match: %s (nothing was changed)" % ", ".join(names[:10]))
             return None
         pub, unpub, seen_p, seen_u = [], [], set(), set()
-        is_never = lambda r: str(r.get("name") or "").strip().casefold() in never          # noqa: E731
+
+        def is_never(r):
+            return (str(r.get("name") or "").strip().casefold() in never or
+                    str(r.get("playbook") or "").split("/")[-1] in ("site_portal_sources.yml", "site_portal_source_login.yml"))
+
         for pat in pubs:
             hit = found[("portal_publish_templates", pat)]
             if not hit:
                 self.note("publish", pat, "skipped", why="matches no job template or workflow")
             for k, r in hit:
                 if is_never(r):                         # 1.129.0: never on the portal, whatever pattern matches it
-                    self.note("publish", str(r.get("name")), "skipped", why="never on the portal (it can change servers from a report run)")
+                    self.note("publish", str(r.get("name")), "skipped", why="never published as a portal action")
                     continue
                 if (k, r["id"]) not in seen_p:
                     seen_p.add((k, r["id"]))
@@ -535,6 +539,14 @@ class Setup(Sync):
                         self.grant("job_templates", oid, tn, ["Execute"], uid)
                     elif uid:
                         self.note("grant", tn, "skipped", why="job template %r is not in AAP" % tn)
+            if uid:
+                tn = "Site portal - sources"
+                rows = [r for r in self.by_name("job_templates", tn) if r.get("organization") == org]
+                if (len(rows) == 1 and rows[0].get("project") == proj and
+                        str(rows[0].get("playbook") or "").split("/")[-1] == "site_portal_sources.yml"):
+                    self.grant("job_templates", int(rows[0]["id"]), tn, ["Execute"], uid)
+                else:
+                    self.note("grant", tn, "skipped", why="run AAP - set up job templates for Sources")
         if p["portal_user"] and p.get("portal_auditor"):        # 1.75.3: Auditor of the organization: it reads the report jobs' artifacts
             uid = self.one_id("users", p["portal_user"], "User")
             if uid and org:

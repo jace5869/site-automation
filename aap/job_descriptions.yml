@@ -625,6 +625,16 @@ templates:
     targets: "Linux hosts of the vmware_ask group or target (Machine credential, ssh + sudo); also vCenter and ACT model key credentials."
     produces: "The running vmware-ask service, and the nginx lines to add in /etc/vmware-ask/nginx-ask.conf (shown at the end of the job)."
     supports: "Run constraint=Changes target hosts (/etc/vmware-ask, vmware-ask-* units, secrets, container); writes nothing else, not STIG Manager"
+  "Site portal - sources":
+    does: "Lists AAP logins and starts Site portal - source login for a request from VI & NetApp."
+    targets: "Localhost with the AAP setup account."
+    produces: "The source check or change result for the portal."
+    supports: "Run constraint=Writes a new AAP credential only for a new login. Removes it on a failed test."
+  "Site portal - source login":
+    does: "Tests or changes one live vCenter or ONTAP source in the running portal."
+    targets: "The site_portal collector host with Machine and the selected login for a check."
+    produces: "The source check or change result for Site portal - sources."
+    supports: "Run constraint=Changes portal sources only. Reads the source over verified HTTPS."
   "Site portal - refresh LDAP login":
     does: "Refreshes the portal LDAP login after CyberArk rotation. Schedule shortly after rotation or daily."
     targets: "Existing site_portal hosts with Machine (ssh + sudo) and LDAP Bind Account."

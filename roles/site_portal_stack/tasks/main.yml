@@ -426,6 +426,7 @@
 
 - name: Settings | the ops-center wall (portal_wall_*)
   ansible.builtin.set_fact:
+    _portal_sources_on: "{{ portal_wall | bool and portal_sources | bool }}"
     _portal_wall_vc: >-
       {{ portal_wall | bool and ((portal_wall_vcenter | string | lower in ['true', 'yes', 'on', '1'])
          or (portal_wall_vcenter | string | lower == 'auto' and portal_wall_vcenter_username | length > 0 and portal_wall_vcenter_password | length > 0
@@ -435,19 +436,48 @@
          or (portal_wall_ontap | string | lower == 'auto' and portal_wall_ontap_username | length > 0 and portal_wall_ontap_password | length > 0
              and portal_wall_ontap_clusters | default([], true) | length > 0)) }}
 
+- name: Settings | allowed DNS domains for Sources
+  ansible.builtin.assert:
+    that:
+      - portal_sources_domains is sequence and portal_sources_domains is not string and portal_sources_domains is not mapping
+      - portal_sources_domains | reject('string') | list | length == 0
+      - portal_sources_domains | reject('match', _domain_pattern) | list | length == 0
+    fail_msg: "Give portal_sources_domains as a list of DNS domains."
+    quiet: true
+  vars:
+    _domain_pattern: '^(?=.{1,254}$)(?![0-9.]+$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$'
+
+- name: Settings | use the server and settings sources when no domains were specified
+  ansible.builtin.set_fact:
+    _portal_sources_domains: >-
+      {%- set domains = portal_sources_domains | map('lower') | map('regex_replace', '[.]$', '') | list -%}
+      {%- if not domains -%}
+      {%- set hosts = [ansible_facts.fqdn | default(inventory_hostname)] +
+          (([portal_wall_vcenter_host] + _portal_wall_vc_list) if _portal_wall_vc else []) +
+          ((portal_wall_ontap_clusters | list) if _portal_wall_ontap else []) -%}
+      {%- for entry in hosts -%}
+      {%- set host = entry | trim | lower | regex_replace('^https://', '') | regex_replace('[:/].*$', '') | regex_replace('[.]$', '') -%}
+      {%- if host is match('^[a-z0-9-]+[.][a-z0-9.-]+$') and host is not match('^[0-9.]+$') -%}
+      {%- set _ = domains.append(host.split('.', 1)[1]) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ domains | unique | join(',') }}
+
 # 1.130.0 (Codex r6 #7): one wall collector per site - two hosts with the same shared account would each log in on their own
 - name: Settings | the wall's collector runs on one portal host only
   ansible.builtin.assert:
     that: (_wall_hosts | int) <= 1
     fail_msg: >-
-      The wall's live logins (portal_wall with the "VMware vCenter" or "NetApp ONTAP" credential) are on for {{ _wall_hosts }} portal
-      hosts in this run. The wall's collector runs on one portal host only: set portal_wall: false on all but one (its host_vars).
+      The wall's collector runs on one portal host only ({{ _wall_hosts }} enabled). Set portal_wall: false on all but one,
+      or portal_sources: false on the others if they have no settings logins.
     quiet: true
   vars:
     _wall_hosts: >-
       {%- set n = namespace(c=0) -%}
       {%- for h in ansible_play_hosts -%}
-      {%- if hostvars[h]._portal_wall_vc | default(false) | bool or hostvars[h]._portal_wall_ontap | default(false) | bool -%}{%- set n.c = n.c + 1 -%}{%- endif -%}
+      {%- if hostvars[h]._portal_wall_vc | default(false) | bool or hostvars[h]._portal_wall_ontap | default(false) | bool
+            or hostvars[h]._portal_sources_on | default(false) | bool -%}{%- set n.c = n.c + 1 -%}{%- endif -%}
       {%- endfor -%}{{ n.c }}
   run_once: true
 
@@ -456,7 +486,7 @@
     msg: >-
       One portal host runs the wall: its live logins (the shared vCenter / ONTAP accounts) are on this host. Never turn them
       on on a second portal host, also not in a separate run - two walls would each log in on their own.
-  when: (_portal_wall_vc | bool or _portal_wall_ontap | bool)
+  when: (_portal_wall_vc | bool or _portal_wall_ontap | bool or _portal_sources_on | bool)
 
 - name: Settings | the ops-center wall's settings are usable
   ansible.builtin.assert:
@@ -664,6 +694,7 @@
     - {path: "{{ portal_config_dir }}", mode: "0750"}
     - {path: "{{ portal_config_dir }}/app", mode: "0755"}
     - {path: "{{ portal_config_dir }}/app/docs", mode: "0755"}
+    - {path: "{{ portal_config_dir }}/app/sources-secret", mode: "0700"}  # mount point under read-only /app
     - {path: "{{ portal_config_dir }}/app/guides", mode: "0755"}
     - {path: "{{ portal_config_dir }}/app/static", mode: "0755"}
     - {path: "{{ portal_config_dir }}/app/static/fonts", mode: "0755"}       # 1.135.0: the looks' fonts
@@ -750,6 +781,10 @@
       # Shared live collectors & offline assets (vCenter/ONTAP/SolarWinds, coastline, Teams share)
       - {src: wall_model.py, dest: wall_model.py}
       - {src: wall_live.py, dest: wall_live.py}
+      - {src: wall_sources.py, dest: wall_sources.py}
+      - {src: ops_sources.py, dest: ops_sources.py}
+      - {src: static/vi-sources.js, dest: static/vi-sources.js}
+      - {src: static/vi-sources.css, dest: static/vi-sources.css}
       - {src: static/wall-land.js, dest: static/wall-land.js}
       - {src: static/wall-share.js, dest: static/wall-share.js}            # Share to Teams
       - {src: static/wall-cards.js, dest: static/wall-cards.js}            # Shared freshness helpers & cards
@@ -1844,11 +1879,17 @@
 # 1.130.0: a new reset token on every run, written into the portal's data volume BEFORE the service (re)starts - so a refusal
 # at its first poll is recorded with THIS run's token and only the next deploy starts the logins again (one failed login per
 # deploy, never two). A one-off container of the same image writes it (its user, its labels); a restart alone never writes one.
+- name: Wall | private volume for source logins
+  ansible.builtin.command:
+    argv: [podman, volume, create, --ignore, --opt, o=mode=0700, site-portal-sources-secret]
+  changed_when: false
+  when: not ansible_check_mode
+
 - name: Wall | the data volume (the token goes in before the service starts)
   ansible.builtin.command:
     argv: [podman, volume, create, --ignore, site-portal-data]
   changed_when: false
-  when: (_portal_wall_vc | bool or _portal_wall_ontap | bool) and not ansible_check_mode
+  when: (_portal_wall_vc | bool or _portal_wall_ontap | bool or _portal_sources_on | bool) and not ansible_check_mode
 
 # Split the restart around the reset token. Finish the old process first so its last poll
 # cannot leave a mark after the deploy has settled the journal.
@@ -1879,7 +1920,7 @@
     stdin: "{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['0123456789abcdef']) }}"
   changed_when: false
   no_log: true
-  when: (_portal_wall_vc | bool or _portal_wall_ontap | bool) and not ansible_check_mode
+  when: (_portal_wall_vc | bool or _portal_wall_ontap | bool or _portal_sources_on | bool) and not ansible_check_mode
 
 - name: Units | started
   ansible.builtin.systemd_service:

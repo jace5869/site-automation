@@ -268,6 +268,9 @@ portal_netapp_old_minutes: 60                       # a run older than this is s
 # credential) - without it Storage is not on the wall; the report database's NetApp refresh only fills the storage path
 # card, as information. Freshness: LATE after 3 min, STALE after 10 min.
 portal_wall: true                                   # enable the shared vCenter/ONTAP live collectors feeding Operations -> VI & NetApp (legacy /portal/wall redirects to /portal/ops)
+portal_sources: true                               # allow adding live sources on this portal host when portal_wall is on
+portal_sources_domains: []                         # allowed DNS suffixes, empty uses this server's and configured sources' domains
+portal_ops_sources_template: "Site portal - sources"  # AAP job launched by the Sources sheet
 portal_wall_title: "{{ outage_ops_center | default('Ops center', true) }}"   # legacy wall title setting (ANCC tab retired in 1.153.0)
 portal_wall_preview: true                           # legacy wall preview banner setting (retired with /portal/wall in 1.153.0)
 # 1.153.0: legacy wall layout compatibility setting (retired; /portal/wall redirects to /portal/ops)

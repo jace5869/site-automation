@@ -168,6 +168,8 @@ VMware collection ([VMWARE.md](VMWARE.md#before-you-start)).
 | VM - alarms ACT analysis | `playbooks/vm_alarm_act_analysis.yml` | Report | [VMWARE.md](VMWARE.md#the-act-analysis) |
 | VM - ask a question | `playbooks/vm_ask.yml` | On demand | [VM_ASK.md](VM_ASK.md#set-it-up-in-aap) |
 | VMware ask - deploy | `playbooks/vmware_ask_deploy.yml` | Setup or test | [VMWARE_ASK.md](VMWARE_ASK.md#set-it-up) |
+| Site portal - sources | `playbooks/site_portal_sources.yml` | From VI & NetApp, Sources. Uses the setup account to start the source login job | [SITE_PORTAL.md](SITE_PORTAL.md) |
+| Site portal - source login | `playbooks/site_portal_source_login.yml` | Only from Site portal - sources. Prompt for Variables and Credentials | [SITE_PORTAL.md](SITE_PORTAL.md) |
 | Site portal - refresh LDAP login | `playbooks/site_portal_refresh_ldap.yml` | After CyberArk rotation or daily | [SITE_PORTAL.md](SITE_PORTAL.md#troubleshooting) |
 | Site portal - refresh ACT key | `playbooks/site_portal_refresh_act_key.yml` | When the ACT model key expires | [PORTAL_ASK_ACT.md](PORTAL_ASK_ACT.md#when-the-key-expires) |
 | Site portal - deploy | `playbooks/site_portal_deploy.yml` | Setup or test; keeps the AAP credential it has (`keep_attached: aap`) | [SITE_PORTAL.md](SITE_PORTAL.md#set-it-up) |

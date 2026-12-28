@@ -329,7 +329,7 @@ class VcenterSource(object):
         if True:                                                   # 1.131.1 (Codex #2): every login - a repointed name is another vCenter
             rc = self._send("RetrieveServiceContent", _mor("_this", "ServiceInstance", "ServiceInstance"))
             rv = rc.find("v:returnval", NS)
-            self.about = {k: rv.findtext("v:about/v:" + k, "", NS) for k in ("version", "build")}
+            self.about = {k: rv.findtext("v:about/v:" + k, "", NS) for k in ("version", "build", "apiType")}
             self.instance_uuid = rv.findtext("v:about/v:instanceUuid", "", NS).strip().casefold()
             self.sc = dict((k, rv.findtext("v:" + k, "", NS).strip()) for k in ("propertyCollector", "viewManager", "sessionManager", "rootFolder"))
         with self.gate.lock:                                       # one login at a time for this account, none while it is bad
@@ -1081,6 +1081,10 @@ class Collector(object):
     def __init__(self, sources, seconds=60, auth_retry=900, log=None, keep_seconds=3900, clock=time.time, state_file=None,
                  mono=None, reset=None, fleet=False, cap_keep_days=7):
         self.sources = list(sources)
+        self.settings = {s.key: s for s in self.sources}
+        self.portal = {}
+        self.portal_revision = None
+        self.fleet = fleet
         if fleet:
             for source in self.sources:
                 if isinstance(source, VcenterSource):
@@ -1408,9 +1412,75 @@ class Collector(object):
                 except Exception:  # pylint: disable=broad-except
                     pass
 
+    def _reload_sources(self):
+        """Under cycling. Build the whole replacement before touching any session or its state."""
+        directory = os.environ.get("PORTAL_SOURCES_SECRET_DIR")
+        enabled = directory and os.environ.get("PORTAL_SOURCES") == "1"
+        if not enabled and not self.portal:
+            self.portal_revision = None
+            return
+        import wall_sources
+        try:
+            revision = None
+            if enabled:
+                try:
+                    info = os.stat(os.path.join(directory, wall_sources.SECRET), follow_symlinks=False)
+                    revision = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, os.environ.get("PORTAL_SOURCES_DOMAINS"))
+                except FileNotFoundError:
+                    pass
+            if revision == self.portal_revision:
+                return
+            rows = wall_sources.read_sources(directory, wall_sources.SECRET) if revision else {}
+            wanted = {}
+            for key, row in rows.items():
+                if key in self.settings or not wall_sources.allowed(row["name"]):
+                    continue
+                src = self.portal.get(key)
+                if src is None or src.secret != (row["user"], row["password"]):
+                    src = wall_sources.source(row)
+                    src.stop_ev = self.stop_ev
+                    if src.kind == "vcenter":
+                        src.fleet = self.fleet
+                wanted[key] = src
+            self.portal_revision = revision
+            self._said.discard("sources unreadable")
+        except Exception:
+            self._say("sources unreadable", "The source logins file is damaged. Keeping the last good list.")
+            return
+        if wanted == self.portal:
+            return
+        previous = {**self.settings, **self.portal}
+        active = {**self.settings, **wanted}
+        with self.lock:
+            self.portal = wanted
+            for src in list(self.sources):
+                if active.get(src.key) is src:
+                    continue
+                if hasattr(src, "forget"):
+                    src.forget()
+                self.sources.remove(src)
+                self.st.pop(src.key, None)
+                self.instances = {k: v for k, v in self.instances.items() if v is not src}
+            # A merged alias becomes a source again if its canonical endpoint went away.
+            aliases = set()
+            for st in self.st.values():
+                if st.get("aliases"):
+                    st["aliases"] = [a for a in st["aliases"] if "vcenter:" + a in active and
+                                     active["vcenter:" + a] is previous.get("vcenter:" + a)]
+                    aliases.update("vcenter:" + a for a in st["aliases"])
+            for key, src in active.items():
+                if key in self.st or key in aliases:
+                    continue
+                self.sources.append(src)
+                why = self.off or self.stopped or ""
+                src.gate.bad = bool(why)
+                self.st[key] = dict(kind=src.kind, name=src.name, state="auth" if why else "never", why=why,
+                                    at=None, tried=None, next_try=None, snap=None, fail_since=None)
+
     def cycle(self):
         """every source once, one after the other, in this thread; a stop ends the cycle at once"""
         with self.cycling:
+            self._reload_sources()
             if self.off and self.lock_busy and self.state_file:
                 if not self._take_lock():                      # an old portal still held it: tried again now
                     return
@@ -1456,10 +1526,16 @@ class Collector(object):
             self._change(lambda d: d["inflight"].remove(h) if h in d["inflight"] else None)   # not written: a restart stops
 
     def _run(self, s, now):
+        def reason(exc, limit=200):
+            # A remote fault can echo a login. Portal sources never expose a server's response body.
+            if s.key in self.portal:
+                return AUTH_WHY if isinstance(exc, AuthError) else "live source did not return a usable answer"
+            return short(exc, limit)
+
         try:
             snap = s.poll()
         except AuthError as e:
-            self._stop_all("%s refused %s (%s)" % (s.name, (getattr(s, "secret", None) or ("the account",))[0] or "the account", short(e, 160)), src=s)
+            self._stop_all("%s refused %s (%s)" % (s.name, (getattr(s, "secret", None) or ("the account",))[0] or "the account", reason(e, 160)), src=s)
             return
         except Paused as e:
             with self.lock:
@@ -1473,15 +1549,15 @@ class Collector(object):
             return
         except Exception as e:  # pylint: disable=broad-except
             if getattr(s, "login_sent", False):                # the password left in this poll (NotSent only when no connection opened for it)
-                self._stop_all("%s gave no clear answer after the credential was sent (%s)" % (s.name, short(e, 160)), src=s)
+                self._stop_all("%s gave no clear answer after the credential was sent (%s)" % (s.name, reason(e, 160)), src=s)
                 return
             self._done(s)                                      # nothing left on the wire (or only a session read): a plain error
             with self.lock:
                 st = self.st[s.key]
                 first = st["state"] != "error"
-                st.update(state="error", why=short(e), next_try=None, fail_since=st["fail_since"] or now)
+                st.update(state="error", why=reason(e), next_try=None, fail_since=st["fail_since"] or now)
             if first:
-                self.log({"event": "wall", "source": s.key, "state": "not read", "why": short(e)})
+                self.log({"event": "wall", "source": s.key, "state": "not read", "why": reason(e)})
             return
         self._done(s)
         uuid = getattr(s, "instance_uuid", "")
@@ -1621,6 +1697,7 @@ class Collector(object):
     def view(self):
         with self.lock:
             return {"sources": dict((k, dict(v)) for k, v in self.st.items()),
+                    "portal_sources": list(self.portal),
                     "history": dict((k, list(q)) for k, q in self.hist.items()),
                     "cap_history": dict((k, list(q)) for k, q in self.cap_hist.items())}
 

@@ -1,0 +1,3 @@
+---
+# Site portal - sources runs locally with the setup account.
+portal_sources_aap_ca_path: "{{ report_history_aap_ca_path | default('') }}"  # AAP HTTPS certificate CA file

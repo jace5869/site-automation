@@ -473,6 +473,12 @@ class CollectorTest(unittest.TestCase):
         clock.t += secs
 
 
+    def test_empty_collector(self):
+        c, clock, logs = self.make()
+        self.step(c, clock)
+        self.assertEqual(c.view()["sources"], {})
+        self.assertFalse(c.stopped or c.off or logs)
+
     def test_last_good_snapshot_kept_while_failing(self):
         f = Fake(result={"hosts": [{"name": "esx01", "cpu_pct": 10.0, "mem_pct": 20.0}], "vms": []})
         c, clock, _logs = self.make(f)

@@ -1,0 +1,66 @@
+---
+- name: Sources | find the one collector host
+  ansible.builtin.set_fact:
+    _sources_enabled: "{{ portal_wall | bool and portal_sources | bool }}"
+
+- name: Sources | only one host may receive the login
+  ansible.builtin.assert:
+    that: ansible_play_hosts | map('extract', hostvars, '_sources_enabled') | select | list | length == 1
+    fail_msg: "SA-SRC-09: The portal container gave no answer - run Site portal - deploy."
+    quiet: true
+  run_once: true
+
+- name: Sources | check or change the source on the collector host
+  when: _sources_enabled and not ansible_check_mode
+  block:
+    - name: Sources | send the injected login on stdin only
+      ansible.builtin.command:
+        argv: [podman, exec, -i, site-portal-app, /bin/sh, /app/start.sh, --sources]
+        stdin: >-
+          {{ {'op': src_op, 'kind': src_kind, 'name': src_name, 'cred_id': src_cred_id, 'cred_name': src_cred_name,
+              'by': src_by, 'job': awx_job_id | default(tower_job_id | default(0)) | int, 'logins': src_logins,
+              'user': lookup('ansible.builtin.env', 'VMWARE_USER' if src_kind == 'vcenter' else 'ONTAP_USERNAME'),
+              'password': lookup('ansible.builtin.env', 'VMWARE_PASSWORD' if src_kind == 'vcenter' else 'ONTAP_PASSWORD')}
+             | to_json }}
+      register: _sources_cli
+      no_log: true
+      diff: false
+      changed_when: false
+
+    - name: Sources | keep only the public fields
+      ansible.builtin.set_fact:
+        _sources_answer: >-
+          {%- set answer = _sources_cli.stdout | from_json -%}
+          {%- set ns = namespace(checks=[]) -%}
+          {%- for check in answer.checks -%}
+          {%- set ns.checks = ns.checks + [{'id': check.id, 'ok': check.ok, 'code': check.code}] -%}
+          {%- endfor -%}
+          {{ answer | dict2items |
+             selectattr('key', 'in', ['op', 'ok', 'code', 'text', 'kind', 'name', 'cred_id', 'cred_name', 'user', 'version', 'uuid'])
+             | items2dict | combine({'checks': ns.checks}) }}
+      no_log: true
+      diff: false
+  rescue:
+    - name: Sources | no usable answer
+      ansible.builtin.set_fact:
+        _sources_answer:
+          op: "{{ src_op }}"
+          ok: false
+          code: SA-SRC-09
+          text: "The portal container gave no answer - run Site portal - deploy."
+          kind: "{{ src_kind }}"
+          name: "{{ src_name }}"
+          cred_id: "{{ src_cred_id }}"
+          cred_name: "{{ src_cred_name }}"
+          user: ""
+          version: ""
+          uuid: ""
+          checks: []
+
+- name: Sources | return the answer to Site portal - sources
+  ansible.builtin.set_stats:
+    data:
+      portal_sources: "{{ _sources_answer }}"
+    per_host: false
+    aggregate: false
+  when: _sources_enabled and not ansible_check_mode

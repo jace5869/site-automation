@@ -2619,6 +2619,80 @@ job_templates:
         end of the job).
       supports: Run constraint=Changes target hosts (/etc/vmware-ask, vmware-ask-* units, secrets, container); writes nothing
         else, not STIG Manager
+  - name: Site portal - sources
+    playbook: playbooks/site_portal_sources.yml
+    credentials: [aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/site_portal_sources.yml
+    area: Linux
+    allow_simultaneous: false
+    survey:
+      - question_name: Action
+        variable: src_op
+        type: multiplechoice
+        choices:
+          - test
+          - add
+          - again
+          - remove
+          - logins
+        required: true
+      - question_name: Source type
+        variable: src_kind
+        type: multiplechoice
+        choices:
+          - vcenter
+          - ontap
+        required: false
+      - question_name: DNS name in an allowed domain
+        variable: src_name
+        type: text
+        max: 253
+        required: false
+      - question_name: Credential ID (0 for a new login)
+        variable: src_cred_id
+        type: integer
+        min: 0
+        default: 0
+        required: false
+      - question_name: New user
+        variable: src_new_user
+        type: text
+        required: false
+      - question_name: New password
+        variable: src_new_password
+        type: password
+        required: false
+      - question_name: Requested by
+        variable: src_by
+        type: text
+        required: true
+    description:
+      does: Lists AAP logins and starts Site portal - source login for a request from VI & NetApp.
+      targets: Localhost with the AAP setup account.
+      produces: The source check or change result for the portal.
+      supports: Run constraint=Writes a new AAP credential only for a new login. Removes it on a failed test.
+  - name: Site portal - source login
+    playbook: playbooks/site_portal_source_login.yml
+    credentials: [machine]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: true
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/site_portal_source_login.yml
+    area: Linux
+    ask_credential: true
+    allow_simultaneous: false
+    description:
+      does: Tests or changes one live vCenter or ONTAP source in the running portal.
+      targets: The site_portal collector host with Machine and the selected login for a check.
+      produces: The source check or change result for Site portal - sources.
+      supports: Run constraint=Changes portal sources only. Reads the source over verified HTTPS.
   - name: Site portal - refresh LDAP login
     playbook: playbooks/site_portal_refresh_ldap.yml
     credentials: [machine, ldap_bind]
