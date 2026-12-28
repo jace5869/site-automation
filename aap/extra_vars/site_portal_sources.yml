@@ -18,6 +18,19 @@
 ## Site portal - sources runs locally with the setup account. AAP HTTPS certificate CA file
 # portal_sources_aap_ca_path: "{{ report_history_aap_ca_path | default('') }}"
 
+## The portal sends these with each run of "Site portal - sources" (not settings to fill in by
+## hand). what the source is: vcenter or ontap
+# src_kind: ""
+
+## the address of the source
+# src_name: ""
+
+## the id of the AAP credential picked in the sheet (0: a new login was typed)
+# src_cred_id: 0
+
+## the account of a new login
+# src_new_user: ""
+
 # ---- site_portal_stack ---------------------------------------------------------------------------
 ## allow adding live sources on this portal host when portal_wall is on
 # portal_sources: true
