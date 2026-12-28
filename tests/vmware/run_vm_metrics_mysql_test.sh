@@ -21,15 +21,16 @@ for attempt in {1..120}; do
     sleep 1
 done
 python3 - <<'PY'
+import datetime as dt
 import os
 import sys
 import time
 import pymysql
 
 sys.path.insert(0, "tests")
-from test_vm_metrics import bench, db, exercise_rows, read, center, NOW
+from test_vm_metrics import bench, db, exercise_rows, read, center, NOW, DAY
 
-from test_vm_rightsize_db import inventory, PARAMS
+from test_vm_rightsize_db import inventory, samples, PARAMS
 import site_vmware_rightsize as rs
 
 def connect(user, password):
@@ -72,14 +73,18 @@ result = read(center(1, (300, 1800, 7200)), {}, lambda batch: db.write(conn, bat
 assert result["written"] == 37, result
 assert {k: v["days"] for k, v in db.stats(conn)["intervals"].items()} == {"300": 1, "1800": 7, "7200": 30}
 assert db.latest(conn, "vc")["vm-0"][300] == NOW
+# The reader takes a VM only with readings for half of its last 3 days: half a day more beside the collector's own day.
+db.write(conn, {("vc", "vm-0", DAY - dt.timedelta(days=1), 300):
+                (dict(name="app0000", cpus=8, memory_mb=16384), dict(cpu=samples(1000, 144), mem=samples(2500, 144)))})
 conn.close()
 print("PASS - VM performance history as report_writer")
 conn = connect("report_reader", pw)
 assert db.schema(conn, False, require_version=True) == (True, False)
 done = inventory()
-assert rs.read_history(conn, done, dict(PARAMS, min_days=1), NOW) == 1
+got = rs.read_history(conn, done, dict(PARAMS, min_days=1), NOW)
+assert got == 1, (got, done[0][1]["vms"][0]["stats"])
 st = done[0][1]["vms"][0]["stats"]
-assert st["interval"] == 300 and st["samples"] == 288 and st["cpu_p95"] > 0, st
+assert st["interval"] == 300 and st["samples"] == 432 and st["cpu_p95"] > 0, st
 assert st["year_cpu_day"] == 91 and st["mem_p95"] > 0, st
 conn.close()
 print("PASS - right-sizing read of collector rows as report_reader")
