@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.199.0 — 2026-12-29
+
+- **Hide or ignore on VI & NetApp**: every aggregate, volume, LUN and datastore row has **Hide** beside Pin.
+  **Hide** takes it off the page and out of the counts. **Ignore** leaves it on the page in grey and out of
+  the counts. Each choice needs a reason from a pick list, and may have an end date; it then comes back by itself.
+- **One shared list**: the chip **N hidden · N ignored** on Overview, VMware and NetApp opens the sheet
+  **Hidden and ignored** with the objects, the rules, the history (who, when, why) and a table of what counts where.
+- **Rules**: one rule covers a whole SVM, an aggregate with its volumes, or every volume or datastore whose
+  name starts the same, and covers new ones later. **Make these N a rule** on the filter bar starts one.
+  **Not this one** keeps a single object of a rule on the page.
+- **Critical comes back**: with **Bring it back if it turns critical** (on by default) a hidden or ignored
+  object is shown and counted again while it is critical. When it is switched off, the chip and the TV view
+  show a red **critical kept out of sight** cue.
+- **Pins win**: a pinned object is never hidden. It can be ignored (grey, still pinned), or unpinned first.
+- **What it reaches**: the live page, the TV view and To fix. E-mail reports, the report database and the
+  equipment itself are not changed; the sheet says so.
+- New right **Hide** in Admin > Access, VI & NetApp row. Without it people see the list, who and why, but no buttons.
+- Errors are one line with a code (SA-HIDE-01 to SA-HIDE-09), each with its causes in docs/SITE_PORTAL.md.
+- TV view: the lamp row no longer runs 3 px wide at 1280.
+
+**To set up** — Run **Site portal - deploy**. In **Admin > Access**, VI & NetApp row, tick **Hide** for the
+people who may hide or ignore. No new templates and no new settings.
+
 ## 1.198.0 — 2026-12-28
 
 - **Sources on VI & NetApp**: a **Sources** button on the page opens a panel that lists every vCenter and
