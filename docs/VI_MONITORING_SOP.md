@@ -22,6 +22,7 @@ New here? Read **VI for beginners** first.
 | Feed line | Age of the data, or unread feeds | Hover an unread count for ages and reasons |
 | Find host, VM, datastore, volume | Matches in the current view | Opens the item or the VM's host |
 | Help | States, steps and guides | Opens guides and PDFs |
+| Sources | vCenters and NetApp clusters | Opens the Sources panel |
 | TV view | Wall display with up to eight pins | **Exit TV view** returns to the page |
 
 | Gauge | Green means | Look when |
@@ -73,9 +74,14 @@ Review old VM snapshots, certificates with 30 days or less left and storage with
 
 ### Pins
 
-Admins and viewers with the **Pin** right in **Admin > Access** can change the shared list.
-On a datastore, aggregate or volume, press **Pin** to add it or **Pinned** to remove it.
-**Not found** stays pinned. Confirm the item is gone before unpinning.
+Admins and viewers with **Pin** in **Admin > Access** edit the shared list.
+Press **Pin** to add or **Pinned** to remove.
+**Not found** stays pinned until confirmed gone.
+
+### Sources
+
+Admins and users with **Sources** in **Admin > Access** add, test and remove portal sources.
+Test first; settings sources stay locked. Portal sources show live here and in tables, not in e-mail reports.
 
 ### Data looks old or Not read
 
@@ -86,6 +92,7 @@ Check vCenter or System Manager. If still unread, tell the portal admin.
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
+| 1.198.0 | 2026-12-28 | Sources panel for live vCenters and NetApp | 1–3 |
 | 1.197.0 | 2026-12-28 | Short how-to-use SOP, new Help link text | 1–3 |
 | 1.194.0 | 2026-12-28 | Shared pins, volume list and clearer events | 2 |
 | 1.191.1 | 2026-12-28 | Own finder and list, Ask ACT on problems | None |

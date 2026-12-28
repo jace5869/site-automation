@@ -1885,6 +1885,8 @@
       if (!short) nr.forEach(function (f, i) {
         w.appendChild(el("span", "gl-read-why", null, {text: whys[i], title: f.why || ""}));
       });
+    } else if (!r.total) {
+      w.appendChild(sevChip("notread", "No feeds yet", {title: "No vCenter or NetApp sources configured yet"}));
     } else {
       w.appendChild(el("span", "gl-read-ok", [
         el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}),
@@ -4938,6 +4940,9 @@
       banners.push(el("div", "gl-note-banner", [el("span", null, null, {text: ST.siteResetNote}), dis], {role: "status", id: "vn-site-reset-note", "data-vn-key": "bn:site"}));
     }
     patchChildrenByKey(UI.bannerSlot, el("div", "", banners), false);
+    if (document.dispatchEvent && typeof CustomEvent === "function") {
+      document.dispatchEvent(new CustomEvent("vi-ops-rendered"));
+    }
   }
   function renderPane(t) {
     if (WALL || !UI.panes || !UI.panes[t]) return;
@@ -5126,6 +5131,12 @@
   window.addEventListener("hashchange", function () { onRoute(parseHash()); });
 
   /* ---------- boot ---------- */
+  window.__viOps = {
+    closeSheet: function () { closeSheet(false); },
+    refresh: function () { fetchData(true); },
+    token: csrfToken,
+    getData: function () { return ST.data; }
+  };
   mountShell();
   if (!WALL) {
     if (!window.location.hash || window.location.hash === "#") {

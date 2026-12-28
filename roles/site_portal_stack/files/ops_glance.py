@@ -722,6 +722,7 @@ def build_glance(model):
     incomplete = incomplete or bool(unknown)
     missing = ", ".join(f["name"] for f in read["not_read"])
     gap = (missing + " late or not read: unknown, not OK." if missing else
+           "No vCenter or NetApp sources configured yet." if not read["total"] else
            unknown + " not read: unknown, not OK." if unknown else "Some readings are missing: unknown, not OK.")
     if counts["p1"]:
         top = " · ".join(c["short"] for c in causes[:3] if c["pri"] == "P1")

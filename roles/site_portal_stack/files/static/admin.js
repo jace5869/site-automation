@@ -121,7 +121,7 @@ if (lookApp) {
     const result = {};
     function add(list, source) {
       for (const r of valid) {
-        if (list.includes(r) || (r === 'view' && list.some(v => v !== 'pin' && valid.includes(v)))) {
+        if (list.includes(r) || (r === 'view' && list.some(v => v !== 'pin' && v !== 'sources' && valid.includes(v)))) {
           (result[r] ||= []).push(source);
         }
       }
@@ -391,16 +391,18 @@ if (lookApp) {
   function pagePanel() {
     panel.innerHTML = `<div class="acx-tools acx-line acx-muted">
       <span>Only for ${esc(current.name)}</span>
-      <span class="acx-end">Edit includes View · Pin needs View</span></div>
+      <span class="acx-end">Edit includes View · Pin and Sources need View</span></div>
+      <p class="acx-page-note">Sources: may point any vCenter or NetApp login AAP holds at a new server in the allowed domains.</p>
       <table class="acx-pages"><thead><tr><th>Page</th><th class="acx-mode">Who can open</th><th class="acx-view">View</th>
-      <th class="acx-role">Edit</th><th class="acx-role">Pin</th><th class="acx-source">Source</th></tr></thead><tbody>` +
-      menus.map(menu => `<tr class="acx-area"><td colspan="6">${esc(menu)}</td></tr>` +
+      <th class="acx-role">Edit</th><th class="acx-role">Pin</th><th class="acx-role">Sources</th><th class="acx-source">Source</th></tr></thead><tbody>` +
+      menus.map(menu => `<tr class="acx-area"><td colspan="7">${esc(menu)}</td></tr>` +
         pages.filter(x => x.menu===menu).map(x => {
           const open = mode(x)==='open', a = access(current,x,true);
           return `<tr><td>${clip(x.label)}${x.note ? '<small class="acx-page-note">'+esc(x.note)+'</small>' : ''}</td><td class="acx-mode">${open ? 'Everyone' : 'Only chosen people'}</td>
             <td class="acx-view">${box(x,'view',a)}</td>
             <td class="acx-role">${box(x,'edit',a)}</td>
-            <td class="acx-role">${box(x,'pin',a)}</td>${sourceCell(a)}</tr>`;
+            <td class="acx-role">${box(x,'pin',a)}</td>
+            <td class="acx-role">${box(x,'sources',a)}</td>${sourceCell(a)}</tr>`;
         }).join('')).join('') + '</tbody></table>';
   }
   function whoPanel() {
@@ -423,14 +425,15 @@ if (lookApp) {
       picker.title = title(picked);
       const rows = subjects.map(s => {
         const a = access(s,picked,true);
-        if (!a.view && !a.pin && s !== current) return '';
+        if (!a.view && !a.pin && !a.sources && s !== current) return '';
         return `<tr><td><button class="acx-link" data-select="${s.id}">${clip(s.name)}</button> ${info(s)}</td>
           ${roles(picked).map(r => '<td class="acx-role">'+box(picked,r,a,s)+'</td>').join('')}${sourceCell(a)}</tr>`;
       }).join('');
       const policy = picked.menu ? `<div class="acx-line acx-tools"><strong>Changes ${esc(picked.label)} for everyone</strong>
         <div class="acx-segments acx-mode">${[['open','Everyone who can use the portal'],['locked','Only chosen people']].map(([m,label]) =>
           `<button data-mode="${picked.key}/${m}" aria-label="${label} · ${esc(picked.label)}" aria-pressed="${mode(picked)===m}">${label}</button>`).join('')}</div>
-        ${picked.note ? '<small class="acx-page-note acx-who-note">'+esc(picked.note)+'</small>' : ''}</div>
+        ${picked.note ? '<small class="acx-page-note acx-who-note">'+esc(picked.note)+'</small>' : ''}
+        ${picked.key === 'page_ops' ? '<small class="acx-page-note acx-who-note">Sources: may point any vCenter or NetApp login AAP holds at a new server in the allowed domains.</small>' : ''}</div>
         ${subjects.filter(s => s.object_guid && picked.blocked[s.edipi] === s.object_guid).map(s =>
           `<div class="acx-line acx-tools">Blocked · ${clip(s.name)} ${clip(s.sam)}
           <button class="btn sm" data-unblock="${s.id}" aria-label="Unblock ${esc(s.name)} · ${esc(picked.label)}">Unblock</button></div>`).join('')}` : '';

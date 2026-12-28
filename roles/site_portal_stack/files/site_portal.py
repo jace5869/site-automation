@@ -116,6 +116,10 @@ try:
 except ImportError:
     ops_pins = None
 try:
+    import ops_sources  # noqa: E402  1.198.0: portal-added VI & NetApp sources
+except ImportError:
+    ops_sources = None
+try:
     import ops_model  # noqa: E402  1.150.0: ANCC Operations (VI & NetApp) model & per-tile/alert feedback store
 except ImportError:
     ops_model = None
@@ -929,6 +933,14 @@ class Config(object):
         except Exception as werr:  # pylint: disable=broad-except  (never "as e": e is this method's settings)
             self.wall_why = "the wall's settings could not be read (%s) - the wall is off; fix them and run Site portal - deploy" % clean(str(werr), 120)
             self.wall, self.wall_logins = False, {}
+        # 1.198.0: portal-added sources (section 7.1 & 7.2)
+        self.portal_sources = bool(self.wall and flag(g("PORTAL_SOURCES", "1")))
+        self.ops_sources_template = str(g("PORTAL_OPS_SOURCES_TEMPLATE", "Site portal - sources")).strip() or "Site portal - sources"
+        if ops_sources is not None:
+            _doms = ops_sources.parse_domains(e.get("PORTAL_SOURCES_DOMAINS"))
+            self.portal_sources_domains = _doms if _doms else ops_sources.default_domains(self.wall_logins)
+        else:
+            self.portal_sources_domains = []
         monitor = e.get("PORTAL_WALL_MONITOR_OPTS")
         self.wall_fleet = self.wall and isinstance(monitor, dict)
         self.wall_fleet_notes, self.wall_fleet_why = [], ""
@@ -1786,6 +1798,8 @@ class Aap(object):
         cfg = self.cfg
         if typ == "job" and (tname == "Linux - PCP enable" or r.get("playbook") == "playbooks/linux_pcp_enable.yml"):
             return TemplateRead(skipped="Open this template in AAP.")
+        if typ == "job" and sources_template({"playbook": r.get("playbook"), "aap": {"name": tname}}):
+            return TemplateRead(skipped="Manage sources on VI & NetApp.")
         if typ == "job" and (tname == cfg.placement_template or r.get("playbook") == "playbooks/vm_deploy_placement.yml"):
             return TemplateRead(skipped="Choose the placement on the waiting workflow's plan.")
         if (typ, tname) in have:
@@ -3745,6 +3759,18 @@ PCP_REFUSAL = "Not started: run 'Linux - PCP enable' in AAP (it installs package
 ACT_OFF_ERROR = "ACT is off on this site (site_act_enabled: false)."
 
 
+SOURCES_PLAYBOOKS = ("site_portal_sources.yml", "site_portal_source_login.yml")
+SOURCES_TEMPLATES = ("site portal - sources", "site portal - source login")
+SOURCES_REFUSAL = "Not started: manage sources on VI & NetApp."
+
+
+def sources_template(action):
+    aap = (action or {}).get("aap") or {}
+    name = str(aap.get("name") or "").strip().lower()
+    pb = str((action or {}).get("playbook") or aap.get("playbook") or "").replace("\\", "/").strip().lower()
+    return name in SOURCES_TEMPLATES or any(pb.endswith(p) for p in SOURCES_PLAYBOOKS)
+
+
 def pcp_template(action):
     aap = (action or {}).get("aap") or {}
     return (str(aap.get("name") or "").strip().lower() == "linux - pcp enable"
@@ -4463,6 +4489,9 @@ class Portal(object):
         if pcp_template(action):
             self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Linux - PCP enable runs in AAP only"})
             return 403, {"error": PCP_REFUSAL}
+        if sources_template(action):
+            self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Sources jobs run from VI & NetApp only"})
+            return 403, {"error": SOURCES_REFUSAL}
         entry = access_entry(self.cfg, action, key)
         # Resolve the current playbook even for discovered templates whose earlier signature check passed.
         snapshot = snapshot_inventory.action_id(action)
@@ -4473,6 +4502,9 @@ class Portal(object):
             if code == 200 and isinstance(data, dict) and str(data.get("playbook") or "").endswith("linux_pcp_enable.yml"):
                 self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Linux - PCP enable runs in AAP only"})
                 return 403, {"error": PCP_REFUSAL}      # 1.163.0 gate: also renamed, by its playbook
+            if code == 200 and isinstance(data, dict) and sources_template({"playbook": data.get("playbook")}):
+                self.log.add({"event": "refused", "user": cn, "ip": ip, "action": key, "why": "Sources jobs run from VI & NetApp only"})
+                return 403, {"error": SOURCES_REFUSAL}  # 1.198.0: also renamed, by its playbook
             if action.get("name") == "lvm_layout" and (not live_name or data.get("playbook") != "playbooks/lvm_layout.yml"):
                 return 409, {"error": "The layout check playbook changed. Check the template in AAP."}
             if live_name and not self.cfg.act_enabled and rules.act_action(dict(data, aap={"name": live_name})):
@@ -5810,6 +5842,184 @@ class Portal(object):
             "aap_url": aap_job_url,
             "warning": warning,
         }
+
+    def launch_ops_source(self, cn, ip, body, wall=None, mgr=None):
+        """1.198.0: Launch 'Site portal - sources' (section 2 & 7). Never logs request bodies, passwords, or raw AAP errors."""
+        if not getattr(self.cfg, "portal_sources", True):
+            return 403, {"error": "Adding sources from the portal is off on this server (portal_sources: false)."}
+        if ops_sources is None or mgr is None:
+            return 503, ops_sources.code_error("SA-SRC-09") if ops_sources else {"code": "SA-SRC-09", "error": "SA-SRC-09: Sources module unavailable."}
+        if not self.cfg.page_allowed(cn, "ops", "Sources"):
+            msg = portal_access.denied_message(self.cfg, "ops", "Sources")
+            self.log.add({"event": "ops_sources_failed", "user": cn, "ip": ip, "why": "cannot manage sources"})
+            return 403, {"error": msg}
+        op = str(body.get("op") or "").strip().lower()
+        if op not in ops_sources.VALID_OPS:
+            return 400, {"error": "Unknown sources operation."}
+
+        portal_entries, damaged, damaged_why = mgr.store.read_sources()
+        if damaged and op in ("test", "add", "again", "remove"):
+            return 503, {"error": damaged_why or "ops-sources.json could not be read - list is read-only."}
+
+        collector = getattr(wall, "collector", None) if wall is not None else None
+        stopped_on = bool(str(getattr(collector, "stopped", "") or "").strip()) if collector is not None else False
+        if stopped_on and op in ("test", "add"):
+            return 409, ops_sources.code_error("SA-SRC-07")
+
+        domains = list(getattr(self.cfg, "portal_sources_domains", ()) or ())
+        view_sources = ((collector.view() or {}).get("sources") or {}) if (collector is not None and hasattr(collector, "view")) else {}
+        settings_ids = ops_sources._settings_source_ids(getattr(self.cfg, "wall_logins", None))
+        portal_by_id = {e["id"].lower(): e for e in portal_entries}
+
+        kind, name, cred_id, new_user, new_password = "", "", 0, "", ""
+        if op == "test":
+            kind = str(body.get("kind") or "").strip().lower()
+            if kind not in ops_sources.VALID_KINDS:
+                return 400, {"error": "Choose vcenter or ontap."}
+            name, dom_err = ops_sources.validate_source_name(body.get("name"), domains)
+            if dom_err:
+                return 400, dom_err
+            sid = ops_sources.source_id(kind, name)
+            existing_name = ""
+            if sid.lower() in settings_ids:
+                existing_name = name
+            elif sid.lower() in portal_by_id:
+                existing_name = portal_by_id[sid.lower()]["name"]
+            else:
+                for vk, vs in view_sources.items():
+                    if str(vk).lower() == sid.lower():
+                        existing_name = str((vs or {}).get("name") or name)
+                        break
+            if existing_name:
+                return 409, ops_sources.code_error("SA-SRC-06", name=existing_name)
+            new_obj = body.get("new")
+            if new_obj is not None:
+                if not isinstance(new_obj, dict):
+                    return 400, {"error": "New login must include user and password."}
+                u_val = new_obj.get("user")
+                p_val = new_obj.get("password")
+                if not isinstance(u_val, str) or not isinstance(p_val, str) or not u_val.strip() or not p_val:
+                    return 400, {"error": "Enter both username and password for a new login."}
+                if len(u_val.strip()) > 256 or len(p_val) > 512:
+                    return 400, {"error": "Username or password is too long."}
+                cred_id = 0
+                new_user = u_val.strip()
+                new_password = p_val
+            else:
+                cid = body.get("cred_id")
+                if type(cid) is not int or cid <= 0:
+                    return 400, {"error": "Pick an AAP login or choose New login."}
+                cred_id = cid
+        elif op == "add":
+            run_id = body.get("run")
+            matched, err12 = mgr.validate_add_run(cn, run_id, body=body)
+            if err12:
+                return 409, err12
+            kind = matched["kind"]
+            name = matched["name"]
+            cred_id = matched["cred_id"]
+            name, dom_err = ops_sources.validate_source_name(name, domains)
+            if dom_err:
+                return 400, dom_err
+            sid = ops_sources.source_id(kind, name)
+            if sid.lower() in settings_ids or sid.lower() in portal_by_id or any(str(vk).lower() == sid.lower() for vk in view_sources):
+                return 409, ops_sources.code_error("SA-SRC-06", name=name)
+        elif op in ("again", "remove"):
+            sid = str(body.get("id") or "").strip()
+            entry = portal_by_id.get(sid.lower())
+            if not entry or sid.lower() in settings_ids:
+                return 400, {"error": "Only portal-added sources can be changed here."}
+            kind = entry["kind"]
+            name = entry["name"]
+            cred_id = entry["cred_id"] if op == "again" else 0
+        # op == "logins": no extra args needed
+
+        allowed, ts = mgr.allow_launch(cn)
+        if not allowed:
+            self.log.add({"event": "ops_sources_failed", "user": cn, "ip": ip, "op": op, "why": "rate limit"})
+            return 429, {"error": "Too many sources launches this hour (limit 12). Wait a little and try again."}
+
+        tpl_name = getattr(self.cfg, "ops_sources_template", "Site portal - sources")
+        code, data = self.aap.call("GET", "job_templates/?name=" + urllib.parse.quote(tpl_name, safe=""))
+        matches = [t for t in (data.get("results") or []) if isinstance(t, dict) and t.get("name") == tpl_name] if (code == 200 and isinstance(data, dict)) else []
+        if code != 200 or len(matches) != 1:
+            mgr.give_back(cn, ts)
+            self.log.add({"event": "ops_sources_failed", "user": cn, "ip": ip, "op": op, "kind": kind, "name": name, "code": "SA-SRC-08", "why": "template lookup failed"})
+            return 502, ops_sources.code_error("SA-SRC-08")
+        tpl = matches[0]
+        tid = tpl.get("id")
+        pb = str(tpl.get("playbook") or "").replace("\\", "/").strip()
+        if type(tid) is not int or not pb.endswith("site_portal_sources.yml") or tpl.get("survey_enabled") is not True:
+            mgr.give_back(cn, ts)
+            self.log.add({"event": "ops_sources_failed", "user": cn, "ip": ip, "op": op, "kind": kind, "name": name, "code": "SA-SRC-08", "why": "template playbook or survey invalid"})
+            return 502, ops_sources.code_error("SA-SRC-08")
+        scode, sdata = self.aap.call("GET", "job_templates/%d/survey_spec/" % tid)
+        spec_list = sdata.get("spec") if (scode == 200 and isinstance(sdata, dict) and isinstance(sdata.get("spec"), list)) else []
+        pw_ok = any(isinstance(q, dict) and q.get("variable") == "src_new_password" and q.get("type") == "password" for q in spec_list)
+        if not pw_ok:
+            mgr.give_back(cn, ts)
+            self.log.add({"event": "ops_sources_failed", "user": cn, "ip": ip, "op": op, "kind": kind, "name": name, "code": "SA-SRC-08", "why": "password survey field missing or wrong type"})
+            return 502, ops_sources.code_error("SA-SRC-08")
+
+        extra = {
+            "src_op": op,
+            "src_kind": kind,
+            "src_name": name,
+            "src_cred_id": cred_id,
+            "src_by": str(cn or ""),
+        }
+        if op == "test" and new_password:
+            extra["src_new_user"] = new_user
+            extra["src_new_password"] = new_password
+        pw_stub = {"vars": {"src_new_password": {"kind": "password"}}}
+        code, ldata = self.aap.call("POST", "job_templates/%d/launch/" % tid, {"extra_vars": extra})
+        # Clear local password references before any logging or error handling.
+        extra.pop("src_new_password", None)
+        new_password = ""
+        jid = ldata.get("job") or ldata.get("id") if isinstance(ldata, dict) else None
+        if code not in (200, 201, 202) or type(jid) is not int:
+            mgr.give_back(cn, ts)
+            safe_why = rules.launch_failure_log(pw_stub, {}, ldata)
+            self.log.add({"event": "ops_sources_failed", "user": cn, "ip": ip, "op": op, "kind": kind, "name": name, "code": "SA-SRC-08", "why": safe_why})
+            return 502, ops_sources.code_error("SA-SRC-08")
+
+        run_id = mgr.record_run(cn, op, kind, name, cred_id, jid)
+        self.log.add({"event": "ops_sources", "user": cn, "ip": ip, "op": op, "kind": kind, "name": name, "job_id": jid})
+        return 200, {"run": run_id, "job": jid}
+
+    def poll_ops_source(self, cn, run_id, wall=None, mgr=None):
+        """1.198.0: Poll a user's own Sources job run and sanitize its result."""
+        if ops_sources is None or mgr is None:
+            return 503, {"error": "SA-SRC-09: Sources module unavailable."}
+        rec = mgr.get_run(cn, run_id)
+        if not rec:
+            return 404, {"error": "Run not found."}
+        if rec["state"] != "running":
+            return 200, {"state": rec["state"], "result": rec["result"], "job": rec["job"]}
+        code, row = self.aap.call("GET", "jobs/%d/" % rec["job"])
+        if code != 200 or not isinstance(row, dict):
+            return 200, {"state": "running", "result": None, "job": rec["job"]}
+        status = str(row.get("status") or "").lower()
+        if status not in DONE:
+            return 200, {"state": "running", "result": None, "job": rec["job"]}
+        art = (row.get("artifacts") or {}).get("portal_sources") if isinstance(row.get("artifacts"), dict) else None
+        res = ops_sources.sanitize_result(art, op=rec["op"], kind=rec["kind"], name=rec["name"])
+        if res is None:
+            err9 = ops_sources.code_error("SA-SRC-09")
+            res = {"op": rec["op"], "ok": False, "code": err9["code"], "text": err9["text"], "kind": rec["kind"], "name": rec["name"], "checks": []}
+        elif not res.get("ok") and not res.get("code"):
+            err9 = ops_sources.code_error("SA-SRC-09")
+            res["code"] = err9["code"]
+            res["text"] = res.get("text") or err9["text"]
+        if res.get("ok") and status == "successful":
+            collector = getattr(wall, "collector", None) if wall is not None else None
+            res = ops_sources.annotate_duplicate_uuid(res, collector)
+            final_state = "ok"
+        else:
+            res["ok"] = False
+            final_state = "failed"
+        done = mgr.finish_run(rec["run"], final_state, res)
+        return 200, {"state": done["state"], "result": done["result"], "job": done["job"]}
 
     def _decision_approval(self, cn, ip, aid, decision):
         audit = {"event": "placement_refused" if decision == "placement" else "refused", "user": cn, "ip": ip, "approval": aid}
@@ -8601,11 +8811,11 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     body = (
         '<div id="vi-netapp" class="gl-root vn-root ok-vars" data-src="%s" '
         'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
-        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s>'
+        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s%s>'
         '<p class="note" id="ops-wait">%s</p></div>'
         '<noscript><p class="note warn">VI &amp; NetApp Operations draws with a script: turn scripts on for this site.</p></noscript>'
         '<script src="%sstatic/ops-kit.js?v=%s" defer></script>'
-        '<script src="%sstatic/vi-netapp.js?v=%s" defer></script>'
+        '<script src="%sstatic/vi-netapp.js?v=%s" defer></script>%s'
         % (
             api_src,
             cfg.path, cfg.path, cfg.path,
@@ -8615,16 +8825,19 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
             only_attr,
             "" if netapp_only else ' data-groups-src="%sapi/ops/groups"' % cfg.path,   # 1.159.0: dashboard groups
             "" if netapp_only else ' data-pins-src="%sapi/ops/pins"' % cfg.path,       # 1.194.0: shared pins
+            "" if netapp_only else ' data-sources-src="%sapi/ops/sources"' % cfg.path, # 1.198.0: sources panel
             wait_txt,
             cfg.path, v("ops-kit.js"),
             cfg.path, v("vi-netapp.js"),
+            "" if netapp_only else '<script src="%sstatic/vi-sources.js?v=%s" defer></script>' % (cfg.path, v("vi-sources.js")),
         )
     )
     return shell(
         cfg, "NetApp" if netapp_only else "VI & NetApp", body, cn, token=token,
         page="netapp" if netapp_only else "ops",
-        head='<link rel="stylesheet" href="%sstatic/ops-kit.css?v=%s"><link rel="stylesheet" href="%sstatic/vi-netapp.css?v=%s">' % (
-            cfg.path, v("ops-kit.css"), cfg.path, v("vi-netapp.css")),
+        head='<link rel="stylesheet" href="%sstatic/ops-kit.css?v=%s"><link rel="stylesheet" href="%sstatic/vi-netapp.css?v=%s">%s' % (
+            cfg.path, v("ops-kit.css"), cfg.path, v("vi-netapp.css"),
+            "" if netapp_only else '<link rel="stylesheet" href="%sstatic/vi-sources.css?v=%s">' % (cfg.path, v("vi-sources.css"))),
     )
 
 
@@ -8792,7 +9005,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token="", tab="o
 
 # ---- Shared live collector assets (ANCC wall views retired in 1.153.0; collectors stay for VI & NetApp, Site map, AD) -----
 WALL_STATIC = ("wall-land.js", "wall-share.js", "wall-cards.js")
-OPS_STATIC = ("containers.css", "containers.js", "ops-common.css", "vi-netapp.js", "vi-netapp.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css", "snapshots.js", "snapshots.css")   # 1.157.0: + ops-kit + SnapMirror page
+OPS_STATIC = ("containers.css", "containers.js", "ops-common.css", "vi-netapp.js", "vi-netapp.css", "vi-sources.js", "vi-sources.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css", "snapshots.js", "snapshots.css")   # 1.157.0: + ops-kit + SnapMirror page; 1.198.0: + vi-sources
 FLEET_STATIC = ()
 HEALTH_STATIC = ()
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
@@ -8897,7 +9110,8 @@ class WallLive(object):
             _safe_add(log, {"event": "wall", "source": k, "state": "login not readable", "why": why})
         if self.collector is None and wall_live is not None:
             src = wall_sources(cfg, log, self.no_source)
-            if src:
+            if src or getattr(cfg, "wall", True) is not False:
+                # 1.198.0: start the collector even with zero sources so portal-added sources are picked up without restart.
                 # the history covers the sustained window and three reads more (portal_wall_high_minutes up to 240)
                 keep = max(3900, cfg.wall_opts["high_minutes"] * 60 + 3 * cfg.wall_opts["seconds"])
                 try:
@@ -8912,8 +9126,9 @@ class WallLive(object):
                         self.no_source["vmware" if source.kind == "vcenter" else "storage"] = why
                     _safe_add(log, {"event": "wall", "collector": "not started", "why": why})
                     self.collector = None
-                # the conditions' starts and the cleared ones follow the reads, not the viewers: worked out every read
-                threading.Thread(target=self.follow, name="wall-follow", daemon=True).start()
+                if self.collector is not None:
+                    # the conditions' starts and the cleared ones follow the reads, not the viewers: worked out every read
+                    threading.Thread(target=self.follow, name="wall-follow", daemon=True).start()
         if self.health is not None and getattr(self.health, "collector", None) is None and self.collector is not None:
             self.health.collector = self.collector
 
@@ -9268,6 +9483,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
     ops_feedback = ops_model.OpsFeedback(os.path.join(cfg.data, "ops-feedback.jsonl")) if ops_model is not None else None   # 1.150.0: per-tile/alert feedback
     ops_group_store = ops_groups.GroupStore(cfg.data, log=getattr(portal, "log", None)) if ops_groups is not None else None   # 1.159.0: shared page groups
     ops_pin_store = ops_pins.PinStore(cfg.data, log=getattr(portal, "log", None)) if ops_pins is not None else None          # 1.194.0: shared pins
+    ops_sources_mgr = ops_sources.SourcesManager(cfg.data) if ops_sources is not None else None                                # 1.198.0: sources manager
     zta = zta_store
     if zta is None and getattr(cfg, "zero_trust", False) and zta_tracker is not None and getattr(cfg, "report_db", None):
         zta = zta_tracker.ZtaStore(AdDb(cfg).connect)
@@ -9384,6 +9600,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             "user": who_cn,
             "can_run": can_run,
             "can_pin": bool(cfg.page_allowed(who_cn, "ops", "Pin")),
+            "can_sources": bool(cfg.page_allowed(who_cn, "ops", "Sources")),
+            "sources_enabled": bool(getattr(cfg, "portal_sources", True)),
             "access_contact": cfg.access_contact,
             "actions_enabled": cfg.ops_actions,
             "is_admin": is_admin,
@@ -10513,6 +10731,20 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                         "can_pin": bool(cfg.page_allowed(cn, "ops", "Pin")),
                                         "error": pdoc["error"]},
                                   "application/json", cache="no-store")
+            if path == "/api/ops/sources":                # 1.198.0: VI & NetApp sources list
+                if not getattr(cfg, "operations", True) or ops_sources_mgr is None:
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                can_src = bool(cfg.page_allowed(cn, "ops", "Sources"))
+                aap_ok = not bool(getattr(portal.aap, "ready", ""))
+                collector = getattr(wall, "collector", None) if wall is not None else None
+                sdoc = ops_sources.build_sources_doc(cfg, ops_sources_mgr.store, collector, aap_ok=aap_ok, can_sources=can_src)
+                return self._send(200, sdoc, "application/json", cache="no-store")
+            if path == "/api/ops/sources/run":            # 1.198.0: poll own Sources job run
+                if not getattr(cfg, "operations", True) or ops_sources_mgr is None:
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                run_id = (urllib.parse.parse_qs(u.query).get("run") or [""])[-1]
+                code, out = portal.poll_ops_source(cn, run_id, wall=wall, mgr=ops_sources_mgr)
+                return self._send(code, out, "application/json", cache="no-store")
             if path == "/api/ops/groups":                 # 1.159.0: the dashboard groups - word rules + the shared page groups
                 if not getattr(cfg, "operations", True) or ops_group_store is None:
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
@@ -11772,6 +12004,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_ops_fb = path == "/api/ops/feedback"              # 1.150.0: Operations per-tile/alert feedback
             m_ops_grp = path == "/api/ops/groups"               # 1.159.0: shared dashboard groups (admins)
             m_ops_pins = path == "/api/ops/pins"                # 1.194.0: team-shared VI & NetApp pins (Pin right)
+            m_ops_sources = path == "/api/ops/sources"          # 1.198.0: portal-added sources (Sources right)
             m_zta_item = re.match(r"^/api/zta/items/(\d{1,12})$", path)
             m_zta_sub = re.match(r"^/api/zta/items/(\d{1,12})/(notes|validate|revoke)$", path)
             m_zta_imp = re.match(r"^/api/zta/import/(preview|apply)$", path)
@@ -11790,7 +12023,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_dm_att_tap = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/use-as-tap$", path, re.IGNORECASE | re.ASCII)
             m_dm_att_lbl = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/label$", path, re.IGNORECASE | re.ASCII)
             m_dm_any = bool(m_dm_root or m_dm_tap_any or m_dm_one or m_dm_sub or m_dm_msg_edit or m_dm_att_tap or m_dm_att_lbl)
-            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_ops_pins and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action and not vmware_action and not is_access_req:
+            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_ops_pins and not m_ops_sources and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action and not vmware_action and not is_access_req:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON
             if not self._same_origin() or not portal.token_ok(cn, self.headers.get("X-Portal-Token")) \
@@ -12059,6 +12292,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 except OSError:
                     return self._send(503, {"error": "Not saved - the portal data volume could not be written."})
                 return self._send(200, out)
+            if m_ops_sources:
+                if not getattr(cfg, "operations", True) or ops_sources_mgr is None:
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                code, out = portal.launch_ops_source(cn, self._ip(), body, wall=wall, mgr=ops_sources_mgr)
+                return self._send(code, out)
             if m_ops_grp:
                 if not getattr(cfg, "operations", True) or ops_group_store is None:
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})

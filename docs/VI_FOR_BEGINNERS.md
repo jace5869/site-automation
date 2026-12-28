@@ -64,7 +64,8 @@ Every state has a word and a sign as well as a color.
 cannot work without it.
 
 Words with a small **?** explain themselves: click them. **Guide** at the top shows or hides the step-by-step help.
-**Help** opens a short version of this chapter.
+**Help** opens a short version of this chapter. **Sources** beside **Help** lists the vCenters and NetApp clusters
+this page reads; users with the **Sources** right can add, test and remove portal sources there.
 
 ## 3. The five-minute morning check
 

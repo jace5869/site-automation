@@ -26,11 +26,11 @@ def _page(label, routes, editable=False, nav_label=None, reports=(), levels=None
 
 
 PAGES = {
-    "ops": _page("VI & NetApp", "/ops /ancc /ancc-ops /vi-netapp /esxi /netapp /api/netapp /api/ops /api/operations/esxi /api/ops/groups /api/ops/pins /api/ops/action /ops/feedback /ops/feedback.csv /api/ops/feedback",
+    "ops": _page("VI & NetApp", "/ops /ancc /ancc-ops /vi-netapp /esxi /netapp /api/netapp /api/ops /api/operations/esxi /api/ops/groups /api/ops/pins /api/ops/sources /api/ops/sources/run /api/ops/action /ops/feedback /ops/feedback.csv /api/ops/feedback",
                  reports=("netapp-refresh-volume-list", "netapp-volume-list", "netapp-expand-a-volume", "netapp-expand",
                           "netapp-ontap-health-report", "netapp-ontap-hardware-inventory", "netapp-hardware",
                           "netapp-ontap-capacity-trends", "esxi-network-check", "esxi-security-settings"),
-                 levels=("View", "Pin")),
+                 levels=("View", "Pin", "Sources")),
     "snapmirror": _page("SnapMirror", "/ops/snapmirror /api/ops/snapmirror /api/ops/snapmirror/*"),
     "snapshots": _page("NetApp snapshots", "/ops/snapshots /api/ops/snapshots",
                  reports=("netapp-delete-snapshots", "netapp-snapshot-reclaim-estimate")),
@@ -139,6 +139,8 @@ def page_routes(path, method):
                     edit = False  # A reader's own read receipt.
                 if key == "ops" and path == "/api/ops/pins" and method == "POST":
                     matches.append((key, "Pin"))
+                elif key == "ops" and path == "/api/ops/sources" and method == "POST":
+                    matches.append((key, "Sources"))
                 else:
                     matches.append((key, "Edit" if edit else "View"))
                 break
@@ -146,7 +148,7 @@ def page_routes(path, method):
 
 
 def page_role(key, level):
-    suffix = {"View": "read", "Edit": "write", "Pin": "pin"}.get(level, level.lower())
+    suffix = {"View": "read", "Edit": "write", "Pin": "pin", "Sources": "sources"}.get(level, level.lower())
     return ("demands_" if key == "demands" else "page_" + key + "_") + suffix
 
 
@@ -167,7 +169,7 @@ def page_mode(cfg, key, rows):
         return row["mode"]
     if getattr(cfg, "page_access_enforce", False) or key in ("insights", "demands"):
         return "locked"
-    return "locked" if any(any(row.get(level, {}).values()) for level in PAGES[key]["levels"] if level != "Pin") else "open"
+    return "locked" if any(any(row.get(level, {}).values()) for level in PAGES[key]["levels"] if level not in ("Pin", "Sources")) else "open"
 
 
 def block_for(cn, key, rows):
@@ -204,7 +206,7 @@ def page_reason(cfg, cn, key, level="View", rows=None):
 
 def page_source(cfg, cn, key, level, restrictions, rows, omit_guid=""):
     """Positive sources only. The Access editor can preview removal of one person's direct ticks."""
-    if level == "Pin" and not page_source(cfg, cn, key, "View", restrictions, rows, omit_guid=omit_guid):
+    if level in ("Pin", "Sources") and not page_source(cfg, cn, key, "View", restrictions, rows, omit_guid=omit_guid):
         return ""
     opened = page_mode(cfg, key, restrictions) == "open"
     if opened:
@@ -228,6 +230,8 @@ def page_source(cfg, cn, key, level, restrictions, rows, omit_guid=""):
                     continue
                 if level == "Pin":
                     ok = bool(tick.get("pin"))
+                elif level == "Sources":
+                    ok = bool(tick.get("sources"))
                 elif level == "Edit":
                     ok = bool(tick.get("edit"))
                 else:
@@ -298,6 +302,8 @@ def validate_pages(rows):
 def denied_message(cfg, key, level="View"):
     if level == "Pin":
         return "You do not have Pin access on %s. Ask %s to add Pin in Admin > Access." % (PAGES[key]["label"], cfg.access_contact)
+    if level == "Sources":
+        return "You do not have Sources access on %s. Ask %s to add Sources in Admin > Access." % (PAGES[key]["label"], cfg.access_contact)
     return "You do not have access to %s. Ask %s to add you in Admin > Access." % (PAGES[key]["label"], cfg.access_contact)
 
 

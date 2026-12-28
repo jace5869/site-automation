@@ -115,7 +115,8 @@ class NoSources131(unittest.TestCase):
                         wall_enclave="", wall_title="NOC")
         self.addCleanup(shutil.rmtree, cfg.data, True)
         w = sp.WallLive(cfg, log, None)
-        self.assertIsNone(w.collector)
+        self.assertIsNotNone(w.collector)
+        self.addCleanup(w.collector.stop)
         return w, recs
 
     def test_login_without_addresses(self):

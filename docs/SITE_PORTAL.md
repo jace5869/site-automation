@@ -2726,6 +2726,68 @@ Turn it on with **More → Group by**. Hosts and datastores on the VMware tab fo
 **Cause:** `/data/ops-pins.json` on the portal data volume is damaged, unreadable, too large, not a regular file, or has an unsupported format. The portal keeps the page open, shows this code in the **Pinned** column, refuses all pin changes, and never overwrites the file.  
 **Fix:** Inspect and fix or restore `/data/ops-pins.json` from backup (or remove it to start with an empty list), then reload **VI & NetApp**.
 
+## Sources (VI & NetApp)
+
+Portal admins and users with the **Sources** right on **VI & NetApp** (`Admin > Access`, `page_ops_sources`, requires **View**) can add, test, re-test, and remove vCenter and NetApp ONTAP sources from the **Sources** panel on **VI & NetApp**.
+
+- **Switch:** `portal_sources: true` (`PORTAL_SOURCES=1|0`). When off, the panel lists sources read-only and `POST /api/ops/sources` returns `403`.
+- **Allowed domains:** `portal_sources_domains` (`PORTAL_SOURCES_DOMAINS`, comma list). When empty, defaults to the portal server's DNS domain plus the domains of settings sources. Host names only (no IPv4), port 443, verified TLS always.
+- **Reach:** Portal-added sources are read live by the portal and appear on **VI & NetApp** and its VMware/NetApp tables. They are **not** included in e-mail reports or the report database (marked **Not in e-mail reports**).
+- **Visibility:** `GET /api/ops/sources` returns credential IDs, credential names, usernames, and the AAP login pick list only to users with the **Sources** right.
+- **Password handling:** A new login password is sent only as `extra_vars.src_new_password` to **Site portal - sources** after verifying its playbook and enabled password survey. The portal never stores or logs it.
+
+### SA-SRC-01
+**Cause:** Name not found from the portal server.  
+**Fix:** Check the name or DNS.
+
+### SA-SRC-02
+**Cause:** No answer on port 443 in 10 s.  
+**Fix:** Check the firewall.
+
+### SA-SRC-03
+**Cause:** Login refused.  
+**Fix:** Check account and password; nothing was saved.
+
+### SA-SRC-04
+**Cause:** Not a vCenter 7.0+ / ONTAP cluster.  
+**Fix:** Give the vCenter or cluster name.
+
+### SA-SRC-05
+**Cause:** Certificate not trusted.  
+**Fix:** Add the CA to `portal_trust_host_cas`, run **Site portal - deploy**.
+
+### SA-SRC-06
+**Cause:** Already read as `<name>`.  
+**Fix:** Nothing to add.
+
+### SA-SRC-07
+**Cause:** Live logins are stopped.  
+**Fix:** Fix the named login, run **Site portal - deploy**.
+
+### SA-SRC-08
+**Cause:** AAP did not start **Site portal - sources** (or its playbook/password survey check failed).  
+**Fix:** Run **AAP - set up job templates**, then **AAP - set up portal actions**.
+
+### SA-SRC-09
+**Cause:** The portal container gave no answer.  
+**Fix:** Run **Site portal - deploy**.
+
+### SA-SRC-10
+**Cause:** Credential type missing or wrong for this kind.  
+**Fix:** See `aap/credential_types/README.md`.
+
+### SA-SRC-11
+**Cause:** The setup login may not create a credential or start job 2.  
+**Fix:** Give it organization admin.
+
+### SA-SRC-12
+**Cause:** Test is old or does not match.  
+**Fix:** Test again, then Add.
+
+### SA-SRC-13
+**Cause:** Name is outside the allowed domains (`<domains>`).  
+**Fix:** Use a name in these domains, or add the domain to `portal_sources_domains` and run **Site portal - deploy**.
+
 ## Taking it out
 
 1. Take the lines out of STIG Manager's nginx: delete the `/portal/` lines you added (step 5), then `nginx -t` and

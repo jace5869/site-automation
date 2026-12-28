@@ -31,7 +31,7 @@ def shape(sop):
         yield "SOP must have exactly these chapters in order: " + ", ".join(CHAPTERS)
     # Keep retired topics out even if brought back as subheadings.
     allowed = {"# SOP: monitoring VMware and NetApp", "### Every working day", "### Once a week",
-               "### Pins", "### Data looks old or Not read"}
+               "### Pins", "### Sources", "### Data looks old or Not read"}
     for heading in re.findall(r"^ *#{1,6}[ \t]+.+$", sop, re.M):
         if heading not in allowed and heading not in ["## " + t for t in CHAPTERS]:
             yield "unexpected SOP heading: " + heading
