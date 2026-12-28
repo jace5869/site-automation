@@ -3031,6 +3031,36 @@
     body.push(actionRow({links: ["snapmirror"], what: "copy " + s.dst, pinId: "sm:" + (s.id || s.dst)}));
     openSheet({eyebrow: "SnapMirror \u00B7 to " + (s.dst_site || "?"), title: dVol, sev: s.sev, sub: (s.src || "") + " \u2192 " + (s.dst || ""), crumbs: crumbsFor(tab, dVol), body: body, isRefresh: isRefresh});
   }
+  /* 1.194.0: an EMS event as a short block: what happened, when, who, and ONTAP's own text behind a click */
+  var EMS_PLAIN = {
+    "nblade.nosmbvernegotiated": {
+      title: "A client could not connect over SMB",
+      what: "It offered only SMB versions that are off on this Vserver. Often an old device or a scanner that asks for SMB1. Not a storage fault.",
+      next: "Look up the client. If it needs the share, turn on SMB 2 or 3 on the client.",
+      facts: [["Vserver", /\bVserver "([^"]+)"/i], ["Client", /\bclient "?([^\s",]+)"?,? because/i]]
+    }
+  };
+  function emsList(rows, withNode) {
+    var ul = el("ul", "gl-ems");
+    rows.forEach(function (e) {
+      var ev = e.ev || "Event", msg = e.msg || "", full = msg + (e.msg_cut ? "\u2026" : "");
+      var plain = EMS_PLAIN[ev.toLowerCase()], long = msg.length > 200;
+      var key = [e.cluster, e.node, ev, e.sev_label].join(":");
+      var facts = plain ? plain.facts.map(function (f) { var m = f[1].exec(msg); return m ? kv(f[0], m[1]) : null; }).filter(Boolean) : [];
+      ul.appendChild(el("li", "s-" + sevOf(e.sev).cls, [
+        el("div", "gl-ems-h", [sevChip(e.sev, e.sev_label || sevOf(e.sev).word, {cls: "xs"}), el("b", null, null, {text: plain ? plain.title : ev})]),
+        el("p", "gl-muted num", null, {text: [e.shown || e.t, withNode ? e.node || e.cluster : "", (e.n || 1) > 1 ? e.n + " times" : "once"].filter(Boolean).join(" \u00B7 ")}),
+        plain ? el("p", null, null, {text: plain.what}) : msg ? el("p", null, null, {text: long ? msg.slice(0, 200).replace(/\s+\S*$/, "") + "\u2026" : full}) : null,
+        facts.length ? kvList(facts) : null,
+        plain ? el("p", null, [el("b", null, "Next: "), plain.next]) : null,
+        msg && (plain || long) ? el("details", null, [
+          el("summary", null, "ONTAP message"),
+          el("p", "gl-ems-raw", [plain ? el("b", null, null, {text: ev}) : null, el("span", null, null, {text: (plain ? " " : "") + full}), e.msg_cut ? el("span", "gl-muted", " Cut after 400 characters.") : null])
+        ], {"data-vn-key": "emsd:" + key}) : null
+      ], {"data-vn-key": "ems:" + key}));
+    });
+    return ul;
+  }
   function detailNode(name, tab, isRefresh) {
     var n = findNode(name);
     if (!n) return openSheet({title: name, crumbs: crumbsFor(tab, name), body: el("p", null, "Unknown NetApp node."), isRefresh: isRefresh});
@@ -3047,14 +3077,12 @@
         dk.failed ? sevChip("crit", plural(dk.failed, "failed"), {cls: "xs"}) : el("span", "num", "0 failed"),
         el("span", "num", " \u00B7 " + plural(dk.spares || 0, "spare") + (minSpares !== null && (dk.spares || 0) < minSpares ? " (below " + minSpares + ")" : "") + (dk.rebuild ? " \u00B7 " + dk.rebuild + " rebuilding" : ""))
       ]) : null,
-      kv("Aggregates", aggrs.map(function (a) { return a.name; }).join(", ") || "\u2014")
+      kv("Aggregates", aggrs.length ? aggrs.map(function (a) {
+        return el("a", "gl-link", a.name, {href: "#netapp/aggr/" + encodeURIComponent(a.id || a.name)});
+      }) : "\u2014")
     ])];
     if (ems.length) {
-      var ul = el("ul", "gl-plain num");
-      ems.forEach(function (e) {
-        ul.appendChild(el("li", null, [sevChip(e.sev, e.sev_label || e.sev, {cls: "xs"}), " " + (e.shown || "") + " \u00B7 " + (e.ev || "") + " \u00D7" + (e.n || 1) + " \u00B7 " + (e.msg || "")]));
-      });
-      body.push(el("section", "gl-sec", [h3("EMS alerts, last " + Math.round(((na.ems && na.ems.counts && na.ems.counts.hours) || 24)) + " h"), ul]));
+      body.push(el("section", "gl-sec", [h3("EMS alerts, last " + Math.round(((na.ems && na.ems.counts && na.ems.counts.hours) || 24)) + " h"), emsList(ems)]));
     }
     body.push(el("section", "gl-sec", [h3("Problems on it"), problemsOn("node", n.node, n.node)]));
     body.push(actionRow({links: [], what: "node " + n.node, pinId: "node:" + n.node}));
@@ -4498,14 +4526,7 @@
       emsFailed ? sevChip("notread", ems.unread_label || plural(emsFailed, "cluster") + " not read", {cls: "xs", title: ems.errors.join("; ")}) : null
     ]));
     if (emsRows.length) {
-      var eul = el("ul", "gl-plain num");
-      emsRows.forEach(function (e) {
-        eul.appendChild(el("li", null, [
-          sevChip(e.sev, e.sev_label || sevOf(e.sev).word, {cls: "xs"}),
-          " " + (e.shown || e.t || "") + " \u00B7 " + (e.node || e.cluster || "") + " \u00B7 " + (e.ev || "") + " \u00D7" + (e.n || 1) + " \u00B7 " + (e.msg || "")
-        ]));
-      });
-      emsSec.appendChild(eul);
+      emsSec.appendChild(emsList(emsRows, true));
     } else if (!emsFailed && ems.available) {
       emsSec.appendChild(el("p", "gl-okline", [el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}), "No EMS alert in the last " + emsHours + " h."]));
     }

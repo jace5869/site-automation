@@ -791,6 +791,8 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         if not browser:
             self.skipTest("no headless Chrome found")
         view, fleet, nal = make_rich_fixture(now=time.time())  # stale alerts show Not read instead of P2
+        aggr = next(a for a in view["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"] if a["name"] == "aggr2_ssd_a02")
+        aggr["used"] = int(0.90 * aggr["size"])             # a warning of its own row (volume warnings are one line since 1.194.0)
         base = self._start_chrome_server([RUNNER_CN], [view], [fleet], [nal], self.tmp)
         cdp = rf.CdpClient(browser, width=1280, height=900)
         self.addCleanup(cdp.close)
@@ -807,11 +809,11 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         # Part 2: Focus preserved when an alert row escalates and reorders earlier via insertBefore
         cdp.go(base + "/portal/ops?freeze=1#overview")
         self.assertTrue(cdp.wait_js("document.querySelectorAll('#vi-netapp .gl-cause[data-cause]').length >= 3", timeout=15))
-        # Find the warning about ds_sitea_app02 and its volume (after the critical rows), focus it, then escalate it to critical
+        # Find the warning about aggr2_ssd_a02 (after the critical rows), focus it, then escalate it to critical
         focused = cdp.js("""(function(){
           document.querySelectorAll('[data-fold-btn="ov:p2"][aria-expanded="false"]').forEach(function(b){ b.click(); });
           var rows = Array.from(document.querySelectorAll('#vi-netapp .gl-cause[data-cause]'));
-          var w = rows.find(function(r){ return r.classList.contains('s-warn') && r.innerText.includes('vol_app_lun02 is'); });
+          var w = rows.find(function(r){ return r.classList.contains('s-warn') && r.innerText.includes('aggr2_ssd_a02 is'); });
           if (!w) return rows.map(function(r){ return r.className + '|' + r.textContent.slice(0, 70); });
           w.focus();
           window.__focusRow = w;
@@ -820,13 +822,8 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         })()""")
         self.assertIsInstance(focused, str, focused)
         self.assertTrue(cdp.js("document.activeElement === window.__focusRow"))
-        # Escalate the volume and its datastore from P2 to P1 so rows reorder! (a full aggregate would take the row over)
-        for vol in view["sources"]["ontap:na-sitea-01"]["snap"]["volumes"]:
-            if vol["name"] == "vol_app_lun02":
-                vol["used"] = int(0.99 * vol["size"])
-        for ds in view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"]:
-            if ds["name"] == "ds_sitea_app02":
-                ds["free"] = int(0.01 * ds["capacity"])
+        # Escalate it from P2 to P1 so the rows reorder
+        aggr["used"] = int(0.99 * aggr["size"])
         cdp.js(REFRESH_JS + "; window.__focusRow.focus();")      # the menu takes the focus; the answer lands after this
         # it leaves the warning list for the critical one: same cause, further up, and the keyboard focus goes with it
         self.assertTrue(cdp.wait_js("!!document.querySelector('.gl-cause.s-crit[data-cause=\"%s\"]')" % focused, timeout=10))
@@ -834,6 +831,47 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         self.assertEqual(cdp.js("document.querySelectorAll('#vi-netapp .gl-cause[data-cause=\"%s\"]').length" % focused), 1)
         self.assertLess(cdp.js("Array.from(document.querySelectorAll('#vi-netapp .gl-cause[data-cause]')).indexOf(%s)" % now), cdp.js("window.__before"))
         self.assertTrue(cdp.js("document.activeElement === " + now))
+
+    def test_ems_event_is_a_block_not_a_line_of_raw_text(self):
+        """1.194.0: a known event in plain words, its facts apart, ONTAP's own text behind a click that stays open; no side scroll."""
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        view, fleet, nal = make_rich_fixture(now=time.time())
+        name = "Nblade.noSmbVerNegotiated"
+        raw = ('%s: For Vserver "svm_sitea_cif", Data ONTAP(R) could not negotiate with the client "192.0.2.44" because it does not '
+               'support any of the SMB protocol versions that the client sent in the list "<PC NETWORK PROGRAM 1.0;LANMAN1.0;'
+               'Windows for Workgroups 3.1a;LM1.2X002;LANMAN2.1;NT LM 0.12>".' % name).ljust(420, "x")[:400]
+        row = nal["parts"]["ems"]["rows"][0]
+        nal["parts"]["ems"]["rows"] += [
+            dict(row, ev=name, n=1, st="warning", sev="Error", msg=raw),
+            dict(row, ev="made.up.event", n=3, st="warning", sev="Error", msg="made.up.event: " + "Something long happened here. " * 9)]
+        base = self._start_chrome_server([RUNNER_CN], [view], [fleet], [nal], self.tmp)
+        for width in (1280, 800):
+            cdp = rf.CdpClient(browser, width=width, height=1000)
+            self.addCleanup(cdp.close)
+            cdp.go(base + "/portal/ops?freeze=1#netapp/node/na-sitea-01a")
+            self.assertTrue(cdp.wait_js("document.querySelectorAll('.gl-sheet .gl-ems > li').length === 3", timeout=15))
+            texts = cdp.js("Array.from(document.querySelectorAll('.gl-sheet .gl-ems > li')).map(function(l){return l.innerText;})")
+            smb = next(t for t in texts if "over SMB" in t)
+            self.assertNotIn("LANMAN", smb)
+            self.assertIn("svm_sitea_cif", smb)
+            self.assertIn("192.0.2.44", smb)
+            other = next(t for t in texts if "made.up.event" in t)
+            self.assertEqual(other.count("made.up.event"), 1)
+            self.assertIn("3 times", other)
+            self.assertIn("Disk 1.0.4 failed", "".join(texts))
+            opened = "Array.from(document.querySelectorAll('.gl-sheet .gl-ems details')).filter(function(d){return d.open && d.innerText.includes('LANMAN2.1') && d.innerText.includes('Cut after 400');}).length"
+            cdp.js("document.querySelectorAll('.gl-sheet .gl-ems details').forEach(function(d){d.open=true;})")
+            self.assertTrue(cdp.wait_js(opened + ' === 1', timeout=5))
+            cdp.js(REFRESH_JS)
+            time.sleep(1)
+            self.assertEqual(cdp.js(opened), 1)             # a refresh does not close what somebody reads
+            self.assertTrue(cdp.js("Array.from(document.querySelectorAll('.gl-sheet, .gl-sheet .gl-ems li, .gl-sheet .gl-ems p')).every(function(e){return e.scrollWidth <= e.clientWidth + 1;})"))
+            if os.environ.get("EMS_SHOTS"):
+                cdp.screenshot(os.path.join(os.environ["EMS_SHOTS"], "ems-%d.png" % width))
+            cdp.js("Array.from(document.querySelectorAll('.gl-sheet .gl-kvs a.gl-link')).find(function(a){return a.textContent === 'aggr1_ssd_a01';}).click()")
+            self.assertTrue(cdp.wait_js("(document.querySelector('.gl-sheet .gl-sheet-title')||{innerText:''}).innerText.includes('aggr1_ssd_a01')", timeout=5))
 
     def test_gate1_j_stale_never_improves_keeps_severity_with_last_read_label(self):
         view = {

@@ -2465,17 +2465,22 @@ def build_ops_model(
             continue
         er_lbl = str(er.get("sev") or "Error")
         er_sev = st_map_d.get(str(er.get("st") or "").lower()) or ("crit" if er_lbl.lower() in ("emergency", "alert", "critical") else "warn")
+        ev, msg = str(er.get("ev") or ""), str(er.get("msg") or "")
+        cut = len(msg) >= 400                            # ontap_live_filters keeps 400 characters
+        if ev and msg.lower().startswith(ev.lower() + ":"):
+            msg = msg[len(ev) + 1:].lstrip()             # ONTAP repeats the event name in front of its text
         ems_rows_out.append({
             "t": str(er.get("t") or ""),
             "shown": str(er.get("shown") or er.get("t") or ""),
             "cluster": str(er.get("cluster") or ""),
             "node": str(er.get("node") or ""),
             "site": _site_of_name(er.get("cluster"), site_pat),
-            "ev": str(er.get("ev") or ""),
+            "ev": ev,
             "n": int(er.get("n") or 1),
             "sev_label": er_lbl,
             "sev": er_sev,
-            "msg": str(er.get("msg") or ""),
+            "msg": msg,
+            "msg_cut": cut,
         })
     ems_counts_raw = db_ems_part.get("counts") if isinstance(db_ems_part.get("counts"), dict) else {}
     ems_errors = list(db_ems_part.get("errors") or ())

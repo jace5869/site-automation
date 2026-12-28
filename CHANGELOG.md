@@ -33,6 +33,9 @@ Leave the credential off or set `vm_rightsize_db: false` for vCenter alone. See 
   keeps opening.
 - **An empty report setting no longer stops a job.** `report_email_to:`, `report_email_also:` or `report_web_dest:` with
   nothing after it counts as not set. Before, the job ended with *object of type 'NoneType' has no len()*.
+- **NetApp events are easier to read** in a node's details and on the NetApp tab: one block per event with title, time and
+  count, ONTAP's own text behind a click. An SMB client that could not connect is explained in plain words with the
+  client's address. A node's aggregates are links.
 
 **To set up** — Admin > Access, tick **Pin** for the people who may pin.
 
