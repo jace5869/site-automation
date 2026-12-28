@@ -875,7 +875,7 @@
       trigger.setAttribute("aria-expanded", "true");
       if (!request) { displayContext(); preview(); }
       if (!history.hidden) toggleHistory();
-      box.focus();
+      focusIn(panel);
       refresh();
     }
     async function refresh() {

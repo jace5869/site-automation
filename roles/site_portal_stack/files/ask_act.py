@@ -1078,16 +1078,41 @@ _RO_PS_PIPE_CMDS = frozenset((
     "select-object", "where-object", "sort-object", "format-table", "format-list",
     "measure-object", "group-object", "out-string",
 ))
-_RO_PS_CMD_RX = re.compile(r"^(?:(?:Get|Test|Measure|Find)-[A-Za-z][A-Za-z0-9]*|Resolve-(?:DnsName|Path))$", re.I)
-_RO_PS_BARE_CMDS = frozenset(("get-windowsupdate", "get-wulist", "test-computersecurechannel"))   # can install or repair
+_RO_PS_CMD_RX = re.compile(                              # known names only: Get-WUInstall and Get-Certificate change things
+    r"Get-(?:VM[A-Za-z0-9]*|VI(?:Event|Permission|Role|Privilege|Property|MachineCertificate|Account)|View|"
+    r"Cluster[A-Za-z]*|Datacenter|Datastore[A-Za-z]*|DrsRule|DrsRecommendation|DrsClusterGroup|DrsVMHostRule|EsxCli|EsxTop|Folder|"
+    r"HardDisk|Inventory|NetworkAdapter|ResourcePool|ScsiController|ScsiLun[A-Za-z]*|Snapshot|SpbmStoragePolicy|SpbmEntityConfiguration|"
+    r"Stat[A-Za-z]*|Tag[A-Za-z]*|Task|Template|VirtualPortGroup|VirtualSwitch|VDPortgroup|VDSwitch[A-Za-z]*|VDPort|Vsan[A-Za-z]+|"
+    r"AD(?:User|Group|GroupMember|Computer|Domain|DomainController|Forest|Object|OrganizationalUnit|RootDSE|ServiceAccount|"
+    r"PrincipalGroupMembership|DefaultDomainPasswordPolicy|ReplicationFailure|ReplicationPartnerMetadata)|Acl|AuthenticodeSignature|"
+    r"ChildItem|CimInstance|WmiObject|ComputerInfo|Content|Counter|Date|Disk|DnsClient[A-Za-z]*|EventLog|FileHash|GPO|GPOReport|HotFix|"
+    r"Item|ItemProperty|LocalGroup|LocalGroupMember|LocalUser|Net[A-Za-z]+|Partition|PhysicalDisk|Process|PSDrive|"
+    r"ScheduledTask|ScheduledTaskInfo|Service|SmbConnection|SmbOpenFile|SmbSession|SmbShare|SmbShareAccess|StoragePool|Volume|"
+    r"WindowsFeature|WindowsOptionalFeature|WinEvent)|"
+    r"Test-(?:Path|Connection|NetConnection|WSMan)|Measure-Object|Resolve-(?:DnsName|Path)", re.I)
 _RO_SORT_RX = re.compile(r"-[bdfghinrsuVMRzc]*(?:k[0-9.,bdfghnrMRV]*|t.*)?|--(?:reverse|unique|numeric-sort|human-numeric-sort|version-sort|key=.*)")
-_RO_RPM_RX = re.compile(r"-q[acdfgilpRsv]*|-V[afpv]*|-[afilpRsv]+|--(?:query|verify|all|info|list|last|changelog|scripts|requires|provides|file|package)")
-_RO_WRITE_OPTS = {                                      # an option that makes a reading command write or change something
-    "date": re.compile(r"--s|-[a-zA-Z]*s|\d{8,}(?:\.\d+)?$"),
-    "ss": re.compile(r"--[kd]|-[a-zA-Z0-9]*[KD]"),
-    "blkid": re.compile(r"--[cgw]|-[a-zA-Z]*[cgw]"),
-    "file": re.compile(r"--comp|-[a-zA-Z]*C"),
-    "ausearch": re.compile(r"--ch"),
+_RO_RPM_RX = re.compile(r"-q[acdfgilpRsv]*|-V[afpv]*|-[afilpRsv]+|--(?:query|verify|all|info|list|last|changelog|scripts|requires|provides|file|package|whatprovides|whatrequires|qf|queryformat|dump|state)(?:=.*)?")
+_RO_WRITE_OPTS = {                                      # an argument that makes a reading command write or change something
+    "date": re.compile(r"-[a-zA-Z]*s|\d{8,}(?:\.\d+)?$"),
+    "ss": re.compile(r"-[a-zA-Z0-9]*[KD]"),
+    "blkid": re.compile(r"-[a-zA-Z]*[cgw]"),
+    "file": re.compile(r"-[a-zA-Z]*C"),
+    "lsof": re.compile(r"-[a-zA-Z0-9]*D"),
+}
+_RO_LONG_OPTS = {                                       # commands with a writing option take these long ones, in full, and no other
+    cmd: frozenset(names.split()) for cmd, names in {
+        "date": "date utc universal iso-8601 rfc-3339 rfc-email reference",
+        "ss": "all listening tcp udp unix processes numeric resolve extended options memory info summary ipv4 ipv6 no-header oneline",
+        "blkid": "output match-tag match-token label uuid list-one probe info usages",
+        "file": "brief mime mime-type mime-encoding dereference no-dereference special-files separator",
+        "lsof": "",
+        "ausearch": "arch comm context event executable exit extra-keys extra-labels extra-obj2 extra-time file format gid gid-all "
+                    "gid-effective host input input-logs interpret just-one key line-buffered loginuid message node object pid ppid raw "
+                    "session se-context subject success syscall terminal end start uid uid-all uid-effective uuid vm-name word",
+        "journalctl": "all after-cursor boot case-sensitive catalog directory disk-usage dmesg facility field fields file follow full grep "
+                      "header identifier lines list-boots list-catalog merge no-full no-hostname no-pager no-tail output output-fields "
+                      "pager-end priority quiet reverse root since system truncate-newline unit until user user-unit utc verify",
+    }.items()
 }
 _RO_X509_OPTS = frozenset((
     "-in", "-inform", "-noout", "-text", "-dates", "-startdate", "-enddate", "-subject", "-issuer", "-serial",
@@ -1128,7 +1153,7 @@ def _verb(args, flags=(), valued=()):
 
 
 def _is_readonly_segment(seg, is_pipe=False):
-    if any(ch in seg for ch in ("{", "}")):
+    if any(ch in re.sub(r"%\{[A-Za-z0-9_]+(?::[a-z]+)?\}", "", seg) for ch in ("{", "}")):     # %{NAME}: an rpm format
         return False
     try:
         toks = shlex.split(seg)
@@ -1161,10 +1186,12 @@ def _is_readonly_segment(seg, is_pipe=False):
         return all(a in _RO_HOSTNAME_OPTS for a in args)
     if cmd in _RO_WRITE_OPTS and any(_RO_WRITE_OPTS[cmd].match(a) for a in args):
         return False
+    if cmd in _RO_LONG_OPTS and any(a.startswith("--") and a[2:].split("=")[0] not in _RO_LONG_OPTS[cmd] for a in args):
+        return False
     if cmd in _RO_SIMPLE_CMDS:
         return True
     if _RO_PS_CMD_RX.fullmatch(cmd0):
-        return cmd not in _RO_PS_BARE_CMDS or not args
+        return True
     if cmd == "systemctl":
         return _verb(args, ("--no-pager", "--no-legend", "-l", "--full", "-a", "--all", "-q", "--quiet", "--failed", "--plain"),
                      ("-n", "--lines", "-o", "--output", "-t", "--type", "--state", "-p", "--property")) in {
@@ -1172,8 +1199,7 @@ def _is_readonly_segment(seg, is_pipe=False):
             "list-timers", "list-sockets", "list-dependencies", "show", "cat",
         }
     if cmd == "journalctl":
-        bad_prefixes = ("--v", "--ro", "--fl", "--syn", "--rel", "--sm", "--se", "--up", "--cursor-f", "--forc")
-        return not any(a.startswith(bad_prefixes) for a in low_args)
+        return True
     if cmd == "chronyc":
         return _verb(args, ("-n", "-N", "-a", "-c", "-v", "-4", "-6"), ("-h",)) in {
             "tracking", "sources", "sourcestats", "activity", "ntpdata", "rtcdata", "serverstats", "waitsync",
@@ -1183,7 +1209,7 @@ def _is_readonly_segment(seg, is_pipe=False):
                     ("--enablerepo", "--disablerepo", "--setopt"))
         if sub in {"list", "info", "check-update", "repolist", "provides", "whatprovides", "search", "repoquery"}:
             return True
-        return sub == "history" and low_args[-1] in {"history", "list", "info", "userinstalled"}
+        return sub == "history" and _verb(args[low_args.index("history") + 1:]) in {"", "list", "info", "userinstalled"}
     if cmd == "rpm":
         if not all(_RO_RPM_RX.fullmatch(a) for a in args if a.startswith("-")):
             return False
