@@ -4,6 +4,7 @@ The store publishes immutable snapshots. A Resolution belongs to one collector
 view and keeps its full object index private, separate from the page response.
 """
 from bisect import bisect_left
+import collections
 import datetime
 import json
 import os
@@ -522,7 +523,10 @@ class Resolution:
             out["exceptions"] += bool(self.states.get(key, {}).get("exception"))
             out["overlaps"] += any(_matches(r, key[0], obj) for r in self.doc["rules"])
             if len(out["sample"]) < 6:
-                out["sample"].append(obj["name"])
+                out["sample"].append((obj["name"], obj.get("vc") or obj.get("cluster") or ""))
+        # two clusters (or vCenters) can share a name: say where, only then
+        names = collections.Counter(name for name, where in out["sample"])
+        out["sample"] = ["%s (%s)" % (name, where) if names[name] > 1 and where else name for name, where in out["sample"]]
         if not out["n"] or (group["scope"] == "aggr" and ("aggr", group["value"]) not in self.inventory):
             raise HideError(3)
         return out

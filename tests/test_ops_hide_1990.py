@@ -396,6 +396,15 @@ class Store(unittest.TestCase):
         self.assertEqual([r["pri"] for r in doc["alerts"]["items"] if r["condition"] == "perf_latency"], ["P2"])
         self.assertEqual(doc["hx"]["n"]["critKept"], 1)
 
+    def test_preview_sample_names_the_cluster_only_for_shared_names(self):
+        self.assertEqual(build(self.store, self.view)[1].preview(RULE)["sample"], ["vol_1", "vol_2"])
+        other = view()["sources"]["ontap:SITEA"]
+        other["snap"]["cluster"] = other["name"] = "SITEB"
+        other["snap"]["volumes"].pop()
+        self.view["sources"]["ontap:SITEB"] = other
+        sample = build(self.store, self.view)[1].preview(RULE)["sample"]
+        self.assertEqual(sorted(sample), ["vol_1 (SITEA)", "vol_1 (SITEB)", "vol_2"])
+
     def test_aggregate_rule_and_pin_suspension(self):
         self.change("add_rule", scope="aggr", what="vol", value="SITEA:b", mode="ignore")
         doc, ctx = build(self.store, self.view, pinned=[REF])
