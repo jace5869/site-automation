@@ -2,10 +2,11 @@
 """Headless Chrome verification & screenshot capture for 1.191.0 Ask ACT (1280 + 800, light + dark).
 
 Verifies:
-- Zero horizontal scroll on page AND inside docked panel / row card at 1280 and 800 px.
+- Zero horizontal scroll on page AND inside the Ask ACT window / row card at 1280 and 800 px.
 - One Ask ACT button per page.
-- Docked panel narrows page at 1280 and overlays full-width with Close at 800.
-- Pinned 'ACT sees' bar, new answers scroll to TOP, Wider remembered in localStorage.
+- 1.191.1: one centred workspace window at 1280 (the page under it is not narrowed), the whole screen at 800;
+  the question rail lists the conversation; Esc and the backdrop close it; Tab stays inside.
+- Pinned 'ACT sees' bar, new answers scroll to TOP.
 - Row mount ([data-ask-key]) opens inline card sharing the same thread.
 - Alt+A / Esc focus return, zero console errors, strict CSP (no inline scripts/styles).
 - Saves 6 screenshots to ~/relpub/review-19100/shots/.
@@ -33,7 +34,7 @@ import ask_vmware  # noqa: E402
 import test_portal_act_chat as chat_fixture  # noqa: E402
 from render_field_148 import CdpClient, find_browser  # noqa: E402
 
-SHOTS_DIR = Path.home() / "relpub" / "review-19100" / "shots"
+SHOTS_DIR = Path.home() / "relpub" / "review-19110" / "shots"
 sp = chat_fixture.sp
 USER_CN = chat_fixture.RUNNER_CN
 ADMIN_CN = chat_fixture.ADMIN_CN
@@ -184,15 +185,16 @@ class AskChrome1910(unittest.TestCase):
             const th = pOpen ? panel.querySelector('.ask-thread:not([hidden])') : null;
             const tOver = th ? (th.scrollWidth > th.clientWidth + 1) : false;
             const mOver = main ? (main.scrollWidth > main.clientWidth + 1) : false;
-            const dockClip = (pOpen && window.innerWidth >= 1200 && main && !panel.classList.contains('ask-wide'))
-                ? (main.getBoundingClientRect().right > panel.getBoundingClientRect().left + 1) : false;
+            // 1.191.1: the window must have its full size (min(1240px, 100vw - 64px)) above 950 px
+            const dockClip = (pOpen && window.innerWidth >= 951)
+                ? (panel.getBoundingClientRect().width < Math.min(1240, window.innerWidth - 64) - 2) : false;
             return {docOver: de.scrollWidth > de.clientWidth + 1, docSW: de.scrollWidth, docCW: de.clientWidth,
                     mOver, mSW: main ? main.scrollWidth : 0, mCW: main ? main.clientWidth : 0,
                     dockClip, pOver, tOver};
         })()""")
         self.assertFalse(res["docOver"], "%s page side scroll: %s" % (label, res))
         self.assertFalse(res["mOver"], "%s main side scroll: %s" % (label, res))
-        self.assertFalse(res["dockClip"], "%s main overlaps docked panel: %s" % (label, res))
+        self.assertFalse(res["dockClip"], "%s window narrower than its size: %s" % (label, res))
         self.assertFalse(res["pOver"], "%s panel side scroll: %s" % (label, res))
         self.assertFalse(res["tOver"], "%s thread side scroll: %s" % (label, res))
 
@@ -220,6 +222,22 @@ class AskChrome1910(unittest.TestCase):
         self.assertGreater(res["count"], 0, "%s expected My access role cards" % label)
         self.assertEqual(res["overlaps"], [], "%s My access badge/card overlap: %s" % (label, res["overlaps"]))
 
+    def _no_clipped_cells(self, chrome, label, stacked_ok=True):
+        """1.191.1: no table cell cut off in the window - also behind overflow:hidden; at 1280 a 7-column table keeps its columns."""
+        res = chrome.js("""(() => {
+            const p = document.getElementById('ask-panel');
+            const cells = Array.from(p.querySelectorAll('.ask-tbl th, .ask-tbl td')).filter(c => c.scrollWidth > c.clientWidth + 1).map(c => c.textContent.trim().slice(0, 30));
+            const boxes = Array.from(p.querySelectorAll('.ask-tbl-box')).filter(b => b.scrollWidth > b.clientWidth + 1).length;
+            const hidden = Array.from(p.querySelectorAll('*')).filter(e => { const cs = getComputedStyle(e); return (cs.overflowX === 'hidden' || cs.overflowX === 'clip') && cs.textOverflow !== 'ellipsis' && e.scrollWidth > e.clientWidth + 1 && e.getClientRects().length; }).map(e => e.className).slice(0, 5);
+            return {cells, boxes, hidden, stacked: p.querySelectorAll('.ask-stacked').length, tables: p.querySelectorAll('.ask-tbl').length};
+        })()""")
+        self.assertGreater(res["tables"], 0, label)
+        self.assertEqual(res["cells"], [], "%s clipped cells: %s" % (label, res))
+        self.assertEqual(res["boxes"], 0, "%s table box scrolls sideways: %s" % (label, res))
+        self.assertEqual(res["hidden"], [], "%s cut off behind overflow hidden: %s" % (label, res))
+        if not stacked_ok:
+            self.assertEqual(res["stacked"], 0, "%s table stacked although the window is wide: %s" % (label, res))
+
     def _wait_for(self, chrome, expr, timeout=8.0):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -243,7 +261,7 @@ class AskChrome1910(unittest.TestCase):
             data = chrome.call("Page.captureScreenshot", format="png")["data"]
             (SHOTS_DIR / name).write_bytes(base64.b64decode(data))
 
-        # 1. Job page at 1280 light: docked panel + cards + command safety tag + row mount
+        # 1. Job page at 1280 light: the window + cards + command safety tag + row mount
         chrome.go("http://127.0.0.1:%d/jobs/129" % self.t.port)
         self.assertEqual(chrome.js("document.querySelectorAll('#ask-global-trigger, button.ask-trigger').length"), 1)
         chrome.js("document.getElementById('ask-global-trigger').click()")
@@ -288,16 +306,40 @@ class AskChrome1910(unittest.TestCase):
         self._no_overflow(chrome, "panel-800")
         shot("4-panel-800-overlay.png")
 
-        # 5. Wider remembered in localStorage + VI & NetApp live stored question at 1280
+        # 5. 1.191.1: the window form - centred, the page not narrowed, no Wider, the rail lists the question; then the live table
         chrome.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
-        chrome.js("document.querySelector('#ask-panel .ask-wide-btn')?.click()")
-        self.assertEqual(chrome.js("localStorage.getItem('sa_act_wide_v1')"), "1")
+        self.assertIsNone(chrome.js("document.querySelector('#ask-panel .ask-wide-btn')"))
+        win = chrome.js("""(() => {
+            const p = document.getElementById('ask-panel'), r = p.getBoundingClientRect(), main = document.querySelector('main');
+            const th = p.querySelector('.ask-thread:not([hidden])');
+            return {w: r.width, h: r.height, left: r.left, right: innerWidth - r.right, top: r.top, vh: innerHeight,
+                    mainW: main.getBoundingClientRect().width, open: document.documentElement.classList.contains('ask-panel-open'),
+                    backdrop: !!document.querySelector('.ask-backdrop:not([hidden])'), role: p.getAttribute('role'), modal: p.getAttribute('aria-modal'),
+                    rail: Array.from(p.querySelectorAll('.ask-rail-q')).map(b => b.textContent), railShown: p.querySelector('.ask-rail').getClientRects().length > 0,
+                    thread: th ? th.getBoundingClientRect().height : 0};
+        })()""")
+        self.assertGreaterEqual(win["w"], 1214, win)                       # min(1240, 1280 - 64)
+        self.assertGreaterEqual(win["h"], 0.88 * win["vh"] - 2, win)
+        self.assertLessEqual(abs(win["left"] - win["right"]), 2, win)       # centred
+        self.assertTrue(win["open"] and win["backdrop"] and win["role"] == "dialog" and win["modal"] == "true", win)
+        self.assertTrue(win["railShown"] and win["rail"][:1] == ["Why did it fail?"], win)   # the row card's question follows in the same thread
+        self.assertGreaterEqual(win["thread"], 0.6 * win["h"], win)        # the answer area is the window
+        # Tab stays inside the window
+        chrome.js("Array.from(document.querySelectorAll('#ask-panel button, #ask-panel textarea')).filter(n => n.getClientRects().length).pop().focus()")
+        chrome.js("document.getElementById('ask-panel').dispatchEvent(new KeyboardEvent('keydown', {key: 'Tab', bubbles: true}))")
+        self.assertTrue(chrome.js("document.getElementById('ask-panel').contains(document.activeElement)"))
+        # a click beside the window closes it, focus returns to the button
+        chrome.js("document.querySelector('.ask-backdrop').click()")
+        self.assertTrue(chrome.js("document.getElementById('ask-panel').hidden"))
+        self.assertEqual(chrome.js("document.activeElement.id"), "ask-global-trigger")
+        self.assertEqual(chrome.js("document.querySelector('main').getBoundingClientRect().width"), win["mainW"], "the page was narrowed under the window")
         chrome.go("http://127.0.0.1:%d/access" % self.t.port)
         chrome.js("document.getElementById('ask-global-trigger').click()")
         self.assertTrue(self._wait_for(chrome, "!!document.querySelector('#ask-panel .ask-prompts button')"))
         chrome.js("Array.from(document.querySelectorAll('#ask-panel .ask-prompts button')).find(b => /Volumes over 85/.test(b.textContent)).click()")
         self.assertTrue(self._wait_for(chrome, "document.querySelector('#ask-panel').innerText.includes('vol_ds03')"))
         self._no_overflow(chrome, "live-netapp-1280")
+        self._no_clipped_cells(chrome, "live-netapp-1280", stacked_ok=False)
         shot("5-vi-netapp-live-1280.png")
 
         # an answer kept in the tab goes when its page is no longer allowed; the others stay
@@ -312,7 +354,7 @@ class AskChrome1910(unittest.TestCase):
         self.assertTrue(self._wait_for(chrome, "document.querySelector('#ask-panel').innerText.includes('vol_ds03')"))
         self.assertFalse(chrome.js("/LOST TABLE|OLD TABLE/.test(document.querySelector('#ask-panel').innerText + sessionStorage.getItem('sa_act_vmware_chat_v1'))"))
 
-        # Escape closes a window on top of the docked panel, not the panel under it
+        # Escape closes a dialog on top of the Ask ACT window, not the window under it
         chrome.js("(() => { const d = document.createElement('dialog'); d.id = 'top-window'; d.append('x'); document.body.append(d); d.showModal(); })()")
         chrome.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
         self.assertFalse(chrome.js("document.getElementById('ask-panel').hidden"))
@@ -324,7 +366,7 @@ class AskChrome1910(unittest.TestCase):
         self._no_overflow(chrome, "admin-ask-feedback-1280")
         shot("6-admin-ask-feedback-1280.png")
 
-        # 7. Fix1 layout sweep: Actions, Jobs, Approvals, Reports, My access at 1280 docked, 1280 wider, 800 overlay
+        # 7. Layout sweep: Actions, Jobs, Approvals, Reports, My access with the window at 1280 and the whole screen at 800
         for pname, path in (
             ("actions", "/"),
             ("jobs", "/jobs/129"),
@@ -334,25 +376,17 @@ class AskChrome1910(unittest.TestCase):
         ):
             chrome.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
             chrome.go("http://127.0.0.1:%d%s" % (self.t.port, path))
-            chrome.js("localStorage.setItem('sa_act_wide_v1', '0')")
             chrome.js("(document.getElementById('ask-global-trigger') || document.querySelector('button.ask-trigger'))?.click()")
             self.assertTrue(self._wait_for(chrome, "document.getElementById('ask-panel') && !document.getElementById('ask-panel').hidden"), pname)
             if pname == "my-access":
                 self.assertTrue(self._wait_for(chrome, "document.querySelectorAll('.ma-step').length >= 1"))
             time.sleep(0.15)
-            self._no_overflow(chrome, pname + "-1280-docked")
+            self._no_overflow(chrome, pname + "-1280-window")
             if pname == "my-access":
-                self._no_ma_overlap(chrome, pname + "-1280-docked")
-
-            # Wider at 1280
-            chrome.js("(() => { const b = document.querySelector('#ask-panel .ask-wide-btn'); if (b && b.textContent === 'Wider') b.click(); })()")
-            time.sleep(0.15)
-            self._no_overflow(chrome, pname + "-1280-wider")
-            if pname == "my-access":
-                self._no_ma_overlap(chrome, pname + "-1280-wider")
-                shot("7-my-access-1280-wider.png")
+                self._no_ma_overlap(chrome, pname + "-1280-window")
+                shot("7-my-access-1280-window.png")
             if pname == "approvals":
-                shot("8-approvals-1280-wider.png")
+                shot("8-approvals-1280-window.png")
 
             # 800 px overlay
             chrome.call("Emulation.setDeviceMetricsOverride", width=800, height=900, deviceScaleFactor=1, mobile=False)

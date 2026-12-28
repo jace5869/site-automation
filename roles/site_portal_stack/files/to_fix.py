@@ -142,7 +142,7 @@ def build(providers, now):
             rows.extend(lines)
             why = ""
         except Exception:
-            why = "Could not read " + LABELS[key] + ". Try again later."
+            why = "Try again later."              # the panel line already names the source: "<label> could not be read - <why>"
         sources.append(dict(key=key, label=LABELS[key], ok=not why, why=why))
     linked = {x["ticket"] for x in rows if x["kind"] != "ticket" and x["ticket"]}
     seen, items, hosts = set(), [], {}

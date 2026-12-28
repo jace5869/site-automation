@@ -26,6 +26,11 @@ Within each level, the oldest comes first. The number leaves out information and
 got worse. A linked ticket appears on the problem's line. If a source cannot be read, check its warning
 before treating an empty list as an all clear. The portal keeps your list for 45 seconds.
 
+The button appears only where its lines belong (1.191.1): the whole list on **Actions**; your failed runs
+on **Jobs**; your due tickets on **Ticket insights**; storage problems on **NetApp snapshots** and
+**SnapMirror**. Each of these says how many more are on Actions. **VI & NetApp** has its own list at the top
+of the page. Zero Trust, Demands, Approvals, Admin and the other pages show no To fix.
+
 The list uses **VI & NetApp**, late or worsening reports, findings with actions from the latest published
 report, your due tickets in **Ticket insights**, and your failed runs in the last three days. A successful
 repeat of the same action on the same target clears the failure. Running jobs and approvals have their own
@@ -50,6 +55,8 @@ records the change in the portal log.
 
 Open your name in the bar for your card name, Look, colours, My access (when enabled) and Docs.
 
+**Find a host** sits in the bar of Actions, a job form, Jobs and Containers - the pages where you pick a host
+next (1.191.1). **VI & NetApp** has its own finder for hosts, VMs, datastores and volumes under its title.
 Type at least two characters in **Find a host**, for example `we` for `web01.corp.example.mil`. Use the arrow
 keys and Enter to open a match. Esc takes you back to the search. Each section shows up to eight matches. Choose an inventory host
 to see a headline and a link for each available check, including health, patching, VMware and containers.

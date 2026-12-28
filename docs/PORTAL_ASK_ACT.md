@@ -2,7 +2,9 @@
 
 Open Containers, Jobs, Actions, Approvals, or a report run and choose **Ask ACT** or press **Alt+A**. Choose a prompt or type a question. Enter sends it and Shift+Enter adds a line. The portal runs ACT directly without launching an AAP job. Stop ends the current request.
 
-From 1.188.0, the **Ask ACT** button (and **Alt+A**) appears in the top bar of every portal page (one button per page). The docked panel narrows the page beside it at **1280 px** and overlays full-width with a **Close** button at **800 px**, keeping the **ACT sees** line pinned on top and scrolling new answers to their top. **Wider** / **Narrower** persists in `localStorage`. On pages with a row mount point (`data-ask-key="<kind>:<id>"`), clicking Ask ACT on the row opens the same thread inline under the row.
+From 1.188.0, the **Ask ACT** button (and **Alt+A**) appears in the top bar of every portal page (one button per page). On pages with a row mount point (`data-ask-key="<kind>:<id>"`), clicking Ask ACT on the row opens the same thread inline under the row. A job's banner carries the mount point only when the run is over and went wrong (failed, error, unreachable hosts); a running, waiting or clean run has the bar button only.
+
+From 1.191.1, Ask ACT is **one window over the page** on every width: centred, `min(1240px, 100vw - 64px)` wide and 88 % of the screen high; the whole screen under 951 px. The head holds the title, the **This page / VI & NetApp live** switch, **Start over** (live), history and **Close**; the left rail lists the questions of the conversation (a click scrolls to the answer; hidden under 1100 px); the answer column has the **ACT sees** line with **What is sent**, the thread and the question box. The page under the window is neither moved nor narrowed. **Close**, **Esc** or a click beside the window close it; Tab stays inside while it is open; focus returns to the button. **Show on page** closes the window, then jumps to the rows and marks them. A table wider than the column shows one block per row. There is no docked form and no **Wider** any more (`sa_act_wide_v1` is removed from `localStorage`).
 
 From 1.191.0 (**Ask ACT that helps**):
 

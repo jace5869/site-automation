@@ -202,15 +202,8 @@
   const CARD_KINDS = new Set(["summary", "item", "group", "compare", "note", "done"]);
   const CARD_LEVELS = new Set(["critical", "warning", "ok", "info", "unknown"]);
   const ESXI_CERT_CMD = "Get-VIMachineCertificate -VMHost <host> | Select-Object Subject,NotAfter";
-  const WIDE_STORE = "sa_act_wide_v1";
-
-  function readWide() {
-    try { return localStorage.getItem(WIDE_STORE) === "1"; } catch { return false; }
-  }
-  function saveWide(on) {
-    try { localStorage.setItem(WIDE_STORE, on ? "1" : "0"); } catch {}
-    document.documentElement.classList.toggle("ask-panel-wide", !!on);
-  }
+  const WIDE_STORE = "sa_act_wide_v1";       // 1.191.0 kept a "Wider" choice here; the window form has one size, the key is dropped
+  try { localStorage.removeItem(WIDE_STORE); } catch {}
   // A table too wide for the panel shows each row as a block of name and value: nothing is cut, no side scroll.
   const tableRoom = new ResizeObserver(entries => {
     for (const {target: box} of entries) {
@@ -222,15 +215,57 @@
     }
   });
   function fitTable(box) { tableRoom.observe(box); }
-  function setDockOpen(on) {
+  // 1.191.1: one form on every width - a centred workspace window over the page. The page under it is not moved or
+  // narrowed; the backdrop and Esc close it; Tab stays inside while it is open.
+  function setOpen(panel, on) {
     document.documentElement.classList.toggle("ask-panel-open", !!on);
-    if (on) {
-      const w = readWide();
-      document.documentElement.classList.toggle("ask-panel-wide", w);
-      const p = document.getElementById("ask-panel");
-      if (p) p.classList.toggle("ask-wide", w);
-    }
+    if (panel._askBackdrop) panel._askBackdrop.hidden = !on;
   }
+  const FOCUSABLE = 'button,[href],input,textarea,select,summary,[tabindex]:not([tabindex="-1"])';
+  function dressWindow(panel, closeFn) {
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    const backdrop = el("div", "ask-backdrop");
+    backdrop.hidden = true;
+    backdrop.addEventListener("click", closeFn);
+    panel.before(backdrop);
+    panel._askBackdrop = backdrop;
+    panel.addEventListener("keydown", e => {
+      if (e.key !== "Tab") return;
+      const nodes = Array.from(panel.querySelectorAll(FOCUSABLE)).filter(n => !n.disabled && !n.closest("[hidden]") && n.getClientRects().length);
+      if (!nodes.length) return;
+      const first = nodes[0], last = nodes[nodes.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !panel.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && (document.activeElement === last || !panel.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+    });
+    // focus that lands on the page behind the window comes back in (a dialog on top keeps its own focus)
+    document.addEventListener("focusin", e => {
+      if (panel.hidden || panel.contains(e.target) || e.target.closest("dialog, .ask-onrow")) return;
+      (panel.querySelector("textarea:not([hidden])") || panel.querySelector(FOCUSABLE))?.focus();
+    });
+    mountRail(panel);
+  }
+  // The rail lists the questions of this conversation (the thread that is showing); a click scrolls to the answer.
+  function mountRail(panel) {
+    const list = panel.querySelector(".ask-rail-list"), main = panel.querySelector(".ask-main");
+    if (!list || !main) return;
+    let frame = 0;
+    function update() {
+      frame = 0;
+      const turns = Array.from(main.querySelectorAll(".ask-thread > .ask-turn")).filter(t => !t.closest("[hidden]") && t.querySelector(":scope > .ask-query"));
+      list.replaceChildren();
+      if (!turns.length) { list.append(el("p", "ask-rail-empty", "The questions you ask here appear in this list.")); return; }
+      for (const t of turns) {
+        const q = t.querySelector(":scope > .ask-query").textContent.trim();
+        const b = button(q, () => t.scrollIntoView({block: "start"}), "ask-rail-q");
+        b.title = q;
+        list.append(b);
+      }
+    }
+    new MutationObserver(() => { if (!frame) frame = requestAnimationFrame(update); }).observe(main, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"]});
+    update();
+  }
+  const RAIL_HTML = '<nav class="ask-rail" aria-label="Questions in this conversation"><b>Questions</b><div class="ask-rail-list"></div></nav>';
   function shortHostName(h, allHosts) {
     const s = String(h || "").trim();
     if (!s || /^\d+(?:\.\d+)+$/.test(s) || !s.includes(".")) return s;
@@ -347,7 +382,7 @@
     markBarEl.append(txt, clr);
     const main = $("main") || document.body;
     main.insertBefore(markBarEl, main.firstChild);
-    if (closeOnNarrow && window.innerWidth <= 950) close();
+    if (closeOnNarrow && current && !current.panel.hidden) close();       // the window covers the page: close, then jump and mark
     matched[0].scrollIntoView({block: "center"});
     return matched.length;
   }
@@ -522,7 +557,7 @@
     if (!current) return;
     current.cancel();
     current.panel.hidden = true;
-    setDockOpen(false);
+    setOpen(current.panel, false);
     current.trigger.setAttribute("aria-expanded", "false");
     current.trigger.focus({preventScroll: true});
   }
@@ -648,10 +683,10 @@
     panel.hidden = true;
     panel.id = "ask-panel";
     panel.setAttribute("aria-label", "Ask ACT");
-    if (readWide()) panel.classList.add("ask-wide");
     panel.innerHTML = `
-      <div class="ask-head ask-line"><span class="ask-icon"></span><div class="ask-fill"><strong>Ask ACT</strong><div class="ask-about"></div></div></div>
-      <div class="ask-scope-bar" hidden></div>
+      <div class="ask-head ask-line"><span class="ask-icon"></span><div class="ask-fill"><strong>Ask ACT</strong><div class="ask-about"></div></div><div class="ask-scope-bar" hidden></div></div>
+      ` + RAIL_HTML + `
+      <div class="ask-main">
       <div class="ask-context"><b>ACT sees </b><span></span><div class="ask-cut"></div>
         <details><summary> What is sent</summary><small></small><pre></pre></details>
       </div>
@@ -665,6 +700,7 @@
           <div class="ask-line"></div>
         </div>
         <div class="ask-fine">ACT can be wrong - check the rows it cites</div>
+      </div>
       </div>`;
     const get = selector => panel.querySelector(selector);
     const thread = get(".ask-thread"), history = get(".ask-history"), composer = get(".ask-compose");
@@ -708,6 +744,7 @@
       if (h1) h1.after(saved);
     }
     (container?.dialog || document.body).append(panel);
+    dressWindow(panel, close);
     get(".ask-icon").append(icon("ai"));
     get(".ask-about").textContent = "About " + title;
     get(".ask-head").append(button("Conversation history", toggleHistory, "", "clock", true),
@@ -825,7 +862,7 @@
     sent.ontoggle = box.oninput = preview;
     function open() {
       panel.hidden = false;
-      setDockOpen(true);
+      setOpen(panel, true);
       trigger.setAttribute("aria-expanded", "true");
       if (!request) { displayContext(); preview(); }
       if (!history.hidden) toggleHistory();
@@ -1103,7 +1140,6 @@
 
   /* 1.188.0: Global Layout A fly-out for live VMware questions (every portal page, sessionStorage persistence) */
   const VM_STORE = "sa_act_vmware_chat_v1";
-  const VM_WIDE = "sa_act_wide_v1";
   const MARK_STORE = "sa_ask_mark_v1";
   const PAGE_ROWS = 10;
 
@@ -1139,7 +1175,7 @@
     const base = config.base;
     const token = config.token;
     const state = loadVmState();
-    let meta = null, activeReq = null, wide = readWide(), openerEl = opts.opener || null;
+    let meta = null, activeReq = null, openerEl = opts.opener || null;
 
     const wrap = el("div", "ask-vm-wrap");
     const vAbout = opts.aboutEl;
@@ -1183,8 +1219,6 @@
     const fine = el("div", "ask-fine", "Rows are read by the portal and are not sent to the model. ACT never launches jobs.");
     comp.append(followBar, write, fine);
     wrap.append(ctxBar, thread, histPane, errBox, comp);
-
-    if (opts.panel && wide) opts.panel.classList.add("ask-wide");
 
     async function apiPost(path, payload) {
       return fetch(base + path, {
@@ -1768,13 +1802,6 @@
       }
     }
 
-    function toggleWide(btn) {
-      wide = !wide;
-      if (opts.panel) opts.panel.classList.toggle("ask-wide", wide);
-      if (btn) btn.textContent = wide ? "Narrower" : "Wider";
-      saveWide(wide);
-    }
-
     ta.onkeydown = e => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
@@ -1782,7 +1809,7 @@
       }
     };
 
-    return {wrap, loadMeta, toggleHistory, toggleWide, startOver, stopActive, isWide: () => wide, focusInput: () => ta.focus()};
+    return {wrap, loadMeta, toggleHistory, startOver, stopActive, focusInput: () => ta.focus()};
   }
 
   window.askActMountSwitch = (panel, scopeBar, trigger, closeFn, pageTitle, chatObj) => {
@@ -1790,18 +1817,9 @@
     const pageEls = [panel.querySelector(".ask-context"), panel.querySelector(".ask-thread"), panel.querySelector(".ask-history"), panel.querySelector(".ask-message"), panel.querySelector(".ask-compose")];
     let vmCtrl = null, mode = "page";
     const head = panel.querySelector(".ask-head");
-    const wideBtn = button(readWide() ? "Narrower" : "Wider", () => {
-      if (vmCtrl) vmCtrl.toggleWide(wideBtn);
-      else {
-        const w = panel.classList.toggle("ask-wide");
-        wideBtn.textContent = w ? "Narrower" : "Wider";
-        saveWide(w);
-      }
-    }, "ask-wide-btn");
     const resetBtn = button("Start over", () => { if (vmCtrl && mode === "vmware") vmCtrl.startOver(); }, "ask-reset-btn");
     resetBtn.hidden = true;
-    head.insertBefore(wideBtn, head.querySelector("button[title='Conversation history']"));
-    head.insertBefore(resetBtn, wideBtn);
+    head.insertBefore(resetBtn, head.querySelector("button[title='Conversation history']"));
 
     const bPage = button("This page", () => setMode("page"), "ask-scope-btn");
     const bVm = button("VI & NetApp live", () => setMode("vmware"), "ask-scope-btn");
@@ -1818,8 +1836,7 @@
       if (isVm) {
         if (!vmCtrl) {
           vmCtrl = createVmController({panel, aboutEl, opener: trigger, close: closeFn});
-          panel.append(vmCtrl.wrap);
-          wideBtn.textContent = vmCtrl.isWide() ? "Narrower" : "Wider";
+          (panel.querySelector(".ask-main") || panel).append(vmCtrl.wrap);
           vmCtrl.loadMeta();
         }
         vmCtrl.wrap.hidden = false;
@@ -1849,7 +1866,6 @@
     panel.hidden = true;
     panel.id = "ask-panel";
     panel.setAttribute("aria-label", "Ask ACT");
-    if (readWide()) panel.classList.add("ask-wide");
     const head = el("div", "ask-head ask-line");
     const iconBox = el("span", "ask-icon");
     iconBox.append(icon("ai"));
@@ -1857,17 +1873,21 @@
     const aboutEl = el("div", "ask-about", "VI & NetApp live");
     titleWrap.append(el("strong", "", "Ask ACT"), aboutEl);
     const vmCtrl = createVmController({panel, aboutEl, opener: globalBtn, close: closeGlobal});
-    const wideBtn = button(vmCtrl.isWide() ? "Narrower" : "Wider", () => vmCtrl.toggleWide(wideBtn), "ask-wide-btn");
     const resetBtn = button("Start over", () => vmCtrl.startOver(), "ask-reset-btn");
     const histBtn = button("Conversation history", () => vmCtrl.toggleHistory(), "", "clock", true);
     const closeBtn = button("Close Ask ACT", closeGlobal, "", "close", true);
-    head.append(iconBox, titleWrap, resetBtn, wideBtn, histBtn, closeBtn);
-    panel.append(head, vmCtrl.wrap);
+    head.append(iconBox, titleWrap, resetBtn, histBtn, closeBtn);
+    const main = el("div", "ask-main");
+    main.append(vmCtrl.wrap);
+    panel.append(head);
+    panel.insertAdjacentHTML("beforeend", RAIL_HTML);
+    panel.append(main);
     document.body.append(panel);
+    dressWindow(panel, closeGlobal);
 
     function openGlobal() {
       panel.hidden = false;
-      setDockOpen(true);
+      setOpen(panel, true);
       globalBtn.setAttribute("aria-expanded", "true");
       vmCtrl.loadMeta();
       vmCtrl.focusInput();
@@ -1875,7 +1895,7 @@
     function closeGlobal() {
       vmCtrl.stopActive();
       panel.hidden = true;
-      setDockOpen(false);
+      setOpen(panel, false);
       globalBtn.setAttribute("aria-expanded", "false");
       globalBtn.focus({preventScroll: true});
     }

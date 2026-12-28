@@ -6088,7 +6088,8 @@ def actions_url(cfg):
 # 1.191.1: the bar only offers what belongs to the page. "" = every line; a page not named here has no To fix.
 # VI & NetApp has none: its own first list is the same one.
 FIX_PAGES = {"home": "", "actions": "", "jobs": "jobs", "insights": "tickets", "snapmirror": "ops", "snapshots": "ops"}
-FIND_PAGES = ("home", "actions", "action", "jobs", "ops", "netapp", "containers")
+# VI & NetApp has its own "Find host, VM, datastore" box right under the bar: no second one.
+FIND_PAGES = ("home", "actions", "action", "jobs", "containers")
 
 
 def shell(cfg, title, body, user="", token="", page="", data=None, head="", preview_denied=False, ask_kind="", ask_key=""):
@@ -7589,9 +7590,11 @@ def job_pane_html(cfg, portal, cn, jid, via=None, raw=False, scope="mine"):
         job = handoff.get("workflow_job") if handoff.get("outcome") == "sent_to_approval" else None
         decide = deploy_card(cfg, vm_plan, workflow_visible=job and portal.visible(cn, job))
     ring = ring_html(pg, done, approval_wait)
+    # 1.191.1: Ask ACT on the banner only when the run is over and went wrong; a running, waiting or clean run has the bar button
+    went_wrong = done and st != "successful" and not deploy_stopped(vm_plan)
     banner = '<div class="banner2 %s%s"%s>%s<span>%s</span></div>' % (
         cls, " has-ring" if ring else "",
-        (' data-ask-key="job:%d%s"' % (jid, (":%d" % via) if via else "")) if getattr(cfg, "act_enabled", False) else "",
+        (' data-ask-key="job:%d%s"' % (jid, (":%d" % via) if via else "")) if getattr(cfg, "act_enabled", False) and went_wrong else "",
         ring or icon(ik), msg)
     nowbox = ""
     if not done and pg.get("now") and not approval_wait:          # 1.92.0: waiting - the banner and the decision box say it
@@ -8660,7 +8663,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token="", tab="o
         trs = "".join(
             '<tr><td class="mono">%s</td><td>%s</td><td class="fbt">%s</td><td>%s</td><td>%s</td><td class="num mono">%ds</td><td class="mono">%s</td></tr>'
             % (
-                esc(in_zone(str(r.get("at") or "")[:16].replace("T", " ") + " UTC", cfg.tz) if r.get("at") else ""),
+                when_cell(in_zone(str(r.get("at") or "")[:16].replace("T", " ") + " UTC", cfg.tz) if r.get("at") else ""),
                 esc(r.get("page_kind", "")),
                 esc(r.get("question_masked", "")),
                 _rt_chip(int(r.get("rating") or 0)),
@@ -8724,8 +8727,8 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token="", tab="o
         '<tr><td class="mono">%s</td><td>%s</td><td>%s</td><td class="mono">%s</td>'
         '<td><span class="chip %s">%s</span></td><td>%s</td><td class="fbt">%s</td></tr>'
         % (
-            esc(in_zone(datetime.datetime.fromtimestamp(int(r.get("at") or 0), datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), cfg.tz)),
-            esc(r.get("user", "")),
+            when_cell(in_zone(datetime.datetime.fromtimestamp(int(r.get("at") or 0), datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), cfg.tz)),
+            breakable_name(r.get("user", "")),
             esc(r.get("item_type", "")),
             esc(r.get("item_title") or r.get("item_id", "")),
             "s-ok" if r.get("rating") == "useful" else ("s-critical" if r.get("rating") == "wrong" else "s-warning"),
@@ -9055,6 +9058,17 @@ class WallFeedback(object):
         return buf.getvalue()
 
 
+def breakable_name(name):
+    """A card name in a narrow table cell: whole, but allowed to break after a dot (1.191.1)."""
+    return esc(name).replace(".", ".<wbr>")
+
+
+def when_cell(text):
+    """A time in a narrow table cell: the date and the clock each stay on one line (1.191.1 - no "2026-" / "12-28")."""
+    day, _, clock = text.partition(" ")
+    return '<span class="nb">%s</span> <span class="nb">%s</span>' % (esc(day), esc(clock)) if clock else esc(text)
+
+
 def feedback_page(cfg, cn, fb, area="", token=""):
     """/portal/wall/feedback: the list, newest first, an area filter, the CSV - for the readers only"""
     area = area if area in dict(FEEDBACK_AREAS) else ""
@@ -9062,8 +9076,8 @@ def feedback_page(cfg, cn, fb, area="", token=""):
     opts = "".join('<option value="%s"%s>%s</option>' % (k, " selected" if k == area else "", esc(t)) for k, t in (("", "All areas"),) + FEEDBACK_AREAS)
     names = dict(FEEDBACK_AREAS)
     trs = "".join('<tr><td class="mono">%s</td><td>%s</td><td>%s</td><td>%s</td><td class="fbt">%s</td></tr>'
-                  % (esc(in_zone(datetime.datetime.fromtimestamp(int(r.get("at") or 0), datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), cfg.tz)),
-                     esc(r.get("user", "")), esc(names.get(r.get("area"), r.get("area", ""))), esc(r.get("ref", "")), esc(r.get("text", ""))) for r in rows)
+                  % (when_cell(in_zone(datetime.datetime.fromtimestamp(int(r.get("at") or 0), datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), cfg.tz)),
+                     breakable_name(r.get("user", "")), esc(names.get(r.get("area"), r.get("area", ""))), esc(r.get("ref", "")), esc(r.get("text", ""))) for r in rows)
     body = ('<div class="hero"><p class="crumb"><a href="%sops">VI &amp; NetApp</a></p><h1>Wall feedback</h1>'
             '<p class="sub">%d %s, newest first. Kept on the portal server; no email.</p></div>'
             '<form class="fbf" method="get" action="%swall/feedback"><label>Area <select name="area">%s</select></label> '

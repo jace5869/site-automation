@@ -2,8 +2,24 @@
 
 ## 1.191.1 — 2026-12-28
 
-- **No Ask ACT button on the job cards** any more: the button in the top bar covers the whole list. It stays on a job's
-  own page, on approvals and on the problem rows of **VI & NetApp**.
+- **Ask ACT is one window over the page**: centred, about 1240 px wide and 88 % of the screen high at 1280 px, the whole
+  screen at 800 px. Answers read at full width, tables keep their columns, and the questions of the conversation are a
+  list on the left (folded away under 1100 px). **Close**, **Esc** or a click beside the window close it; the page under
+  it is neither moved nor narrowed. The docked panel and **Wider** are gone. **Show on page** closes the window, then
+  jumps to the rows and marks them. History, **Start over**, **What is sent**, Copy and the rating stay.
+- **The top bar offers what fits the page**: **To fix** on Actions, Jobs (your jobs only), Ticket insights (tickets only),
+  NetApp snapshots and SnapMirror (storage only); **Find a host** on Actions, a job form, Jobs and Containers. VI & NetApp
+  keeps its own finder and its own list. Zero Trust, Demands, Approvals, Admin and the other pages show neither.
+- **No Ask ACT button on the job cards** any more: the button in the top bar covers the whole list. It stays on approvals
+  and on the problem rows of **VI & NetApp**.
+- **Ask ACT on a job's banner only when the run is over and went wrong.** A running, waiting or clean run has the
+  button in the top bar only; the banner gets its button when the page refreshes into the failed state.
+- **Job cards in answers say what they do**: *Read-only* only for a job whose name says it reads (report, check, health,
+  inventory, estimate, trends). *NetApp - delete snapshots* and *NetApp - expand a volume* say *Changes things*.
+- **To fix** names a source that could not be read once ("My jobs could not be read - Try again later").
+- **Feedback tables** keep words whole in their short columns at 800 px.
+- Render tests: the window's answer area is at least 60 % of its height and no table cell is clipped at 1280 and 800;
+  which page shows which bar tool; the banner rule.
 
 **To set up**: run **Site portal - deploy**.
 
