@@ -9,6 +9,8 @@ import tempfile
 import threading
 import time
 
+import portal_grants
+
 MAX_BYTES = 512 * 1024
 GROUP_FIELDS = ("run_groups", "approve_groups")
 FIELDS = {*GROUP_FIELDS, "template", "on_portal", "confirm_again"}
@@ -143,8 +145,7 @@ def page_grants(cfg):
     store = getattr(cfg, "access", None)
     if store:
         doc, warning = store.read()
-        if not warning:
-            return doc.get("portal_page_access", {})
+        return None if warning else doc.get("portal_page_access", {})
     return {}
 
 
@@ -157,7 +158,25 @@ def page_mode(cfg, key, rows):
         return row["mode"]
     if getattr(cfg, "page_access_enforce", False) or key in ("insights", "demands"):
         return "locked"
-    return "locked" if any(any(level.values()) for level in row.values()) else "open"
+    return "locked" if any(any(row.get(level, {}).values()) for level in PAGES[key]["levels"]) else "open"
+
+
+def block_for(cn, key, rows):
+    """Card identity only. A display name, AD availability or a cached account must never decide a block."""
+    edipi = portal_grants.extract_edipi(cn)
+    if edipi and rows:
+        return next((b for b in rows.get(key, {}).get("blocked", []) if b["edipi"] == edipi), None)
+
+
+def account_card(person):
+    cards = {portal_grants.extract_edipi(person.get(k)) for k in ("cn", "sam", "upn")} - {""}
+    return cards.pop() if len(cards) == 1 else ""
+
+
+def block_message(cfg, cn, key):
+    if hasattr(cfg, "page_blocked") and cfg.page_blocked(cn, key):
+        return "Blocked for you by an admin. Contact %s." % cfg.access_contact
+    return ""
 
 
 def page_reason(cfg, cn, key, level="View", rows=None):
@@ -169,6 +188,13 @@ def page_reason(cfg, cn, key, level="View", rows=None):
         restrictions, rows = cfg._page_policy()
     else:
         restrictions = rows = page_grants(cfg) if rows is None else rows
+    if restrictions is None or block_for(cn, key, restrictions):
+        return ""
+    return page_source(cfg, cn, key, level, restrictions, rows)
+
+
+def page_source(cfg, cn, key, level, restrictions, rows, omit_guid=""):
+    """Positive sources only. The Access editor can preview removal of one person's direct ticks."""
     if page_mode(cfg, key, restrictions) == "open":
         # A scoped template tick alone never confers whole-portal View.
         if level == "View" and cfg.viewer_133(cn):
@@ -184,6 +210,8 @@ def page_reason(cfg, cn, key, level="View", rows=None):
     store = getattr(cfg, "grant_store", None)
     if store:
         for grant in store.matching_template_grants(cfg, cn):
+            if omit_guid and grant["target_type"] == "person" and grant.get("object_guid") == omit_guid:
+                continue
             for tick in grant["templates"]:
                 if tick["key"] == "page_" + key and (tick.get("edit") or (level == "View" and tick.get("view"))):
                     return "via " + grant["subject"]
@@ -210,13 +238,32 @@ def page_reason(cfg, cn, key, level="View", rows=None):
     return ""
 
 
+def validate_blocks(blocks):
+    if not isinstance(blocks, list) or len(blocks) > 64:
+        raise ValueError("Expected up to 64 blocked people per page.")
+    guids, cards = set(), set()
+    for b in blocks:
+        if (not isinstance(b, dict) or set(b) != {"object_guid", "edipi", "cn", "sam", "upn", "display_name"}
+                or not all(label(v) or (k in ("sam", "upn") and v == "") for k, v in b.items())
+                or portal_grants._guid_str(b["object_guid"]) != b["object_guid"]
+                or not re.fullmatch(r"[0-9]{10}", b["edipi"])
+                or account_card(b) != b["edipi"]
+                or b["edipi"] in cards or b["object_guid"] in guids):
+            raise ValueError("Invalid or duplicate blocked person.")
+        guids.add(b["object_guid"])
+        cards.add(b["edipi"])
+
+
 def validate_pages(rows):
     if not isinstance(rows, dict) or rows.keys() - PAGES.keys():
         raise ValueError("Invalid page in page access.")
     for key, levels in rows.items():
-        if not isinstance(levels, dict) or set(levels) - {"mode", *PAGES[key]["levels"]}:
+        if not isinstance(levels, dict) or set(levels) - {"mode", "blocked", *PAGES[key]["levels"]}:
             raise ValueError("Invalid access level for " + key)
         for level, row in levels.items():
+            if level == "blocked":
+                validate_blocks(row)
+                continue
             if level == "mode":
                 if row not in ("open", "locked"):
                     raise ValueError("Invalid page mode for " + key)
@@ -536,7 +583,7 @@ class Store:
                 self._write(new, audit)
             except OSError:
                 # not written (a full or read-only volume): none of them applies meanwhile; tried again at the next read
-                self.doc, self.error, self.stamp = dict(empty(), controller=self.controller), "", object()
+                self.doc, self.error, self.stamp = new, "", object()
                 self.good = self.doc
                 self.groups_changed({})
         finally:
@@ -552,7 +599,11 @@ class Store:
             if old["portal_template_access"] and old.get("controller") != self.controller and not error:
                 raise ValueError("access.json was saved for another AAP controller. Reload the page.")
             rows = dict((k, dict((f, v) for f, v in r.items() if f != "controller")) for k, r in new["portal_template_access"].items())
-            pages = new.get("portal_page_access", {})
+            pages = new.get("portal_page_access", old.get("portal_page_access", {}))
+            if (error or self.missing) and self.good:
+                for key, row in self.good.get("portal_page_access", {}).items():
+                    if any(b not in pages.get(key, {}).get("blocked", []) for b in row.get("blocked", [])):
+                        raise ValueError("Restore access.json with the saved page blocks before changing access.")
             new = {"schema_version": 1, "portal_template_access": rows, "controller": self.controller, "saves": int(old.get("saves") or 0) + 1}
             before = old.get("portal_page_access", {})
             page_changes = {k: {"before": before.get(k, {}), "after": pages.get(k, {})} for k in PAGES

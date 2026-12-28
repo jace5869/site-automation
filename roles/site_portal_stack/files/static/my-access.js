@@ -267,7 +267,7 @@
     if (doc.pages) {
       tplCard.appendChild(h("h2", "", ["Page access"]));
       doc.pages.forEach(function (page) {
-        tplCard.appendChild(h("p", "", [page.label + " · " + (page.levels.join(", ") || "Locked")]));
+        tplCard.appendChild(h("p", "", [page.label + " · " + (page.blocked || page.levels.join(", ") || "Locked")]));
       });
     }
     tplCard.appendChild(h("div", "ma-ch", [

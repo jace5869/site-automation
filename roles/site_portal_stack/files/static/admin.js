@@ -83,6 +83,7 @@ if (lookApp) {
     return s;
   }
   data.subjects.forEach(register);
+  const holdersAtLoad = subjects.slice();
   const items = [...templates, ...pages];
   const item = key => items.find(x => x.key === key);
   const subject = id => subjects.find(x => x.id === id);
@@ -110,6 +111,9 @@ if (lookApp) {
   const direct = (s,x) => Object.fromEntries(roles(x).map(r => [r,s.direct[x.key+'/'+r]]));
   const mode = x => changes.get(x.key+'/mode')?.value ?? x.mode;
   const assigned = (s,x,r) => (s === current ? changes.get(x.key+'/'+r)?.value : undefined) ?? !!direct(s,x)[r];
+  const personal = (s,x) => x.menu && s?.target_type === 'person';
+  const blocked = (s,x) => personal(s,x) && !!x.blocked[s.edipi];
+  const changingMode = () => [...changes.values()].some(c => c.r === 'mode');
 
   // Resolve sources separately for each role so a group Run never locks a direct Approve.
   function access(s,x,includeOpen=false) {
@@ -126,7 +130,8 @@ if (lookApp) {
       const names = aliases(s);
       s.sources = subjects.filter(g => {
         if (g === s) return true;
-        if (s.target_type === g.target_type) return !g.object_guid && names.includes(norm(g.cn));
+        if (s.target_type === g.target_type) return !g.object_guid &&
+          (s.edipi && g.edipi ? s.edipi === g.edipi : names.includes(norm(g.cn)));
         return s.groups && (g.object_guid ? s.group_ids?.includes(g.object_guid) :
           s.groups.some(n => aliases(g).includes(norm(n))));
       });
@@ -143,9 +148,21 @@ if (lookApp) {
     }
     const viewer = data.open_view || s.sources.some(g => g.inherited.some(([key,list]) =>
       key === '*' && list.some(r => r !== 'admin')));
+    const admin = x.menu && s.sources.some(g => g.inherited.some(([key,list]) => key === '*' && list.includes('admin')));
+    const pending = current === s && changes.get(x.key+'/view');
+    if (personal(s,x) && !admin && (pending?.effective ? !pending.value :
+        blocked(s,x) && !(current === s && changes.has(x.key+'/block')))) {
+      return {blocked:['Blocked for this person']};
+    }
+    if (admin) result.admin = ['Portal admin'];
     if (!x.menu && !x.who && data.open_run && viewer) add(['run'],'via all.yml (open run)');
     add(valid.filter(r => assigned(s,x,r)), 'Direct');
-    if (includeOpen && viewer && mode(x) === 'open') result.view = ['Open to all'];
+    if (includeOpen && mode(x) === 'open') {
+      if (!s.groups) result.view = ['Everyone has it'];
+      else if (viewer && !admin) result.view = ['Everyone'];
+      if (x.key === 'page_zta' && viewer && (data.open_run || s.sources.some(g =>
+          g.inherited.some(([key,list]) => key === '*' && list.includes('run'))))) result.edit = ['via portal runner'];
+    }
     return result;
   }
   const sources = a => distinct(Object.values(a).flat()).join(' · ');
@@ -157,7 +174,16 @@ if (lookApp) {
     else changes.set(id,{x,r,value});
   }
   function tick(x,r,on) {
-    if (current.too_big || current.ambiguous || !roles(x).includes(r) || inherited(access(current,x),r)) return;
+    if (personal(current,x) && r === 'view') {
+      const id = x.key+'/view';
+      changes.delete(id);
+      changes.delete(x.key+'/block');
+      if (!on) changes.delete(x.key+'/edit');
+      if (!!access(current,x,true).view !== on) changes.set(id,{x,r,value:on,effective:true});
+      return;
+    }
+    if (current.too_big || current.ambiguous || !roles(x).includes(r) ||
+        (inherited(access(current,x),r) && !(personal(current,x) && direct(current,x)[r]))) return;
     if (on && r !== 'view' && direct(current,x).view) changes.delete(x.key+'/view');
     stage(x,r,on);
     if (r === 'view' && !on) roles(x).slice(1).forEach(v => stage(x,v,false));
@@ -307,11 +333,15 @@ if (lookApp) {
   function box(x,r,a,s=current) {
     if (!roles(x).includes(r)) return r === 'approve' ?
       '<span class="acx-muted" aria-disabled="true" aria-label="no approval step" title="no approval step">–</span>' : '';
-    const via = inherited(a,r);
-    const hint = via || (a[r] || []).join(' · ');
+    const canChange = personal(s,x) && !a.admin && (r==='view' || direct(s,x)[r]);
+    const via = canChange ? '' : inherited(a,r);
+    const hint = via || (a.blocked || a[r] || []).join(' · ');
+    const cardView = canChange && s.edipi && r==='view' && (a.view || a.blocked || changes.get(x.key+'/view')?.effective);
+    const pickAD = (!s.object_guid && !direct(s,x)[r]) ? 'disabled' : '';
+    const disabled = via || s.too_big || s.ambiguous || (a.blocked && r==='edit') || (!cardView && pickAD);
     return `<label class="acx-box" title="${esc(hint || cap(r))}">
       <input type="checkbox" data-owner="${s.id}" data-right="${x.key}/${r}" ${s === current && changes.has(x.key+'/'+r) ? 'class="acx-changed"' : ''} aria-label="${cap(r)} · ${esc(title(x)+' '+hint)}"
-      ${a[r] ? 'checked' : ''} ${via || s.too_big || s.ambiguous || (!s.object_guid && !direct(s,x)[r]) ? 'disabled' : ''}>${via ? lock : ''}</label>`;
+      ${a[r] ? 'checked' : ''} ${disabled ? 'disabled' : ''}>${via ? lock : ''}</label>`;
   }
   function sourceCell(a) {
     const s = sources(a);
@@ -360,17 +390,15 @@ if (lookApp) {
   }
   function pagePanel() {
     panel.innerHTML = `<div class="acx-tools acx-line acx-muted">
-      <span><b>Open</b> - everyone who can use the portal</span>
-      <span><b>Locked</b> - only the people/groups ticked here (and admins)</span>
+      <span>Changes here apply only to ${esc(current.name)}.</span>
       <span class="acx-end">Edit includes View</span></div>
-      <table><thead><tr><th>Page</th><th class="acx-mode">Mode</th><th class="acx-view">View</th>
+      <table class="acx-pages"><thead><tr><th>Page</th><th class="acx-mode">Who can open</th><th class="acx-view">View</th>
       <th class="acx-role">Edit</th><th class="acx-source">Source</th></tr></thead><tbody>` +
       menus.map(menu => `<tr class="acx-area"><td colspan="5">${esc(menu)}</td></tr>` +
         pages.filter(x => x.menu===menu).map(x => {
-          const open = mode(x)==='open', a = access(current,x);
-          return `<tr><td>${clip(x.label)}</td><td class="acx-mode"><div class="acx-segments">
-            ${['open','locked'].map(m => `<button data-mode="${x.key}/${m}" title="${m==='locked' ? 'Limit to ticked people' : 'Open to everyone'}" aria-label="${cap(m)} · ${esc(x.label)}" aria-pressed="${mode(x)===m}">${cap(m)}</button>`).join('')}
-            </div></td><td class="acx-view">${box(x,'view',a)}${open ? '<small>open to all</small>' : ''}</td>
+          const open = mode(x)==='open', a = access(current,x,true);
+          return `<tr><td>${clip(x.label)}</td><td class="acx-mode">${open ? 'Everyone' : 'Only chosen people'}</td>
+            <td class="acx-view">${box(x,'view',a)}</td>
             <td class="acx-role">${box(x,'edit',a)}</td>${sourceCell(a)}</tr>`;
         }).join('')).join('') + '</tbody></table>';
   }
@@ -393,14 +421,20 @@ if (lookApp) {
       picked = item(picker.value);
       picker.title = title(picked);
       const rows = subjects.map(s => {
-        const a = access(s,picked);
+        const a = access(s,picked,true);
         if (!a.view && s !== current) return '';
         return `<tr><td><button class="acx-link" data-select="${s.id}">${clip(s.name)}</button> ${info(s)}</td>
           ${roles(picked).map(r => '<td class="acx-role">'+box(picked,r,a,s)+'</td>').join('')}${sourceCell(a)}</tr>`;
       }).join('');
-      out.innerHTML = `<div class="acx-line acx-tools">${mode(picked)==='open' ? 'Open to all' : ''}
+      const policy = picked.menu ? `<div class="acx-line acx-tools"><strong>Changes ${esc(picked.label)} for everyone</strong>
+        <div class="acx-segments acx-mode">${[['open','Everyone who can use the portal'],['locked','Only chosen people']].map(([m,label]) =>
+          `<button data-mode="${picked.key}/${m}" aria-label="${label} · ${esc(picked.label)}" aria-pressed="${mode(picked)===m}">${label}</button>`).join('')}</div></div>
+        ${subjects.filter(s => s.object_guid && picked.blocked[s.edipi] === s.object_guid).map(s =>
+          `<div class="acx-line acx-tools">Blocked · ${clip(s.name)} ${clip(s.sam)}
+          <button class="btn sm" data-unblock="${s.id}" aria-label="Unblock ${esc(s.name)} · ${esc(picked.label)}">Unblock</button></div>`).join('')}` : '';
+      out.innerHTML = policy + `<div class="acx-line acx-tools">
         <button class="btn" data-action="add">Add person or group</button></div>
-        <table><thead><tr><th>Name</th>${roles(picked).map(r => '<th class="acx-role">'+cap(r)+'</th>').join('')}
+        <table class="${picked.menu ? 'acx-pages' : ''}"><thead><tr><th>Name</th>${roles(picked).map(r => '<th class="acx-role">'+cap(r)+'</th>').join('')}
         <th class="acx-source">Source</th></tr></thead><tbody>${rows}</tbody></table>`;
     }
     picker.onchange = show;
@@ -410,10 +444,20 @@ if (lookApp) {
 
   function changeList(undo) {
     return '<div class="acx-list">'+[...changes].map(([id,{x,r,value}]) => {
-      const positive = r==='mode' ? value==='open' : value;
-      const label = r==='mode' ? (positive ? 'Open to all' : 'Lock page') : cap(r);
-      return `<div class="acx-line"><b class="${positive ? 'c-ok' : 'c-critical'}">${positive ? '+' : '−'} ${label}</b>
-        ${clip(title(x))}${undo ? '<button data-undo="'+id+'" class="acx-end acx-link">Undo</button>' : ''}</div>`;
+      const revert = undo ? '<button data-undo="'+id+'" class="acx-end acx-link">Undo</button>' : '';
+      if (r==='mode') {
+        const keep = distinct(holdersAtLoad.filter(s => access(s,x).view).map(s =>
+          s.target_type+'/'+(s.edipi || s.object_guid || norm(s.cn)))).length;
+        const impact = value==='locked' ? keep+' people and groups keep it, everybody else loses it.' :
+          'Everyone who can use the portal gets it, except blocked people.';
+        return `<div class="acx-line"><span>This changes ${esc(x.label)} for everyone. ${impact}</span>${revert}</div>`;
+      }
+      if (personal(current,x) && (r==='view' || r==='block')) {
+        const prefix = r==='block' ? 'Unblock' : value ? '+' : '-';
+        return `<div class="acx-line"><span>${prefix} ${esc(x.label)} for ${esc(current.name)} only</span>${revert}</div>`;
+      }
+      return `<div class="acx-line"><b class="${value ? 'c-ok' : 'c-critical'}">${value ? '+' : '−'} ${cap(r)}</b>
+        ${clip(title(x))}${revert}</div>`;
     }).join('')+'</div>';
   }
   function drawBar() {
@@ -464,17 +508,19 @@ if (lookApp) {
   let carry = null;   // 1.185.0 re-gate: a split Save keeps its reason and expiry for the pending grant Save
   function save() {
     const stamp = count();
+    const site = changingMode();
     const hasRights = [...changes.values()].some(c => c.value === true);
     ask('Save '+stamp+'?', 'Save '+stamp,'Cancel',async form => {
       const fields = {
-        subject:current.cn || current.sam, expected_name:current.name, object_guid:current.object_guid || '',
-        target_type:current.target_type, reason:form.get('reason'), expiry:form.get('expiry') || 'none',
+        ...(!site && {subject:current.cn || current.sam, expected_name:current.name, object_guid:current.object_guid || '',
+          target_type:current.target_type}), reason:form.get('reason'), expiry:form.get('expiry') || 'none',
         until:form.get('date') || ''
       };
       const pages = [], grants = [];
-      for (const {x,r,value} of changes.values()) {
+      for (const {x,r,value,effective} of changes.values()) {
         const change = {key:x.key,name:title(x),role:r,value};
-        if (r === 'mode') pages.push(change);
+        if (effective) pages.push({...change,effective:true});
+        else if (r === 'mode' || r === 'block') pages.push(change);
         else if (value) grants.push(change);
         else {
           const ids = direct(current,x)[r];
@@ -484,7 +530,7 @@ if (lookApp) {
           if (live.length) grants.push({...change,ids:live});
         }
       }
-      if (!pages.length || !grants.length)
+      if (!pages.length || !grants.length || (pages.some(c => c.effective) && grants.every(c => c.key.startsWith('page_'))))
         return submitAccess('access-save', {...fields,changes:JSON.stringify([...pages,...grants])});
       const post = document.getElementById('access-save');
       async function send(part) {
@@ -499,12 +545,21 @@ if (lookApp) {
       let saved = false;
       root.inert = true;
       try {
-        post.elements.revision.value = (await send(pages)).revision;
+        const reply = await send(pages);
+        post.elements.revision.value = reply.revision;
+        if (reply.direct) post.elements.revision_grants.value = reply.revision_grants;
         saved = true;
-        for (const {key,role,value} of pages) {
+        for (const {key,role,value,effective} of pages) {
           const id = key+'/'+role;
-          if (role === 'mode') changes.get(id).x.mode = value;
-          else {
+          if (effective || role === 'block') {
+            const x = item(key);
+            x.blocked = reply.blocked[key];
+            for (const right of roles(x)) {
+              const at = key+'/'+right;
+              if (reply.direct[at]) current.direct[at] = reply.direct[at];
+              else delete current.direct[at];
+            }
+          } else {
             const remaining = current.direct[id].filter(g => !g.startsWith('legacy:'));
             if (remaining.length) { current.direct[id] = remaining; continue; }
             delete current.direct[id];
@@ -522,7 +577,7 @@ if (lookApp) {
         ask(saved ? 'Pages saved; template/page grants not saved - try again' : 'Pages not saved - try again',
             'OK','Back',()=>{});
       }
-    },`<p class="sub">${esc(current.name)} · ${esc(current.sam)}</p>${changeList(false)}
+    },`${site ? '' : '<p class="sub">'+esc(current.name)+' · '+esc(current.sam)+'</p>'}${changeList(false)}
       ${reasonField}
       <div class="field"><label for="acx-expiry">Expiry · new rights</label><select id="acx-expiry" name="expiry" ${hasRights ? '' : 'disabled'}>
       <option value="none">Never</option><option value="8h">8 hours</option><option value="1d">1 day</option><option value="7d">7 days</option><option value="date">Date</option></select></div>
@@ -532,7 +587,7 @@ if (lookApp) {
       date.required = e.target.value === 'date';
       date.parentElement.hidden = date.disabled = !date.required;
     };
-    if (carry && carry.who === (current.object_guid || current.cn)) {
+    if (!site && carry && carry.who === (current.object_guid || current.cn)) {
       $('#acx-reason').value = carry.reason;
       if (hasRights) {
         $('#acx-expiry').value = carry.expiry;
@@ -564,6 +619,7 @@ if (lookApp) {
       if (folded.has(d.fold)) folded.delete(d.fold);
       else folded.add(d.fold);
     } else if (d.bulk) {
+      if (changingMode()) return ask('Save or undo page settings first','OK','Back',()=>{});
       const [i,r] = d.bulk.split('/');
       const area = areas[i];
       const list = visible(area).filter(x => roles(x).includes(r) && !inherited(access(current,x),r));
@@ -572,25 +628,23 @@ if (lookApp) {
     } else if (d.right) {
       const [key,r] = d.right.split('/');
       const owner = subject(d.owner), x = item(key), checked = el.checked;
-      const apply = () => {
-        current = owner;
-        if (checked && mode(x)==='open') stage(x,'mode','locked');
-        tick(x,r,checked);
-        render();
-      };
       el.checked = !checked;
+      if (changingMode()) return ask('Save or undo page settings first','OK','Back',()=>{});
       if (owner !== current && changes.size) {
         return ask('Save or undo changes for '+current.name+' first','OK','Back',()=>{});
       }
-      if (checked && mode(x)==='open') return ask('Lock '+x.label+'?', 'Lock','Keep open',apply);
-      return apply();
+      current = owner;
+      tick(x,r,checked);
+    } else if (d.unblock) {
+      if (changes.size) return ask('Save or undo your changes first','OK','Back',()=>{});
+      current = subject(d.unblock);
+      changes.set(picked.key+'/block',{x:picked,r:'block',value:false});
     } else if (d.mode) {
+      if (changes.size && !changingMode()) return ask('Save or undo your changes first','OK','Back',()=>{});
       const [key,next] = d.mode.split('/');
       const x = item(key);
       if (mode(x)===next) return;
-      const apply = () => { stage(x,'mode',next); render(); };
-      if (next==='locked') return ask('Lock '+x.label+'? Only ticked people and admins will see it','Lock','Keep open',apply);
-      return apply();
+      stage(x,'mode',next);
     } else if (d.undo) {
       changes.delete(d.undo);
     } else {

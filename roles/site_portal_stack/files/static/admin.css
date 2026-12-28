@@ -397,6 +397,8 @@ body:has(.acx-tall-nav) .appbar { position: static }
 .acx-root th .acx-link { font-size: 12px; padding: 0 }
 .acx-root :is(.acx-role,.acx-mode,.acx-view) { width: 9%; min-width: 0; text-align: center; padding-inline: 3px }
 .acx-root .acx-mode { width: 176px }
+.acx-root .acx-segments.acx-mode { width: auto; flex-wrap: wrap }
+.acx-pages .acx-source .acx-clip { white-space: normal; overflow-wrap: anywhere }
 .acx-root .acx-view { width: 114px }
 .acx-mode button { padding: 3px 12px; font-size: 12.5px }
 .acx-mode button[aria-pressed=true] { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-bd); box-shadow: none }
@@ -434,9 +436,12 @@ body:has(.acx-tall-nav) .appbar { position: static }
 .acx-list { max-height: 32vh; overflow-y: auto; margin: 8px 0 16px; font-size: 14px }
 .acx-list .acx-line { flex-wrap: nowrap; padding: 7px 4px; border-bottom: 1px solid var(--line); gap: 12px }
 .acx-list b, .acx-list button { flex: none }
+.acx-list .acx-line > span { min-width: 0; overflow-wrap: anywhere }
 @media (max-width: 1020px) {
-  .acx-root .acx-source { width: 0; padding: 0 !important; font-size: 0; overflow: hidden; border: 0 }
-  .acx-root .acx-source * { display: none }
+  .acx-root table:not(.acx-pages) .acx-source { width: 0; padding: 0 !important; font-size: 0; overflow: hidden; border: 0 }
+  .acx-root table:not(.acx-pages) .acx-source * { display: none }
+  .acx-root .acx-pages .acx-view, .acx-root .acx-pages .acx-role { width: 64px }
+  .acx-root .acx-pages .acx-mode { width: 144px }
   .acx-root .acx-role { width: 88px }
   .acx-root :is(td,th):not(.acx-role) { padding-inline: 12px }
   .acx-root td.acx-name { padding-left: 37px }

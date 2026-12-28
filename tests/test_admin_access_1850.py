@@ -274,8 +274,8 @@ class Access(unittest.TestCase):
                     self.assertEqual(cdp.js("document.querySelector('#acx-bar:not([hidden]) [data-action=save]')?.textContent"), "Save 1 change")
                     check("save")
                     cdp.js("document.querySelector('[data-tab=pages]').click()")
-                    for mode in ("open", "locked"):
-                        self.assertEqual(cdp.js("document.querySelector('[data-mode$=\"/%s\"]')?.textContent" % mode), mode.title())
+                    self.assertFalse(cdp.js("!!document.querySelector('[data-mode]')"))
+                    self.assertTrue(cdp.js("document.querySelector('.acx-pages').textContent.includes('Only chosen people')"))
                     check("pages")
 
     def test_browser_save_undo_and_fit(self):
@@ -340,8 +340,8 @@ addEventListener('load', async () => {
     click('[data-tab=pages]');
     check();
     click('[data-right="page_ops/view"]');
-    if (!get('dialog[open]').textContent.includes('Lock')) throw Error('Missing prompt');
-    click('dialog button');
+    if (get('dialog[open]') || get('[data-mode]')) throw Error('Unexpected page switch');
+    click('[data-action=reset]');
     click('[data-tab=who]');
     check();
     click('[data-tab=templates]');
