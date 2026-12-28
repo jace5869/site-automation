@@ -147,9 +147,9 @@
             _sw_delivery_failed: "{{ _sw_delivery_failed | default([]) + ['website: ' ~ (ansible_failed_result.msg | default('see above'))] }}"
 
     - name: Software inventory | the email (report_email_to)
-      when:
-        - sw_inventory_email | bool
-        - report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | select | map('trim') | select | list | length > 0
+      when: >-
+        (sw_inventory_email | bool and report_email_to | default([], true) | length > 0)
+        or report_email_also | default([], true) | select | map('trim') | select | list | length > 0
       block:
         - name: Software inventory | email it
           ansible.builtin.include_role:
@@ -162,6 +162,7 @@
             _report_workbook_stem: "sw-inventory-{{ _sw.read_at[:10] }}"
             _report_attachments: "{{ _sw.attachments }}"
             _report_web_skip: true
+            _report_email_also_only: "{{ not sw_inventory_email | bool }}"
       rescue:
         - name: Software inventory | the email failed
           ansible.builtin.set_fact:
@@ -170,7 +171,9 @@
     - name: Software inventory | no email
       ansible.builtin.debug:
         msg: "No email: {{ 'sw_inventory_email is false' if not sw_inventory_email | bool else 'report_email_to is not set (docs/EMAIL_REPORTS.md)' }}."
-      when: not sw_inventory_email | bool or (report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | select | map('trim') | select | list | length == 0)
+      when: >-
+        (not sw_inventory_email | bool or report_email_to | default([], true) | length == 0)
+        and report_email_also | default([], true) | select | map('trim') | select | list | length == 0
   always:
     - name: Software inventory | the hosts' reads, deleted (only the folder this run made)
       ansible.builtin.file:

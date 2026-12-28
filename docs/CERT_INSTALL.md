@@ -225,7 +225,7 @@ You save the attachment over your copy, commit and push - the job writes nothing
 | `pki_bundle_url` | DISA's zip (`https://dl.dod.cyber.mil/.../unclass-certificates_pkcs7_DoD.zip`) | or a copy on a file share the execution environment mounts (a path) when AAP has no way out |
 | `pki_bundle_proxy` | `""` | `http://proxy.yoursite.mil:8080` when the way out is through a proxy |
 | `pki_bundle_validate_certs` / `pki_bundle_ca_path` | `true` / `""` | the download site's certificate |
-| `pki_bundle_email` / `pki_bundle_email_when` | `true` / `newer` | email it (to `report_email_to`) only when it differs or the check fails; `always` = every run |
+| `pki_bundle_email` / `pki_bundle_email_when` | `true` / `newer` | Email `report_email_to` when the bundle differs or the check fails (`always` for every run). With email off or a current bundle under `newer`, only allowed addresses typed in *Also email the report to* get this run's report, with no CC. |
 | `pki_bundle_fail_when_newer` | `false` | `true` = the job ends red on a newer bundle (an AAP notification on failure tells you) |
 | `pki_bundle_warn_days` | `90` | CAs of the bundle expiring within these days are listed |
 | `pki_bundle_accept_unverified` | `false` | `true` = offer a bundle that differs from yours although DISA's signature on it could not be checked (FIPS mode, a copy without the signed list) |

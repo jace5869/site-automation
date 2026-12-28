@@ -59,7 +59,8 @@
 # sw_inventory_keep_days: 90
 
 ## The email (report_email_to): the report with the CSV, the JSON and a zip of the shield files
-## attached. false = no email from this job (the report website page stays)
+## attached. When false, only allowed addresses typed in "Also email the report to" get this run's
+## report, with no CC.
 # sw_inventory_email: true
 
 ## The CSV, the JSON and the shield zip each at most (MB): one bigger is left off and the email says

@@ -83,8 +83,9 @@ set`.
 ## Also email the report to (asked at launch)
 
 Whoever launches a report template can send that run's report to more people: a box **Also email the
-report to** in the template's survey. What is typed there is **added** to the template's own
-`report_email_to` - never in its place - for that run only. A blank box changes nothing, so schedules
+report to** in the template's survey. What is typed there is normally **added** to the template's own
+`report_email_to` for that run only. When AAP health, the PKI bundle check or software inventory would skip its
+usual email, only allowed addresses typed in the box get the report, with no CC. A blank box changes nothing, so schedules
 and runs nobody fills in work as before. A template without `report_email_to` emails only the people
 typed in the box (and nothing when it is blank).
 

@@ -146,7 +146,7 @@ aap_health_report_dir: ""                # on the AAP host; empty = <the AAP acc
 aap_health_top: 10                       # top offenders listed per check
 # Email the report like the other reports: to report_email_to, through the mail relay in all.yml (report_email_from,
 # report_email_smtp_host ...; docs/EMAIL_REPORTS.md) - FAIL and WARN first, then every area, the sortable HTML attached.
-# Nothing is sent while report_email_to is empty. false = never emailed (the launch box "Also email the report to" still is).
+# When false, only allowed addresses typed in "Also email the report to" get this run's report, with no CC.
 aap_health_email: true
 # Put the report on the report website as well (report_web_dest in all.yml, like the other reports; docs/WEB_REPORTS.md):
 # FAIL and WARN first, then every area. Nothing happens while report_web_dest is empty. false = never on the website.

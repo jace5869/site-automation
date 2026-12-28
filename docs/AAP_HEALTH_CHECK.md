@@ -163,8 +163,8 @@ from there; if not, it says so, and the report files are on the host either way.
 
 **Email**: like the other reports, it goes to `report_email_to` through the mail relay in `all.yml`
 (`report_email_from`, `report_email_smtp_host`; docs/EMAIL_REPORTS.md) - FAIL and WARN first, then every area, with
-the sortable HTML report attached - and to any address typed in the launch box *Also email the report to*. Nothing is
-sent while `report_email_to` is empty; `aap_health_email: false` stops it for this template. It is sent with the
+the sortable HTML report attached - and to allowed addresses typed in the launch box *Also email the report to*.
+With `aap_health_email: false`, only those addresses get this run's report, with no CC. It is sent with the
 repository's own mail module (Python's standard library), so no collection - `community.general` either - is needed.
 
 ## Settings

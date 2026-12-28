@@ -41,6 +41,7 @@
 # a copy as report_web_latest, the data as JSON beside each, and report_web_index; the page's address is printed
 # ("Report: https://...") and kept as the job artifact site_report_url. _report_email_skip: true = only the website.
 # _report_to_only: [addresses] = only these get it (no report_email_to, no report_email_cc).
+# _report_email_also_only: true = only allowed addresses typed at launch get this run's report, with no CC.
 # _report_email_to_override: [addresses] = To these instead of report_email_to - even one given as an extra variable (the
 # template's Variables), which an include's vars cannot beat - and no report_email_also; report_email_cc as usual (1.14.0:
 # the ticket insights' team leads).
@@ -63,6 +64,7 @@
 # and report_web_latest give - whatever names they use, so never over the real run's files (a dry run: dry-run).
 - name: Email | who gets the report
   vars:
+    _email_also_only: "{{ _report_email_also_only | default(false) | bool }}"
     # empty = the domains of report_email_to, else of the sender (report_email_from)
     _email_also_domains: >-
       {{ report_email_also_domains | default([], true) or (report_email_to | email_domains)
@@ -71,22 +73,23 @@
     # report_email_to, and report_email_also: the "Also email the report to" box asked at launch (this run only)
     # _report_to_only: the job's own recipients, none else - no report_email_to, no report_email_cc (the outage AAR)
     _email_to: >-
-      {{ (_report_to_only if _report_to_only is defined
+      {{ ([] | email_recipients(report_email_also | default([], true), _email_also_domains) if _email_also_only
+          else _report_to_only if _report_to_only is defined
           else _report_email_to_override | email_recipients([], report_email_also_domains) if _report_email_to_override is defined
           else report_email_to | email_recipients(report_email_also | default([], true), _email_also_domains))
          if not _report_email_skip | default(false) | bool else [] }}
     _email_cc: >-
-      {{ [] if _report_to_only is defined else
+      {{ [] if _email_also_only or _report_to_only is defined else
          ((report_email_cc | replace(',', ' ') | replace(';', ' ')).split() if report_email_cc is string
           else report_email_cc) | map('string') | map('trim') | select | unique | list }}
     _email_also_refused: >-
       {{ report_email_also | default([], true) | email_also_refused(_email_also_domains)
-         if not _report_email_skip | default(false) | bool and _report_email_to_override is not defined else [] }}
+         if not _report_email_skip | default(false) | bool and (_email_also_only or _report_email_to_override is not defined) else [] }}
 
 - name: Email | not sent to these, from "Also email the report to" (report_email_also)
   ansible.builtin.debug:
-    msg: "{{ _email_also_refused }}"
-  when: _email_also_refused | length > 0
+    msg: "{{ _email_also_refused or 'Email not sent: no addresses entered at launch.' }}"
+  when: _email_also_refused | length > 0 or (_report_email_also_only | default(false) | bool and _email_to | length == 0)
 
 # the banner (report_banner): the job's hosts - the play's, the Limit's and target's - say the enclave when site_enclave
 # is empty. ACT off (site_act_enabled false) in a job that would have asked it (a host has _site_act_off): one line.

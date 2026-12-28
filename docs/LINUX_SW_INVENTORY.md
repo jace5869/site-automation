@@ -155,7 +155,9 @@ sw_inventory_shares:
 With `report_email_to`, the report goes out like the other reports with the run's **CSV**, **JSON**, a zip of the
 shield files (`sw-inventory-shield-YYYYMMDD.zip`) and the workbook (sheets **Packages** and **Changed since last
 run**). A CSV, JSON or zip bigger than `sw_inventory_email_max_mb` (10) is left off; the email says where it is - on
-the share when the copy worked. The workbook always goes (its Packages sheet stops at `sw_inventory_xlsx_max_rows`). `sw_inventory_email: false`: no email; the website still has the CSV and the JSON.
+the share when the copy worked. The workbook always goes (its Packages sheet stops at `sw_inventory_xlsx_max_rows`).
+With `sw_inventory_email: false`, only allowed addresses typed in *Also email the report to* get this run's report, with no CC.
+The website still has the CSV and the JSON.
 
 The website and the email are sent on their own: one failing never stops the other, and a page not written fails the
 job at its end like an export. On the report website (with `report_servers_view: true`), each read host row expands to

@@ -385,6 +385,76 @@ def emailing_playbooks():
 OWN_QUESTION = {"incident_aar.yml", "incident_sop.yml"}
 
 
+class ReportRecipients(unittest.TestCase):
+    """Run the reports' actual email gates and site_email's recipient tasks without contacting a relay."""
+
+    def test_launch_recipients(self):
+        from ansible.plugins.filter.core import FilterModule
+        from jinja2 import StrictUndefined
+        from jinja2.nativetypes import NativeEnvironment
+        sys.path.insert(0, os.path.join(REPO, "plugins", "filter"))
+        import site_filters
+
+        env = NativeEnvironment(undefined=StrictUndefined)
+        env.filters.update(site_filters.FilterModule().filters(), bool=FilterModule().filters()["bool"])
+        health = next(t for t in _load(_role_file("aap_health", "report")) if t["name"].endswith("website and the email"))
+        pki = next(t for t in _load(_role_file("pki_bundle", None)) if "ansible.builtin.include_role" in t)
+        controller = next(t for t in _load(_role_file("sw_inventory", None)) if t["name"].endswith("the controller step"))
+        inventory = next(t for t in controller["block"] if t["name"].endswith("the email (report_email_to)"))
+        no_email = next(t for t in controller["block"] if t["name"].endswith("| no email"))
+        email = _load(_role_file("site_email", None))
+        recipients, notice = email[:2]
+        settings = next(t for t in email if t["name"].endswith("the mail settings are complete"))
+        to, cc = ["ops@corp.example.mil"], ["copy@corp.example.mil"]
+        typed = ["a@corp.example.mil", "b@corp.example.mil", "c@corp.example.mil"]
+        survey = "%s, %s %s" % tuple(typed)
+        refused = "outside@example.mil"
+        for role, gate, include, status, mode in [
+                ("aap_health", health, health["block"][-1], "", ""),
+                ("sw_inventory", inventory, inventory["block"][0], "", ""),
+                ("pki_bundle", pki, pki, "newer", "newer"),
+                ("pki_bundle", pki, pki, "current", "newer"),
+                ("pki_bundle", pki, pki, "current", "always")]:
+            normal = status != "current" or mode == "always"
+            for enabled, answer, expected, copies in [
+                    (False, survey, typed, []), (False, typed, typed, []),
+                    (False, refused, [], []), (False, ", ;", [], []), (False, "  ", [], []),
+                    (False, [typed[0], refused], typed[:1], []),
+                    (True, "", to if normal else [], cc if normal else []),
+                    (True, survey, to + typed if normal else typed, cc if normal else [])]:
+                with self.subTest(role=role, status=status, mode=mode, enabled=enabled, answer=answer):
+                    ctx = {role + "_email": enabled, "report_email_to": to, "report_email_cc": cc,
+                           "report_email_also": answer, "aap_health_web": True, "report_web_dest": "folder",
+                           "_pkib": {"bundle": {"status": status}}, "pki_bundle_email_when": mode}
+                    conditions = gate.get("when", [])
+                    if isinstance(conditions, str):
+                        conditions = [conditions]
+                    run = all(env.compile_expression(expr)(ctx) for expr in conditions)
+                    if role == "sw_inventory":
+                        self.assertEqual(run, enabled or bool(str(answer).strip()))
+                        self.assertEqual(env.compile_expression(no_email["when"])(ctx), not run)
+                    if not run:
+                        self.assertEqual(expected, [])
+                        continue
+                    for key, expr in include["vars"].items():
+                        if key.startswith(("_pkib_", "_report_email_")):
+                            ctx[key] = env.from_string(expr).render(ctx)
+                    for key, expr in recipients["vars"].items():
+                        ctx[key] = env.from_string(expr).render(ctx)
+                    ctx.update({k: env.from_string(v).render(ctx) for k, v in recipients["ansible.builtin.set_fact"].items()})
+                    self.assertEqual(ctx["_email_to"], expected)
+                    self.assertEqual(env.compile_expression(settings["when"])(ctx), bool(expected))
+                    if expected or refused in answer or answer == ", ;":
+                        self.assertEqual(ctx["_email_cc"], copies)
+                    if refused in answer or answer == ", ;":
+                        self.assertTrue(env.compile_expression(notice["when"])(ctx))
+                        msg = env.from_string(notice["ansible.builtin.debug"]["msg"]).render(ctx)
+                        if refused in answer:
+                            self.assertIn(refused + " (not in report_email_also_domains: corp.example.mil", msg[0])
+                        else:
+                            self.assertIn("not sent", msg)
+
+
 class PlaybookList(unittest.TestCase):
     def test_every_emailing_playbook_is_listed(self):
         listed = (_load(os.path.join(REPO, "roles", "aap_email_question", "defaults", "main.yml")) or {})["aap_email_question_playbooks"]

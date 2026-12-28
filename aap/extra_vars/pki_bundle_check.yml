@@ -42,11 +42,12 @@
 # pki_bundle_accept_unverified: false
 
 ## Email the result like the other reports: to report_email_to, through the mail relay in all.yml
-## (docs/EMAIL_REPORTS.md), the checked .p7b attached when it differs from yours. false = never
-## emailed (the launch box "Also email the report to" still is).
+## (docs/EMAIL_REPORTS.md), the checked .p7b attached when it differs from yours. When false, only
+## allowed addresses typed in "Also email the report to" get this run's report, with no CC.
 # pki_bundle_email: true
 
-## newer = only when it differs from yours (or fails); always = every run
+## With newer, only allowed addresses typed at launch get the report on a current bundle, with no
+## CC. newer = email the usual list on a difference or failure, always = every run
 # pki_bundle_email_when: newer
 
 ## true = also on the report website (report_web_dest)

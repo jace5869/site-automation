@@ -256,7 +256,7 @@ File: `roles/aap_health/defaults/main.yml`
 | `aap_health_trust_cas` | `[DoD Root CA 3, DoD Root CA 4, DoD Root CA 5, DoD Root CA 6]` | labels that must be in the system trust store; [] = not checked |
 | `aap_health_report_dir` | (empty) | Output on the AAP host; empty = <the AAP account's home>/aap-health |
 | `aap_health_top` | `10` | top offenders listed per check |
-| `aap_health_email` | `true` | Email the report like the other reports: to report_email_to, through the mail relay in all.yml (report_email_from, report_email_smtp_host ...; docs/EMAIL_REPORTS.md) - FAIL and WARN first, then every area, the sortable HTML attached. Nothing is sent while report_email_to is empty. false = never emailed (the launch box… (all of it: the role file) |
+| `aap_health_email` | `true` | Email the report like the other reports: to report_email_to, through the mail relay in all.yml (report_email_from, report_email_smtp_host ...; docs/EMAIL_REPORTS.md) - FAIL and WARN first, then every area, the sortable HTML attached. When false, only allowed addresses typed in "Also email the report to" get this run's… (all of it: the role file) |
 | `aap_health_web` | `true` | Put the report on the report website as well (report_web_dest in all.yml, like the other reports; docs/WEB_REPORTS.md): FAIL and WARN first, then every area. Nothing happens while report_web_dest is empty. false = never on the website. |
 
 ## aap_inventory_move
@@ -1665,8 +1665,8 @@ File: `roles/pki_bundle/defaults/main.yml`
 | `pki_bundle_warn_days` | `90` | a CA in the bundle expiring within this many days is listed |
 | `pki_bundle_fail_when_newer` | `false` | true = the job ends red when a newer bundle is there (an AAP notification on failure tells you) |
 | `pki_bundle_accept_unverified` | `false` | A bundle that differs from yours while DISA's signature on it could not be checked (a FIPS-mode execution environment, a copy without the signed list): false = listed as NOT VERIFIED, not attached, not offered; true = offered as a newer one. |
-| `pki_bundle_email` | `true` | Email the result like the other reports: to report_email_to, through the mail relay in all.yml (docs/EMAIL_REPORTS.md), the checked .p7b attached when it differs from yours. false = never emailed (the launch box "Also email the report to" still is). |
-| `pki_bundle_email_when` | `newer` | newer = only when it differs from yours (or fails); always = every run |
+| `pki_bundle_email` | `true` | Email the result like the other reports: to report_email_to, through the mail relay in all.yml (docs/EMAIL_REPORTS.md), the checked .p7b attached when it differs from yours. When false, only allowed addresses typed in "Also email the report to" get this run's report, with no CC. |
+| `pki_bundle_email_when` | `newer` | With newer, only allowed addresses typed at launch get the report on a current bundle, with no CC. newer = email the usual list on a difference or failure, always = every run |
 | `pki_bundle_web` | `false` | true = also on the report website (report_web_dest) |
 
 ## poam
@@ -2893,7 +2893,7 @@ File: `roles/sw_inventory/defaults/main.yml`
 | `sw_inventory_share_encrypt` | `"{{ report_web_smb_encrypt \| default(false) }}"` | Encrypt every byte (SMB 3), also on a share that does not require it |
 | `sw_inventory_shares` | `[]` | More file shares the same files are copied to (1.135.1), each on its own: one that fails (login, folder, space) never stops the next; the report lists each with ok or failed and the fix. A list of {path, subdir, user, password, auth, encrypt}: path as sw_inventory_share (single quotes; the folder must be there), the r… (all of it: the role file) |
 | `sw_inventory_keep_days` | `90` | Days the dated files (sw-inventory-YYYYMMDD-HHMMSS-job<ID>.csv / .json) are kept, here and on the share. 0 = all |
-| `sw_inventory_email` | `true` | The email (report_email_to): the report with the CSV, the JSON and a zip of the shield files attached. false = no email from this job (the report website page stays) |
+| `sw_inventory_email` | `true` | The email (report_email_to): the report with the CSV, the JSON and a zip of the shield files attached. When false, only allowed addresses typed in "Also email the report to" get this run's report, with no CC. |
 | `sw_inventory_email_max_mb` | `10` | The CSV, the JSON and the shield zip each at most (MB): one bigger is left off and the email says where it is. The workbook always goes (its Packages sheet stops at sw_inventory_xlsx_max_rows) |
 | `sw_inventory_xlsx_max_rows` | `20000` | The workbook's Packages sheet at most this many rows (0 = all); the CSV has them all |
 | `sw_inventory_web_max_packages` | `5000` | Installed packages embedded per host in the report website's server view (0 = all); above this the first N are shown and the full list stays in the host's downloadable CSV |
