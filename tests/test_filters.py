@@ -1925,6 +1925,13 @@ class EmailRecipients(unittest.TestCase):
         self.assertEqual(f.email_recipients(["a@example.mil"], None), ["a@example.mil"])
         self.assertEqual(f.email_recipients([], " "), [])
 
+    def test_empty_list_entries_are_not_addresses_or_domains(self):
+        blank = [None, "", " "]
+        to = blank + [" ops@example.mil "]
+        self.assertEqual(f.email_recipients(to, blank), ["ops@example.mil"])
+        self.assertEqual(f.email_domains(to), ["example.mil"])
+        self.assertEqual(f._email_also(to, blank), (["ops@example.mil"], []))
+
     def test_each_once_whatever_the_case(self):
         self.assertEqual(f.email_recipients("a@example.mil", ["A@EXAMPLE.mil", "b@example.mil", "B@example.mil"]),
                          ["a@example.mil", "b@example.mil"])

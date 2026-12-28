@@ -16,10 +16,10 @@ Leave the credential off or set `vm_rightsize_db: false` for vCenter alone. See 
 - **Pins on the VI & NetApp page** are now shared by the whole team and stored in `/data/ops-pins.json` on the
   portal data volume (no database table, max 40 pins).
 - **Overview** puts **Needs attention** on the left and **Pinned** on the right (8 rows, then a fold; center cards
-  below). Problem rows are short; **hits** and **next** stay inside **Details**. Volumes over the warning limit
+  below). Problem rows are short; **hits** and **next** stay inside **Details**. Volumes at or over the warning limit
   roll into one row with the count per center, the three fullest, and **Show all N** (opens the NetApp tab
   filtered). Critical volumes keep a row; from the 6th on they fold. Banner and tab counts match the rows.
-- **NetApp tab** opens with one **Aggregates and volumes** list: over-limit volumes first, then all aggregates
+- **NetApp tab** opens with one **Aggregates and volumes** list: volumes at or over a limit first, then all aggregates
   with their remaining volumes. Search, filter by center, aggregate, SVM or state (`#netapp/list/<filters>`,
   **Back** works), tick several and press **Pin N to overview**.
 - **Pin / Pinned** appears on every aggregate, volume and datastore row and inside its detail. Use **Arrange**

@@ -94,7 +94,7 @@
     name: site_email
   vars:
     _report: "{{ _ncf_doc }}"
-  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or report_web_dest | default('', true) | length > 0
+  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | select | map('trim') | select | list | length > 0 or report_web_dest | default('', true) | length > 0
 
 - name: Network config | every device backed up
   ansible.builtin.assert:

@@ -3037,19 +3037,21 @@
       title: "A client could not connect over SMB",
       what: "It offered only SMB versions that are off on this Vserver. Often an old device or a scanner that asks for SMB1. Not a storage fault.",
       next: "Look up the client. If it needs the share, turn on SMB 2 or 3 on the client.",
-      facts: [["Vserver", /\bVserver "([^"]+)"/i], ["Client", /\bclient "?([^\s",]+)"?,? because/i]]
+      facts: [["Vserver", /\bVserver "([^"]+)"/i], ["Client", /\bclient\s+"?([^\s",]+)/i]]
     }
   };
   function emsList(rows, withNode) {
     var ul = el("ul", "gl-ems");
     rows.forEach(function (e) {
       var ev = e.ev || "Event", msg = e.msg || "", full = msg + (e.msg_cut ? "\u2026" : "");
-      var plain = EMS_PLAIN[ev.toLowerCase()], long = msg.length > 200;
-      var key = [e.cluster, e.node, ev, e.sev_label].join(":");
+      var name = ev.toLowerCase(), long = msg.length > 200;
+      var plain = Object.prototype.hasOwnProperty.call(EMS_PLAIN, name) && EMS_PLAIN[name];
+      var key = [e.cluster, e.node, ev, e.client, e.sev_label].join(":");
       var facts = plain ? plain.facts.map(function (f) { var m = f[1].exec(msg); return m ? kv(f[0], m[1]) : null; }).filter(Boolean) : [];
       ul.appendChild(el("li", "s-" + sevOf(e.sev).cls, [
         el("div", "gl-ems-h", [sevChip(e.sev, e.sev_label || sevOf(e.sev).word, {cls: "xs"}), el("b", null, null, {text: plain ? plain.title : ev})]),
-        el("p", "gl-muted num", null, {text: [e.shown || e.t, withNode ? e.node || e.cluster : "", (e.n || 1) > 1 ? e.n + " times" : "once"].filter(Boolean).join(" \u00B7 ")}),
+        el("p", "gl-muted num", null, {text: [e.shown || e.t, withNode ? e.node || e.cluster : "", (e.n || 1) > 1 ? e.n + " times" : "once",
+          e.texts > 1 ? "latest of " + e.texts + " different texts" : ""].filter(Boolean).join(" \u00B7 ")}),
         plain ? el("p", null, null, {text: plain.what}) : msg ? el("p", null, null, {text: long ? msg.slice(0, 200).replace(/\s+\S*$/, "") + "\u2026" : full}) : null,
         facts.length ? kvList(facts) : null,
         plain ? el("p", null, [el("b", null, "Next: "), plain.next]) : null,
@@ -3456,14 +3458,13 @@
     if (!d || !d.read || !Array.isArray(d.read.not_read)) return false;
     var target = String(name || "").toLowerCase();
     if (!target) return false;
-    var targetShort = target.split(".")[0];
+    function matchesVC(full) { return full === target; }      // the full name: two vCenters may share a first label
     var read = false;
     if (kind === "ds") {
       var vcs = d.vcenters || [];
       for (var i = 0; i < vcs.length; i++) {
         var vc = vcs[i];
-        var vShort = String(vc.short || vc.name || "").toLowerCase().split(".")[0];
-        if (vShort === targetShort) {
+        if (matchesVC(String(vc.name || vc.short || "").toLowerCase())) {
           if (!vc.up || vc.state !== "ok" || vc.fresh !== "ok") return false;
           read = true;
         }
@@ -3487,8 +3488,7 @@
       var fn = String((notRead[j] && notRead[j].name) || "").toLowerCase();
       if (!fn) continue;
       if (kind !== "ds" && d.netapp && d.netapp.source === "report_db" && fn === "ontap db") return false;
-      if (target && (fn === "ontap " + target || fn === "vcenter " + target || fn === target)) return false;
-      if (targetShort && (fn === "vcenter " + targetShort || fn.indexOf("vcenter " + targetShort + ".") === 0 || fn === targetShort)) return false;
+      if (kind === "ds" ? matchesVC(fn.replace(/^vcenter /, "")) : fn === "ontap " + target || fn === target) return false;
     }
     return read;
   }
@@ -3513,6 +3513,7 @@
       sub: p.kind === "vol" && o ? o.aggr : "", pct: null, warn: null, crit: null,
       free: "\u2014", size: "", days: "\u2014", daysLow: false, state: "ok", sev: "ok", word: "OK", note: ""
     };
+    if (p.kind === "ds" && !/^\d+\.\d+\.\d+\.\d+$/.test(v.cluster) && v.cluster.indexOf(":") < 0) v.cluster = v.cluster.split(".")[0];
     if (!o) {
       var read = clusterRead(p.kind, p.cluster);
       v.state = read ? "gone" : "notread";
@@ -3617,7 +3618,7 @@
     var v = pinView(p);
     openSheet({
       eyebrow: v.kindWord + " \u00B7 " + (p.site || "no center"), title: p.name,
-      sev: "notread", sevText: v.word, sub: p.cluster, crumbs: crumbsFor(tab, p.name), isRefresh: isRefresh,
+      sev: "notread", sevText: v.word, sub: v.cluster, crumbs: crumbsFor(tab, p.name), isRefresh: isRefresh,
       body: [
         el("p", "gl-notread-note", null, {text: v.note}),
         el("div", "vp-line on", [unpinBtn(v), el("span", "gl-muted", null, {text: pinWho(p)})]),
@@ -3655,7 +3656,7 @@
 
   /* ---------- volume list: one filter state, kept in the address (#netapp/list/state=warn&site=SITEA) ---------- */
   var VF = {q: "", site: "", aggr: "", svm: "", state: "", capacity: ""};
-  var VF_STATES = [["", "Any state"], ["over", "Over a limit"], ["crit", "Critical"], ["warn", "Warning"], ["ok", "OK"], ["notread", "Not read"], ["pinned", "Pinned"]];
+  var VF_STATES = [["", "Any state"], ["over", "At or over a limit"], ["crit", "Critical"], ["warn", "Warning"], ["ok", "OK"], ["notread", "Not read"], ["pinned", "Pinned"]];
   function vfRead(s) {
     Object.keys(VF).forEach(function (k) { VF[k] = ""; });
     new URLSearchParams(s || "").forEach(function (v, k) { if (k in VF) VF[k] = v; });
@@ -3772,14 +3773,14 @@
     return el("button", "gl-cause s-warn vp-roll", [
       el("div", "gl-cause-sev", [sevChip("warn")]),
       el("div", "gl-cause-main", [
-        el("div", "gl-cause-title", null, {text: plural(vs.length, "volume") + " over " + (vs.length === 1 ? "its" : "their") + " warn limit"}),
+        el("div", "gl-cause-title", null, {text: plural(vs.length, "volume") + " at or over " + (vs.length === 1 ? "its" : "their") + " warn limit"}),
         el("div", "gl-cause-where num", null, {text: Object.keys(per).sort().map(function (k) { return k + " " + per[k]; }).join(" \u00B7 ")})
       ]),
       el("div", "gl-cause-cta", [el("span", "gl-btn sm ghost", ["Show " + (vs.length === 1 ? "it" : "all " + vs.length), el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})])]),
       el("div", "gl-cause-body vp-worst", [el("div", "vp-worst-in", [el("span", "gl-lbl", "Fullest")].concat(vs.slice(0, 3).map(function (v) {
         return el("span", "vp-w1", [el("span", "vp-w1-n", null, {text: v.name, title: v.name}), el("b", "num", null, {text: pctTxt(v.pct)})]);
       })))])
-    ], {type: "button", "data-go": hash, "data-vn-key": "ov:volwarn", title: "Open the NetApp tab with these volumes", "aria-label": plural(vs.length, "volume") + " over the warn limit - open the list"});
+    ], {type: "button", "data-go": hash, "data-vn-key": "ov:volwarn", title: "Open the NetApp tab with these volumes", "aria-label": plural(vs.length, "volume") + " at or over the warn limit - open the list"});
   }
 
   /* ---------- TV view: up to 8 pins, worst first, rest counted ---------- */
@@ -4092,8 +4093,8 @@
       "Show " + plural(more.length, "more volume") + " \u00B7 " +
       (c.crit ? c.crit + " critical \u00B7 " : "") + plural(c.warn, "warning");
     return el("section", "pc-over", [
-      vpHeading("Over a limit", plural(vols.length, "volume") + " \u00B7 fullest first"),
-      vols.length ? vpVolumeTable(open ? vols : vols.slice(0, 10), "visible volumes over a limit") : null,
+      vpHeading("At or over a limit", plural(vols.length, "volume") + " \u00B7 fullest first"),
+      vols.length ? vpVolumeTable(open ? vols : vols.slice(0, 10), "visible volumes at or over a limit") : null,
       more.length ? vpFold("pc:over", open, label) : null
     ], {"data-vn-key": "pc:over"});
   }
@@ -4103,8 +4104,8 @@
       n ? vpFold(key, open, text, "gl-fold pc-toggle", (open ? "Hide " : "Show ") + text + " in " + a.name) :
         el("span", "gl-muted num", text),
       above ? el("small", "gl-muted", [
-        "+ " + above, el("span", "pc-long", " over a limit, listed"), " above"
-      ], {title: above + " over a limit, listed above"}) : null
+        "+ " + above, el("span", "pc-long", " in the list"), " above"
+      ], {title: above + " at or over a limit, in the list above"}) : null
     ];
   }
   function vpAggregateTable(groups, filtered, total) {

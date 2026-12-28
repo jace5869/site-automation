@@ -2466,7 +2466,7 @@ def build_ops_model(
         er_lbl = str(er.get("sev") or "Error")
         er_sev = st_map_d.get(str(er.get("st") or "").lower()) or ("crit" if er_lbl.lower() in ("emergency", "alert", "critical") else "warn")
         ev, msg = str(er.get("ev") or ""), str(er.get("msg") or "")
-        cut = len(msg) >= 400                            # ontap_live_filters keeps 400 characters
+        cut = er.get("cut", len(msg) >= 400)             # older rows had no cut flag
         if ev and msg.lower().startswith(ev.lower() + ":"):
             msg = msg[len(ev) + 1:].lstrip()             # ONTAP repeats the event name in front of its text
         ems_rows_out.append({
@@ -2476,6 +2476,8 @@ def build_ops_model(
             "node": str(er.get("node") or ""),
             "site": _site_of_name(er.get("cluster"), site_pat),
             "ev": ev,
+            "client": str(er.get("client") or ""),
+            "texts": int(er.get("texts") or 1),
             "n": int(er.get("n") or 1),
             "sev_label": er_lbl,
             "sev": er_sev,
@@ -2689,6 +2691,8 @@ def build_ops_model(
             old = event_at is not None and event_at < ems_cutoff
             pri = ("P2" if is_c else "P3") if old else ("P1" if is_c else "P2")
             em_id = _chain_id(er["cluster"], er["node"], er["ev"])
+            if er["client"]:
+                em_id += ":" + _chain_id(er["client"])
             k_em = _alert_key("ontap", em_id, "ems")
             st_suf = (" · Older event" if old else "") + ((" · " + db_stale_lbl) if db_stale_lbl else "")
             {"P1": p1_alerts, "P2": p2_alerts, "P3": p3_alerts}[pri].append({

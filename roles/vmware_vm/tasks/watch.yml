@@ -430,7 +430,7 @@
               {{ d | outage_redact if vm_watch_review | bool else d }}
             # 1.112.5 (Codex review): the email state is kept as sent only when this email has somewhere to go
             _vm_w_mail_out: >-
-              {{ _vm_w_mail.send | bool and (report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0) }}
+              {{ _vm_w_mail.send | bool and (report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | select | map('trim') | select | list | length > 0) }}
             _vm_w_aar_info: >-
               {{ {'file': _vm_w_aar_file.filename | default(''), 'error': _vm_w_aar_error, 'job': awx_job_id | default('') | string,
                   'asked': _vm_w_aar | length > 0 and vm_watch_review_docx | bool, 'draft': _vm_w_aar | length > 0}

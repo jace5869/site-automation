@@ -482,6 +482,8 @@ class StoredPeaks(unittest.TestCase):
         nightly = f.vm_rightsize([self.workload((day, [9200] * 24) for day in range(30))])[0]
         self.assertGreater(nightly["stats"]["cpu_p95_exact"], 85)
         self.assertIn("Busy on 30 days 0", f._size_row(nightly, False)[-1])   # two hours a night: the hour stays
+        mixed = [(day, [9200] * (216 if day < 3 else 24)) for day in range(30)]   # three long days do not hide the nightly hour
+        self.assertIn("Busy on 30 days 0", f._size_row(f.vm_rightsize([self.workload(mixed)])[0], False)[-1])
         self.assertIn("0% / 0%", f._size_row(f.vm_rightsize([self.workload(base=0)])[0], False)[3])
         d = f.vm_rightsize_doc(Report.RES, f.vm_rightsize([self.workload(base=9200)]))
         self.assertIn("Together: 4 vCPUs more.", str(d))

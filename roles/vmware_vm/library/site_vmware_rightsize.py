@@ -177,7 +177,7 @@ def busiest_day(values, times, tz=None):
 
 def cpu_peaks(values, times, high, now, tz):
     """UTC slots keep runs continuous across clock changes. Classify them by local calendar."""
-    groups, older, busy = {}, {}, set()
+    groups, older, busy, hot_hours = {}, {}, set(), {}
     sustained = peak = 0.0
     discount = {}
     threshold = high * 100
@@ -209,6 +209,7 @@ def cpu_peaks(values, times, high, now, tz):
         day, hour = local.date(), local.hour
         if hot:
             busy.add(_date(stamp, tz))
+            hot_hours.setdefault(day, set()).add(hour)
         keys = [("hour", hour), (day.weekday(), hour)]
         if day.day == 1:
             keys.append(("first", None))
@@ -254,9 +255,9 @@ def cpu_peaks(values, times, high, now, tz):
             when = "on %d days" % len(days) if kind == "hour" else "on " + (
                 "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays")[kind]
             label = "%s %02d:00-%02d:00" % (when, hour, (hour + 1) % 24)
-    hours = [len(days) for (kind, hour), days in groups.items() if kind == "hour" and len(days) >= 3]
-    if best[0] and len(hours) > 12:                    # no single hour to name
-        label = "most of the day on %d days" % max(hours)
+    full = [d for d, hours in hot_hours.items() if len(hours) > 12]
+    if best[0] and len(full) >= 3 and len(full) * 2 >= len(dates):    # no single hour to name
+        label = "most of the day on %d days" % len(full)
     # The thresholds compare the exact value: 84.99% is not 85%. summarize() rounds it for display.
     exact = percentile(values, 95)
     return dict(cpu_p95_exact=exact / 100.0 if exact is not None else None,

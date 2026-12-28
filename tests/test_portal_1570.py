@@ -845,7 +845,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         row = nal["parts"]["ems"]["rows"][0]
         nal["parts"]["ems"]["rows"] += [
             dict(row, ev=name, n=1, st="warning", sev="Error", msg=raw),
-            dict(row, ev="made.up.event", n=3, st="warning", sev="Error", msg="made.up.event: " + "Something long happened here. " * 9)]
+            dict(row, ev="made.up.event", n=3, texts=2, st="warning", sev="Error", msg="made.up.event: " + "Something long happened here. " * 9)]
         base = self._start_chrome_server([RUNNER_CN], [view], [fleet], [nal], self.tmp)
         for width in (1280, 800):
             cdp = rf.CdpClient(browser, width=width, height=1000)
@@ -860,6 +860,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
             other = next(t for t in texts if "made.up.event" in t)
             self.assertEqual(other.count("made.up.event"), 1)
             self.assertIn("3 times", other)
+            self.assertIn("latest of 2 different texts", other)
             self.assertIn("Disk 1.0.4 failed", "".join(texts))
             opened = "Array.from(document.querySelectorAll('.gl-sheet .gl-ems details')).filter(function(d){return d.open && d.innerText.includes('LANMAN2.1') && d.innerText.includes('Cut after 400');}).length"
             cdp.js("document.querySelectorAll('.gl-sheet .gl-ems details').forEach(function(d){d.open=true;})")
@@ -1004,6 +1005,28 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         doc_eon = ops_model.build_ops_model(v_exp_on, opts={"stale": 600}, now=NOW)
         self.assertTrue(all(not d["backed_by"]["matched"] for d in doc_eon["datastores"]))
 
+    def test_ems_clients_texts_and_truncation(self):
+        now = datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc)
+        smb = "Nblade.noSmbVerNegotiated"
+
+        def event(name, msg, t="bad"):
+            return {"node": {"name": "na-01a"}, "message": {"name": name, "severity": "error"}, "log_message": msg, "time": t}
+
+        records = [event(smb, 'Could not negotiate with the client "192.0.2.1"'),
+                   event(smb, "Could not negotiate with the client 192.0.2.2, because ..."),
+                   event("other", "x" * 400 + "a", NOW - 1), event("other", "x" * 400, NOW),
+                   event("other", "x" * 400 + "a"), event("long", "y" * 401)]
+        part = olf._ems([{"_name": "na-01", "data": {"ems": {"records": records}}}], {}, now)
+        self.assertEqual((part["counts"]["events"], part["counts"]["kinds"]), (6, 4))
+        part["rows"].append({"ev": "legacy", "msg": "z" * 400})
+        doc = ops_model.build_ops_model({}, nal_shown={"parts": {"ems": part}}, now=NOW)
+        rows = doc["netapp"]["ems"]["rows"]
+        self.assertCountEqual([r["msg"] for r in rows if r["ev"] == smb], [e["log_message"] for e in records[:2]])
+        self.assertEqual(len({a["key"] for a in doc["alerts"]["items"] if smb in a["title"]}), 2)
+        other = next(r for r in rows if r["ev"] == "other")
+        self.assertEqual((other["n"], other["texts"], other["msg_cut"]), (3, 2, False))
+        self.assertEqual({r["ev"] for r in rows if r["msg_cut"] and len(r["msg"]) == 400}, {"long", "legacy"})
+
     def test_gate1_n_ems_worst_severity_kept_before_row_limit(self):
         now_dt = datetime.datetime(2026, 11, 30, 12, 0, 0, tzinfo=datetime.timezone.utc)
         recs = [{
@@ -1022,6 +1045,7 @@ class Gate1SafetyRulesTests(unittest.TestCase):
         up = [{"_name": "na-01", "data": {"ems": {"records": recs}, "svms": {"records": []}}}]
         out = olf._ems(up, {"ems_hours": 24, "ems_ignore": [], "ems_ignore_ldap": "never"}, now_dt)
         self.assertEqual(len(out["rows"]), olf.ROWS_MAX)
+        self.assertEqual((out["counts"]["events"], out["counts"]["kinds"]), (56, 56))
         self.assertEqual(out["rows"][0]["ev"], "callhome.chassis.overtemp")
         self.assertEqual(out["rows"][0]["sev"], "Emergency")
         self.assertEqual(out["rows"][0]["st"], "critical")

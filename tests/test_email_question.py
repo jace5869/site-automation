@@ -401,8 +401,9 @@ class PlaybookList(unittest.TestCase):
             with open(p) as fh:
                 lines = fh.read().splitlines()
             for line in lines:
-                if "report_email_to | default([]) | length" in line and "when:" in line:
-                    self.assertIn("report_email_also | default([]) | length", line, "%s: %s" % (os.path.relpath(p, REPO), line.strip()))
+                if "report_email_to | default([], true) | length" in line and "when:" in line:
+                    self.assertIn("report_email_also | default([], true) | select | map('trim') | select | list | length",
+                                  line, "%s: %s" % (os.path.relpath(p, REPO), line.strip()))
 
 
 if __name__ == "__main__":

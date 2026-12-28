@@ -118,12 +118,12 @@
     _report_web: "{{ _ontap_cap.web | combine({'footer': _ontap_cap_footer}) }}"
     _report_xlsx: "{{ _ontap_cap.xlsx }}"
     _ontap_cap_footer: "Read-only: GET requests to the ONTAP REST API."
-  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or report_web_dest | default('', true) | length > 0
+  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | select | map('trim') | select | list | length > 0 or report_web_dest | default('', true) | length > 0
 
 - name: NetApp | no email
   ansible.builtin.debug:
     msg: "No email: report_email_to is not set (docs/EMAIL_REPORTS.md)."
-  when: report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | length == 0
+  when: report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | select | map('trim') | select | list | length == 0
 
 - name: NetApp | every cluster was read
   ansible.builtin.assert:

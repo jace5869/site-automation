@@ -96,16 +96,16 @@
     # the workbook: the report's tables and every cause with every step (report_email_xlsx)
     _report_xlsx: "{{ (_la_doc | report_xlsx_sheets([_la_doc.sheet])) if _la_doc.sheet is defined and report_email_xlsx | default(false) | bool else [] }}"
     _report_email_skip: "{{ _la.all | length == 0 and _la.not_read | int == 0 and not log_analysis_email_if_clean | bool }}"
-  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or report_web_dest | default('', true) | length > 0
+  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | select | map('trim') | select | list | length > 0 or report_web_dest | default('', true) | length > 0
 
 - name: Logs | no email
   ansible.builtin.debug:
     msg: >-
       {{ 'No email: report_email_to is not set (docs/EMAIL_REPORTS.md).'
-         if report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | length == 0
+         if report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | select | map('trim') | select | list | length == 0
          else 'No email: no host logged a warning or an error (log_analysis_email_if_clean).' }}
   when: >-
-    (report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | length == 0)
+    (report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | select | map('trim') | select | list | length == 0)
     or (_la.all | length == 0 and _la.not_read | int == 0 and not log_analysis_email_if_clean | bool)
 
 - name: Logs | some host was read
