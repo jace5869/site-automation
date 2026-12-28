@@ -9645,10 +9645,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             },
         }
         pdoc = ops_pin_store.read() if ops_pin_store else dict(pins=[], revision=0, error="")
-        choices = hide_store.read()
-        if netapp_scope:
-            choices["entries"] = [r for r in choices["entries"] if r["kind"] != "ds"]
-            choices["rules"] = [r for r in choices["rules"] if r["what"] != "ds"]
+        choices = hide_store.empty_choices() if netapp_scope else hide_store.read()
         hide = ops_hide.Resolution(choices, pdoc["pins"])
         hide.for_write = for_write
         doc = ops_model.build_ops_model(

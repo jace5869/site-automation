@@ -268,6 +268,9 @@ class HideStore:
             self._save(doc, events, now)
         return doc
 
+    def empty_choices(self):
+        return dict(_empty(), today=self._now().date().isoformat(), error="")
+
     def read(self):
         with self.lock:
             now = self._now()
@@ -391,13 +394,13 @@ class Resolution:
             return self.direct[key], "item"
         if kind == "lun":
             parent = self.states.get(("vol", obj["volume_id"]))
-            if parent and not parent["exception"]:
+            if parent and not parent["exception"] and not parent["pinKept"]:
                 return self.sources[parent["src"]], "vol"
             return None, ""
         if kind == "vol":
             for aid in obj.get("aggr_ids") or [obj.get("aggr_id")]:
                 parent = self.direct.get(("aggr", aid))
-                if parent and parent["mode"] == "hide":
+                if parent and parent["mode"] == "hide" and not self.states.get(("aggr", aid), {}).get("pinKept"):
                     return parent, "aggr"
         return next((r for r in self.doc["rules"] if _matches(r, kind, obj)), None), "rule"
 
@@ -433,8 +436,8 @@ class Resolution:
                        op, "automatic", now.isoformat(timespec="seconds")) for op, key, src in self.transitions]
 
     def counts(self):
-        dropped = sum(all(key in self.quiet or (children and all(k in self.quiet for k in children))
-                          for key, children in group) for group in self.problems)
+        dropped = sum(all(k in self.quiet for key, owners in group for k in (owners or (key,)))
+                      for group in self.problems)
         return dict(hidden=sum(s["hidden"] for s in self.states.values()),
                     ignored=sum(s["quiet"] and not s["hidden"] for s in self.states.values()),
                     back=sum(s["back"] for s in self.states.values()), pinKept=sum(s["pinKept"] for s in self.states.values()),
@@ -502,10 +505,16 @@ class Resolution:
 
     def preview(self, group):
         out = dict(revision=self.doc["revision"], n=0, critical=0, warning=0, notread=0, ok=0,
-                   pinned=0, exceptions=0, overlaps=0, sample=[])
+                   pinned=0, exceptions=0, overlaps=0, sample=[], luns=0, luns_critical=0)
+        volumes = set()
         for key, obj in self.inventory.items():
             if not _matches(group, key[0], obj):
+                if key[0] == "lun" and obj["volume_id"] in volumes and key not in self.direct:
+                    out["luns"] += 1
+                    out["luns_critical"] += obj["sev"] == "crit"
                 continue
+            if key[0] == "vol" and key not in self.pins and not self.states.get(key, {}).get("exception"):
+                volumes.add(key[1])
             out["n"] += 1
             sev = "unknown" if obj.get("stale") else obj["sev"]
             out[{"crit": "critical", "warn": "warning", "ok": "ok"}.get(sev, "notread")] += 1
