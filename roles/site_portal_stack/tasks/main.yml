@@ -423,6 +423,9 @@
     _portal_wall_vc_list: >-
       {%- set hosts = portal_wall_vcenters | default(vmware_vcenters | default([], true), true) -%}
       {{ (hosts | replace(',', ' ')).split() if hosts is string else (hosts | list) }}
+    _portal_wall_ontap_list: >-
+      {%- set clusters = portal_wall_ontap_clusters | default([], true) -%}
+      {{ [clusters] if clusters is string else (clusters | list) }}
 
 - name: Settings | the ops-center wall (portal_wall_*)
   ansible.builtin.set_fact:
@@ -445,7 +448,7 @@
     fail_msg: "Give portal_sources_domains as a list of DNS domains."
     quiet: true
   vars:
-    _domain_pattern: '^(?=.{1,254}$)(?![0-9.]+$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$'
+    _domain_pattern: '^(?=.{1,254}$)(?![0-9.]+$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$'
 
 - name: Settings | use the server and settings sources when no domains were specified
   ansible.builtin.set_fact:
@@ -454,10 +457,10 @@
       {%- if not domains -%}
       {%- set hosts = [ansible_facts.fqdn | default(inventory_hostname)] +
           (([portal_wall_vcenter_host] + _portal_wall_vc_list) if _portal_wall_vc else []) +
-          ((portal_wall_ontap_clusters | list) if _portal_wall_ontap else []) -%}
+          (_portal_wall_ontap_list if _portal_wall_ontap else []) -%}
       {%- for entry in hosts -%}
       {%- set host = entry | trim | lower | regex_replace('^https://', '') | regex_replace('[:/].*$', '') | regex_replace('[.]$', '') -%}
-      {%- if host is match('^[a-z0-9-]+[.][a-z0-9.-]+$') and host is not match('^[0-9.]+$') -%}
+      {%- if host is match('^[a-z0-9-]+[.][a-z0-9-]+[.][a-z0-9.-]+$') and host is not match('^[0-9.]+$') -%}
       {%- set _ = domains.append(host.split('.', 1)[1]) -%}
       {%- endif -%}
       {%- endfor -%}
@@ -1221,7 +1224,7 @@
       - name: site-portal-ontap
         enabled: "{{ _portal_wall_ontap | bool }}"
         value: >-
-          {{ {'user': portal_wall_ontap_username, 'password': portal_wall_ontap_password, 'clusters': portal_wall_ontap_clusters | default([], true) | list,
+          {{ {'user': portal_wall_ontap_username, 'password': portal_wall_ontap_password, 'clusters': _portal_wall_ontap_list,
               'verify': portal_wall_ontap_validate_certs | bool} | to_json }}
   no_log: true
 
@@ -1881,7 +1884,7 @@
 # deploy, never two). A one-off container of the same image writes it (its user, its labels); a restart alone never writes one.
 - name: Wall | private volume for source logins
   ansible.builtin.command:
-    argv: [podman, volume, create, --ignore, --opt, o=mode=0700, site-portal-sources-secret]
+    argv: [podman, volume, create, --ignore, site-portal-sources-secret]
   changed_when: false
   when: not ansible_check_mode
 

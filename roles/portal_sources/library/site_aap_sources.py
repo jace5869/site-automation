@@ -18,7 +18,12 @@ ERRORS = {
     11: "The setup login may not create a credential or start job 2 - give it organization admin.",
     12: "Test is old or does not match - test again, then Add.",
     13: "Name is outside the allowed domains - use a DNS name in an allowed domain.",
+    14: "This login cannot be stored from here - create the credential in AAP and pick it.",
 }
+
+
+def has_marker(value):
+    return isinstance(value, str) and any(marker in value for marker in ("{{", "{%", "{#"))
 
 
 class Refused(Exception):
@@ -53,8 +58,9 @@ def inventory(api):
         ids[kind] = found[0]
         if kind != "machine":
             for c in rows(api, "credentials/", credential_type=found[0]):
-                if c["credential_type"] == found[0]:
-                    logins.append(dict(id=c["id"], name=c["name"], kind=kind, user=c["inputs"].get("username", "")))
+                if c["credential_type"] == found[0] and not has_marker(c["name"]):
+                    user = c["inputs"].get("username", "")
+                    logins.append(dict(id=c["id"], name=c["name"], kind=kind, user="" if has_marker(user) else user))
     return ids, logins
 
 
@@ -124,6 +130,8 @@ def launch(api, template, p, types, logins, picked):
 
 
 def run(api, p):
+    if any(has_marker(value) for value in p.values()):
+        return failure(dict(p, op="", kind="", name=""), 14)
     created = None
     try:
         op, kind = p["op"], p["kind"]

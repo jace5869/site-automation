@@ -48,7 +48,12 @@ CODES = {
     "SA-SRC-11": ("The setup login may not create a credential or start job 2", "Give it organization admin"),
     "SA-SRC-12": ("Test is old or does not match", "Test again, then Add"),
     "SA-SRC-13": ("Name is outside the allowed domains ({domains})", "Use a name in these domains, or add the domain to portal_sources_domains and run Site portal - deploy"),
+    "SA-SRC-14": ("This login cannot be stored from here", "Create the credential in AAP and pick it"),
 }
+
+
+def has_template_marker(*values):
+    return any(marker in value for value in values if isinstance(value, str) for marker in ("{{", "{%", "{#"))
 
 
 def code_error(code, **fmt):
@@ -558,8 +563,15 @@ class SourcesManager(object):
                 return None
             return copy.deepcopy(rec)
 
-    def finish_run(self, run_id, state, result, now=None):
+    def finish_run(self, run_id, state, result, now=None, finished=None):
         cur = float(self.now_fn() if now is None else now)
+        if isinstance(finished, str) and finished:
+            try:
+                stamp = datetime.datetime.fromisoformat(finished.replace("Z", "+00:00"))
+                if stamp.tzinfo is not None:
+                    cur = stamp.timestamp()
+            except (ValueError, OverflowError, OSError):
+                pass
         with self.lock:
             rec = self._runs.get(run_id)
             if not rec:

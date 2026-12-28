@@ -88,6 +88,53 @@ class Jobs(unittest.TestCase):
         self.api.attached = [dict(id=51, credential_type=2), MACHINE]
         return self.request(cred_id=0, new_user="svc-new", src_new_password=CANARY)
 
+    def test_job_refuses_templates_before_writing(self):
+        for field in ("new_user", "src_new_password", "by", "kind", "name", "op"):
+            for marker in ("{{ 7*6 }}", "{% if true %}", "{# note #}"):
+                with self.subTest(field=field, marker=marker):
+                    params = dict(cred_id=0, new_user="svc-read", src_new_password=CANARY)
+                    params[field] = marker
+                    self.assertEqual(self.request(**params)["code"], "SA-SRC-14")
+                    self.assertFalse(self.api.writes)
+
+    def test_omit_template_credential(self):
+        for marker in ("{{", "{%", "{#"):
+            with patch.dict(ONTAP, name="SITEA " + marker):
+                self.assertTrue(self.request()["ok"])
+                self.assertEqual([c["id"] for c in self.api.launch["extra_vars"]["src_logins"]], [41])
+                self.assertFalse(self.request(kind="ontap", cred_id=42)["ok"])
+                self.assertNotIn(marker, json.dumps(self.api.launch))
+
+    def test_job_defaults(self):
+        guard, task = yaml.safe_load((ROLES / "portal_sources/tasks/main.yml").read_text())[:2]
+        # the marker guard runs first, hidden, with the same lookup as the login job
+        self.assertEqual("lookup('site_sources_literal') | bool", guard["ansible.builtin.assert"]["that"])
+        self.assertIs(guard["no_log"], True)
+        self.assertEqual((ROLES / "portal_sources/lookup_plugins/site_sources_literal.py").read_text(),
+                         (ROLES / "site_portal_stack/lookup_plugins/site_sources_literal.py").read_text())
+        self.assertNotIn("vars.get(", str(task))
+        for name in ("src_kind", "src_name", "src_cred_id", "src_new_user", "src_new_password"):
+            self.assertIn(name + " | default(", str(task))
+
+    def test_login_guard_before_templating(self):
+        from ansible.parsing.dataloader import DataLoader
+        from ansible.plugins.loader import init_plugin_loader, lookup_loader
+        from ansible.template import Templar
+        try:
+            from ansible.template import trust_as_template
+        except ImportError:
+            trust_as_template = str
+        init_plugin_loader()
+        lookup_loader.add_directory(str(STACK / "lookup_plugins"))
+        first = yaml.safe_load((STACK / "tasks/sources_login.yml").read_text())[0]
+        self.assertIs(first.get("no_log"), True)
+        expr = trust_as_template("{{ " + first["ansible.builtin.assert"]["that"] + " }}")
+        for values, expected in [({"src_by": "SITEA", "src_logins": [{"user": "svc-read"}]}, True),
+                                 ({"src_by": trust_as_template("{{ 7*6 }}")}, False),
+                                 ({"src_logins": [{"name": trust_as_template("{# note #}")}]}, False),
+                                 ({"src_other": trust_as_template("{% if true %}SITEA{% endif %}")}, False)]:
+            self.assertIs(Templar(loader=DataLoader(), variables=values).template(expr), expected)
+
     def test_existing_cross_org_and_allowlisted_artifact(self):
         self.assertTrue(self.request()["ok"])
         self.assertEqual(self.api.launch["credentials"], [30, 41])

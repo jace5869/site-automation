@@ -1,4 +1,11 @@
 ---
+- name: Sources | refuse template markers before reading any source input
+  ansible.builtin.assert:
+    that: lookup('site_sources_literal') | bool
+    quiet: true
+  no_log: true
+  diff: false
+
 - name: Sources | find the one collector host
   ansible.builtin.set_fact:
     _sources_enabled: "{{ portal_wall | bool and portal_sources | bool }}"

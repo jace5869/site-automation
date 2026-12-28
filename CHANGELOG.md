@@ -7,23 +7,23 @@
   live source. No settings file and no deploy for a new vCenter or NetApp.
 - **Login from AAP, or a new one**: the form offers the vCenter / NetApp logins AAP already holds. **New
   login** takes an account and a password once: the job **Site portal - sources** stores it in AAP as a
-  credential, tests it and keeps it there. The portal keeps no copy of the password and never logs it.
+  credential, tests it and keeps it there. For a login containing `{{`, `{%` or `{#`, create the credential
+  in AAP with a name free of those markers and pick it. The portal keeps no copy of the password and never logs it.
 - **Guard**: a source added in the portal must be a host name (no IP address) in the allowed domains, and
-  its certificate is always checked. Add needs a passed test by the same person in the last 15 minutes.
-  At most 12 runs per person and hour. Errors are one line with a code (SA-SRC-01 to SA-SRC-13), each with
-  its causes in docs/SITE_PORTAL.md.
+  its certificate is always checked. The same person must click Add within 15 minutes after the test job
+  passes in AAP. At most 12 runs per person and hour. Polling a run requires the Sources right.
+  Errors are one line with a code (SA-SRC-01 to SA-SRC-14), each with its causes in docs/SITE_PORTAL.md.
 - **What a portal source reaches**: the live page, its VMware and NetApp tabs and the TV view. E-mail
   reports and the report database do not read it yet; the panel says so on each such source.
-- A portal with no source at all now starts and shows an empty page with the Sources button, instead of
-  stopping.
+- With Sources on, the collector starts even with no sources and can pick up the first one without a restart.
 - The two new jobs are not offered under Actions and cannot be started from there.
 
 **To set up** — Sync the AAP project. Run **AAP - set up job templates** (the two new templates:
 **Site portal - sources**, **Site portal - source login**), then **AAP - portal setup**, then **Site portal -
 deploy**. In **Admin > Access**, VI & NetApp row, tick **Sources** for the people who may add sources.
 Optional settings for the deploy: `portal_sources: false` switches the feature off;
-`portal_sources_domains` lists the allowed DNS domains (empty = the portal server's own domain and the
-domains of the sources in the settings).
+`portal_sources_domains` lists allowed DNS domains, each with at least one dot. An empty list uses the
+domains of the portal server and settings sources whose names have at least three labels.
 
 ## 1.197.0 — 2026-12-28
 

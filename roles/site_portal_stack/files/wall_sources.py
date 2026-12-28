@@ -41,7 +41,7 @@ def dns(value):
 
 
 def domains():
-    return [d for d in (dns(x.strip()) for x in os.environ.get("PORTAL_SOURCES_DOMAINS", "").split(",")) if d]
+    return [d for d in (dns(x.strip()) for x in os.environ.get("PORTAL_SOURCES_DOMAINS", "").split(",")) if "." in d]
 
 
 def allowed(name):
@@ -126,7 +126,9 @@ def check(row, answer):
             raise ValueError()
         if row["password"] in version or row["password"] in uuid:
             raise ValueError()
-        answer.update(version=version, uuid=uuid)
+        if len(uuid) > 128 or re.search(r"[\x00-\x1f\x7f]", version + uuid):
+            raise ValueError()
+        answer.update(version=version[:128], uuid=uuid)
         for c in checks:
             c["ok"] = True
         return True
@@ -146,7 +148,7 @@ def check(row, answer):
         if src is not None:
             src.close()
     for c in checks[:index]:
-        if c["id"] != "login" or src.login_ok:
+        if c["id"] != "login" or (src is not None and src.login_ok):
             c["ok"] = True
     fail(answer, code)
     checks[index].update(ok=False, code=answer["code"])
@@ -161,7 +163,12 @@ def stopped(data):
 
 
 def configured(kind, name):
-    login = json.loads(os.environ.get("PORTAL_WALL_%s_LOGIN" % kind.upper(), "{}"))
+    try:
+        login = json.loads(os.environ.get("PORTAL_WALL_%s_LOGIN" % kind.upper(), "{}"))
+    except ValueError:
+        return False
+    if not isinstance(login, dict):
+        return False
     for entry in live._hosts(login.get("hosts" if kind == "vcenter" else "clusters")):
         try:
             if live._endpoint(entry) == (name, 443):

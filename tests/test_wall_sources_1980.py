@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ROLE = ROOT / "roles/site_portal_stack"
 sys.path[:0] = [str(ROLE / "files"), str(ROOT / "plugins/module_utils"), str(ROOT / "plugins/filter")]
 import site_portal as portal
+import ops_sources
 import wall_live as live
 import wall_model as model
 import wall_sources as sources
@@ -58,6 +59,12 @@ class Sources(unittest.TestCase):
     def call(self, op="add", **kw):
         with patch.object(live.VcenterSource, "_login", login):
             return sources.run(dict(self.request, op=op, **kw))
+
+    def test_plain_named_volume(self):
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        argv = next(t["ansible.builtin.command"]["argv"] for t in tasks
+                    if "site-portal-sources-secret" in t.get("ansible.builtin.command", {}).get("argv", []))
+        self.assertEqual(argv, ["podman", "volume", "create", "--ignore", "site-portal-sources-secret"])
 
     def test_fresh_no_settings(self):
         tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
@@ -139,6 +146,48 @@ sys.exit(w.main())
             self.c.cycle()
         self.assertTrue(self.c.stopped)
         self.assertTrue(CANARY not in self.journal.read_text() + str(self.logs) + str(self.c.view()))
+
+    def test_ontap_metadata_fits_reader(self):
+        self.call()
+        for field in ("version", "uuid"):
+            with self.subTest(field=field):
+                cluster = dict(name="SITEA", version={"full": "9.12"}, uuid="id")
+                cluster[field] = {"full": "9" * 129} if field == "version" else "u" * 129
+                with patch.object(live.OntapSource, "_get", return_value=cluster):
+                    result = self.call(kind="ontap", name=field + ".corp.example.mil")
+                rows, damaged, err = ops_sources.SourcesStore(self.data).read_sources()
+                self.assertFalse(damaged, err)
+                self.assertIn(KEY, [r["id"] for r in rows])
+                if result["ok"]:
+                    self.assertLessEqual(len(rows[-1][field]), 128)
+                else:
+                    self.assertEqual(result["code"], "SA-SRC-04")
+
+    def test_failed_construction(self):
+        with patch.object(sources, "source", side_effect=ValueError()):
+            self.assertEqual(self.call("test")["code"], "SA-SRC-04")
+
+    def test_empty_settings(self):
+        for raw in ("", "broken"):
+            with self.subTest(raw=raw), patch.dict(os.environ, PORTAL_WALL_VCENTER_LOGIN=raw):
+                self.assertTrue(self.call("test")["ok"])
+
+    @patch.object(live.VcenterSource, "poll", return_value={})
+    def test_interrupted_add_needs_both_files(self, poll):
+        self.call()
+        path = self.data / sources.LIST
+        saved = path.read_bytes()
+        path.unlink()
+        self.c.cycle()
+        poll.assert_not_called()
+        path.write_bytes(saved)  # Add completes without another change to the secret
+        self.c.cycle()
+        poll.assert_called_once()
+        sources.write(self.data, sources.LIST, {"sources": []})
+        self.c.cycle()
+        self.assertFalse(self.c.sources)
+        self.call("logins")
+        self.assertFalse(sources.read_sources(self.secret, sources.SECRET))
 
     def test_ontap_and_repair(self):
         with patch.object(live.OntapSource, "_get", return_value={"name": "SITEA", "version": {"full": "9.12"}}):

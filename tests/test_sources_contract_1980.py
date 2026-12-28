@@ -1,9 +1,21 @@
 #!/usr/bin/env python3
 """1.198.0: the portal page and the container command judge a source name the same way."""
 import os
+from pathlib import Path
+import re
 import sys
 import unittest
 from unittest import mock
+
+import yaml
+from ansible.parsing.dataloader import DataLoader
+from ansible.plugins.loader import init_plugin_loader
+from ansible.template import Templar
+try:
+    from ansible.template import trust_as_template
+except ImportError:  # core 2.16
+    def trust_as_template(value):
+        return value
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(REPO, "roles", "site_portal_stack", "files"),
@@ -38,6 +50,32 @@ NAMES = [
 
 
 class SameRule(unittest.TestCase):
+    def test_single_label_domain(self):
+        for domain in ("mil", "mil."):
+            with mock.patch.dict(os.environ, PORTAL_SOURCES_DOMAINS=domain):
+                self.assertEqual(ops_sources.parse_domains(domain), [])
+                self.assertFalse(wall_sources.allowed("example.mil"))
+
+    def test_deploy_domains(self):
+        init_plugin_loader()
+        tasks = yaml.safe_load((Path(REPO) / "roles/site_portal_stack/tasks/main.yml").read_text())
+        pattern = next(t["vars"]["_domain_pattern"] for t in tasks if "_domain_pattern" in t.get("vars", {}))
+        for domain in ("mil", "mil.", "corp.example.mil", "corp.example.mil."):
+            with self.subTest(domain=domain):
+                self.assertEqual(bool(re.match(pattern, domain)), bool(ops_sources.parse_domains(domain)))
+        for server, vc, na in [("localhost", "", ""), ("localhost.localdomain", "", ""), ("example.mil.", "", ""),
+                               ("portal.corp.example.mil", "", ""), ("example.mil", "vc.sitea.corp.example.mil", "na.corp.example.mil")]:
+            with self.subTest(server=server):
+                values = dict(ansible_facts=dict(fqdn=server), portal_sources_domains=[], portal_wall_vcenter_host="",
+                              portal_wall_vcenters=vc, portal_wall_ontap_clusters=na,
+                              _portal_wall_vc=bool(vc), _portal_wall_ontap=bool(na))
+                for task in tasks:
+                    for key, expr in task.get("ansible.builtin.set_fact", {}).items():
+                        if key in ("_portal_wall_vc_list", "_portal_wall_ontap_list", "_portal_sources_domains"):
+                            values[key] = Templar(loader=DataLoader(), variables=values).template(trust_as_template(expr))
+                expected = ops_sources.default_domains({"vcenter": {"hosts": vc}, "ontap": {"clusters": na}}, server)
+                self.assertEqual(values["_portal_sources_domains"], ",".join(expected))
+
     def test_names(self):
         env = {"PORTAL_SOURCES_DOMAINS": ",".join(DOMAINS)}
         for name, good in NAMES:

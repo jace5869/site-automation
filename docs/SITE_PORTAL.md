@@ -2731,10 +2731,11 @@ Turn it on with **More → Group by**. Hosts and datastores on the VMware tab fo
 Portal admins and users with the **Sources** right on **VI & NetApp** (`Admin > Access`, `page_ops_sources`, requires **View**) can add, test, re-test, and remove vCenter and NetApp ONTAP sources from the **Sources** panel on **VI & NetApp**.
 
 - **Switch:** `portal_sources: true` (`PORTAL_SOURCES=1|0`). When off, the panel lists sources read-only and `POST /api/ops/sources` returns `403`.
-- **Allowed domains:** `portal_sources_domains` (`PORTAL_SOURCES_DOMAINS`, comma list). When empty, defaults to the portal server's DNS domain plus the domains of settings sources. Host names only (no IPv4), port 443, verified TLS always.
+- **Allowed domains:** `portal_sources_domains` (`PORTAL_SOURCES_DOMAINS`, comma list). Each domain needs at least one dot. When empty, the deploy takes domains from the portal server and settings sources whose names have at least three labels. Host names only (no IPv4), port 443, verified TLS always.
 - **Reach:** Portal-added sources are read live by the portal and appear on **VI & NetApp** and its VMware/NetApp tables. They are **not** included in e-mail reports or the report database (marked **Not in e-mail reports**).
 - **Visibility:** `GET /api/ops/sources` returns credential IDs, credential names, usernames, and the AAP login pick list only to users with the **Sources** right.
 - **Password handling:** A new login password is sent only as `extra_vars.src_new_password` to **Site portal - sources** after verifying its playbook and enabled password survey. The portal never stores or logs it.
+  Keep pipelining on because with it off Ansible writes module arguments, including this login, to a private, short-lived temporary file on the portal host, as it does for every module that takes a secret.
 
 ### SA-SRC-01
 **Cause:** Name not found from the portal server.  
@@ -2769,7 +2770,8 @@ Portal admins and users with the **Sources** right on **VI & NetApp** (`Admin > 
 **Fix:** Run **AAP - set up job templates**, then **AAP - set up portal actions**.
 
 ### SA-SRC-09
-**Cause:** The portal container gave no answer.  
+**Cause:** The portal container gave no answer, AAP denied access to the job or could not find it, or the job was still unfinished after 20 minutes.
+
 **Fix:** Run **Site portal - deploy**.
 
 ### SA-SRC-10
@@ -2787,6 +2789,10 @@ Portal admins and users with the **Sources** right on **VI & NetApp** (`Admin > 
 ### SA-SRC-13
 **Cause:** Name is outside the allowed domains (`<domains>`).  
 **Fix:** Use a name in these domains, or add the domain to `portal_sources_domains` and run **Site portal - deploy**.
+
+### SA-SRC-14
+The portal cannot store this login because an input contains `{{`, `{%` or `{#`.
+Create the credential in AAP and pick it from the list. Use a credential name without those markers so it appears in the list.
 
 ## Taking it out
 

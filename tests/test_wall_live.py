@@ -479,6 +479,18 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(c.view()["sources"], {})
         self.assertFalse(c.stopped or c.off or logs)
 
+    def test_refusal_names_account_only_for_settings(self):
+        for portal in (False, True):
+            src = Fake(result=W.AuthError("refused"))
+            src.secret = ("svc-read", "unused")
+            c, clock, logs = self.make(src)
+            if portal:
+                c.portal[src.key] = src
+            c._run(src, clock())
+            self.assertIn(src.name + " refused " + ("the login" if portal else "svc-read") + " (", c.stopped)
+            if portal:
+                self.assertNotIn("svc-read", str(logs) + str(c.view()))
+
     def test_last_good_snapshot_kept_while_failing(self):
         f = Fake(result={"hosts": [{"name": "esx01", "cpu_pct": 10.0, "mem_pct": 20.0}], "vms": []})
         c, clock, _logs = self.make(f)

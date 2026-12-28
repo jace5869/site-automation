@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -53,8 +54,8 @@ class FakeAap(object):
             }]}
         if method == "GET" and path == "job_templates/77/survey_spec/":
             return 200, {"spec": [
-                {"variable": "src_op", "type": "multiplechoice"},
-                {"variable": "src_kind", "type": "multiplechoice"},
+                {"variable": "src_op", "type": "multiplechoice", "choices": ["test", "add", "again", "remove", "logins"]},
+                {"variable": "src_kind", "type": "multiplechoice", "choices": ["vcenter", "ontap"]},
                 {"variable": "src_name", "type": "text"},
                 {"variable": "src_cred_id", "type": "integer"},
                 {"variable": "src_new_user", "type": "text"},
@@ -62,6 +63,11 @@ class FakeAap(object):
                 {"variable": "src_by", "type": "text"},
             ]}
         if method == "POST" and path == "job_templates/77/launch/":
+            extra = body["extra_vars"]
+            for q in self._default("GET", "job_templates/77/survey_spec/", None)[1]["spec"]:
+                key = q["variable"]
+                if q["type"] == "multiplechoice" and key in extra and extra[key] not in q["choices"]:
+                    return 400, {"detail": "Invalid choice"}
             return 201, {"job": 901, "status": "pending"}
         if method == "GET" and path == "jobs/901/":
             return 200, {"status": "successful", "artifacts": {"portal_sources": {
@@ -193,12 +199,32 @@ class OpsSourcesUnitTests(unittest.TestCase):
         self.assertIsNone(out["checks"][0]["ok"])
         self.assertIn("vc01.sitea.corp.example.mil", out["checks"][0]["text"])
 
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_checks_render_reason_and_not_run(self):
+        with open(os.path.join(FILES, "static", "vi-sources.js"), encoding="utf-8") as fh:
+            js = fh.read()
+        render = js[js.index("function renderChecks("):js.index("function field(")]
+        script = """
+const CHECK_LABELS = {}, CODE_FIX = {};
+function el(tag, cls, kids) {
+  return {kids, appendChild(c) { (this.children ||= []).push(c); }};
+}
+""" + render + """
+console.log(JSON.stringify(renderChecks({code:'SA-SRC-03', text:'Login refused', checks:[
+  {id:'login', ok:false, code:'SA-SRC-03'}, {id:'version', ok:null},
+  {id:'uuid', ok:null, text:'Same instance id as SITEA'}]}, 12)));
+"""
+        output = subprocess.check_output(["node", "-e", script], text=True)
+        for label in ("SA-SRC-03", "Login refused", "Not run", "Same instance id as SITEA"):
+            self.assertIn(label, output)
+
     def test_empty_wall_live_starts_collector_and_valid_model(self):
         recs = []
         log = mock.Mock()
         log.add.side_effect = recs.append
         cfg = mock.Mock(
             wall=True,
+            portal_sources=True,
             wall_opts=sp.wall_model.opts_of({}),
             wall_auth_retry=900,
             data=self.tmp,
@@ -217,6 +243,10 @@ class OpsSourcesUnitTests(unittest.TestCase):
         gl = ops_glance.build_glance(doc)
         self.assertEqual(gl["verdict"]["sev"], "notread")
         self.assertIn("No vCenter or NetApp sources configured yet.", gl["verdict"]["text"])
+        cfg.portal_sources = False
+        with mock.patch.object(sp.wall_live, "Collector") as collector:
+            self.assertIsNone(sp.WallLive(cfg, log, None).collector)
+            collector.assert_not_called()
 
 
 class OpsSourcesRightsAndApiTests(unittest.TestCase):
@@ -394,7 +424,9 @@ class OpsSourcesRightsAndApiTests(unittest.TestCase):
         self.assertEqual(st_t, 200, out_t)
         run_id = out_t["run"]
         st_other, _ = portal.poll_ops_source(VIEWER, run_id, wall=live_wall, mgr=mgr)
-        self.assertEqual(st_other, 404)
+        self.assertEqual(st_other, 403)
+        with mock.patch.object(cfg, "page_allowed", return_value=True):
+            self.assertEqual(portal.poll_ops_source(VIEWER, run_id, mgr=mgr)[0], 404)
         st_poll, out_poll = portal.poll_ops_source(ADMIN, run_id, wall=live_wall, mgr=mgr)
         self.assertEqual(st_poll, 200)
         self.assertEqual(out_poll["state"], "ok")
@@ -425,8 +457,65 @@ class OpsSourcesRightsAndApiTests(unittest.TestCase):
         st_13, _ = portal.launch_ops_source(ADMIN, "192.0.2.9", {"op": "logins"}, wall=live_wall, mgr=mgr_rl)
         self.assertEqual(st_13, 429)
 
+    def test_no_template_markers_sent(self):
+        aap = FakeAap()
+        cfg, portal, mgr, log = self._make_portal_and_mgr(aap=aap)
+        for marker in ("{{", "{%", "{#"):
+            for field in ("user", "password", "by", "kind", "name", "op"):
+                with self.subTest(field=field, marker=marker), mock.patch.object(cfg, "page_allowed", return_value=True):
+                    login = dict(user="svc-read", password=CANARY)
+                    body = dict(op="test", kind="vcenter", name="vc.sitea.corp.example.mil", new=login)
+                    if field in login:
+                        login[field] += marker
+                    elif field in body:
+                        body[field] += marker
+                    status, out = portal.launch_ops_source(ADMIN + marker if field == "by" else ADMIN, "192.0.2.9", body, mgr=mgr)
+                    self.assertEqual(status, 400)
+                    self.assertEqual(out["code"], "SA-SRC-14")
+                    self.assertNotIn(CANARY, json.dumps([out, log.read(limit=100)]))
+        self.assertFalse(any(m == "POST" for m, _, _ in aap.calls))
+
+    def test_read_logins_omits_kind(self):
+        aap = FakeAap()
+        _, portal, mgr, _ = self._make_portal_and_mgr(aap=aap)
+        self.assertEqual(portal.launch_ops_source(ADMIN, "192.0.2.9", {"op": "logins"}, mgr=mgr)[0], 200)
+        self.assertNotIn("src_kind", aap.calls[-1][2]["extra_vars"])
+
+    def test_poll_right_and_deadline(self):
+        aap = FakeAap()
+        cfg, portal, mgr, _ = self._make_portal_and_mgr(aap=aap)
+        for code in (401, 403, 404, 503, 200):
+            with self.subTest(code=code):
+                aap.handler = lambda *args: (code, {"status": "running"})
+                rid = mgr.record_run(ADMIN, "logins", "", "", 0, 901)
+                if code in (503, 200):
+                    self.now += 1199
+                    self.assertEqual(portal.poll_ops_source(ADMIN, rid, mgr=mgr)[1]["state"], "running")
+                    self.now += 1
+                result = portal.poll_ops_source(ADMIN, rid, mgr=mgr)[1]
+                self.assertEqual(result["state"], "failed")
+                self.assertEqual(result["result"]["code"], "SA-SRC-09")
+                self.assertEqual(mgr.get_run(ADMIN, rid)["state"], "failed")
+        with mock.patch.object(cfg, "page_allowed", return_value=False):
+            self.assertEqual(portal.poll_ops_source(ADMIN, rid, mgr=mgr)[0], 403)
+
+    def test_delayed_first_poll_uses_job_finish(self):
+        aap = FakeAap()
+        _, portal, mgr, _ = self._make_portal_and_mgr(aap=aap)
+        rid = mgr.record_run(ADMIN, "test", "vcenter", "vc02.sitea.corp.example.mil", 41, 901)
+        row = aap._default("GET", "jobs/901/", None)[1]
+        row["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now + 30))
+        aap.handler = lambda *args: (200, row)
+        self.now += 930
+        self.assertEqual(portal.poll_ops_source(ADMIN, rid, mgr=mgr)[1]["state"], "ok")
+        self.assertIsNone(mgr.validate_add_run(ADMIN, rid)[1])
+        self.now += 1
+        self.assertEqual(mgr.validate_add_run(ADMIN, rid)[1]["code"], "SA-SRC-12")
+
     def test_prelaunch_survey_check_7_3(self):
         cases = [
+            ("suffix", {"id": 77, "name": "Site portal - sources", "playbook": "playbooks/other_site_portal_sources.yml", "survey_enabled": True},
+             [{"variable": "src_new_password", "type": "password"}]),
             ("wrong_playbook", {"id": 77, "name": "Site portal - sources", "playbook": "playbooks/other.yml", "survey_enabled": True},
              [{"variable": "src_new_password", "type": "password"}]),
             ("survey_off", {"id": 77, "name": "Site portal - sources", "playbook": "playbooks/site_portal_sources.yml", "survey_enabled": False},

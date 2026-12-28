@@ -994,10 +994,12 @@
       var mark = c.ok === true ? "\u2713" : c.ok === false ? (c.code === "SA-SRC-05" ? "\u25B2" : "\u2715") : "\u2013";
       var note = el("span", "sa-cn");
       if (c.ok === false) {
-        note.appendChild(el("span", "sa-cc", [c.code ? el("b", null, c.code) : null, c.text || "Failed"]));
-        if (c.code && CODE_FIX[c.code]) note.appendChild(el("span", "sa-cfix", "Fix: " + CODE_FIX[c.code]));
+        var code = c.code || result.code;
+        var reason = result.text || c.text || "Failed";
+        note.appendChild(el("span", "sa-cc", [code ? el("b", null, code) : null, reason]));
+        if (code && CODE_FIX[code] && reason.indexOf(" - ") < 0) note.appendChild(el("span", "sa-cfix", "Fix: " + CODE_FIX[code]));
       } else {
-        note.textContent = c.text || (c.ok === true ? "OK" : "Info");
+        note.textContent = c.text || (c.ok === true ? "OK" : "Not run");
       }
       group.appendChild(el("div", "sa-check " + cls, [
         el("i", "sa-ci", mark, {"aria-hidden": "true"}),

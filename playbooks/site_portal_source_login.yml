@@ -7,8 +7,8 @@
   become: true
   gather_facts: false
   any_errors_fatal: true
-  tasks:
+  pre_tasks:
     - name: Pass one source request to the running portal
-      ansible.builtin.include_role:
+      ansible.builtin.import_role:
         name: site_portal_stack
         tasks_from: sources_login.yml

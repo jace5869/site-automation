@@ -1420,20 +1420,24 @@ class Collector(object):
             self.portal_revision = None
             return
         import wall_sources
+        data = os.environ.get("PORTAL_DATA", "/data")
         try:
             revision = None
             if enabled:
                 try:
                     info = os.stat(os.path.join(directory, wall_sources.SECRET), follow_symlinks=False)
-                    revision = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, os.environ.get("PORTAL_SOURCES_DOMAINS"))
+                    public = os.stat(os.path.join(data, wall_sources.LIST), follow_symlinks=False)
+                    revision = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, public.st_ino,
+                                public.st_mtime_ns, public.st_ctime_ns, os.environ.get("PORTAL_SOURCES_DOMAINS"))
                 except FileNotFoundError:
                     pass
             if revision == self.portal_revision:
                 return
             rows = wall_sources.read_sources(directory, wall_sources.SECRET) if revision else {}
+            listed = wall_sources.read_sources(data, wall_sources.LIST) if revision else {}
             wanted = {}
             for key, row in rows.items():
-                if key in self.settings or not wall_sources.allowed(row["name"]):
+                if key not in listed or key in self.settings or not wall_sources.allowed(row["name"]):
                     continue
                 src = self.portal.get(key)
                 if src is None or src.secret != (row["user"], row["password"]):
@@ -1535,7 +1539,8 @@ class Collector(object):
         try:
             snap = s.poll()
         except AuthError as e:
-            self._stop_all("%s refused %s (%s)" % (s.name, (getattr(s, "secret", None) or ("the account",))[0] or "the account", reason(e, 160)), src=s)
+            account = "the login" if s.key in self.portal else (getattr(s, "secret", None) or ("the account",))[0] or "the account"
+            self._stop_all("%s refused %s (%s)" % (s.name, account, reason(e, 160)), src=s)
             return
         except Paused as e:
             with self.lock:

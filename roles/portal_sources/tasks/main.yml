@@ -1,12 +1,20 @@
 ---
+# The same guard as in the login job: a template marker in any src_* input stops the run before Ansible evaluates it.
+- name: Sources | refuse template markers before reading any source input
+  ansible.builtin.assert:
+    that: lookup('site_sources_literal') | bool
+    quiet: true
+  no_log: true
+  diff: false
+
 - name: Sources | run the check with the selected AAP credential
   site_aap_sources:
     op: "{{ src_op }}"
-    kind: "{{ vars.get('src_kind', '') }}"
-    name: "{{ vars.get('src_name', '') }}"
-    cred_id: "{{ vars.get('src_cred_id', 0) | int }}"
-    new_user: "{{ vars.get('src_new_user', '') }}"
-    src_new_password: "{{ vars.get('src_new_password', '') }}"
+    kind: "{{ src_kind | default('') }}"
+    name: "{{ src_name | default('') }}"
+    cred_id: "{{ src_cred_id | default(0) | int }}"
+    new_user: "{{ src_new_user | default('') }}"
+    src_new_password: "{{ src_new_password | default('') }}"
     by: "{{ src_by }}"
     job: "{{ awx_job_id | default(tower_job_id | default(0)) | int }}"
     ca_path: "{{ portal_sources_aap_ca_path }}"

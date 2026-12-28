@@ -5854,6 +5854,8 @@ class Portal(object):
             self.log.add({"event": "ops_sources_failed", "user": cn, "ip": ip, "why": "cannot manage sources"})
             return 403, {"error": msg}
         op = str(body.get("op") or "").strip().lower()
+        if ops_sources.has_template_marker(op, body.get("kind"), body.get("name")):
+            return 400, ops_sources.code_error("SA-SRC-14")
         if op not in ops_sources.VALID_OPS:
             return 400, {"error": "Unknown sources operation."}
 
@@ -5934,6 +5936,9 @@ class Portal(object):
             cred_id = entry["cred_id"] if op == "again" else 0
         # op == "logins": no extra args needed
 
+        if ops_sources.has_template_marker(name, str(cn or ""), new_user, new_password):
+            return 400, ops_sources.code_error("SA-SRC-14")
+
         allowed, ts = mgr.allow_launch(cn)
         if not allowed:
             self.log.add({"event": "ops_sources_failed", "user": cn, "ip": ip, "op": op, "why": "rate limit"})
@@ -5949,7 +5954,7 @@ class Portal(object):
         tpl = matches[0]
         tid = tpl.get("id")
         pb = str(tpl.get("playbook") or "").replace("\\", "/").strip()
-        if type(tid) is not int or not pb.endswith("site_portal_sources.yml") or tpl.get("survey_enabled") is not True:
+        if type(tid) is not int or pb.rsplit("/", 1)[-1] != "site_portal_sources.yml" or tpl.get("survey_enabled") is not True:
             mgr.give_back(cn, ts)
             self.log.add({"event": "ops_sources_failed", "user": cn, "ip": ip, "op": op, "kind": kind, "name": name, "code": "SA-SRC-08", "why": "template playbook or survey invalid"})
             return 502, ops_sources.code_error("SA-SRC-08")
@@ -5963,11 +5968,12 @@ class Portal(object):
 
         extra = {
             "src_op": op,
-            "src_kind": kind,
             "src_name": name,
             "src_cred_id": cred_id,
             "src_by": str(cn or ""),
         }
+        if op != "logins":
+            extra["src_kind"] = kind
         if op == "test" and new_password:
             extra["src_new_user"] = new_user
             extra["src_new_password"] = new_password
@@ -5989,6 +5995,8 @@ class Portal(object):
 
     def poll_ops_source(self, cn, run_id, wall=None, mgr=None):
         """1.198.0: Poll a user's own Sources job run and sanitize its result."""
+        if run_id and not self.cfg.page_allowed(cn, "ops", "Sources"):
+            return 403, {"error": portal_access.denied_message(self.cfg, "ops", "Sources")}
         if ops_sources is None or mgr is None:
             return 503, {"error": "SA-SRC-09: Sources module unavailable."}
         rec = mgr.get_run(cn, run_id)
@@ -5998,10 +6006,12 @@ class Portal(object):
             return 200, {"state": rec["state"], "result": rec["result"], "job": rec["job"]}
         code, row = self.aap.call("GET", "jobs/%d/" % rec["job"])
         if code != 200 or not isinstance(row, dict):
-            return 200, {"state": "running", "result": None, "job": rec["job"]}
+            row = {}
         status = str(row.get("status") or "").lower()
         if status not in DONE:
-            return 200, {"state": "running", "result": None, "job": rec["job"]}
+            if code not in (401, 403, 404) and mgr.now_fn() - rec["created_at"] < 20 * 60:
+                return 200, {"state": "running", "result": None, "job": rec["job"]}
+            row = {}  # No final artifact. End with SA-SRC-09.
         art = (row.get("artifacts") or {}).get("portal_sources") if isinstance(row.get("artifacts"), dict) else None
         res = ops_sources.sanitize_result(art, op=rec["op"], kind=rec["kind"], name=rec["name"])
         if res is None:
@@ -6018,7 +6028,7 @@ class Portal(object):
         else:
             res["ok"] = False
             final_state = "failed"
-        done = mgr.finish_run(rec["run"], final_state, res)
+        done = mgr.finish_run(rec["run"], final_state, res, finished=row.get("finished"))
         return 200, {"state": done["state"], "result": done["result"], "job": done["job"]}
 
     def _decision_approval(self, cn, ip, aid, decision):
@@ -9110,8 +9120,8 @@ class WallLive(object):
             _safe_add(log, {"event": "wall", "source": k, "state": "login not readable", "why": why})
         if self.collector is None and wall_live is not None:
             src = wall_sources(cfg, log, self.no_source)
-            if src or getattr(cfg, "wall", True) is not False:
-                # 1.198.0: start the collector even with zero sources so portal-added sources are picked up without restart.
+            if src or (getattr(cfg, "wall", True) and getattr(cfg, "portal_sources", True)):
+                # With Sources on, pick up the first portal source without a restart.
                 # the history covers the sustained window and three reads more (portal_wall_high_minutes up to 240)
                 keep = max(3900, cfg.wall_opts["high_minutes"] * 60 + 3 * cfg.wall_opts["seconds"])
                 try:
