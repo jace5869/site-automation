@@ -7,8 +7,9 @@ back into every problem (act_analysis_parse). The scripted model does what the m
 offered them its action protocol (its tools, the action schema, a "{" to go on from): it answers as a step - a
 plan - not with the analysis. With the environment the jobs give ACT here (_site_act_plain_env, roles/site_act/
 tasks/env.yml) ACT offers none of it and the answer is the analysis. Up to ACT 0.7.3 the plan was all that came
-back without it; since 0.7.4 ACT itself offers no action protocol when it only reads piped evidence, so the
-answer is the analysis either way and the jobs keep the environment as a second guard.
+back without it; since 0.7.4 ACT itself sends no tools, no action schema and no "{" prefill when it only reads
+piped evidence, so the answer is the analysis either way and the jobs keep the environment as a second guard.
+(Not covered here: after two empty replies ACT 0.7.4 still asks once for a JSON action, with or without it.)
 Standard library only: python3 tests/test_alarm_act_contract.py"""
 import http.server
 import json
@@ -50,9 +51,9 @@ class ActEvidenceContract(unittest.TestCase):
     def test_plain_env(self):
         self.assertEqual(plain_env(), {"ACT_TOOLS": "0", "ACT_JSON_MODE": "0", "ACT_PREFILL": "0"})
 
-    def test_without_the_plain_env_act_offers_no_action_protocol_either(self):
+    def test_without_the_plain_env_act_sends_no_tools_schema_or_prefill_either(self):
         # the case seen at a site up to ACT 0.7.3: ACT offered the action protocol in this mode too, and the model
-        # answered with a plan. ACT 0.7.4 no longer offers it for piped evidence: the analysis comes back.
+        # answered with a plan. ACT 0.7.4 sends no tools, schema or prefill for piped evidence: the analysis comes back.
         problems = va.vm_alarm_problems(DATA)["problems"]
         rec, bodies = self.ask({})
         for body in bodies:
