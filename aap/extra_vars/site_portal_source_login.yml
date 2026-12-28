@@ -104,3 +104,14 @@
 ## ESXi hosts named here (and keep their own lists). Set them in all.yml. names: whole, or short
 ## either way (web01 = web01.example.mil); * and ?; any case
 # site_exclude_hosts: []
+
+# ---- portal_sources ------------------------------------------------------------------------------
+## The portal sends these with each run of "Site portal - sources" (not settings to fill in by
+## hand). what the source is: vcenter or ontap
+# src_kind: ""
+
+## the address of the source
+# src_name: ""
+
+## the id of the AAP credential picked in the sheet (0: a new login was typed)
+# src_cred_id: 0
