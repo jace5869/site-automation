@@ -129,11 +129,11 @@ def _cpu_high(st, days):
                 (st.get("cpu_max_5m") or 0, "5 min, 24 hours")), key=lambda x: x[0])
 
 
-def _history(st, cpus):
+def _history(st, cpus, high):
     source = {300: "5-minute values", 1800: "vCenter 30-minute averages"}.get(st.get("interval"), "vCenter 2-hour averages")
     days = _num(st.get("days") or 0)
     lines = ["%s, %s day%s" % (source, days, "" if days == 1 else "s")]
-    if st.get("recurring"):
+    if st.get("recurring") and (st.get("cpu_p95_exact") or 0) < high:     # busy all day: no single hour to name
         lines.append("Busy %s, %s of %d vCPUs" % (st["pattern"], _num(cpus * st["recurring"] / 100), cpus))
     return lines
 
@@ -184,7 +184,7 @@ def rightsize(vm, opts=None):
 
     stored = st.get("interval") == 300
     if stored or st.get("db_checked"):
-        out["history"] = _history(st, cpus)
+        out["history"] = _history(st, cpus, o["cpu_high_pct"])
 
     # memory the host took back, a limit, and full guest disks: said whatever the history
     balloon, swapped = st.get("balloon_mb_max") or 0, st.get("swapped_mb_max") or 0
@@ -428,28 +428,34 @@ def _where(v, multi):
     return "%s / %s" % (_short(v.get("vcenter")), c) if multi else c
 
 
-def _change(part):
+NBSP = "\u00a0"                                          # "8 → 4" never breaks over lines in a table
+
+
+def _change(part, gap=" "):
     if not part["change"]:
         return "%s" % part["now"]
-    return "%s → %s" % (part["now"], part["suggested"])
+    return "%s%s→%s%s" % (part["now"], gap, gap, part["suggested"])
 
 
 def _used(st, k):
     high, window = _cpu_high(st, 30) if k == "cpu" else (st.get("mem_max"), _window(st, 30))
     if k == "cpu" and st.get("interval") == 300:
         high = st.get("peak") or None
+    if st.get(k + "_p95") is None and high is None:
+        return "-"
     return "%s / %s (%s)" % (_pct(st.get(k + "_p95")), _pct(high), window)
 
 
 def _reasons(s, include_taken=True):
     notes = [n for n in s["notes"] if include_taken or not n.startswith("Memory taken back")]
-    return ". ".join(line.rstrip(".") for line in s["why"] + notes)
+    lines = [line.rstrip(".") for line in s["why"] + notes]
+    return ". ".join(line if line.startswith("vCPU") else line[:1].upper() + line[1:] for line in lines)
 
 
 def _size_row(v, multi):
     s, st = v["size"], v.get("stats") or {}
     why = ".\n".join(filter(None, [_reasons(s, include_taken=False)] + s.get("history", [])))
-    return [v.get("name", ""), _where(v, multi), _change(s["cpu"]), _used(st, "cpu"), _pct(st.get("ready_p95")), _change(s["mem"]),
+    return [v.get("name", ""), _where(v, multi), _change(s["cpu"], NBSP), _used(st, "cpu"), _pct(st.get("ready_p95")), _change(s["mem"], NBSP),
             _used(st, "mem"), s["confidence"], why]
 
 
@@ -512,7 +518,8 @@ def vm_rightsize_doc(result, sized, opts=None):
     if by[TOO_SMALL]:
         sections.append(_table("Too small", "CPU busy, or active memory near all it has, on %d days or more%s. More "
                                "vCPUs or memory suggested (amber), the most certain first.%s" % (
-                                   o["grow_days"], span, " Together: %d vCPUs and %s GB more." % (grow_c, grow_m) if grow_c or grow_m else ""),
+                                   o["grow_days"], span, " Together: %s more." % " and ".join(
+                                       ["%d vCPUs" % grow_c] * bool(grow_c) + ["%s GB" % grow_m] * bool(grow_m)) if grow_c or grow_m else ""),
                                [_size_row(v, multi) for v in by[TOO_SMALL]], "warning", mx,
                                row_status=["warning"] * len(by[TOO_SMALL]), cell=[_cells(v, o) for v in by[TOO_SMALL]]))
     if by[LIMITED]:

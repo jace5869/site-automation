@@ -475,6 +475,14 @@ class StoredPeaks(unittest.TestCase):
         self.assertIn("averaged 100% CPU 40 days ago", notes)
         self.assertIn("Kept for another 15 min that averaged 80% CPU.", notes)
 
+    def test_rows_read_well(self):
+        row = f._size_row(f.vm_rightsize([self.workload(base=9200)])[0], False)
+        self.assertEqual((row[2], row[6]), ("8\u00a0→\u00a012", "-"))              # one line; no memory readings: no window
+        self.assertNotIn("Busy ", row[-1])                                  # busy all day: no single hour to name
+        d = f.vm_rightsize_doc(Report.RES, f.vm_rightsize([self.workload(base=9200)]))
+        self.assertIn("Together: 4 vCPUs more.", str(d))
+        self.assertIn(". Memory: about", f._size_row(f.vm_rightsize([vm("w", cpus=8, mem_gb=32, cpu=10.0, mem=10.0)])[0], False)[-1])
+
     def test_discount_note_and_email_sentences(self):
         v = self.workload([(0, [10000] * 3)], days=41)
         row = f._size_row(f.vm_rightsize([v])[0], False)
@@ -613,7 +621,7 @@ class Report(unittest.TestCase):
         d["sections"] = d["sections"][1:]                                              # CPU ready low everywhere: said first (1.31.0)
         big = d["sections"][2]
         self.assertEqual(big["columns"], f.SIZE_COLS)
-        self.assertEqual(big["rows"][0][:3], ["web01", "vc01 / CL1", "8 → 4"])          # two vCenters: the vCenter with the cluster
+        self.assertEqual(big["rows"][0][:3], ["web01", "vc01 / CL1", "8\u00a0→\u00a04"])          # two vCenters: the vCenter with the cluster
         self.assertEqual(big["cell_status"][0][2], "ok")
         self.assertEqual(d["sections"][0]["row_status"], ["warning"])
         self.assertEqual(d["sections"][0]["cell_status"][0][2], "warning")
