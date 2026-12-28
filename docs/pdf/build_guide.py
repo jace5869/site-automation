@@ -796,7 +796,7 @@ story += section("10. Current status and limits", [callout("note", "Where things
     "of this guide were run end to end against a simulated model endpoint; their first run against "
     "GenAI.mil is Phase 1 of the rollout.",
 ])])
-story.append(H2("What changed in 0.6.22 to 0.7.2"))
+story.append(H2("What changed in 0.6.22 to 0.7.3"))
 story += bullets([
     "**0.6.22:** the model's answer is streamed (`ACT_STREAM`; ESC cancels at once; a gateway that cannot "
     "stream falls back by itself); `ACT_TEMPERATURE=auto` (Gemini 3 and the reasoning models get their "
@@ -822,6 +822,10 @@ story += bullets([
     "**0.7.2:** at the command line the model you pick in `:setup`, `:model` or `:worker` runs the steps at once, a "
     "number is never taken as a model name, and a model your key may not use is replaced by one that works. "
     "Jobs keep choosing their model as before.",
+    "**0.7.3:** a clean-up of a full partition finishes: ACT looks, asks once, deletes, checks the free space and "
+    "stops. A yes counts for that change only, a no ends the task and nothing is deleted. ACT stops by itself when it "
+    "goes in circles. Answers at the command line have headings, lined-up tables and some color "
+    "(`ACT_FORMAT=0` turns that off).",
 ])
 story += bullets([
     "**Templates, not yet tested:** the Windows Ansible play, the Event-Driven Ansible rulebook, and the "

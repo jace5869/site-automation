@@ -11,6 +11,10 @@
 - Workflow 42 and the standalone tmp cleanup are unchanged.
 - **Ask ACT in the portal**: plain report website pages show an **Ask ACT in the portal** link right after the heading that opens the same report in the site portal (never shown inside the portal, on the index, in `*-files/` pages, in email/attachments, in print, without a portal address, or when `site_act_enabled: false`).
 
+- **ACT 0.7.3**: a clean-up of a full partition finishes and says what it freed. A yes counts for one change, a no ends
+  the task with nothing changed. ACT stops by itself when it goes in circles. Answers at the command line have headings,
+  lined-up tables and some color. Details: ACT changelog 0.7.3.
+
 **To set up**
 
 1. Sync the AAP project and run **Site portal - deploy** for the new button text. No template setup is needed.

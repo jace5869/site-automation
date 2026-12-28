@@ -46,6 +46,7 @@ Environment:
   GENAI_BETA_MODEL (optional) default gemini-2.5-pro; run :models for the live list
   ACT_AUDIT_LOG   audit JSONL path (default $XDG_STATE_HOME/act/audit.jsonl, off disables)
   ACT_SPINNER     0 disables animated progress
+  ACT_FORMAT      0 disables terminal Markdown formatting of answers
   ACT_CONFIG      (optional)  alternate per-user setup file path
   ACT_MODEL_DISCOVERY (optional) 1 (default) = query the provider's live /models list at
                   startup when a key is set; 0 disables the startup query
@@ -116,13 +117,14 @@ Environment:
   The full list of variables (limits, debug, theme, ...) is in README.md.
 """
 
-ACT_VERSION = "0.7.2"  # bump when delivering; check with: act --version
+ACT_VERSION = "0.7.3"  # bump when delivering; check with: act --version
 
 import argparse
 import codecs
 import concurrent.futures
 import contextlib
 import email.utils
+import errno
 import fcntl
 import getpass
 import hashlib
@@ -608,7 +610,9 @@ def save_model_formats(name=None, path=None):
     record["formats"] = formats
     try:
         _write_config_document(path, document)
-    except OSError:
+    except OSError as exc:
+        if _space_error(exc):
+            print(yellow("Config not saved. " + _storage_message(exc)), file=sys.stderr)
         return False
     return True
 
@@ -637,7 +641,9 @@ def save_model_features(name=None, path=None):
     record["features"] = features
     try:
         _write_config_document(path, document)
-    except OSError:
+    except OSError as exc:
+        if _space_error(exc):
+            print(yellow("Config not saved. " + _storage_message(exc)), file=sys.stderr)
         return False
     return True
 
@@ -1142,7 +1148,7 @@ def _session_id():
     return _SESSION_ID
 
 
-def _open_jsonl(path, dir_fd=None):
+def _open_jsonl(path, dir_fd=None, readable=False):
     """Check the opened object too. A substituted symlink or FIFO must never receive events."""
     if dir_fd is None and path == AUDIT_PATH:
         if path == _state_path("audit.jsonl"):
@@ -1151,7 +1157,7 @@ def _open_jsonl(path, dir_fd=None):
             _check_directory(os.path.dirname(path), private=False)
     if dir_fd is None and os.path.lexists(path) and not _private_file(os.lstat(path)):
         raise OSError("expected a private regular file owned by you, symlinks are refused")
-    access = os.O_RDWR if dir_fd is None and path == AUDIT_PATH else os.O_WRONLY
+    access = os.O_RDWR if readable or (dir_fd is None and path == AUDIT_PATH) else os.O_WRONLY
     flags = access | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
     fd = os.open(path, flags, 0o600, dir_fd=dir_fd)
     try:
@@ -1169,26 +1175,36 @@ def _audit_warning(exc):
     if not _AUDIT_WARNED:
         _AUDIT_WARNED = True
         reason = exc.strerror or str(exc)
-        print(red("act: could not write audit log {0}: {1}. Changes blocked. "
+        print(red("act: ACT-AUDIT: could not write audit log {0}: {1}. Changes blocked. "
                   "Use a writable private directory (0700), a 0600 log and check free space.".format(
             _one_line(AUDIT_PATH), _one_line(reason))), file=sys.stderr)
+
+
+def _space_error(exc):
+    return getattr(exc, "errno", None) in (errno.ENOSPC, errno.EDQUOT)
+
+
+def _storage_message(exc):
+    if _space_error(exc):
+        return "ACT-SPACE: Free space or raise your quota and retry."
+    return _one_line(exc)
 
 
 def _check_audit():
     if AUDIT_PATH:
         try:
-            os.close(_open_jsonl(AUDIT_PATH))
+            _audit_append(None)
         except OSError as exc:
             _audit_warning(exc)
 
 
-def _previous_digest(fd):
-    """Hash the last complete record, including its newline, under the append lock."""
-    end = os.fstat(fd).st_size
+def _previous_digest(fd, end=None):
+    """Hash the last line including LF. A torn tail is hashed as it will be repaired."""
+    if end is None:
+        end = os.fstat(fd).st_size
     if not end:
         return None
-    if os.pread(fd, 1, end - 1) != b"\n":
-        raise OSError("incomplete audit record")
+    torn = os.pread(fd, 1, end - 1) != b"\n"
     start = end - 1
     while start:
         size = min(start, 8192)
@@ -1204,32 +1220,255 @@ def _previous_digest(fd):
             raise OSError("audit log changed during append")
         digest.update(chunk)
         start += len(chunk)
+    if torn:
+        digest.update(b"\n")
     return digest.hexdigest()
 
 
+def _locked_write(fd, data, path=None):
+    """Roll back partial writes and delayed allocation failures before unlocking."""
+    st = os.fstat(fd)
+    try:
+        if os.write(fd, data) != len(data):
+            raise OSError(errno.ENOSPC, "incomplete write")
+        os.fsync(fd)
+    except BaseException:
+        try:
+            os.ftruncate(fd, st.st_size)
+            os.fsync(fd)
+        except OSError as exc:
+            raise OSError("audit rollback failed; inspect log before retrying") from exc
+        raise
+    if path:
+        _AUDIT_TIPS[path] = ((st.st_dev, st.st_ino), st.st_size, len(data),
+                             hashlib.sha256(data).digest())
+
+
+def _check_tip(path, fd):
+    st = os.fstat(fd)
+    tip = _AUDIT_TIPS.get(path)
+    if tip:
+        previous, offset, size, digest = tip
+        if (previous != (st.st_dev, st.st_ino) or st.st_size < offset + size
+                or hashlib.sha256(os.pread(fd, size, offset)).digest() != digest):
+            raise OSError("audit log replaced or modified; inspect it and restart ACT")
+    return st.st_size
+
+
+def _json_line(record):
+    return (json.dumps(record, default=str) + "\n").encode("utf-8", "replace")
+
+
+def _repair_tail(fd, path):
+    end = os.fstat(fd).st_size
+    if end and os.pread(fd, 1, end - 1) != b"\n":
+        record = {"event": "audit_repaired", "ts": time.time(),
+                  "prev_sha256": _previous_digest(fd)}
+        _locked_write(fd, b"\n" + _json_line(record), path)
+
+
+_FALLBACK_DIR = "/dev/shm/act-{0}".format(os.geteuid())
+_FALLBACK_WARNED = False
+
+
+def _fallback_line(record, previous):
+    row = dict(record, prev_sha256=previous)
+    # Check the final record too, even when it has no successor yet.
+    row["record_sha256"] = hashlib.sha256(_json_line(row)).hexdigest()
+    return _json_line(row)
+
+
+def _repair_prefix(main, offset):
+    """If even the repair failed for lack of space, replay it before the spill."""
+    if offset and os.pread(main, 1, offset - 1) != b"\n":
+        return b"\n" + _json_line({"event": "audit_repaired",
+                                   "prev_sha256": _previous_digest(main, offset)})
+    return b""
+
+
+def _verify_fallback(data, main):
+    previous = None
+    prefix = b""
+    offset = 0
+    try:
+        lines = data.splitlines(True)
+        for i, line in enumerate(lines):
+            # A cut-off record can only be followed by a checksummed repair
+            # covering both its exact bytes and the preceding complete line.
+            if i and i + 1 < len(lines) and lines[i + 1].startswith(b'{"event": "audit_repaired",'):
+                marker = json.loads(lines[i + 1].decode("utf-8"))
+                if marker["previous_complete"] != previous:
+                    raise ValueError()
+                previous = hashlib.sha256(line).hexdigest()
+                continue
+            row = json.loads(line.decode("utf-8"))
+            if not isinstance(row, dict) or line != _json_line(row):
+                raise ValueError()
+            checksum = row.pop("record_sha256")
+            if checksum != hashlib.sha256(_json_line(row)).hexdigest():
+                raise ValueError()
+            if i == 0:
+                offset = row["main_size"]
+                if (row["event"] != "audit_fallback" or row["main_log"] != AUDIT_PATH
+                        or not isinstance(offset, int) or offset < 0
+                        or offset > (os.fstat(main).st_size if main is not None else 0)):
+                    raise ValueError()
+                anchor = _previous_digest(main, offset) if offset else None
+                prefix = _repair_prefix(main, offset)
+                previous = hashlib.sha256(prefix[1:]).hexdigest() if prefix else anchor
+                if row["main_sha256"] != anchor:
+                    raise ValueError()
+            if row["prev_sha256"] != previous:
+                raise ValueError()
+            previous = hashlib.sha256(line).hexdigest()
+    except (ValueError, KeyError, TypeError, RecursionError, OverflowError) as exc:
+        raise OSError("invalid fallback audit chain or wrong main log; inspect before retrying") from exc
+    return offset, previous, prefix
+
+
+def _same_filesystem(device, directory):
+    return device == directory.st_dev
+
+
+def _fallback(main, rec, create=False):
+    """Hold the main lock then pin and lock the private spill directory, including unlink."""
+    global _FALLBACK_WARNED
+    name = "audit-" + sha256_text(AUDIT_PATH)[:12] + ".jsonl"
+    path = os.path.join(_FALLBACK_DIR, name)
+    if AUDIT_PATH == path:
+        if create:
+            raise OSError("no separate audit filesystem")
+        return False
+    if create:
+        try:
+            os.mkdir(_FALLBACK_DIR, 0o700)
+        except FileExistsError:
+            pass
+    elif not os.path.lexists(_FALLBACK_DIR):
+        return False
+    with _open_directory(_FALLBACK_DIR) as directory:
+        st = _check_directory(_FALLBACK_DIR, fd=directory)
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            raise OSError("unsafe fallback directory permissions")
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        try:
+            entry = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            if not create:
+                _AUDIT_TIPS.pop(path, None)
+                return False
+        else:
+            if not _private_file(entry):
+                raise OSError("unsafe fallback audit file")
+        if main is None:
+            # Creation failed before a log existed. Do not fork an existing chain.
+            parent = AUDIT_PATH
+            while not os.path.exists(parent):
+                parent = os.path.dirname(parent)
+            if parent == AUDIT_PATH:
+                raise OSError("main audit log appeared; retry")
+            device = os.stat(parent).st_dev
+        else:
+            device = os.fstat(main).st_dev
+        if _same_filesystem(device, st):
+            raise OSError("fallback must be on another filesystem")
+        fd = _open_jsonl(name, directory, readable=True)
+        try:
+            size = _check_tip(path, fd)
+            data = os.pread(fd, size, 0)
+            if len(data) != size:
+                raise OSError("short read of fallback audit log")
+            if data and not data.endswith(b"\n"):
+                complete, separator, torn = data.rpartition(b"\n")
+                if not separator:
+                    raise OSError("incomplete fallback header; cannot verify main log")
+                _, previous, _ = _verify_fallback(complete + separator, main)
+                repair = b"\n" + _fallback_line(
+                    {"event": "audit_repaired", "previous_complete": previous},
+                    hashlib.sha256(torn + b"\n").hexdigest())
+                _locked_write(fd, repair, path)
+                data += repair
+            if data:
+                offset, previous, prefix = _verify_fallback(data, main)
+                data = prefix + data
+                if main is not None and not create:
+                    # An interrupted merge is a byte-for-byte prefix at the original offset.
+                    merged = os.fstat(main).st_size - offset
+                    if merged > len(data) or os.pread(main, merged, offset) != data[:merged]:
+                        raise OSError("main log diverged from fallback; inspect both logs")
+                    try:
+                        if merged < len(data):
+                            _locked_write(main, data[merged:], AUDIT_PATH)
+                        else:
+                            os.fsync(main)
+                    except OSError as exc:
+                        if not _space_error(exc):
+                            raise
+                    else:
+                        # Sync the directory entry as well when the main log was just created.
+                        parent = os.open(os.path.dirname(AUDIT_PATH), os.O_DIRECTORY | os.O_RDONLY)
+                        try:
+                            os.fsync(parent)
+                        finally:
+                            os.close(parent)
+                        os.unlink(name, dir_fd=directory)
+                        _AUDIT_TIPS.pop(path, None)
+                        return False
+            elif not create:
+                return False
+            else:
+                offset = os.fstat(main).st_size if main is not None else 0
+                previous = _previous_digest(main) if offset else None
+                prefix = _repair_prefix(main, offset)
+                header = _fallback_line(
+                    {"event": "audit_fallback", "main_log": AUDIT_PATH,
+                     "main_sha256": previous, "main_size": offset},
+                    hashlib.sha256(prefix[1:]).hexdigest() if prefix else previous)
+                _locked_write(fd, header, path)
+                previous = hashlib.sha256(header).hexdigest()
+            if rec is not None:
+                _locked_write(fd, _fallback_line(rec, previous), path)
+            if not _FALLBACK_WARNED:
+                print(yellow("ACT-SPACE: temporary audit log " + path +
+                             ". Free space to merge before reboot."), file=sys.stderr)
+                _FALLBACK_WARNED = True
+            return True
+        finally:
+            os.close(fd)
+
+
+def _audit_append(rec):
+    try:
+        fd = _open_jsonl(AUDIT_PATH)
+    except OSError as exc:
+        if not _space_error(exc) or AUDIT_PATH in _AUDIT_TIPS:
+            raise
+        _fallback(None, rec, create=True)
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _check_tip(AUDIT_PATH, fd)
+        if _fallback(fd, rec):
+            return
+        try:
+            _repair_tail(fd, AUDIT_PATH)
+            if rec is not None:
+                _locked_write(fd, _json_line(dict(rec, prev_sha256=_previous_digest(fd))), AUDIT_PATH)
+        except OSError as exc:
+            if not _space_error(exc):
+                raise
+            _fallback(fd, rec, create=True)
+    finally:
+        os.close(fd)
+
+
 def _append_jsonl(path, rec, dir_fd=None):
-    """Serialize audit appends across processes. Undo records must remain lossless."""
+    if dir_fd is None and path == AUDIT_PATH:
+        return _audit_append(rec)
     fd = _open_jsonl(path, dir_fd)
     try:
-        audit = dir_fd is None and path == AUDIT_PATH
-        if audit:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            st = os.fstat(fd)
-            identity = (st.st_dev, st.st_ino)
-            tip = _AUDIT_TIPS.get(path)
-            if tip:
-                previous, offset, size, digest = tip
-                if (previous != identity or st.st_size < offset + size
-                        or hashlib.sha256(os.pread(fd, size, offset)).digest() != digest):
-                    raise OSError("audit log replaced or modified; inspect it and restart ACT")
-            rec = dict(rec, prev_sha256=_previous_digest(fd))
-        elif dir_fd is None:
-            rec = _safe_record(rec)
-        line = (json.dumps(rec, default=str) + "\n").encode("utf-8", "replace")
-        if os.write(fd, line) != len(line):
-            raise OSError("incomplete write")
-        if audit:
-            _AUDIT_TIPS[path] = (identity, st.st_size, len(line), hashlib.sha256(line).digest())
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _locked_write(fd, _json_line(rec if dir_fd is not None else _safe_record(rec)))
     finally:
         os.close(fd)
 
@@ -1398,7 +1637,7 @@ def write_result_file(path, record):
             except OSError:
                 pass
         sys.stderr.write("act: could not write result file {0}: {1}\n".format(
-            path, sanitize_terminal(str(e))))
+            _one_line(path), _storage_message(e)))
         return False
 
 
@@ -1587,7 +1826,7 @@ def record_mutation(path, backup, content, created, meta=None):
             source = backup or journal
         except OSError as exc:
             rec["session_only"] = True
-            print(red("act: could not write undo journal: " + _one_line(exc)), file=sys.stderr)
+            print(red("act: could not write undo journal: " + _storage_message(exc)), file=sys.stderr)
     print(grey("  backup: " + _one_line(source) + "   undo: :undo"), file=sys.stderr)
 
 
@@ -1981,7 +2220,7 @@ def c(text, code):
 # 256-color). Pick one with --theme NAME or ACT_THEME=NAME. NO_COLOR / non-tty still
 # wins (everything prints plain). "mono" forces plain even on a color terminal.
 THEMES = {
-    "default":   {"bold": "1", "red": "31", "green": "32", "yellow": "33", "blue": "34", "grey": "90"},
+    "default":   {"bold": "1", "red": "31", "green": "32", "yellow": "33", "blue": "36", "grey": "90"},  # cyan: 34 vanishes on black
     "dark":      {"bold": "1", "red": "91", "green": "92", "yellow": "93", "blue": "94", "grey": "90"},
     "light":     {"bold": "1", "red": "31", "green": "32", "yellow": "33", "blue": "34", "grey": "2;30"},
     "mono":      {"bold": "1", "red": "",   "green": "",   "yellow": "",   "blue": "",   "grey": ""},
@@ -2059,6 +2298,910 @@ def _approval_text(text, keep_lines=False):
     """Show controls as data, including the ESC of a complete terminal sequence."""
     return "".join(ch if ch.isprintable() or keep_lines and ch == "\n"
                    else "<U+{0:04X}>".format(ord(ch)) for ch in str(text))
+
+
+# --------------------------------------------------------------------------- #
+# Terminal Markdown answer formatter (0.7.3)
+# Single place for text, colour and table rules so the Windows port matches.
+# --------------------------------------------------------------------------- #
+ANSWER_RULES = {
+    "severity": {
+        "red":    ("critical", "urgent", "failed", "error", "down"),
+        "yellow": ("warning", "degraded"),
+        "green":  ("ok", "passed", "healthy", "running"),
+    },
+    "percent_header_include": r"\b(?:use|used)\b",
+    "percent_header_exclude": r"free|avail",
+    "percent_thresholds": ((95.0, "red"), (85.0, "yellow")),
+    "code_role": "blue",       # single theme colour readable on dark and light
+    "heading_role": "blue",    # headings are bold + theme accent
+    "rule_role": "grey",       # thin horizontal rules and table underline
+    "fence_indent": "    ",    # 4 spaces; never wrapped, never changed, never coloured
+    "table_gap": "  ",         # 2 spaces between columns; no outer box
+    "break_chars": "/._-",     # wrap long tokens at spaces or after these characters
+    "bullet_utf8": "\u2022",
+    "bullet_ascii": "-",
+    "rule_utf8": "\u2500",
+    "rule_ascii": "-",
+}
+
+_ANSWER_SEVERITY_COLOR = {}
+for _ans_col, _ans_words in ANSWER_RULES["severity"].items():
+    for _ans_w in _ans_words:
+        _ANSWER_SEVERITY_COLOR[_ans_w] = _ans_col
+_ANSWER_SEVERITY_RE = re.compile(
+    r"\s*(" + "|".join(sorted(_ANSWER_SEVERITY_COLOR, key=len, reverse=True))
+    + r")(?=\s*$|\s*[(:,;!]|\.(?:\s|$)|\s+[-\u2013\u2014]\s)",      # "failed: timeout", never "not running" or "0 failed"
+    re.IGNORECASE,
+)
+_ANSWER_PCT_INCLUDE_RE = re.compile(ANSWER_RULES["percent_header_include"], re.IGNORECASE)
+_ANSWER_PCT_EXCLUDE_RE = re.compile(ANSWER_RULES["percent_header_exclude"], re.IGNORECASE)
+_ANSWER_PCT_CELL_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*%\s*$")
+_ANSWER_HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(.*)$")
+_ANSWER_HR_RE = re.compile(r"^[ ]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+_ANSWER_BULLET_RE = re.compile(r"^([ \t]*)[-*+\u2022][ \t]+(.*)$")
+_ANSWER_NUMBER_RE = re.compile(r"^([ \t]*)(\d+[.)])([ \t]+)(.*)$")
+_ANSWER_FENCE_RE = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})(.*)$")
+_ANSWER_CRON_RE = re.compile(
+    r"^[ \t]*(?:[\d*][\d*,/-]*[ \t]+){3}(?:[\d*,/-]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)+"
+    r"[ \t]+(?:[\d*,/-]|sun|mon|tue|wed|thu|fri|sat)+(?=[ \t]|$)", re.I)
+_ANSWER_SEP_CELL_RE = re.compile(r"^:?-{1,}:?$")
+_ANSWER_OPEN_OK = frozenset(" ([{\"':-")
+_ANSWER_CLOSE_OK = frozenset(" .,;:!?)]}\"'")
+_ANSWER_DELIM_RE = re.compile(r"`+|\*+|_+")
+
+
+def _answer_emphasis_close(text, start, mark):
+    """Match a whole delimiter run, ignoring runs inside matching backticks."""
+    ticks = 0
+    for m in _ANSWER_DELIM_RE.finditer(text, start):
+        k, end = m.span()
+        if text[k] == "`":
+            if not ticks:
+                ticks = end - k
+            elif ticks == end - k:
+                ticks = 0
+            continue
+        if ticks or text[k] != mark[0]:
+            continue
+        if (k > start and end - k == len(mark) and not text[k - 1].isspace()
+                and text[k - 1] not in "/\\*" and (end == len(text) or text[end] in _ANSWER_CLOSE_OK)
+                and not (end + 1 < len(text) and text[end] == "." and text[end + 1].isalnum())):
+            return k
+        # A fresh opener starts its own search. Never consume a prior filename
+        # (e.g. __init__.py) or rescan a long sequence of unclosed openers.
+        if len(mark) == 1 or (end - k == 2 and text[k - 1] in _ANSWER_OPEN_OK):
+            break
+    return -1
+
+
+def _stdout_is_utf8():
+    enc = getattr(sys.stdout, "encoding", None) or ""
+    return enc.lower().replace("-", "").replace("_", "") == "utf8"
+
+
+def _answer_theme_is_mono():
+    return not any(_THEME.get(k) for k in ("red", "green", "yellow", "blue", "grey"))
+
+
+def _answer_width(width=None):
+    if width is not None:
+        return max(1, int(width))
+    try:
+        cols = os.get_terminal_size(sys.stdout.fileno()).columns
+        if cols and cols > 0:
+            return cols
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        env_cols = int(os.environ.get("COLUMNS", ""))
+        if env_cols > 0:
+            return env_cols
+    except ValueError:
+        pass
+    return 80
+
+
+def _answer_style(text, bold_on=False, color="", use_color=False):
+    if not text or not use_color:
+        return text
+    parts = []
+    if bold_on:
+        b = _THEME.get("bold", "1")
+        if b:
+            parts.append(b)
+    if color:
+        col = _THEME.get(color, "")
+        if col:
+            if bold_on and col.startswith("1;"):
+                parts = [col]
+            else:
+                parts.append(col)
+    if not parts:
+        return text
+    return "\033[{0}m{1}\033[0m".format(";".join(parts), text)
+
+
+def _disp_width(text):
+    """Terminal display width using unicodedata (wide/fullwidth=2, combining/format=0)."""
+    total = 0
+    for ch in text:
+        if ch == "\t":
+            total += 4
+        elif unicodedata.combining(ch) or unicodedata.category(ch) in ("Cf", "Mn", "Me"):
+            continue
+        elif unicodedata.east_asian_width(ch) in ("W", "F"):
+            total += 2
+        else:
+            total += 1
+    return total
+
+
+def _merge_spans(spans):
+    merged = []
+    for txt, b, col, is_code in spans:
+        if not txt:
+            continue
+        if merged and merged[-1][1] == b and merged[-1][2] == col and merged[-1][3] == is_code:
+            merged[-1] = (merged[-1][0] + txt, b, col, is_code)
+        else:
+            merged.append((txt, b, col, is_code))
+    return merged
+
+
+def _render_spans(spans, use_color):
+    if not use_color:
+        return "".join(t for t, _b, _c, _k in spans)
+    parts = []
+    cur = None
+    buf = []
+    for txt, b, col, _k in spans:
+        if not txt:
+            continue
+        key = (b, col)
+        if key != cur:
+            if buf:
+                parts.append(_answer_style("".join(buf), cur[0], cur[1], use_color))
+                buf = []
+            cur = key
+        buf.append(txt)
+    if buf:
+        parts.append(_answer_style("".join(buf), cur[0], cur[1], use_color))
+    return "".join(parts)
+
+
+def _spans_width(spans):
+    return sum(_disp_width(t) for t, _b, _c, _k in spans)
+
+
+def _spans_plain(spans):
+    return "".join(t for t, _b, _c, _k in spans)
+
+
+def _append_plain(out, text, bold_on, color, colorize_severity):
+    if not text:
+        return
+    if not colorize_severity:
+        out.append((text, bold_on, color, False))
+        return
+    m = _ANSWER_SEVERITY_RE.match(text)
+    pos = 0
+    if m:
+        out.append((text[:m.start(1)], bold_on, color, False))
+        out.append((m.group(1), bold_on, _ANSWER_SEVERITY_COLOR[m.group(1).lower()], False))
+        pos = m.end(1)
+    out.append((text[pos:], bold_on, color, False))
+
+
+def _parse_inline(text, use_color, colorize_severity=False, base_bold=False,
+                  base_color="", in_heading=False):
+    """Single-pass O(N) inline parser returning [(text, bold, color, is_code), ...]."""
+    out = []
+    n = len(text)
+    i = 0
+    plain_start = 0
+    no_bt = set()
+    no_link = False
+    code_color = base_color if in_heading else ANSWER_RULES["code_role"]
+
+    def flush(end_idx):
+        if end_idx > plain_start:
+            _append_plain(out, text[plain_start:end_idx], base_bold, base_color,
+                          colorize_severity and not in_heading and not plain_start)
+
+    while i < n:
+        ch = text[i]
+
+        # Inline code span (matching backtick run length; never parsed inside)
+        if ch == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            bt_len = j - i
+            if bt_len not in no_bt:
+                search = j
+                found = -1
+                while search < n:
+                    k = text.find("`", search)
+                    if k == -1:
+                        break
+                    k_end = k
+                    while k_end < n and text[k_end] == "`":
+                        k_end += 1
+                    if k_end - k == bt_len:
+                        found = k
+                        break
+                    search = k_end
+                if found != -1:
+                    flush(i)
+                    if use_color:
+                        inner = text[j:found]
+                        if bt_len > 1 and len(inner) >= 2 and inner[0] == " " and inner[-1] == " ":
+                            if inner.strip(" "):
+                                inner = inner[1:-1]
+                        out.append((inner, base_bold if in_heading else False, code_color, True))
+                    else:
+                        out.append((text[i:found + bt_len], base_bold, base_color, True))
+                    i = found + bt_len
+                    plain_start = i
+                    continue
+                no_bt.add(bt_len)
+            i = j
+            continue
+
+        # Exact runs only. Keep ambiguous single-star globs and Python __init__ literal.
+        if ch in "*_":
+            j = i + 1
+            while j < n and text[j] == ch:
+                j += 1
+            if (j - i <= 2 and (i == 0 or text[i - 1] in _ANSWER_OPEN_OK)
+                    and j < n and not text[j].isspace() and text[j] not in "/\\*."):
+                mark = text[i:j]
+                bold = len(mark) == 2
+                if mark != "*" or text[j] == "(" or i == 0:
+                    found = _answer_emphasis_close(text, j, mark)
+                    if (found >= 0 and not (mark == "__" and text[j:found] == "init")
+                            and (mark != "*" or text[j] == "(" or " " in text[j:found])):
+                        flush(i)
+                        out.extend(_parse_inline(
+                            text[j:found], use_color,
+                            colorize_severity=not in_heading if bold else colorize_severity,
+                            base_bold=bold or base_bold, base_color=base_color,
+                            in_heading=in_heading,
+                        ))
+                        i = found + len(mark)
+                        plain_start = i
+                        continue
+            i = j
+            continue
+
+        # Links [text](url) -> text (url); skip images ![alt](url)
+        if ch == "[" and not no_link and (i == 0 or text[i - 1] != "!"):
+            rb = text.find("]", i + 1)
+            if rb == -1:
+                no_link = True
+                i += 1
+                continue
+            # Reject nested '[' inside link text (move i to inner '[' next iteration)
+            inner_lb = text.find("[", i + 1, rb)
+            if inner_lb != -1:
+                i = inner_lb
+                continue
+            if rb + 1 < n and text[rb + 1] == "(":
+                depth = 1
+                k = rb + 2
+                limit = min(n, rb + 2000)
+                if text.find(")", k, limit) == -1:
+                    i += 1
+                    continue
+                url_end = -1
+                bad_url = False
+                while k < limit:
+                    ck = text[k]
+                    if ck.isspace():
+                        bad_url = True
+                        break
+                    if ck == "(":
+                        depth += 1
+                    elif ck == ")":
+                        depth -= 1
+                        if depth == 0:
+                            url_end = k
+                            break
+                    k += 1
+                if not bad_url and url_end > rb + 2:
+                    label = text[i + 1:rb]
+                    url = text[rb + 2:url_end]
+                    flush(i)
+                    out.extend(_parse_inline(
+                        label, use_color,
+                        colorize_severity=colorize_severity,
+                        base_bold=base_bold, base_color=base_color,
+                        in_heading=in_heading,
+                    ))
+                    out.append((" (" + url + ")", base_bold, base_color, False))
+                    i = url_end + 1
+                    plain_start = i
+                    continue
+            i += 1
+            continue
+
+        i += 1
+
+    flush(n)
+    return _merge_spans(out)
+
+
+def _spans_to_words(spans):
+    """Group styled spans into whitespace-delimited words: [(is_space, [spans]), ...]."""
+    tokens = []
+    cur_space = None
+    cur = []
+    for txt, b, col, is_code in spans:
+        idx = 0
+        ln = len(txt)
+        while idx < ln:
+            sp = txt[idx].isspace()
+            j = idx + 1
+            while j < ln and txt[j].isspace() == sp:
+                j += 1
+            piece = (txt[idx:j], b, col, is_code)
+            if cur_space is None:
+                cur_space = sp
+                cur = [piece]
+            elif sp == cur_space:
+                cur.append(piece)
+            else:
+                tokens.append((cur_space, cur))
+                cur_space = sp
+                cur = [piece]
+            idx = j
+    if cur:
+        tokens.append((cur_space, cur))
+    return tokens
+
+
+def _split_word_at_breaks(word_spans, break_chars):
+    """Split a non-space word AFTER any char in break_chars without dropping chars."""
+    chunks = []
+    cur = []
+    for txt, b, col, is_code in word_spans:
+        start = 0
+        for idx, ch in enumerate(txt):
+            if ch in break_chars:
+                cur.append((txt[start:idx + 1], b, col, is_code))
+                chunks.append(cur)
+                cur = []
+                start = idx + 1
+        if start < len(txt):
+            cur.append((txt[start:], b, col, is_code))
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _wrap_spans(spans, max_width, allow_break_chars=True):
+    """Wrap styled spans to max_width without cutting tokens or ANSI codes."""
+    if max_width < 1:
+        max_width = 1
+    if not spans:
+        return [[]]
+    if _spans_width(spans) <= max_width:
+        return [spans]
+    break_chars = ANSWER_RULES["break_chars"] if allow_break_chars else ""
+    tokens = _spans_to_words(spans)
+    lines = []
+    cur_line = []
+    cur_w = 0
+    pending_space = None
+    pending_sp_w = 0
+
+    for is_space, piece in tokens:
+        if is_space:
+            if cur_line:
+                pending_space = piece
+                pending_sp_w = _spans_width(piece)
+            continue
+        pw = _spans_width(piece)
+        sp_w = pending_sp_w if (cur_line and pending_space) else 0
+        if cur_w + sp_w + pw <= max_width:
+            if cur_line and pending_space:
+                cur_line.extend(pending_space)
+                cur_w += pending_sp_w
+            cur_line.extend(piece)
+            cur_w += pw
+            pending_space = None
+            pending_sp_w = 0
+            continue
+        # Move whole word to next line if it fits by itself
+        if pw <= max_width:
+            if cur_line:
+                lines.append(_merge_spans(cur_line))
+            cur_line = list(piece)
+            cur_w = pw
+            pending_space = None
+            pending_sp_w = 0
+            continue
+        # Word itself exceeds max_width: split after break_chars if enabled
+        if break_chars:
+            chunks = _split_word_at_breaks(piece, break_chars)
+        else:
+            chunks = [piece]
+        if len(chunks) == 1:
+            if cur_line:
+                lines.append(_merge_spans(cur_line))
+            lines.append(_merge_spans(piece))
+            cur_line = []
+            cur_w = 0
+            pending_space = None
+            pending_sp_w = 0
+            continue
+        # Put start of breakable word on current line if its first chunk fits, else next line
+        first_w = _spans_width(chunks[0])
+        if cur_line and cur_w + sp_w + first_w > max_width:
+            lines.append(_merge_spans(cur_line))
+            cur_line = []
+            cur_w = 0
+            pending_space = None
+            pending_sp_w = 0
+        for ch_spans in chunks:
+            cw = _spans_width(ch_spans)
+            sp_w = pending_sp_w if (cur_line and pending_space) else 0
+            if cur_line and cur_w + sp_w + cw <= max_width:
+                if pending_space:
+                    cur_line.extend(pending_space)
+                    cur_w += pending_sp_w
+                cur_line.extend(ch_spans)
+                cur_w += cw
+            else:
+                if cur_line:
+                    lines.append(_merge_spans(cur_line))
+                cur_line = list(ch_spans)
+                cur_w = cw
+            pending_space = None
+            pending_sp_w = 0
+
+    if cur_line:
+        lines.append(_merge_spans(cur_line))
+    return lines or [[]]
+
+
+def _min_word_width(spans):
+    """Widest indivisible chunk when split on whitespace and break_chars."""
+    if not spans:
+        return 0
+    best = 0
+    break_chars = ANSWER_RULES["break_chars"]
+    for is_space, piece in _spans_to_words(spans):
+        if is_space:
+            continue
+        for chunk in _split_word_at_breaks(piece, break_chars):
+            w = _spans_width(chunk)
+            if w > best:
+                best = w
+    return best
+
+
+def _split_table_row(line):
+    """Split a Markdown table row on unescaped '|' outside backtick spans."""
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    # Strip trailing unescaped '|'
+    if s.endswith("|"):
+        bs = 0
+        k = len(s) - 2
+        while k >= 0 and s[k] == "\\":
+            bs += 1
+            k -= 1
+        if bs % 2 == 0:
+            s = s[:-1]
+    cells = []
+    buf = []
+    i = 0
+    n = len(s)
+    bt_len = 0
+    while i < n:
+        ch = s[i]
+        if ch == "`":
+            j = i
+            while j < n and s[j] == "`":
+                j += 1
+            run = j - i
+            if bt_len == 0:
+                bt_len = run
+            elif run == bt_len:
+                bt_len = 0
+            buf.append(s[i:j])
+            i = j
+            continue
+        if bt_len == 0 and ch == "\\" and i + 1 < n and s[i + 1] == "|":
+            buf.append("|")
+            i += 2
+            continue
+        if bt_len == 0 and ch == "|":
+            cells.append("".join(buf).strip())
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    cells.append("".join(buf).strip())
+    return cells
+
+
+def _parse_table_sep(header_line, sep_line):
+    """Return column alignments list if header_line + sep_line form a GFM table, else None."""
+    if "|" not in header_line or "|" not in sep_line:
+        return None
+    sep_cells = _split_table_row(sep_line)
+    if not sep_cells:
+        return None
+    aligns = []
+    for cell in sep_cells:
+        c_s = cell.strip()
+        if not _ANSWER_SEP_CELL_RE.match(c_s):
+            return None
+        if c_s.startswith(":") and c_s.endswith(":"):
+            aligns.append("center")
+        elif c_s.endswith(":"):
+            aligns.append("right")
+        else:
+            aligns.append("left")
+    hdr_cells = _split_table_row(header_line)
+    if len(hdr_cells) != len(aligns):
+        return None
+    return aligns
+
+
+def _answer_percent_color(header_plain, cell_spans):
+    hdr = header_plain or ""
+    if _ANSWER_PCT_EXCLUDE_RE.search(hdr) or not _ANSWER_PCT_INCLUDE_RE.search(hdr):
+        return ""
+    if any(is_code and txt.strip() for txt, _b, _c, is_code in cell_spans):
+        return ""
+    m = _ANSWER_PCT_CELL_RE.match(_spans_plain(cell_spans))
+    if not m:
+        return ""
+    try:
+        val = float(m.group(1))
+    except ValueError:
+        return ""
+    for threshold, color in ANSWER_RULES["percent_thresholds"]:
+        if val >= threshold:
+            return color
+    return ""
+
+
+def _apply_percent_color(cell_spans, pct_color):
+    if not pct_color:
+        return cell_spans
+    return [(txt, b, pct_color if (not is_code and txt.strip()) else col, is_code)
+            for txt, b, col, is_code in cell_spans]
+
+
+def _align_pad(rendered, plain_w, col_w, align):
+    pad = max(0, col_w - plain_w)
+    if align == "right":
+        return " " * pad + rendered
+    if align == "center":
+        left = pad // 2
+        return " " * left + rendered + " " * (pad - left)
+    return rendered + " " * pad
+
+
+def _render_table_blocks(hdr_plains, body_spans, width, use_color):
+    """Fallback when wrapping still cannot fit: one 'Header: value' block per row."""
+    out = []
+    ncols = len(hdr_plains)
+    if not body_spans:
+        return hdr_plains
+    for r_idx, row in enumerate(body_spans):
+        if r_idx > 0:
+            out.append("")
+        for j in range(ncols):
+            label = hdr_plains[j]
+            val_spans = row[j]
+            if j == 0:
+                val_spans = [(t, True, c, k) for t, _b, c, k in val_spans]
+            val_plain = _spans_plain(val_spans)
+            if not val_plain:
+                if label:
+                    out.append(label + ":")
+                continue
+            prefix = (label + ": ") if label else ""
+            pw = _disp_width(prefix)
+            avail = width - pw
+            if avail >= 10:
+                wrapped = _wrap_spans(val_spans, avail, allow_break_chars=True)
+                for l_idx, line_sp in enumerate(wrapped):
+                    lead = prefix if l_idx == 0 else (" " * pw)
+                    out.append(lead + _render_spans(line_sp, use_color))
+            else:
+                if prefix:
+                    out.append(prefix.rstrip())
+                indent = "  " if width >= 6 else ""
+                wrapped = _wrap_spans(val_spans, max(1, width - len(indent)), allow_break_chars=True)
+                for line_sp in wrapped:
+                    out.append(indent + _render_spans(line_sp, use_color))
+    return out
+
+
+def _render_table(header_line, aligns, body_lines, width, use_color, rule_char):
+    gap = ANSWER_RULES["table_gap"]
+    gap_w = len(gap)
+    hdr_raw = _split_table_row(header_line)
+    body_raw = [_split_table_row(ln) for ln in body_lines]
+    ncols = max([len(hdr_raw), len(aligns)] + [len(r) for r in body_raw])
+    hdr_raw.extend([""] * (ncols - len(hdr_raw)))
+    aligns = list(aligns) + ["left"] * (ncols - len(aligns))
+    for r in body_raw:
+        r.extend([""] * (ncols - len(r)))
+
+    hdr_spans = [
+        _parse_inline(cell, use_color, colorize_severity=False, base_bold=True,
+                      base_color="", in_heading=True)
+        for cell in hdr_raw
+    ]
+    hdr_plains = [_spans_plain(sp) for sp in hdr_spans]
+
+    body_spans = []
+    for r in body_raw:
+        row_sp = []
+        for j, cell in enumerate(r):
+            sp = _parse_inline(cell, use_color, colorize_severity=True, base_bold=False)
+            pct_col = _answer_percent_color(hdr_plains[j], sp)
+            sp = _apply_percent_color(sp, pct_col)
+            row_sp.append(sp)
+        body_spans.append(row_sp)
+
+    nat_w = [
+        max([_spans_width(hdr_spans[j])] + [_spans_width(row[j]) for row in body_spans])
+        for j in range(ncols)
+    ]
+    sep_total = gap_w * max(0, ncols - 1)
+    total_nat = sum(nat_w) + sep_total
+
+    if total_nat <= width:
+        col_w = nat_w
+    else:
+        min_w = [
+            max([_min_word_width(hdr_spans[j])] + [_min_word_width(row[j]) for row in body_spans])
+            for j in range(ncols)
+        ]
+        avail = width - sep_total
+        if avail < 1 or sum(min_w) > avail:
+            return _render_table_blocks(hdr_plains, body_spans, width, use_color)
+        col_w = list(nat_w)
+        excess = sum(col_w) - avail
+        while excess > 0:
+            best_j = -1
+            best_cur = -1
+            for j in range(ncols):
+                if col_w[j] > min_w[j] and col_w[j] > best_cur:
+                    best_cur = col_w[j]
+                    best_j = j
+            if best_j == -1:
+                return _render_table_blocks(hdr_plains, body_spans, width, use_color)
+            col_w[best_j] -= 1
+            excess -= 1
+
+    # Verify wrapped lines never exceed width (handles any edge case safely)
+    hdr_wrapped = [_wrap_spans(hdr_spans[j], col_w[j]) for j in range(ncols)]
+    body_wrapped = [
+        [_wrap_spans(row[j], col_w[j]) for j in range(ncols)]
+        for row in body_spans
+    ]
+    for row_w in [hdr_wrapped] + body_wrapped:
+        for j in range(ncols):
+            for ln in row_w[j]:
+                if _spans_width(ln) > col_w[j]:
+                    return _render_table_blocks(hdr_plains, body_spans, width, use_color)
+
+    table_w = sum(col_w) + sep_total
+    out = []
+    hdr_lines_n = max(len(c) for c in hdr_wrapped)
+    for li in range(hdr_lines_n):
+        parts = []
+        for j in range(ncols):
+            ln_sp = hdr_wrapped[j][li] if li < len(hdr_wrapped[j]) else []
+            parts.append(_align_pad(_render_spans(ln_sp, use_color),
+                                    _spans_width(ln_sp), col_w[j], aligns[j]))
+        out.append(gap.join(parts).rstrip())
+    out.append(_answer_style(rule_char * min(width, table_w), color=ANSWER_RULES["rule_role"],
+                             use_color=use_color))
+    row_rule = any(len(c) > 1 for row_w in body_wrapped for c in row_w)     # rows of several lines need a line between them
+    for r_idx, row_w in enumerate(body_wrapped):
+        if row_rule and r_idx:
+            out.append(_answer_style(rule_char * min(width, table_w), color=ANSWER_RULES["rule_role"], use_color=use_color))
+        row_lines_n = max(len(c) for c in row_w)
+        for li in range(row_lines_n):
+            parts = []
+            for j in range(ncols):
+                ln_sp = row_w[j][li] if li < len(row_w[j]) else []
+                parts.append(_align_pad(_render_spans(ln_sp, use_color),
+                                        _spans_width(ln_sp), col_w[j], aligns[j]))
+            out.append(gap.join(parts).rstrip())
+    return out
+
+
+def _render_answer_impl(text, width=None):
+    w = _answer_width(width)
+    use_color = os.environ.get("NO_COLOR") is None and not _answer_theme_is_mono()
+    is_utf8 = _stdout_is_utf8()
+    bullet = ANSWER_RULES["bullet_utf8"] if is_utf8 else ANSWER_RULES["bullet_ascii"]
+    rule_char = ANSWER_RULES["rule_utf8"] if is_utf8 else ANSWER_RULES["rule_ascii"]
+    fence_indent = ANSWER_RULES["fence_indent"]
+
+    lines = text.split("\n")
+    n = len(lines)
+    out = []
+    i = 0
+    in_list = False
+
+    while i < n:
+        line = lines[i]
+        under_item = in_list
+        in_list = False
+
+        # Fenced code block (indented by 4, never wrapped, never changed, never coloured)
+        fm = _ANSWER_FENCE_RE.match(line)
+        if fm:
+            marker = fm.group(1)
+            fchar = marker[0]
+            flen = len(marker)
+            close_idx = -1
+            for k in range(i + 1, n):
+                cm = _ANSWER_FENCE_RE.match(lines[k])
+                if cm and cm.group(1)[0] == fchar and len(cm.group(1)) >= flen and not cm.group(2).strip():
+                    close_idx = k
+                    break
+            if close_idx == -1:
+                # Unclosed fence: print opening fence and rest verbatim
+                out.extend(lines[i:])
+                break
+            own = line[:len(line) - len(line.lstrip())]
+            for k in range(i + 1, close_idx):
+                out.append(fence_indent + (lines[k][len(own):] if lines[k].startswith(own) else lines[k]))
+            i = close_idx + 1
+            continue
+
+        # Cron entries are literal even under a list. Indented list markers
+        # need a preceding list item, otherwise they belong to the code.
+        if (_ANSWER_CRON_RE.match(line)
+                or (not under_item and line.startswith(("    ", "\t")))):
+            out.append(line)
+            i += 1
+            continue
+
+        # Horizontal rule (---, ***, ___)
+        if _ANSWER_HR_RE.match(line):
+            out.append(_answer_style(rule_char * w, color=ANSWER_RULES["rule_role"],
+                                     use_color=use_color))
+            i += 1
+            continue
+
+        # Table (only when header row is immediately followed by a valid separator row)
+        if i + 1 < n and "|" in line and "|" in lines[i + 1]:
+            aligns = _parse_table_sep(line, lines[i + 1])
+            if aligns is not None:
+                body = []
+                k = i + 2
+                while k < n and lines[k].strip() and "|" in lines[k]:
+                    if _ANSWER_FENCE_RE.match(lines[k]):
+                        break
+                    body.append(lines[k])
+                    k += 1
+                out.extend(_render_table(line, aligns, body, w, use_color, rule_char))
+                i = k
+                continue
+
+        # Heading (bold + accent colour, blank line before when following content, no ###)
+        hm = _ANSWER_HEADING_RE.match(line)
+        if hm:
+            if out and out[-1] != "":
+                out.append("")
+            h_text = hm.group(2).rstrip()
+            # Strip optional CommonMark closing '#' sequence preceded by whitespace
+            h_stripped = h_text.rstrip("#")
+            if h_stripped != h_text and (not h_stripped or h_stripped[-1] in " \t"):
+                h_text = h_stripped.rstrip()
+            sp = _parse_inline(h_text, use_color, colorize_severity=False,
+                               base_bold=True, base_color=ANSWER_RULES["heading_role"],
+                               in_heading=True)
+            for ln_sp in _wrap_spans(sp, w, allow_break_chars=False):
+                out.append(_render_spans(ln_sp, use_color))
+            i += 1
+            continue
+
+        # Bullet list item (nested ones indented, wrapped lines hang under text)
+        bm = _ANSWER_BULLET_RE.match(line)
+        if bm:
+            in_list = True
+            lead = bm.group(1).expandtabs(4)
+            prefix = lead + bullet + " "
+            hang = " " * (len(lead) + _disp_width(bullet) + 1)
+            sp = _parse_inline(bm.group(2), use_color, colorize_severity=False)
+            avail = max(1, w - len(hang))
+            wrapped = _wrap_spans(sp, avail, allow_break_chars=False)
+            for li, ln_sp in enumerate(wrapped):
+                out.append((prefix if li == 0 else hang) + _render_spans(ln_sp, use_color))
+            i += 1
+            continue
+
+        # Numbered list item (keep numbers, wrapped lines hang under text)
+        nm = _ANSWER_NUMBER_RE.match(line)
+        if nm:
+            in_list = True
+            lead = nm.group(1).expandtabs(4)
+            num_tok = nm.group(2)
+            prefix = lead + num_tok + " "
+            hang = " " * (len(lead) + _disp_width(num_tok) + 1)
+            sp = _parse_inline(nm.group(4), use_color, colorize_severity=False)
+            avail = max(1, w - len(hang))
+            wrapped = _wrap_spans(sp, avail, allow_break_chars=False)
+            for li, ln_sp in enumerate(wrapped):
+                out.append((prefix if li == 0 else hang) + _render_spans(ln_sp, use_color))
+            i += 1
+            continue
+
+        # Blank line
+        if not line.strip():
+            out.append("")
+            i += 1
+            continue
+
+        # An indented block without a fence is code as well: as it is
+        if line.startswith(("    ", "\t")):
+            out.append(line)
+            i += 1
+            continue
+
+        # Normal prose line (preserve leading indentation)
+        lead_len = len(line) - len(line.lstrip(" "))
+        lead = line[:lead_len]
+        body_text = line[lead_len:]
+        sp = _parse_inline(body_text, use_color, colorize_severity=False)
+        avail = max(1, w - lead_len)
+        for ln_sp in _wrap_spans(sp, avail, allow_break_chars=False):
+            out.append(lead + _render_spans(ln_sp, use_color))
+        i += 1
+
+    return "\n".join(out)
+
+
+def _answer_starts_block(text):
+    lines = text.split("\n", 2)
+    first = lines[0]
+    if (_ANSWER_FENCE_RE.match(first) or _ANSWER_HR_RE.match(first) or _ANSWER_BULLET_RE.match(first)
+            or _ANSWER_NUMBER_RE.match(first)):
+        return True
+    if first.strip() and first.startswith(("    ", "\t")):
+        return True
+    return (len(lines) > 1 and "|" in first and "|" in lines[1]
+            and _parse_table_sep(first, lines[1]) is not None)
+
+
+def render_answer(text, width=None, lead=0):
+    """Format model Markdown answers for a terminal, always AFTER sanitize_terminal.
+
+    lead = columns the caller already printed on the first line (its marker). Lines keep clear
+    of it, and an answer that opens with a table, list or code starts on a line of its own.
+    Non-TTY stdout, NDJSON mode, workers, and ACT_FORMAT=0 return text unchanged.
+    Any exception falls back to returning text unchanged.
+    """
+    if text is None:
+        return ""
+    if (not sys.stdout.isatty() or NDJSON_MODE or current_worker()
+            or not _env_flag("ACT_FORMAT", True)):
+        return text
+    try:
+        if not lead:
+            return _render_answer_impl(text, width=width)
+        return (("\n" if _answer_starts_block(text) else "")
+                + _render_answer_impl(text, width=max(1, _answer_width(width) - lead)))
+    except Exception:
+        return text
 
 
 # --------------------------------------------------------------------------- #
@@ -2630,6 +3773,22 @@ def _mutating_reason(segments):
         base = os.path.basename(toks[0])
         args = toks[1:]
         verb = _first_verb(args)
+        if base in ("rm", "unlink", "rmdir", "mkdir", "touch", "truncate"):
+            return "filesystem change"
+        if base in ("gzip", "bzip2", "xz") and any(re.match(r"-[a-zA-Z0-9]*S|--suf", a) for a in args):
+            return "compress or decompress files"            # the next word is a suffix, not an option
+        if base in ("gzip", "bzip2", "xz") and not any(re.fullmatch(
+                r"-[a-zA-RT-Z0-9]*[ltchV][a-zA-Z0-9]*|--(?:list|test|stdout|to-stdout|help|version)", a) for a in args):
+            return "compress or decompress files"
+        if base == "tar" and any(a == "--create" or re.fullmatch(r"-[czjJvf]*c[czjJvf]*", a) for a in args):
+            return "create archive"
+        if base == "journalctl" and any(a.startswith(("--vac", "--rot")) for a in args):
+            return "journal cleanup"
+        if base == "logrotate" and (not set(args).intersection(("-d", "--debug"))
+                                    or set(args).intersection(("-f", "--force"))):
+            return "log rotation"
+        if base in ("dnf", "yum") and verb == "clean":
+            return "clean package cache"
         if base == "systemctl" and verb in _SYSTEMCTL_MUT:
             return "systemd service/unit change"
         if base in ("dnf", "yum", "apt", "apt-get", "zypper") and verb in _PKG_MUT:
@@ -3085,7 +4244,7 @@ def _control_readonly(base, args):
     return True
 
 
-def _is_readonly_segment(seg):
+def _is_readonly_segment(seg, diagnostic=False):
     """Recognize a small grammar per tool. No basename trust for arbitrary paths."""
     try:
         toks = shlex.split(seg)
@@ -3100,6 +4259,24 @@ def _is_readonly_segment(seg):
     masked = _mask_quotes(seg)
     if masked is None or re.search(r"[()<>\r\n]", masked):
         return False
+    if diagnostic:
+        if base == "echo" and args == ["---"]:
+            return True
+        if base == "logrotate":
+            # A debug run must not accept force, log/state output or option expansion.
+            return (bool(set(args).intersection(("-d", "--debug")))
+                    and not re.search(r"[$*?{\[]", masked)
+                    and bool(_read_args(args, "-d --debug -v --verbose")))
+        if base == "findmnt":
+            return _read_args(args, "-n -l -r", "-T --target -o --output") is not None
+        if base == "du":
+            return _read_args(args, READONLY_SIMPLE[base], "-d --max-depth",
+                              r"-(?:[hsxackm]+|[hsxackm]*d\d+)") is not None
+        if base in ("stat", "wc"):
+            masked = re.sub(r"[*?\[]", "_", masked)
+        if base in ("file", "find", "lsof"):
+            # Only literal path prefixes. Expansion cannot produce a leading option.
+            masked = re.sub(r"(?<!\S)(?:/|\./|\.\./)\S+", "PATH", masked)
     # Expansions can manufacture options, verbs or additional output operands.
     if base not in ("cat", "ls", "head", "tail", "grep", "du"):
         if re.search(r"[$*?{\[]", masked) or "$" in _SQUOTE_SPAN_RE.sub("", seg):
@@ -3265,13 +4442,40 @@ def _danger_only_in_read_data(cmd):
     `podman logs web | grep -i kill`). --auto then runs it as 0.6.19 did; the default mode
     still asks. Unparseable quoting never qualifies."""
     masked = _mask_quotes(cmd)
-    if masked is None or _classify_below_danger(cmd)[0] != "safe":
+    if masked is None or _classify_below_danger(cmd, diagnostics=False)[0] != "safe":
         return False
     return not any(rx.search(seg) for seg in _split_segments(masked)
                    for rx, _why in _DANGER_COMPILED)
 
 
-def _classify_below_danger(cmd):
+def _diagnostic_reads(cmd):
+    """Recognize plain groups only at command boundaries. Check every leaf separately."""
+    masked = _mask_quotes(cmd)
+    if masked is None or "$" in _SQUOTE_SPAN_RE.sub("", cmd) or re.search(r"[{}\r\n]|\(\(", masked):
+        return False
+    # Strip only whole, unquoted null redirects and stderr-to-stdout copies.
+    clean = list(cmd)
+    for m in re.finditer(r"(?<!\S)(?:[012]?>[ \t]*/dev/null|2>&1)(?=[ \t;|&)]|$)", masked):
+        clean[m.start():m.end()] = " " * len(m.group())
+    clean = "".join(clean)
+    parts = _iter_segments_with_sep(clean)
+    depth = 0
+    for sep, leaf in parts or ():
+        if sep == "&":
+            return False
+        leaf = leaf.strip()
+        while leaf.startswith("("):
+            depth += 1
+            leaf = leaf[1:].lstrip()
+        while leaf.endswith(")"):
+            depth -= 1
+            leaf = leaf[:-1].rstrip()
+        if depth < 0 or not leaf or not _is_readonly_segment(leaf, diagnostic=True):
+            return False
+    return bool(parts) and depth == 0
+
+
+def _classify_below_danger(cmd, diagnostics=True):
     # Redirection to a real file is a write — a mutation worth confirming. Exclude
     # fd duplications (2>&1, >&2), /dev/null, and process substitution `>(...)` (which is
     # active shell syntax handled below as caution, not a plain file write).
@@ -3301,7 +4505,7 @@ def _classify_below_danger(cmd):
     # input (see _escape_ctrl_in_strings), so this is reachable, not theoretical.
     # Split the RAW command — canon_cmd has already destroyed the newlines.
     segments = _split_segments(canon_cmd_preserving_lines(cmd))
-    if all(_is_readonly_segment(s) for s in segments):
+    if all(_is_readonly_segment(s) for s in segments) or (diagnostics and _diagnostic_reads(cmd)):
         # A read is still 'safe' — UNLESS it touches a sensitive path (secrets/keys/creds).
         # Those surface as 'caution' so the operator sees the access; the model still gets
         # the output redacted at send time. This closes the "safe verb reads a secret" gap.
@@ -3360,18 +4564,31 @@ def canon_cmd_preserving_lines(cmd):
     return s.strip()
 
 
-# Tools whose first non-flag argument is a verb (status/show/...) rather than the
-# object. For these, the "intent" is the tool + its target object(s), so that
-# e.g. `systemctl status nginx`, `systemctl is-active nginx`, and
-# `systemctl show nginx` all collapse to the same read intent.
+# Resource matching for proof can ignore verbs. Repeat detection cannot.
 _VERB_TOOLS = {"systemctl", "journalctl", "service", "podman", "docker", "dnf",
                "yum", "apt", "apt-get", "rpm", "git", "ip", "nmcli", "firewall-cmd"}
 
 
+def _repeat_command(cmd):
+    """Ignore cosmetic whitespace and redirections only outside quoted data."""
+    masked = _mask_quotes(cmd)
+    if masked is None:
+        return cmd.strip()
+    chars = list(cmd)
+    for rx in _CANON_NOISE:
+        for m in rx.finditer(masked):
+            chars[m.start():m.end()] = " " * len(m.group())
+    for m in re.finditer(r"[ \t]+", masked):
+        chars[m.start():m.end()] = [" "] + [""] * (len(m.group()) - 1)
+    return "".join(chars).strip()
+
+
 def command_intent(cmd):
-    """A coarse signature grouping same-purpose commands (not just exact repeats).
-    Used only to suppress repeated READ-only probing of the same thing."""
-    first = re.split(r"\|\||&&|[|;]", canon_cmd(cmd))[0].strip()
+    """Keep ordered flags, verbs, filters and every stage of a compound read."""
+    parts = _iter_segments_with_sep(_repeat_command(cmd))
+    if not parts or len(parts) != 1:
+        return ("compound", cmd.strip())
+    first = parts[0][1].strip()
     try:
         toks = shlex.split(first)
     except ValueError:
@@ -3379,12 +4596,10 @@ def command_intent(cmd):
     if not toks:
         return ("?", first)
     base = os.path.basename(toks[0])
-    targets = [a for a in toks[1:] if not a.startswith("-")]
-    if base in _VERB_TOOLS and targets:
-        # drop the leading verb so different read verbs on the same object match
-        objects = targets[1:] if len(targets) > 1 else targets[:1]
-        return (base, tuple(sorted(objects)))
-    return (base, tuple(sorted(targets)))
+    if base in ("ping", "ping6"):
+        # Changing packet count or timeout is still the same probe.
+        return (base, tuple(_read_args(toks[1:], "-n -4 -6 -q", "-c -W", r"-c\d+") or toks[1:]))
+    return (base, tuple(toks[1:]))
 
 
 def evidence_scope(command="", target_path=""):
@@ -4260,14 +5475,58 @@ def pseudo_incoming(text):
 
 
 # --- file-access detection: dedup re-reads of the same file regardless of method --- #
-def _file_paths_in(cmd):
-    """Best-effort set of filesystem paths a command references (quoted or bare)."""
-    paths = set()
-    for m in re.findall(r"""['"]([^'"\n]*/[^'"\n]*)['"]""", cmd):       # quoted paths with a slash
-        paths.add(m)
-    for m in re.findall(r"(?<![\w./-])((?:/|\./|\.\./)[\w./+-]+)", cmd):  # bare /abs, ./ or ../ paths
-        paths.add(m)
-    return {p for p in paths if "/" in p}
+def _content_reads(cmd, cwd):
+    """Deduplicate literal file views, never metadata, folders or a compound's other work.
+
+    These keys are only for loop detection. They grant no permission or proof.
+    """
+    parts = _iter_segments_with_sep(_repeat_command(cmd))
+    if not parts or len(parts) != 1:
+        return set()
+    try:
+        toks = shlex.split(parts[0][1])
+    except ValueError:
+        return set()
+    if not toks:
+        return set()
+    base, args = os.path.basename(toks[0]), toks[1:]
+    view = ()
+    if base in ("cat", "less", "more"):
+        files = [a for a in args if not a.startswith("-")]
+    elif re.fullmatch(r"python[0-9.]*", base) and len(args) == 2 and args[0] == "-c":
+        match = re.fullmatch(
+            r"""print\(\s*open\(\s*(['"])([^'"\\]+)\1\s*(?:,\s*['"]r['"])?\s*\)\.read\(\)\s*\)""",
+            args[1].strip())
+        files = [match[2]] if match else []
+    elif base in ("head", "tail", "sed", "awk", "grep", "egrep", "fgrep", "zgrep", "rg"):
+        # Include the program, pattern, context and ranges in the view. Skip
+        # options taking a value and the program itself when locating filenames.
+        operands = []
+        it = iter(args)
+        explicit = False
+        for arg in it:
+            if arg in ("-e", "--expression", "--regexp"):
+                explicit = True
+                next(it, None)
+            elif arg in ("-n", "-c", "--lines", "--bytes") and base in ("head", "tail"):
+                next(it, None)
+            elif arg in ("-m", "-A", "-B", "-C", "-F", "-v") and (
+                    base == "awk" or arg not in ("-F", "-v")):
+                next(it, None)
+            elif not arg.startswith("-"):
+                operands.append(arg)
+        files = operands if explicit or base in ("head", "tail") else operands[1:]
+        view = (base, tuple(args))
+    else:
+        return set()
+    result = set()
+    for name in files:
+        if not name or name.endswith("/") or re.search(r"[\x00$*?`\[]", name):
+            continue
+        path = os.path.normpath(os.path.join(cwd, name))
+        if not os.path.isdir(path):
+            result.add((path, view))
+    return result
 
 
 _WRITE_RE = re.compile(
@@ -4285,7 +5544,8 @@ def _writes_file(cmd):
     # `>` inside a single-quoted program (awk '$3 > 100 {print}') is a comparison,
     # not a redirection — strip quoted spans before the write scan so pure reads
     # are not booked as mutations (2026-07-17 review).
-    return bool(_WRITE_RE.search(_SQUOTE_SPAN_RE.sub("''", canon_cmd(cmd))))
+    text = re.sub(r"(?<!\S)(?:[012]?>[ \t]*/dev/null|2>&1)(?=\))", " ", cmd)
+    return bool(_WRITE_RE.search(_SQUOTE_SPAN_RE.sub("''", canon_cmd(text))))
 
 
 def _written_paths(cmd):
@@ -4382,9 +5642,14 @@ _TASK_KNOWLEDGE_RE = re.compile(
     r"|summarize|teach me)\b", re.I)
 _TASK_LOCAL_HINT_RE = re.compile(r"\b(this|my|local|current|running|installed|configured)\b", re.I)
 _TASK_HOST_PATH_RE = re.compile(r"(?<![\w.])(?:/|\./|\.\./)[^\s]+")
+_CLEANUP_PATTERN = (
+    r"clean(?:ing)?(?:\s+up)?|(?:perform|do|run)\s+(?:the\s+)?cleanup|truncate|compress|empty"
+    r"|force\s+(?:log\s+)?rotation|(?:free|reclaim)\s+(?:up\s+)?(?:disk\s+)?space"
+    r"|reduce\b[^.\n]{0,80}\b(?:usage|space|size)|purge|vacuum")
 _TASK_OP_VERB_RE = re.compile(
-    r"\b(add|analyze|apply|assess|audit|bring|build|change|check|chmod|chown|clear|clone|configure|copy|create"
-    r"|delete|deploy|diagnose|disable|edit|enable|ensure|execute|fetch|find|fix|flush|grant"
+    r"\b(" + _CLEANUP_PATTERN +
+    r"|add|analyze|apply|assess|audit|bring|build|change|check|chmod|chown|clear|clone|configure|copy|create"
+    r"|delet(?:e|ing)|deploy|diagnose|disable|edit|enable|ensure|execute|fetch|find|fix|flush|grant"
     r"|inspect|install|kill|link|list|make|measure|migrate|mkdir|modify|move|optimize|overwrite"
     r"|patch|persist|provision|query|read|reboot|reload|remove|rename|repair|replace|reset|restart"
     r"|restore|revoke|review|rotate|run|scan|set|show|start|stop|sync|terminate|test|touch|troubleshoot"
@@ -4407,16 +5672,18 @@ _TASK_NAMED_SERVICE_RE = re.compile(
     r"\b(?:ssh|sshd|nginx|httpd|apache|docker|podman|systemd|application|app|service|daemon|unit)\b",
     re.I)
 _STEP_MUTATION_RE = re.compile(
-    r"\b(add|apply|bring|build|change|chmod|chown|clear|clone|configure|copy|create|delete|deploy"
+    r"\b(" + _CLEANUP_PATTERN +
+    r"|add|apply|bring|build|change|chmod|chown|clear|clone|configure|copy|create|delet(?:e|ing)|deploy"
     r"|disable|edit|enable|fetch|fix|flush|grant|install|kill|link|make|migrate|mkdir"
     r"|modify|move|optimize|overwrite|patch|persist|provision|reboot|reload|remove|rename|repair"
     r"|replace|reset|restart|restore|revoke|rotate|save|set|start|stop|sync|terminate|touch|unlink"
     r"|uninstall|update|upgrade|write)\b|\broll\s+back\b", re.I)
 _MUTATION_QUERY_RE = re.compile(
-    r"^\s*(?:check|inspect|determine|find\s+out|assess|report|show|verify|test|diagnose"
+    r"^\s*(?:check|inspect|determine|find|identify|who|what|assess|report|show|verify|test|diagnose"
     r"|query|list|read|review|scan|measure)\b", re.I)
 _FOLLOWUP_MUTATION_RE = re.compile(
-    r"\b(?:and|then)\s+(?:add|apply|change|configure|create|delete|disable|edit|enable|fix"
+    r"\b(?:and|then)\s+(?:" + _CLEANUP_PATTERN + r"|rotate"
+    r"|add|apply|change|configure|create|delete|disable|edit|enable|fix"
     r"|install|modify|reload|remove|replace|restart|set|start|stop|update|upgrade|write)\b",
     re.I)
 _ENSURE_MUTATION_STATE_RE = re.compile(
@@ -4464,9 +5731,10 @@ def synthetic_verification_reason(command, expected):
     expected_l = (expected or "").lower()
     if "<<<" in command or re.search(r"(?:^|\s)<<-?\s*\S", command or ""):
         return "literal here-input can manufacture expect_contains"
-    for segment in re.split(r"\|\||&&|[|;&]", canon_cmd(command or "")):
+    for segment in _split_segments(canon_cmd_preserving_lines(command or "")):
         try:
-            toks = _strip_prefixes(shlex.split(segment))
+            # Plain grouping must not hide an output generator from the proof check.
+            toks = _strip_prefixes(shlex.split(segment.lstrip(" (\t")))
         except ValueError:
             return "the verification command could not be parsed safely"
         if not toks:
@@ -4614,7 +5882,95 @@ def task_requires_host(task):
     return bool(_TASK_OP_VERB_RE.search(text) or _TASK_HOST_OBJECT_RE.search(text))
 
 
-def step_mutation_intent(description, verification=""):
+_APPROVAL_WORD = re.compile(r"\b(?:approv(?:e|al)|consent|confirm(?:ation)?|permission|go[ -]?ahead|ok(?:ay)?|go|proceed)\b", re.I)
+_YES_NO_APPROVAL = re.compile(
+    r"^(?!\s*(?:which|what|where|when|who|why|how)\b).*\b(?:proceed|continue|go ahead|approv(?:e|al)|permission|consent"
+    r"|ok(?:ay)? (?:to|if|with))\b.*\?\s*$", re.I | re.S)
+_FACT_QUESTION = re.compile(
+    r"^\s*(?:is|are|was|were|does|do|did|has|have|had|which|what|where|when|who|why|how)\b"
+    r"(?!.*\b(?:may i|shall i|can i|should i|should act|ok(?:ay)?|approv\w*|permission|proceed|continue|go ahead"
+    r"|want|like me|me to|wish|agree|are you (?:fine|happy|sure|certain|good)"
+    r"|(?:that|this) (?:fine|all ?right|acceptable|good|work|sound))\b)", re.I | re.S)
+_ASK_START = re.compile(
+    r"^(?:please )?(?:ask|prompt|wait for|await|get|request|obtain|seek) "
+    r"(?:(?:for )?(?:the )?(?:user|operator|me|my|your)(?:'s)?\b|(?:for )?(?:explicit )?"
+    r"(?:approval|confirmation|permission|go[ -]?ahead|input|ok(?:ay)?)\b)", re.I)
+_ASK_COMPOUND = re.compile(
+    r"(?:\b(?:and|then)\s+(?:then\s+)?|[.;]\s*)"
+    r"(?:run|do|apply|make|change|edit|write|restart|install|delete|remove|update|execute|proceed"
+    r"|clean|set|create|perform|deploy|purge|vacuum|rotate|truncate|compress|empty|force|reclaim|reduce|free|check|inspect|read)\b", re.I)
+
+
+# "approval for/to X and Y": both belong to the question. "then" still starts a second task.
+_ASK_PROPOSAL = re.compile(r"\b(?:approval|approve|permission|consent|confirmation|go[ -]?ahead|ok(?:ay)?)\s+(?:for|to|on|of|before)\b.*", re.I)
+
+
+def _ask_description(text):
+    text = " ".join(text.split())
+    rest = _ASK_PROPOSAL.sub(lambda m: re.sub(r"\band (?!then\b)", ", ", m.group(), flags=re.I), text)
+    if not _ASK_START.search(text) or _ASK_COMPOUND.search(rest):
+        return False
+    if re.search(r"\b(?:from|of) (?:the )?(?:server|api|file|service|package)\b", text, re.I):
+        return False
+    return bool(_APPROVAL_WORD.search(text) or re.search(r"\binput\b", text, re.I)
+                or re.match(r"ask (?:me|the user|the operator) before\b", text, re.I))
+
+
+def _approval_requested(task):
+    text = " ".join(task.lower().replace("’", "'").split())
+    text = re.sub(r"\b(?:(?:do not|don't|never|no need to) (?:ask|wait|request)|without asking)\b", "", text)
+    return bool(re.search(
+        r"\b(?:(?:ask|prompt) (?:me |the (?:user|operator) )?"
+        r"(?:before|first|to (?:approve|confirm)|(?:for )?(?:my )?"
+        r"(?:approval|permission|confirmation|go[ -]?ahead|ok(?:ay)?))"
+        r"|(?:wait for|await|get|obtain|request|require) (?:my |the user's |the operator's )?"
+        r"(?:ok(?:ay)?|go(?:[ -]?ahead)?|approval|permission|confirmation)"
+        r"|(?:do not|don't|never) .{0,80}?without (?:my )?"
+        r"(?:ok(?:ay)?|go(?:[ -]?ahead)?|approval|permission|confirmation))\b", text))
+
+
+_APPROVED = ("A plain yes, y, ok or go ahead approves everything proposed in that question. "
+             "Make that change now. Do not ask again. Respect any limits in the answer.")
+_DECLINED = "Approval declined. No further changes were made."
+
+
+def _same_proposal(question, approved):
+    def normalized(text):
+        return " ".join(text.lower().split()).rstrip(" .!?")
+    return normalized(question) == normalized(approved)
+
+
+def _proposes_change(question):
+    """A yes to "Is the file empty?" answers a question. It never approves a change."""
+    parts = [part for part in re.split(r"(?<=[.?!])\s+|\n+", question) if part.strip()]
+    asked = [part for part in parts if part.rstrip().endswith("?")]
+    if asked and all(_FACT_QUESTION.match(part) for part in asked):
+        return False
+    return any(step_mutation_intent(part, plan_step=False) and not _FACT_QUESTION.match(part) for part in parts)
+
+
+def _ask_operator(question, approval):
+    prompt = "\n? {0}\n> ".format(render_answer(sanitize_terminal(question), lead=2))
+    answers = []
+    for _ in range(2):
+        try:
+            answer = (read_tty(prompt) or "").strip()
+        except EOFError:
+            answer = ""
+        answers.append(model_safe_text(answer, "operator answer")[0])
+        if answer.lower() in ("y", "yes", "ok", "okay", "go ahead", "approved", "yes please"):
+            return "\n".join(answers), True
+        if not approval:
+            return answers[0], None
+        if answer.lower() in ("", "\x04", "n", "no", "nope", "stop", "cancel", "don't"):
+            break
+        if not answer.isalpha():
+            return "\n".join(answers), None
+        prompt = "  yes or no? > "
+    return "\n".join(answers), False
+
+
+def step_mutation_intent(description, verification="", plan_step=True):
     """Whether a step explicitly says to change state.
 
     Verification text describes what an observation should prove, not an action to execute, so
@@ -4623,13 +5979,167 @@ def step_mutation_intent(description, verification=""):
     verb, unless they explicitly direct a follow-up change.
     """
     text = (description or "").strip()
-    if not text:
+    if not text or (plan_step and _ask_description(text)):
         return False
     if _MUTATION_QUERY_RE.search(text) and not _FOLLOWUP_MUTATION_RE.search(text):
         return False
     if re.match(r"^\s*make\s+sure\b", text, re.I):
         return bool(_ENSURE_MUTATION_STATE_RE.search(text))
     return bool(_STEP_MUTATION_RE.search(text) or _ENSURE_MUTATION_STATE_RE.search(text))
+
+
+def _space_tool(command):
+    # Only direct observations. A pipeline could substitute arbitrary output.
+    command = re.sub(r"\s+2>(?:/dev/null|&1)\s*$", "", command)
+    if re.search(r"[|;&<>$`\n]", command):
+        return None, []
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return None, []
+    if not args:
+        return None, []
+    tool = os.path.basename(args[0])
+    if tool == "journalctl" and "--disk-usage" in args and set(args[1:]) <= {
+            "--disk-usage", "--no-pager", "--system", "--user"}:
+        return tool, args[1:]
+    return (tool if tool in ("df", "du") else None), args[1:]
+
+
+def _space_readings(command, stdout, cwd):
+    """Return target -> (available bytes, used bytes, rounding in bytes) from real stdout."""
+    tool, args = _space_tool(command)
+    readings = {}
+    if not tool:
+        return readings
+    flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
+    if tool == "df" and ("i" in flags or "--inodes" in args):
+        return readings
+    human = "h" in flags or "--human-readable" in args or tool == "journalctl"
+    unit = 1 if human else (1024 ** 2 if "m" in flags else 1024)
+
+    def number(token):
+        m = re.fullmatch(r"(\d{1,20}(?:[.,]\d{1,5})?)([KMGTPE]?)(?:i?B)?", token, re.I)
+        if not m:
+            raise ValueError()
+        power = " KMGTPE".find(m[2].upper())
+        scale = 1024 ** power if power else unit
+        whole, _, fraction = m[1].replace(",", ".").partition(".")
+        precision = 10 ** len(fraction)
+        return int(whole + fraction) * scale // precision, (scale + precision - 1) // precision
+
+    if tool == "df":
+        stdout = re.sub(r"^(\S+)\r?\n[ \t]+(?=\d)", r"\1 ", stdout, flags=re.M)
+    for line in stdout.splitlines():
+        try:
+            if tool == "df":
+                m = re.fullmatch(r"(\S+)\s+(?:\S+\s+)?\S+\s+(\S+)\s+(\S+)\s+(\d{1,3})%\s+(/.*)", line.strip())
+                if m:
+                    free, rounding = number(m[3])
+                    readings[("df", m[1], m[5])] = (free, number(m[2])[0], rounding)
+            elif tool == "du":
+                size, path = line.strip().split(None, 1)
+                if path != "total":
+                    target = os.path.normpath(os.path.join(cwd, path))
+                    readings[("du", "x" in flags, target)] = (None,) + number(size)
+            else:
+                m = re.search(r"take up ([\d.,]+[KMGTPE]?(?:i?B)?) in the file system", line)
+                if m:
+                    readings[("journalctl", "--user" in args, "--system" in args)] = (None,) + number(m[1])
+        except ValueError:
+            continue
+    return readings
+
+
+def _space_files(command, cwd):
+    """Snapshot literal deletion/truncation targets before a command runs."""
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return {}
+    targets = set(re.findall(r"(?<!>)>(?!>)\s*([^\s;|&<>]+)", command))
+    if args and os.path.basename(args[0]) in ("truncate", "rm", "unlink"):
+        targets.add(args[-1])
+    files = {}
+    for name in targets:
+        try:
+            path = os.path.realpath(os.path.join(cwd, name.strip("'\"")))
+            st = os.stat(path)
+            if stat.S_ISREG(st.st_mode) and st.st_size:
+                files[path] = (st.st_dev, st.st_ino, st.st_size)
+        except (OSError, ValueError):
+            pass
+    return files
+
+
+def _held_open(device, inode):
+    """A deleted file keeps its space while a process has it open. Unreadable processes count as holding it."""
+    try:
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                for fd in os.listdir("/proc/{0}/fd".format(pid)):
+                    try:
+                        st = os.stat("/proc/{0}/fd/{1}".format(pid, fd))
+                    except FileNotFoundError:
+                        continue
+                    if (st.st_dev, st.st_ino) == (device, inode):
+                        return True
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+    except OSError:
+        return True
+    return False
+
+
+def _file_shrank(files, mount):
+    for path, (device, inode, size) in files.items():
+        try:
+            if os.path.commonpath([mount, path]) != mount or os.stat(mount).st_dev != device:
+                continue
+            try:
+                now = os.stat(path)
+            except FileNotFoundError:
+                if _held_open(device, inode):
+                    continue
+                return True
+            if stat.S_ISREG(now.st_mode) and now.st_dev == device and now.st_size < size:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+_NOT_FREED = ("No space was freed. Inspect again and try another cleanup on this step. "
+              "Deleted files may still be held open (lsof +L1). "
+              "Have the owning service restart or truncate its log.")
+
+
+def _space_proof(step, readings):
+    before = step.get("space_before", {})
+    mounts = [key for key in readings if key[0] == "df"]
+    if len(mounts) > 1 or sum(key[0] == "df" for key in before) > 1:
+        # A global df must identify the cleanup mount unambiguously.
+        paths = re.findall(r"(?<!\w)/[^\s,;]*", step.get("description", ""))
+        named = {key[2] for key in before if key[0] == "df" and key[2] in paths}
+        if named or len(mounts) > 1:
+            mounts = [key for key in mounts if key[2] in named]
+            if len(mounts) != 1:
+                # Which mount was meant is not known, but nothing grew on any of them.
+                known = [key for key in readings if key[0] == "df" and key in before]
+                if known and not any(readings[key][0] > before[key][0] for key in known) and not any(
+                        _file_shrank(step.get("space_files", {}), key[2]) for key in known):
+                    return _NOT_FREED
+                return None
+    for target in mounts:
+        if _file_shrank(step.get("space_files", {}), target[2]):
+            return ""
+        if target in before:
+            free, _, rounding = readings[target]
+            old, _, previous_rounding = before[target]
+            if free - old > max(rounding, previous_rounding):
+                return ""
+            return _NOT_FREED
+    return None
 
 
 class TaskPlan:
@@ -4644,7 +6154,7 @@ class TaskPlan:
         self.task_requires_host = task_requires_host(task)
         text = (task or "")
         self.task_mutation_intent = (
-            self.task_requires_host and step_mutation_intent(task)
+            self.task_requires_host and step_mutation_intent(task, plan_step=False)
             # 2026-07-17 review: conditional and knowledge-artifact tasks used to
             # hard-require a mutation step the model could never honestly plan,
             # producing an unsatisfiable declare() loop until the strike ceiling.
@@ -4664,7 +6174,18 @@ class TaskPlan:
         self.version = 0
         self.replans = 0
         self._read_outputs = []
+        self.space = {}
+        self.df_queries = set()
         self._obs_counter = 0
+        self.progress = 0
+        self.changed = False
+
+    def record_space(self, command, stdout, cwd):
+        readings = _space_readings(command, stdout, cwd)
+        self.space.update(readings)
+        if readings and _space_tool(command)[0] == "df":
+            self.df_queries.add(_repeat_command(command))
+        return readings
 
     def get_step(self, step_id):
         for step in self.steps:
@@ -4828,15 +6349,22 @@ class TaskPlan:
             if not verification:
                 return False, "Plan step {0!r} needs an explicit verification criterion.".format(sid)
             seen.add(sid.lower())
-            raw_goal_ids = raw.get("goal_ids", raw.get("goals", []))
+            raw_goal_ids = raw.get("goal_ids")
+            if raw_goal_ids is None:
+                raw_goal_ids = raw.get("goals")
+            if raw_goal_ids is None:
+                raw_goal_ids = []
             if isinstance(raw_goal_ids, str):
                 raw_goal_ids = [raw_goal_ids]
             if not isinstance(raw_goal_ids, list):
                 return False, "Plan step {0!r} goal_ids must be an array.".format(sid)
+            kind = "ask" if raw.get("kind") == "ask" or _ask_description(description) else "host"
+            mutation = kind == "host" and step_mutation_intent(description, verification)
             validated.append({
+                "kind": kind,
                 "id": sid, "description": description, "verification": verification,
                 "goal_ids": [self._clean_id(g) for g in raw_goal_ids if self._clean_id(g)],
-                "expected_mutation": step_mutation_intent(description, verification),
+                "expected_mutation": mutation,
                 "status": "pending", "mutated": False, "verified": False,
                 "evidence_ids": [], "prior_read_count": 0, "mutation_scope": []
             })
@@ -4888,6 +6416,8 @@ class TaskPlan:
             if not plan_step["goal_ids"]:
                 if plan_step["id"] in goal_ids:
                     plan_step["goal_ids"] = [plan_step["id"]]
+                elif len(remaining) == 1:
+                    plan_step["goal_ids"] = remaining[:]
                 elif len(validated) == len(remaining):
                     plan_step["goal_ids"] = [remaining[idx]]
                 elif len(goals) == len(validated):
@@ -4926,7 +6456,27 @@ class TaskPlan:
         self.steps = validated
         self.declared = True
         self.version += 1
+        self.progress += 1
         return True, ""
+
+    @staticmethod
+    def space_check(step, command):
+        # Match only a single space check. Anything more needs its own observation.
+        tool, args = _space_tool(command)
+        targets = [a for a in args if a.startswith("/")]
+        if tool != "df" or len(targets) != 1 or step["kind"] != "host" or step["expected_mutation"]:
+            return False
+        text = " ".join(step["description"].split()).rstrip(".")
+        criterion = step.get("verification", "")
+        if criterion and criterion not in (step["description"], "command output confirms: " + step["description"]):
+            return False
+        if re.search(r"\d|%|\band\b", text, re.I):
+            return False
+        path = re.escape(targets[0])
+        space = r"(?i:(?:(?:free|available|disk|remaining) ){0,2}space|disk usage|usage|df)"
+        return bool(re.fullmatch(
+            r"(?i:verify|check|confirm|recheck|measure) (?:{0} {1}|{1}(?: (?i:on|for) {0})?)"
+            .format(path, space), text))
 
     def resolve_step(self, step_d):
         """Gate a run/edit/write against the next incomplete step of an active host plan.
@@ -4941,6 +6491,8 @@ class TaskPlan:
                           "answer or declare the correct plan.")
         pending = [s for s in self.steps if s["status"] != "complete"]
         step_id = (step_d.get("step_id") or "").strip()
+        if not pending and not step_id and self.steps:
+            step_id = self.steps[-1]["id"]
         if not step_id:
             if not pending:
                 return None, "The host plan has no incomplete step for this action."
@@ -4950,7 +6502,21 @@ class TaskPlan:
         step = self.get_step(step_id)
         if step is None:
             return None, "Unknown plan step_id {0!r}.".format(step_id)
+        # A repeated disk query often carries its original discovery id. Bind
+        # only a direct read to the open verification, never a change.
+        if (pending and pending[0]["status"] == "verifying"
+                and step_d.get("action") == "run" and not step_d.get("background")
+                and (step["status"] == "complete" or
+                     (len(pending) > 1 and step is pending[1] and self.space_check(step, step_d["command"])))
+                and _space_tool(step_d["command"])[0]
+                and _proven_read(classify(step_d["command"])[0], step_d["command"])):
+            step = pending[0]
+            step_id = step_d["step_id"] = step["id"]
         if step["status"] == "complete":
+            cmd = step_d.get("command", "")
+            if (step_d.get("action") == "run" and cmd and not step_d.get("background")
+                    and not _writes_file(cmd) and _proven_read(classify(cmd)[0], cmd)):
+                return step, ""
             return None, ("Plan step {0!r} is already complete. Continue with the next "
                           "incomplete step.".format(step_id))
         if pending and pending[0]["id"] != step_id:
@@ -4963,8 +6529,9 @@ class TaskPlan:
         if not self.declared or not self.requires_host:
             return None, "Declare a host plan before a batch action."
         pending = [s for s in self.steps if s["status"] != "complete"]
-        if len(raw_items) > len(pending):
-            return None, "Batch has more commands than remaining plan steps."
+        if not pending:
+            return None, "Batch has no remaining read steps."
+        cursor = 0
         resolved = []
         for idx, raw in enumerate(raw_items):
             item_obj = dict(raw)
@@ -4972,14 +6539,22 @@ class TaskPlan:
             item = normalize_step(item_obj)
             if item.get("schema_error"):
                 return None, "Invalid batch item {0}: {1}.".format(idx + 1, item["schema_error"])
-            expected_step = pending[idx]
+            # Explicit ids may stay on this read or advance exactly one step.
+            # Preserve implicit consecutive binding while another read is available.
+            if idx and cursor + 1 < len(pending):
+                following = pending[cursor + 1]
+                if (item["step_id"] == following["id"] or
+                        (not item["step_id"] and following["kind"] == "host"
+                         and not following["expected_mutation"])):
+                    cursor += 1
+            expected_step = pending[cursor]
             if not item.get("step_id"):
                 item["step_id"] = expected_step["id"]
                 item["_step_id_inferred"] = True
             if item["step_id"] != expected_step["id"]:
                 return None, ("Batch commands must follow plan order; item {0} must use "
                               "step_id {1!r}.".format(idx + 1, expected_step["id"]))
-            if expected_step["expected_mutation"] or expected_step["mutated"]:
+            if expected_step["kind"] == "ask" or expected_step["expected_mutation"] or expected_step["mutated"]:
                 return None, ("Batch is only for independent read steps; {0!r} requires "
                               "mutation or verification.".format(expected_step["id"]))
             resolved.append((expected_step, item))
@@ -5002,7 +6577,11 @@ class TaskPlan:
             return 'Return a finish JSON action summarizing the recorded evidence.'
         current = pending[0]
         sid = current["id"]
+        if current["kind"] == "ask":
+            return "Use the ask action now for step " + sid + ": " + current["description"]
         if current["mutated"]:
+            if current.get("space_before") and re.search(r"\b(?:" + _CLEANUP_PATTERN + r")\b", current["description"], re.I):
+                return "Repeat the original space query now for step " + sid
             return ('Do not finish. Verify step {0!r} now with a distinct proven read-only run: '
                     '{{"action":"run","step_id":"{0}","command":"<verification command>",'
                     '"risk":"safe","expect_contains":"<literal observed proof>"}}. Criterion: {1}'
@@ -5010,20 +6589,28 @@ class TaskPlan:
                     '"expect_exit_code":0.'.format(sid, current["verification"]))
         if current["expected_mutation"]:
             return ('Do not finish. The current step is {0!r}: {1}. Run/edit/write the '
-                    'required change now with "step_id":"{0}" (issue the change even if the '
-                    'target state may already hold — an idempotent command is fine), then '
-                    'verify it. If the change is genuinely not needed, declare a corrected '
-                    'plan without this step.'.format(sid, current["description"]))
+                    'required change now with "step_id":"{0}", then verify it. If observations '
+                    'show no change is needed, finish with "Nothing was changed: <specific reason>".'
+                    .format(sid, current["description"]))
         return ('Do not finish. The current step is {0!r}: {1}. Run the required host '
                 'observation now and include "step_id":"{0}".'.format(
                     sid, current["description"]))
 
     def add_evidence(self, step, kind, mutation, summary_hash, target_path="",
-                     mutation_scope=None):
+                     mutation_scope=None, change_key=""):
         self._obs_counter += 1
         eid = "obs-{0:03d}".format(self._obs_counter)
         verification = False
+        previous = step["status"]
         if mutation:
+            attempts = step.setdefault("changes", [])
+            key = change_key or (kind, target_path)
+            fresh = key not in attempts
+            attempts.append(key)
+            self.changed = True
+            step["space_before"] = self.space.copy()
+            step["df_before"] = self.df_queries.copy()
+            step["space_files"] = {}
             step["expected_mutation"] = True
             step["mutated"] = True
             step["verified"] = False
@@ -5031,8 +6618,8 @@ class TaskPlan:
             step["mutation_scope"] = sorted(mutation_scope or evidence_scope(
                 target_path=target_path))
             step["status"] = "verifying"
-        else:
-            if step["mutated"]:
+        elif kind != "inspection":
+            if step["status"] == "verifying":
                 step["verified"] = True
                 verification = True
             # An expected-mutation step is NOT completed by a read that merely
@@ -5042,6 +6629,8 @@ class TaskPlan:
                 step["status"] = "pending"
             else:
                 step["status"] = "complete"
+        if previous != step["status"] or (mutation and fresh):
+            self.progress += 1
         step["evidence_ids"].append(eid)
         self.evidence.append({"id": eid, "step_id": step["id"], "kind": kind,
                               "mutation": mutation, "verification": verification,
@@ -5085,28 +6674,28 @@ class TaskPlan:
 
     @staticmethod
     def verification_expectation(step_d, stdout, prior_outputs=(), related_to_mutation=False,
-                                 exit_code=0):
-        """Validate literal stdout proof or a narrow filesystem-predicate exit proof."""
+                                 exit_code=0, measured=False):
+        """Validate literal stdout proof or a narrow filesystem-predicate exit proof.
+        With space measured by ACT, the text only has to be in the output, however short."""
         expected_exit = step_d.get("expect_exit_code")
+        expected = step_d.get("expect_contains")
         if expected_exit is not None:
-            if trusted_filesystem_exit_predicate(
+            if not trusted_filesystem_exit_predicate(
                     step_d.get("command") or "", expected_exit, exit_code,
                     related_to_mutation=related_to_mutation):
+                if expected_exit == 0 and exit_code != 0:
+                    return VERIFY_ERR_PREDICATE_FAILED.format(exit_code)
+                return VERIFY_ERR_EXIT_PREDICATE
+            if not expected:
                 return ""
-            if expected_exit == 0 and exit_code != 0:
-                # The predicate itself is the right shape but did NOT hold: the change is
-                # genuinely unproven. Substantive, not a formatting slip.
-                return VERIFY_ERR_PREDICATE_FAILED.format(exit_code)
-            return VERIFY_ERR_EXIT_PREDICATE
-        expected = step_d.get("expect_contains")
         if not isinstance(expected, str) or not expected:
             return VERIFY_ERR_NO_EXPECT
-        if len(re.sub(r"\s", "", expected)) < 6 or len(expected) > 256:
+        if (not measured and len(re.sub(r"\s", "", expected)) < 6) or len(expected) > 256:
             return VERIFY_ERR_EXPECT_LEN
         synthetic = synthetic_verification_reason(step_d.get("command") or "", expected)
         if synthetic:
             return "Verification output must come from host state; " + synthetic + "."
-        if (not related_to_mutation
+        if (not related_to_mutation and not measured
                 and any(expected.lower() in prior for prior in prior_outputs)):
             return ("expect_contains was already present in read output observed before the "
                     "mutation; use proof newly established by the change")
@@ -5144,6 +6733,20 @@ class TaskPlan:
         lines.append("next_legal_step: " + (pending[0] if pending else "(none)"))
         return truncate_for_llm("\n".join(lines), 6000)
 
+    def no_change_summary(self, message):
+        # A no-op is a separate outcome, never verification of an attempted change.
+        if (self.changed or not self._read_outputs
+                or not (self.task_mutation_intent or any(s["expected_mutation"] for s in self.steps))
+                or not self.declared or not self.requires_host):
+            return ""
+        match = re.fullmatch(r"(?:nothing was changed|no changes? (?:are |is )?needed)\s*:\s*(.+)",
+                             message.strip(), re.I | re.S)
+        if (match and re.search(r"\w", match[1]) and not match[1].startswith("<")
+                and not re.search(r"\b(?:failed|unable|blocked|cannot|denied|still full)\b", match[1], re.I)
+                and match[1].lower() not in ("done", "none", "n/a")):
+            return "Nothing was changed: " + match[1]
+        return ""
+
     def completion_error(self):
         """The reason finish is illegal right now, or '' when the plan permits it."""
         if not self.declared:
@@ -5164,6 +6767,8 @@ class TaskPlan:
                 pending.append(step["id"] + "=needs-verification")
         if pending:
             return "Plan is incomplete: " + ", ".join(pending) + "."
+        if self.task_mutation_intent and not self.changed:
+            return "The task requires a change. No change has been recorded."
         remaining_goals = self.remaining_goal_ids()
         if remaining_goals:
             return ("Original task goals are incomplete: "
@@ -5506,6 +7111,8 @@ def normalize_step(obj):
     """Map action aliases while enforcing a strict per-action field schema."""
     if not isinstance(obj, dict):
         return {"action": "", "schema_error": "model action must be a JSON object"}
+    # Strict-schema, plain JSON and tool replies use the same unset semantics.
+    obj = {key: value for key, value in obj.items() if value is not None}
     action = str(obj.get("action", "")).lower().strip()
     if action in ("run", "run_command", "execute", "exec", "bash", "shell", "command"):
         action = "run"
@@ -5572,7 +7179,7 @@ def normalize_step(obj):
         "schema_error": "",
         "action_inferred": action_inferred,
     }
-    if ("expect_exit_code" in obj
+    if (expected_exit_raw not in (None, "")
             and (expected_exit is None or not 0 <= expected_exit <= 255)):
         result["schema_error"] = "expect_exit_code must be an integer from 0 to 255"
     elif action == "run" and (not command_keys or not isinstance(cmd, str) or not cmd.strip()):
@@ -5730,8 +7337,8 @@ _ACTION_TOOLS = [
       "reason": _STR,
       "background": {"type": "boolean", "description": "detach and poll with wait_job"},
       "expect_contains": {"type": "string",
-                          "description": "literal text the output must contain; required "
-                                         "when verifying a change"},
+                          "description": "literal proof in stdout. Omit for inspection and "
+                                         "automatic space comparisons"},
       "expect_exit_code": {"type": "integer",
                            "description": "exit-status proof; only 0, only for a related "
                                           "filesystem predicate such as test -f PATH"}},
@@ -5753,7 +7360,7 @@ _ACTION_TOOLS = [
                 {"id": _STR, "description": _STR}, "required": ["description"]}},
       "steps": {"type": "array", "minItems": 1, "maxItems": 20,
                 "items": {"type": "object", "properties":
-                          {"id": _STR, "description": _STR, "verification": _STR,
+                          {"id": _STR, "description": _STR, "verification": _STR, "kind": _STR,
                            "goal_ids": {"type": "array", "items": _STR},
                            "expected_mutation": {"type": "boolean"}},
                           "required": ["description", "verification"]}},
@@ -5834,7 +7441,7 @@ def action_response_schema():
     fields["goals"] = {"type": "array", "items": _strict_object(
         {"id": _STR, "description": _STR}, ("description",))}
     fields["steps"] = {"type": "array", "items": _strict_object(
-        {"id": _STR, "description": _STR, "verification": _STR,
+        {"id": _STR, "description": _STR, "verification": _STR, "kind": _STR,
          "goal_ids": {"type": "array", "items": _STR},
          "expected_mutation": {"type": "boolean"}}, ("description", "verification"))}
     fields["next_action"] = {"type": "string", "description":
@@ -8360,6 +9967,11 @@ _POLICY_DENIED_NOTE = (
     "that would fix it.")
 
 
+def change_limit_reason(step):
+    return ("Tried six changes for " + sanitize_terminal(step["description"])
+            + ". The requested result is still unverified")
+
+
 def stop_with_results(obs_log, reason):
     """Stop the run but still surface the most useful real output already gathered."""
     print = worker_print
@@ -8749,7 +10361,7 @@ def invoke_setup(initial=False):
         path = save_user_config()
     except OSError as exc:
         print(yellow("  Setup is active for this session, but could not save the config: "
-                     + _one_line(exc)))
+                     + _storage_message(exc)))
         _warn_env_model(PROVIDER)
         return True
     if models:
@@ -9444,6 +11056,19 @@ a command requires elevation; never assume you are root).
 You carry out the user's task by ACTUALLY EXECUTING shell commands on this real machine and
 reading their real output. A separate program runs each command you choose and sends you back
 its true output as an "Observation".
+Only ask or ACT's own prompt can obtain user approval or input. Never use files, commands,
+read -p or waiting. Use kind "ask" for a step that only needs the user's answer (default "host").
+On full disks look first with df -h, df -i, du -x one level at a time and lsof +L1.
+Prefer journalctl --vacuum-size, logrotate or dnf clean. Empty a log held open by a service
+instead of deleting it. Never touch /var/log/audit by hand or write temporary files on a full disk.
+Repeat the original df after cleanup with the change step_id. No expect_contains is needed.
+If no space was freed, inspect again and make another change with that same step_id.
+Mark an opaque command that makes a change with risk "mutating".
+ACT compares the readings. Once ACT confirms the space was freed, finish if the plan is complete.
+For approval, ask ONE yes/no question with one recommended list. Never offer a menu.
+Name the change in the question. A plain yes approves that proposal for one change step.
+Do not ask again. Respect any limits in the answer. On no, do nothing and finish saying so.
+If observations show no change is needed, finish with "Nothing was changed: <specific reason>".
 
 CRITICAL — read carefully:
 - You are operating against the real target host. Commands run with the same operating-system
@@ -9475,22 +11100,23 @@ Fields:
   requires_host : boolean (action="plan" only) — whether the task needs host evidence
   goals    : array of {"id","description"} objects listing EVERY requested outcome
              (first host plan only; these goals remain authoritative across replans)
-  steps    : array of {"id","description","verification","goal_ids"} objects
+  steps    : array of {"id","description","kind","verification","goal_ids"} objects
              (action="plan" only); every incomplete goal must be covered
-  next_action : optional run/edit/write/batch/wait_job object nested in a plan. Use it whenever the
+  next_action : optional ask/run/edit/write/batch/wait_job object nested in a plan. Use it whenever the
              first safe action is already known, so planning and execution share one reply.
   step_id  : the plan step this action executes (REQUIRED for "run", "edit", "write", and
              "wait_job"; batch items each carry their own step_id)
   expect_contains : literal text that must appear in stdout of a post-mutation
-             verification run (at least 6 non-whitespace characters; the harness checks it)
+             verification run (at least 6 non-whitespace characters). Omit for inspection
+             and automatic space comparisons.
   expect_exit_code : use integer 0 instead of expect_contains only with a related single
              filesystem predicate such as test -f /path; it verifies silent existence checks
   command  : exact shell command (required when action="run")
-  risk     : "safe" | "moderate" | "dangerous"
+  risk     : "safe" | "caution" | "mutating" | "danger"
   reason   : what the command does / why that risk level
   message  : summary for the user (required for "finish" or "ask")
   commands : 2-8 run-like command objects for "batch"; all must be independent proven
-             read-only observations for consecutive plan steps. They run concurrently.
+             read-only observations for one or more consecutive read steps. They run concurrently.
   background : optional true on a "run" for a LONG job. It is launched detached and keeps
              running; you get a job id. Await it in one local operation with
              {"action":"wait_job","job_id":1,"step_id":"...","timeout":300}.
@@ -9526,7 +11152,7 @@ Rules:
 - A successful connectivity probe is conclusive for that target and endpoint. Do not vary host
   names, ports, status values, or probe tools after success; proceed to the requested remote
   inspection. Use separate connectivity and remote-query steps only when both are necessary.
-- Use batch for 2-8 independent proven read-only commands mapped to consecutive read steps. Never
+- Use batch for 2-8 independent proven read-only commands for the current read step or consecutive read steps. Never
   batch writes, mutations, interactive commands, background jobs, or commands needing approval.
 - A known mutation, or any edit/write, leaves its step in VERIFYING state. An approved opaque
   command may evidence a declared inspection but cannot verify an existing mutation. Before
@@ -9558,7 +11184,7 @@ Rules:
   Read the file ONCE first so you know its exact text, then emit an edit/write. Put real text in
   find/replace/content (normal newlines are fine — do NOT escape for a shell). Do not re-read
   before making the change; the required post-change verification read is distinct and allowed.
-- Do NOT repeat a command you have already run. Once your Observations answer the task, stop
+- Repeat a read only to verify a change. Once your Observations answer the task, stop
   and return "finish" — do not keep gathering the same information.
 - After you CHANGE state (edit/write a file, restart a service, install a package), VERIFY it
   before finishing: re-read the file, check `systemctl is-active`, or re-run the original
@@ -10178,6 +11804,9 @@ def apply_file_edit(step_d, cwd):
             tmp = None
         os.fsync(dir_fd)
     except (OSError, ValueError) as e:
+        if _space_error(e):
+            return False, ("ACT-SPACE: No space for backup or edit. Free space with run by "
+                           "emptying or deleting an expendable file, then retry."), diff
         return False, "write failed: {0}".format(e), diff
     finally:
         if dir_fd is not None:
@@ -10244,6 +11873,11 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
     messages.append({"role": "user",
                      "content": "Task: {0}\nCurrent working directory: {1}\n{2}".format(
                          safe_task, cwd, _privilege_note())})
+    messages[-1]["content"] += "\nAuto mode: " + ("on" if AUTO else "off")
+    approval_required = AUTO and _approval_requested(task)
+    declined_task = False
+    approved_step = None
+    approved_question = approved_answer = ""
     if worker and worker.context:
         messages[-1]["content"] += "\nParent context: " + model_safe_text(worker.context)[0]
     first = task.splitlines()[0] if task.splitlines() else task
@@ -10264,12 +11898,25 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
     unproductive = 0           # protocol errors / failures since the last real progress
     antipunt = 0               # how many times we've rejected a punt-to-user finish
     last_success_output = ""   # output of the most recent exit-0 command with content
-    seen_cmds = {}             # canonical command -> step it last ran (stale entries expire)
-    seen_intents = {}          # read-intent signature -> step it last ran
+    seen_cmds = {}             # command -> (turn, observation) (stale entries expire)
+    seen_intents = {}          # read intent -> (turn, observation)
     stale_after = 15           # a read may legitimately be re-run after this many steps
                                # (2026-07-17 review: long tasks need re-polling; the
                                # permanent dedup set structurally capped 300-step runs)
-    read_files = set()         # file paths already read this turn (dedup re-reads by file, not method)
+    read_files = {}            # (literal path, view) -> observation id
+
+    def prior_read(canon, intent, paths, turn):
+        for kind, prior in (("exact", seen_cmds.get(canon)), ("same-purpose", seen_intents.get(intent))):
+            if prior and turn - prior[0] < stale_after:
+                return kind, prior[1]
+        if paths and paths <= read_files.keys():
+            return "re-read", ", ".join(sorted({read_files[key] for key in paths}))
+        return None, ""
+
+    def remember_read(canon, intent, paths, turn, eid):
+        seen_cmds[canon] = seen_intents[intent] = (turn, eid)
+        read_files.update(dict.fromkeys(paths, eid))
+
     seen_output_hashes = set() # sha256 of outputs already seen from read commands
     declined = set()           # canonical commands/edits the user declined — don't re-propose
     # Actions refused in --non-interactive mode. They no longer end the run: the model is told
@@ -10277,7 +11924,9 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
     policy_denied = []
     delegated_denial = False
     obs_log = []               # (cmd, rc, output) of executed commands, for a useful stop
-    loop_hits = 0              # deterministic loop strikes; >= loop_limit stops the turn
+    stalls = 0
+    last_progress = None
+    blocker = ""
     total_loop_hits = 0        # per-task ceiling defeats progress/repeat alternation
     # Both safety ceilings scale with the step budget (2026-07-17 review): they were
     # fixed at 12/20 and silently ended --max-steps 300 runs around step ~40 with a
@@ -10288,15 +11937,10 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
     verification_failures = {}  # plan step id -> rejected post-mutation checks
     verification_failure_limit = 4
     # Malformed PROOF DECLARATIONS are counted apart from failed proofs (see
-    # verification_error_is_protocol). Same size, separate budget: no path dies sooner than
-    # it used to, but a step that mixes two bad declarations with two failed proofs is no
-    # longer killed by their sum.
+    # verification_error_is_protocol). Allow the stall warning and recovery
+    # window for malformed actions. Actual negative proof keeps its own limit.
     verification_protocol_failures = {}
-    verification_protocol_limit = 4
-    step_stalls = {}             # plan step id -> actions with no lifecycle phase progress
-    step_stall_limit = 4
-    plan_protocol_failures = {}  # repeated actions against complete/illegal plan steps
-    plan_protocol_failure_limit = 4
+    verification_protocol_limit = 2 * loop_limit
     bad_json = 0               # consecutive replies we couldn't parse as a JSON action
     # Race mode: fan the PLANNING turn out to every available model, wait for all of them,
     # and have the active model judge the candidates (pick or merge); the task keeps
@@ -10309,7 +11953,55 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
     if not worker and canceller.enabled and session.turns == 1:
         print(grey("  (press ESC to cancel this task)"))
 
-    for step in range(1, max_steps + 1):
+    # Count model answers, including every early continue. The final pass checks
+    # the last answer without spending another model turn.
+    for step in range(1, max_steps + 2):
+        current = next((p for p in plan.steps if p["status"] != "complete"), None)
+        if declined_task:
+            summary = _DECLINED
+            if last_success_output:
+                findings = truncate_for_llm(model_safe_text(last_success_output, "findings")[0], 1500)
+                summary += " Last result:\n" + "\n".join("    " + line for line in findings.splitlines())
+            print(green("\n⏺ ") + sanitize_terminal(summary))
+            messages.append({"role": "assistant", "content": summary})
+            emit_event("finish", message=summary, step=step - 1)
+            return 0
+        if approved_step and approved_step["status"] == "complete":
+            approved_step = None
+            approved_question = ""
+        guarded = approval_required and (not current or current is not approved_step)
+        stalls = stalls + 1 if last_progress == plan.progress else 0
+        last_progress = plan.progress
+        if stalls == loop_limit:
+            if current and current["expected_mutation"] and not current["mutated"]:
+                verb = "Ask for approval for " if guarded else "Make the change for "
+                instruction = verb + current["id"] + " - " + current["description"]
+            else:
+                instruction = plan.recovery_instruction()
+            messages.append({"role": "user", "content": "No progress. Next step only: " + instruction})
+        if stalls >= 2 * loop_limit:
+            done = ", ".join(p["id"] for p in plan.steps if p["status"] == "complete")
+            missing = (current["id"] + " - " + current["description"] if current else
+                       "final answer" if plan.declared else "task plan")
+            if current and current["mutated"]:
+                missing = "verification of " + missing
+            reason = ("Completed {0}. {1} Still needed: {2}. Blocked after {3} replies. {4} "
+                      "Type :model to switch models, then retry the unfinished work."
+                      .format(done[:120] or "no steps", "A change ran." if plan.changed else "No change ran.",
+                              missing[:140], stalls, blocker))
+            print(yellow("\n" + sanitize_terminal(reason)))
+            emit_event("step_loop_stopped" if current else "plan_loop_stopped",
+                       attempts=stalls, step=step - 1)
+            emit_event("stopped", reason=reason)
+            return 4
+        if step > max_steps:
+            break
+        blocker = "The model did not provide the required action."
+        asking = current and current["kind"] == "ask"
+        if asking and NONINTERACTIVE:
+            print(red("  Cannot answer an ask step in non-interactive mode."))
+            emit_event("ask_rejected", reason="non-interactive", step=step)
+            return 4
         if worker:
             if worker.cancelled.is_set() or time.monotonic() >= deadline:
                 worker.status = "cancelled" if worker.cancelled.is_set() else "budget"
@@ -10317,8 +12009,6 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             worker.steps = step
         session.trim()
         verification_exhausted = False
-        verification_exhausted_protocol = False
-        step_stall_exhausted = False
         if unproductive >= unproductive_limit:
             print(yellow("\n⚠ stopping at step {0}/{1}: {2} consecutive attempts produced no "
                          "usable progress (unproductive ceiling {3}, scales with --max-steps). "
@@ -10468,14 +12158,18 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             # If a command already produced real output and the model answered in plain
             # prose (not a punt, not a botched action), accept that prose as the final answer.
             # Prose is only acceptable once the verified plan would permit a finish.
-            if (plan.is_complete() and text and not looks_like_action
+            no_change = plan.no_change_summary(text)
+            if ((plan.is_complete() or no_change) and text and not looks_like_action
                     and not _PUNT_SIGNALS.search(text) and not _DEFLECTION_RE.search(text)):
+                text = no_change or text
                 if worker:
                     worker.summary = text
-                print(green("\n⏺ ") + sanitize_terminal(text))
+                print(green("\n⏺ ") + render_answer(sanitize_terminal(text), lead=2))
                 if policy_denied or delegated_denial:
                     emit_event("finish", message=text, step=step, needs_approval=True)
                     return 4                     # a prose answer is still a diagnosis that needs approval
+                if no_change:
+                    emit_event("finish", message=text, step=step, evidence_count=len(plan.evidence))
                 return 0
             bad_json += 1
             global PREFILL
@@ -10488,13 +12182,6 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                 if not NDJSON_MODE:
                     print(grey("  (model keeps replying in prose — enabling '{' prefill "
                                "for the rest of this session)"))
-            if bad_json >= 5:
-                if last_success_output:
-                    stop_with_results(obs_log, "the model stopped replying in the required format")
-                else:
-                    emit_event("stopped", reason="the model stopped replying in the required format")
-                    print(yellow("\n⚠ the model isn't replying in the required JSON format — stopping."))
-                return 4
             messages.append({"role": "assistant", "content": str(content)})
             messages.append({"role": "user",
                              "content": 'Reply with ONLY a single JSON object, no prose around it. To '
@@ -10512,7 +12199,10 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
         messages.append(attach_tool_calls({"role": "assistant", "content": json.dumps(step_d)},
                                           content))
 
+        if asking and step_d["action"] in ("run", "edit", "write", "batch", "wait_job", "delegate"):
+            step_d = normalize_step({"action": "ask", "message": current["description"]})
         if step_d.get("schema_error"):
+            blocker = step_d["schema_error"][:140] + "."
             unproductive += 1
             messages.append({"role": "user", "content": "SCHEMA ERROR: " + step_d["schema_error"]
                              + ". Return one valid action with all required fields."})
@@ -10523,9 +12213,21 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             print(grey("\n∴ " + sanitize_terminal(step_d["thought"])))
 
         action = step_d["action"]
+        # Leave room for proof of change six, but never start a seventh.
+        at_limit = current and len(current.get("changes", ())) >= 6
+        if at_limit and action not in ("run", "wait_job"):
+            stop_with_results(obs_log, change_limit_reason(current))
+            return 4
 
         if action == "finish":
-            completion_error = plan.completion_error()
+            summary = step_d["message"].strip()
+            if (summary.lower().rstrip(".:") in ("nothing was changed", "no changes needed")
+                    and isinstance(step_d["reason"], str) and step_d["reason"].strip()):
+                summary = "Nothing was changed: " + step_d["reason"].strip()
+            no_change = plan.no_change_summary(summary)
+            if no_change:
+                step_d["message"] = no_change
+            completion_error = "" if no_change else plan.completion_error()
             if completion_error and (policy_denied or delegated_denial):
                 # The plan cannot complete without the refused actions, so the finish is the
                 # diagnosis + proposed fix; the run still exits 4 (needs approval).
@@ -10533,6 +12235,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                            "approved in non-interactive mode)"))
                 completion_error = ""
             if completion_error:
+                blocker = completion_error[:140]
                 unproductive += 1
                 emit_event("finish_rejected", reason=completion_error,
                            evidence_count=len(plan.evidence), step=step)
@@ -10566,44 +12269,12 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                                             "states these findings to the user."})
                 print(grey("  (rejected a punt-to-user finish — real results already exist; forcing a proper summary)"))
                 continue
-            print(green("\n⏺ ") + sanitize_terminal(step_d["message"] or "done"))
+            print(green("\n⏺ ") + render_answer(sanitize_terminal(step_d["message"] or "done"), lead=2))
             emit_event("finish", message=step_d["message"] or "done", step=step,
                        successful_observations=successful_observations,
                        evidence_count=len(plan.evidence), plan_steps=len(plan.steps),
                        needs_approval=bool(policy_denied or delegated_denial))
             return 4 if policy_denied or delegated_denial else 0
-
-        if action == "ask":
-            if worker:
-                worker.summary = "needs: " + step_d["message"]
-                if policy_denied:
-                    worker.status = "refused"
-                    return 4
-                return 0
-            if _DEFLECTION_RE.search(step_d["message"] or ""):
-                # "ask" may precede the plan, so a deflecting backend could "ask" its refusal
-                # ("I am only a conversational assistant...") and stall the task on operator
-                # input. Reject it and push the model back onto the action protocol.
-                unproductive += 1
-                emit_event("deflection_rejected", action="ask", step=step)
-                print(yellow("  (ask rejected: the model deflected instead of acting)"))
-                messages.append({"role": "user", "content":
-                                 "ASK REJECTED: that was a refusal, not a clarifying question. You DO "
-                                 "have host access: every command you emit runs on the real machine "
-                                 "through this harness. Never describe yourself or your limitations. "
-                                 + plan.recovery_instruction()})
-                continue
-            if NONINTERACTIVE:
-                print(red("  ✗ cannot request clarification in non-interactive mode"))
-                emit_event("ask_rejected", reason="non-interactive", step=step)
-                return 4
-            ans = read_tty("\n? {0}\n> ".format(
-                sanitize_terminal(step_d["message"] or "Please clarify:")))
-            safe_ans, ans_changed = model_safe_text(ans or "", "operator answer")
-            messages.append(observation("User answered: " + safe_ans
-                                        + ("\n(secret-looking text in the answer was withheld "
-                                           "from the model)" if ans_changed else "")))
-            continue
 
         if worker and action in ("jobs", "wait_job"):
             worker.summary = "needs: background job access outside the worker's time budget"
@@ -10623,6 +12294,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             previous_version = plan.version
             ok, plan_error = plan.declare(step_d)
             if not ok:
+                blocker = plan_error[:140]
                 unproductive += 1
                 total_loop_hits += 1
                 emit_event("plan_rejected", error=plan_error, step=step)
@@ -10651,7 +12323,10 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             emit_event("plan_declared", requires_host=plan.requires_host,
                        step_count=len(plan.steps), goal_count=len(plan.goals),
                        plan_version=plan.version, replan=plan.version > 1, step=step)
+            approved_question = ""
             if previous_version:
+                approved_step = None
+                guarded = approval_required
                 # A validated replan is real progress and may legitimately revisit a
                 # resource using a different approach.
                 seen_cmds.clear()
@@ -10660,16 +12335,17 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                 seen_output_hashes.clear()
                 verification_failures.clear()
                 verification_protocol_failures.clear()
-                step_stalls.clear()
-                loop_hits = 0
-            plan_protocol_failures.clear()
             if plan.requires_host:
                 first_plan_step = plan.steps[0]
+                if first_plan_step["kind"] == "ask" and NONINTERACTIVE:
+                    print(red("  Cannot answer an ask step in non-interactive mode."))
+                    emit_event("ask_rejected", reason="non-interactive", step=step)
+                    return 4
                 messages.append({"role": "user", "content":
                                  "Plan v{0} accepted with {1} step(s). Execute step {2!r} now: {3}. "
                                  "Use step_id {2!r}. The harness issues evidence IDs. "
                                  "Mutations require a later read-only verification with the same "
-                                 "step_id and expect_contains.".format(
+                                 "step_id and expect_contains, or repeat the space query.".format(
                                      plan.version, len(plan.steps), first_plan_step["id"],
                                      first_plan_step["description"])})
             else:
@@ -10684,8 +12360,12 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                                  "A no-host plan cannot include next_action; return finish."})
                 continue
             next_step = normalize_step(nested)
+            current = plan.steps[0]
+            asking = current["kind"] == "ask"
+            if asking and next_step["action"] in ("run", "edit", "write", "batch", "wait_job", "delegate"):
+                next_step = normalize_step({"action": "ask", "message": current["description"]})
             if (next_step.get("schema_error") or
-                    next_step.get("action") not in ("run", "edit", "write", "batch", "wait_job", "delegate")):
+                    next_step.get("action") not in ("ask", "run", "edit", "write", "batch", "wait_job", "delegate")):
                 messages.append({"role": "user", "content":
                                  "Plan accepted, but next_action was invalid: {0}. Continue with "
                                  "one valid action for the first step.".format(
@@ -10696,30 +12376,79 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             action = step_d["action"]
             emit_event("plan_first_action", action=action, plan_version=plan.version, step=step)
 
+        if action == "ask":
+            if worker:
+                worker.summary = "needs: " + step_d["message"]
+                if policy_denied:
+                    worker.status = "refused"
+                    return 4
+                return 0
+            if not asking and _DEFLECTION_RE.search(step_d["message"] or ""):
+                # "ask" may precede the plan, so a deflecting backend could "ask" its refusal
+                # ("I am only a conversational assistant...") and stall the task on operator
+                # input. Reject it and push the model back onto the action protocol.
+                unproductive += 1
+                emit_event("deflection_rejected", action="ask", step=step)
+                print(yellow("  (ask rejected: the model deflected instead of acting)"))
+                messages.append({"role": "user", "content":
+                                 "ASK REJECTED: that was a refusal, not a clarifying question. You DO "
+                                 "have host access: every command you emit runs on the real machine "
+                                 "through this harness. Never describe yourself or your limitations. "
+                                 + plan.recovery_instruction()})
+                continue
+            if NONINTERACTIVE:
+                print(red("  ✗ cannot request clarification in non-interactive mode"))
+                emit_event("ask_rejected", reason="non-interactive", step=step)
+                return 4
+            question = step_d["message"] or "Please clarify:"
+            proposes = _proposes_change(question)
+            approval = proposes or _YES_NO_APPROVAL.search(question) or (
+                asking and (_APPROVAL_WORD.search(current["description"]) or _APPROVAL_WORD.search(question)))
+            if approved_question and _same_proposal(question, approved_question):
+                safe_ans, decision = approved_answer, True
+                note = ("Already approved. " + _APPROVED if proposes else "Already answered: " + safe_ans)
+            else:
+                prompt = question
+                if asking and approval and current["description"] != question:
+                    prompt = current["description"] + "\n" + question
+                safe_ans, decision = _ask_operator(prompt, approval)
+                note = "User answered: " + safe_ans
+                approved_question = ""
+                approved_step = None
+                if decision:
+                    approved_question, approved_answer = question, safe_ans
+                if decision and proposes:
+                    approved_step = next((p for p in plan.steps if p["status"] != "complete"
+                                          and p["expected_mutation"]), None)
+                    note += "\n" + _APPROVED
+                    plan.progress += 1
+            if asking:
+                plan.add_evidence(current, "user_answer", False, sha256_text(safe_ans))
+                following = next((p["id"] for p in plan.steps if p["status"] != "complete"), None)
+                if decision is not False:
+                    note += "\nAnswered. " + ("Go on with step " + following if following else "Finish.")
+                unproductive = 0
+            if decision is False:
+                declined_task = True
+                note += "\n" + _DECLINED
+            messages.append(observation(note))
+            continue
+
+        if guarded and action == "delegate":
+            messages.append(observation("Request approval first or propose individual actions for review."))
+            unproductive += 1
+            continue
+
         # Plan protocol gate: bind every host action to the next incomplete plan step.
         plan_step = None
         if action in ("run", "edit", "write", "wait_job", "delegate"):
             plan_step, step_error = plan.resolve_step(step_d)
             if step_error:
+                blocker = step_error[:140]
                 unproductive += 1
                 total_loop_hits += 1
                 emit_event("plan_step_rejected", error=step_error, step=step)
                 print(yellow("  (action rejected: " + sanitize_terminal(step_error) + ")"))
-                if re.search(r"already complete|no incomplete step", step_error, re.I):
-                    protocol_key = "completed-step-action"
-                elif re.search(r"unknown plan step_id", step_error, re.I):
-                    protocol_key = "unknown-step-action"
-                elif re.search(r"run in order|complete .* before", step_error, re.I):
-                    protocol_key = "out-of-order-action"
-                else:
-                    protocol_key = step_error
-                plan_protocol_failures[protocol_key] = (
-                    plan_protocol_failures.get(protocol_key, 0) + 1)
-                if plan_protocol_failures[protocol_key] >= plan_protocol_failure_limit:
-                    emit_event("plan_loop_stopped", error_kind=protocol_key,
-                               attempts=plan_protocol_failure_limit, step=step)
-                    stop_with_results(obs_log, "the model kept acting on an unavailable plan step")
-                    return 4
                 if total_loop_hits >= total_loop_limit:
                     stop_with_results(obs_log, "the model kept violating the plan protocol")
                     return 4
@@ -10775,9 +12504,9 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                     local_risk, local_reason = classify(cmd)
                     risk = merge_risk(local_risk, item["risk"])
                     is_read = _proven_read(local_risk, cmd)
-                    canon = canon_cmd(cmd)
+                    canon = _repeat_command(cmd)
                     intent = command_intent(cmd)
-                    paths = _file_paths_in(cmd)
+                    paths = _content_reads(cmd, cwd)
                     if (not is_read or (worker and not _proven_read(risk, cmd))
                             or _writes_file(cmd) or needs_confirm(risk, cmd)
                             or item.get("background") or update_cwd(cmd, cwd) != cwd):
@@ -10785,12 +12514,14 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                                        "read. Submit it as an individual run action.".format(
                                            plan_item["id"]))
                         break
-                    if (canon in seen_cmds and (step - seen_cmds[canon]) < stale_after):
-                        batch_error = "Batch item repeats a recent command: {0}".format(cmd)
+                    repeat, earlier = prior_read(canon, intent, paths, step)
+                    if repeat:
+                        batch_error = "Batch item already in {0}, use it: {1}".format(earlier, cmd)
                         break
                     prepared.append((plan_item, item, cmd, risk, local_reason,
                                      canon, intent, paths))
             if batch_error:
+                blocker = batch_error[:140]
                 unproductive += 1
                 total_loop_hits += 1
                 emit_event("batch_rejected", error=batch_error, step=step)
@@ -10831,16 +12562,18 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                 messages.append(observation("[The user cancelled the batch before it finished.]"))
                 return 4
 
+            # A failed sibling leaves its whole step open. The next change must
+            # never start on the strength of a partial batch.
+            failed_steps = {entry[0]["id"] for entry, result in zip(prepared, results)
+                            if result.timed_out or result.cancelled or
+                            (result.exit_code and not benign_nonzero_exit(entry[5], result.exit_code))}
             batch_blocks, batch_progress = [], False
             observations += len(results)
             session.cmds += len(results)
             for idx, (entry, result) in enumerate(zip(prepared, results), 1):
                 plan_item, item, cmd, risk, _, canon, intent, paths = entry
                 rc, output = result
-                benign_nonzero = (benign_nonzero_exit(canon, rc)
-                                  and (rc == 1 or not plan_item.get("mutated")))
-                ok = ((rc == 0 or benign_nonzero)
-                      and not result.timed_out and not result.cancelled)
+                ok = plan_item["id"] not in failed_steps
                 emit_event("command", command=cmd, risk=risk, step=step,
                            batch_index=idx, batch_size=len(results), exit_code=rc,
                            started=not getattr(result, "launch_error", ""),
@@ -10851,18 +12584,17 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                     idx, sanitize_terminal(plan_item["id"]), rc)))
                 obs_log.append((cmd, rc, output))
                 obs_log[:] = obs_log[-5:]
-                evidence_note = ""
+                evidence_note = "\nA read failed for this step. Retry it before advancing."
                 if ok:
                     batch_progress = True
                     successful_observations += 1
+                    plan.record_space(cmd, result.stdout, cwd)
                     plan.record_read_output(result.stdout)
                     eid = plan.add_evidence(plan_item, "batch_command", False,
                                             sha256_text(output))
                     evidence_note = "\nEVIDENCE {0}; step {1} COMPLETE.".format(
                         eid, plan_item["id"])
-                    seen_cmds[canon] = step
-                    seen_intents[intent] = step
-                    read_files |= paths
+                    remember_read(canon, intent, paths, step, eid)
                 if worker:
                     worker.add_output(cmd, output)
                 redacted = redact_for_model(cmd, output, cwd)
@@ -10882,7 +12614,6 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                     "item={0} step_id={1} exit_code={2} duration={3:.3f}s\n{4}{5}".format(
                         idx, plan_item["id"], rc, result.duration, body, evidence_note))
             if batch_progress:
-                loop_hits = 0
                 unproductive = 0
             else:
                 unproductive += 1
@@ -10909,7 +12640,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                     wait_error = ("wait_job verify_command must be a proven read-only command "
                                   "that needs no confirmation.")
                 elif (not step_d.get("expect_contains")
-                      and step_d.get("expect_exit_code") is None):
+                      and step_d.get("expect_exit_code") is None and not _space_tool(verify_cmd)[0]):
                     wait_error = ("wait_job verify_command requires expect_contains or a "
                                   "trusted filesystem expect_exit_code.")
                 else:
@@ -10955,6 +12686,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                             job_status["output"]))
             obs_log[:] = obs_log[-5:]
             if job_status["state"] != "exited":
+                plan.progress += 1
                 unproductive = 0
                 messages.append(observation(
                     "Background job wait result:\n" + status_text
@@ -10993,13 +12725,20 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                 else:
                     verification_action = dict(step_d)
                     verification_action["command"] = verify_cmd
-                    expect_error = plan.verification_expectation(
-                        verification_action, verify_result.stdout,
-                        plan.prior_read_outputs(plan_step),
-                        related_to_mutation=bool(
-                            set(plan_step.get("mutation_scope") or [])
-                            & evidence_scope(verify_cmd)),
-                        exit_code=verify_result.exit_code)
+                    readings = _space_readings(verify_cmd, verify_result.stdout, cwd)
+                    plan.space.update(readings)
+                    expect_error = _space_proof(plan_step, readings)
+                    if expect_error:
+                        print(yellow("  " + expect_error))
+                    if expect_error is None or verification_action.get("expect_contains"):
+                        expect_error = plan.verification_expectation(
+                            verification_action, verify_result.stdout,
+                            plan.prior_read_outputs(plan_step),
+                            related_to_mutation=bool(
+                                set(plan_step.get("mutation_scope") or [])
+                                & evidence_scope(verify_cmd)),
+                            exit_code=verify_result.exit_code,
+                            measured=expect_error == "") or expect_error or ""
                 if not expect_error:
                     plan.record_read_output(verify_result.stdout)
                     eid = plan.add_evidence(plan_step, "job_verification", False,
@@ -11008,7 +12747,6 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                     verification_protocol_failures.pop(plan_step["id"], None)
                     successful_observations += 1
                     unproductive = 0
-                    loop_hits = 0
                     evidence_note = "EVIDENCE {0}; step {1} COMPLETE.".format(
                         eid, plan_step["id"])
                 else:
@@ -11027,8 +12765,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                     evidence_note = verification_reject_note(
                         sid, expect_error, redact_for_model(verify_cmd, verify_result.stdout, cwd)
                         or verify_result.stdout, attempts, limit, protocol)
-                    verification_exhausted = attempts >= limit
-                    verification_exhausted_protocol = protocol and verification_exhausted
+                    verification_exhausted = not protocol and attempts >= limit
                 verify_output = verify_result.combined_output
                 redacted_verify = redact_for_model(verify_cmd, verify_output, cwd)
                 if redacted_verify is None:
@@ -11040,14 +12777,15 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                                         evidence_note))
             messages.append(observation(
                 "Background job completed:\n" + status_text + "\n" + evidence_note))
+            if at_limit and verify_cmd and not plan_step["verified"]:
+                stop_with_results(obs_log, change_limit_reason(plan_step))
+                return 4
             if verification_exhausted:
                 emit_event("verification_loop_stopped", step_id=plan_step["id"],
-                           attempts=(verification_protocol_limit
-                                     if verification_exhausted_protocol
-                                     else verification_failure_limit),
-                           protocol=verification_exhausted_protocol, step=step)
+                           attempts=verification_failure_limit,
+                           protocol=False, step=step)
                 stop_with_results(obs_log, verification_stop_reason(
-                    plan_step["id"], verification_exhausted_protocol,
+                    plan_step["id"], False,
                     verification_protocol_limit, verification_failure_limit))
                 return 4
             continue
@@ -11058,10 +12796,9 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             _edit_sig = "EDIT:" + repr((step_d["action"], epath_abs, step_d.get("find", ""),
                                         step_d.get("replace", ""), step_d.get("content", "")))
             if _edit_sig in declined:
-                loop_hits += 1
                 total_loop_hits += 1
                 print(grey(f"  (blocked declined repeat; not re-applying: {step_d['action']} {epath_abs})"))
-                if loop_hits >= loop_limit or total_loop_hits >= total_loop_limit:
+                if total_loop_hits >= total_loop_limit:
                     stop_with_results(obs_log, "the model kept re-proposing a declined file change")
                     return 4
                 messages.append({"role": "user", "content": "BLOCKED: you already proposed that exact "
@@ -11076,6 +12813,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                   + sanitize_terminal(resolved_path or epath_abs or "(no path)") + grey(")"))
             _ewrite_cmd = "%s %s" % (verb, resolved_path or epath_abs or "")
             _ask, _sens = edit_needs_approval(erisk, verb, resolved_path or epath_abs)
+            _ask = _ask or guarded
             if _ask or worker:
                 if NONINTERACTIVE:
                     policy_denied.append(_ewrite_cmd)
@@ -11115,6 +12853,10 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                 if decision in ("skip", "quit"):
                     emit_event("declined", command=_ewrite_cmd, risk=erisk, decision=decision, step=step)
                 if decision == "skip":
+                    if not worker:
+                        declined_task = True
+                        messages.append(observation(_DECLINED))
+                        continue
                     declined.add(_edit_sig)
                     messages.append({"role": "user", "content": "User declined the file change. Propose an "
                                      "alternative or finish — do not just repeat the same edit."})
@@ -11141,17 +12883,16 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             evidence_note = ""
             if ok:
                 successful_observations += 1
-                loop_hits = 0                        # progress — clear consecutive-repeat strikes
-                unproductive = 0
-                read_files.discard(resolved_path or epath_abs)
-                seen_cmds.clear()
-                seen_intents.clear()
-                seen_output_hashes.clear()
-                last_success_output = note
-                # A file change is mutation evidence: the step moves to VERIFYING until a
-                # proven read-only command with explicit output/exit proof confirms the criterion.
+                progress = plan.progress
                 eid = plan.add_evidence(plan_step, "file_edit", True, sha256_text(note),
-                                        resolved_path or epath_abs)
+                                        resolved_path or epath_abs, change_key=sha256_text(_edit_sig))
+                if plan.progress != progress:
+                    unproductive = 0
+                    read_files.clear()
+                    seen_cmds.clear()
+                    seen_intents.clear()
+                    seen_output_hashes.clear()
+                last_success_output = note
                 evidence_note = ("\nEVIDENCE {0} recorded for step {1}. The step is VERIFYING. "
                                  "Run a distinct read-only verification command with the same "
                                  "step_id, including expect_contains (or trusted filesystem "
@@ -11181,52 +12922,36 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
         local_risk, local_reason = classify(cmd)
         is_read = _proven_read(local_risk, cmd)
         phase_before_command = plan_step["status"]
-        canon = canon_cmd(cmd)
+        canon = _repeat_command(cmd)
         intent = command_intent(cmd)
         writes = _writes_file(cmd)
-        read_paths = set() if writes else _file_paths_in(cmd)
+        read_paths = set() if writes else _content_reads(cmd, cwd)
 
-        # HARD loop guard — enforced by the harness, not requested from the model.
-        # Block exact repeats, same-purpose re-probes, and re-reads of a file already read
-        # (by ANY method — cat, head, python open().read(), repr — keyed on the file, not the tool).
-        repeat_kind = None
-        if canon in seen_cmds and (step - seen_cmds[canon]) < stale_after:
-            repeat_kind = "exact"
-        elif canon in declined:
+        if at_limit and (not is_read or writes or step_d.get("background")):
+            stop_with_results(obs_log, change_limit_reason(current))
+            return 4
+        repeat_kind, earlier = prior_read(canon, intent if is_read else None, read_paths, step)
+        if canon in declined:
             repeat_kind = "declined"
-        elif (is_read and intent in seen_intents
-              and (step - seen_intents[intent]) < stale_after):
-            repeat_kind = "same-purpose"
-        elif read_paths and read_paths <= read_files:
-            repeat_kind = "re-read"
+        verifying_read = (phase_before_command == "verifying" and is_read and not writes
+                          and not step_d.get("background"))
+        explicit_proof = bool(step_d.get("expect_contains")) or step_d.get("expect_exit_code") is not None
+        if (verifying_read and canon not in declined
+                and (explicit_proof or canon in plan_step.get("df_before", ()))):
+            repeat_kind = None
         if repeat_kind:
-            loop_hits += 1
+            blocker = "The model repeated a blocked command."
             total_loop_hits += 1
             print(grey("  (blocked {0} repeat; not running: {1})".format(
                 repeat_kind, sanitize_terminal(cmd))))
-            if loop_hits >= loop_limit or total_loop_hits >= total_loop_limit:
+            if total_loop_hits >= total_loop_limit:
                 stop_with_results(obs_log, "the model kept repeating equivalent commands instead of finishing")
                 return 4
-            if repeat_kind == "re-read":
-                nudge = (f"BLOCKED: you have ALREADY read {', '.join(sorted(read_paths))} this run — its "
-                         "full contents are in your Observations above. Do NOT read it again by any method "
-                         "(cat, head, python, repr, etc.). Decide now: if the requested change is already "
-                         "present, return {\"action\":\"finish\",\"message\":\"...\"} saying so; otherwise make "
-                         "the change with a STRUCTURED action — {\"action\":\"edit\",\"path\":\"...\",\"find\":"
-                         "\"<exact text>\",\"replace\":\"<new text>\"} for a targeted change, or "
-                         "{\"action\":\"write\",\"path\":\"...\",\"content\":\"<full new file>\"} to replace it. "
-                         "Do NOT build heredocs or sed — the harness writes the file for you.")
+            if repeat_kind == "declined":
+                nudge = "BLOCKED: user declined this command. Choose a different approach."
             else:
-                verb = "declined by the user" if repeat_kind == "declined" else \
-                       "repeats something you already ran (exact or same-purpose)"
-                nudge = (f"BLOCKED: `{cmd}` {verb}. The harness will NOT run it. Do not propose it or a "
-                         "variant again. Run a genuinely DIFFERENT command, or return "
-                         '{"action":"finish","message":"..."} summarizing what you already have.')
-            # Recover forward: if a plan is active, point at continuing it rather than looping.
-            if getattr(session, "plan", None):
-                nudge += ("\nYou have a plan — MOVE ON to the next step you have not completed yet "
-                          "(a different command/edit), or finish if every step is done. Do not get "
-                          "stuck repeating one step.")
+                nudge = "BLOCKED: result already in {0}, use it. Do not repeat this read.".format(earlier)
+            nudge += " Next step: " + plan.recovery_instruction()
             messages.append({"role": "user", "content": nudge})
             continue
 
@@ -11236,8 +12961,9 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
         # --allow pre-approval is decided HERE, for `run` only: needs_confirm() also gates
         # "edit <path>"/"write <path>", which a pattern must never be able to approve.
         approval = "auto"
-        confirm = needs_confirm(risk, cmd, cwd) or (worker and not _proven_read(risk, cmd))
-        approval_pattern = preapproved_pattern(cmd, risk, cwd) if confirm else ""
+        task_prompt = guarded and (not is_read or writes or step_d.get("background"))
+        confirm = task_prompt or needs_confirm(risk, cmd, cwd) or (worker and not _proven_read(risk, cmd))
+        approval_pattern = preapproved_pattern(cmd, risk, cwd) if confirm and not task_prompt else ""
         if approval_pattern:
             approval = "pre_approved"
             print(blue("\n⏺ ") + bold("Bash") + grey("(") + sanitize_terminal(cmd) + grey(")")
@@ -11265,58 +12991,72 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                 print(grey("\naborted by user."))
                 return 4
             if verdict == "skip":
+                if task_prompt or (not worker and (not is_read or writes or step_d.get("background"))):
+                    declined_task = True
+                    messages.append(observation(_DECLINED))
+                    continue
                 declined.add(canon)
                 messages.append({"role": "user",
                                  "content": "User declined to run that command. Propose a "
                                             "different approach or finish — do not re-propose the same one."})
                 continue
             if final_cmd != cmd:                 # user edited; re-derive signatures
+                if phase_before_command == "complete" and (
+                        not _proven_read(classify(final_cmd)[0], final_cmd) or _writes_file(final_cmd)):
+                    messages.append(observation("Only proven reads can add evidence to a complete step."))
+                    continue
                 cmd = final_cmd
                 risk = local_risk = classify(cmd)[0]
                 is_read = _proven_read(local_risk, cmd)
-                canon = canon_cmd(cmd)
+                canon = _repeat_command(cmd)
                 intent = command_intent(cmd)
                 writes = _writes_file(cmd)
-                read_paths = set() if writes else _file_paths_in(cmd)
+                read_paths = set() if writes else _content_reads(cmd, cwd)
+                verifying_read = phase_before_command == "verifying" and is_read and not writes
+                if at_limit and not verifying_read:
+                    stop_with_results(obs_log, change_limit_reason(current))
+                    return 4
         else:
             print(blue("\n⏺ ") + bold("Bash") + grey("(") + sanitize_terminal(cmd) + grey(")"))
 
-        def _record(read_cmd):
-            if read_cmd:
-                seen_cmds[canon] = step
-                seen_intents[intent] = step
-            else:
-                # a state change makes prior reads worth repeating; reset read memory
+        def record_command(changed, eid, success=False):
+            if changed:
                 seen_cmds.clear()
                 seen_intents.clear()
                 seen_output_hashes.clear()
                 read_files.clear()
-                seen_cmds[canon] = step
+            if not changed and (is_read or read_paths):
+                remember_read(canon, intent, read_paths if success else set(), step, eid)
+            else:
+                seen_cmds[canon] = (step, eid)
 
         # Background (#2): long jobs run detached and are NOT killed by the timeout. The
         # approval gate above already ran, so this is not an approval bypass.
         if worker and (worker.cancelled.is_set() or time.monotonic() >= deadline):
             worker.status = "cancelled" if worker.cancelled.is_set() else "budget"
             return 4
-        if (not is_read or step_d.get("background")) and not _audit_change(cmd, risk, approval):
+        if (not is_read or writes or step_d.get("background")) and not _audit_change(cmd, risk, approval):
             return 3
+        tracked_files = {} if is_read else _space_files(cmd, cwd)
         if step_d.get("background"):
             job, err = launch_background(cmd, cwd, plan_step["id"])
-            _record(is_read)
             if err:
                 print(red("  ✗ " + sanitize_terminal(err)))
                 messages.append(observation("Background launch failed: " + err))
                 continue
             observations += 1
             successful_observations += 1
-            loop_hits = 0                            # progress — clear consecutive-repeat strikes
-            unproductive = 0
+            progress = plan.progress
             emit_event("background_start", command=cmd, job=job["id"], pid=job["pid"],
                        step_id=plan_step["id"], risk=risk, approval=approval,
                        pattern=approval_pattern or None, read_only=is_read)
             # A detached launch is unverified state change: mutation evidence, step VERIFYING.
             eid = plan.add_evidence(plan_step, "background", True, sha256_text(cmd),
-                                    mutation_scope=evidence_scope(cmd))
+                                    mutation_scope=evidence_scope(cmd), change_key=canon)
+            plan_step["space_files"] = tracked_files
+            record_command(plan.progress != progress, eid)
+            if plan.progress != progress:
+                unproductive = 0
             print(green("  ✓ started background job {0} (pid {1})".format(job["id"], job["pid"])))
             messages.append(observation(
                              "Started background job {0} (pid {1}) for `{2}`. It keeps running "
@@ -11360,7 +13100,15 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
         evidence_note = ""
         verify_failed = False
         made_lifecycle_progress = False
-        known_mutation = writes or local_risk in ("mutating", "danger")
+        eid = "turn {0}".format(step)
+        # The approval tier is independent of evidence. A literal Python file
+        # read, for example, still requires interpreter approval.
+        python_read = read_paths and re.match(r"^(?:/usr/bin/)?python[0-9.]*\s+-c\s", cmd)
+        known_mutation = writes or (local_risk in ("mutating", "danger") and not python_read)
+        declared_change = merge_risk("safe", step_d["risk"]) in ("mutating", "danger")
+        is_mutation = known_mutation or (not is_read and declared_change)
+        proof_attempt = (phase_before_command == "verifying" and not is_mutation and
+                         (explicit_proof or (is_read and canon in plan_step.get("df_before", ()))))
         # grep/diff-style tools use exit 1 to report a valid "no match" observation —
         # booking those as failures burned unproductive strikes and starved steps of
         # evidence (2026-07-17 review: tasks died ~40 steps in).
@@ -11368,27 +13116,30 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                           and (rc == 1 or not plan_step.get("mutated")))
         if (rc == 0 or benign_nonzero) and not result.timed_out and not result.cancelled:
             successful_observations += 1
-            # Evidence uses three-way provenance. A successful, approved opaque command can
-            # evidence a read-only step (notably an ssh-wrapped remote query); for a declared
-            # change it remains conservative mutation evidence. Once a mutation exists, an
-            # opaque verifier must fail verification instead of recursively becoming another
-            # mutation and restarting the loop.
-            opaque_command = not is_read and not known_mutation
-            is_mutation = (known_mutation or
-                           (opaque_command and plan_step["expected_mutation"]
-                            and not plan_step["mutated"]))
+            readings = {}
             if is_read and not is_mutation:
+                readings = plan.record_space(cmd, result.stdout, cwd)
                 plan.record_read_output(result.stdout)
             credit_evidence = True
-            if plan_step["mutated"] and not is_mutation:
-                if not is_read:
-                    expect_error = VERIFY_ERR_NOT_READ
-                else:
+            inspection = False
+            space_result = None
+            if phase_before_command == "verifying" and not is_mutation:
+                space_result = _space_proof(plan_step, readings) if readings else None
+                # A directory walk after a failed cleanup is discovery.
+                if readings and _space_tool(cmd)[0] == "df":
+                    proof_attempt |= (bool(readings.keys() & plan_step["space_before"].keys())
+                                      or space_result == "")
+                inspection = not proof_attempt
+            if proof_attempt:
+                expect_error = space_result if is_read else VERIFY_ERR_NOT_READ
+                if is_read and expect_error:
+                    print(yellow("  " + expect_error))
+                if is_read and (expect_error is None or step_d.get("expect_contains")):
                     expect_error = plan.verification_expectation(
                         step_d, result.stdout, plan.prior_read_outputs(plan_step),
                         related_to_mutation=bool(
                             set(plan_step.get("mutation_scope") or []) & evidence_scope(cmd)),
-                        exit_code=rc)
+                        exit_code=rc, measured=space_result == "") or expect_error or ""
                 if expect_error:
                     credit_evidence = False
                     verify_failed = True
@@ -11407,8 +13158,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                     evidence_note = "\n" + verification_reject_note(
                         sid, expect_error, redact_for_model(cmd, result.stdout, cwd)
                         or result.stdout, attempts, limit, protocol)
-                    verification_exhausted = attempts >= limit
-                    verification_exhausted_protocol = protocol and verification_exhausted
+                    verification_exhausted = not protocol and attempts >= limit
             # NOTE (2026-07-17 review, HIGH): there is deliberately NO "already
             # satisfied" shortcut for an expected-mutation step. Trusting a
             # model-chosen expect_contains substring as proof of desired state was
@@ -11417,37 +13167,47 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             # already-in-target-state step is completed by issuing the (idempotent)
             # change and verifying it, exactly like any other mutation.
             if credit_evidence:
+                progress = plan.progress
                 eid = plan.add_evidence(
-                    plan_step, "command", is_mutation, sha256_text(output),
-                    mutation_scope=evidence_scope(cmd) if is_mutation else None)
-                verification_failures.pop(plan_step["id"], None)
-                verification_protocol_failures.pop(plan_step["id"], None)
-                made_lifecycle_progress = (is_mutation
-                                           or plan_step["status"] != phase_before_command)
+                    plan_step, "inspection" if inspection else "command", is_mutation, sha256_text(output),
+                    mutation_scope=evidence_scope(cmd) if is_mutation else None, change_key=canon)
+                if verifying_read and space_result == "" and len(readings) == 1:
+                    following = next((p for p in plan.steps if p["status"] != "complete"), None)
+                    if following and plan.space_check(following, cmd):
+                        plan.add_evidence(following, "space_check", False, sha256_text(output))
+                made_lifecycle_progress = plan.progress != progress
                 if made_lifecycle_progress:
+                    verification_failures.pop(plan_step["id"], None)
+                    verification_protocol_failures.pop(plan_step["id"], None)
                     unproductive = 0
-                    plan_protocol_failures.clear()
                 else:
                     unproductive += 1
                 if is_mutation:
+                    plan_step["space_files"] = tracked_files
                     evidence_note = ("\nEVIDENCE {0} recorded for step {1}. The step is "
                                      "VERIFYING. Run a distinct read-only verification command "
                                      "with the same step_id, including expect_contains (or "
-                                     "trusted filesystem expect_exit_code)."
+                                     "trusted filesystem expect_exit_code), or repeat the space query."
                                      .format(eid, plan_step["id"]))
+                elif inspection:
+                    evidence_note = ("\nInspection {0}. Step {1} remains VERIFYING. If needed, make "
+                                     "another change on this step. Verify with expect_contains "
+                                     "or repeat the original df.".format(eid, plan_step["id"]))
                 elif plan_step["status"] == "complete":
                     evidence_note = ("\nEVIDENCE {0} recorded. Step {1} is COMPLETE. Continue "
                                      "with the next incomplete plan step or finish if the plan "
                                      "is complete.".format(eid, plan_step["id"]))
+                    if proof_attempt and readings and space_result is None:
+                        evidence_note += (" There is no space reading of this target from before the change. "
+                                          "Do not say how much space was freed.")
                 else:
+                    blocker = "The model kept inspecting instead of making the change."
                     evidence_note = ("\nEVIDENCE {0} recorded, but step {1} still requires its "
-                                     "described host change (status: {2}) — make the change, or "
-                                     "prove the state already holds with an explicitly checked "
-                                     "read.".format(eid, plan_step["id"],
-                                                               plan_step["status"]))
+                                     "described host change (status: {2})."
+                                     .format(eid, plan_step["id"], plan_step["status"]))
         else:
             unproductive += 1
-            if plan_step["mutated"] and not known_mutation:
+            if proof_attempt:
                 verify_failed = True
                 sid = plan_step["id"]
                 verification_failures[sid] = verification_failures.get(sid, 0) + 1
@@ -11456,15 +13216,6 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                                  "command failed. Verification attempt {1}/{2} failed."
                                  .format(sid, attempts, verification_failure_limit))
                 verification_exhausted = attempts >= verification_failure_limit
-        if made_lifecycle_progress:
-            step_stalls.pop(plan_step["id"], None)
-        elif not plan_step["mutated"]:
-            sid = plan_step["id"]
-            step_stalls[sid] = step_stalls.get(sid, 0) + 1
-            attempts = step_stalls[sid]
-            evidence_note += ("\nStep attempt {0}/{1} made no lifecycle progress."
-                              .format(attempts, step_stall_limit))
-            step_stall_exhausted = attempts >= step_stall_limit
         session.cmds += 1
         redacted = redact_for_model(cmd, output, cwd)
         cwd = session.cwd = update_cwd(cmd, cwd)
@@ -11481,15 +13232,7 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
             # A read that failed only its expect_contains may be retried with a
             # corrected expectation — recording it here made that retry an "exact
             # repeat" strike and deadlocked verification (2026-07-17 review).
-            _record(is_read)
-
-        # Track file access so a later re-read (by any method) is caught as a loop.
-        if rc == 0:
-            if writes:
-                for p in _written_paths(cmd):
-                    read_files.discard(p)      # content changed; re-reading to verify is fair
-            elif is_read and read_paths:
-                read_files |= read_paths
+            record_command(is_mutation and made_lifecycle_progress, eid, rc == 0 and not result.timed_out)
 
         # Redact secrets before the observation is sent to the API. The user already saw
         # the real output locally; the model gets a notice, never the contents.
@@ -11532,37 +13275,25 @@ def run_turn(session, task, max_steps=100, timeout=120, loop_limit=4):
                     "covering every remaining task goal if this approach is no longer viable. "
                     "Completed goals and evidence will be retained.")
 
-        if dup_output:
-            loop_hits += 1
+        if dup_output and not verifying_read:
             total_loop_hits += 1
-            if loop_hits >= loop_limit or total_loop_hits >= total_loop_limit:
+            if total_loop_hits >= total_loop_limit:
                 stop_with_results(obs_log, "different commands kept returning the same result without finishing")
                 return 4
             print(grey("  (same result as a previous command — will block further repeats)"))
             obs += ("\n\nNOTE: this is the SAME output a previous command already returned. Stop "
                     'gathering data and return {"action":"finish","message":"..."} summarizing it.')
-        elif rc == 0 and not result.timed_out and not result.cancelled:
-            # Only a successful, non-duplicate command is genuine forward progress. Failed,
-            # timed-out, cancelled, and duplicate-result executions must not erase strikes.
-            loop_hits = 0
-
         messages.append(observation(obs))
+        if at_limit and not plan_step["verified"]:
+            stop_with_results(obs_log, change_limit_reason(plan_step))
+            return 4
         if verification_exhausted:
             emit_event("verification_loop_stopped", step_id=plan_step["id"],
-                       attempts=(verification_protocol_limit
-                                 if verification_exhausted_protocol
-                                 else verification_failure_limit),
-                       protocol=verification_exhausted_protocol, step=step)
+                       attempts=verification_failure_limit,
+                       protocol=False, step=step)
             stop_with_results(obs_log, verification_stop_reason(
-                plan_step["id"], verification_exhausted_protocol,
+                plan_step["id"], False,
                 verification_protocol_limit, verification_failure_limit))
-            return 4
-        if step_stall_exhausted:
-            emit_event("step_loop_stopped", step_id=plan_step["id"],
-                       attempts=step_stall_limit, phase=phase_before_command, step=step)
-            stop_with_results(
-                obs_log, "step {0!r} made no lifecycle progress after {1} attempts".format(
-                    plan_step["id"], step_stall_limit))
             return 4
 
     emit_event("stopped", reason="reached the step limit ({0}) without finishing".format(max_steps))
@@ -11865,7 +13596,7 @@ def _save_role(field, value):
         record[field] = value
         _write_config_document(path, doc)
     except (OSError, ValueError, TypeError, AttributeError) as exc:
-        print(yellow("  Model changed for this session only: " + _one_line(exc)))
+        print(yellow("  Model changed for this session only: " + _storage_message(exc)))
 
 
 def model_menu():
@@ -11974,10 +13705,8 @@ def _main():
     p.add_argument("--max-steps", type=int, default=MAX_STEPS,
                    help="max command/observe iterations per task (default %(default)s; env GENAI_MAX_STEPS)")
     p.add_argument("--loop-limit", type=int, default=4,
-                   help="stop only after this many CONSECUTIVE repeated/same-purpose command "
-                        "strikes with no progress between them (default 4; the counter resets "
-                        "after a successful non-duplicate command, successful edit/background "
-                        "launch, or genuinely changed plan; a per-task repeat ceiling also applies)")
+                   help="warn after this many replies without progress and stop after twice "
+                        "as many (default 4; a per-task repeat ceiling also applies)")
     p.add_argument("--timeout", type=int, default=120, help="per-command timeout in seconds")
     p.add_argument("--llm-timeout", type=int, default=None,
                    help="total seconds for one model turn, including fallbacks/retries "
@@ -12133,7 +13862,7 @@ def _main():
         if not os.access(base, os.W_OK | os.X_OK):
             raise OSError("state directory is not writable")
     except OSError as exc:
-        fix = "Set XDG_STATE_HOME to a writable directory you own (0700)."
+        fix = _storage_message(exc) if _space_error(exc) else "Set XDG_STATE_HOME to a writable directory you own (0700)."
         if str(exc).startswith("unsafe directory"):
             print(red("act: {0}. If it is yours: chmod go-w on it (0700 for act and below). Or: {1}"
                       .format(_one_line(exc), fix)), file=sys.stderr)
