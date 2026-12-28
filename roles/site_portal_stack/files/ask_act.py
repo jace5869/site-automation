@@ -1078,25 +1078,32 @@ _RO_PS_PIPE_CMDS = frozenset((
     "select-object", "where-object", "sort-object", "format-table", "format-list",
     "measure-object", "group-object", "out-string",
 ))
-_RO_PS_CMD_RX = re.compile(                              # known names only: Get-WUInstall and Get-Certificate change things
-    r"Get-(?:VM[A-Za-z0-9]*|VI(?:Event|Permission|Role|Privilege|Property|MachineCertificate|Account)|View|"
-    r"Cluster[A-Za-z]*|Datacenter|Datastore[A-Za-z]*|DrsRule|DrsRecommendation|DrsClusterGroup|DrsVMHostRule|EsxCli|EsxTop|Folder|"
-    r"HardDisk|Inventory|NetworkAdapter|ResourcePool|ScsiController|ScsiLun[A-Za-z]*|Snapshot|SpbmStoragePolicy|SpbmEntityConfiguration|"
-    r"Stat[A-Za-z]*|Tag[A-Za-z]*|Task|Template|VirtualPortGroup|VirtualSwitch|VDPortgroup|VDSwitch[A-Za-z]*|VDPort|Vsan[A-Za-z]+|"
+_RO_PS_CMD_RX = re.compile(                              # full names only: Get-VMHostStorage can rescan, Get-ClusterLog and Get-GPOReport write files
+    r"Get-(?:VM|VMHost(?:Account|Disk|DiskPartition|FirewallDefaultPolicy|FirewallException|Hba|Module|Network|NetworkAdapter|NtpServer|"
+    r"PciDevice|Profile|Route|Service|Snmp|StartPolicy|SysLogServer)?|"
+    r"VM(?:Guest|GuestDisk|HardDiskDrive|NetworkAdapter|Question|Replication|ResourceConfiguration|Snapshot|StartPolicy|Switch)|VI(?:Event|Permission|Role|Privilege|Property|MachineCertificate|Account)|View|"
+    r"Cluster(?:Group|Network|NetworkInterface|Node|OwnerNode|Parameter|Quorum|Resource|SharedVolume)?|Datacenter|Datastore|DatastoreCluster|DrsRule|DrsRecommendation|DrsClusterGroup|"
+    r"DrsVMHostRule|EsxCli|EsxTop|Folder|"
+    r"HardDisk|Inventory|NetworkAdapter|ResourcePool|ScsiController|ScsiLun|ScsiLunPath|Snapshot|SpbmStoragePolicy|SpbmEntityConfiguration|"
+    r"Stat|StatType|StatInterval|Tag|TagAssignment|TagCategory|Task|Template|VirtualPortGroup|VirtualSwitch|VDPortgroup|VDSwitch|VDPort|"
+    r"VsanClusterConfiguration|VsanDisk|VsanDiskGroup|VsanSpaceUsage|"
     r"AD(?:User|Group|GroupMember|Computer|Domain|DomainController|Forest|Object|OrganizationalUnit|RootDSE|ServiceAccount|"
     r"PrincipalGroupMembership|DefaultDomainPasswordPolicy|ReplicationFailure|ReplicationPartnerMetadata)|Acl|AuthenticodeSignature|"
-    r"ChildItem|CimInstance|WmiObject|ComputerInfo|Content|Counter|Date|Disk|DnsClient[A-Za-z]*|EventLog|FileHash|GPO|GPOReport|HotFix|"
-    r"Item|ItemProperty|LocalGroup|LocalGroupMember|LocalUser|Net[A-Za-z]+|Partition|PhysicalDisk|Process|PSDrive|"
+    r"ChildItem|CimInstance|WmiObject|ComputerInfo|Content|Counter|Date|Disk|DnsClient|DnsClientCache|DnsClientServerAddress|"
+    r"EventLog|FileHash|GPO|HotFix|"
+    r"Item|ItemProperty|LocalGroup|LocalGroupMember|LocalUser|Partition|"
+    r"Net(?:Adapter|AdapterStatistics|ConnectionProfile|FirewallProfile|FirewallRule|IPAddress|IPConfiguration|IPInterface|LbfoTeam|Neighbor|"
+    r"Route|TCPConnection|UDPEndpoint)|PhysicalDisk|Process|PSDrive|"
     r"ScheduledTask|ScheduledTaskInfo|Service|SmbConnection|SmbOpenFile|SmbSession|SmbShare|SmbShareAccess|StoragePool|Volume|"
-    r"WindowsFeature|WindowsOptionalFeature|WinEvent)|"
+    r"WindowsFeature|WinEvent)|"
     r"Test-(?:Path|Connection|NetConnection|WSMan)|Measure-Object|Resolve-(?:DnsName|Path)", re.I)
 _RO_SORT_RX = re.compile(r"-[bdfghinrsuVMRzc]*(?:k[0-9.,bdfghnrMRV]*|t.*)?|--(?:reverse|unique|numeric-sort|human-numeric-sort|version-sort|key=.*)")
 _RO_RPM_RX = re.compile(r"-q[acdfgilpRsv]*|-V[afpv]*|-[afilpRsv]+|--(?:query|verify|all|info|list|last|changelog|scripts|requires|provides|file|package|whatprovides|whatrequires|qf|queryformat|dump|state)(?:=.*)?")
 _RO_WRITE_OPTS = {                                      # an argument that makes a reading command write or change something
-    "date": re.compile(r"-[a-zA-Z]*s|\d{8,}(?:\.\d+)?$"),
+    "date": re.compile(r"-[a-zA-Z0-9]*s|\d{8,}(?:\.\d+)?$"),
     "ss": re.compile(r"-[a-zA-Z0-9]*[KD]"),
-    "blkid": re.compile(r"-[a-zA-Z]*[cgw]"),
-    "file": re.compile(r"-[a-zA-Z]*C"),
+    "blkid": re.compile(r"-[a-zA-Z0-9]*[cgw]"),
+    "file": re.compile(r"-[a-zA-Z0-9]*C"),
     "lsof": re.compile(r"-[a-zA-Z0-9]*D"),
 }
 _RO_LONG_OPTS = {                                       # commands with a writing option take these long ones, in full, and no other
