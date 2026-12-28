@@ -20,7 +20,7 @@ ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 py="${PORTAL_FIX_TEST_PYTHON:-$(command -v python3)}"
 port="${PORTAL_FIX_TEST_PORT:-18700}"
 snport=$((port + 1))
-work="$(mktemp -d)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/disk-test.XXXXXX")"
 pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; rm -rf "${work:?}"; }
 trap cleanup EXIT
@@ -30,7 +30,21 @@ roles_path=""
 [ -d "$repo/roles/portal_result" ] || roles_path="$here/stub_roles"
 
 # ---- the findings the report job made --------------------------------------------------------------------------------
-mount="$(df -P "$work/data/tmp" | awk 'NR==2{print $6}')"
+# Keep workflow 49 inside the test tree, including its scan for the five biggest files.
+mount=/data
+mkdir -p "$work/roles" "$work/srv/data"
+cp -R "$repo/roles/disk_cleanup" "$repo/roles/tmp_cleanup" "$work/roles/"
+touch "$work/.disk-test"
+sed -i "/^if .*== --test-root/i TMP_CLEAN_TEST_MINUTES=1; set -- --test-root '$work' \"\$@\"" "$work/roles/disk_cleanup/files/disk_clean.sh"
+cat > "$work/bin/df" <<EOF
+#!/bin/bash
+case \$* in
+    --output=target*) case \$* in *srv/data*) echo "$work/srv/data";; *) echo "$work/data";; esac ;;
+    *--output=used,avail,pcent*) echo '500 500 50%' ;;
+    *) exec /usr/bin/df "\$@" ;;
+esac
+EOF
+chmod +x "$work/bin/df"
 "$py" - "$repo" "$work" "$mount" <<'EOPY'
 import json, os, sys
 repo, work, mount = sys.argv[1:4]
@@ -129,7 +143,7 @@ run() {
   [ $# -gt 0 ] && shift
   expect=("$@")
   local out rc
-  out="$(cd "$repo" && PATH="$work/bin:$PATH" ANSIBLE_ROLES_PATH="$repo/roles${roles_path:+:$roles_path}" \
+  out="$(cd "$repo" && PATH="$work/bin:$PATH" ANSIBLE_ROLES_PATH="$work/roles:$repo/roles${roles_path:+:$roles_path}" \
          CONTROLLER_HOST="${AAP_HOST-http://127.0.0.1:$port}" CONTROLLER_OAUTH_TOKEN="made-up-token" \
          ANSIBLE_SHOW_CUSTOM_STATS=1 ANSIBLE_NOCOLOR=1 ANSIBLE_DEPRECATION_WARNINGS=False \
          ${RUN_ENV:-} "$ap" -i "$work/inv.yml" "${args[@]}" 2>&1)"
@@ -151,13 +165,13 @@ by='{"portal_requested_by": "CN=Pat Example"}'
 ref() { echo "-l lin01.example.mil -e target=lin01.example.mil -e report_job=${2:-4711} -e finding_id=$1"; }
 
 # ---- disk: plan, approval's plan, clean up ---------------------------------------------------------------------------
-dirs="{\"tmp_cleanup_dirs\": [{\"path\": \"$work/data/tmp\", \"days\": 1}]}"
+dirs="{\"tmp_cleanup_dirs\": [{\"path\": \"/data/tmp\", \"days\": 1}]}"
 head -c 200000 /dev/zero > "$work/data/tmp/app/old1.log"; head -c 300000 /dev/zero > "$work/data/tmp/old2.dat"
 sleep 70
 head -c 1000 /dev/zero > "$work/data/tmp/new.log"
 dpb=playbooks/disk_cleanup_plan.yml
-run "disk plan: the tmp folder on the finding's mount, what it would delete (nothing is)" ok "$dpb" $(ref "$disk_id") -e "$by" -e "$dirs" -e _tmp_cleanup_test_minutes=1 \
-    -e awx_workflow_job_id=7 -- "would delete 2 file(s)" "Requested through the site portal by CN=Pat Example" "disk_cleanup_plan" "disk_cleanup_plan_workflow"
+run "disk plan: the tmp folder on the finding's mount, what it would delete (nothing is)" ok "$dpb" $(ref "$disk_id") -e "$by" -e "$dirs" \
+    -e awx_workflow_job_id=7 -- "Temporary files, 2 files" "Requested through the site portal by CN=Pat Example" "disk_cleanup_plan" "disk_cleanup_plan_workflow"
 check "  ...the old files are still there" "$(there "$work/data/tmp/old2.dat") $(there "$work/data/tmp/app/old1.log")" "there there"
 planout="$LAST_OUT"
 "$py" - "$work" <<'EOPY' "$planout"
@@ -167,12 +181,13 @@ i = text.find("RUN:", text.find("CUSTOM STATS"))
 stats = json.JSONDecoder().raw_decode(text[i + 4:].lstrip())[0] if i > 0 else {}
 json.dump({"disk_cleanup_plan": stats.get("disk_cleanup_plan"), "disk_cleanup_plan_workflow": stats.get("disk_cleanup_plan_workflow")}, open(sys.argv[1] + "/plan.json", "w"))
 EOPY
-check "  ...the plan names this host and its folder, and the workflow" "$(cat "$work/plan.json")" "{\"disk_cleanup_plan\": {\"lin01.example.mil\": [\"$work/data/tmp\"]}, \"disk_cleanup_plan_workflow\": \"7\"}"
+check "  ...the plan names this host and its folder, and the workflow" \
+    "$("$py" -c 'import json,sys; p=json.load(open(sys.argv[1])); h=p["disk_cleanup_plan"]["lin01.example.mil"]; print(p["disk_cleanup_plan_workflow"], *h["kinds"], *h["tmp"])' "$work/plan.json")" "7 tmp /data/tmp"
 gate=playbooks/workflow_gate.yml
 run "the gate (workflow 49): the plan the plan step handed on opens the way to the approval" ok "$gate" -e @"$work/plan.json" -e workflow_gate_var=disk_cleanup_plan -- "on to the approval"
 run "the gate (workflow 49): no plan - red, nothing to approve" fail "$gate" -e workflow_gate_var=disk_cleanup_plan -- "nothing to approve"
 run "disk plan: a mount no tmp folder is on - stops before an approval is asked" fail "$dpb" $(ref "disk_full:lin01.example.mil:/srv/data") -e "$by" -e "$dirs" -e awx_workflow_job_id=7 \
-    -- "none of the tmp folders this clean up knows" "Disk - space request"
+    -- "SA-DISK-03" "Grow a Linux volume"
 run "disk plan: a Windows host is passed over by this Linux job (no connection)" ok "$dpb" -l win01.example.mil -e target=win01.example.mil -e report_job=4711 -e finding_id=disk_full:win01.example.mil:C: \
     -e "$by" -- "skipped by this Linux playbook"
 run "disk plan: a service finding of the wrong kind is refused before it is read" fail "$dpb" $(ref service_down:lin01.example.mil:httpd) -e "$by" -- \
@@ -185,18 +200,18 @@ run "disk plan: a finding planted in a job of another template is refused, nothi
 run "disk plan: another host's finding" fail "$dpb" -l lin01.example.mil -e target=lin01.example.mil -e report_job=4711 -e finding_id=disk_full:win01.example.mil:C: -e "$by" -- \
     "has no finding disk_full:win01.example.mil:C: for lin01.example.mil"
 cpb=playbooks/disk_cleanup.yml
-run "disk clean up: a plan of another workflow is refused, nothing deleted" fail "$cpb" $(ref "$disk_id") -e "$by" -e "$dirs" -e _tmp_cleanup_test_minutes=1 -e awx_workflow_job_id=8 \
-    -e @"$work/plan.json" -- "Refused: disk_cleanup_plan did not come from this workflow"
+run "disk clean up: a plan of another workflow is refused, nothing deleted" fail "$cpb" $(ref "$disk_id") -e "$by" -e "$dirs" -e awx_workflow_job_id=8 \
+    -e @"$work/plan.json" -- "Refused. Run workflow 49 again"
 check "  ...the old files are still there" "$(there "$work/data/tmp/old2.dat")" "there"
-run "disk clean up: a plan for another host is refused" fail "$cpb" $(ref "$disk_id") -e "$by" -e "$dirs" -e _tmp_cleanup_test_minutes=1 -e awx_workflow_job_id=7 \
-    -e "{\"disk_cleanup_plan\": {\"lin02.example.mil\": [\"$work/data/tmp\"]}, \"disk_cleanup_plan_workflow\": \"7\"}" -- "there is no clean up plan for lin01.example.mil alone"
-run "disk clean up: no plan at all is refused" fail "$cpb" $(ref "$disk_id") -e "$by" -e "$dirs" -e awx_workflow_job_id=7 -- "there is no clean up plan for lin01.example.mil alone"
+run "disk clean up: a plan for another host is refused" fail "$cpb" $(ref "$disk_id") -e "$by" -e "$dirs" -e awx_workflow_job_id=7 \
+    -e "{\"disk_cleanup_plan\": {\"lin02.example.mil\": [\"$work/data/tmp\"]}, \"disk_cleanup_plan_workflow\": \"7\"}" -- "Refused. Run workflow 49 again"
+run "disk clean up: no plan at all is refused" fail "$cpb" $(ref "$disk_id") -e "$by" -e "$dirs" -e awx_workflow_job_id=7 -- "Refused. Run workflow 49 again"
 check "  ...the old files are still there" "$(there "$work/data/tmp/old2.dat")" "there"
-run "disk clean up: the plan of this workflow - the old files deleted, the mount read again: fixed" ok "$cpb" $(ref "$disk_id") -e "$by" -e "$dirs" -e _tmp_cleanup_test_minutes=1 \
-    -e awx_workflow_job_id=7 -e @"$work/plan.json" -- "deleted 2 file(s)" ": Fixed - before:"
+run "disk clean up: the plan of this workflow - the old files deleted, the mount read again: fixed" ok "$cpb" $(ref "$disk_id") -e "$by" -e "$dirs" \
+    -e awx_workflow_job_id=7 -e @"$work/plan.json" -- "Freed tmp" ": Fixed - before:"
 check "  ...the old files gone, the new one kept" "$(there "$work/data/tmp/old2.dat") $(there "$work/data/tmp/app/old1.log") $(there "$work/data/tmp/new.log")" "gone gone there"
-run "disk clean up: warning level 1% - the mount is still over it: still there" ok "$cpb" $(ref "$disk_id" 4712) -e "$by" -e "$dirs" -e _tmp_cleanup_test_minutes=1 \
-    -e awx_workflow_job_id=7 -e @"$work/plan.json" -- ": Still there - before:"
+run "disk clean up: the same mount but a different report job is refused" fail "$cpb" $(ref "$disk_id" 4712) -e "$by" -e "$dirs" \
+    -e awx_workflow_job_id=7 -e @"$work/plan.json" -- "Refused. Run workflow 49 again"
 
 # ---- services ------------------------------------------------------------------------------------------------------------
 spb=playbooks/service_restart.yml

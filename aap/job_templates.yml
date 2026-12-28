@@ -692,8 +692,8 @@ job_templates:
     made_by: AAP - set up portal actions
     portal: true
     description:
-      does: 'Workflow 49 step 1, the portal''s Clean up: for one full Linux filesystem, lists the old files in its tmp folders
-        and the space to gain.'
+      does: 'Workflow 49 step 1, the portal''s Clean up: for one full Linux filesystem, lists what can go, the space to gain
+        and the biggest files left.'
       targets: The one Linux host of target/Limit (Machine credential); AAP API to read the earlier health check's finding
       produces: The cleanup plan as job artifacts (disk_cleanup_plan) for the approval; stops when there is nothing to clean
       supports: Run constraint=Read-only on target hosts; reads AAP job artifacts; writes nothing
@@ -711,13 +711,12 @@ job_templates:
     made_by: AAP - set up portal actions
     portal: true
     description:
-      does: 'Workflow 49''s last step, after approval: deletes old files in the approved tmp folders (age and exclusion rules
-        at run time), reads the mount again.'
+      does: 'Workflow 49''s last step, after approval: checks the rules again, cleans only the approved kinds and reads the
+        mount again.'
       targets: The one Linux host of the plan (target/Limit, Machine credential); AAP API to read the finding and the plan
       produces: What was deleted and whether the mount is under its warning level now (portal_result, for the portal's job
         page)
-      supports: Run constraint=Changes target hosts (old files in the approved tmp folders, by the rules at run time); writes
-        the report email/website when set
+      supports: Run constraint=Changes one Linux mount after approval. May ask auditd to resume logging.
   - name: Service - restart
     playbook: playbooks/service_restart.yml
     credentials: [machine, aap]
@@ -4984,12 +4983,11 @@ workflows:
       - playbooks/disk_cleanup.yml
     area: Linux
     description:
-      does: 'The site portal''s Clean up on a full filesystem: plans the old files in its tmp folders and deletes them once
-        a person approves.'
+      does: Plans cleanup of tmp files, package cache, old journals, rotated logs, dumps and eligible audit copies on one
+        Linux mount.
       targets: One Linux host and one mount (the Limit), from a disk_full finding of an earlier health check.
       produces: The cleanup plan, the approval, what was deleted and the space after, on the portal's job page.
-      supports: Run constraint=Changes the target host (old files in the approved tmp folders, rules at run time) after an
-        approval; writes report email/website.
+      supports: Run constraint=Changes one Linux mount after approval. Checks audit forwarding by default.
     made_by: AAP - set up portal actions
   - name: Service - restart
     playbooks:

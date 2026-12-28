@@ -1193,7 +1193,7 @@ hosts only. [SITE_PORTAL.md](SITE_PORTAL.md#stig-actions).
 
 ### 49. Disk - clean up one full filesystem, from the site portal
 
-The site portal's **Clean up** button on a `disk_full` finding: the old files of the tmp folders on that one mount.
+The site portal's **Clean up** button plans one full Linux mount from the report job's `disk_full` finding.
 
 ```workflow
 [Disk - plan a clean up]
@@ -1217,11 +1217,12 @@ The site portal's **Clean up** button on a `disk_full` finding: the old files of
 
 - **All templates and the workflow:** **Prompt on launch** for **Variables** and **Limit**. Machine credential (ssh and
   sudo) and *Red Hat Ansible Automation Platform* (to read the reporting job).
-- **The plan** is the same plan as workflow 42's, and step 3 checks it the same way (it must come from this workflow, and
-  from this host alone).
-- Step 4 reads the mount again: the result says Fixed when it is under its warning level.
-- **The gate** (step 2) asks for an approval only when the plan has a folder to clean (`disk_cleanup_plan`).
-- Linux only. [SITE_PORTAL.md](SITE_PORTAL.md#disk-services-and-fapolicyd).
+- Step 1 lists eligible tmp files, package cache, old journals, rotated logs, crash dumps and rotated audit logs.
+  Check the audit warning, the estimated use after cleanup and the five biggest files left.
+- The gate needs a nonempty `disk_cleanup_plan`. With nothing to clean, step 1 stops before approval.
+- Step 4 checks the workflow, host, finding, rules and mount again. It cleans only the approved kinds.
+  **Fixed** means use is below the warning level. Workflow 42 stays tmp only.
+- [Limits, audit forwarding and SA-DISK codes](SITE_PORTAL.md#clean-up-workflow-49).
 
 ### 50. Service - restart one service, from the site portal
 

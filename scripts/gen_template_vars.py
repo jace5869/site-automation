@@ -60,7 +60,7 @@ TEMPLATES = {
 """),
     "disk_cleanup.yml": ("Disk - clean up one mount", "Machine, Red Hat Ansible Automation Platform", "", """\
 ## Workflow 49 (the site portal's "Clean up"), the last step, after the approval. Prompt on launch: Variables and Limit.
-## It carries out the plan of the workflow's own first step (the plan check of "Linux - tmp cleanup"), then reads the mount again.
+## It carries out the plan of the workflow's own first step for this host and mount, then reads the mount again.
 """),
     "service_restart.yml": ("Service - restart", "Machine (Machine (Windows) on the Windows templates), Red Hat Ansible Automation Platform", "", """\
 ## Workflow 50 (the site portal's "Restart"): four templates of this playbook - look and restart, each for Linux and Windows.

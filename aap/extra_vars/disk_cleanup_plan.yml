@@ -17,6 +17,53 @@
 ## Workflow 49 (the site portal's "Clean up"), step 1 - read only. Prompt on launch: Variables and Limit.
 ## The portal sends target, report_job, finding_id and portal_requested_by; the playbook checks them again.
 
+# ---- disk_cleanup --------------------------------------------------------------------------------
+## Keep at least this many days of archived persistent journals.
+# disk_cleanup_journal_days: 30
+
+## Keep rotated logs this many days after their last write.
+# disk_cleanup_log_days: 30
+
+## Keep these log names and folders (the mail reports need maillog).
+# disk_cleanup_keep: ['maillog*']
+
+## Keep crash dumps this many days after their last write.
+# disk_cleanup_crash_days: 30
+
+## Keep at least this many days of rotated audit logs.
+# disk_cleanup_audit_days: 7
+
+## Clean audit copies only with forwarding set up (forwarded), always, or never.
+# disk_cleanup_audit: forwarded
+
+# ---- tmp_cleanup ---------------------------------------------------------------------------------
+## TMP CLEANUP: the old files in the tmp folders - measured by the disk space report on a host whose
+## filesystem is full, deleted by "Linux - tmp cleanup" after the approval (workflow 42). Old =
+## accessed, changed and modified more than days ago (as systemd-tmpfiles ages them; 10 days for
+## /tmp and 30 for /var/tmp are its own defaults). Only regular files, only on the folder's own
+## filesystem, never under a name in tmp_cleanup_keep; then the folders left empty. Each path's last
+## part must be tmp or end in .tmp, -tmp or _tmp (/opt/app/tmp), with no . or .. part: anything else
+## stops the job before anything is read.
+# tmp_cleanup_dirs:
+#   - {path: /tmp, days: 10}
+#   - {path: /var/tmp, days: 30}
+
+## Never touched (names, * and ? allowed), wherever they are under a tmp folder: what systemd, X,
+## ssh, Kerberos and the databases keep there while they run.
+# tmp_cleanup_keep:
+#   - 'systemd-private-*'
+#   - '.X11-unix'
+#   - '.ICE-unix'
+#   - '.XIM-unix'
+#   - '.font-unix'
+#   - '.Test-unix'
+#   - 'krb5cc*'
+#   - 'ssh-*'
+#   - 'tmux-*'
+#   - '.s.PGSQL*'
+#   - 'mysql.sock*'
+#   - 'tmp_clean.sh'
+
 # ---- portal_request ------------------------------------------------------------------------------
 ## Set by each playbook; do not set:
 # portal_request_spec: {}
@@ -64,37 +111,6 @@
 
 ## a CA file for AAP's own HTTPS certificate
 # finding_ref_aap_ca_path: "{{ report_history_aap_ca_path | default('') }}"
-
-# ---- tmp_cleanup ---------------------------------------------------------------------------------
-## TMP CLEANUP: the old files in the tmp folders - measured by the disk space report on a host whose
-## filesystem is full, deleted by "Linux - tmp cleanup" after the approval (workflow 42). Old =
-## accessed, changed and modified more than days ago (as systemd-tmpfiles ages them; 10 days for
-## /tmp and 30 for /var/tmp are its own defaults). Only regular files, only on the folder's own
-## filesystem, never under a name in tmp_cleanup_keep; then the folders left empty. Each path's last
-## part must be tmp or end in .tmp, -tmp or _tmp (/opt/app/tmp), with no . or .. part: anything else
-## stops the job before anything is read.
-# tmp_cleanup_dirs:
-#   - {path: /tmp, days: 10}
-#   - {path: /var/tmp, days: 30}
-
-## Never touched (names, * and ? allowed), wherever they are under a tmp folder: what systemd, X,
-## ssh, Kerberos and the databases keep there while they run.
-# tmp_cleanup_keep:
-#   - 'systemd-private-*'
-#   - '.X11-unix'
-#   - '.ICE-unix'
-#   - '.XIM-unix'
-#   - '.font-unix'
-#   - '.Test-unix'
-#   - 'krb5cc*'
-#   - 'ssh-*'
-#   - 'tmux-*'
-#   - '.s.PGSQL*'
-#   - 'mysql.sock*'
-#   - 'tmp_clean.sh'
-
-## seconds per folder
-# tmp_cleanup_timeout: 600
 
 # ---- site_exclude --------------------------------------------------------------------------------
 ## ---- Leave hosts out of every job (1.67.0; playbooks/site_exclude.yml, README "Leave hosts out of

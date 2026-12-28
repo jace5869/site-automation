@@ -2059,16 +2059,43 @@ from the link.
 
 ### Clean up (workflow 49)
 
-The button is on a Linux `disk_full` finding. It is for the tmp folders only.
+Use **Clean up** on a Linux `disk_full` finding. Read the plan before you approve. It shows files, size and
+age by kind, the estimated use after cleanup, the warning level and up to five big files left (30 second scan).
 
-1. **Plan:** which tmp folders (`tmp_cleanup_dirs`) are on that mount, what they hold older than their limit, and the
-   space that would be freed. It deletes nothing.
-2. **Approval:** a person reads the plan.
-3. **Clean up:** the plan is carried out with the same limits as workflow 42: `tmp_cleanup_dirs`, `tmp_cleanup_keep`,
-   only the folder's own filesystem. Then the mount is read again.
+| Filesystem holding the folder | What can go (defaults) | What stays |
+|---|---|---|
+| `/tmp` or `/var/tmp` | Old tmp files after 10 or 30 days, as in workflow 42 | Sockets and `tmp_cleanup_keep` names |
+| `/var` | DNF package cache, crash dumps over 30 days old | Installed packages, containers and databases |
+| `/var/log` | Archived journals and rotated logs over 30 days old | Current logs, open log copies, login records and `maillog*` |
+| `/var/log/audit` or auditd's log folder | Closed `audit.log.N` copies over 7 days old, oldest first | `audit.log` and open copies |
 
-Fixed means the mount is under its warning level now. A mount no tmp folder is on, or with nothing old in it, stops at
-step 1 and asks for no approval: use the space request. A Windows drive is not cleaned.
+Only folders on the reported mount count. A shared `/` or `/var` can cover several rows. See
+`disk_cleanup_keep` and `disk_cleanup_*_days` to change what stays. No files are truncated.
+
+- `disk_cleanup_audit: forwarded` (default) needs audisp-remote, audisp syslog or an rsyslog `imfile` on `audit.log`
+  with rsyslog forwarding to another server, or a running Splunk forwarder monitoring the folder or `/var/log`. The plan names the evidence.
+  It proves sending is set up, not that every record arrived.
+- `always` allows loss of the only copies. `never` keeps every audit file.
+- After deleting audit copies the job asks auditd to resume logging. It never restarts it or changes its settings.
+
+The job checks the rules again after approval. It reports failed kinds and bytes freed. **Fixed** means use is
+below the warning level. If nothing can go, no approval is requested.
+
+#### Troubleshooting
+
+##### SA-DISK-01
+
+Nothing is old enough. Check the ages, keep list and open files. Review the biggest files or use **Grow a Linux volume**.
+
+##### SA-DISK-02
+
+Audit forwarding was not found. Check the active plugin and destination or the Splunk monitor. Keep the records
+and use **Grow a Linux volume** if you cannot verify forwarding.
+
+##### SA-DISK-03
+
+No cleanup folder is on the mount. Check `df --output=target` for the folders above. Use **Grow a Linux volume**
+on the full mount.
 
 ### Restart (workflow 50)
 

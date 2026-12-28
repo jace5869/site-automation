@@ -79,7 +79,7 @@ templates:
     credentials: [machine, aap]
     prompts: {variables: true, limit: true}
     become: true
-    description: Workflow 49's first step, read only - the tmp folders on the finding's mount and what they hold
+    description: Workflow 49's first step, read only - the files it can clean on the finding's mount and the space to gain
 
   - name: Disk - clean up one mount
     playbook: playbooks/disk_cleanup.yml
@@ -284,7 +284,7 @@ workflows:
   # ---- 49-51: nuc-dev-3 (Clean up, Restart, Allow this) (1.67.0 part E)
   - number: 49
     name: Disk - clean up (approved)
-    description: The old files of the tmp folders on one full filesystem, after a person approves the plan
+    description: Clean the approved kinds of files on one full Linux filesystem
     prompts: {variables: true, limit: true}
     nodes:
       - {id: plan, template: "Disk - plan a clean up", success: [gate]}

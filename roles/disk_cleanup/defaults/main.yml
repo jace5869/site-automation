@@ -1,0 +1,13 @@
+---
+# Keep at least this many days of archived persistent journals.
+disk_cleanup_journal_days: 30
+# Keep rotated logs this many days after their last write.
+disk_cleanup_log_days: 30
+# Keep these log names and folders (the mail reports need maillog).
+disk_cleanup_keep: ['maillog*']
+# Keep crash dumps this many days after their last write.
+disk_cleanup_crash_days: 30
+# Keep at least this many days of rotated audit logs.
+disk_cleanup_audit_days: 7
+# Clean audit copies only with forwarding set up (forwarded), always, or never.
+disk_cleanup_audit: forwarded

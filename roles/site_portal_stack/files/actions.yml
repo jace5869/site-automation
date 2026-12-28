@@ -112,8 +112,8 @@ actions:
   # path) are read back from the report job by roles/finding_ref, never from the link. modes (open_ticket): the button's
   # label by portal_ticket_mode - dry_run (the default), live, off (no button).
   disk_cleanup:
-    title: Clean up a full filesystem (old files in the tmp folders)
-    summary: Removes old files in the tmp folders of a full filesystem, after approval.
+    title: Clean up a full Linux filesystem
+    summary: Shows the space to gain from tmp files, package caches, old logs and crash dumps. Cleans only approved kinds on this mount.
     area: Linux
     aap: {type: workflow, name: "Disk - clean up (approved)"}       # workflow 49: plan, approval, clean up, recheck
     kinds: [disk_full]

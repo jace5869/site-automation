@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.192.0 — 2026-12-28
+
+- **Clean up** on a full Linux mount (workflow 49) now covers package caches, old journals, rotated logs,
+  crash dumps and rotated audit logs. The plan estimates space after cleanup and lists the biggest files left.
+- Audit copies need evidence of forwarding by default. Check the warning before you approve.
+- Workflow 42 and the standalone tmp cleanup are unchanged.
+
+**To set up**
+
+1. Sync the AAP project and run **Site portal - deploy** for the new button text. No template setup is needed.
+2. Review `disk_cleanup_audit` and the retention days in [Clean up](docs/SITE_PORTAL.md#clean-up-workflow-49).
+   Use the same settings for both steps. Start a fresh plan for any approvals still waiting.
+
 ## 1.191.1 — 2026-12-28
 
 - **Taking a page away from one person takes it from that person only** (Admin > Access). Until now, taking Demands from one

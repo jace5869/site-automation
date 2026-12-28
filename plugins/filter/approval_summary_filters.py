@@ -6,7 +6,7 @@ portal shows it on the Approvals page and on the job page ("What it will change"
     {title, counts: {changes, hosts, critical, warning}, items: [{host, what, level}]}
 
 items are cut to the first 50 (counts keep the whole), what to one line of 200 characters; level is critical, warning,
-low or info (anything else is info). Only these fields: no command output, no secret - each check gives words of its own."""
+low or info (anything else is info). An item with note: true only informs (a file that stays) and is no change. Only these fields: no command output, no secret - each check gives words of its own."""
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
@@ -22,14 +22,15 @@ def _line(v, n):
 
 def site_approval_summary(items, title="", items_max=ITEMS_MAX):
     """[{host, what, level}] (a dict that is not one, or one without what, is left out) -> site_approval_summary."""
-    rows = []
+    rows, notes = [], 0
     for it in items or []:
         if not isinstance(it, dict) or not _line(it.get("what"), WHAT_MAX):
             continue
+        notes += bool(it.get("note"))
         lv = str(it.get("level") or "info").strip().lower()
         rows.append({"host": _line(it.get("host") or "", 120), "what": _line(it.get("what"), WHAT_MAX), "level": lv if lv in LEVELS else "info"})
     return {"title": _line(title, 160),
-            "counts": {"changes": len(rows), "hosts": len(set(r["host"] for r in rows if r["host"])),
+            "counts": {"changes": len(rows) - notes, "hosts": len(set(r["host"] for r in rows if r["host"])),
                        "critical": len([r for r in rows if r["level"] == "critical"]),
                        "warning": len([r for r in rows if r["level"] == "warning"])},
             "items": rows[:max(0, int(items_max))]}
@@ -49,7 +50,7 @@ def site_approval_items(plan, level="warning", fmt=""):
         for ln in lines if isinstance(lines, (list, tuple)) else [lines]:
             if isinstance(ln, dict):
                 what = fmt.format_map(_Keep(ln)) if fmt else str(ln.get("what") or "")
-                out.append({"host": host, "what": what, "level": ln.get("level") or level})
+                out.append(dict({"host": host, "what": what, "level": ln.get("level") or level}, **({"note": True} if ln.get("note") else {})))
             elif str(ln or "").strip():
                 out.append({"host": host, "what": str(ln), "level": level})
     return out

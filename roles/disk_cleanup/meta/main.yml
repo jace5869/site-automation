@@ -1,0 +1,8 @@
+---
+galaxy_info:
+  author: site automation
+  role_name: disk_cleanup
+  description: "Plan or clean one full Linux filesystem in workflow 49."
+  license: MIT
+  min_ansible_version: "2.16"
+dependencies: []

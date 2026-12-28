@@ -1,0 +1,44 @@
+---
+- name: Disk | only tmp folders may be set
+  ansible.builtin.include_role:
+    name: tmp_cleanup
+    public: true
+    tasks_from: guard.yml
+
+- name: Disk | check retention and keep lists before reading the host
+  ansible.builtin.assert:
+    that:
+      - disk_cleanup_audit in ['forwarded', 'always', 'never']
+      - _ages | map('string') | reject('match', '^[1-9][0-9]{0,8}\\Z') | list | length == 0
+      - disk_cleanup_keep is sequence and disk_cleanup_keep is not string and disk_cleanup_keep is not mapping
+      - tmp_cleanup_keep is sequence and tmp_cleanup_keep is not string and tmp_cleanup_keep is not mapping
+      - _names | reject('string') | list | length == 0
+      - _names | select('search', '[/\\x00-\\x1f]|^$') | list | length == 0
+      - tmp_cleanup_dirs is sequence and tmp_cleanup_dirs is not string and tmp_cleanup_dirs is not mapping
+    quiet: true
+    fail_msg: >-
+      Refused disk cleanup settings. Use whole days (at least 1), lists of keep names and
+      disk_cleanup_audit forwarded, always or never. Nothing was read or deleted.
+  vars:
+    _ages: "{{ [disk_cleanup_journal_days, disk_cleanup_log_days, disk_cleanup_crash_days, disk_cleanup_audit_days] }}"
+    _names: "{{ disk_cleanup_keep + tmp_cleanup_keep }}"
+
+- name: Disk | each tmp folder has one age
+  ansible.builtin.assert:
+    that:
+      - item.days | string is match('^[1-9][0-9]{0,8}\\Z')
+      - item.path is not search('[\\x00-\\x1f]')
+    quiet: true
+  loop: "{{ tmp_cleanup_dirs }}"
+
+- name: Disk | the same limits must still apply after approval
+  ansible.builtin.set_fact:
+    _dc_rules:
+      journal: "{{ disk_cleanup_journal_days | int }}"
+      rotated: "{{ disk_cleanup_log_days | int }}"
+      crash: "{{ disk_cleanup_crash_days | int }}"
+      audit: "{{ disk_cleanup_audit_days | int }}"
+      policy: "{{ disk_cleanup_audit }}"
+      keep: "{{ disk_cleanup_keep }}"
+      tmp_keep: "{{ tmp_cleanup_keep }}"
+      tmp: "{{ tmp_cleanup_dirs }}"

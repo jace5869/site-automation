@@ -97,7 +97,7 @@
           {%- else -%}
           {%-   set _ = lines.append('Growth: not known (the capacity history has less than a day, or none for this ' ~ ('drive' if f.os | default('linux') == 'windows' else 'mount') ~ ').') -%}
           {%- endif -%}
-          {%- set _ = lines.append('Nothing in the tmp folders can be cleaned to make room. Reported by the health check, AAP job ' ~ finding_job.id ~ '.') -%}
+          {%- set _ = lines.append('Check the cleanup plan for space that can be freed. Reported by the health check, AAP job ' ~ finding_job.id ~ '.') -%}
           {{ lines | join(_sr_nl) }}
       vars:
         _sr_nl: "\n"                    # a real line break (1.79.17)

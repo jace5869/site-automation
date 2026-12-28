@@ -1,0 +1,63 @@
+---
+- name: Disk | one Linux mount from the report
+  ansible.builtin.assert:
+    that:
+      - finding.data.os | default('linux') == 'linux'
+      - finding.host == inventory_hostname
+      - finding.data.mount is match('^/[^\\x00-\\x1f]*\\Z')
+    fail_msg: This clean up is for one Linux filesystem only. Nothing was changed.
+    quiet: true
+
+- name: Disk | only this workflow's plan for this finding and host
+  ansible.builtin.assert:
+    that:
+      - awx_workflow_job_id | default('') | string is match('^[1-9][0-9]*$')
+      - disk_cleanup_plan_workflow | default('') | string == awx_workflow_job_id | string
+      - disk_cleanup_plan is defined and disk_cleanup_plan is mapping
+      - disk_cleanup_plan.keys() | list == [inventory_hostname]
+      - _approved is mapping
+      - _approved.finding == finding.id and _approved.mount == finding.data.mount
+      - _approved.job | string == finding_job.id | string
+      - _approved.rules == _dc_rules
+      - _approved.kinds is sequence and _approved.kinds is not string and _approved.kinds is not mapping
+      - _approved.kinds | length > 0
+      - _approved.kinds | difference(['tmp', 'dnf', 'journal', 'rotated', 'crash', 'audit']) | length == 0
+      - _approved.tmp is sequence and _approved.tmp is not string and _approved.tmp is not mapping
+      - "'tmp' not in _approved.kinds or _approved.tmp | length > 0"
+    fail_msg: >-
+      Refused. Run workflow 49 again. It needs this workflow's own plan for this host and finding alone,
+      with the same cleanup rules. Nothing was deleted.
+    quiet: true
+  when: _dc_phase == 'apply'
+  vars:
+    _approved: "{{ disk_cleanup_plan[inventory_hostname] }}"
+
+# Use the installed bash directly. No executable upload, remote Python or write to a full /var.
+- name: Disk | check mount, age and open files again for each kind
+  ansible.builtin.raw: >-
+    /bin/bash -c {{ _script | quote }} disk-clean
+    {{ 'clean' if _dc_phase == 'apply' and not ansible_check_mode else 'scan' }}
+    {{ finding.data.mount | quote }} {{ _kinds | join(',') | quote }}
+    {{ _dc_rules.policy | quote }} {{ _dc_rules.journal | int }} {{ _dc_rules.rotated | int }}
+    {{ _dc_rules.crash | int }} {{ _dc_rules.audit | int }}
+    {{ _dc_rules.keep | length }} {{ _dc_rules.keep | map('quote') | join(' ') }}
+    {{ _dc_rules.tmp_keep | length }} {{ _dc_rules.tmp_keep | map('quote') | join(' ') }}
+    {% for d in _dc_rules.tmp if _dc_phase == 'plan' or d.path.rstrip('/') in _approved.tmp %}
+    {{ d.path | quote }} {{ d.days | int }}
+    {% endfor %}
+  vars:
+    _script: |
+      tmp_run() (
+      {{ lookup('ansible.builtin.file', role_path ~ '/../tmp_cleanup/files/tmp_clean.sh') }}
+      )
+      {{ lookup('ansible.builtin.file', role_path ~ '/files/disk_clean.sh') }}
+    _approved: "{{ disk_cleanup_plan[inventory_hostname] }}"
+    _kinds: "{{ ['tmp', 'dnf', 'journal', 'rotated', 'crash', 'audit'] if _dc_phase == 'plan' else _approved.kinds }}"
+  register: _dc_run
+  check_mode: false
+  changed_when: _dc_phase == 'apply' and not ansible_check_mode
+  timeout: 600
+
+- name: Disk | the space and files on this mount
+  ansible.builtin.set_fact:
+    _dc: "{{ _dc_run.stdout | disk_cleanup_result(_dc_rules, finding, finding_job.id, _dc_phase, ansible_check_mode) }}"
