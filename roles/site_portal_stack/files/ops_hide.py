@@ -401,7 +401,7 @@ class Resolution:
         if kind == "vol":
             for aid in obj.get("aggr_ids") or [obj.get("aggr_id")]:
                 parent = self.direct.get(("aggr", aid))
-                if parent and parent["mode"] == "hide" and not self.states.get(("aggr", aid), {}).get("pinKept"):
+                if parent and parent["mode"] == "hide" and ("aggr", aid) not in self.pins:
                     return parent, "aggr"
         return next((r for r in self.doc["rules"] if _matches(r, kind, obj)), None), "rule"
 
@@ -512,7 +512,7 @@ class Resolution:
             if not _matches(group, key[0], obj):
                 if key[0] == "lun" and obj["volume_id"] in volumes and key not in self.direct:
                     out["luns"] += 1
-                    out["luns_critical"] += obj["sev"] == "crit"
+                    out["luns_critical"] += obj["sev"] == "crit" and not obj.get("stale")
                 continue
             if key[0] == "vol" and key not in self.pins and not self.states.get(key, {}).get("exception"):
                 volumes.add(key[1])

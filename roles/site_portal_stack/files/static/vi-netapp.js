@@ -3808,11 +3808,11 @@
     ], {"data-vn-key": "vf:bar", role: "search"});
   }
   function stateChips() {
-    var n = {over: 0, crit: 0, warn: 0, notread: 0, pinned: 0};
+    var n = {over: 0, crit: 0, warn: 0, notread: 0, pinned: 0, ignored: 0};
     ((ST.data.netapp || {}).volumes || []).forEach(function (v) {
       if (!inSite(v.site) || (VF.site && v.site !== VF.site)) return;
       if (pinHas("vol", v.id)) n.pinned += 1;
-      if (isQuiet(v)) return;
+      if (isQuiet(v)) { n.ignored += 1; return; }
       var s = objState(v);
       if (s in n) n[s] += 1;
       if (s === "crit" || s === "warn") n.over += 1;
@@ -3831,14 +3831,14 @@
     if (hasHide()) {
       var hxN = hxCounts();
       var onIgn = VF.state === "ignored";
-      if (hxN.ignored || onIgn) {
+      if (n.ignored || onIgn) {
         list.push(el("button", "vp-chip hx-c" + (onIgn ? " on" : ""), [
           hxIcon("ignore"),
           el("span", null, "Ignored"),
-          el("b", "num", String(hxN.ignored))
+          el("b", "num", String(n.ignored))
         ], {
           type: "button", "data-vf-set": "state:" + (onIgn ? "" : "ignored"), "aria-pressed": onIgn ? "true" : "false",
-          "data-vn-key": "vfc:ignored", title: "Show only ignored volumes (grey, not counted); count is page-wide"
+          "data-vn-key": "vfc:ignored", title: "Show only the ignored volumes of this list (grey, not counted)"
         }));
       }
       var hidN = hxN.hidden;
@@ -5622,7 +5622,9 @@
         hxRebuildIndex();
         renderHeaderState();
         if (ST.data && !WALL) {
-          if (ST.tab === "netapp" || ST.tab === "vmware") renderPane(ST.tab);
+          /* both panes: a tab switch only unhides a pane, it does not draw it again */
+          renderPane("netapp");
+          renderPane("vmware");
         }
         if (sheetState.open && ST.sheetRoute) {
           if (ST.sheetRoute.kind === "hidden") hxSheetRoute(ST.sheetRoute, ST.sheetRoute.tab, true);

@@ -677,16 +677,18 @@ class ViHideBrowserTests(unittest.TestCase):
 
         # 3. Rule bar exact match vs negative substring/combined filter check
         cdp.go(url + "#netapp/list/svm%3Dsvm_lab")
-        cdp.wait_js("!!document.querySelector('.hx-rulebar')", timeout=10)
-        self.assertIn("Make these 2 a rule", cdp.js("document.querySelector('.hx-rulebar').textContent"))
+        cdp.wait_js("!!document.querySelector('.hx-rulebar:not(.hx-ds-rulebar)')", timeout=10)
+        self.assertIn("Make these 2 a rule", cdp.js("document.querySelector('.hx-rulebar:not(.hx-ds-rulebar)').textContent"))
         # Combined filter (svm + state) must NOT offer a wider rule
         cdp.go(url + "#netapp/list/svm%3Dsvm_lab%26state%3Dok")
         cdp.wait_js("!!document.querySelector('#vp-vols')", timeout=10)
-        self.assertFalse(cdp.js("!!document.querySelector('.hx-rulebar')"))
+        self.assertFalse(cdp.js("!!document.querySelector('.hx-rulebar:not(.hx-ds-rulebar)')"))
+        # the VMware pane is drawn with the hide list too while another tab is open (a tab switch does not draw it again)
+        self.assertTrue(cdp.js("!!document.querySelector('.hx-ds-rulebar')"))
         # Substring q must NOT offer a wider rule
         cdp.go(url + "#netapp/list/q%3Dlab")
         cdp.wait_js("!!document.querySelector('#vp-vols')", timeout=10)
-        self.assertFalse(cdp.js("!!document.querySelector('.hx-rulebar')"))
+        self.assertFalse(cdp.js("!!document.querySelector('.hx-rulebar:not(.hx-ds-rulebar)')"))
 
         # Prefill rule from exact SVM bar + preview + save + exception
         cdp.go(url + "#netapp/list/svm%3Dsvm_lab")
@@ -938,7 +940,7 @@ class ViHideBrowserTests(unittest.TestCase):
                 self.assertTrue(bool(row_info["critBack"]["tagTitle"] or row_info["critBack"]["btnTitle"]))
             assert_tags_uncut("netapp", vw)
 
-            # Check 5: NetApp list chips match header chip page-wide numbers
+            # Check 5: the Hidden list chip matches the header chip (page-wide); Ignored is this list's own filter
             chip_nums = cdp.js("""(() => {
               const hdr = (document.querySelector('.hx-chip') || {}).textContent || '';
               const hm = hdr.match(/(\\d+)\\s+hidden/);
@@ -953,7 +955,18 @@ class ViHideBrowserTests(unittest.TestCase):
               };
             })()""")
             self.assertEqual(chip_nums["listHidden"], chip_nums["hdrHidden"], "%dpx list Hidden chip != header: %s" % (vw, chip_nums))
-            self.assertEqual(chip_nums["listIgnored"], chip_nums["hdrIgnored"], "%dpx list Ignored chip != header: %s" % (vw, chip_nums))
+            # the Ignored chip is a filter of this list: its number is what the click shows, not the page-wide one
+            self.assertTrue(0 < chip_nums["listIgnored"] <= chip_nums["hdrIgnored"], "%dpx list Ignored chip: %s" % (vw, chip_nums))
+            cdp.js("document.querySelector('[data-vn-key=\"vfc:ignored\"]').click()")
+            cdp.wait_js("(document.querySelector('[data-vn-key=\"vfc:ignored\"]') || {}).getAttribute && document.querySelector('[data-vn-key=\"vfc:ignored\"]').getAttribute('aria-pressed') === 'true'", timeout=10)
+            shown = cdp.js("""(() => {
+              const ids = new Set();
+              document.querySelectorAll('[data-hx-open^="vol|"]').forEach((b) => { if (!b.closest('.gl-sheet')) ids.add(b.getAttribute('data-hx-open')); });
+              return ids.size;
+            })()""")
+            self.assertEqual(shown, chip_nums["listIgnored"], "%dpx Ignored chip says %s, the click shows %s volumes" % (vw, chip_nums["listIgnored"], shown))
+            cdp.js("document.querySelector('[data-vn-key=\"vfc:ignored\"]').click()")
+            cdp.wait_js("document.querySelector('[data-vn-key=\"vfc:ignored\"]').getAttribute('aria-pressed') === 'false'", timeout=10)
 
             # Check 1 + 6(a) + 6(c): compact pinned popover reason, unpin wording, plain p.hx-note
             cdp.js("document.querySelector('[data-hx-open=\"vol|na-sitea-01:svm_a:vol_ign_pin\"]').click()")

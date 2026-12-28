@@ -405,6 +405,31 @@ class Store(unittest.TestCase):
         sample = build(self.store, self.view)[1].preview(RULE)["sample"]
         self.assertEqual(sorted(sample), ["vol_1 (SITEA)", "vol_1 (SITEB)", "vol_2"])
 
+    def test_pinned_hidden_aggregate_keeps_its_volumes_when_aggregates_are_not_read(self):
+        snap = self.view["sources"]["ontap:SITEA"]["snap"]
+        for vol in snap["volumes"]:
+            vol.update(aggrs=["a"], used=10)
+        snap["volumes"][0]["state"] = "offline"
+        aggr = dict(kind="aggr", id="SITEA:a")
+        ctx = build(self.store, self.view)[1]
+        self.store.change(OPERATOR1, dict(FORM, op="set", revision=ctx.doc["revision"], items=[aggr]), ctx.inventory)
+        snap["aggrs"] = None
+        doc, ctx = build(self.store, self.view, pinned=[aggr])
+        self.assertEqual(doc["counts"]["p1"], 1)
+        self.assertFalse(ctx.states.get(("vol", VOL), {}).get("quiet"))
+        doc, ctx = build(self.store, self.view)
+        self.assertEqual((doc["counts"]["p1"], ctx.states["vol", VOL]["via"]), (0, "aggr"))
+
+    def test_preview_does_not_count_a_stale_lun_as_critical(self):
+        snap = self.view["sources"]["ontap:SITEA"]["snap"]
+        snap["luns"] = [dict(volume="vol_1", svm="svm_a", path="/vol/vol_1/q/l", state="offline", size=2**30)]
+        ctx = build(self.store, self.view)[1]
+        rule = dict(scope="prefix", what="vol", value="vol_1")
+        self.assertEqual((ctx.preview(rule)["luns"], ctx.preview(rule)["luns_critical"]), (1, 1))
+        lun = next(obj for key, obj in ctx.inventory.items() if key[0] == "lun")
+        lun["stale"] = True
+        self.assertEqual((ctx.preview(rule)["luns"], ctx.preview(rule)["luns_critical"]), (1, 0))
+
     def test_aggregate_rule_and_pin_suspension(self):
         self.change("add_rule", scope="aggr", what="vol", value="SITEA:b", mode="ignore")
         doc, ctx = build(self.store, self.view, pinned=[REF])
