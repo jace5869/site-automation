@@ -12,10 +12,12 @@
   **Not this one** keeps a single object of a rule on the page.
 - **Critical comes back**: with **Bring it back if it turns critical** (on by default) a hidden or ignored
   object is shown and counted again while it is critical. When it is switched off, the chip and the TV view
-  show a red **critical kept out of sight** cue.
+  show a red **critical kept out of sight** cue. To fix says so in one line too.
 - **Pins win**: a pinned object is never hidden. It can be ignored (grey, still pinned), or unpinned first.
+  A pinned volume keeps its LUNs, and a pinned aggregate keeps its volumes, on the page as well.
 - **What it reaches**: the live page, the TV view and To fix. E-mail reports, the report database and the
   equipment itself are not changed; the sheet says so.
+  The NetApp-only page (Operations switched off) has no Hide and applies no hidden list.
 - New right **Hide** in Admin > Access, VI & NetApp row. Without it people see the list, who and why, but no buttons.
 - Errors are one line with a code (SA-HIDE-01 to SA-HIDE-09), each with its causes in docs/SITE_PORTAL.md.
 - TV view: the lamp row no longer runs 3 px wide at 1280.

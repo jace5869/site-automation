@@ -379,6 +379,10 @@ def snapshot(base, cn, actions, aliases, readers, now, opts=None):
             doc = readers["ops"]()
             rows = list(ops(doc, base, actions))
             quiet_storage.update(doc.get("_quiet_storage", ()))
+            kept = doc.get("hx", {}).get("n", {}).get("critKept", 0)
+            if kept > 0:
+                notes["ops"] = "%d critical storage %s hidden or ignored on VI & NetApp and not listed here." % (
+                    kept, "object is" if kept == 1 else "objects are")
             if (doc.get("verdict") or {}).get("incomplete") or "read" in doc and (not doc["read"].get("total") or doc["read"].get("not_read")):
                 incomplete.add("ops")
             data["ops"] = {h["name"]: (h.get("sev"), h.get("state")) for vc in doc.get("vcenters", []) for c in vc.get("clusters", [])

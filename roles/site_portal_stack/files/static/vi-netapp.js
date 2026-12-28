@@ -5837,7 +5837,7 @@
     var d = pv.data;
     if (!d) return [el("span", "gl-muted", "Pick a group to preview what it covers.")];
     var kids = [
-      el("b", "num", "Covers " + (d.n || 0) + " now, and new ones later"),
+      el("b", "num", "Covers " + (d.n || 0) + " now" + (d.luns > 0 ? " and " + plural(d.luns, "LUN") + " on them" + (d.luns_critical > 0 ? ", " + d.luns_critical + " critical" : "") : "") + ", and new ones later"),
       el("span", "num gl-muted", [
         (d.critical || 0) + " critical",
         (d.warning || 0) + " warning",

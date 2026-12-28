@@ -40,6 +40,17 @@ class Problems(unittest.TestCase):
         answer, hosts = tf.build({"findings": lambda: rows}, 100)
         self.assertEqual((answer["n"], answer["crit"], len(hosts["app01"])), (1, 0, 1))
 
+    def test_hidden_critical_storage_note_only(self):
+        for n, phrase in ((None, ""), (0, ""), (1, "1 critical storage object is"),
+                          (2, "2 critical storage objects are")):
+            doc = dict(causes=[])
+            if n is not None:
+                doc["hx"] = dict(n=dict(critKept=n))
+            answer = tf.snapshot("/portal/", PERSON, {}, {}, {"ops": lambda: doc}, 0)[0]
+            expected = phrase + " hidden or ignored on VI & NetApp and not listed here." if phrase else ""
+            self.assertEqual(answer["sources"][0]["note"], expected)
+            self.assertEqual((answer["items"], answer["n"], answer["crit"]), ([], 0, 0))
+
     def test_each_source_fails_alone(self):
         for bad in tf.LABELS:
             providers = {k: Mock(return_value=[]) for k in tf.LABELS}

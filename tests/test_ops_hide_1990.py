@@ -19,6 +19,7 @@ import ops_hide as hx
 import ops_model
 import portal_access
 import to_fix
+import wall_model
 
 OPERATOR1, OPERATOR2 = "OPERATOR1", "OPERATOR2"
 FORM = dict(mode="hide", reason="test", note="", crit="stay", until="")
@@ -56,8 +57,8 @@ class Store(unittest.TestCase):
         self.view = view()
         self.snap = self.view["sources"]["ontap:SITEA"]["snap"]
 
-    def change(self, op="set", actor=OPERATOR1, **values):
-        _, ctx = build(self.store, self.view)
+    def change(self, op="set", actor=OPERATOR1, db=None, **values):
+        _, ctx = build(self.store, self.view, db)
         body = dict(FORM, op=op, revision=ctx.doc["revision"])
         if op == "set":
             body.update(items=[REF])
@@ -220,6 +221,65 @@ class Store(unittest.TestCase):
             self.assertEqual(doc["summary"]["volumes"], 2)
             self.assertEqual(ctx.sheet()["rows"][0]["availability"], expected)
 
+    def test_bad_volume_state_brings_it_back_without_regrading_page(self):
+        vol = self.snap["volumes"][0]
+        vol.update(used=10, state="mixed")
+        before, _ = build(self.store, self.view)
+        plain = ops_model.build_ops_model(self.view, now=NOW, opts={"site_pattern": "(SITEA)"})
+        for field in ("netapp", "counts", "alerts", "summary", "causes", "tiles", "verdict"):
+            self.assertEqual(before[field], plain[field], field)
+        self.assertEqual(next(v["sev"] for v in before["netapp"]["volumes"] if v["id"] == VOL), "ok")
+        self.assertEqual(before["counts"]["p1"], 0)
+        self.change(crit="back")
+        for state in wall_model.STATE_BAD:
+            vol["state"] = state
+            doc, ctx = build(self.store, self.view)
+            self.assertEqual((doc["hx"]["n"]["hidden"], doc["hx"]["n"]["back"]), (0, 1), state)
+            wall = wall_model.build(self.view, None, None, {}, wall_model.Tracker(), NOW, quiet=ctx.quiet)
+            self.assertEqual(wall["storage"]["volOffline"], 1)
+            if state == "mixed":
+                self.assertEqual(doc["counts"], before["counts"])
+                self.assertEqual(ctx.objects["vol", VOL]["sev"], "ok")
+
+    def test_bad_lun_state_or_container_brings_it_back(self):
+        lun = dict(volume="vol_1", svm="svm_a", path="/vol/vol_1/disk", state="online")
+        self.snap["luns"] = [lun]
+        self.change(items=[dict(kind="lun", id=VOL+":disk")], crit="back")
+        for field in ("state", "container_state"):
+            for state in wall_model.STATE_BAD:
+                lun.update(state="online", container_state="online")
+                lun[field] = state
+                doc, ctx = build(self.store, self.view)
+                self.assertEqual(ctx.inventory["lun", VOL+":disk"]["sev"], "crit")
+                self.assertEqual(doc["hx"]["n"]["back"], 1)
+
+    def test_live_volume_must_be_known_before_renew(self):
+        self.change(crit="back")
+        vol = self.snap["volumes"][0]
+        vol.update(used=10, state="offline")
+        self.assertEqual(build(self.store, self.view)[0]["hx"]["n"]["back"], 1)
+        del vol["state"]
+        for state in (None, "unexpected"):
+            if state:
+                vol["state"] = state
+            doc, ctx = build(self.store, self.view)
+            self.assertEqual((doc["hx"]["n"]["back"], doc["hx"]["n"]["hidden"]), (1, 0))
+            self.assertEqual(self.store.read()["history"][0]["op"], "back")
+            if not state:
+                wall = wall_model.build(self.view, None, None, {}, wall_model.Tracker(), NOW, quiet=ctx.quiet)
+                self.assertIn("volume vol_1: state not read", wall["storage"]["incomplete"])
+        vol["state"] = "online"
+        self.assertEqual(build(self.store, self.view)[0]["hx"]["n"]["hidden"], 1)
+        self.assertEqual(self.store.read()["history"][0]["op"], "renew")
+
+    def test_db_only_volume_does_not_need_state_to_renew(self):
+        self.change(crit="back")
+        self.snap["volumes"][0].update(state="offline")
+        self.assertEqual(build(self.store, self.view)[0]["hx"]["n"]["back"], 1)
+        db = dict(run=dict(read_at="2026-12-28T12:00:00+01:00"),
+                  volumes=[dict(c="SITEA", svm="svm_a", v="vol_1", pct=10)])
+        self.assertEqual(build(self.store, {}, db)[0]["hx"]["n"]["hidden"], 1)
+
     def test_luns_mixed_sources_qtrees_and_parent_independent_faults(self):
         vol = self.snap["volumes"][0]
         vol.update(used=10)
@@ -252,6 +312,46 @@ class Store(unittest.TestCase):
         self.assertNotIn(VOL, doc["counted"]["vol"])
         self.assertEqual(doc["counted"]["lun"], [lun_id])
         self.assertEqual(doc["center_health"][0]["counted"]["lun"], [lun_id])
+
+    def test_counted_lun_capacity_on_hidden_volume(self):
+        self.snap["volumes"][0].update(used=10)
+        lun = dict(c="SITEA", svm="svm_a", v="vol_1", lun="disk1", state="online", st="critical")
+        db = dict(run=dict(read_at="2026-12-28T12:00:00+01:00"), volumes=[lun])
+        before, _ = build(self.store, self.view, db)
+        expected = next(a["id"] for a in before["alerts"]["items"] if a["object_id"] == VOL)
+        self.change()
+        doc, ctx = build(self.store, self.view, db)
+        self.assertEqual(doc["counts"]["p1"], 0)
+        ref = dict(kind="lun", id=VOL+":disk1")
+        self.change(db=db, items=[ref], crit="back")
+        doc, ctx = build(self.store, self.view, db)
+        self.assertTrue(ctx.states["lun", ref["id"]]["back"])
+        self.assertEqual(doc["counted"]["lun"], [ref["id"]])
+        self.assertNotIn(VOL, [v["id"] for v in doc["netapp"]["volumes"]])
+        self.assertEqual(doc["counts"]["p1"], 1)
+        alert, = [a for a in doc["alerts"]["items"] if a["object_id"] == VOL]
+        self.assertEqual((alert["id"], alert["pri"]), (expected, "P1"))
+        for field in ("title", "desc"):
+            self.assertIn("disk1", alert[field])
+        self.assertEqual(doc["hx"]["n"]["notCounted"], 0)
+        db["run"]["old"] = True
+        stale, _ = build(self.store, self.view, db)
+        self.assertEqual([a["condition"] for a in stale["alerts"]["items"] if a["pri"] == "P1"], ["lun_state"])
+        db["run"]["old"] = False
+        lun["st"] = "warning"
+        self.assertEqual(build(self.store, self.view, db)[0]["counted"]["lun"], [])
+        self.change("remove", db=db, ids=[ctx.direct["lun", ref["id"]]["id"]])
+        self.change("except", db=db, item=ref, src=ctx.states["vol", VOL]["src"])
+        self.snap["volumes"][0].update(used=99, state="offline")
+        db["volumes"].append(dict(lun, lun="disk2", st="critical"))
+        doc, _ = build(self.store, self.view, db)
+        alert, = [a for a in doc["alerts"]["items"] if a["object_id"] == VOL]
+        self.assertEqual((alert["id"], alert["pri"]), (expected, "P2"))
+        self.assertIn("disk1", alert["title"])
+        self.assertNotIn("disk2", alert["title"])
+        self.assertNotIn("Offline", alert["title"])
+        self.assertNotIn("99%", alert["title"])
+        self.assertEqual(doc["hx"]["n"]["notCounted"], 0)
 
     def test_literal_names_multiple_clusters_and_datacenters(self):
         self.view["sources"]["ontap:2"] = dict(self.view["sources"]["ontap:SITEA"], snap=dict(self.snap, cluster="SITEA2"))
@@ -296,6 +396,15 @@ class Store(unittest.TestCase):
         self.assertEqual([r["pri"] for r in doc["alerts"]["items"] if r["condition"] == "perf_latency"], ["P2"])
         self.assertEqual(doc["hx"]["n"]["critKept"], 1)
 
+    def test_preview_sample_names_the_cluster_only_for_shared_names(self):
+        self.assertEqual(build(self.store, self.view)[1].preview(RULE)["sample"], ["vol_1", "vol_2"])
+        other = view()["sources"]["ontap:SITEA"]
+        other["snap"]["cluster"] = other["name"] = "SITEB"
+        other["snap"]["volumes"].pop()
+        self.view["sources"]["ontap:SITEB"] = other
+        sample = build(self.store, self.view)[1].preview(RULE)["sample"]
+        self.assertEqual(sorted(sample), ["vol_1 (SITEA)", "vol_1 (SITEB)", "vol_2"])
+
     def test_aggregate_rule_and_pin_suspension(self):
         self.change("add_rule", scope="aggr", what="vol", value="SITEA:b", mode="ignore")
         doc, ctx = build(self.store, self.view, pinned=[REF])
@@ -304,6 +413,47 @@ class Store(unittest.TestCase):
         doc, ctx = build(self.store, self.view)
         self.assertEqual(doc["hx"]["n"]["ignored"], 3)
         self.assertTrue(all(v["hx"]["quiet"] for v in doc["netapp"]["volumes"]))
+
+    def test_pin_volume_suspends_rule_for_lun_until_unpin(self):
+        self.snap["luns"] = [dict(volume="vol_1", svm="svm_a", path="/vol/vol_1/disk", state="offline")]
+        self.change("add_rule", **RULE)
+        for pinned in (False, True, False):
+            doc, ctx = build(self.store, self.view, pinned=[REF] if pinned else [])
+            self.assertEqual(ctx.states["vol", VOL]["pinKept"], pinned)
+            self.assertEqual(doc["counts"]["p1"], int(pinned))
+            self.assertEqual(("lun", VOL+":disk") in ctx.quiet, not pinned)
+
+    def test_pin_aggregate_suspends_hide_for_volume_until_unpin(self):
+        ag = dict(kind="aggr", id="SITEA:b")
+        self.snap["volumes"][0]["state"] = "offline"
+        self.change(items=[ag])
+        for pinned in (False, True, False):
+            doc, ctx = build(self.store, self.view, pinned=[ag] if pinned else [])
+            self.assertEqual(ctx.states["aggr", ag["id"]]["pinKept"], pinned)
+            self.assertEqual(doc["counts"]["p1"], int(pinned))
+            self.assertEqual(("vol", VOL) in ctx.quiet, not pinned)
+        self.change("add_rule", **RULE)
+        _, ctx = build(self.store, self.view, pinned=[ag])
+        self.assertEqual(ctx.states["vol", VOL]["via"], "rule")
+
+    def test_preview_counts_only_luns_following_matching_volumes(self):
+        self.snap["luns"] = [dict(volume="vol_1", svm="svm_a", path="/vol/vol_1/"+name, state=state)
+                             for name, state in (("disk1", "offline"), ("disk2", "online"), ("disk3", "online"))]
+        self.change(items=[dict(kind="lun", id=VOL+":disk3")])
+        _, ctx = build(self.store, self.view)
+        rule = dict(RULE, value="vol_1")
+        preview = ctx.preview(rule)
+        self.assertEqual((preview["n"], preview["luns"], preview["luns_critical"]), (1, 2, 1))
+        aggr = ctx.preview(dict(scope="aggr", what="vol", value="SITEA:b"))
+        self.assertEqual((aggr["n"], aggr["luns"]), (3, 2))
+        self.change("add_rule", **rule)
+        _, ctx = build(self.store, self.view)
+        self.change("except", item=dict(kind="lun", id=VOL+":disk1"), src=ctx.states["vol", VOL]["src"])
+        _, ctx = build(self.store, self.view)
+        preview = ctx.preview(rule)
+        self.assertEqual((preview["luns"], preview["luns_critical"]), (1, 0))
+        _, ctx = build(self.store, self.view, pinned=[REF])
+        self.assertEqual(ctx.preview(rule)["luns"], 0)
 
     def test_unlimited_rule_and_compact_sheet(self):
         self.snap["volumes"] = [dict(self.snap["volumes"][0], name="vol_%04d" % n, used=1) for n in range(5000)]
@@ -370,6 +520,24 @@ class API(unittest.TestCase):
         self.now += 8*3600 + 1
         self.cfg.grant_store.reload()
         self.assertFalse(self.cfg.page_allowed(pins.ALICE, "ops", "Hide"))
+
+    def test_netapp_only_ignores_saved_entries_and_rules(self):
+        self.call(dict(FORM, op="set", revision=0, items=[REF]))
+        self.call(dict(FORM, **RULE, op="add_rule", revision=1, mode="ignore"))
+        saved = Path(self.portal.ops_hide.path).read_bytes()
+        self.cfg.operations, self.cfg.netapp = False, True
+        db = dict(run=dict(read_at=datetime.datetime.now(hx.BERLIN).isoformat()),
+                  volumes=[dict(c="SITEA", svm="svm_a", v=name, pct=99) for name in ("vol_1", "vol_2")])
+        nal = Mock(lock=threading.Condition(), model=db, reading=False, stale="", read_at=time.time())
+        nal.shown_model.return_value = db
+        self.handler = pins.sp.make_handler(self.cfg, self.portal, Path(pins.FILES) / "static", nal=nal)
+        self.portal.ops_hide.now_fn = lambda: time.time() + 91 * 86400  # a normal read would prune history
+        doc = self.call(path="/api/ops?scope=netapp")
+        self.assertFalse(doc["me"]["can_hide"])
+        self.assertEqual(doc["hx"]["n"]["items"], 0)
+        self.assertEqual(doc["hx"]["n"]["rules"], 0)
+        self.assertEqual(len(doc["counted"]["vol"]), 2)
+        self.assertEqual(Path(self.portal.ops_hide.path).read_bytes(), saved)
 
     def test_rule_preview_edit_exception_remove_and_undo(self):
         self.assertIn("data-hide-src=", self.http("/ops")[1])

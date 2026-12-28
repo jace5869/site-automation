@@ -1899,10 +1899,13 @@ def build_ops_model(
         states_list = [{"name": n, "state": lun_map[n]["state"], "sev": lun_map[n]["sev"]} for n in names]
         return names, cnt, label, worst_sev, worst_state, states_list
 
+    def _lun_capacity(rows):
+        return [l for l in rows if l["state"] not in LUN_BAD_STATES and l["sev"] in ("crit", "warn")]
+
     def _vol_alert_sev(own_sev, lun_states):
         """The volume's own alert severity: its own checks plus LUN capacity readings. An offline LUN has its own P1
         (lun_state) and never makes a second one for the volume."""
-        cap = [x["sev"] for x in (lun_states or ()) if x.get("sev") in ("crit", "warn") and str(x.get("state") or "") not in LUN_BAD_STATES]
+        cap = [x["sev"] for x in _lun_capacity(lun_states)]
         return _worst_sev(own_sev, *cap) if cap else own_sev
 
     seen_aggrs = set()
@@ -2624,9 +2627,6 @@ def build_ops_model(
         # The volume's alert = its own checks + LUN capacity readings (live or DB). A row red only because of an offline LUN
         # has that LUN's P1 already (lun_state) - no second alert for the volume.
         if vol["alert_sev"] in ("crit", "warn"):
-            is_c = vol["alert_sev"] == "crit"
-            k_vl = _alert_key("ontap", vol["id"], "vol_health")
-            st_suf = (" · " + vol["stale_label"]) if vol.get("stale_label") else ""
             v_bits = [vol["cap_text"]]
             if vol.get("snap_overflow"):
                 v_bits.append(vol.get("snap_note") or "snapshot overflow")
@@ -2634,14 +2634,20 @@ def build_ops_model(
                 v_bits.append("runway " + vol["days_text"])
             if vol.get("lun_sev") in ("crit", "warn"):
                 v_bits.append("%s %s" % (vol.get("lun_label") or "LUN", vol.get("lun_state") or vol["lun_sev"]))
-            (p1_alerts if is_c else p2_alerts).append({
-                "id": k_vl, "key": k_vl, "source": "ontap", "object_id": vol["id"], "condition": "vol_health",
-                "pri": "P1" if is_c else "P2", "site": vol["site"], "asset": "%s · %s" % (vol["name"], vol["cluster"]),
-                "title": "%s %s%s" % (vol["name"], vol["reason"], " (CRIT)" if is_c else ""),
-                "desc": "%s/%s · %s%s" % (vol["cluster"], vol["svm"], " · ".join(v_bits), st_suf),
-                "age": "Active", "since": now, "stale": bool(vol.get("stale")), "stale_label": vol.get("stale_label", ""),
-                "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
-            })
+            add_volume_alert(vol, vol["alert_sev"], vol["reason"], " · ".join(v_bits))
+
+    def add_volume_alert(vol, sev, reason, detail):
+        is_c = sev == "crit"
+        k_vl = _alert_key("ontap", vol["id"], "vol_health")
+        st_suf = (" · " + vol["stale_label"]) if vol.get("stale_label") else ""
+        (p1_alerts if is_c else p2_alerts).append({
+            "id": k_vl, "key": k_vl, "source": "ontap", "object_id": vol["id"], "condition": "vol_health",
+            "pri": "P1" if is_c else "P2", "site": vol["site"], "asset": "%s · %s" % (vol["name"], vol["cluster"]),
+            "title": "%s %s%s" % (vol["name"], reason, " (CRIT)" if is_c else ""),
+            "desc": "%s/%s · %s%s" % (vol["cluster"], vol["svm"], detail, st_suf),
+            "age": "Active", "since": now, "stale": bool(vol.get("stale")), "stale_label": vol.get("stale_label", ""),
+            "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
+        })
 
     for vol in vols_out:
         volume_alert(vol)
@@ -2742,8 +2748,16 @@ def build_ops_model(
             for kind, field in (("vol", "volumes"), ("lun", "volumes"), ("aggr", "aggrs")):
                 hide.read_sources.update((kind, row.get("c")) for row in nal_shown.get(field) or () if isinstance(row, dict))
         for v in vols_out:
+            # Only live rows have a state field, even when ONTAP omitted the value.
+            check = inventory["vol", v["id"]]
+            raw = v if "state" in v else nal_by_vol.get((v["cluster"], v["svm"], v["name"]), {})
+            state = str(raw.get("state") or "").strip().lower()
+            if state in getattr(wall_model, "STATE_BAD", LUN_BAD_STATES):
+                check["sev"] = "crit"
+            elif "state" in v and state != "online":
+                check["incomplete"] = True
             if ontap_srcs and ("lun", v["cluster"]) not in hide.read_sources:
-                inventory["vol", v["id"]]["incomplete"] = True
+                check["incomplete"] = True
             for lun in v["lun_rows"]:
                 key = ("lun", lun["id"])
                 objects[key] = lun
@@ -2765,13 +2779,16 @@ def build_ops_model(
             objects[key]["hx"] = state
         if quiet or hide.for_write:
             # One original cause is excluded only if every one of its alerts
-            # disappears. A LUN-only volume alert can also lose its last owner.
+            # disappears. Volume checks and LUN capacity can each keep an alert alive.
             conditional = {}
             for v in vols_out:
                 own, skip_capacity = volume_checks[v["id"]]
-                if own not in ("crit", "warn") and not skip_capacity and v["alert_sev"] in ("crit", "warn"):
-                    conditional[v["id"]] = [("lun", l["id"]) for l in v["lun_rows"]
-                                            if l["state"] not in LUN_BAD_STATES and l["sev"] in ("crit", "warn")]
+                if not skip_capacity and v["alert_sev"] in ("crit", "warn"):
+                    owners = [("lun", l["id"]) for l in _lun_capacity(v["lun_rows"])]
+                    if owners:
+                        if own in ("crit", "warn"):
+                            owners.append(("vol", v["id"]))
+                        conditional[v["id"]] = owners
             hide.problems = storage_members(aggrs_out, vols_out, datastores_out, sm_out,
                                             p1_alerts + p2_alerts + p3_alerts, conditional)
 
@@ -2836,8 +2853,14 @@ def build_ops_model(
 
         for bucket in (p1_alerts, p2_alerts, p3_alerts):
             bucket[:] = [a for a in bucket if keep(a)]
-        for vol in vols_out:
-            volume_alert(vol)
+        for vol in full["vol"]:
+            if ("vol", vol["id"]) not in quiet:
+                volume_alert(vol)
+            elif not volume_checks[vol["id"]][1]:  # stale DB capacity already has its own lun_state alert
+                capacity = _lun_capacity(vol["lun_states"])
+                if capacity:
+                    reason = " · ".join("LUN %s capacity %s" % (l["name"], l["sev"]) for l in capacity)
+                    add_volume_alert(vol, _worst_sev(*(l["sev"] for l in capacity)), reason, reason)
         perf_rows_out = [r for r in perf_rows_out if perf_kept(r)]
         if len(perf_rows_out) != len(na_perf_out["rows"]):
             na_perf_out.update(rows=perf_rows_out, counts=dict(na_perf_out["counts"], all=len(perf_rows_out)),
