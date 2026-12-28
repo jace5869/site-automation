@@ -658,7 +658,7 @@ def clean_scoped(items, strict=False):
             continue
         page = portal_access.PAGES.get(key[5:])
         allowed = {lvl.lower() for lvl in page["levels"]} if page else set()
-        rights = {r: True for r in ("view", "edit", "pin", "sources") if row.get(r) is True}
+        rights = {r: True for r in ("view", "edit", "pin", "hide", "sources") if row.get(r) is True}
         if not page or not rights or key in pages or set(rights) - allowed:
             if strict:
                 raise ValueError("Invalid page right.")
@@ -680,7 +680,7 @@ def template_roles_of(templates):
     """The roles a template grant can give (for the audit and the role filter): run / approve, in order."""
     want = set()
     for t in templates or ():
-        if t.get("view") or t.get("edit") or t.get("pin") or t.get("sources"):
+        if t.get("view") or t.get("edit") or t.get("pin") or t.get("hide") or t.get("sources"):
             want.add("view")
         if t.get("run"):
             want.add("run")
@@ -1452,7 +1452,7 @@ class GrantStore(object):
             key = str(d.get("key") or "").strip()
             role = str(d.get("role") or "").strip().lower()
             if not gid or not ((TEMPLATE_KEY_RE.match(key) and role in TEMPLATE_ROLES)
-                               or (key.startswith("page_") and role in ("view", "edit", "pin", "sources"))):
+                               or (key.startswith("page_") and role in ("view", "edit", "pin", "hide", "sources"))):
                 raise ValueError("Invalid change list.")
             clean_drops.append((gid, key, role))
         if not adds and not clean_drops:

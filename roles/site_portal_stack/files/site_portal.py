@@ -86,6 +86,7 @@ try:
     import site_report_db  # noqa: E402  1.101.2: the report database (PyMySQL, in the all-in-one EE the portal runs in)
 except ImportError:
     site_report_db = None
+import ops_hide  # noqa: E402  1.199.0: shared VI & NetApp Hide and Ignore
 import wall_model  # noqa: E402  1.130.0: the ops-center wall's rules and model (standard library, no I/O)
 try:
     import wall_live  # noqa: E402  1.130.0: the wall's live collector (vCenter and ONTAP, read-only by construction)
@@ -4966,7 +4967,12 @@ class Portal(object):
             cfg = self.cfg
             pages = tuple((k, cfg.page_restricted(cn, k), cfg.page_allowed(cn, k)) for k in portal_access.PAGES)
             grants = tuple(tuple(sorted(cfg.template_grant_keys(cn, role).items())) for role in ("view", "run", "approve"))
-            return (cfg.viewer_133(cn), cfg.operations, cfg.insights, pages, grants, tuple(sorted(cfg.template_groups_for(cn))),
+            choices = ()
+            if getattr(self, "ops_hide", None):
+                hidden = self.ops_hide.read()
+                pins = self.ops_pins.read()
+                choices = (hidden["revision"], hidden["today"], hidden["error"], pins["revision"], pins["error"])
+            return (cfg.viewer_133(cn), cfg.operations, cfg.insights, pages, grants, choices, tuple(sorted(cfg.template_groups_for(cn))),
                     json.dumps(access_rows(cfg), sort_keys=True),
                     cfg.has_runner(cn), cfg.has_approver(cn), cfg.admin_allowed(cn))
 
@@ -8821,7 +8827,7 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     body = (
         '<div id="vi-netapp" class="gl-root vn-root ok-vars" data-src="%s" '
         'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
-        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s%s>'
+        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s%s%s>'
         '<p class="note" id="ops-wait">%s</p></div>'
         '<noscript><p class="note warn">VI &amp; NetApp Operations draws with a script: turn scripts on for this site.</p></noscript>'
         '<script src="%sstatic/ops-kit.js?v=%s" defer></script>'
@@ -8834,6 +8840,7 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
             ' data-test="1"' if getattr(cfg, "wall_test", False) else "",
             only_attr,
             "" if netapp_only else ' data-groups-src="%sapi/ops/groups"' % cfg.path,   # 1.159.0: dashboard groups
+            "" if netapp_only else ' data-hide-src="%sapi/ops/hide"' % cfg.path,
             "" if netapp_only else ' data-pins-src="%sapi/ops/pins"' % cfg.path,       # 1.194.0: shared pins
             "" if netapp_only else ' data-sources-src="%sapi/ops/sources"' % cfg.path, # 1.198.0: sources panel
             wait_txt,
@@ -9182,12 +9189,22 @@ class WallLive(object):
             now = time.time() if now is None else now      # enters the tracker after a newer one
             view = self.collector.view() if self.collector is not None else None
             hm = self.health.health_model(now) if (getattr(self, "health", None) is not None and getattr(self.cfg, "wall_health", False)) else None
+            quiet = set()
+            if getattr(self, "ops_hide", None):
+                choices = self.ops_hide.read()
+                if choices["entries"] or choices["rules"]:
+                    hide = ops_hide.Resolution(choices, self.ops_pins.read()["pins"])
+                    hide.inventory_only = True
+                    ops_model.build_ops_model(view, nal_shown=nm, nal_msg=why, opts=self.cfg.wall_opts,
+                                              now=now, hide=hide)
+                    self.ops_hide.observe(hide)
+                    quiet = hide.quiet
             if monitor and getattr(self, "fleet", None) is not None:
                 fm = self.fleet.model(view, now)
-                return wall_model.build(view, nm, at, self.cfg.wall_opts, self.tracker, now, enclave=self.cfg.wall_enclave,
+                return wall_model.build(view, nm, at, self.cfg.wall_opts, self.tracker, now, quiet=quiet, enclave=self.cfg.wall_enclave,
                                         title=self.cfg.wall_title, nm_why=why, off_why=self.no_source,
                                         fleet=fm, fleet_why=self.cfg.wall_fleet_why, health=hm)
-            return wall_model.build(view, nm, at, self.cfg.wall_opts, self.tracker, now, enclave=self.cfg.wall_enclave,
+            return wall_model.build(view, nm, at, self.cfg.wall_opts, self.tracker, now, quiet=quiet, enclave=self.cfg.wall_enclave,
                                     title=self.cfg.wall_title, nm_why=why, off_why=getattr(self, "no_source", None), health=hm)
 
     def summary(self, now=None):
@@ -9493,6 +9510,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
     ops_feedback = ops_model.OpsFeedback(os.path.join(cfg.data, "ops-feedback.jsonl")) if ops_model is not None else None   # 1.150.0: per-tile/alert feedback
     ops_group_store = ops_groups.GroupStore(cfg.data, log=getattr(portal, "log", None)) if ops_groups is not None else None   # 1.159.0: shared page groups
     ops_pin_store = ops_pins.PinStore(cfg.data, log=getattr(portal, "log", None)) if ops_pins is not None else None          # 1.194.0: shared pins
+    hide_store = ops_hide.HideStore(cfg.data, log=getattr(portal, "log", None))
+    if hasattr(portal, "fix_scope"):
+        portal.ops_pins, portal.ops_hide = ops_pin_store, hide_store
     ops_sources_mgr = ops_sources.SourcesManager(cfg.data) if ops_sources is not None else None                                # 1.198.0: sources manager
     zta = zta_store
     if zta is None and getattr(cfg, "zero_trust", False) and zta_tracker is not None and getattr(cfg, "report_db", None):
@@ -9524,6 +9544,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         demands.job_done = DONE
     if cfg.wall and wall is None:                                                         # 1.130.0: the ops-center wall (a test hands its own)
         wall = WallLive(cfg, portal.log, nal if nal is not None else (NetappLive(cfg, portal.log, portal) if cfg.report_db else None))
+    if hasattr(wall, "model"):
+        wall.ops_pins, wall.ops_hide = ops_pin_store, hide_store
     if nal is not None:
         nal.wall = wall
     # 1.138.0: share one HealthBoard across /api/wall/health and /api/sitemap (also works when wall is off and site_map is on)
@@ -9557,7 +9579,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return cfg.path + "actions/" + act["name"]
         return cfg.path
 
-    def _build_ops_doc(who_cn, netapp_scope=False):
+    def _build_ops_doc(who_cn, netapp_scope=False, with_inventory=False, for_write=False):
         ops_on_local = getattr(cfg, "operations", True)
         now = time.time()
         view = None
@@ -9609,6 +9631,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             "links": links,
             "user": who_cn,
             "can_run": can_run,
+            "can_hide": bool(not netapp_scope and ops_on_local and cfg.page_allowed(who_cn, "ops", "Hide")),
             "can_pin": bool(cfg.page_allowed(who_cn, "ops", "Pin")),
             "can_sources": bool(cfg.page_allowed(who_cn, "ops", "Sources")),
             "sources_enabled": bool(getattr(cfg, "portal_sources", True)),
@@ -9621,24 +9644,32 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 "maint": getattr(cfg, "ops_maint_template", "VMware - host maintenance mode"),
             },
         }
+        pdoc = ops_pin_store.read() if ops_pin_store else dict(pins=[], revision=0, error="")
+        choices = hide_store.read()
+        if netapp_scope:
+            choices["entries"] = [r for r in choices["entries"] if r["kind"] != "ds"]
+            choices["rules"] = [r for r in choices["rules"] if r["what"] != "ds"]
+        hide = ops_hide.Resolution(choices, pdoc["pins"])
+        hide.for_write = for_write
         doc = ops_model.build_ops_model(
-            view, wall_m=wall_m, fleet_snap=fleet_snap, nal_shown=nal_shown, ad_dcs=ad_dcs,
+            view, hide=hide, wall_m=wall_m, fleet_snap=fleet_snap, nal_shown=nal_shown, ad_dcs=ad_dcs,
             opts=ops_opts, now=now, zone=getattr(cfg, "tz_name", "") or "UTC",
             enclave=getattr(cfg, "wall_enclave", ""), me=me_info,
             expand_url=expand_url, nal_msg=nal_msg,
         )
-        doc = host_sheet.volume_links(doc, nal_shown, cfg.path)
-        if ops_pin_store is not None:
-            ops_pin_store.refresh_last(ops_pins.inventory_from_ops_doc(doc), now=now)
-            pdoc = ops_pin_store.read()
-            doc["pins"] = pdoc["pins"]
-            doc["pins_revision"] = pdoc["revision"]
-            doc["pins_error"] = pdoc["error"]
-        else:
-            doc["pins"] = []
-            doc["pins_revision"] = 0
-            doc["pins_error"] = ""
-        return doc
+        # Pass the raw aggregates to the Expand guard even if one is hidden.
+        host_sheet.volume_links(dict(hide.full, me=me_info, causes=doc["causes"]), nal_shown, cfg.path)
+        if ops_pin_store and not netapp_scope and not for_write:
+            if ops_pin_store.refresh_last(ops_pins.inventory_from_ops_doc(hide.full), now=now):
+                refreshed = ops_pin_store.read()
+                if refreshed["revision"] == pdoc["revision"]:
+                    pdoc = refreshed
+        if not netapp_scope and not for_write and hide.transitions:
+            hide_store.observe(hide)
+            doc["hx"] = hide.header()
+        doc.update(pins=[p for p in pdoc["pins"] if not netapp_scope or p["kind"] != "ds"],
+                   pins_revision=pdoc["revision"], pins_error=pdoc["error"])
+        return (doc, hide) if with_inventory else doc
 
     def _build_snapmirror_doc(who_cn):
         """1.157.0: the current SnapMirror relationships from the same live reads as the VI & NetApp dashboard"""
@@ -9823,7 +9854,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         def read():
             readers = {}
             if cfg.operations and cfg.page_allowed(cn, "ops"):
-                readers["ops"] = lambda: _build_ops_doc(cn)
+                def read_ops():
+                    doc, hide = _build_ops_doc(cn, with_inventory=True)
+                    return dict(doc, _quiet_storage=hide.quiet)
+                readers["ops"] = read_ops
             if report_right:
                 readers["reports"] = lambda: _reports(cn)
             if insights_right:
@@ -9912,6 +9946,11 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 matches = portal_access.page_routes(path, getattr(self, "command", "GET"))
                 if path == "/wall" and cfg.page_blocked(user, "ops"):
                     matches = [("ops", "View")]
+                if path == "/api/ops/hide" and self.command == "POST" and not cfg.page_allowed(user, "ops", "Hide"):
+                    error = ops_hide.HideError(1)
+                    portal.log.add({"event": "refused", "user": user, "ip": self._ip(), "path": path, "why": str(error)})
+                    self._send(403, error.answer)
+                    return None
                 may = portal.may_use(user)
                 # Shared assets and /operations accept any owner.
                 self.applied_pages = {key for key, _ in matches if cfg.page_restricted(user, key)}
@@ -10733,6 +10772,23 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                                  show_ops=cfg.page_allowed(cn, "ops")), cn,
                                                  token=portal.token(cn), page="snapmirror", head=snapmirror_page.page_head(cfg.path, statics)), "text/html; charset=utf-8")
                 return self._send(200, _build_snapmirror_doc(cn), "application/json", cache="no-store")
+            if path == "/api/ops/hide":
+                if not cfg.operations:
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                if not cfg.page_allowed(cn, "ops"):
+                    return self._send(403, {"error": portal_access.denied_message(cfg, "ops")})
+                doc, hide = _build_ops_doc(cn, with_inventory=True)
+                if not u.query:
+                    return self._send(200, hide.sheet())
+                try:
+                    query = urllib.parse.parse_qs(u.query, keep_blank_values=True, max_num_fields=2)
+                    key = query["kind"][0], query["id"][0]
+                except (KeyError, ValueError):
+                    return self._send(400, ops_hide.HideError(2).answer)
+                if key not in hide.objects:
+                    return self._send(404, ops_hide.HideError(3).answer)
+                return self._send(200, dict(revision=doc["hx"]["revision"], kind=key[0],
+                                            object=hide.objects[key], state=hide.states.get(key)))
             if path == "/api/ops/pins":                   # 1.194.0: team-shared VI & NetApp pins
                 if not getattr(cfg, "operations", True) or ops_pin_store is None:
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
@@ -12013,6 +12069,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_ops_act = path == "/api/ops/action"               # 1.150.0: Operations host actions (AAP launch)
             m_ops_fb = path == "/api/ops/feedback"              # 1.150.0: Operations per-tile/alert feedback
             m_ops_grp = path == "/api/ops/groups"               # 1.159.0: shared dashboard groups (admins)
+            m_ops_hide = path == "/api/ops/hide"
             m_ops_pins = path == "/api/ops/pins"                # 1.194.0: team-shared VI & NetApp pins (Pin right)
             m_ops_sources = path == "/api/ops/sources"          # 1.198.0: portal-added sources (Sources right)
             m_zta_item = re.match(r"^/api/zta/items/(\d{1,12})$", path)
@@ -12033,7 +12090,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             m_dm_att_tap = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/use-as-tap$", path, re.IGNORECASE | re.ASCII)
             m_dm_att_lbl = re.match(r"^/api/demands/(DMNDN[0-9]{7})/attachments/([0-9]{1,12})/label$", path, re.IGNORECASE | re.ASCII)
             m_dm_any = bool(m_dm_root or m_dm_tap_any or m_dm_one or m_dm_sub or m_dm_msg_edit or m_dm_att_tap or m_dm_att_lbl)
-            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_ops_pins and not m_ops_sources and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action and not vmware_action and not is_access_req:
+            if not m_act and not m_dec and not m_fb and not m_ops_act and not m_ops_fb and not m_ops_grp and not m_ops_pins and not m_ops_hide and not m_ops_sources and not m_zta_item and not m_zta_sub and not m_zta_imp and not m_dm_any and not ask_action and not vmware_action and not is_access_req:
                 return self._send(404, {"error": "not found"})
             # CSRF: a page of this site sent it (same origin), with this person's token, as JSON
             if not self._same_origin() or not portal.token_ok(cn, self.headers.get("X-Portal-Token")) \
@@ -12053,13 +12110,30 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             elif m_dm_tap_any or (m_dm_sub and m_dm_sub.group(2).lower() in ("tap", "messages", "attachments")):
                 max_len = DEMANDS_UPLOAD_BODY_MAX
             if n < 0 or n > max_len:
-                return self._send(413, {"error": "Too long."})
+                return self._send(413, ops_hide.HideError(6).answer if m_ops_hide else {"error": "Too long."})
             try:
-                body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+                body = json.loads(self.rfile.read(n).decode("utf-8") or "{}",
+                                  object_pairs_hook=portal_access.unique if m_ops_hide else None)
             except (ValueError, UnicodeDecodeError, RecursionError):        # Codex #19: nested too deep is "not JSON" too
-                return self._send(400, {"error": "Not JSON."})
+                return self._send(400, ops_hide.HideError(2).answer if m_ops_hide else {"error": "Not JSON."})
             if not isinstance(body, dict):
-                return self._send(400, {"error": "Not a JSON object."})
+                return self._send(400, ops_hide.HideError(2).answer if m_ops_hide else {"error": "Not a JSON object."})
+            if m_ops_hide:
+                if not cfg.operations:
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                if not cfg.page_allowed(cn, "ops", "Hide"):
+                    return self._send(403, ops_hide.HideError(1).answer)
+                _, hide = _build_ops_doc(cn, with_inventory=True, for_write=True)
+                try:
+                    # No pin can slip between checking the pins and saving Hide.
+                    with ops_pin_store.lock:
+                        pins = ops_pin_store.read()
+                        if pins["error"]:
+                            return self._send(503, dict(code="SA-OPS-06", error=pins["error"]))
+                        answer = hide_store.change(cn, body, hide.inventory, pins["pins"], hide.problems)
+                except ops_hide.HideError as exc:
+                    return self._send(exc.status, exc.answer)
+                return self._send(200, answer)
             if ask_action:
                 return self._ask_page(cn, body, ask_action)
             if vmware_action:
@@ -12290,7 +12364,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     msg = portal_access.denied_message(cfg, "ops", "Pin")
                     portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": msg})
                     return self._send(403, {"error": msg})
-                inv = ops_pins.inventory_from_ops_doc(_build_ops_doc(cn))
+                _, hide = _build_ops_doc(cn, with_inventory=True)
+                inv = ops_pins.inventory_from_ops_doc(hide.full)
                 try:
                     out = ops_pin_store.change(cn, body, inv)
                 except ops_pins.PinConflictError as exc:

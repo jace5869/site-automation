@@ -245,6 +245,7 @@ def _storage_detail(row, own, inv, allowed):
     # A FlexGroup may also have a blocked constituent outside the displayed chain.
     blocked = next((inv.aggr[p] for v in volumes for p in inv.parents(v) if inv.aggr[p].get("expand_blocked")), None)
     blocked = blocked or (ag if ag.get("expand_blocked") else None)
+    blocked = blocked or next((v for v in volumes if v.get("expand_blocked")), None)
     snaps = next((v for v in volumes if v.get("snap_overflow") or v.get("snap_sev") in ("warn", "crit")), None)
     steps = "Check first: old snapshots on %s." % snaps["name"] if snaps else NEXT["capacity"]
     if blocked:
@@ -420,7 +421,22 @@ def _describe(row, obj, own, inv, allowed):
         row["links"].append("ask_act")
 
 
-def _causes(model, alerts):
+def storage_members(aggrs, vols, stores, mirrors, alerts, conditional):
+    """Original problem membership, before suppressing any storage alerts."""
+    model = dict(netapp=dict(aggregates=aggrs, volumes=vols, snapmirror=mirrors), datastores=stores)
+    alerts = [a for a in alerts if a["condition"] in STORAGE]
+    owners = {}
+    luns = {l["id"] for v in vols for l in v["lun_rows"]}
+    for a in alerts:
+        cond, oid = a["condition"], a["object_id"]
+        key = (STORAGE[cond], a.get("volume_id") or oid)
+        if cond == "lun_state" or a.get("lun_id") in luns:
+            key = ("lun", oid)
+        owners[a["id"]] = (key, conditional.get(oid) if cond == "vol_health" else None)
+    return [[owners[aid] for aid in group] for group in _causes(model, alerts, members_only=True)]
+
+
+def _causes(model, alerts, members_only=False):
     inv = _Inventory(model)
     allowed = (model.get("me") or {}).get("links") or ()
     objects = {"vol": inv.vol, "aggr": inv.aggr, "ds": inv.ds}
@@ -532,6 +548,8 @@ def _causes(model, alerts):
             row["members"].append(member)
         if related and related not in row["related"]:
             row["related"].append(related)
+    if members_only:
+        return [r["alerts"] for _, _, r in groups.values()]
     result = []
     for obj, own, row in groups.values():
         _describe(row, obj, own, inv, allowed)
@@ -593,9 +611,29 @@ def _unknown(model):
 def _worst(items, field="pct"):
     row = max((x for x in items if _number(x.get(field))), key=lambda x: x[field], default=None)
     if row:
-        return {"name": row.get("name"), "pct": row[field], "sev": row.get("sev") or "unknown",
+        return {"id": row.get("id"), "name": row.get("name"), "pct": row[field], "sev": row.get("sev") or "unknown",
                 "days_text": row.get("days_text") if _number(row.get("days")) else None}
     return None
+
+
+def counted_storage(model, luns=None):
+    """Server selection for all centers or a single center's gauges and tables."""
+    na = model.get("netapp") or {}
+    rows = {"ds": model.get("datastores") or [], "aggr": na.get("aggregates") or [], "vol": na.get("volumes") or []}
+    if luns is None:
+        luns = [lun for v in rows["vol"] for lun in v.get("lun_rows", []) if not (lun.get("hx") or {}).get("quiet")]
+    rows["lun"] = luns
+    gauges = {}
+    for kind in ("ds", "aggr", "vol"):
+        field = "used_pct" if kind == "ds" else "pct"
+
+        def rank(r):
+            return (2 if r[field] >= r.get("crit", 101) else 1 if r[field] >= r.get("warn", 101) else 0, r[field])
+
+        winner = max((r for r in rows[kind] if _number(r.get(field))), key=rank, default={})
+        gauges[kind] = winner.get("id")
+    return dict(counted={k: [r["id"] for r in items] for k, items in rows.items()},
+                fullest=gauges, totals={k: len(items) for k, items in rows.items()})
 
 
 def _lamp(name, feeds, problems, complete, present, family):
@@ -617,7 +655,7 @@ def _over_volume_warn_limit(v, na):
             and _number(v.get("pct")) and _number(limit) and v["pct"] >= limit)
 
 
-def _centers(model, causes, by_id):
+def _centers(model, causes, by_id, luns=None):
     na = model.get("netapp") or {}
     feeds = model.get("feeds") or ()
     db = [f for f in feeds if f.get("kind") == "ontap_db"]
@@ -698,14 +736,24 @@ def _centers(model, causes, by_id):
             p["kind"] == "capacity" and p["obj_kind"] == "vol" and p["obj_id"] in local_warn_ids)]
         result.append(dict(code=code, place=center.get("place") or "", vmware=vm, netapp=net,
                            p1=counts["P1"], p2=len(local_other_p2) + (1 if local_warn_vols else 0), p3=counts["P3"]))
+        if "hx" in model:
+            storage = dict(datastores=stores, netapp=dict(aggregates=aggrs, volumes=vols))
+            result[-1].update(counted_storage(storage, local(luns) if luns is not None else None))
     return result
 
 
-def build_glance(model):
+def build_glance(model, luns=None):
     """Project only alerts.items and inventory that survived this viewer's scope."""
+    if "hx" in model:
+        # A second projection of a page document can contain grey rows.
+        na = model.get("netapp") or {}
+        def counted(rows):
+            return [r for r in rows or () if not (r.get("hx") or {}).get("quiet")]
+        model = dict(model, datastores=counted(model.get("datastores")),
+                     netapp=dict(na, aggregates=counted(na.get("aggregates")), volumes=counted(na.get("volumes"))))
     alerts = [a for a in (model.get("alerts") or {}).get("items") or () if a.get("pri") in ALERT_SEV_RANK]
     causes = _causes(model, alerts)
-    centers = _centers(model, causes, {a.get("id") or a.get("key") or "": a for a in alerts})
+    centers = _centers(model, causes, {a.get("id") or a.get("key") or "": a for a in alerts}, luns)
     read = _read(model)
     na = model.get("netapp") or {}
     warn_vols = [v for v in (na.get("volumes") or ()) if _over_volume_warn_limit(v, na)]
@@ -745,6 +793,9 @@ def build_glance(model):
         text = "Nothing critical. %s to plan: %s." % (_count(counts["p2"], "warning"), top)
     else:
         sev, text = "ok", "All good. No open critical problems or warnings."
+    excluded = (model.get("hx") or {}).get("n", {}).get("notCounted", 0)
+    if excluded:
+        text += " - %d not counted (ignored or hidden)" % excluded
     sub = "%d critical · %d warnings · %d housekeeping · %d of %d feeds fresh" % (
         counts["p1"], counts["p2"], counts["p3"], read["ok"], read["total"])
     return {"causes": causes, "center_health": centers, "read": read, "counts": counts,

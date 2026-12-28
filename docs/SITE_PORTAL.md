@@ -191,6 +191,7 @@ another organization; templates in more than one organization cannot be exported
 In **Admin > Access**, search for a person or AD group with two or more characters, name words in any order, or a ten-digit EDIPI. **Card matched** follows the site's card rules. You can also pick a holder under **With access now** or start from **Who has access**.
 
 - **Templates** · View shows the Actions card and that template's indexed reports. Run and Approve include View. Approve requires a workflow approval step. Column and area boxes affect visible rows only. Locked rights show their source. Change them on the group or in the named settings.
+- **Hide on VI & NetApp (1.199.0).** In **Admin > Access**, give **View** and **Hide** to people or groups who manage the shared list. Portal admins have both. The **Hide** tick (`page_ops_hide`) alone gives no access and leaves an open page open. **Pin** and **Sources** are separate rights.
 - **Pin on VI & NetApp (1.194.0).** Tick **Pin** for a person or AD group (with expiry like the other page rights) so they can pin, unpin and reorder shared items on **VI & NetApp**. **Pin** needs **View** as well; portal admins always have it; blocked people cannot pin. Ticking **Pin** does **not** lock **VI & NetApp** for everyone else and does not apply to other `/ops` actions (feedback, host actions, groups). People without **Pin** see the pinned items, no pin buttons, and a quiet line naming `portal_access_contact`.
 - **Take one page from one person.** Pick their AD account, open **Pages**, clear **View** beside the page and save with a reason. This removes their direct page ticks. If they could still open it, the portal blocks View and Edit for their card only. The block also covers reports and Ask ACT for that page, even when AD is down. Groups and portal admins cannot be blocked.
 - **Give the page back.** Tick **View** again. The portal removes the block and adds a tick only if needed. To remove just the block, pick the page in **Who has access?** and choose **Unblock**. Edit includes View. Clearing **Edit** removes a direct tick but leaves group rights in place.
@@ -2590,6 +2591,12 @@ One page to watch VMware and NetApp, made so that someone new to VI can work wit
 3. **Needs attention (left) and Pinned (right, 1.194.0)** - *Needs attention* lists one short row per **cause**, worst first (what it hits and next step stay inside **Details**). Critical volumes keep a row; from the 6th on they fold. Volumes at or over their warning limit roll into one row with per-center counts, the three fullest, and **Show all N** (opens the NetApp tab filtered). Banner and tab counts match the rows. *Pinned* shows up to 8 team-shared aggregates, volumes or datastores, then a fold (max 40, stored in `/data/ops-pins.json`). Drag or press **Arrange** for up/down and **Unpin**; **Undo** lasts 6 seconds. Unread clusters stay grey with their last value; removed items show **Not found** with the last seen date and value. People without the **Pin** right see the pins and a quiet line naming who to ask.
 4. **Center cards** - VMware, NetApp and the worst thing at each center, below the main grid. Click one to see only that center.
 
+**Hidden and ignored (1.199.0).** Open the count above any tab to check the team list, rules and history. **Hide** removes an object from the lists. **Ignore** keeps it grey. Both exclude its problems from VI & NetApp, TV and To fix. Reports, e-mail, collectors and equipment stay unchanged. Pick a reason and check the preview before saving. An end date includes that whole day in Berlin. A critical object returns by default. If you turn that off, check the red critical count, even on TV.
+
+Hiding an aggregate includes its volumes. Ignoring just the aggregate keeps the volumes counted. An aggregate rule covers both. Volume choices include LUNs unless a LUN has its own choice. SVM rules match the exact name across clusters. Name starts are literal and case-sensitive. The first matching rule wins. Use **Bring back only this one** for an exception that ends with its source. Pins take priority over Hide and group rules. **Unpin and hide** requires both rights. If unpin succeeds and Hide fails, the object stays unpinned and shown. Check the list before trying again.
+
+Back up `/data/ops-hide.json` with the portal data volume. It holds up to 5,000 direct choices including exceptions and 100 rules. History keeps the latest 10,000 changes for up to 90 days. When an ID disappears, check **Not read** for a failed source or **Not found** after a good read. A rename can need a new choice.
+
 **NetApp tab (1.194.0).** Opens with one **Aggregates and volumes** list: volumes at or over a limit first (first 10, then a fold), then all aggregates with their remaining volumes. Search, filter by center, aggregate, SVM or state (`#netapp/list/<filters>`; **Back** works), tick several rows and press **Pin N to overview**. Every aggregate, volume and datastore row (and its detail panel) has **Pin / Pinned**.
 
 **TV view pins (1.194.0).** The TV view shows up to 8 pins (worst first, the rest counted) and never shows pin buttons.
@@ -2725,6 +2732,42 @@ Turn it on with **More → Group by**. Hosts and datastores on the VMware tab fo
 ### SA-OPS-06
 **Cause:** `/data/ops-pins.json` on the portal data volume is damaged, unreadable, too large, not a regular file, or has an unsupported format. The portal keeps the page open, shows this code in the **Pinned** column, refuses all pin changes, and never overwrites the file.  
 **Fix:** Inspect and fix or restore `/data/ops-pins.json` from backup (or remove it to start with an empty list), then reload **VI & NetApp**.
+
+### SA-HIDE-01
+**Cause:** The account lacks effective Hide access. A block or expired grant can remove it.\
+**Fix:** Check My access. Ask a portal admin to check View and Hide in Admin > Access.
+
+### SA-HIDE-02
+**Cause:** The object, group, reason or end date is invalid.\
+**Fix:** Pick a listed object or group and a reason. Only Other takes a note of 1–60 characters. Choose today or later in Berlin, or no end date.
+
+### SA-HIDE-03
+**Cause:** An object or rule disappeared or changed identity.\
+**Fix:** Refresh Hidden and ignored and check the full location before picking again.
+
+### SA-HIDE-04
+**Cause:** The list changed after the page read it.\
+**Fix:** Review the latest entries and save again.
+
+### SA-HIDE-05
+**Cause:** The team has pinned the object.\
+**Fix:** Choose Ignore or have someone with Pin unpin it first.
+
+### SA-HIDE-06
+**Cause:** The selection, request or saved list is too large.\
+**Fix:** Save up to 100 objects at once within 65,536 bytes, or use a rule. Remove obsolete entries if the list reaches its limits or 16 MiB.
+
+### SA-HIDE-07
+**Cause:** The portal could not read or validate `/data/ops-hide.json`. All objects count and the portal refuses to overwrite the file.\
+**Fix:** Check the file type, permissions, size and JSON. Repair it or restore a known good backup and reload the page.
+
+### SA-HIDE-08
+**Cause:** The portal could not save the shared list.\
+**Fix:** Check free space and write permissions on the portal data volume. Refresh to see what was saved before retrying.
+
+### SA-HIDE-09
+**Cause:** Undo expired, was already used, belongs to another person or refers to an earlier revision.\
+**Fix:** Open Hidden and ignored, review the current list and change the entry there.
 
 ## Sources (VI & NetApp)
 

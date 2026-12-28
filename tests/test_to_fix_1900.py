@@ -24,6 +24,22 @@ class Problems(unittest.TestCase):
         self.assertEqual([x["id"] for x in doc["items"]], ["findings:2", "jobs:4", "reports:1", "ops:5"])
         self.assertEqual((doc["n"], doc["crit"], doc["quiet"]), (2, 2, 2))
 
+    def test_hide_1990_verified_storage_only_before_host_totals(self):
+        finding = dict(title="vol_1", id="vol_1", severity="critical", evidence="Renewed by hand")
+        data = [dict(finding, storage_kind="vol", storage_id="SITEA:s:vol_1"),
+                dict(finding, storage_kind="vol", storage_id="SITEA:s2:vol_1"),
+                dict(finding, id="cert:app01:vol_1", severity="warning")]
+        server = dict(host="app01", findings=data, status="critical")
+        policy = Mock()
+        policy.finding.return_value = False
+        out = tf.filtered_server(server, policy, {("vol", "SITEA:s:vol_1")})
+        self.assertEqual(out["findings"], data[1:])
+        self.assertEqual(len(server["findings"]), 3)
+        report = dict(job="1", when=1, href="/portal/")
+        rows = list(tf.findings([(report, out)], "/", {}, {}, False))
+        answer, hosts = tf.build({"findings": lambda: rows}, 100)
+        self.assertEqual((answer["n"], answer["crit"], len(hosts["app01"])), (1, 0, 1))
+
     def test_each_source_fails_alone(self):
         for bad in tf.LABELS:
             providers = {k: Mock(return_value=[]) for k in tf.LABELS}
