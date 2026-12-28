@@ -484,6 +484,7 @@ class PageAccess(unittest.TestCase):
         }
         redirects = {"/operations", "/ancc", "/ancc-ops", "/vi-netapp", "/esxi", "/netapp"}
         moderation = {"/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback"}
+        no_run = {"/api/ops/sources/run"}          # 1.198.0: allowed, but a call without a run it started finds none
         posts = {"/api/wall/feedback": {"area": sp.FEEDBACK_AREAS[0][0], "text": "Test feedback"}, "/api/ops/action": {}}
         self.cfg.ops_actions = True
         self.portal.launch_ops_action = Mock(return_value=(200, {}))
@@ -503,7 +504,7 @@ class PageAccess(unittest.TestCase):
                             for cn in (person, ADMIN):
                                 self.assertEqual(self.http(path, cn=cn, **kwargs)[0], 201 if path.endswith("feedback") else 200)
                         else:
-                            success = 302 if path in redirects else 200
+                            success = 302 if path in redirects else 404 if path in no_run else 200
                             for cn in (person, ADMIN):
                                 expected = 403 if cn == person and path in moderation else success
                                 if cn == person and key == "wall" and path == "/operations":
