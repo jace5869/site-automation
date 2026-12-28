@@ -484,6 +484,15 @@ class StoredPeaks(unittest.TestCase):
         self.assertIn("Busy on 30 days 0", f._size_row(nightly, False)[-1])   # two hours a night: the hour stays
         mixed = [(day, [9200] * (216 if day < 3 else 24)) for day in range(30)]   # three long days do not hide the nightly hour
         self.assertIn("Busy on 30 days 0", f._size_row(f.vm_rightsize([self.workload(mixed)])[0], False)[-1])
+        other = self.workload([(day, [8500] * 156) for day in (20, 22, 24)])   # long days below the level of the named hour
+        start = datetime.datetime(2026, 1, 5, tzinfo=datetime.timezone.utc)
+        values, times = [1000] * (288 * 30), [start + datetime.timedelta(minutes=i * 5) for i in range(288 * 30)]
+        for day in range(30):
+            n, level, at = (156, 8500, 0) if day in (20, 22, 24) else (12, 10000, 240) if day in (21, 23, 25) else (0, 0, 0)
+            values[day * 288 + at:day * 288 + at + n] = [level] * n
+        peaks = rs.cpu_peaks(values, times, 85, times[-1].timestamp(), None)
+        self.assertEqual((peaks["pattern"], peaks["recurring"]), ("on 3 days 20:00-21:00", 100))
+        self.assertEqual(other["stats"]["pattern"], "most of the day on 3 days")
         self.assertIn("0% / 0%", f._size_row(f.vm_rightsize([self.workload(base=0)])[0], False)[3])
         d = f.vm_rightsize_doc(Report.RES, f.vm_rightsize([self.workload(base=9200)]))
         self.assertIn("Together: 4 vCPUs more.", str(d))
