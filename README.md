@@ -211,7 +211,7 @@ ansible-playbook -i localhost, -c local -e target=localhost playbooks/aap_health
 - `aap_url`: when the gateway refuses `https://localhost`.
 - `aap_health_inventory_file`: when the installer inventory is not `inventory-growth` in the AAP account's home.
 - `aap_health_log_since: 2h`.
-- `aap_health_email: false`: no email to `report_email_to` (by default it is emailed there, like the other reports). An address typed at launch in **Also email the report to** still gets that run's report, alone.
+- `aap_health_email: false`: no email to `report_email_to` (by default it is emailed there, like the other reports). An allowed address typed at launch in **Also email the report to** still gets that run's report, alone.
 - `aap_health_web: false`: keeps it off the report website (it is a page there like the other reports when `report_web_dest` is set).
 
 Every setting is in [docs/VARIABLES_REFERENCE.md](docs/VARIABLES_REFERENCE.md#aap_health).

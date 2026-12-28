@@ -372,6 +372,40 @@ class Access(unittest.TestCase):
                     check("site-save")
                     cdp.js("document.querySelector('dialog[open] button[type=button]').click()")
 
+    def test_browser_who_groups_keep_templates_and_pages_apart(self):
+        """A template area with the name of a page group ("Operations") gets its own group: no page under Templates."""
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("Chromium required")
+        try:
+            socket.socket().close()
+        except PermissionError:
+            self.skipTest("DevTools sockets blocked by sandbox")
+        import html as html_mod
+        import re
+        page = self.http("/admin?tab=grants")[1].replace("/portal/static/banner.css", "data:text/css,")
+        page = page.replace("/portal/static/", STATIC.as_uri() + "/")
+        found = re.search(r'data-model="([^"]*)"', page)
+        model = json.loads(html_mod.unescape(found.group(1)))
+        self.assertTrue(model["templates"])
+        model["templates"][0]["area"] = "Operations"
+        page = page[:found.start(1)] + html_mod.escape(json.dumps(model), quote=True) + page[found.end(1):]
+        source = self.root / "same-name.html"
+        source.write_text(page.replace("<head>", "<head><script>window.fetch=async u=>new Response('[]')</script>"))
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+        cdp.go(source.as_uri())
+        self.assertTrue(cdp.wait_js("!!document.querySelector('#acx-query')"))
+        cdp.js("document.querySelector('[data-tab=who]').click()")
+        groups = cdp.js("[...document.querySelectorAll('#acx-panel optgroup')].map(g=>[g.label,[...g.children].map(o=>o.value)])")
+        labels = [g[0] for g in groups]
+        self.assertEqual(len(labels), len(set(labels)), labels)
+        self.assertIn("Templates · Operations", labels)
+        self.assertIn("Pages · Operations", labels)
+        for label, values in groups:
+            is_page = [v.startswith("page_") for v in values]
+            self.assertEqual(is_page, [not label.startswith("Templates · ")] * len(values), label)
+
     def test_browser_save_undo_and_fit(self):
         browser = rf.find_browser()
         if not browser:
