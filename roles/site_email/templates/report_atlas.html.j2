@@ -756,7 +756,7 @@ th.k-cat1,th.k-cat2,th.k-cat3,td.k-catn{text-align:right}
 {%- else %}
 {#- a section the report marks collapsed (a long list - 1.6.1) starts closed: a click, the search or Print opens it #}
 <details class="card sec" id="s{{ si }}" data-role="{{ 'glance' if (s.glance | default([]) and show_dashboard) else (s.role | default('summary')) | e }}"{{ '' if s.collapsed | default(false) else ' open' }}{% if s.select_export is defined %} data-sel-export="{{ s.select_export | tojson | forceescape }}"{% endif %}>
-<summary><h2>{{ s.title | e }}{% if not (s.glance | default([]) and show_dashboard) %}<span class="count">{{ (s.count if s.count is defined else (s.issue_count if s.issue_count is defined else section_count(s, true))) | int }}</span>{% endif %}</h2>
+<summary><h2>{{ s.title | e }}{% if not s.full_on_purpose | default(false) and not (s.glance | default([]) and show_dashboard) %}<span class="count">{{ (s.count if s.count is defined else (s.issue_count if s.issue_count is defined else section_count(s, true))) | int }}</span>{% endif %}</h2>
 {%- if ss in words and not (s.glance | default([]) and show_dashboard) %}{{ chip(ss, chipword[ss]) }}{% endif %}
 <button class="copy scopy share-teams" type="button" hidden title="Share this section to Teams (picture card + text)" aria-label="Share {{ s.title | e }} to Teams">{{ copyicons() }}<span class="t">Share to Teams</span></button>
 <svg class="caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>

@@ -4,6 +4,7 @@
   ansible.builtin.set_fact:
     site_findings: []
     site_checks_run: []
+    _purpose_rows: []
     site_checks_failed: []
 
 # Once per run: which hosts were targeted. The ServiceNow step compares this with the hosts that

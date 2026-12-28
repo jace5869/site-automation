@@ -11,9 +11,14 @@ FAIL result for that area, never an exception that stops the play. Standard libr
 from __future__ import absolute_import, division, print_function
 
 import json
+import os
 import re
+import sys
 import traceback
 from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../plugins/module_utils"))
+import site_disks  # noqa: E402
 
 __metaclass__ = type
 
@@ -346,8 +351,11 @@ def discover(user_text, inv_text, cfg):
 
 def _df_rows(text, kind, warn, fail, wanted):
     rows, seen = [], {}
+    cfg = wanted.get("cfg") or {}
+    policy = site_disks.Policy(cfg)
+    volumes = site_disks.mount_labels((text or "").splitlines())
     for path, body in sub(text):
-        f = body.split()
+        f = body.split(None, 5)
         if len(f) < 6 or not f[4].endswith("%"):
             if path in wanted.get("must", []):
                 rows.append(row("os", "%s %s" % (kind, path), "WARN", "could not be read: %s" % (body or "no output")[:200],
@@ -361,6 +369,11 @@ def _df_rows(text, kind, warn, fail, wanted):
         seen[mnt] = {"paths": [path], "pct": pct, "f": f}
     for mnt, s in seen.items():
         pct, f = s["pct"], s["f"]
+        if kind == "disk":
+            purpose = policy.row(cfg.get("host", ""), {"mount": mnt, "pct": pct, "label": volumes.get(mnt)})
+            if purpose:
+                rows.append(dict(row("os", "disk " + mnt, "INFO", "Full on purpose"), full_on_purpose=purpose))
+                continue
         st = "FAIL" if pct >= fail else "WARN" if pct >= warn else "PASS"
         if kind == "disk":
             detail = "%d%% used on %s (%s free of %s)" % (pct, mnt, kb(_int(f[3]) * 1024), kb(_int(f[1]) * 1024))
@@ -463,7 +476,7 @@ def os_checks(user_text, root_text, cfg):
     # disks
     labels = cfg.get("disk_labels", {})
     must = [p for p in labels]
-    rows += _df_rows(_sec(a, "df")["out"], "disk", cfg["disk_warn_pct"], cfg["disk_fail_pct"], {"labels": labels, "must": must})
+    rows += _df_rows(_sec(a, "df")["out"], "disk", cfg["disk_warn_pct"], cfg["disk_fail_pct"], {"labels": labels, "must": must, "cfg": cfg})
     rows += _df_rows(_sec(a, "dfi")["out"], "inodes", cfg["disk_warn_pct"], cfg["disk_fail_pct"], {"labels": labels, "must": []})
     # time: chronyc as root first (a STIG chrony.conf has cmdport 0: only root reaches chronyd), then as the account,
     # then timedatectl
@@ -1638,6 +1651,8 @@ AREA_NOTE = {"db": "Inventories are named with their ID - the number in the inve
 def counts(rows):
     c = {"PASS": 0, "WARN": 0, "FAIL": 0, "INFO": 0, "SKIP": 0}
     for r in rows or []:
+        if r.get("full_on_purpose"):
+            continue
         c[r.get("status", "WARN")] = c.get(r.get("status", "WARN"), 0) + 1
     return c
 
@@ -1653,6 +1668,7 @@ def problem_lines(rows):
 
 def by_area(rows, order):
     """[(area, [rows])] in the areas' order, FAIL first inside each (INFO after WARN, SKIP last)."""
+    rows = [r for r in rows or [] if not r.get("full_on_purpose")]
     areas = list(order) + sorted(set(r["area"] for r in rows or []) - set(order))
     return [(a, sorted([r for r in rows if r["area"] == a], key=lambda r: RANK.get(r["status"], 1)))
             for a in areas if any(r["area"] == a for r in rows)]
@@ -1807,7 +1823,7 @@ def email_sections(rows, order, top=10):
         if cards:
             out.append({"title": "%s: how to look" % area, "cards": cards,
                         "status": "critical" if c["FAIL"] else "warning"})
-    return out
+    return out + site_disks.sections(r.get("full_on_purpose") for r in rows or [])
 
 
 class FilterModule(object):

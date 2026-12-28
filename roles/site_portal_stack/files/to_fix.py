@@ -14,6 +14,7 @@ import time
 from contextlib import closing
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
+import site_disks
 from site_portal_filters import host_usable
 from job_groups import for_action, local, timestamp
 
@@ -270,8 +271,31 @@ def changes(reports, now):
                        "Open the latest report.", quiet=not late)
 
 
-def servers(reports, skipped=None):
+def filtered_server(server, policy):
+    keep = []
+    host = server["host"]
+    for f in server["findings"]:
+        if policy.finding(host, f):
+            continue
+        if not f.get("id"):
+            ids = [fid for b in f.get("buttons") or [] for fid in
+                   parse_qs(urlsplit(b.get("url", "")).query, max_num_fields=10).get("finding_id", [])]
+            if any(policy.finding(host, dict(f, id=fid)) for fid in ids):
+                continue
+        keep.append(f)
+    if len(keep) == len(server["findings"]):
+        return server
+    if server.get("status") in ("critical", "warning") and not server.get("capped_total"):
+        worst = next((f for level in ("critical", "warning", "low", "info")
+                      for f in keep if f.get("severity") == level), {})
+        status = worst.get("severity", "ok")
+        server = dict(server, status=status, status_label=status.upper(), worst=worst.get("title", ""))
+    return dict(server, findings=keep)
+
+
+def servers(reports, skipped=None, opts=None):
     """skipped collects the reports whose data file is gone or belongs to another run: they were not checked."""
+    policy = site_disks.Policy(opts)
     skipped = [] if skipped is None else skipped
     for r in sorted(reports, key=lambda r: r["when"] or 0, reverse=True):
         if not os.path.isfile(r["path"]) or os.path.realpath(r["path"]) != r["path"]:
@@ -285,14 +309,14 @@ def servers(reports, skipped=None):
         for section in data["report"].get("sections", []):
             if section.get("server_view"):
                 for s in section["servers"]:
-                    yield r, s
+                    yield r, filtered_server(s, policy)
             elif section.get("buttons") and {"Host", "Finding", "Severity"}.issubset(section.get("columns", [])):
                 # Compact action tables (including STIG drift) have one button list per row.
                 for cells, buttons in zip(section["rows"], section["buttons"]):
                     if buttons:
                         row = dict(zip(section["columns"], cells))
                         finding = dict(title=row["Finding"], severity=row["Severity"].lower(), buttons=buttons)
-                        yield r, dict(host=row["Host"], findings=[finding])
+                        yield r, filtered_server(dict(host=row["Host"], findings=[finding]), policy)
 
 
 def findings(servers, base, actions, aliases, insights):
@@ -336,7 +360,7 @@ def findings(servers, base, actions, aliases, insights):
                            ticket=f.get("ticket", "") if insights else "", commands=commands(ident.partition(":")[0], host))
 
 
-def snapshot(base, cn, actions, aliases, readers, now):
+def snapshot(base, cn, actions, aliases, readers, now, opts=None):
     """Keep only headline data for the host sheet, never cache whole reports or ops documents."""
     data = {}
     incomplete, notes = set(), {}
@@ -360,7 +384,7 @@ def snapshot(base, cn, actions, aliases, readers, now):
             if "reports" not in data:
                 return []
             def capture():
-                for r, server in servers(data["reports"], skipped):
+                for r, server in servers(data["reports"], skipped, opts):
                     data["published"] = True
                     if "status" in server and re.search("health|patch", r["name"], re.I):
                         headlines.append((r, {k: server.get(k) for k in ("host", "status", "worst", "status_label")}))

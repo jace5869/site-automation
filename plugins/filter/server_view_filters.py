@@ -481,6 +481,8 @@ def _normalize_finding(host, f, ask=None, tz=None):
         "kind": str(f.get("kind") or chk_raw or "finding").strip(),
         "check_label": chk_label,
         "id": fid,
+        **({k: f["data"][k] for k in ("disk_override", "label") if f["data"].get(k)}
+           if fid.startswith("disk:") and isinstance(f.get("data"), dict) else {}),
         "title": title,
         "evidence": evidence,
         "since": since,
@@ -2690,6 +2692,8 @@ def swr_server_view(read, findings_by_host=None, opts=None):
     snap_at = str(r.get("read_at") or "").strip()
     age_min = r.get("age_min")
     snap_disp = _fmt_checked(snap_at, tz) if snap_at else "-"
+    swr = _report_filter("solarwinds_report_filters")
+    policy = swr.site_disks.Policy(o)
     vol_pct = float(o.get("volume_pct") or 90)
     syslog_by = ((r.get("syslog") or {}).get("by_node") or {}) if isinstance(r.get("syslog"), dict) else {}
 
@@ -2762,7 +2766,7 @@ def swr_server_view(read, findings_by_host=None, opts=None):
         nid = node.get("node_id")
         alerts = (h.get("alerts") or []) if r.get("alerts_read", True) else []
         apps = [a for a in (h.get("apps") or []) if isinstance(a, dict) and a.get("status") in ("Down", "Warning", "Critical")]
-        vols = [v for v in (h.get("volumes") or []) if isinstance(v, dict) and float(v.get("used_pct") or v.get("pct") or 0) >= vol_pct]
+        vols = [v for v in swr.volume_lists(h, policy)[0] if float(v.get("used_pct") or v.get("pct") or 0) >= vol_pct]
         sys_info = syslog_by.get(nid) or syslog_by.get(str(nid)) or {}
         sys_n = int(sys_info.get("count") or 0)
 

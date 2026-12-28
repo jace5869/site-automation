@@ -10,8 +10,11 @@
   review include the new readings. Never resize databases or Java on this report alone.
 - A few missing samples no longer rule out a suggestion. Busy days use the report time zone. Darwin no longer
   gets the Windows minimum.
+- **Full on purpose** lists tempdb, quorum, witness, page file and MSDTC disks separately. Their space use
+  no longer raises alerts, opens tickets or starts cleanup. System disks, inodes and LVM stay checked.
 
-**To set up** — Run **VM - right-sizing report** as before. No new settings or vCenter permissions are needed.
+**To set up** — Run the reports again and redeploy the portal. See [Full on purpose](docs/DISK_SPACE.md#full-on-purpose)
+for optional site rules. No new vCenter permissions are needed.
 
 ## 1.192.0 — 2026-12-28
 

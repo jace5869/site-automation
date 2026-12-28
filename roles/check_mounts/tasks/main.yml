@@ -48,6 +48,12 @@
   changed_when: false
   check_mode: false
 
+- name: mounts | filesystems full on purpose
+  ansible.builtin.set_fact:
+    _mounts_purpose: >-
+      {{ _mounts.stdout_lines | default([]) | df_purpose(inventory_hostname, site_disks_full_on_purpose | default([]),
+           site_disks_full_on_purpose_defaults | default(true) | bool, check_disk_overrides | default({}), check_mounts_ignore) }}
+
 - name: Mounts | findings
   ansible.builtin.set_fact:
     _mounts_findings: >-
@@ -72,7 +78,7 @@
                                 'summary': 'network mount ' ~ tgt ~ ' (' ~ c[2] ~ ') does not answer within '
                                            ~ check_mounts_timeout ~ 's (server down, network, or a stale handle)',
                                 'hint': 'timeout 5 stat -f ' ~ (tgt | quote) ~ '; nfsstat -m 2>/dev/null | head -20; journalctl -k --since -2h --no-pager | grep -iE "nfs|rpc|cifs" | tail -20'}) -%}
-      {%-   elif c[0] == 'NETUSE' and (c[1] | int) >= check_mounts_warn_pct | int -%}
+      {%-   elif c[0] == 'NETUSE' and tgt not in (_mounts_purpose | map(attribute='1') | list) and (c[1] | int) >= check_mounts_warn_pct | int -%}
       {%-     set crit = (c[1] | int) >= check_mounts_crit_pct | int -%}
       {%-     set _ = f.append({'check': 'mounts', 'id': 'mount-full:' ~ tgt, 'severity': 'critical' if crit else 'warning',
                                 'summary': 'network mount ' ~ tgt ~ ' (' ~ c[3] ~ ') is ' ~ c[1] ~ '% full ('
@@ -84,4 +90,5 @@
 
 - name: Mounts | add them to this host's findings
   ansible.builtin.set_fact:
+    _purpose_rows: "{{ _purpose_rows | default([]) + _mounts_purpose }}"
     site_findings: "{{ site_findings | default([]) + _mounts_findings }}"

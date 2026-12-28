@@ -15,6 +15,14 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import math
+import os
+import sys
+
+try:
+    import site_disks
+except ImportError:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils"))
+    import site_disks
 
 DEFAULTS = {"min_days": 7, "cpu_target_pct": 70, "cpu_high_pct": 85, "ready_warn_pct": 5, "min_vcpus": 2, "cpu_max_cut_pct": 50,
             "min_vcpus_windows": 2, "mem_headroom_pct": 100, "mem_high_pct": 90, "min_mem_gb": 2, "min_mem_gb_windows": 4,
@@ -108,6 +116,29 @@ def _cpu_high(st, days):
                 (st.get("cpu_max_5m") or 0, "5 min, 24 hours")), key=lambda x: x[0])
 
 
+def saved_disk_labels(hostvars, swr=None):
+    """Only locally available facts and already matched snapshot rows. Never guess across hosts."""
+    labels = {}
+
+    def add(host, disk):
+        path, label = site_disks.identity(disk)
+        if host and path and label:
+            by_path = labels.setdefault(host.lower().rstrip("."), {})
+            if by_path.setdefault(path, label).casefold() != label.casefold():
+                by_path[path] = ""  # conflicting sources
+
+    for host in hostvars:
+        facts = hostvars[host].get("win_facts") or {}
+        for disk in (facts.get("disk") or {}).get("volumes") or []:
+            add(host, disk)
+    for h in (swr or {}).get("hosts") or []:
+        if not h.get("uncertain") and h.get("node"):
+            for disk in h.get("volumes") or []:
+                add(h.get("host"), disk)
+                add(h.get("fqdn"), disk)
+    return labels
+
+
 def rightsize(vm, opts=None):
     """One VM -> {verdict, cpu: {now, suggested, change}, mem: {...}, why: [..], notes: [..], taken, disk, ...}.
     change: 'down', 'up' or '' (none)."""
@@ -140,7 +171,30 @@ def rightsize(vm, opts=None):
     mhz = vm.get("host_mhz") or 0
     reserved_cpu = vm.get("cpu_reservation_mhz") or 0
     reserved_mem = (vm.get("mem_reservation_mb") or 0) / 1024.0
-    disks = [d for d in vm.get("disks") or [] if d.get("capacity_gb")]
+    policy = o.get("_policy") or site_disks.Policy(o)
+    name = vm.get("name") or vm.get("hostname") or ""
+    hostname = (vm.get("hostname") or name).lower().rstrip(".")
+    labels = o.get("disk_labels") or {}
+    known = labels.get(hostname, {})
+    if "." in hostname and _short(hostname) == name.lower() and hostname not in labels:
+        known = labels.get(name.lower(), {})
+    disks = []
+    for d in vm.get("disks") or []:
+        if not d.get("capacity_gb"):
+            continue
+        path = site_disks.path_key(d.get("path"))
+        label = d.get("label") or known.get(path, "")
+        pct = round(100.0 * (1 - float(d.get("free_gb") or 0) / float(d["capacity_gb"])), 1)
+        guest_disk = dict(d, label=label, used_pct=pct)
+        row = policy.row(name, guest_disk)
+        if not row and hostname != name.lower():
+            row = policy.row(hostname, guest_disk)
+            if row:
+                row[0] = name
+        if row:
+            out.setdefault("full_on_purpose", []).append(row)
+        else:
+            disks.append(d)
     if disks:
         full = max(disks, key=lambda d: 1 - float(d.get("free_gb") or 0) / float(d["capacity_gb"]))
         used = round(100.0 * (1 - float(full.get("free_gb") or 0) / float(full["capacity_gb"])), 1)
@@ -300,6 +354,7 @@ def rightsize(vm, opts=None):
 def vm_rightsize(vms, opts=None):
     """Every VM (site_vmware_rightsize's vms) -> [VM with its 'size': rightsize()], too small first, then too big - each
     the most certain first (High, Medium, Low), then the most freed - then by name."""
+    opts = dict(opts or {}, _policy=site_disks.Policy(opts))
     out = [dict(v, size=rightsize(v, opts)) for v in vms or []]
     order = {TOO_SMALL: 0, LIMITED: 1, TOO_BIG: 2, RIGHT: 3, UNKNOWN: 4}
     sure = {c: i for i, c in enumerate(CONFIDENCE)}
@@ -430,6 +485,7 @@ def vm_rightsize_doc(result, sized, opts=None):
         sections.append(_table("Guest disks nearly full", "As VMware Tools reports them (%d%% used or more: vm_rightsize_disk_warn_pct)."
                                % o["disk_warn_pct"], rows, "warning", mx, columns=["VM", "Cluster", "Disk", "Used", "Free", "Size"],
                                row_status=["warning"] * len(rows)))
+    sections += site_disks.sections(row for v in sized for row in v["size"].get("full_on_purpose", []))
     if by[UNKNOWN]:
         rows = [[v.get("name", ""), _where(v, multi), "%s" % v["size"]["cpu"]["now"], "%s" % v["size"]["mem"]["now"],
                  "; ".join(v["size"]["why"])] for v in by[UNKNOWN]]
@@ -488,6 +544,10 @@ def vm_rightsize_doc(result, sized, opts=None):
 def vm_rightsize_xlsx(sized, opts=None):
     """The email's workbook: every VM with every number, and every guest disk."""
     rows, disks, o = [], [], _o(opts)
+    columns = ["vCenter", "VM", "Disk", "Size (GB)", "Free (GB)", "Used %"]
+    annotated = any(v["size"].get("full_on_purpose") for v in sized or [])
+    if annotated:
+        columns += ["Label", "Full on purpose"]
     windows = {_window(v.get("stats") or {}, o["days"]) for v in sized or []}
     main = next(iter(windows)) if len(windows) == 1 else "main interval"
     for v in sorted(sized or [], key=lambda v: (str(v.get("vcenter", "")).lower(), str(v.get("cluster", "")).lower(), str(v.get("name", "")).lower())):
@@ -504,10 +564,13 @@ def vm_rightsize_xlsx(sized, opts=None):
                      _num((st.get("consumed_mb_avg") or 0) / 1024.0) if st.get("consumed_mb_avg") is not None else None,
                      st.get("consumed_mb_p95"), st.get("balloon_mb_max"), st.get("swapped_mb_max"), st.get("days"), d.get("path", ""), d.get("used_pct"),
                      _reasons(s)])
+        purpose = {r[1]: [r[2], r[4]] for r in s.get("full_on_purpose", [])}
         for x in v.get("disks") or []:
             cap = float(x.get("capacity_gb") or 0)
             disks.append([v.get("vcenter", ""), v.get("name", ""), x.get("path", ""), x.get("capacity_gb"), x.get("free_gb"),
                           round(100.0 * (1 - float(x.get("free_gb") or 0) / cap), 1) if cap else None])
+            if annotated:
+                disks[-1].extend(purpose.get(site_disks.path_key(x.get("path")), ["", ""]))
     return [{"name": "Right-sizing",
              "columns": ["vCenter", "Datacenter", "Cluster", "ESXi host", "VM", "Guest OS", "Verdict", "Confidence",
                          "Confidence because", "Watch", "CPU busy days", "Memory busy days", "vCPUs", "Suggested vCPUs",
@@ -519,7 +582,7 @@ def vm_rightsize_xlsx(sized, opts=None):
                          "Consumed memory avg (GB)", "Consumed memory 95th (MB)", "Ballooned max avg (MB)", "Swapped max avg (MB)", "Days of history", "Fullest disk",
                          "Fullest disk used %", "Why"],
              "rows": rows},
-            {"name": "Guest disks", "columns": ["vCenter", "VM", "Disk", "Size (GB)", "Free (GB)", "Used %"], "rows": disks}]
+            {"name": "Guest disks", "columns": columns, "rows": disks}]
 
 
 def vm_rightsize_change(v):
@@ -657,7 +720,7 @@ def vm_rightsize_names(vms):
 
 class FilterModule(object):
     def filters(self):
-        return {"vm_rightsize": vm_rightsize, "vm_rightsize_doc": vm_rightsize_doc, "vm_rightsize_xlsx": vm_rightsize_xlsx,
+        return {"saved_disk_labels": saved_disk_labels, "vm_rightsize": vm_rightsize, "vm_rightsize_doc": vm_rightsize_doc, "vm_rightsize_xlsx": vm_rightsize_xlsx,
                 "vm_rightsize_change": vm_rightsize_change, "vm_rightsize_lines": vm_rightsize_lines,
                 "vm_rightsize_items": vm_rightsize_items, "vm_rightsize_evidence": vm_rightsize_evidence,
                 "vm_rightsize_act_task": vm_rightsize_act_task, "vm_rightsize_act_section": vm_rightsize_act_section,

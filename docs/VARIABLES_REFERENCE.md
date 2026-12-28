@@ -2365,6 +2365,8 @@ File: `roles/site_findings/defaults/main.yml`
 
 | Setting | Default | What it does |
 |---|---|---|
+| `site_disks_full_on_purpose` | `[]` | Guest disk space only. Add regex rules by host, path or label (docs/DISK_SPACE.md). |
+| `site_disks_full_on_purpose_defaults` | `true` | also match tempdb, quorum, witness, pagefile and MSDTC |
 | `site_fail_on` | `[critical, warning]` | Which severities make the job FAIL. A failed job is what sends an AAP workflow down its "on failure" path (open tickets, ask ACT, wait for approval). [] = report only, never fail (unless site_fail_on_unread is true, as standalone report playbooks set). Standalone report playbooks set [] by default; set [critical] or [… (all of it: the role file) |
 | `site_fail_on_unread` | `false` | When true (set by standalone report playbooks whose site_fail_on is []), a check that could not run (:check-error) or any finding whose id matches site_unread_ids still fails the host even when site_fail_on is empty. false (default) leaves site_fail_on: [] never failing (troubleshoot, win_troubleshoot, disk_report, tm… (all of it: the role file) |
 | `site_unread_ids` | `[]` | Finding id prefixes (or ":suffix" entries) that mean the check did not run / nothing was read. Checked only when site_fail_on_unread is true; each standalone report playbook passes its role's <report>_unread_ids list. |
@@ -3144,7 +3146,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_rightsize_disk_warn_pct` | `90` | a guest disk this % used or more (VMware Tools' numbers) is listed |
 | `vm_rightsize_max_rows` | `500` | rows per table in the email and the page (the workbook always has every VM) |
 | `vm_rightsize_xlsx` | `true` | attach every VM with every number as an Excel workbook (.xlsx) to the email |
-| `vm_rightsize_batch` | `10` | VMs per statistics query (vCenter refuses large ones: vpxd.stats.maxQueryMetrics) |
+| `vm_rightsize_batch` | `10` | VMs per statistics query, at most 64 VMs x counters (vCenter refuses large ones: vpxd.stats.maxQueryMetrics) |
 | `vm_rightsize_workers` | `4` | statistics queries at a time |
 | `vm_rightsize_act` | `false` | GenAI (ACT) reviews the suggestions: needs an "ACT model key" credential (docs/VMWARE.md, "ACT analysis") |
 | `vm_rightsize_act_max_items` | `40` | suggestions ACT reviews: too small first, then too big (the most freed first) |

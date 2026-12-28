@@ -258,7 +258,8 @@
     errs=$(echo "$lines" | awk -v d="$since" '/\[ERROR\]/ && ($1 >= d || $1 !~ /^[0-9]{4}-/)')
     echo "errors $(echo "$errs" | grep -c .)"
     echo "$errs" | tail -3 | cut -c1-220 | sed 's/^/errline /'
-    echo "diskpct $(run df -P "$datadir" 2>/dev/null | awk 'NR==2 {sub("%", "", $5); print $5}')"
+    run findmnt -rn -o TARGET,LABEL -T "$datadir" 2>/dev/null | sed 's/^/B /'
+    run df -P "$datadir" 2>/dev/null | awk 'NR==2 {sub("%","",$5); print "diskpct " $5; pct=$5; $1=$2=$3=$4=$5=""; sub(/^ +/,""); print "SPACE " pct " " $0}'
     exit 0
   args:
     executable: /bin/bash
@@ -311,6 +312,12 @@
       {%- endfor -%}
       {{ check_mariadb_sizes_result | default([]) + [r] }}
   when: check_mariadb_sizes | bool
+
+- name: mariadb | filesystems full on purpose
+  ansible.builtin.set_fact:
+    _mdb_purpose: >-
+      {{ _mdb_log.stdout_lines | default([]) | df_purpose(inventory_hostname, site_disks_full_on_purpose | default([]),
+           site_disks_full_on_purpose_defaults | default(true) | bool, check_disk_overrides | default({})) }}
 
 - name: MariaDB | findings
   ansible.builtin.set_fact:
@@ -445,7 +452,7 @@
                                            ~ (lg.errline[-1] | default('') | truncate(200)),
                                 'hint': (('tail -n 100 ' ~ (g.LOG_ERROR | quote) ~ ' | grep ERROR') if g.LOG_ERROR | default('') and not _mdb_c else look)}) -%}
       {%-   endif -%}
-      {%-   if (lg.diskpct | default('0') | int) >= check_mariadb_disk_warn_pct | int -%}
+      {%-   if not _mdb_purpose and (lg.diskpct | default('0') | int) >= check_mariadb_disk_warn_pct | int -%}
       {%-     set _ = f.append({'check': 'mariadb', 'id': 'mariadb:disk', 'severity': 'critical' if (lg.diskpct | int) >= check_mariadb_disk_crit_pct | int else 'warning',
                                 'summary': 'the ' ~ lbl ~ ' data directory (' ~ g.DATADIR | default('?') ~ ') is on a filesystem ' ~ lg.diskpct ~ '% full; the database stops writing when it fills',
                                 'hint': 'df -h ' ~ (g.DATADIR | default('/var/lib/mysql') | quote) ~ '; du -sh ' ~ (g.DATADIR | default('/var/lib/mysql') | quote) ~ '* 2>/dev/null | sort -h | tail'}) -%}
@@ -486,6 +493,7 @@
 # problem in two containers is two findings, and two tickets are not merged into one).
 - name: MariaDB | add them to this host's findings
   ansible.builtin.set_fact:
+    _purpose_rows: "{{ _purpose_rows | default([]) + _mdb_purpose }}"
     site_findings: >-
       {%- set out = site_findings | default([]) -%}
       {%- for f in _mdb_findings -%}

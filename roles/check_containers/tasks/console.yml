@@ -81,6 +81,7 @@
       graph=$($T podman info --format '{% raw %}{{.Store.GraphRoot}}{% endraw %}' 2>/dev/null)
       printf '%s' "$graph" | emit graphroot
       {
+        $T findmnt -rn -o TARGET,LABEL 2>/dev/null | sed 's/^/B /'
         $T podman container inspect "${names[@]}" --format '{% raw %}{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}{% endraw %}' 2>/dev/null | sort -u | while IFS= read -r p; do
           case "$p" in /etc*|/run*|/proc*|/sys*|/dev*|/usr*|/tmp*|/var/run*|/var/tmp*|/boot*|'') continue;; esac
           echo "@@ $p"; $T df -P -- "$p" 2>/dev/null
@@ -143,6 +144,9 @@
   vars:
     _con_opts: >-
       {{ {'pattern': check_containers_console_pattern, 'clock_warn': check_containers_console_clock_warn, 'clock_crit': check_containers_console_clock_crit,
+          'site_disks_full_on_purpose': site_disks_full_on_purpose | default([]),
+          'site_disks_full_on_purpose_defaults': site_disks_full_on_purpose_defaults | default(true) | bool,
+          'check_disk_overrides': check_disk_overrides | default({}),
           'disk_warn': check_containers_console_disk_warn, 'disk_crit': check_containers_console_disk_crit, 'cert_warn': check_containers_console_cert_warn,
           'cert_crit': check_containers_console_cert_crit, 'errors_min': check_containers_console_errors_min, 'backlog_min': check_containers_console_backlog_min,
           'log_hours': check_containers_console_log_hours} }}

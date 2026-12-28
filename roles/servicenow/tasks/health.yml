@@ -239,6 +239,8 @@
           'sched_queue_warn': servicenow_node_scheduler_queue_warn | float, 'severe_warn': servicenow_node_severe_warn | int,
           'slow_tx_warn': servicenow_node_slow_tx_warn | int, 'sem_wait_ms': servicenow_node_semaphore_warn_ms | int,
           'sem_warn_ms': servicenow_node_semaphore_warn_ms | int, 'sem_crit_ms': servicenow_node_semaphore_crit_ms | int,
+          'site_disks_full_on_purpose': site_disks_full_on_purpose | default([]),
+          'site_disks_full_on_purpose_defaults': site_disks_full_on_purpose_defaults | default(true) | bool,
           'disk_warn': servicenow_node_disk_warn_pct | float, 'disk_critical': servicenow_node_disk_critical_pct | float,
           'swap_warn': servicenow_node_swap_warn_pct | float, 'stale_minutes': servicenow_cluster_stale_minutes | float,
           'cluster_read': _sn_cluster.status | default(0) == 200,
@@ -265,6 +267,8 @@
           'service_match': servicenow_mid_service_match, 'hours': servicenow_mid_hours,
           'log_stale_minutes': servicenow_mid_log_stale_minutes | float, 'severe_warn': servicenow_mid_severe_warn | int,
           'jvm_warn': servicenow_mid_jvm_restarts_warn | int, 'disk_warn': servicenow_mid_disk_warn_pct | float,
+          'site_disks_full_on_purpose': site_disks_full_on_purpose | default([]),
+          'site_disks_full_on_purpose_defaults': site_disks_full_on_purpose_defaults | default(true) | bool,
           'disk_critical': servicenow_mid_disk_critical_pct | float} }}
 
 - name: ServiceNow health | findings
@@ -327,6 +331,7 @@
     site_report_sections: >-
       {{ ([_sn_agents | sn_mid_section(_sn_queue_by | sn_mid_queue, _sn_mid_hosts, _sn_mid_opts)]
           if _sn_mid_on | bool and (_sn_agents | length > 0 or _sn_mid_hosts | length > 0) else [])
+         + (_sn_mid_hosts | sn_mid_purpose(_sn_mid_opts))
          + (_sn_nodes | sn_node_sections(_sn_cluster_rows, _sn_db_rows, _sn_node_opts)) }}
     # servicenow_node only when nodes or database hosts were there to read: a run with the Windows inventory clears none of
     # their tickets
@@ -343,7 +348,7 @@
       {{ (_sn_agents | sn_mid_status(_sn_queue_by | sn_mid_queue, _sn_mid_hosts)) if _sn_mid_on | bool
          else ('MID Servers: not read here (servicenow_health_part nodes)' if _sn_part == 'nodes' else 'MID Servers: not checked (servicenow_check_mid)') }}
       {{- ('; ' ~ (_sn_nodes | sn_node_status(_sn_cluster_rows, _sn_node_opts))) if _sn_nodes | length > 0 or _sn_outside | length > 0 else '' }}
-      {{- ('; ' ~ (_sn_db_rows | map(attribute='result') | list | sn_db_status)) if _sn_db_rows | length > 0 else '' }}
+      {{- ('; ' ~ (_sn_db_rows | map(attribute='result') | list | sn_db_status(_sn_node_opts))) if _sn_db_rows | length > 0 else '' }}
 
 - name: ServiceNow health | what could not be read (the API account's rights, docs/SERVICENOW_SETUP.md)
   ansible.builtin.debug:

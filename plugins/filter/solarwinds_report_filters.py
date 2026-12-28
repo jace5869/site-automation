@@ -15,7 +15,15 @@ __metaclass__ = type
 
 import datetime
 import fnmatch
+import os
 import re
+import sys
+
+try:
+    import site_disks
+except ImportError:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils"))
+    import site_disks
 
 SEV = {0: "info", 1: "warning", 2: "critical", 3: "critical", 4: "info"}          # Orion's alert severities
 SEV_WORD = {"critical": "Critical", "warning": "Warning", "info": "Info"}
@@ -137,6 +145,19 @@ def _apps_down(apps):
     return len(bad), total, st, [a.get("app") or "" for a in bad]
 
 
+def volume_lists(h, policy):
+    watched, purpose = [], []
+    for volume in h.get("volumes") or []:
+        if not isinstance(volume, dict):
+            continue
+        row = policy.row(h["host"], volume)
+        if row:
+            purpose.append(row)
+        else:
+            watched.append(volume)
+    return watched, purpose
+
+
 def _vols_over(vols, warn, crit):
     out = []
     for v in vols or []:
@@ -181,6 +202,7 @@ def swr_health(read, findings_by_host=None, opts=None):
     alerts_read = r.get("alerts_read", True)
     alerts_n, alert_hosts, alert_sts = 0, 0, []
     disagree, absent, left_out, unsure = [], [], [], []
+    policy, purpose = site_disks.Policy(o), []
     apps_bad = vols_bad = 0
     for h in sorted(r.get("hosts") or [], key=lambda h: h["host"]):
         name, short = h["host"], _short(h["host"])
@@ -214,7 +236,9 @@ def swr_health(read, findings_by_host=None, opts=None):
             alert_sts.append(a_st)
         down, total, ap_st, _names = _apps_down(h.get("apps"))
         apps_bad += down
-        vo = _vols_over(h.get("volumes"), warn, crit)
+        watched, matched = volume_lists(h, policy)
+        purpose.extend(matched)
+        vo = _vols_over(watched, warn, crit)
         vols_bad += len(vo)
         nst = NODE_ST.get(node.get("status"), "info")
         sy = (sl.get("by_node") or {}).get(str(node["node_id"])) if sl_ok else None
@@ -338,7 +362,10 @@ def swr_health(read, findings_by_host=None, opts=None):
         nr = dict(_not_read(r["not_read"]), under_findings=True)
         web.append(nr)
         email.append(dict(nr))
-    return {"sections": _uncounted(email), "web_sections": _uncounted(web), "lines": lines, "sheets": sheets_of(web)}
+    email += site_disks.sections(purpose)
+    web += site_disks.sections(purpose)
+    return {"sections": _uncounted(email), "web_sections": _uncounted(web), "lines": lines,
+            "sheets": sheets_of([s for s in web if not s.get("full_on_purpose")])}
 
 
 def sheets_of(secs):
@@ -421,6 +448,7 @@ def swr_troubleshoot(read, opts=None):
     ports_read = r.get("ports_read", True)
     events_read = r.get("events")
     port_ev = r.get("port_events_read", True)          # review 1970e E: no topology, no port events: the count is a floor
+    policy, purpose = site_disks.Policy(o), []
     multi = len(hosts) > 1
     web, lines = [], []
     for h in hosts:
@@ -446,6 +474,7 @@ def swr_troubleshoot(read, opts=None):
             lines.append("%s: not in SolarWinds." % short)
             continue
         nst = NODE_ST.get(node.get("status"), "info")
+        purpose.extend(volume_lists(h, policy)[1])
         what = ", ".join(x for x in (node.get("ip"), " ".join(y for y in (node.get("vendor"), node.get("model")) if y), node.get("os_version")) if x)
         g = [{"status": nst, "label": node.get("status") or "Unknown", "name": short,
               "text": ("Last poll not read." if not r.get("poll_read", True) else
@@ -519,7 +548,8 @@ def swr_troubleshoot(read, opts=None):
     if r.get("not_read"):
         web.append(_not_read(r["not_read"]))
         email.append(_not_read(r["not_read"]))
-    return {"sections": _uncounted(email), "web_sections": _uncounted(web), "lines": lines, "sheets": sheets_of(web)}
+    return {"sections": _uncounted(email + site_disks.sections(purpose)), "web_sections": _uncounted(web + site_disks.sections(purpose)),
+            "lines": lines, "sheets": sheets_of(web)}
 
 
 # ------------------------------------------------------------------------------------------- 4. the VMware alarms reports

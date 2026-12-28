@@ -87,7 +87,7 @@
         msg: >-
           {%- set out = [] -%}
           {%- for sec in site_report_sections -%}
-          {%-   set _ = out.append('== ' ~ sec.title ~ ((' (' ~ sec.rows | length ~ ')') if sec.rows else '')) -%}
+          {%-   set _ = out.append('== ' ~ sec.title ~ ((' (' ~ sec.rows | length ~ ')') if sec.rows and not sec.full_on_purpose | default(false) else '')) -%}
           {%-   for r in sec.rows -%}{%- set _ = out.append(r | join('  |  ')) -%}{%- endfor -%}
           {%-   if not sec.rows -%}{%- set _ = out.append(sec.text) -%}{%- endif -%}
           {%- endfor -%}

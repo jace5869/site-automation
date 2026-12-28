@@ -13,6 +13,7 @@
           echo "@@@ loadavg"; cat /proc/loadavg
           echo "@@@ nproc"; nproc
           echo "@@@ df"
+          timeout "$T" findmnt -rn -o TARGET,LABEL 2>/dev/null | sed 's/^/B /'
           for p in {{ _aaph_disk | map('quote') | join(' ') }}; do echo "### $p"; timeout "$T" df -P -k "$p" 2>&1 | tail -n 1; done
           echo "@@@ dfi"
           for p in {{ _aaph_disk | map('quote') | join(' ') }}; do echo "### $p"; timeout "$T" df -P -i "$p" 2>&1 | tail -n 1; done
@@ -78,6 +79,9 @@
           swap_fail_pct: "{{ aap_health_swap_fail_pct | float }}"
           load_warn: "{{ aap_health_load_warn | float }}"
           load_fail: "{{ aap_health_load_fail | float }}"
+          host: "{{ inventory_hostname }}"
+          site_disks_full_on_purpose: "{{ site_disks_full_on_purpose | default([]) }}"
+          site_disks_full_on_purpose_defaults: "{{ site_disks_full_on_purpose_defaults | default(true) | bool }}"
           disk_warn_pct: "{{ aap_health_disk_warn_pct | int }}"
           disk_fail_pct: "{{ aap_health_disk_fail_pct | int }}"
           disk_labels: "{{ {_aaph.graphroot: 'podman storage', _aaph.pg_data: 'postgres data'} | dict2items | selectattr('key') | items2dict }}"

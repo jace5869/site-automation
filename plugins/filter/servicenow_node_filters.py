@@ -29,7 +29,14 @@ import datetime
 import importlib.util
 import os
 import re
+import sys
 from urllib.parse import urlsplit
+
+try:
+    import site_disks
+except ImportError:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils"))
+    import site_disks
 
 # the times a report shows, in report_time_zone (1.54.0): plugins/module_utils/site_time.py, loaded as site_filters.py does
 _spec = importlib.util.spec_from_file_location(
@@ -415,6 +422,7 @@ def sn_node_findings(nodes, cluster=None, opts=None):
     """Every front-end node and cluster problem as a finding {check, id, severity, summary, hint}.
     nodes: [{host, hostname, reachable, error, units, missing, disk, memory}]; opts: the thresholds, inventory (every
     host of the node group, Limit or not), cluster_read (the cluster view was read)."""
+    policy = site_disks.Policy(opts)
     o, f, about = opts or {}, [], [""]
 
     def add(fid, sev, summary, hint="", subject=None):
@@ -527,6 +535,8 @@ def sn_node_findings(nodes, cluster=None, opts=None):
                     "# %s\ngrep -c 'waited excessive time to run' %s; ServiceNow: System Logs > Transactions (slow ones)" % (
                         _s(ex.get("message"))[:300], logf))
         for d in h.get("disk") or []:
+            if policy.row(host, d):
+                continue
             pct = float(d.get("used_pct") or 0)
             if pct >= float(o.get("disk_warn", 85)):
                 crit = pct >= float(o.get("disk_critical", 95))
@@ -593,6 +603,7 @@ def sn_node_sections(nodes, cluster=None, hosts=None, opts=None):
     database's last run and the cluster's heartbeats in it ("" = UTC, as before)."""
     o = opts or {}
     tz = _tm.zone(o.get("time_zone"))[0]
+    policy, purpose = site_disks.Policy(o), []
     secs, rows, rs = [], [], []
     for h in nodes or []:
         if not h.get("reachable", True) or h.get("error"):
@@ -657,8 +668,15 @@ def sn_node_sections(nodes, cluster=None, hosts=None, opts=None):
             continue
         mem = h.get("memory") or {}
         fa = h.get("fapolicyd") or {}
-        dk = "; ".join("%s %s%% (%s GB free)" % (x.get("path"), x.get("used_pct"), x.get("free_gb")) for x in h.get("disk") or [])
-        worst = max([float(x.get("used_pct") or 0) for x in h.get("disk") or []] or [0])
+        watched = []
+        for disk in h.get("disk") or []:
+            row = policy.row(h.get("host"), disk)
+            if row:
+                purpose.append(row)
+            else:
+                watched.append(disk)
+        dk = "; ".join("%s %s%% (%s GB free)" % (x.get("path"), x.get("used_pct"), x.get("free_gb")) for x in watched)
+        worst = max([float(x.get("used_pct") or 0) for x in watched] or [0])
         fas = ("not installed" if not fa.get("installed") else
                ("%s: %d denial(s) %s" % (fa.get("active"), int(fa.get("denials") or 0), fa.get("since", "today")) if fa.get("active") == "active"
                 else "%s (info: nothing allow-listed)" % (fa.get("active") or "?"))) if fa else "-"
@@ -694,7 +712,11 @@ def sn_node_sections(nodes, cluster=None, hosts=None, opts=None):
             continue
         fs = db.get("datadir_fs") or {}
         hist = db.get("history") or {}
-        fill = _fill_days(db, fs)
+        row = policy.row(d.get("host"), fs)
+        if row:
+            purpose.append(row)
+        fill = None if row else _fill_days(db, fs)
+        used_pct = 0 if row else float(fs.get("used_pct") or 0)
         total = db.get("total_bytes")
         what = ("data, indexes" + (" and InnoDB's files" if db.get("system_read") else "")) if total is not None else ""
         sign = lambda b: ("+" if b >= 0 else "") + _gb(b)
@@ -710,8 +732,8 @@ def sn_node_sections(nodes, cluster=None, hosts=None, opts=None):
                    ("%.1f%%" % (100.0 * total / fs["size_b"])) if fs.get("size_b") and total is not None else "-",
                    "; ".join(grow) or ("first run: from the next one" if total is not None else "-"),
                    ("%d days" % fill) if fill is not None else "-"])
-        zs.append("critical" if fill is not None and fill < float(o.get("fill_critical", 7)) or float(fs.get("used_pct") or 0) >= float(o.get("disk_critical", 95))
-                  else "warning" if fill is not None and fill < float(o.get("fill_warn", 30)) or float(fs.get("used_pct") or 0) >= float(o.get("disk_warn", 85))
+        zs.append("critical" if fill is not None and fill < float(o.get("fill_critical", 7)) or used_pct >= float(o.get("disk_critical", 95))
+                  else "warning" if fill is not None and fill < float(o.get("fill_warn", 30)) or used_pct >= float(o.get("disk_warn", 85))
                   or db.get("datadir_under") is False else "")
         for x in db.get("schemas") or []:
             sr.append([d.get("host") or "?", x[0], _gb(x[1]), x[2] if len(x) > 2 else "-",
@@ -819,7 +841,7 @@ def sn_node_sections(nodes, cluster=None, hosts=None, opts=None):
                       "status": "warning" if on < len(cluster or []) else "ok", "note": "sys_cluster_state"})
     if secs and boxes:
         secs[0] = dict(secs[0], top=True, boxes=boxes)
-    return secs
+    return secs + site_disks.sections(purpose)
 
 
 def _fill_days(db, fs):
@@ -833,6 +855,7 @@ def _fill_days(db, fs):
 def sn_db_findings(dbs, opts=None):
     """The database hosts' problems (tasks/db_host.yml's servicenow_db_result) as findings: not read, the disk of its
     paths and data dir, the data dir not under its paths, the days until its filesystem is full, fapolicyd."""
+    policy = site_disks.Policy(opts)
     o, f, about = opts or {}, [], [""]
 
     def add(fid, sev, summary, hint=""):
@@ -848,6 +871,8 @@ def sn_db_findings(dbs, opts=None):
             continue
         db = r.get("db") or {}
         for x in r.get("disk") or []:
+            if policy.row(host, x):
+                continue
             pct = float(x.get("used_pct") or 0)
             if pct >= float(o.get("disk_warn", 85)):
                 add(base + "disk:" + x.get("path", "?"), "critical" if pct >= float(o.get("disk_critical", 95)) else "warning",
@@ -861,7 +886,7 @@ def sn_db_findings(dbs, opts=None):
         elif db.get("why") and db.get("datadir") and not db.get("datadir_fs"):
             add(base + "datadir", "warning", "%s: %s" % (host, db["why"]), "servicenow_db_datadir")
         fs = db.get("datadir_fs") or {}
-        fill = _fill_days(db, fs)
+        fill = None if policy.row(host, fs) else _fill_days(db, fs)
         if fill is not None and fill < float(o.get("fill_warn", 30)):
             hist = db.get("history") or {}
             add(base + "fill", "critical" if fill < float(o.get("fill_critical", 7)) else "warning",
@@ -894,7 +919,7 @@ def sn_node_status(nodes, cluster=None, opts=None):
     return line
 
 
-def sn_db_status(dbs):
+def sn_db_status(dbs, opts=None):
     """The database hosts for the job's line: size, share of its filesystem, growth, days to full."""
     out = []
     for r in dbs or []:
@@ -909,7 +934,7 @@ def sn_db_status(dbs):
             part += ", %.1f%% of %s (%s%% used)" % (100.0 * db["total_bytes"] / fs["size_b"], fs.get("mount"), fs.get("used_pct"))
         if hist.get("per_day_bytes") is not None:
             part += ", %s%s/day" % ("+" if hist["per_day_bytes"] >= 0 else "", _gb(hist["per_day_bytes"]))
-        fill = _fill_days(db, fs)
+        fill = None if site_disks.Policy(opts).row(r.get("host"), fs) else _fill_days(db, fs)
         if fill is not None:
             part += ", full in %d days" % fill
         out.append(part)

@@ -11,6 +11,13 @@ import datetime
 import json
 import os
 import re
+import sys
+
+try:
+    import site_disks
+except ImportError:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils"))
+    import site_disks
 
 DEFAULTS = {"clock_warn": 1.0, "clock_crit": 10.0, "disk_warn": 85, "disk_crit": 95, "cert_warn": 30, "cert_crit": 7,
             "errors_min": 5, "backlog_min": 8192, "log_hours": 6, "pattern": r"^ds_"}
@@ -283,12 +290,18 @@ def collect(raw, opts=None):
     names = [c["name"] for c in cs]
     ddir, srcs = data_folder(cs)
     df = parse_df(r.get("df"))
+    labels = site_disks.mount_labels(str(r.get("df") or "").splitlines())
+    policy, purpose = site_disks.Policy(o), []
     disks, seen = [], set()
     graph = str(r.get("graphroot") or "")
     for kind, path in [("data", x) for x in srcs] + ([("podman", graph)] if graph else []):
         d = df.get(path)
         if d and d["mount"] not in seen:
             seen.add(d["mount"])
+            row = policy.row(r.get("host"), dict(d, label=labels.get(d["mount"])))
+            if row:
+                purpose.append(row)
+                continue
             disks.append({"label": "Disk: %s (%s)" % (ddir if kind == "data" else graph, "agent data" if kind == "data" else "podman"),
                           "path": path, "mount": d["mount"], "pct": d["pct"], "avail_gb": d["avail_gb"], "kind": kind})
     den = [l for l in str(r.get("fapolicyd_denials") or "").splitlines() if l.strip()]
@@ -332,7 +345,7 @@ def collect(raw, opts=None):
                         "file_days": fdays, "watcher": int(_f(str(r.get("certwatch") or "").strip(), 0) or 0)},
             "vmnames": {"known": bool(vm) and not any(v == "@error" for v in vm.values()), "sname": "" if vm.get("VM_SNAME") in ("@unset", None) else vm["VM_SNAME"],
                         "fqdn": "" if vm.get("VM_FQDN") in ("@unset", None) else vm["VM_FQDN"]},
-            "procs": procs, "ports": ports, "version": main, "data_dir": ddir, "disks": disks,
+            "procs": procs, "ports": ports, "version": main, "data_dir": ddir, "disks": disks, "full_on_purpose": purpose,
             "clock": parse_chrony(r.get("chrony")), "audit": parse_audit(r.get("auditctl")), "selinux": str(r.get("getenforce") or "").strip().lower(),
             "fapolicyd": {"active": active == "active", "enabled": str(r.get("fapolicyd_enabled") or "").strip(),
                           "installed": (load == "loaded") if load else (bool(active) and "not-found" not in active),

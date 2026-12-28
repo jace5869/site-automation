@@ -27,4 +27,8 @@
     win_facts: "{{ win_facts | default({}) | combine({_win_check: _win_result.facts | default({})}) }}"
   vars:
     _win_result: >-
+      {{ _win_raw | win_disk_result(inventory_hostname, site_disks_full_on_purpose | default([]),
+                                    site_disks_full_on_purpose_defaults | default(true) | bool,
+                                    win_check_disk_overrides | default({})) if _win_check == 'disk' else _win_raw }}
+    _win_raw: >-
       {{ (_win_check_out.stdout_lines | select('match', '^###SITE-JSON### ') | list | last)[16:] | from_json }}

@@ -203,6 +203,11 @@
 ## within this many days (or expired) -> critical
 # check_certs_crit_days: 14
 
+# ---- check_disk ----------------------------------------------------------------------------------
+## Different limits for particular mount points, e.g. keep the audit log partition emptier:
+## check_disk_overrides: /var/log/audit: {warn: 70, crit: 85}
+# check_disk_overrides: {}
+
 # ---- check_stig ----------------------------------------------------------------------------------
 ## ---- Findings
 ## ------------------------------------------------------------------------------------------------
@@ -739,6 +744,12 @@
 # ---- site_findings - usually in all.yml ----------------------------------------------------------
 ## Group website reports by server (1.139.0). Set false for the previous layout.
 # report_servers_view: true
+
+## Guest disk space only. Add regex rules by host, path or label (docs/DISK_SPACE.md).
+# site_disks_full_on_purpose: []
+
+## also match tempdb, quorum, witness, pagefile and MSDTC
+# site_disks_full_on_purpose_defaults: true
 
 ## Which severities make the job FAIL. A failed job is what sends an AAP workflow down its "on
 ## failure" path (open tickets, ask ACT, wait for approval). [] = report only, never fail (unless

@@ -30,6 +30,17 @@
     msg: "The finding to fix could not be used, so nothing was changed: {{ _fref.why }}."
   when: not _fref.ok | bool
 
+- name: Finding | do not act on a disk now known to be full on purpose
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (_fref.finding | purpose_finding(site_disks_full_on_purpose | default([]),
+                                             site_disks_full_on_purpose_defaults | default(true) | bool,
+                                             check_disk_overrides | default({}) | combine(win_check_disk_overrides | default({}))))
+    fail_msg: This disk is full on purpose. Run the report again.
+    quiet: true
+  when: _fref.finding.kind == 'disk_full'
+
 - name: Finding | the finding
   ansible.builtin.set_fact:
     finding: "{{ _fref.finding }}"

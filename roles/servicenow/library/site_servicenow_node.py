@@ -66,7 +66,7 @@ units:
                  sem_sets, sched_workers, sched_queue, transactions, found}, log: {files, hours, severe, oom, semaphore,
                  groups: [{message, count, kinds, last}], why}}]"
   type: list
-disk: {description: "[{path, size_gb, used_pct, free_gb}] - the install folder's filesystem and /'s (once when the same).", type: list}
+disk: {description: "[{path, mount, label, size_gb, used_pct, free_gb}] - the install folder's filesystem and /'s (once when the same).", type: list}
 memory: {description: "{total_mb, available_mb, available_pct, swap_total_mb, swap_used_pct}", type: dict}
 pages: {description: "kind pages: [{name, url, host, port, stats}] - stats as a unit's.", type: list}
 form_refused: {description: "stats_auth form: the node stats login was sent here and not accepted (the other nodes do not try it).", type: bool}
@@ -1098,24 +1098,21 @@ def read_log(logdir, pattern, hours, max_mb, top, now=None, sem_wait_ms=1000):
 # ---- the host -------------------------------------------------------------------------------------------------
 
 def disks(paths):
-    """[{path, size_gb, free_gb, used_pct}] - each path's filesystem, once."""
+    """[{path, mount, label, size_gb, free_gb, used_pct}] - each path's filesystem, once."""
     out, seen = [], set()
     for p in paths:
         if not os.path.exists(p):
             continue
         try:
-            st = os.statvfs(p)
             dev = os.stat(p).st_dev
         except OSError:
             continue
         if dev in seen:
             continue
-        seen.add(dev)
-        size = st.f_blocks * st.f_frsize
-        free = st.f_bavail * st.f_frsize
-        used = size - st.f_bfree * st.f_frsize
-        out.append({"path": p, "size_gb": round(size / 1073741824.0, 1), "free_gb": round(free / 1073741824.0, 1),
-                    "used_pct": round(100.0 * used / (used + free), 1) if used + free else 0.0})
+        disk = fs_of(p)
+        if disk:
+            seen.add(dev)
+            out.append({k: disk[k] for k in ("path", "mount", "label", "size_gb", "free_gb", "used_pct")})
     return out
 
 
@@ -1192,7 +1189,7 @@ SYSTEM_FILES = ("ibdata*", "undo*", "ib_logfile*", "#innodb_redo/*", "ibtmp*", "
 
 
 def fs_of(path):
-    """The filesystem holding path: {path, mount, size_gb, used_gb, free_gb, used_pct, size_b, used_b, free_b}, or None."""
+    """The filesystem holding path: {path, mount, label, size_gb, used_gb, free_gb, used_pct, size_b, used_b, free_b}, or None."""
     if not path or not os.path.exists(path):
         return None
     try:
@@ -1204,7 +1201,9 @@ def fs_of(path):
         m = os.path.dirname(m)
     size, free, used = st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize, (st.f_blocks - st.f_bfree) * st.f_frsize
     g = 1073741824.0
-    return {"path": path, "mount": m, "size_b": size, "used_b": used, "free_b": free, "size_gb": round(size / g, 1),
+    rc, label, _ = run(["findmnt", "-rn", "-o", "LABEL", "-T", m])
+    label = label.strip().replace(r"\x20", " ") if not rc else ""
+    return {"path": path, "mount": m, "label": label, "size_b": size, "used_b": used, "free_b": free, "size_gb": round(size / g, 1),
             "used_gb": round(used / g, 1), "free_gb": round(free / g, 1), "used_pct": round(100.0 * used / (used + free), 1) if used + free else 0.0}
 
 

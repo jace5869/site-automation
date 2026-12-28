@@ -79,6 +79,12 @@ footer { color: var(--muted); font-size: 12px; margin-top: 18px; }
   <button type="button" data-open="1">Open all</button>
   <button type="button" data-open="0">Close all</button>
 </div>
+{% set purpose = _aaph_rows | selectattr('full_on_purpose', 'defined') | map(attribute='full_on_purpose') | list %}
+{% if purpose %}
+<details><summary>Full on purpose ({{ purpose | length }})</summary>
+<table class="items"><thead><tr><th>Host</th><th>Disk</th><th>Label</th><th>Used</th><th>Why</th></tr></thead>
+<tbody>{% for disk in purpose %}<tr>{% for cell in disk %}<td>{{ cell | e }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></details>
+{% endif %}
 {% for area, rows in _aaph_rows | aap_health_by_area(_aaph_areas) %}
 {% set c = rows | aap_health_counts %}
 <details {{ 'open' if c.FAIL or c.WARN else '' }}>

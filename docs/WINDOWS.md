@@ -504,7 +504,8 @@ win_check_services_required_extra: [W3SVC, WAS]
 
 A few defaults worth knowing:
 
-- **disk**: warning at 85% used, critical at 95%. Per volume: `win_check_disk_overrides: {'D:': {warn: 92, crit: 98}}`.
+- **disk** warns at 85% used and becomes critical at 95%. Per volume, set `win_check_disk_overrides: {'D:': {warn: 92, crit: 98}}`.
+  Drive letters and volume labels use the shared [Full on purpose rules](DISK_SPACE.md#full-on-purpose).
 - **services**: `EventLog`, `RpcSs`, `Dnscache`, `W32Time`, `WinRM` and `mpssvc` (the firewall)
   must run. Automatic services that stop cleanly by design are not reported.
 - **security**: Defender is checked only when it is the active antivirus

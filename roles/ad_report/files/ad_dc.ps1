@@ -305,7 +305,7 @@ try {
         $v = @($vols | Where-Object { ([string]$_.DeviceID).ToUpper() -eq $drive })
         if (-not $v.Count -or -not [double]$v[0].Size) { continue }
         # rounded to one decimal with integer casts: [math] is not allowed in Constrained Language Mode
-        $dc.disks += @(@{ what = $w[0]; path = $w[1]; drive = $drive; free_pct = [int64](1000.0 * [double]$v[0].FreeSpace / [double]$v[0].Size) / 10
+        $dc.disks += @(@{ what = $w[0]; path = $w[1]; drive = $drive; label = [string]$v[0].VolumeName; free_pct = [int64](1000.0 * [double]$v[0].FreeSpace / [double]$v[0].Size) / 10
                 free_gb = [int64](10.0 * [double]$v[0].FreeSpace / 1073741824) / 10 })
     }
 }

@@ -119,7 +119,7 @@ foreach ($s in $services) {
         if ($drive) { try {
             $ld = Get-CimInstance -ClassName Win32_LogicalDisk -Filter ("DeviceID='" + $drive + "'")
             if ($null -ne $ld -and [double]$ld.Size -gt 0) {
-                $m.disk = @{ drive = $drive; free_gb = (Get-Round1 ([double]$ld.FreeSpace / 1GB)); free_pct = (Get-Round1 (100 * [double]$ld.FreeSpace / [double]$ld.Size)) }
+                $m.disk = @{ drive = $drive; label = [string]$ld.VolumeName; free_gb = (Get-Round1 ([double]$ld.FreeSpace / 1GB)); free_pct = (Get-Round1 (100 * [double]$ld.FreeSpace / [double]$ld.Size)) }
             }
         }
         catch { } }

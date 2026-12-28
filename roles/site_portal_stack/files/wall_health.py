@@ -24,6 +24,7 @@ try:
 except ImportError:
     site_swis = None
 
+import site_disks
 import wall_model
 
 VERSION = "1.141.1"
@@ -130,6 +131,8 @@ def health_opts(raw=None):
         "ad_old_minutes": _int(r.get("ad_old_minutes"), 10, 10080, DEFAULTS["ad_old_minutes"]),
         "ad_repl_warn_hours": aw,
         "ad_repl_crit_hours": ac,
+        "site_disks_full_on_purpose": r.get("site_disks_full_on_purpose") or [],
+        "site_disks_full_on_purpose_defaults": r.get("site_disks_full_on_purpose_defaults", True),
         "volume_warn": vw,
         "volume_crit": vc,
         "if_err_warn": ew,
@@ -1148,6 +1151,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
             })
 
     # Evaluate Volumes (Full bucket)
+    policy, purpose = site_disks.Policy(o), []
     max_vol_pct = None
     max_vol_obj = ""
     if swis_snap and swis_snap.get("volumes_read") and sw_fresh in ("ok", "late"):
@@ -1159,6 +1163,12 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
             if node.get("unmanaged"):
                 continue
             nname = node.get("name") or ("Node %s" % v.get("node_id"))
+            row = policy.row(nname, v)
+            if row:
+                purpose.append(row)
+                if sw_current:
+                    ok_ids.add("net:vol:%s" % v.get("id"))
+                continue
             obj_label = "%s · %s" % (nname, v.get("caption") or "volume")
             if max_vol_pct is None or pct > max_vol_pct:
                 max_vol_pct = round(pct, 1)
@@ -1555,6 +1565,7 @@ def build_health_model(swis_snap, swis_meta, ad_run, ad_meta, opts, tracker, now
                    "full": sum(1 for c in open_list if c.get("bucket") == "full"),
                    "err": sum(1 for c in open_list if c.get("bucket") == "err"),
                    "suppressed": len(suppressed)},
+        "full_on_purpose": purpose,
         "conds": open_list,
         "suppressed": suppressed[:MAX_SUPPRESSED],
         "ad": ad_mx,

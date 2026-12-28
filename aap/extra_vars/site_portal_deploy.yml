@@ -1282,3 +1282,10 @@ portal_public_url: https://stigman.example.mil/portal/
 ## GENAI_TIMEOUT; ACT's own default, 90, is too short for a long analysis or a busy provider). Every
 ## ACT job uses it: the runbooks' use_act, the VMware alarms and capacity analyses, service watch.
 # site_act_model_timeout: 600
+
+# ---- site_findings - usually in all.yml ----------------------------------------------------------
+## Guest disk space only. Add regex rules by host, path or label (docs/DISK_SPACE.md).
+# site_disks_full_on_purpose: []
+
+## also match tempdb, quorum, witness, pagefile and MSDTC
+# site_disks_full_on_purpose_defaults: true

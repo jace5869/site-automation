@@ -96,6 +96,10 @@ def health_entries(f, host, os_):
     if prefix == "cert":
         base.update(os=os_, by_hand=bool(d.get("by_hand") or str(f.get("note") or "").startswith("Renewed by hand")))
     if kind == "disk_full":
+        if d.get("disk_override"):
+            base["disk_override"] = True
+        if d.get("label"):
+            base["label"] = d["label"]
         mount = d.get("mount") or rest
         pct = d.get("pct", _pct(title))
         out.append(entry(kind, host, mount, title, sev, dict(base, mount=mount, pct=pct, warn=d.get("warn"), crit=d.get("crit"),

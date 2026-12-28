@@ -220,7 +220,18 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets a ticket this job open
 ## either way (web01 = web01.example.mil); * and ?; any case
 # site_exclude_hosts: []
 
+# ---- win_check_disk ------------------------------------------------------------------------------
+## Different limits for particular volumes, e.g. a database volume kept full on purpose:
+## win_check_disk_overrides: 'D:': {warn: 92, crit: 98}
+# win_check_disk_overrides: {}
+
 # ---- site_findings - usually in all.yml ----------------------------------------------------------
+## Guest disk space only. Add regex rules by host, path or label (docs/DISK_SPACE.md).
+# site_disks_full_on_purpose: []
+
+## also match tempdb, quorum, witness, pagefile and MSDTC
+# site_disks_full_on_purpose_defaults: true
+
 ## A host that cannot be reached (switched off, no network, ssh or WinRM refused, its login refused)
 ## in the health checks, the certificate report and renewal, database health, the service watch and
 ## troubleshoot: listed as NOT REACHED and left out, and the job is not failed for it. It still

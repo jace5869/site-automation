@@ -7,6 +7,7 @@
   ansible.builtin.shell: |
     set -o pipefail
     echo "now $(date +%s)"
+    timeout {{ check_disk_timeout | int }} findmnt -rn -o TARGET,LABEL 2>/dev/null | sed 's/^/B /' || :
     timeout {{ check_disk_timeout | int }} df -l -B1 --output=fstype,size,used,avail,pcent,target {{ _x }} | tail -n +2 | sed 's/^/S /'
     timeout {{ check_disk_timeout | int }} df -l --output=fstype,itotal,iused,iavail,ipcent,target {{ _x }} | tail -n +2 | sed 's/^/I /'
     timeout {{ check_disk_timeout | int }} df -l --output=source,target {{ _x }} | tail -n +2 | sed 's/^/D /'
@@ -52,7 +53,9 @@
       {%-   set d = line[2:].split(None, 1) -%}
       {%-   if d | length == 2 and d[1] in rows -%}{%- set _ = rows[d[1]].update({'source': d[0]}) -%}{%- endif -%}
       {%- endfor -%}
-      {{ rows.values() | list | sort(attribute='mount') }}
+      {{ rows.values() | list | sort(attribute='mount')
+         | mark_disks(inventory_hostname, site_disks_full_on_purpose | default([]),
+                      site_disks_full_on_purpose_defaults | default(true) | bool, check_disk_overrides, _disk.stdout_lines) }}
 
 # LVM (check_disk_lvm): thin pools fill on their own - their data or metadata full stops every volume in them - and an
 # old-style snapshot that fills up is lost. Read with lvs and vgs (root); a host without LVM has nothing to say.
@@ -139,12 +142,13 @@
       {%-   set free = (r.avail | filesizeformat(true)) ~ ' free of ' ~ (r.size | filesizeformat(true)) -%}
       {%-   set look = 'timeout 60 du -xh --max-depth=2 ' ~ (r.mount | quote) ~ ' 2>/dev/null | sort -h | tail -15' -%}
       {#-   1.67.0: the numbers a fix needs (the site portal's buttons; roles/finding_ref reads them back) -#}
-      {%-   set data = {'mount': r.mount, 'pct': r.pct, 'warn': warn, 'crit': crit, 'size_b': r.size, 'avail_b': r.avail} -%}
-      {%-   if r.pct >= crit -%}
+      {%-   set data = {'mount': r.mount, 'pct': r.pct, 'warn': warn, 'crit': crit, 'size_b': r.size, 'avail_b': r.avail,
+                         'label': r.label | default(''), 'disk_override': r.disk_override | default(false)} -%}
+      {%-   if r.full_on_purpose is not defined and r.pct >= crit -%}
       {%-     set _ = f.append({'check': 'disk', 'id': 'disk:' ~ r.mount, 'severity': 'critical',
                                 'summary': r.mount ~ ' is ' ~ r.pct ~ '% full (critical at ' ~ crit ~ '%), ' ~ free, 'hint': look,
                                 'data': data}) -%}
-      {%-   elif r.pct >= warn -%}
+      {%-   elif r.full_on_purpose is not defined and r.pct >= warn -%}
       {%-     set _ = f.append({'check': 'disk', 'id': 'disk:' ~ r.mount, 'severity': 'warning',
                                 'summary': r.mount ~ ' is ' ~ r.pct ~ '% full (warning at ' ~ warn ~ '%), ' ~ free, 'hint': look,
                                 'data': data}) -%}
@@ -159,7 +163,7 @@
                                 'summary': r.mount ~ ' has used ' ~ r.ipct ~ '% of its inodes (too many files; warning at '
                                            ~ check_disk_inode_warn_pct ~ '%)', 'hint': ilook}) -%}
       {%-   endif -%}
-      {%-   if check_disk_forecast | bool and r.pct < crit -%}
+      {%-   if r.full_on_purpose is not defined and check_disk_forecast | bool and r.pct < crit -%}
       {%-     set samples = _disk_hist[r.mount] | default([]) -%}
       {%-     set ns = namespace(t=0, used=0) -%}
       {%-     for s in samples | sort(attribute='0') -%}
@@ -188,6 +192,8 @@
     site_findings: "{{ site_findings | default([]) + _disk_findings }}"
     # every filesystem and LVM thin pool with its numbers, for a report (playbooks/disk_report.yml)
     check_disk_inventory:
+      space_checked: true
+      overrides: "{{ check_disk_overrides }}"
       filesystems: "{{ _disk_rows }}"
       lvm: "{{ _disk_lvm }}"
 

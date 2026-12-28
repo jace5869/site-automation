@@ -7,9 +7,16 @@ from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
 import datetime
-import re
 import importlib.util
 import os
+import re
+import sys
+
+try:
+    import site_disks
+except ImportError:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils"))
+    import site_disks
 
 _ident_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils", "site_ad_ident.py")
 if os.path.isfile(_ident_path):
@@ -285,6 +292,7 @@ def ad_report(dcs, domains, opts=None):
     domains: [{host, error, data: <ad_domain.ps1's domain>}]             one per domain
     -> {'report': {...}, 'problems': [...], 'dcs': [...], 'domains': [...], 'critical': n, 'warning': n}"""
     o = opts or {}
+    policy, purpose = site_disks.Policy(o), []
     R = _Report(o)
     now = datetime.datetime.now(datetime.timezone.utc)
     if o.get("now"):
@@ -532,14 +540,20 @@ def ad_report(dcs, domains, opts=None):
         # disks
         lows = []
         k_st = ""
+        watched = []
         for dk in d.get("disks") or []:
+            row = policy.row(name, dk)
+            if row:
+                purpose.append(row)
+                continue
+            watched.append(dk)
             p = _num(dk.get("free_pct"))
             st = level(p, dw, dcrit, higher_is_worse=False)
             k_st = worst([k_st, st]) or st
             lows.append("%s %s %s%%" % (dk.get("what"), dk.get("drive"), _hours(p)))
             R.problem(dn, "disk", name, st, "the %s volume %s has %s%% (%s GB) free" % (dk.get("what"), dk.get("drive"), _hours(p), dk.get("free_gb")))
         free_txt = min(((_num(dk.get("free_pct")) or 0, "%s%% (%s)" % (_hours(dk.get("free_pct")), dk.get("drive")))
-                        for dk in d.get("disks") or []), default=(0, "?"))[1]
+                        for dk in watched), default=(0, "?"))[1]
         # uptime
         up_h = age_hours(d.get("boot"), now)
         u_st = "warning" if up_warn and up_h is not None and up_h / 24.0 > up_warn else ""
@@ -583,6 +597,7 @@ def ad_report(dcs, domains, opts=None):
                 R.problem(dn, "fsmo", f.get("role"), "critical", "the %s role is held by %s, which is not a DC of the domain (seize it to a live DC)" % (f.get("role"), h or "nobody"))
             elif reach is False:
                 R.problem(dn, "fsmo", f.get("role"), "critical", "the %s (%s) does not answer on LDAP port 389" % (f.get("role"), h))
+    R.sections += site_disks.sections(purpose)
     R.table("Operations masters (FSMO roles)", "Who holds each role, whether that holder is a DC that still exists, and whether it "
             "answers on LDAP (TCP 389) from the DC that read the domain.",
             ["Domain", "Role", "Holder", "A DC in AD", "Answers"], rows, "No role holder was read.", keep_order=True)

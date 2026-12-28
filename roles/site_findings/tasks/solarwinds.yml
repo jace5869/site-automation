@@ -24,11 +24,15 @@
   ansible.builtin.set_fact:
     _swr_view: >-
       {{ (_swr_read | swr_troubleshoot({'events_shown': solarwinds_report_events_shown | int,
+                                         'site_disks_full_on_purpose': site_disks_full_on_purpose | default([]),
+                                         'site_disks_full_on_purpose_defaults': site_disks_full_on_purpose_defaults | default(true) | bool,
                                          'event_hours': solarwinds_report_event_hours | int,
                                          'skip_hosts': solarwinds_report_skip_hosts | default([], true)})) if _swr_mode == 'troubleshoot' else
          (_swr_read | swr_health(dict(ansible_play_hosts | zip(ansible_play_hosts | map('extract', hostvars) | map(attribute='site_findings', default=[]))),
                                  {'missing': _swr_targets | difference(ansible_play_hosts),
                                   'skip_hosts': solarwinds_report_skip_hosts | default([], true),
+                                  'site_disks_full_on_purpose': site_disks_full_on_purpose | default([]),
+                                  'site_disks_full_on_purpose_defaults': site_disks_full_on_purpose_defaults | default(true) | bool,
                                   'volume_pct': solarwinds_report_volume_pct | float,
                                   'volume_critical_pct': solarwinds_report_volume_critical_pct | float})) }}
   run_once: true
@@ -42,6 +46,8 @@
       {{ _swr_read | swr_server_view(dict(ansible_play_hosts | zip(ansible_play_hosts | map('extract', hostvars) | map(attribute='site_findings', default=[]))),
                                      {'missing': _swr_targets | difference(ansible_play_hosts),
                                       'skip_hosts': solarwinds_report_skip_hosts | default([], true),
+                                      'site_disks_full_on_purpose': site_disks_full_on_purpose | default([]),
+                                      'site_disks_full_on_purpose_defaults': site_disks_full_on_purpose_defaults | default(true) | bool,
                                       'volume_pct': solarwinds_report_volume_pct | float,
                                       'zone': report_time_zone | default('')}) }}
   run_once: true

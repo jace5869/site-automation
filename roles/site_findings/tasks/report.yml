@@ -214,8 +214,9 @@
          | findings_report(site_report_title | default(ansible_play_name),
                            _sf_missing,
                            ansible_play_hosts | map('extract', hostvars) | map(attribute='site_checks_run', default=[]) | flatten | unique | list,
-                           _swr_view.sections | default([]) + _cert_timeline.sections | default([]) + site_report_sections | default([])
-                           + _patch_age.sections | default([]) + _console.sections | default([])) }}
+                           (_swr_view.sections | default([]) + _cert_timeline.sections | default([]) + site_report_sections | default([])
+                           + _patch_age.sections | default([]) + _console.sections | default([]))
+                           | disk_sections(ansible_play_hosts | map('extract', hostvars) | list)) }}
     # 1.139.0: server-first inputs (website only, gated by report_servers_view)
     _sf_servers: >-
       {%- if report_servers_view | default(true) | bool -%}
@@ -281,12 +282,13 @@
           | findings_report(site_report_title | default(ansible_play_name),
                             _sf_missing,
                             ansible_play_hosts | map('extract', hostvars) | map(attribute='site_checks_run', default=[]) | flatten | unique | list,
-                            _swr_view.web_sections | default([])
+                            (_swr_view.web_sections | default([])
                             + _cert_timeline.web_sections | default(_cert_timeline.sections | default([]))
                             + site_report_web_sections | default(site_report_sections | default([]))
                             + _patch_age.web_sections | default(_patch_age.sections | default([]))
                             + _console.sections | default([])
-                            + ([_sf_more] if _sf_more else []),
+                            + ([_sf_more] if _sf_more else []))
+                            | disk_sections(ansible_play_hosts | map('extract', hostvars) | list),
                             {'url': report_portal_url | default(''), 'job': awx_job_id | default(tower_job_id | default('')) | string,
                              'actions': _sf_actions | default({}),
                              'os': dict(ansible_play_hosts | zip(ansible_play_hosts | map('extract', hostvars) | map(attribute='site_os', default='linux')))},

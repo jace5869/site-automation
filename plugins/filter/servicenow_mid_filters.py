@@ -20,7 +20,15 @@ __metaclass__ = type
 
 import datetime
 import fnmatch
+import os
 import re
+import sys
+
+try:
+    import site_disks
+except ImportError:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "module_utils"))
+    import site_disks
 
 OK_STATES = ("up",)
 WARN_STATES = ("upgrading", "paused")
@@ -178,6 +186,7 @@ def sn_mid_host_findings(hosts, opts=None):
     """What each MID Server host said (mid_host.ps1, or not reached) -> findings."""
     o, f = opts or {}, []
     hours = o.get("hours", 24)
+    policy = site_disks.Policy(o)
     inst = _host_of_url(o.get("instance_url"))
 
     def add(fid, sev, summary, hint=""):
@@ -245,7 +254,7 @@ def sn_mid_host_findings(hosts, opts=None):
                     "Select-String -Path '%s\\wrapper.log' -Pattern 'JVM|OutOfMemory' | Select-Object -Last 20; "
                     "the memory: wrapper.java.maxmemory in agent\\conf\\wrapper-override.conf" % logdir)
             d = m.get("disk") or {}
-            if d.get("free_pct") is not None:
+            if d.get("free_pct") is not None and not policy.row(host, d):
                 pct = float(d["free_pct"])
                 if pct < float(o.get("disk_critical") or 5) or pct < float(o.get("disk_warn") or 10):
                     add(base + "disk", "critical" if pct < float(o.get("disk_critical") or 5) else "warning",
@@ -286,6 +295,12 @@ def sn_mid_section(agents, queue=None, hosts=None, opts=None):
             "rows": rows, "row_status": rs}
 
 
+def sn_mid_purpose(hosts, opts=None):
+    policy = site_disks.Policy(opts)
+    return site_disks.sections(policy.row(h.get("host"), m["disk"]) for h in hosts or []
+                               for m in h.get("mids") or [] if m.get("disk"))
+
+
 def sn_mid_status(agents, queue=None, hosts=None):
     """One line for the job's output."""
     if not agents and not hosts:
@@ -299,5 +314,5 @@ def sn_mid_status(agents, queue=None, hosts=None):
 
 class FilterModule(object):
     def filters(self):
-        return {"sn_mid_agents": sn_mid_agents, "sn_mid_queue": sn_mid_queue, "sn_mid_findings": sn_mid_findings,
+        return {"sn_mid_purpose": sn_mid_purpose, "sn_mid_agents": sn_mid_agents, "sn_mid_queue": sn_mid_queue, "sn_mid_findings": sn_mid_findings,
                 "sn_mid_host_findings": sn_mid_host_findings, "sn_mid_section": sn_mid_section, "sn_mid_status": sn_mid_status}

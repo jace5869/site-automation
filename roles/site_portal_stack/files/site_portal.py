@@ -55,6 +55,7 @@ sys.path.insert(0, APP)
 import site_portal_filters as rules  # noqa: E402  the actions' loader and rules (the deploy checks with the same)
 import ask_act  # noqa: E402
 import job_groups  # noqa: E402
+import site_disks  # noqa: E402
 import to_fix  # noqa: E402
 import host_sheet  # noqa: E402
 import ask_store  # noqa: E402
@@ -2729,6 +2730,7 @@ class Aap(object):
         -> {"hosts": {host: {"current": [...], "older": [...]}}, "looked": [{report, jobs, newest, found}], "notes": [...]}. An item: id, kind,
         title, severity, data, job, report (the template's name), finished (datetime)."""
         jobs, notes = self.report_jobs(now)
+        policy = site_disks.Policy(self.cfg.wall_health_opts)
         out, looked = {}, {}
         for j in jobs:
             r = looked.setdefault(j["name"], {"report": j["name"], "jobs": 0, "newest": None, "found": 0})
@@ -2738,6 +2740,8 @@ class Aap(object):
             items = []
             for j in jobs:
                 for e in ((j["findings"] or {}).get(h) or []):
+                    if isinstance(e, dict) and policy.finding(h, e):
+                        continue
                     if isinstance(e, dict) and e.get("id") and str(e.get("host")) == h and finding_fits(action, e) and re.match(r"^[A-Za-z0-9_.:/@-]{1,200}$", str(e["id"])):
                         items.append({"id": str(e["id"]), "kind": str(e.get("kind")), "title": str(e.get("title") or e["id"])[:200], "severity": str(e.get("severity") or "warning"),
                                       "data": e.get("data") if isinstance(e.get("data"), dict) else {}, "job": j["id"], "report": j["name"], "finished": j["finished"]})
@@ -9582,7 +9586,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 readers["jobs"] = lambda: portal.job_list(cn, "mine", 200)
             actions = {a["name"]: a for a in portal.mine(cn) if not portal.aap.ids.get(a["name"], (None, ""))[1]}
             troubleshooting = {k: a for k, a in actions.items() if a["aap"]["name"] in ("Troubleshoot", "Windows troubleshoot")}
-            return scope, to_fix.snapshot(cfg.path, cn, actions, portal.cert_links, readers, time.time()), troubleshooting
+            return scope, to_fix.snapshot(cfg.path, cn, actions, portal.cert_links, readers, time.time(), cfg.wall_health_opts), troubleshooting
 
         saved = portal.fix_cache.get(cn, read)
         if saved[0] != scope:                               # built before the person's access changed: read again now

@@ -722,6 +722,7 @@
       - {src: static/stigman-open.js, dest: static/stigman-open.js}       # 1.68.1: added to STIG Manager's page by nginx
       - {src: "{{ role_path }}/../../plugins/filter/site_portal_filters.py", dest: site_portal_filters.py}
       - {src: "{{ role_path }}/../../plugins/module_utils/site_aap.py", dest: site_aap.py}
+      - {src: "{{ role_path }}/../../plugins/module_utils/site_disks.py", dest: site_disks.py}
       - {src: "{{ role_path }}/../../plugins/module_utils/site_time.py", dest: site_time.py}
       - {src: "{{ role_path }}/../../plugins/module_utils/site_festive.py", dest: site_festive.py}   # 1.115.0: the Christmas theme
       - {src: "{{ role_path }}/../../plugins/module_utils/site_swis.py", dest: site_swis.py}
@@ -1607,6 +1608,8 @@
       PORTAL_SWIS_CA: "{{ '/app/solarwinds-health.pem' if _portal_swis_health | bool and portal_solarwinds_ca_file | length else '' }}"
       PORTAL_HEALTH_SWIS_URL: "{{ portal_solarwinds_url | trim if _portal_swis_health | bool else '' }}"
       PORTAL_WALL_HEALTH_OPTS:
+        site_disks_full_on_purpose: "{{ site_disks_full_on_purpose | default([]) }}"
+        site_disks_full_on_purpose_defaults: "{{ site_disks_full_on_purpose_defaults | default(true) | bool }}"
         seconds: "{{ portal_wall_health_seconds | int }}"
         ad_old_minutes: "{{ portal_ad_old_minutes | int }}"
         ad_repl_warn_hours: "{{ portal_wall_ad_repl_warn_hours | float }}"

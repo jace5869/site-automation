@@ -833,7 +833,7 @@ class Routes1012(unittest.TestCase):
         shutil.copy(os.path.join(FILES, "ad_replication.py"), d)
         for n in ("ad_swis_filters.py", "ad_filters.py", "ad_repl_filters.py"):
             shutil.copy(os.path.join(ROOT, "plugins", "filter", n), d)
-        for n in ("site_ad_layer.py", "site_time.py", "site_swis.py", "site_swis_db.py", "site_ad_swis.py", "site_report_db.py", "site_ad_ident.py"):
+        for n in ("site_ad_layer.py", "site_time.py", "site_disks.py", "site_swis.py", "site_swis_db.py", "site_ad_swis.py", "site_report_db.py", "site_ad_ident.py"):
             shutil.copy(os.path.join(ROOT, "plugins", "module_utils", n), d)
         out = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, %r); sys.modules['ansible'] = None; "
                               "import ad_replication, ad_swis_filters, site_ad_swis, site_report_db; print('ok')" % d],

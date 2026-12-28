@@ -367,6 +367,7 @@ with vCenter's statistics. It needs only the VMware vCenter credential. It makes
 what the guest touched recently. Check the application's own settings and use inside the guest.
 
 The report reads 2-hour averages over 30 days, daily averages over the year and guest disks from VMware Tools.
+[Full on purpose](DISK_SPACE.md#full-on-purpose) uses VM names and paths, plus any Windows or SolarWinds label already available for that host and drive. It makes no extra connection.
 It also reads 5-minute CPU averages over 24 hours and 30-minute averages over 7 days where available.
 **Bursts under 5 minutes are not seen.** A missing interval is noted once per vCenter. Statistics level 1 is enough
 for sizing. Swapped memory needs level 2.

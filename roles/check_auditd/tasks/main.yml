@@ -43,7 +43,8 @@
     log=$(cf log_file); log=${log:-/var/log/audit/audit.log}
     echo "logfile $log"
     echo "logdir $(dirname "$log")"
-    echo "logpct $(timeout 10 df -P "$(dirname "$log")" 2>/dev/null | awk 'NR==2 {sub("%", "", $5); print $5}')"
+    timeout 10 findmnt -rn -o TARGET,LABEL -T "$(dirname "$log")" 2>/dev/null | sed 's/^/B /'
+    timeout 10 df -P "$(dirname "$log")" 2>/dev/null | awk 'NR==2 {sub("%","",$5); print "logpct " $5; pct=$5; $1=$2=$3=$4=$5=""; sub(/^ +/,""); print "SPACE " pct " " $0}'
     echo "remote $(awk -F= '/^[[:space:]]*active[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2}' {{ _au_plugins_dir | default('/etc/audit/plugins.d') | quote }}/au-remote.conf 2>/dev/null)"
     echo "action $(cf max_log_file_action | tr '[:lower:]' '[:upper:]')"
     echo "num_logs $(cf num_logs)"
@@ -204,6 +205,12 @@
       {{ b }}
   when: _au_vol is not skipped
 
+- name: auditd | filesystems full on purpose
+  ansible.builtin.set_fact:
+    _au_purpose: >-
+      {{ _au.stdout_lines | default([]) | df_purpose(inventory_hostname, site_disks_full_on_purpose | default([]),
+           site_disks_full_on_purpose_defaults | default(true) | bool, check_disk_overrides | default({})) }}
+
 - name: Auditd | findings
   ansible.builtin.set_fact:
     _au_findings: >-
@@ -260,7 +267,7 @@
                                 'hint': 'auditctl -l | grep -E "never|exclude"; grep -rnE "never|exclude" /etc/audit/rules.d/'}) -%}
       {%-   endif -%}
       {%- endif -%}
-      {%- if (v.logpct | default('0') | int) >= check_auditd_log_warn_pct | int -%}
+      {%- if not _au_purpose and (v.logpct | default('0') | int) >= check_auditd_log_warn_pct | int -%}
       {%-   set crit = (v.logpct | int) >= check_auditd_log_crit_pct | int -%}
       {%-   set _ = f.append({'check': 'auditd', 'id': 'auditd:logspace', 'severity': 'critical' if crit else 'warning',
                               'summary': 'the audit log filesystem (' ~ v.logdir | default('?') ~ ') is ' ~ v.logpct ~ '% full; auditd may stop or halt the host when it fills',
@@ -344,4 +351,5 @@
 
 - name: Auditd | add them to this host's findings
   ansible.builtin.set_fact:
+    _purpose_rows: "{{ _purpose_rows | default([]) + _au_purpose }}"
     site_findings: "{{ site_findings | default([]) + _au_findings }}"
