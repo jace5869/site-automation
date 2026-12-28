@@ -119,7 +119,7 @@ class WallProbe(unittest.TestCase):
     def test_the_app_redirects_wall_to_ops(self):
         src = open(os.path.join(REPO, "roles", "site_portal_stack", "files", "site_portal.py"), encoding="utf-8").read()
         head, rest = src.split('if path == "/wall":', 1)
-        entry = head.rsplit("if cfg.readers_restricted or any(cfg.page_enforced(key)", 1)[1]
+        entry = head.rsplit("if (cfg.readers_restricted or (path == \"/wall\" and cfg.has_blocks(\"ops\"))", 1)[1]
         self.assertIn("cn = self._who(api)", entry)                          # after the readers list (who may enter at all), ...
         wall, rest = rest.split('if path == "/healthz":', 1)                 # ... before any page right: a locked page must not
         self.assertNotIn("page_allowed", entry + wall)                       # fail the check's own test person
