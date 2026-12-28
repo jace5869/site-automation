@@ -271,10 +271,18 @@ def changes(reports, now):
                        "Open the latest report.", quiet=not late)
 
 
-def filtered_server(server, policy):
+def filtered_server(server, policy, quiet_storage=()):
+    """Only explicit full inventory keys can identify a suppressed finding.
+    Finding text, host names and report-specific IDs are never storage keys.
+    """
     keep = []
     host = server["host"]
     for f in server["findings"]:
+        key = (f.get("storage_kind"), f.get("storage_id"))
+        if key == (None, None):
+            key = (f.get("obj_kind"), f.get("obj_id"))
+        if all(isinstance(part, str) for part in key) and key in quiet_storage:
+            continue
         if policy.finding(host, f):
             continue
         if not f.get("id"):
@@ -293,7 +301,7 @@ def filtered_server(server, policy):
     return dict(server, findings=keep)
 
 
-def servers(reports, skipped=None, opts=None):
+def servers(reports, skipped=None, opts=None, quiet_storage=()):
     """skipped collects the reports whose data file is gone or belongs to another run: they were not checked."""
     policy = site_disks.Policy(opts)
     skipped = [] if skipped is None else skipped
@@ -309,7 +317,7 @@ def servers(reports, skipped=None, opts=None):
         for section in data["report"].get("sections", []):
             if section.get("server_view"):
                 for s in section["servers"]:
-                    yield r, filtered_server(s, policy)
+                    yield r, filtered_server(s, policy, quiet_storage)
             elif section.get("buttons") and {"Host", "Finding", "Severity"}.issubset(section.get("columns", [])):
                 # Compact action tables (including STIG drift) have one button list per row.
                 for cells, buttons in zip(section["rows"], section["buttons"]):
@@ -364,11 +372,13 @@ def snapshot(base, cn, actions, aliases, readers, now, opts=None):
     """Keep only headline data for the host sheet, never cache whole reports or ops documents."""
     data = {}
     incomplete, notes = set(), {}
+    quiet_storage = set()
     providers = {}
     if "ops" in readers:
         def read_ops():
             doc = readers["ops"]()
             rows = list(ops(doc, base, actions))
+            quiet_storage.update(doc.get("_quiet_storage", ()))
             if (doc.get("verdict") or {}).get("incomplete") or "read" in doc and (not doc["read"].get("total") or doc["read"].get("not_read")):
                 incomplete.add("ops")
             data["ops"] = {h["name"]: (h.get("sev"), h.get("state")) for vc in doc.get("vcenters", []) for c in vc.get("clusters", [])
@@ -384,7 +394,7 @@ def snapshot(base, cn, actions, aliases, readers, now, opts=None):
             if "reports" not in data:
                 return []
             def capture():
-                for r, server in servers(data["reports"], skipped, opts):
+                for r, server in servers(data["reports"], skipped, opts, quiet_storage):
                     data["published"] = True
                     if "status" in server and re.search("health|patch", r["name"], re.I):
                         headlines.append((r, {k: server.get(k) for k in ("host", "status", "worst", "status_label")}))

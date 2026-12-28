@@ -399,6 +399,7 @@ body:has(.acx-tall-nav) .appbar { position: static }
 .acx-root :is(.acx-role,.acx-mode,.acx-view) { width: 9%; min-width: 0; text-align: center; padding-inline: 3px }
 .acx-root .acx-mode { width: 176px }
 .acx-root .acx-segments.acx-mode { width: auto; flex-wrap: wrap }
+.acx-root .acx-pages :is(.acx-role,.acx-view) { width: 8%; white-space: normal; overflow-wrap: anywhere }
 .acx-pages .acx-source .acx-clip { white-space: normal; overflow-wrap: anywhere }
 .acx-page-note { display: block; margin-top: 2px; font-size: 12px; line-height: 1.35; color: var(--muted); white-space: normal; overflow-wrap: break-word }
 .acx-who-note { flex-basis: 100%; margin: 0 }
@@ -443,7 +444,7 @@ body:has(.acx-tall-nav) .appbar { position: static }
 @media (max-width: 1020px) {
   .acx-root table:not(.acx-pages) .acx-source { width: 0; padding: 0 !important; font-size: 0; overflow: hidden; border: 0 }
   .acx-root table:not(.acx-pages) .acx-source * { display: none }
-  .acx-root .acx-pages .acx-view, .acx-root .acx-pages .acx-role { width: 64px }
+  .acx-root .acx-pages .acx-view, .acx-root .acx-pages .acx-role { width: 54px }
   .acx-root .acx-pages .acx-mode { width: 144px }
   .acx-root .acx-role { width: 88px }
   .acx-root :is(td,th):not(.acx-role) { padding-inline: 12px }

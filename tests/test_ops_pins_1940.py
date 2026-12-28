@@ -508,6 +508,8 @@ class PinRightsTests(unittest.TestCase):
         self.cfg.grant_store.reload()
         self.assertTrue(self.cfg.page_allowed(ALICE, "ops", "View"))
         self.assertTrue(self.cfg.page_allowed(ALICE, "ops", "Pin"))
+        self.assertFalse(self.cfg.page_allowed(ALICE, "ops", "Hide"))
+        self.assertEqual(self.http("/api/ops/hide", ALICE, body={"op": "set"})[0], 403)
         self.assertTrue(self.cfg.page_allowed(ADMIN, "ops", "Pin"))
         self.assertFalse(self.cfg.page_allowed(VIEWER, "ops", "Pin"))
         self.assertTrue(self.cfg.page_allowed(VIEWER, "ops", "View"))
@@ -518,6 +520,7 @@ class PinRightsTests(unittest.TestCase):
         self.assertTrue(chk["ops"]["Pin"])
         my = json.loads(self.http("/api/access", ALICE)[1])["pages"]
         ops_p = next(p for p in my if p["label"] == "VI & NetApp")
+        self.assertEqual(portal_access.PAGES["ops"]["levels"], ("View", "Pin", "Hide", "Sources"))
         self.assertEqual(ops_p["levels"], ["View", "Pin"])
 
         # Reader without Pin can still POST feedback, gets 403 on POST /api/ops/pins

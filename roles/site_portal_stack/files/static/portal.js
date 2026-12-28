@@ -2864,7 +2864,7 @@ function pageAccessEditor() {
 
   function counts(page, level) {
     const groups = new Set(), people = new Set();
-    for (const source of level === "View" ? page.levels.filter(l => l !== "Pin") : [level]) {
+    for (const source of level === "View" ? page.levels.filter(l => l === "View" || l === "Edit") : [level]) {
       const row = rows[page.id][source];
       for (const name of [...row.group, ...seeds(page, source)]) groups.add(name.toUpperCase());
       for (const name of row.person) people.add(name.toUpperCase());
@@ -2918,6 +2918,8 @@ function pageAccessEditor() {
     for (const group of seeds(page, level)) tokens.append(el("span", "seed", group + " · from settings"));
     if (level === "View" && page.levels.includes("Edit") && counts(page, "Edit")) {
       block.append(el("small", "inherit", "Includes grants from Edit"));
+    } else if (level === "Hide") {
+      block.append(el("small", "inherit", "Needs View. Changes the shared Hidden and ignored list."));
     }
     return block;
   }
@@ -3071,7 +3073,7 @@ function pageAccessEditor() {
   field("save").onclick = () => {
     field("changes").textContent = "Apply the access changes for " + changed().map(page => page.label).join(", ") + "?";
     const first = changed().filter(page => !page.applied && page.levels.some(level =>
-      kinds.some(kind => rows[page.id][level][kind].length)));
+      (level === "View" || level === "Edit") && kinds.some(kind => rows[page.id][level][kind].length)));
     if (first.length) field("changes").textContent += " " + first.map(page => page.label).join(", ") +
       " — Applies now: only these people and portal admins.";
     field("confirm").showModal();

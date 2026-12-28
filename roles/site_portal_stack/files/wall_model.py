@@ -15,6 +15,8 @@ import fnmatch
 import math
 import re
 
+from ontap_keys import lun_rel
+
 LATE_S = 180                     # amber (LATE) after 3 min
 STALE_S = 600                    # STALE (not current, never green) after 10 min
 KEEP_CLEARED_S = 4 * 3600        # cleared conditions on the Map's timeline
@@ -814,8 +816,9 @@ def excluded(part, o, kind, name, source, reason=""):
     return bool(reason)
 
 
-def vmware_part(view, o, now):
+def vmware_part(view, o, now, quiet=()):
     """the vCenters' last good reads -> (part, conds, feeds, ok): ok = [(feed, condition id)] of the objects seen OK"""
+    from ops_glance import chain_id  # snapmirror_page imports center_code from here
     conds, feeds, ok = [], {}, []
     part = {"configured": False, "vcenters": [], "clusters": [], "hosts": [], "datastores": [], "hot": [], "building": [], "vms": 0,
             "incomplete": [], "excluded": [], "heartbeat_unwatched": 0, "heartbeat_watched": 0}
@@ -910,16 +913,23 @@ def vmware_part(view, o, now):
                     row["st"] = "stale"
             part["hosts"].append(row)
         dsrows = []
+        omitted = set()
         for d in snap.get("datastores") or []:
             dn = d.get("name") or ""
             if excluded(part, o, "datastores", dn, name):
                 continue
+            dc = d.get("datacenter") or d.get("dc") or ""
+            oid = chain_id(name.casefold(), dc, dn) if dc else chain_id(name.casefold(), dn)
+            muted = ("ds", oid) in quiet
+            if muted:
+                omitted.add(dn)
+            suffix = chain_id(dc, dn) if dc else dn
             shared = d.get("shared")
             ignored = matches(dn, o["ds_ignore"])
             local = shared is False
             if local or ignored:
                 excluded(part, o, "datastores", dn, name, "local - not watched" if local else "portal_wall_ds_ignore - not watched")
-            elif shared is not True:
+            elif shared is not True and not muted:
                 # 1.131.1 (Codex #3): sharing not read - said, but its measured capacity still counts (never hidden for it)
                 part["incomplete"].append("datastore %s: multipleHostAccess not read" % dn)
             capacity_watched = not local and not ignored
@@ -927,7 +937,7 @@ def vmware_part(view, o, now):
             # not read, or impossible (free below 0 or over the capacity): unknown - never 100 %, never OK (Codex r5 #14)
             pct = round(100.0 * (cap - int(free)) / cap, 1) if cap and free is not None and 0 <= int(free) <= cap else None
             free = int(free or 0)
-            if capacity_watched and pct is None:
+            if capacity_watched and pct is None and not muted:
                 part["incomplete"].append("datastore %s: capacity or free space not read" % (d.get("name") or "?"))
             acc = d.get("accessible") if isinstance(d.get("accessible"), bool) else None
             r = {"n": d.get("name") or "", "vc": name, "feed": fk, "type": d.get("type") or "", "size": cap, "free": free, "v": pct,
@@ -935,21 +945,28 @@ def vmware_part(view, o, now):
             r["site"] = owner if owner or o["site_pattern"] else site_of(rx, r["n"], (r["hosts"] or [""])[0])
             if not capacity_watched:
                 r["watch_reason"] = "local - not watched" if local else "portal_wall_ds_ignore - not watched"
-            dsrows.append(r)
-            if acc is None:
+            r["ds_id"] = oid
+            if not muted:
+                dsrows.append(r)
+            if acc is None and not muted:
                 part["incomplete"].append("datastore %s: accessibility not read" % r["n"])
             elif acc:
-                ok.append((fk, "dsi:%s:%s" % (name, r["n"])))
+                ok.append((fk, "dsi:%s:%s" % (name, suffix)))
                 if capacity_watched and pct is not None and pct < o["ds_warn"]:
-                    ok.append((fk, "ds:%s:%s" % (name, r["n"])))
+                    ok.append((fk, "ds:%s:%s" % (name, suffix)))
             if acc is False:
-                conds.append({"id": "dsi:%s:%s" % (name, r["n"]), "kind": "dsi", "t": "Datastore %s inaccessible" % r["n"],
-                              "obj": "mounted on %d hosts · %d VMs" % (len(r["hosts"]), r["nvms"]), "feed": fk, "vc": name, "ds": r["n"], "site": r["site"]})
+                conds.append({"id": "dsi:%s:%s" % (name, suffix), "kind": "dsi", "t": "Datastore %s inaccessible" % r["n"],
+                              "obj": "mounted on %d hosts · %d VMs" % (len(r["hosts"]), r["nvms"]), "feed": fk, "vc": name, "ds": r["n"], "ds_id": oid, "site": r["site"]})
             elif capacity_watched and acc and pct is not None and pct >= o["ds_warn"]:
                 k = "dsfull" if pct >= o["ds_crit"] else "dswarn"
-                conds.append({"id": "ds:%s:%s" % (name, r["n"]), "kind": k, "t": "%s %s %% full" % (r["n"], _n(round(pct))),
+                conds.append({"id": "ds:%s:%s" % (name, suffix), "kind": k, "t": "%s %s %% full" % (r["n"], _n(round(pct))),
                               "obj": "%s free · warning %s, critical %s" % (gb(free), _n(o["ds_warn"]), _n(o["ds_crit"])),
-                              "feed": fk, "vc": name, "ds": r["n"], "v": pct, "site": r["site"]})
+                              "feed": fk, "vc": name, "ds": r["n"], "ds_id": oid, "v": pct, "site": r["site"]})
+        omitted.difference_update(d["n"] for d in dsrows)
+        if omitted:
+            for host in part["hosts"]:
+                if host["vc"] == name:
+                    host["ds"] = [dn for dn in host["ds"] if dn not in omitted]
         part["datastores"].extend(dsrows)
         vms = snap.get("vms") or []
         vm_host = {}
@@ -1038,11 +1055,12 @@ def gb(b):
     return ("%.1f TB" % (b / 1024 ** 4)) if b >= 1024 ** 4 else ("%.0f GB" % (b / 1024 ** 3))
 
 
-def storage_part(nm, nm_asof, vm, o, now, why="", view=None):
+def storage_part(nm, nm_asof, vm, o, now, why="", view=None, quiet=()):
     """Storage - LIVE ONTAP ONLY (Codex verify 4, cut 1): the lamps, counters, SnapMirror and node checks, aggregates and Map
     dots come only from the portal's own reads of portal_wall_ontap_clusters; with none configured, Storage is not on the
     wall. The NetApp run in the report database (15-30 min old by design) is never a light: it gives only the datastore ->
     volume / LUN path card its rows, as information ("from the NetApp refresh, N min old"). -> (part, conds, feeds, ok)"""
+    from ops_glance import chain_id  # snapmirror_page imports center_code from here
     conds, feeds, ok = [], {}, []
     rx = site_rule(o["site_pattern"])
     srcs = sorted([dict(x, key=k) for k, x in ((view or {}).get("sources") or {}).items() if x.get("kind") == "ontap"], key=lambda x: str(x.get("name")))
@@ -1082,19 +1100,24 @@ def storage_part(nm, nm_asof, vm, o, now, why="", view=None):
                 continue
             size_b, used = a.get("size"), a.get("used")
             pct = round(100.0 * used / size_b, 1) if size_b and used is not None and 0 <= used <= size_b else None    # not read or impossible: unknown
+            oid = chain_id(cl, a.get("name") or "")
+            muted = ("aggr", oid) in quiet
             cid = "aggr:%s:%s" % (addr, a.get("name") or "")
             r = {"n": a.get("name") or "", "node": a.get("node") or "", "c": cl, "addr": addr, "ref": "%s|%s" % (fk, a.get("name") or ""), "v": pct,
                  "size": size_b or 0, "free": max(0, size_b - used) if pct is not None else None, "feed": fk, "site": site}
+            if pct is None and muted:
+                continue
             if pct is None:
                 part["incomplete"].append("aggregate %s (%s): size or use not read" % (r["n"], addr))
             elif pct >= o["aggr_warn"]:
                 r["cond"] = cid
                 conds.append({"id": cid, "kind": "aggrfull" if pct >= o["aggr_crit"] else "aggrwarn", "t": "%s %s %% used" % (r["n"], _n(round(pct))),
                               "obj": "%s free · cluster %s · warning %s, critical %s" % (gb(r["free"]), cl, _n(o["aggr_warn"]), _n(o["aggr_crit"])),
-                              "feed": fk, "aggr": r["n"], "ref": r["ref"], "cluster": cl, "v": pct, "site": site})
+                              "feed": fk, "aggr": r["n"], "aggr_id": oid, "ref": r["ref"], "cluster": cl, "v": pct, "site": site})
             else:
                 ok.append((fk, cid))
-            part["aggr"].append(r)
+            if not muted:
+                part["aggr"].append(dict(r, aggr_id=oid))
         nodes = snap.get("nodes")
         known = True
         for n in nodes or []:
@@ -1130,19 +1153,23 @@ def storage_part(nm, nm_asof, vm, o, now, why="", view=None):
                         if v.get("svm") and nm_:        # 1.131.1 (Codex #8): its LUNs inherit it only by a known SVM and name
                             skipped_volumes.add(identity)
                         continue
-                    part["volumes"] += 1
+                    key = ("vol", chain_id(cl, v.get("svm") or "", nm_ or ""))
+                    part["volumes"] += key not in quiet
                 elif ((v.get("svm") and v.get("volume") and (v.get("svm"), v.get("volume")) in skipped_volumes)
                       or matches(v.get("volume"), o["exclude"].get("volumes"))):
                     continue
+                else:
+                    vol = v.get("volume") or ""
+                    key = ("lun", chain_id(cl, v.get("svm") or "", vol, lun_rel(nm_, vol)))
                 vs, cid = v.get("state"), "voloff:%s:%s:%s" % (addr, v.get("svm"), nm_)
                 if vs == "online":
                     ok.append((fk, cid))
                 elif vs in STATE_BAD:
-                    off += 1
-                    conds.append({"id": cid, "kind": "voloff", "t": "%s %s %s" % (label, nm_, vs),
+                    off += key not in quiet
+                    conds.append({"id": cid, "storage_kind": key[0], "storage_id": key[1], "kind": "voloff", "t": "%s %s %s" % (label, nm_, vs),
                                   "obj": "SVM %s · %s" % (v.get("svm"), "cluster " + cl if coll == "volumes" else "volume %s" % v.get("volume")), "feed": fk,
                                   "cluster": cl, "site": site, "obj_name": nm_})
-                else:
+                elif key not in quiet:
                     part["incomplete"].append("%s %s: state %s" % (label.lower(), nm_, "not read" if vs is None else "%r not known" % (vs,)))
         if snap.get("volumes") is not None or snap.get("luns") is not None:
             part["volOffline"] = (part["volOffline"] or 0) + off
@@ -1205,7 +1232,15 @@ def storage_part(nm, nm_asof, vm, o, now, why="", view=None):
         # the path card only: which volume / LUN is behind a datastore - information, never a status
         feeds["netapp-run"] = {"name": "NetApp refresh (report database)", "asof": nm_asof, "state": "ok" if nm_asof and not why else "error",
                                "why": why or "", "src": "the refresh job's newest run - information on the storage path card, never a light"}
+        ds_names = {d["n"] for d in vm.get("datastores") or []}
+        omitted = {d.get("name") for src in ((view or {}).get("sources") or {}).values() if src.get("kind") == "vcenter"
+                   for d in (src.get("snap") or {}).get("datastores") or []} - ds_names if quiet else set()
         for v in nm.get("volumes") or []:
+            cl, svm, vol = v.get("c") or "", v.get("svm") or "", v.get("v") or ""
+            if (("vol", chain_id(cl, svm, vol)) in quiet or ("aggr", chain_id(cl, v.get("aggr") or "")) in quiet
+                    or ("lun", chain_id(cl, svm, vol, lun_rel(v.get("lun"), vol))) in quiet
+                    or ("ds", v.get("ds_id")) in quiet or v.get("ds") in omitted):
+                continue
             if not v.get("ds"):
                 continue
             part["paths"].setdefault(v["ds"], {"rows": []})["rows"].append(
@@ -1657,11 +1692,12 @@ def _cap_samples(cap_hist, *keys):
     return None
 
 
-def capacity_card(view, vm, st, feeds, o, now):
+def capacity_card(view, vm, st, feeds, o, now, quiet=()):
     """1.141.0: live Capacity report card model (VMware datastores + NetApp ONTAP volumes; fullest first; configured limits)."""
     sources_map = (view or {}).get("sources") or {}
     vc_srcs = sorted([dict(s, key=k) for k, s in sources_map.items() if s.get("kind") == "vcenter"], key=lambda s: str(s.get("name")))
     on_srcs = sorted([dict(s, key=k) for k, s in sources_map.items() if s.get("kind") == "ontap"], key=lambda s: str(s.get("name")))
+    from ops_glance import chain_id  # snapmirror_page imports center_code from here
     cap_hist = (view or {}).get("cap_history") or {}
     limits = {"ds": [o["ds_warn"], o["ds_crit"]], "vol": [o["volume_warn"], o["volume_crit"]], "trend_days": o["cap_trend_days"]}
     if not vc_srcs and not on_srcs:
@@ -1741,7 +1777,7 @@ def capacity_card(view, vm, st, feeds, o, now):
                 d_sev = "stale"
             sev = "crit" if pct >= ds_crit else "warn"
             rows.append({
-                "kind": "ds", "name": dn, "where": where, "pct": round(float(pct), 1),
+                "kind": "ds", "id": d.get("ds_id"), "name": dn, "where": where, "pct": round(float(pct), 1),
                 "size": int(size or 0), "free": int(free or 0), "free_text": _cap_free(free),
                 "warn": ds_warn, "crit": ds_crit, "sev": sev,
                 "days": d_num, "days_text": d_txt, "days_sev": d_sev,
@@ -1799,7 +1835,7 @@ def capacity_card(view, vm, st, feeds, o, now):
                     continue
                 if v.get("type") == "ls" or (v.get("type") == "dp" and (dest in ls_dests or v.get("destination_type") == "ls")):
                     continue
-                if matches(vn, o["exclude"].get("volumes")):
+                if ("vol", chain_id(cl, svm, vn)) in quiet or matches(vn, o["exclude"].get("volumes")):
                     continue
                 on_info["count"] += 1
                 sz, used = v.get("size"), v.get("used")
@@ -1813,6 +1849,8 @@ def capacity_card(view, vm, st, feeds, o, now):
                 if pct < vol_warn:
                     continue
                 free = max(0, int(sz) - int(used))
+                if ("aggr", chain_id(cl, aggr)) in quiet:
+                    aggr = ""
                 where = ", ".join(x for x in (aggr, svm) if x) or cl
                 samples = _cap_samples(cap_hist, ("vol", fk, svm, vn), ("vol", addr, svm, vn), ("vol", cl, svm, vn))
                 d_num, d_txt, d_sev = days_to_full(samples, sz, free, o["cap_trend_days"], anchor=f_asof)
@@ -1820,7 +1858,7 @@ def capacity_card(view, vm, st, feeds, o, now):
                     d_sev = "stale"
                 sev = "crit" if pct >= vol_crit else "warn"
                 rows.append({
-                    "kind": "vol", "name": vn, "where": where, "pct": pct,
+                    "kind": "vol", "id": chain_id(cl, svm, vn), "name": vn, "where": where, "pct": pct,
                     "size": int(sz), "free": free, "free_text": _cap_free(free),
                     "warn": vol_warn, "crit": vol_crit, "sev": sev,
                     "days": d_num, "days_text": d_txt, "days_sev": d_sev,
@@ -1855,12 +1893,12 @@ def capacity_card(view, vm, st, feeds, o, now):
             "counts": counts, "rows": rows, "unread": unread[:10]}
 
 
-def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why="", off_why=None, fleet=None, fleet_why="", health=None):
+def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why="", off_why=None, fleet=None, fleet_why="", health=None, quiet=()):
     """-> the answer of /api/wall (times: epoch seconds)"""
     o = opts_of(opts)
     ks = kinds(o)
-    vm, c1, f1, ok1 = vmware_part(view, o, now)
-    st, c2, f2, ok2 = storage_part(nm, nm_asof, vm, o, now, nm_why, view)
+    vm, c1, f1, ok1 = vmware_part(view, o, now, quiet)
+    st, c2, f2, ok2 = storage_part(nm, nm_asof, vm, o, now, nm_why, view, quiet)
     if not st["configured"]:                   # Storage is not on the wall: none of its conditions (a datastore's fill) either
         c1 = [c for c in c1 if ks[c["kind"]]["area"] != "storage"]
     fall = dict(f1)
@@ -1879,6 +1917,10 @@ def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why=""
             for alias in src.get("aliases", []):
                 tracker.merge_vcenter(alias, src["name"])
     conds = tracker.update(c1 + c2, now, ok_ids) if tracker is not None else [dict(c, start=c.get("start") or now) for c in c1 + c2]
+    # Tracker always observes the real fault. Suppression is never an OK observation.
+    if quiet:
+        conds = [c for c in conds if ("ds", c.get("ds_id")) not in quiet and ("aggr", c.get("aggr_id")) not in quiet
+                 and (c.get("storage_kind"), c.get("storage_id")) not in quiet]
     # 1.131.1 (Codex #9): a SnapMirror condition still open as last known (no recovery observed) stays on the SnapMirror
     # panel - never "None over threshold" while the wall keeps it
     listed = set(b["cond"] for b in st["smBroken"])
@@ -1891,9 +1933,9 @@ def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why=""
     by = {}
     for c in conds:
         if c.get("end") is None and c.get("ds"):
-            by[("ds", c.get("vc", ""), c["ds"])] = c["id"]
+            by[c["ds_id"]] = c["id"]
     for d in st["ds"]:
-        cid = by.get(("ds", d.get("vc", ""), d["n"]))
+        cid = by.get(d["ds_id"])
         if cid:
             d["cond"] = cid
     feeds = dict(f1)
@@ -1920,7 +1962,7 @@ def build(view, nm, nm_asof, opts, tracker, now, enclave="", title="", nm_why=""
     sites = sorted(set(c.get("site") for c in conds if c.get("site")) | set(h["site"] for h in vm["hosts"] if h.get("site")))
     cards = {
         "esxi": esxi_card(view, vm, conds, feeds, o, tracker, now),
-        "capacity": capacity_card(view, vm, st, feeds, o, now),
+        "capacity": capacity_card(view, vm, st, feeds, o, now, quiet),
     }
     result = {"now": now, "since": tracker.first if tracker is not None else None, "title": title or "Ops center", "enclave": enclave, "late": o["late"], "stale": o["stale"], "seconds": o["seconds"],
             "cockpit_seconds": o["cockpit_seconds"],

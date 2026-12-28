@@ -89,6 +89,33 @@ def model(view=None, **kw):
 
 
 class WallSummary(unittest.TestCase):
+    def test_hide_1990_tracker_sees_real_faults_and_full_ids(self):
+        stores = [dict(name="DS", datacenter=dc, shared=True, capacity=100, free=1, accessible=False)
+                  for dc in ("one", "two")]
+        snap = dict(cluster="SITEA", nodes=[], aggrs=[dict(name="a", size=100, used=99)], snapmirror=[],
+                    volumes=[dict(name="v", svm="s", state="offline", size=100, used=99)],
+                    luns=[dict(path="/vol/v/q/l", svm="s", volume="v", state="offline")])
+        view = dict(sources={"ontap:SITEA": dict(kind="ontap", name="SITEA", at=NOW, state="ok", snap=snap),
+                             "vcenter:VC": dict(kind="vcenter", name="VC", at=NOW, state="ok", snap=dict(datastores=stores))})
+        nm = dict(volumes=[dict(c="SITEA", svm="s", v="v", lun="q/l", ds="DS")])
+        tracker = M.Tracker()
+        quiet = {("vol", "SITEA:s:v"), ("aggr", "SITEA:a"), ("lun", "SITEA:s:v:q%2Fl"), ("ds", "vc:one:DS")}
+        before = M.build(view, nm, NOW, {}, tracker, NOW)
+        self.assertEqual(len(before["conds"]), 5)
+        self.assertEqual(before["storage"]["volOffline"], 2)
+        self.assertEqual(before["cards"]["capacity"]["counts"]["total"], 3)
+        after = M.build(view, nm, NOW, {}, tracker, NOW + 1, quiet=quiet)
+        self.assertEqual([c["ds_id"] for c in after["conds"]], ["vc:two:DS"])
+        self.assertEqual((len(tracker.open), len(tracker.cleared)), (5, 0))
+        self.assertEqual(after["cards"]["capacity"]["counts"]["total"], 1)
+        self.assertEqual(after["storage"]["volOffline"], 0)
+        self.assertFalse(after["storage"]["paths"])
+        self.assertFalse(after["storage"]["aggr"])
+        lights = {a["id"]: a["crit"] for a in M.summary(after, NOW + 1)["areas"]}
+        self.assertEqual((lights["storage"], lights["vmware"]), (0, 1))
+        again = M.build(view, nm, NOW, {}, tracker, NOW + 2)
+        self.assertEqual([c["start"] for c in again["conds"]], [NOW]*5)
+
     def test_summary_text(self):
         import site_portal_filters as F
         base = {"wall": True, "vc_on": False, "vc_mode": "auto", "vc_host": "", "vcenters": [], "vc_user": "", "vc_pass": False,
