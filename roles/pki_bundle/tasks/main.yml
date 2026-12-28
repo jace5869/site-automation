@@ -83,7 +83,7 @@
     _report_web_skip: "{{ not pki_bundle_web | bool }}"
     _report_email_skip: >-
       {{ (not pki_bundle_email | bool or (pki_bundle_email_when != 'always' and _pkib_b.status == 'current'))
-         and report_email_also | default([], true) | length == 0 }}
+         and report_email_also | default([], true) | select | map('trim') | select | list | length == 0 }}
     _report_attachments: "{{ [{'path': _pkib_b.file, 'filename': _pkib_b.file | basename}] if _pkib_b.file else [] }}"
     _report:
       title: >-

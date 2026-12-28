@@ -55,6 +55,15 @@ class EmptyReportSettings(unittest.TestCase):
         out, _ = self.run_report(report_email_to=None, report_email_also=None, report_web_dest=None)
         self.assertIn("No email: report_email_to is not set", out)
 
+    def test_also_ignores_empty_entries_but_still_checks_addresses(self):
+        for also in ([""], [" "], [None], "  "):
+            with self.subTest(also=also):
+                self.assertIn("No email: report_email_to is not set", self.run_report(report_email_also=also)[0])
+        for also in ("ops@example.mil", [None, " ", "ops@example.mil"]):
+            with self.subTest(also=also):
+                out, _ = self.run_report(report_email_also=also, report_email_also_domains=["corp.example.mil"])
+                self.assertIn("ops@example.mil (not in report_email_also_domains", out)
+
     def test_one_empty_the_others_unset(self):
         for name in SETTINGS:
             with self.subTest(name):

@@ -3427,7 +3427,7 @@ def _email_also(also, domains=None):
     semicolons or line breaks) is either names with one address in <...> (Outlook), or addresses separated by
     commas or spaces - then each word must be an address."""
     items = also if isinstance(also, (list, tuple)) else [also]
-    allowed = [str(d).strip().lower().lstrip("@.") for d in (domains if isinstance(domains, (list, tuple)) else name_list(domains))]
+    allowed = [str(d).strip().lower().lstrip("@.") for d in (domains if isinstance(domains, (list, tuple)) else name_list(domains)) if d is not None]
     allowed = [d for d in allowed if d]
     ok, refused, seen = [], [], set()
     words = []
@@ -3462,7 +3462,7 @@ def email_recipients(to, also=None, domains=None):
     """report_email_to (a list, or text with commas, semicolons, spaces or one per line) plus the addresses
     of report_email_also that email_also_refused does not refuse - each address once, whatever its case."""
     if isinstance(to, (list, tuple)):
-        first = [str(x).strip() for x in to]
+        first = [str(x).strip() for x in to if x is not None]
     else:
         first = str(to or "").replace(",", " ").replace(";", " ").split()
     out, seen = [], set()

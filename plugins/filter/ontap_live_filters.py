@@ -396,15 +396,22 @@ def _ems(up, o, now):
             if (no_ldap and "ldap" in name.lower()) or any(x.search(name) for x in ignore):
                 left += 1
                 continue
-            k = (c["_name"], OF.g(e, "node.name", "") or "", name)
-            x = groups.setdefault(k, {"n": 0, "t": None, "msg": "", "sev": sev})
+            msg = str(e.get("log_message") or "")
+            client = ""
+            if name.lower() == "nblade.nosmbvernegotiated":
+                match = re.search(r'\bclient\s+"?([^\s",]+)', msg, re.I)
+                if match:
+                    client = match.group(1).lower()
+            k = (c["_name"], OF.g(e, "node.name", "") or "", name, client)
+            x = groups.setdefault(k, {"n": 0, "t": None, "msg": "", "sev": sev, "texts": set()})
             x["n"] += 1
-            if t and (x["t"] is None or t >= x["t"]):
-                x["t"], x["msg"] = t, str(e.get("log_message") or "")
+            x["texts"].add(msg)
+            if x["t"] is None or (t and t >= x["t"]):
+                x["t"], x["msg"] = t, msg
             if SEV[sev][0] == "critical":
                 x["sev"] = sev if x["sev"] == "error" or sev == "emergency" else x["sev"]
     rows = [{"t": _iso(x["t"]), "cluster": k[0], "node": k[1], "ev": k[2], "n": x["n"], "st": SEV[x["sev"]][0], "sev": SEV[x["sev"]][1],
-             "msg": x["msg"][:400]} for k, x in groups.items()]
+             "client": k[3], "texts": len(x["texts"]), "msg": x["msg"][:400], "cut": len(x["msg"]) > 400} for k, x in groups.items()]
     sev_ord = {"Emergency": 0, "Alert": 1, "Error": 2}
     rows.sort(key=lambda r: r["t"], reverse=True)
     rows.sort(key=lambda r: (0 if r["st"] == "critical" else 1, sev_ord.get(r["sev"], 9)))

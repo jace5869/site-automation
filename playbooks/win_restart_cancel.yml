@@ -102,7 +102,7 @@
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
         _report: "{{ _wr_model | win_restart_cancel_doc }}"
       run_once: true
-      when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or report_web_dest | default('', true) | length > 0
+      when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | select | map('trim') | select | list | length > 0 or report_web_dest | default('', true) | length > 0
 
     - name: The result as job artifacts (win_restart_cancel)
       ansible.builtin.set_stats:

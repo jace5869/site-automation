@@ -726,7 +726,7 @@ def build_glance(model):
     if counts["p1"]:
         top = " · ".join(c["short"] for c in causes[:3] if c["pri"] == "P1")
     else:
-        p2_items = (["%s over warn limit" % _count(len(warn_vols), "volume")] if warn_vols else []) + [c["short"] for c in other_p2]
+        p2_items = (["%s at or over warn limit" % _count(len(warn_vols), "volume")] if warn_vols else []) + [c["short"] for c in other_p2]
         top = " · ".join(p2_items[:3])
     if counts["p1"]:
         # Open criticals stay red. A late feed is added to the headline, it never replaces them.

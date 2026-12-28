@@ -196,7 +196,7 @@ def inventory_from_ops_doc(doc):
             name = _clean_str(obj.get("name"), limit=256, allow_empty=False)
             if oid is None or name is None:
                 continue
-            cluster = str(obj.get("cluster") or str(obj.get("vc") or "").split(".")[0] or "").strip()[:256]
+            cluster = str((obj.get("vc") if kind == "ds" else obj.get("cluster")) or "").strip()[:256]
             site = str(obj.get("site") or "").strip()[:64]
             pct_raw = obj.get("used_pct") if kind == "ds" else obj.get("pct")
             good = bool(not obj.get("stale") and _is_num(pct_raw) and obj.get("sev") != "unknown")

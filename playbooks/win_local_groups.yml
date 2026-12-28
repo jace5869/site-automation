@@ -153,13 +153,13 @@
           (S-1-5-32-544 is Administrators on any language of Windows), else by its name. A member Windows cannot name is
           listed as an unresolved SID, never left out. Domain groups are not expanded yet: their members are in AD.
       run_once: true
-      when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or report_web_dest | default('', true) | length > 0
+      when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | select | map('trim') | select | list | length > 0 or report_web_dest | default('', true) | length > 0
 
     - name: No email
       ansible.builtin.debug:
         msg: "No email: report_email_to is not set (docs/EMAIL_REPORTS.md)."
       run_once: true
-      when: report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | length == 0
+      when: report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | select | map('trim') | select | list | length == 0
 
     - name: Publish the result for later workflow steps (set_stats win_local_groups)
       ansible.builtin.set_stats:

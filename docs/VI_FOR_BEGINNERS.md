@@ -38,7 +38,7 @@ Work from the top down. You can stop as soon as you know enough.
 2. **The gauges** show the worst value of each kind, four for VMware and four for NetApp. The thin outer band marks the
    limits. A grey piece was not read. Click a gauge to open what is behind it.
 3. **Needs attention (left) and Pinned (right):** *Needs attention* lists the problems, worst first, as short rows
-   (open **Details** for what it **hits** and what to do **next**). Volumes over their warning limit are rolled into one
+   (open **Details** for what it **hits** and what to do **next**). Volumes at or over their warning limit are rolled into one
    row with **Show all N**. *Pinned* shows up to 8 aggregates, volumes or datastores pinned for the whole team (drag or
    **Arrange** if you have the **Pin** right). A pin that cannot be read stays grey; a removed item says **Not found**.
 4. **The center cards** sit below and show each site: VMware state, NetApp state, and the worst thing there.

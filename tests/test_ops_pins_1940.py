@@ -41,7 +41,7 @@ VIEWER = "CAROL.READER.C.1234567899"
 OVERFLOW_JS = r"""((w)=>{
   const out=[];
   if (document.documentElement.scrollWidth > w + 1) out.push('doc:'+document.documentElement.scrollWidth+'/'+w);
-  document.querySelectorAll('#vi-netapp .gl-card, #vi-netapp .gl-tbl, #vi-netapp .pc-store, #vi-netapp .pc-pins, #vi-netapp .pc-list').forEach(e=>{
+  document.querySelectorAll('#vi-netapp .gl-card, #vi-netapp .gl-tbl, #vi-netapp .pc-store, #vi-netapp .pc-pins, #vi-netapp .pc-list, #vi-netapp .vp-roll .gl-cause-title, #vi-netapp .pc-count small').forEach(e=>{
     if (!e.offsetWidth) return;
     if (e.scrollWidth > e.clientWidth + 2) out.push((e.tagName+'.'+(e.className||'')).slice(0,40)+':'+e.scrollWidth+'/'+e.clientWidth);
   });
@@ -192,7 +192,7 @@ def make_large_ops_doc(crit_vols=4, now=1798448400.0):
                 "object_id": v["id"], "condition": "vol_health",
                 "pri": "P1" if v["sev"] == "crit" else "P2",
                 "site": v["site"], "asset": v["name"],
-                "title": "%s at %.0f%%" % (v["name"], v["pct"]), "desc": "Volume over limit",
+                "title": "%s at %.0f%%" % (v["name"], v["pct"]), "desc": "Volume at or over limit",
                 "age": "1h", "since": now - 3600,
             })
 
@@ -567,7 +567,7 @@ class PinRightsTests(unittest.TestCase):
                 a["sev"] = "ok"
         d2.update(ops_glance.build_glance(d2))
         self.assertEqual(d2["counts"]["p2"], 2)
-        self.assertIn("23 volumes over warn limit", d2["verdict"]["text"])
+        self.assertIn("23 volumes at or over warn limit", d2["verdict"]["text"])
 
 
 class PinPageTests(unittest.TestCase):
@@ -621,6 +621,15 @@ class PinPageTests(unittest.TestCase):
             }
         """)
 
+    def test_ems_inherited_names_are_plain_events(self):
+        self.page(make_large_ops_doc(), """
+            for (const ev of ['constructor', '__proto__']) {
+                const row = emsList([{ev, n:3, texts:2, msg:'Example'}], true);
+                assert.ok(text(row).includes(ev));
+                assert.ok(text(row).includes('latest of 2 different texts'));
+            }
+        """)
+
     def test_rollup_only_counts_capacity_warnings(self):
         doc = make_large_ops_doc()
         for v, pct in zip(doc["netapp"]["volumes"][4:6], (50, 84.9)):
@@ -632,7 +641,9 @@ class PinPageTests(unittest.TestCase):
         self.assertEqual(sum("snapshot reserve high" in c["title"] for c in doc["causes"]), 2)
         self.page(doc, """
             const roll = volWarnRow();
-            assert.ok(text(roll).includes('21 volumes over'));
+            assert.ok(text(roll).includes('21 volumes at or over their warn limit'));
+            assert.ok(text(vpOverSection([])).includes('At or over a limit'));
+            assert.equal(VF_STATES.find(s=>s[0]==='over')[1], 'At or over a limit');
             assert.equal(ST.data.causes.filter(c=>c.pri==='P2' && !isRolledVolWarn(c)).length, 3);
             vfRead(parseHash(roll['data-go']).id);
             assert.equal(volsShown().length, 21);
@@ -658,6 +669,32 @@ class PinPageTests(unittest.TestCase):
             for (const v of ST.data.netapp.volumes.slice(-2))
                 assert.ok(nodes(opened).some(x=>x.href==='#netapp/vol/'+encodeURIComponent(v.id)));
         """)
+
+    def test_datastore_pin_full_vcenter_and_preview_names(self):
+        for a, b, short in (("vc01.a.example.mil", "vc01.b.example.mil", "vc01"), ("192.0.2.1", "192.0.2.2", "192")):
+            doc = make_large_ops_doc()
+            ds = doc["datastores"][0]
+            ds["vc"] = b
+            pin = ops_pins.inventory_from_ops_doc(doc)[("ds", ds["id"])]
+            self.assertEqual((pin["kind"], pin["id"], pin["cluster"]), ("ds", ds["id"], b))
+            doc["datastores"] = []
+            doc["vcenters"] = [dict(name=a, short=short, up=True, state="ok", fresh="ok")]
+            doc["read"]["not_read"] = []
+            self.page(doc, "const pin = %s;\n" % json.dumps(pin) + """
+                const vc = ST.data.vcenters[0], b = pin.cluster;
+                const view = cluster => pinView({...pin, cluster});
+                assert.equal(view(b).word, 'Not read');
+                assert.equal(view(b).cluster, vc.short==='192' ? b : vc.short);
+                ST.data.vcenters.push({...vc, name:b, up:false});
+                assert.equal(view(vc.short).word, 'Not read');
+                ST.data.vcenters[1].up = true;
+                ST.data.read.not_read.push({name:'vCenter '+b});
+                assert.equal(view(vc.name).word, 'Not found');
+                assert.equal(view(b).word, 'Not read');
+                assert.equal(view(vc.short).word, 'Not read');
+                ST.data.read.not_read = [];
+                assert.equal(view(vc.short).word, 'Not found');
+            """)
 
     def test_missing_pin_requires_successful_cluster_read(self):
         doc = make_large_ops_doc()
@@ -891,7 +928,7 @@ class PinChromeE2ETests(unittest.TestCase):
         cdp.go(base_url + "/portal/ops?freeze=1#overview")
         cdp.call("Page.reload", ignoreCache=True)
         self.assertTrue(cdp.wait_js("document.querySelectorAll('[data-pin-item]').length === 6", timeout=15))
-        self.assertIn("23 volumes over their warn limit", cdp.js("document.querySelector('.vp-roll').innerText"))
+        self.assertIn("23 volumes at or over their warn limit", cdp.js("document.querySelector('.vp-roll').innerText"))
         self.assertIn("No longer on the NetApp", cdp.js("document.querySelector('[data-vn-key=\"ov:pins\"]').innerText"))
         check_layout("overview-1280", 1280)
         snap("overview-1280.png")

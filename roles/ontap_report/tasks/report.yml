@@ -24,9 +24,9 @@
       {{ (_ontap_doc | combine({'footer': _ontap_footer}) | chrome_report_view({'kind_label': 'Storage · native cluster & volume view'}))
          if report_servers_view | default(true) | bool else {} }}
     _report_xlsx: "{{ _ontap_xlsx | default([]) }}"
-  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | length > 0 or report_web_dest | default('', true) | length > 0
+  when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | select | map('trim') | select | list | length > 0 or report_web_dest | default('', true) | length > 0
 
 - name: NetApp | no email
   ansible.builtin.debug:
     msg: "No email: report_email_to is not set (docs/EMAIL_REPORTS.md)."
-  when: report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | length == 0
+  when: report_email_to | default([], true) | length == 0 and report_email_also | default([], true) | select | map('trim') | select | list | length == 0
