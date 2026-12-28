@@ -20,6 +20,8 @@
 1. Sync the AAP project and run **Site portal - deploy** for the new button text. No template setup is needed.
 2. Review `disk_cleanup_audit` and the retention days in [Clean up](docs/SITE_PORTAL.md#clean-up-workflow-49).
    Use the same settings for both steps. Start a fresh plan for any approvals still waiting.
+3. For ACT 0.7.3 on your servers, run **ACT - find and replace old copies** (Check first) and, on Windows,
+   **ACT for Windows - install**. Jobs that use ACT bring it themselves.
 
 ## 1.191.1 — 2026-12-28
 
