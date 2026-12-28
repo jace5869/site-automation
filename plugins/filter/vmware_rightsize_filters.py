@@ -109,7 +109,7 @@ def _cpu_busy_days(st, high):
     if st.get("interval") != 300:
         return _busy_days(st.get("cpu_days"), high)
     count = st["busy_days"]
-    if (st.get("cpu_p95") or 0) < high and st.get("recurring"):
+    if (st.get("cpu_p95_exact", st.get("cpu_p95")) or 0) < high and st.get("recurring"):
         count = st["recurring_days"]
     return count, len(st["cpu_days"])
 
@@ -252,7 +252,7 @@ def rightsize(vm, opts=None):
 
     # Growth needs a high p95 or a recurring peak and enough separate busy days.
     # The year's busiest day and individual sustained runs may hold back a cut.
-    p95 = float(st["cpu_p95"])
+    p95 = float(st.get("cpu_p95_exact", st["cpu_p95"]))
     high, window = _cpu_high(st, o["days"])
     yb = _busiest(st, "cpu", o)
     day = yb["value"]
@@ -334,6 +334,8 @@ def rightsize(vm, opts=None):
     if not limited and "peak_age" in st and st["peak"] > high:
         out["notes"].append("Busiest 15 min averaged %s CPU %d days ago. This one-off counts at %s weight." %
                             (_pct(st["peak"]), st["peak_age"], _pct(st["peak_weight"])))
+        if high > st["peak"] * st["peak_weight"] / 100.0 and not recurring and vcpus_for(use, reserve) < min(need, cpus):
+            out["notes"].append("Kept for another %s that averaged %s CPU." % (window, _pct(high)))
     elif not limited and not recurring and vcpus_for(use, reserve) < min(need, cpus):
         out["notes"].append("Busiest %s averaged %s CPU." % (window, _pct(st.get("peak", high))))
     if not limited and day is not None and day > p95 and need_p95 < cpus <= need:

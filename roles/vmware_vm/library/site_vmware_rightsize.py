@@ -201,7 +201,7 @@ def cpu_peaks(values, times, high, now, tz):
             if level > peak:
                 peak = level
                 if weight < 1:
-                    discount = dict(peak_age=int(age), peak_weight=weight * 100)
+                    discount = dict(peak_age=max(31, int(age)), peak_weight=weight * 100)
             sustained = max(sustained, level * weight)
         if not hot and level <= sustained:
             continue
@@ -254,7 +254,10 @@ def cpu_peaks(values, times, high, now, tz):
             when = "on %d days" % len(days) if kind == "hour" else "on " + (
                 "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays")[kind]
             label = "%s %02d:00-%02d:00" % (when, hour, (hour + 1) % 24)
-    return dict(sustained=sustained, peak=peak, busy_days=len(busy), recurring=best[0],
+    # The thresholds compare the exact value: 84.99% is not 85%. summarize() rounds it for display.
+    exact = percentile(values, 95)
+    return dict(cpu_p95_exact=exact / 100.0 if exact is not None else None,
+                sustained=sustained, peak=peak, busy_days=len(busy), recurring=best[0],
                 recurring_days=len(dates), pattern=label, **discount)
 
 

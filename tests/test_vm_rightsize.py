@@ -458,6 +458,23 @@ class StoredPeaks(unittest.TestCase):
         self.assertEqual((st["cpu_p95"], st["busy_days"], st["recurring"]), (95, 30, 0))
         self.assertIn("CPU: busy on 30 of 30 days", size(v)["why"])
 
+    def test_growth_compares_the_exact_p95(self):
+        spikes = [8499, 9500, 8499] * 15
+        for bursts in ([], [(day, spikes) for day in range(3)]):
+            v = self.workload(bursts, base=8499)
+            self.assertEqual(v["stats"]["cpu_p95"], 85)
+            s = size(v)
+            self.assertNotEqual(s["cpu"]["suggested"], 10)
+            self.assertNotIn("CPU: busy", str(s["why"]))
+        self.assertEqual(size(self.workload(base=8500))["cpu"]["suggested"], 10)
+
+    def test_newer_lower_run_that_keeps_the_size_is_named(self):
+        s = size(self.workload([(0, [10000] * 3), (31, [8000] * 6)], days=41))
+        self.assertEqual(s["cpu"]["suggested"], 8)
+        notes = " ".join(s["notes"])
+        self.assertIn("averaged 100% CPU 40 days ago", notes)
+        self.assertIn("Kept for another 15 min that averaged 80% CPU.", notes)
+
     def test_discount_note_and_email_sentences(self):
         v = self.workload([(0, [10000] * 3)], days=41)
         row = f._size_row(f.vm_rightsize([v])[0], False)
