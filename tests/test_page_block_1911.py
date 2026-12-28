@@ -183,6 +183,40 @@ class PageBlock(unittest.TestCase):
         self.assertFalse(self.cfg.page_allowed(BOB, "zta", "Edit"))
         self.assertFalse(self.cfg.page_allowed(BOB, "zta"))
 
+    def test_edit_down_to_view_with_a_template_change(self):
+        self.save("edit", True)
+        grant = self.cfg.grant_store.active_template_grants()[0]["id"]
+        browser = editor.rf.find_browser()
+        if not browser:
+            self.skipTest("Chromium required")
+        page = self.http("/admin?tab=grants")[1].replace("/portal/static/banner.css", "data:text/css,")
+        page = page.replace("/portal/static/", editor.STATIC.as_uri() + "/")
+        reply = self.http("/api/admin/ad-search?q=reid")[1]
+        saved = json.dumps(dict(revision="r2", revision_grants=2, blocked={}, direct={"page_demands/view": ["g2"]}))
+        page = page.replace("<head>", """<head><script>window.sent=[];window.fetch=async(u,o)=>{
+            if (!o?.body) return new Response(%s); sent.push(JSON.parse(o.body.get('changes'))); return new Response(%s)}</script>"""
+                            % (json.dumps(reply), json.dumps(saved)))
+        source = self.root / "split.html"
+        source.write_text(page.replace("</body>", "<script>" + SPLIT_DRIVER + "</script></body>"))
+        run = subprocess.run([browser, "--headless", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+                              "--disable-background-networking", "--dump-dom", "--virtual-time-budget=4000",
+                              "--user-data-dir=" + str(self.root / "profile"), "--window-size=1280,900", source.as_uri()],
+                             capture_output=True, timeout=30)
+        if not run.stdout and b"socket.cc" in run.stderr and b"Operation not permitted" in run.stderr:
+            self.skipTest("Chromium socket creation blocked by sandbox")
+        result = json.loads(html.unescape(re.search(r'<pre id="result">([^<]+)</pre>', run.stdout.decode())[1]))
+        self.assertNotIn("error", result)
+        first = result["sent"][0]
+        self.assertEqual(sorted((c["key"], c["role"], c["value"]) for c in first),
+                         [("page_demands", "edit", False), ("page_demands", "view", True)])
+        self.assertEqual([c["ids"] for c in first if c["role"] == "edit"], [[grant]])
+        self.assertEqual([(c["key"].startswith("page_"), c["role"]) for c in json.loads(result["form"]["changes"])], [(False, "run")])
+        status, body, _ = self.change(changes=json.dumps(first), split_save="1")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(set(json.loads(body)["direct"]), {"page_demands/view"})
+        self.check(BOB, True)
+        self.assertFalse(self.cfg.demands_write_allowed(BOB))
+
     def test_blocks_outlive_a_new_controller_and_a_missing_file(self):
         self.save("mode", "open")
         self.save()
@@ -394,6 +428,44 @@ addEventListener('load', async () => {
 });
 """
 
+
+SPLIT_DRIVER = """
+addEventListener('load', async () => {
+  const result = {};
+  const get = selector => document.querySelector(selector);
+  const click = selector => {
+    if (!get(selector)) throw Error('No ' + selector + ' in ' + get('#acx-app').innerText.slice(0,900));
+    get(selector).click();
+  };
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  try {
+    const q = get('#acx-query');
+    q.value = 'reid';
+    q.dispatchEvent(new Event('input'));
+    await wait(600);
+    click('#acx-results .acx-match');
+    click('#acx-table [data-right$="/run"]:enabled:not(:checked)');
+    click('[data-tab=pages]');
+    click('[data-right="page_demands/edit"]');
+    click('[data-right="page_demands/view"]');
+    click('[data-action=save]');
+    get('#acx-reason').value = 'SITEA';
+    click('dialog [type=submit]');
+    await wait(300);
+    result.sent = sent;
+    get('#access-save').submit = function () {result.form = Object.fromEntries(new FormData(this));};
+    document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    click('[data-action=save]');
+    if (!get('#acx-reason').value) get('#acx-reason').value = 'SITEA';
+    click('dialog [type=submit]');
+    await wait(300);
+  } catch (e) { result.error = String(e); }
+  const out = document.createElement('pre');
+  out.id = 'result';
+  out.textContent = JSON.stringify(result);
+  document.body.append(out);
+});
+"""
 
 if __name__ == "__main__":
     unittest.main()

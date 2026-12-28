@@ -532,6 +532,9 @@ if (lookApp) {
       }
       if (!pages.length || !grants.length || (pages.some(c => c.effective) && grants.every(c => c.key.startsWith('page_'))))
         return submitAccess('access-save', {...fields,changes:JSON.stringify([...pages,...grants])});
+      // Edit down to View is one step: the page's own ticks go with its View, never in the later Save
+      const viewed = new Set(pages.filter(c => c.effective).map(c => c.key));
+      for (const c of grants.filter(c => viewed.has(c.key))) pages.push(grants.splice(grants.indexOf(c),1)[0]);
       const post = document.getElementById('access-save');
       async function send(part) {
         const body = new URLSearchParams(new FormData(post));
@@ -551,7 +554,7 @@ if (lookApp) {
         saved = true;
         for (const {key,role,value,effective} of pages) {
           const id = key+'/'+role;
-          if (effective || role === 'block') {
+          if (effective || role === 'block' || viewed.has(key)) {
             const x = item(key);
             x.blocked = reply.blocked[key];
             for (const right of roles(x)) {

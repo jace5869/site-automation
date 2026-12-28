@@ -195,7 +195,8 @@ def page_reason(cfg, cn, key, level="View", rows=None):
 
 def page_source(cfg, cn, key, level, restrictions, rows, omit_guid=""):
     """Positive sources only. The Access editor can preview removal of one person's direct ticks."""
-    if page_mode(cfg, key, restrictions) == "open":
+    opened = page_mode(cfg, key, restrictions) == "open"
+    if opened:
         # A scoped template tick alone never confers whole-portal View.
         if level == "View" and cfg.viewer_133(cn):
             return "Open"
@@ -224,7 +225,8 @@ def page_source(cfg, cn, key, level, restrictions, rows, omit_guid=""):
         groups = list(row.get("group", []))
         seeds = cfg.page_seeds.get(key, {}).get(check, [])
         # Legacy page settings only applied to people admitted to the full portal.
-        if seeds and cfg.viewer_133(cn):
+        # On an Open Zero Trust page they give no Edit: that takes a runner or a tick in Admin > Access.
+        if seeds and cfg.viewer_133(cn) and not (opened and key == "zta" and level == "Edit"):
             groups.extend(seeds)
         if groups and cfg.ad_groups:
             role = page_role(key, check)
