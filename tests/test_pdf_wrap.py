@@ -145,6 +145,8 @@ class PdfWrap(unittest.TestCase):
                     margin = 0.42 * 72
                 elif guide.name == "Site-Automation-New-Site-Checklist.pdf":
                     margin = 0.34 * 72
+                elif guide.name == "Site-Automation-VI-Monitoring-SOP.pdf":
+                    margin = 0.63 * 72      # A4 page, same text width as the letter guides
                 xml = subprocess.check_output(["pdftotext", "-bbox-layout", str(guide), "-"])
                 pages = ElementTree.fromstring(xml).findall(".//{*}page")
                 self.assertTrue(pages)
