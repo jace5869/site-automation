@@ -10,7 +10,6 @@ import sys
 import build_ops_guide as g
 from sapdf import *  # noqa: F401,F403
 from reportlab.lib.pagesizes import A4
-from reportlab.platypus import CondPageBreak
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "guides", "Site-Automation-VI-Monitoring-SOP.pdf")
 GUIDE = "docs/VI_MONITORING_SOP.md"
@@ -60,10 +59,13 @@ def build():
     text = open("%s/%s" % (g.REPO, GUIDE), encoding="utf-8").read()
     title, body = text.split("\n", 1)
     story = [H1(title[2:])]
-    # "How to operate" starts a fresh page; the change record only when it would be cut off. Keep every table intact.
+    # "How to operate" starts a fresh page. The change record stays in one piece with its heading. Keep every table intact.
     for i, block in enumerate(re.split(r"(?m)(?=^## 2\. How to operate$|^## 3\. Change record$)", body)):
+        if i == 2:
+            story.append(KeepTogether(list(g.render(block, title))))
+            continue
         if i:
-            story.append(PageBreak() if i == 1 else CondPageBreak(230))
+            story.append(PageBreak())
         for item in g.render(block, title):
             story.append(KeepTogether([item]) if isinstance(item, ReportTable) else item)
     SopDoc(OUT).multiBuild(story)

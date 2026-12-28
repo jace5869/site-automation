@@ -14,12 +14,12 @@ New here? Read **VI for beginners** first.
 | Right now | Urgent work | Read only |
 | Gauges | Counts and worst percentages | Opens the item or its tab |
 | Needs attention | Causes, worst first | **Details** shows impact |
-| Volume warnings | Fullest volumes | **Show all** filters NetApp |
+| Volume warnings | Fullest warning volumes | **Show all** or **Show it** filters NetApp |
 | Pinned | Space and days to full | Opens the item |
 | Centers | Site health | Opens the selected system |
 | How the parts hang together, live | Hosts to storage | Box opens list, badge opens issue |
 | Where the old controls went | Tool locations | Expands list |
-| Feed line | Age or unread feeds | Hover for ages and reasons |
+| Feed line | Age of the data, or unread feeds | Hover an unread count for ages and reasons |
 | Find host, VM, datastore, volume | Matches in the current view | Opens the item or the VM's host |
 | Help | States, steps and guides | Opens guides and PDFs |
 | TV view | Wall display with up to eight pins | **Exit TV view** returns to the page |
@@ -27,7 +27,7 @@ New here? Read **VI for beginners** first.
 | Gauge | Green means | Look when |
 |---|---|---|
 | Hosts up | No host down | A host disconnects |
-| Room for a failure | Clusters can lose one host | **N+1 lost** appears |
+| Room for a failure | Every cluster with two or more hosts can lose one | A cluster **has no spare host** |
 | Busiest cluster | Load below limits | CPU or memory hits its limit |
 | Fullest datastore | Space used below warning level | Usage reaches the marked limit |
 | Fullest aggregate | Pool usage below warning level | The pool reaches its limit |
@@ -50,7 +50,7 @@ New here? Read **VI for beginners** first.
 
 ### Every working day
 
-1. Check the headline, feed ages and center filter.
+1. Check the headline, the feed line and the center filter under **More**.
 2. Open any gauge or pin that is not green.
 3. In **Needs attention**, unfold extra volumes. Check **Details** for each critical row.
 4. Check for planned work. Use the table below for what to check first.
@@ -58,7 +58,7 @@ New here? Read **VI for beginners** first.
 
 ### Once a week
 
-Review old VM snapshots, certificates expiring within 60 days and storage under 30 days to full.
+Review old VM snapshots, certificates with 30 days or less left and storage with 30 days or less to full.
 
 | What you see | Check first |
 |---|---|
@@ -79,7 +79,7 @@ On a datastore, aggregate or volume, press **Pin** to add it or **Pinned** to re
 
 ### Data looks old or Not read
 
-Hover over the feed count for the reason. Try **Refresh now**.
+Hover over the unread feed count for each feed's age and reason. Try **More > Refresh now**.
 Check vCenter or System Manager. If still unread, tell the portal admin.
 
 ## 3. Change record

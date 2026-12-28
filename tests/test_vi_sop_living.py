@@ -67,8 +67,8 @@ def page_parts(js, sop):
 
     gauge_list = body("gaugeList")
     gauges = re.findall(r"""\b(?:share|fullest|nothing)\(\s*["'][^"']+["'],\s*["']([^"']+)["']""", gauge_list)
-    gauges += re.findall(r'\blabel:\s*"([^"]+)"', gauge_list)
-    states = re.findall(r'word:\s*"([^"]+)"', match(r"var SEV = \{(.*?)^  \};", js, "states"))
+    gauges += re.findall(r"""\blabel:\s*["']([^"']+)["']""", gauge_list)
+    states = re.findall(r"""word:\s*["']([^"']+)["']""", match(r"var SEV = \{(.*?)^  \};", js, "states"))
     toggle = match(r'text: on \? ("[^"]+" : "[^"]+")', body("objPinBtn"), "Pin control")
     pinned, pin = re.findall(r'"([^"]+)"', toggle)
     # Some sections have only an accessible name. Others put an icon or Guide tag before the title.
@@ -91,6 +91,16 @@ def page_parts(js, sop):
         for name in sorted(set(names)):
             if name not in rows:
                 yield "missing %s in SOP: %s" % (kind, name)
+    # The other way round: a gauge or state row that the page no longer has is a dead row.
+    for kind, names, rows in (("gauge", gauges, gauge_rows), ("state", states, meanings)):
+        for name in sorted(set(rows) - set(names)):
+            yield "SOP names a %s the page no longer has: %s" % (kind, name)
+    # The TV view's pin limit is a number the SOP states.
+    limit = int(match(r"\bwallPins\((\d+)\)", js, "TV view pin limit"))
+    words = "zero one two three four five six seven eight nine ten eleven twelve".split()
+    said = [str(limit)] + words[limit:limit + 1]
+    if not any("up to %s pins" % w in reference for w in said):
+        yield "SOP does not state the TV view limit of %d pins" % limit
     pins = match(r"^### Pins\n(.*?)(?=^### |\Z)", chapter(sop, 2), "Pins")
     for name in (pin, pinned):
         if "**" + name + "**" not in pins:
