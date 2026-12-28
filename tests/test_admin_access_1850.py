@@ -359,6 +359,8 @@ class Access(unittest.TestCase):
                     cdp.js("document.querySelector('[data-tab=who]').click()")
                     cdp.js("const s=document.querySelector('#acx-panel select'); s.value='page_wall'; s.dispatchEvent(new Event('change'))")
                     self.assertTrue(cdp.js("!!document.querySelector('#acx-panel optgroup[label=\"Data rights\"]')"))
+                    labels = cdp.js("[...document.querySelectorAll('#acx-panel optgroup')].map(e=>e.label)")
+                    self.assertEqual([x for x in labels if x != "Data rights" and not x.startswith(("Templates · ", "Pages · "))], [], labels)
                     self.assertEqual(cdp.js("document.querySelector('.acx-who-note')?.textContent.trim()"),
                                      portal_access.PAGES["wall"]["note"])
                     cdp.js("const s=document.querySelector('#acx-panel select'); s.value='page_demands'; s.dispatchEvent(new Event('change'))")

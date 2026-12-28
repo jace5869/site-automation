@@ -2273,7 +2273,7 @@ File: `roles/site_email/defaults/main.yml`
 |---|---|---|
 | `report_email_to` | `[]` | Who gets it: a list, or text with commas / spaces / one per line (a survey answer). Empty = no email. Set it on each TEMPLATE (its Variables, or a survey): in all.yml every report job emails. |
 | `report_email_cc` | `[]` | copied: a list, or text like report_email_to |
-| `report_email_also` | `[]` | "Also email the report to": more people for one run, asked when the job is launched - a survey question (playbooks/aap_email_question.yml adds it to the report templates). Added to report_email_to, never in its place; empty = only report_email_to. A list, or text: addresses separated by commas, semicolons, spaces or o… (all of it: the role file) |
+| `report_email_also` | `[]` | "Also email the report to": more people for one run, asked when the job is launched - a survey question (playbooks/aap_email_question.yml adds it to the report templates). Added to report_email_to; empty = only report_email_to. In a job whose own email switch is off (AAP health check, PKI bundle check, Linux software… (all of it: the role file) |
 | `report_email_also_domains` | `[]` | The domains an address in report_email_also may be in (a subdomain too), e.g. [yoursite.mil]; any other is listed in the job and gets no email. Empty = the domains of report_email_to, or of report_email_from when that is empty too (set this list to allow another domain). |
 | `report_email_from` | (empty) | the sender, e.g. aap-noreply@yoursite.mil |
 | `report_email_smtp_host` | (empty) | your mail relay, e.g. smtp.yoursite.mil |

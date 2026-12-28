@@ -410,7 +410,7 @@ if (lookApp) {
     function options(q) {
       picker.innerHTML = [...areas,...menus].map(name => {
         const list = items.filter(x => (x.area || x.menu)===name && words(q).every(t => (name+' '+title(x)+' '+x.key).toLowerCase().includes(t)));
-        return list.length ? `<optgroup label="${areas.includes(name) ? 'Templates' : (name === 'Data rights' ? '' : 'Pages · ')}${esc(name)}">${list.map(x =>
+        return list.length ? `<optgroup label="${areas.includes(name) ? 'Templates · ' : (name === 'Data rights' ? '' : 'Pages · ')}${esc(name)}">${list.map(x =>
           `<option value="${x.key}" ${picked===x ? 'selected' : ''}>${esc(title(x))}</option>`).join('')}</optgroup>` : '';
       }).join('');
       picker.disabled = !picker.value;
