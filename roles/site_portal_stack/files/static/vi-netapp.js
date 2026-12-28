@@ -3458,10 +3458,7 @@
     if (!d || !d.read || !Array.isArray(d.read.not_read)) return false;
     var target = String(name || "").toLowerCase();
     if (!target) return false;
-    function matchesVC(full) {
-      // Preview pins stored only the first label, even for an IP address.
-      return full === target || (target.indexOf(".") < 0 && full.indexOf(target + ".") === 0);
-    }
+    function matchesVC(full) { return full === target; }      // the full name: two vCenters may share a first label
     var read = false;
     if (kind === "ds") {
       var vcs = d.vcenters || [];

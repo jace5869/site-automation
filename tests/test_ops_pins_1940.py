@@ -693,7 +693,8 @@ class PinPageTests(unittest.TestCase):
                 assert.equal(view(b).word, 'Not read');
                 assert.equal(view(vc.short).word, 'Not read');
                 ST.data.read.not_read = [];
-                assert.equal(view(vc.short).word, 'Not found');
+                assert.equal(view(b).word, 'Not found');
+                assert.equal(view(vc.short).word, 'Not read');       // a first label alone names no vCenter
             """)
 
     def test_missing_pin_requires_successful_cluster_read(self):
@@ -706,7 +707,8 @@ class PinPageTests(unittest.TestCase):
             assert.equal(word('na-siteb-02'), 'Not read');
             assert.equal(word('na-sitea-01'), 'Not found');
             assert.equal(word('missing', 'ds'), 'Not read');
-            assert.equal(word('sitea-vc01', 'ds'), 'Not found');
+            assert.equal(word(ST.data.vcenters[0].name, 'ds'), 'Not found');
+            assert.equal(word(ST.data.vcenters[0].short, 'ds'), 'Not read');
             ST.data.feeds.find(f=>f.key==='na:a').read = false;
             assert.equal(word('na-sitea-01'), 'Not read');
         """)
