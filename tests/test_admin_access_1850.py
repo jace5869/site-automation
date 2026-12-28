@@ -166,6 +166,21 @@ class Access(unittest.TestCase):
                 self.assertIn("Use the Access tab", body)
                 self.assertIn(name, body)
 
+    def test_import_without_page_rights_removes_them_as_previewed(self):
+        store = self.cfg.access
+        doc, error = store.read()
+        old = {"demands": {"mode": "open", "Edit": {"person": [fixture.ADMIN], "group": []}}}
+        store.save(dict(doc, portal_page_access=old), store.revision(doc, error), fixture.ADMIN, "2026-12-28T08:00:00+00:00")
+        form = dict(op="preview", revision=store.revision(*store.read()), document=json.dumps(portal_access.empty()))
+        status, body, _ = self.http("/admin", form=form)
+        self.assertEqual(status, 200, body)
+        self.assertRegex(body, r"(?m)^-.*Edit")
+        proof = re.search(r'name="proof" value="([^"]+)"', body).group(1)
+        sent = html.unescape(re.search(r'name="document" value="([^"]+)"', body).group(1))
+        status, body, _ = self.http("/admin", form=dict(form, op="apply", proof=proof, document=sent))
+        self.assertEqual(status, 303, body)
+        self.assertEqual(store.read()[0].get("portal_page_access"), {"demands": {"mode": "open"}})      # the page itself stays as it is
+
     def test_legacy_additions_refused(self):
         store = self.cfg.access
         pages = {"demands": {"Edit": {"person": [fixture.ADMIN], "group": []}}}

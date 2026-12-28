@@ -31,10 +31,10 @@ class Cache:
         self.busy = set()
         self.values = {}
 
-    def peek(self, key):
+    def peek(self, key, max_age=900):
         with self.condition:
             hit = self.values.get(key)
-            return hit[1] if hit else None
+            return hit[1] if hit and time.monotonic() - hit[0] < max_age else None
 
     def drop(self, key, value):
         """Forget this answer, not a newer one another request has already built."""

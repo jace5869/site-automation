@@ -8682,7 +8682,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token="", tab="o
                 _rt_chip(int(r.get("rating") or 0)),
                 _st_chip(r.get("status", "")),
                 int(r.get("seconds") or 0),
-                esc(r.get("model", "")),
+                breakable_name(r.get("model", "")),
             )
             for r in rows
         )
@@ -8743,7 +8743,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token="", tab="o
             when_cell(in_zone(datetime.datetime.fromtimestamp(int(r.get("at") or 0), datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), cfg.tz)),
             breakable_name(r.get("user", "")),
             esc(r.get("item_type", "")),
-            esc(r.get("item_title") or r.get("item_id", "")),
+            breakable_name(r.get("item_title") or r.get("item_id", "")),
             "s-ok" if r.get("rating") == "useful" else ("s-critical" if r.get("rating") == "wrong" else "s-warning"),
             esc(str(r.get("rating", "")).capitalize()),
             esc(r.get("layout", "")),
@@ -9073,7 +9073,7 @@ class WallFeedback(object):
 
 def breakable_name(name):
     """A card name in a narrow table cell: whole, but allowed to break after a dot (1.191.1)."""
-    return esc(name).replace(".", ".<wbr>")
+    return re.sub(r"(?<=[._/:-])(?=[^._/:-])", "<wbr>", esc(name))
 
 
 def when_cell(text):

@@ -222,6 +222,10 @@
     if (panel._askBackdrop) panel._askBackdrop.hidden = !on;
   }
   const FOCUSABLE = 'button,[href],input,textarea,select,summary,[tabindex]:not([tabindex="-1"])';
+  function focusable(panel, rule) {
+    return Array.from(panel.querySelectorAll(rule || FOCUSABLE)).filter(n => !n.disabled && !n.closest("[hidden]") && n.getClientRects().length);
+  }
+  function focusIn(panel) { (focusable(panel, "textarea")[0] || focusable(panel)[0])?.focus(); }
   function dressWindow(panel, closeFn) {
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
@@ -232,7 +236,7 @@
     panel._askBackdrop = backdrop;
     panel.addEventListener("keydown", e => {
       if (e.key !== "Tab") return;
-      const nodes = Array.from(panel.querySelectorAll(FOCUSABLE)).filter(n => !n.disabled && !n.closest("[hidden]") && n.getClientRects().length);
+      const nodes = focusable(panel);
       if (!nodes.length) return;
       const first = nodes[0], last = nodes[nodes.length - 1];
       if (e.shiftKey && (document.activeElement === first || !panel.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
@@ -240,8 +244,8 @@
     });
     // focus that lands on the page behind the window comes back in (a dialog on top keeps its own focus)
     document.addEventListener("focusin", e => {
-      if (panel.hidden || panel.contains(e.target) || e.target.closest("dialog, .ask-onrow")) return;
-      (panel.querySelector("textarea:not([hidden])") || panel.querySelector(FOCUSABLE))?.focus();
+      if (!panel.isConnected || panel.hidden || panel.contains(e.target) || e.target.closest("dialog, .ask-onrow")) return;
+      focusIn(panel);
     });
     mountRail(panel);
   }
@@ -454,7 +458,9 @@
           tb.append(tr);
         }
         tbl.append(th, tb);
+        for (const tr of tb.rows) Array.from(tr.cells).forEach((td, i) => { td.dataset.label = b.columns[i] || ""; });
         box.append(tbl);
+        fitTable(box);
         wrap.append(box);
       } else if (b.kind === "item" || b.kind === "group") {
         const card = el("article", "ask-card lvl-" + b.level);
@@ -566,7 +572,8 @@
     if (e.altKey && e.code === "KeyA") {
       e.preventDefault();
       if (current.panel.hidden) current.open(); else close();
-    } else if (e.key === "Escape" && !current.panel.hidden && !document.querySelector("dialog[open]")) { e.preventDefault(); close(); }
+    } else if (e.key === "Escape" && !current.panel.hidden &&
+               !Array.from(document.querySelectorAll("dialog[open]")).some(d => !d.contains(current.panel))) { e.preventDefault(); close(); }
   });
 
   async function stream(response, onEvent) {
@@ -667,6 +674,8 @@
   function attach(key, title, quote, container, kindOverride) {
     if (current && current.key !== key) {
       current.cancel();
+      setOpen(current.panel, false);
+      current.panel._askBackdrop?.remove();
       current.panel.remove();
       if (!current.reusedGlobal) current.trigger.remove();
       current = null;

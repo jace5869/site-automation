@@ -1590,7 +1590,7 @@ def submit(portal, cn, form, now):
                     raise ValueError("Use the Access tab to add template groups (%s %s %s)." % (key, field, name))
         pages = new.get("portal_page_access", {})
         check_legacy_pages(cfg, doc, pages, import_actor=cn, recover=bool(warning))   # a damaged file has no modes to compare with
-        if pages:
+        if pages or doc.get("portal_page_access"):      # none in the file = none after Apply, as the preview shows
             new["portal_page_access"] = pages
         validate_page_groups(cfg, pages)
         token = get("portal-token")

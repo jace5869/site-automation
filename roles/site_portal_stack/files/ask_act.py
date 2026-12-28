@@ -1078,30 +1078,52 @@ _RO_PS_PIPE_CMDS = frozenset((
     "select-object", "where-object", "sort-object", "format-table", "format-list",
     "measure-object", "group-object", "out-string",
 ))
-_RO_PS_CMD_RX = re.compile(r"^(?:Get|Test|Measure|Select|Format|Show|Find|Resolve)-[A-Za-z][A-Za-z0-9]*$", re.I)
+_RO_PS_CMD_RX = re.compile(r"^(?:(?:Get|Test|Measure|Find)-[A-Za-z][A-Za-z0-9]*|Resolve-(?:DnsName|Path))$", re.I)
+_RO_PS_BARE_CMDS = frozenset(("get-windowsupdate", "get-wulist", "test-computersecurechannel"))   # can install or repair
+_RO_SORT_RX = re.compile(r"-[bdfghinrsuVMRzc]*(?:k[0-9.,bdfghnrMRV]*|t.*)?|--(?:reverse|unique|numeric-sort|human-numeric-sort|version-sort|key=.*)")
+_RO_RPM_RX = re.compile(r"-q[acdfgilpRsv]*|-V[afpv]*|-[afilpRsv]+|--(?:query|verify|all|info|list|last|changelog|scripts|requires|provides|file|package)")
+_RO_WRITE_OPTS = {                                      # an option that makes a reading command write or change something
+    "date": re.compile(r"--s|-[a-zA-Z]*s|\d{8,}(?:\.\d+)?$"),
+    "ss": re.compile(r"--[kd]|-[a-zA-Z0-9]*[KD]"),
+    "blkid": re.compile(r"--[cgw]|-[a-zA-Z]*[cgw]"),
+    "file": re.compile(r"--comp|-[a-zA-Z]*C"),
+    "ausearch": re.compile(r"--ch"),
+}
+_RO_X509_OPTS = frozenset((
+    "-in", "-inform", "-noout", "-text", "-dates", "-startdate", "-enddate", "-subject", "-issuer", "-serial",
+    "-fingerprint", "-sha1", "-sha256", "-checkend", "-checkhost", "-checkip", "-ext", "-purpose", "-nameopt",
+    "-certopt", "-email", "-hash", "-modulus", "-pubkey",
+))
+_RO_S_CLIENT_OPTS = frozenset((
+    "-connect", "-servername", "-showcerts", "-brief", "-quiet", "-status", "-starttls", "-proxy", "-alpn",
+    "-tls1_2", "-tls1_3", "-verify", "-verify_return_error", "-verify_hostname", "-cafile", "-capath", "-cert", "-key",
+))
 _RO_ONTAP_CMDS = frozenset((
     "volume", "vol", "aggregate", "aggr", "snapmirror", "snapshot", "lun", "node", "vserver",
     "network", "storage", "cluster", "system", "event",
 ))
-_ONTAP_MUTATORS = frozenset((
-    "modify", "create", "delete", "destroy", "remove", "resize", "offline", "online", "resync",
-    "break", "quiesce", "abort", "release", "restore", "revert", "takeover", "giveback", "halt",
-    "reboot", "migrate", "move", "update", "add-rule", "remove-rule", "set", "start", "stop",
+_ONTAP_NOUNS = frozenset((                               # what may stand between the first word and "show"
+    "aggregate", "alert", "autosupport", "broadcast-domain", "chassis", "cifs", "config", "date", "destination",
+    "disk", "dns", "efficiency", "environment", "export-policy", "failover", "fcp", "firmware", "ha", "health",
+    "history", "igroup", "image", "interface", "ipspace", "iscsi", "language", "license", "log", "mapping", "nfs",
+    "node", "ntp", "peer", "policy", "port", "qtree", "quota", "route", "rule", "server", "service", "session",
+    "share", "shelf", "snapshot", "status", "subsystem", "time-service", "volume",
 ))
 
 
-def _first_non_opt(args):
-    skip_next = False
-    for a in args:
-        if skip_next:
-            skip_next = False
-            continue
-        if a in ("--enablerepo", "--disablerepo", "-u", "--unit", "--setopt", "-H", "-M", "-n"):
-            skip_next = True
-            continue
-        if a.startswith("-"):
-            continue
-        return a.lower()
+def _verb(args, flags=(), valued=()):
+    """The command word behind known options only. None = an option that is not known here ("changes the host")."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in valued:
+            i += 2
+        elif a in flags or any(v.startswith("--") and a.startswith(v + "=") for v in valued):
+            i += 1
+        elif a.startswith("-"):
+            return None
+        else:
+            return a.lower()
     return ""
 
 
@@ -1122,60 +1144,57 @@ def _is_readonly_segment(seg, is_pipe=False):
     low_args = [a.lower() for a in args]
 
     # PowerShell / PowerCLI filters & cmdlets
-    if "-outfile" in low_args or any(a.startswith("-outfile:") for a in low_args):
+    if any(a.startswith("-outf") for a in low_args):
+        return False
+    if "-" in cmd and "(" in seg:                       # Get-VM (Remove-...): the inner command runs first
         return False
     if is_pipe:
         if cmd in _RO_PS_PIPE_CMDS:
             return True
         if cmd == "sort":
-            return not any(a in ("-o", "--output") or a.startswith("--output=") for a in low_args)
+            return all(_RO_SORT_RX.fullmatch(a) for a in args if a.startswith("-"))
         if cmd == "uniq":                               # "uniq in out" writes a file
             return all(a.startswith("-") for a in args)
         return cmd in _RO_PIPE_CMDS
 
     if cmd == "hostname":                               # "hostname <name>" and -F set the name
         return all(a in _RO_HOSTNAME_OPTS for a in args)
-    if cmd == "date" and any(re.match(r"--s|-[a-zA-Z]*s|\d{8,}(?:\.\d+)?$", a) for a in args):
-        return False
-    if cmd == "ss" and any(a.startswith("--k") or re.match(r"-[a-zA-Z0-9]*K", a) for a in args):
+    if cmd in _RO_WRITE_OPTS and any(_RO_WRITE_OPTS[cmd].match(a) for a in args):
         return False
     if cmd in _RO_SIMPLE_CMDS:
         return True
     if _RO_PS_CMD_RX.fullmatch(cmd0):
-        return True
+        return cmd not in _RO_PS_BARE_CMDS or not args
     if cmd == "systemctl":
-        return _first_non_opt(args) in {
+        return _verb(args, ("--no-pager", "--no-legend", "-l", "--full", "-a", "--all", "-q", "--quiet", "--failed", "--plain"),
+                     ("-n", "--lines", "-o", "--output", "-t", "--type", "--state", "-p", "--property")) in {
             "status", "is-active", "is-enabled", "is-failed", "list-units", "list-unit-files",
             "list-timers", "list-sockets", "list-dependencies", "show", "cat",
         }
     if cmd == "journalctl":
-        bad_prefixes = ("--vacuum", "--rotate", "--flush", "--sync", "--relinquish",
-                        "--smart-relinquish", "--setup-keys", "--update-catalog")
+        bad_prefixes = ("--v", "--ro", "--fl", "--syn", "--rel", "--sm", "--se", "--up", "--cursor-f", "--forc")
         return not any(a.startswith(bad_prefixes) for a in low_args)
     if cmd == "chronyc":
-        return _first_non_opt(args) in {
+        return _verb(args, ("-n", "-N", "-a", "-c", "-v", "-4", "-6"), ("-h",)) in {
             "tracking", "sources", "sourcestats", "activity", "ntpdata", "rtcdata", "serverstats", "waitsync",
         }
     if cmd in ("dnf", "yum"):
-        sub = _first_non_opt(args)
+        sub = _verb(args, ("-q", "--quiet", "-v", "-C", "--cacheonly", "--showduplicates"),
+                    ("--enablerepo", "--disablerepo", "--setopt"))
         if sub in {"list", "info", "check-update", "repolist", "provides", "whatprovides", "search", "repoquery"}:
             return True
-        if sub == "history":
-            return not any(a in {"undo", "redo", "rollback"} for a in low_args)
-        return False
+        return sub == "history" and low_args[-1] in {"history", "list", "info", "userinstalled"}
     if cmd == "rpm":
-        if any(a.startswith(("--install", "--erase", "--upgrade", "--freshen", "--reinstall", "--setperms", "--setugids")) for a in low_args):
+        if not all(_RO_RPM_RX.fullmatch(a) for a in args if a.startswith("-")):
             return False
-        if any(re.fullmatch(r"-[a-zA-Z]*[ieU][a-zA-Z]*", a) for a in args):
-            return False
-        return any(a in ("-V", "--verify", "--query") or a.startswith("-q") for a in args)
+        return bool(args) and (args[0] in ("--verify", "--query") or args[0].startswith(("-q", "-V")))
     if cmd in ("podman", "docker"):
-        return _first_non_opt(args) in {"ps", "logs", "inspect", "images", "info", "version", "stats", "top", "port"}
+        return _verb(args) in {"ps", "logs", "inspect", "images", "info", "version", "stats", "top", "port"}
     if cmd == "ip":
-        obj = _first_non_opt(args)
-        if obj not in {"addr", "a", "address", "link", "l", "route", "r", "neigh", "n"}:
+        rest = [a for a in args if a not in ("-4", "-6", "-s", "-d", "-o", "-c", "-j", "-p", "-br", "-brief", "-details", "-statistics")]
+        if not rest or rest[0] not in {"addr", "a", "address", "link", "l", "route", "r", "neigh", "n"}:
             return False
-        return not any(a in {"add", "del", "delete", "set", "replace", "change", "flush", "append", "prepend"} for a in low_args)
+        return len(rest) == 1 or rest[1] in {"show", "sh", "list", "ls", "lst", "get"} or (rest[0].startswith("a") and rest[1] == "s")
     if cmd == "firewall-cmd":
         ok_prefix = ("--list-", "--get-", "--query-", "--zone=")
         saw_ro = False
@@ -1190,19 +1209,16 @@ def _is_readonly_segment(seg, is_pipe=False):
     if cmd == "fapolicyd-cli":
         return bool(low_args) and all(a in {"--list", "--check-config", "--check-status", "--check-trustdb", "--dump-db"} for a in low_args)
     if cmd in ("timedatectl", "hostnamectl", "localectl"):
-        sub = _first_non_opt(args)
-        return (not sub) or sub in {"status", "show", "timesync-status"}
+        return _verb(args, ("--no-pager", "-a", "--all", "-l", "--full")) in {"", "status", "show", "timesync-status"}
     if cmd == "sysctl":
-        if any(a in ("-w", "--write", "-p", "--load", "--system") or "=" in a for a in low_args):
-            return False
-        return bool(args)
+        return bool(args) and all(a in ("-a", "--all", "-n", "--values", "-N", "--names", "-e", "--ignore")
+                                  or re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]*", a) for a in args)
     if cmd == "openssl":
-        sub = _first_non_opt(args)
-        if "-out" in low_args:
-            return False
-        return (sub == "x509" and "-noout" in low_args) or sub == "s_client"
+        opts = {a for a in low_args[1:] if a.startswith("-")}
+        return ((low_args[:1] == ["x509"] and "-noout" in opts and opts <= _RO_X509_OPTS)
+                or (low_args[:1] == ["s_client"] and opts <= _RO_S_CLIENT_OPTS))
     if cmd in _RO_ONTAP_CMDS:
-        return "show" in low_args and not any(a in _ONTAP_MUTATORS for a in low_args)
+        return "show" in low_args and all(a in _ONTAP_NOUNS for a in low_args[:low_args.index("show")])
     return False
 
 
@@ -1215,7 +1231,7 @@ def command_changes_host(cmd):
     if "\n" in text or "\r" in text:
         return True
     # Strip token-bounded harmless stderr redirects only
-    cleaned = re.sub(r"(?:^|\s)2\s*>\s*/dev/null(?=\s|$)|(?:^|\s)2\s*>&\s*1(?=\s|$)", " ", text).strip()
+    cleaned = re.sub(r"(?:^|\s)2>\s*/dev/null(?=\s|$)|(?:^|\s)2>&1(?=\s|$)", " ", text).strip()
     if not cleaned:
         return True
     steps = cleaned.split("&&")
