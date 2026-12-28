@@ -73,7 +73,7 @@
     "slug": "vi-monitoring-sop",
     "file": "VI_MONITORING_SOP.md",
     "title": "SOP: monitoring VMware and NetApp",
-    "lead": "The daily check, who must agree to what, the ticket, escalation, handover and a record sheet to print.",
+    "lead": "How to use the VI & NetApp page: what things are and how to operate.",
     "area": "Getting started",
     "pdf": "Site-Automation-VI-Monitoring-SOP.pdf"
   },

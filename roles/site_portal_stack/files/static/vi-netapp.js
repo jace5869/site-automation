@@ -3128,8 +3128,8 @@
     var links = el("p", "gl-help-links", [
       el("a", "gl-btn", "VI for beginners: the full guide", {href: BASE + "docs/vi-for-beginners", title: "Opens the Docs page: the words, a five-minute morning check, what to do for each problem"}),
       el("a", "gl-btn", "As a PDF", {href: BASE + "docs/pdf/Site-Automation-VI-for-Beginners.pdf", title: "The same guide to print"}),
-      el("a", "gl-btn", "SOP: daily check and who to call", {href: BASE + "docs/vi-monitoring-sop", title: "Opens the Docs page: the daily check, who must agree to what, ticket, escalation, handover"}),
-      el("a", "gl-btn", "SOP as a PDF", {href: BASE + "docs/pdf/Site-Automation-VI-Monitoring-SOP.pdf", title: "To print, with the blanks to fill in and the weekly record sheet"})
+      el("a", "gl-btn", "SOP: how to use this page", {href: BASE + "docs/vi-monitoring-sop", title: "Opens the Docs page: what things are and how to operate"}),
+      el("a", "gl-btn", "SOP as a PDF", {href: BASE + "docs/pdf/Site-Automation-VI-Monitoring-SOP.pdf", title: "Opens the SOP as a PDF to print"})
     ]);
     openSheet({title: "How to read this page", sub: "One screen, for someone new to VI", crumbs: crumbsFor(tab, "Help"), body: [inner, links], isRefresh: isRefresh});
   }

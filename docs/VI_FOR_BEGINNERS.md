@@ -85,8 +85,7 @@ Do it in this order. Write down only what is new since yesterday.
 
 Nothing critical and everything read? Then you are done.
 
-The full procedure, with who to call, the ticket, the handover and a record sheet to print, is **SOP: monitoring VMware
-and NetApp**.
+For the daily check and what to check first, see [SOP: monitoring VMware and NetApp](VI_MONITORING_SOP.md).
 
 ## 4. Before you change anything
 

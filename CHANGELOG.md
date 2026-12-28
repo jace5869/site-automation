@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.197.0 — 2026-12-28
+
+- **VI & NetApp SOP, short**: the SOP is now a how-to-use guide of two pages. Chapter 1 says what each part,
+  gauge and state of the page means. Chapter 2 is how to operate: the daily and weekly check, what to check
+  first, pins, and what to do when data looks old. Chapter 3 is the change record. The ticket template,
+  escalation, handover, record sheet, who-to-call and setup text are gone. The page's Help link is now
+  **SOP: how to use this page**.
+- The SOP is kept current by a test: a release that adds or renames a tab, gauge, state or overview section
+  of the page, or changes the page without a row in the change record, does not pass.
+
+**To set up** — Sync the AAP project and run **Site portal - deploy** to get the new SOP in Docs and in the
+page's Help. No template setup is needed.
+
 ## 1.196.0 — 2026-12-28
 
 - **Report email off, address typed at launch**: **AAP - health check**, the **PKI bundle check** and the
