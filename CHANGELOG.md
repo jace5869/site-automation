@@ -32,7 +32,7 @@
 
 1. Run **Site portal - deploy**.
 2. A page that a change for one person has locked before stays locked: open **Admin > Access**, choose the page and set it
-   to **Open** again.
+   back to **Everyone who can use the portal**.
 3. Going back to an older portal: it cannot read saved blocks. Copy back `/data/access.json` and
    `/data/portal-grants.json` from before the update.
 
