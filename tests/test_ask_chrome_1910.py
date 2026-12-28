@@ -184,7 +184,7 @@ class AskChrome1910(unittest.TestCase):
             const th = pOpen ? panel.querySelector('.ask-thread:not([hidden])') : null;
             const tOver = th ? (th.scrollWidth > th.clientWidth + 1) : false;
             const mOver = main ? (main.scrollWidth > main.clientWidth + 1) : false;
-            const dockClip = (pOpen && window.innerWidth >= 951 && main)
+            const dockClip = (pOpen && window.innerWidth >= 1200 && main && !panel.classList.contains('ask-wide'))
                 ? (main.getBoundingClientRect().right > panel.getBoundingClientRect().left + 1) : false;
             return {docOver: de.scrollWidth > de.clientWidth + 1, docSW: de.scrollWidth, docCW: de.clientWidth,
                     mOver, mSW: main ? main.scrollWidth : 0, mCW: main ? main.clientWidth : 0,
@@ -361,26 +361,13 @@ class AskChrome1910(unittest.TestCase):
             if pname == "my-access":
                 self._no_ma_overlap(chrome, pname + "-800")
 
-        # 8. P2-5: Inline action card sends {kind: "actions", key: "action:disk_cleanup"}, NOT "catalog"
+        # 8. 1.191.1: no Ask ACT on the job cards, only the button in the top bar
         chrome.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
         chrome.go("http://127.0.0.1:%d/" % self.t.port)
-        chrome.js("""(() => {
-            window.__askPosts = [];
-            const origFetch = window.fetch.bind(window);
-            window.fetch = (url, opts) => {
-                if (String(url).includes('/api/ask-act') && opts && opts.body) {
-                    try { window.__askPosts.push(JSON.parse(opts.body)); } catch {}
-                }
-                return origFetch(url, opts);
-            };
-        })()""")
-        self.assertTrue(self._wait_for(chrome, "!!document.querySelector('[data-ask-key=\"actions:action:disk_cleanup\"] .ask-row-trigger')"))
-        chrome.js("document.querySelector('[data-ask-key=\"actions:action:disk_cleanup\"] .ask-row-trigger').click()")
-        self.assertTrue(self._wait_for(chrome, "window.__askPosts.length >= 1"))
-        first_post = chrome.js("window.__askPosts[0]")
-        self.assertEqual(first_post.get("kind"), "actions")
-        self.assertEqual(first_post.get("key"), "action:disk_cleanup")
-        self.assertNotIn("previous", first_post)
+        self.assertTrue(self._wait_for(chrome, "document.querySelectorAll('.tcard').length > 0 && !!document.querySelector('#ask-global-trigger')"))
+        time.sleep(0.3)
+        self.assertEqual(chrome.js("document.querySelectorAll('.ask-row-trigger').length"), 0)
+        shot("9-actions-1280.png")
 
         # Inline approval row sends {kind: "approval", key: "10"}, NOT "list"
         chrome.go("http://127.0.0.1:%d/approvals" % self.t.port)

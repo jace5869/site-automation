@@ -4928,13 +4928,14 @@ class Portal(object):
         t = time.time()
         hit_fix = self.fix_cache.peek(cn)
         scope = self.fix_scope(cn)                      # taken before the reads: an answer built while access changes is not kept for the new access
-        count = hit_fix[1][0]["n"] if hit_fix and hit_fix[0] == scope else None
+        kept = hit_fix[1][0] if hit_fix and hit_fix[0] == scope else None
+        count = dict(tofix=kept["n"] if kept else None, tofix_by=kept["by"] if kept else None)
         with self.lock:
             hit = self.summaries.get(cn)
             if hit and t - hit[0] < 10 and hit[2] == scope:
-                return dict(hit[1], tofix=count)
+                return dict(hit[1], **count)
         jobs, launched = self.job_list(cn, "mine", 50), self.launched()
-        out = {"tofix": count, "running": len([j for j in jobs if j["status_group"] == "running"]),
+        out = {**count, "running": len([j for j in jobs if j["status_group"] == "running"]),
                "off": len([c for c in self.catalog(cn, cached=True) if c["off"]]),
                "recent": [{"id": j["id"], "title": j["title"], "group": j["status_group"], "status": j["status"], "grp": j["grp"], "waiting": j["waiting"],
                            "again": again_href(self.cfg, self, cn, launched.get(j["id"], {})) if j["status_group"] != "running" else ""} for j in jobs
@@ -6084,6 +6085,12 @@ def actions_url(cfg):
     return cfg.path + ("actions" if getattr(cfg, "start_page", False) else "")
 
 
+# 1.191.1: the bar only offers what belongs to the page. "" = every line; a page not named here has no To fix.
+# VI & NetApp has none: its own first list is the same one.
+FIX_PAGES = {"home": "", "actions": "", "jobs": "jobs", "insights": "tickets", "snapmirror": "ops", "snapshots": "ops"}
+FIND_PAGES = ("home", "actions", "action", "jobs", "ops", "netapp", "containers")
+
+
 def shell(cfg, title, body, user="", token="", page="", data=None, head="", preview_denied=False, ask_kind="", ask_key=""):
     """A page in the report website's look: the banner, the bar (the portal's pages, who, the colours switch), the body; its
     scripts are static/portal-theme.js (the colours chosen last time) and static/portal.js (no inline script, no inline style)."""
@@ -6160,13 +6167,15 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
     parts = user.split(".")
     name = ("%s %s" % (parts[1].title(), parts[0].title())) if len(parts) >= 3 and parts[-1].isdigit() else user or "Account"
     initials = "".join(w[0] for w in name.split())[:2].upper()
-    fix = "" if start else ('<button type="button" class="tofix-trigger" aria-controls="tofix-panel" aria-expanded="false" '
-                            'aria-haspopup="dialog">To fix<span id="tofix-n"></span></button>')
+    fix = "" if start or page not in FIX_PAGES else (
+        '<button type="button" class="tofix-trigger" data-only="%s" aria-controls="tofix-panel" aria-expanded="false" '
+        'aria-haspopup="dialog">To fix<span id="tofix-n"></span></button>' % FIX_PAGES[page])
+    find = "" if page not in FIND_PAGES else (
+        '<div class="b-find"><input type="search" role="combobox" id="b-find" placeholder="Find a host" aria-label="Find a host" '
+        'aria-autocomplete="list" aria-controls="b-findlist" aria-expanded="false" autocomplete="off" minlength="2" maxlength="80">'
+        '<div class="b-findlist" role="listbox" id="b-findlist" aria-label="Search results" hidden></div></div>')
     bar = ('<div class="appbar">%s<div class="appbar-in"><a class="home" href="%s">%s%s%s</a>'
-           '<nav class="nav" aria-label="Portal">%s</nav><div class="tools">%s'
-           '<div class="b-find"><input type="search" role="combobox" id="b-find" placeholder="Find a host" aria-label="Find a host" '
-           'aria-autocomplete="list" aria-controls="b-findlist" aria-expanded="false" autocomplete="off" minlength="2" maxlength="80">'
-           '<div class="b-findlist" role="listbox" id="b-findlist" aria-label="Search results" hidden></div></div>%s%s'
+           '<nav class="nav" aria-label="Portal">%s</nav><div class="tools">%s%s%s%s'
            '<button class="b-user" type="button" aria-haspopup="dialog" aria-controls="b-usermenu" aria-expanded="false" aria-label="%s">'
            '<span class="b-av">%s</span><span class="b-name">%s</span> ▾</button>'
            '<div class="b-usermenu" id="b-usermenu" role="dialog" aria-label="User menu" hidden>'
@@ -6174,7 +6183,7 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
            '<div class="b-ulinks">%s</div></div></div></div>%s</div>'
            % (CONTOUR_SVG, cfg.path, ('<img class="logo" src="%sstatic/logo?v=%d" alt="%s">' % (cfg.path, cfg.logo_v, esc(cfg.title))) if cfg.logo
               else '<span class="mark" aria-hidden="true">%s</span>' % esc((cfg.title[:1] or "S").upper()), esc(cfg.title),
-              fz(until and site_festive.tree(st)), nav, fix, bar_ask, fz(until and site_festive.menu(st, cfg.season_parts)),
+              fz(until and site_festive.tree(st)), nav, fix, find, bar_ask, fz(until and site_festive.menu(st, cfg.season_parts)),
               esc(name), esc(initials), esc(name), esc(user), esc(user), looks, seg, user_links,
               fz(until and site_festive.lights(st, "sleigh" in site_festive.parts_of(st, cfg.season_parts)))))
     festive_head = ('<link rel="stylesheet" href="%sstatic/festive.css?v=%s"><script src="%sstatic/festive.js?v=%s"></script>'
@@ -6450,9 +6459,8 @@ def home_page(cfg, portal, cn, query=None, start=False):
                     (c["wf"], esc(" ".join([c["title"], c["line"]] + c["labels"]).lower()), esc(c["name"]), esc(c["title"].lower()),
                      "" if c in vis else " hidden", sprite_icon(c["icon"]), esc(c["title"]), origin, esc(c["line"]), link))
         off = c["off"]
-        ask_attr = (' data-ask-key="actions:action:%s"' % esc(c["name"])) if (getattr(cfg, "act_enabled", False) and not off) else ""
         return ('<li data-wf="%d" data-failed="%d" data-q="%s" data-name="%s" data-title="%s"%s><article class="card tcard%s"><div class="top"><span class="ico">%s</span><h3>%s</h3></div>'
-                '<div class="meta"><span class="ty">%s</span>%s</div>%s%s%s<div class="acts2"%s><a class="btn" href="%sactions/%s/details" data-details>Details</a>%s</div></article></li>'
+                '<div class="meta"><span class="ty">%s</span>%s</div>%s%s%s<div class="acts2"><a class="btn" href="%sactions/%s/details" data-details>Details</a>%s</div></article></li>'
                 % (1 if c["wf"] else 0, 1 if c in bad else 0, esc(" ".join([c["title"], c["line"]] + c["labels"]).lower()), esc(c["name"]), esc(c["title"].lower()),
                    "" if c in vis else " hidden", " off" if off else "",
                    sprite_icon(c["icon"]), esc(c["title"]), "Workflow" if c["wf"] else "Job template",
@@ -6461,7 +6469,6 @@ def home_page(cfg, portal, cn, query=None, start=False):
                    ('<p>%s</p>' % esc(c["line"])) if c["line"] else '<p class="none">No description</p>', last_run_html(cfg, c["last"]) if not off else
                    '<p class="offline" title="%s">%s<span>Off: %s</span></p>' % (esc(page_note(off)), icon("lock"), esc(page_note(off))),
                    ('<div class="lab">%s</div>' % "".join('<span class="tg">%s</span>' % esc(l) for l in c["labels"])) if c["labels"] else "",
-                   ask_attr,
                    cfg.path, esc(c["name"]),
                    ('<a class="btn pri" href="%sactions/%s"%s data-run>Run %s</a>' % (cfg.path, esc(c["name"]), picks, icon("arrow"))) if not off else ""))
     groups = {}

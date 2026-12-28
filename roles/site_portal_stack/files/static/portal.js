@@ -1561,7 +1561,10 @@ function liveBadges() {
       fails = 0;
       show(bJobs, r.running);
       show(bAppr, r.approvals);
-      if ($("tofix-n")) $("tofix-n").textContent = r.tofix == null ? "" : " (" + r.tofix + ")";
+      if ($("tofix-n")) {
+        const only = $("tofix-n").parentElement.dataset.only;
+        $("tofix-n").textContent = r.tofix == null ? "" : " (" + (only ? r.tofix_by?.[only] || 0 : r.tofix) + ")";
+      }
       if ($("b-recent")) window.SiteToFix?.recent(r);
       let seen = {};
       try { seen = JSON.parse(localStorage.getItem(key) || "{}"); } catch (e) { seen = {}; }

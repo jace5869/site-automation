@@ -160,7 +160,12 @@ def build(providers, now):
             r["age"] = "%dd" % (minutes // 1440) if minutes >= 1440 else "%dh" % (minutes // 60) if minutes >= 60 else "%dm" % minutes
         items.append(r)
     quiet = sum(i["quiet"] for i in items)
-    return dict(at=local(now, "%H:%M"), n=len(items) - quiet, crit=sum(i["sev"] == "crit" and not i["quiet"] for i in items),
+    by = {}
+    for i in items:
+        if not i["quiet"]:
+            key = i["id"].partition(":")[0]
+            by[key] = by.get(key, 0) + 1
+    return dict(at=local(now, "%H:%M"), n=len(items) - quiet, by=by, crit=sum(i["sev"] == "crit" and not i["quiet"] for i in items),
                 items=items, quiet=quiet, sources=sources), hosts
 
 

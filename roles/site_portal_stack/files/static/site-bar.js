@@ -261,14 +261,23 @@
     for (const s of data.sources) if (s.note) container.append(el("p", "note", s.note));
   }
 
-  function loadFix(box) {
+  // the lines of this page only, counted again
+  function onlyFor(data, only) {
+    if (!only) return data;
+    const items = data.items.filter(i => i.id.startsWith(only + ":")), open = items.filter(i => !i.quiet);
+    return {...data, items, n: open.length, crit: open.filter(i => i.sev === "crit").length, quiet: items.length - open.length,
+            sources: data.sources.filter(s => s.key === only)};
+  }
+
+  function loadFix(box, only) {
     async function read() {
       if (box.getAttribute("aria-busy") === "true") return;
       box.setAttribute("aria-busy", "true");
       if (!box.childElementCount) box.textContent = "Reading ...";
       try {
-        const data = await call("api/tofix");
+        const all = await call("api/tofix"), data = onlyFor(all, only);
         render(box, data, {refresh:read});
+        if (all.n > data.n) box.append(siteLink("See all " + all.n + " to fix on Actions", BASE + "actions", "btn sm"));
         if ($("tofix-n")) $("tofix-n").textContent = " (" + data.n + ")";
       } catch (e) {
         failed(box, e, read);
@@ -308,7 +317,7 @@
   window.SiteToFix = {render, recent};
   if (trigger) trigger.addEventListener("click", () => {
     trigger.setAttribute("aria-expanded", "true");
-    loadFix(sheet("tofix-panel", "To fix", trigger));
+    loadFix(sheet("tofix-panel", "To fix", trigger), trigger.dataset.only);
   });
   if ($("tofix-start")) loadFix($("tofix-start"));
 })();

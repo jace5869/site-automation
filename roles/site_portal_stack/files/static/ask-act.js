@@ -211,6 +211,17 @@
     try { localStorage.setItem(WIDE_STORE, on ? "1" : "0"); } catch {}
     document.documentElement.classList.toggle("ask-panel-wide", !!on);
   }
+  // A table too wide for the panel shows each row as a block of name and value: nothing is cut, no side scroll.
+  const tableRoom = new ResizeObserver(entries => {
+    for (const {target: box} of entries) {
+      const width = box.clientWidth, table = box.querySelector(".ask-tbl");
+      if (!width || !table || box._askWidth === width) continue;
+      box._askWidth = width;
+      box.classList.remove("ask-stacked");
+      if (table.scrollWidth > width + 1) box.classList.add("ask-stacked");
+    }
+  });
+  function fitTable(box) { tableRoom.observe(box); }
   function setDockOpen(on) {
     document.documentElement.classList.toggle("ask-panel-open", !!on);
     if (on) {
@@ -650,8 +661,8 @@
       <div class="ask-compose">
         <div class="ask-follow-bar" hidden><span class="ask-fu-chip"><span class="ask-fu-lbl">Follow-up uses the last answer</span><button type="button" class="ask-fu-reset">Start over</button></span></div>
         <div class="ask-write">
-          <textarea aria-label="Ask ACT" rows="2" maxlength="4096"></textarea>
-          <div class="ask-line"><small class="ask-fill">Enter to send · Shift + Enter for a new line</small></div>
+          <textarea aria-label="Ask ACT" rows="1" maxlength="4096" title="Enter to send, Shift + Enter for a new line"></textarea>
+          <div class="ask-line"></div>
         </div>
         <div class="ask-fine">ACT can be wrong - check the rows it cites</div>
       </div>`;
@@ -1159,11 +1170,11 @@
     const write = el("div", "ask-write");
     const ta = el("textarea", "");
     ta.setAttribute("aria-label", "Ask ACT about VI & NetApp live");
-    ta.rows = 2;
+    ta.rows = 1;
     ta.maxLength = 4096;
-    ta.placeholder = "Ask about hosts, clusters, datastores, VMs, volumes, aggregates, SnapMirror, snapshots, or causes…";
+    ta.title = "Enter to send, Shift + Enter for a new line";
+    ta.placeholder = "Ask about hosts, VMs, datastores, volumes, snapshots…";
     const foot = el("div", "ask-line");
-    foot.append(el("small", "ask-fill", "Enter to send · Shift+Enter for a new line"));
     const stopBtn = button("■ Stop", stopActive);
     stopBtn.hidden = true;
     const sendBtn = button("Send", () => sendQuestion(ta.value), "ask-primary", "send");
@@ -1431,6 +1442,7 @@
           turn.columns.forEach((col, idx) => {
             const val = item.r[idx];
             const td = el("td", col.key === "site" ? "ask-col-nowrap" : "");
+            td.dataset.label = col.label || col.key;
             if (col.type === "bar") td.append(renderBarCell(val, col));
             else {
               td.textContent = val === null || val === undefined || val === "" ? "—" : String(val);
@@ -1451,6 +1463,7 @@
           tblBox.append(moreBtn);
         }
         card.append(tblBox);
+        fitTable(tblBox);
       }
 
       if (turn.count_by && turn.count_by.rows && turn.count_by.rows.length) {
@@ -1733,6 +1746,7 @@
               const tr = el("tr", "");
               parsedTbl.columns.forEach((c, idx) => {
                 const td = el("td", c.key === "site" ? "ask-col-nowrap" : "");
+                td.dataset.label = c.label || c.key;
                 if (c.type === "bar") td.append(renderBarCell(r[idx], c));
                 else td.textContent = r[idx] === null || r[idx] === undefined || r[idx] === "" ? "—" : String(r[idx]);
                 tr.append(td);
@@ -1743,6 +1757,7 @@
             tblBox.append(tbl);
             if (parsedTbl.limits_note) tblBox.append(el("div", "ask-limits-note", parsedTbl.limits_note));
             det.append(tblBox);
+            fitTable(tblBox);
           } else {
             det.append(el("div", "ask-reply", it.answer || ""));
           }
@@ -1872,7 +1887,7 @@
   // Row mount point: data-ask-key="<kind>:<id>" opens the card under the row sharing the same thread
   function mountAskRows() {
     if (!current || typeof current.renderInlineCard !== "function") return;
-    for (const host of all("[data-ask-key]")) {
+    for (const host of all("[data-ask-key]:not(script)")) {
       const rk = host.getAttribute("data-ask-key") || "";
       if (!rk || host.dataset.askMounted === "1") continue;
       if (config.page === "ops") continue; // VI & NetApp uses its own side-panel Ask ACT button
@@ -1884,7 +1899,6 @@
         btn.setAttribute("aria-expanded", "true");
         const q = rk.startsWith("job:") ? "Why did this job fail and what should I check first?" :
                   rk.startsWith("approval:") ? "What does this approval change and is anything risky?" :
-                  rk.startsWith("actions:action:") ? "What does this action do and when should I use it?" :
                   "Explain this item";
         const card = current.renderInlineCard(host, rk, q);
         if (host.tagName === "TR") {

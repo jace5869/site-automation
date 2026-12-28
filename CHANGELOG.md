@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.191.1 — 2026-12-28
+
+- **No Ask ACT button on the job cards** any more: the button in the top bar covers the whole list. It stays on a job's
+  own page, on approvals and on the problem rows of **VI & NetApp**.
+
+**To set up**: run **Site portal - deploy**.
+
 ## 1.191.0 — 2026-12-27
 
 - **Ask ACT answers are cards**: what is wrong, on which hosts, what to do, and the command with **Copy**. A command that

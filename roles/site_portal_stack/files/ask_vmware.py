@@ -2224,6 +2224,17 @@ def _prefill_for(template_name, action, question, query, recs=None):
     return prefill, summary
 
 
+JOB_READS = re.compile(r"\b(report|capacity planning|health|inventory|estimate|check|trends|ask a question)\b", re.I)
+
+
+def _job_badges(name, action=None):
+    """Read-only is a promise: only for a job whose name says it reads. 1.191.1: a delete job had the badge."""
+    approval = bool(action and action.get("approval")) or name == SNAPSHOT_WORKFLOW
+    if not approval and JOB_READS.search(name):
+        return ["Read-only"]
+    return ["Changes things"] + (["Needs approval"] if approval else [])
+
+
 def match_job_cards(question, query, refused_templates, missing_fields, portal, cfg, cn,
                     template_allowed_fn, report_access_fn=None, recs=None):
     """Return access-filtered job cards matching this question/query."""
@@ -2285,7 +2296,7 @@ def match_job_cards(question, query, refused_templates, missing_fields, portal, 
                 "can_run": False,
                 "denied": False,
                 "workflow": name == SNAPSHOT_WORKFLOW,
-                "badges": (["Changes things", "Needs approval"] if name == SNAPSHOT_WORKFLOW else ["Read-only"]),
+                "badges": _job_badges(name),
                 "desc": "No job for this yet",
                 "run_url": "",
                 "prefill_summary": [],
@@ -2316,14 +2327,7 @@ def match_job_cards(question, query, refused_templates, missing_fields, portal, 
             continue
 
         is_wf = (action.get("aap") or {}).get("type") == "workflow" or name == SNAPSHOT_WORKFLOW
-        changes = name == SNAPSHOT_WORKFLOW or bool(re.search(r"cleanup|restart|shut down|maintenance|vlan", name, re.I))
-        badges = []
-        if changes:
-            badges.append("Changes things")
-        if is_wf and (action.get("approval") or name == SNAPSHOT_WORKFLOW):
-            badges.append("Needs approval")
-        if not changes:
-            badges.append("Read-only")
+        badges = _job_badges(name, action)
 
         prefill, prefill_summary = _prefill_for(name, action, question, query, recs=recs)
         run_url = ""
