@@ -796,7 +796,7 @@ story += section("10. Current status and limits", [callout("note", "Where things
     "of this guide were run end to end against a simulated model endpoint; their first run against "
     "GenAI.mil is Phase 1 of the rollout.",
 ])])
-story.append(H2("What changed in 0.6.22 to 0.7.3"))
+story.append(H2("What changed in 0.6.22 to 0.7.4"))
 story += bullets([
     "**0.6.22:** the model's answer is streamed (`ACT_STREAM`; ESC cancels at once; a gateway that cannot "
     "stream falls back by itself); `ACT_TEMPERATURE=auto` (Gemini 3 and the reasoning models get their "
@@ -826,6 +826,10 @@ story += bullets([
     "stops. A yes counts for that change only, a no ends the task and nothing is deleted. ACT stops by itself when it "
     "goes in circles. Answers at the command line have headings, lined-up tables and some color "
     "(`ACT_FORMAT=0` turns that off).",
+    "**0.7.4:** runbooks. Give ACT a list of steps (`:runbook FILE`, or paste it): it shows the steps and what is "
+    "unclear, asks before it starts, runs one step at a time with an `OK` or `FAILED` line, stops and asks at a "
+    "failed step (try again, look for a fix, skip or stop), saves the result table, and `:runbook resume` goes on "
+    "later. A normal request with two or more steps shows the same step lines.",
 ])
 story += bullets([
     "**Templates, not yet tested:** the Windows Ansible play, the Event-Driven Ansible rulebook, and the "

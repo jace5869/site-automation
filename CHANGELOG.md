@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.196.0 — 2026-12-28
+
+- **Report email off, address typed at launch**: **AAP - health check**, the **PKI bundle check** and the
+  **Linux software inventory** now send that run's report only to the addresses typed in **Also email the
+  report to**. `report_email_to` and `report_email_cc` get nothing from that run. For the PKI check this also
+  covers a run where the bundle is current and `pki_bundle_email_when` is `newer`. The domain rule still
+  applies; with no allowed address no email is sent and the job says so.
+- **Admin > Access**: **Monitoring data** has no page of its own, so it moved out of the Operations pages into
+  its own **Data rights** group at the end, with a short note that says what it unlocks. Access itself is
+  unchanged (same right, same grants).
+- **ACT 0.7.4** for Linux: runbooks. Give ACT a list of steps (`:runbook FILE`, or paste it): it shows the
+  steps and what is unclear, asks before it starts, runs one step at a time with an `OK` or `FAILED` line,
+  stops and asks at a failed step, saves the result table, and `:runbook resume` goes on later. A normal
+  request with two or more steps shows the same step lines. ACT for Windows stays at 0.7.3.
+  Details: ACT changelog 0.7.4.
+
+**To set up** — Sync the AAP project and run **Site portal - deploy** for the Access change. No template setup
+is needed. For ACT 0.7.4 on your Linux servers, run **ACT - find and replace old copies** (Check first); jobs
+that use ACT bring it themselves.
+
 ## 1.195.0 — 2026-12-28
 
 - **VM - right-sizing report** uses stored five-minute values for VMs with seven days of samples.

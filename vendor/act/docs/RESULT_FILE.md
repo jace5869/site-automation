@@ -37,15 +37,16 @@ one-shot run write one JSON object describing what happened. It is the contract 
 | `tokens` | int \| null | tokens used, when the provider reports them (always null on Windows) |
 | `model_retries` | object | 0.6.22, always present: `{length, rescue, rate_limited, content_filter}` integer counts - output-limit retries (`finish_reason: length`), empty-reply rescues, `Retry-After` waits, content-filter blocks. Additive: the schema stays `act.result/1`; readers of older files must treat it as optional |
 | `delegations` | array | Worker reports in task order for each delegate action. Each contains `task`, `model`, `mode`, `status`, `steps`, `tokens`, `summary`, and `commands` (`cmd` and `exit_code`). Status is `done`, `failed`, `budget`, `cancelled`, or `refused`. Empty when no worker was requested. |
+| `steps` | array | 0.7.4, always present: runbook step summaries (`{step, kind, title, status, what_happened, attempts}`). Empty list for normal tasks. |
 
 ### `status` and `exit_code`
 
 | status | exit | meaning |
 |---|---|---|
-| `completed` | 0 | the model finished and the plan's evidence checks passed |
+| `completed` | 0 | the model finished and the plan's evidence checks passed (or all runbook steps finished OK / BY YOU / SKIPPED) |
 | `needs_approval` | 4 | at least one action needed approval and was refused (`--non-interactive`); the model was told and finished with its diagnosis. `denied` lists exactly what to approve |
-| `stopped` | 4 | a harness limit ended the run (step limit, loop guard, no progress) |
-| `error` | 2, 3, other | 2 = setup/usage/config (no key, bad `--allow` pattern); 3 = model/API failure |
+| `stopped` | 4, 5, 6 | 4 = harness limit or failed runbook step; 5 = (`--runbook`) doubts need operator review; 6 = (`--runbook`) stopped at a manual `YOU` step |
+| `error` | 2, 3, other | 2 = setup/usage/config (no key, bad `--allow` pattern, unreadable runbook file); 3 = model/API failure |
 | `cancelled` | 4 / 130 | ESC or Ctrl-C |
 
 ### `commands[]`
