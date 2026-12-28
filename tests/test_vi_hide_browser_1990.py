@@ -38,7 +38,7 @@ LONG_VOL = "vol_sitea_extremely_long_name_for_retention_archive_testing_2026_clu
 HOSTILE = '<img src=x onerror="window.__xss=1">bad'
 
 
-def _bind_server(handler_cls, start=19955, end=19990):
+def _bind_server(handler_cls, start=19955, end=19985):
     last_err = None
     for port in range(start, end + 1):
         try:
@@ -823,6 +823,277 @@ class ViHideBrowserTests(unittest.TestCase):
           [...document.querySelectorAll('.hx-pop button')].find(b => b.textContent.includes('Save for the team')).click();
         })()""")
         cdp.wait_js("document.querySelector('.hx-pop .hx-pop-err') && document.querySelector('.hx-pop .hx-pop-err').textContent.includes('SA-HIDE-04')", timeout=10)
+
+    def test_look_fixes_1280_and_800(self):
+        stub = HideStub()
+        # Mutate only this stub instance so existing test counts stay intact:
+        # 1) Add LONG_VOL as hidden so Objects sheet tests single-line ellipsis on an ~80-char name.
+        stub.entries.append({
+            "id": "e6", "kind": "vol", "ref": "na-sitea-01:svm_a:" + LONG_VOL, "name": LONG_VOL,
+            "site": "SITEA", "where": "na-sitea-01 \u00b7 svm_a",
+            "mode": "hide", "reason": "retire", "note": "", "until": "", "crit": "stay",
+            "by": OP1, "at": NOW_ISO,
+        })
+        # 2) Add a second rule so the new rule form and preview sit below the fold on Rules tab.
+        stub.rules.append({
+            "id": "r2", "scope": "prefix", "what": "vol", "value": "vol_mix_", "label": "vol_mix_",
+            "mode": "ignore", "reason": "test", "note": "", "until": "", "crit": "back",
+            "by": OP2, "at": NOW_ISO,
+        })
+        port = self._start(stub)
+        cdp = rf.CdpClient(BROWSER, width=1280, height=900)
+        self.addCleanup(cdp.close)
+        cdp.call("Runtime.enable")
+        cdp.call("Log.enable")
+        url = "http://127.0.0.1:%d/portal/ops" % port
+
+        def assert_tags_uncut(label, vw):
+            bad = cdp.js("""(() => {
+              const out = [];
+              for (const el of document.querySelectorAll('.hx-tag')) {
+                const st = getComputedStyle(el);
+                if (el.hidden || st.display === 'none' || st.visibility === 'hidden' || el.offsetParent === null) continue;
+                const tol = %d >= 1200 ? 0 : 1;
+                if (el.scrollWidth > el.clientWidth + tol) {
+                  out.push({txt: (el.textContent || '').trim(), sw: el.scrollWidth, cw: el.clientWidth, title: el.getAttribute('title') || ''});
+                }
+              }
+              return out;
+            })()""" % vw)
+            self.assertEqual(bad, [], "%s %dpx clipped .hx-tag: %s" % (label, vw, bad))
+
+        def assert_pop_notes_plain(label, vw):
+            info = cdp.js("""(() => {
+              const pop = document.querySelector('.hx-pop');
+              if (!pop) return {missing: true, notes: []};
+              const notes = [...pop.querySelectorAll('p.hx-note')].map(p => {
+                const st = getComputedStyle(p);
+                const pr = p.getBoundingClientRect();
+                const par = p.parentElement.getBoundingClientRect();
+                return {
+                  txt: (p.textContent || '').trim().slice(0, 60),
+                  borderTopStyle: st.borderTopStyle,
+                  cursor: st.cursor,
+                  sh: p.scrollHeight, ch: p.clientHeight,
+                  sw: p.scrollWidth, cw: p.clientWidth,
+                  bottom: Math.round(pr.bottom), parBottom: Math.round(par.bottom),
+                };
+              });
+              return {missing: false, notes};
+            })()""")
+            self.assertFalse(info["missing"], "%s %dpx popover missing" % (label, vw))
+            self.assertGreater(len(info["notes"]), 0, "%s %dpx expected at least one p.hx-note" % (label, vw))
+            for n in info["notes"]:
+                self.assertEqual(n["borderTopStyle"], "none", "%s %dpx p.hx-note has input border: %s" % (label, vw, n))
+                self.assertNotEqual(n["cursor"], "text", "%s %dpx p.hx-note has text cursor: %s" % (label, vw, n))
+                self.assertLessEqual(n["sh"], n["ch"] + 1, "%s %dpx p.hx-note vertically clipped: %s" % (label, vw, n))
+                self.assertLessEqual(n["sw"], n["cw"] + 1, "%s %dpx p.hx-note horizontally clipped: %s" % (label, vw, n))
+                self.assertLessEqual(n["bottom"], n["parBottom"] + 1, "%s %dpx p.hx-note overflows parent bottom: %s" % (label, vw, n))
+
+        for vw in (1280, 800):
+            cdp.set_viewport(vw, 900)
+            cdp.console_errors.clear()
+
+            # Navigate to #netapp in light theme and expand aggr1_sitea so vol_ign_pin is visible
+            cdp.go(url + "#netapp")
+            cdp.wait_js("!!document.querySelector('.hx-chip') && !!document.querySelector('.hx-hide-btn')", timeout=10)
+            cdp.js("document.documentElement.setAttribute('data-theme', 'light')")
+            cdp.js("""(() => {
+              const b = document.querySelector('[data-fold-tog="pc:all:na-sitea-01:aggr1_sitea"]');
+              if (b && b.getAttribute('aria-expanded') !== 'true') b.click();
+            })()""")
+            self.assertTrue(cdp.wait_js("!!document.querySelector('tr[data-vn-key^=\"pc:vol:na-sitea-01:svm_a:vol_ign_pin:\"]')", timeout=10))
+
+            # Check 2: State column shows real state; Hide column owns tags; no tag clipped
+            row_info = cdp.js("""(() => {
+              function rowOf(volId) {
+                const tr = document.querySelector('tr[data-vn-key^="pc:vol:' + volId + ':"]');
+                if (!tr) return null;
+                const st = tr.querySelector('td.pc-state');
+                const hxTag = tr.querySelector('td.hx-col .hx-tag');
+                return {
+                  stateTxt: st ? (st.textContent || '').trim() : '',
+                  tagTxt: hxTag ? (hxTag.textContent || '').trim() : '',
+                  tagFontSize: hxTag ? getComputedStyle(hxTag).fontSize : '',
+                  tagTitle: hxTag ? (hxTag.getAttribute('title') || '') : '',
+                  btnTitle: (tr.querySelector('td.hx-col .hx-state-btn') || {}).title || '',
+                };
+              }
+              return {
+                critBack: rowOf('na-sitea-01:svm_a:vol_crit_back'),
+                ignPin: rowOf('na-sitea-01:svm_a:vol_ign_pin'),
+              };
+            })()""")
+            self.assertIsNotNone(row_info["critBack"], "vol_crit_back row missing at %dpx" % vw)
+            self.assertIsNotNone(row_info["ignPin"], "vol_ign_pin row missing at %dpx" % vw)
+            self.assertIn("Critical", row_info["critBack"]["stateTxt"])
+            self.assertNotIn("Back: critical", row_info["critBack"]["stateTxt"])
+            self.assertIn("Warning", row_info["ignPin"]["stateTxt"])
+            self.assertNotIn("Ignored", row_info["ignPin"]["stateTxt"])
+            self.assertIn("Back: critical", row_info["critBack"]["tagTxt"])
+            if vw >= 1200:
+                self.assertNotEqual(row_info["critBack"]["tagFontSize"], "0px", "Back: critical tag hidden at 1280px")
+            else:
+                self.assertEqual(row_info["critBack"]["tagFontSize"], "0px", "Expected icon-only tag at 800px")
+                self.assertTrue(bool(row_info["critBack"]["tagTitle"] or row_info["critBack"]["btnTitle"]))
+            assert_tags_uncut("netapp", vw)
+
+            # Check 5: NetApp list chips match header chip page-wide numbers
+            chip_nums = cdp.js("""(() => {
+              const hdr = (document.querySelector('.hx-chip') || {}).textContent || '';
+              const hm = hdr.match(/(\\d+)\\s+hidden/);
+              const im = hdr.match(/(\\d+)\\s+ignored/);
+              const listHid = document.querySelector('[data-vn-key="vfc:hidden"] b');
+              const listIgn = document.querySelector('[data-vn-key="vfc:ignored"] b');
+              return {
+                hdrHidden: hm ? Number(hm[1]) : 0,
+                hdrIgnored: im ? Number(im[1]) : 0,
+                listHidden: listHid ? Number(listHid.textContent.trim()) : null,
+                listIgnored: listIgn ? Number(listIgn.textContent.trim()) : null,
+              };
+            })()""")
+            self.assertEqual(chip_nums["listHidden"], chip_nums["hdrHidden"], "%dpx list Hidden chip != header: %s" % (vw, chip_nums))
+            self.assertEqual(chip_nums["listIgnored"], chip_nums["hdrIgnored"], "%dpx list Ignored chip != header: %s" % (vw, chip_nums))
+
+            # Check 1 + 6(a) + 6(c): compact pinned popover reason, unpin wording, plain p.hx-note
+            cdp.js("document.querySelector('[data-hx-open=\"vol|na-sitea-01:svm_a:vol_ign_pin\"]').click()")
+            cdp.wait_js("!!document.querySelector('.hx-pop')", timeout=10)
+            pin_reason = cdp.js("""(() => {
+              const el = document.querySelector('.hx-pop .hx-form.compact .hx-mode.off small');
+              if (!el) return null;
+              return {txt: (el.textContent || '').trim(), display: getComputedStyle(el).display, h: el.offsetHeight};
+            })()""")
+            self.assertIsNotNone(pin_reason, "%dpx compact pinned reason element missing" % vw)
+            self.assertNotEqual(pin_reason["display"], "none", "%dpx compact pinned reason hidden" % vw)
+            self.assertGreater(pin_reason["h"], 0, "%dpx compact pinned reason has zero height" % vw)
+            self.assertEqual(pin_reason["txt"], "Pinned: unpin first")
+
+            # Click "Unpin and hide" to inspect Step 1/2 wording and note style
+            cdp.js("[...document.querySelectorAll('.hx-pop button')].find(b => b.textContent.includes('Unpin and hide')).click()")
+            cdp.wait_js("!!document.querySelector('.hx-pop .hx-unpin-steps')", timeout=10)
+            unpin_txt = cdp.js("document.querySelector('.hx-pop .hx-unpin-steps').innerText")
+            self.assertIn("Two steps: unpin, then hide", unpin_txt)
+            self.assertNotIn("not atomic", unpin_txt)
+            assert_pop_notes_plain("unpin-pop", vw)
+
+            # Aggregate cascade note
+            cdp.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+            cdp.wait_js("!document.querySelector('.hx-pop')", timeout=10)
+            cdp.js("document.querySelector('[data-hx-open=\"aggr|na-siteb-01:aggr1_siteb\"]').click()")
+            cdp.wait_js("!!document.querySelector('.hx-pop')", timeout=10)
+            assert_pop_notes_plain("aggr-pop", vw)
+            cdp.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+            cdp.wait_js("!document.querySelector('.hx-pop')", timeout=10)
+
+            # Check 3: "Hidden and ignored" sheet object names on one line with ellipsis + title
+            cdp.js("document.querySelector('.hx-chip').click()")
+            cdp.wait_js("!!document.querySelector('.gl-sheet .hx-name')", timeout=10)
+            assert_tags_uncut("sheet-objects", vw)
+            names_info = cdp.js("""(() => {
+              const items = [...document.querySelectorAll('.gl-sheet .hx-name')].filter(el => el.offsetParent !== null).map(el => {
+                const st = getComputedStyle(el);
+                const r = el.getBoundingClientRect();
+                return {
+                  txt: (el.textContent || '').trim(),
+                  title: (el.getAttribute('title') || '').trim(),
+                  whiteSpace: st.whiteSpace,
+                  textOverflow: st.textOverflow,
+                  overflowX: st.overflowX,
+                  rects: el.getClientRects().length,
+                  h: Math.round(r.height),
+                  sw: el.scrollWidth,
+                  cw: el.clientWidth,
+                };
+              });
+              return items;
+            })()""")
+            self.assertGreater(len(names_info), 0, "%dpx no .hx-name rows in sheet" % vw)
+            long_hit = None
+            for nm in names_info:
+                self.assertEqual(nm["whiteSpace"], "nowrap", "%dpx .hx-name wrapped: %s" % (vw, nm))
+                self.assertEqual(nm["textOverflow"], "ellipsis", "%dpx .hx-name missing ellipsis: %s" % (vw, nm))
+                self.assertEqual(nm["overflowX"], "hidden", "%dpx .hx-name overflowX not hidden: %s" % (vw, nm))
+                self.assertEqual(nm["rects"], 1, "%dpx .hx-name multi-line rects: %s" % (vw, nm))
+                self.assertLessEqual(nm["h"], 24, "%dpx .hx-name too tall: %s" % (vw, nm))
+                self.assertTrue(bool(nm["title"]), "%dpx .hx-name missing title: %s" % (vw, nm))
+                if LONG_VOL in nm["txt"]:
+                    long_hit = nm
+            self.assertIsNotNone(long_hit, "%dpx LONG_VOL missing from Hidden and ignored sheet" % vw)
+            self.assertGreater(long_hit["sw"], long_hit["cw"], "%dpx expected LONG_VOL to be ellipsized: %s" % (vw, long_hit))
+
+            # Check 6(d): New rule form opened from filter bar scrolls into view
+            cdp.js("location.hash='#netapp/list/svm%3Dsvm_lab'")
+            cdp.wait_js("!!document.querySelector('.hx-rbar-btn')", timeout=10)
+            cdp.js("document.querySelector('.hx-rbar-btn').click()")
+            cdp.wait_js("document.querySelector('#hx-rule-preview-box') && document.querySelector('#hx-rule-preview-box').textContent.includes('Covers 2 now')", timeout=10)
+            time.sleep(0.15)
+            rf_pos = cdp.js("""(() => {
+              const body = document.querySelector('.gl-sheet-body');
+              const rf = document.getElementById('hx-rule-form-wrap');
+              const pv = document.getElementById('hx-rule-preview-box');
+              const br = body.getBoundingClientRect();
+              const rr = rf.getBoundingClientRect();
+              const pr = pv.getBoundingClientRect();
+              return {
+                scrollTop: Math.round(body.scrollTop),
+                bodyTop: Math.round(br.top), bodyBottom: Math.round(br.bottom),
+                rfTop: Math.round(rr.top), pvTop: Math.round(pr.top), pvBottom: Math.round(pr.bottom),
+              };
+            })()""")
+            self.assertGreater(rf_pos["scrollTop"], 0, "%dpx sheet did not scroll to rule form: %s" % (vw, rf_pos))
+            self.assertGreaterEqual(rf_pos["rfTop"], rf_pos["bodyTop"] - 2, "%dpx rule form top above sheet viewport: %s" % (vw, rf_pos))
+            self.assertGreaterEqual(rf_pos["pvTop"], rf_pos["bodyTop"] - 2, "%dpx rule preview top above viewport: %s" % (vw, rf_pos))
+            self.assertLessEqual(rf_pos["pvBottom"], rf_pos["bodyBottom"] + 2, "%dpx rule preview below fold: %s" % (vw, rf_pos))
+
+            # Check 4: Datastores table at 800 with Hide column keeps "Used (limits)" header uncut
+            cdp.js("location.hash='#vmware'")
+            cdp.wait_js("!!document.querySelector('.hx-ds-rulebar') && !!document.querySelector('.gl-tbl')", timeout=10)
+            assert_tags_uncut("vmware", vw)
+            ds_hdr = cdp.js("""(() => {
+              const th = [...document.querySelectorAll('.gl-tbl th.bar')].find(x => (x.textContent || '').trim().startsWith('Used ('));
+              if (!th) return null;
+              const tbl = th.closest('table');
+              const vmsTh = tbl.querySelector('th.ds-vms');
+              return {
+                txt: th.textContent.trim(),
+                sw: th.scrollWidth, cw: th.clientWidth,
+                vmsDisplay: vmsTh ? getComputedStyle(vmsTh).display : 'missing',
+              };
+            })()""")
+            self.assertIsNotNone(ds_hdr, "%dpx Datastores 'Used (...)' header missing" % vw)
+            self.assertLessEqual(ds_hdr["sw"], ds_hdr["cw"] + 1, "%dpx Datastores Used header cut: %s" % (vw, ds_hdr))
+            if vw <= 900:
+                self.assertEqual(ds_hdr["vmsDisplay"], "none", "%dpx expected ds-vms column hidden" % vw)
+                cdp.js("[...document.querySelectorAll('.gl-tbl a.gl-name')].find(a => a.textContent.trim() === 'DS-SITEA-PROD01').click()")
+                cdp.wait_js("!!document.querySelector('.gl-sheet') && !document.querySelector('.gl-sheet').hidden && document.querySelector('.gl-sheet').innerText.includes('DS-SITEA-PROD01')", timeout=10)
+                ds_sheet = cdp.js("document.querySelector('.gl-sheet').innerText")
+                self.assertIn("VMs", ds_sheet)
+                self.assertIn("4 (1 P1)", ds_sheet)
+            else:
+                self.assertNotEqual(ds_hdr["vmsDisplay"], "none", "%dpx expected ds-vms column visible" % vw)
+
+            # Check 6(b): TV view red cue dot and text together, left aligned
+            stub.force_calm = True
+            cdp.go(url + "?wall=1")
+            cdp.wait_js("!!document.querySelector('.hx-wall-crit')", timeout=10)
+            tv_cue = cdp.js("""(() => {
+              const bar = document.querySelector('.hx-wall-crit');
+              const dot = bar.querySelector('.hx-dot');
+              const txt = bar.querySelector('.num');
+              const dr = dot.getBoundingClientRect();
+              const rng = document.createRange();
+              rng.selectNodeContents(txt);
+              const tr = rng.getBoundingClientRect();
+              return {
+                textAlign: getComputedStyle(txt).textAlign,
+                gap: Math.round(tr.left - dr.right),
+              };
+            })()""")
+            self.assertIn(tv_cue["textAlign"], ("left", "start"), "%dpx TV red cue text not left-aligned: %s" % (vw, tv_cue))
+            self.assertGreaterEqual(tv_cue["gap"], 0, "%dpx TV red cue overlaps dot: %s" % (vw, tv_cue))
+            self.assertLessEqual(tv_cue["gap"], 24, "%dpx TV red cue sits apart from dot: %s" % (vw, tv_cue))
+            self._check_fit(cdp, "wall-look", vw)
+            stub.force_calm = False
 
 
 if __name__ == "__main__":

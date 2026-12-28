@@ -2321,7 +2321,7 @@
       tr.appendChild(nameCell(x.name, "#vmware/ds/" + encodeURIComponent(x.id || x.name), opts.compact ? null : (x.type || "") + " \u00B7 " + plural((x.hosts || []).length, "host")));
       tr.appendChild(td("bar", x.accessible === false ? sevChip("crit", "Unreachable") : bar(x.used_pct, x.warn, x.crit, {label: "Used", extra: x.cap_text})));
       tr.appendChild(td("num c2", x.days_sev && x.days_sev !== "ok" && x.days_sev !== "unknown" ? el("span", "gl-badword num", [el("i", "gl-mark", "\u25CF", {"aria-hidden": "true"}), " " + (x.days_text || "\u2014")]) : (x.days_text || "\u2014")));
-      tr.appendChild(td("num", (x.vm_count || 0) + (x.p1_count ? " (" + x.p1_count + " P1)" : "")));
+      tr.appendChild(td("num" + (opts.compact ? "" : " ds-vms"), (x.vm_count || 0) + (x.p1_count ? " (" + x.p1_count + " P1)" : "")));
       if (!opts.compact) {
         tr.appendChild(td("c3", x.backed_by && x.backed_by.matched ? [el("small", null, null, {text: (x.vol_name || "") + " / " + (x.aggr_name || "")})] : el("small", "gl-muted", "no volume match")));
         tr.appendChild(td("vp-pcol", objPinBtn("ds", x)));
@@ -2334,7 +2334,7 @@
       {label: "Datastore", cls: "name"},
       {label: limStr ? ("Used (" + limStr.replace("limits ", "") + ")") : "Used", cls: "bar"},
       {label: "To full", cls: "c2", num: true},
-      {label: "VMs", num: true}
+      {label: "VMs", cls: opts.compact ? null : "ds-vms", num: true}
     ];
     if (!opts.compact) {
       cols.push({label: "Volume / aggregate", cls: "c3"}, {label: canPin() ? "Pin" : "Pinned", cls: "vp-pcol"});
@@ -3808,11 +3808,11 @@
     ], {"data-vn-key": "vf:bar", role: "search"});
   }
   function stateChips() {
-    var n = {over: 0, crit: 0, warn: 0, notread: 0, pinned: 0, ignored: 0};
+    var n = {over: 0, crit: 0, warn: 0, notread: 0, pinned: 0};
     ((ST.data.netapp || {}).volumes || []).forEach(function (v) {
       if (!inSite(v.site) || (VF.site && v.site !== VF.site)) return;
       if (pinHas("vol", v.id)) n.pinned += 1;
-      if (isQuiet(v)) { n.ignored += 1; return; }
+      if (isQuiet(v)) return;
       var s = objState(v);
       if (s in n) n[s] += 1;
       if (s === "crit" || s === "warn") n.over += 1;
@@ -3829,18 +3829,19 @@
       });
     });
     if (hasHide()) {
+      var hxN = hxCounts();
       var onIgn = VF.state === "ignored";
-      if (n.ignored || onIgn) {
+      if (hxN.ignored || onIgn) {
         list.push(el("button", "vp-chip hx-c" + (onIgn ? " on" : ""), [
           hxIcon("ignore"),
           el("span", null, "Ignored"),
-          el("b", "num", String(n.ignored))
+          el("b", "num", String(hxN.ignored))
         ], {
           type: "button", "data-vf-set": "state:" + (onIgn ? "" : "ignored"), "aria-pressed": onIgn ? "true" : "false",
-          "data-vn-key": "vfc:ignored", title: "Show only ignored volumes (grey, not counted)"
+          "data-vn-key": "vfc:ignored", title: "Show only ignored volumes (grey, not counted); count is page-wide"
         }));
       }
-      var hidN = (hxMeta().n && hxMeta().n.hidden) || 0;
+      var hidN = hxN.hidden;
       list.push(el("button", "vp-chip hx-c", [
         hxIcon("hide"),
         el("span", null, "Hidden"),
@@ -4175,7 +4176,7 @@
       });
     return el("tr", "pc-object s-" + sevOf(state).cls + hxRowCls(o), [
       canTick() ? td("pc-check", tickBox(kind, o)) : null,
-      td("pc-state", hxStateCell(o) || sevChip(state, null, {cls: "xs", title: o.stale_label || null})),
+      td("pc-state", sevChip(state, null, {cls: "xs", title: o.stale_label || null})),
       name,
       ag || nested ? null : td("pc-context", [
         el("span", "pc-context-name", context, {title: context}), siteMark(o.site)
@@ -5313,7 +5314,8 @@
     flashRule: "",
     pop: null,
     lunOpen: Object.create(null),
-    dsPrefix: Object.create(null)
+    dsPrefix: Object.create(null),
+    scrollRuleForm: false
   };
 
   function hasHide() {
@@ -5514,12 +5516,6 @@
     return el("span", "hx-tag " + m, [hxIcon(m), hxModeWord(m)], {
       title: m === "hide" ? "Off the page and out of the counts." : "Stays grey on the page and out of the counts."
     });
-  }
-  function hxStateCell(o) {
-    if (!o || !o.hx) return null;
-    var st = o.hx;
-    if (st.back || st.pinKept || st.exception || st.mode === "ignore" || st.mode === "hide") return hxTag(st);
-    return null;
   }
   function hxRebuildIndex() {
     var m = Object.create(null);
@@ -5874,6 +5870,10 @@
       warnEl.textContent = showWarn
         ? "Some matching objects are critical right now, so with the switch on they stay on the page and counted. Turn the switch off to quiet them now."
         : "Some matching objects are critical right now; with the switch off they will stay out of sight even while critical.";
+    }
+    if (HX.scrollRuleForm && !HX.rulePreview.loading) {
+      HX.scrollRuleForm = false;
+      hxScrollRuleForm();
     }
   }
 
@@ -6284,7 +6284,7 @@
       if (state.confirmUnpin) {
         var vSave = state.savedVal;
         popEl.appendChild(el("div", "hx-unpin-steps", [
-          el("b", null, "Two separate steps (not atomic)"),
+          el("b", null, "Two steps: unpin, then hide"),
           el("ol", null, [
             el("li", null, "Step 1: Unpin " + plural(pinnedOnes.length, "object") + " for the team."),
             el("li", null, "Step 2: Hide " + plural(targets.length, "object") + " for the team.")
@@ -6547,11 +6547,17 @@
     }
     return null;
   }
+  function hxScrollRuleForm() {
+    var rf = document.getElementById("hx-rule-form-wrap");
+    if (rf && rf.scrollIntoView) rf.scrollIntoView({block: "start"});
+  }
   function hxOpenRulePrefill(scope, what, value, tab) {
     HX.tab = "rules";
     HX.ruleDraft = {scope: scope, what: what || (scope === "prefix" ? "vol" : "vol"), value: value, mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back", editId: ""};
     HX.rulePreview = {key: "", loading: false, error: "", data: null, seq: HX.rulePreview.seq + 1};
+    HX.scrollRuleForm = true;
     nav("#" + (tab || ST.tab || "netapp") + "/hidden/rules");
+    hxScrollRuleForm();
     hxFetchPreview(HX.ruleDraft);
   }
   function hxFilterRuleBar() {
@@ -6971,17 +6977,17 @@
               : {op: "add_rule", scope: dr.scope, what: dr.what || "vol", value: dr.value, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit};
             hxPost(payload, {
               undoMsg: dr.editId ? "Saved rule changes" : ("Rule saved for the team: " + dr.value),
-              onOk: function () { HX.ruleDraft = null; },
+              onOk: function () { HX.ruleDraft = null; HX.scrollRuleForm = false; },
               onErr: function (code, msg) { rErr.textContent = hxErrLine(code, msg); rErr.hidden = false; }
             });
           }}
         }),
-        el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { HX.ruleDraft = null; hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false); }}})
+        el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { HX.ruleDraft = null; HX.scrollRuleForm = false; hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false); }}})
       ]));
       hxFetchPreview(dr);
     } else {
       rfWrap.appendChild(el("div", "hx-btns", [
-        el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { HX.ruleDraft = null; hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false); }}})
+        el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { HX.ruleDraft = null; HX.scrollRuleForm = false; hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false); }}})
       ]));
     }
     out.push(rfWrap);
