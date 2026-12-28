@@ -237,7 +237,7 @@ def cpu_peaks(values, times, high, now, tz):
         if len(days) >= need:
             sustained = max(sustained, sorted(days.values(), reverse=True)[need - 1])
 
-    best, label, dates, hits = (0.0, 0, False), "", set(), None
+    best, label, dates, levels = (0.0, 0, False), "", set(), None
     for (kind, hour), days in groups.items():
         # A weekday on three distinct dates necessarily spans three weeks.
         # First (or last) days on two distinct dates span two months.
@@ -249,7 +249,7 @@ def cpu_peaks(values, times, high, now, tz):
         if rank <= best:
             continue
         best = rank
-        hits = sum(1 for v in days.values() if v >= rank[0]) if kind == "hour" else None    # of the days the label counts
+        levels = list(days.values()) if kind == "hour" else None    # of the days the label counts
         if hour is None:
             label = "on the %s day of the month" % kind
         else:
@@ -263,12 +263,14 @@ def cpu_peaks(values, times, high, now, tz):
     full = [d for d, hours in hot_hours.items() if len(hours) > 12
             and daily[d.strftime("%Y-%m-%d")][1] * 2 > max(daily[d.strftime("%Y-%m-%d")][0], 288)]
     if best[0] and len(reached.intersection(full)) >= 3 and len(full) * 2 >= len(dates):    # no single hour to name
-        label, hits = "most of the day on %d days" % len(full), len(reached.intersection(full))
+        label = "most of the day on %d days" % len(full)
+        levels = [max(days[d] for (kind, _), days in groups.items() if kind == "hour" and d in days) for d in full]
     # The thresholds compare the exact value: 84.99% is not 85%. summarize() rounds it for display.
     exact = percentile(values, 95)
     return dict(cpu_p95_exact=exact / 100.0 if exact is not None else None,
                 sustained=sustained, peak=peak, busy_days=len(busy), recurring=best[0],
-                recurring_days=len(dates), recurring_hits=hits, pattern=label, **discount)
+                recurring_days=len(dates), pattern=label, recurring_levels=levels,
+                recurring_hits=sum(1 for v in levels if v >= best[0]) if levels else None, **discount)
 
 
 def stored_stats(rows, vm, p, now, tz, calendar):

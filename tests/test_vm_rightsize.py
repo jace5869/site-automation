@@ -510,6 +510,13 @@ class StoredPeaks(unittest.TestCase):
             values[day * 288 + 240:day * 288 + 252] = [10000] * 12
         peaks = rs.cpu_peaks(values, times, 85, times[-1].timestamp(), None)
         self.assertEqual((peaks["pattern"], peaks["recurring_hits"]), ("on 6 days 20:00-21:00", 6))
+        for hours, high, low, text in ((range(20, 21), 9990, 9980, "Busy on 30 days 20:00-21:00, 8 of 8 vCPUs"),
+                                       (range(3, 18), 9240, 9200, "Busy most of the day on 30 days, 7.4 of 8 vCPUs")):
+            values = [1000] * (288 * 30)                                     # a hair of difference is not "on 3 of them"
+            for day in range(30):
+                values[day * 288 + hours[0] * 12:day * 288 + (hours[-1] + 1) * 12] = [high if day < 3 else low] * (len(hours) * 12)
+            peaks = rs.cpu_peaks(values, times, 85, times[-1].timestamp(), None)
+            self.assertEqual(f._history(dict(peaks, interval=300, days=30), 8)[-1], text)
         self.assertIn("0% / 0%", f._size_row(f.vm_rightsize([self.workload(base=0)])[0], False)[3])
         d = f.vm_rightsize_doc(Report.RES, f.vm_rightsize([self.workload(base=9200)]))
         self.assertIn("Together: 4 vCPUs more.", str(d))

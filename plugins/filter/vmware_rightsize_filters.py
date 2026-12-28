@@ -135,9 +135,11 @@ def _history(st, cpus):
     lines = ["%s, %s day%s" % (source, days, "" if days == 1 else "s")]
     if st.get("recurring"):
         # 1.195.0: the label counts the busy days; the level beside it is the one at least three of them reached
-        hits = st.get("recurring_hits")
+        # counted as the row prints them: 99.8% and 99.9% of 8 vCPUs are both "8 of 8"
+        level = _num(cpus * st["recurring"] / 100)
+        hits = sum(1 for v in st.get("recurring_levels") or () if _num(cpus * v / 100) >= level)
         some = " on %d of them" % hits if hits and ("on %d days" % hits) not in st["pattern"] else ""
-        lines.append("Busy %s, %s of %d vCPUs%s" % (st["pattern"], _num(cpus * st["recurring"] / 100), cpus, some))
+        lines.append("Busy %s, %s of %d vCPUs%s" % (st["pattern"], level, cpus, some))
     return lines
 
 
