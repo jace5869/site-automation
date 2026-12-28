@@ -8,6 +8,8 @@ import importlib.util
 import os
 import sys
 import unittest
+from types import SimpleNamespace as NS
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -17,6 +19,11 @@ _spec = importlib.util.spec_from_file_location("ansible.module_utils.site_vcente
                                                os.path.join(REPO, "roles", "vmware_vm", "module_utils", "site_vcenters.py"))
 _mod = importlib.util.module_from_spec(_spec)
 sys.modules["ansible.module_utils.site_vcenters"] = _mod
+_spec.loader.exec_module(_mod)
+
+_spec = importlib.util.spec_from_file_location("ansible.module_utils.site_time", os.path.join(REPO, "plugins", "module_utils", "site_time.py"))
+_mod = importlib.util.module_from_spec(_spec)
+sys.modules["ansible.module_utils.site_time"] = _mod
 _spec.loader.exec_module(_mod)
 
 import site_vmware_rightsize as rs  # noqa: E402
@@ -73,6 +80,93 @@ class Module(unittest.TestCase):
         t = [datetime.datetime(2026, 3, d, tzinfo=datetime.timezone.utc) for d in (30, 31)]
         self.assertEqual(rs.busiest_day([4000, 7850], t), (78.5, "2026-03-31"))
         self.assertEqual(rs.busiest_day([], []), (None, ""))
+
+    def test_consumed_average_used_to_hide_the_95th_percentile(self):
+        st = rs.summarize({"consumed": [1024] * 18 + [-1, 8192, 16384]}, 7200, 8)
+        self.assertEqual(st["consumed_mb_p95"], 8)
+        self.assertNotEqual(st["consumed_mb_avg"], 8)
+
+    def test_resize_used_to_read_10_percent_instead_of_80(self):
+        samples = {"cpu": [1000, 2000], "mhz": [16000, -1]}
+        st = rs.summarize(samples, 7200, 8, host_mhz=2500)
+        self.assertEqual((st["cpu_p95"], st["cpu_avg"], st["cpu_mhz_p95"]), (80, 50, 16000))
+        self.assertEqual(rs.summarize(samples, 7200, 8)["cpu_p95"], 20)
+        self.assertEqual(rs.summarize({"cpu": [1000]}, 7200, 8, host_mhz=2500)["cpu_p95"], 10)
+
+    def test_darwin_used_to_be_windows_and_host_mhz_was_missing(self):
+        hosts = [NS(_moId=str(i), name="SITEA", parent=None) for i in range(2)]
+        rows, calls = [], []
+        for i, (guest, full) in enumerate((("darwin64Guest", "Darwin"), ("winNetGuest", ""), ("other", "Microsoft Windows"))):
+            props = {"runtime.host": hosts[i % 2], "runtime.powerState": "poweredOn", "config.guestId": guest,
+                     "config.guestFullName": full, "config.cpuAllocation.reservation": 4500, "config.memoryAllocation.reservation": 8192}
+            rows.append(NS(obj=NS(_moId=str(i), parent=None), propSet=[NS(name=k, val=v) for k, v in props.items()]))
+
+        def retrieve(specs):
+            calls.append(specs[0])
+            if len(calls) == 1:
+                return rows
+            return [NS(obj=h, propSet=[NS(name="summary.hardware.cpuMhz", val=2500)]) for h in hosts]
+
+        pc = NS(FilterSpec=NS, ObjectSpec=NS, TraversalSpec=NS, PropertySpec=NS)
+        content = NS(viewManager=NS(CreateContainerView=lambda *args: NS(Destroy=lambda: None)), rootFolder=None,
+                     propertyCollector=NS(RetrieveContents=retrieve))
+        vim = NS(VirtualMachine=object, HostSystem=object, view=NS(ContainerView=object), ClusterComputeResource=NS)
+        with patch.object(rs, "vmodl", NS(query=NS(PropertyCollector=pc)), create=True), patch.object(rs, "vim", vim, create=True):
+            entries, _ = rs._list(content, dict(datacenter="", clusters=[], vms=[], exclude=[]))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls[1].objectSet), 2)
+        self.assertEqual(calls[1].propSet[0].pathSet, ["summary.hardware.cpuMhz"])
+        self.assertEqual([v["windows"] for _, v in entries], [False, True, True])
+        self.assertEqual([(v["host_mhz"], v["cpu_reservation_mhz"], v["mem_reservation_mb"]) for _, v in entries],
+                         [(2500, 4500, 8192)] * 3)
+
+    def test_old_month_only_query_missed_the_night_and_used_the_utc_day(self):
+        stamp = datetime.datetime(2026, 3, 30, 23, tzinfo=datetime.timezone.utc)
+        now = stamp.timestamp()
+        vms = [(NS(_moId=str(i)), dict(cpus=8, host_mhz=2500)) for i in range(3)]
+        calls = []
+
+        def query(querySpec):
+            spec = querySpec[0]
+            calls.append((spec.intervalId, len(querySpec), (now - spec.startTime.timestamp()) / 86400))
+            mhz = {300: 13000, 1800: 20000, 7200: 1800, 86400: 22400}[spec.intervalId]
+            return [NS(entity=q.entity, sampleInfo=[NS(timestamp=stamp)],
+                       value=[NS(id=m, value=[mhz if m.counterId == 2 else 900]) for m in q.metricId]) for q in querySpec]
+
+        counters = [NS(groupInfo=NS(key="cpu"), nameInfo=NS(key=k), rollupType="average", key=i)
+                    for i, k in enumerate(("usage", "usagemhz"), 1)]
+        pm = NS(QueryPerf=query, perfCounter=counters, historicalInterval=[NS(enabled=True, samplingPeriod=i)
+                                                                        for i in (7200, 86400, 300, 1800)])
+        opts = dict(days=30, year_days=365, workers=1, batch=2, time_zone="Europe/Berlin")
+        vim = NS(PerformanceManager=NS(MetricId=NS, QuerySpec=NS))
+        with patch.object(rs, "_list", return_value=(vms, {})), patch.object(rs, "vim", vim, create=True):
+            result = rs._read(NS(perfManager=pm), opts, now, "SITEA")
+            self.assertCountEqual(calls, [(iv, n, span) for iv, span in ((300, 1), (1800, 7), (7200, 30), (86400, 365)) for n in (2, 1)])
+            st = result["vms"][0]["stats"]
+            self.assertEqual((st["cpu_p95"], st["cpu_max_30m"], st["cpu_max_5m"]), (9, 100, 65))
+            self.assertEqual(st["cpu_days"], [["2026-03-31", 9]])
+            self.assertEqual(st["year_cpu_top"], [["2026-03-31", 112]])
+            self.assertEqual(st["year_cpu_date"], "2026-03-31")
+            seven = [NS(groupInfo=NS(key=g), nameInfo=NS(key=k), rollupType=r, key=i) for i, (g, k, r) in enumerate(
+                (n.split(".") for n in rs.COUNTERS), 1)]
+            many = [(NS(_moId=str(i)), dict(cpus=8, host_mhz=2500)) for i in range(25)]
+            calls.clear()
+            with patch.object(rs, "_list", return_value=(many, {})):
+                rs._read(NS(perfManager=NS(QueryPerf=query, perfCounter=seven, historicalInterval=pm.historicalInterval)),
+                         dict(opts, batch=10), now, "SITEA")
+            self.assertEqual([n for iv, n, _ in calls if iv == 7200], [9, 9, 7])       # 9 x 7 counters: 64 or fewer
+            self.assertEqual([n for iv, n, _ in calls if iv == 300], [10, 10, 5])
+            pm.perfCounter = counters[:1]
+            pm.historicalInterval = pm.historicalInterval[:2]
+            opts.pop("time_zone")
+            result = rs._read(NS(perfManager=pm), opts, now, "SITEA")
+            st = result["vms"][0]["stats"]
+            self.assertEqual(st["year_cpu_top"], [["2026-03-30", 9]])
+            self.assertEqual(st["cpu_days"], [["2026-03-30", 9]])
+            for window in ("5 min, 24 hours", "30 min, 7 days"):
+                self.assertEqual(sum(window in line for line in result["info"]), 1)
+            self.assertIsNone(st["cpu_max_30m"])
+            self.assertNotIn("usagemhz", str(result["notes"]))
 
 
 class Suggestions(unittest.TestCase):
@@ -142,15 +236,70 @@ class Suggestions(unittest.TestCase):
         self.assertEqual(s["verdict"], f.TOO_BIG)
         self.assertIn("fewer vCPUs usually wait less", " ".join(s["notes"]))
 
-    def test_peaks_above_the_suggestion(self):
-        s = size(vm("burst", cpus=8, cpu=10.0, mem=60.0))                         # peak 15% of 8 = 1.2 vCPUs: under 4
-        self.assertFalse([n for n in s["notes"] if n.startswith("At its peak")])
-        v = vm("burst", cpus=16, mem_gb=64, cpu=10.0, mem=10.0)
-        v["stats"]["cpu_max"], v["stats"]["mem_max"] = 90.0, 70.0
+    def test_busiest_interval_used_to_warn_and_still_cut_16_to_8(self):
+        v = vm("app01", cpus=16, mem_gb=64, cpu=10.0, mem=10.0)
+        v["stats"].update(cpu_max=90.0, mem_max=70.0)
         s = size(v)
-        self.assertEqual((s["cpu"]["suggested"], s["mem"]["suggested"]), (8, 32))
-        self.assertIn("Peak about 14.4 vCPUs: short bursts would be slower.", s["notes"])
-        self.assertIn("Peak about 44.8 GB active: check it before giving less.", s["notes"])
+        self.assertEqual((s["cpu"]["suggested"], s["mem"]["suggested"]), (16, 32))
+        self.assertIn("Busiest 2 h, 30 days averaged 90% CPU.", s["notes"])
+        self.assertIn("Busiest 2 h, 30 days averaged 44.8 GB active. Check before cutting.", s["notes"])
+
+    def test_limit_used_to_cut_8_to_4(self):
+        v = dict(vm("app01", cpus=8, cpu=25, mem=50), host_mhz=2500, cpu_limit_mhz=5000)
+        for high, verdict in ((25, f.LIMITED), (22.5, f.LIMITED), (22.4, f.TOO_BIG)):
+            v["stats"].update(cpu_p95=min(high, 25), cpu_max=high)
+            s = size(v)
+            self.assertEqual(s["verdict"], verdict)
+            if verdict == f.LIMITED:
+                self.assertEqual(s["cpu"]["suggested"], 8)
+                self.assertIn("5000 MHz limit", s["why"][0])
+            d = f.vm_rightsize_doc({}, f.vm_rightsize([v]))
+            self.assertEqual(f.LIMITED in [x["label"] for x in d["summary"]], verdict == f.LIMITED)
+            self.assertEqual(f.LIMITED in [x["title"] for x in d["sections"]], verdict == f.LIMITED)
+        v["stats"]["cpu_max_5m"] = 23
+        self.assertEqual(size(v)["verdict"], f.LIMITED)
+
+    def test_reservations_used_to_cut_below_12501_mhz_and_11000_mb(self):
+        v = dict(vm("app01", cpus=8, mem_gb=16), host_mhz=2500, cpu_reservation_mhz=12501, mem_reservation_mb=11000)
+        s = size(v)
+        self.assertEqual((s["cpu"]["suggested"], s["mem"]["suggested"]), (6, 12))
+        for value in ("12501 MHz", "11000 MB"):
+            self.assertIn(value, " ".join(s["notes"]))
+        self.assertEqual(size(dict(v, host_mhz=None))["cpu"]["suggested"], 8)
+
+    def test_low_active_high_consumed_used_to_say_too_big(self):
+        v = vm("app01", cpus=2, mem_gb=16, mem=25)
+        v["stats"]["consumed_mb_p95"] = 0.85 * v["memory_mb"]
+        s = size(v)
+        self.assertEqual((s["verdict"], s["mem"]["suggested"]), (f.RIGHT, 16))
+        self.assertIn("Check in the guest", s["why"][0])
+        v["stats"]["consumed_mb_p95"] = 12 * 1024
+        self.assertEqual(size(v)["mem"]["suggested"], 12)  # used to be 8
+        for key in ("balloon_mb_max", "swapped_mb_max"):
+            v["stats"][key] = 1
+            self.assertEqual(size(v)["mem"]["suggested"], 8)
+            v["stats"][key] = 0
+
+    def test_nightly_half_hour_used_to_cut_8_to_4(self):
+        v = vm("app01", cpus=8, cpu=9, mem=50)
+        v["stats"].update(cpu_max_30m=100, cpu_max_5m=15)
+        self.assertEqual(size(v)["cpu"]["suggested"], 8)
+        self.assertIn("30 min, 7 days", size(v)["notes"][0])
+        v["stats"].update(cpu_max_30m=75, cpu_max_5m=15)
+        self.assertEqual(size(v)["cpu"]["suggested"], 6)
+        v["stats"]["cpu_max_30m"] = 75.01  # rounding down first would still cut to 6
+        self.assertEqual(size(v)["cpu"]["suggested"], 8)
+        v["stats"]["cpu_max_30m"] = 75
+        v["stats"]["cpu_max_5m"] = 100
+        self.assertEqual(size(v)["cpu"]["suggested"], 8)
+
+    def test_missing_samples_used_to_say_not_enough_history(self):
+        self.assertEqual(size(vm("app01", days=6.3))["verdict"], f.TOO_BIG)
+        self.assertEqual(size(vm("app01", days=6.2))["verdict"], f.UNKNOWN)
+
+    def test_growth_used_to_exceed_twice_the_current_size(self):
+        self.assertEqual(size(vm("app01", cpus=8, cpu=250))["cpu"]["suggested"], 16)
+        self.assertEqual(size(vm("app01", mem_gb=0.25, mem=99))["mem"]["suggested"], 0.5)
 
     def test_disk(self):
         s = size(vm("d", disks=[{"path": "/", "capacity_gb": 40.0, "free_gb": 20.0}, {"path": "/var", "capacity_gb": 100.0, "free_gb": 5.0}]))
@@ -220,6 +369,37 @@ class Report(unittest.TestCase):
         self.assertEqual(len(row), len(cols))
         self.assertEqual(sheets[1]["rows"], [["vc01.example.mil", "disk", "C:\\", 100.0, 3.0, 97.0]])
 
+    def test_old_peak_label_and_missing_safety_advice(self):
+        d = f.vm_rightsize_doc(self.RES, f.vm_rightsize(self.VMS))
+        method = " ".join(d["sections"][-1]["lines"]).lower()
+        with open(os.path.join(REPO, "docs", "VMWARE.md")) as fh:
+            docs = " ".join(fh.read().split("### The VM right-sizing report")[1].lower().split())
+        for text in (method, docs):
+            for warning in ("memory is the less certain part", "never resize databases or java on this report alone",
+                            "bursts under 5 minutes are not seen"):
+                self.assertIn(warning, text)
+        self.assertNotIn("peak", str(d).lower())
+        self.assertIn("2 h, 30 days", str(d))
+
+    def test_old_workbook_and_act_omitted_limits_reservations_and_short_windows(self):
+        v = dict(vm("app01", cpus=8, cpu=25), host_mhz=2500, cpu_limit_mhz=5000, cpu_reservation_mhz=1000, mem_reservation_mb=4096)
+        v["stats"].update(cpu_max_30m=23, cpu_max_5m=24, consumed_mb_p95=8192, cpu_mhz_p95=5000)
+        sized = f.vm_rightsize([v])
+        sheet = f.vm_rightsize_xlsx(sized)[0]
+        row = dict(zip(sheet["columns"], sheet["rows"][0]))
+        self.assertEqual(row["Verdict"], f.LIMITED)
+        self.assertEqual(row["Suggested vCPUs"], 8)
+        self.assertEqual(row["Suggested memory (GB)"], 8)
+        for key, value in (("CPU 95th (MHz)", 5000), ("Host MHz per core", 2500), ("CPU limit (MHz)", 5000), ("CPU reservation (MHz)", 1000),
+                           ("Memory reservation (MB)", 4096), ("Consumed memory 95th (MB)", 8192),
+                           ("CPU busiest 5 min, 24 hours %", 24), ("CPU busiest 30 min, 7 days %", 23),
+                           ("CPU busiest 2 h, 30 days %", 37.5)):
+            self.assertEqual(row[key], value)
+        ev = f.vm_rightsize_evidence(f.vm_rightsize_items(sized), sized)
+        for t in ("95th 25% (5000 MHz)", "2500 MHz/core", "5000 MHz", "1000 MHz", "4096 MB", "p95 8192 MB", "busiest 5 min, 24 hours 24%",
+                  "busiest 30 min, 7 days 23%", "busiest 2 h, 30 days 37.5%"):
+            self.assertIn(t, ev)
+
     def test_change_artifact(self):
         v = f.vm_rightsize([vm("web01", cpus=8, mem_gb=32, cpu=10.0, mem=10.0)])[0]
         self.assertEqual(f.vm_rightsize_change(v), {"vcenter": "vc01.example.mil", "name": "web01", "verdict": f.TOO_BIG,
@@ -230,15 +410,11 @@ class Reliable(unittest.TestCase):
     """1.31.0: growth only from the last days and on several of them, implausible days left out, how often the year's
     busiest day came near, and a confidence for each suggestion."""
 
-    def test_the_users_vm_gets_no_growth_from_one_day(self):
-        # 9% at the 95th percentile, 14% peak, its busiest day of the year read 118%: was 8 -> 14 vCPUs
-        v = vm("app07", cpus=8, cpu=9.0, year_cpu=118.0)
-        v["stats"]["cpu_max"] = 14.0
-        s = size(v)
-        self.assertNotEqual(s["cpu"]["change"], "up")
-        self.assertEqual(s["cpu"], {"now": 8, "suggested": 4, "change": "down"})      # the suspect day left out: sized as the rest
-        self.assertIn("a 118% day (2026-03-31) left out: above 100%", s["why"])
-        self.assertEqual((s["confidence"], s["doubts"]), ("Medium", ["a suspect CPU day left out"]))
+    def test_112_percent_cpu_day_used_to_cut_8_to_4(self):
+        s = size(vm("app01", cpus=8, cpu=9, year_cpu=112))
+        self.assertEqual(s["cpu"], {"now": 8, "suggested": 8, "change": ""})
+        self.assertIn("Kept for its busiest day of the year, 112% CPU on 2026-03-31 (a one-off).", s["notes"])
+        self.assertEqual((s["confidence"], s["doubts"]), ("High", []))
 
     def test_the_years_busiest_day_never_adds(self):
         for cpu, day in ((21.0, 88.0), (40.0, 95.0), (61.0, 98.0)):
@@ -265,34 +441,32 @@ class Reliable(unittest.TestCase):
         self.assertEqual(size(b)["cpu"]["change"], "")
         self.assertIn("CPU: busy, its busy days not read: watch", size(b)["why"])
 
-    def test_a_suspect_day_left_out_the_next_one_holds_the_cut(self):
-        top = [["2026-02-28", 118.0], ["2026-03-31", 40.0], ["2026-03-30", 38.0], ["2026-01-31", 35.0], ["2026-05-01", 12.0]]
-        s = size(vm("rep", cpus=8, cpu=9.0, year_cpu=118.0, year_cpu_top=top))
-        self.assertEqual(s["cpu"], {"now": 8, "suggested": 6, "change": "down"})      # 40% of 8 / 70% = 4.6 -> 6, not 4
+    def test_cpu_over_100_used_to_take_the_next_day_and_cut_to_6(self):
+        top = [["2026-02-28", 118.0], ["2026-03-31", 40.0], ["2026-03-30", 38.0], ["2026-01-31", 35.0]]
+        s = size(vm("app01", cpus=8, cpu=9, year_cpu_top=top))
+        self.assertEqual(s["cpu"]["suggested"], 8)
+        self.assertEqual(s["doubts"], [])
+        s = size(vm("app01", cpus=8, cpu=9, year_cpu_top=top[1:]))
         self.assertIn("sized for its busiest day, 40% on 2026-03-31 (3 days within 10 points)", s["why"])
-        self.assertIn("a 118% day (2026-02-28) left out: above 100%", s["why"])
-        self.assertEqual(s["confidence"], "Low")                                      # two doubts: suspect, held by the day
         one = size(vm("rep", cpus=8, cpu=9.0, year_cpu_top=[["2026-03-31", 40.0], ["2026-01-31", 20.0]]))
         self.assertIn("sized for its busiest day, 40% on 2026-03-31 (a one-off)", one["why"])
         self.assertEqual((one["confidence"], one["doubts"]), ("Medium", ["held by its busiest day"]))
         full = [["2026-%02d-%02d" % (1 + i // 28, 1 + i % 28), 40.0 - i * 0.1] for i in range(31)]
         self.assertIn("(31+ days within 10 points)", "; ".join(size(vm("rep", cpus=8, cpu=9.0, year_cpu_top=full))["why"]))
 
-    def test_a_suspect_value_that_changes_nothing_is_one_doubt_and_said(self):
-        s = size(vm("busy", cpus=8, cpu=97.0, year_cpu=118.0))                       # growth from the last days anyway
-        self.assertEqual(s["cpu"]["change"], "up")
-        self.assertIn("a 118% day (2026-03-31) left out: above 100%", s["why"])
-        self.assertEqual((s["confidence"], s["doubts"]), ("Medium", ["a suspect CPU day left out"]))
-        r = size(vm("calm", cpus=2, mem_gb=8, cpu=40.0, mem=40.0, year_cpu=130.0))  # no change at all: still said
-        self.assertIn("CPU: a 130% day (2026-03-31) left out: above 100%", r["why"])
-        self.assertEqual(r["confidence"], "")                                       # no change: no confidence
-        m = size(vm("memcut", cpus=2, mem_gb=16, cpu=40.0, mem=10.0, year_cpu=130.0))  # only memory changes: still a doubt
-        self.assertEqual((m["cpu"]["change"], m["mem"]["change"], m["doubts"]), ("", "down", ["a suspect CPU day left out"]))
+    def test_over_100_used_to_cast_doubt_on_cpu_too(self):
+        s = size(vm("app01", cpus=8, cpu=97, year_cpu=118))
+        self.assertEqual((s["cpu"]["change"], s["confidence"], s["doubts"]), ("up", "High", []))
+        m = size(vm("app01", cpus=2, mem_gb=16, cpu=40, mem=10, year_mem=130))
+        self.assertEqual((m["mem"]["change"], m["doubts"]), ("down", ["a suspect memory day left out"]))
+        self.assertIn("a 130% day (2026-03-31) left out: above 100%", m["why"])
 
     def test_confidence(self):
         self.assertEqual(size(vm("w", cpus=8, mem_gb=16, cpu=10.0, mem=10.0))["confidence"], "High")
         self.assertEqual(size(vm("w", cpus=8, mem_gb=16, cpu=10.0, mem=10.0, days=14.0))["doubts"], ["14 days of history"])
-        close = size(vm("c", cpus=16, cpu=61.0, mem=60.0))                            # 9.8 used -> 14: 9 points under the target
+        v = vm("c", cpus=16, cpu=61.0, mem=60.0)
+        v["stats"]["cpu_max"] = 75
+        close = size(v)                            # 9.8 used -> 14: 9 points under the target
         self.assertEqual((close["cpu"]["suggested"], close["doubts"]), (14, ["CPU close to the target"]))
         self.assertEqual(size(vm("g", cpus=8, cpu=90.0, busy_cpu=5))["doubts"], ["CPU just over the line"])   # 5 of 30 days
         self.assertEqual(size(vm("g", cpus=8, cpu=90.0))["confidence"], "High")                          # busy on every day
@@ -301,7 +475,7 @@ class Reliable(unittest.TestCase):
         self.assertIn("Check the application's own memory setting (database, Java) first: active memory understates those.", big["notes"])
 
     def test_most_certain_first_and_the_report(self):
-        vms = [vm("low1", cpus=8, mem_gb=16, cpu=9.0, mem=10.0, year_cpu=118.0, year_cpu_top=[["2026-02-28", 118.0], ["2026-03-31", 40.0]]),
+        vms = [vm("low1", cpus=8, mem_gb=16, cpu=9.0, mem=10.0, year_mem=118.0, year_cpu_top=[["2026-03-31", 40.0]]),
                vm("high1", cpus=4, mem_gb=8, cpu=10.0, mem=10.0), vm("watch1", cpus=8, cpu=90.0, mem=60.0, busy_cpu=1)]
         sized = f.vm_rightsize(vms)
         self.assertEqual([v["name"] for v in sized if v["size"]["verdict"] == f.TOO_BIG], ["high1", "low1"])
@@ -317,11 +491,11 @@ class Reliable(unittest.TestCase):
         sheet = f.vm_rightsize_xlsx(sized)[0]
         row = [r for r in sheet["rows"] if r[4] == "low1"][0]
         self.assertEqual((row[sheet["columns"].index("Confidence")], row[sheet["columns"].index("Confidence because")]),
-                         ("Low", "a suspect CPU day left out; held by its busiest day"))
+                         ("Low", "held by its busiest day; a suspect memory day left out"))
         self.assertEqual([r[sheet["columns"].index("Watch")] for r in sheet["rows"] if r[4] == "watch1"], ["Watch"])
         ev = f.vm_rightsize_evidence(f.vm_rightsize_items(sized), sized)
         self.assertIn("job says Too big, confidence High.", ev)
-        self.assertIn("confidence Low (a suspect CPU day left out; held by its busiest day)", ev)
+        self.assertIn("confidence Low (held by its busiest day; a suspect memory day left out)", ev)
 
     def test_cpu_ready_low_everywhere_said_first(self):
         sized = f.vm_rightsize([vm("w", cpus=8, cpu=10.0, ready=0.4), vm("o", cpus=2, mem_gb=8, cpu=40.0, mem=40.0, ready=0.1)])
@@ -337,7 +511,7 @@ class Reliable(unittest.TestCase):
         biggest of vm_rightsize_doc) - the Why and Confidence columns must fit."""
         top = [["2026-02-28", 118.0], ["2026-03-31", 40.0], ["2026-03-30", 38.0], ["2026-01-31", 35.0]]
         mtop = [["2026-02-27", 104.0], ["2026-03-31", 45.0], ["2026-04-30", 41.0]]
-        vms = [vm("app07-reporting-prod", cpus=8, cpu=9.0, year_cpu=118.0), vm("rep01", cpus=8, cpu=9.0, year_cpu=118.0, year_cpu_top=top),
+        vms = [vm("app07-reporting-prod", cpus=8, cpu=9.0, year_cpu=118.0), vm("rep01", cpus=8, cpu=9.0, year_cpu=40.0, year_cpu_top=top[1:]),
                vm("db01-finance", cpus=4, mem_gb=64, cpu=40.0, mem=5.0, days=14.0), vm("w01", cpus=8, mem_gb=16, cpu=10.0, mem=10.0),
                vm("mem01", cpus=2, mem_gb=32, cpu=40.0, mem=8.0, year_mem=104.0, year_mem_top=mtop),
                vm("busy01", cpus=8, cpu=97.0, mem=60.0, year_cpu=118.0), vm("busy02", cpus=8, cpu=90.0, mem=95.0),
@@ -346,9 +520,10 @@ class Reliable(unittest.TestCase):
                vm("bal01", cpus=2, mem_gb=8, cpu=40.0, mem=40.0, balloon=1024),
                vm("disk01", cpus=2, mem_gb=8, cpu=40.0, mem=40.0, disks=[{"path": "/var/lib/pgsql", "capacity_gb": 100.0, "free_gb": 3.0}]),
                vm("new01", days=2.0)]
+        vms.append(dict(vm("app01", cpus=8, cpu=25, mem=50), host_mhz=2500, cpu_limit_mhz=5000))
         d = f.vm_rightsize_doc({"vcenters": [{"name": "vc01.example.mil", "ok": True}], "days": 30, "interval": 7200}, f.vm_rightsize(vms))
         titles = [x["title"] for x in d["sections"]]
-        for t in ("Before you resize", "Too small", "Too big", "Watch: busy on a few days", "About right"):
+        for t in ("Before you resize", "Too small", "Limited", "Too big", "Watch: busy on a few days", "About right"):
             self.assertIn(t, titles)
         self.assertEqual(sorted(set(r[-2] for x in d["sections"] if x.get("columns") == f.SIZE_COLS for r in x["rows"])),
                          ["", "High", "Low", "Medium"])

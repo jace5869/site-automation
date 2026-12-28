@@ -49,7 +49,7 @@
 ## a single day
 # vm_rightsize_year_near_pts: 10
 
-## fewer days of statistics than this = 'Not enough history' (no suggestion)
+## at least 90% of these days of statistics to suggest a size
 # vm_rightsize_min_days: 7
 
 ## only the VMs of these clusters (names; * and ? allowed); [] = every VM
@@ -101,7 +101,7 @@
 ## a smaller memory size is suggested only when it is this % (and 2 GB) smaller or more
 # vm_rightsize_min_change_pct: 25
 
-## memory ballooned or swapped by the host at this many MB or more (its peak) is said
+## memory ballooned or swapped by the host at this many MB or more (its busiest average) is said
 # vm_rightsize_taken_mb: 100
 
 ## confidence: fewer days of history than this is a doubt (High: no doubt, Medium: one, Low: two or
@@ -128,7 +128,8 @@
 ## attach every VM with every number as an Excel workbook (.xlsx) to the email
 # vm_rightsize_xlsx: true
 
-## VMs per statistics query (vCenter refuses large ones: vpxd.stats.maxQueryMetrics)
+## VMs per statistics query, at most 64 VMs x counters (vCenter refuses large ones:
+## vpxd.stats.maxQueryMetrics)
 # vm_rightsize_batch: 10
 
 ## statistics queries at a time

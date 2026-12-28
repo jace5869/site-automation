@@ -3119,7 +3119,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_rightsize_days` | `30` | ---- VM right-sizing report (playbooks/vm_rightsizing_report.yml) ---- vCenter's own statistics only (statistics level 1, vCenter's default, is enough). Suggestions only: nothing is changed. days of history (at most 30: what vCenter keeps of 2-hour averages) |
 | `vm_rightsize_year` | `true` | also each VM's busiest days of the last year (daily averages): month-end and yearly peaks - they only hold a cut back |
 | `vm_rightsize_year_near_pts` | `10` | the reason counts the days of the year within this many points of the busiest one: a pattern, or a single day |
-| `vm_rightsize_min_days` | `7` | fewer days of statistics than this = 'Not enough history' (no suggestion) |
+| `vm_rightsize_min_days` | `7` | at least 90% of these days of statistics to suggest a size |
 | `vm_rightsize_clusters` | `[]` | only the VMs of these clusters (names; * and ? allowed); [] = every VM |
 | `vm_rightsize_vms` | `[]` | only these VMs (names; * and ? allowed) |
 | `vm_rightsize_exclude` | `[]` | never these VMs (names; * and ? allowed) |
@@ -3136,7 +3136,7 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_rightsize_min_mem_gb_windows` | `4` | ... for Windows |
 | `vm_rightsize_mem_max_cut_pct` | `50` | never suggest more than this % less memory at once |
 | `vm_rightsize_min_change_pct` | `25` | a smaller memory size is suggested only when it is this % (and 2 GB) smaller or more |
-| `vm_rightsize_taken_mb` | `100` | memory ballooned or swapped by the host at this many MB or more (its peak) is said |
+| `vm_rightsize_taken_mb` | `100` | memory ballooned or swapped by the host at this many MB or more (its busiest average) is said |
 | `vm_rightsize_conf_days` | `21` | confidence: fewer days of history than this is a doubt (High: no doubt, Medium: one, Low: two or more) |
 | `vm_rightsize_conf_margin_pts` | `10` | confidence: the 95th percentile within this many points of the line it crossed (the target, or the high mark) is a doubt |
 | `vm_rightsize_conf_mem_large_gb` | `32` | confidence: less memory for a VM of this many GB or more ... |

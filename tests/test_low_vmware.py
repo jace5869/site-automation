@@ -154,7 +154,8 @@ class Capacity(unittest.TestCase):
 
 class Rightsize(unittest.TestCase):
     def test_confidence_low_and_watch(self):
-        vms = [trs.vm("low1", cpus=8, mem_gb=16, cpu=9.0, mem=10.0, year_cpu=118.0, year_cpu_top=[["2026-02-28", 118.0], ["2026-03-31", 40.0]]),
+        vms = [trs.vm("low1", cpus=8, mem_gb=16, cpu=9.0, mem=10.0, year_cpu=40.0, year_mem=118.0,
+                      year_mem_top=[["2026-02-28", 118.0], ["2026-03-31", 40.0]]),
                trs.vm("high1", cpus=4, mem_gb=8, cpu=10.0, mem=10.0), trs.vm("watch1", cpus=8, cpu=90.0, mem=60.0, busy_cpu=1)]
         d = rz.vm_rightsize_doc({"vcenters": [{"name": "vc01.example.mil", "ok": True}], "days": 30}, rz.vm_rightsize(vms))
         big = sec(d, "Too big")

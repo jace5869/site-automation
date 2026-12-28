@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.193.0 — 2026-12-28
+
+- **VM right-sizing** keeps enough vCPUs for the busiest interval average, including 5 minutes over the last day
+  and 30 minutes over the last week where available. CPU days above 100% now hold back cuts. Historical MHz
+  account for changes in size. The year alone never adds vCPUs.
+- **Limited** flags VMs near a CPU limit. Suggestions respect reservations and growth stops at twice the current size.
+- **Check in the guest** replaces a memory cut when little is active but most is consumed. The workbook and ACT
+  review include the new readings. Never resize databases or Java on this report alone.
+- A few missing samples no longer rule out a suggestion. Busy days use the report time zone. Darwin no longer
+  gets the Windows minimum.
+
+**To set up** — Run **VM - right-sizing report** as before. No new settings or vCenter permissions are needed.
+
 ## 1.192.0 — 2026-12-28
 
 - **Clean up** on a full Linux mount (workflow 49) now covers package caches, old journals, rotated logs,

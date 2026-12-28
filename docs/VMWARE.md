@@ -360,41 +360,41 @@ VMware tab.
 
 ### The VM right-sizing report
 
-*VM - right-sizing report* (`playbooks/vm_rightsizing_report.yml`) puts every powered-on VM's vCPUs and memory next to
-what it actually used, and suggests a size: **too big**, **about right** or **too small**. It reads vCenter's own
-statistics only - the hypervisor's measurements, no login to the guests - so it needs nothing but the VMware vCenter
-credential, and it changes nothing: the suggestions are for you to act on, at a time you choose.
+*VM - right-sizing report* (`playbooks/vm_rightsizing_report.yml`) compares every powered-on VM's vCPUs and memory
+with vCenter's statistics. It needs only the VMware vCenter credential. It makes no changes and never logs in to a guest.
 
-What it reads, per VM: the last 30 days of vCenter's past-month statistics (2-hour averages) - CPU used, CPU ready,
-active memory, consumed, ballooned and swapped memory - and its busiest days of the last year (daily averages), so a
-month-end or yearly peak keeps its size. Statistics level 1, vCenter's default, is enough (swapped memory needs level
-2; the report says when something is missing). VMware Tools' guest disks are read too.
+**Memory is the less certain part. Never resize databases or Java on this report alone.** Active memory tells you
+what the guest touched recently. Check the application's own settings and use inside the guest.
 
-How it decides (each number is a setting below):
+The report reads 2-hour averages over 30 days, daily averages over the year and guest disks from VMware Tools.
+It also reads 5-minute CPU averages over 24 hours and 30-minute averages over 7 days where available.
+**Bursts under 5 minutes are not seen.** A missing interval is noted once per vCenter. Statistics level 1 is enough
+for sizing. Swapped memory needs level 2.
 
-- **CPU** (firm: the hypervisor measures it). The busiest 5% of the time is left out (the 95th percentile); vCPUs are
-  suggested so that use would be about 70%, an even number from 4 up, never fewer than 2, never more than half fewer at
-  once.
-- **More vCPUs or memory** only from the last 30 days, and only from a pattern: 85% CPU (90% active memory) or more at
-  the 95th percentile, **and** busy on 3 separate days or more (`vm_rightsize_grow_days`; a day counts when its busiest
-  2-hour average got there). Busy on fewer days: the VM is listed under *Watch: busy on a few days* (Low) - not
-  enough to grow; ballooned or swapped memory is said on its own.
-- **The year's busiest day never adds**: it only holds a cut back (a month-end peak keeps the vCPUs it needs), and the
-  reason says how many days of the year were within 10 points of it (`vm_rightsize_year_near_pts`) - *a one-off*, or a
-  pattern. A day above 100% is not a real reading: it is left out (the next busiest is used) and said in the reason.
-  A day's average is a percent of the vCPUs (or memory) the VM had **that day**: vCPUs added since then make an old day
-  read high, which only holds a cut back; vCPUs removed since make it read low.
-- **CPU ready** is time the VM waited for a physical CPU. 5% or more is said: on a VM that is too big it usually means
-  too many vCPUs; on a busy one, a busy host - check the host before adding vCPUs.
-- **Memory** (the less certain one). vCenter sees the memory a guest touched in the last minutes (active memory), not
-  what it needs - file caches and databases want more. So the suggestion is active memory plus 100%, never more than
-  half less at once, at least 2 GB (Windows 4), and only when it is 25% and 2 GB smaller or more. Active memory at 90%
-  or more of what the VM has is too small.
-- **Memory taken back**: a VM the host ballooned or swapped (100 MB or more), or one with a memory limit below its
-  size, is listed apart - that is its host or the limit, not the VM's size.
-- Fewer than 7 days of statistics (a new VM): **not enough history**, no suggestion.
+How it decides with the default settings:
+
+- **CPU** targets 70% use at the 95th percentile (p95), with at least 2 vCPUs, even sizes from 4 up and at most
+  half removed at once. Keep enough vCPUs to run the busiest available interval average at 100%. A nightly half hour
+  at 100% keeps all 8 vCPUs on an 8-vCPU VM.
+- **Size changes** can make old percentages misleading. Where available, the report divides CPU MHz used
+  (`cpu.usagemhz.average`) by today's vCPU count times the host's MHz per core. Otherwise it uses the recorded percentage.
+- **Limited** appears when the busiest use reaches 90% of a CPU limit. Check the limit before changing vCPUs.
+  For example, 25% of 8 vCPUs at 2500 MHz reaches a 5000 MHz limit. All 8 stay. CPU and memory cuts respect reservations.
+- **The year's busiest day** can only hold back a cut. Turbo and I/O threads can take CPU over 100%. The report
+  shows the reading and counts it as 100% for sizing. A memory day above 100% is suspect and left out. The reason
+  counts days within 10 points of the busiest (`vm_rightsize_year_near_pts`).
+- **Memory** starts at active memory plus 100%. At p95, 25% active or less with 85% consumed or more means
+  *Check in the guest* and no memory cut. Otherwise keep at least 90% of consumed p95 if nothing was ballooned
+  or swapped. Keep at least 2 GB (Windows 4 GB), remove at most half and only suggest cuts of at least 25% and 2 GB.
+- **Growth** needs 85% CPU or 90% active memory at p95 and that much use on at least 3 separate days
+  (`vm_rightsize_grow_days`) in the main window. Calendar days use `report_time_zone` when set, otherwise UTC.
+  Fewer busy days go under *Watch*. Growth stops at twice the current size.
+- **Not enough history** means less than 90% of `vm_rightsize_min_days` (7 days by default).
+- **CPU ready** of 5% or more means the VM spent time waiting for a physical CPU. Check the host before adding vCPUs.
+- **Memory taken back** lists ballooning or swapping of 100 MB or more and limits below the VM's size. Check the host
+  and the limit before resizing.
 - **Confidence** of each suggestion: *High* with no doubt, *Medium* with one, *Low* with two or more. A doubt: fewer than
-  21 days of history (`vm_rightsize_conf_days`); a suspect day left out; the year's busiest day holding the cut back;
+  21 days of history (`vm_rightsize_conf_days`); a suspect memory day left out; the year's busiest day holding the cut back;
   the 95th percentile within 10 points of the line it crossed - the 70% target for a cut, the 85% / 90% mark for growth
   when it was busy on fewer than half the days (`vm_rightsize_conf_margin_pts`); less memory for a VM of 32 GB or more with 10% or less active
   (`vm_rightsize_conf_mem_large_gb`, `vm_rightsize_conf_mem_low_pct`) - active memory understates what databases and
@@ -403,14 +403,15 @@ How it decides (each number is a setting below):
   not make anything faster.
 
 The email (and the page on the report website's VMware tab) has the counts on top - VMs checked, too big, too small,
-about right, the vCPUs and memory the suggestions would free - then the tables: *Too small* (amber), *Memory taken
+about right, the vCPUs and memory the suggestions would free - then the tables: *Too small* (amber), *Limited* when present, *Memory taken
 back by the host*, *Too big* (the suggested size in green; each the most certain first, then the most freed), *Watch:
 busy on a few days*, *Guest disks nearly full*, *Not enough history*, *About right*, and *How the suggestions are
 worked out*. Each size table has a *Confidence* column. The workbook it attaches,
 `vm-right-sizing-report_2026-10-28.xlsx`, has every VM with every number (confidence and why, busy days, average,
-95th percentile and peak CPU, CPU ready, active memory, the busiest day, ballooned and swapped memory, the fullest
+95th percentile and busiest CPU averages by interval, host MHz, CPU limit, reservations, CPU ready, active and consumed
+memory, the busiest day, ballooned and swapped memory, the fullest
 disk) on one sheet and every guest disk on another, to sort and filter. The job's output lists each VM to change:
-`web01: Too big (High) - vCPUs 8 → 4, memory 32 → 16 GB`; the job artifact `vm_rightsize` has the counts and the
+`app01: Too big (High) - vCPUs 8 → 4, memory 32 → 16 GB`; the job artifact `vm_rightsize` has the counts and the
 changes, each with its confidence.
 
 Before you resize a VM: check its own peaks the statistics may not show (patching, backups, a yearly job older than a
@@ -433,7 +434,7 @@ template's Variables (`aap/extra_vars/vm_rightsizing_report.yml` has them all):
 | `vm_rightsize_days` | `30` | days of history (at most 30: what vCenter keeps of 2-hour averages) |
 | `vm_rightsize_year` | `true` | also each VM's busiest days of the last year (they only hold a cut back) |
 | `vm_rightsize_year_near_pts` | `10` | days of the year within this many points of the busiest are counted in the reason |
-| `vm_rightsize_min_days` | `7` | fewer days of statistics = not enough history |
+| `vm_rightsize_min_days` | `7` | at least 90% of this many days of statistics to suggest a size |
 | `vm_rightsize_clusters` / `vm_rightsize_vms` / `vm_rightsize_exclude` | `[]` | only the VMs of these clusters / only these VMs / never these VMs (names, `*` and `?`) |
 | `vm_rightsize_cpu_target_pct` | `70` | vCPUs suggested for about this % busy (95th percentile) |
 | `vm_rightsize_cpu_high_pct` | `85` | CPU at this % or more (and on `vm_rightsize_grow_days` days) = too small |
@@ -452,7 +453,7 @@ template's Variables (`aap/extra_vars/vm_rightsizing_report.yml` has them all):
 | `vm_rightsize_disk_warn_pct` | `90` | guest disks this % used or more are listed |
 | `vm_rightsize_max_rows` | `500` | rows per table in the email (the workbook has every VM) |
 | `vm_rightsize_xlsx` | `true` | `false` = no workbook attached |
-| `vm_rightsize_batch` / `vm_rightsize_workers` | `10` / `4` | VMs per statistics query, and queries at a time (lower the batch if vCenter refuses: `vpxd.stats.maxQueryMetrics`) |
+| `vm_rightsize_batch` / `vm_rightsize_workers` | `10` / `4` | VMs per statistics query (never more than 64 VMs x counters), and queries at a time (lower the batch if vCenter refuses: `vpxd.stats.maxQueryMetrics`) |
 | `vm_rightsize_act` | `false` | ACT reviews the suggestions (`vm_rightsize_act_max_items` 40, `vm_rightsize_act_batch`, `vm_rightsize_act_model_timeout`) |
 
 The job is green unless a vCenter could not be read, or ACT was asked and did not answer (the report is still
