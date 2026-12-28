@@ -390,7 +390,7 @@ if (lookApp) {
   }
   function pagePanel() {
     panel.innerHTML = `<div class="acx-tools acx-line acx-muted">
-      <span>Changes here apply only to ${esc(current.name)}.</span>
+      <span>Only for ${esc(current.name)}</span>
       <span class="acx-end">Edit includes View</span></div>
       <table class="acx-pages"><thead><tr><th>Page</th><th class="acx-mode">Who can open</th><th class="acx-view">View</th>
       <th class="acx-role">Edit</th><th class="acx-source">Source</th></tr></thead><tbody>` +
