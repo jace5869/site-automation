@@ -227,13 +227,18 @@ if [ -n "${E2E_CAPTURE_DIR:-}" ]; then
     grep -o 'Wall: [^"]*' "$work/out.txt" | head -1 > "$E2E_CAPTURE_DIR/wall-summary.txt"
 fi
 # 1.136.0: the Ops monitor off (the default) - the deploy writes what the fixture holds (tests/fixtures/wall_v1351_deploy, made
-# by 1.135.1, renewed at 1.157.0, 1.186.0, 1.188.0, 1.190.0 and 1.193.0 with the settings added since; the AAP address is @AAP_URL@). The Wall: line: below.
+# by 1.135.1, renewed at 1.157.0, 1.186.0, 1.188.0, 1.190.0, 1.193.0 and 1.198.0 with the settings added since; the AAP address is @AAP_URL@,
+# this server's DNS domain (the default of portal_sources_domains) is @DOMAIN@). The Wall: line: below.
 fx="$repo/tests/fixtures/wall_v1351_deploy"
+# the role's rule: the part after the first dot of a name with three labels or more, nothing for a short name or an address
+dom="$(python3 -c 'import re, socket
+h = socket.getfqdn().strip().lower().rstrip(".")
+print(h.split(".", 1)[1] if re.match(r"^[a-z0-9-]+[.][a-z0-9-]+[.][a-z0-9.-]+$", h) and not re.match(r"^[0-9.]+$", h) else "")')"
 fxs="$fx/settings.json"; "$ap" --version 2>/dev/null | head -1 | grep -q 'core 2\.16' && fxs="$fx/settings-2.16.json"   # 2.16 writes some numbers as strings
 if cmp -s <(sed "s#@AAP_URL@#$aap_url#g" "$fxs") "$work/etc/settings.json" \
-    && cmp -s <(sed "s#@WORK@#$work#g" "$fx/site-portal-app.container") "$units/site-portal-app.container"; then
+    && cmp -s <(sed "s#@WORK@#$work#g; s#@DOMAIN@#$dom#g" "$fx/site-portal-app.container") "$units/site-portal-app.container"; then
     pass "the Ops monitor off: settings.json and the app's unit as the fixture holds them"
-else fail "the Ops monitor off: the deploy's files as the fixture" "$(diff <(sed "s#@AAP_URL@#$aap_url#g" "$fxs") "$work/etc/settings.json" | head -10; diff <(sed "s#@WORK@#$work#g" "$fx/site-portal-app.container") "$units/site-portal-app.container" | head -10)"; fi
+else fail "the Ops monitor off: the deploy's files as the fixture" "$(diff <(sed "s#@AAP_URL@#$aap_url#g" "$fxs") "$work/etc/settings.json" | head -10; diff <(sed "s#@WORK@#$work#g; s#@DOMAIN@#$dom#g" "$fx/site-portal-app.container") "$units/site-portal-app.container" | head -10)"; fi
 # 1.143.0: the report names the file to paste (Way C, Next step); the lines are in that file
 if says_paste "$work/out.txt" && grep -q 'proxy_pass $site_portal_app;' "$work/etc/nginx-portal.conf" \
     && grep -q '^location /portal/ {' "$work/etc/nginx-portal.conf"; then
