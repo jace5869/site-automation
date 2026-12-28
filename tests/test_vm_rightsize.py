@@ -495,6 +495,13 @@ class StoredPeaks(unittest.TestCase):
         self.assertEqual(other["stats"]["pattern"], "most of the day on 3 days")
         uneven = self.workload((day, [8600 + day % 7 * 150] * 156) for day in range(30))    # real load differs from day to day
         self.assertEqual(uneven["stats"]["pattern"], "most of the day on 30 days")
+        self.assertIn("Busy most of the day on 30 days, 7.6 of 8 vCPUs on 4 of them", f._size_row(f.vm_rightsize([uneven])[0], False)[-1])
+        self.assertNotIn("of them", row[-1])                                 # every counted day reached the level: nothing to add
+        for day in (20, 22, 24):                                             # the named hour is busy on six days, at 100% on three
+            values[day * 288 + 240:day * 288 + 252] = [8500] * 12
+        peaks = rs.cpu_peaks(values, times, 85, times[-1].timestamp(), None)
+        self.assertEqual((peaks["pattern"], peaks["recurring"], peaks["recurring_hits"]), ("on 6 days 20:00-21:00", 100, 3))
+        self.assertEqual(f._history(dict(peaks, interval=300, days=30), 8)[-1], "Busy on 6 days 20:00-21:00, 8 of 8 vCPUs on 3 of them")
         self.assertIn("0% / 0%", f._size_row(f.vm_rightsize([self.workload(base=0)])[0], False)[3])
         d = f.vm_rightsize_doc(Report.RES, f.vm_rightsize([self.workload(base=9200)]))
         self.assertIn("Together: 4 vCPUs more.", str(d))
