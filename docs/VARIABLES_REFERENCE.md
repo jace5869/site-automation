@@ -1778,6 +1778,10 @@ File: `roles/portal_sources/defaults/main.yml`
 | Setting | Default | What it does |
 |---|---|---|
 | `portal_sources_aap_ca_path` | `"{{ report_history_aap_ca_path \| default('') }}"` | Site portal - sources runs locally with the setup account. AAP HTTPS certificate CA file |
+| `src_kind` | (empty) | The portal sends these with each run of "Site portal - sources" (not settings to fill in by hand). what the source is: vcenter or ontap |
+| `src_name` | (empty) | the address of the source |
+| `src_cred_id` | `0` | the id of the AAP credential picked in the sheet (0: a new login was typed) |
+| `src_new_user` | (empty) | the account of a new login |
 
 ## portal_stig
 
