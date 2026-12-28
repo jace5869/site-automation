@@ -16,7 +16,7 @@ System Center Orchestrator):
 | VM - inventory report | `playbooks/vm_inventory_report.yml` | read-only: every VM of every vCenter, by vCenter and folder - power, the ESXi host it runs on, cluster, guest OS, IP address, vCPUs, memory - and the count; the VMs without encryption, EFI or a vTPM; the hardware versions and VMware Tools; the email attaches every VM as an Excel workbook ("The VM inventory report") |
 | VM - VMware Tools inventory | `playbooks/vm_tools_report.yml` | read-only: every VM's VMware Tools version and status (current, upgrade available, not installed, not running, guest managed), hardware version and guest OS, by vCenter and folder; the Tools versions, hardware versions and guest OSes in use with how many VMs each; the email attaches every VM as an Excel workbook ("The VMware Tools inventory") |
 | VM - collect performance | `playbooks/vm_metrics_collect.yml` | [Keep VM samples](#vm-performance-history) twice daily in the report database. Reads vCenter only. |
-| VM - right-sizing report | `playbooks/vm_rightsizing_report.yml` | read-only: every powered-on VM's vCPUs and memory next to what vCenter's statistics say it used (30 days, and its busiest days of the year) - too big, about right or too small, with a suggested size and how sure it is (High, Medium, Low); memory the host took back, guest disks nearly full; optional ACT review. Suggestions only ("The VM right-sizing report") |
+| VM - right-sizing report | `playbooks/vm_rightsizing_report.yml` | read-only: every powered-on VM's vCPUs and memory next to what vCenter's statistics say it used (stored five-minute values or vCenter averages, plus the year's busiest days) - too big, about right or too small, with a suggested size and how sure it is (High, Medium, Low); memory the host took back, guest disks nearly full; optional ACT review. Suggestions only ("The VM right-sizing report") |
 | VMware - version report | `playbooks/vmware_version_report.yml` | read-only: the version and build of each vCenter and every ESXi host, the builds in use and how many hosts run each, the hosts by vCenter and cluster; amber when a host is newer than its vCenter; the email attaches every host as an Excel workbook ("The VMware version report") |
 | VMware - hardware inventory | `playbooks/vmware_hardware_report.yml` | read-only: every ESXi host's vendor, model, serial number, BIOS version and date, CPUs, memory, ESXi build, image profile, NICs and storage adapters with their drivers, the drivers and firmware its hardware status shows, and every VIB; the models in use with their BIOS versions; the email attaches all of it as an Excel workbook ("The VMware hardware inventory") |
 | VM - snapshot report | `playbooks/vm_snapshot_report.yml` | read-only: every snapshot of every VM - name, when taken and by whom, age, size, folder - oldest first; the ones 5 days or older listed apart |
@@ -363,7 +363,7 @@ VMware tab.
 
 *VM - collect performance* reads powered-on VMs and skips templates. If VMs in one vCenter share an
 instance UUID, the job names them and skips them all.
-The right-sizing report still uses its own vCenter reads in 1.193.0. Collecting history changes no verdict.
+The [right-sizing report](#the-vm-right-sizing-report) can read these samples with the same credential or a reader.
 
 1. Map `vmware` to **VMware vCenter** (read-only) and `report_db` to **Report database** (`report_writer`)
    in `aap_templates_credentials`. The all-in-one EE includes pyVmomi and PyMySQL.
@@ -400,21 +400,38 @@ with vCenter's statistics. It needs only the VMware vCenter credential. It makes
 **Memory is the less certain part. Never resize databases or Java on this report alone.** Active memory tells you
 what the guest touched recently. Check the application's own settings and use inside the guest.
 
-The report reads 2-hour averages over 30 days, daily averages over the year and guest disks from VMware Tools.
+With an optional **Report database** credential (reader or writer), the report reads the last 60 days of
+[stored samples](#vm-performance-history) in batches. It matches powered-on VMs by the vCenter and VM instance
+UUIDs. It only selects data, even with a writer login. Each VM needs seven full days of usable five-minute CPU
+values (7 × 288 samples). Gaps add no time. A VM with fewer samples or an ambiguous or missing UUID stays on
+vCenter history. The 30-minute and two-hour backfill never enters a five-minute percentile. With enough CPU data
+but too few active memory readings, the report makes no memory change.
+
+The fallback uses vCenter's 2-hour averages over 30 days, or 30-minute averages over 7 days where needed.
+Both paths keep daily averages over the year and guest disks from VMware Tools.
 [Full on purpose](DISK_SPACE.md#full-on-purpose) uses VM names and paths, plus Windows or SolarWinds labels
 already available for that host and drive. A short name must be unique and cannot bridge different domains.
-It also reads 5-minute CPU averages over 24 hours and 30-minute averages over 7 days where available.
+The report also reads 5-minute CPU averages over 24 hours and 30-minute averages over 7 days where available.
 **Bursts under 5 minutes are not seen.** A missing interval is noted once per vCenter. Statistics level 1 is enough
 for sizing. Swapped memory needs level 2. Samples from a different interval are skipped. A failed yearly read
-blocks CPU and memory cuts for affected VMs. A failed 5- or 30-minute CPU read blocks their CPU cuts.
+blocks CPU and memory cuts for affected VMs. A failed short CPU read blocks CPU cuts on the vCenter fallback.
 
 How it decides with the default settings:
 
 - **CPU** targets 70% use at the 95th percentile (p95), with at least 2 vCPUs, even sizes from 4 up and at most
-  half removed at once. Keep enough vCPUs to run the busiest available interval average at 100%. A nightly half hour
-  at 100% keeps all 8 vCPUs on an 8-vCPU VM.
+  half removed at once. With vCenter history the busiest available interval average must fit at 100%.
+- **Stored CPU peaks** need three consecutive five-minute values at or above 85%. A gap breaks the run.
+  Shorter bursts set no peak floor. Use the highest three-point average in the run. A sustained peak must fit
+  at 100%. A one-off keeps full weight for 30 days, then drops to half and fades linearly to zero at 90 days.
+- **Recurring peaks** keep full weight and must fit at 85%. They occur in the same local hour on three separate
+  days, on the same weekday and hour in three weeks, or on the first day of two months or the last day of two months.
+  Elapsed time follows UTC slots across clock changes. The repeated local hour counts once per date.
+  Take the largest of the p95, sustained and recurring CPU needs before rounding and applying the limits.
+  A nightly 20-minute run at 100% on 8 vCPUs calls for 10 vCPUs once it meets the growth rule.
 - **Size changes** can make old percentages misleading. Where available, the report divides CPU MHz used
   (`cpu.usagemhz.average`) by today's vCPU count times the host's MHz per core. Otherwise it uses the recorded percentage.
+  Stored CPU ready uses that UTC day's vCPU count. Active memory percentages use that day's memory in MB
+  before comparison with today's size.
 - **Limited** appears when the busiest use reaches 90% of a CPU limit. Check the limit before changing vCPUs.
   For example, 25% of 8 vCPUs at 2500 MHz reaches a 5000 MHz limit. All 8 stay. CPU and memory cuts respect reservations.
   Without host speed, the report checks p95 CPU MHz directly. Without either reading it keeps all vCPUs.
@@ -426,11 +443,11 @@ How it decides with the default settings:
   *Check in the guest* and no memory cut. Ballooning or swapping at or above `vm_rightsize_taken_mb` also
   blocks memory cuts. Otherwise keep at least 90% of consumed p95. Keep at least 2 GB (Windows 4 GB),
   remove at most half and only suggest cuts of at least 25% and 2 GB.
-- **Growth** needs 85% CPU or 90% active memory at p95 and that much use on at least 3 separate days
-  (`vm_rightsize_grow_days`) in the main window. Calendar days use `report_time_zone` when set, otherwise UTC.
+- **Growth** needs 85% CPU or 90% active memory at p95, or a recurring high CPU peak, and that much use on
+  at least 3 separate days (`vm_rightsize_grow_days`) in the selected window. A one-off peak cannot cause growth. Calendar days use `report_time_zone` when set, otherwise UTC.
   Fewer busy days go under *Watch*. Growth uses the memory minimum and the CPU reservation and busiest interval.
   Growth stops at twice the current size. The report says when the CPU need is higher.
-- **Not enough history** means less than 90% of `vm_rightsize_min_days` (7 days by default).
+- **Not enough history** means vCenter also has less than 90% of `vm_rightsize_min_days` (7 days by default).
 - **CPU ready** of 5% or more means the VM spent time waiting for a physical CPU. Check the host before adding vCPUs.
 - **Memory taken back** lists ballooning or swapping of 100 MB or more and limits below the VM's size. Check the host
   and the limit before resizing.
@@ -453,7 +470,10 @@ worked out*. Each size table has a *Confidence* column. The workbook it attaches
 memory, the busiest day, ballooned and swapped memory, the fullest
 disk) on one sheet and every guest disk on another, to sort and filter. The job's output lists each VM to change:
 `app01: Too big (High) - vCPUs 8 → 4, memory 32 → 16 GB`; the job artifact `vm_rightsize` has the counts and the
-changes, each with its confidence. Both include *Limited* VMs even when no size change is suggested.
+changes, each with its confidence. When the database is readable, the subtitle counts VMs on five-minute
+values. Open a VM row to see its source, sample days and any recurring peak in the report time zone.
+The email includes these in *Why*. The workbook has one extra history column. Job output, ACT evidence
+and the artifact include the same coverage and history for the suggestions they list. Both job output and the artifact include *Limited* VMs even when no size change is suggested.
 
 Before you resize a VM: check its own peaks the statistics may not show (patching, backups, a yearly job older than a
 year), and plan the change - removing vCPUs or memory needs the VM shut down, and adding them too unless CPU / memory
@@ -472,14 +492,16 @@ template's Variables (`aap/extra_vars/vm_rightsizing_report.yml` has them all):
 
 | Setting | Default | |
 |---|---|---|
-| `vm_rightsize_days` | `30` | days of history (at most 30: what vCenter keeps of 2-hour averages) |
+| `vm_rightsize_db` | `true` | Read stored values with an optional Report database credential. Set false for vCenter alone. |
+| `vm_rightsize_db_days` | `60` | Rolling days to read, capped at `vm_metrics_point_days` when retention is positive. |
+| `vm_rightsize_days` | `30` | fallback days of history (at most 30: what vCenter keeps of 2-hour averages) |
 | `vm_rightsize_year` | `true` | also each VM's busiest days of the last year (they only hold a cut back) |
 | `vm_rightsize_year_near_pts` | `10` | days of the year within this many points of the busiest are counted in the reason |
-| `vm_rightsize_min_days` | `7` | at least 90% of this many days of statistics to suggest a size |
+| `vm_rightsize_min_days` | `7` | Full days of samples required for stored history. The vCenter fallback needs 90% of this span. |
 | `vm_rightsize_clusters` / `vm_rightsize_vms` / `vm_rightsize_exclude` | `[]` | only the VMs of these clusters / only these VMs / never these VMs (names, `*` and `?`) |
 | `vm_rightsize_cpu_target_pct` | `70` | vCPUs suggested for about this % busy (95th percentile) |
 | `vm_rightsize_cpu_high_pct` | `85` | CPU at this % or more (and on `vm_rightsize_grow_days` days) = too small |
-| `vm_rightsize_grow_days` | `3` | more vCPUs or memory only when busy on this many separate days of the last 30 or more |
+| `vm_rightsize_grow_days` | `3` | more vCPUs or memory only when busy on this many separate days or more in the selected window |
 | `vm_rightsize_cpu_max_cut_pct` | `50` | never more than this % fewer vCPUs at once |
 | `vm_rightsize_min_vcpus` / `vm_rightsize_min_vcpus_windows` | `2` / `2` | never fewer vCPUs |
 | `vm_rightsize_ready_warn_pct` | `5` | CPU ready at this % or more is said |
@@ -2570,6 +2592,16 @@ failed. This sends the report itself.
 
 Find the message in the job's output (the red task near the end), or in the email, then do what
 the last column says.
+
+### SA-RIGHT-01
+
+*VM - right-sizing report* used vCenter history for the whole run. This single information line does
+not fail the job. With no Report database credential, attach a reader or writer to use stored values,
+or set `vm_rightsize_db: false` to skip the check. For a connection error, check the credential, TLS,
+`vm_metrics_db_timeout` and PyMySQL in the execution environment. For missing tables, start
+[VM - collect performance](#vm-performance-history) on the same database. For read errors or a missing
+or unsupported version, check SELECT on `vm_metric_day` and `schema_version`, the `vm_metrics` version
+(1) and the collector release. The report never creates or repairs tables.
 
 ### SA-VMET-01
 

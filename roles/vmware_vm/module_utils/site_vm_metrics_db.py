@@ -40,7 +40,11 @@ INSERT = ("INSERT INTO vm_metric_day (" + ",".join(COLUMNS) + ") VALUES (" + ","
 PACK = {step: struct.Struct("<%dI" % (86400 // step)) for step in (300, 1800, 7200)}
 
 
-def schema(conn, create):
+class SchemaMismatch(RuntimeError):
+    """Readers must know how the samples are packed."""
+
+
+def schema(conn, create, require_version=False):
     cur = conn.cursor()
     cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (%s,%s)",
                 (TABLE, "schema_version"))
@@ -52,7 +56,9 @@ def schema(conn, create):
         cur.execute("SELECT version FROM schema_version WHERE component=%s", (COMPONENT,))
         version = cur.fetchone()
         if version and version[0] != SCHEMA_VERSION:
-            raise RuntimeError("unsupported vm_metrics schema version %s" % version[0])
+            raise SchemaMismatch("unsupported vm_metrics schema version %s" % version[0])
+    if require_version and TABLE in tables and not version:
+        raise SchemaMismatch("missing vm_metrics schema version")
     if create:
         if TABLE not in tables:
             cur.execute(CREATE)

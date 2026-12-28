@@ -32,6 +32,9 @@ perf = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = perf
 _spec.loader.exec_module(perf)
 
+import ansible.module_utils as mu
+mu.__path__.extend([os.path.join(REPO, "plugins", "module_utils"), os.path.join(REPO, "roles", "vmware_vm", "module_utils")])
+
 import site_vmware_rightsize as rs  # noqa: E402
 import vmware_rightsize_filters as f  # noqa: E402
 
@@ -392,6 +395,131 @@ class Suggestions(unittest.TestCase):
 
     def test_mem_size(self):
         self.assertEqual([f.mem_size(x) for x in (0.2, 2.1, 5, 9.6, 17, 30)], [1, 3, 6, 10, 20, 32])
+
+
+class StoredPeaks(unittest.TestCase):
+    def workload(self, bursts=(), days=30):
+        start = datetime.datetime(2026, 1, 5, tzinfo=datetime.timezone.utc)
+        times = [start + datetime.timedelta(minutes=i * 5) for i in range(288 * days)]
+        values = [1000] * len(times)
+        for day, slots in bursts:
+            i = day * 288 + 24
+            values[i:i + len(slots)] = slots
+        v = vm("app01", cpus=8, mem=40)
+        st = rs.summarize({"cpu": values}, 300, 8, times)
+        st.update(rs.cpu_peaks(values, times, 85, times[-1].timestamp(), None))
+        st.update(cpu_max_5m=100, cpu_max_30m=100)
+        v["stats"] = st
+        return v
+
+    def test_nightly_and_weekly(self):
+        for days, length, label in [(range(30), 4, "30 days"), (range(0, 30, 7), 24, "Mondays")]:
+            v = self.workload((day, [10000] * length) for day in days)
+            st = v["stats"]
+            self.assertEqual((st["cpu_p95"], st["recurring"], st["recurring_days"]), (10, 100, len(days)))
+            self.assertIn(label, st["pattern"])
+            self.assertEqual(size(v)["cpu"]["suggested"], 10)
+            self.assertEqual(size(v, grow_days=31)["cpu"]["suggested"], 8)
+
+    def test_recurring_floor_and_unrelated_one_off(self):
+        bursts = [(day, [8500] * 4) for day in range(3)]
+        self.assertEqual(size(self.workload(bursts))["cpu"]["suggested"], 8)
+        v = self.workload([(day, [9000] * 4) for day in range(3)])
+        v["stats"]["sustained"] = 180
+        self.assertEqual(size(v)["cpu"]["suggested"], 10)
+        v["stats"]["recurring"] = 200
+        self.assertEqual(size(v)["cpu"]["suggested"], 16)
+
+    def test_flat_spike_gap_year_and_confidence(self):
+        for slots in ([], [10000], [10000, 10000, None, 10000, 10000]):
+            v = self.workload([(0, slots)])
+            self.assertFalse(v["stats"]["sustained"])
+            self.assertEqual(size(v)["cpu"]["suggested"], 4)
+            self.assertEqual(size(v, conf_days=30 if None not in slots else 29)["confidence"], "High")
+            if None in slots:
+                self.assertIn("history", size(v, conf_days=30)["doubts"][0])
+            v["stats"]["year_cpu_day"] = 80
+            self.assertEqual(size(v)["cpu"]["suggested"], 8)
+
+    def test_run_level_and_age(self):
+        v = self.workload([(2, [8500, 8500, 10000, 9000])])
+        self.assertAlmostEqual(v["stats"]["sustained"], 275 / 3)
+        self.assertEqual(size(v, grow_days=1)["cpu"]["suggested"], 8)
+        start = datetime.datetime(2026, 1, 5, tzinfo=datetime.timezone.utc)
+        times = [start + datetime.timedelta(minutes=i * 5) for i in range(3)]
+        for age, expected in [(30, 100), (40, 100 * 5 / 12), (60, 25), (90, 0)]:
+            peaks = rs.cpu_peaks([10000] * 3, times, 85, start.timestamp() + age * 86400, None)
+            self.assertAlmostEqual(peaks["sustained"], expected)
+            self.assertFalse(peaks["recurring"])
+        old = self.workload([(0, [10000] * 3)], days=41)
+        self.assertEqual(size(old)["cpu"]["suggested"], 4)
+        times[-1] += datetime.timedelta(days=1)
+        self.assertFalse(rs.cpu_peaks([10000] * 3, times, 85, start.timestamp(), None)["sustained"])
+
+    def test_month_end_twice_only_holds(self):
+        v = self.workload([(26, [9500] * 3), (54, [9500] * 3)], days=60)
+        self.assertEqual(v["stats"]["recurring_days"], 2)
+        self.assertIn("last day", v["stats"]["pattern"])
+        self.assertEqual(size(v)["cpu"]["suggested"], 8)
+        self.assertEqual(size(v, grow_days=2)["cpu"]["suggested"], 10)
+
+    def test_local_days_and_dst(self):
+        tz, note = rs.site_time.zone("Europe/Berlin")
+        self.assertFalse(note)
+
+        def peaks(starts):
+            times = [datetime.datetime.fromisoformat(t + "+00:00") + datetime.timedelta(minutes=i * 5)
+                     for t in starts for i in range(3)]
+            return rs.cpu_peaks([9000] * len(times), times, 85, times[-1].timestamp(), tz)
+
+        self.assertEqual(peaks(["2026-03-29T00:55"])["sustained"], 90)  # 01:55 -> 03:00
+        self.assertEqual(peaks(["2026-10-25T00:55"])["sustained"], 90)  # 02:55 -> 02:00
+        self.assertFalse(peaks(["2026-10-24T00:00", "2026-10-25T00:00", "2026-10-25T01:00"])["recurring"])
+        self.assertIn("02:00-03:00", peaks(["2026-10-24T00:00", "2026-10-25T01:00", "2026-10-26T01:00"])["pattern"])
+        self.assertIn("first day", peaks(["2026-03-31T22:00", "2026-04-30T22:00"])["pattern"])
+
+    def test_outputs_share_history(self):
+        from test_full_on_purpose import render, tasks
+        v = self.workload([(day, [9250] * 4) for day in range(23)], days=23)
+        other = vm("app02", cpus=8, cpu=10)
+        other["stats"]["db_checked"] = True
+        sized = f.vm_rightsize([v, other])
+        doc = f.vm_rightsize_doc({}, sized)
+        web = f.vm_rightsize_web(doc)
+        self.assertEqual([x["title"] for x in web["sections"]], [x["title"] for x in doc["sections"]])
+        rows = [s for s in web["sections"] if s.get("details")]
+        self.assertEqual(sum(len(s["details"]) for s in rows), 2)
+        sheet = f.vm_rightsize_xlsx(sized)[0]
+        self.assertEqual(len(sheet["columns"]), len(sheet["rows"][0]))
+        evidence = f.vm_rightsize_evidence(f.vm_rightsize_items(sized), sized)
+        expr = next(t["ansible.builtin.set_stats"]["data"]["vm_rightsize"] for t in tasks("roles/vmware_vm/tasks/rightsize.yml")
+                    if "ansible.builtin.set_stats" in t)
+        variables = dict(_vm_rs=sized, _vm_rs_read=dict(vcenters=[], notes=[], info=[]), _vm_rs_doc=doc)
+        artifact = render(expr, variables)
+        report = next(t["vars"] for t in tasks("roles/vmware_vm/tasks/rightsize.yml")
+                      if t.get("ansible.builtin.include_tasks") == "report.yml")
+        self.assertEqual(render(report["_vm_report_web_doc"], variables), web)
+        lines = render(report["_vm_report_lines"], variables)
+        for output in (rows, sheet["rows"], lines, evidence, artifact):
+            self.assertIn("5-minute values, 23 days", str(output))
+            self.assertIn("Busy on 23 days 02:00-03:00, 7.4 of 8 vCPUs", str(output))
+            self.assertIn("vCenter 2-hour averages, 30 days", str(output))
+        for output in (doc["subtitle"], sheet["columns"], lines, evidence, artifact):
+            self.assertIn("1 of 2 VMs on 5-minute values", str(output))
+
+    def test_rendered_details(self):
+        from test_report_fit import render, EmailTiles
+        v = self.workload([(day, [9250] * 4) for day in range(23)], days=23)
+        doc = f.vm_rightsize_doc({}, f.vm_rightsize([v]))
+        web = f.vm_rightsize_web(doc)
+        for look in ("ops", "atlas", "brief"):
+            page = render(look, web)
+            self.assertIn('class="xb"', page)
+            self.assertIn("Busy on 23 days", page)
+            self.assertIn("5-minute values, 23 days", page)
+            self.assertEqual(page.count("<table"), render(look, doc).count("<table"))
+        email = EmailTiles()
+        self.assertIn("Busy on 23 days", email._render(email._env(), doc))
 
 
 class Report(unittest.TestCase):

@@ -1,7 +1,7 @@
 # ==================================================================================================
 # Variables for the job template "VM - right-sizing report"
 #   playbook:    playbooks/vm_rightsizing_report.yml
-#   credentials: VMware vCenter (ACT model key with vm_rightsize_act)
+#   credentials: VMware vCenter (optional Report database, ACT model key with vm_rightsize_act)
 #
 # HOW TO USE: copy this file into the template's Variables box (YAML selected).
 #   - A setting starting with "# " is switched off. To use it, delete the "# " in front of its
@@ -36,8 +36,20 @@
 ## name per vCenter; never a failure. false = not checked
 # vmware_protected_check: true
 
+## seconds to connect
+# vm_metrics_db_timeout: 10
+
+## clear older blobs (0 = never)
+# vm_metrics_point_days: 100
+
 ## ---- VM right-sizing report (playbooks/vm_rightsizing_report.yml) ---- vCenter's own statistics
 ## only (statistics level 1, vCenter's default, is enough). Suggestions only: nothing is changed.
+## read stored 5-minute values with an optional Report database credential (SELECT only)
+# vm_rightsize_db: true
+
+## rolling window, capped at vm_metrics_point_days unless retention is unlimited
+# vm_rightsize_db_days: 60
+
 ## days of history (at most 30: what vCenter keeps of 2-hour averages)
 # vm_rightsize_days: 30
 
@@ -49,7 +61,7 @@
 ## a single day
 # vm_rightsize_year_near_pts: 10
 
-## at least 90% of these days of statistics to suggest a size
+## full days of stored samples required (90% for vCenter history)
 # vm_rightsize_min_days: 7
 
 ## only the VMs of these clusters (names; * and ? allowed); [] = every VM
@@ -64,11 +76,10 @@
 ## vCPUs suggested so that the 95th percentile of CPU use would be about this
 # vm_rightsize_cpu_target_pct: 70
 
-## CPU at this or more 95% of the time = too small (on vm_rightsize_grow_days days or more)
+## high CPU threshold for p95 and sustained runs of 3 or more 5-minute values
 # vm_rightsize_cpu_high_pct: 85
 
-## more vCPUs or memory only when busy on at least this many separate days of the last
-## vm_rightsize_days (fewer: watch)
+## more vCPUs or memory only when busy on at least this many separate days in the selected window
 # vm_rightsize_grow_days: 3
 
 ## CPU ready (waiting for a physical CPU, per vCPU) at this or more is said

@@ -8,7 +8,7 @@
 - name: VMware | a vCenter credential is attached
   ansible.builtin.include_tasks: credential.yml
 
-- name: VMware | read every powered-on VM and vCenter's statistics of its last {{ vm_rightsize_days }} days
+- name: VMware | read powered-on VMs and their usage history
   site_vmware_rightsize:
     datacenter: "{{ vmware_datacenter | default(omit, true) }}"
     vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
@@ -16,6 +16,12 @@
     vms: "{{ (vm_rightsize_vms | replace(',', ' ')).split() if vm_rightsize_vms is string else vm_rightsize_vms }}"
     exclude: "{{ ((vm_rightsize_exclude | replace(',', ' ')).split() if vm_rightsize_exclude is string else vm_rightsize_exclude) + (site_exclude_hosts | default([], true) | site_exclude_patterns) }}"
     days: "{{ vm_rightsize_days | int }}"
+    db: "{{ vm_rightsize_db | bool }}"
+    db_days: "{{ vm_rightsize_db_days | int }}"
+    point_days: "{{ vm_metrics_point_days | int }}"
+    db_timeout: "{{ vm_metrics_db_timeout | int }}"
+    min_days: "{{ vm_rightsize_min_days | int }}"
+    cpu_high_pct: "{{ vm_rightsize_cpu_high_pct | float }}"
     time_zone: "{{ report_time_zone | default('', true) | string }}"
     year_days: "{{ 365 if vm_rightsize_year | bool else 0 }}"
     batch: "{{ vm_rightsize_batch | int }}"
@@ -95,11 +101,13 @@
   vars:
     _vm_vcenters: "{{ _vm_rs_read.vcenters }}"
     _vm_report_doc: "{{ _vm_rs_doc }}"
+    _vm_report_web_doc: "{{ _vm_rs_doc | vm_rightsize_web if _vm_rs_doc.coverage is defined else {} }}"
     _vm_report_subject: "{{ _vm_rs_doc.title }}"
     _vm_report_lines: >-
       {{ [_vm_rs_doc.subtitle]
          + (_vm_rs_doc.summary | map(attribute='label') | zip(_vm_rs_doc.summary | map(attribute='value'))
             | map('join', ': ') | list) + _vm_rs_read.notes
+         + (_vm_rs_read.info | select('match', '^SA-RIGHT-01:') | list)
          + (_vm_rs | vm_rightsize_lines)
          + (_vm_rs_act_sections | default([]) | selectattr('lines', 'defined') | map(attribute='lines') | flatten
             | map('regex_replace', '^', 'ACT: ') | list) }}
@@ -111,7 +119,8 @@
       vm_rightsize: >-
         {{ {'vcenters': _vm_rs_read.vcenters, 'counts': _vm_rs_doc.summary | items2dict(key_name='label', value_name='value'),
             'changes': _vm_rs | selectattr('size.verdict', 'in', ['Too small', 'Too big', 'Limited'])
-                       | map('vm_rightsize_change') | list} }}
+                       | map('vm_rightsize_change') | list}
+           | combine({'coverage': _vm_rs_doc.coverage} if _vm_rs_doc.coverage is defined else {}) }}
 
 - name: VMware | ACT made its review
   ansible.builtin.assert:

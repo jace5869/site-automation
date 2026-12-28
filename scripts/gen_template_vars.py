@@ -1040,7 +1040,7 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly
     "vm_inventory_report.yml": ("VM - inventory report", "VMware vCenter", "", ""),
     "vm_tools_report.yml": ("VM - VMware Tools inventory", "VMware vCenter (read-only is enough)", "", ""),
     "vm_metrics_collect.yml": ("VM - collect performance", "VMware vCenter, Report database", "", ""),
-    "vm_rightsizing_report.yml": ("VM - right-sizing report", "VMware vCenter (ACT model key with vm_rightsize_act)", "", ""),
+    "vm_rightsizing_report.yml": ("VM - right-sizing report", "VMware vCenter (optional Report database, ACT model key with vm_rightsize_act)", "", ""),
     "vmware_hardware_report.yml": ("VMware - hardware inventory", "VMware vCenter (read-only is enough)", "", ""),
     "vmware_placement_snapshot.yml": ("VMware - VM placement snapshot", "VMware vCenter (read-only is enough), Report database", "", """\
 ## Schedule it every 60 minutes, Concurrent jobs off (docs/VM_OUTAGE_WATCH.md, "The VMs of a past outage")

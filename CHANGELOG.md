@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.195.0 — 2026-12-28
+
+- **VM - right-sizing report** uses stored five-minute values for VMs with seven days of samples.
+  It sizes for sustained and recurring CPU peaks, counts the VMs using this history and shows the
+  source and busy times in each VM's details. Other VMs keep vCenter history. The year's busiest day
+  can still hold back a cut. A database problem gives one **SA-RIGHT-01** line and the report continues.
+
+**To set up** — Run **AAP - set up job templates** with `report_db` mapped. Start **VM - collect performance**
+with the writer if needed. The existing right-sizing template can use either a reader or writer.
+Leave the credential off or set `vm_rightsize_db: false` for vCenter alone. See [VMware](docs/VMWARE.md#the-vm-right-sizing-report).
+
 ## 1.194.0 — 2026-12-28
 
 - **Pins on the VI & NetApp page** are now shared by the whole team and stored in `/data/ops-pins.json` on the

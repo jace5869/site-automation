@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Read-only inventory and QueryPerf for VM history and right-sizing."""
+from collections import Counter
 import datetime
 import fnmatch
 
@@ -67,16 +68,22 @@ def _host_mhz(content, hosts):
 
 def _list(content, p, metrics=False):
     """Both the report and the collector check powered-on VMs only."""
+    props = METRIC_PROPS if metrics else PROPS
+    if not metrics and p.get("db"):
+        props = PROPS + ["config.instanceUuid"]
     view = content.viewManager.CreateContainerView(content.rootFolder, [vim.VirtualMachine], True)
     try:
         spec = vmodl.query.PropertyCollector.FilterSpec(
             objectSet=[vmodl.query.PropertyCollector.ObjectSpec(
                 obj=view, skip=True,
                 selectSet=[vmodl.query.PropertyCollector.TraversalSpec(name="v", path="view", skip=False, type=vim.view.ContainerView)])],
-            propSet=[vmodl.query.PropertyCollector.PropertySpec(type=vim.VirtualMachine, pathSet=METRIC_PROPS if metrics else PROPS)])
+            propSet=[vmodl.query.PropertyCollector.PropertySpec(type=vim.VirtualMachine, pathSet=props)])
         got = content.propertyCollector.RetrieveContents([spec]) or []
     finally:
         view.Destroy()
+    # A powered-off or filtered copy also makes a history key ambiguous.
+    uuids = Counter(str(x.val) for o in got for x in o.propSet or []
+                    if x.name == "config.instanceUuid" and x.val) if not metrics and p.get("db") else {}
     mhz = _host_mhz(content, {x.val._moId: x.val for o in got for x in o.propSet or [] if x.name == "runtime.host" and x.val})
     out, hosts, folders, skipped = [], {}, {}, {"off": 0, "templates": 0}
     for o in got:
@@ -122,6 +129,9 @@ def _list(content, p, metrics=False):
             config["vm_uuid"] = str(pr.get("config.instanceUuid") or "")
             out.append((vm, config))
             continue
+        uid = str(pr.get("config.instanceUuid") or "")
+        if uuids.get(uid) == 1:
+            config["vm_uuid"] = uid
         guest = pr.get("config.guestFullName") or ""
         windows = (pr.get("config.guestId") or "").lower().startswith("win") or "windows" in guest.lower()
         disks = [{"path": str(getattr(d, "diskPath", "") or ""), "capacity_gb": _r((getattr(d, "capacity", 0) or 0) / 1024.0 ** 3),

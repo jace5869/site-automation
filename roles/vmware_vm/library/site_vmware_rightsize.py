@@ -4,7 +4,7 @@
 limits, reservations and guest disks (VMware Tools), and vCenter's own statistics of it - CPU used and ready, active memory,
 ballooned and swapped memory - over the last days (the past-month interval: 2-hour averages) and its busiest day of the
 last year (the past-year interval: daily averages). The numbers are summed up here (average, 95th percentile, busiest average);
-the suggestions are plugins/filter/vmware_rightsize_filters.py's. pyVmomi only."""
+Stored five-minute history can replace the main window. The sizing rules are in vmware_rightsize_filters.py."""
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
@@ -16,21 +16,28 @@ description:
     vCPUs, memory, CPU and memory limits, its guest disks as VMware Tools reports them - and its usage from vCenter's
     own statistics, kept at statistics level 1 (vCenter's default) - cpu.usage, cpu.usagemhz, cpu.ready, mem.usage (active
     memory), mem.consumed, mem.vmmemctl (ballooned) - and mem.swapped where level 2 keeps it.
+  - With REPORT_DB_HOST, REPORT_DB_USER and REPORT_DB_PASSWORD the report can read stored five-minute values.
+    REPORT_DB_NAME, REPORT_DB_PORT, REPORT_DB_TLS and REPORT_DB_CA_FILE select the database and connection settings.
   - Also the busiest CPU averages over 5 minutes (last day) and 30 minutes (last week), where kept.
   - The last I(days) days from the past-month interval (2-hour averages, kept 30 days), else the past-week one (30
     minutes, 7 days); the busiest day of the last I(year_days) days from the past-year interval (daily averages).
-  - Returns each VM's numbers summed up (average, 95th percentile, busiest average), each day's busiest 2-hour average of the last
-    days (cpu_days, mem_days: how many separate days were busy) and the year's busiest days (year_cpu_top,
-    year_mem_top: up to 31, the busiest first - a value above 100% is the report's to judge), not the samples.
+  - Returns summaries, daily maxima, up to 31 busiest days of the year and, for stored values,
+    sustained and recurring CPU peaks. Raw samples stay in the module.
   - vCenter's address and account come from VMWARE_HOST, VMWARE_USER, VMWARE_PASSWORD (and VMWARE_PORT); vcenters
     adds more vCenters (the same account). A read-only vCenter role is enough. Changes nothing.
 options:
   datacenter: {description: Only this datacenter's VMs., type: str}
   vcenters: {description: More vCenters to read besides the credential's (same account; name or name:port)., type: list, elements: str, default: []}
-  clusters: {description: Only the VMs of these clusters (names; * and ? allowed)., type: list, elements: str, default: []}
-  vms: {description: Only these VMs (names; * and ? allowed)., type: list, elements: str, default: []}
-  exclude: {description: Not these VMs (names; * and ? allowed)., type: list, elements: str, default: []}
+  clusters: {description: "Only the VMs of these clusters (names; * and ? allowed).", type: list, elements: str, default: []}
+  vms: {description: "Only these VMs (names; * and ? allowed).", type: list, elements: str, default: []}
+  exclude: {description: "Not these VMs (names; * and ? allowed).", type: list, elements: str, default: []}
   days: {description: Days of history (at most 30 - what vCenter keeps of 2-hour averages)., type: int, default: 30}
+  db: {description: Read optional five-minute history with the Report database credential., type: bool, default: true}
+  db_days: {description: Days of stored samples to read., type: int, default: 60}
+  point_days: {description: Collector retention in days (zero for unlimited)., type: int, default: 100}
+  db_timeout: {description: Report database timeout in seconds., type: int, default: 10}
+  min_days: {description: Minimum sample coverage in days., type: int, default: 7}
+  cpu_high_pct: {description: CPU threshold for sustained peaks., type: float, default: 85}
   time_zone: {description: Report time zone for calendar days (UTC if unset)., type: str}
   year_days: {description: Days to look back for the busiest day (daily averages; 0 = none)., type: int, default: 365}
   batch: {description: VMs per statistics query (vCenter refuses large queries - vpxd.stats.maxQueryMetrics)., type: int, default: 10}
@@ -64,11 +71,15 @@ info: {description: "What is expected and only said (a level-2 counter not colle
 import concurrent.futures
 import datetime
 import math
+import os
 import time
+from functools import lru_cache
 
+from ansible.module_utils import site_report_db as db
+from ansible.module_utils import site_vm_metrics_db as store
 from ansible.module_utils import site_time
 from ansible.module_utils.basic import AnsibleModule
-from ansible.module_utils.site_vcenters import each_vcenter
+from ansible.module_utils.site_vcenters import each_vcenter, instance_uuid
 from ansible.module_utils.site_vm_perf import MAX_METRICS, _list, _query, _r, _series
 
 try:
@@ -93,6 +104,7 @@ def percentile(values, p):
     return v[min(k, len(v) - 1)]
 
 
+@lru_cache(maxsize=32768)
 def _date(t, tz):
     if t.tzinfo is None:
         t = t.replace(tzinfo=datetime.timezone.utc)
@@ -159,6 +171,173 @@ def busiest_day(values, times, tz=None):
     """Daily averages -> (the highest in %, its report date)."""
     top = top_days(values, times, 1, tz)
     return (top[0][1], top[0][0]) if top else (None, "")
+
+
+def cpu_peaks(values, times, high, now, tz):
+    """UTC slots keep runs continuous across clock changes. Classify them by local calendar."""
+    groups, busy = {}, set()
+    sustained = peak = 0.0
+    start = 0
+    step = datetime.timedelta(seconds=300)
+    for i, value in enumerate(values):
+        if value is None or value < high * 100:
+            start = i + 1
+            continue
+        if i > start and times[i] - times[i - 1] != step:
+            start = i
+        if i - start < 2:
+            continue
+        # Overlapping triples let a long run qualify in each hour it covers.
+        level = (value + values[i - 1] + values[i - 2]) / 300.0
+        stamp = times[i - 2]
+        age = (now - stamp.timestamp()) / 86400
+        peak = max(peak, level)
+        # One-offs older than 30 days start at half weight and fade to zero at 90.
+        weight = 1 if age <= 30 else max(0, (90 - age) / 120)
+        sustained = max(sustained, level * weight)
+        local = stamp.astimezone(tz or datetime.timezone.utc)
+        day, hour = local.date(), local.hour
+        busy.add(day)
+        keys = [("hour", hour), (day.weekday(), hour)]
+        if day.day == 1:
+            keys.append(("first", None))
+        if (day + datetime.timedelta(days=1)).day == 1:
+            keys.append(("last", None))
+        for key in keys:
+            days = groups.setdefault(key, {})
+            days[day] = max(days.get(day, 0), level)
+
+    best, label, dates = (0.0, 0, False), "", set()
+    for (kind, hour), days in groups.items():
+        # A weekday on three distinct dates necessarily spans three weeks.
+        # First (or last) days on two distinct dates span two months.
+        if len(days) < (2 if hour is None else 3):
+            continue
+        dates.update(days)
+        rank = (max(days.values()), len(days), kind != "hour")
+        if rank <= best:
+            continue
+        best = rank
+        if hour is None:
+            label = "on the %s day of the month" % kind
+        else:
+            when = "on %d days" % len(days) if kind == "hour" else "on " + (
+                "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays")[kind]
+            label = "%s %02d:00-%02d:00" % (when, hour, (hour + 1) % 24)
+    return dict(sustained=sustained, peak=peak, busy_days=len(busy), recurring=best[0], recurring_days=len(dates), pattern=label)
+
+
+def stored_stats(rows, vm, p, now, tz, calendar):
+    """One VM at a time. Normalize ready and active memory before taking percentiles."""
+    cpus, memory = vm["cpus"], vm["memory_mb"]
+    samples = {k: [] for k in COUNTERS.values()}
+    times = []
+    for day, old_cpus, old_mb, *blobs in rows:
+        if day not in calendar:
+            midnight = datetime.datetime.combine(day, datetime.time(), datetime.timezone.utc)
+            first = max(0, int((now - midnight.timestamp()) // 300) + 1 - p["db_days"] * 288)
+            stop = min(288, int((now - midnight.timestamp()) // 300) + 1)
+            calendar[day] = (first, stop, [midnight + datetime.timedelta(seconds=i * 300) for i in range(first, stop)])
+        first, stop, stamps = calendar[day]
+        times.extend(stamps)
+        for k, blob in zip(samples, blobs):
+            points = store.unpack(blob, 300)[first:stop]
+            if k == "ready":
+                scale = cpus / old_cpus if old_cpus and cpus else None
+            elif k == "mem":
+                scale = old_mb / memory if old_mb and memory else None
+            else:
+                scale = 1
+            samples[k].extend(None if x == store.MISSING or scale is None else x * scale for x in points)
+    usage = _cpu(samples, cpus, vm.get("host_mhz"))
+    count = sum(x is not None for x in usage)
+    if not count or count < p["min_days"] * 288:
+        return None
+    # Do not recommend a memory change on a handful of active memory readings.
+    if sum(x is not None for x in samples["mem"]) < p["min_days"] * 288:
+        samples["mem"] = []
+    samples["cpu"] = usage
+    st = summarize(samples, 300, cpus, times, tz=tz)
+    st.update(cpu_peaks(usage, times, p["cpu_high_pct"], now, tz))
+    st.update(samples=count, days=_r(count / 288), window_days=p["db_days"])
+    return st
+
+
+def stored_batch(conn, vc, batch, p, now, tz, calendar):
+    """Only SQL constants and parameter markers go into the statement."""
+    start, end = [datetime.datetime.fromtimestamp(sec, datetime.timezone.utc).date()
+                  for sec in (now - p["db_days"] * 86400, now)]
+    ids = tuple(batch)
+    cur = conn.cursor()
+    cur.execute("SELECT vm_uuid,utc_day,cpus,memory_mb," + ",".join(COUNTERS.values()) +
+                " FROM vm_metric_day WHERE vc_uuid=%s AND vm_uuid IN (" + ",".join(["%s"] * len(ids)) +
+                ") AND utc_day BETWEEN %s AND %s AND step_seconds=300 AND has_points=1 ORDER BY vm_uuid,utc_day",
+                (vc,) + ids + (start, end))
+    rows = {}
+    for uid, *row in cur.fetchall():
+        rows.setdefault(uid, []).append(row)
+    result = []
+    for uid, data in rows.items():
+        vm = batch[uid]
+        st = stored_stats(data, vm, p, now, tz, calendar)
+        if st:
+            result.append((vm, st))
+    return result
+
+
+def read_history(conn, done, p, now):
+    """Keep only summaries between SELECTs. Publish nothing until every batch succeeds."""
+    days = max(1, p["db_days"])
+    if p["point_days"] > 0:
+        days = min(days, p["point_days"])
+    p = dict(p, db_days=days)
+    size = min(max(p["batch"], 1), 32)
+    tz, _ = site_time.zone(p.get("time_zone"))
+    calendar, updates = {}, []
+    for _, part in done:
+        vc = part["vc_uuid"]
+        if not vc:
+            continue
+        keyed = [(vm["vm_uuid"], vm) for vm in part["vms"] if vm.get("vm_uuid")]
+        for i in range(0, len(keyed), size):
+            updates.extend(stored_batch(conn, vc, dict(keyed[i:i + size]), p, now, tz, calendar))
+    for vm, st in updates:
+        old = vm["stats"]
+        st.update({k: v for k, v in old.items() if k.startswith("year_") or k in ("cpu_max_5m", "cpu_max_30m")})
+        st["failed_windows"] = [k for k in old.get("failed_windows", []) if k == "year"]
+        vm["stats"] = st
+    return len(updates)
+
+
+def use_history(done, p, now, env):
+    """Return one safe reason for falling back, even for several vCenters."""
+    host, user = (env.get("REPORT_DB_" + k, "").strip() for k in ("HOST", "USER"))
+    password = env.get("REPORT_DB_PASSWORD")
+    if not (host and user and password):
+        return "no Report database credential"
+    if not db.HAS_PYMYSQL:
+        return "PyMySQL unavailable"
+    conn = None
+    try:
+        timeout = max(1, p["db_timeout"])
+        conn, _ = db.connect(dict(host=host, user=user, password=password, port=int(env.get("REPORT_DB_PORT") or 3309),
+                                  database=(env.get("REPORT_DB_NAME") or "site_reports").strip(),
+                                  tls=env.get("REPORT_DB_TLS", "").strip().lower() in ("1", "true", "yes", "on"),
+                                  ca_file=env.get("REPORT_DB_CA_FILE", "").strip(), connect_timeout=timeout, read_timeout=timeout))
+        if not store.schema(conn, False, require_version=True)[0]:
+            return "vm_metric_day missing"
+        read_history(conn, done, p, now)
+    except store.SchemaMismatch:
+        return "missing or unsupported vm_metrics schema version"
+    except Exception:  # Never expose credentials or fail a report on a DB or decoding error.
+        return "report database unavailable" if conn is None else "could not read VM history"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return ""
 
 
 def _read(content, p, now, vcenter):
@@ -248,7 +427,7 @@ def _read(content, p, now, vcenter):
     guest = sorted(n for n in counters if n.split(".")[0] == "guest" or ".guest" in n or "estimated" in n)
     if guest:
         info.append("vCenter also offers %s: not used by this report yet" % ", ".join(guest[:12]))
-    return {"vms": out, "skipped": skipped, "notes": notes, "info": info, "interval": interval, "days": days}
+    return {"vc_uuid": instance_uuid(content), "vms": out, "skipped": skipped, "notes": notes, "info": info, "interval": interval, "days": days}
 
 
 def main():
@@ -256,6 +435,9 @@ def main():
         argument_spec=dict(datacenter=dict(type="str"), vcenters=dict(type="list", elements="str", default=[]),
                            clusters=dict(type="list", elements="str", default=[]), vms=dict(type="list", elements="str", default=[]),
                            exclude=dict(type="list", elements="str", default=[]), days=dict(type="int", default=30),
+                           db=dict(type="bool", default=True), db_days=dict(type="int", default=60),
+                           point_days=dict(type="int", default=100), db_timeout=dict(type="int", default=10),
+                           min_days=dict(type="int", default=7), cpu_high_pct=dict(type="float", default=85),
                            time_zone=dict(type="str"), year_days=dict(type="int", default=365), batch=dict(type="int", default=10),
                            workers=dict(type="int", default=4), validate_certs=dict(type="bool", default=True), now=dict(type="float")),
         supports_check_mode=True,
@@ -264,7 +446,8 @@ def main():
         module.fail_json(msg="pyVmomi is not installed in the execution environment (the vmware.vmware collection needs it too)")
     p = module.params
     now = p["now"] or time.time()
-    done, statuses = each_vcenter(module, lambda si, content, name: _read(content, p, now, name), p["vcenters"],
+    inventory = p if os.environ.get("REPORT_DB_HOST") else dict(p, db=False)
+    done, statuses = each_vcenter(module, lambda si, content, name: _read(content, inventory, now, name), p["vcenters"],
                                   p["validate_certs"], "the VMs' statistics")
     skipped = {"off": 0, "templates": 0}
     notes, info = [], []
@@ -273,7 +456,15 @@ def main():
             skipped[k] += part["skipped"][k]
         notes += [("%s: %s" % (name, n)) if len(done) > 1 else n for n in part["notes"]]
         info += [("%s: %s" % (name, n)) if len(done) > 1 else n for n in part["info"]]
-    module.exit_json(changed=False, vms=[x for _, part in done for x in part["vms"]], not_checked=skipped, notes=notes, info=info,
+    vms = [x for _, part in done for x in part["vms"]]
+    reason = use_history(done, p, now, os.environ) if p["db"] else ""
+    if reason:
+        info.append("SA-RIGHT-01: %s - using vCenter history. See docs/VMWARE.md#sa-right-01" % reason)
+    for vm in vms:
+        vm.pop("vm_uuid", None)
+        if p["db"] and not reason:
+            vm["stats"]["db_checked"] = True
+    module.exit_json(changed=False, vms=vms, not_checked=skipped, notes=notes, info=info,
                      days=min([part["days"] for _, part in done] or [p["days"]]),
                      interval=max([part["interval"] or 0 for _, part in done] or [0]), vcenters=statuses,
                      read_at=datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))

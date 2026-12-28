@@ -105,15 +105,43 @@ def _busy_days(days, high):
     return sum(1 for _, v in days if v is not None and float(v) >= high), len(days)
 
 
+def _cpu_busy_days(st, high):
+    if st.get("interval") != 300:
+        return _busy_days(st.get("cpu_days"), high)
+    count = st["busy_days"]
+    if (st.get("cpu_p95") or 0) < high and st.get("recurring"):
+        count = st["recurring_days"]
+    return count, len(st["cpu_days"])
+
+
 def _window(st, days):
     days = int(st.get("window_days") or days)
+    if st.get("interval") == 300:
+        return "5 min, %d days" % days
     return "%s, %d day%s" % ("30 min" if st.get("interval") == 1800 else "2 h", days, "" if days == 1 else "s")
 
 
 def _cpu_high(st, days):
     """The busiest interval average and the window it came from."""
+    if st.get("interval") == 300:
+        return max(st.get("sustained", 0), st.get("recurring", 0)), "15 min"
     return max(((st.get("cpu_max") or 0, _window(st, days)), (st.get("cpu_max_30m") or 0, "30 min, 7 days"),
                 (st.get("cpu_max_5m") or 0, "5 min, 24 hours")), key=lambda x: x[0])
+
+
+def _history(st, cpus):
+    source = {300: "5-minute values", 1800: "vCenter 30-minute averages"}.get(st.get("interval"), "vCenter 2-hour averages")
+    days = _num(st.get("days") or 0)
+    lines = ["%s, %s day%s" % (source, days, "" if days == 1 else "s")]
+    if st.get("recurring"):
+        lines.append("Busy %s, %s of %d vCPUs" % (st["pattern"], _num(cpus * st["recurring"] / 100), cpus))
+    return lines
+
+
+def _coverage(sized):
+    if any(v["size"].get("history") for v in sized):
+        return "%d of %d VMs on 5-minute values" % (sum(v["stats"].get("interval") == 300 for v in sized), len(sized))
+    return ""
 
 
 def saved_disk_labels(hostvars, swr=None):
@@ -153,6 +181,10 @@ def rightsize(vm, opts=None):
     out = {"name": vm.get("name", ""), "verdict": RIGHT, "why": [], "notes": [], "watch": [], "doubts": [], "confidence": "",
            "cpu": {"now": cpus, "suggested": cpus, "change": ""}, "mem": {"now": _num(mem_gb), "suggested": _num(mem_gb), "change": ""},
            "taken": False, "disk": None, "freed_vcpus": 0, "freed_gb": 0}
+
+    stored = st.get("interval") == 300
+    if stored or st.get("db_checked"):
+        out["history"] = _history(st, cpus)
 
     # memory the host took back, a limit, and full guest disks: said whatever the history
     balloon, swapped = st.get("balloon_mb_max") or 0, st.get("swapped_mb_max") or 0
@@ -209,8 +241,8 @@ def rightsize(vm, opts=None):
         out["disk"] = {"path": full.get("path", ""), "used_pct": used, "free_gb": full.get("free_gb"), "capacity_gb": full.get("capacity_gb"),
                        "full": used >= o["disk_warn_pct"]}
 
-    days = float(st.get("days") or 0)
-    if not st.get("samples") or days * 10 < 9 * o["min_days"] or st.get("cpu_p95") is None:
+    days = st.get("samples", 0) / 288 if stored else float(st.get("days") or 0)
+    if not st.get("samples") or days * 10 < (10 if stored else 9) * o["min_days"] or st.get("cpu_p95") is None:
         out["verdict"] = UNKNOWN
         out["why"].append("%s day(s) of statistics in vCenter (vm_rightsize_min_days: %d)" % (_num(days), o["min_days"]))
         return out
@@ -218,8 +250,8 @@ def rightsize(vm, opts=None):
     if days < o["conf_days"]:
         doubts.append("%s days of history" % _num(days))
 
-    # CPU: growth only from the last days - busy (the 95th percentile at cpu_high_pct or more) on grow_days separate days
-    # or more. Turbo and I/O threads can take CPU over 100%. Keep the reading, but never grow from it alone.
+    # Growth needs a high p95 or a recurring peak and enough separate busy days.
+    # The year's busiest day and individual sustained runs may hold back a cut.
     p95 = float(st["cpu_p95"])
     high, window = _cpu_high(st, o["days"])
     yb = _busiest(st, "cpu", o)
@@ -237,7 +269,9 @@ def rightsize(vm, opts=None):
     used_vcpus = cpus * use / 100.0
     # Interval averages may use all of the new size. Round up before applying the even-vCPU rule.
     reserve = int(math.ceil(reserved_cpu / float(mhz))) if mhz else (cpus if reserved_cpu else 0)
-    minimum = max(reserve, int(math.ceil(cpus * high / 100.0 - 1e-9)))
+    recurring = st.get("recurring", 0)
+    recurring_floor = int(math.ceil(cpus * recurring / 85.0 - 1e-9))
+    minimum = max(reserve, recurring_floor, int(math.ceil(cpus * high / 100.0 - 1e-9)))
     need, need_p95 = vcpus_for(use, minimum), vcpus_for(p95, minimum)
     limited = False
     unchecked = False
@@ -255,7 +289,8 @@ def rightsize(vm, opts=None):
         out["notes"].append("Keep the CPU reservation of %d MHz%s." % (reserved_cpu, "" if mhz else " (host MHz unknown, kept all vCPUs)"))
     if reserved_mem:
         out["notes"].append("Keep the memory reservation of %d MB." % vm["mem_reservation_mb"])
-    busy = _busy_days(st.get("cpu_days"), o["cpu_high_pct"])
+    busy = _cpu_busy_days(st, o["cpu_high_pct"])
+    hot = p95 >= o["cpu_high_pct"] or (recurring >= o["cpu_high_pct"] and recurring_floor > cpus)
     ready = st.get("ready_p95")
     cpu_doubts = []
     failed = st.get("failed_windows") or []
@@ -263,18 +298,21 @@ def rightsize(vm, opts=None):
         out["notes"].append("Statistics read failed. No %s cut suggested." % ("CPU or memory" if "year" in failed else "CPU"))
     if limited:
         out["verdict"] = LIMITED
-    elif p95 >= o["cpu_high_pct"] and busy[0] is not None and busy[0] >= o["grow_days"]:
+    elif hot and busy[0] is not None and busy[0] >= o["grow_days"]:
+        # A one-off may hold a cut but must never increase a growth suggestion.
+        if stored:
+            need_p95 = vcpus_for(p95, max(reserve, recurring_floor))
         sug = max(need_p95, cpus + 1)
         sug += sug % 2 if sug > 2 else 0
         out["cpu"].update(suggested=min(sug, cpus * 2), change="up")
         out["why"].append("CPU: busy on %d of %d days" % busy)
         if sug > cpus * 2:
             out["why"].append("CPU needs at least %d vCPUs. Growth stops at twice the current size" % sug)
-        if p95 < o["cpu_high_pct"] + o["conf_margin_pts"] and busy[0] * 2 < busy[1]:
+        if max(p95, recurring) < o["cpu_high_pct"] + o["conf_margin_pts"] and busy[0] * 2 < busy[1]:
             cpu_doubts.append("CPU just over the line")
         if ready is not None and ready >= o["ready_warn_pct"]:
             out["notes"].append("It also waits for a physical CPU (CPU ready %s): check the ESXi host's load before adding vCPUs." % _pct(ready))
-    elif p95 >= o["cpu_high_pct"]:
+    elif hot:
         out["watch"].append("CPU")
         out["why"].append("CPU: busy on %d day(s): watch, not enough to grow" % busy[0] if busy[0] is not None else
                           "CPU: busy, its busy days not read: watch")
@@ -292,8 +330,8 @@ def rightsize(vm, opts=None):
             out["notes"].append("It waits for a physical CPU (CPU ready %s): fewer vCPUs usually wait less." % _pct(ready))
     elif ready is not None and ready >= o["ready_warn_pct"]:
         out["notes"].append("It waits for a physical CPU (CPU ready %s): the ESXi host is busy." % _pct(ready))
-    if not limited and vcpus_for(use, reserve) < min(need, cpus):
-        out["notes"].append("Busiest %s averaged %s CPU." % (window, _pct(high)))
+    if not limited and not recurring and vcpus_for(use, reserve) < min(need, cpus):
+        out["notes"].append("Busiest %s averaged %s CPU." % (window, _pct(st.get("peak", high))))
     if not limited and day is not None and day > p95 and need_p95 < cpus <= need:
         out["notes"].append("Kept for its busiest day of the year, %s CPU on %s (%s)." % (_pct(day), yb["date"], _near(yb, o)))
 
@@ -392,6 +430,8 @@ def _change(part):
 
 def _used(st, k):
     high, window = _cpu_high(st, 30) if k == "cpu" else (st.get("mem_max"), _window(st, 30))
+    if k == "cpu" and st.get("interval") == 300:
+        high = st.get("peak") or None
     return "%s / %s (%s)" % (_pct(st.get(k + "_p95")), _pct(high), window)
 
 
@@ -402,8 +442,9 @@ def _reasons(s, include_taken=True):
 
 def _size_row(v, multi):
     s, st = v["size"], v.get("stats") or {}
+    why = "\n".join(filter(None, [_reasons(s, include_taken=False)] + s.get("history", [])))
     return [v.get("name", ""), _where(v, multi), _change(s["cpu"]), _used(st, "cpu"), _pct(st.get("ready_p95")), _change(s["mem"]),
-            _used(st, "mem"), s["confidence"], _reasons(s, include_taken=False)]
+            _used(st, "mem"), s["confidence"], why]
 
 
 SIZE_COLS = ["VM", "Cluster", "vCPUs", "CPU p95 / busiest", "CPU ready", "Memory (GB)", "Active p95 / busiest",
@@ -453,6 +494,8 @@ def vm_rightsize_doc(result, sized, opts=None):
     days, iv = int(r.get("days") or o["days"]), int(r.get("interval") or 7200)
     avg = {7200: "2-hour averages", 1800: "30-minute averages", 300: "5-minute averages"}.get(iv, "%d-second averages" % iv)
 
+    coverage = _coverage(sized)
+    span = " in the selected window" if coverage else " of the last %d" % days
     sections = []
     if r.get("notes"):
         sections.append({"title": "What vCenter's statistics could not give", "status": "warning", "lines": list(r["notes"])})
@@ -461,9 +504,9 @@ def vm_rightsize_doc(result, sized, opts=None):
             "CPU ready is low on every VM (at most %s): none waits for a physical CPU. Fewer vCPUs free capacity for other "
             "VMs; they do not make anything faster." % _pct(max(readies))]})
     if by[TOO_SMALL]:
-        sections.append(_table("Too small", "CPU busy, or active memory near all it has, on %d days or more of the last %d. More "
+        sections.append(_table("Too small", "CPU busy, or active memory near all it has, on %d days or more%s. More "
                                "vCPUs or memory suggested (amber), the most certain first.%s" % (
-                                   o["grow_days"], days, " Together: %d vCPUs and %s GB more." % (grow_c, grow_m) if grow_c or grow_m else ""),
+                                   o["grow_days"], span, " Together: %d vCPUs and %s GB more." % (grow_c, grow_m) if grow_c or grow_m else ""),
                                [_size_row(v, multi) for v in by[TOO_SMALL]], "warning", mx,
                                row_status=["warning"] * len(by[TOO_SMALL]), cell=[_cells(v, o) for v in by[TOO_SMALL]]))
     if by[LIMITED]:
@@ -490,9 +533,9 @@ def vm_rightsize_doc(result, sized, opts=None):
                  "%s" % v["size"]["mem"]["now"], _used(v.get("stats") or {}, "mem"),
                  "; ".join(w for w in v["size"]["why"] if "watch" in w)] for v in watch]
         sections.append(_table("Watch: busy on a few days", "Low - worth knowing, nothing to do now. Busy (%d%% CPU, %d%% active memory "
-                               "or more) on fewer than %d days of the last %d: not enough to grow (vm_rightsize_grow_days). Suggested "
+                               "or more) on fewer than %d days%s: not enough to grow (vm_rightsize_grow_days). Suggested "
                                "when it happens on more days."
-                               % (o["cpu_high_pct"], o["mem_high_pct"], o["grow_days"], days), rows, "low", mx,
+                               % (o["cpu_high_pct"], o["mem_high_pct"], o["grow_days"], span), rows, "low", mx,
                                columns=["VM", "Cluster", "vCPUs", "CPU p95 / busiest", "Memory (GB)",
                                         "Active p95 / busiest", "Why"], row_status=["low"] * len(rows)))
     if full:
@@ -504,22 +547,25 @@ def vm_rightsize_doc(result, sized, opts=None):
     sections += site_disks.sections(row for v in sized for row in v["size"].get("full_on_purpose", []))
     if by[UNKNOWN]:
         rows = [[v.get("name", ""), _where(v, multi), "%s" % v["size"]["cpu"]["now"], "%s" % v["size"]["mem"]["now"],
-                 "; ".join(v["size"]["why"])] for v in by[UNKNOWN]]
+                 "\n".join(["; ".join(v["size"]["why"])] + v["size"].get("history", []))] for v in by[UNKNOWN]]
         sections.append(_table(UNKNOWN, "Too little of vCenter's statistics to size them (new VMs, or moved in from another "
                                "vCenter): checked again next run.", rows, "", mx, columns=["VM", "Cluster", "vCPUs", "Memory (GB)", "Why"]))
     if by[RIGHT]:
         sections.append(_table(RIGHT, "Sized for what they use.", [_size_row(v, multi) for v in by[RIGHT]], "", mx,
                                cell=[_cells(v, o) for v in by[RIGHT]]))
+    history_note = ("Stored 5-minute values take priority where enough samples exist. Otherwise use vCenter history."
+                    if coverage else "vCenter recorded %s for %d days." % (avg, days))
+    peak_note = ("Keep 15-minute CPU peaks at 100% and repeated peaks at 85%. For vCenter history keep the busiest average."
+                 if coverage else "Keep enough vCPUs for the busiest average across the available intervals (5 min, 30 min and 2 h).")
     sections.append({"title": "How the suggestions are worked out", "role": "notes", "collapsed": True, "lines": [
-        "vCenter recorded %s for %d days. The busiest value is an interval average. Bursts under 5 minutes are not seen." % (avg, days),
+        history_note + " The busiest value is an interval average. Bursts under 5 minutes are not seen.",
         "CPU p95 leaves out the busiest 5%% of samples. The target is %d%% busy, with at most %d%% fewer vCPUs at once "
         "and at least %d (Windows %d)." % (o["cpu_target_pct"], o["cpu_max_cut_pct"], o["min_vcpus"], o["min_vcpus_windows"]),
         "CPU MHz divided by today's capacity accounts for size changes. Where MHz is missing we use the recorded percentage.",
-        "Keep enough vCPUs for the busiest average across the available intervals (5 min, 30 min and 2 h). "
-        "At 90% of a CPU limit check the limit first. Keep CPU and memory reservations.",
+        peak_note + " At 90% of a CPU limit check the limit first. Keep CPU and memory reservations.",
         "The busiest day of the year can only hold back a cut. CPU above 100% counts as 100%. Memory above 100% is suspect and left out.",
-        "Growth needs p95 of at least %d%% CPU or %d%% active memory and that much use on %d separate days. "
-        "Growth stops at twice the current size." % (o["cpu_high_pct"], o["mem_high_pct"], o["grow_days"]),
+        "Growth needs %s of at least %d%% CPU or %d%% active memory and that much use on %d separate days. "
+        "Growth stops at twice the current size." % ("p95 or a recurring CPU peak" if coverage else "p95", o["cpu_high_pct"], o["mem_high_pct"], o["grow_days"]),
         "CPU ready of %d%% or more means time waiting for a physical CPU. Check the host's load." % o["ready_warn_pct"],
         "Memory is the less certain part. Never resize databases or Java on this report alone.",
         "Allow %d%% extra on active memory. Cut at most %d%% and keep at least %d GB (Windows %d). "
@@ -548,13 +594,33 @@ def vm_rightsize_doc(result, sized, opts=None):
         summary.append({"label": "Watch", "value": len(watch), "status": "low", "note": "Low: busy on a few days"})
     if full:
         summary.append({"label": "Disks nearly full", "value": len(full), "status": "warning"})
-    return {"title": "VM right-sizing: %d too big, %d too small of %d VM%s" % (len(by[TOO_BIG]), len(by[TOO_SMALL]), n, "" if n == 1 else "s"),
+    doc = {"title": "VM right-sizing: %d too big, %d too small of %d VM%s" % (len(by[TOO_BIG]), len(by[TOO_SMALL]), n, "" if n == 1 else "s"),
             "status": status,
             "subtitle": "vCPUs and memory next to what vCenter's statistics of the last %d days say each VM uses - %s; %s - "
                         "suggestions only, nothing was changed" % (
                             days, ", ".join(_short(x) for x in read) or "no vCenter",
                             "%d powered off and %d templates not checked" % (sk.get("off", 0), sk.get("templates", 0))),
             "summary": summary, "sections": sections}
+    if coverage:
+        doc.update(coverage=coverage, subtitle="%s. %s. Skipped %d powered off and %d templates. Suggestions only." % (
+            coverage, ", ".join(_short(x) for x in read) or "No vCenter", sk.get("off", 0), sk.get("templates", 0)))
+    return doc
+
+
+def vm_rightsize_web(doc):
+    """Fold the Why cell into each VM's detail on the website. Keep plain text in email."""
+    if not doc.get("coverage"):
+        return doc
+    sections = []
+    for sec in doc["sections"]:
+        if sec.get("columns") == SIZE_COLS or sec.get("title") == UNKNOWN:
+            sec = dict(sec, columns=[""] + sec["columns"][:-1], kinds=["x"],
+                       rows=[[""] + row[:-1] for row in sec["rows"]],
+                       details=[[{"text": line} for line in row[-1].splitlines()] for row in sec["rows"]])
+            if "cell_status" in sec:
+                sec["cell_status"] = [[""] + row[:-1] for row in sec["cell_status"]]
+        sections.append(sec)
+    return dict(doc, sections=sections)
 
 
 def vm_rightsize_xlsx(sized, opts=None):
@@ -564,12 +630,13 @@ def vm_rightsize_xlsx(sized, opts=None):
     annotated = any(v["size"].get("full_on_purpose") for v in sized or [])
     if annotated:
         columns += ["Label", "Full on purpose"]
+    coverage = _coverage(sized)
     windows = {_window(v.get("stats") or {}, o["days"]) for v in sized or []}
     main = next(iter(windows)) if len(windows) == 1 else "main interval"
     for v in sorted(sized or [], key=lambda v: (str(v.get("vcenter", "")).lower(), str(v.get("cluster", "")).lower(), str(v.get("name", "")).lower())):
         s, st = v["size"], v.get("stats") or {}
         d = s["disk"] or {}
-        cb, mb = _busy_days(st.get("cpu_days"), o["cpu_high_pct"]), _busy_days(st.get("mem_days"), o["mem_high_pct"])
+        cb, mb = _cpu_busy_days(st, o["cpu_high_pct"]), _busy_days(st.get("mem_days"), o["mem_high_pct"])
         rows.append([v.get("vcenter", ""), v.get("datacenter", ""), v.get("cluster", ""), v.get("esxi_host", ""), v.get("name", ""),
                      v.get("guest_os", ""), s["verdict"], s["confidence"], "; ".join(s["doubts"]), "Watch" if s["watch"] else "",
                      cb[0], mb[0], s["cpu"]["now"], s["cpu"]["suggested"], st.get("cpu_avg"), st.get("cpu_p95"),
@@ -580,6 +647,8 @@ def vm_rightsize_xlsx(sized, opts=None):
                      _num((st.get("consumed_mb_avg") or 0) / 1024.0) if st.get("consumed_mb_avg") is not None else None,
                      st.get("consumed_mb_p95"), st.get("balloon_mb_max"), st.get("swapped_mb_max"), st.get("days"), d.get("path", ""), d.get("used_pct"),
                      _reasons(s)])
+        if coverage:
+            rows[-1].append(". ".join(s.get("history", [])))
         purpose = {r[1]: [r[2], r[4]] for r in s.get("full_on_purpose", [])}
         for x in v.get("disks") or []:
             cap = float(x.get("capacity_gb") or 0)
@@ -596,7 +665,7 @@ def vm_rightsize_xlsx(sized, opts=None):
                          "CPU busiest %s %%" % main, "CPU ready 95th %", "Busiest day CPU %", "Busiest day", "Memory (GB)",
                          "Suggested memory (GB)", "Active memory 95th %", "Active memory busiest %s %%" % main, "Busiest day memory %",
                          "Consumed memory avg (GB)", "Consumed memory 95th (MB)", "Ballooned max avg (MB)", "Swapped max avg (MB)", "Days of history", "Fullest disk",
-                         "Fullest disk used %", "Why"],
+                         "Fullest disk used %", "Why"] + (["History (%s)" % coverage] if coverage else []),
              "rows": rows},
             {"name": "Guest disks", "columns": columns, "rows": disks}]
 
@@ -604,8 +673,11 @@ def vm_rightsize_xlsx(sized, opts=None):
 def vm_rightsize_change(v):
     """One VM's suggestion, short (the job's artifacts)."""
     s = v["size"]
-    return {"vcenter": v.get("vcenter", ""), "name": v.get("name", ""), "verdict": s["verdict"], "confidence": s["confidence"],
+    change = {"vcenter": v.get("vcenter", ""), "name": v.get("name", ""), "verdict": s["verdict"], "confidence": s["confidence"],
             "vcpus": [s["cpu"]["now"], s["cpu"]["suggested"]], "memory_gb": [s["mem"]["now"], s["mem"]["suggested"]]}
+    if s.get("history"):
+        change["history"] = ". ".join(s["history"])
+    return change
 
 
 def vm_rightsize_lines(sized):
@@ -614,6 +686,7 @@ def vm_rightsize_lines(sized):
     return ["%s%s: %s%s - vCPUs %s, memory %s GB" % (v.get("name", ""), " (%s)" % _short(v.get("vcenter")) if multi else "",
                                                      v["size"]["verdict"], " (%s)" % v["size"]["confidence"] if v["size"]["confidence"] else "",
                                                      _change(v["size"]["cpu"]), _change(v["size"]["mem"]))
+            + "".join(". " + line for line in v["size"].get("history", []))
             for v in sized or [] if v["size"]["confidence"] or v["size"]["verdict"] == LIMITED]
 
 
@@ -630,18 +703,22 @@ def vm_rightsize_evidence(items, sized, opts=None):
     """What ACT reads: the rules, then one line per item with its numbers and the job's suggestion."""
     o = _o(opts)
     by = {(v.get("vcenter", ""), v.get("name", "")): v for v in sized or []}
-    L = ["VM right-sizing over %d days. CPU target %d%% at p95. Keep the busiest interval average and reservations. "
+    coverage = _coverage(sized)
+    intro = ("VM right-sizing. %s. Keep 15-minute peaks at 100%% and recurring peaks at 85%% with stored data. " % coverage
+             if coverage else "VM right-sizing over %d days. " % o["days"])
+    rule = "Keep reservations." if coverage else "Keep the busiest interval average and reservations."
+    L = [intro + "CPU target %d%% at p95. %s "
          "Check a CPU limit at 90%%. The year can only hold a cut back (CPU above 100%% counts as 100%%, memory above 100%% is suspect). "
          "Growth needs %d busy days and stops at twice the current size. Active memory plus %d%%, cut at most %d%%. "
          "Keep 90%% of consumed p95. No memory cut when the host took memory back. Check in the guest at <=25%% active and >=85%% consumed. "
          "Never resize databases or Java on this report alone. Bursts under 5 minutes are not seen."
-         % (o["days"], o["cpu_target_pct"], o["grow_days"], o["mem_headroom_pct"], o["mem_max_cut_pct"]), ""]
+         % (o["cpu_target_pct"], rule, o["grow_days"], o["mem_headroom_pct"], o["mem_max_cut_pct"]), ""]
     for it in items or []:
         v = by.get((it.get("vcenter", ""), it.get("name", "")))
         if v is None:
             continue
         s, st = v["size"], v.get("stats") or {}
-        cb, mb = _busy_days(st.get("cpu_days"), o["cpu_high_pct"]), _busy_days(st.get("mem_days"), o["mem_high_pct"])
+        cb, mb = _cpu_busy_days(st, o["cpu_high_pct"]), _busy_days(st.get("mem_days"), o["mem_high_pct"])
         L.append("%s VM %s (%s; guest %s): job says %s, confidence %s%s. vCPUs %s -> %s; CPU avg %s, 95th %s (%s MHz), "
                  "busiest 5 min, 24 hours %s, busiest 30 min, 7 days %s, busiest %s %s, ready 95th %s, "
                  "busy on %s of %s days, busiest day %s (%s). Host %s MHz/core, CPU limit %s MHz, reserved %s MHz and %s MB. "
@@ -658,6 +735,8 @@ def vm_rightsize_evidence(items, sized, opts=None):
                     _window(st, o["days"]), _pct(st.get("mem_max")), "-" if mb[0] is None else mb[0], _pct(st.get("year_mem_day")),
                     st.get("consumed_mb_avg"), st.get("consumed_mb_p95"), st.get("balloon_mb_max"), st.get("swapped_mb_max"), st.get("days"),
                     _reasons(s) or "-"))
+        if s.get("history"):
+            L[-1] += ". " + ". ".join(s["history"])
     return "\n".join(L)
 
 
@@ -736,7 +815,8 @@ def vm_rightsize_names(vms):
 
 class FilterModule(object):
     def filters(self):
-        return {"saved_disk_labels": saved_disk_labels, "vm_rightsize": vm_rightsize, "vm_rightsize_doc": vm_rightsize_doc, "vm_rightsize_xlsx": vm_rightsize_xlsx,
+        return {"saved_disk_labels": saved_disk_labels, "vm_rightsize": vm_rightsize, "vm_rightsize_doc": vm_rightsize_doc,
+                "vm_rightsize_web": vm_rightsize_web, "vm_rightsize_xlsx": vm_rightsize_xlsx,
                 "vm_rightsize_change": vm_rightsize_change, "vm_rightsize_lines": vm_rightsize_lines,
                 "vm_rightsize_items": vm_rightsize_items, "vm_rightsize_evidence": vm_rightsize_evidence,
                 "vm_rightsize_act_task": vm_rightsize_act_task, "vm_rightsize_act_section": vm_rightsize_act_section,

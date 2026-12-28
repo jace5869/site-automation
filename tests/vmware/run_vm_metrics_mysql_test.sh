@@ -29,6 +29,9 @@ import pymysql
 sys.path.insert(0, "tests")
 from test_vm_metrics import bench, db, exercise_rows, read, center, NOW
 
+from test_vm_rightsize_db import inventory, PARAMS
+import site_vmware_rightsize as rs
+
 def connect(user, password):
     return pymysql.connect(unix_socket=os.environ["VM_TEST_SOCKET"], user=user, password=password,
                            database="site_reports", charset="utf8mb4", connect_timeout=3)
@@ -51,6 +54,8 @@ with root.cursor() as cur:
     cur.execute("CREATE USER 'report_writer'@'%%' IDENTIFIED BY %s", (pw,))
     cur.execute("GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, CREATE VIEW, SHOW VIEW "
                 "ON site_reports.* TO 'report_writer'@'%'")
+    cur.execute("CREATE USER 'report_reader'@'%%' IDENTIFIED BY %s", (pw,))
+    cur.execute("GRANT SELECT ON site_reports.* TO 'report_reader'@'%'")
 root.close()
 
 conn = connect("report_writer", pw)
@@ -69,4 +74,13 @@ assert {k: v["days"] for k, v in db.stats(conn)["intervals"].items()} == {"300":
 assert db.latest(conn, "vc")["vm-0"][300] == NOW
 conn.close()
 print("PASS - VM performance history as report_writer")
+conn = connect("report_reader", pw)
+assert db.schema(conn, False, require_version=True) == (True, False)
+done = inventory()
+assert rs.read_history(conn, done, dict(PARAMS, min_days=1), NOW) == 1
+st = done[0][1]["vms"][0]["stats"]
+assert st["interval"] == 300 and st["samples"] == 288 and st["cpu_p95"] > 0, st
+assert st["year_cpu_day"] == 91 and st["mem_p95"] > 0, st
+conn.close()
+print("PASS - right-sizing read of collector rows as report_reader")
 PY
