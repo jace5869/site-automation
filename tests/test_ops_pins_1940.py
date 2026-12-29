@@ -690,7 +690,7 @@ class PinPageTests(unittest.TestCase):
         self.page(doc, """
             const c = ST.data.causes.find(c=>c.obj_kind==='aggr');
             const row = causeRow(c, {compact:true});
-            assert.ok(text(row).includes('2 critical volumes'));
+            assert.ok(text(row).includes('4 volumes'));
             let opened;
             openSheet = opts => opened = el('div', null, opts.body);
             nav = hash => detail(parseHash(hash), false);
@@ -698,6 +698,53 @@ class PinPageTests(unittest.TestCase):
             for (const v of ST.data.netapp.volumes.slice(-2))
                 assert.ok(nodes(opened).some(x=>x.href==='#netapp/vol/'+encodeURIComponent(v.id)));
         """)
+
+    def test_all_over_limit_volumes_accounted_once_in_needs_attention(self):
+        cases = [
+            ("crit4", make_large_ops_doc(crit_vols=4)),
+            ("crit9", make_large_ops_doc(crit_vols=9)),
+        ]
+        doc_p2 = make_large_ops_doc(crit_vols=4)
+        ag7 = doc_p2["netapp"]["aggregates"][7]  # 87% warn
+        doc_p2["alerts"]["items"].append({
+            "id": "a-aggr7", "key": "a-aggr7", "source": "ontap",
+            "object_id": ag7["id"], "condition": "aggr_capacity", "pri": "P2",
+            "site": ag7["site"], "asset": ag7["name"],
+            "title": ag7["name"] + " 87% full", "desc": "Aggregate near limit",
+            "age": "1d", "since": doc_p2["now"] - 86400,
+        })
+        doc_p2.update(ops_glance.build_glance(doc_p2))
+        cases.append(("crit4_with_p2_aggr", doc_p2))
+
+        for label, doc in cases:
+            self.page(doc, """
+                const seen = {};
+                const addOnce = (id, where) => {
+                    assert.ok(!seen[id], '%s: volume ' + id + ' appeared twice (' + seen[id] + ' and ' + where + ')');
+                    seen[id] = where;
+                };
+                for (const c of ST.data.causes) {
+                    if (!c.ack && c.kind === 'capacity' && c.obj_kind === 'vol' && c.pri === 'P1') {
+                        addOnce(c.obj_id, 'p1-vol');
+                    }
+                    if (!c.ack && c.obj_kind === 'aggr') {
+                        for (const v of groupedCriticalVolumes(c)) {
+                            addOnce(v.id, 'aggr-' + c.pri + '-' + c.obj_name);
+                        }
+                    }
+                }
+                for (const c of volWarnCauses()) {
+                    addOnce(c.obj_id, 'vol-warn-group');
+                }
+                vfRead('state=warn');
+                const naWarn = volsShown().filter(v => vpOverLimit(v, 'vol')).map(v => v.id);
+                vfRead('state=crit');
+                const naCrit = volsShown().filter(v => vpOverLimit(v, 'vol')).map(v => v.id);
+                const naAll = [...new Set([...naWarn, ...naCrit])].sort();
+                const attnAll = Object.keys(seen).sort();
+                assert.equal(attnAll.length, naWarn.length + naCrit.length, '%s: count mismatch attn=' + attnAll.length + ' warn=' + naWarn.length + ' crit=' + naCrit.length);
+                assert.deepEqual(attnAll, naAll, '%s: volume set mismatch');
+            """ % (label, label, label))
 
     def test_datastore_pin_full_vcenter_and_preview_names(self):
         for a, b, short in (("vc01.a.example.mil", "vc01.b.example.mil", "vc01"), ("192.0.2.1", "192.0.2.2", "192")):
