@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.204.0 — 2026-12-30
+
+- **VI & NetApp: act on Needs attention rows to cut the clutter.** Every problem row now carries **Acknowledge**
+  and **Hide**. Problems of the same kind fold into one group row with the member names; open the group for the
+  member table, tick members and use **Acknowledge ticked**, **Hide ticked** or **Hide all N like this** (a rule).
+- **Acknowledge = "being worked".** It records who, when and an optional note of 60 characters, for the whole
+  team. The problem moves to a calm **Being worked** list and leaves the red counts, the center cards and the TV
+  view. **Undo** puts it back. It ends by itself when the problem gets worse or is gone; there is no timer.
+  Needs the **Hide** right.
+- **More things can be hidden.** SnapMirror copies, a volume's snapshot finding (the volume stays counted), a
+  host's load, certificate or unmanaged finding, and old VM snapshots. Hidden copies no longer count as unhealthy.
+  A broken-off copy can only be hidden with an end date within 30 days.
+- **Always shown.** Outages and unreadable items can be acknowledged but never hidden: a down host, a datastore
+  that is not reachable, a volume that is offline, a failed disk with low spares, a node that cannot take over,
+  HA off, a vCenter service fault and anything marked **Not read**. Existing hides and rules leave them visible.
+- **The page holds still while you work.** While an Acknowledge or Hide form is open, or members are ticked, the
+  list is not refreshed; the list head says so and **Refresh now** ends the hold. If someone else changed the
+  list in the meantime, the form closes, the newest data loads and one line says what happened.
+- **New short codes** SA-HIDE-10 to SA-HIDE-13 with their fixes in `docs/SITE_PORTAL.md`. The VI & NetApp SOP
+  has the new steps in chapter 7.
+
+**To set up** — Sync the project and run **Site portal - deploy**. Nothing else. The shared hide list
+(`/data/ops-hide.json`) is kept and gains the acknowledgements.
+
 ## 1.203.0 — 2026-12-29
 
 - **Ask ACT: a new asset or topic no longer needs Start over.** Ask about a datastore, then about a volume, then

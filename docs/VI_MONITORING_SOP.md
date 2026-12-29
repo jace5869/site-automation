@@ -128,7 +128,7 @@ Needs the right: **Hide**. Without it, **Hidden and ignored** is read-only. Unpi
 
 ### Acknowledge or hide rows in Needs attention
 
-1. Click **Acknowledge** on a row to mark the problem as being worked, with an optional note of 60 characters. The row shows who and when, sits below the open red rows and leaves the red counts, the center cards and **TV view**.
+1. Click **Acknowledge** on a row to mark the problem as being worked, with an optional note of 60 characters. The row shows who and when, moves below the open red rows and leaves the red counts, center cards and **TV view**.
 2. Click **Undo** to take it back. It ends by itself when the problem gets worse or clears.
 3. Click **Hide** on a row and go on as in steps 2 to 4. A critical row reads **Bring it back if it gets worse**. A broken copy needs an end date within 30 days.
 4. Open a group to see its members. Tick members and click **Acknowledge ticked** or **Hide ticked**, or click **Hide all … like this** to make a rule.
@@ -224,6 +224,7 @@ Needs the right: **Sources**. Without it, **Sources** is read-only.
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
+| 1.204.0 | 2026-12-30 | Needs attention: Acknowledge, Hide, groups, Always shown | 1, 7 |
 | 1.203.0 | 2026-12-29 | Ask ACT about a problem answers at once; SOP rewritten as a how-to guide | 1–12 |
 | 1.201.0 | 2026-12-29 | Feedback button in the page head | 2 |
 | 1.200.0 | 2026-12-29 | Links to VMware and NetApp reports | 1, 9 |
