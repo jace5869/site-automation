@@ -853,12 +853,12 @@
         '<button type="button" class="dm-exp" data-act="expand/' + esc(r.number) + '" aria-expanded="' + open + '" aria-label="Preview ' + esc(r.number) + '">' + ic("chev") + "</button>" +
         '<a href="' + detailHref + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.number) + "</a></div></td>" +
         '<td><a class="dm-title" href="' + detailHref + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.title) + "</a>" + reasons(r) +
-        '<small class="dm-mobilemeta">' + esc(r.portfolio || "Pending sync") + " / " + esc(leadShown) + "</small>" +
+        '<small class="dm-mobilemeta">' + esc(r.portfolio || "Pending sync") + " / " + esc(leadShown) + leadCue(r) + "</small>" +
         '<span class="dm-compactchat">' + chatHtml(r) +
         (state.actEnabled && r.act_status ? '<span class="dm-compactact">ACT ' + actChip(r) + "</span>" : "") + "</span></td>" +
         "<td>" + clipped(r.portfolio || "—") + "</td>" +
         "<td>" + compactRoutingHtml(r) + "</td>" +
-        "<td>" + clipped(leadShown) + "</td>" +
+        "<td>" + clipped(leadShown) + leadCue(r) + "</td>" +
         "<td>" + clipped(r.next_step || "—") + dueHtml(r.due_date, isCompletedRecord(r)) + "</td>" +
         "<td>" + chatHtml(r) + "</td>" + (state.actEnabled ? "<td>" + actChip(r) + "</td>" : "") + "</tr>";
       if (open) {
@@ -890,7 +890,7 @@
       "</div>" +
       '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.title) + "</a>" + reasons(r) +
       chip + boardReview(r) +
-      "<small>" + clipped(leadName(r.ea_lead)) + "</small>" +
+      "<small>" + clipped(leadName(r.ea_lead)) + leadCue(r) + "</small>" +
       "<p>" + esc(r.next_step || "") + "</p>" +
       dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
   }
@@ -936,7 +936,7 @@
               "</div>" +
               '<a href="' + esc(pageUrl("detail", r.number)) + '" data-nav="detail" title="' + esc(r.title) + '" data-id="' + esc(r.number) + '">' + marked(r.title) + "</a>" + reasons(r) +
               snBadge + boardReview(r) +
-              "<small>" + clipped(leadName(r.ea_lead)) + "</small>" +
+              "<small>" + clipped(leadName(r.ea_lead)) + leadCue(r) + "</small>" +
               "<p>" + esc(r.next_step || "") + "</p>" +
               dueHtml(r.due_date, isCompletedRecord(r)) + "</article>";
           }).join("") : '<p class="dm-empty">Move a demand here.</p>') +
@@ -983,6 +983,10 @@
 
   function leadName(lead) {
     return lead ? displayName(lead) : "No EA lead";
+  }
+
+  function leadCue(d) {
+    return d.ea_lead_from_sn ? ' <small class="dm-dim">from ServiceNow</small>' : "";
   }
 
   function facetName(key, value) {
@@ -2160,7 +2164,7 @@
     }).join("");
 
     var fields = [
-      ["EA lead", displayName(d.ea_lead) || "Unassigned", false],
+      ["EA lead", displayName(d.ea_lead) || "Unassigned", false, leadCue(d)],
       ["Requested by", displayName(d.requested_by) || "Pending sync", false],
       ["Next step", d.next_step || "—", true],
       ["Due", d.due_date ? fmtDate(d.due_date) : "—", false],
@@ -2173,7 +2177,7 @@
     var titleBlock = '<div class="dm-titleblock">' + fields.map(function (kv) {
       return '<div class="dm-field"><small>' + esc(kv[0]) +
         '</small><b class="' + (kv[0] === "Due" && overdue ? "dm-red" : "") + '">' + esc(kv[1]) + "</b>" +
-        (kv[2] && extraDueHtml ? extraDueHtml : "") + "</div>";
+        (kv[3] || "") + (kv[2] && extraDueHtml ? extraDueHtml : "") + "</div>";
     }).join("") + "</div>";
 
     var snIdx = snStateIndex(d.sn_state);
@@ -2780,8 +2784,10 @@
       return;
     }
     if (key === "edit" && d) {
+      var portalLead = d.ea_lead_from_sn ? "" : d.ea_lead;
       openModal("Edit portal fields",
-        '<label>EA lead<input type="text" name="ea_lead" value="' + esc(d.ea_lead) + '"></label>' +
+        '<label>EA lead<input type="text" name="ea_lead" value="' + esc(portalLead) + '"' +
+        (d.ea_lead_from_sn ? ' placeholder="' + esc(displayName(d.ea_lead)) + ' (from ServiceNow)"' : "") + '></label>' +
         '<label>Next step<input type="text" name="next_step" value="' + esc(d.next_step) + '"></label>' +
         '<label>Next step date<input type="date" name="next_step_date" value="' + esc(d.next_step_date) + '"></label>' +
         '<label>Priority<select name="priority">' + optionsHtml(state.priorities, d.priority) + "</select></label>" +
@@ -2794,7 +2800,7 @@
           var vDate = String(fd.get("next_step_date") || "");
           var vPrio = String(fd.get("priority") || "");
           var vTags = String(fd.get("tags") || "");
-          if (vLead !== String(d.ea_lead || "")) patch.ea_lead = vLead;
+          if (vLead !== String(portalLead || "")) patch.ea_lead = vLead;
           if (vNext !== String(d.next_step || "")) patch.next_step = vNext;
           if (vDate !== String(d.next_step_date || "")) patch.next_step_date = vDate;
           if (vPrio !== String(d.priority || "")) patch.priority = vPrio;

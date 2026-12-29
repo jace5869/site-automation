@@ -79,6 +79,13 @@ options:
   import_max:
     type: int
     default: 500
+  requested_by_fields:
+    type: list
+    elements: str
+    default: [submitter, requested_by, opened_by]
+  ea_lead_field:
+    type: str
+    default: ""
   extra_fields:
     type: list
     elements: dict
@@ -116,7 +123,8 @@ options:
     default: ""
 """
 
-SN_FIELDS = (
+DEFAULT_REQUESTED_BY_FIELDS = ("submitter", "requested_by", "opened_by")
+CORE_FIELDS = (
     "number",
     "short_description",
     "description",
@@ -130,6 +138,7 @@ SN_FIELDS = (
     "sys_id",
     "sys_updated_on",
 )
+SN_FIELDS = tuple(dict.fromkeys(CORE_FIELDS + DEFAULT_REQUESTED_BY_FIELDS))
 
 SN_DIFF_LABELS = (
     ("short_description", "short description"),
@@ -356,6 +365,21 @@ def _field_display(val, prefer_raw=False):
     return str(val or "").strip()
 
 
+def _looks_like_date(val):
+    """Check both the internal date and the user's numeric display format."""
+    for raw in (True, False):
+        if re.fullmatch(r"(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2}[-./]\d{4})"
+                        r"(?:[ T]\d{1,2}:\d{2}.*)?", _field_display(val, prefer_raw=raw)):
+            return True
+    return False
+
+
+def _person(val):
+    # A missing reference display name must not turn a sys_id into a person.
+    name = val.get("display_value") if isinstance(val, dict) else val
+    return _clean(name, 255) if name and not _looks_like_date(val) else ""
+
+
 def _clean(val, limit=500):
     return re.sub(r"\s+", " ", str(val or "")).strip()[:limit]
 
@@ -462,22 +486,23 @@ def _reject_ctrl(val, label):
         raise ValueError("%s must not contain control characters." % label)
 
 
+def _validate_field(field, setting):
+    if not isinstance(field, str) or not EXTRA_FIELD_RE.fullmatch(field):
+        raise ValueError("%s %r is invalid (must match ^[a-z][a-z0-9_.]{0,79}$)." % (setting, field))
+
+
 def normalize_extra_fields(extra_fields=None):
     """Validate and normalize demands_sn_extra_fields: list of {field: <sn column>, label: <text>}."""
     raw_list = DEFAULT_EXTRA_FIELDS if extra_fields is None else extra_fields
     if not isinstance(raw_list, (list, tuple)):
         raise ValueError("demands_sn_extra_fields must be a list of {field, label} mappings.")
     out = []
-    seen = set(SN_FIELDS)
+    seen = set(CORE_FIELDS)
     for idx, item in enumerate(raw_list):
         if not isinstance(item, dict):
             raise ValueError("demands_sn_extra_fields[%d] must be a mapping with 'field' and 'label'." % idx)
         raw_field = item.get("field")
-        if not isinstance(raw_field, str) or not EXTRA_FIELD_RE.match(raw_field):
-            raise ValueError(
-                "demands_sn_extra_fields[%d].field %r is invalid (must match ^[a-z][a-z0-9_.]{0,79}$)."
-                % (idx, raw_field)
-            )
+        _validate_field(raw_field, "demands_sn_extra_fields[%d].field" % idx)
         raw_label = item.get("label")
         if raw_label is not None:
             _reject_ctrl(str(raw_label), "demands_sn_extra_fields[%d].label" % idx)
@@ -489,16 +514,19 @@ def normalize_extra_fields(extra_fields=None):
     return out
 
 
-def build_sysparm_fields(extra_fields=()):
-    """Return comma-separated sysparm_fields combining core SN_FIELDS and validated extra fields."""
-    fields = list(SN_FIELDS)
-    seen = set(fields)
-    for ef in (extra_fields or ()):
-        fname = ef["field"]
-        if fname not in seen:
-            seen.add(fname)
-            fields.append(fname)
-    return ",".join(fields)
+def build_sysparm_fields(extra_fields=(), requested_by_fields=DEFAULT_REQUESTED_BY_FIELDS, ea_lead_field=""):
+    """Always read requested_by for the date fallback, even with custom person columns."""
+    if not isinstance(requested_by_fields, (list, tuple)):
+        raise ValueError("demands_sn_requested_by_fields must be a list of column names.")
+    fields = list(CORE_FIELDS)
+    for idx, field in enumerate(requested_by_fields):
+        _validate_field(field, "demands_sn_requested_by_fields[%d]" % idx)
+        fields.append(field)
+    if ea_lead_field != "":
+        _validate_field(ea_lead_field, "demands_sn_ea_lead_field")
+        fields.append(ea_lead_field)
+    fields.extend(ef["field"] for ef in (extra_fields or ()))
+    return ",".join(dict.fromkeys(fields))
 
 
 def build_import_query(import_groups=None, import_query="", import_states=None):
@@ -605,12 +633,20 @@ def _sn_get_rows(opener, clean_url, tbl, auth_hdr, params, timeout):
     return rows if isinstance(rows, list) else []
 
 
-def _parse_sn_row(r, extra_fields=()):
+def _parse_sn_row(r, extra_fields=(), requested_by_fields=DEFAULT_REQUESTED_BY_FIELDS, ea_lead_field=""):
     if not isinstance(r, dict):
         return None
     num = _field_display(r.get("number"), prefer_raw=True).upper()
     if not DEMAND_NUM_RE.match(num):
         return None
+    requested = ""
+    for field in requested_by_fields:
+        requested = _person(r.get(field))
+        if requested:
+            break
+    due = _field_display(r.get("due_date"))
+    if not due and _looks_like_date(r.get("requested_by")):
+        due = _field_display(r.get("requested_by"))
     extras = []
     for ef in (extra_fields or ()):
         fname = ef["field"]
@@ -626,11 +662,12 @@ def _parse_sn_row(r, extra_fields=()):
         "short_description": _clean(_field_display(r.get("short_description")), 500),
         "description": _clean_multiline(_field_display(r.get("description"))),
         "state": _clean(_field_display(r.get("state")), 128),
-        "requested_by": _clean(_field_display(r.get("requested_by")), 255),
+        "requested_by": requested,
+        "sn_ea_lead": _person(r.get(ea_lead_field)) if ea_lead_field else "",
         "portfolio": _clean(_field_display(r.get("portfolio")), 255),
         "business_unit": _clean(_field_display(r.get("business_unit")), 255),
         "opened_at": _clean(_field_display(r.get("opened_at")), 64),
-        "due_date": _clean(_field_display(r.get("due_date")), 64),
+        "due_date": _clean(due, 64),
         "assignment_group": _clean(_field_display(r.get("assignment_group")), 255),
         "sys_id": _clean(_field_display(r.get("sys_id"), prefer_raw=True), 64),
         "sys_updated_on": _clean(_field_display(r.get("sys_updated_on")), 64),
@@ -911,10 +948,11 @@ def _sync_demand_attachments(cur, is_sq, opener, clean_url, tbl, auth_hdr, timeo
 
 def fetch_demands_readonly(sn_url, username, password, numbers, sn_table="dmn_demand",
                            validate_certs=True, ca_path="", timeout=30, batch_size=50,
-                           extra_fields=None):
+                           extra_fields=None, requested_by_fields=DEFAULT_REQUESTED_BY_FIELDS, ea_lead_field=""):
     """Issue strictly HTTP GET requests over HTTPS (no redirects) to ServiceNow Table API."""
     clean_url = _normalize_https_url(sn_url)
     norm_extra = normalize_extra_fields(extra_fields)
+    fields_param = build_sysparm_fields(norm_extra, requested_by_fields, ea_lead_field)
     tbl = re.sub(r"[^A-Za-z0-9_]", "", str(sn_table or "dmn_demand")) or "dmn_demand"
     valid_nums = [n.strip().upper() for n in (numbers or ()) if DEMAND_NUM_RE.match(str(n or "").strip())]
     if not valid_nums:
@@ -924,7 +962,6 @@ def fetch_demands_readonly(sn_url, username, password, numbers, sn_table="dmn_de
     auth_hdr = "Basic " + base64.b64encode(auth_raw).decode("ascii")
     opener = _make_opener(validate_certs, ca_path)
     bs = max(1, min(200, int(batch_size or 50)))
-    fields_param = build_sysparm_fields(norm_extra)
     out = []
 
     for i in range(0, len(valid_nums), bs):
@@ -940,7 +977,7 @@ def fetch_demands_readonly(sn_url, username, password, numbers, sn_table="dmn_de
             timeout,
         )
         for r in rows:
-            parsed = _parse_sn_row(r, extra_fields=norm_extra)
+            parsed = _parse_sn_row(r, norm_extra, requested_by_fields, ea_lead_field)
             if parsed is not None:
                 out.append(parsed)
     return out
@@ -948,13 +985,15 @@ def fetch_demands_readonly(sn_url, username, password, numbers, sn_table="dmn_de
 
 def fetch_demands_by_query(sn_url, username, password, sysparm_query, sn_table="dmn_demand",
                            validate_certs=True, ca_path="", timeout=30, batch_size=50,
-                           import_max=500, extra_fields=None):
+                           import_max=500, extra_fields=None,
+                           requested_by_fields=DEFAULT_REQUESTED_BY_FIELDS, ea_lead_field=""):
     """Page through dmn_demand with strictly GET-only HTTPS requests up to import_max rows.
 
     Returns (records, truncated) where truncated is True if the ServiceNow result set hit import_max.
     """
     clean_url = _normalize_https_url(sn_url)
     norm_extra = normalize_extra_fields(extra_fields)
+    fields_param = build_sysparm_fields(norm_extra, requested_by_fields, ea_lead_field)
     tbl = re.sub(r"[^A-Za-z0-9_]", "", str(sn_table or "dmn_demand")) or "dmn_demand"
     if not sysparm_query:
         return [], False
@@ -964,7 +1003,6 @@ def fetch_demands_by_query(sn_url, username, password, sysparm_query, sn_table="
     opener = _make_opener(validate_certs, ca_path)
     page_size = max(1, min(200, int(batch_size or 50)))
     max_rows = max(1, int(import_max or 500))
-    fields_param = build_sysparm_fields(norm_extra)
 
     out = []
     seen = set()
@@ -990,7 +1028,7 @@ def fetch_demands_by_query(sn_url, username, password, sysparm_query, sn_table="
             break
         last = ""
         for r in rows:
-            parsed = _parse_sn_row(r, extra_fields=norm_extra)
+            parsed = _parse_sn_row(r, norm_extra, requested_by_fields, ea_lead_field)
             if parsed is not None:
                 if parsed["number"] > last:
                     last = parsed["number"]
@@ -1094,10 +1132,13 @@ def sync_demands(conn, sn_url, username, password, sn_table="dmn_demand",
                  interval_minutes=15, check_mode=False, read_at=None,
                  import_groups=None, import_query="", import_states=None,
                  import_max=500, extra_fields=None, sync_attachments=True,
-                 db_user="", db_name="site_reports"):
+                 db_user="", db_name="site_reports",
+                 requested_by_fields=DEFAULT_REQUESTED_BY_FIELDS, ea_lead_field=""):
     """Read known numbers from DB (and optional import filter), GET from ServiceNow, write snapshots + diffs + meta."""
     clean_url = _normalize_https_url(sn_url)
     norm_extra = normalize_extra_fields(extra_fields)
+    people = dict(requested_by_fields=requested_by_fields, ea_lead_field=ea_lead_field)
+    build_sysparm_fields(norm_extra, **people)  # validate before any schema changes
     sysparm_import = build_import_query(
         import_groups=import_groups,
         import_query=import_query,
@@ -1282,7 +1323,7 @@ def sync_demands(conn, sn_url, username, password, sn_table="dmn_demand",
                 clean_url, username, password, sysparm_import,
                 sn_table=sn_table, validate_certs=validate_certs,
                 ca_path=ca_path, timeout=timeout, batch_size=batch_size,
-                import_max=import_max, extra_fields=norm_extra,
+                import_max=import_max, extra_fields=norm_extra, **people,
             )
             imported_by_num = {r["number"]: r for r in imported_records}
 
@@ -1340,7 +1381,7 @@ def sync_demands(conn, sn_url, username, password, sn_table="dmn_demand",
                     clean_url, username, password, remaining_known,
                     sn_table=sn_table, validate_certs=validate_certs,
                     ca_path=ca_path, timeout=timeout, batch_size=batch_size,
-                    extra_fields=norm_extra,
+                    extra_fields=norm_extra, **people,
                 )
                 if remaining_known
                 else []
@@ -1389,7 +1430,7 @@ def sync_demands(conn, sn_url, username, password, sn_table="dmn_demand",
                 clean_url, username, password, known,
                 sn_table=sn_table, validate_certs=validate_certs,
                 ca_path=ca_path, timeout=timeout, batch_size=batch_size,
-                extra_fields=norm_extra,
+                extra_fields=norm_extra, **people,
             )
 
         synced = 0
@@ -1486,7 +1527,9 @@ def sync_demands(conn, sn_url, username, password, sn_table="dmn_demand",
             diffs = {}
             rec_changed = False
             rec_extra = rec.get("extra_fields") or []
-            rec_extra_json = json.dumps(rec_extra, ensure_ascii=False)
+            # Keep metadata separate from visible extra fields and their activity diffs.
+            metadata = [{"sn_ea_lead": rec["sn_ea_lead"]}] if rec.get("sn_ea_lead") else []
+            rec_extra_json = json.dumps(metadata + rec_extra, ensure_ascii=False)
 
             if prev is not None:
                 prev_map = {
@@ -1672,6 +1715,8 @@ def main():
         import_query=dict(type="str", default=""),
         import_states=dict(type="list", elements="str", default=[]),
         import_max=dict(type="int", default=500),
+        requested_by_fields=dict(type="list", elements="str", default=list(DEFAULT_REQUESTED_BY_FIELDS)),
+        ea_lead_field=dict(type="str", default=""),
         extra_fields=dict(type="list", elements="dict", default=None),
         sync_attachments=dict(type="bool", default=True),
         host=dict(type="str", default=""),
@@ -1713,6 +1758,8 @@ def main():
             import_query=p["import_query"],
             import_states=p["import_states"],
             import_max=p["import_max"],
+            requested_by_fields=p["requested_by_fields"],
+            ea_lead_field=p["ea_lead_field"],
             extra_fields=p["extra_fields"],
             sync_attachments=p["sync_attachments"],
             db_user=p["user"],

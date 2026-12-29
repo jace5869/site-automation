@@ -26,7 +26,7 @@ Choose any combination of **Portfolio**, **Stage** (ServiceNow state), **Request
 The quick views show how many results each would give with your current search and field selections.
 
 - **All** includes every match.
-- **Mine** includes demands where your card CN is the EA lead, you posted a message or uploaded an attachment, or the ServiceNow requester matches your display name (First Last, ignoring case). People with the same name can both match. This does not grant access. The importer alone does not count.
+- **Mine** includes demands where your card CN is the portal EA lead, you posted a message or uploaded an attachment, or the ServiceNow requester or displayed ServiceNow EA lead matches your display name (First Last, ignoring case). If two users share a name, both match. This does not grant access. The importer alone does not count.
 - **Needs first look** uses your configured EA states (normally Screening and Qualified) with no EA step or First look. The ServiceNow-only view uses the first configured active state. The combined view uses Intake and First look.
 - **Stale over 14 days** means at least 15 full days since the last update.
 
@@ -155,6 +155,21 @@ demands_sn_import_max: 500       # maximum rows paged per sync run (sysparm_limi
 - When either `demands_sn_import_groups` or `demands_sn_import_query` is set, sync issues strictly `GET` requests against `dmn_demand` with URL-encoded `sysparm_query` (group names via `assignment_group.nameIN`, 32-hex `sys_id`s via `assignment_groupIN`, joined with the encoded query and optional `stateIN` by `^`) and pages with `sysparm_limit` / `sysparm_offset` up to `demands_sn_import_max`.
 - Every new `DMNDN\d{7}` number creates a demand in stage **Intake** (`created_by: "ServiceNow sync"`, activity `"imported from ServiceNow"`). Existing demands are updated as before.
 - Demands that later leave the import filter are **never deleted or moved**: they remain in their current stage, continue to refresh by number, and log `"no longer in the import filter"` once in `demand_activity`.
+
+### Requested by, due date and EA lead
+
+Set these on **ServiceNow - demand sync** or in `group_vars/all.yml`. The defaults are
+
+```yaml
+demands_sn_requested_by_fields: [submitter, requested_by, opened_by]
+demands_sn_ea_lead_field: ""
+```
+
+**Requested by** uses the first nonempty display name in the list. Sync skips missing columns, dates and date-times. To try a site column first, use `[u_requester, submitter, requested_by, opened_by]`. A date in `requested_by` fills an empty `due_date` even if you leave that column out of the list. An existing due date takes priority.
+
+**EA lead** stays portal-only by default. To use the submitter as lead, set `demands_sn_ea_lead_field` to `submitter`. Use `assigned_to` or `demand_manager` if that column holds the EA at your site. The same column name rules as for extra fields apply.
+
+The register, board and demand sheet show **from ServiceNow** when the portal lead is empty and the chosen column supplies a name. The EA lead filter and sort use the displayed lead. Any portal lead, including one set at creation, takes priority and survives sync. Clear it in **Edit** to use the synced lead. Set the option back to `""` and run sync to turn this off for refreshed demands.
 
 ### Configurable synced fields (`demands_sn_extra_fields`)
 

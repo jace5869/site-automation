@@ -1250,6 +1250,10 @@ def _search_cursor(after, sort, direction):
 CLOSED_STATES = ("completed", "canceled", "cancelled", "rejected")   # hidden while "Hide closed" is on (the default)
 
 
+def _lead_fields(portal_lead, sn_lead):
+    return {"ea_lead": portal_lead or sn_lead or "", "ea_lead_from_sn": bool(sn_lead and not portal_lead)}
+
+
 def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, direction,
                  cursor, limit, stage_view, sn_states, sn_ea_states, page_number, board, local_stage):
     """Count in one pass over register metadata. Only hydrate the selected page."""
@@ -1270,14 +1274,15 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
     glance = dict(matched=0, first_look=0, drafting=0)
     hits = []
     total = mine_count = 0
-    for (number, title, portfolio, requested, lead, state, stage, step, due,
-         updated, commented, uploaded) in rows:
+    for (number, title, portfolio, requested, portal_lead, state, stage, step, due,
+         updated, commented, uploaded, sn_lead) in rows:
         total += 1
+        lead = portal_lead or sn_lead or ""
         if number == target:
             exact = number
         reasons = []
         if user:
-            if _same_user(lead, user):
+            if _same_user(portal_lead, user) or (not portal_lead and lead and lead.casefold() == name.casefold()):
                 reasons.append("ea_lead")
             if requested.casefold() == name.casefold():
                 reasons.append("requested_by")
@@ -1345,7 +1350,7 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
             elif (direction == "asc" and key < last_key) or (direction == "desc" and key > last_key):
                 continue
         lane = rank if stage_view == "both" or sn in states else -1
-        hits.append((key, number, value, reasons, lane))
+        hits.append((key, number, value, reasons, lane, sn_lead))
 
     # Input is number ascending, so ties stay number ascending in either direction.
     hits.sort(key=lambda hit: hit[0], reverse=direction == "desc")
@@ -1372,7 +1377,7 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
         more = len(hits) > offset + limit
     token = ""
     if more:
-        _, number, value, _, _ = page[-1]
+        _, number, value, _, _, _ = page[-1]
         token = number if sort == "number" else base64.urlsafe_b64encode(
             json.dumps([sort, direction, value, number], ensure_ascii=False).encode()).decode()
 
@@ -1383,7 +1388,7 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
             return (-buckets[v], v.casefold())
         return [dict(value=v, count=buckets[v]) for v in sorted(buckets, key=order)]
 
-    return {n: reasons for _, n, _, reasons, _ in page}, dict(
+    return {n: (reasons, sn_lead) for _, n, _, reasons, _, sn_lead in page}, dict(
         total=total, matched=glance["matched"], glance=glance, quick_counts=quick,
         mine_count=mine_count, me_names=[name] if name else [], exact_number=exact,
         lanes=options("sn_state", lanes), facets={k: options(k, c) for k, c in counts.items()},
@@ -1779,6 +1784,10 @@ class DemandsStore(object):
             if is_sq:
                 conn.create_function("cn_lower", 1, lambda cn: (cn or "").strip().lower())
             lower = "cn_lower" if is_sq else "LOWER"
+            # Only the optional first item carries lead metadata. Keep large extra fields out of the register.
+            lead_sql = "JSON_EXTRACT(s.extra_fields_json, '$[0].sn_ea_lead')"
+            if not is_sq:
+                lead_sql = "JSON_UNQUOTE(" + lead_sql + ")"
             cur.execute(self._q("""
                 SELECT d.number, TRIM(COALESCE(NULLIF(s.short_description,''), NULLIF(d.title,''), d.number)),
                        TRIM(COALESCE(NULLIF(s.portfolio,''), s.business_unit,'')),
@@ -1788,14 +1797,15 @@ class DemandsStore(object):
                        EXISTS (SELECT 1 FROM demand_messages m
                                WHERE m.demand_number=d.number AND HEX({lower}(TRIM(m.author)))=HEX({lower}(TRIM(%s)))),
                        EXISTS (SELECT 1 FROM demand_attachments a
-                               WHERE a.demand_number=d.number AND HEX({lower}(TRIM(a.uploaded_by)))=HEX({lower}(TRIM(%s))))
+                               WHERE a.demand_number=d.number AND HEX({lower}(TRIM(a.uploaded_by)))=HEX({lower}(TRIM(%s)))),
+                       CASE WHEN d.ea_lead='' AND JSON_VALID(s.extra_fields_json) THEN {lead_sql} END
                 FROM demands d LEFT JOIN demand_sn_snapshots s ON s.demand_number=d.number
                 ORDER BY d.number
-            """.format(lower=lower), is_sq), (user_cn, user_cn))
-            reasons, summary = _search_page(
+            """.format(lower=lower, lead_sql=lead_sql), is_sq), (user_cn, user_cn))
+            matches, summary = _search_page(
                 iter(cur.fetchone, None), now_dt, user_cn, filters, q, open, mine, preset, sort, dir,
                 cursor, lim, stage_view, sn_states, sn_ea_states, page, board, local_stage)
-            page_nums = list(reasons)
+            page_nums = list(matches)
             demand_rows = []
             sn_map = {}
             tap_map = {}
@@ -1901,6 +1911,7 @@ class DemandsStore(object):
             items = []
             for r in demand_rows:
                 num = r[0]
+                reasons, sn_lead = matches[num]
                 sn = sn_map.get(num) or {}
                 tap = tap_map.get(num) or {}
                 title = (sn.get("short_description") or r[1] or num).strip()
@@ -1921,7 +1932,7 @@ class DemandsStore(object):
                     "ea_step_done": bool(r[15]),
                     "ea_step_history": _parse_json(r[16], {}),
                     "priority": r[3] if r[3] in PRIORITIES else "Medium",
-                    "ea_lead": r[4] or "",
+                    **_lead_fields(r[4], sn_lead),
                     "next_step": r[5] or "",
                     "next_step_date": r[6] or "",
                     "due_date": due,
@@ -1933,7 +1944,7 @@ class DemandsStore(object):
                     "updated_at": updated_at,
                     "version": int(r[13] or 1),
                     "stale_days": stale_days,
-                    "mine_reasons": reasons[num],
+                    "mine_reasons": reasons,
                     "portfolio": portfolio,
                     "requested_by": sn.get("requested_by") or "",
                     "sn_state": sn.get("state") or "",
@@ -2012,9 +2023,12 @@ class DemandsStore(object):
             )
             sr = cur.fetchone()
             sn = None
+            sn_lead = ""
             if sr:
                 sn_base = sr[11] or sync_meta["sn_url"]
                 raw_extra = _parse_json(sr[14], [])
+                if raw_extra and isinstance(raw_extra[0], dict):
+                    sn_lead = raw_extra[0].get("sn_ea_lead") or ""
                 extra_fields = [
                     {
                         "field": str(ef.get("field") or ""),
@@ -2245,7 +2259,7 @@ class DemandsStore(object):
                     "ea_step_done": bool(r[15]),
                     "ea_step_history": _parse_json(r[16], {}),
                     "priority": r[3] if r[3] in PRIORITIES else "Medium",
-                    "ea_lead": r[4] or "",
+                    **_lead_fields(r[4], sn_lead),
                     "next_step": r[5] or "",
                     "next_step_date": r[6] or "",
                     "due_date": (r[6] or (sn or {}).get("due_date") or "").strip(),
@@ -3309,7 +3323,7 @@ class DemandsStore(object):
             sources = json.loads(last[0][3]) if last else {}
             expired = bool(last and last[0][1] == "running" and self._review_expired(last[0][2], sources))
             title, desc, extra, read_at, diff = sn[0] if sn else ("", "", "", "", "")
-            extra = _parse_json(extra, [])
+            extra = [ef for ef in _parse_json(extra, []) if isinstance(ef, dict) and ef.get("field")]
             stamps = [demand[0][0], diff or "", tap[0][2] if tap else ""]
             stamps.extend(max(m[3], m[4] or "") for m in msgs)
             stamps.extend(max(f[2], f[4] or "", f[5] or "") for f in files)
@@ -3847,7 +3861,9 @@ class DemandsStore(object):
                     for ef in raw_ef
                     if isinstance(ef, dict) and ef.get("field")
                 ]
-                extra_json = json.dumps(clean_ef, ensure_ascii=False)
+                sn_lead = _clean_single_line(rec.get("sn_ea_lead"), 255)
+                metadata = [{"sn_ea_lead": sn_lead}] if sn_lead else []
+                extra_json = json.dumps(metadata + clean_ef, ensure_ascii=False)
                 diff_summary = prev[10] if prev else ""
                 diff_at = prev[11] if prev else ""
                 diffs = {}

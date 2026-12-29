@@ -1879,6 +1879,8 @@ File: `roles/servicenow/defaults/main.yml`
 | `demands_sn_import_query` | (empty) | 1.167.0: optional ServiceNow encoded query pasted from a dmn_demand list filter ("" = none) |
 | `demands_sn_import_states` | `[]` | 1.167.0: optional ServiceNow state filter for imported demands ([] = any state) |
 | `demands_sn_import_max` | `500` | 1.167.0: maximum dmn_demand rows fetched per import run (keyset paged by number) |
+| `demands_sn_requested_by_fields` | `[submitter, requested_by, opened_by]` | 1.202.0: first nonempty person for Requested by, skipping dates. A requested_by date fills an empty due_date |
+| `demands_sn_ea_lead_field` | (empty) | 1.202.0: ServiceNow person column (e.g. assigned_to) for demands without a portal EA lead ("" = off) |
 | `demands_sn_extra_fields` | `- {field: category, label: "Category"} - {field: type, label: "Type"} - {field: priority,…` | 1.167.0: additional dmn_demand columns synced into the snapshot JSON ({field: column, label: text}); sites add custom u_ columns the same way |
 | `demands_sn_attachments` | `true` | 1.167.0: pull ServiceNow sys_attachment files for synced demands (GET only; false = skip) |
 | `servicenow_mid_names` | `[]` | ---- servicenow_health.yml: the MID Servers -------------------------------------------------- What the instance says about each MID Server (ecc_agent): Up and validated, its heartbeat (last_refreshed) no older than servicenow_mid_stale_minutes, the same version on every MID Server, the ones you expect all there; its… (all of it: the role file) |

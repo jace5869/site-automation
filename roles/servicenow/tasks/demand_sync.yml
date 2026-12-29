@@ -28,6 +28,8 @@
     import_query: "{{ demands_sn_import_query }}"
     import_states: "{{ demands_sn_import_states }}"
     import_max: "{{ demands_sn_import_max | int }}"
+    requested_by_fields: "{{ demands_sn_requested_by_fields }}"
+    ea_lead_field: "{{ demands_sn_ea_lead_field }}"
     extra_fields: "{{ demands_sn_extra_fields }}"
     sync_attachments: "{{ demands_sn_attachments | bool }}"
     host: "{{ lookup('ansible.builtin.env', 'REPORT_DB_HOST') | trim }}"
