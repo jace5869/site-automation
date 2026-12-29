@@ -9655,7 +9655,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             expand_url=expand_url, nal_msg=nal_msg,
         )
         # Pass the raw aggregates to the Expand guard even if one is hidden.
-        host_sheet.volume_links(dict(hide.full, me=me_info, causes=doc["causes"]), nal_shown, cfg.path)
+        host_sheet.volume_links(dict(hide.full, me=me_info, causes=doc.get("causes") or []), nal_shown, cfg.path)
         if ops_pin_store and not netapp_scope and not for_write:
             if ops_pin_store.refresh_last(ops_pins.inventory_from_ops_doc(hide.full), now=now):
                 refreshed = ops_pin_store.read()
@@ -9943,11 +9943,6 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 matches = portal_access.page_routes(path, getattr(self, "command", "GET"))
                 if path == "/wall" and cfg.page_blocked(user, "ops"):
                     matches = [("ops", "View")]
-                if path == "/api/ops/hide" and self.command == "POST" and not cfg.page_allowed(user, "ops", "Hide"):
-                    error = ops_hide.HideError(1)
-                    portal.log.add({"event": "refused", "user": user, "ip": self._ip(), "path": path, "why": str(error)})
-                    self._send(403, error.answer)
-                    return None
                 may = portal.may_use(user)
                 # Shared assets and /operations accept any owner.
                 self.applied_pages = {key for key, _ in matches if cfg.page_restricted(user, key)}
@@ -9962,6 +9957,12 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     matches = [(key, level) for key, level in matches if key in keys]
                     self.applied_pages = {key for key, _ in matches}
                     may = bool(matches)
+                # Only a person the portal admits learns about the Hide right; anyone else gets the usual refusal below.
+                if may and path == "/api/ops/hide" and self.command == "POST" and not cfg.page_allowed(user, "ops", "Hide"):
+                    error = ops_hide.HideError(1)
+                    portal.log.add({"event": "refused", "user": user, "ip": self._ip(), "path": path, "why": str(error)})
+                    self._send(403, error.answer)
+                    return None
                 if may and matches and (self.applied_pages or not cfg.viewer_133(user)):
                     if any(cfg.page_allowed(user, key, level) for key, level in matches):
                         return user
