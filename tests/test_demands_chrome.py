@@ -5,6 +5,7 @@
 Set DEMANDS_SHOTS=/path/to/dir to save PNG screenshots for Demands and Ask ACT views.
 """
 import base64
+import datetime
 import json
 import os
 import shutil
@@ -28,6 +29,9 @@ import demands_store as ds  # noqa: E402
 import site_portal as sp  # noqa: E402
 from test_demands_store import make_docx  # noqa: E402
 from render_field_148 import CdpClient, find_browser  # noqa: E402
+
+# A date that is still ahead on any day the test runs (a fixed date turned the line red on 2026-12-29).
+INTAKE_DUE = (datetime.date.today() + datetime.timedelta(days=30)).isoformat()
 
 
 def seed_demo(store):
@@ -85,7 +89,7 @@ def seed_demo(store):
                     {"field": "demand_manager", "label": "Demand manager", "value": "J. Chen"},
                     {"field": "approved_start_date", "label": "Approved start", "value": "2027-01-15"},
                     {"field": "u_arb_due_date", "label": "ARB due date", "value": "2026-12-01"},
-                    {"field": "u_intake_due", "label": "Intake review due", "value": "2026-12-28"},
+                    {"field": "u_intake_due", "label": "Intake review due", "value": INTAKE_DUE},
                 ]
                 if num == "DMNDN0001236"
                 else []
