@@ -8,6 +8,9 @@
 - **VI & NetApp links to the reports.** **VMware reports** and **NetApp reports** in the page head and beside the
   VMware and NetApp gauges open the Reports page at that area, opened and marked. Shown only to people who may
   open Reports. Works with the report index already on disk.
+- **Fixed: Ask ACT about a problem.** **Ask ACT about this** on a VI & NetApp problem and the stored question
+  **What needs attention now?** answered "SA-ASK-14: Nothing was checked - no cause read is available yet" on
+  every question. Ask ACT now reads the same problem list the page shows.
 
 **To set up** — Run **Site portal - deploy**. Nothing else.
 
