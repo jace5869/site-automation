@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The vendored ACT copies must be what their VERSION files say and what vendor/CHECKSUMS records,
-# so nobody edits vendor/ by hand and a refresh is always a whole release.
+# so nobody edits vendor/ by hand and a refresh is always a whole release of that ACT (Linux and Windows on their own).
 #   bash tests/check_vendor.sh
 set -u
 cd "$(dirname "$0")/.."
