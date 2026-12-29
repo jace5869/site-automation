@@ -2003,10 +2003,14 @@ def build_ops_model(
             cl_site = _site_of_name(cl, site_pat, "")
             cl_ver = str(snap.get("version") or "").strip()
             netapp_sources.append("ontap:" + addr.casefold())
-            if (fresh != "ok" or snap.get("failed") or not snap.get("cluster") or not cl_ver
+            # The best-effort source-side read supplies mirror labels only.
+            failed = snap.get("failed")
+            if isinstance(failed, dict):
+                failed = failed.keys() - {"snapmirror_src"}
+            if (fresh != "ok" or failed or not snap.get("cluster") or not cl_ver
                     or not isinstance(snap.get("schedules"), dict)
                     or not all(isinstance(snap.get(k), list) for k in
-                               ("aggrs", "volumes", "luns", "interfaces", "snapmirror", "snapmirror_src", "nodes"))):
+                               ("aggrs", "volumes", "luns", "interfaces", "snapmirror", "nodes"))):
                 clusters_complete = False
             if hide is not None and state == "ok" and fresh == "ok":
                 for kind, field in (("aggr", "aggrs"), ("vol", "volumes"), ("lun", "luns"),
@@ -2279,10 +2283,11 @@ def build_ops_model(
         # Every currently configured cluster must be complete, even for DB-only acks.
         if clusters_complete:
             hide.complete.update(netapp_sources)
-            if (not db_stale and db_read_at is not None
+            # Runs store only the enabled parts, but must cover every cluster.
+            if (not db_stale and db_read_at is not None and not nal_run.get("not_read")
                     and all(isinstance(nal_shown.get(k), list) for k in ("aggrs", "volumes"))
-                    and all(isinstance(nal_parts.get(k), dict) and isinstance(nal_parts[k].get("rows"), list)
-                            and not nal_parts[k].get("errors") for k in NETAPP_PARTS)):
+                    and all(isinstance(part, dict) and isinstance(part.get("rows"), list)
+                            and not part.get("errors") for part in nal_parts.values())):
                 hide.complete.add("db:netapp")
         # Save the DB dependency only for shown rows (even stale ones).
         # A later complete report can be empty.

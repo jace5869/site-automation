@@ -347,6 +347,50 @@ class Attention(unittest.TestCase):
         other["state"] = "ok"
         self.check_absent(row, gone=True)
 
+    def test_optional_snapmirror_source_failure(self):
+        complete_reads(self.view, self.db)
+        self.na.update(snapmirror_src=None, failed={"snapmirror_src": "unsupported"})
+        row = cause(self.read(), "snapmirror")
+        self.change("ack", row)
+        self.copies.pop(0)
+        self.na["failed"]["volumes"] = "read failed"
+        self.check_absent(row)
+        del self.na["failed"]["volumes"]
+        self.check_absent(row, gone=True)
+
+    def test_report_volume_needs_all_report_clusters(self):
+        complete_reads(self.view, self.db)
+        self.view, self.fleet = {}, None
+        row = cause(self.read(), "capacity", "vol_arch_lun01")
+        self.change("ack", row)
+        self.assertEqual(self.store.read()["acks"][0]["sources"], ["db:netapp"])
+        for field in ("aggrs", "volumes"):
+            self.db[field] = [r for r in self.db[field] if r["c"] != "na-siteb-01"]
+        self.db["run"]["not_read"] = ["na-siteb-01"]
+        self.check_absent(row)
+        self.db["run"]["not_read"] = []
+        self.check_absent(row, gone=True)
+
+    def test_report_without_perf_or_health_parts(self):
+        health = tuple(k for k in ops_model.NETAPP_PARTS if k != "perf")
+        for missing in [(k,) for k in ops_model.NETAPP_PARTS] + [health]:
+            with self.subTest(missing=missing):
+                self.view, self.fleet, self.db = glance.fixture.make_rich_fixture()
+                complete_reads(self.view, self.db)
+                parts = self.db["parts"]
+                for field in missing:
+                    del parts[field]
+                row = cause(self.read(), "snapmirror")
+                self.change("ack", row)
+                self.assertIn("db:netapp", self.store.read()["acks"][0]["sources"])
+                self.view["sources"]["ontap:na-sitea-01"]["snap"]["snapmirror"].pop(0)
+                part = next(iter(parts.values()))
+                part["errors"] = ["SITEA"]
+                self.check_absent(row)
+                part["errors"] = []
+                self.check_absent(row, gone=True)
+            Path(self.store.path).unlink(missing_ok=True)
+
     def test_stale_report_rows_require_a_complete_report_even_if_empty(self):
         complete_reads(self.view, self.db)
         self.db.update(aggrs=[], volumes=[])
@@ -472,12 +516,17 @@ class Attention(unittest.TestCase):
         other["at"] -= 300
         self.check_absent(row)
         other["at"] += 300
-        for data in (snap, self.db["parts"]):
-            for field in list(data):
-                with self.subTest(field=field):
-                    saved = data.pop(field)
-                    self.check_absent(row)
-                    data[field] = saved
+        del snap["snapmirror_src"]  # Optional even when the field is absent.
+        for field in list(snap):
+            with self.subTest(field=field):
+                saved = snap.pop(field)
+                self.check_absent(row)
+                snap[field] = saved
+        for field, part in self.db["parts"].items():
+            with self.subTest(field=field):
+                saved = part.pop("rows")
+                self.check_absent(row)
+                part["rows"] = saved
         self.check_absent(row, gone=True)
 
     def test_only_owner_can_confirm_clear(self):
