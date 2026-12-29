@@ -424,6 +424,32 @@ class ViReportLinksUnitTests(unittest.TestCase):
         Path(self.reports, "index.html").write_text(page + '<label for="t9">VMware</label><label for="t8">NetApp</label>')
         self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), [])
 
+    def test_old_index_takes_the_tab_by_its_rows_not_by_its_name(self):
+        cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
+        ucs = dict(_sample_reports(include_vmware=False, include_netapp=False)[0], key="cisco-ucs-health", name="Cisco UCS - health",
+                   page="cisco-ucs-health/2026-12-28.html", latest="cisco-ucs-health/latest.html")
+        ucs["runs"] = [dict(ucs["runs"][0], page=ucs["page"])]
+        reps = _sample_reports(include_linux=False) + [ucs]
+        # decoy: "Network and storage" holds only the UCS report; the NetApp report sits on a tab of its own
+        tabs = [dict(tab="Network and storage", match=["Cisco*"]), dict(tab="Filers", match=["NetApp*"]),
+                dict(tab="Virtual", match=["VMware*"])]
+        page = _write_reports(self.reports, reps, tabs=tabs, theme="portal")
+        self.assertNotIn('<section class="area', page)
+        self.assertIn(">Network and storage <span", page)
+        self.assertEqual([(x["area"], x["area_name"]) for x in sp.vi_report_links(cfg, VIEWER_CN)],
+                         [("virtual", "Virtual"), ("filers", "Filers")])
+
+    def test_old_index_links_a_product_on_another_tab(self):
+        cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
+        cert = dict(_sample_reports(include_netapp=False, include_linux=False)[0], key="vmware-certificate-report",
+                    name="VMware - certificate report", page="vmware-certificate-report/2026-12-28.html",
+                    latest="vmware-certificate-report/latest.html")
+        cert["runs"] = [dict(cert["runs"][0], page=cert["page"])]
+        page = _write_reports(self.reports, [cert], theme="portal")      # default tabs: this report is on Certificates
+        self.assertNotIn('<section class="area', page)
+        self.assertEqual([(x["area"], x["area_name"]) for x in sp.vi_report_links(cfg, VIEWER_CN)],
+                         [("certificates", "Certificates")])
+
     def test_old_index_row_without_a_page_still_counts(self):
         cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
         rep = dict(_sample_reports(include_vmware=False, include_linux=False)[0], latest="", page="", runs=[])

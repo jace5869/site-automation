@@ -8915,21 +8915,23 @@ def _parse_index_html_areas(text):
     """Match report names within their published area, including sites with custom tabs."""
     areas = {}
     blocks = _REPORT_AREA_RE.split(text)
-    if len(blocks) == 1:  # Older indexes have tab labels and rows; a tab is linked only when it holds a matching report.
-        labels, rows = {}, set()
-        for num, label in _REPORT_AREA_LBL_RE.findall(text):
-            labels.setdefault(_report_area_slug(html.unescape(label)), num)
+    found, seen = [], set()
+    if len(blocks) == 1:  # Older indexes have tab labels and rows; a tab counts the reports in the rows of its number.
+        rows = {}
         for num, report in _REPORT_OLD_ROW_RE.findall(text):
-            rows.add((num, _report_product(report)))
-        for key, slug, name in (("vmware", "vmware", "VMware"), ("netapp", "network-and-storage", "Network and storage"),
-                                ("netapp", "netapp", "NetApp")):
-            if key not in areas and (labels.get(slug), key) in rows:
-                areas[key] = (slug, name)
-        return areas
+            product = _report_product(report)
+            if product:
+                count = rows.setdefault(num, {"vmware": 0, "netapp": 0})
+                count[product] += 1
+        for num, label in _REPORT_AREA_LBL_RE.findall(text):
+            name = html.unescape(label).strip()
+            slug = _report_area_slug(name)
+            if slug and slug not in seen:  # the page opens the first tab of a name
+                seen.add(slug)
+                found.append((slug, name, rows.get(num, {"vmware": 0, "netapp": 0})))
     # A report can sit on another tab than its product's (the default tabs put "VMware - certificate report" on
     # Certificates), so the first tab with a match is not the answer: the tab named for the product wins, else the
     # tab with the most matching reports (the first of them on a tie).
-    found, seen = [], set()
     for i in range(1, len(blocks), 2):
         attr = _REPORT_AREA_ATTR_RE.search(blocks[i])
         block = blocks[i + 1].partition("</section>")[0]
