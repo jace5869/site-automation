@@ -749,6 +749,8 @@
       - {src: static/portal.js, dest: static/portal.js}
       - {src: static/site-bar.js, dest: static/site-bar.js}
       - {src: static/site-bar.css, dest: static/site-bar.css}
+      - {src: static/report-bar.css, dest: static/report-bar.css}
+      - {src: static/report-bar.js, dest: static/report-bar.js}
       - {src: static/teams-share.css, dest: static/teams-share.css}
       - {src: static/portal.css, dest: static/portal.css}
       - {src: static/portal-theme.js, dest: static/portal-theme.js}       # 1.75.2: the colours chosen last time

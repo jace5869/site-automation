@@ -32,6 +32,7 @@ import gzip
 import hashlib
 import hmac
 import html
+from html.parser import HTMLParser
 import ipaddress
 import json
 import logging
@@ -6335,16 +6336,20 @@ FIX_PAGES = {"home": "", "actions": "", "jobs": "jobs", "insights": "tickets", "
 FIND_PAGES = ("home", "actions", "action", "jobs", "containers")
 
 
-def shell(cfg, title, body, user="", token="", page="", data=None, head="", preview_denied=False, ask_kind="", ask_key=""):
-    """A page in the report website's look: the banner, the bar (the portal's pages, who, the colours switch), the body; its
-    scripts are static/portal-theme.js (the colours chosen last time) and static/portal.js (no inline script, no inline style)."""
-    banner = ('<div class="banner">%s</div>' % esc(cfg.banner["text"])) if cfg.banner["on"] else ""
+def portal_bar(cfg, user, page, preview_denied=False, until=None, ask=False, report=False):
+    """One set of links and access checks for shell pages and hosted reports."""
     start = getattr(cfg, "start_page", False)
     action_pages = ("actions", "action") if start else ("home", "action")
-    nav_parts = ['<a href="%s%s"%s>%s</a>' % (cfg.path, href, ' aria-current="page"' if page in keys else "", esc(text))
-                 for keys, href, text in ((action_pages, "actions" if start else "", "Actions"),
-                                          (("jobs", "job"), "jobs", "Jobs"), (("reports",), "reports/", "Reports"),
-                                          (("approvals",), "approvals", "Approvals"))]
+    # A template-only View grant admits an individual report but not the index or Approvals (_limited_ok).
+    limited = report and not cfg.viewer_133(user)
+    nav_parts = []
+    for keys, href, text in ((action_pages, "actions" if start else "", "Actions"),
+                             (("jobs", "job"), "jobs", "Jobs"), (("reports",), "reports/", "Reports"),
+                             (("approvals",), "approvals", "Approvals")):
+        if limited and href == "approvals" and not (cfg.template_member(user, "run_groups") or cfg.template_member(user, "approve_groups")):
+            continue
+        target = "" if limited and href == "reports/" else ' href="%s%s"' % (cfg.path, href)
+        nav_parts.append('<a%s%s>%s</a>' % (target, ' aria-current="page"' if page in keys else "", esc(text)))
     if start:
         nav_parts.insert(0, '<a href="%s"%s>Start</a>' % (cfg.path, ' aria-current="page"' if page == "home" else ""))
     user_links = ""
@@ -6368,15 +6373,11 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
         user_links += '<a href="%sdocs"%s>Docs</a>' % (cfg.path, ' aria-current="page"' if page == "docs" else "")
     nav = "".join(p for p in nav_parts if p)
     if nav_user and getattr(cfg, "admin_allowed", lambda _: False)(nav_user):
-        nav += '<a href="%sadmin"%s>Admin</a>' % (cfg.path, ' aria-current="page"' if page == "admin" else "")
-    if getattr(cfg, "access", None):
-        error = cfg.access.read()[1]
-        if error:
-            body = '<p class="note bad" role="alert">%s</p>' % esc(error) + body
-    meta = '<meta name="portal-token" content="%s">' % esc(token) if token else ""
-    meta += '<meta name="portal-base" content="%s">' % esc(cfg.path)
-    if data is not None:
-        meta += '<meta name="portal-data" content="%s">' % esc(json.dumps(data))
+        admin = '<a href="%sadmin"%s>Admin</a>' % (cfg.path, ' aria-current="page"' if page == "admin" else "")
+        if report:
+            user_links += admin
+        else:
+            nav += admin
     seg = "".join('<input type="radio" name="theme" id="theme-%s" value="%s"%s><label for="theme-%s">%s</label>'
                   % (v, v, " checked" if v == "auto" else "", v, v.capitalize()) for v in ("auto", "light", "dark"))
     # 1.136.1: the classic wall shares the portal picker and its browser preference.
@@ -6384,30 +6385,16 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
     looks = ('<label class="lookpick" title="The portal\'s look - kept in this browser"><span>Look</span><select id="look" aria-label="Look">%s</select></label>'
              % "".join('<option value="%s"%s%s>%s</option>' % (k, ' title="%s"' % esc(cue) if cue else "",
                                                                 " selected" if k == skin else "", esc(t)) for k, t, cue in SKINS))
-    # 1.115.0: the Christmas theme, when portal_theme_season has it on today (site_festive: the report website's decor and files)
-    until = site_festive.season_until(cfg.season, datetime.datetime.now(cfg.tz or datetime.timezone.utc).date())
+    st = cfg.season_style if until else None
     fz = (lambda part: part) if until else (lambda part: "")
-    st = cfg.season_style
-    if until:                                       # the snowman after the page's title (16-bit; the sleigh rides in the lights)
-        body = body.replace("</h1>", site_festive.snowman(st) + "</h1>", 1)
     bar_ask = ""
-    if getattr(cfg, "act_enabled", False) and user and page != "message" and not preview_denied:
+    if ask:
         bar_ask = (
             '<button type="button" class="ask-trigger ask-bar-trigger" id="ask-global-trigger" '
             'aria-controls="ask-panel" aria-expanded="false" title="Ask ACT (Alt+A)">'
             '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3Q10 11 2 12Q10 13 10 21Q11 13 19 12Q11 11 10 3Z M19 2v6 M16 5h6 M19 17v4 M17 19h4"/></svg>'
             '<span>Ask ACT</span><kbd>Alt A</kbd></button>'
         )
-        if "ask-act.js" not in head and "ask-act.js" not in body:
-            head += (
-                '<link rel="stylesheet" href="%sstatic/ask-act.css?v=%s">'
-                '<script id="ask-act" defer data-base="%s" data-token="%s" data-user="%s" data-write="0" data-vmware="1" data-page="%s"%s%s '
-                'src="%sstatic/ask-act.js?v=%s"></script>'
-                % (esc(cfg.path), static_version("ask-act.css"), esc(cfg.path), esc(token), ask_user(user), esc(page),
-                   (' data-ask-kind="%s"' % esc(ask_kind)) if ask_kind else "",
-                   (' data-ask-key="%s"' % esc(ask_key)) if ask_key else "",
-                   esc(cfg.path), static_version("ask-act.js"))
-            )
     parts = user.split(".")
     name = ("%s %s" % (parts[1].title(), parts[0].title())) if len(parts) >= 3 and parts[-1].isdigit() else user or "Account"
     initials = "".join(w[0] for w in name.split())[:2].upper()
@@ -6430,6 +6417,81 @@ def shell(cfg, title, body, user="", token="", page="", data=None, head="", prev
               fz(until and site_festive.tree(st)), nav, fix, find, bar_ask, fz(until and site_festive.menu(st, cfg.season_parts)),
               esc(name), esc(initials), esc(name), esc(user), esc(user), looks, seg, user_links,
               fz(until and site_festive.lights(st, "sleigh" in site_festive.parts_of(st, cfg.season_parts)))))
+    if report:
+        # Keep report scripts and styles targeting their own header, sections and colour buttons.
+        bar = re.sub(r'class="(appbar|appbar-in|home|logo|mark|nav|tools|who|seg)"', r'class="rb-\1"', bar)
+        bar = re.sub(r'(id|for|name)="theme', r'\1="rb-theme', bar)
+    return bar
+
+
+class _ReportBody(HTMLParser):
+    """Locate the original opening tag without rewriting the report or matching comments or scripts."""
+    head_end = None
+
+    class Found(Exception):
+        pass
+
+    def tag_start(self):
+        line, column = self.getpos()
+        pos = 0
+        for _ in range(line - 1):
+            pos = self.rawdata.index("\n", pos) + 1
+        return pos + column
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "body":
+            raise self.Found(self.tag_start() + len(self.get_starttag_text()))
+        if self.head_end is not None:
+            # An omitted opening body tag. Leave fragments without a clear boundary alone.
+            raise self.Found(self.head_end)
+
+    def handle_endtag(self, tag):
+        if tag == "head":
+            self.head_end = self.rawdata.index(">", self.tag_start()) + 1
+
+    def insert(self, text, bar):
+        try:
+            self.feed(text)
+        except self.Found as found:
+            pos = found.args[0]
+            return text[:pos] + bar + text[pos:]
+        if self.head_end is not None:
+            return text[:self.head_end] + bar + text[self.head_end:]
+        return text
+
+
+def shell(cfg, title, body, user="", token="", page="", data=None, head="", preview_denied=False, ask_kind="", ask_key=""):
+    """A page in the report website's look: the banner, the bar (the portal's pages, who, the colours switch), the body; its
+    scripts are static/portal-theme.js (the colours chosen last time) and static/portal.js (no inline script, no inline style)."""
+    banner = ('<div class="banner">%s</div>' % esc(cfg.banner["text"])) if cfg.banner["on"] else ""
+    start = getattr(cfg, "start_page", False)
+    if getattr(cfg, "access", None):
+        error = cfg.access.read()[1]
+        if error:
+            body = '<p class="note bad" role="alert">%s</p>' % esc(error) + body
+    meta = '<meta name="portal-token" content="%s">' % esc(token) if token else ""
+    meta += '<meta name="portal-base" content="%s">' % esc(cfg.path)
+    if data is not None:
+        meta += '<meta name="portal-data" content="%s">' % esc(json.dumps(data))
+    skin = getattr(cfg, "skin", DEFAULT_SKIN)
+    # 1.115.0: the Christmas theme, when portal_theme_season has it on today (site_festive: the report website's decor and files)
+    until = site_festive.season_until(cfg.season, datetime.datetime.now(cfg.tz or datetime.timezone.utc).date())
+    fz = (lambda part: part) if until else (lambda part: "")
+    st = cfg.season_style
+    if until:                                       # the snowman after the page's title (16-bit; the sleigh rides in the lights)
+        body = body.replace("</h1>", site_festive.snowman(st) + "</h1>", 1)
+    ask = getattr(cfg, "act_enabled", False) and user and page != "message" and not preview_denied
+    bar = portal_bar(cfg, user, page, preview_denied, until, ask)
+    if ask and "ask-act.js" not in head and "ask-act.js" not in body:
+        head += (
+            '<link rel="stylesheet" href="%sstatic/ask-act.css?v=%s">'
+            '<script id="ask-act" defer data-base="%s" data-token="%s" data-user="%s" data-write="0" data-vmware="1" data-page="%s"%s%s '
+            'src="%sstatic/ask-act.js?v=%s"></script>'
+            % (esc(cfg.path), static_version("ask-act.css"), esc(cfg.path), esc(token), ask_user(user), esc(page),
+               (' data-ask-kind="%s"' % esc(ask_kind)) if ask_kind else "",
+               (' data-ask-key="%s"' % esc(ask_key)) if ask_key else "",
+               esc(cfg.path), static_version("ask-act.js"))
+        )
     festive_head = ('<link rel="stylesheet" href="%sstatic/festive.css?v=%s"><script src="%sstatic/festive.js?v=%s"></script>'
                     % (cfg.path, site_festive.version(site_festive.CSS), cfg.path, site_festive.version(site_festive.JS))) if until else ""
     return ('<!doctype html><html lang="en" data-look="%s" data-skin="%s" data-skin-default="%s"%s%s><head><meta charset="utf-8">'
@@ -9746,7 +9808,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
               + (ZTA_STATIC if getattr(cfg, "zero_trust", False) else ())
               + (DEMANDS_STATIC if getattr(cfg, "demands", False) else ())
               + (("ask-act.css", "ask-act.js") if cfg.act_enabled else ())
-              + LOOKS_STATIC + ("site-bar.js", "site-bar.css", "admin.css", "admin.js", "docs.css", "docs.js")):
+              + LOOKS_STATIC + ("site-bar.js", "site-bar.css", "report-bar.js", "report-bar.css", "admin.css", "admin.js", "docs.css", "docs.js")):
         try:
             with open(os.path.join(static_dir, n), "rb") as fh:
                 statics[n] = hashlib.sha1(fh.read()).hexdigest()[:10]
@@ -11851,7 +11913,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 st = os.stat(full)
             except OSError:
                 return self._send(404, b"Not found", "text/plain")
-            portal_skin = cfg.skin if ctype.startswith("text/html") else ""
+            attachment = os.path.basename(os.path.dirname(full)).endswith("-files")
+            portal_skin = cfg.skin if ctype.startswith("text/html") and not attachment else ""
             report_index = full == os.path.join(root, "index.html")
             tag = (('"%x-%x-%s%s"' % (int(st.st_mtime_ns), st.st_size, portal_skin, "-share" if report_index else ""))
                    if portal_skin else ('"%x-%x"' % (int(st.st_mtime_ns), st.st_size)))
@@ -11861,8 +11924,20 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 token = portal.token(cn, int(time.time()) // 3600 * 3600)
                 assets = ask_assets(cfg, statics, token, cn, report_revision(st) + "/" + relative, writable)
                 tag = tag[:-1] + "-" + hashlib.sha256(assets.encode()).hexdigest()[:16] + '"'
+            bar = ""
+            if portal_skin:
+                try:
+                    with access_pinned(cfg):
+                        bar = portal_bar(cfg, cn, "reports", report=True)
+                    bar += ('<link rel="stylesheet" href="%sstatic/report-bar.css?v=%s">'
+                            '<script defer src="%sstatic/report-bar.js?v=%s"></script>'
+                            % (esc(cfg.path), statics["report-bar.css"], esc(cfg.path), statics["report-bar.js"]))
+                    tag = tag[:-1] + "-" + hashlib.sha256(bar.encode()).hexdigest()[:16] + '"'
+                except Exception:  # A missing asset or unavailable menu must never take down a report.
+                    bar = ""
             meta = [("ETag", tag), ("Last-Modified", self.date_time_string(int(st.st_mtime)))]
-            if self._unchanged(tag):
+            # A wildcard alone cannot validate a viewer's navigation.
+            if self._unchanged(tag) and not (portal_skin and "*" in self.headers.get("If-None-Match", "")):
                 return self._send(304, b"", ctype, meta, csp=REPORT_CSP, cache="no-cache")
             with open(full, "rb") as fh:
                 data = fh.read()
@@ -11891,12 +11966,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     assets = ('<link rel="stylesheet" href="%sstatic/teams-share.css">'
                               '<script id="portal-report-index" defer src="%sstatic/portal.js"></script>' % (esc_portal, esc_portal))
                     text = re.sub(r"</head>", assets + "</head>", text, count=1, flags=re.I)
+                if bar:
+                    try:
+                        text = _ReportBody().insert(text, bar)
+                    except Exception:  # A malformed old page still gets its original response.
+                        meta = meta[1:]
                 data = text.encode("utf-8")
             # 1.79.8: a run's hosted file (its page's <page>-files/ folder: an answer file, a Word document) is saved, never
             # shown in the browser - its address opened by itself too
-            parent = os.path.basename(os.path.dirname(full))
             extra = ([("Content-Disposition", 'attachment; filename="%s"' % re.sub(r"[^A-Za-z0-9._-]", "-", os.path.basename(full)))]
-                     if parent.endswith("-files") else [])
+                     if attachment else [])
             return self._send(200, data, ctype, meta + extra, csp=REPORT_CSP, cache="no-cache")
 
         def _read_form(self, cn, path, maximum):

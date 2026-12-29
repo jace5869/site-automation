@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.200.0 — 2026-12-29
+
+- **Site portal bar on reports.** Open **Reports** or any saved run through the portal to see the home link,
+  the pages you can visit and your user menu. The bar scrolls away and stays off printed copies.
+  Reports already on disk get the bar as soon as the portal is deployed.
+
+**To set up** — Run **Site portal - deploy**. Nothing else.
+
 ## 1.199.0 — 2026-12-29
 
 - **Hide or ignore on VI & NetApp**: every aggregate, volume, LUN and datastore row has **Hide** beside Pin.

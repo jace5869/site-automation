@@ -11,6 +11,11 @@ One web place for the reports and what people may start from them. People open i
   followed live, in plain words (*Watching a job run*, below).
 - **Approvals**, at `/portal/approvals`: the listed workflows waiting for a decision. Approvers press Approve or Deny.
 
+On the **Reports** index and every report you open through the portal, select the site name to go home
+or use the bar to visit any page you have access to. Select your name for **My access**, **Docs**, **Admin**
+(if allowed) and the look and colour controls. The bar scrolls away and is hidden in print. This works for
+older runs too, without rerunning a job. The separate report website, downloads and emails stay unchanged.
+
 It lives **behind the reverse proxy you have** - STIG Manager's nginx - at **`/portal/`**:
 `https://stigman.yoursite.mil/portal/`. That nginx already does TLS and checks the card's certificate (mTLS). For a
 server of its own, the portal can bring its own nginx instead (*Its own nginx*, below).

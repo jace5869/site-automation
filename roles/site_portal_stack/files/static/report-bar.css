@@ -1,0 +1,53 @@
+/* Only the portal bar. Leave the report's own sticky header and section navigation alone. */
+.rb-appbar{position:relative;z-index:45;flex:none;width:100%;text-align:left;background:var(--bar,var(--card,Canvas));border-bottom:1px solid var(--edge,#8886);color:var(--ink,CanvasText);font:14.5px/1.55 var(--sans,system-ui);letter-spacing:-.003em;overflow-wrap:anywhere}
+.rb-appbar,.rb-appbar *{box-sizing:border-box}
+.rb-appbar[hidden],.rb-appbar :is(.b-usermenu,.nav-dd-menu)[hidden],
+.rb-appbar ~ * .sr-back + span[aria-hidden=true]:has(+ .sr-portal),
+.rb-appbar ~ :is(.sr-portal,.plink),.rb-appbar ~ * :is(.sr-portal,.plink){display:none!important}
+.rb-appbar .rb-appbar-in{position:relative;z-index:1;max-width:1600px;margin:auto;padding:6px clamp(16px,2.6vw,40px);min-height:60px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.rb-appbar a{color:inherit;text-decoration:none}
+.rb-appbar .rb-home{display:flex;align-items:center;gap:7px;max-width:100%;font-size:13px;font-weight:700}
+.rb-appbar .rb-logo{display:block;max-height:40px;max-width:160px;width:auto;height:auto}
+.rb-appbar .rb-mark{flex:none;width:28px;height:28px;border-radius:8px;background:var(--accent,#0b6ea0);color:var(--accent-ink,white);display:grid;place-items:center;font-weight:800}
+.rb-appbar .rb-nav{flex:1 1 0;min-width:min(100%,24rem);display:flex;flex-wrap:wrap;align-items:center;gap:2px}
+.rb-appbar :is(.rb-nav,.b-ulinks) a{display:flex;align-items:center;max-width:100%;font-size:13px;font-weight:600;border-radius:8px;padding:5px 6px}
+.rb-appbar .rb-nav>a,.rb-appbar .nav-dd>a{color:var(--muted,var(--mute,inherit))}
+.rb-appbar .rb-nav a:is(:hover,[aria-current]),.rb-appbar .b-ulinks a:hover,.rb-appbar button:hover{color:var(--ink,CanvasText);background:var(--accent-soft,#8882)}
+.rb-appbar .nav-dd{position:relative;display:flex;align-items:center}
+.rb-appbar button{display:inline-flex;align-items:center;gap:6px;margin:0;padding:3px 7px 3px 3px;font:600 13px var(--sans,system-ui);color:inherit;cursor:pointer;background:var(--card,Canvas);border:1px solid var(--edge,#8886);border-radius:24px}
+.rb-appbar .nav-dd-btn{border:0;background:transparent;font-size:11px;padding:6px 6px 6px 3px}
+.rb-appbar .rb-tools{margin-left:auto;max-width:100%}
+.rb-appbar .b-user[aria-expanded=true]{border-color:var(--accent,currentColor)}
+.rb-appbar .b-name{max-width:10em;line-height:1.2}
+.rb-appbar .b-av{width:26px;height:26px;border-radius:50%;background:var(--accent-soft,#8882);color:var(--accent,inherit);display:grid;place-items:center;font-size:12px;font-weight:800}
+.rb-appbar :is(.nav-dd-menu,.b-usermenu){position:absolute;top:calc(100% + 5px);right:clamp(16px,2.6vw,40px);width:300px;max-width:calc(100vw - 32px);max-height:70vh;overflow:auto;background:var(--card-solid,var(--card,Canvas));border:1px solid var(--edge,#8886);border-radius:12px;box-shadow:var(--shadow,0 8px 24px #0003);padding:14px;z-index:70;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.rb-appbar .nav-dd-menu{right:0;width:210px;padding:6px;gap:0}
+.rb-appbar .rb-who{font:12px var(--mono,monospace);color:var(--muted,inherit)}
+.rb-appbar .lookpick{display:flex;justify-content:space-between}
+.rb-appbar .lookpick span{display:inline}
+.rb-appbar .lookpick select{max-width:11.5em;color:var(--ink,CanvasText);background:var(--card-strong,Canvas);border:1px solid var(--edge,#8886)}
+.rb-appbar .rb-seg{display:flex;justify-self:start;gap:2px;background:var(--card-strong,#8881);border:1px solid var(--edge,#8886);border-radius:9px;padding:2px}
+.rb-appbar .rb-seg input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
+.rb-appbar .rb-seg label{font-size:12.5px;font-weight:600;border-radius:7px;padding:5px 10px;cursor:pointer}
+.rb-appbar .rb-seg input:checked+label{background:var(--card,Canvas);box-shadow:inset 0 0 0 1px var(--edge,#8886)}
+.rb-appbar .rb-seg input:focus-visible+label{outline:2px solid var(--accent,currentColor)}
+.rb-appbar .b-ulinks{border-top:1px solid var(--line,#8886);padding-top:6px}
+[data-skin=contour-lite] .rb-appbar .appbar-contour{display:block!important}
+[data-skin=metro-atlas] .rb-appbar .rb-mark{border-radius:4px}
+[data-skin=metro-atlas] .rb-appbar a[aria-current]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent,currentColor) 40%,transparent)}
+[data-skin=metro-calm] .rb-appbar :is(.rb-mark,.rb-nav a){border-radius:2px}
+[data-skin=metro-calm] .rb-appbar a[aria-current]{box-shadow:inset 0 -2px var(--accent,currentColor);background:var(--card-strong,#8882)}
+[data-skin=metro-wall] .rb-appbar{border-bottom-width:2px}
+[data-skin=metro-wall] .rb-appbar .rb-mark{border-radius:3px}
+[data-skin=metro] .rb-appbar{background:var(--card,Canvas);border-bottom:0;box-shadow:0 1px var(--edge,#8886)}
+[data-skin=metro] .rb-appbar .rb-mark{background:#0f7fa8;color:#fff}
+[data-skin=metro] .rb-appbar :is(.rb-mark,.rb-nav a){border-radius:0}
+[data-skin=metro] .rb-appbar a[aria-current]{box-shadow:inset 0 -3px var(--accent,currentColor);background:transparent}
+:is([data-skin=atlas],[data-skin=atlas-night],[data-skin=strata]) .rb-appbar .rb-mark{border-radius:50%;background:linear-gradient(135deg,var(--accent,#0b6ea0),var(--a2,#6246a8))}
+:is([data-skin=atlas],[data-skin=atlas-night]) .rb-appbar a[aria-current]{border-radius:999px}
+[data-skin=strata] .rb-appbar{border-bottom-width:1.5px}
+[data-skin=strata] .rb-appbar .rb-mark{border-radius:5px}
+[data-skin=strata] .rb-appbar a[aria-current]{box-shadow:inset 0 0 0 1.5px var(--accent,currentColor)}
+@media(max-width:1320px){.rb-appbar .rb-nav>a,.rb-appbar .nav-dd>a{padding-inline:4px;font-size:12.5px}}
+@media(max-width:1000px){.rb-appbar .rb-nav{order:3;flex:1 1 100%;min-width:0}.rb-appbar .b-name{display:none}}
+@media print{.rb-appbar{display:none!important}}
