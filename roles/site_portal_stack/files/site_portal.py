@@ -11701,7 +11701,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         raw_reply, used_model = ask_act.run_prompt(options, cn, rid, prompt_text, task, lambda *a, **k: None)
                     except ask_act.AskError as exc:
                         return self._send(503 if exc.status == "missing_key" else 502, {"error": str(exc)})
-                    parsed = ask_vmware.parse_model_reply(raw_reply)
+                    parsed = ask_vmware.parse_model_reply(raw_reply, last_reading=safe_prev)
                     fresh = fresh or parsed["context"] == "fresh"
                     if parsed["refused"]:
                         return self._send(200, _build_payload({}, used_model, sentence_override="Refused: " + parsed["refused"], job_only=True, refused_tpls=[]))
@@ -11734,7 +11734,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 except Exception:
                     emit("error", {"error": str(ask_act.AskError("error"))})
                     return
-                parsed = ask_vmware.parse_model_reply(raw_reply)
+                parsed = ask_vmware.parse_model_reply(raw_reply, last_reading=safe_prev)
                 fresh = fresh or parsed["context"] == "fresh"
                 if parsed["refused"]:
                     emit("answer", _build_payload({}, used_model, sentence_override="Refused: " + parsed["refused"], job_only=True))

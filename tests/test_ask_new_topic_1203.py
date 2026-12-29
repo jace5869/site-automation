@@ -124,8 +124,43 @@ class Topics(unittest.TestCase):
             with self.subTest(question=q):
                 self.assertEqual(vm.question_kind(q, old), "model-decides")
         for old, q in ((vms, "show datastores under 10% free"), (host, "is esx02.corp.example.mil in maintenance?"),
-                       (reading("volume"), "which SnapMirror copies lag more than 24 hours?"), (selected, "esx02")):
+                       (reading("volume"), "which SnapMirror copies lag more than 24 hours?"), (selected, "host esx02")):
             self.assertEqual(vm.question_kind(q, old), "fresh")
+
+    def test_only_a_sure_name_is_a_new_asset(self):
+        vms = {"object": "vm", "where": [{"field": "cluster", "op": "eq", "value": "SITEA-CL1"}]}
+        causes = {"object": "cause", "where": [{"field": "site", "op": "eq", "value": "SITEA"}]}
+        host = reading("host", "esx01.corp.example.mil")
+        # Quantities, priorities, versions and plain words with a digit are never a new asset.
+        for old, questions in (
+            (causes, ("show p1 problems", "Which P1 problems are open?", "show P1", "which are p2?")),
+            (vms, ("Which VMs have more than 64gb memory?", "Which VMs have more than 64GB of memory?", "VMs with 8cpu",
+                   "more than 500GB disk", "older than 7d", "with 2 disks", "rhel9 VMs", "VMs on esxi 8.0.3", "VMs with ipv6",
+                   "hardware version vmx-19", "How many VMs per host?", "sort by cluster then host", "sort by used_pct",
+                   "Sort by host, then by name", "Without snapshots?", "More than 64GB?", "over 64GB?", "in SITE1?",
+                   "except esx01", "filter by host", "hosts from the last answer", "limit to esx01", "sort by cluster and host")),
+            (reading("snapmirror"), ("lagging over 24h?",)), (reading("snapshot"), ("older than 30d?",)),
+            (host, ("expiring in 60d?", "except esx02", "plus esx02")),
+            (dict(reading("cause"), ask_key="ca-" + "0" * 16), ("P1?", "which are P1?")),
+            (reading("volume"), ("volumes over 10gb", "over 1.5tb")),
+            (host, ("is esx01 in maintenance?", "esx01 uptime", "x86 only")),
+            (dict(reading("cause"), ask_key="ca-" + "0" * 16), ("esx02", "is esx02 down?")),
+        ):
+            for q in questions:
+                with self.subTest(question=q):
+                    self.assertNotEqual(vm.question_kind(q, old), "fresh")
+        # A sure name: underscore, DNS name, address, a token after a type word, or a sibling of the filtered name.
+        for old, q in ((host, "is esx02 in maintenance?"), (host, "esx02.corp.example.mil"), (host, "show vol_app_lun02"),
+                       (host, "is 192.0.2.10 up?"), (vms, "VM app01"), (vms, "why is datastore ds-01 full?"),
+                       (reading("datastore", "ds-01"), "ds-02 free space")):
+            with self.subTest(question=q):
+                self.assertEqual(vm.question_kind(q, old), "fresh")
+        prev = "Job J1 failed on esx01: datastore ds-01 is 96% full. P1."
+        for q, kind in (("Why did esx01 fail at 10am?", "model-decides"), ("What happened in the last 24h?", "model-decides"),
+                        ("Is it a p2?", "model-decides"), ("Is esx02 healthy?", "fresh"), ("show vol_app_lun02", "fresh"),
+                        ("Why did host app07 fail?", "fresh")):
+            with self.subTest(question=q):
+                self.assertEqual(vm.question_kind(q, {}, previous_text=prev), kind)
 
     def test_typed_title_that_starts_with_a_type_word_stays_whole(self):
         title = "Copy of vol_prod_sql01 to SITEA is broken off"
@@ -272,6 +307,10 @@ class AskPortal(unittest.TestCase):
                     self.assertIn(c["title"], [row[1] for row in answer["rows"]])
                     self.assertEqual(answer["reading"]["where"][0]["any"][0]["value"], name)
         self.assertEqual(self.ask("What should I check first for host esx99?")["total"], 0)
+        # A detail panel names its object exactly: a shorter name never shows the longer one's problem.
+        vol = next(c for c in self.doc["causes"] if c["obj_kind"] == "vol")
+        self.assertEqual(self.ask("What should I check first for volume " + vol["obj_name"][:-1] + "?")["total"], 0)
+        self.assertGreater(self.ask("What should I check first for " + vol["obj_name"][:-1] + "?")["total"], 0)
         model.assert_not_called()
 
     @patch.object(ask_act, "run_prompt")
@@ -285,11 +324,34 @@ class AskPortal(unittest.TestCase):
         self.assertIn("Previous reading:", preview["text"])
         self.assertNotIn("bob@", preview["text"])
         self.assertNotIn("abc123", preview["text"])
+        # A value the scrub would change goes out as a stand-in and comes back whole; plain names go as they are.
         names = ["esx01.corp.example.mil", "ds-01", "vol_sitea_01", "192.0.2.10"]
-        query = {"where": [{"all": [{"field": "name", "op": "in", "value": names + [secret]}]}]}
+        dated = "app-20261229-01"
+        self.assertNotEqual(ask_act.scrub(dated), dated)
+        query = {"object": "vm", "where": [{"all": [{"field": "name", "op": "in", "value": names + [secret, dated, secret]}]}]}
         _, prompt = vm.build_model_prompt("only critical", query)
-        values = json.loads(prompt.splitlines()[0].split(": ", 1)[1])["where"][0]["all"][0]["value"]
-        self.assertEqual(values, names + [ask_act.scrub(secret)])
+        sent = json.loads(prompt.splitlines()[0].split(": ", 1)[1])
+        self.assertEqual(sent["where"][0]["all"][0]["value"], names + ["kept-value-1", "kept-value-2", "kept-value-1"])
+        self.assertNotIn("20261229", prompt)
+        for context in ("merged", "fresh", None):
+            reply = dict(sent, where=sent["where"] + [{"field": "power", "op": "eq", "value": "on"}], context=context)
+            parsed = vm.parse_model_reply(json.dumps(reply), last_reading=query)
+            self.assertEqual(parsed["query"]["where"][0], query["where"][0])
+        self.assertEqual(vm.parse_model_reply(json.dumps(sent))["query"]["where"], sent["where"])
+        # A problem key with a long run of digits is still the key.
+        key = "ca-3131b4d291388691"
+        self.assertNotEqual(ask_act.scrub(key), key)
+        self.assertIn('"ask_key":"%s"' % key, vm.build_model_prompt("only critical", dict(reading("cause"), ask_key=key))[1])
+
+    @patch.object(ask_act, "run_prompt")
+    def test_follow_up_keeps_a_name_the_scrub_would_cut(self, model):
+        name = "vol_app-20261229-01"
+        old = self.ask("What should I check first for " + name + "?")["reading"]
+        model.side_effect = lambda *a, **k: (json.dumps(dict(json.loads(a[3].splitlines()[0].split(": ", 1)[1]),
+                                                             context="merged")), "fake")
+        answer = self.ask("only critical", old)
+        self.assertNotIn(name, model.call_args[0][3])
+        self.assertEqual(answer["reading"]["where"], old["where"])
 
     @patch.object(ask_act, "run_prompt")
     def test_model_drops_selected_key_only_when_changing_object(self, model):
@@ -407,7 +469,7 @@ class AskPortal(unittest.TestCase):
         self.assertEqual(code, 200, out)
         body["previous_id"] = json.loads(out.split("event: answer\ndata: ")[1])["id"]
         for q, keep in (("And next?", True), ("Which tasks changed?", True), ("And esx02.corp.example.mil?", True),
-                        ("why are these hosts red?", True), ("Which datastores are full?", True), ("Why did esx02 fail?", False)):
+                        ("why are these hosts red?", True), ("Which datastores are full?", True), ("Why did it fail at 10am?", True)):
             code, out, _ = self.t.http("/api/ask-act/preview", cn=page.USER_CN, body=dict(body, question=q))
             self.assertEqual(code, 200, out)
             preview = json.loads(out)
@@ -416,6 +478,43 @@ class AskPortal(unittest.TestCase):
             code, out, _ = self.t.http("/api/ask-act", cn=page.USER_CN, body=dict(body, question=q))
             self.assertEqual(code, 200, out)
             self.assertEqual(self.t.fake.with_suffix(".stdin").read_text(), preview["text"])
+
+    def test_page_answer_with_stand_in_names_is_left_to_the_model(self):
+        # The stored answer says host-01, never the real name: a named host in the next question cannot be "new".
+        import sqlite3
+        import ask_store
+        self.t.portal.visible = Mock(return_value={"id": 129})
+        self.t.portal.job = Mock(return_value=(200, self.t._job_doc()))
+        self.t.portal.job_progress = Mock(return_value={"result_line": "1 host failed"})
+        body = {"kind": "job", "key": "129", "request_id": "job-129", "question": "Why did it fail?"}
+        code, out, _ = self.t.http("/api/ask-act", cn=page.USER_CN, body=body)
+        self.assertEqual(code, 200, out)
+        first = json.loads(out.split("event: answer\ndata: ")[1])["id"]
+        store = ask_store.Store(lambda: sqlite3.connect(self.t.root / "ask-act.sqlite"))
+        with store.session() as execute:
+            read_at = execute("SELECT read_at FROM ask_act_log WHERE id=%s", (first,)).fetchone()[0]
+        masked = store.record(store.scope(page.USER_CN, "job", "129"), "Q1", "fake-model", "ok", 1,
+                              "Service failed on host-01.", read_at=read_at)
+        for q in ("Why did web01.corp.example.mil fail?", "Why did host esx02 fail?", "show vol_app_lun02"):
+            with self.subTest(question=q):
+                code, out, _ = self.t.http("/api/ask-act/preview", cn=page.USER_CN,
+                                           body=dict(body, question=q, previous_id=masked))
+                self.assertEqual(code, 200, out)
+                preview = json.loads(out)
+                self.assertIn("S:previous", preview["text"])
+                self.assertFalse(preview.get("fresh"))
+        # An answer without stand-ins: a sure new name is a new question, a time or a size is not.
+        plain = store.record(store.scope(page.USER_CN, "job", "129"), "Q1", "fake-model", "ok", 1,
+                             "The chrony service is stopped.", read_at=read_at)
+        for q, keep in (("Why did host esx02 fail?", False), ("show vol_app_lun02", False),
+                        ("Why did it fail at 10am?", True), ("What happened in the last 24h?", True)):
+            with self.subTest(question=q):
+                code, out, _ = self.t.http("/api/ask-act/preview", cn=page.USER_CN,
+                                           body=dict(body, question=q, previous_id=plain))
+                self.assertEqual(code, 200, out)
+                preview = json.loads(out)
+                self.assertEqual("S:previous" in preview["text"], keep)
+                self.assertEqual(bool(preview.get("fresh")), not keep)
 
     @unittest.skipUnless(find_browser(), "no headless Chrome")
     def test_change_problem_in_chrome(self):

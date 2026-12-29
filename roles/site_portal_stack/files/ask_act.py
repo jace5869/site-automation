@@ -1845,7 +1845,9 @@ def _prepare(cfg, question, context, previous=None):
     fresh = False
     if has_previous:
         from ask_vmware import question_kind
-        fresh = question_kind(question, {}, previous_text=previous) == "fresh"
+        # A stored answer names hosts, people and addresses only as stand-ins (host-01): a name in the new question
+        # can then never be found in it, so the model decides.
+        fresh = not _ALIAS.search(previous[:4000]) and question_kind(question, {}, previous_text=previous[:4000]) == "fresh"
     if has_previous and not fresh:
         prev_raw = previous[:4000]
         prev_prefix = "S:previous\n"

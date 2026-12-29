@@ -920,16 +920,42 @@ def question_kind(question, reading, previous_text=None):
         return "fresh"
     ordinal = r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(?:st|nd|rd|th))"
     reference = (r"\b(?:this|that|these|those|there|here|them|they|their|its|it|ones|"
-                 rf"the (?:listed|results|same|above|others|{ordinal})|{ordinal} one)\b")
-    lead = r"^(?:please )?(?:and|also|but|now|what about|how about)\b|\b(?:only|just)\b"
+                 rf"the (?:listed|results|same|above|others|rest|{ordinal})|(?:the )?(?:previous|last) "
+                 rf"(?:answer|list|results?|question)|{ordinal} one)\b")
+    lead = (r"^(?:please )?(?:and|also|but|now|plus|what about|how about|with|without|except|excluding|limit to|over|under|above|below|"
+            r"(?:more|less|fewer|older|newer|bigger|larger|smaller) than)\b|\b(?:only|just)\b")
     refinement = re.search(lead, q) or re.search(reference, q)
-    # Keep compound names intact. A number alone is a quantity, and a hyphen alone can mark a state.
+    # Keep compound names intact. Only a shape that cannot be a quantity, a version or a state counts as a name:
+    # an underscore, a DNS name, an IPv4 address, a token right after a type word, or a sibling of a known
+    # name (esx02 after esx01). Everything else is left to the model.
     words = re.findall(r"\w+(?:[.:-]\w+)*", q)
-    assets = {w for w in words if "_" in w or (re.search(r"[a-z]", w) and ("." in w or re.search(r"\d", w)))
-              or re.fullmatch(r"\d+(?:\.\d+){3}", w)}
+    token = r"[a-z][\w.:-]*\d[\w.:-]*"
+    types = "|".join(_TOPICS[k] for k in _TOPICS if k != "room")
+    labelled = set(re.findall(rf"(?<![\w.-])(?:{types}|named|called) ['\"]?({token})", q))
+
+    def stem(word):
+        return re.sub(r"\d+[a-z]?$", "", word.split(".")[0])
+
+    def new_assets(known, is_known):
+        stems = {stem(k) for k in known if re.search(r"\d", k)}
+        found = set()
+        for w in words:
+            if is_known(w) or is_known(w.split(".")[0]):
+                continue
+            if re.fullmatch(r"\d+(?:\.\d+){3}", w):
+                found.add(w)
+            elif not re.search(r"[a-z]", w) or re.fullmatch(r"\d+(?:\.\d+)?[a-z]{1,6}|p[123]", w):
+                continue
+            elif "_" in w or re.fullmatch(r"[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}", w):
+                found.add(w)
+            elif re.fullmatch(token, w) and (w in labelled or (len(stem(w)) > 1 and stem(w) in stems)):
+                found.add(w)
+        return found
+
     if previous_text is not None:
         previous = previous_text.casefold()
-        if not refinement and any(w not in previous for w in assets):
+        seen = set(re.findall(r"\w+(?:[.:-]\w+)*", previous))
+        if not refinement and new_assets(seen, lambda w: w in previous):
             return "fresh"
         return "model-decides"
     obj = reading.get("object") or ("room" if "room" in reading else None)
@@ -942,17 +968,20 @@ def question_kind(question, reading, previous_text=None):
         if c.get("field") in _ASSET_FIELDS and "value" in c:
             value = c.get("value")
             names.update(str(v).casefold() for v in (value if isinstance(value, list) else [value]))
+    names |= {n.split(".")[0] for n in names}
 
-    if assets - names:
-        return "model-decides" if refinement else "fresh"
+    by_phrase = re.match(r"(?:please )?(?:(?:sort|order|group|count|split|break down|filter)\b.*?\b)?(?:by|per) ", q)
+    if new_assets(names, lambda w: w in names):
+        return "model-decides" if refinement or by_phrase else "fresh"
     if reading.get("ask_key"):
         return "model-decides"
-    by_phrase = re.match(r"(?:please )?(?:(?:sort|order|group|count|split|break down)\b.*\b)?(?:by|per) ", q)
+    # A question that names the reading's own type may narrow it ("VMs on hosts in maintenance").
+    own = obj in _TOPICS and obj != "room" and re.search(r"(?<![\w.-])(?:" + _TOPICS[obj] + r")(?![\w.-])", q)
     for kind, forms in _TOPICS.items():
-        if kind == obj or kind in ("svm", "vcenter", "node"):
+        if kind == obj or kind in ("svm", "vcenter", "node") or (own and kind != "room"):
             continue
         for match in re.finditer(r"(?<![\w.-])(?:" + forms + r")(?![\w.-])", q):
-            if by_phrase and match.start() == by_phrase.end():
+            if by_phrase and match.start() >= by_phrase.end():
                 continue
             return "model-decides" if refinement else "fresh"
     if refinement or by_phrase:
@@ -967,7 +996,7 @@ def problem_query(question, ask_key=""):
     term = match[1].strip()
     prefix = re.match(r"(host|cluster|vcenter|datastore|volume|aggregate|copy(?! of\b)|node)\s+", term, re.I)
     if prefix:
-        term = term[prefix.end():]
+        term = term[prefix.end():].strip()
         if prefix[1].lower() == "aggregate":
             term = term.split(":", 1)[-1].strip()
     if not term or len(term) > 200:
@@ -976,8 +1005,9 @@ def problem_query(question, ask_key=""):
     if ask_key not in (None, ""):
         query["ask_key"] = ask_key
     else:
-        query["where"] = [{"any": [{"field": field, "op": "contains", "value": term}
-                                    for field in ("object", "title")]}]
+        # "volume vol_app1" is that object only (never vol_app10); bare typed text searches object and problem.
+        query["where"] = [{"any": [{"field": "object", "op": "eq", "value": term}] if prefix else
+                           [{"field": field, "op": "contains", "value": term} for field in ("object", "title")]}]
     return query
 
 
@@ -1324,16 +1354,37 @@ def check_live_coverage(query):
     return False, missing, msg, alt
 
 
-def build_model_prompt(question_scrubbed, last_reading=None):
-    """Build (task, input_text) containing ONLY field rules, previous query reading, and the scrubbed question."""
+def _stand_ins(reading, back=None):
+    """Return (reading, {stand-in: value}): every string value the scrub would change is swapped for a stand-in,
+    so neither typed private text nor a cut-up name (app-20261229-01) reaches the model. With back, swap them back."""
     from ask_act import scrub
 
-    def scrub_values(value):
+    names = {} if back is None else back
+
+    def walk(value):
         if isinstance(value, dict):
-            return {k: scrub_values(v) for k, v in value.items()}
+            # A problem key is checked hex, never text: it goes as it is.
+            return {k: v if k == "ask_key" and re.fullmatch(r"ca-[a-f0-9]{16}", str(v)) else walk(v)
+                    for k, v in value.items()}
         if isinstance(value, list):
-            return [scrub_values(v) for v in value]
-        return scrub(value) if isinstance(value, str) else value
+            return [walk(v) for v in value]
+        if not isinstance(value, str):
+            return value
+        if back is not None:
+            return back.get(value, value)
+        if scrub(value) == value and not re.fullmatch(r"kept-value-\d+", value):
+            return value
+        for stand_in, kept in names.items():
+            if kept == value:
+                return stand_in
+        names["kept-value-%d" % (len(names) + 1)] = value
+        return "kept-value-%d" % len(names)
+
+    return walk(reading), names
+
+
+def build_model_prompt(question_scrubbed, last_reading=None):
+    """Build (task, input_text) containing ONLY field rules, previous query reading, and the scrubbed question."""
 
     extra_rules = (
         "\nSite portal VI & NetApp live mode rules:\n"
@@ -1353,17 +1404,18 @@ def build_model_prompt(question_scrubbed, last_reading=None):
         "into Previous reading, keeping any selected problem ask_key. Use \"merged\".\n"
         "- For another object type, another named asset, another topic, a complete question or no previous query, "
         "IGNORE Previous reading and all its filters. Use \"fresh\" and build a new full query.\n"
+        "- A value like kept-value-1 in Previous reading stands for a name you are not shown: copy it unchanged.\n"
         "- Remember: you only get the field schema and the previous query reading, never vCenter or NetApp rows."
     )
     task = vaf.vm_ask_task({"extra": extra_rules})
     lines = []
     if isinstance(last_reading, dict) and last_reading:
-        lines.append("Previous reading: " + json.dumps(scrub_values(last_reading), separators=(",", ":")))
+        lines.append("Previous reading: " + json.dumps(_stand_ins(last_reading)[0], separators=(",", ":")))
     lines.append("Question: " + str(question_scrubbed or "").strip())
     return task, "\n".join(lines)
 
 
-def parse_model_reply(raw):
+def parse_model_reply(raw, last_reading=None):
     """Keep the context decision outside the whitelisted query. Older replies assumed a merge."""
     parsed = vaf.vm_ask_parse(raw)
     query = parsed.get("query") or {}
@@ -1380,6 +1432,8 @@ def parse_model_reply(raw):
     decision = "fresh" if str(query.pop("context", "")).strip().lower() == "fresh" else "merged"
     if str(query.get("object")).strip().lower() != "cause":
         query.pop("ask_key", None)
+    if isinstance(last_reading, dict) and last_reading:
+        query = _stand_ins(query, back=_stand_ins(last_reading)[1])[0]
     return {
         "context": decision,
         "query": query,
