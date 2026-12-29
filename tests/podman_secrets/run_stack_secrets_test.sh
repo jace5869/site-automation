@@ -59,8 +59,8 @@ tasks = [t for t in yaml.safe_load(open(sys.argv[1])) if str(t.get("name", "")).
 yaml.safe_dump(tasks, open(sys.argv[2], "w"), sort_keys=False)
 PY
     # the role's defaults as the role would have them (1.130.0's wall logins read portal_wall_* from there); the
-    # wall's on/off facts come from the role's "Settings |" tasks, not part of these tasks - off here
-    printf -- '- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars_files: [%s]\n  vars: {_portal_wall_vc: false, _portal_wall_ontap: false}\n  tasks:\n    - ansible.builtin.include_tasks: %s\n' \
+    # wall's on/off facts and its two lists (1.198.0) come from the role's "Settings |" tasks, not part of these tasks - off here
+    printf -- '- hosts: localhost\n  connection: local\n  gather_facts: false\n  vars_files: [%s]\n  vars: {_portal_wall_vc: false, _portal_wall_ontap: false, _portal_wall_vc_list: [], _portal_wall_ontap_list: []}\n  tasks:\n    - ansible.builtin.include_tasks: %s\n' \
         "$repo/roles/$1/defaults/main.yml" "$work/$1.yml" > "$work/$1-play.yml"
 }
 cp "$repo/roles/site_portal_stack/tasks/ldap_login.yml" "$work/"     # included by the portal's tasks
