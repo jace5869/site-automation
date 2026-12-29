@@ -50,6 +50,329 @@ class Attention(unittest.TestCase):
         body.update(fields)
         return self.store.change(old.OPERATOR1, body, self.ctx.inventory, problems=self.ctx.problems, causes=self.ctx.causes)
 
+    def test_always_shown(self):
+        self.vc["svc_health"] = "critical"
+        self.vc["datastores"][0]["accessible"] = False
+        next(s for s in self.view["sources"].values() if s["snap"] is self.vc2)["state"] = "error"
+        aggr = self.na["aggrs"][1]["name"]
+        vol = dict(name="vol_sitea_logs_01", svm="svm", aggr=aggr, size=100, used=10, state="online")
+        self.na["volumes"].append(vol)
+        initial = self.read()
+        ref = next(v["id"] for v in initial["netapp"]["volumes"] if v["name"] == vol["name"])
+        targets = [dict(kind="vol", id=ref), dict(kind="ds", id=cause(initial, "ds_inaccessible")["obj_id"]),
+                   dict(kind="host", id=cause(initial, "host_down")["obj_id"])]
+        shapes = [("set", dict(items=targets)), ("set", dict(items=[dict(kind="aggr", id="na-sitea-01:"+aggr)]))]
+        shapes.extend(("add_rule", dict(scope=scope, what="vol", value=value)) for scope, value in
+                      (("prefix", "vol_sitea_logs_"), ("svm", "svm"), ("aggr", "na-sitea-01:"+aggr)))
+        for op, fields in shapes:
+            vol["state"] = "online"
+            self.read()
+            self.change(op, **fields)
+            base = self.read()
+            for state in ("offline", "restricted", "error"):
+                vol["state"] = state
+                doc = self.read()
+                for kind in ("host_down", "ds_inaccessible", "disk", "node_ha", "cluster_ha", "vc_services", "not_read"):
+                    with self.subTest(fields=fields, state=state, kind=kind):
+                        expected = [c["key"] for c in initial["causes"] if
+                                    ("not_read" if c.get("not_read") else c["kind"]) == kind]
+                        self.assertTrue(expected)
+                        self.assertTrue(set(expected) <= keys(doc))
+                with self.subTest(fields=fields, state=state):
+                    row = cause(doc, "ds_inaccessible", vol["name"])
+                    self.assertEqual(row["hide_policy"]["hide"], "never")
+                    self.assertIn(row["key"], doc["tv"]["keys"])
+                    self.assertEqual(doc["counts"]["p1"], base["counts"]["p1"] + 1)
+                    def local(page):
+                        return next(c for c in page["center_health"] if c["code"] == row["site"])
+                    self.assertEqual(local(doc)["p1"], local(base)["p1"] + 1)
+                    self.assertEqual(local(doc)["netapp"]["state"], "crit")
+            self.change("remove", ids=list(self.ctx.sources))
+
+    def test_all_priorities_leave_active_totals(self):
+        self.na["volumes"].append(dict(name="vol_sitea_logs_01", svm="svm", size=100, used=88, state="online"))
+        before = self.read()
+        self.assertEqual({c["pri"] for c in before["causes"]}, {"P1", "P2", "P3"})
+        self.change("ack", *before["causes"])
+        doc = self.read()
+        self.assertTrue(all(c.get("ack") for c in doc["causes"]))
+        for counts in [doc["counts"], doc["alerts"]["counts"], doc["summary"], doc["tv"]["more"],
+                       *doc["center_health"]]:
+            with self.subTest(counts=counts):
+                self.assertEqual([counts[k] for k in ("p1", "p2", "p3")], [0, 0, 0])
+        self.assertFalse(doc["tv"]["keys"])
+        self.assertNotIn(doc["verdict"]["sev"], ("warn", "crit"))
+        self.assertNotIn("to plan", doc["verdict"]["text"])
+        for center in doc["center_health"]:
+            for family in ("vmware", "netapp"):
+                self.assertNotIn(center[family]["state"], ("warn", "crit"))
+        self.assertEqual(doc["counts"]["alerts"], 0)
+        self.assertEqual(doc["summary"]["alerts_open"], 0)
+        self.assertEqual(doc["alerts"]["counts"]["open"], 0)
+        self.assertEqual(doc["alerts"]["items"], before["alerts"]["items"])
+
+    def test_quiet_copies_and_hosts(self):
+        before = self.read()
+        copies = [c for c in before["causes"] if c["kind"] == "snapmirror"]
+        host = cause(before, "host_load")
+        until = datetime.date.fromisoformat(before["hx"]["today"]) + datetime.timedelta(days=7)
+        for mode in ("ignore", "hide"):
+            with self.subTest(mode=mode):
+                self.change("set", items=[r["hide_target"] for r in copies + [host]], until=until.isoformat(), mode=mode)
+                doc = self.read()
+                for page in (doc, ops_model.build_glance(doc)):
+                    with self.subTest(projection=page is doc):
+                        self.check_copy_totals(page, host)
+                self.check_quiet_rows(doc, copies, host, mode)
+
+    def check_copy_totals(self, page, host):
+        net = next(c["netapp"] for c in page["center_health"] if c["code"] == host["site"])
+        self.assertEqual([net["sm_total"], net["sm_ok"], net["sm_broken"], net["sm_lag"]], [0]*4)
+        self.assertFalse(any(c["kind"] == "snapmirror" for c in page["causes"]))
+
+    def check_quiet_rows(self, doc, copies, host, mode):
+        table = doc["netapp"]["snapmirror"]
+        self.assertEqual(sum(not s.get("hx", {}).get("quiet") for s in table), 1)
+        for c in copies:
+            oid = c["obj_id"]
+            self.assertEqual(self.ctx.objects["copy", oid]["hx"], self.ctx.states["copy", oid])
+            matches = [s for s in table if s["id"] == oid]
+            self.assertEqual(len(matches), int(mode == "ignore"))
+            if matches:
+                self.assertEqual(matches[0]["hx"], self.ctx.states["copy", oid])
+        hosts = [h for vc in doc["vcenters"] for cl in vc["clusters"] for h in cl["hosts"]]
+        self.assertEqual(next(h for h in hosts if h["id"] == host["obj_id"])["hx"],
+                         self.ctx.states["host", host["obj_id"]])
+
+    def test_independent_volume_checks(self):
+        vol = dict(name="vol_sitea_logs_01", svm="svm", state="online", size=100, used=10, snap_reserve=10, snap_used=12)
+        self.na["volumes"].append(vol)
+        snap = cause(self.read(), "capacity", vol["name"])
+        self.change("ack", snap)
+        vol["used"] = 97
+        doc = self.read()
+        rows = [c for c in doc["causes"] if c["obj_id"] == snap["obj_id"]]
+        self.assertEqual(len(rows), 2)
+        reserve, capacity = sorted(rows, key=lambda c: c["hide_target"]["kind"])
+        self.assertEqual(reserve["key"], snap["key"])
+        self.assertIn("ack", reserve)
+        self.assertNotIn("ack", capacity)
+        self.assertEqual(capacity["hide_target"]["kind"], "vol")
+        self.assertEqual([self.ctx.causes[r["key"]]["baseline"]["pct"] for r in (reserve, capacity)], [120, 97])
+        self.change("ack", capacity)
+        vol["used"] = 99
+        rows = {r["key"]: r for r in self.read()["causes"]}
+        self.assertIn("ack", rows[snap["key"]])
+        self.assertIn("ack_ended", rows[capacity["key"]])
+        self.change("set", reserve)
+        self.assertEqual(keys(self.read()), set(rows) - {snap["key"]})
+
+    def test_two_warnings_on_one_volume(self):
+        self.view = old.view(glance.NOW)
+        self.fleet = self.db = None
+        volumes = self.view["sources"]["ontap:SITEA"]["snap"]["volumes"]
+        volumes[0].update(snap_reserve=100, snap_used=85)
+        doc = self.read()
+        rows = [c for c in doc["causes"] if c["obj_name"] == volumes[0]["name"]]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r["hide_target"]["kind"] for r in rows}, {"snap", "vol"})
+        self.assertEqual(doc["counts"]["p2"], 2)  # one capacity rollup and one reserve
+        self.assertEqual(sum(c["p2"] for c in doc["center_health"]), 2)
+        self.change("ack", next(r for r in rows if r["hide_target"]["kind"] == "snap"))
+        self.assertEqual(self.read()["counts"]["p2"], 1)
+        volumes[0]["snap_used"] = 120
+        raised = self.read()
+        self.assertEqual(raised["counts"]["p1"], 1)
+        self.assertEqual(raised["counts"]["p2"], 1)
+        self.change("ack", next(r for r in raised["causes"] if r["pri"] == "P1"))
+        self.assertEqual(self.read()["counts"]["p2"], 1)
+
+    def test_snapshot_identity(self):
+        def vm(n, count=1):
+            return dict(name="app%d" % n, id="vm-%d" % n, host=self.hosts[0]["name"],
+                        snapshots=dict(count=count, oldest_days=20 if count else 99))
+
+        first, second = vm(1), vm(2, 0)
+        self.vc["vms"].extend([first, second])
+        a = cause(self.read(), "vm_snapshot")
+        with self.subTest(zero=True):
+            self.assertTrue(a["hide_target"]["id"].endswith(":vm-1"))
+            self.assertIn("20 days", a["title"])
+        self.change("ack", a)
+        first.update(vm(1, 0))
+        second.update(vm(2))
+        b = cause(self.read(), "vm_snapshot")
+        with self.subTest(replaced=True):
+            self.assertNotEqual(a["key"], b["key"])
+            self.assertNotIn("ack", b)
+        first.update(vm(1))
+        pair = cause(self.read(), "vm_snapshot")
+        self.change("ack", pair)
+        self.vc["vms"].reverse()
+        self.assertIn("ack", cause(self.read(), "vm_snapshot"))
+        second.update(vm(3))
+        changed = cause(self.read(), "vm_snapshot")
+        self.assertNotEqual(pair["key"], changed["key"])
+        self.assertNotIn("ack", changed)
+
+    def test_group_priority_and_read_state(self):
+        doc = self.read()
+        row = next(c for c in doc["causes"] if c.get("hide_target", {}).get("kind") == "snap")
+        self.change("ack", row)
+        for n in (1, 2):
+            self.na["volumes"].append(dict(name="vol_sitea_logs_%d" % n, svm="svm", size=100, used=10,
+                                           state="online", snap_used=85, snap_reserve=100))
+        self.view["sources"]["ontap:na-sitea-02"] = dict(
+            kind="ontap", name="na-sitea-02", state="ok", at=glance.NOW - 3600,
+            snap=dict(cluster="na-sitea-02", volumes=self.na["volumes"][-2:]))
+        after = self.read()
+        groups = {}
+        for c in after["causes"]:
+            if c.get("group", {}).get("key", "").startswith("snap|"):
+                groups.setdefault(c["group"]["key"], []).append(c)
+        with self.subTest(ack=True):
+            self.assertIn("ack", next(c for c in after["causes"] if c["key"] == row["key"]))
+        self.assertEqual(len(groups), 3)
+        for rows in groups.values():
+            self.assertEqual(len({(c["pri"], bool(c.get("not_read"))) for c in rows}), 1)
+            self.assertEqual(len(rows[0]["group"]["members"]), len(rows))
+        self.assertEqual(after["counts"]["p1"], doc["counts"]["p1"] - 1)
+        self.assertEqual(after["counts"]["p2"], doc["counts"]["p2"] + 4)
+
+    def test_missing_reads_keep_acknowledgements(self):
+        for fault in ("restart", "failed", "partial", "empty", "late", "missing field", "db outage", "db partial"):
+            with self.subTest(fault=fault):
+                self.view, self.fleet, self.db = glance.fixture.make_rich_fixture()
+                doc = self.read()
+                self.change("ack", *doc["causes"])
+                saved = self.store.read()["acks"]
+                if fault == "restart":
+                    self.store = hx.HideStore(Path(self.store.path).parent, now_fn=lambda: self.now)
+                    self.view = self.fleet = self.db = None
+                elif fault == "db outage":
+                    self.db = None
+                elif fault == "db partial":
+                    for part in self.db["parts"].values():
+                        part.update(rows=[], errors=["SITEA"])
+                else:
+                    for src in self.view["sources"].values():
+                        if fault == "failed":
+                            src.update(state="error", snap={})
+                        elif fault == "partial":
+                            src["snap"].update(hosts=[], volumes=[], snapmirror=[], failed={"volumes": True, "hosts": True})
+                        elif fault == "empty":
+                            src.update(snap={})
+                        elif fault == "late":
+                            src["at"] -= 3600
+                            src["snap"].update(hosts=[], snapmirror=[])
+                        else:
+                            src["snap"].pop("hosts", None)
+                            src["snap"].pop("snapmirror", None)
+                self.read()
+                self.assertEqual(self.store.read()["acks"], saved)
+            Path(self.store.path).unlink(missing_ok=True)
+
+    def test_only_owner_can_confirm_clear(self):
+        doc = self.read()
+        host, disk = cause(doc, "host_load"), cause(doc, "disk")
+        self.change("ack", host, disk)
+        self.hosts[0].update(cpu_pct=10, mem_pct=10, triggered=[])
+        db, self.db = self.db, None
+        self.read()
+        self.assertEqual([a["id"] for a in self.store.read()["acks"]], [disk["key"]])
+        self.db = db
+        self.db["parts"]["ems"]["rows"] = []
+        for row in self.db["parts"]["disks"]["rows"]:
+            row.update(st="ok", failed=0, spares=5)
+        self.read()
+        self.assertFalse(self.store.read()["acks"])
+        self.assertEqual([e["op"] for e in self.store.read()["history"][:2]], ["gone", "gone"])
+
+    def test_live_volume_db_lun_outage(self):
+        self.view = old.view(glance.NOW)
+        self.view["sources"]["ontap:SITEA"]["snap"]["volumes"][0]["used"] = 10
+        lun = dict(c="SITEA", svm="svm_a", v="vol_1", lun="disk1", state="online", st="critical")
+        db = self.db = dict(run=self.db["run"], volumes=[lun])
+        row = cause(self.read(), "capacity", "vol_1")
+        self.change("ack", row)
+        self.db = None
+        self.read()
+        self.assertEqual([a["id"] for a in self.store.read()["acks"]], [row["key"]])
+        self.db = db
+        lun["st"] = "ok"
+        self.read()
+        self.assertFalse(self.store.read()["acks"])
+
+    def test_group_member_ack_and_undo(self):
+        self.hosts[1]["cpu_pct"] = 93
+        doc = self.read()
+        a, b = [c for c in doc["causes"] if c["kind"] == "host_load"]
+        self.change("ack", a, note="SITEA first")
+        self.read()
+        self.now += 60
+        self.store.change(old.OPERATOR2, dict(op="ack", keys=[b["key"]], note="SITEA second",
+                                              revision=self.ctx.doc["revision"]),
+                          self.ctx.inventory, causes=self.ctx.causes)
+        doc = self.read()
+        members = cause(doc, "host_load")["group"]["members"]
+        for row, who, note in ((a, old.OPERATOR1, "SITEA first"), (b, old.OPERATOR2, "SITEA second")):
+            with self.subTest(who=who):
+                ack = next(m for m in members if m["key"] == row["key"])["ack"]
+                self.assertEqual((ack["who"], ack["note"]), (who, note))
+                self.assertEqual(ack, cause(doc, "host_load", row["obj_name"])["ack"])
+        self.change("unack", a)
+        after = self.read()
+        self.assertNotIn("ack", cause(after, "host_load", a["obj_name"]))
+        self.assertEqual(cause(after, "host_load", b["obj_name"])["ack"]["who"], old.OPERATOR2)
+        self.assertEqual([x["id"] for x in self.store.read()["acks"]], [b["key"]])
+
+    def test_hide_again_after_back(self):
+        ag = self.na["aggrs"][0]
+        for op in ("set", "items", "edit"):
+            with self.subTest(op=op):
+                ag.update(size=100, used=97)
+                row = cause(self.read(), "capacity", ag["name"])
+                self.change("set", row, crit="back")
+                ag["used"] = 99
+                current = cause(self.read(), "capacity", ag["name"])
+                state = self.ctx.states["aggr", current["obj_id"]]
+                self.assertTrue(state["back"])
+                if op == "items":
+                    self.change("set", items=[current["hide_target"]], crit="back")
+                elif op == "edit":
+                    self.change("edit", current, id=state["src"], crit="back")
+                else:
+                    self.change("set", current, crit="back")
+                after = self.read()
+                self.assertNotIn(row["key"], keys(after))
+                self.assertEqual(self.ctx.direct["aggr", row["obj_id"]]["baseline"]["pct"], 99)
+                self.assertFalse(self.ctx.states["aggr", row["obj_id"]]["back"])
+            self.change("remove", ids=[state["src"]])
+
+    def test_report_volume_outage(self):
+        vol = dict(c="SITEA", svm="svm", v="vol_sitea_logs_01", pct=10, state="online")
+        self.view, self.fleet = {}, None
+        self.db = dict(run=self.db["run"], volumes=[vol])
+        self.read()
+        self.change("add_rule", scope="svm", what="vol", value="svm")
+        for state in ("offline", "restricted", "error"):
+            with self.subTest(state=state):
+                vol["state"] = state
+                doc = self.read()
+                self.assertEqual(doc["counts"]["p1"], 1)
+                self.assertIn(cause(doc, "ds_inaccessible", vol["v"])["key"], doc["tv"]["keys"])
+
+    def test_snapshot_identity_with_host_total(self):
+        self.hosts[0]["snapshots"] = dict(count=1, oldest_days=20)
+        vm = dict(name="app1", id="vm-1", host=self.hosts[0]["name"], snapshots=dict(count=1, oldest_days=20))
+        self.vc["vms"].append(vm)
+        row = cause(self.read(), "vm_snapshot")
+        self.change("ack", row)
+        vm.update(name="app2", id="vm-2")
+        after = cause(self.read(), "vm_snapshot")
+        self.assertNotEqual(row["key"], after["key"])
+        self.assertNotIn("ack", after)
+
     def test_unmodified_rows(self):
         plain, doc = glance.rich(), self.read()
         for field in ("causes", "counts", "summary", "verdict", "alerts", "tiles"):
@@ -107,6 +430,9 @@ class Attention(unittest.TestCase):
         self.change("set", row)
         after = self.read()
         self.assertEqual(keys(after), keys(doc) - {c["key"] for c in matching})
+        hidden = next(h for vc in after["vcenters"] for cl in vc["clusters"] for h in cl["hosts"]
+                      if h["id"] == row["obj_id"])
+        self.assertTrue(hidden.pop("hx")["hidden"])
         self.assertEqual(doc["vcenters"], after["vcenters"])
         self.hosts[1]["state"] = "notResponding"
         self.assertEqual(cause(self.read(), "host_down", "esx02")["obj_id"], row["obj_id"])
@@ -308,6 +634,34 @@ class Route(unittest.TestCase):
     setUp = old.API.setUp
     http = old.API.http
     call = old.API.call
+
+    def test_hundred_key_limit(self):
+        snap = self.source["sources"]["ontap:SITEA"]["snap"]
+        snap["volumes"] = [dict(snap["volumes"][0], name="vol_sitea_logs_%03d" % n) for n in range(101)]
+        selected = sorted(keys(self.call(path="/api/ops")))
+        self.assertEqual(len(selected), 101)
+        for op in ("ack", "unack", "set"):
+            with self.subTest(op=op):
+                error = self.call(dict(old.FORM, op=op, revision=0, keys=selected), 400)
+                self.assertEqual(error["code"], "SA-HIDE-06")
+                self.assertEqual(error["error"].splitlines(), [error["error"]])
+                self.assertRegex(error["error"], r"^SA-HIDE-06: .+ See docs/SITE_PORTAL.md#sa-hide-06$")
+                self.assertLess(len(error["error"]), 160)
+        self.call(dict(op="ack", revision=0, keys=selected[:100]))
+        self.assertEqual(len(self.portal.ops_hide.read()["acks"]), 100)
+
+    def test_empty_poll_does_not_save_gone(self):
+        doc = self.call(path="/api/ops")
+        row = cause(doc, "capacity", "vol_1")
+        self.call(dict(op="ack", keys=[row["key"]], revision=0))
+        src = self.source["sources"]["ontap:SITEA"]
+        snap, src["snap"] = src["snap"], {}
+        self.assertEqual(self.call(path="/api/ops")["hx"]["revision"], 1)
+        src["snap"] = snap
+        self.assertIn("ack", cause(self.call(path="/api/ops"), "capacity", "vol_1"))
+        snap["volumes"][0]["used"] = 10
+        self.assertEqual(self.call(path="/api/ops")["hx"]["revision"], 2)
+        self.assertEqual([e["op"] for e in self.call()["history"]], ["gone", "ack"])
 
     def test_page_read_records_an_automatic_end_once(self):
         doc = self.call(path="/api/ops")

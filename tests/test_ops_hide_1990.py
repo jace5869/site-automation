@@ -346,10 +346,10 @@ class Store(unittest.TestCase):
         db["volumes"].append(dict(lun, lun="disk2", st="critical"))
         doc, _ = build(self.store, self.view, db)
         alert, = [a for a in doc["alerts"]["items"] if a["object_id"] == VOL]
-        self.assertEqual((alert["id"], alert["pri"]), (expected, "P2"))
+        self.assertEqual((alert["id"], alert["pri"]), (expected, "P1"))
         self.assertIn("disk1", alert["title"])
         self.assertNotIn("disk2", alert["title"])
-        self.assertNotIn("Offline", alert["title"])
+        self.assertIn("Offline", alert["title"])
         self.assertNotIn("99%", alert["title"])
         self.assertEqual(doc["hx"]["n"]["notCounted"], 0)
 
@@ -418,7 +418,7 @@ class Store(unittest.TestCase):
         self.assertEqual(doc["counts"]["p1"], 1)
         self.assertFalse(ctx.states.get(("vol", VOL), {}).get("quiet"))
         doc, ctx = build(self.store, self.view)
-        self.assertEqual((doc["counts"]["p1"], ctx.states["vol", VOL]["via"]), (0, "aggr"))
+        self.assertEqual((doc["counts"]["p1"], ctx.states["vol", VOL]["via"]), (1, "aggr"))
 
     def test_preview_does_not_count_a_stale_lun_as_critical(self):
         snap = self.view["sources"]["ontap:SITEA"]["snap"]
@@ -455,7 +455,7 @@ class Store(unittest.TestCase):
         for pinned in (False, True, False):
             doc, ctx = build(self.store, self.view, pinned=[ag] if pinned else [])
             self.assertEqual(ctx.states["aggr", ag["id"]]["pinKept"], pinned)
-            self.assertEqual(doc["counts"]["p1"], int(pinned))
+            self.assertEqual(doc["counts"]["p1"], 1)
             self.assertEqual(("vol", VOL) in ctx.quiet, not pinned)
         self.change("add_rule", **RULE)
         _, ctx = build(self.store, self.view, pinned=[ag])

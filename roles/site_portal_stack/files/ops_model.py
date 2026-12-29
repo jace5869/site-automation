@@ -22,7 +22,7 @@ from ontap_keys import lun_rel      # 1.157.0: the one LUN identity rule (a tiny
 import time
 from urllib.parse import quote
 
-from ops_glance import (counted_storage, problem_members, page_causes, tv_rows, ALERT_SEV_CSS, ALERT_SEV_RANK,
+from ops_glance import (VOLUME_DOWN, counted_storage, problem_members, page_causes, tv_rows, ALERT_SEV_CSS, ALERT_SEV_RANK,
                         build_glance, chain_id as _chain_id)
 
 try:
@@ -432,7 +432,10 @@ def _parse_snapshots(h_raw, host_vms, warn_days, crit_days, warn_gb, crit_gb):
         for v in host_vms:
             vs = v.get("snapshots")
             if isinstance(vs, dict):
-                cnt += int(vs.get("count") or 0)
+                count = int(vs.get("count") or 0)
+                if count <= 0:
+                    continue
+                cnt += count
                 oldest = max(oldest, int(vs.get("oldest_days") or 0))
                 size_gb += float(vs.get("size_gb") or 0.0)
             elif isinstance(vs, list):
@@ -709,6 +712,35 @@ def _memberships(vm):
     yield from vm.get("memberships") or ()
 
 
+def _alert_sources(a, live_owners, db_lun_alerts):
+    """Reads needed to confirm this alert cleared, including DB additions to live volumes."""
+    cond, oid = a["condition"], a["object_id"]
+    if a["source"] == "ontap":
+        if cond == "unreachable":
+            return ["ontap:" + oid]
+        field = {"aggr_capacity": "aggrs", "vol_health": "volumes", "vol_snapshot": "volumes",
+                 "lun_state": "volumes", "node_health": "nodes", "version_drift": "clusters",
+                 "disk_health": "disks", "perf_latency": "perf"}.get(cond, cond)
+        owner = live_owners.get(a["id"]) or live_owners.get((field, oid), "db:" + field)
+        if cond == "vol_health" and oid in db_lun_alerts:
+            return [owner, "db:volumes"]
+        return [owner]
+    vc = "vc:" + oid.partition(":")[0]
+    if cond == "unreachable":
+        return [vc]
+    if cond == "unmanaged":
+        return [vc + ":hosts", "sw:fleet"]
+    if cond in ("vm_locked", "snapshots"):
+        return [vc + ":hosts", vc + ":vms"]
+    if cond.startswith("cluster_"):
+        return [vc + ":hosts", vc + ":clusters"]
+    field = {"services": "svc_health", "alarm": "vc_alarms", "ds_capacity": "datastores",
+             "ds_inaccessible": "datastores"}.get(cond.partition(":")[0], "hosts")
+    if cond == "cert_expiry" and a["source"] == "vcenter":
+        field = "cert_days"
+    return [vc + ":" + field]
+
+
 def _storage_services(datastores, volumes, aggregates, alerts):
     """Index verified objects once. Shared storage affects every dependent chain,
     but a volume alert must never propagate to a sibling on the same aggregate.
@@ -716,7 +748,7 @@ def _storage_services(datastores, volumes, aggregates, alerts):
     vols = {v["id"]: v for v in volumes}
     aggrs = {a["id"]: a for a in aggregates}
     by_object = collections.defaultdict(list)
-    kinds = {"aggr_capacity": "aggr", "vol_health": "vol", "perf_latency": "vol",
+    kinds = {"aggr_capacity": "aggr", "vol_health": "vol", "vol_snapshot": "vol", "perf_latency": "vol",
              "lun_state": "vol", "ds_capacity": "ds", "ds_inaccessible": "ds"}
     for alert in alerts:
         kind = kinds.get(alert["condition"])
@@ -930,21 +962,25 @@ def build_ops_model(
     p1_alerts, p2_alerts, p3_alerts = [], [], []
     extra = {}
     snapshot_inputs = {}
+    live_owners = {}
+    db_lun_alerts = set()
     snap_limits = (snap_warn_d, snap_crit_d, snap_warn_gb, snap_crit_gb)
 
-    def snapshot_alert(host, members):
+    def snapshot_alert(host, members, complete=True):
         snaps = host["snaps"]
         if not snaps["count"]:
             return
         hid, short = host["id"], host["short"]
-        aid = _alert_key("vcenter", hid, "snapshots")
+        # A host total belongs to its contributing VMs, independent of poll order.
+        refs = sorted(ref or hid + ":" + quote(vm["name"], safe="") for ref, vm in members)
+        aid = _alert_key("vcenter", "|".join(refs) or hid, "snapshots")
         warn = snaps["sev"] in ("warn", "crit")
         days, size = snaps["oldest_days"], snaps["size_gb"]
         alert = dict(id=aid, key=aid, source="vcenter", object_id=hid, condition="snapshots",
                      pri="P2" if warn else "P3", site=host["site"], asset=host["name"],
                      age="%dd" % days, since=now, ad_impact=False, ad_dc="", stale=host["stale"],
                      target_slide=0, item_type="alert")
-        if len(members) == 1 and members[0][0]:
+        if complete and len(members) == 1 and members[0][0]:
             ref, raw = members[0]
             alert.update(vm_ref=ref, vm_name=raw["name"])
         if warn:
@@ -974,6 +1010,12 @@ def build_ops_model(
         snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
         up = state == "ok" and bool(snap)
         if hide is not None and up and fresh == "ok":
+            if not snap.get("failed"):
+                health = snap.get("vcenter_health") or {}
+                hide.complete.add("vc:" + vc_id)
+                for field in ("hosts", "vms", "clusters", "datastores", "vc_alarms", "cert_days", "svc_health"):
+                    if snap.get(field) is not None or isinstance(health, dict) and health.get(field) is not None:
+                        hide.complete.add("vc:" + vc_id + ":" + field)
             for kind, field in (("ds", "datastores"), ("host", "hosts"), ("vm", "vms")):
                 if snap.get(field) is not None:
                     hide.read_sources.add((kind, vc_name.casefold()))
@@ -1167,7 +1209,7 @@ def build_ops_model(
                 if ref and hide is not None:
                     extra["vm", ref] = dict(id=ref, name=vname, site=site_lbl, vc=vc_name, cluster=cl_name,
                                             sev="crit" if locked else "ok", stale=fresh == "stale")
-                if v.get("snapshots") and not isinstance(h.get("snapshots"), dict):
+                if v.get("snapshots") and _parse_snapshots({}, [v], *snap_limits)["count"]:
                     snapshot_vms.append((ref, v))
                 if locked and not maint and not down:
                     locked_vms.append(vm_rec)
@@ -1445,8 +1487,13 @@ def build_ops_model(
                         "stale": fresh == "stale", "stale_label": vc_stale_lbl,
                         "target_slide": 0, "item_type": "alert",
                     })
-                snapshot_alert(host_obj, snapshot_vms)
-                if snapshot_vms:
+                # Do not let a partial VM list attribute or hide the entire host total.
+                complete = True
+                if isinstance(h.get("snapshots"), dict) and snapshot_vms:
+                    known = _parse_snapshots({}, [v for _, v in snapshot_vms], *snap_limits)
+                    complete = known["count"] == snaps["count"]
+                snapshot_alert(host_obj, snapshot_vms, complete)
+                if snapshot_vms and complete:
                     snapshot_inputs[hid] = (host_obj, snapshot_vms)
                 if unmanaged:
                     k_um = _alert_key("solarwinds", hid, "unmanaged")
@@ -1896,6 +1943,8 @@ def build_ops_model(
             else:
                 # LUN online/offline state was not read: NEVER mark healthy from DB capacity "ok"
                 lsev, lstate = "unknown", db_st or "state unknown"
+            if lsev in ("warn", "crit") and lstate not in LUN_BAD_STATES:
+                db_lun_alerts.add(_vol_id(*key))
             size = db_r.get("size") if db_r.get("src") in (None, "LUN written") else None
             lun_map[lname] = dict(state=lstate, sev=lsev, stale=db_stale, size=size, path=db_r.get("lun") or lname)
         rows = []
@@ -1963,6 +2012,11 @@ def build_ops_model(
             cl = str(snap.get("cluster") or addr)
             cl_site = _site_of_name(cl, site_pat, "")
             if hide is not None and state == "ok" and fresh == "ok":
+                if snap and not snap.get("failed"):
+                    hide.complete.add("ontap:" + addr.casefold())
+                    for field in ("aggrs", "volumes", "luns", "snapmirror", "nodes", "version"):
+                        if snap.get(field) is not None:
+                            hide.complete.add(_chain_id("ontap", cl, field))
                 for kind, field in (("aggr", "aggrs"), ("vol", "volumes"), ("lun", "luns"),
                                     ("snap", "volumes"), ("copy", "snapmirror")):
                     if snap.get(field) is not None and field not in (snap.get("failed") or {}):
@@ -2083,6 +2137,7 @@ def build_ops_model(
                     l_site = cl_site
                     l_obj = _vol_id(cl, l_svm, l_vol or l_name, l_full)
                     k_lun = _alert_key("ontap", l_obj, "lun_state")
+                    live_owners[k_lun] = _chain_id("ontap", cl, "luns")
                     p1_alerts.append({
                         "id": k_lun, "key": k_lun, "source": "ontap", "object_id": l_obj, "condition": "lun_state",
                         "pri": "P1", "site": l_site, "asset": "%s · %s" % (l_vol or l_name, cl),
@@ -2115,7 +2170,7 @@ def build_ops_model(
                 cap_sev = _stale_sev(raw_cap_sev, fresh == "stale")
                 vol_own_sev = cap_sev
                 vol_state = str(v.get("state") or "").lower()
-                if vol_state in ("offline", "restricted", "error"):
+                if vol_state in VOLUME_DOWN:
                     vol_own_sev = "crit"
                 linked_dss = ds_by_vol_key.get(key) or []
                 linked_ds = linked_dss[0] if linked_dss else None
@@ -2220,6 +2275,7 @@ def build_ops_model(
                     is_p1 = sm_sev == "crit"
                     sm_full_obj = "%s|%s" % (sm_cl.casefold(), dst_p)
                     k_sm = _alert_key("ontap", sm_full_obj, "snapmirror")
+                    live_owners[k_sm] = _chain_id("ontap", cl, "snapmirror")
                     (p1_alerts if is_p1 else p2_alerts).append({
                         "id": k_sm, "key": k_sm, "source": "ontap", "object_id": sm_full_obj, "condition": "snapmirror",
                         "pri": "P1" if is_p1 else "P2", "site": route["dst_site"], "asset": dst_p or sm_cl,
@@ -2229,6 +2285,23 @@ def build_ops_model(
                         "stale": fresh == "stale", "stale_label": na_stale_lbl,
                         "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
                     })
+
+    # Remember the collecting source before DB-only rows join the live inventory.
+    if hide is not None:
+        for field, items in (("aggrs", aggrs_out), ("volumes", vols_out)):
+            for item in items:
+                live_owners[field, item["id"]] = _chain_id("ontap", item["cluster"], field)
+        for cl, node in seen_nodes:
+            live_owners["nodes", _chain_id(cl, node)] = _chain_id("ontap", cl, "nodes")
+        for cl in seen_clusters_ver:
+            live_owners["clusters", cl] = _chain_id("ontap", cl, "version")
+        if not db_stale and db_read_at is not None:
+            for field in ("aggrs", "volumes"):
+                if nal_shown.get(field) is not None:
+                    hide.complete.add("db:" + field)
+            for field, part in nal_parts.items():
+                if isinstance(part, dict) and part.get("rows") is not None and not part.get("errors"):
+                    hide.complete.add("db:" + field)
 
     # Merge any NetApp DB aggregates, volumes, LUNs, SnapMirror, HA nodes, cluster versions not covered by live ONTAP
     if isinstance(nal_shown, dict) and (nal_shown.get("aggrs") or nal_shown.get("volumes") or nal_parts):
@@ -2314,7 +2387,8 @@ def build_ops_model(
                 own_sevs.append(rep_sev)
             elif rep_sev == "unknown" and pct is None:
                 own_sevs.append("unknown")
-            if not v.get("lun") and str(v.get("state") or "").lower() in ("offline", "restricted", "error"):
+            vol_state = "" if v.get("lun") else str(v.get("state") or "").lower()
+            if vol_state in VOLUME_DOWN:
                 own_sevs.append("crit")
             vol_own_sev = _worst_sev(*own_sevs)
             volume_checks[_vol_id(*key)] = (vol_own_sev, False)
@@ -2353,6 +2427,8 @@ def build_ops_model(
                 "sev": vsev, "alert_sev": _vol_alert_sev(vol_own_sev, lun_states),
                 "stale": db_stale, "stale_label": db_stale_lbl,
             })
+            if vol_state in VOLUME_DOWN:
+                vols_out[-1]["state"] = vol_state
         if isinstance(nal_parts.get("snapmirror"), dict):
             for s in (nal_parts["snapmirror"].get("rows") or ()):
                 if not isinstance(s, dict):
@@ -2631,7 +2707,7 @@ def build_ops_model(
     def volume_alert(vol):
         reasons = []
         show_snap = not vol.get("snap_hx", {}).get("quiet")
-        if vol.get("state") in ("offline", "restricted", "error"):
+        if vol.get("state") in VOLUME_DOWN:
             reasons.append(vol["state"].capitalize())
         if show_snap and vol["snap_overflow"]:
             reasons.append("Snapshot overflow")
@@ -2653,7 +2729,15 @@ def build_ops_model(
         vol["reason"] = " · ".join(reasons)
         # The volume's alert = its own checks + LUN capacity readings (live or DB). A row red only because of an offline LUN
         # has that LUN's P1 already (lun_state) - no second alert for the volume.
-        if vol["alert_sev"] in ("crit", "warn"):
+        sev = vol["alert_sev"]
+        if show_snap and vol["snap_sev"] in ("crit", "warn"):
+            # Reserve and capacity have separate identities even when both fire.
+            reason = "Snapshot overflow" if vol["snap_overflow"] else "Snapshot reserve high"
+            add_volume_alert(vol, vol["snap_sev"], reason, vol["snap_note"], "vol_snapshot")
+            sev = without_snap[vol["id"]]
+            if not volume_checks[vol["id"]][1]:
+                sev = _vol_alert_sev(sev, vol["lun_states"])
+        if sev in ("crit", "warn"):
             v_bits = [vol["cap_text"]]
             if show_snap and vol.get("snap_overflow"):
                 v_bits.append(vol.get("snap_note") or "snapshot overflow")
@@ -2661,14 +2745,14 @@ def build_ops_model(
                 v_bits.append("runway " + vol["days_text"])
             if vol.get("lun_sev") in ("crit", "warn"):
                 v_bits.append("%s %s" % (vol.get("lun_label") or "LUN", vol.get("lun_state") or vol["lun_sev"]))
-            add_volume_alert(vol, vol["alert_sev"], vol["reason"], " · ".join(v_bits))
+            add_volume_alert(vol, sev, vol["reason"], " · ".join(v_bits))
 
-    def add_volume_alert(vol, sev, reason, detail):
+    def add_volume_alert(vol, sev, reason, detail, condition="vol_health"):
         is_c = sev == "crit"
-        k_vl = _alert_key("ontap", vol["id"], "vol_health")
+        k_vl = _alert_key("ontap", vol["id"], condition)
         st_suf = (" · " + vol["stale_label"]) if vol.get("stale_label") else ""
         (p1_alerts if is_c else p2_alerts).append({
-            "id": k_vl, "key": k_vl, "source": "ontap", "object_id": vol["id"], "condition": "vol_health",
+            "id": k_vl, "key": k_vl, "source": "ontap", "object_id": vol["id"], "condition": condition,
             "pri": "P1" if is_c else "P2", "site": vol["site"], "asset": "%s · %s" % (vol["name"], vol["cluster"]),
             "title": "%s %s%s" % (vol["name"], reason, " (CRIT)" if is_c else ""),
             "desc": "%s/%s · %s%s" % (vol["cluster"], vol["svm"], detail, st_suf),
@@ -2783,7 +2867,7 @@ def build_ops_model(
 
     # Resolve against original severities, before grouping, links, lights or
     # tiles. Keep the unfiltered objects for pins, detail and Expand safety.
-    full = {"aggr": aggrs_out, "vol": vols_out, "ds": datastores_out}
+    full = {"aggr": aggrs_out, "vol": vols_out, "ds": datastores_out, "copy": sm_out}
     quiet = set()
     for vol in vols_out:
         vol["lun_rows"] = lun_rows[vol["id"]]
@@ -2795,13 +2879,16 @@ def build_ops_model(
                                 disks=na_disks_out, versions=na_versions_out), me=me)
 
     if hide is not None:
+        if any(f["kind"] == "solarwinds" and f["fresh"] == "ok" for f in feeds_out) and fleet_snap.get("nodes") is not None:
+            hide.complete.add("sw:fleet")
+
         objects = {(kind, obj["id"]): obj for kind, rows in full.items() for obj in rows}
         inventory = {key: obj.copy() for key, obj in objects.items()}
         if not ontap_srcs and not db_stale and db_read_at is not None:
             for kind, field in (("vol", "volumes"), ("lun", "volumes"), ("aggr", "aggrs")):
                 hide.read_sources.update((kind, row.get("c")) for row in nal_shown.get(field) or () if isinstance(row, dict))
         for v in vols_out:
-            # Only live rows have a state field, even when ONTAP omitted the value.
+            # Live rows always carry state. DB rows carry it only for known outages.
             check = inventory["vol", v["id"]]
             raw = v if "state" in v else nal_by_vol.get((v["cluster"], v["svm"], v["name"]), {})
             state = str(raw.get("state") or "").strip().lower()
@@ -2822,9 +2909,11 @@ def build_ops_model(
                 key = ("vol", pr["volume_id"])
             if key in inventory and pr["sev"] in ("crit", "warn"):
                 inventory[key]["sev"] = _worst_sev(inventory[key]["sev"], pr["sev"])
+        page_rows = {("copy", sm["id"]): sm for sm in sm_out}
         for vc in vcenters_out:
             for cluster in vc["clusters"]:
                 for h in cluster["hosts"]:
+                    page_rows["host", h["id"]] = h
                     extra["host", h["id"]] = dict(id=h["id"], name=h["name"], site=h["site"], vc=h["vc"],
                                                   cluster=h["cluster"], cluster_id=cluster["id"], stale=h["stale"],
                                                   sev="warn" if h["state"] == "warn" else "ok")
@@ -2846,8 +2935,6 @@ def build_ops_model(
                 if not skip_capacity and v["alert_sev"] in ("crit", "warn"):
                     owners = [("lun", l["id"]) for l in _lun_capacity(v["lun_rows"])]
                     if v["snap_sev"] in ("crit", "warn"):
-                        # Snapshot and volume are alternate ways to quiet the reserve check.
-                        owners.append(("snap", v["id"]))
                         own = without_snap[v["id"]]
                     if owners:
                         if own in ("crit", "warn"):
@@ -2860,6 +2947,8 @@ def build_ops_model(
         quiet = hide.quiet
         for key, state in hide.states.items():
             objects[key]["hx"] = state
+            if key in page_rows:
+                page_rows[key]["hx"] = state
             if key[0] == "snap":
                 objects["vol", key[1]]["snap_hx"] = state
 
@@ -2933,7 +3022,7 @@ def build_ops_model(
                 return True
             if hide.alert_targets.get(alert["id"]) in quiet:
                 return False
-            if cond == "vol_health":
+            if cond in ("vol_health", "vol_snapshot"):
                 return False  # rebuilt from the volume's own checks and counted LUNs below
             if cond == "perf_latency":
                 return perf_kept(alert)
@@ -2947,11 +3036,16 @@ def build_ops_model(
         for vol in full["vol"]:
             if ("vol", vol["id"]) not in quiet:
                 volume_alert(vol)
-            elif not volume_checks[vol["id"]][1]:  # stale DB capacity already has its own lun_state alert
-                capacity = _lun_capacity(vol["lun_states"])
-                if capacity:
-                    reason = " · ".join("LUN %s capacity %s" % (l["name"], l["sev"]) for l in capacity)
-                    add_volume_alert(vol, _worst_sev(*(l["sev"] for l in capacity)), reason, reason)
+            else:
+                # A hidden volume can still be down or have a counted LUN exception.
+                down = vol.get("state") in VOLUME_DOWN
+                capacity = [] if volume_checks[vol["id"]][1] else _lun_capacity(vol["lun_states"])
+                if down or capacity:
+                    reasons = [vol["state"].capitalize()] if down else []
+                    reasons.extend("LUN %s capacity %s" % (l["name"], l["sev"]) for l in capacity)
+                    reason = " · ".join(reasons)
+                    sev = "crit" if down else _worst_sev(*(l["sev"] for l in capacity))
+                    add_volume_alert(vol, sev, reason, reason)
         perf_rows_out = [r for r in perf_rows_out if perf_kept(r)]
         if len(perf_rows_out) != len(na_perf_out["rows"]):
             na_perf_out.update(rows=perf_rows_out, counts=dict(na_perf_out["counts"], all=len(perf_rows_out)),
@@ -2992,6 +3086,8 @@ def build_ops_model(
         aggrs_out = counted("aggr", full["aggr"])
         vols_out = counted("vol", full["vol"])
     sm_out.sort(key=lambda s: ({"crit": 0, "warn": 1, "unknown": 2, "ok": 3}.get(s["sev"], 4), -(s["lag_min"] if s["lag_min"] is not None else -1)))
+    if quiet:
+        sm_out = counted("copy", sm_out)
     na_nodes_out.sort(key=lambda n: ({"crit": 0, "warn": 1, "unknown": 2, "ok": 3}.get(n["sev"], 4), n["node"].lower()))
     snap_overflow_cnt = sum(1 for v in vols_out if v.get("snap_overflow") and ("snap", v["id"]) not in quiet)
 
@@ -3066,18 +3162,21 @@ def build_ops_model(
         alert["not_read"] = bool(alert.get("not_read") or alert.get("stale") or alert["condition"] == "unreachable")
         if alert["not_read"]:
             not_read += 1
+    if hide is not None:
+        hide.alert_sources = {a["id"]: _alert_sources(a, live_owners, db_lun_alerts) for a in all_alerts}
     causes = None
     worked = set()
     if hide is not None and hide.doc.get("acks"):
         causes = page_causes(cause_model(), all_alerts, hide)
-        worked = {aid for c in causes if c.get("ack") and c["pri"] == "P1" for aid in c["alerts"]}
+        worked = {aid for c in causes if c.get("ack") for aid in c["alerts"]}
+    open_count = len(all_alerts) - len(worked)
     confirmed = {}
     for alert in all_alerts:
         if not alert["not_read"] and alert["pri"] != "P3" and alert["id"] not in worked:
             confirmed.setdefault(alert["chain_id"], alert)
     active_p1 = [a for a in confirmed.values() if a["pri"] == "P1"]
     active_p2 = [a for a in confirmed.values() if a["pri"] == "P2"]
-    active_p3 = [a for a in p3_alerts if not a["not_read"]]
+    active_p3 = [a for a in p3_alerts if not a["not_read"] and a["id"] not in worked]
     for items in (vcenters_out, aggrs_out, vols_out, sm_out, na_nodes_out, na_versions_out,
                   disk_rows_out, ems_rows_out, perf_rows_out, all_alerts):
         cluster_sites.update(x["site"] for x in items)
@@ -3229,7 +3328,7 @@ def build_ops_model(
             "p1_total": len(p1_alerts),
             "p2_total": len(p2_alerts),
             "p3_total": len(p3_alerts),
-            "alerts_open": len(all_alerts),
+            "alerts_open": open_count,
             "datastores": len(datastores_out),
             "aggregates": len(aggrs_out),
             "volumes": len(vols_out),
@@ -3292,7 +3391,7 @@ def build_ops_model(
             "p3": p3_alerts,
             "items": all_alerts,
             "counts": {
-                "open": len(all_alerts),
+                "open": open_count,
                 "not_read": not_read,
                 "p1": len(active_p1),
                 "p2": len(active_p2),
@@ -3317,7 +3416,7 @@ def build_ops_model(
     if quiet:
         # Keep ignored measurements in the tables, outside all totals.
         for kind, parent, field in (("aggr", model["netapp"], "aggregates"), ("vol", model["netapp"], "volumes"),
-                                    ("ds", model, "datastores")):
+                                    ("ds", model, "datastores"), ("copy", model["netapp"], "snapmirror")):
             parent[field] = [r for r in full[kind] if not r.get("hx", {}).get("hidden")]
     return model
 

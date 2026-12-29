@@ -17,7 +17,7 @@ ALERT_SEV_CSS = {"P3": "info", "P2": "warn", "P1": "crit"}
 ORDER = ("host_down", "ds_inaccessible", "capacity", "snapmirror", "disk", "node_ha", "host_load",
          "cluster_ha", "lun_state", "cert", "vc_services", "unmanaged", "vm_snapshot", "drift", "other")
 STORAGE = {"ds_capacity": "ds", "ds_inaccessible": "ds", "aggr_capacity": "aggr",
-           "vol_health": "vol", "perf_latency": "vol", "lun_state": "vol"}
+           "vol_health": "vol", "vol_snapshot": "vol", "perf_latency": "vol", "lun_state": "vol"}
 NEXT = {
     "host_down": "Check first: power state on the server's console, ping, running tasks in vCenter.",
     "cluster_ha": "Check first: who switched HA off, and is that work still going on?",
@@ -273,6 +273,8 @@ def _storage_title(row, obj, own):
     name, kind = row["obj_name"], row["obj_kind"]
     used = obj.get("used_pct") if kind == "ds" else obj.get("pct")
     raw = (own[0].get("title") or "").removesuffix(" (CRIT)")
+    if own[0].get("condition") == "vol_snapshot":
+        return raw
     if row["kind"] == "lun_state":
         return "LUN on %s: %s" % (name, raw.rsplit(" LUN ", 1)[1].lower()) if " LUN " in raw else raw
     if row["kind"] == "ds_inaccessible":
@@ -349,7 +351,14 @@ def _describe(row, obj, own, inv, allowed):
     kind, name = row["kind"], row["obj_name"]
     chain = row["chain"]
     unread = any(a.get("condition") == "unreachable" for a in own)
-    if row["obj_kind"] in ("vol", "aggr", "ds"):
+    if own[0].get("condition") == "vol_snapshot" and row["obj_kind"] == "vol":
+        chain.update(site=row["site"], vols=[{k: obj.get(k) for k in ("name", "cluster", "svm", "pct", "snap_pct")}])
+        row["title"] = _storage_title(row, obj, own)
+        row["next"] = "Check first: old snapshots on %s." % name
+        row["impact"] = {"text": "Snapshots can use space reserved for volume data."}
+        if "snapshots" in allowed:
+            row["links"].append("snapshots")
+    elif row["obj_kind"] in ("vol", "aggr", "ds"):
         _storage_detail(row, own, inv, allowed)
         row["title"] = _storage_title(row, obj, own)
     elif row["obj_kind"] == "host":
@@ -435,7 +444,7 @@ def problem_members(model, alerts, conditional, hide, inventory):
         cond, oid = a["condition"], a["object_id"]
         if cond not in STORAGE:
             continue
-        key = (STORAGE[cond], a.get("volume_id") or oid)
+        key = ("snap" if cond == "vol_snapshot" else STORAGE[cond], a.get("volume_id") or oid)
         if cond == "lun_state" or a.get("lun_id") in luns:
             key = ("lun", oid)
         owners[a["id"]] = (key, conditional.get(oid) if cond == "vol_health" else None)
@@ -473,9 +482,7 @@ def _action(row, obj, own, inv):
         target = "host"
     elif own[0].get("vm_ref"):
         target, oid = "vm", own[0]["vm_ref"]
-    elif (typ == "vol" and kind == "capacity" and not obj.get("snap_hx", {}).get("quiet")
-          and obj.get("snap_sev") in ("crit", "warn")
-          and any(a.get("condition") == "vol_health" and a.get("object_id") == oid for a in own)):
+    elif typ == "vol" and own[0].get("condition") == "vol_snapshot":
         target = "snap"
     rule = ops_hide.policy(kind, obj, bool(target), row.get("not_read"))
     row["hide_policy"] = rule.copy()
@@ -531,9 +538,14 @@ def _action(row, obj, own, inv):
 def page_causes(model, alerts, hide=None, original=None):
     inv = _Inventory(model)
     if hide:
-        # A datastore can be absent from the table while its outage still needs a row.
+        # Storage can be absent from the table while its outage still needs a row.
         for a in alerts:
-            if a.get("condition") == "ds_inaccessible":
+            if a.get("condition") == "vol_health":
+                oid = a["object_id"]
+                vol = hide.inventory.get(("vol", oid))
+                if vol and vol.get("state") in VOLUME_DOWN:
+                    inv.vol.setdefault(oid, vol)
+            elif a.get("condition") == "ds_inaccessible":
                 oid = a["object_id"]
                 if oid not in inv.ds and ("ds", oid) in hide.inventory:
                     inv.ds[oid] = hide.inventory["ds", oid]
@@ -549,7 +561,7 @@ def page_causes(model, alerts, hide=None, original=None):
         rank = ALERT_SEV_RANK[a["pri"]]
         if a.get("condition") in ("aggr_capacity", "vol_health", "perf_latency"):
             mark((typ, oid), rank)
-        if typ == "vol" and a.get("condition") != "lun_state" and not inv.down(oid):
+        if typ == "vol" and a.get("condition") not in ("lun_state", "vol_snapshot") and not inv.down(oid):
             mark(("chain", oid), rank)
         elif a.get("condition") == "ds_capacity" and oid in inv.ds:
             mark(("ds", oid), rank)
@@ -587,7 +599,7 @@ def page_causes(model, alerts, hide=None, original=None):
                 member = dict(kind=typ, id=oid, name=obj.get("name"), cond=cond, title=a.get("title"))
                 if cond == "vol_health" and inv.down(oid):
                     kind = "ds_inaccessible"
-                elif kind == "capacity" and typ != "aggr":
+                elif kind == "capacity" and typ != "aggr" and cond != "vol_snapshot":
                     typ, oid, obj, related = inv.capacity_root(typ, oid, obj, active)
         elif cond in ("disk_health", "ems", "node_health"):
             event = ""
@@ -622,6 +634,10 @@ def page_causes(model, alerts, hide=None, original=None):
             typ, oid = "", a.get("object_id") or aid
             obj = {"name": a.get("asset"), "site": a.get("site")}
         key = "%s:%s:%s" % (kind, typ, oid) if typ else "alert:" + aid
+        if cond == "vol_snapshot":
+            key = "snap:" + key
+        elif cond == "snapshots":
+            key = "vm_snapshot:" + aid
         if key not in groups:
             name = (obj.get("short") or obj.get("name") or obj.get("node") or obj.get("dst")
                     or (obj.get("cluster") if kind == "drift" else "") or a.get("asset") or "")
@@ -658,21 +674,23 @@ def page_causes(model, alerts, hide=None, original=None):
     for row in result:
         family, like, member, pct = actions[row["key"]]
         if family:
-            families[family].append(row)
+            families[family, row["pri"], bool(row.get("not_read"))].append(row)
         if like:
             sisters[row["kind"], row["hide_target"]["kind"], like].append(row)
         baseline = dict(level=row["pri"], pct=pct, members=1)
         if original is not None:
             original[row["key"]] = baseline
         if hide:
+            sources = {source for aid in row["alerts"] for source in hide.alert_sources.get(aid, ())}
             hide.causes[row["key"]] = dict(policy=row["hide_policy"], target=row.get("hide_target"), title=row["title"],
-                                           baseline=baseline)
-    for (scope, value, title), rows in families.items():
+                                           baseline=baseline, sources=sorted(sources))
+    for ((scope, value, title), pri, unread), rows in families.items():
         if len(rows) < 2:
             continue
         # Send the member table once, even for hundreds of hosts in one cluster.
         for row in rows:
-            row["group"] = dict(key=scope + "|" + value, title="%d %s" % (len(rows), title))
+            row["group"] = dict(key="|".join((scope, value, pri, "unread" if unread else "read")),
+                                title="%d %s" % (len(rows), title))
             if original is not None:
                 original[row["key"]]["members"] = len(rows)
             if hide:
@@ -685,6 +703,9 @@ def page_causes(model, alerts, hide=None, original=None):
                 row["like_this"] = dict(count=len(rows), label=label, scope=scope, what=what, value=value)
     if hide:
         hide.acknowledge(result)
+        for row in result:
+            if row.get("ack") and "group" in row:
+                actions[row["key"]][2]["ack"] = row["ack"]
     return result
 
 
@@ -797,8 +818,22 @@ def _lamp(name, feeds, problems, complete, present, family):
 
 def _over_volume_warn_limit(v, na):
     limit = v.get("warn") if _number(v.get("warn")) else na.get("vol_warn")
-    return (v.get("id") and v.get("sev") == "warn" and not v.get("stale")
+    # The open cause supplies the priority. Reserve overflow can make the volume itself red.
+    return (v.get("id") and not v.get("stale")
             and _number(v.get("pct")) and _number(limit) and v["pct"] >= limit)
+
+
+def _warnings(volumes, na, causes):
+    warnings = [c for c in causes if c["pri"] == "P2"]
+    eligible = {v["id"]: v for v in volumes if _over_volume_warn_limit(v, na)}
+    rolled, other = [], []
+    for c in warnings:
+        if (c["kind"] == "capacity" and c["obj_kind"] == "vol" and c["obj_id"] in eligible
+                and c.get("hide_target", {}).get("kind") != "snap"):
+            rolled.append(eligible[c["obj_id"]])
+        else:
+            other.append(c)
+    return rolled, other
 
 
 def _centers(model, causes, by_id, luns=None):
@@ -876,10 +911,7 @@ def _centers(model, causes, by_id, luns=None):
                                  for s in copies) if known else None)
         counts = Counter(p["pri"] for p in problems)
         # 1.194.0: volume warnings roll up into one row per Overview view so tab/banner counts match rows.
-        local_warn_vols = [v for v in vols if _over_volume_warn_limit(v, na)]
-        local_warn_ids = {v["id"] for v in local_warn_vols}
-        local_other_p2 = [p for p in problems if p["pri"] == "P2" and not (
-            p["kind"] == "capacity" and p["obj_kind"] == "vol" and p["obj_id"] in local_warn_ids)]
+        local_warn_vols, local_other_p2 = _warnings(vols, na, problems)
         result.append(dict(code=code, place=center.get("place") or "", vmware=vm, netapp=net,
                            p1=counts["P1"], p2=len(local_other_p2) + (1 if local_warn_vols else 0), p3=counts["P3"]))
         if "hx" in model:
@@ -896,21 +928,19 @@ def build_glance(model, luns=None, hide=None, rows=None):
         def counted(rows):
             return [r for r in rows or () if not (r.get("hx") or {}).get("quiet")]
         model = dict(model, datastores=counted(model.get("datastores")),
-                     netapp=dict(na, aggregates=counted(na.get("aggregates")), volumes=counted(na.get("volumes"))))
+                     netapp=dict(na, aggregates=counted(na.get("aggregates")), volumes=counted(na.get("volumes")),
+                                 snapmirror=counted(na.get("snapmirror"))))
     alerts = [a for a in (model.get("alerts") or {}).get("items") or () if a.get("pri") in ALERT_SEV_RANK]
     if rows is None:
         rows = page_causes(model, alerts, hide)
-    causes = [c for c in rows if not (c.get("ack") and c["pri"] == "P1")]
+    causes = [c for c in rows if not c.get("ack")]
     centers = _centers(model, causes, {a.get("id") or a.get("key") or "": a for a in alerts}, luns)
     read = _read(model)
     na = model.get("netapp") or {}
-    warn_vols = [v for v in (na.get("volumes") or ()) if _over_volume_warn_limit(v, na)]
-    warn_vol_ids = {v["id"] for v in warn_vols}
-    other_p2 = [c for c in causes if c["pri"] == "P2" and not (
-        c["kind"] == "capacity" and c["obj_kind"] == "vol" and c["obj_id"] in warn_vol_ids)]
+    warn_vols, other_p2 = _warnings(na.get("volumes") or (), na, causes)
     counts = {pri.lower(): sum(c["pri"] == pri for c in causes) for pri in ALERT_SEV_RANK}
     counts["p2"] = len(other_p2) + (1 if warn_vols else 0)
-    counts["alerts"] = len(alerts)
+    counts["alerts"] = sum(len(c["alerts"]) for c in causes)
     incomplete = (not read["total"] or read["not_read"] or any(c.get("not_read") for c in rows)
                   or any(not v.get("up") or v.get("fresh") != "ok" for v in model.get("vcenters") or ())
                   or any((na.get(k) or {}).get("unread_count") for k in ("disks", "perf", "ems")))

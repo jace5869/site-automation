@@ -154,7 +154,9 @@ def _validate(doc):
             timestamp = datetime.datetime.fromisoformat(row["at"])
             _check(timestamp.tzinfo is not None and timestamp.astimezone(BERLIN).utcoffset() == timestamp.utcoffset())
             if key == "acks":
-                _check(set(row) == {"id", "by", "at", "note", "level", "pct", "members"})
+                _check(set(row) - {"sources"} == {"id", "by", "at", "note", "level", "pct", "members"})
+                sources_read = row.get("sources", [])
+                _check(isinstance(sources_read, list) and all(_text(s) for s in sources_read))
                 _check(row["id"] not in ids and _note(row["note"]) == row["note"])
                 ids.add(row["id"])
                 _baseline(row)
@@ -382,14 +384,14 @@ class HideStore:
                 result = Resolution(dict(doc, today=today, error=""), pins)
                 result.resolve(inventory)
                 baselines = {}
-                if op in ("ack", "unack") or (op == "set" and "keys" in body):
+                if op in ("ack", "unack") or (op in ("set", "edit") and "keys" in body):
                     keys = body["keys"]
                     _check(isinstance(keys, list) and keys and all(_text(k) for k in keys) and len(set(keys)) == len(keys))
                     if len(keys) > 100:
                         raise HideError(6)
                     if not set(keys) <= (causes or {}).keys():
                         raise HideError(13)
-                    if op == "set":
+                    if op in ("set", "edit"):
                         items = []
                         for key in keys:
                             cause = causes[key]
@@ -410,7 +412,8 @@ class HideStore:
                     note = _note(body.get("note", ""))
                     for key in keys:
                         if op == "ack":
-                            ack = dict(id=key, by=actor, at=at, note=note, **causes[key]["baseline"])
+                            ack = dict(id=key, by=actor, at=at, note=note, sources=causes[key]["sources"],
+                                       **causes[key]["baseline"])
                             acks[key] = ack
                         else:
                             ack = acks.pop(key, None)
@@ -532,6 +535,8 @@ class Resolution:
         self.for_write = False
         self.inventory_only = False
         self.read_sources = set()
+        self.complete = set()
+        self.alert_sources = {}
 
     def _choice(self, key, obj):
         kind, oid = key
@@ -589,7 +594,9 @@ class Resolution:
             row = by_key.get(key)
             current = self.causes[key]["baseline"] if row else self.original.get(key)
             if not current:
-                self.ended[key] = (ack, "gone", key)
+                # Absence only proves recovery after every contributing read succeeded.
+                if ack.get("sources") and set(ack["sources"]) <= self.complete:
+                    self.ended[key] = (ack, "gone", key)
                 continue
             why = _worse(ack, current)
             if why:
@@ -765,7 +772,13 @@ class Resolution:
             if not old:
                 raise HideError(3)
             _check(old["mode"] != "show")
-            save(dict(old, **common), old)
+            row = dict(old, **common)
+            if "keys" in body:
+                key = (old.get("kind"), old.get("ref"))
+                _check([_key(item) for item in body["items"]] == [key])
+                if key in baselines:
+                    row["baseline"] = baselines[key]
+            save(row, old)
         else:
             items = [body["item"]] if op == "except" else body["items"]
             _check(isinstance(items, list) and items)
@@ -787,6 +800,10 @@ class Resolution:
                            where=_where(key[0], obj), id=old["id"] if old else uuid.uuid4().hex)
                 if key in baselines:
                     row["baseline"] = baselines[key]
+                elif (op == "set" and "keys" not in body and row["crit"] == "back"
+                      and self.states.get(key, {}).get("back") and len(obj.get("findings", {})) == 1):
+                    finding, current = next(iter(obj["findings"].items()))
+                    row["baseline"] = dict(current, key=finding)
                 save(row, old)
             _check(len({_key(i) for i in items}) == len(items))
 
