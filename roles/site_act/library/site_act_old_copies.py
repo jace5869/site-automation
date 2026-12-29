@@ -761,6 +761,12 @@ def run_host(params, check_mode, now, python_check):
     new = act_version(target) if not refused and not linked and os.path.isfile(target) else ""
     py = None
     for path in params["paths"]:
+        if os.path.abspath(path) != path:
+            # "..", "." or a doubled slash can name another file than the path reads as: never worked on.
+            why = "SA-ACT-02: %s left alone - write the path in full, without '.' or '..'." % path
+            copies.append(dict(path=path, kind="other", action="report", why=why, would=not apply))
+            lines.append(why)
+            continue
         if install_mode:
             try:
                 previous = os.lstat(path)
@@ -769,11 +775,12 @@ def run_host(params, check_mode, now, python_check):
                     raise
                 previous = None
         found = inspect(path, target)
-        if found["kind"] == "file" and (os.path.abspath(path) == os.path.abspath(target)
-                                        or (os.path.isfile(target) and os.path.samefile(path, target))):
-            why = "%s is the installed ACT: left as it is - take it out of site_act_old_bins." % path
-            copies.append(dict(found, action="report", why=why, would=not apply))
-            lines.append(why)
+        # The place ACT is installed in is never an "old copy": linking it would leave ACT as a link to itself.
+        if found["kind"] in ("file", "missing") and os.path.realpath(path) == os.path.realpath(target):
+            if found["kind"] == "file" or (will_install and not apply):     # Check says what the run will say
+                why = "%s is the installed ACT: left as it is - take it out of site_act_old_bins." % path
+                copies.append(dict(found, action="report", why=why, would=not apply))
+                lines.append(why)
             continue
         if install_mode:
             if found["kind"] == "ours" and os.path.realpath(path) == os.path.realpath(target):

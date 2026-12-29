@@ -88,11 +88,36 @@ class Copies(Base):
     def test_installed_path_check_mode(self):
         for install in (False, True):
             with self.subTest(install=install):
-                self.check_installed_path(os.path.join(self.opt, ".", "act"), install=install, check=True)
+                self.check_installed_path(self.target, install=install, check=True)
 
-    def test_installed_path_hard_link(self):
+    def test_path_not_written_in_full_is_left_alone(self):
+        # "sub/../act" reads as the installed ACT but names a file in another folder: neither is touched.
+        other = os.path.join(self.d, "other-bin")
+        os.makedirs(other)
+        self.write(os.path.join(self.d, "act"), OLD, 0o755)
+        os.symlink(other, os.path.join(self.opt, "sub"))
+        for path in (os.path.join(self.opt, "sub", "..", "act"), os.path.join(self.opt, ".", "act"),
+                     self.opt + os.sep + os.sep + "act", self.target + os.sep):
+            for kw in ({}, {"action": "delete"}, {"install": True}, {"check": True}, {"install": True, "check": True}):
+                with self.subTest(path=path, **kw):
+                    r = self.run_it(paths=[path], **kw)
+                    self.assertFalse(r["changed"])
+                    self.assertEqual(r["lines"], [
+                        "SA-ACT-02: %s left alone - write the path in full, without '.' or '..'." % path])
+                    self.assertEqual((text(self.target), text(os.path.join(self.d, "act"))), (NEW, OLD))
+                    self.assertTrue(stat.S_ISREG(os.lstat(self.target).st_mode))
+                    self.assertFalse(os.path.lexists(self.params()["backup_dir"]))
+
+    def test_hard_link_to_the_installed_act_is_an_old_copy(self):
+        # Another name for the same file is not the install path: it becomes our link, the installed ACT stays a file.
         os.link(self.target, self.act)
-        self.check_installed_path(self.act)
+        would = self.run_it(check=True)
+        r = self.run_it()
+        self.assertEqual([c["action"] for c in would["copies"]], [c["action"] for c in r["copies"]])
+        self.assertEqual(r["copies"][0]["action"], "link")
+        self.assertTrue(stat.S_ISREG(os.lstat(self.target).st_mode))
+        self.assertEqual(text(self.target), NEW)
+        self.assertEqual(os.readlink(self.act), self.target)
 
     def test_missing(self):
         r = self.run_it()
@@ -1128,6 +1153,18 @@ class Install(Base):
                 self.assertEqual(r["state"], "installed")
                 self.assertEqual(r["lines"], [
                     "%s not linked: %s is a link or not a folder: nothing was changed there." % (path, name)])
+
+    def test_install_path_listed_while_act_is_missing(self):
+        # Check and the real run say the same about the install path given as an "old copy".
+        os.unlink(self.target)
+        would = self.inst(paths=[self.target], check=True)
+        self.assertFalse(os.path.lexists(self.target))
+        r = self.inst(paths=[self.target])
+        line = "%s is the installed ACT: left as it is - take it out of site_act_old_bins." % self.target
+        self.assertIn(line, would["lines"])
+        self.assertIn(line, r["lines"])
+        self.assertTrue(stat.S_ISREG(os.lstat(self.target).st_mode))
+        self.assertEqual(text(self.target), self.JOBS)
 
     def test_parent_folder_missing_or_symlink(self):
         self.write(self.target, self.JOBS, 0o755)

@@ -12675,7 +12675,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     item_id = page_key
                     item_title = portal_access.PAGES[page_key]["label"]
                 else:
-                    if not cfg.page_allowed(cn, "ops"):
+                    if ((self.granted_page_keys is not None and "ops" not in self.granted_page_keys)
+                            or not cfg.page_allowed(cn, "ops")):
                         msg = portal_access.denied_message(cfg, "ops")
                         portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": msg})
                         return self._send(403, {"error": msg})

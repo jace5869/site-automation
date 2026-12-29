@@ -677,6 +677,8 @@
     previous = "";
     if (dlg.open) dlg.close();
     root.classList.add("b-empty");
+    const text = (code ? code + " - " : "") + message, shown = root.querySelector(".b-inventory .b-inventory-msg");
+    if (shown) { shown.textContent = text; return; }   // same card on every refresh: an open Feedback form stays
     const card = document.createElement("section"), heading = document.createElement("h1");
     card.className = "card panel b-inventory";
     card.setAttribute("role", "status");
@@ -695,7 +697,10 @@
     docs.textContent = "Docs";
     actions.href = base + (document.body.dataset.start === "1" ? "actions" : "") + "?q=container";
     actions.textContent = "Find container actions";
-    card.append(head, (code ? code + " - " : "") + message, next, docs, " · ", actions);
+    const msg = document.createElement("span");
+    msg.className = "b-inventory-msg";
+    msg.textContent = text;
+    card.append(head, msg, next, docs, " · ", actions);
     root.querySelector(".b-inventory")?.remove();
     root.append(card);
   }

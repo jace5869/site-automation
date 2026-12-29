@@ -614,6 +614,12 @@ The path contains something other than a recognized ACT, the link cannot be reso
 taken during installation. Check the file or link on that server and confirm which program belongs there.
 If another job was installing ACT, wait for it to finish and run Check again.
 
+The code also names a path in `site_act_old_bins` that is not written in full (it holds `.`, `..` or a doubled
+slash). Write the path as it is on the server, for example `/usr/local/bin/act`.
+
+A line "... is the installed ACT: left as it is" means the install path itself is in `site_act_old_bins`.
+Nothing is wrong on the server; take that path out of the list.
+
 ### What the jobs change
 
 Since 1.53.0 every job that can run ACT on a host looks for old copies, with ACT on or off. That is the runbooks

@@ -266,7 +266,9 @@ class OpsPageFeedbackHtmlTests(unittest.TestCase):
         self.assertIn('root.classList.add("b-empty")', note)
         self.assertIn('window.SAOpsFeedback.mount(feedback, root,', note)
         self.assertIn('head.append(heading, feedback)', note)
-        self.assertIn('card.append(head,', note)
+        self.assertIn('card.append(head, msg,', note)
+        # A refresh with the card already there changes its text only (an open Feedback form is not thrown away).
+        self.assertLess(note.index('if (shown) { shown.textContent = text; return; }'), note.index('createElement("section")'))
         with open(os.path.join(FILES, "static", "site-bar.css")) as f:
             self.assertIn("#containers.b-empty>:not(.b-inventory){display:none", f.read())
 
@@ -376,8 +378,20 @@ class OpsPageFeedbackApiAndAdminTests(unittest.TestCase):
         _, raw = _req(handler, portal, "GET", "/api/ops/feedback?type=page", cn=ADMIN_CN)
         self.assertEqual([r["item_id"] for r in json.loads(raw)["rows"]], ["snapmirror"])
         self.assertEqual(_req(handler, portal, "POST", "/api/ops/feedback", cn=VIEWER_CN, body=ad)[0], 201)
+        alert = {"item_id": "alert-1", "item_type": "alert", "rating": "noisy"}
+        self.assertEqual(_req(handler, portal, "POST", "/api/ops/feedback", cn=SM_ONLY_CN, body=alert)[0], 403)
+        # The same for the VI & NetApp page: an access row for it does not open its problem feedback either.
+        doc, err = cfg.access.read(for_write=True)
+        rev = cfg.access.revision(doc, err)
+        doc = copy.deepcopy(doc)
+        doc["portal_page_access"]["ops"]["View"]["person"].append(SM_ONLY_CN)
+        cfg.access.save(doc, rev, ADMIN_CN, "2026-01-01T00:00:01Z")
+        cfg.grant_store.reload()
+        self.assertTrue(cfg.page_allowed(SM_ONLY_CN, "ops"))
+        self.assertEqual(_req(handler, portal, "POST", "/api/ops/feedback", cn=SM_ONLY_CN, body=alert)[0], 403)
         self.assertEqual(_req(handler, portal, "POST", "/api/ops/feedback", cn=SM_ONLY_CN,
-                              body={"item_id": "alert-1", "item_type": "alert", "rating": "noisy"})[0], 403)
+                              body={"item_id": "ops", "item_type": "page", "rating": "useful"})[0], 403)
+        self.assertEqual(_req(handler, portal, "POST", "/api/ops/feedback", cn=NO_INSIGHTS_CN, body=alert)[0], 201)
 
         # NO_INSIGHTS has ops, not insights
         self.assertEqual(_req(handler, portal, "POST", "/api/ops/feedback", cn=NO_INSIGHTS_CN,
