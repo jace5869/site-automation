@@ -176,7 +176,11 @@ class ViAttnBrowserTests(unittest.TestCase):
         }
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(os.path.join(tmp, "log.jsonl")), cache_catalog=False, start_ad=False)
-        state = {"user": OPERATOR1, "view": view, "fleet": fleet, "db": db, "posts": [], "ops_gets": 0, "stamp_live_rev": False}
+        state = {
+            "user": OPERATOR1, "view": view, "fleet": fleet, "db": db,
+            "posts": [], "ops_gets": 0, "stamp_live_rev": False,
+            "ops_gate": None, "ops_gate_hit": None, "ops_fail_once": 0,
+        }
 
         class FakeCollector:
             def view(self):
@@ -223,6 +227,24 @@ class ViAttnBrowserTests(unittest.TestCase):
                     upstream = "/" + upstream
                 if self.command == "GET" and upstream.split("?")[0] == "/api/ops":
                     state["ops_gets"] += 1
+                    if state.get("ops_fail_once"):
+                        code = int(state["ops_fail_once"])
+                        state["ops_fail_once"] = 0
+                        raw = json.dumps({"error": "Simulated ops read failure"}).encode("utf-8")
+                        self.send_response(code)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
+                        return
+                    if state.get("ops_gate"):
+                        gate = state["ops_gate"]
+                        hit = state.get("ops_gate_hit")
+                        state["ops_gate"] = None
+                        state["ops_gate_hit"] = None
+                        if hit:
+                            hit.set()
+                        gate.wait(10)
                 parsed_body = None
                 if self.command == "POST" and upstream == "/api/ops/hide":
                     try:
@@ -2219,6 +2241,336 @@ class ViAttnBrowserTests(unittest.TestCase):
             self.assertTrue(add_posts, "K3: expected add_rule POST, got %r" % state2["posts"])
             self.assertEqual(add_posts[-1]["status"], 200)
             self.assertEqual(add_posts[-1]["body"].get("value"), "newpref_")
+
+    # F2: settle window blocks starting a hold while a non-timer read is in flight
+    def test_f2_settle_blocks_starting_hold_until_followup_read_lands(self):
+        base_url, state, api_req = self._start()
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+
+        cdp.js("[...document.querySelectorAll('.attn-grp')].find(x => x.innerText.includes('snapshot')).querySelector('.attn-gtoggle').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-grp.open .attn-tick')", timeout=5))
+
+        cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('aggr1_ssd_a01')).querySelector('.attn-ack').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
+        cdp.js("""(() => {
+          const inp = document.querySelector('[data-attn-ack-inp]');
+          inp.value = 'f2 note';
+          inp.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+
+        gate = threading.Event()
+        hit = threading.Event()
+        self.addCleanup(gate.set)
+        state["ops_gate"] = gate
+        state["ops_gate_hit"] = hit
+
+        cdp.js("document.querySelector('[data-attn-ack-save]').click()")
+        self.assertTrue(hit.wait(10), "follow-up /api/ops read did not start after Acknowledge Save")
+        time.sleep(0.1)
+
+        # While follow-up read is in flight: Acknowledge on another row opens no form and shows toast
+        cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('esx03 is down')).querySelector('.attn-ack').click()")
+        time.sleep(0.1)
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 0, "Acknowledge opened a form while follow-up read was in flight")
+        want_toast = "Reading the list again. Try again in a moment."
+        self.assertTrue(
+            cdp.js("[...document.querySelectorAll('.gl-toast')].some(t => t.innerText.includes(%s))" % json.dumps(want_toast)),
+            "expected settle toast %r, got %r" % (want_toast, cdp.js("[...document.querySelectorAll('.gl-toast')].map(t => t.innerText)")),
+        )
+
+        # Ticking a member leaves it unchecked and does not hold the page
+        cdp.js("document.querySelector('.attn-grp.open .attn-tick').click()")
+        time.sleep(0.1)
+        self.assertFalse(cdp.js("document.querySelector('.attn-grp.open .attn-tick').checked"), "checkbox stayed checked while follow-up read was in flight")
+        self.assertFalse(cdp.js("!!document.querySelector('.attn-head .attn-held')"), "held cue appeared while follow-up read was in flight")
+
+        # After follow-up read finishes, both Acknowledge and ticking work
+        gate.set()
+        self._wait_rev(cdp, 1)
+
+        cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('esx03 is down')).querySelector('.attn-ack').click()")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.attn-ackform').length === 1", timeout=5))
+        cdp.js("document.querySelector('[data-attn-ack-cancel]').click()")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.attn-ackform').length === 0", timeout=5))
+
+        cdp.js("document.querySelector('.attn-grp.open .attn-tick').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.attn-grp.open .attn-tick').checked && !!document.querySelector('.attn-head .attn-held')", timeout=5))
+
+    # F1: timer read in flight when hold starts is discarded; Cancel runs owed read within 1 timer second
+    def test_f1_timer_read_during_hold_discards_then_owed_read_on_cancel(self):
+        base_url, state, api_req = self._start()
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+
+        ops0 = api_req("/portal/api/ops", OPERATOR2)[1]
+        esx = next(c for c in ops0["causes"] if c["obj_name"] == "esx03")
+        st_w, res_w = api_req("/portal/api/ops/hide", OPERATOR2, {
+            "op": "ack", "revision": ops0["hx"]["revision"], "keys": [esx["key"]], "note": "op2-timer",
+        })
+        self.assertEqual(st_w, 200)
+
+        gate = threading.Event()
+        hit = threading.Event()
+        self.addCleanup(gate.set)
+        state["ops_gate"] = gate
+        state["ops_gate_hit"] = hit
+
+        cdp.js("window.__testClock.tick(50)")
+        self.assertTrue(hit.wait(10), "timer /api/ops read did not start")
+
+        cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('aggr1_ssd_a01')).querySelector('.attn-ack').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
+        cdp.js("""(() => {
+          const inp = document.querySelector('[data-attn-ack-inp]');
+          inp.value = 'keep while timer lands';
+          inp.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+
+        gate.set()
+        time.sleep(0.3)
+
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 1)
+        self.assertEqual(cdp.js("document.querySelector('[data-attn-ack-inp]')?.value"), "keep while timer lands")
+        self.assertTrue(cdp.js("[...document.querySelectorAll('.attn-row')].some(r => r.innerText.includes('esx03 is down'))"))
+        self.assertEqual(cdp.js("window.__viOps.getData().hx.revision"), 0)
+        self.assertFalse(cdp.js("!!document.querySelector('.attn-head .attn-notice')"))
+
+        # Cancel clears the hold; one 1s timer tick runs the owed read
+        cdp.js("document.querySelector('[data-attn-ack-cancel]').click()")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.attn-head .attn-held')", timeout=5))
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.tick(1)")
+        self._wait_rev(cdp, res_w["revision"])
+        self.assertGreaterEqual(state["ops_gets"], 1, "owed read did not run within 1 timer second after Cancel")
+        self.assertIn("esx03", cdp.js("document.querySelector('.attn-bw')?.innerText || ''"))
+        self.assertFalse(cdp.js("[...document.querySelectorAll('.attn-row')].some(r => r.innerText.includes('esx03 is down'))"))
+
+    # F1: non-timer answer arriving on a held page (settle limit over) changes nothing and shows no notice
+    def test_f1_nontimer_read_during_hold_after_settle_changes_nothing(self):
+        base_url, state, api_req = self._start()
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+
+        ops0 = api_req("/portal/api/ops", OPERATOR2)[1]
+        esx = next(c for c in ops0["causes"] if c["obj_name"] == "esx03")
+        st_w, res_w = api_req("/portal/api/ops/hide", OPERATOR2, {
+            "op": "ack", "revision": ops0["hx"]["revision"], "keys": [esx["key"]], "note": "op2-nontimer",
+        })
+        self.assertEqual(st_w, 200)
+
+        gate = threading.Event()
+        hit = threading.Event()
+        self.addCleanup(gate.set)
+        state["ops_gate"] = gate
+        state["ops_gate_hit"] = hit
+
+        cdp.js("window.__viOps.refresh()")
+        self.assertTrue(hit.wait(10), "manual /api/ops read did not start")
+
+        # Move past the 10 s settle limit so a hold can start while the non-timer read is still in flight
+        cdp.js("window.__testClock.advanceMs(11000)")
+        cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('aggr1_ssd_a01')).querySelector('.attn-ack').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
+        cdp.js("""(() => {
+          const inp = document.querySelector('[data-attn-ack-inp]');
+          inp.value = 'survives non-timer';
+          inp.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+
+        gate.set()
+        time.sleep(0.35)
+
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 1, "non-timer read dropped the open Ack form")
+        self.assertEqual(cdp.js("document.querySelector('[data-attn-ack-inp]')?.value"), "survives non-timer", "non-timer read dropped the note")
+        self.assertEqual(cdp.js("window.__viOps.getData().hx.revision"), 0, "non-timer read replaced ST.data while held")
+        self.assertTrue(cdp.js("[...document.querySelectorAll('.attn-row')].some(r => r.innerText.includes('esx03 is down'))"))
+        self.assertFalse(cdp.js("!!document.querySelector('.attn-head .attn-notice')"), "non-timer read showed an unexpected notice")
+
+        # After Cancel, one timer tick runs the owed read
+        cdp.js("document.querySelector('[data-attn-ack-cancel]').click()")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.attn-head .attn-held')", timeout=5))
+        cdp.js("window.__testClock.tick(1)")
+        self._wait_rev(cdp, res_w["revision"])
+
+    # F3: pressing "Acknowledge ticked" twice keeps note, moves 5-min limit on typing, survives tick change, saves note
+    def test_f3_acknowledge_ticked_twice_keeps_note_moves_limit_and_survives_tick_change(self):
+        base_url, state, api_req = self._start()
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+
+        cdp.js("[...document.querySelectorAll('.attn-grp')].find(x => x.innerText.includes('snapshot')).querySelector('.attn-gtoggle').click()")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.attn-grp.open .attn-tick').length >= 3", timeout=5))
+        cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick')[0].click()")
+        cdp.js("document.querySelector('[data-attn-tick-ack]').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
+        cdp.js("""(() => {
+          const inp = document.querySelector('[data-attn-ack-inp]');
+          inp.value = 'ticket CHG-123';
+          inp.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+
+        # Tick a second member and press "Acknowledge ticked" again
+        cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick')[1].click()")
+        cdp.js("document.querySelector('[data-attn-tick-ack]').click()")
+        time.sleep(0.1)
+
+        self.assertEqual(cdp.js("document.querySelector('[data-attn-ack-inp]')?.value"), "ticket CHG-123", "second press wiped the note")
+        self.assertIn("2", cdp.js("document.querySelector('.attn-ack-lbl')?.textContent || ''"))
+        self.assertTrue(cdp.js("document.activeElement && document.activeElement.hasAttribute('data-attn-ack-inp')"), "second press did not focus the note field")
+
+        txt_before = cdp.js("document.querySelector('.attn-held-txt')?.textContent || ''")
+        cdp.js("window.__testClock.advanceMs(4 * 60 * 1000)")
+        cdp.js("""(() => {
+          const inp = document.querySelector('[data-attn-ack-inp]');
+          inp.value = 'ticket CHG-123 updated';
+          inp.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+        txt_after = cdp.js("document.querySelector('.attn-held-txt')?.textContent || ''")
+        self.assertNotEqual(txt_after, txt_before, "typing after second press did not move holdUntil display: %r" % txt_after)
+
+        cdp.js("window.__testClock.advanceMs(4 * 60 * 1000); window.__testClock.tick(50);")
+        time.sleep(0.2)
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 1, "form expired because typing after second press did not re-arm the 5-min limit")
+
+        # Tick and untick member 2: note must stay (Neon's case)
+        cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick')[2].click()")
+        time.sleep(0.1)
+        self.assertEqual(cdp.js("document.querySelector('[data-attn-ack-inp]')?.value"), "ticket CHG-123 updated", "ticking member 2 wiped the typed note")
+        self.assertIn("3", cdp.js("document.querySelector('.attn-ack-lbl')?.textContent || ''"))
+        cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick')[2].click()")
+        time.sleep(0.1)
+        self.assertEqual(cdp.js("document.querySelector('[data-attn-ack-inp]')?.value"), "ticket CHG-123 updated", "unticking member 2 wiped the typed note")
+        self.assertIn("2", cdp.js("document.querySelector('.attn-ack-lbl')?.textContent || ''"))
+
+        state["posts"].clear()
+        cdp.js("document.querySelector('[data-attn-ack-save]').click()")
+        self._wait_rev(cdp, 1)
+        self.assertEqual(state["posts"][0]["status"], 200)
+        self.assertEqual(state["posts"][0]["body"]["note"], "ticket CHG-123 updated")
+        self.assertEqual(len(state["posts"][0]["body"]["keys"]), 2)
+
+    # F4 + F5: failed read + held shows "error, held"; Pause + held cue says "Auto-refresh is paused."
+    def test_f4_f5_error_held_head_and_paused_cue(self):
+        base_url, state, api_req = self._start()
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+
+        # F4: error + ticked member -> head says "error, held"
+        state["ops_fail_once"] = 500
+        cdp.console_errors.clear()
+        cdp.js("window.__viOps.refresh()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.gl-read-slot .gl-live')?.textContent.trim() === 'error'", timeout=10))
+        self.assertTrue(cdp.js("document.querySelector('.gl-read-slot .gl-live').classList.contains('bad')"))
+
+        cdp.js("[...document.querySelectorAll('.attn-grp')].find(x => x.innerText.includes('snapshot')).querySelector('.attn-gtoggle').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-grp.open .attn-tick')", timeout=5))
+        cdp.js("document.querySelector('.attn-grp.open .attn-tick').click()")
+        time.sleep(0.1)
+        self.assertEqual(cdp.js("document.querySelector('.gl-read-slot .gl-live').textContent.trim()"), "error, held")
+        self.assertTrue(cdp.js("document.querySelector('.gl-read-slot .gl-live').classList.contains('bad')"))
+        err_title = cdp.js("document.querySelector('.gl-read-slot .gl-live').title")
+        self.assertIn("Refresh failed", err_title)
+        self.assertIn("Held while a form is open or members are ticked in Needs attention.", err_title)
+
+        cdp.js("document.querySelector('a.gl-tab[data-tab=\"vmware\"]').click()")
+        time.sleep(0.1)
+        self.assertEqual(cdp.js("document.querySelector('.gl-read-slot .gl-live').textContent.trim()"), "error, held")
+
+        cdp.js("document.querySelector('a.gl-tab[data-tab=\"overview\"]').click()")
+        time.sleep(0.1)
+        cdp.js("document.querySelector('.attn-grp.open .attn-tick').click()")
+        time.sleep(0.1)
+        self.assertEqual(cdp.js("document.querySelector('.gl-read-slot .gl-live').textContent.trim()"), "error")
+
+        cdp.js("window.__viOps.refresh()")
+        self.assertTrue(cdp.wait_js("/^every \\d+ s$/.test(document.querySelector('.gl-read-slot .gl-live')?.textContent.trim() || '')", timeout=10))
+
+        # F5 + F4: Pause on + open form -> cue says "Auto-refresh is paused." and head stays "paused" with both in title
+        def click_more_item(label):
+            cdp.js("document.querySelector('.gl-menu-wrap > button.gl-btn').click()")
+            self.assertTrue(cdp.wait_js("!!document.querySelector('.gl-menu-wrap.open .gl-menu-item')", timeout=5))
+            ok = cdp.js("""((lbl) => {
+              const b = [...document.querySelectorAll('.gl-menu-wrap.open .gl-menu-item')].find(x => x.textContent.includes(lbl));
+              if (!b) return false;
+              b.click();
+              return true;
+            })(%s)""" % json.dumps(label))
+            self.assertTrue(ok, "More menu item %r not found" % label)
+
+        click_more_item("Pause auto-refresh")
+        self.assertTrue(cdp.wait_js("document.querySelector('.gl-read-slot .gl-live')?.textContent.trim() === 'paused'", timeout=5))
+        cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('aggr1_ssd_a01')).querySelector('.attn-ack').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-head .attn-held-txt')", timeout=5))
+        cue_paused = cdp.js("document.querySelector('.attn-head .attn-held-txt').textContent")
+        self.assertIn("Auto-refresh is paused.", cue_paused)
+        self.assertNotIn("Refreshes by itself", cue_paused)
+        self.assertEqual(cdp.js("document.querySelector('.gl-read-slot .gl-live').textContent.trim()"), "paused")
+        p_title = cdp.js("document.querySelector('.gl-read-slot .gl-live').title")
+        self.assertIn("paused", p_title.lower())
+        self.assertIn("Held while a form is open or members are ticked", p_title)
+        self.assertNotIn("Refreshes by itself", p_title)
+
+        # the 5-minute limit does not run while paused: six paused minutes later, Resume starts it again
+        cdp.js("window.__testClock.advanceMs(6 * 60 * 1000)")
+        cdp.js("window.__testClock.tick(3)")
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 1, "the limit ran while paused")
+        click_more_item("Resume auto-refresh")
+        self.assertTrue(cdp.wait_js("document.querySelector('.gl-read-slot .gl-live')?.textContent.trim() === 'held'", timeout=5))
+        cdp.js("window.__testClock.tick(3)")
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 1, "Resume dropped the open form at once")
+        self.assertFalse(cdp.js("!!document.querySelector('.attn-head .attn-notice')"), "Resume showed the 5-minute notice at once")
+        self.assertIn("Refreshes by itself at ", cdp.js("document.querySelector('.attn-head .attn-held-txt').textContent"))
+        cdp.js("window.__testClock.advanceMs(5 * 60 * 1000 + 2000)")
+        cdp.js("window.__testClock.tick(1)")
+        self.assertTrue(cdp.wait_js("document.querySelectorAll('.attn-ackform').length === 0", timeout=5), "the limit did not end the hold after Resume")
+
+    # F6: Undo in Being worked with 404 shows the error and triggers a fresh read of page data
+    def test_f6_undo_404_shows_error_and_refetches(self):
+        base_url, state, api_req = self._start()
+        ops0 = api_req("/portal/api/ops", OPERATOR1)[1]
+        ag = next(c for c in ops0["causes"] if c["obj_name"] == "aggr1_ssd_a01")
+        st1, r1 = api_req("/portal/api/ops/hide", OPERATOR1, {
+            "op": "ack", "revision": ops0["hx"]["revision"], "keys": [ag["key"]], "note": "gone soon",
+        })
+        self.assertEqual(st1, 200)
+
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+        self._wait_rev(cdp, r1["revision"])
+        self.assertTrue(cdp.js("document.querySelector('.attn-bw-row')?.innerText.includes('aggr1_ssd_a01')"))
+
+        # Clear aggr1_ssd_a01 on the server without bumping revision -> real 404 SA-HIDE-13 on unack
+        na_ag = state["view"]["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]
+        na_ag["used"] = int(na_ag["size"] * 0.50)
+
+        state["ops_gets"] = 0
+        state["posts"].clear()
+        cdp.console_errors.clear()
+        cdp.js("document.querySelector('.attn-bw-row .attn-undo').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.attn-head .attn-notice')?.innerText.includes('SA-HIDE-13')", timeout=10))
+        self.assertEqual(state["posts"][0]["status"], 404)
+        self.assertTrue(cdp.wait_js("!document.querySelector('.attn-bw-row')", timeout=10), "Undo 404 did not re-read page data to clear stale row")
+        self.assertGreaterEqual(state["ops_gets"], 1, "Undo 404 did not issue a follow-up GET /api/ops")
+        self.assertIn("SA-HIDE-13", cdp.js("document.querySelector('.attn-head .attn-notice')?.innerText || ''"))
+
+    # F7: resize event closes Hide menu and re-renders Overview so held cue and head badge clear
+    def test_f7_hide_menu_resize_clears_hold_cue_and_head(self):
+        base_url, state, api_req = self._start()
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+
+        self.assertTrue(cdp.js("!!document.querySelector('[data-attn-hidemenu]')"), "expected a row with Hide dropdown menu")
+        cdp.js("document.querySelector('[data-attn-hidemenu]').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-menu')", timeout=5))
+        self.assertTrue(cdp.js("!!document.querySelector('.attn-head .attn-held')"), "held cue did not appear when Hide menu opened")
+        self.assertEqual(cdp.js("document.querySelector('.gl-read-slot .gl-live').textContent.trim()"), "held")
+
+        cdp.js("window.dispatchEvent(new Event('resize'))")
+        time.sleep(0.15)
+        self.assertFalse(cdp.js("!!document.querySelector('.attn-menu')"), "Hide menu did not close on resize")
+        self.assertFalse(cdp.js("!!document.querySelector('.attn-head .attn-held')"), "held cue stayed after resize closed Hide menu")
+        self.assertRegex(cdp.js("document.querySelector('.gl-read-slot .gl-live').textContent.trim()"), r"^every \d+ s$")
 
 
 if __name__ == "__main__":

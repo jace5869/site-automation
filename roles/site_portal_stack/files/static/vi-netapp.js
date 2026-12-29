@@ -5019,7 +5019,10 @@
       sub: "every " + REFRESH_SEC + " s",
       on: function () {
         ST.paused = !ST.paused;
+        /* the 5-minute limit does not run while paused: Resume starts it again, it never fires at once */
+        if (!ST.paused && attnIsHeld()) attnTouchHold();
         renderReadSlot();
+        attnUpdateHeldText();
         toast(ST.paused ? "Paused - the page keeps what it shows" : "Auto-refresh on (every " + REFRESH_SEC + " s)");
       }
     });
@@ -5147,17 +5150,27 @@
   function renderReadSlot() {
     if (!UI.readSlot) return;
     /* a held page says so in the head too: the cue above the list is not in view on the other tabs */
-    var held = !ST.paused && attnIsHeld();
-    if (held && !ATTN.holdUntil) attnTouchHold();
+    var held = attnIsHeld();
+    if (held && !ST.paused && !ATTN.holdUntil) attnTouchHold();
+    var heldLine = "Held while a form is open or members are ticked in Needs attention." +
+      (ST.paused ? "" : (" Refreshes by itself at " + hmAt(ATTN.holdUntil) + "."));
+    var liveTxt = ST.err ? (held ? "error, held" : "error")
+      : ST.paused ? "paused"
+        : held ? "held"
+          : ("every " + REFRESH_SEC + " s");
+    var liveTitle = ST.err
+      ? (held ? (ST.err + " " + (ST.paused ? "Auto-refresh is paused (More > Resume). " : "") + heldLine) : ST.err)
+      : ST.paused
+        ? (held ? ("Auto-refresh is paused (More > Resume). " + heldLine) : "Auto-refresh is paused (More > Resume)")
+        : held ? heldLine
+          : ("The page reads feeds again every " + REFRESH_SEC + " s (More > Pause)");
     var wrap = el("div", "gl-read-slot", [
       hxHeaderChip(),
       readLine(true),
       el("span", "gl-live" + (ST.err ? " bad" : (ST.paused || held) ? " paused" : ""), [
         el("i", null, null, {"aria-hidden": "true"}),
-        ST.err ? "error" : ST.paused ? "paused" : held ? "held" : ("every " + REFRESH_SEC + " s")
-      ], {title: ST.err ? ST.err : ST.paused ? "Auto-refresh is paused (More > Resume)"
-        : held ? "Held while a form is open or members are ticked in Needs attention. Refreshes by itself at " + hmAt(ATTN.holdUntil) + "."
-          : "The page reads feeds again every " + REFRESH_SEC + " s (More > Pause)"})
+        liveTxt
+      ], {title: liveTitle})
     ]);
     keyParts(wrap);
     patchChildrenByKey(UI.readSlot, wrap, false);
@@ -5316,21 +5329,19 @@
   /* ---------- fetching with ETag & sequence ordering ---------- */
   function applyOpsRefresh(res, manual, seq, done, fromTimer) {
     if (seq <= ST.appliedSeq) { done(); return; }
-    if (fromTimer && attnIsHeld()) { done(); return; }
+    if (attnIsHeld()) { done(); ATTN.owed = true; return; }
     if (res.notModified) {
       var failedBefore = !!ST.err;
       ST.etag = res.etag;
       ST.err = "";
       ST.dataAtHm = hmNow();
       ST.appliedSeq = seq;
+      ATTN.owed = false;
       done();
       if (WALL || failedBefore) renderAll(true);
       else renderHeaderState();
       if (manual) toast("Read again - nothing changed");
       return;
-    }
-    if (!fromTimer && attnIsHeld()) {
-      attnResetWork(!!manual);
     }
     var prev = {
       data: ST.data, etag: ST.etag, err: ST.err, at: ST.dataAtHm,
@@ -5375,6 +5386,7 @@
       throw e;
     }
     ST.appliedSeq = seq;
+    ATTN.owed = false;
     done();
     if (GRP.on) grpFetch();
     if (hasHide()) hxFetchSheet(false);
@@ -5384,15 +5396,27 @@
     opts = opts || {};
     var fromTimer = !!opts.fromTimer;
     if (!fromTimer && attnIsHeld()) {
-      attnResetWork(!!manual);
+      if (!manual) {
+        ATTN.owed = true;
+        return;
+      }
+      attnResetWork(true);
       if (!WALL && ST.data) renderPane("overview");
     }
     var seq = ++ST.reqSeq;
+    if (!fromTimer) {
+      ATTN.settleSeq = seq;
+      ATTN.settleUntil = Date.now() + ATTN_SETTLE_MS;
+    }
     ST.inflight += 1;
     ST.fetching = true;
     function done() {
       ST.inflight = Math.max(0, ST.inflight - 1);
       ST.fetching = ST.inflight > 0;
+      if (!fromTimer && ATTN.settleSeq === seq) {
+        ATTN.settleSeq = 0;
+        ATTN.settleUntil = 0;
+      }
     }
     var headers = {};
     if (ST.etag) headers["If-None-Match"] = ST.etag;
@@ -5409,6 +5433,10 @@
       })
       .then(function (res) {
         if (dragKey) {
+          if (ST.pendingRefresh) {
+            if (seq <= ST.pendingRefresh.seq) { done(); return; }
+            ST.pendingRefresh.done();
+          }
           ST.pendingRefresh = {res: res, manual: manual, seq: seq, done: done, fromTimer: fromTimer};
           return;
         }
@@ -5417,7 +5445,7 @@
       .catch(function (err) {
         done();
         if (seq <= ST.appliedSeq) return;
-        if (fromTimer && attnIsHeld()) return;
+        if (attnIsHeld()) { ATTN.owed = true; return; }
         ST.err = "Refresh failed " + hmNow() + " - showing data from " + (ST.dataAtHm || "earlier") + " (" + String((err && err.message) || err) + ")";
         try {
           /* everything again from the kept data: "All good" goes, and nothing half drawn stays */
@@ -6525,6 +6553,7 @@
   function hxOpenPop(anchor, targets, key, popOpts) {
     popOpts = popOpts || {};
     if (HX.pop && key && HX.pop.key === key) { hxClosePop(true); return; }
+    if (popOpts.fromAttn && !attnCanStartHold()) return;
     hxClosePop(false, !!popOpts.fromAttn);
     var one = targets.length === 1 ? targets[0] : null;
     var o = one && one.obj;
@@ -7615,6 +7644,7 @@
   /* ---------- 1.204.0: Needs attention actions, groups, member table, Being worked ---------- */
   var ATTN_CONFLICT_MSG = "The list changed. Check it and try again.";
   var ATTN_HOLD_MS = 5 * 60 * 1000;
+  var ATTN_SETTLE_MS = 10 * 1000;
   var ATTN_HOLD_EXPIRED_MSG = "Refreshed after 5 minutes. The open form and the ticks were dropped.";
   var ATTN = {
     openGrps: Object.create(null),
@@ -7628,9 +7658,20 @@
     menuAnchor: null,
     listRev: 0,
     holdUntil: 0,
+    owed: false,
+    settleSeq: 0,
+    settleUntil: 0,
     notice: null
   };
 
+  function attnSettling() {
+    return !!(ATTN.settleSeq && Date.now() < ATTN.settleUntil);
+  }
+  function attnCanStartHold() {
+    if (attnIsHeld() || !attnSettling()) return true;
+    toast("Reading the list again. Try again in a moment.");
+    return false;
+  }
   function attnHasTicks() {
     var gks = Object.keys(ATTN.ticks);
     for (var i = 0; i < gks.length; i++) {
@@ -7649,16 +7690,18 @@
     ATTN.holdUntil = Date.now() + ATTN_HOLD_MS;
   }
   function attnHeldText() {
-    if (!ATTN.holdUntil) attnTouchHold();
     var who = attnHasOpenForm()
       ? "Page held while the form is open."
       : "Page held while members are ticked.";
+    if (ST.paused) return who + " Auto-refresh is paused.";
+    if (!ATTN.holdUntil) attnTouchHold();
     return who + " Refreshes by itself at " + hmAt(ATTN.holdUntil) + ".";
   }
   function attnUpdateHeldText() {
     if (!attnIsHeld() || !document.querySelector) return;
     var node = document.querySelector(".attn-held-txt");
     if (node) node.textContent = attnHeldText();
+    if (!WALL) renderReadSlot();
   }
   function attnResetWork(clearNotice) {
     ATTN.ackForm = null;
@@ -7756,7 +7799,7 @@
     }
     if (!attnIsHeld()) ATTN.holdUntil = 0;
     else if (!ATTN.holdUntil) attnTouchHold();
-    if (!WALL && !!ST.heldShown !== (!ST.paused && attnIsHeld())) renderReadSlot();
+    if (!WALL && !!ST.heldShown !== attnIsHeld()) renderReadSlot();
   }
   function attnAckConfirmText(doc, fallbackLbl) {
     var skipped = Number(doc && doc.skipped) || 0;
@@ -7950,7 +7993,7 @@
       ATTN.menuKey = "";
       ATTN.menuAnchor = null;
       if (!attnIsHeld()) ATTN.holdUntil = 0;
-      if (!skipRender && !WALL && ST.data) renderPane("overview");
+      if (skipRender !== true && !WALL && ST.data) renderPane("overview");
     }
   }
   function attnPlaceMenu(menu, anchor) {
@@ -8074,8 +8117,8 @@
       "data-attn-ack-inp": "1"
     });
     inp.addEventListener("input", function () {
-      if (ATTN.ackForm === af) {
-        af.note = inp.value;
+      if (ATTN.ackForm && ATTN.ackForm.formKey === formKey) {
+        ATTN.ackForm.note = inp.value;
         attnTouchHold();
         attnUpdateHeldText();
       }
@@ -8442,6 +8485,7 @@
       ATTN.notice = null;
       renderPane("overview");
     } else if (t.hasAttribute("data-attn-ackopen")) {
+      if (!attnCanStartHold()) return;
       ATTN.notice = null;
       attnCloseMenu(true);
       if (HX.pop) hxClosePop(false, true);
@@ -8457,13 +8501,21 @@
       }
       renderPane("overview");
     } else if (t.hasAttribute("data-attn-tick-ack")) {
+      if (!attnCanStartHold()) return;
       ATTN.notice = null;
       attnCloseMenu(true);
       if (HX.pop) hxClosePop(false, true);
       var gkAck = at("tick-ack");
       var tKeys = attnDecodeKeys(at("keys"));
       if (!tKeys.length || tKeys.length > HX_MAX_BATCH) return;
-      ATTN.ackForm = {formKey: "tick:" + gkAck, keys: tKeys, label: at("lbl") || plural(tKeys.length, "problem"), note: "", busy: false, err: "", openRev: ATTN.listRev};
+      var tickFk = "tick:" + gkAck;
+      var tickLbl = at("lbl") || plural(tKeys.length, "problem");
+      if (ATTN.ackForm && ATTN.ackForm.formKey === tickFk) {
+        ATTN.ackForm.keys = tKeys;
+        ATTN.ackForm.label = tickLbl;
+      } else {
+        ATTN.ackForm = {formKey: tickFk, keys: tKeys, label: tickLbl, note: "", busy: false, err: "", openRev: ATTN.listRev};
+      }
       ATTN.ackFocus = true;
       attnTouchHold();
       renderPane("overview");
@@ -8492,10 +8544,15 @@
           if (status === 409) {
             attnResetWork(false);
             ATTN.notice = {msg: ATTN_CONFLICT_MSG};
+            renderPane("overview");
           } else {
             ATTN.notice = {msg: hxErrLine(code, msg)};
+            renderPane("overview");
+            if (!attnIsHeld()) {
+              ST.etag = "";
+              fetchData(false);
+            }
           }
-          renderPane("overview");
         }
       });
     } else if (t.hasAttribute("data-attn-grp")) {
@@ -8513,6 +8570,7 @@
     } else if (t.hasAttribute("data-attn-hidemenu")) {
       ev.preventDefault();
       ev.stopPropagation();
+      if (!attnCanStartHold()) return;
       ATTN.notice = null;
       var mKey = at("menu-key") || "";
       var mAnchor = t;
@@ -8528,6 +8586,7 @@
     } else if (t.hasAttribute("data-attn-pop")) {
       ev.preventDefault();
       ev.stopPropagation();
+      if (!attnCanStartHold()) return;
       ATTN.notice = null;
       var pKey = at("pop-key") || "";
       var anchor = (ATTN.menu && ATTN.menuAnchor && ATTN.menuAnchor.isConnected) ? ATTN.menuAnchor : t;
@@ -8545,6 +8604,7 @@
     } else if (t.hasAttribute("data-attn-tick-hide")) {
       ev.preventDefault();
       ev.stopPropagation();
+      if (!attnCanStartHold()) return;
       ATTN.notice = null;
       var gkHide = at("tick-hide");
       var hAnchor = t;
@@ -8580,6 +8640,10 @@
     try { pair = JSON.parse(t.getAttribute("data-attn-tick") || "[]"); } catch (e) { return; }
     if (!Array.isArray(pair) || pair.length !== 2) return;
     var gk = pair[0], ck = pair[1];
+    if (t.checked && !attnCanStartHold()) {
+      t.checked = false;
+      return;
+    }
     if (!ATTN.ticks[gk]) ATTN.ticks[gk] = Object.create(null);
     if (t.checked) ATTN.ticks[gk][ck] = true;
     else delete ATTN.ticks[gk][ck];
@@ -8616,8 +8680,8 @@
       attnCommitAck();
     }
   }, true);
-  window.addEventListener("resize", attnCloseMenu);
-  window.addEventListener("hashchange", attnCloseMenu);
+  window.addEventListener("resize", function () { attnCloseMenu(); });
+  window.addEventListener("hashchange", function () { attnCloseMenu(); });
   window.addEventListener("scroll", function (ev) {
     if (!ATTN.menu || (ev.target && ev.target.closest && ev.target.closest(".attn-menu"))) return;
     if (ATTN.menuAnchor && ATTN.menuAnchor.isConnected && ATTN.menuAnchor.getClientRects().length) {
@@ -8746,6 +8810,13 @@
           if (!WALL && ST.data) renderPane("overview");
           fetchData(false);
         }
+        return;
+      }
+      if (ATTN.owed && !attnSettling()) {
+        ATTN.owed = false;
+        ST.etag = "";
+        ST.countdown = REFRESH_SEC;
+        fetchData(false, {fromTimer: true});
         return;
       }
       ST.countdown = ST.countdown <= 1 ? REFRESH_SEC : (ST.countdown - 1);
