@@ -6423,6 +6423,8 @@ def portal_bar(cfg, user, page, preview_denied=False, until=None, ask=False, rep
 class _ReportBody(HTMLParser):
     """Locate the original opening tag without rewriting the report or matching comments or scripts."""
     head_end = None
+    ignored = ("title", "textarea", "template", "noscript", "xmp", "iframe", "noembed", "noframes")
+    depth = 0
 
     class Found(Exception):
         pass
@@ -6435,6 +6437,12 @@ class _ReportBody(HTMLParser):
         return pos + column
 
     def handle_starttag(self, tag, attrs):
+        if tag in self.ignored:
+            self.depth += 1
+        if self.depth:
+            return
+        if tag == "frameset" and self.head_end is not None:
+            raise self.Found(None)
         if tag == "body":
             raise self.Found(self.tag_start() + len(self.get_starttag_text()))
         if self.head_end is not None:
@@ -6442,6 +6450,10 @@ class _ReportBody(HTMLParser):
             raise self.Found(self.head_end)
 
     def handle_endtag(self, tag):
+        if self.depth:
+            if tag in self.ignored:
+                self.depth -= 1
+            return
         if tag == "head":
             self.head_end = self.rawdata.index(">", self.tag_start()) + 1
 
@@ -6450,7 +6462,7 @@ class _ReportBody(HTMLParser):
             self.feed(text)
         except self.Found as found:
             pos = found.args[0]
-            return text[:pos] + bar + text[pos:]
+            return text if pos is None else text[:pos] + bar + text[pos:]
         if self.head_end is not None:
             return text[:self.head_end] + bar + text[self.head_end:]
         return text
@@ -8873,156 +8885,92 @@ class NetappLive(object):
         return (304, "", tag) if etag_matches(etag_in, tag) else (200, body, tag)
 
 
-REPORT_WEB_TABS_DEFAULT = (
-    ("Certificates", ("*certificate*", "*trust store*", "PKI *")),
-    ("VMware", ("VM *", "VMs *", "VMware*", "ESXi*", "vCenter*")),
-    ("Horizon", ("Horizon*",)),
-    ("Tenable.sc", ("Tenable*",)),
-    ("Windows", ("Windows*", "Active Directory*", "AD *", "ACT for Windows*")),
-    ("Network and storage", ("Network*", "NetApp*", "ONTAP*", "Cisco UCS*", "UCS*", "SolarWinds*")),
-    ("Linux", ("Linux*", "Podman -*", "Security*", "Health check*", "Troubleshoot*", "Patch*", "Database*", "Service watch*",
-               "POA&M*", "STIG*", "Evaluate-STIG*", "Log analysis*", "fapolicyd*", "Apply approved*", "Mail relay*",
-               "ACT - *", "Disk - *", "Service - *")),
-    ("ServiceNow and AAP", ("ServiceNow*", "AAP *", "Report website*", "Site portal*", "Site - *",
-                            "Workflow gate*", "Workflow end*", "Triage - *")),
-)
 _REPORT_INDEX_CACHE = {}
 _REPORT_INDEX_CACHE_LOCK = threading.Lock()
 _REPORT_INDEX_HTML_MAX = 2 * 1024 * 1024
+_REPORT_AREA_RE = re.compile(r'<section\s+class="area(?:\s[^"]*)?"([^>]*)>', re.I)
 _REPORT_AREA_ATTR_RE = re.compile(r'data-area="([a-z0-9-]+)"', re.I)
 _REPORT_AREA_H2_RE = re.compile(r'<h2\s+id="h-a\d+">([^<]+?)<span\s+class="n">', re.I)
-_REPORT_AREA_LBL_RE = re.compile(r'<label\s+for="t[1-9]\d*">(?:<span[^>]*>[^<]*</span>\s*)?([^<]+?)<span', re.I)
+_REPORT_NAME_RE = re.compile(r'<(?:a|span)\s+class="rn"[^>]*>([^<]+)<', re.I)
+_REPORT_AREA_LBL_RE = re.compile(r'<label\s+for="t[1-9]\d*">(?:<span[^>]*>[^<]*</span>\s*)?([^<]+)<', re.I)
 
 
 def _report_area_slug(name):
     return re.sub(r"[^a-z0-9]+", "-", str(name or "").strip().lower()).strip("-")
 
 
-def _report_area_of(name):
-    low = str(name or "").lower()
-    for tab_name, patterns in REPORT_WEB_TABS_DEFAULT:
-        if any(fnmatch.fnmatchcase(low, pat.lower()) for pat in patterns):
-            return tab_name
-    head = str(name or "").split(" - ", 1)
-    return head[0].strip() if len(head) == 2 and head[0].strip() else "Other"
-
-
-def _cached_report_file(path, key_kind, parser):
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    stamp = (int(st.st_mtime_ns), st.st_size)
-    ck = (key_kind, path)
-    with _REPORT_INDEX_CACHE_LOCK:
-        hit = _REPORT_INDEX_CACHE.get(ck)
-        if hit and hit[0] == stamp:
-            return hit[1]
-    val = parser(path, st.st_size)
-    with _REPORT_INDEX_CACHE_LOCK:
-        if len(_REPORT_INDEX_CACHE) >= 8 and ck not in _REPORT_INDEX_CACHE:
-            _REPORT_INDEX_CACHE.clear()
-        _REPORT_INDEX_CACHE[ck] = (stamp, val)
-    return val
-
-
-def _parse_index_json(path, _size):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            doc = json.load(fh)
-    except (OSError, ValueError):
-        return None
-    return doc if isinstance(doc, dict) and isinstance(doc.get("reports"), list) else None
-
-
-def _parse_index_html_areas(path, size):
-    if size > _REPORT_INDEX_HTML_MAX:
-        return None
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            text = fh.read(_REPORT_INDEX_HTML_MAX)
-    except OSError:
-        return None
-    areas = set()
-    for m in _REPORT_AREA_ATTR_RE.finditer(text):
-        slug = _report_area_slug(m.group(1))
-        if slug:
-            areas.add(slug)
-    for rx in (_REPORT_AREA_H2_RE, _REPORT_AREA_LBL_RE):
-        for m in rx.finditer(text):
-            slug = _report_area_slug(html.unescape(m.group(1)))
-            if slug:
-                areas.add(slug)
-    return frozenset(areas)
+def _parse_index_html_areas(text):
+    """Match report names within their published area, including sites with custom tabs."""
+    areas = {}
+    blocks = _REPORT_AREA_RE.split(text)
+    if len(blocks) == 1:  # Older indexes only have tab labels.
+        labels = {_report_area_slug(html.unescape(label)) for label in _REPORT_AREA_LBL_RE.findall(text)}
+        if "vmware" in labels:
+            areas["vmware"] = ("vmware", "VMware")
+        if "network-and-storage" in labels:
+            areas["netapp"] = ("network-and-storage", "Network and storage")
+        elif "netapp" in labels:
+            areas["netapp"] = ("netapp", "NetApp")
+        return areas
+    for i in range(1, len(blocks), 2):
+        attr = _REPORT_AREA_ATTR_RE.search(blocks[i])
+        block = blocks[i + 1].partition("</section>")[0]
+        heading = _REPORT_AREA_H2_RE.search(block)
+        name = html.unescape(heading[1]).strip() if heading else ""
+        slug = attr[1] if attr else _report_area_slug(name)
+        if not slug:
+            continue
+        for match in _REPORT_NAME_RE.finditer(block):
+            report = html.unescape(match[1]).strip().lower()
+            if report.startswith(("vm ", "vms ", "vmware", "esxi", "vcenter")):
+                areas.setdefault("vmware", (slug, name or slug))
+            elif report.startswith(("netapp", "ontap")):
+                areas.setdefault("netapp", (slug, name or slug))
+            if len(areas) == 2:
+                return areas
+    return areas
 
 
 def _index_html_areas(root):
-    return _cached_report_file(os.path.join(root, "index.html"), "html", _parse_index_html_areas)
+    path = os.path.realpath(os.path.join(root, "index.html"))
+    if not path.startswith(root + os.sep):
+        return {}
+    st = os.stat(path)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > _REPORT_INDEX_HTML_MAX or not os.access(path, os.R_OK):
+        return {}
+    stamp = (st.st_mtime_ns, st.st_size)
+    with _REPORT_INDEX_CACHE_LOCK:
+        hit = _REPORT_INDEX_CACHE.get(path)
+        if hit and hit[0] == stamp:
+            return hit[1]
+        with open(path, "rb") as fh:
+            data = fh.read(_REPORT_INDEX_HTML_MAX + 1)
+        if len(data) > _REPORT_INDEX_HTML_MAX:
+            return {}
+        areas = _parse_index_html_areas(data.decode("utf-8"))
+        if len(_REPORT_INDEX_CACHE) >= 8 and path not in _REPORT_INDEX_CACHE:
+            _REPORT_INDEX_CACHE.clear()
+        _REPORT_INDEX_CACHE[path] = (stamp, areas)
+        return areas
 
 
 def vi_report_links(cfg, cn, netapp_only=False):
-    """Return viewer-scoped deep links from VI & NetApp into the Reports index areas."""
-    reports_dir = getattr(cfg, "reports", "")
-    viewer_fn = getattr(cfg, "viewer_133", None)
-    if not cn or not reports_dir or not callable(viewer_fn) or not viewer_fn(cn):
-        return []
+    """Link Reports viewers to the first published area for each side. Opening a report checks its own rights."""
     try:
-        root = os.path.realpath(reports_dir)
-        index = _cached_report_file(os.path.join(root, "index.json"), "json", _parse_index_json)
-        html_areas = _index_html_areas(root)
-        vm_slug = ""
-        na_slug = ""
-        if index is not None:
-            restricted_fn = getattr(cfg, "page_restricted", None)
-            allowed_fn = getattr(cfg, "page_allowed", None)
-            visible_default = set()
-            visible_heads = set()
-            with access_pinned(cfg):
-                for r in index["reports"]:
-                    if not isinstance(r, dict):
-                        continue
-                    rel = str(r.get("latest") or r.get("page") or "")
-                    if not rel or rel.startswith("/") or ".." in rel.split("/"):
-                        continue
-                    if callable(restricted_fn) and callable(allowed_fn):
-                        owners = portal_access.report_pages(root, rel, index)
-                        if any(restricted_fn(cn, k) and not allowed_fn(cn, k) for k in owners):
-                            continue
-                    name = str(r.get("name") or r.get("key") or "")
-                    visible_default.add(_report_area_slug(_report_area_of(name)))
-                    if " - " in name:
-                        visible_heads.add(_report_area_slug(name.split(" - ", 1)[0]))
-            if not netapp_only and "vmware" in visible_default and (html_areas is None or "vmware" in html_areas):
-                vm_slug = "vmware"
-            if "network-and-storage" in visible_default and (html_areas is None or "network-and-storage" in html_areas):
-                na_slug = "network-and-storage"
-            elif html_areas is not None and "netapp" in html_areas and ("netapp" in visible_heads or "network-and-storage" in visible_default):
-                na_slug = "netapp"
-        elif html_areas is not None:
-            if not netapp_only and "vmware" in html_areas:
-                vm_slug = "vmware"
-            if "network-and-storage" in html_areas:
-                na_slug = "network-and-storage"
-            elif "netapp" in html_areas:
-                na_slug = "netapp"
-        else:
+        if not cfg.reports or not cfg.viewer_133(cn):
             return []
+        areas = _index_html_areas(os.path.realpath(cfg.reports))
         out = []
-        if vm_slug:
+        for key, label in (("vmware", "VMware reports"), ("netapp", "NetApp reports")):
+            if key not in areas or (netapp_only and key == "vmware"):
+                continue
+            slug, name = areas[key]
             out.append({
-                "key": "vmware",
-                "label": "VMware reports",
-                "href": "%sreports/#area=%s" % (cfg.path, vm_slug),
-                "area": vm_slug,
-                "area_name": "VMware",
-            })
-        if na_slug:
-            out.append({
-                "key": "netapp",
-                "label": "NetApp reports",
-                "href": "%sreports/#area=%s" % (cfg.path, na_slug),
-                "area": na_slug,
-                "area_name": "NetApp" if na_slug == "netapp" else "Network and storage",
+                "key": key,
+                "label": label,
+                "href": "%sreports/#area=%s" % (cfg.path, slug),
+                "area": slug,
+                "area_name": name,
             })
         return out
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -12069,7 +12017,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 st = os.stat(full)
             except OSError:
                 return self._send(404, b"Not found", "text/plain")
-            attachment = os.path.basename(os.path.dirname(full)).endswith("-files")
+            attachment = any(part.endswith("-files") for part in relative.split(os.sep)[:-1])
             portal_skin = cfg.skin if ctype.startswith("text/html") and not attachment else ""
             report_index = full == os.path.join(root, "index.html")
             tag = (('"%x-%x-%s%s"' % (int(st.st_mtime_ns), st.st_size, portal_skin, "-share" if report_index else ""))

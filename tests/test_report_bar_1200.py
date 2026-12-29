@@ -11,12 +11,14 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from test_portal_145 import Cdp145, _find_chrome, rw, sp, t144
+from test_portal_145 import _find_chrome, rw, sp, t144
+from render_field_148 import CdpClient
 import test_report_web as web_tests
 
 STATIC = Path(sp.__file__).parent / "static"
 ADMIN = t144.CN
 READER = "READER.TEST.Q.1234567891"
+LIMITED = "LIMITED.TEST.Q.1234567892"
 BAR = '<div class="rb-appbar">'
 
 
@@ -34,6 +36,9 @@ def publish(root):
                                                 report_email_header_text="SITEA", awx_job_id=7, awx_job_template_name="Linux")
         js = rw.page_script(raw)
         web = rw.back_link(rw.web_page(raw, [], look), rel, "index.html", portal="/portal/")
+        # Keep the publisher's external script, dropping the standalone inline fallbacks blocked by REPORT_CSP.
+        if js:
+            web = re.sub(r"<script>.*?</script>", "", rw.INLINE_RE.sub("", web), flags=re.S)
         pages[rel] = rw.deferred_page(web, rel, js, rw.page_script_name(raw))
         if js:
             (root / rw.report_script_file(js)).write_text(js)
@@ -55,10 +60,11 @@ class Reports(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
         cls.pages = publish(cls.root)
+        (cls.root / "index.json").write_text('{"reports":[{"name":"Linux","latest":"atlas.html"}]}')
         (cls.root / "actions.json").write_text('{"actions":{}}')
         cls.cfg = sp.Config(dict(PORTAL_DATA=tmp.name, PORTAL_REPORTS=tmp.name, PORTAL_PATH="/portal/",
                                  PORTAL_ACTIONS=str(cls.root / "actions.json"), PORTAL_ADMINS=[ADMIN],
-                                 PORTAL_VIEWERS=[ADMIN, READER], PORTAL_PAGE_ACCESS_ENFORCE=True,
+                                 PORTAL_READERS=[ADMIN, READER], PORTAL_PAGE_ACCESS_ENFORCE=True,
                                  PORTAL_MY_ACCESS="1", PORTAL_OPERATIONS="1", PORTAL_WALL="0", PORTAL_TITLE="Site portal"))
         cls.handler = sp.make_handler(cls.cfg, sp.Portal(cls.cfg, start_ad=False), str(STATIC))
 
@@ -97,6 +103,10 @@ class Reports(unittest.TestCase):
                     self.assertEqual(page.count("static/report-bar.css"), 1)
                     self.assertEqual(page.count("static/report-bar.js"), 1)
                     self.assertEqual(page.count("static/portal.js"), int(rel == "index.html"))
+                    if rel.split(".")[0] in rw.WEB_LOOKS or rel == "index.html":
+                        self.assertRegex(page, r'<script src="site-report\.[a-f0-9]{64}\.js"></script>')
+                        self.assertNotIn('<script id="site-report-js">', page)
+                        self.assertNotIn("<script>", page)
                     self.assertTrue(page.endswith(re.split(r"<body\b[^>]*>", original, maxsplit=1, flags=re.I)[1]))
                     self.assertEqual(page.count('id="ask-act"'), int(rel != "index.html"))
 
@@ -141,14 +151,36 @@ class Reports(unittest.TestCase):
             self.assertNotIn(">Admin</a>", page)
 
     def test_fragments_and_downloads(self):
-        (self.root / "run-files").mkdir(exist_ok=True)
+        (self.root / "run-files/sub").mkdir(parents=True, exist_ok=True)
         for rel, data in (("snippet.htm", "<p>no body</p>"), ("export.csv", "<body>CSV"),
+                          ("run-files/sub/saved.html", "<html><head></head><body>Nested</body></html>"),
                           ("run-files/saved.html", "<html><head></head><body>Saved</body></html>")):
             (self.root / rel).write_text(data)
             code, headers, body = self.get(rel)
             self.assertEqual((code, body), (200, data))
             if "-files/" in rel:
                 self.assertIn("attachment", headers["Content-Disposition"])
+
+    def test_reports_root_is_not_an_attachment_folder(self):
+        root = self.root / "x-files"
+        root.mkdir()
+        (root / "index.html").write_text(self.pages["index.html"])
+        with patch.object(self.cfg, "reports", str(root)):
+            code, headers, page = self.get("")
+            self.assertEqual(code, 200)
+            self.assertNotIn("Content-Disposition", headers)
+            self.assertIn(BAR, page)
+
+    def test_body_boundaries(self):
+        for tag in ("title", "textarea", "template", "noscript", "xmp", "iframe", "noembed", "noframes", "script"):
+            with self.subTest(tag=tag):
+                start = '<html><head><%s><body></%s></head><body>' % (tag, tag)
+                self.assertEqual(sp._ReportBody().insert(start + "ok", BAR), start + BAR + "ok")
+        start = ('<HTML><HEAD><!-- <body> --><TEMPLATE><template><BODY></template><body></TEMPLATE>\n'
+                 '</HEAD><BODY title="1 > 0">')
+        self.assertEqual(sp._ReportBody().insert(start + "ok", BAR), start + BAR + "ok")
+        frames = "<html><head></head>\n<frameset><frame></frameset></html>"
+        self.assertEqual(sp._ReportBody().insert(frames, BAR), frames)
 
     def test_old_html_and_fallback(self):
         for start in ('<BODY title="1 > 0">', ''):
@@ -166,10 +198,19 @@ class Reports(unittest.TestCase):
                 self.assertIn('<h1>Test</h1>', fallback)
 
     def test_only_one_template(self):
-        with patch.object(self.cfg, "viewer_133", return_value=False), \
-                patch.object(self.cfg, "template_grant_keys", side_effect=lambda cn, role: {"jt_7": "Linux"} if role == "view" else {}), \
-                patch.object(sp.portal_access, "template_report", return_value=True):
-            code, _, page = self.get("atlas.html", READER)
+        self.assertTrue(self.cfg.readers_restricted)
+        self.assertFalse(self.cfg.viewer_133(LIMITED))
+        self.assertEqual(self.get("atlas.html", LIMITED)[0], 403)
+        grant = dict(target_type="person", subject=LIMITED, roles=["view"], controller="https://aap.corp.example.mil",
+                     templates=[dict(key="jt_7", name="Linux", view=True)])
+        with patch.object(self.cfg, "aap_url", grant["controller"]), \
+                patch.object(self.cfg.grant_store, "active_template_grants", return_value=[grant]), \
+                patch.object(sp, "template_catalog", return_value={"jt_7": {"name": "Linux"}}):
+            self.assertEqual(self.cfg.template_grant_keys(LIMITED, "view"), {"jt_7": "Linux"})
+            self.assertFalse(self.cfg.viewer_133(LIMITED))
+            self.assertEqual(self.get("", LIMITED)[0], 403)
+            self.assertEqual(self.get("brief.html", LIMITED)[0], 403)
+            code, _, page = self.get("atlas.html", LIMITED)
             self.assertEqual(code, 200)
             nav = re.search('<nav class="rb-nav".*?</nav>', page)[0]
             self.assertIn('<a aria-current="page">Reports</a>', nav)
@@ -213,19 +254,31 @@ class Reports(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         base = "http://127.0.0.1:%s/portal/" % srv.server_port
-        c = Cdp145(_find_chrome(), 1280, 720)
+        c = CdpClient(_find_chrome(), 1280, 720)
         self.addCleanup(c.close)
+        c.call("Page.addScriptToEvaluateOnNewDocument", source="""
+          window.violations = [];
+          document.addEventListener('securitypolicyviolation', e => violations.push(e.violatedDirective));
+        """)
         for width in (1280, 800):
             c.call("Emulation.setDeviceMetricsOverride", width=width, height=720, deviceScaleFactor=1, mobile=False)
             for theme in ("light", "dark"):
                 for rel, skin in (("atlas.html", "atlas"), ("brief.html", "metro"), ("ops.html", "strata"), ("", "contour-lite")):
                     with self.subTest(width=width, theme=theme, page=rel):
+                        c.console_errors.clear()
                         c.call("Emulation.setEmulatedMedia", media="screen")
                         c.go(base + "reports/" + rel + "?look=" + skin)
-                        c.wait_js("!!document.querySelector('.rb-appbar .b-user')")
-                        c.js("document.querySelector('.rb-appbar .b-user').click()")
-                        c.wait_js("!document.querySelector('.b-usermenu').hidden")
-                        c.js("document.querySelector('#rb-theme-%s').click()" % theme)
+                        self.assertTrue(c.wait_js("!!document.querySelector('.rb-appbar .b-user')"))
+                        self.assertTrue(c.js("!!window.siteReport"))
+                        other = "dark" if theme == "light" else "light"
+                        for prefix, value in (("rb-", theme), ("", other), ("rb-", theme)):
+                            if prefix:
+                                c.js("document.querySelector('.rb-appbar .b-user').click()")
+                                self.assertTrue(c.wait_js("!document.querySelector('.b-usermenu').hidden"))
+                            c.js("document.querySelector('#%stheme-%s').click()" % (prefix, value))
+                            self.assertEqual(c.js("""[document.documentElement.dataset.theme,
+                              document.querySelector('#theme input:checked').value,
+                              document.querySelector('#rb-theme input:checked').value]"""), [value] * 3)
                         c.js("document.fonts.ready.then(() => true)")
                         self.assertEqual(c.js("document.documentElement.dataset.theme"), theme)
                         self.assertEqual(c.js("document.querySelector('.rb-appbar #look').value"), skin)
@@ -247,10 +300,12 @@ class Reports(unittest.TestCase):
                         c.call("Emulation.setEmulatedMedia", media="screen")
                         c.js("""document.querySelectorAll('details.sec').forEach(e => e.open = true);
                                 scrollTo({top:450,behavior:'instant'})""")
-                        c.wait_js("document.querySelector('.rb-appbar').getBoundingClientRect().bottom < 0")
+                        self.assertTrue(c.wait_js("document.querySelector('.rb-appbar').getBoundingClientRect().bottom < 0"))
                         self.assertTrue(c.js("""Math.abs(document.querySelector('.appbar,.top').getBoundingClientRect().top) < 1"""))
+                        self.assertEqual(c.js("window.violations"), [])
+                        self.assertEqual(c.console_errors, [])
                         c.js("""document.querySelector('.rb-nav a[href="/portal/jobs"]').click()""")
-                        c.wait_js("location.pathname === '/portal/jobs' && document.body.dataset.page === 'jobs'")
+                        self.assertTrue(c.wait_js("location.pathname === '/portal/jobs' && document.body.dataset.page === 'jobs'"))
 
 
 if __name__ == "__main__":

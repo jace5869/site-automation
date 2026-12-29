@@ -5,7 +5,7 @@
 Covers:
 - Viewer with Reports right gets both "VMware reports" and "NetApp reports" links;
   viewer without Reports right gets neither.
-- Areas with no visible report (missing or gated by a restricted page) are omitted.
+- Links follow matching report names in the published HTML, including custom tabs.
 - Real index built by site_report_web.index_html using roles/site_email/defaults/main.yml
   report_web_tabs resolves to exact area IDs; 1.199.0-shape indexes (no id="area-..."
   or data-area) resolve via heading/label fallback in both board and legacy themes.
@@ -18,7 +18,6 @@ Covers:
   no horizontal scroll on either page.
 Placeholders only: SITEA, SITEB, corp.example.mil, 192.0.2.x, OPERATOR1, OPERATOR2.
 """
-import copy
 import importlib.util
 import json
 import os
@@ -30,6 +29,8 @@ import threading
 import time
 import unittest
 from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -64,7 +65,7 @@ def _load_tabs():
         return yaml.safe_load(fh)["report_web_tabs"]
 
 
-def _sample_reports(include_vmware=True, include_netapp=True, include_linux=True, snap_only_netapp=False):
+def _sample_reports(include_vmware=True, include_netapp=True, include_linux=True):
     out = []
     if include_vmware:
         out.append({
@@ -83,38 +84,21 @@ def _sample_reports(include_vmware=True, include_netapp=True, include_linux=True
                        "counts": {"critical": 0, "warning": 1, "low": 0}}],
         })
     if include_netapp:
-        if snap_only_netapp:
-            out.append({
-                "key": "netapp-snapshot-reclaim-estimate",
-                "name": "NetApp - snapshot reclaim estimate",
-                "title": "SITEA: 120 GB reclaimable",
-                "status": "ok",
-                "when": "2026-12-28 08:10 UTC",
-                "job": "102",
-                "page": "netapp-snapshot-reclaim-estimate/2026-12-28.html",
-                "latest": "netapp-snapshot-reclaim-estimate/latest.html",
-                "counts": {"critical": 0, "warning": 0, "low": 0},
-                "runs": [{"page": "netapp-snapshot-reclaim-estimate/2026-12-28.html", "status": "ok",
-                          "when": "2026-12-28 08:10 UTC", "job": "102", "title": "SITEA: 120 GB reclaimable"}],
-                "trend": [{"when": "2026-12-28 08:10 UTC", "status": "ok",
-                           "counts": {"critical": 0, "warning": 0, "low": 0}}],
-            })
-        else:
-            out.append({
-                "key": "netapp-ontap-health-report",
-                "name": "NetApp - ONTAP health report",
-                "title": "SITEA: all aggregates healthy",
-                "status": "ok",
-                "when": "2026-12-28 08:10 UTC",
-                "job": "102",
-                "page": "netapp-ontap-health-report/2026-12-28.html",
-                "latest": "netapp-ontap-health-report/latest.html",
-                "counts": {"critical": 0, "warning": 0, "low": 0},
-                "runs": [{"page": "netapp-ontap-health-report/2026-12-28.html", "status": "ok",
-                          "when": "2026-12-28 08:10 UTC", "job": "102", "title": "SITEA: all aggregates healthy"}],
-                "trend": [{"when": "2026-12-28 08:10 UTC", "status": "ok",
-                           "counts": {"critical": 0, "warning": 0, "low": 0}}],
-            })
+        out.append({
+            "key": "netapp-ontap-health-report",
+            "name": "NetApp - ONTAP health report",
+            "title": "SITEA: all aggregates healthy",
+            "status": "ok",
+            "when": "2026-12-28 08:10 UTC",
+            "job": "102",
+            "page": "netapp-ontap-health-report/2026-12-28.html",
+            "latest": "netapp-ontap-health-report/latest.html",
+            "counts": {"critical": 0, "warning": 0, "low": 0},
+            "runs": [{"page": "netapp-ontap-health-report/2026-12-28.html", "status": "ok",
+                      "when": "2026-12-28 08:10 UTC", "job": "102", "title": "SITEA: all aggregates healthy"}],
+            "trend": [{"when": "2026-12-28 08:10 UTC", "status": "ok",
+                       "counts": {"critical": 0, "warning": 0, "low": 0}}],
+        })
     if include_linux:
         out.append({
             "key": "linux-health-check",
@@ -286,30 +270,54 @@ class ViReportLinksUnitTests(unittest.TestCase):
         page_no = sp.vi_netapp_page(cfg, LIMITED_CN, statics, "tok")
         self.assertNotIn("data-report-links=", page_no)
 
-    def test_missing_or_restricted_area_is_omitted(self):
-        tabs = _load_tabs()
-        # Only VMware report in index -> NetApp link omitted
-        _write_reports(self.reports, _sample_reports(include_vmware=True, include_netapp=False), tabs=tabs)
+    def test_custom_areas_and_cached_html_only(self):
+        tabs = [dict(tab="Virtual", match=["VMware*"]), dict(tab="Storage", match=["NetApp*"])]
+        _write_reports(self.reports, _sample_reports(), tabs=tabs)
         cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
-        links = sp.vi_report_links(cfg, VIEWER_CN)
-        self.assertEqual([x["key"] for x in links], ["vmware"])
+        with patch("builtins.open", wraps=open) as opened, patch.object(sp.portal_access, "report_pages") as owners:
+            links = sp.vi_report_links(cfg, VIEWER_CN)
+            self.assertEqual([(x["area_name"], x["href"]) for x in links],
+                             [("Virtual", "/portal/reports/#area=virtual"), ("Storage", "/portal/reports/#area=storage")])
+            self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN, netapp_only=True), links[1:])
+            owners.assert_not_called()
+            opened.assert_called_once_with(os.path.join(self.reports, "index.html"), "rb")
+        # A republished index takes effect even when index.json still lists both reports.
+        _write_reports(self.reports, _sample_reports(include_vmware=False), tabs=tabs, write_json=False)
+        self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), links[1:])
+        _write_reports(self.reports, _sample_reports(include_netapp=False), tabs=tabs, write_json=False)
+        self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), links[:1])
 
-        # NetApp area contains only a snapshots report, and snapshots page is restricted away from VIEWER_CN
-        sub = os.path.join(self.tmp, "reports2")
-        _write_reports(sub, _sample_reports(include_vmware=True, include_netapp=True, snap_only_netapp=True), tabs=tabs)
-        cfg2 = _make_cfg(self.tmp, sub, viewers=[VIEWER_CN])
-        cfg2.access = sp.portal_access.Store(cfg2.data, _FakePortal(cfg2).log, lambda *_a: None)
-        grant_pages(cfg2, ["ops"], [VIEWER_CN])
-        grant_pages(cfg2, ["snapshots"], ["OTHER.ADMIN"])
-        links2 = sp.vi_report_links(cfg2, VIEWER_CN)
-        self.assertEqual([x["key"] for x in links2], ["vmware"])
+    def test_first_matching_block_and_no_label_fallback_with_sections(self):
+        cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
+        path = Path(self.reports, "index.html")
+        path.parent.mkdir()
+        page = ('<label for="t1">VMware<span>1</span></label><label for="t2">NetApp<span>2</span></label>'
+                '<section class="area a1"><h2 id="h-a1">A &amp; B <span class="n">1</span></h2>'
+                '<span class="rn">%s</span></section>'
+                '<section class="area a2" data-area="later"><a class="rn">%s</a></section>')
+        for name in ("VM host", "vMs list", "VMware", "esxi", "vCenter checks", "Net&#65;pp", "ontap"):
+            with self.subTest(name=name):
+                path.write_text(page % (name, name))
+                links = sp.vi_report_links(cfg, VIEWER_CN)
+                key = "netapp" if name in ("Net&#65;pp", "ontap") else "vmware"
+                self.assertEqual([(x["key"], x["area"], x["area_name"]) for x in links], [(key, "a-b", "A & B")])
+        path.write_text(page % ("VMtools", "Linux") + '<a class="rn">NetApp outside</a>')
+        self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), [])
 
-        # netapp_only=True offers only NetApp reports
-        sub3 = os.path.join(self.tmp, "reports3")
-        _write_reports(sub3, _sample_reports(include_vmware=True, include_netapp=True), tabs=tabs)
-        cfg3 = _make_cfg(self.tmp, sub3, viewers=[VIEWER_CN])
-        links3 = sp.vi_report_links(cfg3, VIEWER_CN, netapp_only=True)
-        self.assertEqual([x["key"] for x in links3], ["netapp"])
+    def test_unavailable_html_never_uses_json(self):
+        _write_reports(self.reports, _sample_reports())
+        cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
+        path = Path(self.reports, "index.html")
+        outside = path.rename(Path(self.tmp, "outside.html"))
+        self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), [])
+        path.symlink_to(outside)
+        self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), [])
+        path.unlink()
+        path.write_bytes(outside.read_bytes().ljust(2 * 1024 * 1024 + 1))
+        self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), [])
+        path.write_bytes(outside.read_bytes())
+        with patch("builtins.open", side_effect=PermissionError):
+            self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), [])
 
     def test_targets_match_built_index_and_1199_fixtures(self):
         tabs = _load_tabs()
@@ -347,9 +355,12 @@ class ViReportLinksUnitTests(unittest.TestCase):
         links_leg = sp.vi_report_links(cfg_leg, VIEWER_CN)
         self.assertEqual([x["area"] for x in links_leg], ["vmware", "netapp"])
 
-    def test_defaults_mirror_site_email_tabs(self):
-        yaml_tabs = [(t["tab"], tuple(t["match"])) for t in _load_tabs()]
-        self.assertEqual(sp.REPORT_WEB_TABS_DEFAULT, tuple(yaml_tabs))
+    def test_old_labels_prefer_network_and_storage(self):
+        cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
+        page = _write_reports(self.reports, _sample_reports(), tabs=(), theme="portal")
+        self.assertNotIn('<section class="area', page)
+        Path(self.reports, "index.html").write_text(page + '<label for="t4">Network and storage</label>')
+        self.assertEqual([x["area"] for x in sp.vi_report_links(cfg, VIEWER_CN)], ["vmware", "network-and-storage"])
 
 
 @unittest.skipUnless(BROWSER, "no google-chrome or chromium")
@@ -460,7 +471,7 @@ class ViReportLinksBrowserTests(unittest.TestCase):
           return {doc: de.scrollWidth - de.clientWidth, bad};
         })()""")
 
-    def test_click_flow_1280_and_800_and_reduced_motion(self):
+    def test_click_flow_1280_and_800(self):
         tmp = tempfile.mkdtemp(prefix="sa-virl-fx-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, tmp, True)
         reports_dir = os.path.join(tmp, "reports")
@@ -547,10 +558,13 @@ class ViReportLinksBrowserTests(unittest.TestCase):
         tmp = tempfile.mkdtemp(prefix="sa-virl-old-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, tmp, True)
         reports_dir = os.path.join(tmp, "reports")
-        html_old = _write_reports(reports_dir, _sample_reports(), tabs=_load_tabs(), theme="atlas", legacy_1199=True)
+        tabs = [dict(tab="Virtual & Compute", match=["VMware*"]), dict(tab="Storage", match=["NetApp*"])]
+        html_old = _write_reports(reports_dir, _sample_reports(), tabs=tabs, theme="atlas", legacy_1199=True)
+        # Only the heading can resolve this slug, even if a tab label has been shortened.
+        html_old = html_old.replace('>Virtual &amp; Compute<span class="tn">', '>Virtual<span class="tn">')
         # Wrap the VMware section inside a closed <details> to prove landing opens folded parents.
         html_old = re.sub(
-            r'(<section class="area a\d+[^"]*" data-tab="\d+" aria-labelledby="h-a\d+"><header><h2 id="h-a\d+">VMware .*?</section>)',
+            r'(<section class="area a\d+[^"]*" data-tab="\d+" aria-labelledby="h-a\d+"><header><h2 id="h-a\d+">Virtual &amp; Compute .*?</section>)',
             r'<details id="fold-wrap"><summary>Folded area</summary>\1</details>',
             html_old,
             count=1,
@@ -563,27 +577,44 @@ class ViReportLinksBrowserTests(unittest.TestCase):
 
         cdp = rf.CdpClient(BROWSER, width=1280, height=900)
         self.addCleanup(cdp.close)
-        # Reduced motion check via Emulation.setEmulatedMedia
         cdp.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
-        cdp.console_errors.clear()
-        cdp.call("Page.navigate", url=base + "/portal/reports/#area=vmware")
-        self.assertTrue(self._wait_for(cdp, "!!document.querySelector('section.area.sa-area-target')"))
-        res = cdp.js("""(() => {
-          const sec = document.querySelector('section.area.sa-area-target');
-          const fold = document.getElementById('fold-wrap');
-          const st = getComputedStyle(sec);
-          return {
-            foldOpen: !!(fold && fold.open),
-            text: sec.querySelector('h2')?.textContent || '',
-            transitionDuration: st.transitionDuration,
-            outlineWidth: st.outlineWidth
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", source="""
+          const scroll = Element.prototype.scrollIntoView;
+          Element.prototype.scrollIntoView = function(options) {
+            if (this.matches('section.area')) window.areaScroll = options.behavior;
+            return scroll.call(this, options);
           };
-        })()""")
-        self.assertTrue(res["foldOpen"], res)
-        self.assertIn("VMware", res["text"])
-        self.assertEqual(res["transitionDuration"], "0s", res)
-        self.assertNotEqual(res["outlineWidth"], "0px", res)
-        self.assertEqual(cdp.console_errors, [])
+        """)
+        for width in (1280, 800):
+            self._set_viewport(cdp, width)
+            cdp.call("Page.navigate", url=base + "/portal/ops")
+            link = """document.querySelector('.gl-report-links a[data-report-key="vmware"]')"""
+            self.assertTrue(self._wait_for(cdp, "!!" + link))
+            self.assertEqual(cdp.js(link + ".hash"), "#area=virtual-compute")
+            cdp.js(link + ".click()")
+            self.assertTrue(self._wait_for(cdp, "!!document.querySelector('section.area.sa-area-target')"))
+            res = cdp.js("""(() => {
+              const sec = document.querySelector('section.area.sa-area-target');
+              const fold = document.getElementById('fold-wrap');
+              const st = getComputedStyle(sec);
+              return {
+                foldOpen: !!(fold && fold.open),
+                text: sec.querySelector('h2')?.textContent || '',
+                reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+                behavior: window.areaScroll,
+                scrollStyle: getComputedStyle(document.documentElement).scrollBehavior,
+                transitionDuration: st.transitionDuration,
+                outlineWidth: st.outlineWidth
+              };
+            })()""")
+            self.assertTrue(res["foldOpen"], res)
+            self.assertIn("Virtual & Compute", res["text"])
+            self.assertTrue(res["reduced"], res)
+            self.assertEqual(res["behavior"], "auto", res)
+            self.assertEqual(res["scrollStyle"], "auto", res)
+            self.assertEqual(res["transitionDuration"], "0s", res)
+            self.assertNotEqual(res["outlineWidth"], "0px", res)
+            self.assertEqual(cdp.console_errors, [])
 
         # Unknown area does nothing (no error, no scroll, All tab checked, no mark) on fresh load
         cdp.console_errors.clear()

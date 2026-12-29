@@ -86,7 +86,8 @@ def _cdp_click(cdp, selector):
     box = cdp.js("""(() => {
       const el = document.querySelector(%s);
       if (!el) return null;
-      el.scrollIntoView({block: 'center', inline: 'center'});
+      // 1.200.0: report pages scroll smoothly and the portal bar moves buttons below the fold - jump, then measure.
+      el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
       const r = el.getBoundingClientRect();
       return {x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height};
     })()""" % json.dumps(selector))
@@ -238,7 +239,7 @@ def _share_fixture():
         }],
     }), encoding="utf-8")
 
-    h.portal.catalog = lambda cn: [dict(name="inventory", title="Inventory check", wf=False, line="Read inventory",
+    h.portal.catalog = lambda cn, cached=False: [dict(name="inventory", title="Inventory check", wf=False, line="Read inventory",
         last={"status":"successful"}, labels=[], dialog=False, off="", icon="job", changes_servers=False, approval=False)]
     h.cfg.zero_trust = True
     h.portal.visible = lambda cn, jid, via=None: jid == 42
