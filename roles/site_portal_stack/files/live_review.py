@@ -40,16 +40,35 @@ def _cut_json(exc):
     return exc.doc[exc.pos - 1].isdigit() and bool(re.fullmatch(r"\.|[eE][+-]?", tail))
 
 
+def _answer_cut(raw):
+    """True when the answer stops inside its JSON. Every object before the end is whole, or broken in its
+    middle; the last one is a valid beginning that runs to the end of the text. In doubt: not cut, so the
+    model gets its second try instead of a pointer to the output limit."""
+    text = raw.rstrip()
+    fence, first, last = "`" * 3, text.find("{"), text.rfind("`" * 3)
+    if (text.count(fence) % 2 == 0 and -1 < text.find(fence) < first and "{" not in text[last:]):
+        return False  # the JSON sits in a code block that was closed: the model finished writing
+    whole, pos = False, first
+    for _ in range(50):
+        if pos < 0:
+            break
+        try:
+            obj, end = json.JSONDecoder().raw_decode(text[pos:])
+            whole = whole or bool(obj)
+            pos = text.find("{", pos + end)
+        except json.JSONDecodeError as exc:
+            if _cut_json(exc):
+                if exc.msg.startswith("Unterminated string"):
+                    return text[-1] not in "}]"  # ends on a bracket: more likely a lost quote
+                return not (whole and text[pos:] == "{")  # a stray brace after a whole answer
+            pos = text.find("{", pos + 1)
+        except RecursionError:
+            break
+    return False
+
+
 def _format_error(exc, limit, attempt, raw=None):
-    cut = _cut_json(exc)
-    # A brace pair in the introduction can make parse stop before the actual review.
-    if not cut and isinstance(raw, str):
-        later = re.search(r'\}[^{}]*(\{\s*")', raw)
-        if later:
-            try:
-                schema.parse(raw[later.start(1):], ())
-            except ValueError as candidate:
-                cut = _cut_json(candidate)
+    cut = _answer_cut(raw) if isinstance(raw, str) else _cut_json(exc)
     if cut:
         return ("ACT-R04: the model cut the answer at its output limit. Raise demands_act_max_tokens "
                 "(now %s) and run Site portal - deploy." % (limit or "ACT's own limit"))

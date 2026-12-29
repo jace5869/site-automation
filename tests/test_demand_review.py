@@ -720,6 +720,47 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
             with self.subTest(raw=raw):
                 self.review_attempt([raw], "ACT-R04")
 
+    def test_answer_cut_every_prefix(self):
+        cut, fence = sp.live_review._answer_cut, "`" * 3
+        plain = json.dumps({"summary": "Plain text only", "fields": [{"field": "a", "suggest": "v", "n": -12.5e3,
+                                                                       "ok": True, "z": None}], "gaps": ["g"], "risks": []})
+        braces = json.dumps({"summary": "A \"q\" {x} \u00e9", "fields": [{"field": "a", "suggest": "v {y} [z]"}],
+                             "gaps": [], "risks": []})
+        for intro in ("", "Intro {DMNDN0000001}:\n", 'Example {} and {"a":1}. Review: ', fence + "json\n",
+                      "See " + fence + "x" + fence + " then ", "Review for {DMNDN0000001 (draft:\n" + fence + "json\n"):
+            for answer in (plain, braces):
+                for end in range(1, len(answer)):
+                    part = answer[:end]
+                    # A text that stops on a bracket inside a string cannot be told from a lost quote.
+                    doubt = part.count('"') - part.count('\\"') & 1 and part.rstrip()[-1] in "}]"
+                    # Nor can a lone brace after a whole object be told from a stray one.
+                    doubt = doubt or part == "{" and '{"a":1}' in intro
+                    with self.subTest(intro=intro, part=part):
+                        self.assertEqual(not doubt, cut(intro + part))
+                self.assertFalse(cut(intro + answer))
+                self.assertFalse(cut(intro + answer + "\n" + fence + "\nEnd of review."))
+
+    def test_answer_cut_whole_answers(self):
+        cut, fence = sp.live_review._answer_cut, "`" * 3
+        for raw in (fence + 'json\n{"fields":[],"gaps":[],"risks":[],"summary":"Done}\n' + fence + "\nEnd of review.",
+                    '{"fields":[],"summary":"Compare } and {"}', '{"fields":[],"gaps":[],"risks":[],"summary":"Done}',
+                    fence + 'json\n{"summary": "Pilot", "fields": [{"field": "Scope", "suggest": "SITEA"}\n' + fence,
+                    fence + 'json\n{"fields": [], "gaps": [], "risks": [], "summary": "C:\\temp\\"}\n' + fence,
+                    'Here is the draft:\n{"summary": "See config {\\"a\\": 1", "gaps": []}',
+                    '{"fields": [1, 2,], "summary": "x",}', '{} then {"x":' + "[" * 100000, "no json at all", "",
+                    r'{"x":"{\"[\\", "items":[]} extra {', '{"a": {"k": 1}, {"summary": "Need 19" rack"}'):
+            with self.subTest(raw=raw[:60]):
+                self.assertFalse(cut(raw))
+        for raw in ('Example {} and {"a":1}. Review: {"summary":"cut', "Example {}. Review: {",
+                    'Review for {DMNDN0000001} using {"summary": "..."}:\n' + fence + 'json\n{"summary": "Long review cut',
+                    'Example {"a": {"b": 1}, "c": {"d": 2}}:\n{"summary": "Long review cut',
+                    '{"summary": "run ' + fence + "ls" + fence + " then"):
+            with self.subTest(raw=raw[:60]):
+                self.assertTrue(cut(raw))
+        self.review_attempt(['Example {} and {"a":1}. Review: {"summary":"cut'], "ACT-R04")
+        closed = fence + 'json\n{"fields":[],"gaps":[],"risks":[],"summary":"Done}\n' + fence + "\nEnd of review."
+        self.review_attempt([closed, closed], "ACT-R05")
+
     def test_review_format_retry(self):
         wrong = '{"fields":"private-answer"}'
         _, row = self.review_attempt([wrong, wrong], "ACT-R05")
