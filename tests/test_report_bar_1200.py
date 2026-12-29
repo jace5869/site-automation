@@ -179,6 +179,12 @@ class Reports(unittest.TestCase):
         start = ('<HTML><HEAD><!-- <body> --><TEMPLATE><template><BODY></template><body></TEMPLATE>\n'
                  '</HEAD><BODY title="1 > 0">')
         self.assertEqual(sp._ReportBody().insert(start + "ok", BAR), start + BAR + "ok")
+        # A close tag with no open tag of its name does not end the open one; one that closes an outer tag ends the inner too.
+        for head in ("<template><title></title></title><body></template>", "<noscript></title><body></noscript>",
+                     "<template><noscript></noscript></noscript><body>x</body></template>", "<noscript><template>x</noscript>"):
+            with self.subTest(head=head):
+                start = "<html><head>%s</head><body>" % head
+                self.assertEqual(sp._ReportBody().insert(start + "ok", BAR), start + BAR + "ok")
         frames = "<html><head></head>\n<frameset><frame></frameset></html>"
         self.assertEqual(sp._ReportBody().insert(frames, BAR), frames)
 

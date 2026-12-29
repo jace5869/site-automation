@@ -6424,7 +6424,10 @@ class _ReportBody(HTMLParser):
     """Locate the original opening tag without rewriting the report or matching comments or scripts."""
     head_end = None
     ignored = ("title", "textarea", "template", "noscript", "xmp", "iframe", "noembed", "noframes")
-    depth = 0
+
+    def __init__(self):
+        super().__init__()
+        self.open_ignored = []  # a close tag only ends its own open tag (and what is still open inside it)
 
     class Found(Exception):
         pass
@@ -6438,8 +6441,8 @@ class _ReportBody(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag in self.ignored:
-            self.depth += 1
-        if self.depth:
+            self.open_ignored.append(tag)
+        if self.open_ignored:
             return
         if tag == "frameset" and self.head_end is not None:
             raise self.Found(None)
@@ -6450,9 +6453,9 @@ class _ReportBody(HTMLParser):
             raise self.Found(self.head_end)
 
     def handle_endtag(self, tag):
-        if self.depth:
-            if tag in self.ignored:
-                self.depth -= 1
+        if self.open_ignored:
+            if tag in self.open_ignored:
+                del self.open_ignored[len(self.open_ignored) - 1 - self.open_ignored[::-1].index(tag):]
             return
         if tag == "head":
             self.head_end = self.rawdata.index(">", self.tag_start()) + 1
@@ -8912,22 +8915,33 @@ def _parse_index_html_areas(text):
         elif "netapp" in labels:
             areas["netapp"] = ("netapp", "NetApp")
         return areas
+    # A report can sit on another tab than its product's (the default tabs put "VMware - certificate report" on
+    # Certificates), so the first tab with a match is not the answer: the tab named for the product wins, else the
+    # tab with the most matching reports (the first of them on a tie).
+    found, seen = [], set()
     for i in range(1, len(blocks), 2):
         attr = _REPORT_AREA_ATTR_RE.search(blocks[i])
         block = blocks[i + 1].partition("</section>")[0]
         heading = _REPORT_AREA_H2_RE.search(block)
         name = html.unescape(heading[1]).strip() if heading else ""
-        slug = attr[1] if attr else _report_area_slug(name)
-        if not slug:
+        slug = _report_area_slug(attr[1]) if attr else _report_area_slug(name)
+        if not slug or slug in seen:  # the page opens the first area of a slug: a second one cannot be linked
             continue
+        seen.add(slug)
+        count = {"vmware": 0, "netapp": 0}
         for match in _REPORT_NAME_RE.finditer(block):
             report = html.unescape(match[1]).strip().lower()
             if report.startswith(("vm ", "vms ", "vmware", "esxi", "vcenter")):
-                areas.setdefault("vmware", (slug, name or slug))
+                count["vmware"] += 1
             elif report.startswith(("netapp", "ontap")):
-                areas.setdefault("netapp", (slug, name or slug))
-            if len(areas) == 2:
-                return areas
+                count["netapp"] += 1
+        found.append((slug, name or slug, count))
+    for key, own in (("vmware", ("vmware",)), ("netapp", ("network-and-storage", "netapp"))):
+        hits = [f for f in found if f[2][key]]
+        named = [f for f in hits if f[0] in own]
+        if hits:
+            best = named[0] if named else max(hits, key=lambda f: f[2][key])
+            areas[key] = (best[0], best[1])
     return areas
 
 
@@ -8938,7 +8952,7 @@ def _index_html_areas(root):
     st = os.stat(path)
     if not stat.S_ISREG(st.st_mode) or st.st_size > _REPORT_INDEX_HTML_MAX or not os.access(path, os.R_OK):
         return {}
-    stamp = (st.st_mtime_ns, st.st_size)
+    stamp = (st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_size)
     with _REPORT_INDEX_CACHE_LOCK:
         hit = _REPORT_INDEX_CACHE.get(path)
         if hit and hit[0] == stamp:

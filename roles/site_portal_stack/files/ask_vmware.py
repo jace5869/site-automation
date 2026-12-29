@@ -1333,8 +1333,8 @@ def netapp_records_from_ops(ops_doc=None, snapmirror_doc=None, snapshot_doc=None
         # 1.200.0: the page data carries the problem list at the top level (build_ops_model merges
         # build_glance() into the doc); the wrapped "glance" shape is still read.
         glance = ops_doc.get("glance") if isinstance(ops_doc.get("glance"), dict) else ops_doc
-        causes = glance.get("causes") or ()
-        if causes or isinstance(glance.get("causes"), list):
+        causes = glance.get("causes") if isinstance(glance.get("causes"), list) else ()
+        if isinstance(glance.get("causes"), list):
             avail["cause"] = True
         for c in causes:
             if not isinstance(c, dict):

@@ -304,6 +304,54 @@ class ViReportLinksUnitTests(unittest.TestCase):
         path.write_text(page % ("VMtools", "Linux") + '<a class="rn">NetApp outside</a>')
         self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), [])
 
+    def _extra(self, key, name):
+        r = dict(_sample_reports(include_netapp=False, include_linux=False)[0])
+        r.update(key=key, name=name, page=key + "/2026-12-28.html", latest=key + "/latest.html")
+        r["runs"] = [dict(r["runs"][0], page=r["page"])]
+        return r
+
+    def test_default_tabs_certificate_reports_do_not_take_the_vmware_link(self):
+        # The default tabs put "VMware - certificate report" on Certificates, the tab before VMware.
+        cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
+        reports = _sample_reports() + [self._extra("vmware-certificate-report", "VMware - certificate report"),
+                                       self._extra("vmware-trust-store-report", "VMware - trust store report")]
+        page = _write_reports(self.reports, reports)
+        self.assertLess(page.index('data-area="certificates"'), page.index('data-area="vmware"'))
+        self.assertEqual([(x["key"], x["area"]) for x in sp.vi_report_links(cfg, VIEWER_CN)],
+                         [("vmware", "vmware"), ("netapp", "network-and-storage")])
+
+    def test_own_tabs_most_reports_wins_and_a_repeated_slug_is_not_linked(self):
+        cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
+        path = Path(self.reports, "index.html")
+        path.parent.mkdir()
+        area = '<section class="area a%d"><h2 id="h-a%d">%s <span class="n">1</span></h2>%s</section>'
+        rn = lambda *names: "".join('<a class="rn">%s</a>' % n for n in names)
+        path.write_text(area % (1, 1, "Certs", rn("VMware - certificate report"))
+                        + area % (2, 2, "Virtual", rn("VM - health report", "VM - snapshot report", "ONTAP check"))
+                        + area % (3, 3, "Storage", rn("NetApp - health", "NetApp - snapshots")))
+        self.assertEqual([(x["key"], x["area"]) for x in sp.vi_report_links(cfg, VIEWER_CN)],
+                         [("vmware", "virtual"), ("netapp", "storage")])
+        # "A+B" and "A B" both become a-b; the page opens the first, so the second is never the target.
+        path.write_text(area % (1, 1, "A+B", rn("Linux - health check"))
+                        + area % (2, 2, "A B", rn("VM - health report", "NetApp - health")))
+        self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), [])
+
+    def test_same_size_same_time_replacement_is_read_again(self):
+        cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
+        path = Path(self.reports, "index.html")
+        path.parent.mkdir()
+        area = '<section class="area a1"><h2 id="h-a1">Area <span class="n">1</span></h2><a class="rn">%s</a></section>'
+        path.write_text(area % "VMware one")
+        st = os.stat(path)
+        self.assertEqual([x["key"] for x in sp.vi_report_links(cfg, VIEWER_CN)], ["vmware"])
+        other = Path(self.reports, "index.new")
+        other.write_text(area % "NetApp one")
+        self.assertEqual(os.stat(other).st_size, st.st_size)
+        os.utime(other, ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.replace(other, path)
+        self.assertEqual(os.stat(path).st_mtime_ns, st.st_mtime_ns)
+        self.assertEqual([x["key"] for x in sp.vi_report_links(cfg, VIEWER_CN)], ["netapp"])
+
     def test_unavailable_html_never_uses_json(self):
         _write_reports(self.reports, _sample_reports())
         cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
