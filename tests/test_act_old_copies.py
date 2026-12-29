@@ -128,7 +128,11 @@ class Copies(Base):
                 "sys.path.insert(0, sys.argv[1])\n"
                 "import site_act_old_copies as m\n"
                 "p, NOW, out = json.loads(sys.argv[2]), sys.argv[5], []\n"
-                "if subprocess.run(['mount', '--bind', sys.argv[3], sys.argv[4]]).returncode:\n"
+                "try:\n"
+                "    bad = subprocess.run(['mount', '--bind', sys.argv[3], sys.argv[4]]).returncode\n"
+                "except OSError:\n"
+                "    bad = 1\n"
+                "if bad:\n"
                 "    sys.exit(77)\n" + body + "print(json.dumps(out))\n")
         try:
             done = subprocess.run(["unshare", "-rm", sys.executable, "-c", code, os.path.dirname(m.__file__),
