@@ -7,7 +7,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = "docs/VI_MONITORING_SOP.md"
-CHAPTERS = ["1. What things are", "2. How to operate", "3. Change record"]
+CHAPTERS = [
+    "1. The page at a glance",
+    "2. How to check the page each day",
+    "3. How to find one host, VM, datastore or volume",
+    "4. How to filter to one center or group the VMware list",
+    "5. How to read a problem and decide",
+    "6. How to pin and unpin items",
+    "7. How to hide or ignore something and bring it back",
+    "8. How to add, test or remove a source",
+    "9. How to put the page on a wall screen, share, or open reports",
+    "10. When data looks old or shows Not read",
+    "11. Reference tables",
+    "12. Change record",
+]
 
 
 def read(path):
@@ -26,19 +39,30 @@ def chapter(sop, number):
     return match(r"^## " + re.escape(title) + r"\n(.*?)(?=^## |\Z)", sop, title)
 
 
+def body_without_change_record(sop):
+    return match(r"^(.*?)(?=^## " + re.escape(CHAPTERS[-1]) + r"\n|\Z)", sop, "SOP body")
+
+
 def shape(sop):
     if re.findall(r"^##[ \t]+(.+)$", sop, re.M) != CHAPTERS:
         yield "SOP must have exactly these chapters in order: " + ", ".join(CHAPTERS)
-    # Keep retired topics out even if brought back as subheadings.
-    allowed = {"# SOP: monitoring VMware and NetApp", "### Every working day", "### Once a week",
-               "### Pins", "### Sources", "### Hidden and ignored", "### Data looks old or Not read"}
-    for heading in re.findall(r"^ *#{1,6}[ \t]+.+$", sop, re.M):
-        if heading not in allowed and heading not in ["## " + t for t in CHAPTERS]:
-            yield "unexpected SOP heading: " + heading
-    # Count words and numbers, including table cells, but not rules or Markdown punctuation.
-    count = sum(bool(re.search(r"\w", word)) for word in sop.replace("|", " ").split())
-    if count > 900:
-        yield "SOP has %d words (maximum 900)" % count
+    # Count words and numbers, including table cells, but not rules, HTML comments, or Markdown punctuation.
+    clean = re.sub(r"<!--.*?-->", " ", sop, flags=re.S)
+    count = sum(bool(re.search(r"\w", word)) for word in clean.replace("|", " ").split())
+    if count > 2600:
+        yield "SOP has %d words (maximum 2600)" % count
+    # (b) Require dedicated "filter" and "Find" chapters with numbered steps.
+    for word in ("find", "filter"):
+        found = [t for t in CHAPTERS if word in t.lower()]
+        if not found:
+            yield "SOP must have a chapter whose title includes %r" % word
+        else:
+            text = match(r"^## " + re.escape(found[0]) + r"\n(.*?)(?=^## |\Z)", sop, found[0])
+            if len(re.findall(r"^1\.\s+", text, re.M)) < 1 or len(re.findall(r"^2\.\s+", text, re.M)) < 1:
+                yield "SOP chapter %r must contain numbered steps" % found[0]
+    # (c) Never start a sentence with "People with".
+    if re.search(r"(?:^|[.!?]\s+|\|\s*|\n\s*)People with\b", sop, re.I):
+        yield "SOP must not start a sentence with 'People with'"
 
 
 def table_names(text, header):
@@ -46,12 +70,158 @@ def table_names(text, header):
     names = set()
     for row in rows.splitlines():
         cells = [c.strip() for c in row.strip("|").split("|")]
-        if len(cells) == 3 and all(cells):
+        if len(cells) >= 2 and all(cells):
             names.add(cells[0].replace("**", ""))
     return names
 
 
-def page_parts(js, sop):
+def extract_page_controls(js, src_js, portal_py):
+    """Extract user-facing control labels directly from vi-netapp.js, vi-sources.js and site_portal.py."""
+    def body(text, name):
+        return match(r"^  function " + name + r"\(.*?\) \{(.*?)^  \}", text, name)
+
+    controls = set()
+
+    # Search box placeholder
+    ph = match(r'placeholder:\s*"([^"]+)"', body(js, "createSearchBox"), "search placeholder")
+    controls.add(ph.rstrip("\u2026").replace("\\u2026", "").strip())
+
+    # Header buttons in mountShell
+    ms = body(js, "mountShell")
+    for lbl in re.findall(r'"(Guide on|Guide off|Help|TV view|More)"', ms):
+        controls.add(lbl)
+
+    # More menu items (label strings only, never toast messages)
+    mi = body(js, "moreItems")
+    for lbl in re.findall(r'label:\s*"([^"]+)"', mi):
+        if lbl.startswith("Docs:"):
+            continue
+        controls.add(lbl.replace("\\u2026", "").strip())
+    for lbl in re.findall(r'label:\s*[^,\n]*\?\s*"([^"]+)"\s*:\s*"([^"]+)"', mi):
+        for x in lbl:
+            controls.add(x)
+
+    # Volume warnings CTA
+    vw = body(js, "volWarnRow")
+    if '"Show "' in vw:
+        controls.add("Show all")
+        controls.add("Show it")
+
+    # NetApp filter bar & state chips
+    fb = body(js, "filterBar")
+    for lbl in re.findall(r'placeholder:\s*"([^"]+)"', fb):
+        controls.add(lbl)
+    for lbl in re.findall(r'\["",\s*"([^"]+)"\]', fb):
+        controls.add(lbl)
+    if '"Clear filters"' in fb:
+        controls.add("Clear filters")
+    vf_states = match(r"var VF_STATES = \[(.*?)\];", js, "VF_STATES")
+    for lbl in re.findall(r'\["[^"]*",\s*"([^"]+)"\]', vf_states):
+        controls.add(lbl)
+    sc = body(js, "stateChips")
+    for lbl in re.findall(r'\["[^"]+",\s*"([^"]+)"\]', sc):
+        controls.add(lbl)
+    for lbl in re.findall(r'el\("span",\s*null,\s*"([^"]+)"\)', sc):
+        controls.add(lbl)
+    if '"ignored"' in fb:
+        controls.add("Ignored (grey)")
+
+    # Grouping toolbar
+    gb = body(js, "grpBar")
+    for lbl in re.findall(r'\["[^"]+",\s*"([^"]+)",\s*"[^"]+"\]', gb):
+        controls.add(lbl)
+    for lbl in re.findall(r'el\("span",\s*"lb",\s*"([^"]+)"\)', gb):
+        controls.add(lbl)
+    for lbl in re.findall(r'"(Select to group|Edit groups\\u2026|Hide bar)"', gb):
+        controls.add(lbl.replace("\\u2026", "").strip())
+
+    # Problem details & actions
+    cr = body(js, "causeRow")
+    if '"Details"' in cr:
+        controls.add("Details")
+    dc = body(js, "detailCause")
+    for lbl in ('"Next step"', '"What it hits"', '"Where it sits"'):
+        if lbl in dc:
+            controls.add(lbl.strip('"'))
+    ab = body(js, "askActBtn")
+    if '"Ask ACT about this"' in ab:
+        controls.add("Ask ACT about this")
+    sb = body(js, "shareButton")
+    if '"Share to Teams"' in sb:
+        controls.add("Share to Teams")
+    fm = body(js, "feedbackMenu")
+    for lbl in re.findall(r'label:\s*"([^"]+)"', fm):
+        if lbl.startswith("Open "):
+            controls.add(lbl)
+        else:
+            controls.add(lbl)
+    if '"Feedback"' in fm:
+        controls.add("Feedback")
+    ff = body(js, "feedbackForm")
+    if '"Send feedback"' in ff:
+        controls.add("Send feedback")
+    es = body(js, "ensureSheet")
+    if '"Back"' in es:
+        controls.add("Back")
+    ar = body(js, "actionRow")
+    for lbl in ('"Maintenance mode"', '"Unmanage / Re-manage"', '"NetApp snapshots"', '"SnapMirror page"'):
+        if lbl in ar:
+            controls.add(lbl.strip('"'))
+
+    # Pins
+    ps = body(js, "pinnedSection")
+    for lbl in ('"Pinned"', '"Arrange"', '"Done"'):
+        if lbl in ps:
+            controls.add(lbl.strip('"'))
+    ub = body(js, "unpinBtn")
+    if '"Unpin"' in ub:
+        controls.add("Unpin")
+    tu = body(js, "toastUndo")
+    if '"Undo"' in tu:
+        controls.add("Undo")
+    tb = body(js, "tickBar")
+    if '"Clear ticks"' in tb:
+        controls.add("Clear ticks")
+
+    # Hide / ignore
+    hf = body(js, "hxForm")
+    for lbl in ('"Hide"', '"Ignore"', '"Why"', '"Until"', '"End date"', '"Bring it back if it turns critical"'):
+        if lbl in hf:
+            controls.add(lbl.strip('"'))
+    hp = body(js, "hxOpenPop")
+    for lbl in ('"Unpin and hide"', '"Bring back"', '"Save for the team"', '"Bring back only this one"'):
+        if lbl in hp:
+            controls.add(lbl.strip('"'))
+    hs = body(js, "hxSheetRoute")
+    for lbl in ('"Objects"', '"Rules"', '"History"', '"Hidden and ignored"'):
+        if lbl in hs:
+            controls.add(lbl.strip('"'))
+    hr = body(js, "hxRulesTab")
+    for lbl in ('"+ Add a rule"', '"Not this one"', '"Remove rule"'):
+        if lbl in hr:
+            controls.add(lbl.strip('"'))
+
+    # Wall view
+    rw = body(js, "renderWall")
+    if '"Exit TV view"' in rw:
+        controls.add("Exit TV view")
+
+    # Sources panel (vi-sources.js)
+    for lbl in ('"Sources"', '"+ Add a vCenter or NetApp"', '"Test"', '"Test again"', '"Remove\\u2026"', '"New login"', '"Read again"'):
+        if lbl in src_js:
+            controls.add(lbl.strip('"').replace("\\u2026", "").strip())
+    for lbl in re.findall(r'filterBtn\("[^"]+",\s*"([A-Za-z ]+)"', src_js):
+        controls.add(lbl.strip())
+
+    # Report links from site_portal.py vi_report_links()
+    vrl = match(r"^def vi_report_links\(.*?\n(.*?)(?=^def |\Z)", portal_py, "vi_report_links")
+    for lbl in re.findall(r'"label":\s*"([^"]+)"', vrl):
+        controls.add(lbl)
+
+    return sorted(c for c in controls if c)
+
+
+def page_parts(js, src_js, portal_py, sop):
     def body(name):
         return match(r"^  function " + name + r"\(.*?\) \{(.*?)^  \}", js, name)
 
@@ -79,10 +249,11 @@ def page_parts(js, sop):
     strips = re.findall(r'\["\w+",\s*"([^"]+)"\]', body("gaugeStrip"))
 
     # Require the actual table entries, so an old mention in the change record cannot pass.
-    reference = chapter(sop, 1)
-    parts = table_names(reference, "| Part | What it shows | What a click does |")
-    gauge_rows = table_names(reference, "| Gauge | Green means | Look when |")
-    meanings = table_names(reference, "| State | Means | Do |")
+    glance = chapter(sop, 1)
+    ref = chapter(sop, 11)
+    parts = table_names(glance, "| Part | What it shows | What a click does |")
+    gauge_rows = table_names(ref, "| Gauge | Green means | Look when |")
+    meanings = table_names(ref, "| State | Means | Do |")
     titles = headings + sections + [s for s in strips if s not in tabs.values()]
     for kind, names, rows in (("tab", tabs.values(), parts), ("gauge", gauges, gauge_rows),
                               ("state", states, meanings), ("heading", titles, parts)):
@@ -99,12 +270,13 @@ def page_parts(js, sop):
     limit = int(match(r"\bwallPins\((\d+)\)", js, "TV view pin limit"))
     words = "zero one two three four five six seven eight nine ten eleven twelve".split()
     said = [str(limit)] + words[limit:limit + 1]
-    if not any("up to %s pins" % w in reference for w in said):
+    sop_body = body_without_change_record(sop)
+    if not any("up to %s pins" % w in sop_body.lower() for w in said):
         yield "SOP does not state the TV view limit of %d pins" % limit
-    pins = match(r"^### Pins\n(.*?)(?=^### |\Z)", chapter(sop, 2), "Pins")
+    pins = chapter(sop, 6)
     for name in (pin, pinned):
         if "**" + name + "**" not in pins:
-            yield "missing control in SOP: " + name
+            yield "missing control in SOP Pins chapter: " + name
     # 1.199.0: Hide / Ignore controls and meanings checked against vi-netapp.js.
     for part_name in ("Hidden and ignored", "Hide"):
         if part_name not in parts:
@@ -121,12 +293,18 @@ def page_parts(js, sop):
     for label in ("Unpin and hide", "Bring back"):
         if '"' + label + '"' not in hx_pop:
             yield "expected hide control %s not found in hxOpenPop" % label
-    hide_sec = match(r"^### Hidden and ignored\n(.*?)(?=^### |\Z)", chapter(sop, 2), "Hidden and ignored")
+    hide_sec = chapter(sop, 7)
     for term_txt in ("**Hide**", "**Ignore**", "**Bring it back if it turns critical**", "**Unpin and hide**", "**Bring back**"):
         if term_txt not in hide_sec:
-            yield "missing hide control in SOP: " + term_txt
+            yield "missing hide control in SOP Hide chapter: " + term_txt
     if "e-mail reports still list these objects" not in hide_sec.lower():
         yield "SOP must state that e-mail reports still list hidden/ignored objects"
+
+    # (a) Every user-facing control label extracted from the page scripts must appear in the SOP body.
+    sop_low = sop_body.lower()
+    for label in extract_page_controls(js, src_js, portal_py):
+        if label.lower() not in sop_low:
+            yield "missing page control in SOP: " + label
 
 
 def version(v):
@@ -137,12 +315,15 @@ def change_record(changelog, sop):
     releases = re.findall(r"^## (\d+\.\d+\.\d+)\b(.*?)(?=^## |\Z)", changelog, re.M | re.S)
     known = {v for v, _ in releases}
     required = {v for v, section in releases if version(v) >= (1, 189, 0) and "VI & NetApp" in section}
-    record = chapter(sop, 3).replace("**", "").replace("`", "")
+    record = chapter(sop, 12).replace("**", "").replace("`", "")
     rows = re.findall(r"^\|\s*(\d+\.\d+\.\d+)\s*\|", record, re.M)
     if not required or not rows:
         yield "no VI & NetApp releases or change record rows found"
     for v in sorted(required.difference(rows), key=version):
         yield "missing change record row for " + v
+    sa_ver = match(r'^SA_VERSION\s*=\s*"(\d+\.\d+\.\d+)"', read("docs/pdf/actpdf.py"), "SA_VERSION")
+    if sa_ver not in rows:
+        yield "missing change record row for current version " + sa_ver
     for v in sorted(set(rows) - known, key=version):
         yield "change record version absent from CHANGELOG.md: " + v
     if rows != sorted(set(rows), key=version, reverse=True):
@@ -158,31 +339,47 @@ def pdf_headings(sop):
         yield "check that build_vi_sop.py renders the whole SOP"
         return
 
+    # Every figure marker must have a matching def fig_NAME and PNG file.
+    for fig in re.findall(r"<!--\s*figure:(\w+)\s*-->", sop):
+        if not re.search(r"^def fig_" + re.escape(fig) + r"\(", builder, re.M):
+            yield "build_vi_sop.py is missing def fig_%s()" % fig
+        png = ROOT / "docs/pdf/img" / (fig + ".png")
+        if not png.is_file():
+            yield "missing SOP picture file: " + str(png.relative_to(ROOT))
+
     # Run the real Markdown loop with stand-ins for layout. No ReportLab, fonts or PDF output.
     path = "docs/pdf/build_ops_guide.py"
     tree = ast.parse(read(path), filename=path)
     tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("inline", "render")]
+    figs = {name: (lambda: None) for name in re.findall(r"<!--\s*figure:(\w+)\s*-->", sop)}
     env = dict(re=re, section=lambda *a: [], PageBreak=lambda: None, md_table=lambda rows: None,
                space=lambda n: None, P=lambda text: None, Paragraph=lambda *a, **kw: None,
-               md=str, ST=[""], LIST_ST=[0] * 3, H2=lambda title, **kw: title, H3=lambda title: title)
+               FIGURES=figs, md=str, ST=[""], LIST_ST=[0] * 3,
+               H2=lambda title, **kw: title, H3=lambda title: title)
     exec(compile(tree, path, "exec"), env)
     title, body = sop.split("\n", 1)
     breaks = match(r're.split\(r"([^"]+)", body\)', builder, "SOP page breaks")
     pages = re.split(breaks, body)
-    if len(pages) > 3 or "".join(pages) != body:
-        yield "check the SOP page breaks for lost text or more than three pages"
+    if "".join(pages) != body:
+        yield "check the SOP page breaks for lost text"
     story = [item for block in pages for item in env["render"](block, title)]
-    for title in re.findall(r"^#{2,3} (.+)$", sop, re.M):
-        if title not in story:
-            yield "PDF renderer dropped SOP heading: " + title
+    for heading in re.findall(r"^#{2,3} (.+)$", sop, re.M):
+        if heading not in story:
+            yield "PDF renderer dropped SOP heading: " + heading
 
 
 def main():
     sop = read(GUIDE)
     js = read("roles/site_portal_stack/files/static/vi-netapp.js")
+    src_js = read("roles/site_portal_stack/files/static/vi-sources.js")
+    portal_py = read("roles/site_portal_stack/files/site_portal.py")
     failures = []
-    for check, args in ((shape, (sop,)), (page_parts, (js, sop)), (change_record, (read("CHANGELOG.md"), sop)),
-                        (pdf_headings, (sop,))):
+    for check, args in (
+        (shape, (sop,)),
+        (page_parts, (js, src_js, portal_py, sop)),
+        (change_record, (read("CHANGELOG.md"), sop)),
+        (pdf_headings, (sop,)),
+    ):
         try:
             failures.extend(check(*args))
         except ValueError as exc:
@@ -190,7 +387,7 @@ def main():
     for msg in failures:
         print("FAIL:", msg)
     if not failures:
-        print("ok: VI page parts, SOP change record and PDF headings")
+        print("ok: VI page parts, controls, SOP change record and PDF headings")
     return int(bool(failures))
 
 
