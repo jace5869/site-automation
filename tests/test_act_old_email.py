@@ -122,6 +122,32 @@ class FindAndReplaceReport(unittest.TestCase):
         self.assertEqual(len(doc["sections"]), 1)
         self.assertEqual(doc["status"], "ok")
 
+    def test_install_states_in_job_mail_and_web(self):
+        import test_report_rules as rules
+        hosts = {
+            "app01": {"site_act_old_copies": {"state": "installed", "version": "0.7.5",
+                                              "transition": "ACT 0.7.5 installed in /opt/act.",
+                                              "lines": ["/usr/local/bin/act linked to /opt/act/act."]}},
+            "app02": {"site_act_old_copies": {"state": "would install", "version": "",
+                                              "transition": "ACT 0.7.5 would be installed in /opt/act.",
+                                              "lines": ["/usr/local/bin/act would be linked to /opt/act/act."]}},
+            "app03": {"site_act_old_copies": {"state": "not installed", "version": "",
+                                              "reason": "/opt/act is a link: nothing was changed there",
+                                              "fix": "Check the install folder, then run again."}},
+        }
+        doc = site_filters.act_old_report(list(hosts), hosts, "0.7.5", check=False)
+        body = "\n".join(doc["output"])
+        self.assertIn("ACT 0.7.5 installed in /opt/act.", body)
+        self.assertIn("/usr/local/bin/act linked to /opt/act/act.", body)
+        self.assertIn("ACT 0.7.5 would be installed in /opt/act.", body)
+        self.assertIn("ACT not installed.", body)
+        for tpl in LOOKS:
+            html = rules._render(tpl, doc, web=False, _act_old=[])
+            rules._check_email_rules(self, tpl, html)
+        for tpl in ("report_atlas.html.j2", "report_brief.html.j2", "report_ops.html.j2", "report_glass.html.j2"):
+            html = rules._render(tpl, doc)
+            rules._check_web_rules(self, tpl, html, doc)
+
     def test_web_fits_1280_and_800(self):
         import tempfile
         import test_report_fit as fit

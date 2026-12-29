@@ -220,6 +220,13 @@ MAIL_RELAY_PLAN_SURVEY = [
      "variable": "mail_relay_green_no_change", "type": "multiplechoice", "choices": ["true", "false"], "required": False},
 ]
 SURVEYS = {
+    "ACT - find and replace old copies": [
+        {"question_name": "Install ACT where it is missing?",
+         "variable": "site_act_install",
+         "type": "multiplechoice",
+         "choices": ["No - only replace what is there", "Yes - install and link it"],
+         "default": "No - only replace what is there",
+         "required": False}],
     "Site portal - sources": [
         {"question_name": "Action", "variable": "src_op", "type": "multiplechoice",
          "choices": ["test", "add", "again", "remove", "logins"], "required": True},

@@ -8,6 +8,7 @@
 #   target                   the hosts (default: all) - or a Limit of hosts
 #   site_act_old_bin         link (the default) | delete | report
 #   site_act_old_bins        where to look (default [/usr/local/bin/act])
+#   site_act_install         true (or survey "Yes - install and link it") = install missing /opt/act/act and link missing or dangling paths
 #   site_act_fix_user_model  true = a user's saved genai.model set to the jobs' model (a backup beside it)
 # Run it in Check first: it says what it would do and changes nothing. docs/ADDING_ACT.md, "Old copies of ACT".
 - name: Leave out the hosts of site_exclude_hosts (1.67.0)

@@ -553,17 +553,36 @@ its owner for help, but remove the key and host names first.
 To change the version, copy **all three project files together** from one release zip. Sync the project in AAP.
 Run *ACT - find and replace old copies* in Check. Read the headline. If it shows the version you want, run it again without Check.
 
+### Install or put back ACT
+
+By default (`site_act_install: false`), *ACT - find and replace old copies* only replaces or links an existing old copy.
+To also install or restore missing ACT, set `site_act_install: true` or pick **Yes - install and link it** in the job's
+*Install ACT where it is missing?* survey pick list (the default is **No - only replace what is there**).
+
+Two common cases this fixes:
+
+- The `/usr/local/bin/act` link was removed while `/opt/act/act` is still there: the job links `/usr/local/bin/act` to `/opt/act/act`.
+- `/opt/act` was removed, leaving a dangling link at `/usr/local/bin/act`: the job installs the project's ACT at `/opt/act/act` (`0755`, root) through the same staged, checksum-verified path as an update.
+
+It also handles both missing, and leaves any real old file or live link elsewhere to `site_act_old_bin`.
+In Check it changes nothing and says what it would do.
+The same guards apply: `python3` 3.6 or newer is needed to create the link, `/usr/local/bin` (the link's parent folder) must already exist as a real folder (never created), and symlinked folders or a directory at `/opt/act/act` are refused with one line.
+
 ### Reading the report
 
 | Line in the report | What it means | What to do |
 |---|---|---|
 | The project carries ACT 0.7.5 | This is the version in the project. | If it is old, refresh the three files above and sync. |
 | Check run: nothing was changed | The job only looked. The Check report is separate from the last real run. | Review it before running without Check. |
+| ACT 0.7.5 installed in /opt/act | `site_act_install` installed the project copy where `/opt/act/act` was missing. | No action. |
+| ACT 0.7.5 would be installed in /opt/act | Check found `/opt/act/act` missing with `site_act_install` on. | Run again without Check. |
+| /usr/local/bin/act linked to /opt/act/act | `site_act_install` created or repaired a missing or dangling link. | No action. |
 | Updated 0.7.2 -> 0.7.5 | The job put the project copy on the server. | No action. It kept the previous file in `/opt/act/old`. |
 | 212 servers are on ACT 0.7.5 | These copies match the project. | Open the group to see the names. |
 | Would update | Check found a different file. | Run again without Check. |
+| Not installed | `site_act_install` could not install (symlink folder, `/opt/act/act` is a directory, or bad stage). | Follow the reason in the row and run again. |
 | Not updated | The setting is `report`, a folder is unsafe or the staged file did not match. | Follow the reason in the row. Use `site_act_old_bin: link` to replace old copies. |
-| No ACT on this server | There is no installed file and no copy to link. | Install ACT if needed. |
+| No ACT on this server | There is no installed file and no copy to link. | Run again with `site_act_install: true` or pick **Yes - install and link it**. |
 | /opt/act/act is a link to … (left alone) | The job will not replace that link. | Check its destination. Use a regular file at `/opt/act/act` for automatic updates. |
 | Another act at … | Typing `act` may run a different copy. | Add that full path to `site_act_old_bins`. Keep `/usr/local/bin/act` in the list too. |
 | Failed | A server step failed. | Check the path, free space and permissions shown in the row. Run again. |

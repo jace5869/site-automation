@@ -31,6 +31,7 @@ options:
   staged: {description: The new ACT, put on the host by the task (a real run); moved over I(target) when it differs., type: path}
   detail: {description: Report the installed state and other act paths., type: bool, default: false}
   installing: {description: The installed ACT is put in place just before (a check run did not put it)., type: bool, default: false}
+  install: {description: "Install the jobs' ACT when missing and link missing or dangling paths in I(paths).", type: bool, default: false}
 """
 
 import datetime
@@ -193,6 +194,51 @@ def open_or_make_dir(path):
         raise
 
 
+def check_dir_chain(path, must_exist=False):
+    """Walk path from / with open_dir without creating anything; return '' when safe, else a short reason."""
+    cur = os.open(os.sep, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    so_far = ""
+    try:
+        for part in [x for x in os.path.abspath(path).split(os.sep) if x]:
+            so_far += os.sep + part
+            try:
+                nxt = open_dir(part, cur)
+            except RefusedFolder as e:
+                return str(e)
+            except OSError as e:
+                if e.errno == errno.ENOENT:
+                    return ("%s does not exist" % so_far) if must_exist else ""
+                raise
+            os.close(cur)
+            cur = nxt
+        return ""
+    finally:
+        os.close(cur)
+
+
+def open_existing_dir(path):
+    """Walk path from / with open_dir without creating anything; raise RefusedFolder if any part is missing or unsafe."""
+    cur = os.open(os.sep, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    so_far = ""
+    try:
+        for part in [x for x in os.path.abspath(path).split(os.sep) if x]:
+            so_far += os.sep + part
+            try:
+                nxt = open_dir(part, cur)
+            except RefusedFolder:
+                raise
+            except OSError as e:
+                if e.errno == errno.ENOENT:
+                    raise RefusedFolder("%s does not exist" % so_far)
+                raise
+            os.close(cur)
+            cur = nxt
+        return cur
+    except BaseException:
+        os.close(cur)
+        raise
+
+
 def sha_of(f):
     """The sha256 of an open binary file, from its start."""
     f.seek(0)
@@ -283,6 +329,25 @@ def link(path, target):
         os.unlink(tmp)
     os.symlink(target, tmp)
     os.rename(tmp, path)
+
+
+def link_in_dir(pfd, name, target):
+    """ln -sf target name inside an open directory fd, in one step."""
+    tmp = "%s.site-act-%d" % (name, os.getpid())
+    try:
+        os.unlink(tmp, dir_fd=pfd)
+    except OSError as e:
+        if e.errno != errno.ENOENT:
+            raise
+    try:
+        os.symlink(target, tmp, dir_fd=pfd)
+        os.replace(tmp, name, src_dir_fd=pfd, dst_dir_fd=pfd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=pfd)
+        except OSError:
+            pass
+        raise
 
 
 def homes(patterns):
@@ -379,6 +444,11 @@ def fix_model(cfg, model, now):
 
 
 def say_copy(r):
+    if r["kind"] in ("missing", "dangling"):
+        tpath = r.get("target_path") or r["target"]
+        if r["action"] == "link":
+            return ("%s would be linked to %s." if r["would"] else "%s linked to %s.") % (r["path"], tpath)
+        return "%s not linked: %s." % (r["path"], (r.get("why") or "left as it is").rstrip("."))
     v = (" (ACT %s)" % r["version"]) if r.get("version") else ""
     what = ("an old copy%s" % v) if r["kind"] == "file" else ("a link to %s%s" % (r.get("points_to", ""), v))
     if r["kind"] == "other":
@@ -484,7 +554,80 @@ def update_target(target, params, apply, now, lines):
     return u
 
 
-def installed_state(params, update, version, apply):
+def install_one(target, params):
+    """Install the staged, verified project ACT into target (0755) through open directory fds."""
+    staged = params.get("staged")
+    if not staged:
+        return False
+    try:
+        sf = os.fdopen(os.open(staged, os.O_RDONLY | NOFOLLOW), "rb")
+    except OSError as e:
+        if e.errno == errno.ENOENT:
+            return False
+        raise
+    dest_dir = os.path.dirname(os.path.abspath(target))
+    tname = os.path.basename(target)
+    with sf:
+        if not stat.S_ISREG(os.fstat(sf.fileno()).st_mode) or sha_of(sf) != params["source_sha256"]:
+            return False
+        dfd = open_or_make_dir(dest_dir)
+        try:
+            try:
+                os.stat(tname, dir_fd=dfd, follow_symlinks=False)
+            except OSError as e:
+                if e.errno != errno.ENOENT:
+                    raise
+                put_in_place(dfd, sf, tname)
+            else:
+                raise RefusedFolder("%s is a link or not a regular file: nothing was changed there" % target)
+            if os.path.dirname(os.path.abspath(staged)) == dest_dir:
+                try:
+                    os.unlink(os.path.basename(staged), dir_fd=dfd)
+                except OSError:
+                    pass
+        finally:
+            os.close(dfd)
+    return True
+
+
+def install_target(target, params, apply, lines):
+    """When install mode is on and target is missing, install the project's ACT using the staged, checked path."""
+    if os.path.islink(target) or os.path.isfile(target):
+        return None
+    dest_dir = os.path.dirname(target)
+    ver = params.get("source_version") or ""
+    label = ("ACT %s" % ver) if ver else "ACT"
+    to_ver = ver or "the jobs' ACT"
+    if os.path.lexists(target):
+        reason = "%s is not a regular file" % target
+        lines.append("%s is not a regular file: not installed." % target)
+        return {"path": target, "dir": dest_dir, "to": to_ver, "would": True, "report": True, "reason": reason}
+    want = params.get("source_sha256") or ""
+    if not want:
+        reason = "no project ACT checksum was given"
+        lines.append("%s not installed in %s: %s." % (label, dest_dir, reason))
+        return {"path": target, "dir": dest_dir, "to": to_ver, "would": True, "report": True, "reason": reason}
+    bad = check_dir_chain(dest_dir, must_exist=False)
+    if bad:
+        lines.append("%s not installed in %s: %s." % (label, dest_dir, bad.rstrip(".")))
+        return {"path": target, "dir": dest_dir, "to": to_ver, "would": True, "report": True, "reason": bad}
+    if not apply:
+        lines.append("%s would be installed in %s." % (label, dest_dir))
+        return {"path": target, "dir": dest_dir, "to": to_ver, "would": True, "report": False}
+    try:
+        done = install_one(target, params)
+    except RefusedFolder as e:
+        lines.append("%s not installed in %s: %s." % (label, dest_dir, str(e).rstrip(".")))
+        return {"path": target, "dir": dest_dir, "to": to_ver, "would": True, "report": True, "reason": str(e)}
+    if not done:
+        reason = "the staged file is missing or has the wrong checksum"
+        lines.append("%s could not be installed in %s (the new one was not put on the host)." % (label, dest_dir))
+        return {"path": target, "dir": dest_dir, "to": to_ver, "would": True, "report": True, "reason": reason}
+    lines.append("%s installed in %s." % (label, dest_dir))
+    return {"path": target, "dir": dest_dir, "to": to_ver, "would": False, "report": False}
+
+
+def installed_state(params, update, version, apply, installed=None):
     """The state concerns the jobs' ACT. Other paths and saved models are details of the same host."""
     target = params["target"]
     new = params.get("source_version") or "unknown"
@@ -501,6 +644,17 @@ def installed_state(params, update, version, apply):
             return dict(state="not updated", version=update["from"], reason=update["reason"], fix=fix)
         return {"state": "updated" if apply else "would update", "version": new if apply else update["from"],
                 "from": update["from"], "to": new}
+    if installed:
+        if installed.get("reason"):
+            if "not a regular file" in installed["reason"]:
+                fix = "Check the path and put a regular ACT file there."
+            elif "staged" in installed["reason"]:
+                fix = "Check site_act_stage_dir and free space, then run again."
+            else:
+                fix = "Check the install folder, then run again."
+            return dict(state="not installed", version="", reason=installed["reason"], fix=fix)
+        return {"state": "installed" if apply else "would install", "version": new if apply else "",
+                "from": "not installed", "to": new}
     if params.get("installing") and (not apply or os.path.isfile(target)):
         return {"state": "updated" if apply else "would update", "version": new if apply else "",
                 "from": "not installed", "to": new}
@@ -532,16 +686,58 @@ def run_host(params, check_mode, now, python_check):
     copies, lines = [], []
     # a check run did not put the installed ACT in place; a real run must find it there
     detail = params.get("detail")
+    install_mode = bool(params.get("install"))
     linked = detail and os.path.islink(target)
-    target_there = os.path.isfile(os.path.realpath(target)) or bool(params.get("installing") and not apply)
+    install_lines = [] if detail else lines
+    installed = install_target(target, params, apply, install_lines) if install_mode else None
+    if installed and not installed["would"]:
+        changed = True
     update_lines = [] if detail else lines
     updated = update_target(target, params, apply, now, update_lines)
     if updated and not updated["would"]:
         changed = True
+    will_install = bool((installed and not installed.get("report") and not apply)
+                        or (params.get("installing") and not apply))
+    target_there = os.path.isfile(os.path.realpath(target)) or will_install
     new = act_version(target) if not linked and os.path.isfile(target) else ""
     py = None
     for path in params["paths"]:
         found = inspect(path, target)
+        if install_mode:
+            dangling = (os.path.islink(path) and not os.path.exists(path)
+                        and os.path.realpath(path) != os.path.realpath(target))
+            if found["kind"] == "missing" or dangling:
+                entry = dict(found, kind="dangling") if dangling else found
+                if py is None:
+                    py = python_check()
+                parent = os.path.dirname(os.path.abspath(path))
+                pbad = check_dir_chain(parent, must_exist=True)
+                if not py[0]:
+                    todo, why = "report", py[1]
+                elif not target_there:
+                    todo, why = "report", "the installed ACT (%s) is not there: not linked" % target
+                elif pbad:
+                    todo, why = "report", pbad
+                else:
+                    todo, why = "link", ""
+                if todo == "report" and ("python3" in why) and new:
+                    why += " (the installed ACT is %s)" % new
+                r = dict(entry, action=todo, why=why, would=not apply, backup_dir=params["backup_dir"],
+                         target=target + ((" (ACT %s)" % new) if new else ""), target_path=target)
+                if todo == "link" and apply:
+                    try:
+                        pfd = open_existing_dir(parent)
+                    except RefusedFolder as e:
+                        r.update(action="report", why=str(e))
+                    else:
+                        try:
+                            link_in_dir(pfd, os.path.basename(path), target)
+                            changed = True
+                        finally:
+                            os.close(pfd)
+                copies.append(r)
+                lines.append(say_copy(r))
+                continue
         if found["kind"] == "missing":
             continue
         if found["kind"] in ("file", "link") and params["action"] == "link" and py is None:
@@ -601,12 +797,15 @@ def run_host(params, check_mode, now, python_check):
         users.append(u)
     result = {"changed": changed, "copies": copies, "users": users, "lines": lines,
               "update": updated, "updating": bool(updated and not updated.get("report")),
+              "installed": installed, "needs_install": bool(installed and not installed.get("report")),
               "target_there": target_there, "target_version": new}
     if detail:
         # A dangling link or a directory must not trigger the initial install task.
         result["target_present"] = os.path.lexists(target)
-        result.update(installed_state(params, updated, new, apply))
-        if updated and not updated.get("reason"):
+        result.update(installed_state(params, updated, new, apply, installed=installed))
+        if installed and not installed.get("reason"):
+            result["transition"] = install_lines[0]
+        elif updated and not updated.get("reason"):
             result["transition"] = update_lines[0]
         result["others"] = list(other_copies(params, home_dirs))
         result["needs_look"] = bool(result["others"] or any(c["action"] == "report" for c in copies)
@@ -629,6 +828,7 @@ def main():
             apply=dict(type="bool", default=True),
             detail=dict(type="bool", default=False),
             installing=dict(type="bool", default=False),
+            install=dict(type="bool", default=False),
             source_sha256=dict(type="str", default=""),
             source_version=dict(type="str", default=""),
             staged=dict(type="path", default=None),

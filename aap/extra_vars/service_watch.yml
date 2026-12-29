@@ -236,6 +236,11 @@
 ## then remove it; report = only say it
 # site_act_old_bin: link
 
+## true = install the jobs' ACT in act_triage_dest_dir when missing and link missing or dangling
+## site_act_old_bins paths (the survey pick list also accepts "No - only replace what is there" and
+## "Yes - install and link it")
+# site_act_install: false
+
 ## true = a user's saved genai.model (~/.config/act/config.json) set to the job's model
 # site_act_fix_user_model: false
 

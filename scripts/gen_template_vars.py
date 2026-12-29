@@ -248,6 +248,7 @@ aap_ee_project: "Site automation"             # your site-automation project's n
 ## Check first: it says what it would do. Every job that can run ACT on a host does the same look (ACT on or off)
 # site_act_old_bin: link                    # link (the old one kept in /opt/act/old) | delete (kept first) | report
 # site_act_old_bins: [/usr/local/bin/act]   # where to look; a link into /opt/act is left alone
+# site_act_install: false                   # true = also install missing /opt/act/act and link missing or dangling site_act_old_bins
 # site_act_fix_user_model: false            # true = a user's saved genai.model set to the jobs' model (a backup beside it)
 # report_email_to: [ops@yoursite.mil]
 """),

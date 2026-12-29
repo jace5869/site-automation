@@ -1502,6 +1502,11 @@
 ## then remove it; report = only say it
 # site_act_old_bin: link
 
+## true = install the jobs' ACT in act_triage_dest_dir when missing and link missing or dangling
+## site_act_old_bins paths (the survey pick list also accepts "No - only replace what is there" and
+## "Yes - install and link it")
+# site_act_install: false
+
 ## true = a user's saved genai.model (~/.config/act/config.json) set to the job's model
 # site_act_fix_user_model: false
 
@@ -1536,6 +1541,15 @@
 ## Checked only when site_fail_on_unread is true; each standalone report playbook passes its role's
 ## <report>_unread_ids list.
 # site_unread_ids: []
+
+## A host that cannot be reached (switched off, no network, ssh or WinRM refused, its login refused)
+## in the health checks, the certificate report and renewal, database health, the service watch and
+## troubleshoot: listed as NOT REACHED and left out, and the job is not failed for it. It still
+## counts as checked-for, so the ServiceNow step opens its "no result" ticket. When NO host is
+## reached (a wrong or expired machine credential looks like this) the job fails. true = a host not
+## reached fails the job, as before. Patching, fixes, deploys and the Windows connection test always
+## fail for it.
+# site_unreachable_fails: false
 
 ## One syslog line per finding (tag below), so your log server / SIEM sees them too.
 # site_syslog: true

@@ -278,14 +278,24 @@ job_templates:
     variables_file: aap/extra_vars/act_old_copies.yml
     area: ACT
     ask_job_type: true
+    survey:
+      - question_name: Install ACT where it is missing?
+        variable: site_act_install
+        type: multiplechoice
+        choices:
+          - No - only replace what is there
+          - Yes - install and link it
+        default: No - only replace what is there
+        required: false
     description:
-      does: Finds hand-installed act copies (/usr/local/bin/act) that run instead of the jobs' ACT, and links, deletes or
-        only reports them.
+      does: Links, deletes or reports hand-installed act copies. Survey answer 'Yes - install and link it' also installs ACT
+        where it is missing.
       targets: Linux hosts of target (default all) within the Limit, over SSH with sudo (Machine credential); no model is
         asked
-      produces: One report of every host by email (report_email_to) and on the report website when set
-      supports: 'Run constraint=Changes target hosts (old act linked or deleted, /opt/act/act updated) unless site_act_old_bin:
-        report; writes report email/website'
+      produces: One report of every host (installed, updated, linked, up to date, extra copies) by email (report_email_to)
+        and on the report website when set
+      supports: Run constraint=Changes target hosts (old act linked/deleted, /opt/act/act updated, or installed if the survey
+        says so); writes report email/website
   - name: Apply approved ACT fix
     playbook: playbooks/act_fix_approved.yml
     credentials: [machine]

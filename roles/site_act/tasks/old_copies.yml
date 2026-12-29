@@ -8,10 +8,23 @@
 
 - name: ACT | old copies - the setting
   ansible.builtin.assert:
-    that: site_act_old_bin in ['link', 'delete', 'report']
-    fail_msg: "site_act_old_bin is link, delete or report, not {{ site_act_old_bin }}"
+    that:
+      - site_act_old_bin in ['link', 'delete', 'report']
+      - >-
+        site_act_install is boolean or
+        (site_act_install | string | trim | lower) in
+        ['true', 'false', 'yes', 'no', 'on', 'off', '1', '0', '', 'yes - install and link it', 'no - only replace what is there']
+    fail_msg: >-
+      site_act_old_bin is link, delete or report (not {{ site_act_old_bin }});
+      site_act_install is true/false or one of the survey choices (not {{ site_act_install }})
     quiet: true
   run_once: true
+
+- name: ACT | old copies - read site_act_install
+  ansible.builtin.set_fact:
+    _site_act_install_enabled: >-
+      {{ (site_act_install | bool) if (site_act_install is boolean)
+         else ((site_act_install | string | trim | lower) in ['true', 'yes', 'on', '1', 'yes - install and link it']) }}
 
 # Keep the result on localhost across batches and repeated includes, even with a Limit.
 - name: ACT | old copies - check the project on AAP
@@ -96,6 +109,7 @@
         source_sha256: "{{ _old_src_sha }}"
         source_version: "{{ _old_src_version }}"
         detail: "{{ _site_act_detail | default(false) | bool }}"
+        install: "{{ _site_act_install_enabled | bool }}"
         apply: false
       become: true
       check_mode: false                   # only looks
@@ -105,7 +119,8 @@
     - name: ACT | old copies - is the installed ACT to come first
       ansible.builtin.set_fact:
         _site_act_old_install: >-
-          {{ site_act_old_bin == 'link' and not (_site_act_old_seen.target_present | default(_site_act_old_seen.target_there | default(true)) | bool)
+          {{ not (_site_act_install_enabled | bool)
+             and site_act_old_bin == 'link' and not (_site_act_old_seen.target_present | default(_site_act_old_seen.target_there | default(true)) | bool)
              and _site_act_old_seen.copies | default([]) | selectattr('kind', 'in', ['file', 'link'])
                  | selectattr('why', 'match', '^the installed ACT') | list | length > 0 }}
 
@@ -139,7 +154,7 @@
             path: "{{ site_act_stage_dir | default('', true) or omit }}"
           become: true
           register: _site_act_stage
-          when: _site_act_old_seen.updating | default(false) | bool and not ansible_check_mode
+          when: (_site_act_old_seen.updating | default(false) | bool or _site_act_old_seen.needs_install | default(false) | bool) and not ansible_check_mode
 
         - name: ACT | old copies - the jobs' ACT, to replace the installed one
           ansible.builtin.copy:
@@ -147,7 +162,7 @@
             dest: "{{ _site_act_stage.path }}/act.new"
             mode: "0600"
           become: true
-          when: _site_act_old_seen.updating | default(false) | bool and not ansible_check_mode
+          when: (_site_act_old_seen.updating | default(false) | bool or _site_act_old_seen.needs_install | default(false) | bool) and not ansible_check_mode
 
         - name: ACT | old copies - {{ site_act_old_bin }}
           site_act_old_copies:
@@ -160,12 +175,14 @@
             source_sha256: "{{ _old_src_sha }}"
             source_version: "{{ _old_src_version }}"
             detail: "{{ _site_act_detail | default(false) | bool }}"
+            install: "{{ _site_act_install_enabled | bool }}"
             installing: "{{ _site_act_old_install | bool }}"
-            staged: "{{ (_site_act_stage.path ~ '/act.new') if _site_act_old_seen.updating | default(false) | bool and not ansible_check_mode else omit }}"
+            staged: "{{ (_site_act_stage.path ~ '/act.new') if (_site_act_old_seen.updating | default(false) | bool or _site_act_old_seen.needs_install | default(false) | bool) and not ansible_check_mode else omit }}"
           become: true
           register: _site_act_old
           failed_when: false
           when: _site_act_old_seen.updating | default(false) | bool
+                or _site_act_old_seen.needs_install | default(false) | bool
                 or _site_act_old_seen.copies | default([]) | rejectattr('action', 'equalto', 'none') | list | length > 0
                 or _site_act_old_seen.users | default([]) | rejectattr('state', 'equalto', 'ok') | list | length > 0
       rescue:

@@ -3099,6 +3099,15 @@ def act_old_report(names, hostvars, version, check=False, title="ACT old copies"
             summary = reason
         elif state == "not updated":
             summary = "ACT %s not updated. %s" % (installed or "unknown", reason)
+        elif state in ("installed", "would install"):
+            summary = (result.get("transition") or ("ACT %s %s" % (installed or version, state))).rstrip(".")
+            if state == "installed":
+                updated += 1
+                status = "warning" if result.get("needs_look") else "ok"
+            else:
+                fix = "Run the job again without Check."
+        elif state == "not installed":
+            summary = "ACT not installed. %s" % reason
         elif state in ("updated", "would update"):
             summary = "%s %s -> %s" % (state, result["from"], result["to"])
             if state == "updated":
@@ -3113,7 +3122,7 @@ def act_old_report(names, hostvars, version, check=False, title="ACT old copies"
         else:
             summary = "No ACT at /opt/act/act" if lines else state
             fix = "If ACT is needed, install the project copy at /opt/act/act."
-        transition = result.get("transition") if state in ("updated", "would update") else ""
+        transition = result.get("transition") if state in ("updated", "would update", "installed", "would install") else ""
         if result.get("others") and state != "failed":
             status = "warning"
             summary += ". Another act was found."

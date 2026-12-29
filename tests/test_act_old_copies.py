@@ -827,6 +827,240 @@ class ServerState(Base):
         self.assertEqual(len(self.report()["others"]), 1)
 
 
+class Install(Base):
+    """site_act_install: install missing ACT in /opt/act and link missing or dangling site_act_old_bins paths."""
+    JOBS = '#!/usr/bin/env python3\nACT_VERSION = "0.7.5"\nprint("jobs act")\n'
+
+    def setUp(self):
+        super().setUp()
+        self.stage_dir = os.path.join(self.d, "stage")
+        os.makedirs(self.stage_dir, 0o700)
+        self.staged = os.path.join(self.stage_dir, "act.new")
+        self.write(self.staged, self.JOBS, 0o600)
+        self.sha = m.sha256(self.staged)
+
+    def inst(self, check=False, py=(True, ""), **kw):
+        kw.setdefault("staged", self.staged)
+        kw.setdefault("source_sha256", self.sha)
+        kw.setdefault("source_version", "0.7.5")
+        kw.setdefault("install", True)
+        return self.run_it(check=check, py=py, **kw)
+
+    def test_link_missing_act_present(self):
+        self.write(self.target, self.JOBS, 0o755)
+        r = self.inst(detail=True)
+        self.assertTrue(r["changed"])
+        self.assertEqual(os.readlink(self.act), self.target)
+        self.assertEqual(r["state"], "up to date")
+        self.assertEqual(r["lines"], ["%s linked to %s." % (self.act, self.target)])
+        self.assertFalse(os.path.exists(os.path.join(self.opt, "old")))
+
+    def test_act_folder_missing_dangling_link_to_target(self):
+        shutil.rmtree(self.opt)
+        os.symlink(self.target, self.act)
+        r = self.inst(detail=True)
+        self.assertTrue(r["changed"])
+        self.assertEqual(open(self.target).read(), self.JOBS)
+        self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o755)
+        self.assertEqual(os.readlink(self.act), self.target)
+        self.assertTrue(os.path.isfile(self.act))
+        self.assertEqual(r["state"], "installed")
+        self.assertEqual(r["version"], "0.7.5")
+        self.assertEqual(r["transition"], "ACT 0.7.5 installed in %s." % self.opt)
+        self.assertEqual(r["lines"], [])
+
+    def test_dangling_link_elsewhere_and_old_subdir_relinked(self):
+        self.write(self.target, self.JOBS, 0o755)
+        for dead in (os.path.join(self.d, "srv", "gone"), os.path.join(self.opt, "gone-sub")):
+            if os.path.lexists(self.act):
+                os.unlink(self.act)
+            os.symlink(dead, self.act)
+            r = self.inst()
+            self.assertTrue(r["changed"])
+            self.assertEqual(os.readlink(self.act), self.target)
+            self.assertIn("%s linked to %s." % (self.act, self.target), r["lines"])
+            self.assertFalse(os.path.exists(os.path.join(self.opt, "old")))
+
+    def test_both_missing(self):
+        shutil.rmtree(self.opt)
+        r = self.inst(detail=True)
+        self.assertTrue(r["changed"])
+        self.assertEqual(open(self.target).read(), self.JOBS)
+        self.assertEqual(stat.S_IMODE(os.stat(self.target).st_mode), 0o755)
+        self.assertEqual(os.readlink(self.act), self.target)
+        self.assertEqual(r["state"], "installed")
+        self.assertEqual(r["transition"], "ACT 0.7.5 installed in %s." % self.opt)
+        self.assertEqual(r["lines"], ["%s linked to %s." % (self.act, self.target)])
+        # second run is idempotent
+        r2 = self.inst(detail=True)
+        self.assertFalse(r2["changed"])
+        self.assertEqual(r2["lines"], [])
+        self.assertEqual(r2["state"], "up to date")
+
+    def test_install_off_unchanged(self):
+        # 1) link missing, ACT there
+        self.write(self.target, self.JOBS, 0o755)
+        r = self.inst(install=False, detail=True)
+        self.assertEqual((r["changed"], r["lines"], r["state"]), (False, [], "up to date"))
+        self.assertFalse(os.path.lexists(self.act))
+        # 2) /opt/act missing, dangling link
+        shutil.rmtree(self.opt)
+        os.symlink(self.target, self.act)
+        r = self.inst(install=False, detail=True)
+        self.assertEqual((r["changed"], r["lines"], r["state"]), (False, [], "no ACT on this server"))
+        self.assertFalse(os.path.exists(self.opt))
+        # 3) both missing
+        os.unlink(self.act)
+        r = self.inst(install=False, detail=True)
+        self.assertEqual((r["changed"], r["lines"], r["state"]), (False, [], "no ACT on this server"))
+        self.assertFalse(os.path.exists(self.opt))
+        self.assertFalse(os.path.lexists(self.act))
+
+    def test_check_mode_changes_nothing(self):
+        shutil.rmtree(self.opt)
+        r = self.inst(check=True, detail=True)
+        self.assertFalse(r["changed"])
+        self.assertTrue(r["needs_install"])
+        self.assertEqual(r["state"], "would install")
+        self.assertEqual(r["version"], "")
+        self.assertEqual(r["transition"], "ACT 0.7.5 would be installed in %s." % self.opt)
+        self.assertEqual(r["lines"], ["%s would be linked to %s." % (self.act, self.target)])
+        self.assertFalse(os.path.exists(self.opt))
+        self.assertFalse(os.path.lexists(self.act))
+
+    def test_parent_folder_missing_or_symlink(self):
+        self.write(self.target, self.JOBS, 0o755)
+        missing_parent = os.path.join(self.d, "nope", "bin")
+        missing_act = os.path.join(missing_parent, "act")
+        r = self.inst(paths=[missing_act])
+        self.assertFalse(r["changed"])
+        self.assertFalse(os.path.exists(missing_parent))
+        self.assertIn("does not exist", r["lines"][0])
+        real_parent = os.path.join(self.d, "real-bin")
+        os.makedirs(real_parent)
+        sym_parent = os.path.join(self.d, "sym-bin")
+        os.symlink(real_parent, sym_parent)
+        r = self.inst(paths=[os.path.join(sym_parent, "act")])
+        self.assertFalse(r["changed"])
+        self.assertEqual(os.listdir(real_parent), [])
+        self.assertIn("link", r["lines"][0])
+
+    def test_install_folder_symlink_ancestor_or_target_dir_refused(self):
+        real_opt = os.path.join(self.d, "real-opt")
+        os.makedirs(real_opt)
+        sym_opt = os.path.join(self.d, "sym-opt")
+        os.symlink(real_opt, sym_opt)
+        # install folder itself is a link
+        r = self.inst(target=os.path.join(sym_opt, "act"), backup_dir=os.path.join(sym_opt, "old"), detail=True)
+        self.assertFalse(r["changed"])
+        self.assertEqual(r["state"], "not installed")
+        self.assertEqual(os.listdir(real_opt), [])
+        self.assertIn("link", r["reason"])
+        # ancestor folder is a link
+        r = self.inst(target=os.path.join(sym_opt, "sub", "act"), backup_dir=os.path.join(sym_opt, "sub", "old"), detail=True)
+        self.assertFalse(r["changed"])
+        self.assertEqual(r["state"], "not installed")
+        self.assertEqual(os.listdir(real_opt), [])
+        # target is a directory
+        os.unlink(self.target)
+        os.makedirs(self.target)
+        r = self.inst(detail=True)
+        self.assertFalse(r["changed"])
+        self.assertEqual(r["state"], "not installed")
+        self.assertIn("not a regular file", r["reason"])
+
+    def test_real_old_file_plus_missing_act(self):
+        shutil.rmtree(self.opt)
+        self.write(self.act, OLD, 0o755)
+        # install off: legacy path sees "the installed ACT (...) is not there" so task installs before linking
+        seen = self.inst(install=False, apply=False, detail=True)
+        self.assertFalse(seen["target_present"])
+        self.assertIn("the installed ACT", seen["copies"][0]["why"])
+        # install on: installs via stage, backs up old file, links it
+        r = self.inst(detail=True)
+        self.assertTrue(r["changed"])
+        self.assertEqual(open(self.target).read(), self.JOBS)
+        self.assertEqual(os.readlink(self.act), self.target)
+        self.assertEqual(len(os.listdir(os.path.join(self.opt, "old"))), 1)
+        self.assertEqual(r["state"], "installed")
+
+    def test_python_too_old_still_installs(self):
+        shutil.rmtree(self.opt)
+        r = self.inst(detail=True, py=(False, "python3 here is 3.5: not linked, as typing act would fail"))
+        self.assertTrue(r["changed"])
+        self.assertEqual(open(self.target).read(), self.JOBS)
+        self.assertFalse(os.path.lexists(self.act))
+        self.assertEqual(r["state"], "installed")
+        self.assertTrue(any("not linked" in x and "0.7.5" in x for x in r["lines"]))
+
+    def test_bad_staged_file_refused(self):
+        shutil.rmtree(self.opt)
+        self.write(self.staged, "#!/bin/sh\necho bad\n", 0o600)
+        r = self.inst(detail=True)
+        self.assertFalse(r["changed"])
+        self.assertEqual(r["state"], "not installed")
+        self.assertFalse(os.path.exists(self.opt))
+
+
+class InstallSurvey(Base):
+    """Survey pick-list choices in aap/job_templates.yml and their mapping in roles/site_act/tasks/old_copies.yml."""
+
+    def test_survey_question_and_choices(self):
+        with open(os.path.join(REPO, "aap", "job_templates.yml")) as f:
+            doc = yaml.safe_load(f)
+        tpl = next(e for e in doc["job_templates"] if e["name"] == "ACT - find and replace old copies")
+        q, = tpl["survey"]
+        self.assertEqual(q["question_name"], "Install ACT where it is missing?")
+        self.assertEqual(q["variable"], "site_act_install")
+        self.assertEqual(q["type"], "multiplechoice")
+        self.assertEqual(q["choices"], ["No - only replace what is there", "Yes - install and link it"])
+        self.assertEqual(q["default"], "No - only replace what is there")
+
+    def test_survey_choice_texts_mapped_in_role(self):
+        role = os.path.join(self.d, "roles", "site_act")
+        for path in ("tasks/old_copies.yml", "defaults/main.yml", "library/site_act_old_copies.py"):
+            dest = os.path.join(role, path)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copyfile(os.path.join(REPO, "roles", "site_act", path), dest)
+        vendor = os.path.join(self.d, "vendor")
+        self.write(os.path.join(vendor, "act", "act"), NEW)
+        self.write(os.path.join(vendor, "act", "VERSION"), "0.6.25")
+        sha = hashlib.sha256(NEW.encode()).hexdigest()
+        self.write(os.path.join(vendor, "CHECKSUMS"), sha + "  vendor/act/act\n")
+        self.write(os.path.join(self.d, "map.yml"), """---
+- hosts: localhost
+  gather_facts: false
+  connection: local
+  tasks:
+    - ansible.builtin.include_role:
+        name: site_act
+        tasks_from: old_copies.yml
+    - ansible.builtin.debug:
+        msg: "mapped={{ _site_act_install_enabled | bool }}"
+""")
+        env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_STDOUT_CALLBACK="default",
+                   ANSIBLE_LOCAL_TEMP=os.path.join(self.d, "local"), ANSIBLE_REMOTE_TEMP=os.path.join(self.d, "remote"))
+        cases = [
+            (None, True, "mapped=False"),
+            ("No - only replace what is there", True, "mapped=False"),
+            ("Yes - install and link it", True, "mapped=True"),
+            ("true", True, "mapped=True"),
+            ("false", True, "mapped=False"),
+            ("maybe", False, "site_act_install"),
+        ]
+        for val, ok, want in cases:
+            cmd = ["ansible-playbook", "-i", "localhost,", "map.yml"]
+            if val is not None:
+                cmd += ["-e", json.dumps({"site_act_install": val})]
+            proc = subprocess.run(cmd, cwd=self.d, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            if ok:
+                self.assertEqual(proc.returncode, 0, "%r: %s" % (val, proc.stdout))
+                self.assertIn(want, proc.stdout, "%r: %s" % (val, proc.stdout))
+            else:
+                self.assertNotEqual(proc.returncode, 0, "%r: %s" % (val, proc.stdout))
+                self.assertIn(want, proc.stdout, "%r: %s" % (val, proc.stdout))
+
+
 class ProjectCheck(Base):
     """Run the actual role on the controller. A local connection must never run the host steps."""
 
