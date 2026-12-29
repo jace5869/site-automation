@@ -7,6 +7,7 @@ from bisect import bisect_left
 import collections
 import datetime
 import json
+import math
 import os
 import stat
 import tempfile
@@ -23,7 +24,23 @@ MAX_BYTES = 16 * 1024 * 1024
 MAX_ITEMS = 5000
 MAX_RULES = 100
 MAX_HISTORY = 10000
-KINDS = ("aggr", "vol", "lun", "ds")
+KINDS = ("aggr", "vol", "lun", "ds", "copy", "snap", "host", "vm")
+SCOPES = {"aggr": ("vol",), "svm": ("vol",), "prefix": ("vol", "ds", "vm"),
+          "ls": ("copy",), "route": ("copy",), "snapsvm": ("snap",), "hostcl": ("host",)}
+POLICY = {
+    "host_down": dict(hide="never", why="A host is down."),
+    "ds_inaccessible": dict(hide="never", why="Storage cannot be reached."),
+    "disk": dict(hide="never", why="Check failed disks and spare capacity."),
+    "node_ha": dict(hide="never", why="A node or its takeover is at risk."),
+    "cluster_ha": dict(hide="never", why="HA is off or spare capacity is missing."),
+    "vc_services": dict(hide="never", why="vCenter services need attention."),
+    "not_read": dict(hide="never", why="Not read. Health is unknown."),
+    "broken": dict(hide="dated", why="A broken copy needs an end date within 30 days.", max_days=30),
+    "unsupported": dict(hide="never", why="No hideable object. Acknowledge this finding."),
+    "normal": dict(hide="yes", why=""),
+}
+LEVELS = ("P3", "P2", "P1")
+ACK_OPS = ("ack", "unack", "gone", "worse")
 FORM = ("mode", "reason", "note", "until", "crit")
 GROUP = ("scope", "what", "value")
 REASONS = ("full", "test", "retire", "ticket", "team", "copy", "other")
@@ -38,6 +55,10 @@ ERRORS = {
     7: (503, "Hide list cannot be read — fix or restore ops-hide.json."),
     8: (503, "Changes could not be saved — check the portal data volume."),
     9: (409, "Undo expired or the list changed — open Hidden and ignored."),
+    10: (400, "Always shown — acknowledge this finding instead."),
+    11: (400, "Broken copy — choose an end date within 30 days."),
+    12: (400, "Invalid acknowledgement note — use up to 60 characters on one line."),
+    13: (404, "Problem or acknowledgement no longer found — refresh Needs attention."),
 }
 
 
@@ -84,16 +105,47 @@ def _form(row, today="", exception=False):
 
 def _group(row):
     g = {k: _text(row[k]) for k in GROUP}
-    _check(g["scope"] in ("aggr", "svm", "prefix"))
-    _check(g["what"] == "vol" or (g["scope"] == "prefix" and g["what"] == "ds"))
+    _check(g["what"] in SCOPES.get(g["scope"], ()))
     return g
 
 
+def policy(kind, obj, target=True, unread=False):
+    if unread or obj.get("stale") or obj.get("sev") == "unknown":
+        return POLICY["not_read"]
+    if kind in ("snapmirror", "copy") and (
+            str(obj.get("state")).lower().replace("_", "-") == "broken-off"
+            or str(obj.get("health_label")).lower() == "broken off"):
+        return POLICY["broken"]
+    return POLICY.get(kind, POLICY["normal" if target else "unsupported"])
+
+
+def _allowed(rule, until, today):
+    if rule["hide"] == "never":
+        return False
+    if rule["hide"] == "dated":
+        return bool(until and 0 <= (datetime.date.fromisoformat(until)
+                                     - datetime.date.fromisoformat(today)).days <= rule["max_days"])
+    return True
+
+
+def _note(value):
+    try:
+        return _text(value, False, 60).strip()
+    except ValueError as exc:
+        raise HideError(12) from exc
+
+
+def _baseline(row):
+    _check(row["level"] in LEVELS and type(row["members"]) is int and row["members"] >= 1)
+    _check(row["pct"] is None or type(row["pct"]) in (int, float) and math.isfinite(row["pct"]))
+
+
 def _validate(doc):
-    _check(isinstance(doc, dict) and set(doc) - {"critical"} == {"schema", "revision", "entries", "rules", "history"})
+    _check(isinstance(doc, dict) and set(doc) - {"critical", "acks"} == {"schema", "revision", "entries", "rules", "history"})
     _check(type(doc["schema"]) is int and doc["schema"] == 1 and type(doc["revision"]) is int and doc["revision"] >= 0)
     ids, refs, sources = set(), set(), {}
-    for key, limit in (("entries", MAX_ITEMS), ("rules", MAX_RULES), ("history", MAX_HISTORY)):
+    doc.setdefault("acks", [])
+    for key, limit in (("entries", MAX_ITEMS), ("acks", MAX_ITEMS), ("rules", MAX_RULES), ("history", MAX_HISTORY)):
         _check(isinstance(doc[key], list) and len(doc[key]) <= limit)
         for row in doc[key]:
             _check(isinstance(row, dict))
@@ -101,11 +153,17 @@ def _validate(doc):
                 _text(row[field])
             timestamp = datetime.datetime.fromisoformat(row["at"])
             _check(timestamp.tzinfo is not None and timestamp.astimezone(BERLIN).utcoffset() == timestamp.utcoffset())
+            if key == "acks":
+                _check(set(row) == {"id", "by", "at", "note", "level", "pct", "members"})
+                _check(row["id"] not in ids and _note(row["note"]) == row["note"])
+                ids.add(row["id"])
+                _baseline(row)
+                continue
             if key == "history":
                 fields = {"revision", "op", "id", "name", "mode", "reason", "note", "by", "at"}
                 _check(fields <= set(row) <= fields | {"until", "previous", "new", "ref", "kind", "src"})
                 _check(type(row["revision"]) is int and 0 <= row["revision"] <= doc["revision"])
-                _check(row["op"] in ("set", "add_rule", "except", "edit", "remove", "restore", "expire", "back", "renew"))
+                _check(row["op"] in ("set", "add_rule", "except", "edit", "remove", "restore", "expire", "back", "renew", *ACK_OPS))
                 for field in set(row) - {"revision", "previous", "new"}:
                     _text(row[field], False)
                 for field in ("previous", "new"):
@@ -114,6 +172,10 @@ def _validate(doc):
                         _form(row[field], exception=row[field]["mode"] == "show")
                 _check(("previous" in row) == ("new" in row))
                 _check(row["name"] and ("kind" not in row or row["kind"] in KINDS))
+                if row["mode"] == "ack":
+                    _check(row["op"] in (*ACK_OPS, "restore") and _note(row["note"]) == row["note"])
+                    continue
+                _check(row["op"] not in ACK_OPS)
                 form = _form(dict(row, crit="back", until=row.get("until", "")), exception=row["mode"] == "show")
                 _check(form["note"] == row["note"])
                 continue
@@ -127,6 +189,12 @@ def _validate(doc):
                 _text(row["label"])
                 _group(row)
             else:
+                if "baseline" in row:
+                    fields.add("baseline")
+                    base = row["baseline"]
+                    _check(not exception and set(base) == {"key", "level", "pct", "members"})
+                    _text(base["key"])
+                    _baseline(base)
                 _check(set(row) == fields | {"kind", "name", "site", "where", "ref"} | ({"src"} if exception else set()))
                 _text(row["name"])
                 _text(row["site"], False)
@@ -148,7 +216,7 @@ def _validate(doc):
 
 
 def _empty():
-    return dict(schema=1, revision=0, entries=[], rules=[], history=[])
+    return dict(schema=1, revision=0, entries=[], rules=[], history=[], acks=[])
 
 
 def _event(row, op, actor, at, **extra):
@@ -233,7 +301,7 @@ class HideStore:
                 os.unlink(tmp)
 
     def _save(self, doc, events, now):
-        if len(doc["entries"]) > MAX_ITEMS or len(doc["rules"]) > MAX_RULES:
+        if len(doc["entries"]) > MAX_ITEMS or len(doc["acks"]) > MAX_ITEMS or len(doc["rules"]) > MAX_RULES:
             raise HideError(6)
         if not doc.get("critical"):
             doc.pop("critical", None)
@@ -283,7 +351,7 @@ class HideStore:
 
     def observe(self, resolved):
         """Record transitions once, only against the snapshot that produced them."""
-        if not resolved.transitions or resolved.doc["error"]:
+        if not (resolved.transitions or resolved.ended) or resolved.doc["error"]:
             return
         with self.lock:
             now = self._now()
@@ -292,12 +360,13 @@ class HideStore:
                 if doc["revision"] != resolved.doc["revision"]:
                     return
                 doc["critical"] = resolved.critical
+                doc["acks"] = [a for a in doc["acks"] if a["id"] not in resolved.ended]
                 self._save(doc, resolved.events(now), now)
                 resolved.doc.update(doc)
             except HideError as exc:
                 resolved.doc["error"] = str(exc)
 
-    def change(self, actor, body, inventory, pins=(), problems=()):
+    def change(self, actor, body, inventory, pins=(), problems=(), causes=None):
         with self.lock:
             now = self._now()
             doc = self._current(now)
@@ -309,13 +378,47 @@ class HideStore:
                     raise HideError(9 if op == "restore" else 4, rev)
                 actor = _text(actor)
                 at, today = now.isoformat(timespec="seconds"), now.date().isoformat()
-                before = {k: doc.get(k, {}) for k in ("entries", "rules", "critical")}
+                before = {k: doc.get(k, {}) for k in ("entries", "rules", "critical", "acks")}
                 result = Resolution(dict(doc, today=today, error=""), pins)
                 result.resolve(inventory)
+                baselines = {}
+                if op in ("ack", "unack") or (op == "set" and "keys" in body):
+                    keys = body["keys"]
+                    _check(isinstance(keys, list) and keys and all(_text(k) for k in keys) and len(set(keys)) == len(keys))
+                    if len(keys) > 100:
+                        raise HideError(6)
+                    if not set(keys) <= (causes or {}).keys():
+                        raise HideError(13)
+                    if op == "set":
+                        items = []
+                        for key in keys:
+                            cause = causes[key]
+                            if cause["policy"]["hide"] == "never":
+                                raise HideError(10)
+                            target = cause["target"]
+                            if target not in items:
+                                items.append(target)
+                            if body["crit"] == "back" and cause["baseline"]["level"] == "P1":
+                                baselines[_key(target)] = dict(cause["baseline"], key=key)
+                        body = dict(body, items=items)
                 if op == "preview":
                     _check(body["mode"] in ("hide", "ignore") and body["crit"] in ("back", "stay"))
                     return result.preview(_group(body))
-                if op == "restore":
+                if op in ("ack", "unack"):
+                    events = []
+                    acks = {a["id"]: a for a in doc["acks"]}
+                    note = _note(body.get("note", ""))
+                    for key in keys:
+                        if op == "ack":
+                            ack = dict(id=key, by=actor, at=at, note=note, **causes[key]["baseline"])
+                            acks[key] = ack
+                        else:
+                            ack = acks.pop(key, None)
+                            if not ack:
+                                raise HideError(13)
+                        events.append(_ack_event(ack, op, actor, at, causes[key]["title"]))
+                    doc["acks"] = list(acks.values())
+                elif op == "restore":
                     token = _text(body["undo_id"])
                     rec = self.undos.get(token)
                     if not rec or rec[:2] != (actor, rev) or now.timestamp() >= rec[2]:
@@ -331,7 +434,7 @@ class HideStore:
                             event.update({k: original["previous"][k] for k in ("mode", "reason", "note", "until")})
                         events.append(event)
                 else:
-                    events = result.apply(doc, body, actor, at)
+                    events = result.apply(doc, body, actor, at, baselines)
                 updated = Resolution(dict(doc, today=today, error=""), pins)
                 updated.resolve(inventory)
                 updated.problems = problems
@@ -350,6 +453,30 @@ class HideStore:
             return dict(revision=doc["revision"], changed=len(events), undo_id=uid, n=updated.counts())
 
 
+def _ack_event(ack, op, actor, at, title):
+    return dict(id=ack["id"], name=title, mode="ack", reason=op, note=ack["note"], op=op, at=at, by=actor)
+
+
+def _worse(old, new):
+    if LEVELS.index(new["level"]) > LEVELS.index(old["level"]):
+        return "higher level (%s -> %s)" % (old["level"], new["level"])
+    if old["pct"] is not None and new["pct"] is not None and new["pct"] >= old["pct"] + 2:
+        return "it got fuller (%g%% -> %g%%)" % (old["pct"], new["pct"])
+    if new["members"] > old["members"]:
+        return "more members (%d -> %d)" % (old["members"], new["members"])
+    return ""
+
+
+def copy_scope(sm):
+    if sm.get("kind") == "Load-sharing":
+        source = sm.get("src") or ""
+        owner = sm.get("src_cluster") or sm.get("cluster")
+        return "ls", (owner + ":" + source if owner and source else source)
+    if sm.get("src_site") and sm.get("dst_site"):
+        return "route", sm["src_site"] + ">" + sm["dst_site"]
+    return "route", ""
+
+
 def _matches(group, kind, obj):
     value = group["value"]
     if group["scope"] == "aggr":
@@ -357,10 +484,22 @@ def _matches(group, kind, obj):
                 (kind == "vol" and value in (obj.get("aggr_ids") or [obj.get("aggr_id")])))
     if group["scope"] == "svm":
         return kind == "vol" and obj.get("svm") == value
-    return group["what"] == kind and obj["name"].startswith(value)
+    if kind != group["what"]:
+        return False
+    if kind == "copy":
+        return copy_scope(obj) == (group["scope"], value)
+    if kind == "host":
+        return obj["cluster_id"] == value
+    if kind == "snap":
+        return obj["svm"] == value
+    return obj["name"].startswith(value)
 
 
 def _where(kind, obj):
+    if kind == "copy":
+        return " · ".join(filter(None, (obj.get("src_cluster"), obj.get("dst_cluster"))))
+    if kind in ("host", "vm"):
+        return " · ".join(filter(None, (obj.get("vc"), obj.get("cluster"))))
     return " · ".join(filter(None, (obj.get("vc") or obj.get("cluster"), obj.get("datacenter") or obj.get("svm"),
                                     obj.get("volume") if kind == "lun" else "")))
 
@@ -382,6 +521,11 @@ class Resolution:
         self.states = {}
         self.quiet = set()
         self.transitions = []
+        self.causes = {}
+        self.ended = {}
+        self.original = {}
+        self.alert_targets = {}
+        self.protected = set()
         self.critical = {k: v for k, v in doc.get("critical", {}).items()
                          if v in self.sources and self.sources[v]["crit"] == "back" and self.sources[v]["mode"] != "show"}
         self.problems = []
@@ -418,7 +562,12 @@ class Resolution:
             critical = obj["sev"] == "crit"
             unknown = obj.get("stale") or obj.get("incomplete") or obj["sev"] == "unknown"
             if mode != "show" and src["crit"] == "back":
-                if critical or (unknown and prev == src["id"]):
+                # A row hidden while already critical comes back on worsening.
+                # A different critical on the same object must still break through.
+                base = src.get("baseline") if via == "item" else None
+                findings = obj.get("findings", {})
+                worse = not base or set(findings) != {base["key"]} or _worse(base, findings[base["key"]])
+                if (critical and worse) or (unknown and prev == src["id"]):
                     self.critical[marker] = src["id"]
                     if prev != src["id"]:
                         self.transitions.append(("back", key, src))
@@ -426,19 +575,44 @@ class Resolution:
                     self.transitions.append(("renew", key, src))
             back = marker in self.critical
             kept = key in self.pins and mode != "show" and (mode == "hide" or via != "item")
-            quiet = mode != "show" and not kept and not back
+            quiet = (mode != "show" and not kept and not back
+                     and _allowed(policy(key[0], obj), src["until"], self.doc["today"]))
             self.states[key] = dict(mode=mode, via=via, src=src["id"], quiet=quiet, hidden=quiet and mode == "hide",
                                     back=back, pinKept=kept, critKept=quiet and critical, exception=mode == "show")
             if quiet:
                 self.quiet.add(key)
 
+    def acknowledge(self, rows):
+        by_key = {c["key"]: c for c in rows}
+        for ack in self.doc.get("acks", ()):
+            key = ack["id"]
+            row = by_key.get(key)
+            current = self.causes[key]["baseline"] if row else self.original.get(key)
+            if not current:
+                self.ended[key] = (ack, "gone", key)
+                continue
+            why = _worse(ack, current)
+            if why:
+                line = "Acknowledgement by %s ended: %s" % (ack["by"], why)
+                if row:
+                    row["ack_ended"] = line
+                self.ended[key] = (ack, "worse", line)
+            elif row:
+                row["ack"] = dict(who=ack["by"], when=ack["at"], note=ack["note"])
+
     def events(self, now):
-        return [_event(dict(src, kind=key[0], ref=key[1], name=self.inventory[key]["name"]),
-                       op, "automatic", now.isoformat(timespec="seconds")) for op, key, src in self.transitions]
+        events = [_ack_event(ack, op, "automatic", now.isoformat(timespec="seconds"), title)
+                  for ack, op, title in self.ended.values()]
+        for op, key, src in self.transitions:
+            row = dict(src, kind=key[0], ref=key[1], name=self.inventory[key]["name"])
+            events.append(_event(row, op, "automatic", now.isoformat(timespec="seconds")))
+        return events
 
     def counts(self):
-        dropped = sum(all(k in self.quiet for key, owners in group for k in (owners or (key,)))
-                      for group in self.problems)
+        def quiet(key):
+            return key in self.quiet or (key[0] == "snap" and ("vol", key[1]) in self.quiet)
+
+        dropped = sum(all(quiet(k) for key, owners in group for k in (owners or (key,))) for group in self.problems)
         return dict(hidden=sum(s["hidden"] for s in self.states.values()),
                     ignored=sum(s["quiet"] and not s["hidden"] for s in self.states.values()),
                     back=sum(s["back"] for s in self.states.values()), pinKept=sum(s["pinKept"] for s in self.states.values()),
@@ -450,7 +624,8 @@ class Resolution:
 
     def choices(self):
         groups = {}
-        names = {"ds": [], "vol": []}
+        names = {"ds": [], "vol": [], "vm": []}
+        labels = {"ds": "Datastores", "vol": "Volumes", "vm": "VMs"}
 
         def add(scope, what, value, label, where):
             if value:
@@ -468,12 +643,19 @@ class Resolution:
                         add("aggr", "vol", aid, parent["name"], parent["cluster"])
             if kind == "aggr":
                 add("aggr", "vol", oid, obj["name"], obj["cluster"])
+            if kind == "copy":
+                scope, value = copy_scope(obj)
+                add(scope, kind, value, value.replace(">", " to "), _where(kind, obj))
+            if kind == "snap":
+                add("snapsvm", kind, obj.get("svm"), obj.get("svm"), obj["cluster"])
+            if kind == "host":
+                add("hostcl", kind, obj["cluster_id"], obj["cluster"], obj["vc"])
             if kind in names:
                 names[kind].append(obj["name"])
                 for i, c in enumerate(obj["name"][:-1]):
                     if i and c in "_-.":
                         prefix = obj["name"][:i + 1]
-                        add("prefix", kind, prefix, prefix, "Datastores" if kind == "ds" else "Volumes")
+                        add("prefix", kind, prefix, prefix, labels[kind])
         # Adjacent names also expose shared starts without a separator.
         for kind, values in names.items():
             values.sort()
@@ -481,7 +663,7 @@ class Resolution:
                 prefix = os.path.commonprefix((left, right))
                 if not prefix or ("prefix", kind, prefix) in groups:
                     continue
-                add("prefix", kind, prefix, prefix, "Datastores" if kind == "ds" else "Volumes")
+                add("prefix", kind, prefix, prefix, labels[kind])
                 groups["prefix", kind, prefix]["n"] = (bisect_left(values, prefix + chr(0x10ffff))
                                                        - bisect_left(values, prefix))
         return sorted((dict(r, where=", ".join(sorted(r["where"]))) for r in groups.values()
@@ -496,7 +678,8 @@ class Resolution:
         for (kind, oid), e in self.direct.items():
             if (kind, oid) in self.inventory:
                 continue
-            found = (kind, unquote(oid.partition(":")[0])) in self.read_sources
+            source = oid.removeprefix("sm:") if kind == "copy" else oid
+            found = (kind, unquote(source.partition(":")[0])) in self.read_sources
             state = dict(mode=e["mode"], via="item", src=e["id"], quiet=False, hidden=False,
                          back=False, pinKept=False, critKept=False, exception=e["mode"] == "show")
             rows.append(dict(kind=kind, id=oid, name=e["name"], site=e["site"], where=e["where"],
@@ -531,7 +714,7 @@ class Resolution:
             raise HideError(3)
         return out
 
-    def apply(self, doc, body, actor, at):
+    def apply(self, doc, body, actor, at, baselines):
         op = body["op"]
         if op == "remove":
             ids = body["ids"]
@@ -550,6 +733,18 @@ class Resolution:
         def save(row, old=None):
             if row["mode"] == "hide" and (row.get("kind"), row.get("ref")) in self.pins:
                 raise HideError(5, doc["revision"])
+            if row["mode"] != "show":
+                if row.get("what") == "copy":
+                    matches = (obj for (kind, _), obj in self.inventory.items() if _matches(row, kind, obj))
+                elif row.get("kind") == "copy":
+                    matches = [self.inventory.get(("copy", row["ref"]))]
+                else:
+                    matches = ()
+                for obj in matches:
+                    if obj:
+                        rule = policy("copy", obj)
+                        if not _allowed(rule, row["until"], self.doc["today"]):
+                            raise HideError(11 if rule["hide"] == "dated" else 10)
             changes[row["id"]] = row
             diff = {}
             if old:
@@ -559,7 +754,11 @@ class Resolution:
         if op == "add_rule":
             group = _group(body)
             self.preview(group)
-            label = self.inventory["aggr", group["value"]]["name"] if group["scope"] == "aggr" else group["value"]
+            label = group["value"]
+            if group["scope"] == "aggr":
+                label = self.inventory["aggr", label]["name"]
+            elif group["scope"] == "hostcl":
+                label = next(obj["cluster"] for (kind, _), obj in self.inventory.items() if _matches(group, kind, obj))
             save(dict(common, **group, id=uuid.uuid4().hex, label=label))
         elif op == "edit":
             old = self.sources.get(_text(body["id"]))
@@ -584,8 +783,11 @@ class Resolution:
                     src = self.sources[state["src"]]
                     common.update(mode="show", src=src["id"], reason=EXCEPTIONS[0 if "scope" in src else 1],
                                   note="", until=src["until"], crit="back")
-                save(dict(common, kind=key[0], ref=key[1], name=obj["name"], site=obj["site"],
-                          where=_where(key[0], obj), id=old["id"] if old else uuid.uuid4().hex), old)
+                row = dict(common, kind=key[0], ref=key[1], name=obj["name"], site=obj["site"],
+                           where=_where(key[0], obj), id=old["id"] if old else uuid.uuid4().hex)
+                if key in baselines:
+                    row["baseline"] = baselines[key]
+                save(row, old)
             _check(len({_key(i) for i in items}) == len(items))
 
         # Keep rule order on edit. An exception cannot outlive its parent.

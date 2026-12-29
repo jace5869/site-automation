@@ -2595,14 +2595,20 @@ One page to watch VMware and NetApp, made so that someone new to VI can work wit
 
 1. **Headline** - one sentence: is action needed, for what, and what was not read. A feed that was not read is never shown as OK.
 2. **Gauges** - *VMware:* hosts up, room for a failure (clusters that can lose one host), busiest cluster, fullest datastore. *NetApp:* fullest aggregate, NetApp disks, takeover ready, copies on time (SnapMirror). Each shows the worst value or how many are fine. The thin outer band marks the limits: green, amber from the warning limit, red from the critical limit. A grey piece was not read. Click a gauge to open what is behind it. A site without VMware or without NetApp gets one full-width strip.
-3. **Needs attention (left) and Pinned (right, 1.194.0)** - *Needs attention* lists one short row per **cause**, worst first (what it hits and next step stay inside **Details**). Critical volumes keep a row; from the 6th on they fold. Volumes at or over their warning limit roll into one row with per-center counts, the three fullest, and **Show all N** (opens the NetApp tab filtered). Banner and tab counts match the rows. *Pinned* shows up to 8 team-shared aggregates, volumes or datastores, then a fold (max 40, stored in `/data/ops-pins.json`). Drag or press **Arrange** for up/down and **Unpin**; **Undo** lasts 6 seconds. Unread clusters stay grey with their last value; removed items show **Not found** with the last seen date and value. People without the **Pin** right see the pins and a quiet line naming who to ask.
+3. **Needs attention (left) and Pinned (right, 1.194.0)** - *Needs attention* groups similar **causes**, worst first (what it hits and next step stay inside **Details**). Volumes at or over their warning limit roll into one row with per-center counts, the three fullest, and **Show all N** (opens the NetApp tab filtered). Banner and tab counts exclude acknowledged critical problems. *Pinned* shows up to 8 team-shared aggregates, volumes or datastores, then a fold (max 40, stored in `/data/ops-pins.json`). Drag or press **Arrange** for up/down and **Unpin**; **Undo** lasts 6 seconds. Unread clusters stay grey with their last value; removed items show **Not found** with the last seen date and value. People without the **Pin** right see the pins and a quiet line naming who to ask.
 4. **Center cards** - VMware, NetApp and the worst thing at each center, below the main grid. Click one to see only that center.
+
+**Needs attention actions (1.204.0).** Open a group to see its members. With **Hide** access, **Acknowledge** a row or group and optionally add a note of up to 60 characters. Everyone sees who, when and the note. Acknowledged critical problems stay visible under **Being worked** and leave the red counts, including center cards and TV. Undo an acknowledgement to return the row to the open list. There is no timer. It ends automatically when the problem clears, rises in priority, gets at least two percentage points fuller or gains group members.
+
+**Always shown.** Acknowledge a down host, unreachable datastore, failed disk with low spares, node unable to take over, HA off, vCenter service fault or anything marked **Not read**. Even an existing host or datastore hide leaves these findings visible. Hiding or ignoring a broken-off copy requires an end date within 30 days.
+
+**More hide choices.** Pick a SnapMirror copy, a volume's snapshot finding, a host's load, certificate or unmanaged findings, or a VM. The volume still counts and the host stays in VMware. Rules can cover load-sharing copies of one SVM root, copies between two centers, snapshot findings on an SVM, hosts in one cluster or VM names starting with the same text. **Hide all like this** needs at least two eligible rows. For volumes it uses a name prefix.
 
 **Hidden and ignored (1.199.0).** Open the count above any tab to check the team list, rules and history. **Hide** removes an object from the lists. **Ignore** keeps it grey. Both exclude its problems from VI & NetApp, TV and To fix. Reports, e-mail, collectors and equipment stay unchanged. Pick a reason and check the preview before saving. An end date includes that whole day in Berlin. A critical object returns by default. If you turn that off, check the red critical count, even on TV.
 
 Hiding an aggregate includes its volumes. Ignoring just the aggregate keeps the volumes counted. An aggregate rule covers both. Volume choices include LUNs unless a LUN has its own choice. SVM rules match the exact name across clusters. Name starts are literal and case-sensitive. The first matching rule wins. Use **Bring back only this one** for an exception that ends with its source. Pins take priority over Hide and group rules. **Unpin and hide** requires both rights. If unpin succeeds and Hide fails, the object stays unpinned and shown. Check the list before trying again.
 
-Back up `/data/ops-hide.json` with the portal data volume. It holds up to 5,000 direct choices including exceptions and 100 rules. History keeps the latest 10,000 changes for up to 90 days. When an ID disappears, check **Not read** for a failed source or **Not found** after a good read. A rename can need a new choice.
+Back up `/data/ops-hide.json` with the portal data volume. It holds up to 5,000 direct choices including exceptions, 5,000 acknowledgements and 100 rules. History keeps the latest 10,000 changes for up to 90 days. When an ID disappears, check **Not read** for a failed source or **Not found** after a good read. A rename can need a new choice.
 
 **NetApp tab (1.194.0).** Opens with one **Aggregates and volumes** list: volumes at or over a limit first (first 10, then a fold), then all aggregates with their remaining volumes. Search, filter by center, aggregate, SVM or state (`#netapp/list/<filters>`; **Back** works), tick several rows and press **Pin N to overview**. Every aggregate, volume and datastore row (and its detail panel) has **Pin / Pinned**.
 
@@ -2766,7 +2772,7 @@ Turn it on with **More → Group by**. Hosts and datastores on the VMware tab fo
 
 ### SA-HIDE-06
 **Cause:** The selection, request or saved list is too large.\
-**Fix:** Save up to 100 objects at once within 65,536 bytes, or use a rule. Remove obsolete entries if the list reaches its limits or 16 MiB.
+**Fix:** Save up to 100 objects or acknowledgements at once within 65,536 bytes, or use a rule. Remove obsolete entries if the list reaches its limits or 16 MiB.
 
 ### SA-HIDE-07
 **Cause:** The portal could not read or validate `/data/ops-hide.json`. All objects count and the portal refuses to overwrite the file.\
@@ -2779,6 +2785,22 @@ Turn it on with **More → Group by**. Hosts and datastores on the VMware tab fo
 ### SA-HIDE-09
 **Cause:** Undo expired, was already used, belongs to another person or refers to an earlier revision.\
 **Fix:** Open Hidden and ignored, review the current list and change the entry there.
+
+### SA-HIDE-10
+**Cause:** This finding must stay visible. A reading may be missing.\
+**Fix:** Check the reason under **Always shown** and use **Acknowledge**.
+
+### SA-HIDE-11
+**Cause:** A selected copy is broken off and the end date is missing or too far away.\
+**Fix:** Check the selection or rule preview. Choose today through 30 days from today in Berlin.
+
+### SA-HIDE-12
+**Cause:** An acknowledgement note has more than 60 characters or contains a line break or control character.\
+**Fix:** Shorten the note to one line or leave it empty.
+
+### SA-HIDE-13
+**Cause:** The problem or acknowledgement is no longer on the shared list.\
+**Fix:** Refresh **Needs attention** and select the current rows.
 
 ## Sources (VI & NetApp)
 

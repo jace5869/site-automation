@@ -9889,7 +9889,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 refreshed = ops_pin_store.read()
                 if refreshed["revision"] == pdoc["revision"]:
                     pdoc = refreshed
-        if not netapp_scope and not for_write and hide.transitions:
+        if not netapp_scope and not for_write and (hide.transitions or hide.ended):
             hide_store.observe(hide)
             doc["hx"] = hide.header()
         doc.update(pins=[p for p in pdoc["pins"] if not netapp_scope or p["kind"] != "ds"],
@@ -12406,7 +12406,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         pins = ops_pin_store.read()
                         if pins["error"]:
                             return self._send(503, dict(code="SA-OPS-06", error=pins["error"]))
-                        answer = hide_store.change(cn, body, hide.inventory, pins["pins"], hide.problems)
+                        answer = hide_store.change(cn, body, hide.inventory, pins["pins"], hide.problems, hide.causes)
                 except ops_hide.HideError as exc:
                     return self._send(exc.status, exc.answer)
                 return self._send(200, answer)
