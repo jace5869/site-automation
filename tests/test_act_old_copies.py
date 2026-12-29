@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -855,6 +856,161 @@ class Install(Base):
         self.assertEqual(r["lines"], ["%s linked to %s." % (self.act, self.target)])
         self.assertFalse(os.path.exists(os.path.join(self.opt, "old")))
 
+    def test_install_preserves_unrelated_files_and_live_links(self):
+        self.write(self.target, self.JOBS)
+        other = os.path.join(self.d, "other")
+        self.write(other, "unrelated")
+        for action in ("link", "delete"):
+            for kind in ("file", "link"):
+                with self.subTest(action=action, kind=kind):
+                    if os.path.lexists(self.act):
+                        os.unlink(self.act)
+                    if kind == "file":
+                        self.write(self.act, "unrelated")
+                    else:
+                        os.symlink(other, self.act)
+                    before = os.lstat(self.act)
+                    r = self.inst(action=action, detail=True)
+                    self.assertFalse(r["changed"])
+                    self.assertEqual(os.lstat(self.act), before)
+                    self.assertEqual(text(self.act), "unrelated")
+                    self.assertTrue(r["needs_look"])
+                    self.assertRegex(r["lines"][0], "^SA-ACT-")
+                    self.assertFalse(os.path.exists(os.path.join(self.opt, "old")))
+
+    def test_install_leaves_link_loop(self):
+        self.write(self.target, self.JOBS)
+        os.symlink("act", self.act)
+        r = self.inst()
+        self.assertEqual(os.readlink(self.act), "act")
+        self.assertFalse(r["changed"])
+        self.assertRegex(r["lines"][0], "^SA-ACT-")
+
+    def test_install_never_updates_or_links_to_an_unrelated_target(self):
+        self.write(self.target, "unrelated")
+        for check in (True, False):
+            r = self.inst(check=check, detail=True)
+            self.assertEqual(text(self.target), "unrelated")
+            self.assertFalse(os.path.lexists(self.act))
+            self.assertFalse(r["changed"] or r["updating"])
+            self.assertIn("SA-ACT-", r["reason"])
+            self.assertEqual(r["lines"], [])  # detail shows the refusal once in the server reason
+            self.assertEqual(self.inst(check=check)["lines"], [r["reason"]])
+
+    def test_repair_does_not_remove_someone_elses_temp(self):
+        self.write(self.target, self.JOBS)
+        os.symlink("gone", self.act)
+        tmp = "%s.site-act-%d" % (self.act, os.getpid())
+        self.write(tmp, "unrelated")
+        self.inst()
+        self.assertTrue(os.path.isfile(tmp))
+        self.assertEqual(text(tmp), "unrelated")
+        self.assertEqual(os.readlink(self.act), self.target)
+
+    def test_temp_collision_during_repair(self):
+        self.write(self.target, self.JOBS)
+        os.symlink("gone", self.act)
+        original = os.symlink
+
+        def collide(src, dst, **kw):
+            self.write(os.path.join(self.bin, dst), "unrelated")
+            original(src, dst, **kw)
+
+        with patch.object(os, "symlink", collide):
+            r = self.inst(detail=True)
+        self.assertEqual(os.readlink(self.act), "gone")
+        tmp, = set(os.listdir(self.bin)) - {"act"}
+        self.assertEqual(text(os.path.join(self.bin, tmp)), "unrelated")
+        self.assertFalse(r["changed"])
+        self.assertRegex(r["lines"][0], "^SA-ACT-")
+
+    def test_dangling_link_rechecked_before_repair(self):
+        self.write(self.target, self.JOBS)
+        os.symlink("gone", self.act)
+        original = os.symlink
+
+        def revive(src, dst, **kw):
+            original(src, dst, **kw)
+            self.write(os.path.join(self.bin, "gone"), "arrived")
+
+        with patch.object(os, "symlink", revive):
+            r = self.inst()
+        self.assertEqual(os.readlink(self.act), "gone")
+        self.assertFalse(r["changed"])
+        self.assertRegex(r["lines"][0], "^SA-ACT-")
+        self.assertEqual(sorted(os.listdir(self.bin)), ["act", "gone"])
+
+    def test_missing_link_race_preserves_arrival(self):
+        self.write(self.target, self.JOBS)
+        original = m.open_existing_dir
+
+        def arrive(parent):
+            self.write(self.act, "arrived")
+            return original(parent)
+
+        with patch.object(m, "open_existing_dir", arrive):
+            r = self.inst()
+        self.assertEqual(text(self.act), "arrived")
+        self.assertFalse(r["changed"])
+        self.assertRegex(r["lines"][0], "^SA-ACT-")
+
+    def test_missing_install_race_preserves_arrival(self):
+        os.unlink(self.target)
+        original = shutil.copyfileobj
+
+        def arrive(src, dst):
+            original(src, dst)
+            self.write(self.target, "arrived")
+
+        with patch.object(shutil, "copyfileobj", arrive):
+            r = self.inst(detail=True)
+        self.assertEqual(text(self.target), "arrived")
+        self.assertFalse(r["changed"])
+        self.assertEqual(os.listdir(self.opt), ["act"])
+        self.assertFalse(os.path.lexists(self.act))
+        self.assertEqual(r["state"], "not installed")
+        self.assertIn("SA-ACT-", r["reason"])
+
+    def test_install_rechecks_old_act_after_backup(self):
+        original = m.backup
+
+        def swap(*args, **kw):
+            kept = original(*args, **kw)
+            os.unlink(path)
+            self.write(path, "arrived")
+            return kept
+
+        for path in (self.act, self.target):
+            with self.subTest(path=path), patch.object(m, "backup", swap):
+                self.write(self.target, self.JOBS)
+                self.write(path, OLD)
+                r = self.inst(paths=[] if path == self.target else [path], detail=True)
+                self.assertEqual(text(path), "arrived")
+                self.assertIn("SA-ACT-", r.get("reason") or r["lines"][0])
+
+    def test_install_delete_links_old_act_once(self):
+        self.write(self.target, self.JOBS)
+        self.write(self.act, OLD)
+        first = self.inst(action="delete")
+        second = self.inst(action="delete")
+        self.assertTrue(first["changed"])
+        self.assertFalse(second["changed"])
+        self.assertEqual(os.readlink(self.act), self.target)
+        self.assertEqual(text(first["copies"][0]["backup"]), OLD)
+
+    def test_new_install_dir_ignores_umask(self):
+        shutil.rmtree(self.opt)
+        old = os.umask(0o077)
+        try:
+            self.inst()
+        finally:
+            os.umask(old)
+        self.assertEqual(stat.S_IMODE(os.stat(self.opt).st_mode), 0o755)
+        os.chmod(self.opt, 0o700)
+        os.unlink(self.target)
+        self.inst()
+        self.assertEqual(stat.S_IMODE(os.stat(self.opt).st_mode), 0o700)
+
     def test_act_folder_missing_dangling_link_to_target(self):
         shutil.rmtree(self.opt)
         os.symlink(self.target, self.act)
@@ -1004,6 +1160,13 @@ class Install(Base):
 
 class InstallSurvey(Base):
     """Survey pick-list choices in aap/job_templates.yml and their mapping in roles/site_act/tasks/old_copies.yml."""
+
+    def test_container_survey_args_are_full_json_choices(self):
+        script = text(os.path.join(HERE, "act", "run_act_old_copies_test.sh"))
+        args = re.findall(r"-e '([^']*site_act_install[^']*)'", script)
+        self.assertEqual(len(args), 4)
+        self.assertEqual([json.loads(arg)["site_act_install"] for arg in args],
+                         ["No - only replace what is there"] + ["Yes - install and link it"] * 3)
 
     def test_survey_question_and_choices(self):
         with open(os.path.join(REPO, "aap", "job_templates.yml")) as f:

@@ -267,19 +267,19 @@ on "$db" 'rm -rf /opt/act' >/dev/null
 on "$web" 'rm -rf /opt/act /usr/local/bin/act' >/dev/null
 run "install off (survey No): missing link and /opt/act left alone" act_old_copies.yml \
     -l web01.example.mil,db01.example.mil,app01.example.mil \
-    -e 'site_act_install=No - only replace what is there' \
+    -e '{"site_act_install": "No - only replace what is there"}' \
     -- '!installed in /opt/act' '!linked to /opt/act/act'
 check "  ...still missing" "$(on "$current" 'test -e /usr/local/bin/act && echo yes || echo no') $(on "$db" 'test -e /opt/act && echo yes || echo no') $(on "$web" 'test -e /opt/act && echo yes || echo no')" "no no no"
 
 run "install on (survey Yes), check: says what it would do" act_old_copies.yml --check \
     -l web01.example.mil,db01.example.mil,app01.example.mil \
-    -e 'site_act_install=Yes - install and link it' \
+    -e '{"site_act_install": "Yes - install and link it"}' \
     -- "ACT $actv would be installed in /opt/act" "/usr/local/bin/act would be linked to /opt/act/act"
 check "  ...check changed nothing" "$(on "$current" 'test -e /usr/local/bin/act && echo yes || echo no') $(on "$db" 'test -e /opt/act && echo yes || echo no') $(on "$web" 'test -e /opt/act && echo yes || echo no')" "no no no"
 
 run "install on (survey Yes), run: restores links and /opt/act" act_old_copies.yml \
     -l web01.example.mil,db01.example.mil,app01.example.mil \
-    -e 'site_act_install=Yes - install and link it' \
+    -e '{"site_act_install": "Yes - install and link it"}' \
     -- "ACT $actv installed in /opt/act" "/usr/local/bin/act linked to /opt/act/act"
 check "  ...app01 link restored" "$(on "$current" 'readlink /usr/local/bin/act')" "/opt/act/act"
 check "  ...db01 /opt/act restored and dangling link works" "$(on "$db" 'stat -c %a /opt/act/act; HOME=/nonexistent act --version | head -1')" "755
@@ -290,7 +290,7 @@ act $actv"
 
 run "install on (survey Yes), second run: idempotent" act_old_copies.yml \
     -l web01.example.mil,db01.example.mil,app01.example.mil \
-    -e 'site_act_install=Yes - install and link it' \
+    -e '{"site_act_install": "Yes - install and link it"}' \
     -- '!installed in /opt/act' '!linked to /opt/act/act'
 
 [ $fails -eq 0 ] && echo "all ACT old copies scenarios passed" || { echo "$fails failed"; exit 1; }

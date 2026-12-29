@@ -564,7 +564,11 @@ Two common cases this fixes:
 - The `/usr/local/bin/act` link was removed while `/opt/act/act` is still there: the job links `/usr/local/bin/act` to `/opt/act/act`.
 - `/opt/act` was removed, leaving a dangling link at `/usr/local/bin/act`: the job installs the project's ACT at `/opt/act/act` (`0755`, root) through the same staged, checksum-verified path as an update.
 
-It also handles both missing, and leaves any real old file or live link elsewhere to `site_act_old_bin`.
+If both are missing, the job creates both. A new `/opt/act` has mode `0755`. Existing folder modes stay unchanged.
+With install enabled, `site_act_old_bin: delete` works like `link`. The job backs up a recognized old ACT and
+puts the link in place on the first run. Running it again leaves the link alone.
+Only a missing destination qualifies a broken link for repair. Other live links, loops and files without
+an `ACT_VERSION` line stay in place.
 In Check it changes nothing and says what it would do.
 The same guards apply: `python3` 3.6 or newer is needed to create the link, `/usr/local/bin` (the link's parent folder) must already exist as a real folder (never created), and symlinked folders or a directory at `/opt/act/act` are refused with one line.
 
@@ -588,6 +592,7 @@ The same guards apply: `python3` 3.6 or newer is needed to create the link, `/us
 | Failed | A server step failed. | Check the path, free space and permissions shown in the row. Run again. |
 | Not checked | The job could not check that server. | Check the target, connection and AAP machine credential. |
 | SA-ACT-01 | The project files failed the check. | Copy all three from the same release zip and sync the project. |
+| SA-ACT-02 | Install left a file or link alone. | Check the named path and its destination before retrying. |
 
 The version table counts the installed copies left after the run. In Check it counts the versions still there.
 Only this job also looks in `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin` and the `bin` and
@@ -603,11 +608,17 @@ AAP checks the project before updating any server. Check that `vendor/act/VERSIO
 Copy all three files together from the release zip, sync the project and run Check again.
 Other jobs skip the old-copy step and continue.
 
+#### SA-ACT-02
+
+The path contains something other than a recognized ACT, the link cannot be resolved safely, or a name was
+taken during installation. Check the file or link on that server and confirm which program belongs there.
+If another job was installing ACT, wait for it to finish and run Check again.
+
 ### What the jobs change
 
 Since 1.53.0 every job that can run ACT on a host looks for old copies, with ACT on or off. That is the runbooks
 (`use_act`), Service watch, fapolicyd, fapolicyd denials and the two approved-fix jobs. Each host is looked at once
-per run.
+per run. The tables below describe the default with `site_act_install: false`.
 
 | What is at `/usr/local/bin/act` | What the job does |
 |---|---|
