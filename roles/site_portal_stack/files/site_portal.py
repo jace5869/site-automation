@@ -11603,6 +11603,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     "sentence": sentence,
                     "title": title,
                     "reading": used_q,
+                    "fresh": fresh,
                     "chips": chips,
                     "columns": columns,
                     "rows": rows,
@@ -11625,13 +11626,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     "pages": list(req_pages),
                 }
 
-            # 1. Preview (zero vCenter or NetApp rows ever sent!)
-            if mode == "preview":
-                task, prompt_text = ask_vmware.build_model_prompt(ask_act.scrub(question), last_reading=last_reading)
-                return self._send(200, {"text": prompt_text, "notice": "Rows are read by the portal and are not sent to the model.", "count": 0})
-
-            # 2. Chip removal re-run (NO model call)
-            if mode == "rerun" or remove_chip_id:
+            fresh = False
+            # 1. Chip removal re-run (NO model call)
+            if mode == "rerun" or (mode != "preview" and remove_chip_id):
                 chk_prev = ask_vmware.validate_query(last_reading)
                 if chk_prev["problems"]:
                     return self._send(400, {"error": "Invalid previous reading: " + "; ".join(chk_prev["problems"])})
@@ -11643,29 +11640,47 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return self._send(200, _build_payload(new_q, "local", sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
                 return self._send(200, _build_payload(new_q, "local"))
 
-            # 3. Stored suggestion (NO key, NO model call)
+            # 2. Stored suggestions and problem links always start a new query.
             sugg = ask_vmware.lookup_suggestion(sugg_id, question)
-            if mode == "suggestion" or (sugg is not None and not last_reading):
-                if sugg is None:
-                    return self._send(400, {"error": "Unknown suggestion."})
+            fixed = sugg["query"] if sugg else ask_vmware.problem_query(question, body.get("ask_key"))
+            safe_prev = None
+            if last_reading and not fixed:
+                chk_p = ask_vmware.validate_query(last_reading)
+                if not chk_p["problems"] and ask_vmware.question_kind(question, chk_p["query"]) != "fresh":
+                    safe_prev = chk_p["query"]
+            fresh = safe_prev is None
+
+            # 3. Preview uses the same validated context as the model.
+            if mode == "preview":
+                if fixed:
+                    return self._send(200, {"text": "", "notice": "Answered locally. Nothing sent to the model.", "count": 0})
+                task, prompt_text = ask_vmware.build_model_prompt(ask_act.scrub(question), last_reading=safe_prev)
+                return self._send(200, {"text": prompt_text, "notice": "Rows are read by the portal and are not sent to the model.", "count": 0})
+
+            if mode == "suggestion" and sugg is None:
+                return self._send(400, {"error": "Unknown suggestion."})
+            if sugg:
                 question = question or sugg["question"]
-                chk = ask_vmware.validate_query(sugg["query"])
+            if not question:
+                return self._send(400, {"error": "Type a question or pick a suggestion."})
+
+            # 4. Keep the change guard ahead of typed patterns and the model.
+            if not sugg:
+                refused_msg, refused_tpls = ask_vmware.guard_question(question)
+                if refused_msg:
+                    return self._send(200, _build_payload({}, "guard", sentence_override=refused_msg, job_only=True, refused_tpls=refused_tpls))
+
+            if fixed:
+                source = "stored" if sugg else "local"
+                chk = ask_vmware.validate_query(fixed)
                 if chk["problems"]:
-                    return self._send(400, {"error": "Suggestion query invalid: " + "; ".join(chk["problems"])})
+                    return self._send(400, {"error": "Query invalid: " + "; ".join(chk["problems"])})
                 if not _check_right(chk["query"]):
                     return
                 ok_cov, missing_f, cov_msg, alt_sugg = ask_vmware.check_live_coverage(chk["query"])
                 if not ok_cov:
-                    return self._send(200, _build_payload(chk["query"], "stored", sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
-                return self._send(200, _build_payload(chk["query"], "stored"))
-
-            if not question:
-                return self._send(400, {"error": "Type a question or pick a suggestion."})
-
-            # 4. Change-request guard BEFORE model call
-            refused_msg, refused_tpls = ask_vmware.guard_question(question)
-            if refused_msg:
-                return self._send(200, _build_payload({}, "guard", sentence_override=refused_msg, job_only=True, refused_tpls=refused_tpls))
+                    return self._send(200, _build_payload(chk["query"], source, sentence_override=cov_msg, job_only=True, missing_fields=missing_f, alt_sugg=alt_sugg))
+                return self._send(200, _build_payload(chk["query"], source))
 
             # 5. Model call (strict prompt: ONLY question + previous reading + field schema)
             if not ask_act.has_key(options):
@@ -11676,11 +11691,6 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if not ask_act.reserve(options, cn, rid):
                 return self._send(429, {"error": "ACT is busy. Finish a question or try again shortly."})
             try:
-                safe_prev = None
-                if last_reading:
-                    chk_p = ask_vmware.validate_query(last_reading)
-                    if not chk_p["problems"]:
-                        safe_prev = chk_p["query"]
                 task, prompt_text = ask_vmware.build_model_prompt(ask_act.scrub(question), last_reading=safe_prev)
                 if body.get("stream", True) is False:
                     try:
@@ -11688,6 +11698,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     except ask_act.AskError as exc:
                         return self._send(503 if exc.status == "missing_key" else 502, {"error": str(exc)})
                     parsed = ask_vmware.parse_model_reply(raw_reply)
+                    fresh = fresh or parsed["context"] == "fresh"
                     if parsed["refused"]:
                         return self._send(200, _build_payload({}, used_model, sentence_override="Refused: " + parsed["refused"], job_only=True, refused_tpls=[]))
                     if parsed["missing"]:
@@ -11720,6 +11731,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     emit("error", {"error": str(ask_act.AskError("error"))})
                     return
                 parsed = ask_vmware.parse_model_reply(raw_reply)
+                fresh = fresh or parsed["context"] == "fresh"
                 if parsed["refused"]:
                     emit("answer", _build_payload({}, used_model, sentence_override="Refused: " + parsed["refused"], job_only=True))
                     return

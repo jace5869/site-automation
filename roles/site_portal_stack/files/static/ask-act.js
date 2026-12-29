@@ -1045,7 +1045,12 @@
             if (data.id) rowLastId.set(inlineRowKey, data.id);
           } else {
             if (data.id) lastAnswerId = data.id;
-            if (fuBar) fuBar.hidden = !lastAnswerId;
+            if (fuBar) {
+              fuBar.hidden = !lastAnswerId;
+              get(".ask-fu-lbl").textContent = lastContext?.fresh
+                ? "New question - earlier filters not used. Follow-up uses the last answer"
+                : "Follow-up uses the last answer";
+            }
           }
           if (data.dropped_previous) {
             turn.append(el("div", "ask-card-note", "Previous answer could not be reused; started a fresh question."));
@@ -1293,7 +1298,7 @@
       }
     }
     sentDet.ontoggle = refreshPreview;
-    ta.oninput = () => { if (sentDet.open) refreshPreview(); };
+    ta.oninput = () => { delete ta.dataset.askKey; if (sentDet.open) refreshPreview(); };
 
     function renderAccessForm(parent, reqItem, introText) {
       const box = el("div", "ask-denied-card");
@@ -1608,7 +1613,11 @@
       for (const t of state.turns) thread.append(renderTurn(t));
       if (state.lastSummary) {
         followBar.hidden = false;
+        const latest = state.turns[state.turns.length - 1];
         followTxt.textContent = "Follow-ups use: " + state.lastSummary;
+        if (latest?.fresh && state.turns.length > 1) {
+          followTxt.prepend(el("strong", "", "New question - earlier filters not used"), el("br", ""));
+        }
       } else {
         followBar.hidden = true;
       }
@@ -1635,7 +1644,7 @@
       state.turns.push(data);
       if (data.reading && !data.error) {
         state.lastReading = data.reading;
-        state.lastSummary = (data.chips || []).map(c => c.label).join(", ") || data.title || "";
+        state.lastSummary = data.reading.ask_key ? data.question : (data.chips || []).map(c => c.label).join(", ") || data.title || "";
       }
       saveVmState(state);
       renderThread();
@@ -1697,6 +1706,8 @@
     async function sendQuestion(qText) {
       const q = String(qText || "").trim();
       if (!q || activeReq) return;
+      const askKey = ta.dataset.askKey;
+      delete ta.dataset.askKey;
       ta.value = "";
       const rid = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
       const req = activeReq = {rid, stopped: false};
@@ -1712,6 +1723,7 @@
         const res = await apiPost("api/ask-act/vmware", {
           action: "ask",
           question: q,
+          ask_key: askKey,
           reading: state.lastReading,
           request_id: rid,
         });

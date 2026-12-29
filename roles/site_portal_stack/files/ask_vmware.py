@@ -898,6 +898,86 @@ def lookup_suggestion(suggestion_id="", question=""):
     return _SUGG_BY_Q.get(q)
 
 
+_TOPICS = {
+    "vm": r"vms?|virtual machines?|guests?|servers?",
+    "host": r"hosts?|esxi?(?: hosts?)?|hypervisors?",
+    "cluster": r"clusters?", "datastore": r"data ?stores?|ds",
+    "snapshot": r"snap ?shots?|snaps?", "alarm": r"alarms?|alerts?",
+    "disk": r"disks?|vmdks?", "drive": r"drives?|file ?systems?",
+    "volume": r"volumes?|vols?", "aggregate": r"aggregates?|aggrs?",
+    "snapmirror": r"snap ?mirrors?|copies|copy", "cause": r"causes?|problems?|needs attention",
+    "room": r"room for|capacity for|can we fit|can fit",
+    "svm": r"svms?|vservers?", "vcenter": r"vcenters?", "node": r"nodes?",
+}
+_ASSET_FIELDS = frozenset(("name", "object", "entity", "ip", "host", "vm", "cluster", "datastore", "datastores",
+                           "volume", "aggregate", "svm", "vcenter", "node", "src", "dst", "src_cluster", "dst_cluster"))
+
+
+def question_kind(question, reading):
+    """Only drop context on a clear new subject. Page answers have no structured filters."""
+    q = " ".join(question.casefold().split()).rstrip("?.!")
+    if reading is None or lookup_suggestion(question=question) or problem_query(question):
+        return "fresh"
+    ordinal = r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(?:st|nd|rd|th))"
+    reference = (r"\b(?:it|its|they|them|their|those|these|that one|this one|ones|same|above|previous|"
+                 rf"last answer|the rest|others|again|more|the {ordinal}|{ordinal} one)\b")
+    lead = r"(?:only|just|sort by|order by|group by|filter by|limit to|and|also|but|except|without|plus|now)\b"
+    refinement = re.match(lead, q) or re.search(reference, q)
+    obj = reading.get("object") or ("room" if "room" in reading else None)
+    names = set()
+    pending = list(reading.get("where") or []) + list(reading.get("join") or [])
+    while pending:
+        c = pending.pop()
+        for key in ("any", "all", "where"):
+            pending.extend(c.get(key) or [])
+        if c.get("field") in _ASSET_FIELDS and "value" in c:
+            value = c.get("value")
+            names.update(str(v).casefold() for v in (value if isinstance(value, list) else [value]))
+
+    # Treat a compound name as one word, e.g. ds-01, vol_app or esx01.corp.example.mil.
+    words = re.findall(r"\w+(?:[.:-]\w+)*", q)
+    assets = {w for w in words if re.search(r"[a-z].*\d|[a-z][._:-]\w|^\d+(?:\.\d+){3}$", w)
+              and not re.fullmatch(r"site[a-z0-9]+|p[123]|powered-(?:on|off)", w)}
+    has_topic = False
+    for kind, forms in _TOPICS.items():
+        for match in re.finditer(r"(?<![\w.-])(?:" + forms + r")(?![\w.-])", q):
+            has_topic = True
+            # In "sort by host", host is a field of the current object.
+            field = q[:match.start()] in ("sort by ", "order by ", "group by ", "filter by ")
+            if not field and kind != obj and kind not in ("svm", "vcenter", "node"):
+                return "model-decides" if refinement else "fresh"
+            after = q[match.end():].strip()
+            if field and after in ("name", "ascending", "descending", "asc", "desc"):
+                continue
+            # Plain names need an explicit label. Leave attribute-only fragments to the model.
+            named = re.match(r"(?:named |called )?['\"]?([\w.-]+)['\"]?(?:$| (?:cpu|memory|status|usage|health|capacity|size)\b)", after)
+            if (named and not re.fullmatch(reference, after)
+                    and named[1] not in ("usage", "memory", "cpu", "space", "status", "health", "capacity", "size")):
+                assets.add(named[1])
+    if assets - names:
+        return "model-decides" if refinement else "fresh"
+    if refinement:
+        return "follow-up"
+    if (has_topic and not assets and not re.match(r"(?:what|how) about\b", q)
+            and re.match(r"(?:please )?(?:what|which|who|where|why|when|how|can|could|is|are|do|does|did|"
+                         r"list|show|find|give|display|explain|summarize|count) .+", q)):
+        return "fresh"
+    return "model-decides"
+
+
+def problem_query(question, ask_key=""):
+    match = re.fullmatch(r"what should i check first for\s+(.+?)\??", question.strip(), re.I)
+    if not match or not match[1].strip(" ?"):
+        return None
+    query = dict(_SUGG_BY_ID["needs-attention"]["query"])
+    if ask_key not in (None, ""):
+        query["ask_key"] = ask_key
+    else:
+        query["where"] = [{"any": [{"field": field, "op": "contains", "value": match[1].strip()}
+                                    for field in ("object", "title")]}]
+    return query
+
+
 # ---- Strict query validation (single source of truth: vmware_ask_filters.vm_ask_check) ------------------------------
 _ROOM_KEYS = frozenset(("room", "where", "sort", "limit"))
 _ROOM_SPEC_KEYS = frozenset(("count", "vcpus", "memory_gb"))
@@ -1070,7 +1150,9 @@ def _check_na_cond(obj, cond, problems, depth=0):
 
 def _validate_netapp_query(obj, raw):
     problems = []
-    extra = sorted(set(raw) - _NA_QUERY_KEYS)
+    extra = sorted(set(raw) - _NA_QUERY_KEYS - ({"ask_key"} if obj == "cause" else set()))
+    if obj == "cause" and "ask_key" in raw and not re.fullmatch(r"ca-[a-f0-9]{16}", str(raw["ask_key"])):
+        problems.append("invalid problem key")
     if extra:
         problems.append("unknown key(s): %s" % ", ".join(extra))
     where_raw = raw.get("where") or []
@@ -1115,6 +1197,8 @@ def _validate_netapp_query(obj, raw):
     if problems:
         return {"query": {}, "problems": problems}
     q = {"object": obj, "where": where}
+    if "ask_key" in raw:
+        q["ask_key"] = raw["ask_key"]
     if cols_out:
         q["columns"] = cols_out
     if sort_out:
@@ -1252,8 +1336,11 @@ def build_model_prompt(question_scrubbed, last_reading=None):
         "- For capacity/fit questions ('which cluster has room for N VMs of C CPU / M GB'), reply with:\n"
         '  {"room": {"count": N, "vcpus": C, "memory_gb": M}, "where": []}\n'
         "  (where filters clusters, e.g. site).\n"
-        "- When 'Previous reading' is supplied and the new question is a follow-up (e.g. 'only in SITEA', "
-        "'sort by memory', 'only powered off', 'and with 256 GB'), merge it into Previous reading and return the FULL query.\n"
+        "- Return the FULL query with one extra top-level key, \"context\": \"merged\" or \"fresh\".\n"
+        "- Merge a short refinement ('only in SITEA', 'sort by memory', 'only powered off', 'and with 256 GB') "
+        "into Previous reading, keeping any selected problem ask_key. Use \"merged\".\n"
+        "- For another object type, another named asset, another topic, a complete question or no previous query, "
+        "IGNORE Previous reading and all its filters. Use \"fresh\" and build a new full query.\n"
         "- Remember: you only get the field schema and the previous query reading, never vCenter or NetApp rows."
     )
     task = vaf.vm_ask_task({"extra": extra_rules})
@@ -1265,14 +1352,22 @@ def build_model_prompt(question_scrubbed, last_reading=None):
 
 
 def parse_model_reply(raw):
-    """Parse model reply into {'query', 'refused', 'missing', 'error'}."""
-    v = vaf._json_in(raw)
-    if isinstance(v, dict) and not v.get("refused") and not v.get("missing"):
-        if "room" in v or str(v.get("object") or "").lower() in NETAPP_OBJECTS:
-            return {"query": v, "refused": "", "missing": "", "error": ""}
+    """Keep the context decision outside the whitelisted query. Older replies assumed a merge."""
     parsed = vaf.vm_ask_parse(raw)
+    query = parsed.get("query") or {}
+    # The shared VMware reader recognises only object/refused/missing, not portal room queries.
+    if parsed.get("error") and '"room"' in str(raw):
+        text = str(raw)
+        room = vaf._loads(text[text.find("{"):text.rfind("}") + 1])
+        if isinstance(room, dict) and "room" in room:
+            query = room
+            parsed = {}
+    decision = query.pop("context", "merged")
+    if decision not in ("fresh", "merged"):
+        parsed["error"] = "context must be fresh or merged"
     return {
-        "query": parsed.get("query") or {},
+        "context": decision,
+        "query": query,
         "refused": parsed.get("refused") or "",
         "missing": parsed.get("missing") or "",
         "error": parsed.get("error") or "",
@@ -1524,6 +1619,8 @@ def _run_netapp_query(recs, query, limits_override=None):
     skipped = []
     kept = []
     for r in raw_rows:
+        if query.get("ask_key") and r.get("_ask_key") != query["ask_key"]:
+            continue
         verdict = _na_eval_all(obj, r, where)
         if verdict is True:
             kept.append(r)
@@ -1636,6 +1733,8 @@ def chips_for_query(query):
 
     obj = query.get("object", "vm")
     chips.append({"id": "obj", "label": _OBJ_LABEL.get(obj, obj), "removable": False})
+    if query.get("ask_key"):
+        chips.append({"id": "ask_key", "label": "Selected problem", "removable": True})
     for i, c in enumerate(query.get("where") or ()):
         chips.append({"id": "w:%d" % i, "label": _cond_chip_label(obj, c), "removable": True})
     for i, j in enumerate(query.get("join") or ()):
@@ -1675,6 +1774,8 @@ def remove_chip(query, chip_id):
         if 0 <= idx < len(sorts):
             sorts.pop(idx)
         q["sort"] = sorts
+    elif cid == "ask_key":
+        q.pop("ask_key", None)
     elif cid == "limit":
         q.pop("limit", None)
     elif cid == "count_by":

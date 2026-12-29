@@ -1050,7 +1050,7 @@
     var s = document.getElementById("ask-act");
     return (s && s.dataset.user) || "";
   }
-  function openAskAct(question) {
+  function openAskAct(question, askKey) {
     var gBtn = document.getElementById("ask-global-trigger");
     if (!gBtn) {
       toast("Ask ACT is not enabled on this portal.");
@@ -1061,22 +1061,23 @@
     setTimeout(function () {
       var p = document.getElementById("ask-panel");
       if (!p) return;
-      var ta = p.querySelector("textarea");
+      var ta = p.querySelector(".ask-vm-wrap textarea");
       if (ta) {
         ta.value = question;
         ta.dispatchEvent(new Event("input", {bubbles: true}));
+        ta.dataset.askKey = safeAskKey(askKey);
         ta.focus();
       }
     }, 50);
   }
-  function askActBtn(what) {
+  function askActBtn(what, askKey) {
     if (!document.getElementById("ask-global-trigger")) return null;
     var b = el("button", "gl-btn sm act", [
       el("i", "gl-act-ic", "\u2731", {"aria-hidden": "true"}),
       "Ask ACT about this"
     ], {type: "button", title: "Opens Ask ACT with this row already in the question"});
     b.addEventListener("click", function () {
-      openAskAct("What should I check first for " + what + "?");
+      openAskAct("What should I check first for " + what + "?", askKey);
     });
     return b;
   }
@@ -1516,7 +1517,7 @@
   }
   function actionRow(ctx) {
     var row = el("div", "gl-actions");
-    var ab = askActBtn(ctx.what);
+    var ab = askActBtn(ctx.what, ctx.askKey);
     if (ab) row.appendChild(ab);
     (ctx.links || []).forEach(function (k) {
       if (k === "ask_act" || k === "act_host") return;
@@ -2750,6 +2751,7 @@
       links: c.links || [],
       volume: c.obj_kind === "vol" ? findVol(c.obj_id || c.obj_name) : c.snapshots_href || c.expand_href ? c : null,
       what: c.title,
+      askKey: c.ask_key,
       id: c.id,
       itemType: "alert",
       pinId: "cause:" + c.id,

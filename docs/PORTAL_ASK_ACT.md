@@ -29,6 +29,8 @@ Objects and per-object page rights:
 
 History stores masked table JSON (`columns` + `rows`) and the required live page right (`req_pages`: `ops`, `snapmirror`, or `snapshots`). Reading history or rating a live answer re-checks those rights today; rows without a stored scope are never shown. Unread or incomplete empty SnapMirror reads report **not read** (never "0 broken"), and unknown (`None`) values never match negated or composite filters (three-valued logic). Stale warnings show once in the pinned context bar. Container fleet questions with nothing ticked answer **Tick rows or open a container first.** Input limits match server limits at **4096** characters.
 
+- Ask about another asset or topic without **Start over**. Earlier answers stay visible and the follow-up bar shows which filters apply.
+- **Ask ACT about this** on a problem shows its impact and next step without a model key. Typing “What should I check first for …?” searches Object and Problem.
 - **Stored suggestions** run saved queries with no API key and no model call.
 - **How I read it** chips show active filters; **×** removes a filter and re-runs without calling the model.
 - **Tables** support sorting, **Show more**, percentage bars with labeled limits, and **Download CSV** of all matching rows (spreadsheet formula values starting with `=`, `+`, `-`, `@`, tab, or CR are prefixed with `'`). Read times use `report_time_zone` (e.g. `Europe/Berlin`).
