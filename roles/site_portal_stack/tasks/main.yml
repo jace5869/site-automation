@@ -581,6 +581,14 @@
   loop_control:
     label: "{{ item.name }}"
 
+- name: Settings | check the ACT review output limit
+  ansible.builtin.assert:
+    that:
+      - (demands_act_max_tokens | default(32768) | string) is match('^[0-9]+$')
+      - (demands_act_max_tokens | default(32768) | int) == 0 or 1024 <= (demands_act_max_tokens | default(32768) | int) <= 1000000
+    fail_msg: "Set demands_act_max_tokens to 0 or a whole number from 1024 to 1000000."
+    quiet: true
+
 # the source is found as report_logo_file is: a full path as it is, else under the playbooks folder (files/x.png is playbooks/files/x.png)
 - name: Logo | where the source file is
   ansible.builtin.set_fact:
@@ -1639,7 +1647,8 @@
       PORTAL_DEMANDS_WRITE_GROUPS: "{{ portal_demands_write_groups | default([], true) }}"
       PORTAL_DEMANDS_SERVICENOW_URL: "{{ portal_demands_servicenow_url | default('', true) | trim }}"
       PORTAL_DEMANDS_ACT_MAX_CHARS: "{{ demands_act_max_chars | default(600000) | int }}"
-      PORTAL_DEMANDS_ACT_MODEL_TIMEOUT: "{{ demands_act_model_timeout | default(180) | int }}"
+      PORTAL_DEMANDS_ACT_MAX_TOKENS: "{{ demands_act_max_tokens | default(32768) | int }}"
+      PORTAL_DEMANDS_ACT_MODEL_TIMEOUT: "{{ demands_act_model_timeout | default(600) | int }}"
       PORTAL_DEMANDS_ACT_FIELDS: "{{ demands_act_fields | default(['Business need', 'Scope', 'In scope sites', 'Out of scope', 'Dependencies', 'Target date', 'Security impact', 'Stakeholders']) }}"
       PORTAL_DEMANDS_STAGE_COLORS: "{{ demands_stage_colors | default('portal', true) | string | trim }}"
       PORTAL_DEMANDS_STAGE_VIEW: "{{ demands_stage_view | default('servicenow_with_ea_steps', true) | trim }}"

@@ -795,7 +795,12 @@ class Config(object):
         _raw_stage_view = g("PORTAL_DEMANDS_STAGE_VIEW", "servicenow_with_ea_steps")
         self.demands_stage_view = demands_store.normalize_stage_view(_raw_stage_view) if demands_store else "servicenow_with_ea_steps"
         self.demands_act_max_chars = max(1, int(g("PORTAL_DEMANDS_ACT_MAX_CHARS", 600000)))
-        self.demands_act_model_timeout = max(1, int(g("PORTAL_DEMANDS_ACT_MODEL_TIMEOUT", 180)))
+        raw_tokens = str(e.get("PORTAL_DEMANDS_ACT_MAX_TOKENS", 32768))
+        tokens = int(raw_tokens) if re.fullmatch(r"[0-9]+", raw_tokens) else -1
+        if tokens != 0 and not 1024 <= tokens <= 1000000:
+            raise ValueError("demands_act_max_tokens must be 0 or an integer from 1024 to 1000000")
+        self.demands_act_max_tokens = tokens
+        self.demands_act_model_timeout = max(1, int(g("PORTAL_DEMANDS_ACT_MODEL_TIMEOUT", 600)))
         self.demands_act_fields = names(g("PORTAL_DEMANDS_ACT_FIELDS", "Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders"))
         _raw_sn_states = names(g("PORTAL_DEMANDS_SN_STATES", "[]"))
         self.demands_sn_states = demands_store.normalize_sn_states(_raw_sn_states) if (demands_store and _raw_sn_states) else _default_sn_states
@@ -9729,7 +9734,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 demands.interrupt_live_reviews()
             except Exception as exc:
                 _safe_add(portal.log, {"event": "act_review_recovery", "ok": False, "why": str(exc)[:300]})
-        portal.reviews = live_review.Reviews(cfg, demands)
+        portal.reviews = live_review.Reviews(cfg, demands, lambda rec: _safe_add(portal.log, rec))
         demands.job_states = portal.demand_job_states
         demands.job_done = DONE
     if cfg.wall and wall is None:                                                         # 1.130.0: the ops-center wall (a test hands its own)

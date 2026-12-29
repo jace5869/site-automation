@@ -2000,6 +2000,12 @@
     return html + "</details>";
   }
 
+  function reviewError(last) {
+    var text = last.error || "Review failed.";
+    // Older rows have separate text, sometimes with an SA-ASK code of their own.
+    return /^(ACT-R|SA-ASK-)\d+:/.test(text) ? text : (last.code || "ACT") + ": " + text;
+  }
+
   function reviewHtml(doc) {
     var r = doc.act_review, live = doc.act_live, last = doc.act_last_run, stale = doc.act_outdated;
     var status = reviewState(doc), failed = status === "Failed";
@@ -2020,7 +2026,7 @@
         "Started automatically after sync" :
         "Started by " + esc(displayName(live.by))) + ' <time data-elapsed="' + esc(live.started_at) + '">' + elapsed(live.started_at) + "</time>";
     } else if (failed) {
-      banner += '<div class="ar-error" role="alert">' + esc(last.code) + " " + esc((last.error || "Review failed.").split(". Retry")[0]) + "</div>";
+      banner += '<div class="ar-error" role="alert">' + esc(reviewError(last)) + "</div>";
     } else if (last) {
       banner += '<div role="status">Stopped by ' + (last.by === ME ? "you" : esc(displayName(last.by))) +
         " " + esc(fmtHHMM(last.at)) + (r ? " - last review kept" : "") + "</div>";

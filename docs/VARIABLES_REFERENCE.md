@@ -1977,7 +1977,8 @@ File: `roles/servicenow/defaults/main.yml`
 | `demands_act_review` | `false` | after scheduled GET sync, review changed demands |
 | `demands_act_per_run` | `5` | oldest input changes first |
 | `demands_act_max_chars` | `600000` | longer evidence goes to ACT in parts before synthesis |
-| `demands_act_model_timeout` | `180` | seconds per model request |
+| `demands_act_max_tokens` | `32768` | output tokens per review request (1024 to 1000000, 0 uses ACT's own limit) |
+| `demands_act_model_timeout` | `600` | seconds per model request |
 | `demands_act_fields` | `[Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security…` | Suggested field names on the ACT review tab. Accepting them changes the portal only. |
 | `demands_publish_id` | (empty) | Optional AAP survey ID for one queued ServiceNow publish request |
 

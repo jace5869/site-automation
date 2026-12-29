@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.200.1 — 2026-12-29
+
+- **Fixed: Demands ACT review ended with "ACT-R03".** A failed review said only "Could not read the evidence or
+  ACT response" and kept no reason. A review now asks ACT for up to 32,768 output tokens
+  (`demands_act_max_tokens`, 0 = ACT's own limit) and waits up to 600 seconds for each request. If the model
+  refuses that limit, the portal asks once more with ACT's own limit.
+- **One code and one fix for every failed review.** The banner and **Activity** show the same line:
+  **ACT-R04** the answer was cut at the output limit (stops at once, no second request), **ACT-R05** and
+  **ACT-R06** the answer was not in the review format, **ACT-R07** to **ACT-R12** files, changed inputs, evidence,
+  database and worker. The table with every code is in `docs/PORTAL_DEMANDS.md`. The portal log keeps the code,
+  the kind of error, the length of the answer and whether a limit was sent, never the answer itself.
+- **Test only:** the stack secrets test knows the two list settings added in 1.198.0.
+
+**To set up** — Run **Site portal - deploy**. If your settings hold `demands_act_model_timeout: 180`, set it to
+600 or remove the line.
+
 ## 1.200.0 — 2026-12-29
 
 - **Site portal bar on reports.** Open **Reports** or any saved run through the portal to see the home link,

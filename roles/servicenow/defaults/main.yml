@@ -314,7 +314,8 @@ demands_text_per_run: 50                          # new or changed attachments t
 demands_act_review: false                         # after scheduled GET sync, review changed demands
 demands_act_per_run: 5                            # oldest input changes first
 demands_act_max_chars: 600000                     # longer evidence goes to ACT in parts before synthesis
-demands_act_model_timeout: 180                    # seconds per model request
+demands_act_max_tokens: 32768                     # output tokens per review request (1024 to 1000000, 0 uses ACT's own limit)
+demands_act_model_timeout: 600                    # seconds per model request
 # Suggested field names on the ACT review tab. Accepting them changes the portal only.
 demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
 demands_publish_id: ""                             # Optional AAP survey ID for one queued ServiceNow publish request

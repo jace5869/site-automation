@@ -21,6 +21,8 @@ import zipfile
 
 VERSION = "1.168.0"
 
+REVIEW_FAILURE_KEYS = ("code", "exception", "answer_length", "limit_passed")
+
 STAGES = (
     "Intake",
     "First look",
@@ -3172,9 +3174,10 @@ class DemandsStore(object):
     def _review_expired(created, sources):
         now = datetime.datetime.fromisoformat(utc_now().rstrip("Z"))
         started = datetime.datetime.fromisoformat(created.rstrip("Z"))
-        # re-gate: a review in parts asks once per part plus the combined answer
-        asks = int(sources.get("parts") or 0) + 1
-        return (now - started).total_seconds() > 2 * asks * int(sources.get("model_timeout", 180)) + 600
+        # Keep the older jobs' allowance. Live reviews can also retry the first call without a cap.
+        parts = int(sources.get("parts") or 0)
+        asks = parts + 2 + bool(sources["max_tokens"]) if "max_tokens" in sources else 2 * (parts + 1)
+        return (now - started).total_seconds() > asks * int(sources.get("model_timeout", 600)) + 600
 
     def cache_attachment_text(self, extract, limit=None, number=None):
         """EE only. Fetch one blob at a time and commit each completed version."""
@@ -3359,8 +3362,14 @@ class DemandsStore(object):
             cur.execute(self._q("SELECT id, demand_number, created_at, actor, kind, details_json FROM demand_activity "
                                 "WHERE id>%s AND kind IN ('act_running','act_ready','act_failed') ORDER BY id LIMIT 200", sq),
                         (after,))
-            return [dict(event="demand_act_review", activity_id=k, number=n, at=t, user=u, status=status,
-                         review_id=_parse_json(raw, {}).get("review_id")) for k, n, t, u, status, raw in cur.fetchall()]
+            events = []
+            for k, n, t, u, status, raw in cur.fetchall():
+                details = _parse_json(raw, {})
+                event = dict(event="demand_act_review", activity_id=k, number=n, at=t, user=u, status=status,
+                             review_id=details.get("review_id"))
+                event.update({key: details[key] for key in REVIEW_FAILURE_KEYS if key in details})
+                events.append(event)
+            return events
         return self._run(read)
 
     def review_outdated(self, num, digest, sources, session=None):
@@ -3698,7 +3707,12 @@ class DemandsStore(object):
                 (status, model[:255], error[:1000], json.dumps(sources), answer.get("summary", ""),
                  json.dumps(answer.get("fields", [])), json.dumps(answer.get("gaps", [])),
                  json.dumps(answer.get("risks", [])), rid))
-            self._log_activity(cur, sq, num, "ACT", "act_" + status, "ACT review " + status, {"review_id": rid})
+            details = {"review_id": rid}
+            summary = "ACT review " + status
+            if error and sources.get("code"):
+                details.update({key: sources[key] for key in REVIEW_FAILURE_KEYS})
+                summary += " - " + error
+            self._log_activity(cur, sq, num, "ACT", "act_" + status, summary, details)
             conn.commit()
         self._run(write)
 

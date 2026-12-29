@@ -886,7 +886,8 @@ vmware_ask_public_url: https://stigman.example.mil/ask/
 # portal_ask_act_max_chars: 120000
 # portal_ask_act_timeout: 180
 # demands_act_max_chars: 600000
-# demands_act_model_timeout: 180
+# demands_act_max_tokens: 32768
+# demands_act_model_timeout: 600
 # demands_act_fields: [Business need, Scope, In scope sites, Out of scope, Dependencies, Target date, Security impact, Stakeholders]
 ## 1.143.0: 3-way proxy wiring (auto = A include -> B own_nginx -> C manual) with preflight checks (SA-PORTAL-01..29) and auto-rollback.
 portal_proxy_mode: auto

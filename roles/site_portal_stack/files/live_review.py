@@ -1,5 +1,6 @@
 """Portal-owned ACT reviews. Browser connections subscribe to a run independently."""
 import copy
+import json
 import logging
 import threading
 import time
@@ -8,6 +9,57 @@ import uuid
 import ask_act as ask
 import demands_store as ds
 import review_schema as schema
+
+
+EVIDENCE_ERROR = "ACT-R10: could not read the evidence. Check the TAP and attachments and run the review again."
+STORE_ERROR = "ACT-R11: could not save or reload the review. Check the report database and reopen the demand."
+START_ERROR = "ACT-R12: could not start the review worker. Check portal resources and run the review again."
+UNKNOWN_ERROR = "ACT-R03: the review failed unexpectedly. Check the portal log for this demand number."
+
+
+def _json_open(text):
+    """Scan just the first JSON object, ignoring quoted brackets and escaped quotes."""
+    stack = []
+    quoted = escaped = False
+    for char in text:
+        if not stack and char != "{":
+            continue
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "{[":
+            stack.append("}" if char == "{" else "]")
+        elif char in "}]":
+            if stack.pop() != char or not stack:
+                return False
+    return bool(stack)
+
+
+def _format_error(exc, limit, attempt):
+    if isinstance(exc, json.JSONDecodeError) and _json_open(exc.doc):
+        return ("ACT-R04: the model cut the answer at its output limit. Raise demands_act_max_tokens "
+                "(now %s) and run Site portal - deploy." % (limit or "ACT's own limit"))
+    if not attempt:
+        return ""  # One more chance to satisfy the review format.
+    if isinstance(exc, json.JSONDecodeError):
+        rule = exc.msg
+    elif str(exc) == "No JSON object in answer":
+        return "ACT-R06: the model answered in text, not in the review format. Run the review again."
+    else:
+        # review_schema raises fixed rules only. Never include a codec exception's input.
+        rule = "Invalid text encoding" if isinstance(exc, UnicodeError) else str(exc)
+    return "ACT-R05: the answer was not in the review format (%s). Run the review again." % rule[:80]
+
+
+def _failure(error, exc, length=0, limited=False):
+    return dict(code=error.partition(":")[0], exception=type(exc).__name__, answer_length=length,
+                limit_passed=limited)
 
 
 def evidence(data, cfg, emit, coverage):
@@ -107,8 +159,9 @@ class Run:
 
 
 class Reviews:
-    def __init__(self, cfg, store):
+    def __init__(self, cfg, store, log=None):
         self.cfg, self.store = cfg, store
+        self.log = log
         self.lock = threading.Lock()
         self.runs = {}
 
@@ -129,7 +182,7 @@ class Reviews:
             if latest["status"] == "failed":
                 src = latest["sources"]
                 doc["act_last_run"] = dict(status="stopped" if src.get("stopped") else "failed",
-                                            by=src.get("stopped") or src.get("by"), code="ACT-R03",
+                                            by=src.get("stopped") or src.get("by"), code=src.get("code", "ACT-R03"),
                                             at=src.get("ended_at", latest["created_at"]), error=latest["error"])
             latest = self.store.ready_review(num)
             if latest:
@@ -161,55 +214,98 @@ class Reviews:
             return 429, {"error": "ACT is busy. Retry shortly."}
         started = False
         try:
-            data = self.store.act_input(num, live=True)
+            try:
+                data = self.store.act_input(num, live=True)
+            except Exception as exc:
+                if isinstance(exc, ValueError) and str(exc) == "Unknown demand":
+                    raise
+                return self._start_error(num, EVIDENCE_ERROR, exc)
             reason = ds.review_blocked(data["snapshot"].get("state"))
             if reason:
                 return 409, dict(code="ACT-R09", error=reason)
             if not ask.has_key(self.cfg.ask_act):
-                return 503, {"error": str(ask.AskError("missing_key"))}
+                exc = ask.AskError("missing_key")
+                return self._start_error(num, str(exc), exc)
             src = dict(trigger=trigger, rev=data["tap"][0] if data["tap"] else 0,
-                       model_timeout=self.cfg.demands_act_model_timeout,
+                       model_timeout=self.cfg.demands_act_model_timeout, max_tokens=self.cfg.demands_act_max_tokens,
                        description_hash=ds.act_digest([data["title"] or "", data["description"]]))
             with self.lock:
                 if num in self.runs:
                     return 409, {"error": "Review already running."}
                 run.rid = self.store.start_review(num, 0, data["input_hash"], src, user)
                 self.runs[num] = run
-            run.worker = threading.Thread(target=self._work, args=(run, data["input_hash"]), daemon=True)
             try:
+                run.worker = threading.Thread(target=self._work, args=(run, data["input_hash"]), daemon=True)
                 run.worker.start()
                 started = True
-            except RuntimeError:
+            except RuntimeError as exc:
                 with self.lock:
                     self.runs.pop(num, None)
-                self.store.finish_review(num, run.rid, "", {}, "Could not start the review worker.")
-                raise
+                self.store.finish_review(num, run.rid, "", {}, START_ERROR, coverage=_failure(START_ERROR, exc))
+                return 503, {"error": START_ERROR}
             return 200, run
         except ValueError as exc:
             return (404 if str(exc) == "Unknown demand" else 409), {"error": str(exc)}
+        except Exception as exc:
+            return self._start_error(num, STORE_ERROR, exc)
         finally:
             if not started:
                 ask.release(user, key)
+
+    def _start_error(self, num, error, exc):
+        self._log_failure(num, _failure(error, exc))
+        return 503, {"error": error}
+
+    def _log_failure(self, num, facts):
+        # Saved failures go through review_events and follow_demand_reviews exactly once.
+        # Only failures without a saved activity need a direct journal entry.
+        if self.log:
+            self.log(dict(event="act_review_failed", number=num, **facts))
 
     def _work(self, run, digest):
         started = time.monotonic()
         opts = copy.copy(self.cfg.ask_act)
         opts.timeout = self.cfg.demands_act_model_timeout
         opts.env = dict(opts.env, GENAI_TIMEOUT=str(opts.timeout))
+        if self.cfg.demands_act_max_tokens:
+            opts.env["ACT_MAX_TOKENS"] = str(self.cfg.demands_act_max_tokens)
         coverage = dict(read=[], not_read=[])
         answer, error, model = {}, "", opts.model
+        calls = length = 0
 
         def call(text, task, message, structured=False):
+            nonlocal calls, length, error
+
             def progress(*args, **kwargs):
                 run.emit("status", dict(step="writing", text=message, model=opts.model))
             progress()
-            return ask.review_call(opts, run.user, run.info["run_id"], text, task, progress, structured)
+            length = 0
+            while True:
+                calls += 1
+                try:
+                    raw, used_model = ask.review_call(opts, run.user, run.info["run_id"], text, task, progress, structured)
+                    break
+                except ask.AskError as exc:
+                    if calls != 1 or exc.status != "error" or "ACT_MAX_TOKENS" not in opts.env:
+                        raise
+                    # Some endpoints reject a requested limit above their own maximum.
+                    del opts.env["ACT_MAX_TOKENS"]
+                except (OSError, ValueError, RecursionError):
+                    error = "ACT-R07: could not read the ACT result file. Check portal temporary storage and run the review again."
+                    raise
+            length = len(raw) if isinstance(raw, str) else len(json.dumps(raw, ensure_ascii=False))
+            return raw, used_model
 
         try:
-            data = self.store.act_input(run.number, live=True, full=True)
-            if digest != data["input_hash"]:
-                raise ValueError("Inputs changed")
-            text, masker = evidence(data, opts, run.emit, coverage)
+            try:
+                data = self.store.act_input(run.number, live=True, full=True)
+                if digest != data["input_hash"]:
+                    error = "ACT-R08: the inputs changed during the review. Reload the demand and run the review again."
+                    raise ValueError("Inputs changed")
+                text, masker = evidence(data, opts, run.emit, coverage)
+            except Exception:
+                error = error or EVIDENCE_ERROR
+                raise
             parts = schema.questions(text, self.cfg.demands_act_max_chars)
             if parts:
                 coverage["parts"] = len(parts)
@@ -234,8 +330,9 @@ class Reviews:
                 try:
                     answer = schema.parse(raw, fields)
                     break
-                except ValueError:
-                    if attempt:
+                except ValueError as exc:
+                    error = _format_error(exc, opts.env.get("ACT_MAX_TOKENS"), attempt)
+                    if error:
                         raise
 
             def restore(value):
@@ -245,10 +342,14 @@ class Reviews:
                 for item in answer[group]:
                     for k in item.keys() - {"field", "severity"}:
                         item[k] = restore(item[k])
-        except ask.AskError as exc:
-            error = str(exc)
-        except Exception:
-            error = "Could not read the evidence or ACT response. Retry the review."
+        except Exception as exc:
+            if isinstance(exc, ask.AskError):
+                error = str(exc).partition(" See docs/")[0]
+                if exc.status == "timeout":
+                    error = ("SA-ASK-03: ACT took too long. Check demands_act_model_timeout "
+                             "and run Site portal - deploy.")
+            error = error or UNKNOWN_ERROR
+            coverage.update(_failure(error, exc, length, "ACT_MAX_TOKENS" in opts.env and calls > 0))
         finally:
             ask.release(run.user, run.info["run_id"])
             with run.condition:
@@ -256,16 +357,20 @@ class Reviews:
                 if run.stopped:
                     coverage["stopped"] = run.stopped
                     error = "Stopped."
+                    coverage.pop("code", None)
                 try:
                     self.store.finish_review(run.number, run.rid, model, {} if error else answer, error, coverage=coverage)
                     if not error:
                         review = report(self.store.ready_review(run.number))
                         outdated = self.store.review_outdated(run.number, review["input_hash"], review["sources"])
                         run.emit("result", dict(review=review, act_outdated=outdated))
-                except Exception:
-                    error = "Could not save or reload the review."
+                except Exception as exc:
+                    error = STORE_ERROR
+                    facts = _failure(error, exc, length, "ACT_MAX_TOKENS" in opts.env and calls > 0)
+                    self._log_failure(run.number, facts)
+                    coverage.update(facts)
                 if error:
-                    run.emit("error", dict(error=error, code="ACT-R03", stopped=bool(run.stopped), by=run.stopped))
+                    run.emit("error", dict(error=error, code=coverage.get("code"), stopped=bool(run.stopped), by=run.stopped))
             with self.lock:
                 self.runs.pop(run.number, None)
 

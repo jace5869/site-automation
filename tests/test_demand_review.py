@@ -3,7 +3,9 @@
 import io
 import json
 import os
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -625,6 +627,216 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
     json.dump(dict(summary=json.dumps(answer), model='fake'), result)
 """)
         return cfg, portal, request
+
+    def review_attempt(self, replies, expected="", limit=32768):
+        cfg, portal, request = self.portal_requests()
+        cfg.ask_act.has_key = True
+        cfg.demands_act_max_tokens = limit
+        calls = []
+
+        def reply(opts, *args):
+            calls.append(dict(opts.env))
+            result = replies[len(calls) - 1]
+            if isinstance(result, Exception):
+                raise result
+            return result, "fake"
+
+        with patch.object(sp.ask_act, "review_call", reply):
+            code, run = portal.reviews.start(NUM, WRITER)
+            self.assertEqual(code, 200, run)
+            run.worker.join(5)
+        self.assertFalse(run.worker.is_alive())
+        self.assertEqual(len(calls), len(replies))
+        self.assertNotIn("ACT_MAX_TOKENS", cfg.ask_act.env)
+        self.assertEqual(cfg.ask_act.env["GENAI_TIMEOUT"], "180")
+        for env in calls:
+            self.assertEqual(env["GENAI_TIMEOUT"], "600")
+        doc = self.store.get_demand(NUM)
+        row = doc["act_review"]
+        event, data = run.events[-1]
+        if not expected:
+            self.assertEqual(event, "result", data)
+            self.assertEqual(row["status"], "ready")
+            return calls, row
+        self.assertEqual(event, "error")
+        self.assertEqual(data["code"], expected)
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(data["error"], row["error"])
+        self.assertTrue(row["error"].startswith(expected + ": "), row["error"])
+        self.assertEqual(row["error"].count(expected), 1)
+        self.assertNotIn("\n", row["error"])
+        self.assertNotIn("private-answer", row["error"])
+        last = json.loads(request(WRITER)[1])["act_last_run"]
+        self.assertEqual((last["code"], last["error"]), (expected, row["error"]))
+        history = next(a["summary"] for a in doc["activity"] if a["kind"] == "act_failed")
+        self.assertIn(row["error"], history)
+        self.assertEqual(history.count(expected), 1)
+        # Run one iteration of the actual journal copier, without its 30-second wait.
+        with patch.object(portal.log, "add") as add, patch.object(sp.time, "sleep", side_effect=StopIteration):
+            with self.assertRaises(StopIteration):
+                sp.follow_demand_reviews(portal)
+        failure, = [rec for (rec,), _ in add.call_args_list if rec["review_id"] == run.rid and rec["status"] == "act_failed"]
+        self.assertEqual(failure["number"], NUM)
+        self.assertEqual(failure["code"], expected)
+        for key in ("code", "exception", "answer_length", "limit_passed"):
+            self.assertEqual(failure[key], row["sources"][key])
+        for secret in ("SITEA", "private-answer"):
+            self.assertNotIn(secret, json.dumps(failure))
+        return calls, row
+
+    def test_cut_review(self):
+        for raw in ('{"summary":"private-answer', '{"fields":[', '```json\n{"summary":"private-answer'):
+            with self.subTest(raw=raw):
+                calls, row = self.review_attempt([raw], "ACT-R04")
+                self.assertEqual(calls[0]["ACT_MAX_TOKENS"], "32768")
+                self.assertEqual(row["error"], "ACT-R04: the model cut the answer at its output limit. "
+                                 "Raise demands_act_max_tokens (now 32768) and run Site portal - deploy.")
+                self.assertTrue(row["sources"]["limit_passed"])
+                self.assertEqual(row["sources"]["exception"], "JSONDecodeError")
+                self.assertEqual(row["sources"]["answer_length"], len(raw))
+        calls, row = self.review_attempt(['{"summary":'], "ACT-R04", 0)
+        self.assertNotIn("ACT_MAX_TOKENS", calls[0])
+        self.assertIn("ACT's own limit", row["error"])
+        self.assertFalse(row["sources"]["limit_passed"])
+
+    def test_json_still_open(self):
+        check = sp.live_review._json_open
+        self.assertTrue(check(r'{"x":"}\"[\\", "items":['))
+        self.assertFalse(check(r'{"x":"{\"[\\", "items":[]} extra {'))
+        self.assertFalse(check('{"x":true} then a quote "'))
+        self.assertFalse(check("plain text"))
+
+    def test_review_format_retry(self):
+        wrong = '{"fields":"private-answer"}'
+        _, row = self.review_attempt([wrong, wrong], "ACT-R05")
+        self.assertIn("(Expected summary, fields, gaps and risks)", row["error"])
+        _, row = self.review_attempt(["private-answer"] * 2, "ACT-R06")
+        self.assertIn("answered in text", row["error"])
+        self.review_attempt([wrong, ANSWER])
+        self.review_attempt(['{"fields":wrong}'] * 2, "ACT-R05")
+
+    def test_review_limit_fallback(self):
+        error = sp.ask_act.AskError("error")
+        calls, _ = self.review_attempt([error, ANSWER], limit=12000)
+        self.assertEqual([c.get("ACT_MAX_TOKENS") for c in calls], ["12000", None])
+        calls, _ = self.review_attempt([error, "{}", ANSWER])
+        self.assertEqual([c.get("ACT_MAX_TOKENS") for c in calls], ["32768", None, None])
+        _, row = self.review_attempt([error, '{"fields":['], "ACT-R04")
+        self.assertIn("ACT's own limit", row["error"])
+        self.assertFalse(row["sources"]["limit_passed"])
+        self.review_attempt([error], "SA-ASK-02", 0)
+        self.review_attempt(["{}", error], "SA-ASK-02")
+        self.review_attempt([sp.ask_act.AskError("timeout")], "SA-ASK-03")
+        self.assertNotIn("ACT_MAX_TOKENS", sp.ask_act.Config({"ACT_MAX_TOKENS": "12345"}).env)
+
+    def test_limit_fallback_across_parts(self):
+        parts = [dict(key=str(i), evidence="SITEA", task="Extract facts") for i in (1, 2)]
+        with patch.object(sp.live_review.schema, "questions", return_value=parts):
+            calls, row = self.review_attempt([sp.ask_act.AskError("error"), "First", "Second", ANSWER])
+        self.assertEqual([c.get("ACT_MAX_TOKENS") for c in calls], ["32768", None, None, None])
+        self.assertEqual(row["sources"]["parts"], 2)
+
+    def test_review_failure_causes(self):
+        for exc in (FileNotFoundError("private-answer"), json.JSONDecodeError("bad", "private-answer", 0)):
+            self.review_attempt([exc], "ACT-R07")
+        with patch.object(sp.live_review, "evidence", side_effect=OSError("SITEA private-answer")):
+            _, row = self.review_attempt([], "ACT-R10")
+            self.assertFalse(row["sources"]["limit_passed"])
+        original = self.store.act_input
+
+        def changed(*args, **kwargs):
+            data = original(*args, **kwargs)
+            if kwargs.get("full"):
+                data["input_hash"] = "changed"
+            return data
+
+        with patch.object(self.store, "act_input", changed):
+            self.review_attempt([], "ACT-R08")
+        _, row = self.review_attempt([RuntimeError("private-answer")], "ACT-R03")
+        self.assertEqual(row["sources"]["exception"], "RuntimeError")
+
+    def test_review_log_without_saved_activity(self):
+        cfg, portal, request = self.portal_requests()
+        cfg.ask_act.has_key = True
+        with patch.object(portal.log, "add") as add, patch.object(sp.ask_act, "review_call", return_value=(ANSWER, "fake")), \
+                patch.object(self.store, "finish_review", side_effect=OSError("private-answer")):
+            _, run = portal.reviews.start(NUM, WRITER)
+            run.worker.join(5)
+        add.assert_called_once()
+        event = add.call_args.args[0]
+        self.assertEqual((event["number"], event["code"], event["exception"]), (NUM, "ACT-R11", "OSError"))
+        self.assertNotIn("private-answer", str(event))
+        self.assertNotIn("SITEA", str(event))
+
+    def test_review_defaults_and_expiry(self):
+        cfg, _, _ = self.portal_requests()
+        self.assertEqual((cfg.demands_act_max_tokens, cfg.demands_act_model_timeout), (32768, 600))
+        for value in (0, "1024", 1000000):
+            self.assertEqual(sp.Config({"PORTAL_DEMANDS_ACT_MAX_TOKENS": value}).demands_act_max_tokens, int(value))
+        for value in (-1, 1, 1023, 1000001, 1024.5, True, "bad", ""):
+            with self.assertRaisesRegex(ValueError, "demands_act_max_tokens"):
+                sp.Config({"PORTAL_DEMANDS_ACT_MAX_TOKENS": value})
+        start = "2026-01-01T00:00:00Z"
+        for src, minutes in (({}, 30), ({"max_tokens": 0}, 30), ({"max_tokens": 32768}, 40),
+                             ({"max_tokens": 32768, "parts": 1}, 50)):
+            for second in (0, 1):
+                with patch.object(ds, "utc_now", return_value="2026-01-01T00:%02d:0%dZ" % (minutes, second)):
+                    self.assertEqual(ds.DemandsStore._review_expired(start, src), bool(second))
+
+    def test_review_deploy_settings(self):
+        import re
+        from jinja2.nativetypes import NativeEnvironment
+        defaults = yaml.safe_load((Path(ROOT) / "roles/servicenow/defaults/main.yml").read_text())
+        tasks = yaml.safe_load((Path(ROOT) / "roles/site_portal_stack/tasks/main.yml").read_text())
+        checks = next(t["ansible.builtin.assert"]["that"] for t in tasks if "ACT review output limit" in t.get("name", ""))
+        settings = next(t["vars"]["_settings"] for t in tasks if "_settings" in t.get("vars", {}))
+        env = NativeEnvironment()
+        env.tests["match"] = lambda value, pattern: bool(re.match(pattern, value))
+        for key, default in (("demands_act_max_tokens", 32768), ("demands_act_model_timeout", 600)):
+            self.assertEqual(defaults[key], default)
+            template = env.from_string(settings["PORTAL_" + key.upper()])
+            self.assertEqual(template.render(), default)
+            self.assertEqual(template.render({key: 2048}), 2048)
+        self.assertEqual(env.from_string(settings["PORTAL_DEMANDS_ACT_MAX_TOKENS"]).render(demands_act_max_tokens=0), 0)
+        for value in (0, 1024, 1000000, -1, 1023, 1000001, 1024.5, True, "bad"):
+            valid = all(env.compile_expression(check)(demands_act_max_tokens=value) for check in checks)
+            self.assertEqual(valid, value in (0, 1024, 1000000), value)
+
+    def test_legacy_review_error(self):
+        rid = self.store.start_review(NUM, 0, "old", {"trigger": "manual"}, WRITER)
+        message = "Could not read the evidence or ACT response. Retry the review."
+        self.store.finish_review(NUM, rid, "", {}, message)
+        _, _, request = self.portal_requests()
+        last = json.loads(request(WRITER)[1])["act_last_run"]
+        self.assertEqual((last["code"], last["error"]), ("ACT-R03", message))
+
+    @unittest.skipUnless(shutil.which("node"), "Node unavailable")
+    def test_review_js_codes_and_clock(self):
+        js = (Path(FILES) / "static/demands.js").read_text()
+        script = "\n".join(js[js.index("  function " + name + "("):].split("\n  }", 1)[0] + "\n  }"
+                           for name in ("reviewError", "elapsed", "reviewClock"))
+        subprocess.run(["node", "-e", script + """
+const assert = require("node:assert/strict");
+for (const code of ["ACT-R03","ACT-R04","ACT-R05","ACT-R06","ACT-R07","ACT-R08","ACT-R10","ACT-R11","ACT-R12",
+                    "SA-ASK-01","SA-ASK-02","SA-ASK-03"]) {
+  const error = code + ": failed. Retry the review.";
+  assert.equal(reviewError({code, error}), error);
+  assert.equal(reviewError({code, error: "failed. Retry the review."}), error);
+  assert.equal(reviewError({code: "ACT-R03", error}), error);
+}
+const old = "Could not read the evidence or ACT response. Retry the review.";
+assert.equal(reviewError({code: "ACT-R03", error: old}), "ACT-R03: " + old);
+let tickTimer, clock = {dataset: {elapsed: new Date(0).toISOString()}};
+const app = {querySelector: () => clock};
+const setInterval = (fn, ms) => {assert.equal(ms, 1000); return fn;};
+reviewClock();
+for (const seconds of [181, 599, 601]) {
+  Date.now = () => seconds * 1000;
+  tickTimer();
+  assert.equal(clock.textContent, elapsed(clock.dataset.elapsed));
+}
+assert.equal(clock.textContent, "(10:01)");
+"""], check=True)
 
     def test_tap_secret_table(self):
         cfg, portal, request = self.fake_portal()
