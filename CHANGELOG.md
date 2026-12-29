@@ -5,6 +5,9 @@
 - **Site portal bar on reports.** Open **Reports** or any saved run through the portal to see the home link,
   the pages you can visit and your user menu. The bar scrolls away and stays off printed copies.
   Reports already on disk get the bar as soon as the portal is deployed.
+- **VI & NetApp links to the reports.** **VMware reports** and **NetApp reports** in the page head and beside the
+  VMware and NetApp gauges open the Reports page at that area, opened and marked. Shown only to people who may
+  open Reports. Works with the report index already on disk.
 
 **To set up** — Run **Site portal - deploy**. Nothing else.
 

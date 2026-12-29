@@ -6373,11 +6373,7 @@ def portal_bar(cfg, user, page, preview_denied=False, until=None, ask=False, rep
         user_links += '<a href="%sdocs"%s>Docs</a>' % (cfg.path, ' aria-current="page"' if page == "docs" else "")
     nav = "".join(p for p in nav_parts if p)
     if nav_user and getattr(cfg, "admin_allowed", lambda _: False)(nav_user):
-        admin = '<a href="%sadmin"%s>Admin</a>' % (cfg.path, ' aria-current="page"' if page == "admin" else "")
-        if report:
-            user_links += admin
-        else:
-            nav += admin
+        nav += '<a href="%sadmin"%s>Admin</a>' % (cfg.path, ' aria-current="page"' if page == "admin" else "")
     seg = "".join('<input type="radio" name="theme" id="theme-%s" value="%s"%s><label for="theme-%s">%s</label>'
                   % (v, v, " checked" if v == "auto" else "", v, v.capitalize()) for v in ("auto", "light", "dark"))
     # 1.136.1: the classic wall shares the portal picker and its browser preference.

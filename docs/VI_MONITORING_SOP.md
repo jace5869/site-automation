@@ -91,6 +91,7 @@ Hover over the unread count for age and reason. Try **More > Refresh now**, then
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
+| 1.200.0 | 2026-12-29 | Links to VMware and NetApp reports | 1 |
 | 1.199.0 | 2026-12-29 | Hide or ignore, rules, LUN list, history | 1–3 |
 | 1.198.0 | 2026-12-28 | Sources panel for live vCenters/NetApp | 1–3 |
 | 1.197.0 | 2026-12-28 | Short SOP, new Help link text | 1–3 |
