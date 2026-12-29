@@ -1660,7 +1660,7 @@
   }
   function findSm(id) {
     var sms = (ST.data && ST.data.netapp && ST.data.netapp.snapmirror) || [];
-    return sms.filter(function (x) { return x.id === id || x.dst === id; })[0] || null;
+    return sms.filter(function (x) { return x.id === id || x.dst === id; })[0] || hxCachedObj("copy", id);
   }
   function findNode(name) {
     var nodes = (ST.data && ST.data.netapp && ST.data.netapp.nodes) || [];
@@ -2212,7 +2212,7 @@
         naHash, badges(["capacity", "disk", "node_ha"], ["aggr", "node"])));
       map.appendChild(row);
     });
-    var sms = na.snapmirror || [];
+    var sms = (na.snapmirror || []).filter(function (x) { return !isQuiet(x); });
     var okc = sms.filter(function (x) { return x.sev === "ok"; }).length;
     var late = sms.filter(function (x) { return x.sev === "warn"; }).length;
     var broken = sms.filter(function (x) { return x.sev === "crit"; }).length;
@@ -2425,9 +2425,12 @@
     function row(s) {
       var dVol = String(s.dst || "").split(":")[1] || s.dst || "";
       var sVol = String(s.src || "").split(":")[1] || s.src || "";
-      var tr = el("tr", "s-" + sevOf(s.sev).cls, null, {"data-vn-key": "sm:" + (s.id || s.dst), "data-ask-key": safeAskKey(s.ask_key) || null});
+      var tr = el("tr", "s-" + sevOf(s.sev).cls + hxRowCls(s), null, {"data-vn-key": "sm:" + (s.id || s.dst) + hxRowKey(s), "data-ask-key": safeAskKey(s.ask_key) || null});
       tr.appendChild(nameCell(dVol, "#netapp/sm/" + encodeURIComponent(s.id || s.dst), (s.src_site || "?") + " \u2192 " + (s.dst_site || "?") + (opts.compact ? "" : " \u00B7 from " + sVol)));
-      tr.appendChild(td("state", s.sev === "ok" ? okMark(s.health_label || "OK") : sevChip(s.sev, s.health_label || sevOf(s.sev).word)));
+      tr.appendChild(td("state", [
+        s.sev === "ok" ? okMark(s.health_label || "OK") : sevChip(s.sev, s.health_label || sevOf(s.sev).word),
+        s.hx ? hxTag(s.hx) : null
+      ]));
       tr.appendChild(td("bar", [lagBar(s), el("small", "num", null, {text: (s.lag_text || "\u2014") + " of " + (s.limit_text || "\u2014")})]));
       if (!opts.compact) tr.appendChild(td("c3", s.kind || "\u2014"));
       return tr;
@@ -3076,17 +3079,22 @@
   }
   function detailSm(id, tab, isRefresh) {
     var s = findSm(id);
+    if (!s && hxMaybeFetchDetail("copy", id, tab, isRefresh)) return;
+    if (!s && hxUnavailableDetail("copy", id, tab, isRefresh)) return;
     if (!s) return openSheet({title: id, crumbs: crumbsFor(tab, id), body: el("p", null, "Unknown SnapMirror relationship."), isRefresh: isRefresh});
     var c = ((ST.data && ST.data.causes) || []).filter(function (x) { return x.obj_id === s.id; })[0];
     if (c) return detailCause(c, tab, isRefresh);
     var dVol = String(s.dst || "").split(":")[1] || s.dst || "";
-    var body = [kvList([
-      kv("From", (s.src_site || "?") + " \u00B7 " + (s.src || "")),
-      kv("To", (s.dst_site || "?") + " \u00B7 " + (s.dst || "")),
-      kv("Kind", s.kind || "\u2014"),
-      kv([term("lag")], [lagBar(s), el("span", "num", " " + (s.lag_text || "\u2014") + " of " + (s.limit_text || "\u2014"))]),
-      kv("State", (s.health_label || "") + (s.state ? " \u00B7 " + s.state : ""))
-    ])];
+    var body = [
+      s.hx ? hxDetailLine("copy", s) : null,
+      kvList([
+        kv("From", (s.src_site || "?") + " \u00B7 " + (s.src || "")),
+        kv("To", (s.dst_site || "?") + " \u00B7 " + (s.dst || "")),
+        kv("Kind", s.kind || "\u2014"),
+        kv([term("lag")], [lagBar(s), el("span", "num", " " + (s.lag_text || "\u2014") + " of " + (s.limit_text || "\u2014"))]),
+        kv("State", (s.health_label || "") + (s.state ? " \u00B7 " + s.state : ""))
+      ])
+    ];
     body.push(actionRow({links: ["snapmirror"], what: "copy " + s.dst, pinId: "sm:" + (s.id || s.dst)}));
     openSheet({eyebrow: "SnapMirror \u00B7 to " + (s.dst_site || "?"), title: dVol, sev: s.sev, sub: (s.src || "") + " \u2192 " + (s.dst || ""), crumbs: crumbsFor(tab, dVol), body: body, isRefresh: isRefresh});
   }
@@ -3338,7 +3346,7 @@
       return !dRows.some(function (r) { return r.node === n.node && r.cluster === n.cluster; });
     }));
     var failed = dRows.reduce(function (m, r) { return m + (r.failed || 0); }, 0);
-    var sms = (na.snapmirror || []).filter(function (s) { return inSite(s.src_site) || inSite(s.dst_site); });
+    var sms = (na.snapmirror || []).filter(function (s) { return !isQuiet(s) && (inSite(s.src_site) || inSite(s.dst_site)); });
     var n1Bad = count(cls, function (c) { return c.n_plus_one === false && !alone(c); });
     var n1One = count(cls, alone);
     var dk = share("disks", "NetApp disks", "NetApp nodes", count(dRows, function (r) { return r.sev === "ok"; }), [
@@ -3787,14 +3795,17 @@
     var ks = tickedKeys();
     if (!canTick() || !ks.length) return null;
     var fresh = ks.filter(function (k) { return !pinFind(k); });
+    var overHide = ks.length > HX_MAX_BATCH;
     return el("div", "vp-tickbar", [
       el("b", "num", null, {text: ks.length + " ticked"}),
       canPin() && fresh.length < ks.length && fresh.length ? el("span", "gl-muted", null, {text: (ks.length - fresh.length) + " already pinned"}) : null,
       !canPin() ? null : fresh.length ? el("button", "gl-btn vp-go", [pinIcon(), el("span", null, null, {text: "Pin " + fresh.length + " to overview"})], {type: "button", "data-pin-ticked": "1"}) :
         el("button", "gl-btn", null, {type: "button", "data-unpin-ticked": "1", text: "Unpin " + ks.length}),
       canHide() ? el("button", "gl-btn hx-tickbtn", [hxIcon("hide"), el("span", null, "Hide or ignore " + ks.length), el("span", "hx-car", "\u25BE", {"aria-hidden": "true"})], {
-        type: "button", "data-hx-ticked": "1", title: "One reason, end date and critical switch for all ticked objects"
+        type: "button", "data-hx-ticked": "1", disabled: overHide,
+        title: overHide ? (HX_MAX_BATCH + " at most at once") : "One reason, end date and critical switch for all ticked objects"
       }) : null,
+      canHide() && overHide ? el("span", "attn-limit", HX_MAX_BATCH + " at most at once") : null,
       el("button", "gl-btn", null, {type: "button", "data-tick-clear": "1", text: "Clear ticks"})
     ], {role: "status", "data-vn-key": "tickbar"});
   }
@@ -3930,31 +3941,52 @@
   /* ---------- overview: volume warnings as one row, critical volumes fold after five ---------- */
   function isVolCause(c) { return c.kind === "capacity" && c.obj_kind === "vol"; }
   function isRolledVolWarn(c) {
-    if (c.ack || (c.hide_target && c.hide_target.kind === "snap")) return false;
+    if (!c || c.ack || (c.hide_target && c.hide_target.kind === "snap")) return false;
     if (c.pri !== "P2" || !isVolCause(c)) return false;
     var v = findVolId(c.obj_id);
-    return !!(v && objState(v) === "warn" && vpOverLimit(v));
+    if (!v || v.stale || isQuiet(v)) return false;
+    var limit = isNum(v.warn) ? v.warn : (ST.data && ST.data.netapp && ST.data.netapp.vol_warn);
+    return isNum(v.pct) && isNum(limit) && v.pct >= limit;
   }
   function volPct(c) { var v = findVolId(c.obj_id); return v && isNum(v.pct) ? v.pct : 0; }
-  function volWarnRow() {
-    var vs = hxCountedRows((ST.data.netapp || {}).volumes, hxStorageScope(ST.data), "vol").filter(function (v) {
-      return objState(v) === "warn" && vpOverLimit(v);
-    }).sort(worstFirst);
-    if (!vs.length) return null;
+  function volWarnCauses(all) {
+    var list = all || ((ST.data && ST.data.causes) || []).filter(function (c) { return inSite(c.site); });
+    var seen = Object.create(null);
+    return list.filter(function (c) {
+      if (!isRolledVolWarn(c) || seen[c.obj_id]) return false;
+      seen[c.obj_id] = 1;
+      return true;
+    }).sort(function (a, b) {
+      return volPct(b) - volPct(a) || String(a.obj_name || "").localeCompare(String(b.obj_name || ""));
+    });
+  }
+  function volWarnRow(all, ix) {
+    var members = volWarnCauses(all);
+    if (!members.length) return null;
     var per = Object.create(null);
-    vs.forEach(function (v) { per[v.site || "No center"] = (per[v.site || "No center"] || 0) + 1; });
+    members.forEach(function (c) {
+      var v = findVolId(c.obj_id);
+      var s = (v && v.site) || c.site || "No center";
+      per[s] = (per[s] || 0) + 1;
+    });
+    var siteKeys = Object.keys(per).sort();
+    var siteSummary = siteKeys.length > 1 ? siteKeys.map(function (k) { return k + " " + per[k]; }).join(" \u00B7 ") : "";
     var hash = vfHash({state: "warn", capacity: "1", site: ST.site === "ALL" || ST.site === "NONE" ? "" : ST.site});
-    return el("button", "gl-cause s-warn vp-roll", [
-      el("div", "gl-cause-sev", [sevChip("warn")]),
-      el("div", "gl-cause-main", [
-        el("div", "gl-cause-title", null, {text: plural(vs.length, "volume") + " at or over " + (vs.length === 1 ? "its" : "their") + " warn limit"}),
-        el("div", "gl-cause-where num", null, {text: Object.keys(per).sort().map(function (k) { return k + " " + per[k]; }).join(" \u00B7 ")})
-      ]),
-      el("div", "gl-cause-cta", [el("span", "gl-btn sm ghost", ["Show " + (vs.length === 1 ? "it" : "all " + vs.length), el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})])]),
-      el("div", "gl-cause-body vp-worst", [el("div", "vp-worst-in", [el("span", "gl-lbl", "Fullest")].concat(vs.slice(0, 3).map(function (v) {
-        return el("span", "vp-w1", [el("span", "vp-w1-n", null, {text: v.name, title: v.name}), el("b", "num", null, {text: pctTxt(v.pct)})]);
-      })))])
-    ], {type: "button", "data-go": hash, "data-vn-key": "ov:volwarn", title: "Open the NetApp tab with these volumes", "aria-label": plural(vs.length, "volume") + " at or over the warn limit - open the list"});
+    var title = plural(members.length, "volume") + " at or over " + (members.length === 1 ? "its" : "their") + " warn limit";
+    var g = {
+      group: true,
+      key: "volwarn",
+      title: title,
+      meta: {title: title},
+      members: members,
+      worst: members[0],
+      pri: "P2",
+      worstDetail: volPct(members[0]) ? pctTxt(volPct(members[0])) : "",
+      extraCls: "vp-roll",
+      dataGo: hash,
+      siteSummary: siteSummary
+    };
+    return attnGroupCard(g, ix || attnIndex(all || ((ST.data && ST.data.causes) || [])));
   }
 
   /* ---------- TV view: up to 8 pins, worst first, rest counted ---------- */
@@ -4054,6 +4086,9 @@
       ST.folds[f] = t.getAttribute("aria-expanded") !== "true";
       renderPane(ST.tab);
     } else if (t.hasAttribute("data-go")) {
+      if (t.classList && t.classList.contains("vp-roll") && ev.target && ev.target.closest && ev.target.closest("button,a,input,select,textarea,label,.attn-grp-open,.attn-strip,.attn-ackform,.attn-gtoggle")) {
+        return;
+      }
       ev.preventDefault();
       nav(at("go"));
     }
@@ -4353,7 +4388,12 @@
     var grid = el("div", "a-grid pc-grid", null, {"data-vn-key": "ov:grid"});
     var left = el("section", "a-attn", null, {"aria-label": "Needs attention"});
     var all = (d.causes || []).filter(function (c) { return inSite(c.site); });
-    var roll = volWarnRow();
+    if (ATTN.ackForm) {
+      var liveAckInp = document.querySelector("[data-attn-ack-inp]");
+      if (liveAckInp) ATTN.ackForm.note = liveAckInp.value;
+    }
+    var attnPlan = attnBuildOverview(d, all);
+    var roll = volWarnRow(all, attnPlan.ix);
     var roNote = (hasHide() && d.me && d.me.can_hide === false)
       ? el("span", "attn-ro", "Ask " + hideContact() + " for the Hide right")
       : null;
@@ -4379,7 +4419,6 @@
         ], {"data-vn-key": "ov:empty-nr"}));
       }
     }
-    var attnPlan = attnBuildOverview(d, all);
     var p1Items = attnPlan.p1, p2Items = attnPlan.p2, p3Items = attnPlan.p3;
     if (p1Items.length) {
       left.appendChild(attnRenderList("ov:p1", p1Items));
@@ -5381,7 +5420,7 @@
     snap: "Only the snapshot finding: the volume stays on the page and in the counts.",
     copy: "Only this copy\u2019s problems: the volumes on both sides stay.",
     host: "Only its load, certificate and SolarWinds findings. \u201CHost down\u201D is never hidden.",
-    vm: "Only its old-snapshot finding: the VM stays everywhere else."
+    vm: "Only its locked-VM and old-snapshot problems: the VM stays everywhere else."
   };
   var HX_MAX_BATCH = 100;
   var HX_HIST_PAGE = 30;
@@ -5403,6 +5442,9 @@
     tab: "objects",
     filter: "all",
     ticks: Object.create(null),
+    ticksRev: null,
+    ticksBusy: false,
+    ticksErr: "",
     gShown: Object.create(null),
     histLimit: HX_HIST_PAGE,
     ruleDraft: null,
@@ -5687,35 +5729,41 @@
     }
     return null;
   }
+  function hxWithRowState(kind, id, obj) {
+    if (!obj || obj.hx) return obj;
+    var row = hxFindRow(kind, id);
+    if (row && row.state) return Object.assign({}, obj, {hx: row.state});
+    return obj;
+  }
   function hxFindObj(kind, id) {
     var d = ST.data, na = (d && d.netapp) || {};
     var i, list;
     if (kind === "vol") {
       list = na.volumes || [];
-      for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+      for (i = 0; i < list.length; i++) if (list[i].id === id) return hxWithRowState(kind, id, list[i]);
     } else if (kind === "aggr") {
       list = na.aggregates || [];
-      for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+      for (i = 0; i < list.length; i++) if (list[i].id === id) return hxWithRowState(kind, id, list[i]);
     } else if (kind === "ds") {
       list = (d && d.datastores) || [];
-      for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+      for (i = 0; i < list.length; i++) if (list[i].id === id) return hxWithRowState(kind, id, list[i]);
     } else if (kind === "copy") {
       list = na.snapmirror || [];
       for (i = 0; i < list.length; i++) {
         if (list[i].id === id) {
-          return Object.assign({}, list[i], {name: list[i].name || ((list[i].src || "") + " \u2192 " + (list[i].dst || "")), site: list[i].dst_site || list[i].src_site || ""});
+          return hxWithRowState(kind, id, Object.assign({}, list[i], {name: list[i].name || ((list[i].src || "") + " \u2192 " + (list[i].dst || "")), site: list[i].dst_site || list[i].src_site || ""}));
         }
       }
     } else if (kind === "snap") {
       list = na.volumes || [];
       for (i = 0; i < list.length; i++) {
         if (list[i].id === id) {
-          return {id: list[i].id, name: list[i].name, site: list[i].site, cluster: list[i].cluster, svm: list[i].svm, sev: list[i].snap_sev || list[i].sev, hx: list[i].snap_hx};
+          return hxWithRowState(kind, id, {id: list[i].id, name: list[i].name, site: list[i].site, cluster: list[i].cluster, svm: list[i].svm, sev: list[i].snap_sev || list[i].sev, hx: list[i].snap_hx});
         }
       }
     } else if (kind === "host") {
       var hf = findHost(id);
-      if (hf && hf.host) return hf.host;
+      if (hf && hf.host) return hxWithRowState(kind, id, hf.host);
     } else if (kind === "lun") {
       list = na.volumes || [];
       for (i = 0; i < list.length; i++) {
@@ -5723,7 +5771,7 @@
         var lrows = Array.isArray(v.lun_rows) ? v.lun_rows : [];
         for (var j = 0; j < lrows.length; j++) {
           if (lrows[j].id === id) {
-            return Object.assign({vol_id: v.id, vol: v.name, cluster: v.cluster, svm: v.svm, site: v.site}, lrows[j]);
+            return hxWithRowState(kind, id, Object.assign({vol_id: v.id, vol: v.name, cluster: v.cluster, svm: v.svm, site: v.site}, lrows[j]));
           }
         }
       }
@@ -5886,7 +5934,15 @@
   function hxPost(payload, opts) {
     opts = opts || {};
     if (!HIDE_SRC) return;
-    var body = Object.assign({revision: HX.rev}, payload);
+    var batch = payload && (payload.keys || payload.items || payload.ids);
+    if (Array.isArray(batch) && batch.length > HX_MAX_BATCH) {
+      var bMsg = HX_MAX_BATCH + " at most at once.";
+      if (opts.onErr) opts.onErr("SA-HIDE-06", bMsg, 400, {});
+      if (!opts.quietErr) toast(hxErrLine("SA-HIDE-06", bMsg));
+      return;
+    }
+    var rev = (payload && typeof payload.revision === "number") ? payload.revision : HX.rev;
+    var body = Object.assign({}, payload, {revision: rev});
     fetch(HIDE_SRC, {
       method: "POST",
       credentials: "same-origin",
@@ -5919,8 +5975,8 @@
         }
         var code = res.doc.code || "";
         var errMsg = res.doc.error || ("Could not save (HTTP " + res.status + ").");
-        if (typeof res.doc.revision === "number") {
-          HX.rev = res.doc.revision;
+        if (res.status === 409 || typeof res.doc.revision === "number") {
+          if (typeof res.doc.revision === "number") HX.rev = res.doc.revision;
           ST.etag = "";
           hxFetchSheet(true);
           fetchData(false);
@@ -6408,10 +6464,30 @@
     var popEl = el("div", "hx-pop", null, {role: "dialog", "aria-label": "Hide or ignore"});
     var state = {
       el: popEl, anchor: anchor, targets: targets, key: key || "", popOpts: popOpts,
+      openRev: (typeof popOpts.openRev === "number") ? popOpts.openRev : HX.rev,
       form: null, confirmUnpin: false, busy: false, error: "", stepMsg: "",
       lastFocus: (document.activeElement && document.activeElement !== document.body) ? document.activeElement : anchor
     };
     HX.pop = state;
+
+    function setPopBusy(busy, btn, busyText) {
+      state.busy = !!busy;
+      var btns = popEl.querySelectorAll(".hx-btns button");
+      for (var bi = 0; bi < btns.length; bi++) {
+        var b = btns[bi];
+        if (busy) {
+          if (!b.hasAttribute("data-orig-txt")) b.setAttribute("data-orig-txt", b.textContent || "");
+          b.disabled = true;
+          if (b === btn && busyText) b.textContent = busyText;
+        } else {
+          b.disabled = false;
+          if (b.hasAttribute("data-orig-txt")) {
+            b.textContent = b.getAttribute("data-orig-txt");
+            b.removeAttribute("data-orig-txt");
+          }
+        }
+      }
+    }
 
     function showPopErr(msg) {
       state.error = msg;
@@ -6469,7 +6545,7 @@
         popEl.appendChild(el("p", "hx-note back", "Too many objects at once (at most " + HX_MAX_BATCH + " per save). Use a rule to cover a whole group instead."));
         popEl.appendChild(el("div", "hx-btns", [
           el("button", "gl-btn sm hx-go", ["Make a rule", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
-            type: "button", on: {click: function () { hxClosePop(false); HX.tab = "rules"; HX.ruleDraft = {scope: "svm", what: "vol", value: "", mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back"}; nav("#" + (ST.tab || "netapp") + "/hidden/rules"); }}
+            type: "button", on: {click: function () { hxClosePop(false); HX.tab = "rules"; HX.ruleDraft = {scope: "svm", what: "vol", value: "", mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back", openRev: HX.rev}; nav("#" + (ST.tab || "netapp") + "/hidden/rules"); }}
           }),
           el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { hxClosePop(true); }}})
         ]));
@@ -6521,10 +6597,17 @@
               type: "button", on: {click: function () { hxClosePop(false); HX.tab = "rules"; HX.flashRule = st.src || ""; nav("#" + (ST.tab || "netapp") + "/hidden/rules"); }}
             }),
             el("button", "gl-btn sm hx-go", "Bring back only this one", {
-              type: "button", on: {click: function () {
-                hxPost({op: "except", item: {kind: one.kind, id: one.id}, src: st.src}, {
+              type: "button", on: {click: function (ev) {
+                if (state.busy) return;
+                setPopBusy(true, ev.currentTarget, "Saving\u2026");
+                hxPost({op: "except", revision: state.openRev, item: {kind: one.kind, id: one.id}, src: st.src}, {
                   undoMsg: "Exception saved: " + o.name + " stays shown",
-                  onOk: function () { hxClosePop(true); }
+                  onOk: function () { setPopBusy(false); hxClosePop(true); },
+                  onErr: function (c, msg, status, doc) {
+                    setPopBusy(false);
+                    if (status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
+                    showPopErr(hxErrLine(c, msg));
+                  }
                 });
               }}
             }),
@@ -6542,10 +6625,17 @@
               }}
             }),
             el("button", "gl-btn sm hx-go", "Bring back only this one", {
-              type: "button", on: {click: function () {
-                hxPost({op: "except", item: {kind: one.kind, id: one.id}, src: st.src}, {
+              type: "button", on: {click: function (ev) {
+                if (state.busy) return;
+                setPopBusy(true, ev.currentTarget, "Saving\u2026");
+                hxPost({op: "except", revision: state.openRev, item: {kind: one.kind, id: one.id}, src: st.src}, {
                   undoMsg: "Exception saved: " + o.name + " stays shown",
-                  onOk: function () { hxClosePop(true); }
+                  onOk: function () { setPopBusy(false); hxClosePop(true); },
+                  onErr: function (c, msg, status, doc) {
+                    setPopBusy(false);
+                    if (status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
+                    showPopErr(hxErrLine(c, msg));
+                  }
                 });
               }}
             }),
@@ -6555,10 +6645,17 @@
           popEl.appendChild(el("p", "hx-note", "This object is kept visible as an exception. Bring back removes the exception so the rule or parent applies again."));
           popEl.appendChild(el("div", "hx-btns", [
             el("button", "gl-btn sm hx-go", [hxIcon("back"), "Bring back"], {
-              type: "button", on: {click: function () {
-                hxPost({op: "remove", ids: [st.src]}, {
+              type: "button", on: {click: function (ev) {
+                if (state.busy) return;
+                setPopBusy(true, ev.currentTarget, "Working\u2026");
+                hxPost({op: "remove", revision: state.openRev, ids: [st.src]}, {
                   undoMsg: "Exception removed for " + o.name,
-                  onOk: function () { hxClosePop(true); }
+                  onOk: function () { setPopBusy(false); hxClosePop(true); },
+                  onErr: function (c, msg, status, doc) {
+                    setPopBusy(false);
+                    if (status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
+                    showPopErr(hxErrLine(c, msg));
+                  }
                 });
               }}
             }),
@@ -6568,10 +6665,12 @@
           var eObj = hxSrcEntry(st) || {};
           var isPinEdit = hxIsPinned(one.kind, one.id);
           var copyBrokenEdit = one.kind === "copy" && hxIsBrokenCopyObj(o);
+          var isBackRehide = !!(st.back && popOpts.keys && popOpts.keys.length);
+          var useWorse = !!(eObj.baseline || popOpts.worse || isBackRehide);
           var fEdit = hxForm({
             compact: true,
-            critNow: hxObjSev(one.kind, o) === "crit",
-            worse: !!eObj.baseline,
+            critNow: hxObjSev(one.kind, o) === "crit" && !useWorse,
+            worse: useWorse,
             needEnd: copyBrokenEdit || !!popOpts.needEnd,
             maxDays: copyBrokenEdit ? 30 : (popOpts.maxDays || 30),
             endWhy: copyBrokenEdit ? "A broken copy needs an end date within 30 days." : (popOpts.endWhy || ""),
@@ -6593,23 +6692,38 @@
           if (state.error) popEl.appendChild(el("div", "hx-pop-err", state.error, {role: "alert"}));
           var btnsE = [
             el("button", "gl-btn sm hx-go", "Save changes", {
-              type: "button", on: {click: function () {
+              type: "button", on: {click: function (ev) {
+                if (state.busy) return;
                 var chk = fEdit.valid();
                 if (!chk.ok) { showPopErr(chk.msg); if (chk.focus) chk.focus.focus(); return; }
                 var v = fEdit.value();
-                hxPost({op: "edit", id: st.src, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit}, {
+                var payload = isBackRehide
+                  ? {op: "set", revision: state.openRev, keys: popOpts.keys, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit}
+                  : {op: "edit", revision: state.openRev, id: st.src, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit};
+                setPopBusy(true, ev.currentTarget, "Saving\u2026");
+                hxPost(payload, {
                   undoMsg: "Saved changes for " + o.name,
-                  onOk: function () { hxClosePop(true); },
-                  onErr: function (c, msg) { showPopErr(hxErrLine(c, msg)); }
+                  onOk: function () { setPopBusy(false); hxClosePop(true); },
+                  onErr: function (c, msg, status, doc) {
+                    setPopBusy(false);
+                    if (status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
+                    showPopErr(hxErrLine(c, msg));
+                  }
                 });
               }}
             }),
             el("button", "gl-btn sm", [hxIcon("back"), "Bring back"], {
-              type: "button", on: {click: function () {
-                hxPost({op: "remove", ids: [st.src]}, {
+              type: "button", on: {click: function (ev) {
+                if (state.busy) return;
+                setPopBusy(true, ev.currentTarget, "Working\u2026");
+                hxPost({op: "remove", revision: state.openRev, ids: [st.src]}, {
                   undoMsg: "Brought back " + o.name,
-                  onOk: function () { hxClosePop(true); },
-                  onErr: function (c, msg) { showPopErr(hxErrLine(c, msg)); }
+                  onOk: function () { setPopBusy(false); hxClosePop(true); },
+                  onErr: function (c, msg, status, doc) {
+                    setPopBusy(false);
+                    if (status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
+                    showPopErr(hxErrLine(c, msg));
+                  }
                 });
               }}
             })
@@ -6653,25 +6767,33 @@
         if (state.error) popEl.appendChild(el("div", "hx-pop-err", state.error, {role: "alert"}));
         var btnsN = [
           el("button", "gl-btn sm hx-go", "Save for the team", {
-            type: "button", on: {click: function () {
+            type: "button", on: {click: function (ev) {
+              if (state.busy) return;
               var chk = fNew.valid();
               if (!chk.ok) { showPopErr(chk.msg); if (chk.focus) chk.focus.focus(); return; }
               var v = fNew.value();
               if (v.mode === "hide" && pinnedOnes.length) { showPopErr("Pinned objects cannot be hidden: unpin first or pick Ignore."); return; }
               var payload = {
                 op: "set",
+                revision: state.openRev,
                 mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit
               };
               if (popOpts.keys && popOpts.keys.length) payload.keys = popOpts.keys;
               else payload.items = targets.map(function (t) { return {kind: t.kind, id: t.id}; });
+              setPopBusy(true, ev.currentTarget, "Saving\u2026");
               hxPost(payload, {
                 undoMsg: (v.mode === "hide" ? "Hidden" : "Ignored") + " for the team: " + (one ? o.name : targets.length + " objects"),
                 onOk: function () {
+                  setPopBusy(false);
                   if (targets.length > 1) TICK = {};
                   if (popOpts.clearGrpKey && ATTN.ticks[popOpts.clearGrpKey]) delete ATTN.ticks[popOpts.clearGrpKey];
                   hxClosePop(true);
                 },
-                onErr: function (c, msg) { showPopErr(hxErrLine(c, msg)); }
+                onErr: function (c, msg, status, doc) {
+                  setPopBusy(false);
+                  if (status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
+                  showPopErr(hxErrLine(c, msg));
+                }
               });
             }}
           })
@@ -6708,6 +6830,7 @@
         setStepStatus(state.stepMsg);
         var step2 = {
           op: "set",
+          revision: state.openRev,
           mode: "hide",
           reason: vSave.reason,
           note: vSave.note,
@@ -6725,8 +6848,9 @@
             if (popOpts.clearGrpKey && ATTN.ticks[popOpts.clearGrpKey]) delete ATTN.ticks[popOpts.clearGrpKey];
             hxClosePop(true);
           },
-          onErr: function (code, msg) {
+          onErr: function (code, msg, status, doc) {
             state.busy = false;
+            if (status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
             state.stepMsg = "Step 1 done (unpinned). Step 2 failed.";
             state.error = "Unpinned, but Hide failed (" + hxErrLine(code, msg) + "). The object stays unpinned and shown on the page.";
             buildBody();
@@ -6765,7 +6889,7 @@
   }
   function hxOpenRulePrefill(scope, what, value, tab) {
     HX.tab = "rules";
-    HX.ruleDraft = {scope: scope, what: what || HX_SCOPE_WHAT[scope] || "vol", value: value, mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back", editId: ""};
+    HX.ruleDraft = {scope: scope, what: what || HX_SCOPE_WHAT[scope] || "vol", value: value, mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back", editId: "", openRev: HX.rev};
     HX.ruleDraftNeedsChoices = !HX.loaded;
     HX.rulePreview = {key: "", loading: false, error: "", data: null, seq: HX.rulePreview.seq + 1};
     HX.scrollRuleForm = true;
@@ -6916,18 +7040,33 @@
     var out = [barEl];
     var sel = Object.keys(HX.ticks).filter(function (k) { return HX.ticks[k]; });
     if (canHide() && sel.length) {
+      var selOver = sel.length > HX_MAX_BATCH;
       out.push(el("div", "vp-tickbar hx-tickbar", [
         el("b", "num", sel.length + " ticked"),
-        el("button", "gl-btn sm hx-go", [hxIcon("back"), "Bring back " + sel.length], {
-          type: "button", on: {click: function () {
-            hxPost({op: "remove", ids: sel}, {
+        selOver ? el("span", "attn-limit", HX_MAX_BATCH + " at most at once") : null,
+        HX.ticksErr ? el("span", "hx-crit", HX.ticksErr, {role: "alert"}) : null,
+        el("button", "gl-btn sm hx-go", [hxIcon("back"), HX.ticksBusy ? "Working\u2026" : "Bring back " + sel.length], {
+          type: "button", disabled: selOver || HX.ticksBusy,
+          on: {click: function () {
+            if (HX.ticksBusy || selOver) return;
+            HX.ticksBusy = true;
+            HX.ticksErr = "";
+            refreshOpenSheet();
+            var sendRev = (typeof HX.ticksRev === "number") ? HX.ticksRev : HX.rev;
+            hxPost({op: "remove", revision: sendRev, ids: sel}, {
               undoMsg: "Brought back " + plural(sel.length, "entry", "entries"),
-              onOk: function () { HX.ticks = Object.create(null); }
+              onOk: function () { HX.ticksBusy = false; HX.ticksErr = ""; HX.ticksRev = null; HX.ticks = Object.create(null); },
+              onErr: function (code, msg, status, doc) {
+                HX.ticksBusy = false;
+                if (status === 409 && doc && typeof doc.revision === "number") HX.ticksRev = doc.revision;
+                HX.ticksErr = hxErrLine(code, msg);
+                refreshOpenSheet();
+              }
             });
           }}
         }),
-        el("button", "gl-btn sm", "Clear", {type: "button", on: {click: function () { HX.ticks = Object.create(null); refreshOpenSheet(); }}})
-      ], {role: "status", "data-vn-key": "hx:otick:" + sel.length}));
+        el("button", "gl-btn sm", "Clear", {type: "button", disabled: HX.ticksBusy, on: {click: function () { HX.ticks = Object.create(null); HX.ticksRev = null; HX.ticksErr = ""; refreshOpenSheet(); }}})
+      ], {role: "status", "data-vn-key": "hx:otick"}));
     }
 
     var groups = ["aggr", "vol", "lun", "ds", "copy", "snap", "host", "vm"];
@@ -6997,7 +7136,14 @@
             el("input", null, null, {
               type: "checkbox", checked: !!HX.ticks[st.src], "aria-label": "Tick " + (r.name || r.id),
               on: {change: function (ev) {
-                if (ev.target.checked) HX.ticks[st.src] = true; else delete HX.ticks[st.src];
+                var hadAny = Object.keys(HX.ticks).some(function (k) { return HX.ticks[k]; });
+                if (ev.target.checked) {
+                  if (!hadAny) HX.ticksRev = HX.rev;
+                  HX.ticks[st.src] = true;
+                } else {
+                  delete HX.ticks[st.src];
+                  if (!Object.keys(HX.ticks).some(function (k) { return HX.ticks[k]; })) { HX.ticksRev = null; HX.ticksErr = ""; }
+                }
                 refreshOpenSheet();
               }}
             })
@@ -7073,7 +7219,7 @@
             }}
           }),
           el("button", "gl-btn sm", "Edit", {type: "button", on: {click: function () {
-            HX.ruleDraft = {scope: r.scope, what: r.what || "vol", value: r.value, label: r.label || r.value, mode: r.mode, reason: r.reason, note: r.note || "", until: r.until ? "date" : "", date: r.until || "", crit: r.crit || "back", editId: r.id};
+            HX.ruleDraft = {scope: r.scope, what: r.what || "vol", value: r.value, label: r.label || r.value, mode: r.mode, reason: r.reason, note: r.note || "", until: r.until ? "date" : "", date: r.until || "", crit: r.crit || "back", editId: r.id, openRev: HX.rev};
             hxFetchPreview(HX.ruleDraft);
             hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false);
           }}}),
@@ -7112,7 +7258,7 @@
     if (!HX.ruleDraft) {
       out.push(el("button", "gl-btn hx-newrule", ["+ Add a rule", el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
         type: "button", on: {click: function () {
-          HX.ruleDraft = {scope: "", what: "vol", value: "", mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back", editId: ""};
+          HX.ruleDraft = {scope: "", what: "vol", value: "", mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back", editId: "", openRev: HX.rev};
           HX.rulePreview = {key: "", loading: false, error: "", data: null, seq: HX.rulePreview.seq + 1};
           hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false);
         }}
@@ -7186,23 +7332,38 @@
       rfWrap.appendChild(rForm.node);
       var rErr = el("div", "hx-pop-err", "", {role: "alert", hidden: true});
       rfWrap.appendChild(rErr);
+      var rBusy = false;
+      var rSaveLbl = dr.editId ? "Save changes" : "Save the rule for the team";
+      var rSaveBtn = el("button", "gl-btn sm hx-go", rSaveLbl, {
+        type: "button", on: {click: function () {
+          if (rBusy) return;
+          var chk = rForm.valid();
+          if (!chk.ok) { rErr.textContent = chk.msg; rErr.hidden = false; if (chk.focus) chk.focus.focus(); return; }
+          rErr.hidden = true;
+          var v = rForm.value();
+          var sendRev = (typeof dr.openRev === "number") ? dr.openRev : HX.rev;
+          var payload = dr.editId
+            ? {op: "edit", revision: sendRev, id: dr.editId, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit}
+            : {op: "add_rule", revision: sendRev, scope: dr.scope, what: dr.what || "vol", value: dr.value, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit};
+          rBusy = true;
+          rSaveBtn.disabled = true;
+          rSaveBtn.textContent = "Saving\u2026";
+          hxPost(payload, {
+            undoMsg: dr.editId ? "Saved rule changes" : ("Rule saved for the team: " + dr.value),
+            onOk: function () { rBusy = false; HX.ruleDraft = null; HX.scrollRuleForm = false; },
+            onErr: function (code, msg, status, doc) {
+              rBusy = false;
+              rSaveBtn.disabled = false;
+              rSaveBtn.textContent = rSaveLbl;
+              if (status === 409 && doc && typeof doc.revision === "number") dr.openRev = doc.revision;
+              rErr.textContent = hxErrLine(code, msg);
+              rErr.hidden = false;
+            }
+          });
+        }}
+      });
       rfWrap.appendChild(el("div", "hx-btns", [
-        el("button", "gl-btn sm hx-go", dr.editId ? "Save changes" : "Save the rule for the team", {
-          type: "button", on: {click: function () {
-            var chk = rForm.valid();
-            if (!chk.ok) { rErr.textContent = chk.msg; rErr.hidden = false; if (chk.focus) chk.focus.focus(); return; }
-            rErr.hidden = true;
-            var v = rForm.value();
-            var payload = dr.editId
-              ? {op: "edit", id: dr.editId, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit}
-              : {op: "add_rule", scope: dr.scope, what: dr.what || "vol", value: dr.value, mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit};
-            hxPost(payload, {
-              undoMsg: dr.editId ? "Saved rule changes" : ("Rule saved for the team: " + dr.value),
-              onOk: function () { HX.ruleDraft = null; HX.scrollRuleForm = false; },
-              onErr: function (code, msg) { rErr.textContent = hxErrLine(code, msg); rErr.hidden = false; }
-            });
-          }}
-        }),
+        rSaveBtn,
         el("button", "gl-btn sm", "Cancel", {type: "button", on: {click: function () { HX.ruleDraft = null; HX.scrollRuleForm = false; hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false); }}})
       ]));
       hxFetchPreview(dr);
@@ -7323,11 +7484,38 @@
     ticks: Object.create(null),
     ackForm: null,
     ackFocus: false,
+    unackBusy: Object.create(null),
     bwAll: false,
     menu: null,
     menuKey: "",
     menuAnchor: null
   };
+
+  function attnEncodeKeys(keys) {
+    return JSON.stringify(keys || []);
+  }
+  function attnDecodeKeys(raw) {
+    if (!raw) return [];
+    var s = String(raw);
+    if (s.charAt(0) === "[") {
+      try {
+        var arr = JSON.parse(s);
+        return Array.isArray(arr) ? arr.filter(Boolean) : [];
+      } catch (e) {}
+    }
+    return s.split(",").filter(Boolean);
+  }
+  function attnTickedKeysForGroup(gk) {
+    var gTicks = ATTN.ticks[gk] || Object.create(null);
+    var all = ((ST.data && ST.data.causes) || []).filter(function (c) { return inSite(c.site); });
+    var members;
+    if (gk === "volwarn") {
+      members = volWarnCauses(all);
+    } else {
+      members = all.filter(function (c) { return !c.ack && !isRolledVolWarn(c) && c.group && c.group.key === gk; });
+    }
+    return members.filter(function (c) { return !!gTicks[c.key]; }).map(function (c) { return c.key; });
+  }
 
   function attnCheckIcon() {
     return svgEl("svg", {"class": "attn-ic", viewBox: "0 0 16 16", width: 13, height: 13, "aria-hidden": "true"}, [
@@ -7499,7 +7687,7 @@
     var pay = attnHidePayload(causes, anchorKey, "");
     if (!pay.targets.length) return;
     var like = attnLikeThis(causes);
-    var keysStr = causes.map(function (c) { return c.key; }).join(",");
+    var keysStr = attnEncodeKeys(causes.map(function (c) { return c.key; }));
     var menu = el("div", "attn-menu", [
       el("button", "attn-mi", [
         hxIcon("hide"),
@@ -7524,7 +7712,20 @@
   }
   function attnActionStrip(causes, formKey, label, anchorKey) {
     if (!canHide() || !causes || !causes.some(function (c) { return !!c.hide_policy; })) return null;
-    var keysStr = causes.map(function (c) { return c.key; }).join(",");
+    if (causes.length > HX_MAX_BATCH) {
+      var likeBig = attnLikeThis(causes);
+      return el("div", "attn-strip", [
+        el("span", "attn-limit", HX_MAX_BATCH + " at most at once", {title: "Open this group and tick up to " + HX_MAX_BATCH + " members at once"}),
+        likeBig ? el("button", "gl-btn sm attn-btn", [
+          hxIcon("rule"),
+          el("span", null, "Hide all " + likeBig.count + " like this")
+        ], {
+          type: "button", "data-attn-rule": JSON.stringify([likeBig.scope, likeBig.what, likeBig.value]),
+          title: likeBig.label || ""
+        }) : null
+      ]);
+    }
+    var keysStr = attnEncodeKeys(causes.map(function (c) { return c.key; }));
     var pay = attnHidePayload(causes, anchorKey, "");
     var like = attnLikeThis(causes);
     var hideCtl;
@@ -7569,26 +7770,38 @@
   function attnAckFormNode(formKey) {
     if (!ATTN.ackForm || ATTN.ackForm.formKey !== formKey) return null;
     var af = ATTN.ackForm;
+    var isTick = formKey.indexOf("tick:") === 0;
+    var overLim = af.keys.length > HX_MAX_BATCH;
+    var lblTxt = isTick ? ("Note for " + af.keys.length + " ticked") : (af.keys.length > 1 ? ("Note for " + af.keys.length) : "Note");
     var inp = el("input", "attn-ack-inp", null, {
       type: "text", maxLength: 60, value: af.note || "",
       placeholder: "Optional note (e.g. ticket CHG-0000456)",
       "aria-label": "Acknowledgement note",
-      "data-attn-ack-inp": "1"
+      "data-attn-ack-inp": "1",
+      "data-vn-key": "attn:af-inp:" + formKey
     });
     inp.addEventListener("input", function () { if (ATTN.ackForm) ATTN.ackForm.note = inp.value; });
     return el("div", "attn-ackform", [
       el("div", "attn-ackform-row", [
-        el("span", "attn-ack-lbl", af.keys.length > 1 ? "Note for " + af.keys.length : "Note"),
+        el("span", "attn-ack-lbl", lblTxt, {"data-vn-key": "attn:af-lbl:" + formKey}),
         inp,
-        el("button", "gl-btn sm hx-go attn-ack-save", af.busy ? "Saving\u2026" : "Save", {type: "button", disabled: !!af.busy, "data-attn-ack-save": "1"}),
+        el("button", "gl-btn sm hx-go attn-ack-save", af.busy ? "Saving\u2026" : "Save", {
+          type: "button", disabled: !!(af.busy || overLim || !af.keys.length), "data-attn-ack-save": "1",
+          title: overLim ? (HX_MAX_BATCH + " at most at once") : (!af.keys.length ? "Tick members to act" : "")
+        }),
         el("button", "gl-btn sm ghost attn-ack-cancel", "Cancel", {type: "button", disabled: !!af.busy, "data-attn-ack-cancel": "1"})
       ]),
-      af.err ? el("div", "attn-ack-err", af.err, {role: "alert"}) : null
-    ], {"data-vn-key": "attn:af:" + formKey + ":" + (af.busy ? "b" : "i") + (af.err ? ":e" : "")});
+      overLim ? el("div", "attn-ack-err", HX_MAX_BATCH + " at most at once.", {role: "alert"}) : (af.err ? el("div", "attn-ack-err", af.err, {role: "alert"}) : null)
+    ], {"data-vn-key": "attn:af:" + formKey});
   }
   function attnCommitAck() {
     var af = ATTN.ackForm;
     if (!af || !af.keys.length || af.busy) return;
+    if (af.keys.length > HX_MAX_BATCH) {
+      af.err = HX_MAX_BATCH + " at most at once.";
+      renderPane("overview");
+      return;
+    }
     var inp = document.querySelector("[data-attn-ack-inp]");
     var note = inp ? inp.value.trim() : String(af.note || "").trim();
     af.note = note;
@@ -7598,7 +7811,8 @@
     var keys = af.keys.slice();
     var lbl = af.label || plural(keys.length, "problem");
     var clearGrp = af.clearGrpKey || "";
-    hxPost({op: "ack", keys: keys, note: note}, {
+    var sendRev = (typeof af.openRev === "number") ? af.openRev : HX.rev;
+    hxPost({op: "ack", revision: sendRev, keys: keys, note: note}, {
       undoMsg: "Acknowledged: " + lbl,
       onOk: function () {
         if (clearGrp && ATTN.ticks[clearGrp]) delete ATTN.ticks[clearGrp];
@@ -7606,9 +7820,10 @@
         ATTN.ackFocus = false;
         renderPane("overview");
       },
-      onErr: function (code, msg) {
+      onErr: function (code, msg, status, doc) {
         if (ATTN.ackForm) {
           ATTN.ackForm.busy = false;
+          if (status === 409 && doc && typeof doc.revision === "number") ATTN.ackForm.openRev = doc.revision;
           ATTN.ackForm.err = hxErrLine(code, msg);
           renderPane("overview");
         }
@@ -7630,12 +7845,11 @@
     var sevCls = sevOf(c.sev).cls;
     var row = causeRow(c, {tab: "overview", compact: true});
     if (!strip && !c.ack_ended) return row;
-    var vkey = "attn:r:" + c.id + ":" + c.sev + ":" + (c.ack_ended ? "e" : "") + ":" + (ATTN.ackForm && ATTN.ackForm.formKey === formKey ? "f" : "") + ":" + (canHide() ? "1" : "0");
     return el("div", "attn-row s-" + sevCls + (strip ? " has-strip" : ""), [
       el("div", "attn-row-main", [row, strip]),
       c.ack_ended ? el("div", "attn-ended", null, {role: "status", text: c.ack_ended}) : null,
       attnAckFormNode(formKey)
-    ], {"data-vn-key": vkey});
+    ], {"data-vn-key": "attn:r:" + c.key});
   }
   function attnGroupCard(g, ix) {
     var open = !!ATTN.openGrps[g.key];
@@ -7672,7 +7886,7 @@
               g.worstDetail ? el("span", "attn-worst num", null, {text: g.worstDetail, title: "Worst: " + g.worstDetail}) : null
             ]),
             el("div", "attn-grp-sub", [
-              siteMark(g.worst.site),
+              g.siteSummary ? el("span", "gl-muted num", null, {text: g.siteSummary}) : siteMark(g.worst.site),
               el("span", "attn-grp-chips", chipKids),
               toggle
             ])
@@ -7686,14 +7900,17 @@
     if (open) {
       var gTicks = ATTN.ticks[g.key] || Object.create(null);
       var ticked = g.members.filter(function (c) { return !!gTicks[c.key]; });
+      var overLimit = ticked.length > HX_MAX_BATCH;
+      var showLimit = g.members.length > HX_MAX_BATCH || overLimit;
       var hidePay = attnHidePayload(ticked, "tick|" + g.key, g.key);
       var like = attnLikeThis(g.members);
       var ce = canHide();
       var tbody = el("tbody", null, g.members.map(function (c) {
-        var m = ix.memberByKey[c.key] || {};
+        var m = (ix && ix.memberByKey && ix.memberByKey[c.key]) || {};
         var nm = attnMemberName(c, ix);
         var isNever = !!(c.hide_policy && c.hide_policy.hide === "never");
-        var detailTxt = m.detail || c.title;
+        var detailTxt = m.detail || ((c.kind === "capacity" && c.obj_kind === "vol" && volPct(c)) ? pctTxt(volPct(c)) : c.title);
+        var sinceVal = isNum(m.since) ? m.since : c.since;
         return el("tr", c.ack_ended ? "attn-tr-ended" : "", [
           ce ? el("td", "attn-c-tick", [
             el("input", "attn-tick", null, {
@@ -7710,8 +7927,8 @@
             c.ack_ended ? el("div", "attn-ended-sm", null, {text: c.ack_ended}) : null
           ]),
           el("td", "attn-c-det num", null, {text: detailTxt, title: detailTxt}),
-          el("td", "attn-c-since num", null, {text: attnSinceText(m.since), title: isNum(m.since) ? attnSinceText(m.since) : "Start time unknown"})
-        ]);
+          el("td", "attn-c-since num", null, {text: attnSinceText(sinceVal), title: isNum(sinceVal) ? attnSinceText(sinceVal) : "Start time unknown"})
+        ], {"data-vn-key": "attn:m:" + c.key});
       }));
       var tbl = el("table", "attn-tbl", [
         el("colgroup", null, [
@@ -7730,19 +7947,27 @@
       ]);
       var openKids = [tbl];
       if (ce) {
-        var tickKeysStr = ticked.map(function (c) { return c.key; }).join(",");
+        var tickKeysStr = attnEncodeKeys(ticked.map(function (c) { return c.key; }));
+        var statusTxt = overLimit
+          ? (ticked.length + " ticked \u2014 " + HX_MAX_BATCH + " at most at once")
+          : (ticked.length && !hidePay.targets.length)
+            ? (ticked.length + " ticked \u00B7 always shown (acknowledge only)" + (showLimit ? " \u00B7 " + HX_MAX_BATCH + " at most at once" : ""))
+            : ticked.length
+              ? (ticked.length + " ticked" + (showLimit ? " \u00B7 " + HX_MAX_BATCH + " at most at once" : ""))
+              : ("Tick members to act" + (showLimit ? " \u00B7 " + HX_MAX_BATCH + " at most at once" : ""));
         var barKids = [
-          el("span", "attn-bar-st num", ticked.length ? ticked.length + " ticked" : "Tick members to act"),
+          el("span", "attn-bar-st num" + (overLimit ? " over" : ""), statusTxt),
           el("button", "gl-btn sm attn-btn", "Acknowledge ticked", {
-            type: "button", disabled: !ticked.length,
+            type: "button", disabled: !ticked.length || overLimit,
             "data-attn-tick-ack": g.key, "data-attn-keys": tickKeysStr,
-            "data-attn-lbl": plural(ticked.length, "problem")
+            "data-attn-lbl": plural(ticked.length, "problem"),
+            title: overLimit ? (HX_MAX_BATCH + " at most at once") : (!ticked.length ? "Tick members to act" : "Acknowledge ticked members")
           }),
           el("button", "gl-btn sm attn-btn", "Hide ticked", {
-            type: "button", disabled: !hidePay.targets.length,
+            type: "button", disabled: !hidePay.targets.length || overLimit,
             "data-hxa-keep": "1", "data-hxa-open": "tick|" + g.key,
             "data-attn-tick-hide": g.key, "data-attn-keys": tickKeysStr,
-            title: ticked.length && !hidePay.targets.length ? "Ticked items are always shown" : "Hide or ignore ticked members"
+            title: overLimit ? (HX_MAX_BATCH + " at most at once") : (ticked.length && !hidePay.targets.length ? "Ticked items are always shown" : "Hide or ignore ticked members")
           })
         ];
         if (like) {
@@ -7755,16 +7980,11 @@
         var tickAf = attnAckFormNode(tickFormKey);
         if (tickAf) openKids.push(tickAf);
       }
-      kids.push(el("div", "attn-grp-open", openKids));
+      kids.push(el("div", "attn-grp-open", openKids, {"data-vn-key": "attn:go:" + g.key}));
     }
-    var memSig = g.members.map(function (c) {
-      var tk = open && ATTN.ticks[g.key] && ATTN.ticks[g.key][c.key] ? "1" : "0";
-      return c.id + c.sev + tk + (c.ack_ended ? "e" : "");
-    }).join(",");
-    var afSig = ATTN.ackForm && (ATTN.ackForm.formKey === formKey || ATTN.ackForm.formKey === tickFormKey) ? ATTN.ackForm.formKey : "";
-    return el("div", "attn-grp s-" + sevCls + (open ? " open" : ""), kids, {
-      "data-vn-key": "attn:g:" + g.key + ":" + (open ? "1" : "0") + ":" + afSig + ":" + memSig + ":" + (canHide() ? "1" : "0")
-    });
+    var grpAttrs = {"data-vn-key": "attn:g:" + g.key};
+    if (g.dataGo) grpAttrs["data-go"] = g.dataGo;
+    return el("div", "attn-grp s-" + sevCls + (g.extraCls ? " " + g.extraCls : "") + (open ? " open" : ""), kids, grpAttrs);
   }
   function attnRenderList(vnKey, items, extraCls) {
     var ix = attnIndex((ST.data && ST.data.causes) || []);
@@ -7772,31 +7992,69 @@
       return it.group ? attnGroupCard(it, ix) : attnRowCard(it.c);
     }), {"data-vn-key": vnKey});
   }
+  function attnAckMetaText(a) {
+    a = a || {};
+    var whoParts = [];
+    if (a.who) whoParts.push(a.who);
+    if (a.when) whoParts.push(hxStampText(a.when));
+    if (a.note) whoParts.push(a.note);
+    return whoParts.join(" \u00B7 ");
+  }
   function attnBeingWorkedSection(ackedCauses, ix) {
     if (!ackedCauses || !ackedCauses.length) return null;
     var items = attnGroupItems(ackedCauses, ix);
     var shown = ATTN.bwAll ? items : items.slice(0, 3);
     var rows = shown.map(function (it) {
-      var ms = it.group ? it.members : [it.c];
-      var c0 = ms[0];
-      var a = c0.ack || {};
-      var title = it.group ? it.title : c0.title;
-      var whoParts = [];
-      if (a.who) whoParts.push(a.who);
-      if (a.when) whoParts.push(hxStampText(a.when));
-      if (a.note) whoParts.push(a.note);
-      var who = whoParts.join(" \u00B7 ");
-      var keysStr = ms.map(function (c) { return c.key; }).join(",");
-      return el("div", "attn-bw-row", [
-        el("span", "attn-bw-tag", "Being worked"),
-        it.group ? el("span", "attn-cnt num", String(ms.length)) : null,
-        el("a", "attn-bw-name", null, {href: "#overview/cause/" + encodeURIComponent(c0.id), text: title, title: title + " \u2014 details"}),
-        el("span", "attn-bw-who", null, {text: who, title: who}),
-        canHide() ? el("button", "gl-btn sm ghost attn-undo", "Undo", {
-          type: "button", "data-attn-unack": keysStr, "data-attn-lbl": title,
-          title: "Put back in active problems"
-        }) : null
-      ], {"data-vn-key": "attn:bw:" + keysStr + ":" + (a.note || "") + ":" + (canHide() ? "1" : "0")});
+      if (!it.group) {
+        var c0 = it.c;
+        var a0 = c0.ack || {};
+        var who0 = attnAckMetaText(a0);
+        var ks0 = attnEncodeKeys([c0.key]);
+        var busy0 = !!ATTN.unackBusy[ks0];
+        return el("div", "attn-bw-row", [
+          el("span", "attn-bw-tag", "Being worked"),
+          el("a", "attn-bw-name", null, {href: "#overview/cause/" + encodeURIComponent(c0.id), text: c0.title, title: c0.title + " \u2014 details"}),
+          el("span", "attn-bw-who", null, {text: who0, title: who0}),
+          canHide() ? el("button", "gl-btn sm ghost attn-undo", busy0 ? "Undoing\u2026" : "Undo", {
+            type: "button", disabled: busy0, "data-attn-unack": ks0, "data-attn-lbl": c0.title,
+            title: "Put back in active problems"
+          }) : null
+        ], {"data-vn-key": "attn:bw:s:" + c0.key});
+      }
+      var ms = it.members;
+      var shownKeys = ms.map(function (c) { return c.key; });
+      var allKs = attnEncodeKeys(shownKeys);
+      var allOver = shownKeys.length > HX_MAX_BATCH;
+      var allBusy = !!ATTN.unackBusy[allKs];
+      var memberRows = ms.map(function (c) {
+        var m = (ix && ix.memberByKey && ix.memberByKey[c.key]) || {};
+        var a = m.ack || c.ack || {};
+        var nm = attnMemberName(c, ix);
+        var who = attnAckMetaText(a);
+        var mKs = attnEncodeKeys([c.key]);
+        var mBusy = !!ATTN.unackBusy[mKs];
+        return el("div", "attn-bw-member", [
+          el("a", "attn-bw-mname", null, {href: "#overview/cause/" + encodeURIComponent(c.id), text: nm, title: c.title + " \u2014 details"}),
+          el("span", "attn-bw-who", null, {text: who, title: who}),
+          canHide() ? el("button", "gl-btn sm ghost attn-undo", mBusy ? "Undoing\u2026" : "Undo", {
+            type: "button", disabled: mBusy, "data-attn-unack": mKs, "data-attn-lbl": nm,
+            title: "Put " + nm + " back in active problems"
+          }) : null
+        ], {"data-vn-key": "attn:bw:m:" + c.key});
+      });
+      return el("div", "attn-bw-grp", [
+        el("div", "attn-bw-ghead", [
+          el("span", "attn-bw-tag", "Being worked"),
+          el("span", "attn-cnt num", String(ms.length)),
+          el("span", "attn-bw-name", null, {text: it.title, title: it.title}),
+          canHide() && allOver ? el("span", "attn-limit", HX_MAX_BATCH + " at most at once") : null,
+          canHide() ? el("button", "gl-btn sm ghost attn-undo", allBusy ? "Undoing\u2026" : "Undo all", {
+            type: "button", disabled: allBusy || allOver, "data-attn-unack": allKs, "data-attn-lbl": it.title,
+            title: allOver ? (HX_MAX_BATCH + " at most at once") : ("Put these " + ms.length + " back in active problems")
+          }) : null
+        ]),
+        el("div", "attn-bw-members", memberRows)
+      ], {"data-vn-key": "attn:bw:g:" + it.key});
     });
     if (items.length > 3) {
       rows.push(el("button", "gl-fold attn-bw-more", [
@@ -7809,7 +8067,7 @@
         el("span", "attn-bw-title num", "Being worked (" + ackedCauses.length + ")")
       ]),
       el("div", "attn-bw-list", rows)
-    ], {"data-vn-key": "attn:bwsec:" + ackedCauses.length + ":" + (ATTN.bwAll ? "1" : "0") + ":" + ackedCauses.map(function (c) { return c.key; }).join(",")});
+    ], {"data-vn-key": "attn:bwsec"});
   }
 
   /* ---------- delegated listeners for Needs attention ---------- */
@@ -7829,16 +8087,16 @@
       var fk = at("ackopen");
       if (ATTN.ackForm && ATTN.ackForm.formKey === fk) ATTN.ackForm = null;
       else {
-        ATTN.ackForm = {formKey: fk, keys: (at("keys") || "").split(",").filter(Boolean), label: at("lbl") || "", note: "", busy: false, err: "", clearGrpKey: ""};
+        ATTN.ackForm = {formKey: fk, keys: attnDecodeKeys(at("keys")), label: at("lbl") || "", note: "", busy: false, err: "", clearGrpKey: "", openRev: HX.rev};
         ATTN.ackFocus = true;
       }
       renderPane("overview");
     } else if (t.hasAttribute("data-attn-tick-ack")) {
       attnCloseMenu();
       var gkAck = at("tick-ack");
-      var tKeys = (at("keys") || "").split(",").filter(Boolean);
-      if (!tKeys.length) return;
-      ATTN.ackForm = {formKey: "tick:" + gkAck, keys: tKeys, label: at("lbl") || plural(tKeys.length, "problem"), note: "", busy: false, err: "", clearGrpKey: gkAck};
+      var tKeys = attnDecodeKeys(at("keys"));
+      if (!tKeys.length || tKeys.length > HX_MAX_BATCH) return;
+      ATTN.ackForm = {formKey: "tick:" + gkAck, keys: tKeys, label: at("lbl") || plural(tKeys.length, "problem"), note: "", busy: false, err: "", clearGrpKey: gkAck, openRev: HX.rev};
       ATTN.ackFocus = true;
       renderPane("overview");
     } else if (t.hasAttribute("data-attn-ack-save")) {
@@ -7848,9 +8106,17 @@
       ATTN.ackFocus = false;
       renderPane("overview");
     } else if (t.hasAttribute("data-attn-unack")) {
-      var uKeys = (at("unack") || "").split(",").filter(Boolean);
+      var uRaw = at("unack") || "";
+      var uKeys = attnDecodeKeys(uRaw);
       var uLbl = at("lbl") || plural(uKeys.length, "problem");
-      if (uKeys.length) hxPost({op: "unack", keys: uKeys}, {undoMsg: "Back in active problems: " + uLbl});
+      if (!uKeys.length || ATTN.unackBusy[uRaw] || uKeys.length > HX_MAX_BATCH) return;
+      ATTN.unackBusy[uRaw] = true;
+      renderPane("overview");
+      hxPost({op: "unack", revision: HX.rev, keys: uKeys}, {
+        undoMsg: "Back in active problems: " + uLbl,
+        onOk: function () { delete ATTN.unackBusy[uRaw]; renderPane("overview"); },
+        onErr: function () { delete ATTN.unackBusy[uRaw]; renderPane("overview"); }
+      });
     } else if (t.hasAttribute("data-attn-grp")) {
       var gk = at("grp");
       ATTN.openGrps[gk] = !ATTN.openGrps[gk];
@@ -7862,7 +8128,7 @@
     } else if (t.hasAttribute("data-attn-hidemenu")) {
       ev.preventDefault();
       ev.stopPropagation();
-      var mCs = attnCausesByKeys((at("hidemenu") || "").split(",").filter(Boolean));
+      var mCs = attnCausesByKeys(attnDecodeKeys(at("hidemenu")));
       attnOpenHideMenu(t, mCs, at("menu-key") || "");
     } else if (t.hasAttribute("data-attn-pop")) {
       ev.preventDefault();
@@ -7870,14 +8136,15 @@
       var pKey = at("pop-key") || "";
       var anchor = (ATTN.menu && ATTN.menuAnchor && ATTN.menuAnchor.isConnected) ? ATTN.menuAnchor : t;
       attnCloseMenu();
-      var pCs = attnCausesByKeys((at("pop") || "").split(",").filter(Boolean));
+      var pCs = attnCausesByKeys(attnDecodeKeys(at("pop")));
       var pay = attnHidePayload(pCs, pKey, "");
       if (pay.targets.length) hxOpenPop(anchor, pay.targets, pKey, pay.opts);
     } else if (t.hasAttribute("data-attn-tick-hide")) {
       ev.preventDefault();
       ev.stopPropagation();
       var gkHide = at("tick-hide");
-      var hCs = attnCausesByKeys((at("keys") || "").split(",").filter(Boolean));
+      var hCs = attnCausesByKeys(attnDecodeKeys(at("keys")));
+      if (hCs.length > HX_MAX_BATCH) return;
       var hPay = attnHidePayload(hCs, "tick|" + gkHide, gkHide);
       if (hPay.targets.length) hxOpenPop(t, hPay.targets, "tick|" + gkHide, hPay.opts);
     } else if (t.hasAttribute("data-attn-rule")) {
@@ -7900,6 +8167,18 @@
     if (!ATTN.ticks[gk]) ATTN.ticks[gk] = Object.create(null);
     if (t.checked) ATTN.ticks[gk][ck] = true;
     else delete ATTN.ticks[gk][ck];
+    if (ATTN.ackForm && ATTN.ackForm.formKey === "tick:" + gk) {
+      var liveInp = document.querySelector("[data-attn-ack-inp]");
+      if (liveInp) ATTN.ackForm.note = liveInp.value;
+      var curKeys = attnTickedKeysForGroup(gk);
+      if (!curKeys.length) {
+        ATTN.ackForm = null;
+        ATTN.ackFocus = false;
+      } else {
+        ATTN.ackForm.keys = curKeys;
+        ATTN.ackForm.label = plural(curKeys.length, "problem");
+      }
+    }
     renderPane("overview");
   });
   document.addEventListener("keydown", function (ev) {
@@ -7945,7 +8224,26 @@
       var key = at("hx-open"), idx = key.indexOf("|");
       var kind = key.slice(0, idx), id = key.slice(idx + 1);
       var obj = hxFindObj(kind, id);
-      if (obj) hxOpenPop(t, [{kind: kind, id: id, obj: obj}], key);
+      if (kind === "copy" && obj && !obj.state && !obj.health_label && hasHide()) {
+        var openRev = HX.rev;
+        fetch(HIDE_SRC + "?kind=copy&id=" + encodeURIComponent(id), {credentials: "same-origin", cache: "no-store"})
+          .then(function (r) {
+            return readResponseJson(r).then(function (doc) { return {ok: r.ok, doc: doc || {}}; });
+          })
+          .then(function (res) {
+            var enriched = obj;
+            if (res.ok && res.doc.object) {
+              HX.detailCache["copy|" + id] = {object: res.doc.object, state: res.doc.state || res.doc.object.hx || null, rev: res.doc.revision};
+              enriched = Object.assign({}, res.doc.object, {hx: res.doc.state || res.doc.object.hx || obj.hx});
+            }
+            hxOpenPop(t, [{kind: kind, id: id, obj: enriched}], key, {openRev: openRev});
+          })
+          .catch(function () {
+            hxOpenPop(t, [{kind: kind, id: id, obj: obj}], key, {openRev: openRev});
+          });
+      } else if (obj) {
+        hxOpenPop(t, [{kind: kind, id: id, obj: obj}], key);
+      }
     } else if (t.hasAttribute("data-hx-ticked")) {
       ev.preventDefault();
       var ts = tickedKeys().map(function (k) {
