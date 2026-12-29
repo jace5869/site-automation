@@ -90,6 +90,14 @@ def fig_vi_sop_hide():
     )
 
 
+def fig_vi_sop_attention():
+    return _img(
+        "vi_sop_attention.png",
+        "Needs attention: 1 Acknowledge and Hide on a row, 2 opened group with ticks and action bar, 3 Always shown, 4 Being worked with Undo.",
+        max_h=205,
+    )
+
+
 def fig_vi_sop_sources():
     return _img(
         "vi_sop_sources.png",
@@ -103,6 +111,7 @@ g.FIGURES.update({
     "vi_sop_filter": fig_vi_sop_filter,
     "vi_sop_problem": fig_vi_sop_problem,
     "vi_sop_hide": fig_vi_sop_hide,
+    "vi_sop_attention": fig_vi_sop_attention,
     "vi_sop_sources": fig_vi_sop_sources,
 })
 
