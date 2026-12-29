@@ -3835,23 +3835,31 @@
     vfApply();
   }
   function objState(o) { return o.stale ? "notread" : o.sev === "unknown" ? "notread" : o.sev; }
-  function stateMatch(kind, o) {
+  function volWarnIds() {
+    var m = Object.create(null);
+    volWarnCauses().forEach(function (c) { m[c.obj_id] = 1; });
+    return m;
+  }
+  function stateMatch(kind, o, warnIds) {
     if (VF.state === "ignored") return isQuiet(o);
+    if (VF.capacity) return kind === "vol" && !!(warnIds || volWarnIds())[o.id];
     var s = objState(o);
-    if (VF.capacity && (kind !== "vol" || isQuiet(o) || !vpOverLimit(o))) return false;
     if (VF.state && ["over", "crit", "warn", "notread"].indexOf(VF.state) >= 0 && isQuiet(o)) return false;
     return !VF.state || (VF.state === "over" ? vpOverLimit(o, kind) : VF.state === "pinned" ? pinHas(kind, o.id) : s === VF.state);
   }
-  function volMatch(v) {
+  function volMatch(v, warnIds) {
     if (!inSite(v.site) || (VF.site && v.site !== VF.site) || (VF.aggr && v.aggr_id !== VF.aggr) || (VF.svm && v.svm !== VF.svm)) return false;
     if (VF.q && (v.name + " " + v.svm + " " + v.aggr + " " + v.cluster + " " + (v.ds_names || []).join(" ")).toLowerCase().indexOf(VF.q.toLowerCase().trim()) < 0) return false;
-    return stateMatch("vol", v);
+    return stateMatch("vol", v, warnIds);
   }
   var ST_RANK = {crit: 0, warn: 1, notread: 2, ok: 3};
   function worstFirst(a, b) {
     return (ST_RANK[objState(a)] - ST_RANK[objState(b)]) || ((isNum(b.pct) ? b.pct : -1) - (isNum(a.pct) ? a.pct : -1));
   }
-  function volsShown() { return ((ST.data.netapp || {}).volumes || []).filter(volMatch).sort(worstFirst); }
+  function volsShown() {
+    var warnIds = VF.capacity ? volWarnIds() : null;
+    return ((ST.data.netapp || {}).volumes || []).filter(function (v) { return volMatch(v, warnIds); }).sort(worstFirst);
+  }
   function aggrGroups() {
     var na = ST.data.netapp || {}, by = Object.create(null), shown = Object.create(null);
     (na.volumes || []).forEach(function (v) { (by[v.aggr_id] = by[v.aggr_id] || []).push(v); });

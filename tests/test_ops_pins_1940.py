@@ -639,20 +639,46 @@ class PinPageTests(unittest.TestCase):
             v.update(pct=pct, reason="Snapshot reserve high")
         doc["netapp"]["volumes"][6]["pct"] = 85  # exactly at the limit counts, as in ops_model
         doc.update(ops_glance.build_glance(doc))
+        rolled, other = ops_glance._warnings(doc["netapp"]["volumes"], doc["netapp"], doc["causes"])
+        self.assertEqual(len(rolled), 19)
+        self.assertEqual(len(other), 3)
         self.assertEqual(doc["counts"]["p2"], 4)
         self.assertEqual(doc["center_health"][0]["p2"], 3)
         self.assertEqual(sum("snapshot reserve high" in c["title"] for c in doc["causes"]), 2)
         self.page(doc, """
             const roll = volWarnRow();
-            assert.ok(text(roll).includes('21 volumes at or over their warn limit'));
+            assert.ok(text(roll).includes('19 volumes at or over their warn limit'));
             assert.ok(text(vpOverSection([])).includes('At or over a limit'));
             assert.equal(VF_STATES.find(s=>s[0]==='over')[1], 'At or over a limit');
             assert.equal(ST.data.causes.filter(c=>c.pri==='P2' && !isRolledVolWarn(c)).length, 3);
             vfRead(parseHash(roll['data-go']).id);
-            assert.equal(volsShown().length, 21);
+            assert.equal(volsShown().length, 19);
             vfRead('state=warn');
             assert.equal(volsShown().length, 23);
             assert.ok(volsShown().filter(vpOverLimit).every(v=>v.pct>=v.warn));
+
+            // Acked volume leaves both roll-up and its link.
+            const w = volWarnCauses();
+            w[0].ack = {who: 'op', when: '2026-12-28T09:00:00Z', note: 'working'};
+            const rAck = volWarnRow();
+            assert.ok(text(rAck).includes('18 volumes at or over their warn limit'));
+            vfRead(parseHash(rAck['data-go']).id);
+            assert.equal(volsShown().length, 18);
+
+            // Hidden/ignored volume leaves both roll-up and its link.
+            findVolId(w[1].obj_id).hx = {quiet: true};
+            const rIgn = volWarnRow();
+            assert.ok(text(rIgn).includes('17 volumes at or over their warn limit'));
+            vfRead(parseHash(rIgn['data-go']).id);
+            assert.equal(volsShown().length, 17);
+
+            // Open P2 capacity cause on a volume marked crit (e.g. snapshot reserve overflow) stays in both.
+            findVolId(w[2].obj_id).sev = 'crit';
+            const rCrit = volWarnRow();
+            assert.ok(text(rCrit).includes('17 volumes at or over their warn limit'));
+            vfRead(parseHash(rCrit['data-go']).id);
+            assert.equal(volsShown().length, 17);
+            assert.ok(volsShown().some(v=>v.id===w[2].obj_id));
         """)
 
     def test_aggregate_details_link_all_grouped_critical_volumes(self):
@@ -933,7 +959,7 @@ class PinChromeE2ETests(unittest.TestCase):
         cdp.go(base_url + "/portal/ops?freeze=1#overview")
         cdp.call("Page.reload", ignoreCache=True)
         self.assertTrue(cdp.wait_js("document.querySelectorAll('[data-pin-item]').length === 6", timeout=15))
-        self.assertIn("23 volumes at or over their warn limit", cdp.js("document.querySelector('.vp-roll').innerText"))
+        self.assertIn("21 volumes at or over their warn limit", cdp.js("document.querySelector('.vp-roll').innerText"))
         self.assertIn("No longer on the NetApp", cdp.js("document.querySelector('[data-vn-key=\"ov:pins\"]').innerText"))
         check_layout("overview-1280", 1280)
         snap("overview-1280.png")
@@ -965,10 +991,11 @@ class PinChromeE2ETests(unittest.TestCase):
         cdp.js("history.back()")
         self.assertTrue(cdp.wait_js("document.querySelector('.gl-sheet').hidden", timeout=5))
 
-        # Roll-up opens #netapp/list/state%3Dwarn & Back works
+        # Roll-up opens #netapp/list/state%3Dwarn%26capacity%3D1 & Back works
         cdp.js("document.querySelector('.vp-roll').click()")
         self.assertTrue(cdp.wait_js("document.querySelector('[data-vf=state]') && document.querySelector('[data-vf=state]').value === 'warn'", timeout=5))
         self.assertIn("#netapp/list/", cdp.js("location.hash"))
+        self.assertEqual(cdp.js("document.querySelectorAll('#vp-vols [data-pin^=\"vol|\"]').length"), 21)
         check_layout("netapp-warn-1280", 1280)
         cdp.js("history.back()")
         self.assertTrue(cdp.wait_js("location.hash === '#overview'", timeout=5))
@@ -1029,13 +1056,24 @@ class PinChromeE2ETests(unittest.TestCase):
         cdp.js("document.querySelector('[data-pin-item]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))")
         self.assertTrue(cdp.wait_js("document.body.innerText.includes('Refreshed VI')", timeout=5))
 
-        # 9 critical volumes fold
+        # 9 critical volumes grouped by center (vols[0] absorbed into aggr1_sitea_a -> 6 SITEA + 2 SITEB)
         state["doc"] = doc9
         state["ver"] += 1
         cdp.set_viewport(1280, 900)
         cdp.call("Page.reload", ignoreCache=True)
-        self.assertTrue(cdp.wait_js("!!document.querySelector('main') && document.querySelector('main').innerText.includes('more critical volumes')", timeout=10))
+        self.assertTrue(cdp.wait_js(
+            "document.querySelectorAll('.attn-grp.s-crit').length === 2 && "
+            "document.querySelector('main').innerText.includes('6 volumes nearly full in SITEA') && "
+            "document.querySelector('main').innerText.includes('2 volumes nearly full in SITEB')",
+            timeout=10,
+        ))
+        self.assertEqual(cdp.js("[...document.querySelectorAll('.attn-grp.s-crit .attn-cnt')].map(e=>e.textContent)"), ["6", "2"])
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-grp.s-crit .attn-tbl').length"), 0)
         check_layout("crit9-1280", 1280)
+        cdp.js("document.querySelector('.attn-grp.s-crit .attn-gtoggle').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-grp.s-crit.open .attn-tbl')", timeout=5))
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-grp.s-crit.open .attn-tbl tbody tr').length"), 6)
+        check_layout("crit9-open-1280", 1280)
 
         # Reader view (no buttons, quiet access contact line)
         state["doc"] = doc4
