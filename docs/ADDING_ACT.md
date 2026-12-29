@@ -540,9 +540,51 @@ its owner for help, but remove the key and host names first.
 
 ## Old copies of ACT
 
-The jobs install ACT at `/opt/act/act` and pass it their own model. An `act` put on a host by hand, such as
-`/usr/local/bin/act`, runs instead when a person types `act`. It also reads that person's saved model in
-`~/.config/act/config.json`.
+### Where ACT lives
+
+| File | What it does |
+|---|---|
+| `vendor/act/act` | The ACT file in the AAP project. This is the copy the job sends. |
+| `vendor/act/VERSION` | The version shown in the headline. |
+| `vendor/CHECKSUMS` | The expected SHA-256 of the project file. |
+| `/opt/act/act` | The copy the jobs use on the server. |
+| `/usr/local/bin/act` | The usual command people run. By default the job links an old copy here to `/opt/act/act`. |
+
+To change the version, copy **all three project files together** from one release zip. Sync the project in AAP.
+Run *ACT - find and replace old copies* in Check. Read the headline. If it shows the version you want, run it again without Check.
+
+### Reading the report
+
+| Line in the report | What it means | What to do |
+|---|---|---|
+| The project carries ACT 0.7.5 | This is the version in the project. | If it is old, refresh the three files above and sync. |
+| Check run: nothing was changed | The job only looked. The Check report is separate from the last real run. | Review it before running without Check. |
+| Updated 0.7.2 -> 0.7.5 | The job put the project copy on the server. | No action. It kept the previous file in `/opt/act/old`. |
+| 212 servers are on ACT 0.7.5 | These copies match the project. | Open the group to see the names. |
+| Would update | Check found a different file. | Run again without Check. |
+| Not updated | The setting is `report`, a folder is unsafe or the staged file did not match. | Follow the reason in the row. Use `site_act_old_bin: link` to replace old copies. |
+| No ACT on this server | There is no installed file and no copy to link. | Install ACT if needed. |
+| /opt/act/act is a link to … (left alone) | The job will not replace that link. | Check its destination. Use a regular file at `/opt/act/act` for automatic updates. |
+| Another act at … | Typing `act` may run a different copy. | Add that full path to `site_act_old_bins`. Keep `/usr/local/bin/act` in the list too. |
+| Failed | A server step failed. | Check the path, free space and permissions shown in the row. Run again. |
+| Not checked | The job could not check that server. | Check the target, connection and AAP machine credential. |
+| SA-ACT-01 | The project files failed the check. | Copy all three from the same release zip and sync the project. |
+
+The version table counts the installed copies left after the run. In Check it counts the versions still there.
+Only this job also looks in `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin` and the `bin` and
+`.local/bin` folders under `/root` and `/home/*` (up to 1,000 homes). It leaves unlisted paths alone.
+A link outside the install folder can show `ACT unknown` because the search does not follow it.
+
+### Troubleshooting
+
+#### SA-ACT-01
+
+AAP checks the project before updating any server. Check that `vendor/act/VERSION` has a value and
+`vendor/CHECKSUMS` has a line for `vendor/act/act`. Replacing the script alone can leave the old checksum.
+Copy all three files together from the release zip, sync the project and run Check again.
+Other jobs skip the old-copy step and continue.
+
+### What the jobs change
 
 Since 1.53.0 every job that can run ACT on a host looks for old copies, with ACT on or off. That is the runbooks
 (`use_act`), Service watch, fapolicyd, fapolicyd denials and the two approved-fix jobs. Each host is looked at once
@@ -569,7 +611,7 @@ that fails (the temp folder is full) is a `failed:` line for that host; the othe
 
 The old one is kept as a new file that is checked against the original before the new one is put in place with one rename. A
 backup name that is taken gets a number, and a file there is never written over. When `/opt/act` or `/opt/act/old` is a link, the
-job changes nothing there and says so. With `site_act_old_bin: report` it only says `would update ... (report only)`.
+job changes nothing there and says so. With `site_act_old_bin: report` the file stays in place.
 
 The line says `updated /opt/act/act 0.6.25 -> 0.7.4, the old one kept at /opt/act/old/act.<...>.` In Check it says
 `would update /opt/act/act 0.6.25 -> 0.7.4` and changes nothing. The update does not need a link to be made, and a host with
@@ -592,9 +634,6 @@ web01: user jdoe's saved model is gemini-4-argon: `act` uses it when typed; the 
 
 `site_act_fix_user_model: true` rewrites that one key to the jobs' model. A backup goes beside the file, and its mode
 and owner are kept.
-
-**On all hosts at once:** the job *ACT - find and replace old copies* (`playbooks/act_old_copies.yml`) does the
-same look on its own, with one report. Run it as Check first.
 
 **Your own install playbook.** If it copies ACT to `/usr/local/bin/act`, make it link instead:
 

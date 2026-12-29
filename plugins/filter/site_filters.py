@@ -3060,6 +3060,105 @@ def report_act_off(report, off=False):
     return r
 
 
+def act_old_report(names, hostvars, version, check=False, title="ACT old copies"):
+    """One result per server, with the same headline and counts in AAP, mail and the web view."""
+    headline = "The project carries ACT %s" % version
+    if check:
+        headline += ". Check run: nothing was changed"
+    current, counts, sections = [], {}, []
+    updated = 0
+    summaries, statuses, versions, subs, missing, rows = {}, {}, {}, {}, {}, {}
+    for host in sorted(names):
+        facts = hostvars[host]
+        result = facts.get("site_act_old_copies") or {}
+        state = result.get("state")
+        lines = list(result.get("lines") or [])
+        installed = result.get("version") or ""
+        if installed and installed != "unknown":
+            counts[installed] = counts.get(installed, 0) + 1
+        if state == "up to date" and not lines:
+            current.append(host)
+            continue
+        reason = result.get("reason") or ""
+        fix = result.get("fix") or ""
+        status = "warning"
+        if not state:
+            reason = facts.get("site_host_unreached") or "No ACT result. This job checks remote Linux servers only."
+            missing[host] = reason
+            summary = "Not checked. " + reason
+            fix = "Check the target, connection and machine credential, then run again."
+            status = "unknown"
+        elif state == "failed":
+            summary = "failed: " + reason
+            if installed:
+                summary += " (ACT %s)" % installed
+            fix = "Check the reported path, permissions and free space, then run again."
+            status = "critical"
+            lines = []
+        elif state == "link":
+            summary = reason
+        elif state == "not updated":
+            summary = "ACT %s not updated. %s" % (installed or "unknown", reason)
+        elif state in ("updated", "would update"):
+            summary = "%s %s -> %s" % (state, result["from"], result["to"])
+            if state == "updated":
+                updated += 1
+                status = "warning" if result.get("needs_look") else "ok"
+            else:
+                fix = "Run the job again without Check."
+        elif state == "up to date":
+            summary = "ACT %s is up to date" % installed
+            if result.get("changed") and not result.get("needs_look"):
+                status = "ok"
+        else:
+            summary = "No ACT at /opt/act/act" if lines else state
+            fix = "If ACT is needed, install the project copy at /opt/act/act."
+        transition = result.get("transition") if state in ("updated", "would update") else ""
+        if result.get("others") and state != "failed":
+            status = "warning"
+            summary += ". Another act was found."
+        summaries[host] = summary
+        statuses[host] = status
+        versions[host] = installed or "-"
+        details = lines + ([fix] if fix else [])
+        rows[host] = " ".join([(transition or summary).rstrip(".") + "."] + details)
+        if transition:
+            details.insert(0, transition)
+        if details and host not in missing:
+            subs[host] = [{"title": "ACT", "count": len(details),
+                           "items": [{"title": line, "severity": status} for line in details]}]
+
+    status = next((k for k in ("critical", "warning", "unknown") if k in statuses.values()), "ok")
+    summary = [{"label": "Servers", "value": len(names)}, {"label": "Up to date", "value": len(current)},
+               {"label": "Updated", "value": updated},
+               {"label": "Need a look", "value": sum(st != "ok" for st in statuses.values()), "status": status}]
+    output = [headline]
+    if summaries:
+        sec = server_view_module().server_view(
+            {h: [] for h in summaries if h not in missing}, missing=missing,
+            opts={"title": ACT_OLD, "host_summary": summaries, "host_meta": versions,
+                  "host_status_override": statuses, "host_subs": subs, "custom_tiles": summary})
+        # The regular two columns are the email, workbook and non-interactive fallback.
+        sec.update(list_only=True, meta_col_label="ACT version", summary_col_label="Result",
+                   columns=["Server", "Result"], column_titles=["Server", "Result"], kinds=["wrap", "long"],
+                   wrap=True, rows=[[s["host"], rows[s["host"]]] for s in sec["servers"]])
+        sections.append(sec)
+        output.extend("%s: %s" % tuple(row) for row in sec["rows"])
+    if current:
+        label = "%d %s on ACT %s" % (len(current), "server is" if len(current) == 1 else "servers are", version)
+        sections.append({"title": "Up to date", "status": "ok", "count": len(current), "primary_open": True,
+                         "fold_hosts": True, "grouped_items": [{"title": label, "hosts": current, "status": "ok"}]})
+        output.append(label)
+    if len(counts) > 1:
+        table = [[v, counts[v]] for v in sorted(counts)]
+        sections.append({"title": "Versions left on servers", "columns": ["ACT version", "Number of servers"],
+                         "rows": table, "collapsed": True})
+        output.append("ACT version -> number of servers")
+        output.extend("%s -> %d" % tuple(row) for row in table)
+    return {"title": title, "head_scope": headline, "status": status, "summary": summary,
+            "sections": sections, "output": output}
+
+
 def report_act_old(report, lines=None):
     """The report with what roles/site_act/tasks/old_copies.yml found or did on each host ("web01: /usr/local/bin/act was
     an old copy (ACT 0.4.2): linked to ...") grouped into server rows (when present) and one collapsed cross-server
@@ -3239,7 +3338,9 @@ def report_text(report, footer="", runs=None):
                     continue
                 hosts = [h.get("host", "") if isinstance(h, dict) else str(h) for h in (g.get("hosts") or []) if h]
                 hosts = [h for h in hosts if h]
-                if hosts and label:
+                if s.get("fold_hosts"):
+                    out.append("- " + label)
+                elif hosts and label:
                     out.append("- %s: %s" % (", ".join(hosts), label))
                 elif label:
                     out.append("- " + label)
@@ -4156,6 +4257,7 @@ class FilterModule(object):
         return {"report_cause_cards": report_cause_cards, "cause_overall_view": cause_overall_view, "report_hidden_columns": report_hidden_columns, "safe_link": safe_link, "safe_ref": safe_ref, "safe_site_url": safe_site_url, "safe_data": safe_data, "report_rule_texts_html": report_rule_texts_html, "report_banner": report_banner, "report_banner_hosts": report_banner_hosts, "report_banner_html": report_banner_html, "report_banner_text": report_banner_text,
                 "report_banner_subject": report_banner_subject, "report_act_off": report_act_off,
                 "report_head": report_head, "report_plural": _head.plural,
+                "act_old_report": act_old_report,
                 "report_act_old": report_act_old,
                 "from_csv": from_csv, "days_until": days_until, "site_result": site_result,
                 "podman_discovery": podman_discovery, "podman_run_as": podman_run_as,

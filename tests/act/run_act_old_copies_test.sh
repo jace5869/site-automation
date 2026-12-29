@@ -12,9 +12,10 @@ repo="$(cd "$here/../.." && pwd)"
 ap="${ANSIBLE_PLAYBOOK:-ansible-playbook}"
 engine="${CONTAINER_ENGINE:-$(command -v podman)}"
 web="sa-act-web-$$" db="sa-act-db-$$" old="sa-act-old-$$"
+current="sa-act-current-$$" linked="sa-act-link-$$" extra="sa-act-extra-$$"
 key="sk-test-made-up-4f1c9a7e2b"
 work="$(mktemp -d)"
-cleanup() { "$engine" rm -f -t 0 "$web" "$db" "$old" >/dev/null 2>&1; [ -n "${ACT_TEST_KEEP:-}" ] && cp "$work/out.txt" "$ACT_TEST_KEEP"; rm -rf "$work"; }
+cleanup() { "$engine" rm -f -t 0 "$web" "$db" "$old" "$current" "$linked" "$extra" >/dev/null 2>&1; [ -n "${ACT_TEST_KEEP:-}" ] && cp "$work/out.txt" "$ACT_TEST_KEEP"; rm -rf "$work"; }
 trap cleanup EXIT
 fails=0
 
@@ -28,6 +29,9 @@ fi
 start() { "$engine" run -d --name "$1" "$2" sleep infinity >/dev/null || { echo "ABORT - could not start $2"; exit 1; }; }
 start "$web" registry.access.redhat.com/ubi9/ubi:latest
 start "$db" registry.access.redhat.com/ubi9/ubi:latest
+for name in "$current" "$linked" "$extra"; do
+    start "$name" registry.access.redhat.com/ubi9/ubi:latest
+done
 [ $with36 = 1 ] && start "$old" registry.access.redhat.com/ubi8/ubi:8.10
 # an old act, as someone put it there by hand
 oldact='#!/usr/bin/env python3
@@ -39,6 +43,9 @@ put_old "$web"
     && chown -R jdoe: /home/jdoe/.config && chmod 600 /home/jdoe/.config/act/config.json" \
     <<< "{\"provider\": \"genai\", \"genai\": {\"key\": \"$key\", \"model\": \"gemini-4-argon\"}}"
 "$engine" exec -i "$db" sh -c 'mkdir -p /opt/act /usr/local/bin && cat > /opt/act/act && chmod 755 /opt/act/act && ln -s /opt/act/act /usr/local/bin/act' < "$repo/vendor/act/act"
+"$engine" exec -i "$current" sh -c 'mkdir -p /opt/act && cat > /opt/act/act && chmod 755 /opt/act/act' < "$repo/vendor/act/act"
+"$engine" exec -i "$linked" sh -c 'mkdir -p /opt/act && cat > /opt/act/local && ln -s local /opt/act/act' <<< "$oldact"
+"$engine" exec -i "$extra" sh -c 'cat > /usr/bin/act && chmod 755 /usr/bin/act' <<< "$oldact"
 [ $with36 = 1 ] && put_old "$old"
 
 c="ansible_connection: containers.podman.podman, ansible_podman_executable: $engine, ansible_become: false"
@@ -49,6 +56,9 @@ c="ansible_connection: containers.podman.podman, ansible_podman_executable: $eng
     echo "      hosts:"
     echo "        web01.example.mil: {ansible_host: $web, ansible_python_interpreter: /usr/bin/python3, $c}"
     echo "        db01.example.mil: {ansible_host: $db, ansible_python_interpreter: /usr/bin/python3, $c}"
+    echo "        app01.example.mil: {ansible_host: $current, ansible_python_interpreter: /usr/bin/python3, $c}"
+    echo "        app02.example.mil: {ansible_host: $linked, ansible_python_interpreter: /usr/bin/python3, $c}"
+    echo "        app03.example.mil: {ansible_host: $extra, ansible_python_interpreter: /usr/bin/python3, $c}"
     [ $with36 = 1 ] && echo "        old01.example.mil: {ansible_host: $old, ansible_python_interpreter: /usr/libexec/platform-python, $c}"
 } > "$work/inv.yml"
 mkdir -p "$work/web"
@@ -82,16 +92,34 @@ actv=$(cat "$(dirname "$0")/../../vendor/act/VERSION" | tr -d '[:space:]')   # t
 check() { if [ "$2" = "$3" ]; then echo "ok   - $1"; else echo "FAIL - $1: got [$2], expected [$3]"; fails=$((fails + 1)); fi; }
 on() { "$engine" exec "$1" sh -c "$2" 2>&1; }
 
+# Deliberately inconsistent project, isolated from the real release.
+mkdir -p "$work/project/roles" "$work/project/vendor/act"
+cp -R "$repo/roles/site_act" "$work/project/roles/"
+cp "$repo/vendor/CHECKSUMS" "$work/project/vendor/"
+printf '%s\n' "$oldact" > "$work/project/vendor/act/act"
+printf '%s\n' "$actv" > "$work/project/vendor/act/VERSION"
+(cd "$repo" && ANSIBLE_ROLES_PATH="$work/project/roles:$repo/roles" ANSIBLE_COLLECTIONS_PATH="$cols" ANSIBLE_NOCOLOR=1 \
+    "$ap" -i "$work/inv.yml" playbooks/act_old_copies.yml) > "$work/out.txt" 2>&1
+rc=$?
+check "mismatched project stops the job" "$([ "$rc" -ne 0 ] && grep -q 'SA-ACT-01:' "$work/out.txt" && echo stopped)" stopped
+check "  ...no server inspected" "$(grep -c 'what is there' "$work/out.txt")" 0
+check "  ...no link made" "$(on "$web" 'test ! -L /usr/local/bin/act && test ! -e /opt/act && echo untouched')" untouched
+
 run "Check: says what it would do" act_old_copies.yml --check \
-    -- "/usr/local/bin/act was an old copy (ACT 0.4.2): would be linked to /opt/act/act" \
+    -- "The project carries ACT $actv. Check run: nothing was changed" "2 servers are on ACT $actv" \
+       "/usr/local/bin/act was an old copy (ACT 0.4.2): would be linked to /opt/act/act" \
        "user jdoe's saved model is gemini-4-argon: \`act\` uses it when typed; the jobs pass their own." \
        '!db01.example.mil: /usr/local/bin/act'
 check "  ...nothing changed (still a file, no /opt/act)" "$(on "$web" 'test -L /usr/local/bin/act && echo link || echo file; test -e /opt/act && echo opt || echo no-opt')" "file
 no-opt"
 
 run "Run: linked, the old one kept, the saved model reported" act_old_copies.yml \
-    -- "/usr/local/bin/act was an old copy (ACT 0.4.2): linked to /opt/act/act (ACT $actv), the old one kept at /opt/act/old/act." \
-       "web01.example.mil: user jdoe's saved model is gemini-4-argon" '!db01.example.mil: /usr/local/bin/act'
+    -- "2 servers are on ACT $actv" "/opt/act/act is a link to local (left alone)" \
+       "another act at /usr/bin/act (ACT 0.4.2): add it to site_act_old_bins to have it replaced" \
+       "/usr/local/bin/act was an old copy (ACT 0.4.2): linked to /opt/act/act (ACT $actv), the old one kept at /opt/act/old/act." \
+       "user jdoe's saved model is gemini-4-argon" '!db01.example.mil: /usr/local/bin/act'
+check "  ...the install link stays" "$(on "$linked" 'readlink /opt/act/act')" local
+check "  ...the extra copy stays" "$(on "$extra" 'cat /usr/bin/act')" "$oldact"
 check "  ...the link" "$(on "$web" 'readlink /usr/local/bin/act')" "/opt/act/act"
 check "  ...act --version is the new one" "$(on "$web" 'HOME=/nonexistent act --version | head -1')" "act $actv"
 check "  ...the backup: one file, root's 0700 folder" "$(on "$web" 'stat -c %a /opt/act/old; ls /opt/act/old | wc -l; grep -c "0.4.2" /opt/act/old/act.*')" "700
@@ -109,7 +137,7 @@ s = [x for x in r["sections"] if x.get("title") == "ACT old copies"]
 print(len(s), any(row[0] == "web01.example.mil" and "was an old copy (ACT 0.4.2)" in row[1] for row in s[0]["rows"]))' "$work/web")" "1 True"
 
 run "Again: nothing to do (old01 is said again: its copy stays)" act_old_copies.yml -l web01.example.mil,db01.example.mil \
-    -- '!was an old copy' "web01.example.mil: user jdoe's saved model"
+    -- '!was an old copy' "user jdoe's saved model"
 
 # ACT off in a job that can run ACT: the check still runs (here fapolicyd denials, which then reads and asks nothing)
 put_old "$web"
@@ -160,7 +188,7 @@ age() { sed 's/^ACT_VERSION = .*/ACT_VERSION = "0.6.24"/' "$repo/vendor/act/act"
 age
 osha=$(on "$db" 'sha256sum /opt/act/act' | cut -d' ' -f1)
 run "installed ACT older, report: said only" act_old_copies.yml -l db01.example.mil -e site_act_old_bin=report \
-    -- "would update /opt/act/act 0.6.24 -> $actv (report only)."
+    -- "ACT 0.6.24 not updated. site_act_old_bin is report."
 check "  ...unchanged, nothing staged, still one backup" "$(on "$db" 'sha256sum /opt/act/act | cut -d" " -f1; ls -A /opt/act | tr "\n" " "; ls /opt/act/old | wc -l')" "$osha
 act old 1"
 on "$db" 'mv /opt/act/old /opt/act/old.d && mkdir /tmp/elsewhere && ln -s /tmp/elsewhere /opt/act/old' >/dev/null

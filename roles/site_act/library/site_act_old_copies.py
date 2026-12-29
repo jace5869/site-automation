@@ -29,6 +29,7 @@ options:
   source_sha256: {description: The sha256 of the ACT the jobs carry; empty = the installed ACT is not compared., type: str, default: ''}
   source_version: {description: Its ACT_VERSION (for the report)., type: str, default: ''}
   staged: {description: The new ACT, put on the host by the task (a real run); moved over I(target) when it differs., type: path}
+  detail: {description: Report the installed state and other act paths., type: bool, default: false}
   installing: {description: The installed ACT is put in place just before (a check run did not put it)., type: bool, default: false}
 """
 
@@ -36,6 +37,7 @@ import datetime
 import errno
 import glob
 import hashlib
+import itertools
 import json
 import os
 import pwd
@@ -61,9 +63,13 @@ def act_version(path):
     """The ACT_VERSION line of an act script ('' when there is none, or it cannot be read)."""
     try:
         with open(path, "rb") as f:
-            head = f.read(2 * 1024 * 1024).decode("utf-8", "replace")
+            return read_version(f)
     except (IOError, OSError):
         return ""
+
+
+def read_version(f):
+    head = f.read(2 * 1024 * 1024).decode("utf-8", "replace")
     m = VERSION_RE.search(head)
     return m.group(1) if m else ""
 
@@ -286,6 +292,53 @@ def homes(patterns):
     return [h for h in out if os.path.isdir(h)]
 
 
+ACT_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin")
+MAX_ACT_HOMES = 1000
+
+
+def other_act(folder, install):
+    """Read only a regular file. A link can be reported by name, never opened, even in a user's home."""
+    fd = os.open(os.sep, DIR_FLAGS)
+    try:
+        for part in os.path.abspath(folder).split(os.sep):
+            if part:
+                child = os.open(part, DIR_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = child
+        mode = os.stat("act", dir_fd=fd, follow_symlinks=False).st_mode
+        if stat.S_ISLNK(mode):
+            dest = os.path.abspath(os.path.join(folder, os.readlink("act", dir_fd=fd)))
+            if dest.startswith(install + os.sep):
+                return None
+            return "unknown"
+        if stat.S_ISREG(mode):
+            with os.fdopen(os.open("act", os.O_RDONLY | NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
+                if stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    version = read_version(f)
+                    return version if re.fullmatch(r"[a-zA-Z0-9._+-]{1,64}", version) else "unknown"
+    finally:
+        os.close(fd)
+
+
+def other_copies(params, home_dirs):
+    managed = {os.path.abspath(p) for p in params["paths"] + [params["target"]]}
+    install = os.path.dirname(os.path.abspath(params["target"]))
+    folders = list(ACT_DIRS)
+    for home in itertools.islice(home_dirs, MAX_ACT_HOMES):
+        folders.extend([os.path.join(home, "bin"), os.path.join(home, ".local", "bin")])
+    for folder in folders:
+        path = os.path.abspath(os.path.join(folder, "act"))
+        if path in managed:
+            continue
+        managed.add(path)
+        try:
+            version = other_act(folder, install)
+        except OSError:     # absent, unreadable, or a link in the folder chain
+            continue
+        if version:
+            yield {"path": path, "version": version}
+
+
 def user_of(home, st):
     try:
         return pwd.getpwuid(st.st_uid).pw_name
@@ -401,17 +454,17 @@ def update_one(target, params, now):
 def update_target(target, params, apply, now, lines):
     """The installed ACT is a file that differs from the one the jobs carry: keep it, put the new one in its place."""
     want = params.get("source_sha256") or ""
-    if not want or not os.path.isfile(target) or os.path.islink(target) or sha256(target) == want:
+    if not want or os.path.islink(target) or not os.path.isfile(target) or sha256(target) == want:
         return None
     old = act_version(target) or "unknown"
     new = params.get("source_version") or "the jobs' ACT"
     u = {"path": target, "from": old, "to": new, "would": not apply, "report": False}
     bad = unsafe(target, params["backup_dir"])
     if bad:
-        u.update(would=True, report=True)
+        u.update(would=True, report=True, reason=bad)
         lines.append("%s is ACT %s, not %s: not updated, %s." % (target, old, new, bad))
     elif params.get("action") == "report":
-        u.update(would=True, report=True)
+        u.update(would=True, report=True, reason="site_act_old_bin is report")
         lines.append("would update %s %s -> %s (report only)." % (target, old, new))
     elif not apply:
         lines.append("would update %s %s -> %s (the old one kept in %s)." % (target, old, new, params["backup_dir"]))
@@ -419,11 +472,11 @@ def update_target(target, params, apply, now, lines):
         try:
             kept = update_one(target, params, now)
         except RefusedFolder as e:
-            u["would"] = True
+            u.update(would=True, reason=str(e))
             lines.append("%s is ACT %s, not %s: not updated (%s)." % (target, old, new, e))
         else:
             if kept is None:
-                u["would"] = True      # not staged, or not the jobs' file: nothing was done
+                u.update(would=True, reason="the staged file is missing or has the wrong checksum")
                 lines.append("%s is ACT %s, not %s: could not be updated (the new one was not put on the host)." % (target, old, new))
             else:
                 u["backup"] = kept
@@ -431,18 +484,61 @@ def update_target(target, params, apply, now, lines):
     return u
 
 
+def installed_state(params, update, version, apply):
+    """The state concerns the jobs' ACT. Other paths and saved models are details of the same host."""
+    target = params["target"]
+    new = params.get("source_version") or "unknown"
+    if os.path.islink(target):
+        return dict(state="link", version="", reason="%s is a link to %s (left alone)" % (target, os.readlink(target)),
+                    fix="Check where the link points. Use a regular file there to allow updates.")
+    if update:
+        if update.get("reason"):
+            fix = "Check the install and backup folders, then run again."
+            if update["reason"] == "site_act_old_bin is report":
+                fix = "Set site_act_old_bin to link and run again."
+            elif "staged" in update["reason"]:
+                fix = "Check site_act_stage_dir and free space, then run again."
+            return dict(state="not updated", version=update["from"], reason=update["reason"], fix=fix)
+        return {"state": "updated" if apply else "would update", "version": new if apply else update["from"],
+                "from": update["from"], "to": new}
+    if params.get("installing") and (not apply or os.path.isfile(target)):
+        return {"state": "updated" if apply else "would update", "version": new if apply else "",
+                "from": "not installed", "to": new}
+    if os.path.isfile(target):
+        return dict(state="up to date", version=version or new)
+    if os.path.lexists(target):
+        return dict(state="not updated", version="", reason="%s is not a regular file" % target,
+                    fix="Check the path and put a regular ACT file there.")
+    return dict(state="no ACT on this server", version="")
+
+
 def run(params, check_mode, now=None, python_check=python3_ok):
+    try:
+        return run_host(params, check_mode, now, python_check)
+    except OSError as e:
+        if not params.get("detail"):
+            raise
+        reason = "old copies of ACT: %s" % e
+        target = params["target"]
+        version = act_version(target) if not os.path.islink(target) and os.path.isfile(target) else ""
+        return dict(changed=False, state="failed", version=version, reason=reason, lines=["failed: " + reason])
+
+
+def run_host(params, check_mode, now, python_check):
     now = now or datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
     target = params["target"]
     apply = params["apply"] and not check_mode
     changed = False
     copies, lines = [], []
     # a check run did not put the installed ACT in place; a real run must find it there
+    detail = params.get("detail")
+    linked = detail and os.path.islink(target)
     target_there = os.path.isfile(os.path.realpath(target)) or bool(params.get("installing") and not apply)
-    updated = update_target(target, params, apply, now, lines)
+    update_lines = [] if detail else lines
+    updated = update_target(target, params, apply, now, update_lines)
     if updated and not updated["would"]:
         changed = True
-    new = act_version(target) if os.path.isfile(target) else ""
+    new = act_version(target) if not linked and os.path.isfile(target) else ""
     py = None
     for path in params["paths"]:
         found = inspect(path, target)
@@ -472,7 +568,8 @@ def run(params, check_mode, now=None, python_check=python3_ok):
         if todo != "none":
             lines.append(say_copy(r))
     users = []
-    for home in homes(params["homes"]):
+    home_dirs = homes(params["homes"])
+    for home in home_dirs:
         cfg = os.path.join(home, ".config", "act", "config.json")
         if not os.path.isfile(cfg):
             continue
@@ -502,8 +599,21 @@ def run(params, check_mode, now=None, python_check=python3_ok):
                 lines.append("user %s's saved model is %s: `act` uses it when typed; the jobs pass their own."
                              % (who, model))
         users.append(u)
-    return {"changed": changed, "copies": copies, "users": users, "lines": lines,
-            "update": updated, "updating": bool(updated and not updated.get("report")), "target_there": target_there, "target_version": act_version(target) if os.path.isfile(target) else ""}
+    result = {"changed": changed, "copies": copies, "users": users, "lines": lines,
+              "update": updated, "updating": bool(updated and not updated.get("report")),
+              "target_there": target_there, "target_version": new}
+    if detail:
+        # A dangling link or a directory must not trigger the initial install task.
+        result["target_present"] = os.path.lexists(target)
+        result.update(installed_state(params, updated, new, apply))
+        if updated and not updated.get("reason"):
+            result["transition"] = update_lines[0]
+        result["others"] = list(other_copies(params, home_dirs))
+        result["needs_look"] = bool(result["others"] or any(c["action"] == "report" for c in copies)
+                                    or any(u["state"] != "ok" and not u.get("backup") for u in users))
+        for other in result["others"]:
+            lines.append("another act at %(path)s (ACT %(version)s): add it to site_act_old_bins to have it replaced" % other)
+    return result
 
 
 def main():
@@ -517,6 +627,7 @@ def main():
             fix_user_model=dict(type="bool", default=False),
             homes=dict(type="list", elements="str", default=["/root", "/home/*"]),
             apply=dict(type="bool", default=True),
+            detail=dict(type="bool", default=False),
             installing=dict(type="bool", default=False),
             source_sha256=dict(type="str", default=""),
             source_version=dict(type="str", default=""),

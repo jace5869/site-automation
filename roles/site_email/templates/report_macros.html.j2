@@ -135,7 +135,12 @@
 {%- if s.text_more | default('') %}
 <details style="margin:4px 0 8px 0;font-size:13px;color:{{ muted_col }};"><summary style="cursor:pointer;font-weight:600;color:#0f6b4f;">&#9656; details</summary><div style="padding:4px 0 4px 10px;border-left:2px solid {{ border_col }};margin-top:4px;color:{{ text_col }};">{{ s.text_more | e }}</div></details>
 {%- endif %}
-{%- if s.grouped_items | default([]) %}
+{%- if s.fold_hosts | default(false) %}
+{%- for g in s.grouped_items %}
+<details><summary style="cursor:pointer;">{{ g.title | e }}</summary>
+<div style="overflow-wrap:anywhere;">{{ g.hosts | join(', ') | e }}</div></details>
+{%- endfor %}
+{%- elif s.grouped_items | default([]) %}
 {%- set _has_entries = s.grouped_items | selectattr('entries', 'defined') | selectattr('entries') | list | length > 0 %}
 {%- if _has_entries %}
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;border:1px solid {{ border_col }};font-size:13px;margin:6px 0 8px 0;">

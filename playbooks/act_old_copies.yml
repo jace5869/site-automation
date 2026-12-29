@@ -34,21 +34,32 @@
         name: site_findings
         tasks_from: os_guard.yml
 
-    - name: A host that cannot be reached is listed and left out - the job is not failed for it (site_unreachable_fails)
-      ansible.builtin.include_role:
-        name: site_findings
-        tasks_from: reach.yml
   tasks:
     - name: ACT | old copies on this host (ACT on or off; roles/site_act/tasks/old_copies.yml)
       ansible.builtin.include_role:
         name: site_act
         tasks_from: old_copies.yml
+      vars:
+        _site_act_detail: true
 
 # on the hosts, once on the AAP side (run_once, delegated to localhost): a Limit of hosts needs no localhost
 - name: ACT - old copies, the report
   hosts: "{{ target | default('all') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   tasks:
+    - name: ACT | old copies - one result for every server
+      ansible.builtin.set_fact:
+        _act_report: >-
+          {{ ansible_play_hosts_all | act_old_report(hostvars, hostvars['localhost']._site_act_project.version | default('unknown'),
+             ansible_check_mode, site_report_title | default('ACT old copies', true)) }}
+      run_once: true
+      no_log: true
+
+    - name: ACT | old copies - the result
+      ansible.builtin.debug:
+        msg: "{{ _act_report.output }}"
+      run_once: true
+
     - name: ACT | old copies - email the report, publish it (report_email_to, report_web_dest)
       ansible.builtin.include_role:
         name: site_email
@@ -56,37 +67,14 @@
           delegate_to: localhost
           run_once: true
           become: false
+          check_mode: false
       vars:
         ansible_connection: local
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
-        _old_rows: >-
-          {%- set out = [] -%}
-          {%- for h in ansible_play_hosts_all | sort -%}
-          {%-   for line in (hostvars[h].site_act_old_copies | default({})).lines | default([]) -%}
-          {%-     set _ = out.append([h, line]) -%}
-          {%-   endfor -%}
-          {%- endfor -%}
-          {{ out }}
-        _old_clean: >-
-          {{ ansible_play_hosts | select('in', hostvars) | map('extract', hostvars)
-             | selectattr('site_act_old_copies', 'defined') | map(attribute='site_act_old_copies')
-             | rejectattr('lines') | list | length }}
-        _old_failed: >-
-          {%- set out = [] -%}
-          {%- for h in ansible_play_hosts_all | sort -%}
-          {%-   if (hostvars[h].site_act_old_copies | default({})).failed | default(false) | bool -%}{%- set _ = out.append(h) -%}{%- endif -%}
-          {%- endfor -%}
-          {{ out | length }}
-        _old_status: "{{ 'critical' if _old_failed | int > 0 else 'warning' if _old_rows | length > 0 else 'ok' }}"
-        _report: >-
-          {{ {'title': site_report_title | default('ACT old copies', true), 'status': _old_status,
-              'subtitle': ('Check: nothing was changed. ' if ansible_check_mode else '')
-                          ~ 'Old copies of ACT at ' ~ (site_act_old_bins | default(['/usr/local/bin/act']) | join(', '))
-                          ~ ', and the saved models of the users.',
-              'summary': [{'label': 'Hosts with something to say', 'value': _old_rows | map('first') | unique | list | length},
-                          {'label': 'Hosts with nothing old', 'value': _old_clean | int},
-                          {'label': 'Not reached', 'value': (ansible_play_hosts_all | length) - (ansible_play_hosts | length)}],
-              'sections': [{'title': 'ACT old copies', 'status': _old_status, 'columns': ['Host', 'What'], 'rows': _old_rows}]} }}
+        _report: "{{ _act_report }}"
+        _report_check_live: true
+        _report_web_folder: "{{ 'dry-run' if ansible_check_mode else '' }}"
+        _report_name: "{{ 'ACT old copies - Check run' if ansible_check_mode else '' }}"
       when: report_email_to | default([], true) | length > 0 or report_email_also | default([], true) | select | map('trim') | select | list | length > 0 or report_web_dest | default('', true) | length > 0
 
 # after the report is written: a real error on any host (a disk error, ...) ends the job failed (red in AAP); a refused
@@ -95,6 +83,16 @@
   hosts: "{{ target | default('all') }}{{ hostvars['localhost']['site_exclude_not'] | default('') }}"
   gather_facts: false
   tasks:
+    - name: ACT | old copies - no server reached or site_unreachable_fails
+      ansible.builtin.fail:
+        msg: "ACT old copies: {{ _lost | length }} server(s) not reached. Check the machine credential and the network."
+      run_once: true
+      vars:
+        _lost: >-
+          {{ ansible_play_hosts_all | map('extract', hostvars) | selectattr('site_host_unreached', 'defined')
+             | selectattr('site_host_unreached') | list }}
+      when: _lost | length == ansible_play_hosts_all | length or (_lost | length > 0 and site_unreachable_fails | default(false) | bool)
+
     - name: ACT | old copies - a real error on a host fails the job
       ansible.builtin.fail:
         msg: >-

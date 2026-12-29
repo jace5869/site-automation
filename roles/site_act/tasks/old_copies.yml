@@ -13,8 +13,68 @@
     quiet: true
   run_once: true
 
+# Keep the result on localhost across batches and repeated includes, even with a Limit.
+- name: ACT | old copies - check the project on AAP
+  run_once: true
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_become: false
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _vendor: "{{ role_path }}/../../vendor"
+    _project_error: >-
+      SA-ACT-01: ACT files missing or mismatched - copy vendor/act/act, vendor/act/VERSION and vendor/CHECKSUMS
+      together from the release zip. See docs/ADDING_ACT.md#sa-act-01
+  block:
+    - name: ACT | old copies - checksum of the file to send
+      ansible.builtin.stat:
+        path: "{{ _vendor }}/act/act"
+        checksum_algorithm: sha256
+        get_mime: false
+        get_attributes: false
+      register: _act_file
+      failed_when: false
+      when: hostvars['localhost']._site_act_project is not defined
+
+    - name: ACT | old copies - compare it with the release
+      ansible.builtin.set_fact:
+        _site_act_project:
+          sha: "{{ _sha }}"
+          version: "{{ _version }}"
+          ok: "{{ _sha | length == 64 and _checks == [_sha] and _version | length > 0 }}"
+      vars:
+        _sha: "{{ _act_file.stat.checksum | default('') }}"
+        _checks: >-
+          {{ lookup('ansible.builtin.file', _vendor ~ '/CHECKSUMS', errors='ignore') | default('', true)
+             | regex_findall('(?m)^([0-9a-f]{64}) +vendor/act/act\r?$') }}
+        _version: "{{ lookup('ansible.builtin.file', _vendor ~ '/act/VERSION', errors='ignore') | default('', true) | trim }}"
+      delegate_facts: true
+      when: _act_file is not skipped
+
+    - name: ACT | old copies - stop before changing any server
+      ansible.builtin.fail:
+        msg: "{{ _project_error }}"
+      when: _site_act_detail | default(false) | bool and not hostvars['localhost']._site_act_project.ok
+
+    - name: ACT | old copies - skip this check and continue the job
+      ansible.builtin.debug:
+        msg: "{{ _project_error }}"
+      when: _act_file is not skipped and not hostvars['localhost']._site_act_project.ok
+
+# In the dedicated job check the project before contacting servers. Other jobs already checked reachability.
+- name: ACT | old copies - leave out servers that cannot be reached
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: reach.yml
+  vars:
+    site_reach_report_all: true
+    site_reach_never_fail: true
+  when: _site_act_detail | default(false) | bool and (ansible_connection | default('ssh')) != 'local'
+
 - name: ACT | old copies on this host (site_act_old_bins)
   when:
+    - hostvars['localhost']._site_act_project.ok
     - not (_site_act_old_done | default(false) | bool)
     # local: the AAP side (the execution environment, or the controller in a test) - it has no ACT of this kind
     - (ansible_connection | default('ssh')) not in ['local', 'winrm', 'psrp', 'network_cli', 'httpapi', 'netconf']
@@ -22,9 +82,8 @@
   vars:
     _old_dir: "{{ act_triage_dest_dir | default('/opt/act') }}"
     _old_model: "{{ site_act_model or (site_act_models | default({})).genai | default('') }}"
-    # the ACT the jobs carry: its checksum (vendor/CHECKSUMS, checked by tests/check_vendor.sh) and its version
-    _old_src_sha: "{{ lookup('ansible.builtin.file', role_path ~ '/../../vendor/CHECKSUMS') | regex_search('(?m)^([0-9a-f]{64}) +vendor/act/act$', '\\1') | first | default('') }}"
-    _old_src_version: "{{ lookup('ansible.builtin.file', role_path ~ '/../../vendor/act/VERSION') | trim }}"
+    _old_src_sha: "{{ hostvars['localhost']._site_act_project.sha }}"
+    _old_src_version: "{{ hostvars['localhost']._site_act_project.version }}"
   block:
     - name: ACT | old copies - what is there
       site_act_old_copies:
@@ -36,6 +95,7 @@
         fix_user_model: "{{ site_act_fix_user_model | bool }}"
         source_sha256: "{{ _old_src_sha }}"
         source_version: "{{ _old_src_version }}"
+        detail: "{{ _site_act_detail | default(false) | bool }}"
         apply: false
       become: true
       check_mode: false                   # only looks
@@ -45,26 +105,9 @@
     - name: ACT | old copies - is the installed ACT to come first
       ansible.builtin.set_fact:
         _site_act_old_install: >-
-          {{ site_act_old_bin == 'link' and not (_site_act_old_seen.target_there | default(true) | bool)
+          {{ site_act_old_bin == 'link' and not (_site_act_old_seen.target_present | default(_site_act_old_seen.target_there | default(true)) | bool)
              and _site_act_old_seen.copies | default([]) | selectattr('kind', 'in', ['file', 'link'])
                  | selectattr('why', 'match', '^the installed ACT') | list | length > 0 }}
-
-    # a copy to link, and ACT not installed here yet: the jobs' ACT first (as act_triage installs it), so the link works
-    - name: ACT | old copies - the install folder (as act_triage makes it)
-      ansible.builtin.file:
-        path: "{{ _old_dir }}"
-        state: directory
-        mode: "0755"
-      become: true
-      when: _site_act_old_install | bool
-
-    - name: ACT | old copies - the installed ACT, to link to
-      ansible.builtin.copy:
-        src: "{{ role_path }}/../../vendor/act/act"
-        dest: "{{ _old_dir }}/act"
-        mode: "0755"
-      become: true
-      when: _site_act_old_install | bool
 
     # the installed ACT is older (or another) than the jobs': the new one goes to a private folder of the job's own (0700,
     # root; never the install folder - that is the module's, by its open folder, with a check) and the module takes it from
@@ -72,6 +115,23 @@
     # the folder is removed whatever happens.
     - name: ACT | old copies - the update, and what is linked or deleted
       block:
+        # a copy to link, and ACT not installed here yet: the jobs' ACT first (as act_triage installs it), so the link works
+        - name: ACT | old copies - the install folder (as act_triage makes it)
+          ansible.builtin.file:
+            path: "{{ _old_dir }}"
+            state: directory
+            mode: "0755"
+          become: true
+          when: _site_act_old_install | bool
+
+        - name: ACT | old copies - the installed ACT, to link to
+          ansible.builtin.copy:
+            src: "{{ role_path }}/../../vendor/act/act"
+            dest: "{{ _old_dir }}/act"
+            mode: "0755"
+          become: true
+          when: _site_act_old_install | bool
+
         - name: ACT | old copies - a private folder for the jobs' ACT
           ansible.builtin.tempfile:
             state: directory
@@ -99,6 +159,7 @@
             fix_user_model: "{{ site_act_fix_user_model | bool }}"
             source_sha256: "{{ _old_src_sha }}"
             source_version: "{{ _old_src_version }}"
+            detail: "{{ _site_act_detail | default(false) | bool }}"
             installing: "{{ _site_act_old_install | bool }}"
             staged: "{{ (_site_act_stage.path ~ '/act.new') if _site_act_old_seen.updating | default(false) | bool and not ansible_check_mode else omit }}"
           become: true
@@ -127,16 +188,29 @@
     - name: ACT | old copies - for the report (once per host)
       ansible.builtin.set_fact:
         _site_act_old_done: true
-        site_act_old_copies:
+        site_act_old_copies: "{{ _base | combine(_details if _site_act_detail | default(false) | bool else {}) }}"
+      vars:
+        _base:
           lines: >-
             {{ ['failed: ' ~ _old_err] if (_old_err | default('', true) | string | length) > 0
                else ((_site_act_old | default({})).lines | default(_site_act_old_seen.lines | default([]))) }}
           failed: "{{ (_old_err | default('', true) | string | length) > 0 }}"
           changed: "{{ (_site_act_old | default({})).changed | default(false) }}"
           check: "{{ ansible_check_mode }}"
-      vars:
+        _details:
+          state: "{{ 'failed' if _old_err else _result.state | default('') }}"
+          version: "{{ _result.version | default(_site_act_old_seen.version | default('')) }}"
+          transition: "{{ _result.transition | default('') }}"
+          reason: "{{ _old_err or _result.reason | default('') }}"
+          fix: "{{ _result.fix | default('') }}"
+          from: "{{ _result.from | default('') }}"
+          to: "{{ _result.to | default('') }}"
+          others: "{{ _result.others | default([]) }}"
+          needs_look: "{{ _result.needs_look | default(false) }}"
+        _result: "{{ _site_act_old if (_site_act_old | default({})).lines is defined else _site_act_old_seen }}"
         _old_err: >-
           {{ ('the new ACT was not put on the host: ' ~ (_site_act_stage_err | string)) if _site_act_stage_err is defined
+             else _result.reason if _result.state | default('') == 'failed'
              else ((_site_act_old | default({})).msg | string)
              if (not ((_site_act_old | default({})).skipped | default(false)) and (_site_act_old | default({})).lines is not defined and (_site_act_old | default({})).msg is defined)
              else (_site_act_old_seen.msg | string)
@@ -146,4 +220,4 @@
     - name: ACT | old copies - what was found and done
       ansible.builtin.debug:
         msg: "{{ site_act_old_copies.lines }}"
-      when: site_act_old_copies.lines | length > 0
+      when: not (_site_act_detail | default(false) | bool) and site_act_old_copies.lines | length > 0

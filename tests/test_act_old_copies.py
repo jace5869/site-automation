@@ -6,11 +6,13 @@ key; rewritten only with site_act_fix_user_model, mode kept; not JSON). Every pl
 host reaches roles/site_act/tasks/old_copies.yml (ACT on or off); the ones that run ACT only on the AAP side are listed.
 python3 tests/test_act_old_copies.py"""
 import errno
+import hashlib
 import json
 import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -700,6 +702,201 @@ class Update(Base):
         self.assertIn("rescue:", t)                                            # a failed stage is the host's "failed:" line
         self.assertIn("always:", t)                                            # the folder is removed whatever happens
         self.assertNotIn("/.act.new", t)                                       # never the install folder
+
+
+class ServerState(Base):
+    def setUp(self):
+        super().setUp()
+        self.staged = os.path.join(self.d, "stage", "act.new")
+        self.write(self.staged, NEW)
+        self.sha = m.sha256(self.staged)
+        self.addCleanup(setattr, m, "ACT_DIRS", m.ACT_DIRS)
+        m.ACT_DIRS = tuple(self.d + path for path in m.ACT_DIRS)
+        self.other = os.path.join(self.d, "usr", "bin", "act")
+
+    def report(self, **kw):
+        kw.setdefault("staged", self.staged)
+        return self.run_it(detail=True, source_sha256=self.sha, source_version="0.6.25", **kw)
+
+    def test_matching_server_has_a_version(self):
+        r = self.report()
+        self.assertEqual((r["state"], r["version"]), ("up to date", "0.6.25"))
+        self.assertFalse(r["changed"])
+
+    def test_updated_from_and_to(self):
+        self.write(self.target, OLD)
+        r = self.report()
+        self.assertEqual((r["state"], r["from"], r["to"], r["version"]), ("updated", "0.4.2", "0.6.25", "0.6.25"))
+        self.assertEqual(m.sha256(self.target), self.sha)
+
+    def test_would_update_check_keeps_the_old_version(self):
+        self.write(self.target, OLD)
+        r = self.report(check=True)
+        self.assertEqual((r["state"], r["version"], r["to"]), ("would update", "0.4.2", "0.6.25"))
+        self.assertEqual(m.act_version(self.target), "0.4.2")
+
+    def test_not_updated_gives_the_reason(self):
+        self.write(self.target, OLD)
+        r = self.report(action="report")
+        self.assertEqual(r["state"], "not updated")
+        self.assertIn("site_act_old_bin", r["reason"])
+        os.symlink(self.home, os.path.join(self.opt, "old"))
+        self.assertIn("link", self.report()["reason"])
+
+    def test_missing_and_first_install(self):
+        os.unlink(self.target)
+        self.assertEqual(self.report()["state"], "no ACT on this server")
+        self.assertEqual(self.report(installing=True, check=True)["state"], "would update")
+        self.write(self.target, NEW)
+        self.assertEqual(self.report(installing=True)["state"], "updated")
+
+    def test_installed_act_is_a_link_even_if_dangling(self):
+        os.unlink(self.target)
+        os.symlink(self.staged, self.target)
+        for _ in range(2):
+            r = self.report()
+            self.assertEqual(r["state"], "link")
+            self.assertTrue(r["target_present"])
+            self.assertIn("is a link to %s (left alone)" % self.staged, r["reason"])
+            self.assertFalse(r["changed"])
+            if os.path.exists(self.staged):
+                os.unlink(self.staged)
+
+    def test_failed_has_the_error(self):
+        self.write(self.target, OLD)
+        bad = self.staged + ".link"
+        os.symlink(self.staged, bad)
+        r = self.report(staged=bad)
+        self.assertEqual(r["state"], "failed")
+        self.assertIn(bad, r["reason"])
+        self.assertEqual(m.act_version(self.target), "0.4.2")
+
+    def test_another_act_on_path_or_in_home_is_only_reported(self):
+        paths = [self.other, os.path.join(self.home, "app01", "bin", "act"),
+                 os.path.join(self.home, "app02", ".local", "bin", "act")]
+        for path in paths:
+            self.write(path, OLD, 0o755)
+        r = self.report()
+        self.assertFalse(r["changed"])
+        self.assertEqual([x["path"] for x in r["others"]], paths)
+        for path in paths:
+            self.assertIn("another act at %s (ACT 0.4.2): add it to site_act_old_bins to have it replaced" % path, r["lines"])
+            self.assertEqual(m.act_version(path), "0.4.2")
+        self.assertEqual(self.run_it()["lines"], [])
+
+    def test_managed_path_not_reported_twice(self):
+        self.write(self.act, OLD, 0o755)
+        self.assertEqual(self.report()["others"], [])
+        self.assertEqual(os.readlink(self.act), self.target)
+
+    def test_another_link_into_install_folder_is_ignored(self):
+        os.makedirs(os.path.dirname(self.other))
+        os.symlink(os.path.relpath(self.target, os.path.dirname(self.other)), self.other)
+        self.assertEqual(self.report()["others"], [])
+
+    def test_link_out_of_folder_is_never_read(self):
+        os.makedirs(os.path.dirname(self.other))
+        os.symlink(self.staged, self.other)
+        os.makedirs(os.path.join(self.home, "app01"))
+        os.symlink(self.opt, os.path.join(self.home, "app01", "bin"))
+        self.assertEqual(self.report()["others"], [{"path": self.other, "version": "unknown"}])
+        self.assertEqual(os.readlink(self.other), self.staged)
+
+    def test_a_folder_named_act_is_not_a_copy(self):
+        os.makedirs(self.other)
+        self.assertEqual(self.report()["others"], [])
+
+    def test_unreadable_home_does_not_hide_other_copies(self):
+        for name in ("app01", "app02"):
+            self.write(os.path.join(self.home, name, "bin", "act"), OLD, 0o755)
+        real_open = m.os.open
+
+        def denied(name, *args, **kwargs):
+            if name == "app01":
+                raise OSError(errno.EACCES, "Permission denied")
+            return real_open(name, *args, **kwargs)
+        self.addCleanup(setattr, m.os, "open", real_open)
+        m.os.open = denied
+        self.assertEqual([x["path"] for x in self.report()["others"]], [os.path.join(self.home, "app02", "bin", "act")])
+
+    def test_home_scan_is_bounded(self):
+        self.addCleanup(setattr, m, "MAX_ACT_HOMES", m.MAX_ACT_HOMES)
+        m.MAX_ACT_HOMES = 1
+        for name in ("app01", "app02"):
+            self.write(os.path.join(self.home, name, "bin", "act"), OLD, 0o755)
+        self.assertEqual(len(self.report()["others"]), 1)
+
+
+class ProjectCheck(Base):
+    """Run the actual role on the controller. A local connection must never run the host steps."""
+
+    def project(self, act=NEW, line=True, eol="\n", version="0.6.25", detail=True, check=False):
+        role = os.path.join(self.d, "roles", "site_act")
+        for path in ("tasks/old_copies.yml", "defaults/main.yml", "library/site_act_old_copies.py"):
+            dest = os.path.join(role, path)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copyfile(os.path.join(REPO, "roles", "site_act", path), dest)
+        vendor = os.path.join(self.d, "vendor")
+        self.write(os.path.join(vendor, "act", "act"), act)
+        self.write(os.path.join(vendor, "act", "VERSION"), version)
+        sha = hashlib.sha256(NEW.encode()).hexdigest()
+        self.write(os.path.join(vendor, "CHECKSUMS"), (sha + "  vendor/act/act" + eol if line else "") +
+                   sha + "  another/file" + eol)
+        self.write(os.path.join(self.d, "check.yml"), """---
+- hosts: all
+  gather_facts: false
+  connection: local
+  tasks:
+    - ansible.builtin.include_role:
+        name: site_act
+        tasks_from: old_copies.yml
+    - ansible.builtin.include_role:
+        name: site_act
+        tasks_from: old_copies.yml
+    - ansible.builtin.debug:
+        msg: "job continued, project ok {{ hostvars['localhost']._site_act_project.ok | bool }}"
+""")
+        env = dict(os.environ, ANSIBLE_CONFIG=os.path.join(self.d, "ansible.cfg"), ANSIBLE_NOCOLOR="1", ANSIBLE_STDOUT_CALLBACK="default",
+                   ANSIBLE_LOCAL_TEMP=os.path.join(self.d, "local"), ANSIBLE_REMOTE_TEMP=os.path.join(self.d, "remote"))
+        args = ["ansible-playbook", "-i", "app01,app02,", "check.yml"]
+        if detail:
+            args += ["-e", "_site_act_detail=true"]
+        if check:
+            args.append("--check")
+        proc = subprocess.run(args, cwd=self.d, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        out = proc.stdout
+        if not detail:
+            self.assertEqual(proc.returncode, 0, out)
+            self.assertEqual(out.count("SA-ACT-01:"), 1, out)
+            self.assertIn("job continued, project ok False", out)
+        elif act == NEW and version.strip() and line:
+            self.assertEqual(proc.returncode, 0, out)
+            self.assertIn("job continued, project ok True", out)
+            self.assertNotIn("SA-ACT-01:", out)
+        else:
+            self.assertNotEqual(proc.returncode, 0, out)
+            self.assertIn("SA-ACT-01:", out)
+            self.assertIn("vendor/act/act, vendor/act/VERSION and vendor/CHECKSUMS together from the release zip", out)
+            self.assertNotIn("job continued", out)
+            self.assertNotIn("what is there", out)
+
+    def test_matching_files(self):
+        self.project()
+
+    def test_act_replaced_without_checksums_stops_the_job(self):
+        self.project(act=OLD)
+
+    def test_act_replaced_without_checksums_other_job_warns_once(self):
+        self.project(act=OLD, detail=False)
+
+    def test_checksums_with_crlf(self):
+        self.project(eol="\r\n", check=True)
+
+    def test_checksums_without_the_line(self):
+        self.project(line=False)
+
+    def test_empty_version(self):
+        self.project(version="   \n", check=True)
 
 
 class Python36(unittest.TestCase):
