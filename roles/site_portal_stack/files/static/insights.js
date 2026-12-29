@@ -233,6 +233,18 @@
     link.href = app.dataset.launch;
     return link;
   }
+  function pageFeedback() {
+    if (window.SAOpsFeedback && typeof window.SAOpsFeedback.button === 'function') {
+      return window.SAOpsFeedback.button(app, {btnClass:''});
+    }
+    if (typeof app.hasAttribute === 'function' && app.hasAttribute('data-ops-feedback')) {
+      const slot = el('span','ops-fb-slot');
+      slot.setAttribute('data-ops-fb-from','ins-app');
+      slot.setAttribute('data-ops-feedback-btn','');
+      return slot;
+    }
+    return '';
+  }
   function header() {
     const crumbs = div('irow crumbs'), line = org.get(d.scope).line;
     const middle = div('imiddle');
@@ -269,6 +281,8 @@
       catch { b.textContent='Copy the address bar link'; }
     }));
     actions.append(launch('Refresh now'));
+    const fb = pageFeedback();
+    if (fb) actions.append(fb);
     const filters = div('ifields',...Object.keys(labels).slice(0,8).map(field));
     const results = div('irow iresults',el('strong','',fmt(d.figures.opened)+(d.figures.opened===1?' ticket':' tickets')+' in period · '+fmt(d.figures.open)+' open now'),
       el('span','',d.period.title));
@@ -840,8 +854,10 @@
       if (d.empty || d.error) {
         org = null;
         view = get('view')||'overview';
-        app.replaceChildren(navigation(),section('Ticket insights',d.error||d.empty,
-          d.empty?launch('Run now'):btn('Retry',load)));
+        const fb = pageFeedback();
+        const act = div('irow', d.empty?launch('Run now'):btn('Retry',load));
+        if (fb) act.append(fb);
+        app.replaceChildren(navigation(),section('Ticket insights',d.error||d.empty,act));
       } else render();
     } catch (e) {
       if (e.name==='AbortError') return;

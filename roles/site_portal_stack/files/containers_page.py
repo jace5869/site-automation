@@ -189,8 +189,8 @@ def read(connect, mark="%s"):
         conn.close()
 
 
-def page(base, statics):
-    return (('<section id="containers" data-base="%s"><header><small>Operations</small><h1>Containers</h1></header>'
+def page(base, statics, fb_attrs=""):
+    return (('<section id="containers" data-base="%s"%s><header><small>Operations</small><h1>Containers</h1></header>'
              '<p role="status">Reading container stacks…</p></section><script defer src="%sstatic/ops-kit.js?v=%s"></script><script defer src="%sstatic/containers.js?v=%s"></script>')
-            % (base, base, statics.get("ops-kit.js", ""), base, statics.get("containers.js", "")),
+            % (base, fb_attrs, base, statics.get("ops-kit.js", ""), base, statics.get("containers.js", "")),
             '<link rel="stylesheet" href="%sstatic/containers.css?v=%s">' % (base, statics.get("containers.css", "")))

@@ -25,13 +25,16 @@
       '<path d="m-20 66 66 31 130-63 146 66 69-33 M64 16l242 114 M33 125l167-81" stroke-dasharray="4 4"/>'+
       stack(33,68,2)+stack(129,43,3)+stack(224,74,3)+'</svg></div>';
   }
-  root.innerHTML = '<header>'+diagram()+'<small>Operations</small><h1>Containers</h1><p id="pc-fresh" role="status">Reading container stacks…</p><div class="pc-tiles"></div></header>' +
+  root.innerHTML = '<header>'+diagram()+'<div class="pc-head-top"><div><small>Operations</small><h1>Containers</h1></div><div class="pc-head-actions"></div></div><p id="pc-fresh" role="status">Reading container stacks…</p><div class="pc-tiles"></div></header>' +
     '<div class="pc-filters"><label>Search<input type="search" id="pc-search" placeholder="Host, container or image"></label>' +
     ["host","user","state"].map(k => '<label>' + k + '<select id="pc-' + k + '"></select></label>').join("") +
     '</div><nav class="pc-tools" aria-label="Container display"><button data-density="cards" aria-pressed="true">Cards</button><button data-density="compact" aria-pressed="false">Compact</button>' +
     '<button data-all="expand">Expand all</button><button data-all="collapse">Collapse all</button><button data-fleet hidden>← All container stacks</button></nav><section class="pc-panel"><h2>Container stacks</h2><div id="pc-fleet"></div></section><section class="pc-panel" id="pc-host-detail"></section>' +
     '<dialog aria-labelledby="pc-title"><header><button type="button" data-close>Close ×</button><small>Container</small><h2 id="pc-title"></h2></header>' +
     '<div id="pc-fly"></div></dialog>';
+  if (window.SAOpsFeedback && typeof window.SAOpsFeedback.mount === "function") {
+    window.SAOpsFeedback.mount(root.querySelector(".pc-head-actions"), root, {btnClass: ""});
+  }
   const el = id => document.getElementById("pc-" + id);
   const dlg = root.querySelector("dialog");
   const containers = () => doc.hosts.flatMap(h => h.containers);

@@ -112,6 +112,11 @@
       '<p class="sm-narrow-note">Narrow screen: Type, Transfer time and Policy are hidden (Columns brings one back).</p>' +
       '<div class="ok-tw"><table class="ok-t" id="sm-t"></table></div><div class="ok-foot" id="sm-foot"></div></div>' +
       '<details class="sm-reads" id="sm-reads"><summary></summary><ul></ul></details></div>';
+    if (window.SAOpsFeedback && typeof window.SAOpsFeedback.button === "function") {
+      var smFb = window.SAOpsFeedback.button(root, {btnClass: "ok-btn"});
+      var smHd = root.querySelector(".sm-hd");
+      if (smFb && smHd) smHd.appendChild(smFb);
+    }
     el("prev-run").onclick = function () { stepRun(-1); };
     el("next-run").onclick = function () { stepRun(1); };
     el("prev-day").onclick = function () { pick({day: adjacent(-1)}); };

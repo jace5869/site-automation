@@ -6298,6 +6298,32 @@ def static_version(name):
     return _STATIC_V[name]
 
 
+OPS_FEEDBACK_PAGES = ("ops", "snapmirror", "snapshots", "containers", "insights", "ad", "sitemap")
+
+
+def _ops_page_enabled(cfg, key):
+    if not getattr(cfg, "operations", True):
+        return False
+    enabled = {"ops": True, "snapmirror": snapmirror_page is not None, "snapshots": True, "containers": True,
+               "insights": bool(getattr(cfg, "insights", False)), "ad": bool(getattr(cfg, "ad", False)),
+               "sitemap": bool(getattr(cfg, "site_map", False))}
+    return bool(enabled.get(key))
+
+
+def ops_feedback_attrs(cfg, cn, key):
+    """Data attributes for the shared page-level Feedback button on an Operations page."""
+    if (key not in OPS_FEEDBACK_PAGES or not getattr(cfg, "operations", True)
+            or not getattr(cfg, "wall_feedback", True)):
+        return ""
+    attrs = (
+        ' data-ops-feedback="%s" data-ops-feedback-title="%s" data-ops-feedback-src="%sapi/ops/feedback"'
+        % (esc(key), esc(portal_access.PAGES[key]["label"]), esc(cfg.path))
+    )
+    if cn and cfg.admin_allowed(cn):
+        attrs += ' data-ops-feedback-list="%sops/feedback"' % esc(cfg.path)
+    return attrs
+
+
 def visible_operations(cfg, user, page=""):
     if not getattr(cfg, "operations", True):
         return []
@@ -8643,21 +8669,25 @@ def insights_shell(portal, cn, statics):
                     if action.get("aap", {}).get("name") == "ServiceNow - ticket insights"
                     and portal.actions.get(name) == action and template_allowed(cfg, cn, action)), "")
     launch = cfg.path + "actions/" + refresh if refresh else ""
-    body = ('<div id="ins-app" data-src="%sapi/insights/view" data-launch="%s">Reading ticket insights…</div>'
+    body = ('<div id="ins-app" data-src="%sapi/insights/view" data-launch="%s"%s>Reading ticket insights…</div>'
             '<script src="%sstatic/insights.js?v=%s"></script>'
-            % (cfg.path, esc(launch), cfg.path, statics.get("insights.js", "")))
+            % (cfg.path, esc(launch), ops_feedback_attrs(cfg, cn, "insights"), cfg.path, statics.get("insights.js", "")))
     head = '<link rel="stylesheet" href="%sstatic/insights.css?v=%s">' % (cfg.path, statics.get("insights.css", ""))
     return shell(cfg, "Ticket insights", body, cn, token=portal.token(cn), page="insights", head=head)
 
 
 def ad_page(cfg, cn, statics, initial="", token=""):
     """The report matrix is HTML on first load. The page script adds the map, history and polling."""
-    body = ('<div class="hero"><p class="eyebrow">Operations · Active Directory</p><h1>Active Directory health</h1>'
-            '<p class="lede">Now and the last 7 days, from the AD job’s runs in the report database. SolarWinds read by this server.</p></div>'
+    fb_attrs = ops_feedback_attrs(cfg, cn, "ad")
+    fb_slot = ('<span class="ops-fb-slot"%s data-ops-feedback-btn="btn sm"></span>' % fb_attrs) if fb_attrs else ""
+    body = ('<div class="hero"><div class="adp-hero-row"><div class="adp-hero-l">'
+            '<p class="eyebrow">Operations · Active Directory</p><h1>Active Directory health</h1>'
+            '<p class="lede">Now and the last 7 days, from the AD job’s runs in the report database. SolarWinds read by this server.</p>'
+            '</div>%s</div></div>'
             '<div id="ops-subbar" data-ops-base="%s" data-ops-netapp="%d" data-ops-esxi="%d" data-ops-ad="%d"></div>'
             '<div id="ad" data-src="%sapi/ad">%s</div>'
             '<div class="toasts adp-toasts" id="ad-toasts" aria-live="polite"></div>'
-            % (cfg.path, 1 if getattr(cfg, "netapp", False) and getattr(cfg, "netapp_tab", False) and cfg.page_allowed(cn, "ops") else 0,
+            % (fb_slot, cfg.path, 1 if getattr(cfg, "netapp", False) and getattr(cfg, "netapp_tab", False) and cfg.page_allowed(cn, "ops") else 0,
                1 if getattr(cfg, "operations", True) and cfg.page_allowed(cn, "ops") else 0, 1 if getattr(cfg, "ad", False) else 0, cfg.path, initial))
     body += "".join('<script src="%sstatic/%s?v=%s"></script>' % (cfg.path, n, statics.get(n, ""))
                     for n in ("wall-land.js", "wall-cards.js", "world-land.js", "maplabel.js", "admap.js", "ad-page.js"))
@@ -9021,7 +9051,7 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     body = (
         '<div id="vi-netapp" class="gl-root vn-root ok-vars" data-src="%s" '
         'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
-        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s%s%s%s>'
+        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s%s%s%s%s>'
         '<p class="note" id="ops-wait">%s</p></div>'
         '<noscript><p class="note warn">VI &amp; NetApp Operations draws with a script: turn scripts on for this site.</p></noscript>'
         '<script src="%sstatic/ops-kit.js?v=%s" defer></script>'
@@ -9038,6 +9068,7 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
             "" if netapp_only else ' data-pins-src="%sapi/ops/pins"' % cfg.path,       # 1.194.0: shared pins
             "" if netapp_only else ' data-sources-src="%sapi/ops/sources"' % cfg.path, # 1.198.0: sources panel
             rlinks_attr,
+            "" if netapp_only else ops_feedback_attrs(cfg, cn, "ops"),
             wait_txt,
             cfg.path, v("ops-kit.js"),
             cfg.path, v("vi-netapp.js"),
@@ -9162,7 +9193,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token="", tab="o
     )
     t_opts = "".join(
         '<option value="%s"%s>%s</option>' % (k, " selected" if k == item_type else "", esc(lbl))
-        for k, lbl in (("", "All items"), ("tile", "Live tiles"), ("alert", "Alerts"), ("host", "Hosts"), ("datastore", "Datastores"), ("netapp", "NetApp"))
+        for k, lbl in (("", "All items"), ("tile", "Live tiles"), ("alert", "Alerts"), ("host", "Hosts"), ("datastore", "Datastores"), ("netapp", "NetApp"), ("page", "Page"))
     )
     qs_parts = []
     if rating:
@@ -9552,7 +9583,7 @@ def feedback_page(cfg, cn, fb, area="", token=""):
 def sitemap_page(cfg, cn, statics, token=""):
     """1.138.0 / 1.153.0: /portal/sitemap (alias /portal/wall/map) - offline map of configured site coordinates and WAN links."""
     v = lambda n: statics.get(n, "")
-    body = ('<div id="site-map" class="sm-root" data-src="%sapi/sitemap" data-ops-url="%s" data-ad-url="%s" data-enclave="%s">'
+    body = ('<div id="site-map" class="sm-root" data-src="%sapi/sitemap" data-ops-url="%s" data-ad-url="%s" data-enclave="%s"%s>'
             '<p class="note" id="sm-wait">Reading the Site map\u2026</p></div>'
             '<noscript><p class="note warn">Site map draws with a script: turn scripts on for this site.</p></noscript>'
             '<script src="%sstatic/wall-land.js?v=%s" defer></script>'
@@ -9563,6 +9594,7 @@ def sitemap_page(cfg, cn, statics, token=""):
                (cfg.path + "ops") if getattr(cfg, "operations", True) and cfg.page_allowed(cn, "ops") else "",
                (cfg.path + "ad") if getattr(cfg, "ad", False) and cfg.page_allowed(cn, "ad") else "",
                esc(getattr(cfg, "wall_enclave", "")),
+               ops_feedback_attrs(cfg, cn, "sitemap"),
                cfg.path, v("wall-land.js"), cfg.path, v("wall-share.js"), cfg.path, v("wall-cards.js"), cfg.path, v("site-map.js")))
     return shell(cfg, "Site map", body, cn, token=token, page="sitemap",
                  head='<link rel="stylesheet" href="%sstatic/site-map.css?v=%s">' % (cfg.path, v("site-map.css")))
@@ -10118,6 +10150,15 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         def _ip(self):
             return self.headers.get("X-Real-IP") or self.client_address[0]
 
+        def _can_open_ops_page(self, cn, key):
+            if not _ops_page_enabled(cfg, key):
+                return False
+            if cfg.page_allowed(cn, key):
+                return True
+            if key == "snapshots" and not cfg.page_restricted(cn, "snapshots") and portal.snapshots_by_template(cn):
+                return True
+            return False
+
         def _who(self, api=False):
             """The person (CN), or None - refused, said and logged."""
             ps = proxy_trust.needed(self.headers)
@@ -10137,6 +10178,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             with access_pinned(cfg):                    # Neon 1340 r3 #1: one answer, one read of the grants and of AD
                 path = urllib.parse.urlsplit(self.path).path
                 matches = portal_access.page_routes(path, getattr(self, "command", "GET"))
+                if path == "/api/ops/feedback" and getattr(self, "command", "GET") == "POST":
+                    matches = [(k, "View") for k in OPS_FEEDBACK_PAGES if _ops_page_enabled(cfg, k)]
                 if path == "/wall" and cfg.page_blocked(user, "ops"):
                     matches = [("ops", "View")]
                 may = portal.may_use(user)
@@ -10161,6 +10204,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     return None
                 if may and matches and (self.applied_pages or not cfg.viewer_133(user)):
                     if any(cfg.page_allowed(user, key, level) for key, level in matches):
+                        return user
+                    if path == "/api/ops/feedback" and self.command == "POST" and self._can_open_ops_page(user, "snapshots"):
                         return user
                     if not self.applied_pages and self._limited_ok(user):    # 1.186.0: the snapshots page by a template grant alone
                         return user
@@ -10227,6 +10272,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     or cfg.admin_allowed(cn)
                 )
             # Applied routes have already returned from _who.
+            if path == "/api/ops/feedback" and method == "POST":
+                return cfg.admin_allowed(cn) or portal.snapshots_by_template(cn)
             if path in ("/containers", "/api/containers", "/ops/feedback", "/ops/feedback.csv", "/api/ops/feedback",
                         "/insights", "/api/insights/view"):
                 return cfg.admin_allowed(cn)
@@ -10882,7 +10929,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if not getattr(cfg, "operations", True):
                     return self._send(404, {"error": "Operations is disabled."})
                 if path == "/containers":
-                    body, head = containers_page.page(cfg.path, statics)
+                    body, head = containers_page.page(cfg.path, statics, fb_attrs=ops_feedback_attrs(cfg, cn, "containers"))
                     head += ask_assets(cfg, statics, portal.token(cn), cn)
                     return self._send(200, shell(cfg, "Containers", body, cn, token=portal.token(cn),
                                                  page="containers", head=head), "text/html; charset=utf-8")
@@ -10922,7 +10969,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 except ValueError:
                     return self._send(400, {"error": "Choose a valid cluster and volume.", "code": 400})
                 if path == "/ops/snapshots":
-                    return self._send(200, shell(cfg, "NetApp snapshots", snapshots_page.page_body(cfg.path, statics, selected), cn,
+                    return self._send(200, shell(cfg, "NetApp snapshots", snapshots_page.page_body(cfg.path, statics, selected, fb_attrs=ops_feedback_attrs(cfg, cn, "snapshots")), cn,
                                                  token=portal.token(cn), page="snapshots", head=snapshots_page.page_head(cfg.path, statics)),
                                       "text/html; charset=utf-8")
                 try:
@@ -10963,7 +11010,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     nal.tab_soon()
                 if not is_api:
                     return self._send(200, shell(cfg, "SnapMirror", snapmirror_page.page_body(cfg.path, statics, test=cfg.wall_test,
-                                                 show_ops=cfg.page_allowed(cn, "ops")), cn,
+                                                 show_ops=cfg.page_allowed(cn, "ops"), fb_attrs=ops_feedback_attrs(cfg, cn, "snapmirror")), cn,
                                                  token=portal.token(cn), page="snapmirror", head=snapmirror_page.page_head(cfg.path, statics)), "text/html; charset=utf-8")
                 return self._send(200, _build_snapmirror_doc(cn), "application/json", cache="no-store")
             if path == "/api/ops/hide":
@@ -12609,17 +12656,37 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             if m_ops_fb:
                 if not getattr(cfg, "operations", True) or not getattr(cfg, "wall_feedback", True) or ops_feedback is None:
                     return self._send(404, {"error": "Operations feedback is off here."})
+                item_type = str(body.get("item_type") or "").strip().lower()
+                item_id = body.get("item_id")
+                item_title = body.get("item_title", "")
+                if item_type == "page":
+                    page_key = str(item_id or "").strip().lower()
+                    if page_key not in OPS_FEEDBACK_PAGES:
+                        return self._send(400, {"error": "Unknown Operations page."})
+                    if not _ops_page_enabled(cfg, page_key):
+                        return self._send(404, {"error": "That Operations page is off here."})
+                    if not self._can_open_ops_page(cn, page_key):
+                        msg = portal_access.denied_message(cfg, page_key)
+                        portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": msg})
+                        return self._send(403, {"error": msg})
+                    item_id = page_key
+                    item_title = portal_access.PAGES[page_key]["label"]
+                else:
+                    if not cfg.page_allowed(cn, "ops"):
+                        msg = portal_access.denied_message(cfg, "ops")
+                        portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": msg})
+                        return self._send(403, {"error": msg})
                 code, out = ops_feedback.add(
                     cn,
-                    body.get("item_id"),
-                    body.get("item_type"),
+                    item_id,
+                    item_type,
                     body.get("rating"),
                     body.get("comment", ""),
-                    body.get("item_title", ""),
+                    item_title,
                     body.get("layout", "split"),
                 )
                 if code == 201:
-                    portal.log.add({"event": "ops_feedback", "user": cn, "item": str(body.get("item_id"))[:80], "rating": str(body.get("rating"))[:16]})
+                    portal.log.add({"event": "ops_feedback", "user": cn, "item": str(item_id)[:80], "rating": str(body.get("rating"))[:16]})
                 return self._send(code, out)
             if m_ops_act:
                 if not getattr(cfg, "operations", True):

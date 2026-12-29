@@ -1,5 +1,7 @@
 /* 1.101.2: the portal's Active Directory page (/portal/ad, ad-page.js) - the look's own tokens, light and dark */
 .adp-live .adp-sep{color:var(--muted)}
+.adp-hero-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px 14px;flex-wrap:wrap}
+.adp-hero-l{flex:1 1 300px;min-width:0}
 .adp-dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--ok-bg)}
 .adp-dot.off{background:var(--muted);box-shadow:none}
 html.moves .adp-dot:not(.off){animation:adppulse 2.4s ease-in-out infinite}

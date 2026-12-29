@@ -406,5 +406,8 @@
     if (!busy && !document.hidden) await load();
     setTimeout(refresh, 60000);
   }
+  if (window.SAOpsFeedback && typeof window.SAOpsFeedback.mount === "function" && el("fb")) {
+    window.SAOpsFeedback.mount(el("fb"), root, {btnClass: "ok-btn"});
+  }
   load().then(() => setTimeout(refresh, 60000));
 })();

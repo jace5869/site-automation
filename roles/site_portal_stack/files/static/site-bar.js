@@ -321,3 +321,346 @@
   });
   if ($("tofix-start")) loadFix($("tofix-start"));
 })();
+
+// Shared page-level Feedback control for Operations pages (DOM text nodes only, no inline styles).
+(() => {
+  "use strict";
+  const RATINGS = [
+    ["useful", "Useful"],
+    ["wrong", "Wrong"],
+    ["noisy", "Noisy"],
+  ];
+  const sentByKey = Object.create(null);
+  let openWrap = null;
+  let toastBox = null;
+
+  function make(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+
+  function showToast(text) {
+    if (!toastBox || !document.body.contains(toastBox)) {
+      toastBox = make("div", "ops-fb-toasts");
+      toastBox.setAttribute("aria-live", "polite");
+      document.body.append(toastBox);
+    }
+    const t = make("div", "ops-fb-toast", text);
+    t.setAttribute("role", "status");
+    while (toastBox.children.length >= 3) toastBox.firstChild.remove();
+    toastBox.append(t);
+    setTimeout(() => { t.remove(); }, 4500);
+  }
+
+  function closeOpen() {
+    if (!openWrap) return;
+    const prev = openWrap;
+    openWrap = null;
+    if (prev._opsFbClose) prev._opsFbClose();
+  }
+
+  document.addEventListener("click", (e) => {
+    if (openWrap && !openWrap.contains(e.target)) closeOpen();
+  });
+
+  function readToken() {
+    const m = document.querySelector('meta[name="portal-token"]');
+    return m ? m.content : "";
+  }
+
+  function safeListUrl(raw) {
+    const s = String(raw || "");
+    return (s.charAt(0) === "/" && s.indexOf("//") !== 0) ? s : "";
+  }
+
+  function button(sourceEl, opts) {
+    if (!sourceEl || typeof sourceEl.getAttribute !== "function") return null;
+    const pageKey = (sourceEl.getAttribute("data-ops-feedback") || "").trim();
+    if (!pageKey) return null;
+    const pageTitle = sourceEl.getAttribute("data-ops-feedback-title") || pageKey;
+    const baseMeta = document.querySelector('meta[name="portal-base"]');
+    const base = baseMeta ? baseMeta.content : "/portal/";
+    const src = sourceEl.getAttribute("data-ops-feedback-src") || (base + "api/ops/feedback");
+    const listUrl = safeListUrl(sourceEl.getAttribute("data-ops-feedback-list") || "");
+    const btnClass = (opts && opts.btnClass !== undefined)
+      ? opts.btnClass
+      : (sourceEl.getAttribute("data-ops-feedback-btn") || "btn sm");
+    const getLayout = (opts && typeof opts.getLayout === "function") ? opts.getLayout : () => "tabbed";
+
+    const wrap = make("div", "ops-fb");
+    wrap.setAttribute("data-ops-fb-key", pageKey);
+
+    const btn = make("button", ("ops-fb-btn " + btnClass).trim());
+    btn.type = "button";
+    btn.setAttribute("aria-haspopup", "menu");
+    btn.setAttribute("aria-expanded", "false");
+    btn.setAttribute("title", "Send feedback on this page");
+    const lbl = make("span", "ops-fb-lbl", sentByKey[pageKey] ? ("Feedback: " + sentByKey[pageKey]) : "Feedback");
+    const chev = make("span", "ops-fb-chev", "\u25BE");
+    chev.setAttribute("aria-hidden", "true");
+    btn.append(lbl, chev);
+    if (sentByKey[pageKey]) btn.classList.add("is-sent", "on");
+
+    const pop = make("div", "ops-fb-pop");
+    pop.hidden = true;
+    pop.setAttribute("role", "menu");
+    pop.setAttribute("aria-label", "Page feedback");
+
+    const menuBox = make("div", "ops-fb-menu");
+    menuBox.append(make("div", "ops-fb-head", "Was this page\u2026"));
+
+    const ratingBtns = [];
+    for (const [val, word] of RATINGS) {
+      const it = make("button", "ops-fb-item");
+      it.type = "button";
+      it.setAttribute("role", "menuitem");
+      it.setAttribute("data-rating", val);
+      const chk = make("i", "ops-fb-chk", sentByKey[pageKey] === val ? "\u2713" : "");
+      chk.setAttribute("aria-hidden", "true");
+      it.append(chk, make("span", "", word));
+      ratingBtns.push(it);
+      menuBox.append(it);
+    }
+    if (listUrl) {
+      menuBox.append(make("div", "ops-fb-sep"));
+      const logLink = make("a", "ops-fb-item");
+      logLink.setAttribute("role", "menuitem");
+      logLink.setAttribute("href", listUrl);
+      logLink.append(make("span", "", "Open the feedback log"));
+      logLink.addEventListener("click", () => { closeOpen(); });
+      menuBox.append(logLink);
+    }
+
+    const formBox = make("div", "ops-fb-form");
+    formBox.hidden = true;
+    const pickedHead = make("div", "ops-fb-head ops-fb-picked", "");
+    const inp = make("input", "ops-fb-input");
+    inp.type = "text";
+    inp.setAttribute("maxlength", "500");
+    inp.setAttribute("aria-label", "Feedback comment");
+    const actions = make("div", "ops-fb-actions");
+    const sendBtn = make("button", "ops-fb-send", "Send");
+    sendBtn.type = "button";
+    const cancelBtn = make("button", "ops-fb-cancel", "Cancel");
+    cancelBtn.type = "button";
+    actions.append(sendBtn, cancelBtn);
+    const msgEl = make("p", "ops-fb-msg");
+    msgEl.setAttribute("role", "status");
+    msgEl.setAttribute("aria-live", "polite");
+    msgEl.hidden = true;
+    formBox.append(pickedHead, inp, actions, msgEl);
+
+    pop.append(menuBox, formBox);
+    wrap.append(btn, pop);
+
+    let picked = "";
+    let busy = false;
+
+    function syncChecks() {
+      const sent = sentByKey[pageKey] || "";
+      lbl.textContent = sent ? ("Feedback: " + sent) : "Feedback";
+      btn.classList.toggle("is-sent", !!sent);
+      btn.classList.toggle("on", !!sent);
+      for (const rb of ratingBtns) {
+        const active = rb.getAttribute("data-rating") === sent;
+        rb.classList.toggle("on", active);
+        const chk = rb.querySelector(".ops-fb-chk");
+        if (chk) chk.textContent = active ? "\u2713" : "";
+      }
+    }
+
+    function placePop() {
+      pop.classList.remove("flip");
+      if (pop.getBoundingClientRect().left < 8) pop.classList.add("flip");
+    }
+
+    function menuItems() {
+      return Array.from(menuBox.querySelectorAll('[role="menuitem"]'));
+    }
+
+    function close(restoreFocus) {
+      pop.hidden = true;
+      menuBox.hidden = false;
+      formBox.hidden = true;
+      pop.setAttribute("role", "menu");
+      msgEl.hidden = true;
+      msgEl.className = "ops-fb-msg";
+      msgEl.textContent = "";
+      btn.setAttribute("aria-expanded", "false");
+      wrap.classList.remove("open");
+      if (openWrap === wrap) openWrap = null;
+      if (restoreFocus) btn.focus();
+    }
+    wrap._opsFbClose = () => close(false);
+
+    function openMenu(focusFirst) {
+      if (openWrap && openWrap !== wrap) closeOpen();
+      syncChecks();
+      menuBox.hidden = false;
+      formBox.hidden = true;
+      pop.setAttribute("role", "menu");
+      msgEl.hidden = true;
+      msgEl.className = "ops-fb-msg";
+      msgEl.textContent = "";
+      pop.hidden = false;
+      placePop();
+      btn.setAttribute("aria-expanded", "true");
+      wrap.classList.add("open");
+      openWrap = wrap;
+      if (focusFirst) {
+        const items = menuItems();
+        if (items.length) items[0].focus();
+      }
+    }
+
+    function openForm(rating) {
+      picked = rating;
+      pickedHead.textContent = "Mark as " + rating + " \u00B7 " + pageTitle;
+      inp.value = "";
+      inp.setAttribute("placeholder", "Optional note (" + rating + ")\u2026");
+      msgEl.hidden = true;
+      msgEl.className = "ops-fb-msg";
+      msgEl.textContent = "";
+      sendBtn.disabled = false;
+      menuBox.hidden = true;
+      formBox.hidden = false;
+      pop.setAttribute("role", "dialog");
+      placePop();
+      inp.focus();
+    }
+
+    function submit() {
+      if (busy || !picked) return;
+      const comment = inp.value.trim();
+      busy = true;
+      sendBtn.disabled = true;
+      msgEl.className = "ops-fb-msg";
+      msgEl.textContent = "Saving\u2026";
+      msgEl.hidden = false;
+      fetch(src, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Portal-Token": readToken(),
+        },
+        body: JSON.stringify({
+          item_id: pageKey,
+          item_type: "page",
+          item_title: pageTitle,
+          rating: picked,
+          comment: comment,
+          layout: getLayout() || "tabbed",
+        }),
+      }).then((r) => {
+        const parse = (typeof portalResponseJson === "function") ? portalResponseJson(r) : r.json();
+        return parse.then((d) => ({ok: r.ok, d: d}));
+      }).then((res) => {
+        busy = false;
+        sendBtn.disabled = false;
+        if (res.ok) {
+          sentByKey[pageKey] = picked;
+          syncChecks();
+          close(true);
+          showToast("Feedback saved (" + picked + ") for " + pageTitle);
+        } else {
+          msgEl.className = "ops-fb-msg err";
+          msgEl.textContent = (res.d && res.d.error) || "Could not save feedback";
+          msgEl.hidden = false;
+        }
+      }).catch((err) => {
+        busy = false;
+        sendBtn.disabled = false;
+        msgEl.className = "ops-fb-msg err";
+        msgEl.textContent = (err && err.message) || "Could not save feedback";
+        msgEl.hidden = false;
+      });
+    }
+
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (pop.hidden) openMenu(true); else close(false);
+    });
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        openMenu(true);
+      } else if (e.key === "Escape" && !pop.hidden) {
+        e.preventDefault();
+        close(true);
+      }
+    });
+    for (const rb of ratingBtns) {
+      rb.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openForm(rb.getAttribute("data-rating"));
+      });
+    }
+    sendBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      submit();
+    });
+    cancelBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      close(true);
+    });
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close(true);
+      }
+    });
+    pop.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close(true);
+        return;
+      }
+      if (menuBox.hidden) return;
+      const items = menuItems();
+      const idx = items.indexOf(document.activeElement);
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (items.length) items[(idx + 1) % items.length].focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (items.length) items[(idx <= 0 ? items.length : idx) - 1].focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        if (items.length) items[0].focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        if (items.length) items[items.length - 1].focus();
+      }
+    });
+
+    return wrap;
+  }
+
+  function mount(slot, sourceEl, opts) {
+    if (!slot) return null;
+    const node = button(sourceEl, opts);
+    slot.replaceChildren(...(node ? [node] : []));
+    return node;
+  }
+
+  function mountAll() {
+    for (const slot of document.querySelectorAll(".ops-fb-slot[data-ops-feedback]")) {
+      mount(slot, slot);
+    }
+    for (const slot of document.querySelectorAll(".ops-fb-slot[data-ops-fb-from]")) {
+      const src = document.getElementById(slot.getAttribute("data-ops-fb-from"));
+      if (src) mount(slot, src, {btnClass: slot.getAttribute("data-ops-feedback-btn") ?? "btn sm"});
+    }
+  }
+
+  window.SAOpsFeedback = {button, mount, mountAll};
+  mountAll();
+})();

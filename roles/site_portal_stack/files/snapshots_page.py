@@ -21,12 +21,13 @@ def filtered(doc, selected):
     return dict(doc, rows=rows, filter=selected)
 
 
-def page_body(base, statics, selected=None):
+def page_body(base, statics, selected=None, fb_attrs=""):
     selected = selected or {}
     return (
-        '<div id="snapshots" class="ok-root" data-base="{base}" data-cluster="{cluster}" data-volume="{volume}">'
+        '<div id="snapshots" class="ok-root" data-base="{base}" data-cluster="{cluster}" data-volume="{volume}"{fb_attrs}>'
         '<header class="sn-heading"><div><small>Operations</small><h1>NetApp snapshots</h1>'
-        '<p id="sn-read-at" role="status">Reading snapshot inventory…</p></div><div id="sn-share"></div></header>'
+        '<p id="sn-read-at" role="status">Reading snapshot inventory…</p></div>'
+        '<div class="sn-head-actions"><div id="sn-share"></div><div id="sn-fb"></div></div></header>'
         '<div id="sn-tiles" class="ok-tiles"></div>'
         '<div class="sn-insights"><section class="ok-card"><h2>Age distribution</h2>'
         '<p class="sn-hint">Click a bar to show those snapshots and their total</p>'
@@ -44,7 +45,7 @@ def page_body(base, statics, selected=None):
         '<script src="{base}static/ops-kit.js?v={kit}" defer></script>'
         '<script src="{base}static/snapshots.js?v={script}" defer></script>'
     ).format(cluster=escape(selected.get("cluster", "")), volume=escape(selected.get("volume", "")),
-             base=escape(base, quote=True), kit=escape(statics.get("ops-kit.js", ""), quote=True),
+             base=escape(base, quote=True), fb_attrs=fb_attrs, kit=escape(statics.get("ops-kit.js", ""), quote=True),
              script=escape(statics.get("snapshots.js", ""), quote=True))
 
 

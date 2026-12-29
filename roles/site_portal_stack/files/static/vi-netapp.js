@@ -5010,6 +5010,10 @@
         "TV view"
       ], {href: wallUrl(true), title: "This page for a TV: big, no clicks. Exit brings you back"}));
     }
+    UI.pageFb = (window.SAOpsFeedback && typeof window.SAOpsFeedback.button === "function")
+      ? window.SAOpsFeedback.button(ROOT, {btnClass: "gl-btn", getLayout: function () { return ST.tab || "overview"; }})
+      : null;
+    if (UI.pageFb) r.appendChild(UI.pageFb);
     var moreBtn = el("button", "gl-btn", ["More", el("span", "gl-chev", "\u25BE", {"aria-hidden": "true"})], {
       type: "button", title: "Center filter, pause, pins, groups, share, feedback log"
     });
@@ -5082,6 +5086,7 @@
     var d = ST.data;
     if (d && d.me) {
       UI.roChip.hidden = !!(d.me.actions_enabled && d.me.can_run);
+      if (UI.pageFb) UI.pageFb.hidden = d.me.can_feedback === false;
     } else {
       UI.roChip.hidden = true;
     }

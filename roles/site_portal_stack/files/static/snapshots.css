@@ -5,6 +5,7 @@
 #snapshots .sn-heading, #snapshots .sn-filters, #snapshots .sn-read, #snapshots .sn-buttons {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 #snapshots .sn-heading { justify-content: space-between; margin-bottom: 14px; }
+#snapshots .sn-head-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 #snapshots small, #sn-read-at, #sn-count { color: var(--muted); font-size: 12px; }
 #sn-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 #sn-tiles .ok-tile { background: var(--card); color: var(--ink); border: 1px solid var(--edge);

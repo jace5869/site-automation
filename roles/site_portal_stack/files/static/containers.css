@@ -53,12 +53,14 @@
 #containers .pc-key-3 {background:var(--ink)}
 #containers .pc-axis {display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap}
 
-#containers > header {position:relative;isolation:isolate;overflow:hidden;padding:1.2rem 1.35rem 0;border-radius:.75rem;background:linear-gradient(110deg,#13363a,#15504e 65%,#16383e);color:#fff}
+#containers > header {position:relative;isolation:isolate;padding:1.2rem 1.35rem 0;border-radius:.75rem;background:linear-gradient(110deg,#13363a,#15504e 65%,#16383e);color:#fff}
 #containers > header small,#containers > header p {color:#d7e9e7}
-#containers .diagram {position:absolute;z-index:-1;right:0;top:0;width:min(42%,24rem);pointer-events:none}
+#containers .pc-head-top {display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:.5rem 1rem}
+#containers .pc-head-actions {display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+#containers .diagram {position:absolute;z-index:-1;right:0;top:0;width:min(42%,24rem);max-height:100%;overflow:hidden;border-radius:0 .75rem 0 0;pointer-events:none}
 #containers .diagram svg {width:100%;fill:none}
 #containers > header .share-teams {position:absolute;right:1rem;bottom:.6rem}
-#containers .pc-tiles {display:flex;flex-wrap:wrap;gap:1rem 2rem;margin:.75rem -1.35rem 0;padding:.6rem 9rem .6rem 1.35rem;background:#102e32}
+#containers .pc-tiles {display:flex;flex-wrap:wrap;gap:1rem 2rem;margin:.75rem -1.35rem 0;padding:.6rem 9rem .6rem 1.35rem;background:#102e32;border-radius:0 0 .75rem .75rem}
 #containers .pc-tiles>div {display:flex;align-items:baseline;gap:.45rem;background:none;padding:0;border:0}
 #containers .pc-tiles strong {font-size:1.4rem}
 #containers .pc-tools [aria-pressed=true],#containers [data-group][aria-pressed=true] {border-color:var(--accent);background:var(--accent);color:var(--bg)}

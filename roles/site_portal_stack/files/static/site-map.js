@@ -837,6 +837,10 @@
     var bBoard = h("button", "sm-btn", [S.board ? "Exit 1920 Board" : "1920 Board"], {type: "button", "aria-pressed": S.board ? "true" : "false"});
     bBoard.addEventListener("click", function () { S.board = !S.board; render(); });
     hudR.appendChild(bBoard);
+    if (!S.board && window.SAOpsFeedback && typeof window.SAOpsFeedback.button === "function") {
+      var smFb = window.SAOpsFeedback.button(ROOT, {btnClass: "sm-btn"});
+      if (smFb) hudR.appendChild(smFb);
+    }
     hud.appendChild(hudR);
     ROOT.appendChild(hud);
 
