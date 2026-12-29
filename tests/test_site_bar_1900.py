@@ -312,7 +312,9 @@ class Browser(unittest.TestCase):
         js("document.querySelector('.b-filterchip a').click()")
         self.wait("!location.search && document.querySelector('#snapshots') && !document.querySelector('.b-filterchip')")
         self.go("containers", "document.querySelector('#containers.b-empty .b-inventory')")
-        self.assertEqual(js("document.querySelectorAll('.b-inventory a').length"), 2)
+        # Docs and the action finder; since 1.201.0 the card head also carries Feedback
+        self.assertEqual(js("document.querySelectorAll('.b-inventory > a').length"), 2)
+        self.assertIn("Feedback", js("document.querySelector('.b-inventory .pc-head-actions').textContent"))
         self.check()
 
 
