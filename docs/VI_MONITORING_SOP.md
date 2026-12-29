@@ -130,11 +130,11 @@ Needs the right: **Hide**. Without it, **Hidden and ignored** is read-only. Unpi
 
 <!-- figure:vi_sop_attention -->
 
-1. Click **Acknowledge** on a row, callout 1, with an optional 60-character note. It shows who and when, moves to **Being worked** and leaves red counts, center cards and **TV view**.
+1. Click **Acknowledge** on a row, callout 1, add an optional 60-character note and click **Save**. It shows who and when, moves to **Being worked** and leaves red counts, center cards and **TV view**.
 2. Click **Undo**, callout 4, to restore it. It also ends if the problem worsens or clears.
-3. Click **Hide** on a row, callout 1, then follow steps 2–4 above. Critical rows read **Bring it back if it gets worse**; broken copies need an end date within 30 days.
-4. Open a group, callout 2, tick members and click **Acknowledge ticked** or **Hide ticked**, or click **Hide all … like this** for a rule.
-5. **Always shown** rows, callout 3, are outages or unreadable items: acknowledge them; they cannot be hidden.
+3. Click **Hide** on a row, callout 1, pick **Hide or ignore this one** if a menu opens, then follow steps 2–4 above. Critical rows read **Bring it back if it gets worse**; broken copies need an end date within 30 days.
+4. Open a group, callout 2, tick members and click **Acknowledge ticked** or **Hide ticked**, or click **Hide all N like this** for a rule.
+5. **Always shown** rows, callout 3, are outages, unreadable items or findings with nothing to hide: acknowledge them; they cannot be hidden.
 
 ## 8. How to add, test or remove a source
 
