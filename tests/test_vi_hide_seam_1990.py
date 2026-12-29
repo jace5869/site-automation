@@ -514,7 +514,10 @@ class ViHideSeamTests(unittest.TestCase):
         self.assertEqual(ref_out["code"], "SA-HIDE-05")
         cdp.js("window.__viOps.refresh()")
         cdp.js("location.hash='#netapp/vol/%s'" % VOL_PIN.replace(":", "%3A"))
-        self.assertTrue(cdp.wait_js("!!document.querySelector('.gl-sheet [data-hx-open=\"vol|%s\"]')" % VOL_PIN, timeout=10))
+        # the refresh is not awaited: open the pop only once the sheet shows the pin
+        self.assertTrue(cdp.wait_js(
+            "(() => { const b = document.querySelector('.gl-sheet [data-hx-open=\"vol|%s\"]');"
+            " return !!b && b.title.indexOf('Pinned') === 0; })()" % VOL_PIN, timeout=10))
         cdp.js("document.querySelector('.gl-sheet [data-hx-open=\"vol|%s\"]').click()" % VOL_PIN)
         self.assertTrue(cdp.wait_js("!!document.querySelector('.hx-pop')", timeout=10))
         self.assertTrue(cdp.js("document.querySelector('.hx-pop input[value=\"hide\"]').disabled"))
