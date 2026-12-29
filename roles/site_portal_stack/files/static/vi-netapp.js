@@ -5340,6 +5340,7 @@
       done();
       if (WALL || failedBefore) renderAll(true);
       else renderHeaderState();
+      if (hasHide() && HX.owed) hxFetchSheet(true);
       if (manual) toast("Read again - nothing changed");
       return;
     }
@@ -5389,7 +5390,7 @@
     ATTN.owed = false;
     done();
     if (GRP.on) grpFetch();
-    if (hasHide()) hxFetchSheet(false);
+    if (hasHide()) hxFetchSheet(!!HX.owed);
     if (manual) toast("Refreshed VI & NetApp telemetry");
   }
   function fetchData(manual, opts) {
@@ -5405,17 +5406,20 @@
     }
     var seq = ++ST.reqSeq;
     if (!fromTimer) {
-      ATTN.settleSeq = seq;
+      ATTN.settleN += 1;
       ATTN.settleUntil = Date.now() + ATTN_SETTLE_MS;
     }
     ST.inflight += 1;
     ST.fetching = true;
+    var finished = false;
     function done() {
+      if (finished) return;
+      finished = true;
       ST.inflight = Math.max(0, ST.inflight - 1);
       ST.fetching = ST.inflight > 0;
-      if (!fromTimer && ATTN.settleSeq === seq) {
-        ATTN.settleSeq = 0;
-        ATTN.settleUntil = 0;
+      if (!fromTimer) {
+        ATTN.settleN = Math.max(0, ATTN.settleN - 1);
+        if (ATTN.settleN === 0) ATTN.settleUntil = 0;
       }
     }
     var headers = {};
@@ -5523,6 +5527,8 @@
     waiters: [],
     loaded: false,
     loading: false,
+    loadingUntil: 0,
+    owed: false,
     error: "",
     byId: Object.create(null),
     detailCache: Object.create(null),
@@ -5889,6 +5895,8 @@
     if (HX.loading && !force) return;
     var seq = ++HX.sheetSeq;
     HX.loading = true;
+    HX.loadingUntil = Date.now() + ATTN_SETTLE_MS;
+    HX.owed = false;
     fetch(HIDE_SRC, {credentials: "same-origin", cache: "no-store"})
       .then(function (r) {
         return readResponseJson(r).then(function (doc) { return {ok: r.ok, status: r.status, doc: doc || {}}; });
@@ -5896,6 +5904,12 @@
       .then(function (res) {
         if (seq !== HX.sheetSeq) return;
         HX.loading = false;
+        HX.loadingUntil = 0;
+        if (attnIsHeld()) {
+          HX.owed = true;
+          ATTN.owed = true;
+          return;
+        }
         if (!res.ok) {
           HX.error = res.doc.error || ("SA-HIDE-07: Hide list cannot be read (HTTP " + res.status + ").");
           renderHeaderState();
@@ -5925,6 +5939,12 @@
       .catch(function (err) {
         if (seq !== HX.sheetSeq) return;
         HX.loading = false;
+        HX.loadingUntil = 0;
+        if (attnIsHeld()) {
+          HX.owed = true;
+          ATTN.owed = true;
+          return;
+        }
         HX.error = "Hide list cannot be read (" + String((err && err.message) || err) + ").";
         renderHeaderState();
         hxFlushWaiters(false);
@@ -7659,13 +7679,14 @@
     listRev: 0,
     holdUntil: 0,
     owed: false,
-    settleSeq: 0,
+    settleN: 0,
     settleUntil: 0,
     notice: null
   };
 
   function attnSettling() {
-    return !!(ATTN.settleSeq && Date.now() < ATTN.settleUntil);
+    var now = Date.now();
+    return (ATTN.settleN > 0 && now < ATTN.settleUntil) || (HX.loading && now < HX.loadingUntil);
   }
   function attnCanStartHold() {
     if (attnIsHeld() || !attnSettling()) return true;
@@ -8548,10 +8569,8 @@
           } else {
             ATTN.notice = {msg: hxErrLine(code, msg)};
             renderPane("overview");
-            if (!attnIsHeld()) {
-              ST.etag = "";
-              fetchData(false);
-            }
+            ST.etag = "";
+            fetchData(false);
           }
         }
       });
