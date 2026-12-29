@@ -11,6 +11,7 @@ import test_ops_glance_1890 as glance
 import test_ops_hide_1990 as old
 import ops_hide as hx
 import ops_model
+import wall_live
 
 
 def cause(doc, kind, name=None):
@@ -19,6 +20,19 @@ def cause(doc, kind, name=None):
 
 def keys(doc):
     return {c["key"] for c in doc["causes"]}
+
+
+def complete_reads(view, db=None):
+    # The rich sample predates several ONTAP fields and report parts.
+    for src in view["sources"].values():
+        if src["kind"] == "ontap":
+            snap = src["snap"]
+            snap.update(schedules={}, snapmirror_src=[])
+            snap.setdefault("version", "9.14")
+            snap.setdefault("interfaces", [])
+    if db is not None:
+        for field in ("clusters", "snapmirror"):
+            db["parts"].setdefault(field, dict(rows=[], errors=[]))
 
 
 class Attention(unittest.TestCase):
@@ -110,6 +124,19 @@ class Attention(unittest.TestCase):
         self.assertEqual(doc["summary"]["alerts_open"], 0)
         self.assertEqual(doc["alerts"]["counts"]["open"], 0)
         self.assertEqual(doc["alerts"]["items"], before["alerts"]["items"])
+
+    def test_ack_broken_copy_leaves_p1_and_tv_but_keeps_copy_measurements(self):
+        before = self.read()
+        broken = cause(before, "snapmirror")
+        self.assertEqual(broken["pri"], "P1")
+        self.assertIn(broken["key"], before["tv"]["keys"])
+        self.change("ack", broken)
+        after = self.read()
+        self.assertEqual(after["counts"]["p1"], before["counts"]["p1"] - 1)
+        self.assertNotIn(broken["key"], after["tv"]["keys"])
+        for doc in (before, after):
+            net = next(c["netapp"] for c in doc["center_health"] if c["code"] == broken["site"])
+            self.assertEqual((net["sm_broken"], net["sm_ok"], net["sm_total"]), (1, 0, 2))
 
     def test_quiet_copies_and_hosts(self):
         before = self.read()
@@ -243,6 +270,7 @@ class Attention(unittest.TestCase):
         for fault in ("restart", "failed", "partial", "empty", "late", "missing field", "db outage", "db partial"):
             with self.subTest(fault=fault):
                 self.view, self.fleet, self.db = glance.fixture.make_rich_fixture()
+                complete_reads(self.view, self.db)
                 doc = self.read()
                 self.change("ack", *doc["causes"])
                 saved = self.store.read()["acks"]
@@ -272,7 +300,188 @@ class Attention(unittest.TestCase):
                 self.assertEqual(self.store.read()["acks"], saved)
             Path(self.store.path).unlink(missing_ok=True)
 
+    def check_absent(self, row, gone=False):
+        self.assertNotIn(row["key"], keys(self.read()))
+        doc = self.store.read()
+        self.assertEqual([a["id"] for a in doc["acks"]], [] if gone else [row["key"]])
+        self.assertEqual([e["op"] for e in doc["history"]], ["gone", "ack"] if gone else ["ack"])
+
+    def test_drift_needs_the_other_clusters(self):
+        complete_reads(self.view, self.db)
+        row = cause(self.read(), "drift", "na-siteb-01")
+        self.change("ack", row)
+        sources = self.view["sources"]
+        others = [sources["ontap:na-sitea-01"], sources["ontap:na-sitec-01"]]
+        saved = [s["snap"] for s in others]
+        for src in others:
+            src.update(state="error", snap={})
+        self.check_absent(row)
+        for src, snap in zip(others, saved):
+            src.update(state="ok", snap=snap)
+        sources["ontap:na-siteb-01"]["snap"]["version"] = self.na["version"]
+        self.check_absent(row, gone=True)
+
+    def test_live_node_needs_report_takeover(self):
+        complete_reads(self.view, self.db)
+        self.view["sources"]["ontap:na-siteb-01"]["snap"]["nodes"][1]["takeover"] = None
+        row = cause(self.read(), "node_ha", "na-siteb-01b")
+        self.change("ack", row)
+        self.assertIn("db:netapp", self.store.read()["acks"][0]["sources"])
+        db, self.db = self.db, None
+        self.check_absent(row)
+        self.db = db
+        db["parts"]["nodes"]["rows"][3].update(takeover="Possible", st="ok")
+        self.check_absent(row, gone=True)
+
+    def test_live_only_volume_needs_all_clusters(self):
+        self.db = None
+        complete_reads(self.view)
+        vol = dict(name="vol_sitea_logs_01", svm="svm", state="online", size=100, used=98)
+        self.na["volumes"].append(vol)
+        row = cause(self.read(), "capacity", vol["name"])
+        self.change("ack", row)
+        vol["used"] = 10
+        other = self.view["sources"]["ontap:na-sitec-01"]
+        other["state"] = "error"
+        self.check_absent(row)
+        other["state"] = "ok"
+        self.check_absent(row, gone=True)
+
+    def test_stale_report_rows_require_a_complete_report_even_if_empty(self):
+        complete_reads(self.view, self.db)
+        self.db.update(aggrs=[], volumes=[])
+        self.db["run"]["old"] = True
+        row = cause(self.read(), "snapmirror")
+        self.change("ack", row)
+        self.assertIn("db:netapp", self.store.read()["acks"][0]["sources"])
+        self.copies.pop(0)
+        db, self.db = self.db, None
+        self.check_absent(row)
+        self.db = db
+        for part in db["parts"].values():
+            part["rows"] = []
+        self.check_absent(row)
+        db["run"]["old"] = False
+        self.check_absent(row, gone=True)
+
+    def test_empty_report_at_ack_does_not_require_db(self):
+        complete_reads(self.view, self.db)
+        self.db.update(aggrs=[], volumes=[])
+        for part in self.db["parts"].values():
+            part["rows"] = []
+        row = cause(self.read(), "snapmirror")
+        self.change("ack", row)
+        self.copies.pop(0)
+        self.db = None
+        self.check_absent(row, gone=True)
+
+    def test_later_stale_report_does_not_block_live_only_ack(self):
+        complete_reads(self.view, self.db)
+        db, self.db = self.db, None
+        row = cause(self.read(), "snapmirror")
+        self.change("ack", row)
+        self.copies.pop(0)
+        self.db = db
+        db["run"]["old"] = True
+        self.check_absent(row, gone=True)
+
+    def test_host_down_recovers_with_shape_alone(self):
+        a, b = [s for s in self.view["sources"].values() if s["kind"] == "vcenter"]
+        host = {"name": "esx01.sitea.corp.example.mil"}
+        objs = [("HostSystem", "host-1", host)]
+        for state in ("ok", "error"):
+            with self.subTest(other=state):
+                host["runtime.connectionState"] = "notResponding"
+                a["snap"] = wall_live.shape(objs)
+                row = cause(self.read(), "host_down", "esx01")
+                self.change("ack", row)
+                host["runtime.connectionState"] = "connected"
+                a["snap"] = wall_live.shape(objs)
+                b["state"] = state
+                self.check_absent(row, gone=True)
+            Path(self.store.path).unlink(missing_ok=True)
+
+    def test_service_recovery_needs_a_positive_total(self):
+        self.vc["svc_health"] = dict(total=2, healthy=0)
+        row = cause(self.read(), "vc_services")
+        self.change("ack", row)
+        for health in ({}, {"total": 0}, "healthy", {"total": "unknown"}):
+            with self.subTest(health=health):
+                self.vc["svc_health"] = health
+                self.check_absent(row)
+        self.vc["svc_health"] = dict(total=2, healthy=2)
+        self.check_absent(row, gone=True)
+
+    def test_vcenter_cert_and_alarm_need_only_their_own_health_field(self):
+        self.vc.update(cert_days=0, vc_alarms=[dict(name="SITEA alarm", color="red")])
+        doc = self.read()
+        cert = cause(doc, "cert")
+        alarm = next(c for c in doc["causes"] if "SITEA alarm" in c["title"])
+        self.change("ack", cert, alarm)
+        del self.vc["cert_days"], self.vc["vc_alarms"]
+        self.read()
+        self.assertEqual({a["id"] for a in self.store.read()["acks"]}, {cert["key"], alarm["key"]})
+        self.vc["cert_days"] = 365
+        self.read()
+        self.assertEqual([a["id"] for a in self.store.read()["acks"]], [alarm["key"]])
+        self.vc["vc_alarms"] = []
+        self.read()
+        self.assertFalse(self.store.read()["acks"])
+
+    def test_host_cert_does_not_need_vcenter_cert(self):
+        self.hosts[1]["cert_not_after"] = glance.NOW + 86400
+        row = cause(self.read(), "cert", "esx02")
+        self.change("ack", row)
+        self.hosts[1]["cert_not_after"] = glance.NOW + 365 * 86400
+        self.check_absent(row, gone=True)
+
+    def test_unmanaged_needs_both_local_vcenter_and_fleet(self):
+        row = cause(self.read(), "unmanaged")
+        self.change("ack", row)
+        fleet, self.fleet = self.fleet, None
+        self.check_absent(row)
+        self.fleet = fleet
+        fleet["nodes"] = []
+        vms = self.vc.pop("vms")
+        self.check_absent(row)
+        self.vc["vms"] = vms
+        self.check_absent(row, gone=True)
+
+    def test_host_needs_all_local_lists_but_no_other_vcenter(self):
+        row = cause(self.read(), "host_load")
+        self.change("ack", row)
+        self.hosts[0].update(cpu_pct=10, mem_pct=10, triggered=[])
+        next(s for s in self.view["sources"].values() if s["snap"] is self.vc2).update(state="error", snap={})
+        for field in ("hosts", "datastores", "clusters", "vms"):
+            with self.subTest(field=field):
+                saved = self.vc.pop(field)
+                self.check_absent(row)
+                self.vc[field] = saved
+        self.check_absent(row, gone=True)
+
+    def test_copy_needs_all_clusters_and_report_parts(self):
+        complete_reads(self.view, self.db)
+        row = cause(self.read(), "snapmirror")
+        self.change("ack", row)
+        self.copies.pop(0)
+        other = self.view["sources"]["ontap:na-sitec-01"]
+        snap = other["snap"]
+        other.update(state="error", snap={})
+        self.check_absent(row)
+        other.update(state="ok", snap=snap)
+        other["at"] -= 300
+        self.check_absent(row)
+        other["at"] += 300
+        for data in (snap, self.db["parts"]):
+            for field in list(data):
+                with self.subTest(field=field):
+                    saved = data.pop(field)
+                    self.check_absent(row)
+                    data[field] = saved
+        self.check_absent(row, gone=True)
+
     def test_only_owner_can_confirm_clear(self):
+        complete_reads(self.view, self.db)
         doc = self.read()
         host, disk = cause(doc, "host_load"), cause(doc, "disk")
         self.change("ack", host, disk)
@@ -292,7 +501,8 @@ class Attention(unittest.TestCase):
         self.view = old.view(glance.NOW)
         self.view["sources"]["ontap:SITEA"]["snap"]["volumes"][0]["used"] = 10
         lun = dict(c="SITEA", svm="svm_a", v="vol_1", lun="disk1", state="online", st="critical")
-        db = self.db = dict(run=self.db["run"], volumes=[lun])
+        db = self.db = dict(run=self.db["run"], volumes=[lun], aggrs=[], parts=self.db["parts"])
+        complete_reads(self.view, db)
         row = cause(self.read(), "capacity", "vol_1")
         self.change("ack", row)
         self.db = None
@@ -302,6 +512,37 @@ class Attention(unittest.TestCase):
         lun["st"] = "ok"
         self.read()
         self.assertFalse(self.store.read()["acks"])
+
+    def test_group_retry_skips_held_members(self):
+        self.hosts[1]["cpu_pct"] = 93
+        a, b = [c for c in self.read()["causes"] if c["kind"] == "host_load"]
+        self.assertEqual(a["group"]["key"], b["group"]["key"])
+        request = dict(op="ack", keys=[a["key"], b["key"]], note="SITEA second", revision=self.ctx.doc["revision"])
+        self.change("ack", a, note="SITEA first")
+        first = self.store.read()["acks"][0]
+        self.now += 10
+
+        def retry():
+            return self.store.change(old.OPERATOR2, request, self.ctx.inventory, causes=self.ctx.causes)
+
+        with self.assertRaises(hx.HideError) as conflict:
+            retry()
+        self.assertEqual(conflict.exception.status, 409)
+        request["revision"] = self.read()["hx"]["revision"]
+        reply = retry()
+        saved = self.store.read()
+        self.assertEqual(saved["acks"][0], first)
+        self.assertEqual((reply["changed"], reply["skipped"], reply["skipped_by"]), (1, 1, [old.OPERATOR1]))
+        self.assertEqual([e["id"] for e in saved["history"]], [b["key"], a["key"]])
+        self.assertEqual(saved["acks"][1]["note"], request["note"])
+        request["revision"] = reply["revision"]
+        again = retry()
+        self.assertEqual((again["changed"], again["skipped"], again["undo_id"]), (0, 2, ""))
+        self.assertEqual(again["skipped_by"], sorted([old.OPERATOR1, old.OPERATOR2]))
+        self.assertEqual(self.store.read(), saved)
+        self.store.change(old.OPERATOR2, dict(op="restore", revision=reply["revision"], undo_id=reply["undo_id"]),
+                          self.ctx.inventory)
+        self.assertEqual(self.store.read()["acks"], [first])
 
     def test_group_member_ack_and_undo(self):
         self.hosts[1]["cpu_pct"] = 93
@@ -568,6 +809,7 @@ class Attention(unittest.TestCase):
         self.assertEqual(self.read()["counts"], before["counts"])
 
     def test_gone(self):
+        complete_reads(self.view, self.db)
         row = cause(self.read(), "host_load")
         self.change("ack", row)
         self.hosts[0].update(cpu_pct=10, mem_pct=10, triggered=[])
@@ -660,6 +902,7 @@ class Route(unittest.TestCase):
         src["snap"] = snap
         self.assertIn("ack", cause(self.call(path="/api/ops"), "capacity", "vol_1"))
         snap["volumes"][0]["used"] = 10
+        complete_reads(self.source)
         self.assertEqual(self.call(path="/api/ops")["hx"]["revision"], 2)
         self.assertEqual([e["op"] for e in self.call()["history"]], ["gone", "ack"])
 

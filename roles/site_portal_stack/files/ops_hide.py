@@ -384,11 +384,19 @@ class HideStore:
                 result = Resolution(dict(doc, today=today, error=""), pins)
                 result.resolve(inventory)
                 baselines = {}
+                reply = {}
                 if op in ("ack", "unack") or (op in ("set", "edit") and "keys" in body):
                     keys = body["keys"]
                     _check(isinstance(keys, list) and keys and all(_text(k) for k in keys) and len(set(keys)) == len(keys))
                     if len(keys) > 100:
                         raise HideError(6)
+                    if op in ("ack", "unack"):
+                        acks = {a["id"]: a for a in doc["acks"]}
+                    if op == "ack":
+                        # A retry can carry the original selection across a revision conflict.
+                        skipped = [acks[k]["by"] for k in keys if k in acks]
+                        reply.update(skipped=len(skipped), skipped_by=sorted(set(skipped)))
+                        keys = [k for k in keys if k not in acks]
                     if not set(keys) <= (causes or {}).keys():
                         raise HideError(13)
                     if op in ("set", "edit"):
@@ -408,8 +416,11 @@ class HideStore:
                     return result.preview(_group(body))
                 if op in ("ack", "unack"):
                     events = []
-                    acks = {a["id"]: a for a in doc["acks"]}
                     note = _note(body.get("note", ""))
+                    if not keys:
+                        # No write, history entry or invalidation of the last real undo.
+                        result.problems = problems
+                        return dict(revision=rev, changed=0, undo_id="", n=result.counts(), **reply)
                     for key in keys:
                         if op == "ack":
                             ack = dict(id=key, by=actor, at=at, note=note, sources=causes[key]["sources"],
@@ -453,7 +464,7 @@ class HideStore:
             if op != "restore":
                 uid = uuid.uuid4().hex
                 self.undos[uid] = (actor, doc["revision"], now.timestamp() + 60, before, events)
-            return dict(revision=doc["revision"], changed=len(events), undo_id=uid, n=updated.counts())
+            return dict(revision=doc["revision"], changed=len(events), undo_id=uid, n=updated.counts(), **reply)
 
 
 def _ack_event(ack, op, actor, at, title):

@@ -18,6 +18,7 @@ import os
 import re
 import threading
 
+from netapp_live import PARTS as NETAPP_PARTS
 from ontap_keys import lun_rel      # 1.157.0: the one LUN identity rule (a tiny standalone module)
 import time
 from urllib.parse import quote
@@ -506,24 +507,27 @@ def _host_cert_info(host, now, cert_warn, cert_crit):
 
 def _vc_svc_info(snap, up, why):
     if not up:
-        return "Unreachable", "crit", why or "vCenter not answering"
+        return "Unreachable", "crit", why or "vCenter not answering", False
     sh = snap.get("svc_health")
     if sh is None and isinstance(snap.get("vcenter_health"), dict):
         sh = snap["vcenter_health"].get("svc_health")
     if isinstance(sh, dict):
-        ok_n = int(sh.get("healthy") or 0)
-        tot = int(sh.get("total") or 0)
+        try:
+            ok_n = int(sh.get("healthy") or 0)
+            tot = int(sh.get("total") or 0)
+        except (TypeError, ValueError, OverflowError):
+            tot = 0
         note = str(sh.get("note") or "").strip()
-        if tot > 0:
+        if tot > 0 and not isinstance(sh.get("total"), bool):
             if ok_n < tot:
                 sev = "crit" if ok_n <= max(0, tot - 2) or sh.get("critical") else "warn"
-                return "%d/%d Degraded" % (ok_n, tot), sev, note or "%d service(s) unhealthy" % (tot - ok_n)
-            return "%d/%d Healthy" % (ok_n, tot), "ok", note or "All vCenter services running"
+                return "%d/%d Degraded" % (ok_n, tot), sev, note or "%d service(s) unhealthy" % (tot - ok_n), True
+            return "%d/%d Healthy" % (ok_n, tot), "ok", note or "All vCenter services running", True
     elif isinstance(sh, str) and sh.strip():
         low = sh.lower()
         sev = "crit" if ("down" in low or "crit" in low or "fail" in low) else ("warn" if "degrad" in low or "warn" in low else "ok")
-        return sh.strip(), sev, str(snap.get("svc_note") or sh).strip()
-    return "Connected", "ok", "vCenter API answering (service summary not reported)"
+        return sh.strip(), sev, str(snap.get("svc_note") or sh).strip(), False
+    return "Connected", "ok", "vCenter API answering (service summary not reported)", False
 
 
 def _cap_samples(cap_hist, *keys):
@@ -712,33 +716,17 @@ def _memberships(vm):
     yield from vm.get("memberships") or ()
 
 
-def _alert_sources(a, live_owners, db_lun_alerts):
-    """Reads needed to confirm this alert cleared, including DB additions to live volumes."""
-    cond, oid = a["condition"], a["object_id"]
+def _alert_sources(a, netapp_sources):
+    """Absence needs a complete NetApp refresh or a complete read of the owning vCenter."""
     if a["source"] == "ontap":
-        if cond == "unreachable":
-            return ["ontap:" + oid]
-        field = {"aggr_capacity": "aggrs", "vol_health": "volumes", "vol_snapshot": "volumes",
-                 "lun_state": "volumes", "node_health": "nodes", "version_drift": "clusters",
-                 "disk_health": "disks", "perf_latency": "perf"}.get(cond, cond)
-        owner = live_owners.get(a["id"]) or live_owners.get((field, oid), "db:" + field)
-        if cond == "vol_health" and oid in db_lun_alerts:
-            return [owner, "db:volumes"]
-        return [owner]
-    vc = "vc:" + oid.partition(":")[0]
-    if cond == "unreachable":
-        return [vc]
-    if cond == "unmanaged":
-        return [vc + ":hosts", "sw:fleet"]
-    if cond in ("vm_locked", "snapshots"):
-        return [vc + ":hosts", vc + ":vms"]
-    if cond.startswith("cluster_"):
-        return [vc + ":hosts", vc + ":clusters"]
-    field = {"services": "svc_health", "alarm": "vc_alarms", "ds_capacity": "datastores",
-             "ds_inaccessible": "datastores"}.get(cond.partition(":")[0], "hosts")
-    if cond == "cert_expiry" and a["source"] == "vcenter":
-        field = "cert_days"
-    return [vc + ":" + field]
+        return netapp_sources
+    vc = "vc:" + a["object_id"].partition(":")[0]
+    if a["source"] == "vcenter":
+        field = {"services": "svc_health", "cert_expiry": "cert_days", "alarm": "vc_alarms"}.get(
+            a["condition"].partition(":")[0])
+        if field:
+            return [vc, vc + ":" + field]
+    return [vc, "sw:fleet"] if a["condition"] == "unmanaged" else [vc]
 
 
 def _storage_services(datastores, volumes, aggregates, alerts):
@@ -962,8 +950,6 @@ def build_ops_model(
     p1_alerts, p2_alerts, p3_alerts = [], [], []
     extra = {}
     snapshot_inputs = {}
-    live_owners = {}
-    db_lun_alerts = set()
     snap_limits = (snap_warn_d, snap_crit_d, snap_warn_gb, snap_crit_gb)
 
     def snapshot_alert(host, members, complete=True):
@@ -1009,13 +995,19 @@ def build_ops_model(
         why = str(src.get("why") or "").strip()
         snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
         up = state == "ok" and bool(snap)
+        cert_days, cert_state, cert_note = _vc_cert_info(snap, cert_warn, cert_crit)
+        svc_health, svc_state, svc_note, svc_read = _vc_svc_info(snap, up, why)
         if hide is not None and up and fresh == "ok":
-            if not snap.get("failed"):
-                health = snap.get("vcenter_health") or {}
-                hide.complete.add("vc:" + vc_id)
-                for field in ("hosts", "vms", "clusters", "datastores", "vc_alarms", "cert_days", "svc_health"):
-                    if snap.get(field) is not None or isinstance(health, dict) and health.get(field) is not None:
-                        hide.complete.add("vc:" + vc_id + ":" + field)
+            if (not snap.get("failed") and
+                    all(isinstance(snap.get(k), list) for k in ("hosts", "vms", "clusters", "datastores"))):
+                vc = "vc:" + vc_id
+                hide.complete.add(vc)
+                if svc_read:
+                    hide.complete.add(vc + ":svc_health")
+                if cert_days is not None:
+                    hide.complete.add(vc + ":cert_days")
+                if isinstance(snap.get("vc_alarms"), list):
+                    hide.complete.add(vc + ":vc_alarms")
             for kind, field in (("ds", "datastores"), ("host", "hosts"), ("vm", "vms")):
                 if snap.get(field) is not None:
                     hide.read_sources.add((kind, vc_name.casefold()))
@@ -1027,8 +1019,6 @@ def build_ops_model(
             "as_of": _fmt_utc(at, zone), "why": why,
         })
         mapping_available = mapping_available and up and fresh != "stale"
-        cert_days, cert_state, cert_note = _vc_cert_info(snap, cert_warn, cert_crit)
-        svc_health, svc_state, svc_note = _vc_svc_info(snap, up, why)
         # Child names can contain another site's prefix. Only the owner identifies a center.
         site_lbl = _site_of_name(vc_name, site_pat, "" if up else "unknown")
 
@@ -1943,8 +1933,6 @@ def build_ops_model(
             else:
                 # LUN online/offline state was not read: NEVER mark healthy from DB capacity "ok"
                 lsev, lstate = "unknown", db_st or "state unknown"
-            if lsev in ("warn", "crit") and lstate not in LUN_BAD_STATES:
-                db_lun_alerts.add(_vol_id(*key))
             size = db_r.get("size") if db_r.get("src") in (None, "LUN written") else None
             lun_map[lname] = dict(state=lstate, sev=lsev, stale=db_stale, size=size, path=db_r.get("lun") or lname)
         rows = []
@@ -1996,6 +1984,8 @@ def build_ops_model(
     )
 
     mirror_roles = {}
+    netapp_sources = []
+    clusters_complete = True
     if ontap_srcs:
         na_source = "live"
         for src_key, src in ontap_srcs:
@@ -2011,12 +2001,14 @@ def build_ops_model(
             snap = src.get("snap") if isinstance(src.get("snap"), dict) else {}
             cl = str(snap.get("cluster") or addr)
             cl_site = _site_of_name(cl, site_pat, "")
+            cl_ver = str(snap.get("version") or "").strip()
+            netapp_sources.append("ontap:" + addr.casefold())
+            if (fresh != "ok" or snap.get("failed") or not snap.get("cluster") or not cl_ver
+                    or not isinstance(snap.get("schedules"), dict)
+                    or not all(isinstance(snap.get(k), list) for k in
+                               ("aggrs", "volumes", "luns", "interfaces", "snapmirror", "snapmirror_src", "nodes"))):
+                clusters_complete = False
             if hide is not None and state == "ok" and fresh == "ok":
-                if snap and not snap.get("failed"):
-                    hide.complete.add("ontap:" + addr.casefold())
-                    for field in ("aggrs", "volumes", "luns", "snapmirror", "nodes", "version"):
-                        if snap.get(field) is not None:
-                            hide.complete.add(_chain_id("ontap", cl, field))
                 for kind, field in (("aggr", "aggrs"), ("vol", "volumes"), ("lun", "luns"),
                                     ("snap", "volumes"), ("copy", "snapmirror")):
                     if snap.get(field) is not None and field not in (snap.get("failed") or {}):
@@ -2047,7 +2039,6 @@ def build_ops_model(
             # A failed poll keeps the last snapshot: its rows stay (marked stale, age shown) so a 99% P1 never disappears
 
             # Cluster ONTAP version
-            cl_ver = str(snap.get("version") or "").strip()
             live_nodes = [n for n in (snap.get("nodes") or ()) if isinstance(n, dict) and n.get("name")]
             if cl_ver:
                 seen_clusters_ver.add(cl)
@@ -2137,7 +2128,6 @@ def build_ops_model(
                     l_site = cl_site
                     l_obj = _vol_id(cl, l_svm, l_vol or l_name, l_full)
                     k_lun = _alert_key("ontap", l_obj, "lun_state")
-                    live_owners[k_lun] = _chain_id("ontap", cl, "luns")
                     p1_alerts.append({
                         "id": k_lun, "key": k_lun, "source": "ontap", "object_id": l_obj, "condition": "lun_state",
                         "pri": "P1", "site": l_site, "asset": "%s · %s" % (l_vol or l_name, cl),
@@ -2275,7 +2265,6 @@ def build_ops_model(
                     is_p1 = sm_sev == "crit"
                     sm_full_obj = "%s|%s" % (sm_cl.casefold(), dst_p)
                     k_sm = _alert_key("ontap", sm_full_obj, "snapmirror")
-                    live_owners[k_sm] = _chain_id("ontap", cl, "snapmirror")
                     (p1_alerts if is_p1 else p2_alerts).append({
                         "id": k_sm, "key": k_sm, "source": "ontap", "object_id": sm_full_obj, "condition": "snapmirror",
                         "pri": "P1" if is_p1 else "P2", "site": route["dst_site"], "asset": dst_p or sm_cl,
@@ -2286,22 +2275,20 @@ def build_ops_model(
                         "ad_impact": False, "ad_dc": "", "target_slide": 1, "item_type": "alert",
                     })
 
-    # Remember the collecting source before DB-only rows join the live inventory.
     if hide is not None:
-        for field, items in (("aggrs", aggrs_out), ("volumes", vols_out)):
-            for item in items:
-                live_owners[field, item["id"]] = _chain_id("ontap", item["cluster"], field)
-        for cl, node in seen_nodes:
-            live_owners["nodes", _chain_id(cl, node)] = _chain_id("ontap", cl, "nodes")
-        for cl in seen_clusters_ver:
-            live_owners["clusters", cl] = _chain_id("ontap", cl, "version")
-        if not db_stale and db_read_at is not None:
-            for field in ("aggrs", "volumes"):
-                if nal_shown.get(field) is not None:
-                    hide.complete.add("db:" + field)
-            for field, part in nal_parts.items():
-                if isinstance(part, dict) and part.get("rows") is not None and not part.get("errors"):
-                    hide.complete.add("db:" + field)
+        # Every currently configured cluster must be complete, even for DB-only acks.
+        if clusters_complete:
+            hide.complete.update(netapp_sources)
+            if (not db_stale and db_read_at is not None
+                    and all(isinstance(nal_shown.get(k), list) for k in ("aggrs", "volumes"))
+                    and all(isinstance(nal_parts.get(k), dict) and isinstance(nal_parts[k].get("rows"), list)
+                            and not nal_parts[k].get("errors") for k in NETAPP_PARTS)):
+                hide.complete.add("db:netapp")
+        # Save the DB dependency only for shown rows (even stale ones).
+        # A later complete report can be empty.
+        if isinstance(nal_shown, dict) and (nal_shown.get("aggrs") or nal_shown.get("volumes") or
+                any(isinstance(nal_parts.get(k), dict) and nal_parts[k].get("rows") for k in NETAPP_PARTS)):
+            netapp_sources.append("db:netapp")
 
     # Merge any NetApp DB aggregates, volumes, LUNs, SnapMirror, HA nodes, cluster versions not covered by live ONTAP
     if isinstance(nal_shown, dict) and (nal_shown.get("aggrs") or nal_shown.get("volumes") or nal_parts):
@@ -3163,7 +3150,7 @@ def build_ops_model(
         if alert["not_read"]:
             not_read += 1
     if hide is not None:
-        hide.alert_sources = {a["id"]: _alert_sources(a, live_owners, db_lun_alerts) for a in all_alerts}
+        hide.alert_sources = {a["id"]: _alert_sources(a, netapp_sources) for a in all_alerts}
     causes = None
     worked = set()
     if hide is not None and hide.doc.get("acks"):
