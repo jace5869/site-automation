@@ -20,6 +20,11 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+
+# The goldens list every variable name that reaches ACT. A test runner's own ACT_TEST_* variables (the podman job test
+# sets ACT_TEST_COLLECTIONS) are not the product's: without this a full run started from that shell fails four cases.
+for _n in [n for n in os.environ if n.startswith("ACT_TEST_")]:
+    del os.environ[_n]
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
