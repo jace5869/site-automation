@@ -3177,7 +3177,8 @@ class DemandsStore(object):
         # Keep the older jobs' allowance. Live reviews can also retry the first call without a cap.
         parts = int(sources.get("parts") or 0)
         asks = parts + 2 + bool(sources["max_tokens"]) if "max_tokens" in sources else 2 * (parts + 1)
-        return (now - started).total_seconds() > asks * int(sources.get("model_timeout", 600)) + 600
+        timeout = int(sources.get("model_timeout", 600 if "max_tokens" in sources else 180))
+        return (now - started).total_seconds() > asks * timeout + 600
 
     def cache_attachment_text(self, extract, limit=None, number=None):
         """EE only. Fetch one blob at a time and commit each completed version."""

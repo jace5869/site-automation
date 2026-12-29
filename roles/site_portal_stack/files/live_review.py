@@ -2,6 +2,8 @@
 import copy
 import json
 import logging
+import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -10,6 +12,12 @@ import ask_act as ask
 import demands_store as ds
 import review_schema as schema
 
+try:
+    import pymysql
+    DB_ERRORS = (sqlite3.Error, pymysql.Error)
+except ImportError:
+    DB_ERRORS = (sqlite3.Error,)
+
 
 EVIDENCE_ERROR = "ACT-R10: could not read the evidence. Check the TAP and attachments and run the review again."
 STORE_ERROR = "ACT-R11: could not save or reload the review. Check the report database and reopen the demand."
@@ -17,32 +25,32 @@ START_ERROR = "ACT-R12: could not start the review worker. Check portal resource
 UNKNOWN_ERROR = "ACT-R03: the review failed unexpectedly. Check the portal log for this demand number."
 
 
-def _json_open(text):
-    """Scan just the first JSON object, ignoring quoted brackets and escaped quotes."""
-    stack = []
-    quoted = escaped = False
-    for char in text:
-        if not stack and char != "{":
-            continue
-        if quoted:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                quoted = False
-        elif char == '"':
-            quoted = True
-        elif char in "{[":
-            stack.append("}" if char == "{" else "]")
-        elif char in "}]":
-            if stack.pop() != char or not stack:
-                return False
-    return bool(stack)
+def _cut_json(exc):
+    """Only a failure at the end of the decoded candidate suggests a cut."""
+    if not isinstance(exc, json.JSONDecodeError):
+        return False
+    tail = exc.doc[exc.pos:]
+    if exc.msg.startswith("Unterminated string") or not tail.strip():
+        return True
+    if exc.msg == "Expecting value":
+        return tail in ("t", "tr", "tru", "f", "fa", "fal", "fals", "n", "nu", "nul", "-")
+    if exc.msg.startswith("Invalid \\u"):
+        return bool(re.fullmatch(r"u[0-9a-fA-F]{0,3}", tail))
+    # The decoder consumes the valid numeric prefix before reporting the delimiter error.
+    return exc.doc[exc.pos - 1].isdigit() and bool(re.fullmatch(r"\.|[eE][+-]?", tail))
 
 
-def _format_error(exc, limit, attempt):
-    if isinstance(exc, json.JSONDecodeError) and _json_open(exc.doc):
+def _format_error(exc, limit, attempt, raw=None):
+    cut = _cut_json(exc)
+    # A brace pair in the introduction can make parse stop before the actual review.
+    if not cut and isinstance(raw, str):
+        later = re.search(r'\}[^{}]*(\{\s*")', raw)
+        if later:
+            try:
+                schema.parse(raw[later.start(1):], ())
+            except ValueError as candidate:
+                cut = _cut_json(candidate)
+    if cut:
         return ("ACT-R04: the model cut the answer at its output limit. Raise demands_act_max_tokens "
                 "(now %s) and run Site portal - deploy." % (limit or "ACT's own limit"))
     if not attempt:
@@ -216,6 +224,8 @@ class Reviews:
         try:
             try:
                 data = self.store.act_input(num, live=True)
+            except DB_ERRORS as exc:
+                return self._start_error(num, STORE_ERROR, exc)
             except Exception as exc:
                 if isinstance(exc, ValueError) and str(exc) == "Unknown demand":
                     raise
@@ -239,12 +249,15 @@ class Reviews:
                 run.worker.start()
                 started = True
             except RuntimeError as exc:
+                run.emit("error", dict(error=START_ERROR, code="ACT-R12", stopped=False, by=False))
                 with self.lock:
                     self.runs.pop(num, None)
                 self.store.finish_review(num, run.rid, "", {}, START_ERROR, coverage=_failure(START_ERROR, exc))
                 return 503, {"error": START_ERROR}
             return 200, run
         except ValueError as exc:
+            if str(exc).startswith("Review disabled because this demand is "):
+                return 409, dict(code="ACT-R09", error=str(exc))
             return (404 if str(exc) == "Unknown demand" else 409), {"error": str(exc)}
         except Exception as exc:
             return self._start_error(num, STORE_ERROR, exc)
@@ -309,7 +322,11 @@ class Reviews:
             parts = schema.questions(text, self.cfg.demands_act_max_chars)
             if parts:
                 coverage["parts"] = len(parts)
-                self.store.review_parts(run.number, run.rid, len(parts))
+                try:
+                    self.store.review_parts(run.number, run.rid, len(parts))
+                except Exception:
+                    error = STORE_ERROR
+                    raise
                 answers = {}
                 for part in parts:
                     key = part["key"]
@@ -323,7 +340,8 @@ class Reviews:
                         coverage["not_read"].append(dict(name="Part " + key, reason="no_text", detail=str(exc)))
                 text, coverage["unread"] = schema.combine(answers)
                 if not text:
-                    raise ask.AskError("error")
+                    timed_out = all(a.get("reason") == "timeout" for a in answers.values())
+                    raise ask.AskError("timeout" if timed_out else "error")
             fields = schema.field_names(self.cfg.demands_act_fields)
             for attempt in range(2):
                 raw, model = call(text, schema.prompt(fields), "Writing the combined review" if parts else "Writing the review", True)
@@ -331,7 +349,7 @@ class Reviews:
                     answer = schema.parse(raw, fields)
                     break
                 except ValueError as exc:
-                    error = _format_error(exc, opts.env.get("ACT_MAX_TOKENS"), attempt)
+                    error = _format_error(exc, opts.env.get("ACT_MAX_TOKENS"), attempt, raw)
                     if error:
                         raise
 

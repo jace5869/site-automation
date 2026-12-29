@@ -616,11 +616,11 @@ class Review(unittest.TestCase):
         cfg.ask_act.act = str(self.root / "fake_act.py")
         answer = json.loads(json.dumps(ANSWER))
         answer["gaps"][0]["quote"] = "Pilot"
-        Path(cfg.ask_act.act).write_text(f"""import json, sys, time
+        Path(cfg.ask_act.act).write_text(f"""import json, os, sys, time
 from pathlib import Path
 text = sys.stdin.read()
 with Path(__file__).with_suffix('.calls').open('a') as calls:
-    calls.write(json.dumps([sys.argv[-1], text]) + '\\n')
+    calls.write(json.dumps([sys.argv[-1], text, os.environ.get("ACT_MAX_TOKENS")]) + '\\n')
 time.sleep({delay})
 answer = {'"invalid"' if invalid else repr(answer)} if 'draft EA demand' in sys.argv[-1] else 'Part facts'
 with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
@@ -699,12 +699,26 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
         self.assertIn("ACT's own limit", row["error"])
         self.assertFalse(row["sources"]["limit_passed"])
 
-    def test_json_still_open(self):
-        check = sp.live_review._json_open
-        self.assertTrue(check(r'{"x":"}\"[\\", "items":['))
-        self.assertFalse(check(r'{"x":"{\"[\\", "items":[]} extra {'))
-        self.assertFalse(check('{"x":true} then a quote "'))
-        self.assertFalse(check("plain text"))
+    def test_cut_review_prefixes(self):
+        for raw in (json.dumps(ANSWER), r'{"x":"}\"[\\\u0041", "items":[true,false,null,-12.3e+45]}'):
+            for end in range(1, len(raw)):
+                with self.assertRaises(json.JSONDecodeError) as caught:
+                    sp.live_review.schema.parse(raw[:end], [])
+                self.assertTrue(sp.live_review._format_error(caught.exception, 0, 0).startswith("ACT-R04:"), raw[:end])
+
+    def test_complete_format_errors_retry(self):
+        for raw in ('{"summary": "Need 19" rack space", "fields": [], "gaps": [], "risks": []}',
+                    '{"summary": "Use "foo {bar" here", "fields": [], "gaps": [], "risks": []}',
+                    'Check section {3.2 before proceeding.', r'{"x":"{\"[\\", "items":[]} extra {',
+                    '{"x":true} then a quote "'):
+            with self.subTest(raw=raw):
+                self.review_attempt([raw, raw], "ACT-R05")
+
+    def test_cut_review_after_braces(self):
+        for raw in ('Example {}. Review: {"summary":"unfinished',
+                    'Review for {DMNDN0000001}:\n```json\n{"summary": "Long review cut at limit'):
+            with self.subTest(raw=raw):
+                self.review_attempt([raw], "ACT-R04")
 
     def test_review_format_retry(self):
         wrong = '{"fields":"private-answer"}'
@@ -735,6 +749,18 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
             calls, row = self.review_attempt([sp.ask_act.AskError("error"), "First", "Second", ANSWER])
         self.assertEqual([c.get("ACT_MAX_TOKENS") for c in calls], ["32768", None, None, None])
         self.assertEqual(row["sources"]["parts"], 2)
+
+    def test_review_parts_store_failure(self):
+        with patch.object(sp.live_review.schema, "questions", return_value=[{}]), \
+                patch.object(self.store, "review_parts", side_effect=sqlite3.OperationalError("private-answer")):
+            self.review_attempt([], "ACT-R11")
+
+    def test_all_parts_timeout(self):
+        parts = [dict(key=str(i), evidence="SITEA", task="Extract facts") for i in (1, 2)]
+        with patch.object(sp.live_review.schema, "questions", return_value=parts):
+            for last, code in (("timeout", "SA-ASK-03"), ("error", "SA-ASK-02")):
+                with self.subTest(last=last):
+                    self.review_attempt([sp.ask_act.AskError("timeout"), sp.ask_act.AskError(last)], code)
 
     def test_review_failure_causes(self):
         for exc in (FileNotFoundError("private-answer"), json.JSONDecodeError("bad", "private-answer", 0)):
@@ -768,6 +794,70 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
         self.assertNotIn("private-answer", str(event))
         self.assertNotIn("SITEA", str(event))
 
+    def test_review_start_worker_failure(self):
+        cfg, portal, _ = self.portal_requests()
+        cfg.ask_act.has_key = True
+        attached = []
+
+        def fail_start():
+            attached.append(portal.reviews.attach(NUM))
+            raise RuntimeError("private-answer")
+
+        with patch.object(threading.Thread, "start", side_effect=fail_start):
+            self.assertEqual(portal.reviews.start(NUM, WRITER), (503, {"error": sp.live_review.START_ERROR}))
+        self.assertIsNone(portal.reviews.attach(NUM))
+        self.assertEqual(self.store.get_demand(NUM)["act_review"]["sources"]["code"], "ACT-R12")
+        run, = attached
+        self.assertTrue(run.done)
+        events = []
+        run.stream(lambda event, data: events.append((event, data)))
+        self.assertEqual([e for e, _ in events], ["started", "error"])
+        self.assertEqual(events[-1][1]["code"], "ACT-R12")
+        self.assertEqual(events[-1][1]["error"], sp.live_review.START_ERROR)
+
+    def test_review_blocked_at_start(self):
+        cfg, portal, _ = self.portal_requests()
+        cfg.ask_act.has_key = True
+        start = self.store.start_review
+
+        def close_then_start(*args):
+            self.store.apply_sn_snapshots([dict(number=NUM, state="Completed")])
+            return start(*args)
+
+        with patch.object(self.store, "start_review", close_then_start):
+            result = portal.reviews.start(NUM, WRITER)
+        self.assertEqual(result, (409, dict(code="ACT-R09", error=ds.review_blocked("Completed"))))
+        self.assertEqual(result, portal.reviews.start(NUM, WRITER))
+
+    def test_review_input_errors(self):
+        cfg, portal, _ = self.portal_requests()
+        cfg.ask_act.has_key = True
+        errors = [(sqlite3.OperationalError, sp.live_review.STORE_ERROR), (OSError, sp.live_review.EVIDENCE_ERROR)]
+        if sp.site_report_db.HAS_PYMYSQL:
+            errors.append((sp.site_report_db.pymysql.OperationalError, sp.live_review.STORE_ERROR))
+        for kind, error in errors:
+            with self.subTest(kind=kind), patch.object(self.store, "act_input", side_effect=kind("private-answer")):
+                self.assertEqual(portal.reviews.start(NUM, WRITER), (503, {"error": error}))
+        self.assertEqual(portal.reviews.start("DMNDN0000002", WRITER), (404, {"error": "Unknown demand"}))
+
+    def test_review_start_missing_key(self):
+        cfg, portal, _ = self.portal_requests()
+        cfg.ask_act.has_key = False
+        with patch.object(portal.log, "add") as add:
+            status, data = portal.reviews.start(NUM, WRITER)
+        self.assertEqual(status, 503)
+        self.assertTrue(data["error"].startswith("SA-ASK-01:"))
+        self.assertEqual(add.call_args.args[0]["code"], "SA-ASK-01")
+        self.assertIsNone(self.store.get_demand(NUM)["act_review"])
+
+    def test_review_child_limit(self):
+        cfg, _, request = self.fake_portal()
+        for limit in (12000, 0):
+            cfg.demands_act_max_tokens = limit
+            self.assertIn(b"event: result", request(WRITER, "/act-review", {})[1])
+        calls = (self.root / "fake_act.calls").read_text().splitlines()
+        self.assertEqual([json.loads(line)[2] for line in calls], ["12000", None])
+
     def test_review_defaults_and_expiry(self):
         cfg, _, _ = self.portal_requests()
         self.assertEqual((cfg.demands_act_max_tokens, cfg.demands_act_model_timeout), (32768, 600))
@@ -777,7 +867,7 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
             with self.assertRaisesRegex(ValueError, "demands_act_max_tokens"):
                 sp.Config({"PORTAL_DEMANDS_ACT_MAX_TOKENS": value})
         start = "2026-01-01T00:00:00Z"
-        for src, minutes in (({}, 30), ({"max_tokens": 0}, 30), ({"max_tokens": 32768}, 40),
+        for src, minutes in (({}, 16), ({"max_tokens": 0}, 30), ({"max_tokens": 32768}, 40),
                              ({"max_tokens": 32768, "parts": 1}, 50)):
             for second in (0, 1):
                 with patch.object(ds, "utc_now", return_value="2026-01-01T00:%02d:0%dZ" % (minutes, second)):
@@ -798,6 +888,10 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
             self.assertEqual(template.render(), default)
             self.assertEqual(template.render({key: 2048}), 2048)
         self.assertEqual(env.from_string(settings["PORTAL_DEMANDS_ACT_MAX_TOKENS"]).render(demands_act_max_tokens=0), 0)
+        value = "1024\n"
+        self.assertTrue(all(env.compile_expression(check)(demands_act_max_tokens=value) for check in checks))
+        rendered = env.from_string(settings["PORTAL_DEMANDS_ACT_MAX_TOKENS"]).render(demands_act_max_tokens=value)
+        self.assertEqual(sp.Config({"PORTAL_DEMANDS_ACT_MAX_TOKENS": str(rendered)}).demands_act_max_tokens, 1024)
         for value in (0, 1024, 1000000, -1, 1023, 1000001, 1024.5, True, "bad"):
             valid = all(env.compile_expression(check)(demands_act_max_tokens=value) for check in checks)
             self.assertEqual(valid, value in (0, 1024, 1000000), value)
@@ -924,9 +1018,9 @@ assert.equal(clock.textContent, "(10:01)");
         self.assertEqual({i["reason"] for i in row["sources"]["not_read"]}, {"withheld", "no_text", "not_read_yet"})
         calls = [json.loads(line) for line in (self.root / "fake_act.calls").read_text().splitlines()]
         self.assertGreater(len(calls), 2)
-        self.assertTrue(all(len(text) <= 150 for task, text in calls[:-1]))
+        self.assertTrue(all(len(text) <= 150 for task, text, _ in calls[:-1]))
         self.assertIn("Part facts", calls[-1][1])
-        text = "".join(t for _, t in calls)
+        text = "".join(t for _, t, _ in calls)
         for value in ("neverTap", "neverField", "neverSend", "neverRaw", "host.corp.example.mil", "Alex Rivera"):
             self.assertNotIn(value, text)
         for value in ("Pilot", "assignment_group", "Extension", "Estimate", "Confirm timing", "priority"):
