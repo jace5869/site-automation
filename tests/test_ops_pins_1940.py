@@ -581,7 +581,7 @@ class PinPageTests(unittest.TestCase):
         setup = """
         const assert = require('node:assert/strict');
         const window = {location:{}, addEventListener(){}};
-        const node = () => ({children:[], style:{}, classList:{toggle(){}}, addEventListener(k,f){this[k]=f},
+        const node = () => ({children:[], style:{}, classList:{toggle(){}, add(){}, remove(){}, contains(){return false;}}, addEventListener(k,f){this[k]=f},
             appendChild(n){this.children.push(n)}, setAttribute(k,v){this[k]=v},
             getAttribute(k){return k==='data-pins-src' ? '/pins' : ''}});
         const document = {documentElement:node(), getElementById:node, createElement:node,
@@ -679,6 +679,51 @@ class PinPageTests(unittest.TestCase):
             vfRead(parseHash(rCrit['data-go']).id);
             assert.equal(volsShown().length, 17);
             assert.ok(volsShown().some(v=>v.id===w[2].obj_id));
+        """)
+
+    def test_h4_prunes_undrawn_ticks_form_and_menu(self):
+        doc = make_large_ops_doc()
+        doc["me"] = {"can_hide": True, "can_pin": True, "access_contact": "Team Ops"}
+        doc["hx"] = {"revision": 1, "n": {}}
+        doc["causes"][0]["hide_policy"] = {"hide": "any"}
+        self.page(doc, """
+            const pane = el('div');
+            pane.replaceChildren = () => { pane.children = []; };
+            const origPatch = patchChildrenByKey;
+            const origKey = keyParts;
+            patchChildrenByKey = (cur, next) => { cur.children = next.children; };
+            keyParts = () => {};
+            HIDE_SRC = '/hide';
+            let removedMenu = false;
+            ATTN.ticks = Object.create(null);
+            ATTN.ticks['ghost-grp'] = {'ghost-key': true};
+            ATTN.ackForm = {formKey: 'row:ghost-key', keys: ['ghost-key'], label: 'Ghost', note: '', busy: false, err: '', openRev: 1};
+            ATTN.menu = {parentNode: {removeChild() { removedMenu = true; }}};
+            ATTN.menuKey = 'cause|ghost-key';
+            ATTN.holdUntil = Date.now() + 60000;
+            assert.equal(attnIsHeld(), true);
+            renderOverview(pane);
+            assert.equal(attnIsHeld(), false, 'H4: attnIsHeld() stayed true with undrawn tick/form/menu');
+            assert.equal(Object.keys(ATTN.ticks).length, 0);
+            assert.equal(ATTN.ackForm, null);
+            assert.equal(ATTN.menu, null);
+            assert.equal(removedMenu, true);
+            assert.equal(ATTN.holdUntil, 0);
+            // A tick on a drawn open group member survives; closing the group prunes it
+            const vw = volWarnCauses();
+            assert.ok(vw.length >= 2);
+            ATTN.openGrps['volwarn'] = true;
+            ATTN.ticks = Object.create(null);
+            ATTN.ticks['volwarn'] = {[vw[0].key]: true, 'ghost-member': true};
+            renderOverview(pane);
+            assert.equal(attnIsHeld(), true, 'H4: live drawn tick should stay held');
+            assert.deepEqual(Object.keys(ATTN.ticks['volwarn']), [vw[0].key]);
+            ATTN.openGrps['volwarn'] = false;
+            renderOverview(pane);
+            assert.equal(attnIsHeld(), false, 'H4: closing group should prune its tick');
+            assert.equal(Object.keys(ATTN.ticks).length, 0);
+            patchChildrenByKey = origPatch;
+            keyParts = origKey;
         """)
 
     def test_aggregate_details_link_all_grouped_critical_volumes(self):

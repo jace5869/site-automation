@@ -165,7 +165,7 @@ class ViAttnBrowserTests(unittest.TestCase):
             "PORTAL_NETAPP": "1",
             "PORTAL_AD": "1",
             "PORTAL_SITE_MAP": "1",
-            "PORTAL_WALL_TEST": "1",
+            "PORTAL_WALL_TEST": "0",
             "PORTAL_TIME_ZONE": "Europe/Berlin",
             "PORTAL_ACCESS_CONTACT": "Team Ops",
             "PORTAL_ADMINS": json.dumps(admins),
@@ -176,7 +176,7 @@ class ViAttnBrowserTests(unittest.TestCase):
         }
         cfg = sp.Config(env)
         portal = sp.Portal(cfg, log=sp.Log(os.path.join(tmp, "log.jsonl")), cache_catalog=False, start_ad=False)
-        state = {"user": OPERATOR1, "view": view, "fleet": fleet, "db": db, "posts": [], "stamp_live_rev": False}
+        state = {"user": OPERATOR1, "view": view, "fleet": fleet, "db": db, "posts": [], "ops_gets": 0, "stamp_live_rev": False}
 
         class FakeCollector:
             def view(self):
@@ -221,6 +221,8 @@ class ViAttnBrowserTests(unittest.TestCase):
                 upstream = self.path[7:] if self.path.startswith("/portal/") else ("" if self.path == "/portal" else self.path)
                 if not upstream.startswith("/"):
                     upstream = "/" + upstream
+                if self.command == "GET" and upstream.split("?")[0] == "/api/ops":
+                    state["ops_gets"] += 1
                 parsed_body = None
                 if self.command == "POST" and upstream == "/api/ops/hide":
                     try:
@@ -315,12 +317,41 @@ class ViAttnBrowserTests(unittest.TestCase):
         self.addCleanup(cdp.close)
         cdp.call("Runtime.enable")
         cdp.call("Log.enable")
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", source="""
+          (() => {
+            const _origDateNow = Date.now.bind(Date);
+            let _clockOffset = 0;
+            Date.now = () => _origDateNow() + _clockOffset;
+            const _intervals = new Map();
+            const _origSetInterval = window.setInterval.bind(window);
+            const _origClearInterval = window.clearInterval.bind(window);
+            let _seq = -1;
+            window.setInterval = (fn, delay, ...args) => {
+              if (delay !== 1000) return _origSetInterval(fn, delay, ...args);
+              _intervals.set(--_seq, () => fn(...args));
+              return _seq;
+            };
+            window.clearInterval = id => {
+              if (!_intervals.delete(id)) _origClearInterval(id);
+            };
+            window.__testClock = {
+              count() { return _intervals.size; },
+              tick(n = 1) {
+                for (let i = 0; i < n; i++) _intervals.forEach(fn => fn());
+              },
+              advanceMs(ms) {
+                _clockOffset += ms;
+              }
+            };
+          })();
+        """)
         return cdp
 
     def _boot_overview(self, cdp, base_url, width=1280, height=900):
         cdp.set_viewport(width, height)
         cdp.go(base_url + "/portal/ops#overview")
         self.assertTrue(cdp.wait_js("document.querySelectorAll('.attn-row').length >= 2 && document.querySelectorAll('.attn-grp').length >= 1", timeout=15))
+        self.assertGreaterEqual(cdp.js("window.__testClock.count()"), 1, "page did not register its 1s refresh timer")
         cdp.js("document.documentElement.setAttribute('data-theme', 'light')")
         time.sleep(0.15)
 
@@ -604,13 +635,13 @@ class ViAttnBrowserTests(unittest.TestCase):
         self.assertTrue(cdp.wait_js("document.querySelector('#hx-rule-preview-box') && document.querySelector('#hx-rule-preview-box').innerText.includes('Covers ')", timeout=10))
         self._assert_fit(cdp, "sheet-rules-1280", 1280)
 
-    # P2: stale revision after a timed refresh advances HX.rev
+    # P2: stale revision after a timed refresh advances HX.rev (full-page hold on Needs attention forms)
     def test_p2_stale_revision_after_timed_refresh(self):
         base_url, state, api_req = self._start()
         cdp = self._open_cdp()
         self._boot_overview(cdp, base_url)
 
-        def bump_rev():
+        def bump_rev(expect_held=False):
             st, ops = api_req("/portal/api/ops", OPERATOR2)
             self.assertEqual(st, 200)
             target = next(c for c in ops["causes"] if c["obj_name"] == "esx03")
@@ -624,9 +655,14 @@ class ViAttnBrowserTests(unittest.TestCase):
                     "op": "ack", "revision": cur_rev, "keys": [target["key"]], "note": "w2-" + str(cur_rev),
                 })
             self.assertEqual(st_w, 200)
-            # Simulate timed refresh updating page data and HX.rev
-            cdp.js("window.__viOps.refresh()")
-            self._wait_rev(cdp, res_w["revision"])
+            state["ops_gets"] = 0
+            cdp.js("window.__testClock.tick(50)")
+            if expect_held:
+                time.sleep(0.25)
+                self.assertEqual(state["ops_gets"], 0, "timer fetched /api/ops while Needs attention form was open")
+                self.assertEqual(cdp.js("window.__viOps.getData().hx.revision"), cur_rev)
+            else:
+                self._wait_rev(cdp, res_w["revision"])
             return cur_rev, res_w["revision"]
 
         # 2a. Row Acknowledge form sends opening rev, gets 409, closes form, loads newest data, shows notice, no retry
@@ -638,12 +674,13 @@ class ViAttnBrowserTests(unittest.TestCase):
           inp.value = 'draft note p2';
           inp.dispatchEvent(new Event('input', {bubbles: true}));
         })()""")
-        _, new_rev = bump_rev()
+        _, new_rev = bump_rev(expect_held=True)
         state["posts"].clear()
         cdp.console_errors.clear()
         cdp.js("document.querySelector('[data-attn-ack-save]').click()")
         self.assertTrue(cdp.wait_js("!document.querySelector('.attn-ackform') && !!document.querySelector('.attn-head .attn-notice')", timeout=10))
-        time.sleep(0.25)
+        self._wait_rev(cdp, new_rev)
+        time.sleep(0.2)
         self.assertEqual(len(state["posts"]), 1, "expected exactly 1 POST (no retry loop): %r" % state["posts"])
         self.assertEqual(state["posts"][0]["status"], 409)
         self.assertEqual(state["posts"][0]["body"]["revision"], open_rev)
@@ -659,12 +696,13 @@ class ViAttnBrowserTests(unittest.TestCase):
           const n = p.querySelector('input.hx-note');
           n.value = 'hide draft p2'; n.dispatchEvent(new Event('input', {bubbles: true}));
         })()""")
-        _, new_rev = bump_rev()
+        _, new_rev = bump_rev(expect_held=True)
         state["posts"].clear()
         cdp.console_errors.clear()
         cdp.js("[...document.querySelectorAll('.hx-pop button')].find(b => b.textContent.includes('Save for the team')).click()")
         self.assertTrue(cdp.wait_js("!document.querySelector('.hx-pop') && !!document.querySelector('.attn-head .attn-notice')", timeout=10))
-        time.sleep(0.25)
+        self._wait_rev(cdp, new_rev)
+        time.sleep(0.2)
         self.assertEqual(len(state["posts"]), 1)
         self.assertEqual(state["posts"][0]["status"], 409)
         self.assertEqual(state["posts"][0]["body"]["revision"], open_rev)
@@ -682,19 +720,20 @@ class ViAttnBrowserTests(unittest.TestCase):
           inp.dispatchEvent(new Event('input', {bubbles: true}));
         })()""")
         open_rev = new_rev
-        _, new_rev = bump_rev()
+        _, new_rev = bump_rev(expect_held=True)
         state["posts"].clear()
         cdp.console_errors.clear()
         cdp.js("document.querySelector('[data-attn-ack-save]').click()")
         self.assertTrue(cdp.wait_js("!document.querySelector('.attn-ackform') && !!document.querySelector('.attn-head .attn-notice')", timeout=10))
-        time.sleep(0.25)
+        self._wait_rev(cdp, new_rev)
+        time.sleep(0.2)
         self.assertEqual(len(state["posts"]), 1)
         self.assertEqual(state["posts"][0]["status"], 409)
         self.assertEqual(state["posts"][0]["body"]["revision"], open_rev)
         self.assertEqual(cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick:checked').length"), 0)
         self.assertIn("The list changed. Check it and try again.", cdp.js("document.querySelector('.attn-head .attn-notice').innerText"))
 
-        # 2d. Change in "Hidden and ignored" sends opening rev, gets 409, keeps typed note
+        # 2d. Change in "Hidden and ignored" (not fromAttn) lets timed refresh advance HX.rev, gets 409, keeps typed note
         st_s, res_s = api_req("/portal/api/ops/hide", OPERATOR1, {
             "op": "set", "revision": new_rev,
             "items": [{"kind": "vol", "id": next(c["hide_target"]["id"] for c in api_req("/portal/api/ops", OPERATOR1)[1]["causes"] if c["obj_name"] == "vol_app_lun02")}],
@@ -713,7 +752,7 @@ class ViAttnBrowserTests(unittest.TestCase):
           n.value = 'changed note p2'; n.dispatchEvent(new Event('input', {bubbles: true}));
         })()""")
         open_rev = new_rev
-        bump_rev()
+        bump_rev(expect_held=False)
         state["posts"].clear()
         cdp.console_errors.clear()
         cdp.js("[...document.querySelectorAll('.hx-pop button')].find(b => b.textContent.includes('Save changes')).click()")
@@ -724,7 +763,7 @@ class ViAttnBrowserTests(unittest.TestCase):
         self.assertEqual(state["posts"][0]["body"]["revision"], open_rev)
         self.assertEqual(cdp.js("document.querySelector('.hx-pop input.hx-note').value"), "changed note p2")
 
-    # P3: timed refresh preserves open group, ticks, open form, typed text; ticking updates Acknowledge ticked
+    # P3: timed refresh pauses whole page while held (preserves open group, ticks, form, draft, focus); ticking syncs label
     def test_p3_refresh_preserves_state_and_tick_sync(self):
         base_url, state, api_req = self._start()
         cdp = self._open_cdp()
@@ -747,16 +786,21 @@ class ViAttnBrowserTests(unittest.TestCase):
           inp.dispatchEvent(new Event('input', {bubbles: true}));
         })()""")
 
-        # Mutate unrelated metric and trigger refresh -> list is held (cue visible, open group, ticks, draft, focus preserved)
+        # Mutate unrelated metric and advance timer -> whole page is held (no fetch, cue visible, open group, ticks, draft, focus preserved)
+        verdict_before = cdp.js("document.querySelector('.gl-verdict').innerText")
         na_ag = state["view"]["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]
-        na_ag["used"] = int(na_ag["size"] * 0.96)
-        cdp.js("window.__viOps.refresh()")
+        na_ag["used"] = int(na_ag["size"] * 0.996)
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.tick(50)")
         time.sleep(0.35)
-        self.assertTrue(cdp.js("!!document.querySelector('.attn-head .attn-held')"), "held cue missing while form open")
-        self.assertTrue(cdp.js("!!document.querySelector('.attn-grp.open .attn-tbl')"), "open group closed on refresh")
+        self.assertEqual(state["ops_gets"], 0, "timer fetched /api/ops while Ack form was open")
+        self.assertEqual(cdp.js("document.querySelector('.gl-verdict').innerText"), verdict_before)
+        held_txt = cdp.js("document.querySelector('.attn-head .attn-held')?.innerText || ''")
+        self.assertIn("Page held while the form is open. Refreshes by itself at ", held_txt)
+        self.assertTrue(cdp.js("!!document.querySelector('.attn-grp.open .attn-tbl')"), "open group closed while held")
         self.assertEqual(cdp.js("[...document.querySelectorAll('.attn-grp.open .attn-tick')].filter(c => c.checked).length"), 2)
         self.assertEqual(cdp.js("document.querySelector('[data-attn-ack-inp]')?.value"), "working on ticks")
-        self.assertTrue(cdp.js("document.activeElement && document.activeElement.hasAttribute('data-attn-ack-inp')"), "input lost focus on refresh")
+        self.assertTrue(cdp.js("document.activeElement && document.activeElement.hasAttribute('data-attn-ack-inp')"), "input lost focus while held")
 
         # Untick member 0 while Ack form open -> label updates to 1; tick member 2 -> label updates to 2
         cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick')[0].click()")
@@ -991,7 +1035,11 @@ class ViAttnBrowserTests(unittest.TestCase):
           const p = document.querySelector('.hx-pop');
           [...p.querySelectorAll('button')].find(b => b.textContent.includes('Save')).click();
         })()""")
-        self._wait_rev(cdp, 2)
+        # the return itself already raised the revision: wait for the save, not for a number
+        deadline = time.time() + 10
+        while not state["posts"] and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(state["posts"], "the second Save never reached the server")
         self.assertEqual(state["posts"][0]["body"]["op"], "set")
         self.assertTrue(state["posts"][0]["body"].get("keys"))
         self.assertTrue(cdp.wait_js("!document.querySelector('.hx-pop') && ![...document.querySelectorAll('.attn-row')].some(r => r.innerText.includes('aggr1_ssd_a01'))", timeout=10))
@@ -1218,7 +1266,7 @@ class ViAttnBrowserTests(unittest.TestCase):
         cdp.js("document.querySelector('.hx-pop .hx-x').click()")
         self.assertTrue(cdp.wait_js("!document.querySelector('.hx-pop')", timeout=5))
 
-        # Open Ack on aggr1_ssd_a01, type draft -> hold cue visible -> refresh updates rest of page but holds Needs attention
+        # Open Ack on aggr1_ssd_a01, type draft -> hold cue visible -> timed refresh does NOT fetch (whole page held)
         cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('aggr1_ssd_a01')).querySelector('.attn-ack').click()")
         self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
         cdp.js("""(() => {
@@ -1227,42 +1275,55 @@ class ViAttnBrowserTests(unittest.TestCase):
           inp.dispatchEvent(new Event('input', {bubbles: true}));
         })()""")
         self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-head .attn-held [data-attn-refresh]')", timeout=5), "missing held cue in Needs attention head")
-        self.assertIn("List held", cdp.js("document.querySelector('.attn-head .attn-held').innerText"))
+        held_txt = cdp.js("document.querySelector('.attn-head .attn-held').innerText")
+        self.assertRegex(held_txt, r"Page held while the form is open\. Refreshes by itself at \d{2}:\d{2}\.")
+        cdp.js("window.scrollTo(0, document.querySelector('.attn-head').getBoundingClientRect().top + window.scrollY - 130)")
         self._assert_fit(cdp, "q1-held-1280", 1280)
         cdp.set_viewport(800, 900)
         time.sleep(0.1)
+        cdp.js("window.scrollTo(0, document.querySelector('.attn-head').getBoundingClientRect().top + window.scrollY - 130)")
         self._assert_fit(cdp, "q1-held-800", 800)
         cdp.set_viewport(1280, 900)
 
+        verdict_before = cdp.js("document.querySelector('.gl-verdict-sub').innerText")
         ops0 = api_req("/portal/api/ops", OPERATOR2)[1]
         esx = next(c for c in ops0["causes"] if c["obj_name"] == "esx03")
         st_w, res_w = api_req("/portal/api/ops/hide", OPERATOR2, {
             "op": "ack", "revision": ops0["hx"]["revision"], "keys": [esx["key"]], "note": "op2 took esx03",
         })
         self.assertEqual(st_w, 200)
-        cdp.js("window.__viOps.refresh()")
-        self._wait_rev(cdp, res_w["revision"])
-        self.assertIn("1 being worked", cdp.js("document.querySelector('.gl-verdict-sub').innerText"))
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.tick(50)")
+        time.sleep(0.25)
+        self.assertEqual(state["ops_gets"], 0, "timer fetched /api/ops while form open")
+        self.assertEqual(cdp.js("document.querySelector('.gl-verdict-sub').innerText"), verdict_before)
         self.assertTrue(cdp.js("[...document.querySelectorAll('.attn-row')].some(r => r.innerText.includes('esx03 is down'))"), "Needs attention re-rendered while held")
         self.assertEqual(cdp.js("document.querySelector('[data-attn-ack-inp]')?.value"), "still typing")
         self.assertTrue(cdp.js("!!document.querySelector('.attn-head .attn-held')"))
 
-        # Cancel closes the form, clears hold cue, and immediately shows newest data
+        # Cancel closes the form, clears hold cue, and the next timer tick fetches newest data
         cdp.js("document.querySelector('[data-attn-ack-cancel]').click()")
         self.assertTrue(cdp.wait_js("!document.querySelector('.attn-head .attn-held')", timeout=5))
-        self.assertFalse(cdp.js("[...document.querySelectorAll('.attn-row')].some(r => r.innerText.includes('esx03 is down'))"), "closing form did not immediately show newest data")
+        cdp.js("window.__testClock.tick(50)")
+        self._wait_rev(cdp, res_w["revision"])
+        self.assertIn("1 being worked", cdp.js("document.querySelector('.gl-verdict-sub').innerText"))
+        self.assertFalse(cdp.js("[...document.querySelectorAll('.attn-row')].some(r => r.innerText.includes('esx03 is down'))"), "closing form and ticking timer did not show newest data")
         self.assertIn("esx03", cdp.js("document.querySelector('.attn-bw').innerText"))
 
-        # Ticking a member holds the list; Refresh now clears hold/ticks and renders newest data
+        # Ticking a member holds the whole page; Refresh now clears hold/ticks and renders newest data
         cdp.js("[...document.querySelectorAll('.attn-grp')].find(x => x.innerText.includes('snapshot')).querySelector('.attn-gtoggle').click()")
         self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-grp.open .attn-tick')", timeout=5))
         cdp.js("document.querySelector('.attn-grp.open .attn-tick').click()")
         self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-head .attn-held [data-attn-refresh]')", timeout=5))
+        tick_held_txt = cdp.js("document.querySelector('.attn-head .attn-held').innerText")
+        self.assertRegex(tick_held_txt, r"Page held while members are ticked\. Refreshes by itself at \d{2}:\d{2}\.")
         na_ag = state["view"]["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]
         orig_used = na_ag["used"]
         na_ag["used"] = int(na_ag["size"] * 0.992)
-        cdp.js("window.__viOps.refresh()")
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.tick(50)")
         time.sleep(0.25)
+        self.assertEqual(state["ops_gets"], 0, "timer fetched /api/ops while member was ticked")
         self.assertTrue(cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick:checked').length === 1"))
         cdp.js("document.querySelector('[data-attn-refresh]').click()")
         self.assertTrue(cdp.wait_js("!document.querySelector('.attn-head .attn-held') && document.querySelectorAll('.attn-grp.open .attn-tick:checked').length === 0", timeout=10))
@@ -1270,7 +1331,7 @@ class ViAttnBrowserTests(unittest.TestCase):
         cdp.js("window.__viOps.refresh()")
         time.sleep(0.2)
 
-        # Member clears while Ack form is open -> send shows server message (404 SA-HIDE-13), never silent success
+        # Member clears on server while Ack form is open -> timer does not fetch -> send shows server message (404 SA-HIDE-13), never silent success
         cdp.js("""(() => {
           const tr = [...document.querySelectorAll('.attn-grp.open .attn-tbl tbody tr')].find(r => r.innerText.includes('vol_sitea_snap_1'));
           tr.querySelector('.attn-tick').click();
@@ -1280,8 +1341,10 @@ class ViAttnBrowserTests(unittest.TestCase):
         for v in state["view"]["sources"]["ontap:na-sitea-01"]["snap"]["volumes"]:
             if v["name"] == "vol_sitea_snap_1":
                 v["snap_used"] = 1 * 1024 ** 3  # clears snapshot problem
-        cdp.js("window.__viOps.refresh()")
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.tick(50)")
         time.sleep(0.25)
+        self.assertEqual(state["ops_gets"], 0)
         state["posts"].clear()
         cdp.console_errors.clear()
         cdp.js("document.querySelector('[data-attn-ack-save]').click()")
@@ -1300,7 +1363,7 @@ class ViAttnBrowserTests(unittest.TestCase):
         self._boot_overview(cdp, base_url)
         want_msg = "The list changed. Check it and try again."
 
-        def bump_rev(refresh_page=True):
+        def bump_rev(use_timer_held=False):
             ops = api_req("/portal/api/ops", OPERATOR2)[1]
             target = next(c for c in ops["causes"] if c["obj_name"] == "esx03")
             cur_rev = ops["hx"]["revision"]
@@ -1313,20 +1376,23 @@ class ViAttnBrowserTests(unittest.TestCase):
                     "op": "ack", "revision": cur_rev, "keys": [target["key"]], "note": "op2-" + str(cur_rev),
                 })
             self.assertEqual(st_w, 200)
-            if refresh_page:
-                cdp.js("window.__viOps.refresh()")
-                self._wait_rev(cdp, res_w["revision"])
+            if use_timer_held:
+                state["ops_gets"] = 0
+                cdp.js("window.__testClock.tick(50)")
+                time.sleep(0.25)
+                self.assertEqual(state["ops_gets"], 0)
             return res_w["revision"]
 
         # (a) Row Ack
         cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('aggr1_ssd_a01')).querySelector('.attn-ack').click()")
         self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
-        bump_rev(refresh_page=True)
+        r1 = bump_rev(use_timer_held=True)
         state["posts"].clear()
         cdp.console_errors.clear()
         cdp.js("document.querySelector('[data-attn-ack-save]').click()")
         self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-head .attn-notice')", timeout=10))
-        time.sleep(0.25)
+        self._wait_rev(cdp, r1)
+        time.sleep(0.15)
         self.assertEqual(len(state["posts"]), 1)
         self.assertEqual(state["posts"][0]["status"], 409)
         self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 0)
@@ -1346,12 +1412,13 @@ class ViAttnBrowserTests(unittest.TestCase):
           const r = p.querySelector('select[aria-label="Why"]');
           r.value = 'full'; r.dispatchEvent(new Event('change', {bubbles: true}));
         })()""")
-        bump_rev(refresh_page=True)
+        r2 = bump_rev(use_timer_held=True)
         state["posts"].clear()
         cdp.console_errors.clear()
         cdp.js("[...document.querySelectorAll('.hx-pop button')].find(b => b.textContent.includes('Save for the team')).click()")
         self.assertTrue(cdp.wait_js("!document.querySelector('.hx-pop') && !!document.querySelector('.attn-head .attn-notice')", timeout=10))
-        time.sleep(0.25)
+        self._wait_rev(cdp, r2)
+        time.sleep(0.15)
         self.assertEqual(len(state["posts"]), 1)
         self.assertEqual(state["posts"][0]["status"], 409)
         self.assertIn(want_msg, cdp.js("document.querySelector('.attn-head .attn-notice').innerText"))
@@ -1362,12 +1429,13 @@ class ViAttnBrowserTests(unittest.TestCase):
         cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick')[0].click(); document.querySelectorAll('.attn-grp.open .attn-tick')[1].click();")
         cdp.js("document.querySelector('[data-attn-tick-ack]').click()")
         self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
-        bump_rev(refresh_page=True)
+        r3 = bump_rev(use_timer_held=True)
         state["posts"].clear()
         cdp.console_errors.clear()
         cdp.js("document.querySelector('[data-attn-ack-save]').click()")
         self.assertTrue(cdp.wait_js("!document.querySelector('.attn-ackform') && !!document.querySelector('.attn-head .attn-notice')", timeout=10))
-        time.sleep(0.25)
+        self._wait_rev(cdp, r3)
+        time.sleep(0.15)
         self.assertEqual(len(state["posts"]), 1)
         self.assertEqual(state["posts"][0]["status"], 409)
         self.assertEqual(cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick:checked').length"), 0)
@@ -1382,7 +1450,7 @@ class ViAttnBrowserTests(unittest.TestCase):
         self.assertEqual(st_a, 200)
         cdp.js("window.__viOps.refresh()")
         self._wait_rev(cdp, res_a["revision"])
-        bump_rev(refresh_page=False)
+        bump_rev(use_timer_held=False)
         state["posts"].clear()
         cdp.console_errors.clear()
         cdp.js("document.querySelector('.attn-bw-row .attn-undo').click()")
@@ -1663,6 +1731,494 @@ class ViAttnBrowserTests(unittest.TestCase):
         cdp.set_viewport(800, 900)
         time.sleep(0.1)
         self._assert_fit(cdp, "q6-netapp-800", 800)
+
+    # H1 (1): Full page held while form open or member ticked; Refresh now drops work and fetches new data
+    def test_h1_full_page_held_on_form_and_tick(self):
+        base_url, state, api_req = self._start()
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+
+        # (a) Held while Ack form is open
+        cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('aggr1_ssd_a01')).querySelector('.attn-ack').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
+        cue_form = cdp.js("document.querySelector('.attn-head .attn-held-txt')?.textContent || ''")
+        self.assertRegex(cue_form, r"^Page held while the form is open\. Refreshes by itself at \d{2}:\d{2}\.$")
+        # the head says so too: the cue above the list is out of view on the other tabs
+        self.assertEqual(cdp.js("document.querySelector('.gl-read-slot .gl-live').textContent.trim()"), "held")
+        self.assertTrue(cdp.js("document.querySelector('.gl-read-slot .gl-live').classList.contains('paused')"))
+        self.assertRegex(cdp.js("document.querySelector('.gl-read-slot .gl-live').title"), r"Refreshes by itself at \d{2}:\d{2}\.$")
+        cdp.js("window.scrollTo(0, document.querySelector('.attn-head').getBoundingClientRect().top + window.scrollY - 130)")
+        self._assert_fit(cdp, "h1-form-1280", 1280)
+        cdp.set_viewport(800, 900)
+        time.sleep(0.1)
+        cdp.js("window.scrollTo(0, document.querySelector('.attn-head').getBoundingClientRect().top + window.scrollY - 130)")
+        self._assert_fit(cdp, "h1-form-800", 800)
+        cdp.set_viewport(1280, 900)
+
+        verdict_before = cdp.js("document.querySelector('.gl-verdict-sub').innerText")
+        centers_before = cdp.js("document.querySelector('.a-centers').innerText")
+        ops0 = api_req("/portal/api/ops", OPERATOR2)[1]
+        esx = next(c for c in ops0["causes"] if c["obj_name"] == "esx03")
+        st_w, res_w = api_req("/portal/api/ops/hide", OPERATOR2, {
+            "op": "ack", "revision": ops0["hx"]["revision"], "keys": [esx["key"]], "note": "op2",
+        })
+        self.assertEqual(st_w, 200)
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.tick(50)")
+        time.sleep(0.25)
+        self.assertEqual(state["ops_gets"], 0, "timer fetched /api/ops while Ack form was open")
+        self.assertEqual(cdp.js("document.querySelector('.gl-verdict-sub').innerText"), verdict_before)
+        self.assertEqual(cdp.js("document.querySelector('.a-centers').innerText"), centers_before)
+        self.assertTrue(cdp.js("[...document.querySelectorAll('.attn-row')].some(r => r.innerText.includes('esx03 is down'))"))
+
+        cdp.js("document.querySelector('[data-attn-refresh]').click()")
+        self._wait_rev(cdp, res_w["revision"])
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 0)
+        self.assertFalse(cdp.js("!!document.querySelector('.attn-head .attn-held')"))
+        self.assertIn("1 being worked", cdp.js("document.querySelector('.gl-verdict-sub').innerText"))
+        self.assertNotEqual(cdp.js("document.querySelector('.a-centers').innerText"), centers_before)
+        self.assertRegex(cdp.js("document.querySelector('.gl-read-slot .gl-live').textContent.trim()"), r"^every \d+ s$")
+        self.assertFalse(cdp.js("document.querySelector('.gl-read-slot .gl-live').classList.contains('paused')"))
+        self.assertFalse(cdp.js("[...document.querySelectorAll('.attn-row')].some(r => r.innerText.includes('esx03 is down'))"))
+
+        # (b) Held while one member is ticked
+        cdp.js("[...document.querySelectorAll('.attn-grp')].find(x => x.innerText.includes('snapshot')).querySelector('.attn-gtoggle').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-grp.open .attn-tick')", timeout=5))
+        cdp.js("document.querySelector('.attn-grp.open .attn-tick').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-head .attn-held')", timeout=5))
+        cue_tick = cdp.js("document.querySelector('.attn-head .attn-held-txt')?.textContent || ''")
+        self.assertRegex(cue_tick, r"^Page held while members are ticked\. Refreshes by itself at \d{2}:\d{2}\.$")
+        self.assertEqual(cdp.js("document.querySelector('.gl-read-slot .gl-live').textContent.trim()"), "held")
+        cdp.js("window.scrollTo(0, document.querySelector('.attn-head').getBoundingClientRect().top + window.scrollY - 130)")
+        self._assert_fit(cdp, "h1-tick-1280", 1280)
+        cdp.set_viewport(800, 900)
+        time.sleep(0.1)
+        cdp.js("window.scrollTo(0, document.querySelector('.attn-head').getBoundingClientRect().top + window.scrollY - 130)")
+        self._assert_fit(cdp, "h1-tick-800", 800)
+        cdp.set_viewport(1280, 900)
+
+        verdict_before2 = cdp.js("document.querySelector('.gl-verdict-sub').innerText")
+        centers_before2 = cdp.js("document.querySelector('.a-centers').innerText")
+        ops1 = api_req("/portal/api/ops", OPERATOR2)[1]
+        st_u, res_u = api_req("/portal/api/ops/hide", OPERATOR2, {
+            "op": "unack", "revision": ops1["hx"]["revision"], "keys": [esx["key"]],
+        })
+        self.assertEqual(st_u, 200)
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.tick(50)")
+        time.sleep(0.25)
+        self.assertEqual(state["ops_gets"], 0, "timer fetched /api/ops while member was ticked")
+        self.assertEqual(cdp.js("document.querySelector('.gl-verdict-sub').innerText"), verdict_before2)
+        self.assertEqual(cdp.js("document.querySelector('.a-centers').innerText"), centers_before2)
+
+        cdp.js("document.querySelector('[data-attn-refresh]').click()")
+        self._wait_rev(cdp, res_u["revision"])
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick:checked').length"), 0)
+        self.assertFalse(cdp.js("!!document.querySelector('.attn-head .attn-held')"))
+        self.assertNotEqual(cdp.js("document.querySelector('.a-centers').innerText"), centers_before2)
+        self.assertRegex(cdp.js("document.querySelector('.gl-read-slot .gl-live').textContent.trim()"), r"^every \d+ s$")
+        self.assertTrue(cdp.js("[...document.querySelectorAll('.attn-row')].some(r => r.innerText.includes('esx03 is down'))"))
+
+    # H2 (2): 5-minute hold limit resets on input, then drops form & ticks, fetches, and shows notice
+    def test_h2_hold_limit_drops_work_fetches_and_shows_notice(self):
+        base_url, state, api_req = self._start()
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+
+        cdp.js("[...document.querySelectorAll('.attn-grp')].find(x => x.innerText.includes('snapshot')).querySelector('.attn-gtoggle').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-grp.open .attn-tick')", timeout=5))
+        cdp.js("document.querySelector('.attn-grp.open .attn-tick').click()")
+        cdp.js("document.querySelector('[data-attn-tick-ack]').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
+        cdp.js("""(() => {
+          const inp = document.querySelector('[data-attn-ack-inp]');
+          inp.value = 'draft h2';
+          inp.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+
+        ops0 = api_req("/portal/api/ops", OPERATOR2)[1]
+        esx = next(c for c in ops0["causes"] if c["obj_name"] == "esx03")
+        st_w, res_w = api_req("/portal/api/ops/hide", OPERATOR2, {
+            "op": "ack", "revision": ops0["hx"]["revision"], "keys": [esx["key"]], "note": "op2",
+        })
+        self.assertEqual(st_w, 200)
+
+        # +4 min: still held
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.advanceMs(4 * 60 * 1000); window.__testClock.tick(50);")
+        time.sleep(0.2)
+        self.assertEqual(state["ops_gets"], 0, "hold expired before 5 minutes")
+        self.assertTrue(cdp.js("!!document.querySelector('.attn-ackform')"))
+
+        # Input resets the 5-minute clock
+        cdp.js("""(() => {
+          const inp = document.querySelector('[data-attn-ack-inp]');
+          inp.value = 'draft h2 extended';
+          inp.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.advanceMs(4 * 60 * 1000); window.__testClock.tick(50);")
+        time.sleep(0.2)
+        self.assertEqual(state["ops_gets"], 0, "input did not reset 5-minute hold clock")
+        self.assertTrue(cdp.js("!!document.querySelector('.attn-ackform')"))
+
+        # +2 min (6 min since last input): drops form and ticks, fetches new data, shows H2 notice
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.advanceMs(2 * 60 * 1000); window.__testClock.tick(1);")
+        self._wait_rev(cdp, res_w["revision"])
+        self.assertGreaterEqual(state["ops_gets"], 1)
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 0)
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick:checked').length"), 0)
+        self.assertFalse(cdp.js("!!document.querySelector('.attn-head .attn-held')"))
+        want_h2 = "Refreshed after 5 minutes. The open form and the ticks were dropped."
+        self.assertIn(want_h2, cdp.js("document.querySelector('.attn-head .attn-notice')?.innerText || ''"))
+        self.assertFalse(cdp.js("[...document.querySelectorAll('.attn-row')].some(r => r.innerText.includes('esx03 is down'))"))
+        cdp.js("window.scrollTo(0, document.querySelector('.attn-head').getBoundingClientRect().top + window.scrollY - 130)")
+        self._assert_fit(cdp, "h2-expired-1280", 1280)
+        cdp.set_viewport(800, 900)
+        time.sleep(0.1)
+        cdp.js("window.scrollTo(0, document.querySelector('.attn-head').getBoundingClientRect().top + window.scrollY - 130)")
+        self._assert_fit(cdp, "h2-expired-800", 800)
+
+    # H3 (3): Tick member in group A, Acknowledge group B from its head -> ALL ticks cleared, timer resumes
+    def test_h3_ack_group_b_clears_tick_in_group_a_and_unholds(self):
+        base_url, state, api_req = self._start()
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+
+        # Open group A (snapshot) and tick 1 member
+        cdp.js("[...document.querySelectorAll('.attn-grp')].find(x => x.innerText.includes('snapshot')).querySelector('.attn-gtoggle').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-grp.open .attn-tick')", timeout=5))
+        cdp.js("document.querySelector('.attn-grp.open .attn-tick').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-head .attn-held')", timeout=5))
+
+        # Acknowledge group B (non-open group) from its head
+        ok_b = cdp.js("""(() => {
+          const grps = [...document.querySelectorAll('.attn-grp')].filter(g => !g.classList.contains('open') && g.querySelector('.attn-ack'));
+          if (!grps.length) return false;
+          grps[0].querySelector('.attn-ack').click();
+          return true;
+        })()""")
+        self.assertTrue(ok_b, "expected a second group with Acknowledge button")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
+        cdp.js("document.querySelector('[data-attn-ack-save]').click()")
+        self._wait_rev(cdp, 1)
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-tick:checked').length"), 0, "group A tick survived group B Acknowledge")
+        self.assertFalse(cdp.js("!!document.querySelector('.attn-head .attn-held')"), "page remained held after group B Acknowledge")
+
+        # Verify timer fetches again after unhold
+        ops1 = api_req("/portal/api/ops", OPERATOR2)[1]
+        esx = next(c for c in ops1["causes"] if c["obj_name"] == "esx03")
+        st_w, res_w = api_req("/portal/api/ops/hide", OPERATOR2, {
+            "op": "ack", "revision": ops1["hx"]["revision"], "keys": [esx["key"]], "note": "after-unhold",
+        })
+        self.assertEqual(st_w, 200)
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.tick(50)")
+        self._wait_rev(cdp, res_w["revision"])
+        self.assertGreaterEqual(state["ops_gets"], 1, "timer did not fetch after group B Acknowledge")
+
+    # H1 (4): Undo in Being worked while Ack form open elsewhere sends the revision the page shows; 409 gives one line
+    def test_h1_undo_in_being_worked_while_form_open_elsewhere(self):
+        base_url, state, api_req = self._start()
+        ops0 = api_req("/portal/api/ops", OPERATOR1)[1]
+        esx = next(c for c in ops0["causes"] if c["obj_name"] == "esx03")
+        st1, r1 = api_req("/portal/api/ops/hide", OPERATOR1, {
+            "op": "ack", "revision": ops0["hx"]["revision"], "keys": [esx["key"]], "note": "orig",
+        })
+        self.assertEqual(st1, 200)
+
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+        page_rev = r1["revision"]
+        self._wait_rev(cdp, page_rev)
+
+        # Open Ack form on aggr1_ssd_a01 so the page is held at page_rev
+        cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('aggr1_ssd_a01')).querySelector('.attn-ack').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
+
+        # OPERATOR2 removes and replaces the acknowledgement on esx03
+        st2, r2 = api_req("/portal/api/ops/hide", OPERATOR2, {
+            "op": "unack", "revision": page_rev, "keys": [esx["key"]],
+        })
+        self.assertEqual(st2, 200)
+        st3, r3 = api_req("/portal/api/ops/hide", OPERATOR2, {
+            "op": "ack", "revision": r2["revision"], "keys": [esx["key"]], "note": "replaced by op2",
+        })
+        self.assertEqual(st3, 200)
+
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.tick(50)")
+        time.sleep(0.25)
+        self.assertEqual(state["ops_gets"], 0)
+
+        state["posts"].clear()
+        cdp.console_errors.clear()
+        cdp.js("document.querySelector('.attn-bw-row .attn-undo').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-head .attn-notice')", timeout=10))
+        self._wait_rev(cdp, r3["revision"])
+        time.sleep(0.15)
+        self.assertEqual(len(state["posts"]), 1)
+        self.assertEqual(state["posts"][0]["status"], 409)
+        self.assertEqual(state["posts"][0]["body"]["revision"], page_rev, "Undo sent newer revision instead of held page revision")
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 0)
+        self.assertIn("The list changed. Check it and try again.", cdp.js("document.querySelector('.attn-head .attn-notice').innerText"))
+
+    # H5 (6): All 3 Bring back buttons in a fromAttn pop-up handle 409 by closing, clearing ticks, showing notice, 1 POST
+    def test_h5_from_attn_bring_back_409_closes_and_shows_notice(self):
+        want_msg = "The list changed. Check it and try again."
+
+        def extra_aggr_case(view, fleet, db):
+            na = view["sources"]["ontap:na-sitea-01"]["snap"]
+            ag = next(a for a in na["aggrs"] if a["name"] == "aggr2_ssd_a02")
+            ag["used"] = int(ag["size"] * 0.50)  # aggregate OK so hide stays quiet until child vol goes crit
+            na["volumes"].append({
+                "name": "vol_h5_parent", "svm": "svm_sitea_san", "aggr": "aggr2_ssd_a02",
+                "state": "online", "junction": "/vol_h5_parent", "is_svm_root": False,
+                "size": 100 * 1024 ** 3, "used": 99 * 1024 ** 3,
+                "snap_reserve": 5 * 1024 ** 3, "snap_used": 1 * 1024 ** 3,
+            })
+
+        def extra_vol_case(view, fleet, db):
+            na = view["sources"]["ontap:na-sitea-01"]["snap"]
+            ag = next(a for a in na["aggrs"] if a["name"] == "aggr2_ssd_a02")
+            ag["used"] = int(ag["size"] * 0.50)
+            na["volumes"].append({
+                "name": "vol_h5_rule", "svm": "svm_sitea_san", "aggr": "aggr2_ssd_a02",
+                "state": "online", "junction": "/vol_h5_rule", "is_svm_root": False,
+                "size": 100 * 1024 ** 3, "used": 99 * 1024 ** 3,
+                "snap_reserve": 5 * 1024 ** 3, "snap_used": 1 * 1024 ** 3,
+            })
+
+        def run_case(case_name, btn_label, setup_fn):
+            with self.subTest(case=case_name):
+                extra = extra_aggr_case if case_name == "via_aggr" else extra_vol_case
+                base_url, state, api_req = self._start(extra_fn=extra)
+                target_substr = setup_fn(api_req)
+                cdp = self._open_cdp()
+                self._boot_overview(cdp, base_url)
+                # Tick one member in snapshot group to verify ticks are cleared on 409
+                cdp.js("[...document.querySelectorAll('.attn-grp')].find(x => x.innerText.includes('snapshot')).querySelector('.attn-gtoggle').click()")
+                self.assertTrue(cdp.wait_js("!!document.querySelector('.attn-grp.open .attn-tick')", timeout=5))
+                cdp.js("document.querySelector('.attn-grp.open .attn-tick').click()")
+                self.assertTrue(cdp.wait_js("document.querySelectorAll('.attn-grp.open .attn-tick:checked').length === 1", timeout=5))
+
+                self._open_hide_pop_from_row(cdp, target_substr)
+                self.assertTrue(cdp.js("[...document.querySelectorAll('.hx-pop button')].some(b => b.textContent.includes(%s))" % json.dumps(btn_label)),
+                                "button %r missing in %s pop-up: %r" % (btn_label, case_name, cdp.js("document.querySelector('.hx-pop').innerText")))
+
+                # Bump revision as OPERATOR2
+                ops2 = api_req("/portal/api/ops", OPERATOR2)[1]
+                esx = next(c for c in ops2["causes"] if c["obj_name"] == "esx03")
+                st_b, res_b = api_req("/portal/api/ops/hide", OPERATOR2, {
+                    "op": "ack", "revision": ops2["hx"]["revision"], "keys": [esx["key"]], "note": "bump-" + case_name,
+                })
+                self.assertEqual(st_b, 200)
+
+                state["posts"].clear()
+                cdp.console_errors.clear()
+                cdp.js("[...document.querySelectorAll('.hx-pop button')].find(b => b.textContent.includes(%s)).click()" % json.dumps(btn_label))
+                self.assertTrue(cdp.wait_js("!document.querySelector('.hx-pop') && !!document.querySelector('.attn-head .attn-notice')", timeout=10),
+                                "%s: pop-up did not close and show notice on 409" % case_name)
+                self._wait_rev(cdp, res_b["revision"])
+                time.sleep(0.15)
+                self.assertEqual(len(state["posts"]), 1, "%s: expected exactly 1 POST: %r" % (case_name, state["posts"]))
+                self.assertEqual(state["posts"][0]["status"], 409)
+                self.assertEqual(cdp.js("document.querySelectorAll('.attn-grp.open .attn-tick:checked').length"), 0,
+                                 "%s: ticks were not cleared on 409" % case_name)
+                self.assertIn(want_msg, cdp.js("document.querySelector('.attn-head .attn-notice').innerText"))
+
+        def setup_via_rule(api_req):
+            ops = api_req("/portal/api/ops", OPERATOR1)[1]
+            st_r, _ = api_req("/portal/api/ops/hide", OPERATOR1, {
+                "op": "add_rule", "revision": ops["hx"]["revision"],
+                "scope": "svm", "what": "vol", "value": "svm_sitea_san",
+                "mode": "ignore", "reason": "test", "note": "", "until": "", "crit": "back",
+            })
+            self.assertEqual(st_r, 200)
+            return "vol_h5_rule"
+
+        def setup_via_aggr(api_req):
+            ops = api_req("/portal/api/ops", OPERATOR1)[1]
+            ag_id = next(a["id"] for a in ops["netapp"]["aggregates"] if a["name"] == "aggr2_ssd_a02")
+            st_h, _ = api_req("/portal/api/ops/hide", OPERATOR1, {
+                "op": "set", "revision": ops["hx"]["revision"],
+                "items": [{"kind": "aggr", "id": ag_id}],
+                "mode": "hide", "reason": "test", "note": "", "until": "", "crit": "back",
+            })
+            self.assertEqual(st_h, 200)
+            return "vol_h5_parent"
+
+        def setup_exception(api_req):
+            ops = api_req("/portal/api/ops", OPERATOR1)[1]
+            vobj = next(v for v in ops["netapp"]["volumes"] if v["name"] == "vol_h5_rule")
+            st_r, res_r = api_req("/portal/api/ops/hide", OPERATOR1, {
+                "op": "add_rule", "revision": ops["hx"]["revision"],
+                "scope": "svm", "what": "vol", "value": "svm_sitea_san",
+                "mode": "ignore", "reason": "test", "note": "", "until": "", "crit": "back",
+            })
+            self.assertEqual(st_r, 200)
+            _, hdoc = api_req("/portal/api/ops/hide", OPERATOR1)
+            rule_id = hdoc["rules"][0]["id"]
+            st_e, _ = api_req("/portal/api/ops/hide", OPERATOR1, {
+                "op": "except", "revision": res_r["revision"],
+                "item": {"kind": "vol", "id": vobj["id"]}, "src": rule_id,
+            })
+            self.assertEqual(st_e, 200)
+            return "vol_h5_rule"
+
+        run_case("via_rule", "Bring back only this one", setup_via_rule)
+        run_case("via_aggr", "Bring back only this one", setup_via_aggr)
+        run_case("exception", "Bring back", setup_exception)
+
+    # K1, K2, K3 (7): Keyed foldBtn, keyed .hx-rule-cov-row, live datastores in hxDsRuleBar
+    def test_k1_k2_k3_keyed_controls_after_refresh(self):
+        # K1: 0 P2 warnings + 1 P3 housekeeping item, then add a P2 warning -> each fold opens its own list
+        def extra_no_p2_with_p3(view, fleet, db):
+            for sk, src in view["sources"].items():
+                snap = src.get("snap") or {}
+                if sk.startswith("vc:"):
+                    for cl in snap.get("clusters", []):
+                        cl["ha"] = True
+                    for h in snap.get("hosts", []):
+                        h.update(state="connected", power="poweredOn", maint=False, triggered=[], cpu_pct=20.0, mem_pct=20.0)
+                    for d in snap.get("datastores", []):
+                        d["free"] = int(d["capacity"] * 0.60)
+                        d["accessible"] = True
+                    for v in snap.get("vms", []):
+                        v["heartbeat"] = "green"
+                        if "snapshots" in v:
+                            v["snapshots"]["oldest_days"] = 1
+                elif sk.startswith("ontap:"):
+                    snap["version"] = "9.14.1P1"
+                    for n in snap.get("nodes", []):
+                        n.update(state="up", takeover=True)
+                    for a in snap.get("aggrs", []):
+                        a["used"] = int(a["size"] * 0.50)
+                    for v in snap.get("volumes", []):
+                        v["used"] = int(v["size"] * 0.40)
+                        v["snap_used"] = int(v["snap_reserve"] * 0.20)
+                    for s in snap.get("snapmirror", []):
+                        s.update(healthy=True, lag_s=60, state="snapmirrored")
+            vc1 = view["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]
+            vc1["hosts"][2]["state"] = "notResponding"  # 1 P1 cause so P2 starts folded
+            if isinstance(fleet, dict):
+                fleet.clear()
+            if isinstance(db, dict):
+                db["aggrs"] = []
+                db["volumes"] = []
+                db["parts"] = {}
+
+        with self.subTest("K1"):
+            base_url, state, api_req = self._start(extra_fn=extra_no_p2_with_p3)
+            cdp = self._open_cdp()
+            cdp.set_viewport(1280, 900)
+            cdp.go(base_url + "/portal/ops#overview")
+            self.assertTrue(cdp.wait_js("!!document.querySelector('[data-fold-btn=\"ov:p3\"]') && !document.querySelector('[data-fold-btn=\"ov:p2\"]')", timeout=15),
+                            "expected 0 P2 fold and >=1 P3 fold initially")
+            # Now add a P2 warning (datastore at 88%) and refresh
+            ds0 = state["view"]["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"][0]
+            ds0["free"] = int(ds0["capacity"] * 0.12)
+            cdp.js("window.__viOps.refresh()")
+            self.assertTrue(cdp.wait_js("!!document.querySelector('[data-fold-btn=\"ov:p2\"]') && !!document.querySelector('[data-fold-btn=\"ov:p3\"]')", timeout=10))
+            cdp.js("document.querySelector('[data-fold-btn=\"ov:p2\"]').click()")
+            time.sleep(0.15)
+            self.assertFalse(cdp.js("document.querySelector('[data-fold-key=\"ov:p2\"]').hidden"), "P2 fold button did not open P2 list")
+            self.assertTrue(cdp.js("document.querySelector('[data-fold-key=\"ov:p3\"]').hidden"), "P2 fold button opened P3 list instead")
+            cdp.js("document.querySelector('[data-fold-btn=\"ov:p3\"]').click()")
+            time.sleep(0.15)
+            self.assertFalse(cdp.js("document.querySelector('[data-fold-key=\"ov:p3\"]').hidden"), "P3 fold button did not open P3 list")
+
+        # K2 & K3 on full augmented fixture
+        base_url2, state2, api_req2 = self._start()
+        cdp2 = self._open_cdp()
+        self._boot_overview(cdp2, base_url2)
+
+        with self.subTest("K2"):
+            # K2: rule with >=3 covered objects; click "Not this one" on first, then on last -> POST names last
+            ops2 = api_req2("/portal/api/ops", OPERATOR1)[1]
+            st_r, res_r = api_req2("/portal/api/ops/hide", OPERATOR1, {
+                "op": "add_rule", "revision": ops2["hx"]["revision"],
+                "scope": "svm", "what": "vol", "value": "svm_sitea_san",
+                "mode": "ignore", "reason": "test", "note": "", "until": "", "crit": "back",
+            })
+            self.assertEqual(st_r, 200)
+            cdp2.js("window.__viOps.refresh()")
+            self._wait_rev(cdp2, res_r["revision"])
+            cdp2.js("document.querySelector('.hx-chip').click()")
+            self.assertTrue(cdp2.wait_js("!!document.querySelector('[data-hx-tab=\"rules\"]')", timeout=10))
+            cdp2.js("document.querySelector('[data-hx-tab=\"rules\"]').click()")
+            self.assertTrue(cdp2.wait_js("!![...document.querySelectorAll('.hx-rule button')].find(b => b.textContent.includes('Not this one'))", timeout=10))
+            cdp2.js("[...document.querySelectorAll('.hx-rule button')].find(b => b.textContent.includes('Not this one')).click()")
+            self.assertTrue(cdp2.wait_js("document.querySelectorAll('.hx-rule-cov-row').length >= 3", timeout=5))
+            cdp2.js("document.querySelectorAll('.hx-rule-cov-row')[0].querySelector('button').click()")
+            self._wait_rev(cdp2, res_r["revision"] + 1)
+            time.sleep(0.2)
+            last_name = cdp2.js("(() => { const rs = document.querySelectorAll('.hx-rule-cov-row'); return rs[rs.length - 1].querySelector('.hx-name').textContent.trim(); })()")
+            last_vol_id = next(v["id"] for v in ops2["netapp"]["volumes"] if v["name"] == last_name)
+            state2["posts"].clear()
+            cdp2.js("(() => { const rs = document.querySelectorAll('.hx-rule-cov-row'); rs[rs.length - 1].querySelector('button').click(); })()")
+            self._wait_rev(cdp2, res_r["revision"] + 2)
+            self.assertEqual(state2["posts"][0]["body"]["op"], "except")
+            self.assertEqual(state2["posts"][0]["body"]["item"]["id"], last_vol_id,
+                             "K2: expected last object %s (%s), got %r" % (last_name, last_vol_id, state2["posts"][0]["body"]))
+
+        with self.subTest("K3"):
+            # K3: datastore with new prefix arrives; pick it -> Make a rule enabled and posts that prefix
+            if not cdp2.js("document.querySelector('.gl-sheet').hidden"):
+                cdp2.js("history.back()")
+                self.assertTrue(cdp2.wait_js("document.querySelector('.gl-sheet').hidden", timeout=5))
+            cdp2.js("document.querySelector('a.gl-tab[data-tab=\"vmware\"]').click()")
+            self.assertTrue(cdp2.wait_js("!!document.querySelector('[data-vn-key=\"hx:dsrbar:SITEA\"]')", timeout=10))
+            vc_snap = state2["view"]["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]
+            for i in (1, 2):
+                vc_snap["datastores"].append({
+                    "name": "newpref_ds%02d" % i, "type": "VMFS",
+                    "capacity": 1000 * 1024 ** 3, "free": 800 * 1024 ** 3,
+                    "accessible": True, "shared": True,
+                    "hosts": [vc_snap["hosts"][0]["name"]],
+                    "vms": 0, "vm_names": [],
+                })
+            ops_k3 = api_req2("/portal/api/ops", OPERATOR2)[1]
+            esx_k3 = next(c for c in ops_k3["causes"] if c["obj_name"] == "esx03")
+            st_k3, _ = api_req2("/portal/api/ops/hide", OPERATOR2, {
+                "op": "ack", "revision": ops_k3["hx"]["revision"], "keys": [esx_k3["key"]], "note": "k3-refresh",
+            })
+            self.assertEqual(st_k3, 200)
+            cdp2.js("window.__viOps.refresh()")
+            self.assertTrue(cdp2.wait_js("""(() => {
+              const sel = document.querySelector('[data-vn-key="hx:dsrbar:SITEA"] .hx-ds-pref-sel');
+              return sel && [...sel.options].some(o => o.value === 'newpref_');
+            })()""", timeout=10))
+            cdp2.js("""(() => {
+              const sel = document.querySelector('[data-vn-key="hx:dsrbar:SITEA"] .hx-ds-pref-sel');
+              sel.value = 'newpref_';
+              sel.dispatchEvent(new Event('change', {bubbles: true}));
+            })()""")
+            time.sleep(0.1)
+            self.assertFalse(cdp2.js("document.querySelector('[data-vn-key=\"hx:dsrbar:SITEA\"] .hx-rbar-btn').disabled"),
+                             "K3: Make a rule stayed disabled after picking new datastore prefix")
+            state2["posts"].clear()
+            cdp2.js("document.querySelector('[data-vn-key=\"hx:dsrbar:SITEA\"] .hx-rbar-btn').click()")
+            self.assertTrue(cdp2.wait_js("!document.querySelector('.gl-sheet').hidden && document.querySelector('.hx-ruleform') !== null", timeout=10))
+            time.sleep(0.25)
+            preview_posts = [p for p in state2["posts"] if p["body"].get("op") == "preview"]
+            self.assertTrue(preview_posts and preview_posts[-1]["body"].get("value") == "newpref_",
+                            "K3: expected preview POST for newpref_, got %r" % state2["posts"])
+            cdp2.js("""(() => {
+              const rf = document.querySelector('.hx-ruleform');
+              const r = rf.querySelector('select[aria-label="Why"]');
+              r.value = 'test'; r.dispatchEvent(new Event('change', {bubbles: true}));
+              [...rf.querySelectorAll('button')].find(b => b.textContent.includes('Save the rule for the team')).click();
+            })()""")
+            self.assertTrue(cdp2.wait_js("(() => true)()", timeout=2))
+            deadline = time.time() + 10
+            while time.time() < deadline and not any(p["body"].get("op") == "add_rule" for p in state2["posts"]):
+                time.sleep(0.1)
+            add_posts = [p for p in state2["posts"] if p["body"].get("op") == "add_rule"]
+            self.assertTrue(add_posts, "K3: expected add_rule POST, got %r" % state2["posts"])
+            self.assertEqual(add_posts[-1]["status"], 200)
+            self.assertEqual(add_posts[-1]["body"].get("value"), "newpref_")
 
 
 if __name__ == "__main__":

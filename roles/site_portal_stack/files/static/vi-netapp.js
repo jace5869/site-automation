@@ -850,13 +850,16 @@
   }
 
   /* ---------- clock ---------- */
-  function hmNow() {
+  function hmAt(tsMs) {
     var z = (ST.data && ST.data.zone) || "UTC";
     try {
-      return new Intl.DateTimeFormat("en-GB", {hour: "2-digit", minute: "2-digit", timeZone: z}).format(new Date());
+      return new Intl.DateTimeFormat("en-GB", {hour: "2-digit", minute: "2-digit", hour12: false, timeZone: z}).format(new Date(tsMs));
     } catch (e) {
-      return new Date().toISOString().slice(11, 16);
+      return new Date(tsMs).toISOString().slice(11, 16);
     }
+  }
+  function hmNow() {
+    return hmAt(Date.now());
   }
   function wallUrl(on) {
     var u = new URL(window.location.href);
@@ -1432,7 +1435,7 @@
     var b = el("button", "gl-fold", [
       el("span", "gl-chev", open ? "\u25BE" : "\u25B8", {"aria-hidden": "true"}),
       el("span", null, null, {text: foldText(label, open)})
-    ], {type: "button", "aria-expanded": open ? "true" : "false", "data-fold-btn": foldKey, "data-fold-label": label});
+    ], {type: "button", "aria-expanded": open ? "true" : "false", "data-vn-key": "fold:" + foldKey, "data-fold-btn": foldKey, "data-fold-label": label});
     b.addEventListener("click", function () {
       var curOpen = b.getAttribute("aria-expanded") === "true";
       var nextOpen = !curOpen;
@@ -4172,7 +4175,7 @@
     if (ST.pendingRefresh) {
       var pending = ST.pendingRefresh;
       ST.pendingRefresh = null;
-      applyOpsRefresh(pending.res, pending.manual, pending.seq, pending.done);
+      applyOpsRefresh(pending.res, pending.manual, pending.seq, pending.done, pending.fromTimer);
     }
   });
 
@@ -4397,7 +4400,7 @@
   }
 
   /* ---------- tab renderers ---------- */
-  function renderOverview(pane, opts) {
+  function renderOverview(pane) {
     var d = ST.data;
     var out = el("div", "a-pane pc-overview");
     out.appendChild(verdictLine());
@@ -4414,79 +4417,75 @@
     strip.appendChild(cards);
 
     var grid = el("div", "a-grid pc-grid", null, {"data-vn-key": "ov:grid"});
-    var left;
-    if (opts && opts.holdAttn && document.getElementById("attn-section")) {
-      left = el("section", "a-attn", null, {id: "attn-section", "aria-label": "Needs attention", "data-vn-key": "ov:attn", "data-hx-preserve": "1"});
-    } else {
-      ATTN.listRev = HX.rev;
-      left = el("section", "a-attn", null, {id: "attn-section", "aria-label": "Needs attention", "data-vn-key": "ov:attn"});
-      var all = (d.causes || []).filter(function (c) { return inSite(c.site); });
-      var attnPlan = attnBuildOverview(d, all);
-      var roll = volWarnRow(all, attnPlan.ix);
-      var roNote = (hasHide() && d.me && d.me.can_hide === false)
-        ? el("span", "attn-ro", "Ask " + hideContact() + " for the Hide right")
-        : null;
-      var heldCue = attnIsHeld() ? el("div", "attn-held", [
-        el("span", "attn-held-txt", attnHasOpenForm() ? "List held while the form is open" : "List held while members are ticked"),
-        el("button", "gl-btn sm attn-held-btn", "Refresh now", {type: "button", "data-attn-refresh": "1"})
-      ], {role: "status", "data-vn-key": "attn:held"}) : null;
-      var noticeCue = (ATTN.notice && ATTN.notice.msg) ? el("div", "attn-notice", [
-        el("span", "attn-notice-txt", null, {text: ATTN.notice.msg}),
-        el("button", "gl-btn sm ghost attn-notice-x", "\u00D7", {type: "button", "aria-label": "Dismiss", "data-attn-notice-dismiss": "1"})
-      ], {role: "alert", "data-vn-key": "attn:notice"}) : null;
-      left.appendChild(el("div", "a-sec-head attn-head", [
-        el("h2", "gl-h2", "Needs attention"),
-        (all.length || roll) ? el("span", "gl-muted", ["worst first \u00B7 ", term("P1"), " / P2 / P3 = service priority \u00B7 a row opens what it hits, the steps and where it sits"]) : null,
-        roNote,
-        heldCue,
-        noticeCue
-      ]));
-      var v = effectiveVerdict(d);
-      if (!all.length && !roll) {
-        if (v.sev === "ok" && !ST.err) {
-          left.appendChild(el("div", "a-empty s-ok", [
-            el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}),
-            el("div", null, [
-              el("b", null, "Nothing needs attention."),
-              el("p", null, null, {text: "Every configured feed is read, every host is up, storage is under its warn limit and copies are on time."})
-            ])
-          ], {"data-vn-key": "ov:empty"}));
-        } else {
-          left.appendChild(el("p", "gl-notread-note", [
-            sevChip("notread"),
-            " No open cause rows for this filter, but status is not confirmed OK."
-          ], {"data-vn-key": "ov:empty-nr"}));
-        }
+    var left = el("section", "a-attn", null, {id: "attn-section", "aria-label": "Needs attention", "data-vn-key": "ov:attn"});
+    var all = (d.causes || []).filter(function (c) { return inSite(c.site); });
+    var attnPlan = attnBuildOverview(d, all);
+    var volWarnList = volWarnCauses(all);
+    attnPruneDrawn(attnPlan, volWarnList);
+    var roll = volWarnRow(all, attnPlan.ix);
+    var roNote = (hasHide() && d.me && d.me.can_hide === false)
+      ? el("span", "attn-ro", "Ask " + hideContact() + " for the Hide right")
+      : null;
+    var heldCue = attnIsHeld() ? el("div", "attn-held", [
+      el("span", "attn-held-txt", attnHeldText()),
+      el("button", "gl-btn sm attn-held-btn", "Refresh now", {type: "button", "data-attn-refresh": "1"})
+    ], {role: "status", "data-vn-key": "attn:held"}) : null;
+    var noticeCue = (ATTN.notice && ATTN.notice.msg) ? el("div", "attn-notice", [
+      el("span", "attn-notice-txt", null, {text: ATTN.notice.msg}),
+      el("button", "gl-btn sm ghost attn-notice-x", "\u00D7", {type: "button", "aria-label": "Dismiss", "data-attn-notice-dismiss": "1"})
+    ], {role: "alert", "data-vn-key": "attn:notice"}) : null;
+    left.appendChild(el("div", "a-sec-head attn-head", [
+      el("h2", "gl-h2", "Needs attention"),
+      (all.length || roll) ? el("span", "gl-muted", ["worst first \u00B7 ", term("P1"), " / P2 / P3 = service priority \u00B7 a row opens what it hits, the steps and where it sits"]) : null,
+      roNote,
+      heldCue,
+      noticeCue
+    ]));
+    var v = effectiveVerdict(d);
+    if (!all.length && !roll) {
+      if (v.sev === "ok" && !ST.err) {
+        left.appendChild(el("div", "a-empty s-ok", [
+          el("i", "gl-mark", "\u2713", {"aria-hidden": "true"}),
+          el("div", null, [
+            el("b", null, "Nothing needs attention."),
+            el("p", null, null, {text: "Every configured feed is read, every host is up, storage is under its warn limit and copies are on time."})
+          ])
+        ], {"data-vn-key": "ov:empty"}));
+      } else {
+        left.appendChild(el("p", "gl-notread-note", [
+          sevChip("notread"),
+          " No open cause rows for this filter, but status is not confirmed OK."
+        ], {"data-vn-key": "ov:empty-nr"}));
       }
-      var p1Items = attnPlan.p1, p2Items = attnPlan.p2, p3Items = attnPlan.p3;
-      if (p1Items.length) {
-        left.appendChild(attnRenderList("ov:p1", p1Items));
-      }
-      var bwSec = attnBeingWorkedSection(attnPlan.acked, attnPlan.ix);
-      if (bwSec) left.appendChild(bwSec);
-      if (roll) left.appendChild(el("div", "gl-causes", [roll], {"data-vn-key": "ov:roll"}));
-      if (p2Items.length) {
-        var l2 = attnRenderList("ov:p2", p2Items, "a-fold");
-        var b2 = foldBtn("ov:p2", attnPlan.p2Count + " other warning" + (attnPlan.p2Count === 1 ? "" : "s") + " to plan this week", l2, {
-          open: ST.showP2 || !p1Items.length,
-          onToggle: function (o) { ST.showP2 = o; }
-        });
-        b2.classList.add("a-foldbtn", "s-warn");
-        left.appendChild(b2);
-        left.appendChild(l2);
-      }
-      if (p3Items.length) {
-        var l3 = attnRenderList("ov:p3", p3Items, "a-fold");
-        var b3 = foldBtn("ov:p3", plural(attnPlan.p3Count, "housekeeping item"), l3, {
-          open: ST.showP3,
-          onToggle: function (o) { ST.showP3 = o; }
-        });
-        b3.classList.add("a-foldbtn");
-        left.appendChild(b3);
-        left.appendChild(l3);
-      }
-      attnFocusAckInput();
     }
+    var p1Items = attnPlan.p1, p2Items = attnPlan.p2, p3Items = attnPlan.p3;
+    if (p1Items.length) {
+      left.appendChild(attnRenderList("ov:p1", p1Items));
+    }
+    var bwSec = attnBeingWorkedSection(attnPlan.acked, attnPlan.ix);
+    if (bwSec) left.appendChild(bwSec);
+    if (roll) left.appendChild(el("div", "gl-causes", [roll], {"data-vn-key": "ov:roll"}));
+    if (p2Items.length) {
+      var l2 = attnRenderList("ov:p2", p2Items, "a-fold");
+      var b2 = foldBtn("ov:p2", attnPlan.p2Count + " other warning" + (attnPlan.p2Count === 1 ? "" : "s") + " to plan this week", l2, {
+        open: ST.showP2 || !p1Items.length,
+        onToggle: function (o) { ST.showP2 = o; if (!o && attnIsHeld()) renderPane("overview"); }
+      });
+      b2.classList.add("a-foldbtn", "s-warn");
+      left.appendChild(b2);
+      left.appendChild(l2);
+    }
+    if (p3Items.length) {
+      var l3 = attnRenderList("ov:p3", p3Items, "a-fold");
+      var b3 = foldBtn("ov:p3", plural(attnPlan.p3Count, "housekeeping item"), l3, {
+        open: ST.showP3,
+        onToggle: function (o) { ST.showP3 = o; if (!o && attnIsHeld()) renderPane("overview"); }
+      });
+      b3.classList.add("a-foldbtn");
+      left.appendChild(b3);
+      left.appendChild(l3);
+    }
+    attnFocusAckInput();
     grid.appendChild(left);
     grid.appendChild(pinnedSection());
     out.appendChild(grid);
@@ -5147,16 +5146,22 @@
   }
   function renderReadSlot() {
     if (!UI.readSlot) return;
+    /* a held page says so in the head too: the cue above the list is not in view on the other tabs */
+    var held = !ST.paused && attnIsHeld();
+    if (held && !ATTN.holdUntil) attnTouchHold();
     var wrap = el("div", "gl-read-slot", [
       hxHeaderChip(),
       readLine(true),
-      el("span", "gl-live" + (ST.err ? " bad" : ST.paused ? " paused" : ""), [
+      el("span", "gl-live" + (ST.err ? " bad" : (ST.paused || held) ? " paused" : ""), [
         el("i", null, null, {"aria-hidden": "true"}),
-        ST.err ? "error" : ST.paused ? "paused" : ("every " + REFRESH_SEC + " s")
-      ], {title: ST.err ? ST.err : ST.paused ? "Auto-refresh is paused (More > Resume)" : "The page reads feeds again every " + REFRESH_SEC + " s (More > Pause)"})
+        ST.err ? "error" : ST.paused ? "paused" : held ? "held" : ("every " + REFRESH_SEC + " s")
+      ], {title: ST.err ? ST.err : ST.paused ? "Auto-refresh is paused (More > Resume)"
+        : held ? "Held while a form is open or members are ticked in Needs attention. Refreshes by itself at " + hmAt(ATTN.holdUntil) + "."
+          : "The page reads feeds again every " + REFRESH_SEC + " s (More > Pause)"})
     ]);
     keyParts(wrap);
     patchChildrenByKey(UI.readSlot, wrap, false);
+    ST.heldShown = held;
   }
   function renderHeaderState() {
     if (WALL || !UI.scope) return;
@@ -5232,7 +5237,7 @@
       document.dispatchEvent(new CustomEvent("vi-ops-rendered"));
     }
   }
-  function renderPane(t, opts) {
+  function renderPane(t) {
     if (WALL || !UI.panes || !UI.panes[t]) return;
     if (!ST.data) {
       var msg = ST.err ? ST.err : "Reading live VMware vCenter, NetApp ONTAP, and SolarWinds feeds\u2026";
@@ -5241,7 +5246,7 @@
       patchChildrenByKey(UI.panes[t], wait, false);
       return;
     }
-    if (t === "overview") renderOverview(UI.panes.overview, opts);
+    if (t === "overview") renderOverview(UI.panes.overview);
     else if (t === "vmware") renderVmware(UI.panes.vmware);
     else if (t === "netapp") renderNetApp(UI.panes.netapp);
     applyAskMarks(false);
@@ -5261,8 +5266,7 @@
       }
     }
     renderHeaderState();
-    var ovOpts = (isLiveRefresh && attnIsHeld()) ? {holdAttn: true} : null;
-    TABS.forEach(function (t) { renderPane(t, t === "overview" ? ovOpts : null); });
+    TABS.forEach(function (t) { renderPane(t); });
     if (sheetState.open && ST.sheetRoute && ST.data) {
       detail(ST.sheetRoute, true);
     }
@@ -5310,8 +5314,9 @@
   }
 
   /* ---------- fetching with ETag & sequence ordering ---------- */
-  function applyOpsRefresh(res, manual, seq, done) {
+  function applyOpsRefresh(res, manual, seq, done, fromTimer) {
     if (seq <= ST.appliedSeq) { done(); return; }
+    if (fromTimer && attnIsHeld()) { done(); return; }
     if (res.notModified) {
       var failedBefore = !!ST.err;
       ST.etag = res.etag;
@@ -5324,10 +5329,14 @@
       if (manual) toast("Read again - nothing changed");
       return;
     }
+    if (!fromTimer && attnIsHeld()) {
+      attnResetWork(!!manual);
+    }
     var prev = {
       data: ST.data, etag: ST.etag, err: ST.err, at: ST.dataAtHm,
       site: ST.site, note: ST.siteResetNote,
-      pins: ST.pins, pinsRev: ST.pinsRev, pinsError: ST.pinsError
+      pins: ST.pins, pinsRev: ST.pinsRev, pinsError: ST.pinsError,
+      listRev: ATTN.listRev, hxRev: HX.rev
     };
     ST.data = res.doc;
     ST.etag = res.etag;
@@ -5336,10 +5345,13 @@
     if (Array.isArray(res.doc.pins)) ST.pins = res.doc.pins;
     if (typeof res.doc.pins_revision === "number") ST.pinsRev = res.doc.pins_revision;
     if (typeof res.doc.pins_error === "string") ST.pinsError = res.doc.pins_error;
-    if (res.doc.hx && typeof res.doc.hx.revision === "number" && HX.rev !== res.doc.hx.revision) {
-      HX.rev = res.doc.hx.revision;
-      HX.detailCache = Object.create(null);
-      HX.detailMissing = Object.create(null);
+    if (res.doc.hx && typeof res.doc.hx.revision === "number") {
+      ATTN.listRev = res.doc.hx.revision;
+      if (HX.rev !== res.doc.hx.revision) {
+        HX.rev = res.doc.hx.revision;
+        HX.detailCache = Object.create(null);
+        HX.detailMissing = Object.create(null);
+      }
     }
     try {
       renderAll(ST.hasRendered);
@@ -5358,6 +5370,8 @@
       ST.pins = prev.pins;
       ST.pinsRev = prev.pinsRev;
       ST.pinsError = prev.pinsError;
+      ATTN.listRev = prev.listRev;
+      HX.rev = prev.hxRev;
       throw e;
     }
     ST.appliedSeq = seq;
@@ -5366,7 +5380,13 @@
     if (hasHide()) hxFetchSheet(false);
     if (manual) toast("Refreshed VI & NetApp telemetry");
   }
-  function fetchData(manual) {
+  function fetchData(manual, opts) {
+    opts = opts || {};
+    var fromTimer = !!opts.fromTimer;
+    if (!fromTimer && attnIsHeld()) {
+      attnResetWork(!!manual);
+      if (!WALL && ST.data) renderPane("overview");
+    }
     var seq = ++ST.reqSeq;
     ST.inflight += 1;
     ST.fetching = true;
@@ -5389,14 +5409,15 @@
       })
       .then(function (res) {
         if (dragKey) {
-          ST.pendingRefresh = {res: res, manual: manual, seq: seq, done: done};
+          ST.pendingRefresh = {res: res, manual: manual, seq: seq, done: done, fromTimer: fromTimer};
           return;
         }
-        applyOpsRefresh(res, manual, seq, done);
+        applyOpsRefresh(res, manual, seq, done, fromTimer);
       })
       .catch(function (err) {
         done();
         if (seq <= ST.appliedSeq) return;
+        if (fromTimer && attnIsHeld()) return;
         ST.err = "Refresh failed " + hmNow() + " - showing data from " + (ST.dataAtHm || "earlier") + " (" + String((err && err.message) || err) + ")";
         try {
           /* everything again from the kept data: "All good" goes, and nothing half drawn stays */
@@ -5862,7 +5883,7 @@
         hxRebuildIndex();
         renderHeaderState();
         if (ST.data && !WALL) {
-          renderPane("overview", {holdAttn: attnIsHeld()});
+          renderPane("overview");
           /* both panes: a tab switch only unhides a pane, it does not draw it again */
           renderPane("netapp");
           renderPane("vmware");
@@ -6001,6 +6022,8 @@
           HX.detailMissing = Object.create(null);
           ST.etag = "";
           if (opts.onOk) opts.onOk(res.doc);
+          attnResetWork(true);
+          if (!WALL && ST.data) renderPane("overview");
           hxFetchSheet(true);
           fetchData(false);
           var undoMsg = typeof opts.undoMsg === "function" ? opts.undoMsg(res.doc) : opts.undoMsg;
@@ -6017,17 +6040,19 @@
         }
         var code = res.doc.code || "";
         var errMsg = res.doc.error || ("Could not save (HTTP " + res.status + ").");
-        if (res.status === 409 || typeof res.doc.revision === "number") {
-          if (typeof res.doc.revision === "number") HX.rev = res.doc.revision;
-          ST.etag = "";
-          hxFetchSheet(true);
-          fetchData(false);
-        }
         if (code === "SA-HIDE-07") {
           HX.error = errMsg;
           renderHeaderState();
         }
         if (opts.onErr) opts.onErr(code, errMsg, res.status, res.doc);
+        if (res.status === 409) {
+          if (typeof res.doc.revision === "number") HX.rev = res.doc.revision;
+          attnResetWork(false);
+          if (!WALL && ST.data) renderPane("overview");
+          ST.etag = "";
+          hxFetchSheet(true);
+          fetchData(false);
+        }
         if (!opts.quietErr && !(res.status === 409 && opts.quiet409)) toast(hxErrLine(code, errMsg));
       })
       .catch(function (err) {
@@ -6467,6 +6492,7 @@
     var p = HX.pop;
     HX.pop = null;
     if (p.el && p.el.parentNode) p.el.parentNode.removeChild(p.el);
+    if (!attnIsHeld()) ATTN.holdUntil = 0;
     if (!skipOverviewRender && !WALL && ST.data && p.popOpts && p.popOpts.fromAttn) {
       renderPane("overview");
     }
@@ -6519,12 +6545,29 @@
       lastFocus: (document.activeElement && document.activeElement !== document.body) ? document.activeElement : anchor
     };
     HX.pop = state;
-    if (popOpts.fromAttn && !WALL && ST.data) {
-      renderPane("overview");
-      if ((!state.anchor || !state.anchor.isConnected) && key) {
-        var reAnchor = document.querySelector('[data-hxa-open="' + CSS.escape(key) + '"]');
-        if (reAnchor) state.anchor = anchor = reAnchor;
+    if (popOpts.fromAttn) {
+      attnTouchHold();
+      popEl.addEventListener("input", function () { attnTouchHold(); attnUpdateHeldText(); });
+      popEl.addEventListener("change", function () { attnTouchHold(); attnUpdateHeldText(); });
+      if (!WALL && ST.data) {
+        renderPane("overview");
+        if ((!state.anchor || !state.anchor.isConnected) && key) {
+          var reAnchor = document.querySelector('[data-hxa-open="' + CSS.escape(key) + '"]');
+          if (reAnchor) state.anchor = anchor = reAnchor;
+        }
       }
+    }
+
+    function handlePopErr(c, msg, status, doc) {
+      setPopBusy(false);
+      if (popOpts.fromAttn && status === 409) {
+        attnResetWork(false);
+        ATTN.notice = {msg: ATTN_CONFLICT_MSG};
+        renderPane("overview");
+        return;
+      }
+      if (!popOpts.fromAttn && status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
+      showPopErr(hxErrLine(c, msg));
     }
 
     function setPopBusy(busy, btn, busyText) {
@@ -6661,13 +6704,10 @@
                 if (state.busy) return;
                 setPopBusy(true, ev.currentTarget, "Saving\u2026");
                 hxPost({op: "except", revision: state.openRev, item: {kind: one.kind, id: one.id}, src: st.src}, {
+                  quiet409: !!popOpts.fromAttn,
                   undoMsg: "Exception saved: " + o.name + " stays shown",
                   onOk: function () { setPopBusy(false); hxClosePop(true); },
-                  onErr: function (c, msg, status, doc) {
-                    setPopBusy(false);
-                    if (status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
-                    showPopErr(hxErrLine(c, msg));
-                  }
+                  onErr: handlePopErr
                 });
               }}
             }),
@@ -6689,13 +6729,10 @@
                 if (state.busy) return;
                 setPopBusy(true, ev.currentTarget, "Saving\u2026");
                 hxPost({op: "except", revision: state.openRev, item: {kind: one.kind, id: one.id}, src: st.src}, {
+                  quiet409: !!popOpts.fromAttn,
                   undoMsg: "Exception saved: " + o.name + " stays shown",
                   onOk: function () { setPopBusy(false); hxClosePop(true); },
-                  onErr: function (c, msg, status, doc) {
-                    setPopBusy(false);
-                    if (status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
-                    showPopErr(hxErrLine(c, msg));
-                  }
+                  onErr: handlePopErr
                 });
               }}
             }),
@@ -6709,13 +6746,10 @@
                 if (state.busy) return;
                 setPopBusy(true, ev.currentTarget, "Working\u2026");
                 hxPost({op: "remove", revision: state.openRev, ids: [st.src]}, {
+                  quiet409: !!popOpts.fromAttn,
                   undoMsg: "Exception removed for " + o.name,
                   onOk: function () { setPopBusy(false); hxClosePop(true); },
-                  onErr: function (c, msg, status, doc) {
-                    setPopBusy(false);
-                    if (status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
-                    showPopErr(hxErrLine(c, msg));
-                  }
+                  onErr: handlePopErr
                 });
               }}
             }),
@@ -6770,17 +6804,7 @@
                   quiet409: !!popOpts.fromAttn,
                   undoMsg: "Saved changes for " + o.name,
                   onOk: function () { setPopBusy(false); hxClosePop(true); },
-                  onErr: function (c, msg, status, doc) {
-                    setPopBusy(false);
-                    if (popOpts.fromAttn && status === 409) {
-                      ATTN.ticks = Object.create(null);
-                      ATTN.notice = {msg: ATTN_CONFLICT_MSG};
-                      hxClosePop(false);
-                      return;
-                    }
-                    if (!popOpts.fromAttn && status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
-                    showPopErr(hxErrLine(c, msg));
-                  }
+                  onErr: handlePopErr
                 });
               }}
             }),
@@ -6792,17 +6816,7 @@
                   quiet409: !!popOpts.fromAttn,
                   undoMsg: "Brought back " + o.name,
                   onOk: function () { setPopBusy(false); hxClosePop(true); },
-                  onErr: function (c, msg, status, doc) {
-                    setPopBusy(false);
-                    if (popOpts.fromAttn && status === 409) {
-                      ATTN.ticks = Object.create(null);
-                      ATTN.notice = {msg: ATTN_CONFLICT_MSG};
-                      hxClosePop(false);
-                      return;
-                    }
-                    if (!popOpts.fromAttn && status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
-                    showPopErr(hxErrLine(c, msg));
-                  }
+                  onErr: handlePopErr
                 });
               }}
             })
@@ -6866,20 +6880,9 @@
                 onOk: function () {
                   setPopBusy(false);
                   if (targets.length > 1) TICK = {};
-                  if (popOpts.clearGrpKey && ATTN.ticks[popOpts.clearGrpKey]) delete ATTN.ticks[popOpts.clearGrpKey];
                   hxClosePop(true);
                 },
-                onErr: function (c, msg, status, doc) {
-                  setPopBusy(false);
-                  if (popOpts.fromAttn && status === 409) {
-                    ATTN.ticks = Object.create(null);
-                    ATTN.notice = {msg: ATTN_CONFLICT_MSG};
-                    hxClosePop(false);
-                    return;
-                  }
-                  if (!popOpts.fromAttn && status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
-                  showPopErr(hxErrLine(c, msg));
-                }
+                onErr: handlePopErr
               });
             }}
           })
@@ -6928,27 +6931,26 @@
         else step2.items = targets.map(function (t) { return {kind: t.kind, id: t.id}; });
         hxPost(step2, {
           quietErr: true,
+          quiet409: !!popOpts.fromAttn,
           undoMsg: "Unpinned and hidden: " + (one ? o.name : targets.length + " objects"),
           onOk: function () {
             state.busy = false;
             if (targets.length > 1) TICK = {};
-            if (popOpts.clearGrpKey && ATTN.ticks[popOpts.clearGrpKey]) delete ATTN.ticks[popOpts.clearGrpKey];
             hxClosePop(true);
           },
           onErr: function (code, msg, status, doc) {
             state.busy = false;
             if (popOpts.fromAttn && status === 409) {
-              ATTN.ticks = Object.create(null);
+              attnResetWork(false);
               ATTN.notice = {msg: ATTN_CONFLICT_MSG};
-              hxClosePop(false);
-              fetchData(false);
+              renderPane("overview");
               return;
             }
             if (!popOpts.fromAttn && status === 409 && doc && typeof doc.revision === "number") state.openRev = doc.revision;
             state.stepMsg = "Step 1 done (unpinned). Step 2 failed.";
             state.error = "Unpinned, but Hide failed (" + hxErrLine(code, msg) + "). The object stays unpinned and shown on the page.";
             buildBody();
-            fetchData(false);
+            if (!popOpts.fromAttn) fetchData(false);
           }
         });
       }, function (status, msg) {
@@ -7033,15 +7035,17 @@
   }
   function hxDsRuleBar(dss) {
     if (!canHide() || !HX.doc) return null;
+    var key = (dss && dss[0] && dss[0].site) || "ALL";
     function livePrefixes() {
+      var allDs = (ST.data && Array.isArray(ST.data.datastores)) ? ST.data.datastores : (dss || []);
+      var siteDs = key === "ALL" ? allDs : allDs.filter(function (d) { return d && d.site === key; });
       return hxChoices().filter(function (c) {
         if (c.scope !== "prefix" || c.what !== "ds") return false;
-        return !dss || !dss.length || dss.some(function (d) { return String(d.name || "").indexOf(c.value) === 0; });
+        return !siteDs.length || siteDs.some(function (d) { return String(d.name || "").indexOf(c.value) === 0; });
       });
     }
     var prefixes = livePrefixes();
     if (!prefixes.length) return null;
-    var key = (dss && dss[0] && dss[0].site) || "ALL";
     var curVal = HX.dsPrefix[key] || (prefixes.length === 1 ? prefixes[0].value : "");
     var curChoice = prefixes.filter(function (p) { return p.value === curVal; })[0] || null;
     var sel = el("select", "hx-sel hx-ds-pref-sel", [el("option", null, null, {value: "", text: "Pick datastore name start\u2026"})].concat(prefixes.map(function (c) {
@@ -7377,7 +7381,7 @@
                 });
               }}
             })
-          ]);
+          ], {"data-vn-key": "hx:rcov:" + r.id + ":" + obj.kind + ":" + obj.id});
         })));
       }
       out.push(el("div", "hx-rule" + (HX.flashRule === r.id ? " flash" : ""), cardKids, {"data-vn-key": "hx:rule:" + r.id + ":" + r.crit}));
@@ -7610,6 +7614,8 @@
 
   /* ---------- 1.204.0: Needs attention actions, groups, member table, Being worked ---------- */
   var ATTN_CONFLICT_MSG = "The list changed. Check it and try again.";
+  var ATTN_HOLD_MS = 5 * 60 * 1000;
+  var ATTN_HOLD_EXPIRED_MSG = "Refreshed after 5 minutes. The open form and the ticks were dropped.";
   var ATTN = {
     openGrps: Object.create(null),
     ticks: Object.create(null),
@@ -7621,6 +7627,7 @@
     menuKey: "",
     menuAnchor: null,
     listRev: 0,
+    holdUntil: 0,
     notice: null
   };
 
@@ -7638,13 +7645,118 @@
   function attnIsHeld() {
     return attnHasOpenForm() || attnHasTicks();
   }
+  function attnTouchHold() {
+    ATTN.holdUntil = Date.now() + ATTN_HOLD_MS;
+  }
+  function attnHeldText() {
+    if (!ATTN.holdUntil) attnTouchHold();
+    var who = attnHasOpenForm()
+      ? "Page held while the form is open."
+      : "Page held while members are ticked.";
+    return who + " Refreshes by itself at " + hmAt(ATTN.holdUntil) + ".";
+  }
+  function attnUpdateHeldText() {
+    if (!attnIsHeld() || !document.querySelector) return;
+    var node = document.querySelector(".attn-held-txt");
+    if (node) node.textContent = attnHeldText();
+  }
   function attnResetWork(clearNotice) {
     ATTN.ackForm = null;
     ATTN.ackFocus = false;
-    attnCloseMenu();
+    attnCloseMenu(true);
     if (HX.pop && HX.pop.popOpts && HX.pop.popOpts.fromAttn) hxClosePop(false, true);
     ATTN.ticks = Object.create(null);
+    ATTN.holdUntil = 0;
     if (clearNotice) ATTN.notice = null;
+  }
+  function attnPruneDrawn(attnPlan, volWarnMembers) {
+    var p1Items = (attnPlan && attnPlan.p1) || [];
+    var p2Items = (attnPlan && attnPlan.p2) || [];
+    var p3Items = (attnPlan && attnPlan.p3) || [];
+    var vw = volWarnMembers || [];
+    var showP2 = p2Items.length > 0 && (ST.folds["ov:p2"] !== undefined ? !!ST.folds["ov:p2"] : !!(ST.showP2 || !p1Items.length));
+    var showP3 = p3Items.length > 0 && (ST.folds["ov:p3"] !== undefined ? !!ST.folds["ov:p3"] : !!ST.showP3);
+    var drawnOpenGrpMembers = Object.create(null);
+    var drawnGrpOrder = Object.create(null);
+    var drawnFormKeys = Object.create(null);
+    var drawnMenuKeys = Object.create(null);
+    var ce = canHide();
+
+    function scanGroup(gKey, members) {
+      if (!ce || !members || !members.length) return;
+      if (members.some(function (c) { return !!(c && c.hide_policy); }) && members.length <= HX_MAX_BATCH) {
+        drawnFormKeys["grp:" + gKey] = true;
+        drawnMenuKeys["grp|" + gKey] = true;
+      }
+      if (ATTN.openGrps[gKey]) {
+        var map = Object.create(null);
+        var order = [];
+        members.forEach(function (c) {
+          if (c && c.key) { map[c.key] = true; order.push(c.key); }
+        });
+        drawnOpenGrpMembers[gKey] = map;
+        drawnGrpOrder[gKey] = order;
+      }
+    }
+    function scanItems(items) {
+      items.forEach(function (it) {
+        if (it.group) {
+          scanGroup(it.key, it.members);
+        } else if (ce && it.c && it.c.hide_policy) {
+          drawnFormKeys["row:" + it.c.key] = true;
+          drawnMenuKeys["cause|" + it.c.key] = true;
+        }
+      });
+    }
+    scanItems(p1Items);
+    if (vw.length) scanGroup("volwarn", vw);
+    if (showP2) scanItems(p2Items);
+    if (showP3) scanItems(p3Items);
+
+    Object.keys(ATTN.ticks).forEach(function (gk) {
+      var gt = ATTN.ticks[gk];
+      var allowed = drawnOpenGrpMembers[gk];
+      if (!gt || !allowed) {
+        delete ATTN.ticks[gk];
+        return;
+      }
+      var kept = 0;
+      Object.keys(gt).forEach(function (mk) {
+        if (!gt[mk] || !allowed[mk]) delete gt[mk];
+        else kept += 1;
+      });
+      if (!kept) delete ATTN.ticks[gk];
+    });
+    Object.keys(drawnOpenGrpMembers).forEach(function (gk) {
+      if (ATTN.ticks[gk]) drawnFormKeys["tick:" + gk] = true;
+    });
+
+    if (ATTN.ackForm && ATTN.ackForm.formKey.indexOf("tick:") === 0) {
+      var tGk = ATTN.ackForm.formKey.slice(5);
+      var tMap = ATTN.ticks[tGk];
+      var tOrd = drawnGrpOrder[tGk] || [];
+      var curKeys = tMap ? tOrd.filter(function (k) { return !!tMap[k]; }) : [];
+      if (!curKeys.length) {
+        ATTN.ackForm = null;
+        ATTN.ackFocus = false;
+      } else {
+        ATTN.ackForm.keys = curKeys;
+        ATTN.ackForm.label = plural(curKeys.length, "problem");
+      }
+    }
+    if (ATTN.ackForm && !drawnFormKeys[ATTN.ackForm.formKey]) {
+      ATTN.ackForm = null;
+      ATTN.ackFocus = false;
+    }
+    if (ATTN.menu && !drawnMenuKeys[ATTN.menuKey]) {
+      if (ATTN.menu.parentNode) ATTN.menu.parentNode.removeChild(ATTN.menu);
+      ATTN.menu = null;
+      ATTN.menuKey = "";
+      ATTN.menuAnchor = null;
+    }
+    if (!attnIsHeld()) ATTN.holdUntil = 0;
+    else if (!ATTN.holdUntil) attnTouchHold();
+    if (!WALL && !!ST.heldShown !== (!ST.paused && attnIsHeld())) renderReadSlot();
   }
   function attnAckConfirmText(doc, fallbackLbl) {
     var skipped = Number(doc && doc.skipped) || 0;
@@ -7831,12 +7943,14 @@
     var ix = attnIndex((ST.data && ST.data.causes) || []);
     return (keys || []).map(function (k) { return ix.byKey[k]; }).filter(Boolean);
   }
-  function attnCloseMenu() {
+  function attnCloseMenu(skipRender) {
     if (ATTN.menu) {
       if (ATTN.menu.parentNode) ATTN.menu.parentNode.removeChild(ATTN.menu);
       ATTN.menu = null;
       ATTN.menuKey = "";
       ATTN.menuAnchor = null;
+      if (!attnIsHeld()) ATTN.holdUntil = 0;
+      if (!skipRender && !WALL && ST.data) renderPane("overview");
     }
   }
   function attnPlaceMenu(menu, anchor) {
@@ -7853,7 +7967,7 @@
   }
   function attnOpenHideMenu(anchor, causes, anchorKey) {
     if (ATTN.menu && ATTN.menuKey === anchorKey) { attnCloseMenu(); return; }
-    attnCloseMenu();
+    attnCloseMenu(true);
     var pay = attnHidePayload(causes, anchorKey, "");
     if (!pay.targets.length) return;
     var like = attnLikeThis(causes);
@@ -7876,9 +7990,19 @@
     ATTN.menu = menu;
     ATTN.menuKey = anchorKey;
     ATTN.menuAnchor = anchor;
-    attnPlaceMenu(menu, anchor);
-    var firstBtn = menu.querySelector("button");
-    if (firstBtn) firstBtn.focus({preventScroll: true});
+    attnTouchHold();
+    if (!WALL && ST.data) {
+      renderPane("overview");
+      if ((!ATTN.menuAnchor || !ATTN.menuAnchor.isConnected) && anchorKey) {
+        var reAnchor = document.querySelector('[data-hxa-open="' + CSS.escape(anchorKey) + '"]');
+        if (reAnchor) ATTN.menuAnchor = anchor = reAnchor;
+      }
+    }
+    if (ATTN.menu === menu) {
+      attnPlaceMenu(menu, anchor);
+      var firstBtn = menu.querySelector("button");
+      if (firstBtn) firstBtn.focus({preventScroll: true});
+    }
   }
   function attnActionStrip(causes, formKey, label, anchorKey) {
     if (!canHide() || !causes || !causes.some(function (c) { return !!c.hide_policy; })) return null;
@@ -7949,7 +8073,13 @@
       "aria-label": "Acknowledgement note",
       "data-attn-ack-inp": "1"
     });
-    inp.addEventListener("input", function () { if (ATTN.ackForm === af) af.note = inp.value; });
+    inp.addEventListener("input", function () {
+      if (ATTN.ackForm === af) {
+        af.note = inp.value;
+        attnTouchHold();
+        attnUpdateHeldText();
+      }
+    });
     return el("div", "attn-ackform", [
       el("div", "attn-ackform-row", [
         el("span", "attn-ack-lbl", lblTxt),
@@ -7979,17 +8109,13 @@
     renderPane("overview");
     var keys = af.keys.slice();
     var lbl = af.label || plural(keys.length, "problem");
-    var clearGrp = af.clearGrpKey || "";
     var sendRev = (typeof af.openRev === "number") ? af.openRev : ATTN.listRev;
     hxPost({op: "ack", revision: sendRev, keys: keys, note: note}, {
       quiet409: true,
       undoMsg: function (doc) { return attnAckConfirmText(doc, lbl); },
       msg: function (doc) { return attnAckConfirmText(doc, lbl); },
       onOk: function () {
-        if (clearGrp && ATTN.ticks[clearGrp]) delete ATTN.ticks[clearGrp];
-        ATTN.ackForm = null;
-        ATTN.ackFocus = false;
-        ATTN.notice = null;
+        attnResetWork(true);
         renderPane("overview");
       },
       onErr: function (code, msg, status) {
@@ -7999,10 +8125,17 @@
           renderPane("overview");
           return;
         }
+        var line = hxErrLine(code, msg);
         if (ATTN.ackForm === af) {
           af.busy = false;
-          af.err = hxErrLine(code, msg);
+          af.err = line;
           renderPane("overview");
+          if (!ATTN.ackForm || !document.querySelector(".attn-ackform")) {
+            ATTN.ackForm = null;
+            ATTN.ackFocus = false;
+            ATTN.notice = {msg: line};
+            renderPane("overview");
+          }
         }
       }
     });
@@ -8310,45 +8443,50 @@
       renderPane("overview");
     } else if (t.hasAttribute("data-attn-ackopen")) {
       ATTN.notice = null;
-      attnCloseMenu();
-      if (HX.pop && HX.pop.popOpts && HX.pop.popOpts.fromAttn) hxClosePop(false, true);
-      else if (HX.pop) hxClosePop(false, true);
+      attnCloseMenu(true);
+      if (HX.pop) hxClosePop(false, true);
       var fk = at("ackopen");
-      if (ATTN.ackForm && ATTN.ackForm.formKey === fk) ATTN.ackForm = null;
-      else {
-        ATTN.ackForm = {formKey: fk, keys: attnDecodeKeys(at("keys")), label: at("lbl") || "", note: "", busy: false, err: "", clearGrpKey: "", openRev: ATTN.listRev};
+      if (ATTN.ackForm && ATTN.ackForm.formKey === fk) {
+        ATTN.ackForm = null;
+        ATTN.ackFocus = false;
+        if (!attnIsHeld()) ATTN.holdUntil = 0;
+      } else {
+        ATTN.ackForm = {formKey: fk, keys: attnDecodeKeys(at("keys")), label: at("lbl") || "", note: "", busy: false, err: "", openRev: ATTN.listRev};
         ATTN.ackFocus = true;
+        attnTouchHold();
       }
       renderPane("overview");
     } else if (t.hasAttribute("data-attn-tick-ack")) {
       ATTN.notice = null;
-      attnCloseMenu();
+      attnCloseMenu(true);
       if (HX.pop) hxClosePop(false, true);
       var gkAck = at("tick-ack");
       var tKeys = attnDecodeKeys(at("keys"));
       if (!tKeys.length || tKeys.length > HX_MAX_BATCH) return;
-      ATTN.ackForm = {formKey: "tick:" + gkAck, keys: tKeys, label: at("lbl") || plural(tKeys.length, "problem"), note: "", busy: false, err: "", clearGrpKey: gkAck, openRev: ATTN.listRev};
+      ATTN.ackForm = {formKey: "tick:" + gkAck, keys: tKeys, label: at("lbl") || plural(tKeys.length, "problem"), note: "", busy: false, err: "", openRev: ATTN.listRev};
       ATTN.ackFocus = true;
+      attnTouchHold();
       renderPane("overview");
     } else if (t.hasAttribute("data-attn-ack-save")) {
       attnCommitAck();
     } else if (t.hasAttribute("data-attn-ack-cancel")) {
       ATTN.ackForm = null;
       ATTN.ackFocus = false;
+      if (!attnIsHeld()) ATTN.holdUntil = 0;
       renderPane("overview");
     } else if (t.hasAttribute("data-attn-unack")) {
       var uRaw = at("unack") || "";
       var uKeys = attnDecodeKeys(uRaw);
       var uLbl = at("lbl") || plural(uKeys.length, "problem");
       if (!uKeys.length || ATTN.unackBusy[uRaw] || uKeys.length > HX_MAX_BATCH) return;
+      var unackRev = (typeof ATTN.listRev === "number") ? ATTN.listRev : HX.rev;
       ATTN.notice = null;
       ATTN.unackBusy[uRaw] = true;
       renderPane("overview");
-      var unackRev = (typeof ATTN.listRev === "number") ? ATTN.listRev : HX.rev;
       hxPost({op: "unack", revision: unackRev, keys: uKeys}, {
         quiet409: true,
         undoMsg: "Back in active problems: " + uLbl,
-        onOk: function () { delete ATTN.unackBusy[uRaw]; ATTN.notice = null; renderPane("overview"); },
+        onOk: function () { delete ATTN.unackBusy[uRaw]; attnResetWork(true); renderPane("overview"); },
         onErr: function (code, msg, status) {
           delete ATTN.unackBusy[uRaw];
           if (status === 409) {
@@ -8356,7 +8494,6 @@
             ATTN.notice = {msg: ATTN_CONFLICT_MSG};
           } else {
             ATTN.notice = {msg: hxErrLine(code, msg)};
-            if (status === 404) { ST.etag = ""; fetchData(false); }
           }
           renderPane("overview");
         }
@@ -8367,6 +8504,7 @@
       if (!ATTN.openGrps[gk]) {
         if (ATTN.ticks[gk]) delete ATTN.ticks[gk];
         if (ATTN.ackForm && ATTN.ackForm.formKey === "tick:" + gk) ATTN.ackForm = null;
+        if (!attnIsHeld()) ATTN.holdUntil = 0;
       }
       renderPane("overview");
     } else if (t.hasAttribute("data-attn-bwmore")) {
@@ -8393,7 +8531,7 @@
       ATTN.notice = null;
       var pKey = at("pop-key") || "";
       var anchor = (ATTN.menu && ATTN.menuAnchor && ATTN.menuAnchor.isConnected) ? ATTN.menuAnchor : t;
-      attnCloseMenu();
+      attnCloseMenu(true);
       if (ATTN.ackForm) {
         ATTN.ackForm = null;
         ATTN.ackFocus = false;
@@ -8425,8 +8563,10 @@
       ev.preventDefault();
       ev.stopPropagation();
       ATTN.notice = null;
-      attnCloseMenu();
-      if (ATTN.ackForm) { ATTN.ackForm = null; ATTN.ackFocus = false; renderPane("overview"); }
+      attnCloseMenu(true);
+      if (ATTN.ackForm) { ATTN.ackForm = null; ATTN.ackFocus = false; }
+      if (!attnIsHeld()) ATTN.holdUntil = 0;
+      renderPane("overview");
       try {
         var rParts = JSON.parse(at("rule") || "[]");
         if (rParts.length === 3) hxOpenRulePrefill(rParts[0], rParts[1], rParts[2], "overview");
@@ -8453,6 +8593,8 @@
         ATTN.ackForm.label = plural(curKeys.length, "problem");
       }
     }
+    if (attnIsHeld()) attnTouchHold();
+    else ATTN.holdUntil = 0;
     renderPane("overview");
   });
   document.addEventListener("keydown", function (ev) {
@@ -8465,6 +8607,7 @@
       if (ATTN.ackForm) {
         ATTN.ackForm = null;
         ATTN.ackFocus = false;
+        if (!attnIsHeld()) ATTN.holdUntil = 0;
         renderPane("overview");
         ev.stopPropagation();
       }
@@ -8593,8 +8736,20 @@
   if (!FREEZE && !TEST_MODE) {
     setInterval(function () {
       if (ST.paused) return;
+      if (attnIsHeld()) {
+        if (!ATTN.holdUntil) attnTouchHold();
+        if (Date.now() >= ATTN.holdUntil) {
+          attnResetWork(false);
+          ATTN.notice = {msg: ATTN_HOLD_EXPIRED_MSG};
+          ST.etag = "";
+          ST.countdown = REFRESH_SEC;
+          if (!WALL && ST.data) renderPane("overview");
+          fetchData(false);
+        }
+        return;
+      }
       ST.countdown = ST.countdown <= 1 ? REFRESH_SEC : (ST.countdown - 1);
-      if (ST.countdown === REFRESH_SEC) fetchData(false);
+      if (ST.countdown === REFRESH_SEC) fetchData(false, {fromTimer: true});
     }, 1000);
   }
 })();
