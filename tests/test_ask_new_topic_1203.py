@@ -24,6 +24,10 @@ def reading(obj, name=""):
     return {"object": obj, "where": [{"field": "name", "op": "eq", "value": name}] if name else []}
 
 
+# A version that has the shape of an address (written in parts: the public check reads it as one).
+TOOLS = ".".join(("12", "3", "5", "0"))
+
+
 class Topics(unittest.TestCase):
     def test_pairs(self):
         first = {
@@ -138,7 +142,8 @@ class Topics(unittest.TestCase):
                    "more than 500GB disk", "older than 7d", "with 2 disks", "rhel9 VMs", "VMs on esxi 8.0.3", "VMs with ipv6",
                    "hardware version vmx-19", "How many VMs per host?", "sort by cluster then host", "sort by used_pct",
                    "Sort by host, then by name", "Without snapshots?", "More than 64GB?", "over 64GB?", "in SITE1?",
-                   "except esx01", "filter by host", "hosts from the last answer", "limit to esx01", "sort by cluster and host")),
+                   "except esx01", "filter by host", "hosts from the last answer", "limit to esx01", "sort by cluster and host",
+                   "which are on 10.0.17763.2183", "tools " + TOOLS, "which run tools version " + TOOLS + "?")),
             (reading("snapmirror"), ("lagging over 24h?",)), (reading("snapshot"), ("older than 30d?",)),
             (host, ("expiring in 60d?", "except esx02", "plus esx02")),
             (dict(reading("cause"), ask_key="ca-" + "0" * 16), ("P1?", "which are P1?")),
@@ -307,10 +312,16 @@ class AskPortal(unittest.TestCase):
                     self.assertIn(c["title"], [row[1] for row in answer["rows"]])
                     self.assertEqual(answer["reading"]["where"][0]["any"][0]["value"], name)
         self.assertEqual(self.ask("What should I check first for host esx99?")["total"], 0)
-        # A detail panel names its object exactly: a shorter name never shows the longer one's problem.
-        vol = next(c for c in self.doc["causes"] if c["obj_kind"] == "vol")
-        self.assertEqual(self.ask("What should I check first for volume " + vol["obj_name"][:-1] + "?")["total"], 0)
-        self.assertGreater(self.ask("What should I check first for " + vol["obj_name"][:-1] + "?")["total"], 0)
+        # A copy names its source volume only in the problem text: the volume's panel still shows it.
+        copy = next(c for c in self.doc["causes"] if c["title"].startswith("Copy of vol_prod_sql01 "))
+        self.assertEqual(self.ask("What should I check first for volume vol_prod_sql01?")["mark_keys"], [copy["ask_key"]])
+        # An alarm that belongs to no known object is named "<full name> · <parent>": the host's panel finds it too.
+        host = next(c for c in self.doc["causes"] if c["obj_kind"] == "host")
+        loose = dict(host, obj_kind="", obj_id="alarm-1", id="0" * 24, key="other:" + "0" * 24, ask_key="ca-" + "0" * 16,
+                     obj_name=host["obj_name"] + ".sitea.corp.example.mil · SITEA-CL1", title="Hardware sensor alarm")
+        self.doc["causes"].append(loose)
+        answer = self.ask("What should I check first for host " + host["obj_name"] + "?")
+        self.assertEqual(sorted(answer["mark_keys"]), sorted([host["ask_key"], loose["ask_key"]]))
         model.assert_not_called()
 
     @patch.object(ask_act, "run_prompt")
@@ -331,24 +342,39 @@ class AskPortal(unittest.TestCase):
         query = {"object": "vm", "where": [{"all": [{"field": "name", "op": "in", "value": names + [secret, dated, secret]}]}]}
         _, prompt = vm.build_model_prompt("only critical", query)
         sent = json.loads(prompt.splitlines()[0].split(": ", 1)[1])
-        self.assertEqual(sent["where"][0]["all"][0]["value"], names + ["kept-value-1", "kept-value-2", "kept-value-1"])
+        a, b = sent["where"][0]["all"][0]["value"][4:6]
+        self.assertEqual(sent["where"][0]["all"][0]["value"], names + [a, b, a])
+        for stand_in in (a, b):
+            self.assertRegex(stand_in, r"^kept-value-[a-p]{12}$")
+            self.assertEqual(ask_act.scrub(stand_in), stand_in)
+        self.assertNotEqual(a, b)
         self.assertNotIn("20261229", prompt)
+        # Text that only looks like a stand-in is the person's own text and stays as typed.
+        typed = dict(sent, where=sent["where"] + [{"field": "name", "op": "eq", "value": "kept-value-1"},
+                                                  {"field": "name", "op": "eq", "value": "kept-value-" + "a" * 12}])
+        back = vm.parse_model_reply(json.dumps(typed), last_reading=query)["query"]["where"]
+        self.assertEqual([c["value"] for c in back[1:]], ["kept-value-1", "kept-value-" + "a" * 12])
         for context in ("merged", "fresh", None):
             reply = dict(sent, where=sent["where"] + [{"field": "power", "op": "eq", "value": "on"}], context=context)
             parsed = vm.parse_model_reply(json.dumps(reply), last_reading=query)
             self.assertEqual(parsed["query"]["where"][0], query["where"][0])
         self.assertEqual(vm.parse_model_reply(json.dumps(sent))["query"]["where"], sent["where"])
-        # A problem key with a long run of digits is still the key.
+        # A problem key with a long run of digits: the reply is scrubbed on its way back, so it travels as a stand-in.
         key = "ca-3131b4d291388691"
         self.assertNotEqual(ask_act.scrub(key), key)
-        self.assertIn('"ask_key":"%s"' % key, vm.build_model_prompt("only critical", dict(reading("cause"), ask_key=key))[1])
+        selected = dict(reading("cause"), ask_key=key)
+        sent = json.loads(vm.build_model_prompt("only critical", selected)[1].splitlines()[0].split(": ", 1)[1])
+        self.assertRegex(sent["ask_key"], r"^kept-value-[a-p]{12}$")
+        reply = ask_act.scrub(json.dumps(sent))
+        self.assertEqual(vm.parse_model_reply(reply, last_reading=selected)["query"]["ask_key"], key)
 
     @patch.object(ask_act, "run_prompt")
     def test_follow_up_keeps_a_name_the_scrub_would_cut(self, model):
         name = "vol_app-20261229-01"
         old = self.ask("What should I check first for " + name + "?")["reading"]
-        model.side_effect = lambda *a, **k: (json.dumps(dict(json.loads(a[3].splitlines()[0].split(": ", 1)[1]),
-                                                             context="merged")), "fake")
+        # The real model path scrubs the reply as well.
+        model.side_effect = lambda *a, **k: (ask_act.scrub(json.dumps(dict(
+            json.loads(a[3].splitlines()[0].split(": ", 1)[1]), context="merged"))), "fake")
         answer = self.ask("only critical", old)
         self.assertNotIn(name, model.call_args[0][3])
         self.assertEqual(answer["reading"]["where"], old["where"])

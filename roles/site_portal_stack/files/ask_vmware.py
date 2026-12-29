@@ -932,6 +932,7 @@ def question_kind(question, reading, previous_text=None):
     token = r"[a-z][\w.:-]*\d[\w.:-]*"
     types = "|".join(_TOPICS[k] for k in _TOPICS if k != "room")
     labelled = set(re.findall(rf"(?<![\w.-])(?:{types}|named|called) ['\"]?({token})", q))
+    versions = set(re.findall(r"\b(?:version|tools|build|release|firmware|bios|ontap|esxi?) v?(\d+(?:\.\d+){3})", q))
 
     def stem(word):
         return re.sub(r"\d+[a-z]?$", "", word.split(".")[0])
@@ -943,7 +944,9 @@ def question_kind(question, reading, previous_text=None):
             if is_known(w) or is_known(w.split(".")[0]):
                 continue
             if re.fullmatch(r"\d+(?:\.\d+){3}", w):
-                found.add(w)
+                # 10.0.17763.2183 and a four-part number after "tools" or "version" are versions, not addresses.
+                if w not in versions and all(int(part) < 256 for part in w.split(".")):
+                    found.add(w)
             elif not re.search(r"[a-z]", w) or re.fullmatch(r"\d+(?:\.\d+)?[a-z]{1,6}|p[123]", w):
                 continue
             elif "_" in w or re.fullmatch(r"[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}", w):
@@ -1005,9 +1008,9 @@ def problem_query(question, ask_key=""):
     if ask_key not in (None, ""):
         query["ask_key"] = ask_key
     else:
-        # "volume vol_app1" is that object only (never vol_app10); bare typed text searches object and problem.
-        query["where"] = [{"any": [{"field": "object", "op": "eq", "value": term}] if prefix else
-                           [{"field": field, "op": "contains", "value": term} for field in ("object", "title")]}]
+        # An alarm names its object "esx01.corp.example.mil · SITEA-CL1" and a copy names its source only in the
+        # problem text: search both, as typed text does.
+        query["where"] = [{"any": [{"field": field, "op": "contains", "value": term} for field in ("object", "title")]}]
     return query
 
 
@@ -1363,22 +1366,21 @@ def _stand_ins(reading, back=None):
 
     def walk(value):
         if isinstance(value, dict):
-            # A problem key is checked hex, never text: it goes as it is.
-            return {k: v if k == "ask_key" and re.fullmatch(r"ca-[a-f0-9]{16}", str(v)) else walk(v)
-                    for k, v in value.items()}
+            # A problem key goes the same way: the reply is scrubbed too, and a key with a long run of digits is cut.
+            return {k: walk(v) for k, v in value.items()}
         if isinstance(value, list):
             return [walk(v) for v in value]
         if not isinstance(value, str):
             return value
         if back is not None:
             return back.get(value, value)
-        if scrub(value) == value and not re.fullmatch(r"kept-value-\d+", value):
+        if scrub(value) == value and not re.fullmatch(r"kept-value-[a-p]{12}", value):
             return value
-        for stand_in, kept in names.items():
-            if kept == value:
-                return stand_in
-        names["kept-value-%d" % (len(names) + 1)] = value
-        return "kept-value-%d" % len(names)
+        # Letters made from the value itself: nothing a person types by chance, and nothing the scrub cuts.
+        digest = hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:12]
+        stand_in = "kept-value-" + "".join(chr(97 + int(c, 16)) for c in digest)
+        names[stand_in] = value
+        return stand_in
 
     return walk(reading), names
 
@@ -1404,7 +1406,7 @@ def build_model_prompt(question_scrubbed, last_reading=None):
         "into Previous reading, keeping any selected problem ask_key. Use \"merged\".\n"
         "- For another object type, another named asset, another topic, a complete question or no previous query, "
         "IGNORE Previous reading and all its filters. Use \"fresh\" and build a new full query.\n"
-        "- A value like kept-value-1 in Previous reading stands for a name you are not shown: copy it unchanged.\n"
+        "- A value like kept-value-abcdefghijkl in Previous reading stands for a name you are not shown: copy it unchanged.\n"
         "- Remember: you only get the field schema and the previous query reading, never vCenter or NetApp rows."
     )
     task = vaf.vm_ask_task({"extra": extra_rules})
