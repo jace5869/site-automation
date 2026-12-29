@@ -2924,6 +2924,130 @@ class ViAttnBrowserTests(unittest.TestCase):
         self.assertTrue(cdp.wait_js("!document.querySelector('.attn-bw-row')", timeout=10), "stale Being worked row did not clear within 1 timer second after Cancel")
         self.assertGreaterEqual(state["ops_gets"], 1, "owed /api/ops read did not run after Cancel")
 
+    # H1: owed hide-list read runs within 1 timer second after Cancel even when the owed /api/ops read answers 500
+    def test_h1_owed_hide_list_read_runs_although_ops_read_fails(self):
+        base_url, state, api_req = self._start()
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+
+        gate = threading.Event()
+        hit = threading.Event()
+        self.addCleanup(gate.set)
+        state["hide_gate"] = gate
+        state["hide_gate_hit"] = hit
+        state["hide_fail_once"] = 500
+
+        cdp.js("document.querySelector('.hx-chip').click()")
+        self.assertTrue(hit.wait(10), "GET /api/ops/hide did not start")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden", timeout=5))
+        cdp.js("history.back()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.gl-sheet').hidden", timeout=5))
+
+        cdp.js("window.__testClock.advanceMs(11000)")
+        cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('aggr1_ssd_a01')).querySelector('.attn-ack').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
+        cdp.js("""(() => {
+          const inp = document.querySelector('[data-attn-ack-inp]');
+          inp.value = 'h1 keep me';
+          inp.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+
+        cdp.console_errors.clear()
+        gate.set()
+        time.sleep(0.35)
+
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 1, "hide-list error dropped the open Ack form")
+        self.assertEqual(cdp.js("document.querySelector('[data-attn-ack-inp]')?.value"), "h1 keep me")
+        self.assertFalse(cdp.js("!!document.querySelector('#vn-hide-err')"), "hide-list error banner appeared while held")
+
+        cdp.js("document.querySelector('[data-attn-ack-cancel]').click()")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.attn-head .attn-held') && document.querySelectorAll('.attn-ackform').length === 0", timeout=5))
+
+        state["ops_gets"] = 0
+        state["hide_gets"] = 0
+        state["ops_fail_once"] = 500
+        cdp.console_errors.clear()
+        cdp.js("window.__testClock.tick(1)")
+
+        self.assertTrue(
+            cdp.wait_js("document.querySelector('.gl-read-slot .gl-live')?.textContent.trim() === 'error' && !!document.querySelector('#vn-refresh-err')", timeout=10),
+            "normal /api/ops read error did not appear",
+        )
+        self.assertTrue(cdp.js("document.querySelector('.gl-read-slot .gl-live').classList.contains('bad')"))
+
+        deadline = time.time() + 5
+        while time.time() < deadline and not (state["ops_gets"] >= 1 and state["hide_gets"] >= 1):
+            time.sleep(0.1)
+        self.assertGreaterEqual(state["ops_gets"], 1, "owed /api/ops read did not run within 1 timer second after Cancel")
+        self.assertGreaterEqual(state["hide_gets"], 1, "owed hide-list read did not run within 1 timer second when /api/ops answered 500")
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 0, "form reopened after Cancel")
+        self.assertFalse(cdp.js("!!document.querySelector('.attn-head .attn-held')"), "held cue returned after Cancel")
+        self.assertFalse(cdp.js("!!document.querySelector('#vn-hide-err')"), "unexpected hide-list error banner after owed hide-list GET")
+
+    # H2: owed /api/ops read runs within 1 timer second after Cancel even while a hide-list GET is still held back
+    def test_h2_owed_ops_read_does_not_wait_for_hide_list_read(self):
+        base_url, state, api_req = self._start()
+        ops0 = api_req("/portal/api/ops", OPERATOR1)[1]
+        ag = next(c for c in ops0["causes"] if c["obj_name"] == "aggr1_ssd_a01")
+        st1, r1 = api_req("/portal/api/ops/hide", OPERATOR1, {
+            "op": "ack", "revision": ops0["hx"]["revision"], "keys": [ag["key"]], "note": "h2 gone soon",
+        })
+        self.assertEqual(st1, 200)
+
+        cdp = self._open_cdp()
+        self._boot_overview(cdp, base_url)
+        self._wait_rev(cdp, r1["revision"])
+        self.assertTrue(cdp.js("document.querySelector('.attn-bw-row')?.innerText.includes('aggr1_ssd_a01')"))
+
+        cdp.js("[...document.querySelectorAll('.attn-row')].find(r => r.innerText.includes('esx03 is down')).querySelector('.attn-ack').click()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-attn-ack-inp]')", timeout=5))
+        cdp.js("""(() => {
+          const inp = document.querySelector('[data-attn-ack-inp]');
+          inp.value = 'h2 keep me';
+          inp.dispatchEvent(new Event('input', {bubbles: true}));
+        })()""")
+
+        na_ag = state["view"]["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]
+        na_ag["used"] = int(na_ag["size"] * 0.50)
+
+        state["ops_gets"] = 0
+        state["posts"].clear()
+        cdp.console_errors.clear()
+        cdp.js("document.querySelector('.attn-bw-row .attn-undo').click()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.attn-head .attn-notice')?.innerText.includes('SA-HIDE-13')", timeout=10))
+        time.sleep(0.25)
+
+        self.assertEqual(state["posts"][0]["status"], 404)
+        self.assertEqual(state["ops_gets"], 0, "Undo 404 fetched /api/ops while held")
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 1, "Undo 404 dropped the open Ack form")
+        self.assertEqual(cdp.js("document.querySelector('[data-attn-ack-inp]')?.value"), "h2 keep me")
+
+        gate = threading.Event()
+        hit = threading.Event()
+        self.addCleanup(gate.set)
+        state["hide_gate"] = gate
+        state["hide_gate_hit"] = hit
+
+        cdp.js("document.querySelector('.hx-chip').click()")
+        self.assertTrue(hit.wait(10), "GET /api/ops/hide did not start")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.gl-sheet').hidden", timeout=5))
+        cdp.js("history.back()")
+        self.assertTrue(cdp.wait_js("document.querySelector('.gl-sheet').hidden", timeout=5))
+        self.assertEqual(cdp.js("document.querySelectorAll('.attn-ackform').length"), 1, "Ack form closed when hide sheet opened/closed")
+
+        cdp.js("document.querySelector('[data-attn-ack-cancel]').click()")
+        self.assertTrue(cdp.wait_js("!document.querySelector('.attn-head .attn-held') && document.querySelectorAll('.attn-ackform').length === 0", timeout=5))
+
+        state["ops_gets"] = 0
+        cdp.js("window.__testClock.tick(1)")
+        cleared = cdp.wait_js("!document.querySelector('.attn-bw-row')", timeout=5)
+        still_held = not gate.is_set()
+        ops_gets = state["ops_gets"]
+        gate.set()
+        self.assertTrue(cleared, "owed /api/ops read waited for in-flight hide-list read")
+        self.assertGreaterEqual(ops_gets, 1, "owed /api/ops read waited for in-flight hide-list read")
+        self.assertTrue(still_held, "hide-list GET must still be held back")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

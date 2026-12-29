@@ -7684,9 +7684,11 @@
     notice: null
   };
 
+  function attnOpsSettling() {
+    return ATTN.settleN > 0 && Date.now() < ATTN.settleUntil;
+  }
   function attnSettling() {
-    var now = Date.now();
-    return (ATTN.settleN > 0 && now < ATTN.settleUntil) || (HX.loading && now < HX.loadingUntil);
+    return attnOpsSettling() || (HX.loading && Date.now() < HX.loadingUntil);
   }
   function attnCanStartHold() {
     if (attnIsHeld() || !attnSettling()) return true;
@@ -8831,10 +8833,11 @@
         }
         return;
       }
-      if (ATTN.owed && !attnSettling()) {
+      if (ATTN.owed && !attnOpsSettling()) {
         ATTN.owed = false;
         ST.etag = "";
         ST.countdown = REFRESH_SEC;
+        if (hasHide() && HX.owed) hxFetchSheet(true);
         fetchData(false, {fromTimer: true});
         return;
       }
