@@ -681,6 +681,13 @@
     card.className = "card panel b-inventory";
     card.setAttribute("role", "status");
     heading.textContent = "Containers";
+    const head = document.createElement("div"), feedback = document.createElement("div");
+    head.className = "pc-head-top";
+    feedback.className = "pc-head-actions";
+    head.append(heading, feedback);
+    if (window.SAOpsFeedback && typeof window.SAOpsFeedback.mount === "function") {
+      window.SAOpsFeedback.mount(feedback, root, {btnClass: ""});
+    }
     const next = document.createElement("p");
     next.textContent = "What to do - Check the report database reader and the last Podman inventory run.";
     const docs = document.createElement("a"), actions = document.createElement("a");
@@ -688,7 +695,7 @@
     docs.textContent = "Docs";
     actions.href = base + (document.body.dataset.start === "1" ? "actions" : "") + "?q=container";
     actions.textContent = "Find container actions";
-    card.append(heading, (code ? code + " - " : "") + message, next, docs, " · ", actions);
+    card.append(head, (code ? code + " - " : "") + message, next, docs, " · ", actions);
     root.querySelector(".b-inventory")?.remove();
     root.append(card);
   }

@@ -764,9 +764,18 @@ def run_host(params, check_mode, now, python_check):
         if install_mode:
             try:
                 previous = os.lstat(path)
-            except FileNotFoundError:
+            except OSError as e:
+                if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                    raise
                 previous = None
-            found = inspect(path, target)
+        found = inspect(path, target)
+        if found["kind"] == "file" and (os.path.abspath(path) == os.path.abspath(target)
+                                        or (os.path.isfile(target) and os.path.samefile(path, target))):
+            why = "%s is the installed ACT: left as it is - take it out of site_act_old_bins." % path
+            copies.append(dict(found, action="report", why=why, would=not apply))
+            lines.append(why)
+            continue
+        if install_mode:
             if found["kind"] == "ours" and os.path.realpath(path) == os.path.realpath(target):
                 copies.append(dict(found, action="none", why="", would=not apply))
                 continue
@@ -818,7 +827,6 @@ def run_host(params, check_mode, now, python_check):
             copies.append(r)
             lines.append(say_copy(r))
             continue
-        found = inspect(path, target)
         if found["kind"] == "missing":
             continue
         if found["kind"] in ("file", "link") and params["action"] == "link" and py is None:

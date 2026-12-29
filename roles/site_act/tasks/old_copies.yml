@@ -11,7 +11,7 @@
     that:
       - site_act_old_bin in ['link', 'delete', 'report']
       - >-
-        site_act_install is boolean or
+        site_act_install is none or site_act_install is boolean or
         (site_act_install | string | trim | lower) in
         ['true', 'false', 'yes', 'no', 'on', 'off', '1', '0', '', 'yes - install and link it', 'no - only replace what is there']
     fail_msg: >-
@@ -23,8 +23,8 @@
 - name: ACT | old copies - read site_act_install
   ansible.builtin.set_fact:
     _site_act_install_enabled: >-
-      {{ (site_act_install | bool) if (site_act_install is boolean)
-         else ((site_act_install | string | trim | lower) in ['true', 'yes', 'on', '1', 'yes - install and link it']) }}
+      {{ site_act_install is not none and
+         (site_act_install | string | trim | lower) in ['true', 'yes', 'on', '1', 'yes - install and link it'] }}
 
 # Keep the result on localhost across batches and repeated includes, even with a Limit.
 - name: ACT | old copies - check the project on AAP

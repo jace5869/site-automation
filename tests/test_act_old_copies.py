@@ -65,6 +65,35 @@ class Base(unittest.TestCase):
 
 
 class Copies(Base):
+    def check_installed_path(self, path, **kw):
+        r = self.run_it(paths=[path], **kw)
+        self.assertFalse(r["changed"])
+        self.assertEqual(r["lines"], [
+            "%s is the installed ACT: left as it is - take it out of site_act_old_bins." % path])
+        self.assertFalse(os.path.lexists(self.params()["backup_dir"]))
+        for name in (path, self.target):
+            self.assertTrue(stat.S_ISREG(os.lstat(name).st_mode))
+            self.assertEqual(text(name), NEW)
+        self.assertEqual(self.run_it(paths=[path], **kw), r)
+
+    def test_installed_path_link(self):
+        self.check_installed_path(self.target)
+
+    def test_installed_path_delete(self):
+        self.check_installed_path(self.target, action="delete")
+
+    def test_installed_path_install_on(self):
+        self.check_installed_path(self.target, install=True)
+
+    def test_installed_path_check_mode(self):
+        for install in (False, True):
+            with self.subTest(install=install):
+                self.check_installed_path(os.path.join(self.opt, ".", "act"), install=install, check=True)
+
+    def test_installed_path_hard_link(self):
+        os.link(self.target, self.act)
+        self.check_installed_path(self.act)
+
     def test_missing(self):
         r = self.run_it()
         self.assertEqual((r["copies"], r["lines"], r["changed"]), ([], [], False))
@@ -1084,6 +1113,22 @@ class Install(Base):
         self.assertFalse(os.path.exists(self.opt))
         self.assertFalse(os.path.lexists(self.act))
 
+    def test_install_parent_file_or_loop(self):
+        for name in ("file", "loop"):
+            with self.subTest(parent=name):
+                os.unlink(self.target)
+                parent = os.path.join(self.d, name)
+                if name == "file":
+                    self.write(parent, "not a folder")
+                else:
+                    os.symlink(parent, parent)
+                path = os.path.join(parent, "act")
+                r = self.inst(paths=[path], detail=True)
+                self.assertEqual(text(self.target), self.JOBS)
+                self.assertEqual(r["state"], "installed")
+                self.assertEqual(r["lines"], [
+                    "%s not linked: %s is a link or not a folder: nothing was changed there." % (path, name)])
+
     def test_parent_folder_missing_or_symlink(self):
         self.write(self.target, self.JOBS, 0o755)
         missing_parent = os.path.join(self.d, "nope", "bin")
@@ -1203,7 +1248,10 @@ class InstallSurvey(Base):
 """)
         env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_STDOUT_CALLBACK="default",
                    ANSIBLE_LOCAL_TEMP=os.path.join(self.d, "local"), ANSIBLE_REMOTE_TEMP=os.path.join(self.d, "remote"))
+        omitted = object()
         cases = [
+            (omitted, True, "mapped=False"),
+            ("", True, "mapped=False"),
             (None, True, "mapped=False"),
             ("No - only replace what is there", True, "mapped=False"),
             ("Yes - install and link it", True, "mapped=True"),
@@ -1213,7 +1261,7 @@ class InstallSurvey(Base):
         ]
         for val, ok, want in cases:
             cmd = ["ansible-playbook", "-i", "localhost,", "map.yml"]
-            if val is not None:
+            if val is not omitted:
                 cmd += ["-e", json.dumps({"site_act_install": val})]
             proc = subprocess.run(cmd, cwd=self.d, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if ok:

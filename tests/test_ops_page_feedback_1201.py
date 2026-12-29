@@ -255,6 +255,21 @@ def _req(handler, portal, method, path, cn=VIEWER_CN, body=None, csrf=True, toke
 
 
 class OpsPageFeedbackHtmlTests(unittest.TestCase):
+    def test_disabled_page_has_no_feedback_hook(self):
+        _, cfg, _, _, _ = _make_portal(self, ad_on=False)
+        self.assertEqual(sp.ops_feedback_attrs(cfg, VIEWER_CN, "ad"), "")
+
+    def test_containers_feedback_in_inventory_card(self):
+        with open(os.path.join(FILES, "static", "containers.js")) as f:
+            js = f.read()
+        note = js.split("function inventoryNote(", 1)[1].split("async function refresh(", 1)[0]
+        self.assertIn('root.classList.add("b-empty")', note)
+        self.assertIn('window.SAOpsFeedback.mount(feedback, root,', note)
+        self.assertIn('head.append(heading, feedback)', note)
+        self.assertIn('card.append(head,', note)
+        with open(os.path.join(FILES, "static", "site-bar.css")) as f:
+            self.assertIn("#containers.b-empty>:not(.b-inventory){display:none", f.read())
+
     def test_every_ops_page_has_hook_once_and_none_when_off(self):
         _, cfg, portal, _, handler = _make_portal(self, wall_feedback=True)
         grant_pages(cfg, [k for k, _, _ in ALL_OPS_PAGES], [VIEWER_CN])
@@ -337,7 +352,7 @@ class OpsPageFeedbackApiAndAdminTests(unittest.TestCase):
         doc["portal_page_access"]["snapmirror"] = {"mode": "locked", "View": {"person": [VIEWER_CN, SM_ONLY_CN], "group": []}}
         doc["portal_page_access"]["ops"] = {"mode": "locked", "View": {"person": [VIEWER_CN, NO_INSIGHTS_CN], "group": []}}
         doc["portal_page_access"]["insights"] = {"mode": "locked", "View": {"person": [VIEWER_CN], "group": []}}
-        doc["portal_page_access"]["ad"] = {"mode": "locked", "View": {"person": [VIEWER_CN], "group": []}}
+        doc["portal_page_access"]["ad"] = {"mode": "locked", "View": {"person": [VIEWER_CN, SM_ONLY_CN], "group": []}}
         cfg.access.save(doc, rev, ADMIN_CN, "2026-01-01T00:00:00Z")
         cfg.grant_store.reload()
         orig_mtg = cfg.grant_store.matching_template_grants
@@ -352,8 +367,15 @@ class OpsPageFeedbackApiAndAdminTests(unittest.TestCase):
                               body={"item_id": "snapmirror", "item_type": "page", "rating": "useful"})[0], 201)
         self.assertEqual(_req(handler, portal, "POST", "/api/ops/feedback", cn=SM_ONLY_CN,
                               body={"item_id": "ops", "item_type": "page", "rating": "useful"})[0], 403)
-        self.assertEqual(_req(handler, portal, "POST", "/api/ops/feedback", cn=SM_ONLY_CN,
-                              body={"item_id": "ad", "item_type": "page", "rating": "useful"})[0], 403)
+        # An access row alone cannot extend the page grant that admitted SM_ONLY.
+        self.assertFalse(portal.may_use(SM_ONLY_CN))
+        self.assertTrue(cfg.page_allowed(SM_ONLY_CN, "ad"))
+        self.assertEqual(_req(handler, portal, "GET", "/ad", cn=SM_ONLY_CN)[0], 403)
+        ad = {"item_id": "ad", "item_type": "page", "rating": "useful"}
+        self.assertEqual(_req(handler, portal, "POST", "/api/ops/feedback", cn=SM_ONLY_CN, body=ad)[0], 403)
+        _, raw = _req(handler, portal, "GET", "/api/ops/feedback?type=page", cn=ADMIN_CN)
+        self.assertEqual([r["item_id"] for r in json.loads(raw)["rows"]], ["snapmirror"])
+        self.assertEqual(_req(handler, portal, "POST", "/api/ops/feedback", cn=VIEWER_CN, body=ad)[0], 201)
         self.assertEqual(_req(handler, portal, "POST", "/api/ops/feedback", cn=SM_ONLY_CN,
                               body={"item_id": "alert-1", "item_type": "alert", "rating": "noisy"})[0], 403)
 

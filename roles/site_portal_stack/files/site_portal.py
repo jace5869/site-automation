@@ -6312,7 +6312,7 @@ def _ops_page_enabled(cfg, key):
 
 def ops_feedback_attrs(cfg, cn, key):
     """Data attributes for the shared page-level Feedback button on an Operations page."""
-    if (key not in OPS_FEEDBACK_PAGES or not getattr(cfg, "operations", True)
+    if (key not in OPS_FEEDBACK_PAGES or not _ops_page_enabled(cfg, key)
             or not getattr(cfg, "wall_feedback", True)):
         return ""
     attrs = (
@@ -10183,12 +10183,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 if path == "/wall" and cfg.page_blocked(user, "ops"):
                     matches = [("ops", "View")]
                 may = portal.may_use(user)
+                self.granted_page_keys = None
                 # Shared assets and /operations accept any owner.
                 self.applied_pages = {key for key, _ in matches if cfg.page_restricted(user, key)}
                 if not may and cfg.grant_store:
                     # A page grant alone admits only that page, its assets and My access. A Pin-only grant never admits.
                     keys = {t["key"][5:] for g in cfg.grant_store.matching_template_grants(cfg, user)
                             for t in g["templates"] if t["key"].startswith("page_") and (t.get("view") or t.get("edit"))}
+                    self.granted_page_keys = keys
                     if keys and not matches and self.command in ("GET", "HEAD") and (
                             path.startswith("/static/") or path == "/wall"         # 1.189.1: only a redirect; /ops checks the page right
                             or (cfg.my_access and path in ("/access", "/my-access", "/api/access"))):
@@ -12665,7 +12667,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         return self._send(400, {"error": "Unknown Operations page."})
                     if not _ops_page_enabled(cfg, page_key):
                         return self._send(404, {"error": "That Operations page is off here."})
-                    if not self._can_open_ops_page(cn, page_key):
+                    if ((self.granted_page_keys is not None and page_key not in self.granted_page_keys)
+                            or not self._can_open_ops_page(cn, page_key)):
                         msg = portal_access.denied_message(cfg, page_key)
                         portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": msg})
                         return self._send(403, {"error": msg})
