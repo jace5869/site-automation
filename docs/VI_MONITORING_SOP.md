@@ -226,7 +226,7 @@ Needs the right: **Sources**. Without it, **Sources** is read-only.
 |---|---|---|---|
 | 1.203.0 | 2026-12-29 | Ask ACT about a problem answers at once; SOP rewritten as a how-to guide | 1–12 |
 | 1.201.0 | 2026-12-29 | Feedback button in the page head | 2 |
-| 1.200.0 | 2026-12-29 | Links to VMware and NetApp reports | 9 |
+| 1.200.0 | 2026-12-29 | Links to VMware and NetApp reports | 1, 9 |
 | 1.199.0 | 2026-12-29 | Hide or ignore, rules, LUN list, history | 1–3 |
 | 1.198.0 | 2026-12-28 | Sources panel for live vCenters/NetApp | 1–3 |
 | 1.197.0 | 2026-12-28 | Short SOP, new Help link text | 1–3 |
