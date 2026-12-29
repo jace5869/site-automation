@@ -13,7 +13,7 @@ Open **Operations > VI & NetApp**. New here? Read **VI for beginners**.
 | NetApp | Aggregate, volume, node, copy, alert counts | Lists storage, nodes, copies, alerts |
 | Right now | Headline verdict, callout 6 | Read only |
 | Gauges | Eight dials vs limits | Opens worst item or tab |
-| Needs attention | Causes, worst first, callout 7 | Opens **Details** |
+| Needs attention | Grouped causes, worst first, callout 7 | **Details**, **Acknowledge**, **Hide** |
 | Volume warnings | Warning volumes over limit | **Show all** or **Show it** filters NetApp |
 | Pinned | Shared team items, callout 8 | Opens item details |
 | Centers | One health card per center | Opens center on tab |
@@ -125,6 +125,14 @@ Needs the right: **Hide**. Without it, **Hidden and ignored** is read-only. Unpi
 6. Click the **hidden · ignored** chip beside the tabs to open **Hidden and ignored**. Switch **Objects**, **Rules**, and **History**, and filter **Objects** by **All**, **Hidden**, **Ignored**, **Critical**, or **Ends soon**.
 7. Click **Bring back** on a row, in **Change**, or on ticked rows to restore. Click **Bring back only this one** or **Not this one** under **Rules** for one exception; click **Remove rule** to delete a rule.
 8. **E-mail reports still list these objects.**
+
+### Acknowledge or hide rows in Needs attention
+
+1. Click **Acknowledge** on a row to mark the problem as being worked, with an optional note of 60 characters. The row shows who and when, sits below the open red rows and leaves the red counts, the center cards and **TV view**.
+2. Click **Undo** to take it back. It ends by itself when the problem gets worse or clears.
+3. Click **Hide** on a row and go on as in steps 2 to 4. A critical row reads **Bring it back if it gets worse**. A broken copy needs an end date within 30 days.
+4. Open a group to see its members. Tick members and click **Acknowledge ticked** or **Hide ticked**, or click **Hide all … like this** to make a rule.
+5. Rows marked **Always shown** are outages and unreadable items. Acknowledge them; they cannot be hidden.
 
 ## 8. How to add, test or remove a source
 
