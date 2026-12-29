@@ -17,12 +17,14 @@ def parse(raw, fields, depth=0):
             raise ValueError("No JSON object in answer")
         fence = re.search(r"`{3}(?:json)?\s*(\{.*?\})\s*`{3}", text, re.S | re.I)
         candidate = fence[1] if fence else text[text.index("{"):]
+        # A quote copied from the evidence may hold a raw tab or line break: read it as it is.
+        decoder = json.JSONDecoder(strict=False)
         try:
-            obj, _ = json.JSONDecoder().raw_decode(candidate)
+            obj, _ = decoder.raw_decode(candidate)
         except json.JSONDecodeError:
             # Remove trailing commas outside strings only. Evidence quotes must stay verbatim.
             cleaned = re.sub(r'("(?:[^"\\]|\\.)*")|,\s*(?=[}\]])', lambda m: m[1] or "", candidate)
-            obj, _ = json.JSONDecoder().raw_decode(cleaned)
+            obj, _ = decoder.raw_decode(cleaned)
     if isinstance(obj, dict) and "fields" not in obj and depth < 3:
         for key in ("message", "answer", "content", "summary"):
             if isinstance(obj.get(key), (dict, str)):

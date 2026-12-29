@@ -11,6 +11,8 @@
   **ACT-R06** the answer was not in the review format, **ACT-R07** to **ACT-R12** files, changed inputs, evidence,
   database and worker. The table with every code is in `docs/PORTAL_DEMANDS.md`. The portal log keeps the code,
   the kind of error, the length of the answer and whether a limit was sent, never the answer itself.
+- **A raw tab or line break in an answer no longer fails the review.** A quote copied from the evidence may
+  hold one; the portal reads the answer as it is.
 - **Test only:** the stack secrets test knows the two list settings added in 1.198.0.
 
 **To set up** — Run **Site portal - deploy**. If your settings hold `demands_act_model_timeout: 180`, set it to

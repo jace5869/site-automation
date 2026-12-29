@@ -45,24 +45,34 @@ def _answer_cut(raw):
     middle; the last one is a valid beginning that runs to the end of the text. In doubt: not cut, so the
     model gets its second try instead of a pointer to the output limit."""
     text = raw.rstrip()
-    fence, first, last = "`" * 3, text.find("{"), text.rfind("`" * 3)
-    if (text.count(fence) % 2 == 0 and -1 < text.find(fence) < first and "{" not in text[last:]):
-        return False  # the JSON sits in a code block that was closed: the model finished writing
-    whole, pos = False, first
+    first, closing = text.find("{"), list(re.finditer(r"(?m)^[ \t]*`{3}[ \t]*$", text))
+    if closing and "`" * 3 in text[:first] and first < closing[-1].start() and "{" not in text[closing[-1].end():]:
+        return False  # the JSON sits in a code block that was closed on a line of its own: the model finished
+    # Raw line breaks and tabs in a string are read as review_schema reads them; a number of any length
+    # stays text.
+    whole, pos, decoder = False, first, json.JSONDecoder(parse_int=str, parse_float=str, strict=False)
     for _ in range(50):
         if pos < 0:
             break
+        if text[pos - 1:pos] == "`" and text[pos - 2:pos] != "``":
+            close = text.find("`", pos)
+            if close > 0 and "\n" not in text[pos:close]:
+                pos = text.find("{", close)  # an example in inline code is not the answer
+                continue
         try:
-            obj, end = json.JSONDecoder().raw_decode(text[pos:])
+            obj, end = decoder.raw_decode(text, pos)
             whole = whole or bool(obj)
-            pos = text.find("{", pos + end)
+            pos = text.find("{", end)
         except json.JSONDecodeError as exc:
             if _cut_json(exc):
                 if exc.msg.startswith("Unterminated string"):
-                    return text[-1] not in "}]"  # ends on a bracket: more likely a lost quote
+                    # The text (before a closing fence) or one of the string's lines ends on a bracket:
+                    # more likely a lost quote.
+                    last = re.sub(r"\s*`{3}$", "", text)[-1:]
+                    return last not in "}]" and not re.search(r"[}\]][ \t]*\n", text[exc.pos:])
                 return not (whole and text[pos:] == "{")  # a stray brace after a whole answer
             pos = text.find("{", pos + 1)
-        except RecursionError:
+        except (RecursionError, ValueError):
             break
     return False
 

@@ -761,6 +761,35 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
         closed = fence + 'json\n{"fields":[],"gaps":[],"risks":[],"summary":"Done}\n' + fence + "\nEnd of review."
         self.review_attempt([closed, closed], "ACT-R05")
 
+    def test_answer_cut_third_review(self):
+        cut, fence, tick = sp.live_review._answer_cut, "`" * 3, "`"
+        for raw in ('{"x":' + "9" * 4301 + "}", '{"a":' * 50 + "[" + ("9" * 4299 + ",") * 46 + "x",
+                    "The response must start with " + tick + '{"summary":"' + tick + ".",
+                    "Use " + tick + '{"fields":[{"field":"' + tick + " as the start.",
+                    '{"fields":[],"gaps":[],"risks":[],"summary":"Done}\nEnd of review.',
+                    "Review for {DMNDN0000001}:\n" + fence + 'json\n{"fields":[],"summary":"Done}\n' + fence,
+                    "Review for {DMNDN0000001}: " + fence + '{"fields":[],"gaps":[],"risks":[],"summary":"Done}' + fence,
+                    "Review for {DMNDN0000001}:\n" + fence + 'json\n{"fields":[],"summary":"C:\\temp\\"}' + fence):
+            with self.subTest(raw=raw[:60]):
+                self.assertFalse(cut(raw))
+        for raw in ('{"x":' + "9" * 4301 + ',"summary":"cut', fence + 'json\n{"summary":"Run ' + fence + "bash",
+                    '{"summary":"line one\nline two","gaps":["cut here',
+                    "Example:\n" + fence + '\n{"a":1}\n' + fence + "\nReview:\n" + fence + '\n{"summary":"cut',
+                    "Start with " + tick + "{" + tick + ' then:\n{"summary":"cut',
+                    fence + 'json\n{"summary": "See ' + fence + '", "fields": ['):
+            with self.subTest(raw=raw[:60]):
+                self.assertTrue(cut(raw))
+        huge = '{"fields":[],"gaps":[],"risks":[],"summary":"x","n":' + "9" * 4301 + "}"
+        self.review_attempt([huge, huge], "ACT-R05")
+        self.review_attempt(['{"summary":"line one\nline two","gaps":["cut here'], "ACT-R04")
+
+    def test_review_reads_raw_tab_and_line_break(self):
+        raw = json.dumps(ANSWER).replace('"When?"', '"When?\tWho?\nWhere?"')
+        self.assertIn("\tWho?\nWhere?", raw)
+        answer = sp.live_review.schema.parse(raw, ["Scope", "Dependencies"])
+        self.assertEqual(answer["gaps"][0]["detail"], "When?\tWho?\nWhere?")
+        self.review_attempt([raw])
+
     def test_review_format_retry(self):
         wrong = '{"fields":"private-answer"}'
         _, row = self.review_attempt([wrong, wrong], "ACT-R05")
