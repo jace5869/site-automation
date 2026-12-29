@@ -1282,7 +1282,7 @@ def _search_page(rows, now, user, filters, q, open_only, mine, preset, sort, dir
             exact = number
         reasons = []
         if user:
-            if _same_user(portal_lead, user) or (not portal_lead and lead and lead.casefold() == name.casefold()):
+            if _same_user(portal_lead, user) or (not portal_lead and lead and display_name(lead).casefold() == name.casefold()):
                 reasons.append("ea_lead")
             if requested.casefold() == name.casefold():
                 reasons.append("requested_by")
@@ -1786,7 +1786,10 @@ class DemandsStore(object):
             lower = "cn_lower" if is_sq else "LOWER"
             # Only the optional first item carries lead metadata. Keep large extra fields out of the register.
             lead_sql = "JSON_EXTRACT(s.extra_fields_json, '$[0].sn_ea_lead')"
-            if not is_sq:
+            if is_sq:
+                is_string = "JSON_TYPE(s.extra_fields_json, '$[0].sn_ea_lead')='text'"
+            else:
+                is_string = "JSON_TYPE(" + lead_sql + ")='STRING'"
                 lead_sql = "JSON_UNQUOTE(" + lead_sql + ")"
             cur.execute(self._q("""
                 SELECT d.number, TRIM(COALESCE(NULLIF(s.short_description,''), NULLIF(d.title,''), d.number)),
@@ -1798,10 +1801,15 @@ class DemandsStore(object):
                                WHERE m.demand_number=d.number AND HEX({lower}(TRIM(m.author)))=HEX({lower}(TRIM(%s)))),
                        EXISTS (SELECT 1 FROM demand_attachments a
                                WHERE a.demand_number=d.number AND HEX({lower}(TRIM(a.uploaded_by)))=HEX({lower}(TRIM(%s)))),
-                       CASE WHEN d.ea_lead='' AND JSON_VALID(s.extra_fields_json) THEN {lead_sql} END
+                       CASE WHEN d.ea_lead='' AND JSON_VALID(s.extra_fields_json) THEN
+                           CASE WHEN JSON_TYPE(s.extra_fields_json)='{array_type}' THEN
+                               CASE WHEN {is_string} THEN {lead_sql} END
+                           END
+                       END
                 FROM demands d LEFT JOIN demand_sn_snapshots s ON s.demand_number=d.number
                 ORDER BY d.number
-            """.format(lower=lower, lead_sql=lead_sql), is_sq), (user_cn, user_cn))
+            """.format(lower=lower, array_type="array" if is_sq else "ARRAY",
+                       is_string=is_string, lead_sql=lead_sql), is_sq), (user_cn, user_cn))
             matches, summary = _search_page(
                 iter(cur.fetchone, None), now_dt, user_cn, filters, q, open, mine, preset, sort, dir,
                 cursor, lim, stage_view, sn_states, sn_ea_states, page, board, local_stage)
@@ -2027,8 +2035,8 @@ class DemandsStore(object):
             if sr:
                 sn_base = sr[11] or sync_meta["sn_url"]
                 raw_extra = _parse_json(sr[14], [])
-                if raw_extra and isinstance(raw_extra[0], dict):
-                    sn_lead = raw_extra[0].get("sn_ea_lead") or ""
+                if raw_extra and isinstance(raw_extra[0], dict) and isinstance(raw_extra[0].get("sn_ea_lead"), str):
+                    sn_lead = raw_extra[0]["sn_ea_lead"]
                 extra_fields = [
                     {
                         "field": str(ef.get("field") or ""),

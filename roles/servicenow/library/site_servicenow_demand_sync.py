@@ -365,19 +365,25 @@ def _field_display(val, prefer_raw=False):
     return str(val or "").strip()
 
 
+_MONTH = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+          r"Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)")
+_DATE_RE = re.compile(
+    r"(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2}[-./]\d{4}|"
+    r"\d{1,2}[ -]%s[ -]\d{4}|%s \d{1,2},? \d{4})(?:[ T]\d{1,2}:\d{2}.*)?" % (_MONTH, _MONTH), re.I)
+
+
 def _looks_like_date(val):
-    """Check both the internal date and the user's numeric display format."""
+    """Check both the internal date and the user's display format."""
     for raw in (True, False):
-        if re.fullmatch(r"(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2}[-./]\d{4})"
-                        r"(?:[ T]\d{1,2}:\d{2}.*)?", _field_display(val, prefer_raw=raw)):
+        if _DATE_RE.fullmatch(_field_display(val, prefer_raw=raw)):
             return True
     return False
 
 
 def _person(val):
     # A missing reference display name must not turn a sys_id into a person.
-    name = val.get("display_value") if isinstance(val, dict) else val
-    return _clean(name, 255) if name and not _looks_like_date(val) else ""
+    name = _field_display(val)
+    return _clean(name, 255) if name and not SYS_ID_RE.fullmatch(name) and not _looks_like_date(val) else ""
 
 
 def _clean(val, limit=500):
@@ -514,16 +520,35 @@ def normalize_extra_fields(extra_fields=None):
     return out
 
 
-def build_sysparm_fields(extra_fields=(), requested_by_fields=DEFAULT_REQUESTED_BY_FIELDS, ea_lead_field=""):
-    """Always read requested_by for the date fallback, even with custom person columns."""
+def normalize_person_fields(requested_by_fields, ea_lead_field):
+    if requested_by_fields is None:
+        requested_by_fields = ()
+    elif isinstance(requested_by_fields, str):
+        requested_by_fields = requested_by_fields.split(",")
     if not isinstance(requested_by_fields, (list, tuple)):
         raise ValueError("demands_sn_requested_by_fields must be a list of column names.")
-    fields = list(CORE_FIELDS)
+    fields = []
     for idx, field in enumerate(requested_by_fields):
+        if isinstance(field, str):
+            field = field.strip()
+            if not field:
+                continue
         _validate_field(field, "demands_sn_requested_by_fields[%d]" % idx)
         fields.append(field)
+    if ea_lead_field is None:
+        ea_lead_field = ""
+    elif isinstance(ea_lead_field, str):
+        ea_lead_field = ea_lead_field.strip()
     if ea_lead_field != "":
         _validate_field(ea_lead_field, "demands_sn_ea_lead_field")
+    return tuple(dict.fromkeys(fields)) or DEFAULT_REQUESTED_BY_FIELDS, ea_lead_field
+
+
+def build_sysparm_fields(extra_fields=(), requested_by_fields=DEFAULT_REQUESTED_BY_FIELDS, ea_lead_field=""):
+    """Always read requested_by for the date fallback, even with custom person columns."""
+    requested_by_fields, ea_lead_field = normalize_person_fields(requested_by_fields, ea_lead_field)
+    fields = list(CORE_FIELDS + requested_by_fields)
+    if ea_lead_field:
         fields.append(ea_lead_field)
     fields.extend(ef["field"] for ef in (extra_fields or ()))
     return ",".join(dict.fromkeys(fields))
@@ -952,6 +977,7 @@ def fetch_demands_readonly(sn_url, username, password, numbers, sn_table="dmn_de
     """Issue strictly HTTP GET requests over HTTPS (no redirects) to ServiceNow Table API."""
     clean_url = _normalize_https_url(sn_url)
     norm_extra = normalize_extra_fields(extra_fields)
+    requested_by_fields, ea_lead_field = normalize_person_fields(requested_by_fields, ea_lead_field)
     fields_param = build_sysparm_fields(norm_extra, requested_by_fields, ea_lead_field)
     tbl = re.sub(r"[^A-Za-z0-9_]", "", str(sn_table or "dmn_demand")) or "dmn_demand"
     valid_nums = [n.strip().upper() for n in (numbers or ()) if DEMAND_NUM_RE.match(str(n or "").strip())]
@@ -993,6 +1019,7 @@ def fetch_demands_by_query(sn_url, username, password, sysparm_query, sn_table="
     """
     clean_url = _normalize_https_url(sn_url)
     norm_extra = normalize_extra_fields(extra_fields)
+    requested_by_fields, ea_lead_field = normalize_person_fields(requested_by_fields, ea_lead_field)
     fields_param = build_sysparm_fields(norm_extra, requested_by_fields, ea_lead_field)
     tbl = re.sub(r"[^A-Za-z0-9_]", "", str(sn_table or "dmn_demand")) or "dmn_demand"
     if not sysparm_query:
@@ -1715,8 +1742,8 @@ def main():
         import_query=dict(type="str", default=""),
         import_states=dict(type="list", elements="str", default=[]),
         import_max=dict(type="int", default=500),
-        requested_by_fields=dict(type="list", elements="str", default=list(DEFAULT_REQUESTED_BY_FIELDS)),
-        ea_lead_field=dict(type="str", default=""),
+        requested_by_fields=dict(type="list", elements="str", default=None),
+        ea_lead_field=dict(type="str", default=None),
         extra_fields=dict(type="list", elements="dict", default=None),
         sync_attachments=dict(type="bool", default=True),
         host=dict(type="str", default=""),
