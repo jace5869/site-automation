@@ -913,16 +913,25 @@ _ASSET_FIELDS = frozenset(("name", "object", "entity", "ip", "host", "vm", "clus
                            "volume", "aggregate", "svm", "vcenter", "node", "src", "dst", "src_cluster", "dst_cluster"))
 
 
-def question_kind(question, reading):
+def question_kind(question, reading, previous_text=None):
     """Only drop context on a clear new subject. Page answers have no structured filters."""
     q = " ".join(question.casefold().split()).rstrip("?.!")
-    if reading is None or lookup_suggestion(question=question) or problem_query(question):
+    if previous_text is None and (reading is None or lookup_suggestion(question=question) or problem_query(question)):
         return "fresh"
     ordinal = r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(?:st|nd|rd|th))"
-    reference = (r"\b(?:it|its|they|them|their|those|these|that one|this one|ones|same|above|previous|"
-                 rf"last answer|the rest|others|again|more|the {ordinal}|{ordinal} one)\b")
-    lead = r"(?:only|just|sort by|order by|group by|filter by|limit to|and|also|but|except|without|plus|now)\b"
-    refinement = re.match(lead, q) or re.search(reference, q)
+    reference = (r"\b(?:this|that|these|those|there|here|them|they|their|its|it|ones|"
+                 rf"the (?:listed|results|same|above|others|{ordinal})|{ordinal} one)\b")
+    lead = r"^(?:please )?(?:and|also|but|now|what about|how about)\b|\b(?:only|just)\b"
+    refinement = re.search(lead, q) or re.search(reference, q)
+    # Keep compound names intact. A number alone is a quantity, and a hyphen alone can mark a state.
+    words = re.findall(r"\w+(?:[.:-]\w+)*", q)
+    assets = {w for w in words if "_" in w or (re.search(r"[a-z]", w) and ("." in w or re.search(r"\d", w)))
+              or re.fullmatch(r"\d+(?:\.\d+){3}", w)}
+    if previous_text is not None:
+        previous = previous_text.casefold()
+        if not refinement and any(w not in previous for w in assets):
+            return "fresh"
+        return "model-decides"
     obj = reading.get("object") or ("room" if "room" in reading else None)
     names = set()
     pending = list(reading.get("where") or []) + list(reading.get("join") or [])
@@ -934,34 +943,20 @@ def question_kind(question, reading):
             value = c.get("value")
             names.update(str(v).casefold() for v in (value if isinstance(value, list) else [value]))
 
-    # Treat a compound name as one word, e.g. ds-01, vol_app or esx01.corp.example.mil.
-    words = re.findall(r"\w+(?:[.:-]\w+)*", q)
-    assets = {w for w in words if re.search(r"[a-z].*\d|[a-z][._:-]\w|^\d+(?:\.\d+){3}$", w)
-              and not re.fullmatch(r"site[a-z0-9]+|p[123]|powered-(?:on|off)", w)}
-    has_topic = False
-    for kind, forms in _TOPICS.items():
-        for match in re.finditer(r"(?<![\w.-])(?:" + forms + r")(?![\w.-])", q):
-            has_topic = True
-            # In "sort by host", host is a field of the current object.
-            field = q[:match.start()] in ("sort by ", "order by ", "group by ", "filter by ")
-            if not field and kind != obj and kind not in ("svm", "vcenter", "node"):
-                return "model-decides" if refinement else "fresh"
-            after = q[match.end():].strip()
-            if field and after in ("name", "ascending", "descending", "asc", "desc"):
-                continue
-            # Plain names need an explicit label. Leave attribute-only fragments to the model.
-            named = re.match(r"(?:named |called )?['\"]?([\w.-]+)['\"]?(?:$| (?:cpu|memory|status|usage|health|capacity|size)\b)", after)
-            if (named and not re.fullmatch(reference, after)
-                    and named[1] not in ("usage", "memory", "cpu", "space", "status", "health", "capacity", "size")):
-                assets.add(named[1])
     if assets - names:
         return "model-decides" if refinement else "fresh"
-    if refinement:
+    if reading.get("ask_key"):
+        return "model-decides"
+    by_phrase = re.match(r"(?:please )?(?:(?:sort|order|group|count|split|break down)\b.*\b)?(?:by|per) ", q)
+    for kind, forms in _TOPICS.items():
+        if kind == obj or kind in ("svm", "vcenter", "node"):
+            continue
+        for match in re.finditer(r"(?<![\w.-])(?:" + forms + r")(?![\w.-])", q):
+            if by_phrase and match.start() == by_phrase.end():
+                continue
+            return "model-decides" if refinement else "fresh"
+    if refinement or by_phrase:
         return "follow-up"
-    if (has_topic and not assets and not re.match(r"(?:what|how) about\b", q)
-            and re.match(r"(?:please )?(?:what|which|who|where|why|when|how|can|could|is|are|do|does|did|"
-                         r"list|show|find|give|display|explain|summarize|count) .+", q)):
-        return "fresh"
     return "model-decides"
 
 
@@ -969,11 +964,19 @@ def problem_query(question, ask_key=""):
     match = re.fullmatch(r"what should i check first for\s+(.+?)\??", question.strip(), re.I)
     if not match or not match[1].strip(" ?"):
         return None
+    term = match[1].strip()
+    prefix = re.match(r"(host|cluster|vcenter|datastore|volume|aggregate|copy(?! of\b)|node)\s+", term, re.I)
+    if prefix:
+        term = term[prefix.end():]
+        if prefix[1].lower() == "aggregate":
+            term = term.split(":", 1)[-1].strip()
+    if not term or len(term) > 200:
+        return None
     query = dict(_SUGG_BY_ID["needs-attention"]["query"])
     if ask_key not in (None, ""):
         query["ask_key"] = ask_key
     else:
-        query["where"] = [{"any": [{"field": field, "op": "contains", "value": match[1].strip()}
+        query["where"] = [{"any": [{"field": field, "op": "contains", "value": term}
                                     for field in ("object", "title")]}]
     return query
 
@@ -1323,6 +1326,15 @@ def check_live_coverage(query):
 
 def build_model_prompt(question_scrubbed, last_reading=None):
     """Build (task, input_text) containing ONLY field rules, previous query reading, and the scrubbed question."""
+    from ask_act import scrub
+
+    def scrub_values(value):
+        if isinstance(value, dict):
+            return {k: scrub_values(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [scrub_values(v) for v in value]
+        return scrub(value) if isinstance(value, str) else value
+
     extra_rules = (
         "\nSite portal VI & NetApp live mode rules:\n"
         "- A site filter (e.g. 'in SITEA') uses {\"field\": \"site\", \"op\": \"eq\", \"value\": \"SITEA\"}.\n"
@@ -1346,7 +1358,7 @@ def build_model_prompt(question_scrubbed, last_reading=None):
     task = vaf.vm_ask_task({"extra": extra_rules})
     lines = []
     if isinstance(last_reading, dict) and last_reading:
-        lines.append("Previous reading: " + json.dumps(last_reading, separators=(",", ":")))
+        lines.append("Previous reading: " + json.dumps(scrub_values(last_reading), separators=(",", ":")))
     lines.append("Question: " + str(question_scrubbed or "").strip())
     return task, "\n".join(lines)
 
@@ -1358,13 +1370,16 @@ def parse_model_reply(raw):
     # The shared VMware reader recognises only object/refused/missing, not portal room queries.
     if parsed.get("error") and '"room"' in str(raw):
         text = str(raw)
+        marked = re.search(r"BEGIN_ACT_ANALYSIS(.*?)END_ACT_ANALYSIS", text, re.S)
+        if marked:
+            text = marked[1]
         room = vaf._loads(text[text.find("{"):text.rfind("}") + 1])
         if isinstance(room, dict) and "room" in room:
             query = room
             parsed = {}
-    decision = query.pop("context", "merged")
-    if decision not in ("fresh", "merged"):
-        parsed["error"] = "context must be fresh or merged"
+    decision = "fresh" if str(query.pop("context", "")).strip().lower() == "fresh" else "merged"
+    if str(query.get("object")).strip().lower() != "cause":
+        query.pop("ask_key", None)
     return {
         "context": decision,
         "query": query,

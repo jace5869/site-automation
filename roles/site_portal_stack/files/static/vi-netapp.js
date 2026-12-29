@@ -1061,11 +1061,13 @@
     setTimeout(function () {
       var p = document.getElementById("ask-panel");
       if (!p) return;
-      var ta = p.querySelector(".ask-vm-wrap textarea");
+      var ta = p.querySelector(".ask-vm-wrap > .ask-compose > .ask-write > textarea");
       if (ta) {
         ta.value = question;
         ta.dispatchEvent(new Event("input", {bubbles: true}));
-        ta.dataset.askKey = safeAskKey(askKey);
+        var key = safeAskKey(askKey);
+        if (key) ta.dataset.askKey = key;
+        else delete ta.dataset.askKey;
         ta.focus();
       }
     }, 50);

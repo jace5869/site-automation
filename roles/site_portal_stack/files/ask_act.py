@@ -1845,7 +1845,7 @@ def _prepare(cfg, question, context, previous=None):
     fresh = False
     if has_previous:
         from ask_vmware import question_kind
-        fresh = question_kind(question, {}) == "fresh"
+        fresh = question_kind(question, {}, previous_text=previous) == "fresh"
     if has_previous and not fresh:
         prev_raw = previous[:4000]
         prev_prefix = "S:previous\n"

@@ -1615,7 +1615,8 @@
         followBar.hidden = false;
         const latest = state.turns[state.turns.length - 1];
         followTxt.textContent = "Follow-ups use: " + state.lastSummary;
-        if (latest?.fresh && state.turns.length > 1) {
+        const previous = state.turns[state.turns.length - 2];
+        if (latest?.fresh && Object.keys(previous?.reading || {}).length) {
           followTxt.prepend(el("strong", "", "New question - earlier filters not used"), el("br", ""));
         }
       } else {

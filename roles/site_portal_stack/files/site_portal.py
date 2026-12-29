@@ -11642,6 +11642,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
 
             # 2. Stored suggestions and problem links always start a new query.
             sugg = ask_vmware.lookup_suggestion(sugg_id, question)
+            if sugg and question and question.casefold() != sugg["question"].strip().casefold():
+                sugg = ask_vmware.lookup_suggestion(question=question)
+                if mode == "suggestion":
+                    mode = "ask"
             fixed = sugg["query"] if sugg else ask_vmware.problem_query(question, body.get("ask_key"))
             safe_prev = None
             if last_reading and not fixed:

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Ask ACT changes subjects without losing the thread. No live model or inventory."""
 import json
+import shutil
+import subprocess
 import sys
 import threading
 import unittest
@@ -36,11 +38,11 @@ class Topics(unittest.TestCase):
             (vms, "datastores under 20%", "fresh"),
             (vms, "data stores", "fresh"),
             (host, "esx02.corp.example.mil", "fresh"),
-            (alpha, "host beta", "fresh"),
+            (alpha, "host beta", "model-decides"),
             (ds, "and ds-02?", "model-decides"),
             (ds, "free space for ds-01?", "model-decides"),
             (host, "What is the CPU usage on esx01.corp.example.mil?", "model-decides"),
-            (alpha, "host beta memory", "fresh"),
+            (alpha, "host beta memory", "model-decides"),
             (vms, "how many?", "model-decides"),
             (vms, "only powered off", "follow-up"),
             (vms, "only in SITEA", "follow-up"),
@@ -52,9 +54,9 @@ class Topics(unittest.TestCase):
             (vms, "What needs attention now?", "fresh"),
             (vms, "Which cluster has room for 2 VMs with 4 CPUs and 16 GB?", "fresh"),
             (vms, "room for 5 VMs", "fresh"),
-            (vms, "Which VMs have the most memory?", "fresh"),
+            (vms, "Which VMs have the most memory?", "model-decides"),
             (vms, "How much free space is available?", "model-decides"),
-            (vms, "show all VMs", "fresh"),
+            (vms, "show all VMs", "model-decides"),
             (vms, "VM app01", "fresh"),
             (vms, "on cluster cl-01", "fresh"),
             (vms, "in vCenter vc01", "fresh"),
@@ -100,6 +102,49 @@ class Topics(unittest.TestCase):
             with self.subTest(question=question):
                 self.assertEqual(vm.question_kind(question, old), expected)
 
+    def test_keep_filters_unless_the_subject_clearly_changes(self):
+        vms = {"object": "vm", "where": [{"field": "cluster", "op": "eq", "value": "SITEA-CL1"}]}
+        host = reading("host", "esx01")
+        selected = dict(reading("cause"), ask_key="ca-" + "0" * 16)
+        for old, questions in (
+            (vms, ("show only powered off VMs", "list just the powered off VMs",
+                   "Which of the listed VMs have snapshots?", "Sort the results by host",
+                   "count by cluster", "please sort by host", "group VMs per host",
+                   "break down by datastore", "split them by host", "per host", "by cluster", "What about VMs off?",
+                   "please also list hosts", "how about esx02?", "only esx02")),
+            (host, ("VMs on that host", "VMs on this host", "which VMs run there", "host uptime?", "host version")),
+            (reading("snapmirror"), ("broken-off?", "What about broken-off?", "mirror-vault", "svm-dr", "read-only")),
+            (selected, ("explain the problem", "Which VMs are hit by this problem?", "and the volumes?", "show VMs")),
+        ):
+            for q in questions:
+                with self.subTest(question=q):
+                    self.assertNotEqual(vm.question_kind(q, old), "fresh")
+        for old, q in ((vms, "Which VMs have more than 64 GB memory?"), (vms, "show powered off vms"),
+                       (reading("volume"), "Which volumes are above 85% used?")):
+            with self.subTest(question=q):
+                self.assertEqual(vm.question_kind(q, old), "model-decides")
+        for old, q in ((vms, "show datastores under 10% free"), (host, "is esx02.corp.example.mil in maintenance?"),
+                       (reading("volume"), "which SnapMirror copies lag more than 24 hours?"), (selected, "esx02")):
+            self.assertEqual(vm.question_kind(q, old), "fresh")
+
+    def test_typed_title_that_starts_with_a_type_word_stays_whole(self):
+        title = "Copy of vol_prod_sql01 to SITEA is broken off"
+        for term, want in ((title, title), ("copy svm_siteb_vi:vol_dr_sql01", "svm_siteb_vi:vol_dr_sql01")):
+            query = vm.problem_query("What should I check first for " + term + "?")
+            self.assertEqual(query["where"][0]["any"][0]["value"], want)
+
+    def test_page_answer_kept_except_for_a_new_asset(self):
+        for q in ("Why did esx01 fail?", "Which host failed first?", "What caused the problem?",
+                  "How do I fix this problem?", "What about esx02?", "show esx02 and its alarms", "esx02"):
+            with self.subTest(question=q):
+                sent = ask_act.preview(ask_act.Config({}), q, ("Job", [], "rows"), previous="ESX01 failed")
+                self.assertEqual("S:previous" in sent["text"], q != "esx02")
+
+    def test_problem_term_length(self):
+        prefix = "What should I check first for "
+        self.assertEqual(vm.problem_query(prefix + "a" * 200 + "?")["where"][0]["any"][0]["value"], "a" * 200)
+        self.assertIsNone(vm.problem_query(prefix + "a" * 201 + "?"))
+
     def test_filters_in_groups_and_joins(self):
         old = reading("volume")
         old["where"] = [{"any": [{"field": "svm", "op": "in", "value": ["svm-01", "svm-02"]}]}]
@@ -117,8 +162,53 @@ class Topics(unittest.TestCase):
                 self.assertEqual(parsed["context"], decision or "merged")
                 self.assertEqual(parsed["query"], query)
                 self.assertFalse(vm.validate_query(parsed["query"])["problems"])
-        self.assertTrue(vm.parse_model_reply('{"object":"host","context":"maybe"}')["error"])
+        for value in (None, "maybe", "Fresh", "FRESH ", 1):
+            with self.subTest(context=value):
+                parsed = vm.parse_model_reply(json.dumps(dict(reading("host"), context=value)))
+                self.assertFalse(parsed["error"])
+                self.assertEqual(parsed["context"], "fresh" if value in ("Fresh", "FRESH ") else "merged")
+                self.assertEqual(parsed["query"], reading("host"))
         self.assertTrue(vm.validate_query({"object": "volume", "ask_key": "ca-" + "0" * 16})["problems"])
+
+    def test_room_between_markers(self):
+        room = {"room": {"count": 2, "vcpus": 4, "memory_gb": 16}}
+        raw = '{"status":"ok"}\nBEGIN_ACT_ANALYSIS\n%s\nEND_ACT_ANALYSIS\n{}' % json.dumps(room)
+        self.assertEqual(vm.parse_model_reply(raw)["query"], room)
+
+    @unittest.skipUnless(shutil.which("node"), "no Node.js")
+    def test_composer_ignores_access_reason_and_clears_key(self):
+        js = (FILES / "static/vi-netapp.js").read_text()
+        script = js[js.index("function openAskAct("):js.index("function askActBtn(")]
+        subprocess.run(["node", "-e", script + """
+            const assert = require("assert"), safeAskKey = k => k || "", setTimeout = fn => fn();
+            const box = () => ({dataset: {}, dispatchEvent() {}, focus() {}});
+            const reason = box(), composer = box();
+            const document = {getElementById: () => ({querySelector: s =>
+                s === ".ask-vm-wrap > .ask-compose > .ask-write > textarea" ? composer : reason})};
+            openAskAct("first", "ca-0123456789abcdef");
+            assert.equal(composer.value, "first");
+            assert.equal(composer.dataset.askKey, "ca-0123456789abcdef");
+            openAskAct("second");
+            assert(!("askKey" in composer.dataset));
+            assert.equal(reason.value, undefined);
+        """], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "no Node.js")
+    def test_new_question_cue_requires_previous_reading(self):
+        js = (FILES / "static/ask-act.js").read_text()
+        script = js[js.index("function renderThread()"):js.index("function setBusy(on)", js.index("function renderThread()"))]
+        subprocess.run(["node", "-e", script + """
+            const assert = require("assert"), state = {lastSummary: "Volumes"}, meta = {allowed: true};
+            const thread = {replaceChildren() {}, append() {}}, comp = {}, errBox = {}, followBar = {};
+            const renderTurn = () => {}, el = () => {}, followTxt = {prepend() {cue = true;}};
+            let cue;
+            for (const before of [{error: "failed"}, {reading: {}}, {reading: {object: "vm"}}]) {
+                state.turns = [before, {fresh: true, reading: {object: "volume"}}];
+                cue = false;
+                renderThread();
+                assert.equal(cue, !!before.reading?.object);
+            }
+        """], check=True)
 
 
 class AskPortal(unittest.TestCase):
@@ -128,10 +218,13 @@ class AskPortal(unittest.TestCase):
         self.t.setUp()
         # The main datastore rolls up to an aggregate. Make the local store a separate problem.
         inputs = glance.fixture.make_rich_fixture()
-        stores = inputs[0]["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]["datastores"]
+        snap = inputs[0]["sources"]["vc:vc01.sitea.corp.example.mil"]["snap"]
+        snap["vcenter_health"] = {"cert_days": 2}
+        stores = snap["datastores"]
         next(s for s in stores if s["name"] == "ds_sitea_local")["free"] = 1
         with patch.object(glance.fixture, "make_rich_fixture", return_value=inputs):
             doc = glance.rich()
+        self.doc = doc
         self.problems = [next(c for c in doc["causes"] if c["obj_kind"] == k) for k in ("ds", "vol", "snapmirror")]
         builder = patch.object(page.sp.ops_model, "build_ops_model", return_value=doc)
         builder.start()
@@ -145,6 +238,82 @@ class AskPortal(unittest.TestCase):
             self.assertIn("event: answer", out)
             out = out.split("event: answer\ndata: ")[1]
         return json.loads(out)
+
+    @patch.object(ask_act, "run_prompt")
+    def test_detail_panel_questions_without_keys(self, model):
+        js = (FILES / "static/vi-netapp.js").read_text()
+        self.assertIn('openAskAct("What should I check first for " + what + "?", askKey)', js)
+        vcs, na = self.doc["vcenters"], self.doc["netapp"]
+        clusters = [cl for vc in vcs for cl in vc["clusters"]]
+        hosts = [h for cl in clusters for h in cl["hosts"]]
+        forms = {
+            "host": ("host", "(h.short || h.name)", [h["short"] or h["name"] for h in hosts]),
+            "vmcluster": ("cluster", "cl.name", [cl["name"] for cl in clusters]),
+            "vcenter": ("vCenter", "(vc.short || vc.name)", [vc["short"] or vc["name"] for vc in vcs]),
+            "ds": ("datastore", "x.name", [x["name"] for x in self.doc["datastores"]]),
+            "vol": ("volume", "v.name", [v["name"] for v in na["volumes"]]),
+            "aggr": ("aggregate", 'a.cluster + ":" + a.name',
+                     [a["cluster"] + ":" + a["name"] for a in na["aggregates"]]),
+            "snapmirror": ("copy", "s.dst", [s["dst"] for s in na["snapmirror"]]),
+            "node": ("node", "n.node", [n["node"] for n in na["nodes"]]),
+        }
+        for kind, (label, expr, names) in forms.items():
+            self.assertIn('what: "%s " + %s' % (label, expr), js)
+            problems = [c for c in self.doc["causes"] if c["obj_kind"] == kind]
+            self.assertTrue(problems, kind)
+            for c in problems:
+                name = c["obj_name"]
+                target = next(n for n in names if n.endswith(":" + name)) if kind == "aggr" else name
+                self.assertIn(target, names)
+                what = label + " " + target
+                with self.subTest(what=what):
+                    answer = self.ask("What should I check first for " + what + "?")
+                    self.assertIn(c["ask_key"], answer["mark_keys"])
+                    self.assertIn(c["title"], [row[1] for row in answer["rows"]])
+                    self.assertEqual(answer["reading"]["where"][0]["any"][0]["value"], name)
+        self.assertEqual(self.ask("What should I check first for host esx99?")["total"], 0)
+        model.assert_not_called()
+
+    @patch.object(ask_act, "run_prompt")
+    def test_previous_reading_scrubbed_in_preview_and_prompt(self, model):
+        secret = "bob@corp.example.mil token=abc123"
+        old = self.ask("What should I check first for " + secret + "?")["reading"]
+        model.return_value = json.dumps(reading("cause")), "fake"
+        preview = self.ask("only critical", old, action="preview")
+        self.ask("only critical", old)
+        self.assertEqual(preview["text"], model.call_args[0][3])
+        self.assertIn("Previous reading:", preview["text"])
+        self.assertNotIn("bob@", preview["text"])
+        self.assertNotIn("abc123", preview["text"])
+        names = ["esx01.corp.example.mil", "ds-01", "vol_sitea_01", "192.0.2.10"]
+        query = {"where": [{"all": [{"field": "name", "op": "in", "value": names + [secret]}]}]}
+        _, prompt = vm.build_model_prompt("only critical", query)
+        values = json.loads(prompt.splitlines()[0].split(": ", 1)[1])["where"][0]["all"][0]["value"]
+        self.assertEqual(values, names + [ask_act.scrub(secret)])
+
+    @patch.object(ask_act, "run_prompt")
+    def test_model_drops_selected_key_only_when_changing_object(self, model):
+        old = dict(reading("cause"), ask_key=self.problems[0]["ask_key"])
+        for obj in ("cause", "volume"):
+            query = dict(old, object=obj)
+            model.return_value = json.dumps(query), "fake"
+            for stream in (False, True):
+                with self.subTest(obj=obj, stream=stream):
+                    answer = self.ask("and the volumes?", old, stream=stream)
+                    self.assertEqual(answer["reading"].get("ask_key"), old["ask_key"] if obj == "cause" else None)
+                    self.assertEqual(answer["reading"]["object"], obj)
+        self.assertTrue(vm.validate_query(query)["problems"])
+
+    @patch.object(ask_act, "run_prompt")
+    def test_mismatched_suggestion_does_not_bypass_guard(self, model):
+        suggestion = vm.lookup_suggestion("needs-attention")
+        for action in ("ask", "suggestion"):
+            with self.subTest(action=action):
+                args = dict(action=action, suggestion_id=suggestion["id"])
+                self.assertEqual(self.ask("Delete snapshots", **args)["model"], "guard")
+                self.assertEqual(self.ask(" " + suggestion["question"].upper() + " ", **args)["model"], "stored")
+                self.assertEqual(self.ask("", **args)["model"], "stored")
+        model.assert_not_called()
 
     @patch.object(ask_act, "run_prompt")
     def test_three_problems_linked_and_typed_without_model_key(self, model):
@@ -197,7 +366,7 @@ class AskPortal(unittest.TestCase):
     def test_prompt_preview_and_executed_query(self, model):
         old = reading("volume", "vol_arch_lun01")
         for q, keep, decision in (("sort by memory", True, "merged"), ("and the largest?", True, "fresh"),
-                                  ("aggregate usage", False, "merged"), ("Which volumes are online?", False, "fresh")):
+                                  ("aggregate usage", False, "merged"), ("Which volumes are online?", True, "fresh")):
             with self.subTest(question=q):
                 target = old if keep and decision == "merged" else reading("aggregate" if "aggregate" in q else "volume")
                 model.return_value = json.dumps(dict(target, context=decision)), "fake"
@@ -238,7 +407,7 @@ class AskPortal(unittest.TestCase):
         self.assertEqual(code, 200, out)
         body["previous_id"] = json.loads(out.split("event: answer\ndata: ")[1])["id"]
         for q, keep in (("And next?", True), ("Which tasks changed?", True), ("And esx02.corp.example.mil?", True),
-                        ("why are these hosts red?", True), ("Which datastores are full?", False)):
+                        ("why are these hosts red?", True), ("Which datastores are full?", True), ("Why did esx02 fail?", False)):
             code, out, _ = self.t.http("/api/ask-act/preview", cn=page.USER_CN, body=dict(body, question=q))
             self.assertEqual(code, 200, out)
             preview = json.loads(out)
@@ -276,10 +445,14 @@ class AskPortal(unittest.TestCase):
                         self.assertTrue(chrome.wait_js("document.getElementById('gl-sheet-title')?.textContent === %s"
                                                        % json.dumps(c["title"])))
                         chrome.js("document.querySelector('.gl-sheet .gl-actions .act').click()")
-                        self.assertTrue(chrome.wait_js("document.querySelector('.ask-vm-wrap textarea')?.dataset.askKey === '%s'" % c["ask_key"]))
+                        self.assertTrue(chrome.wait_js("document.querySelector('.ask-vm-wrap .ask-compose textarea')?.dataset.askKey === '%s'" % c["ask_key"]))
                         chrome.js("document.querySelector('.ask-vm-wrap .ask-write .ask-primary').click()")
                         self.assertTrue(chrome.wait_js("document.querySelectorAll('.ask-vm-wrap .ask-tbl').length === %d" % i))
-                        self.assertIn(c["title"], chrome.js("document.querySelector('.ask-vm-wrap .ask-turn:last-child').innerText"))
+                        rows = chrome.js("""Array.from(document.querySelectorAll(
+                            '.ask-vm-wrap .ask-turn:last-child .ask-tbl tbody tr'), tr => tr.innerText)""")
+                        self.assertEqual(len(rows), 1)
+                        self.assertIn(c["title"], rows[0])
+                        self.assertIn(c["next"], rows[0])
                     bar = chrome.js("document.querySelector('.ask-vm-wrap .ask-follow-bar').innerText")
                     self.assertIn("New question - earlier filters not used", bar)
                     self.assertIn("Follow-ups use:", bar)
