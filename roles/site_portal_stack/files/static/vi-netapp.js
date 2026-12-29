@@ -20,6 +20,14 @@
   var ENCLAVE = ROOT.getAttribute("data-enclave") || "";
   var ONLY_TAB = (ROOT.getAttribute("data-only-tab") || "").trim().toLowerCase();
   if (ONLY_TAB && ONLY_TAB !== "netapp") ONLY_TAB = "";
+  var REPORT_LINKS_INIT = (function () {
+    var raw = ROOT.getAttribute("data-report-links");
+    if (!raw) return [];
+    try {
+      var parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? validReportLinks(parsed) : [];
+    } catch (e) { return []; }
+  })();
 
   var QS = new URLSearchParams(window.location.search || "");
   var FREEZE = QS.get("freeze") === "1";
@@ -3362,15 +3370,74 @@
       ]
     };
   }
+  function validReportLinks(list) {
+    if (!Array.isArray(list)) return [];
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i];
+      if (!it || typeof it !== "object") continue;
+      if (it.key !== "vmware" && it.key !== "netapp") continue;
+      var lbl = String(it.label || "").trim();
+      var href = safeHref(it.href, "");
+      if (!lbl || !href || href.indexOf(BASE + "reports/") !== 0) continue;
+      out.push({
+        key: it.key,
+        label: lbl,
+        href: href,
+        area: String(it.area || ""),
+        area_name: String(it.area_name || "")
+      });
+    }
+    return out;
+  }
+  function activeReportLinks() {
+    if (ST.data && ST.data.me && Array.isArray(ST.data.me.report_links)) {
+      return validReportLinks(ST.data.me.report_links);
+    }
+    return REPORT_LINKS_INIT;
+  }
+  function reportLinkEl(item, cls) {
+    return el("a", cls || "gl-btn sm gl-report-link", [
+      el("span", null, null, {text: item.label}),
+      el("i", "gl-ext", "\u2197", {"aria-hidden": "true"})
+    ], {
+      href: item.href,
+      "data-report-area": item.area || "",
+      "data-report-key": item.key,
+      title: "Opens Reports at " + (item.area_name || item.label)
+    });
+  }
+  function renderReportLinks() {
+    if (!UI.reportLinks) return;
+    var links = activeReportLinks();
+    clear(UI.reportLinks);
+    if (!links.length) {
+      UI.reportLinks.hidden = true;
+      return;
+    }
+    UI.reportLinks.appendChild(el("span", "gl-lbl", "Reports"));
+    links.forEach(function (it) {
+      UI.reportLinks.appendChild(reportLinkEl(it, "gl-btn sm gl-report-link"));
+    });
+    UI.reportLinks.hidden = false;
+  }
   function gaugeStrip(d, opts) {
     opts = opts || {};
     var g = gaugeList(d);
+    var rlinks = (!opts.still && !WALL) ? activeReportLinks() : [];
     var w = el("section", "gl-gauges" + (opts.still ? " still" : ""), null, {"aria-label": "Gauges", "data-vn-key": "gauges"});
     [["vmware", "VMware"], ["netapp", "NetApp"]].forEach(function (x) {
       if (opts.only && opts.only !== x[0]) return;
       var row = el("div", "gl-gauge-row");
       g[x[0]].forEach(function (one) { row.appendChild(gaugeCard(one, opts.still)); });
-      w.appendChild(el("div", "gl-gauge-grp", [el("h2", "gl-gauge-h", x[1]), row]));
+      var match = null;
+      for (var i = 0; i < rlinks.length; i++) {
+        if (rlinks[i].key === x[0]) { match = rlinks[i]; break; }
+      }
+      var headNode = match
+        ? el("div", "gl-gauge-head", [el("h2", "gl-gauge-h", x[1]), reportLinkEl(match, "gl-btn xs gl-report-link")])
+        : el("h2", "gl-gauge-h", x[1]);
+      w.appendChild(el("div", "gl-gauge-grp", [headNode, row]));
     });
     return w;
   }
@@ -4948,6 +5015,9 @@
     });
     r.appendChild(menu(moreBtn, moreItems));
     head.appendChild(r);
+    UI.reportLinks = el("nav", "gl-report-links", null, {"aria-label": "Reports", hidden: true});
+    head.appendChild(UI.reportLinks);
+    renderReportLinks();
     ROOT.appendChild(head);
 
     var tabsRow = el("div", "gl-tabs-row");
@@ -5045,6 +5115,7 @@
       patchChildrenByKey(btn, nextBtn, false);
     });
     renderReadSlot();
+    renderReportLinks();
 
     /* Error / site-reset banners */
     var banners = [];

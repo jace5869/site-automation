@@ -8877,6 +8877,162 @@ class NetappLive(object):
         return (304, "", tag) if etag_matches(etag_in, tag) else (200, body, tag)
 
 
+REPORT_WEB_TABS_DEFAULT = (
+    ("Certificates", ("*certificate*", "*trust store*", "PKI *")),
+    ("VMware", ("VM *", "VMs *", "VMware*", "ESXi*", "vCenter*")),
+    ("Horizon", ("Horizon*",)),
+    ("Tenable.sc", ("Tenable*",)),
+    ("Windows", ("Windows*", "Active Directory*", "AD *", "ACT for Windows*")),
+    ("Network and storage", ("Network*", "NetApp*", "ONTAP*", "Cisco UCS*", "UCS*", "SolarWinds*")),
+    ("Linux", ("Linux*", "Podman -*", "Security*", "Health check*", "Troubleshoot*", "Patch*", "Database*", "Service watch*",
+               "POA&M*", "STIG*", "Evaluate-STIG*", "Log analysis*", "fapolicyd*", "Apply approved*", "Mail relay*",
+               "ACT - *", "Disk - *", "Service - *")),
+    ("ServiceNow and AAP", ("ServiceNow*", "AAP *", "Report website*", "Site portal*", "Site - *",
+                            "Workflow gate*", "Workflow end*", "Triage - *")),
+)
+_REPORT_INDEX_CACHE = {}
+_REPORT_INDEX_CACHE_LOCK = threading.Lock()
+_REPORT_INDEX_HTML_MAX = 2 * 1024 * 1024
+_REPORT_AREA_ATTR_RE = re.compile(r'data-area="([a-z0-9-]+)"', re.I)
+_REPORT_AREA_H2_RE = re.compile(r'<h2\s+id="h-a\d+">([^<]+?)<span\s+class="n">', re.I)
+_REPORT_AREA_LBL_RE = re.compile(r'<label\s+for="t[1-9]\d*">(?:<span[^>]*>[^<]*</span>\s*)?([^<]+?)<span', re.I)
+
+
+def _report_area_slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", str(name or "").strip().lower()).strip("-")
+
+
+def _report_area_of(name):
+    low = str(name or "").lower()
+    for tab_name, patterns in REPORT_WEB_TABS_DEFAULT:
+        if any(fnmatch.fnmatchcase(low, pat.lower()) for pat in patterns):
+            return tab_name
+    head = str(name or "").split(" - ", 1)
+    return head[0].strip() if len(head) == 2 and head[0].strip() else "Other"
+
+
+def _cached_report_file(path, key_kind, parser):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    stamp = (int(st.st_mtime_ns), st.st_size)
+    ck = (key_kind, path)
+    with _REPORT_INDEX_CACHE_LOCK:
+        hit = _REPORT_INDEX_CACHE.get(ck)
+        if hit and hit[0] == stamp:
+            return hit[1]
+    val = parser(path, st.st_size)
+    with _REPORT_INDEX_CACHE_LOCK:
+        if len(_REPORT_INDEX_CACHE) >= 8 and ck not in _REPORT_INDEX_CACHE:
+            _REPORT_INDEX_CACHE.clear()
+        _REPORT_INDEX_CACHE[ck] = (stamp, val)
+    return val
+
+
+def _parse_index_json(path, _size):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) and isinstance(doc.get("reports"), list) else None
+
+
+def _parse_index_html_areas(path, size):
+    if size > _REPORT_INDEX_HTML_MAX:
+        return None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read(_REPORT_INDEX_HTML_MAX)
+    except OSError:
+        return None
+    areas = set()
+    for m in _REPORT_AREA_ATTR_RE.finditer(text):
+        slug = _report_area_slug(m.group(1))
+        if slug:
+            areas.add(slug)
+    for rx in (_REPORT_AREA_H2_RE, _REPORT_AREA_LBL_RE):
+        for m in rx.finditer(text):
+            slug = _report_area_slug(html.unescape(m.group(1)))
+            if slug:
+                areas.add(slug)
+    return frozenset(areas)
+
+
+def _index_html_areas(root):
+    return _cached_report_file(os.path.join(root, "index.html"), "html", _parse_index_html_areas)
+
+
+def vi_report_links(cfg, cn, netapp_only=False):
+    """Return viewer-scoped deep links from VI & NetApp into the Reports index areas."""
+    reports_dir = getattr(cfg, "reports", "")
+    viewer_fn = getattr(cfg, "viewer_133", None)
+    if not cn or not reports_dir or not callable(viewer_fn) or not viewer_fn(cn):
+        return []
+    try:
+        root = os.path.realpath(reports_dir)
+        index = _cached_report_file(os.path.join(root, "index.json"), "json", _parse_index_json)
+        html_areas = _index_html_areas(root)
+        vm_slug = ""
+        na_slug = ""
+        if index is not None:
+            restricted_fn = getattr(cfg, "page_restricted", None)
+            allowed_fn = getattr(cfg, "page_allowed", None)
+            visible_default = set()
+            visible_heads = set()
+            with access_pinned(cfg):
+                for r in index["reports"]:
+                    if not isinstance(r, dict):
+                        continue
+                    rel = str(r.get("latest") or r.get("page") or "")
+                    if not rel or rel.startswith("/") or ".." in rel.split("/"):
+                        continue
+                    if callable(restricted_fn) and callable(allowed_fn):
+                        owners = portal_access.report_pages(root, rel, index)
+                        if any(restricted_fn(cn, k) and not allowed_fn(cn, k) for k in owners):
+                            continue
+                    name = str(r.get("name") or r.get("key") or "")
+                    visible_default.add(_report_area_slug(_report_area_of(name)))
+                    if " - " in name:
+                        visible_heads.add(_report_area_slug(name.split(" - ", 1)[0]))
+            if not netapp_only and "vmware" in visible_default and (html_areas is None or "vmware" in html_areas):
+                vm_slug = "vmware"
+            if "network-and-storage" in visible_default and (html_areas is None or "network-and-storage" in html_areas):
+                na_slug = "network-and-storage"
+            elif html_areas is not None and "netapp" in html_areas and ("netapp" in visible_heads or "network-and-storage" in visible_default):
+                na_slug = "netapp"
+        elif html_areas is not None:
+            if not netapp_only and "vmware" in html_areas:
+                vm_slug = "vmware"
+            if "network-and-storage" in html_areas:
+                na_slug = "network-and-storage"
+            elif "netapp" in html_areas:
+                na_slug = "netapp"
+        else:
+            return []
+        out = []
+        if vm_slug:
+            out.append({
+                "key": "vmware",
+                "label": "VMware reports",
+                "href": "%sreports/#area=%s" % (cfg.path, vm_slug),
+                "area": vm_slug,
+                "area_name": "VMware",
+            })
+        if na_slug:
+            out.append({
+                "key": "netapp",
+                "label": "NetApp reports",
+                "href": "%sreports/#area=%s" % (cfg.path, na_slug),
+                "area": na_slug,
+                "area_name": "NetApp" if na_slug == "netapp" else "Network and storage",
+            })
+        return out
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return []
+
+
 def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     """1.153.0: /portal/ops - Operations VI & NetApp tabbed workspace (Neon v1).
     Replaces ANCC wall views, /portal/esxi, and /portal/netapp with Overview, VMware, NetApp,
@@ -8885,11 +9041,13 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     v = lambda n: statics.get(n, "")
     api_src = "%sapi/ops?scope=netapp" % cfg.path if netapp_only else "%sapi/ops" % cfg.path
     only_attr = ' data-only-tab="netapp"' if netapp_only else ""
+    rlinks = vi_report_links(cfg, cn, netapp_only=netapp_only)
+    rlinks_attr = (' data-report-links="%s"' % esc(json.dumps(rlinks, separators=(",", ":")))) if rlinks else ""
     wait_txt = "Reading NetApp ONTAP report database\u2026" if netapp_only else "Reading live VMware vCenter, NetApp ONTAP, and SolarWinds feeds\u2026"
     body = (
         '<div id="vi-netapp" class="gl-root vn-root ok-vars" data-src="%s" '
         'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
-        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s%s%s>'
+        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s%s%s%s>'
         '<p class="note" id="ops-wait">%s</p></div>'
         '<noscript><p class="note warn">VI &amp; NetApp Operations draws with a script: turn scripts on for this site.</p></noscript>'
         '<script src="%sstatic/ops-kit.js?v=%s" defer></script>'
@@ -8905,6 +9063,7 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
             "" if netapp_only else ' data-hide-src="%sapi/ops/hide"' % cfg.path,
             "" if netapp_only else ' data-pins-src="%sapi/ops/pins"' % cfg.path,       # 1.194.0: shared pins
             "" if netapp_only else ' data-sources-src="%sapi/ops/sources"' % cfg.path, # 1.198.0: sources panel
+            rlinks_attr,
             wait_txt,
             cfg.path, v("ops-kit.js"),
             cfg.path, v("vi-netapp.js"),
@@ -9691,6 +9850,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     links.append("expand")
         me_info = {
             "links": links,
+            "report_links": vi_report_links(cfg, who_cn, netapp_only=netapp_scope),
             "user": who_cn,
             "can_run": can_run,
             "can_hide": bool(not netapp_scope and ops_on_local and cfg.page_allowed(who_cn, "ops", "Hide")),

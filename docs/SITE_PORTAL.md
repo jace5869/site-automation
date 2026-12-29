@@ -3,7 +3,9 @@
 One web place for the reports and what people may start from them. People open it with their card (CAC):
 
 - **The report website**, at `/portal/reports/`: the same pages the report jobs write. A report's files there (1.79.8:
-  an answer file, a workbook) are saved when opened, never shown in the browser.
+  an answer file, a workbook) are saved when opened, never shown in the browser. Add `#area=<slug>` (or `?area=<slug>`)
+  to jump straight to an area, such as `/portal/reports/#area=vmware` or `/portal/reports/#area=network-and-storage`;
+  unknown areas are ignored.
 - [**Ask ACT**](PORTAL_ASK_ACT.md) lets readers ask about a report or a container with **Alt+A** (Demands use ACT review). Review the masked evidence and follow citations to the source.
 - **Actions**: a report's button opens a confirm page with the values filled in. The person presses **Run**, and AAP
   runs the workflow or job template behind it. Only the actions you list exist.
@@ -2620,6 +2622,8 @@ Back up `/data/ops-hide.json` with the portal data volume. It holds up to 5,000 
 | **None here** (dash) | This center has no VMware or no NetApp |
 
 **TV view.** The **TV view** button on the page (`/portal/ops?wall=1`; the older `?tv=1` works too) shows the same headline, gauges, centers and top problems on one 1920x1080 screen without scrolling. It has no buttons to press apart from **Exit TV view** and refreshes itself. The separate **Ops wall** page is gone (1.189.1): **VI & NetApp** is the one page, and old `/portal/wall` links open it. In **Admin > Access** the old *Ops wall* row is now **Monitoring data**, listed last under **Data rights** (1.196.0): it opens no page, only the live wall data (`/api/wall*`), the network details in the job forms and the wall feedback list. People who had only that right need **VI & NetApp**.
+
+**Reports links.** Viewers who may open **Reports** see **VMware reports** and **NetApp reports** under **Reports** in the page head and in the **VMware** and **NetApp** gauge heads when that area has a report they may see. Each link opens `/portal/reports/#area=<slug>` (`vmware` or `network-and-storage`), selects and scrolls to that area, opens it if folded, and highlights it briefly (no animation under reduced motion).
 
 **Refresh.** Every 45 seconds only the changed parts are replaced: scroll position, open panels, folds and keyboard focus stay. If a refresh fails, the page keeps the old values and says so in the headline.
 

@@ -1313,6 +1313,11 @@ def area(name, tabs=()):
     return head[0].strip() if len(head) == 2 and head[0].strip() else 'Other'
 
 
+def area_slug(name):
+    """Stable lowercase URL slug for a report index area name."""
+    return re.sub(r'[^a-z0-9]+', '-', str(name or '').strip().lower()).strip('-')
+
+
 def _job(job):
     return ('job %s' % htmllib.escape(str(job))) if job not in (None, '', 'local') else ''
 
@@ -2106,15 +2111,21 @@ def index_board(reports, index, header_text, logo, generated, tabs=(), js='', tz
             late_li.append('<li data-late-li="%s" data-name="%s" hidden>%s<span class="lf-lw">last ran %s</span><span class="lf-lw">%s</span>%s</li>'
                            % (rid, e(name), nm, e(local_time(r.get('when') or '', tz)), e(exp), go))
     # the areas' cards, report_web_tabs' order; in each, the reports that need a look first, then A to Z
-    cards = []
+    cards, seen_slugs = [], set()
     for a in areas:
         mine = sorted(rows[a], key=lambda x: (x[0], x[1]))
         nbad = sum(1 for x in mine if not x[0])
         head = ('<span class="ah bad"%s>%s<span><b class="ahn">%d</b> <span class="ahv">%s</span> a look</span></span>'
                 '<span class="ah good"%s>%sAll %d ran</span>' % ('' if nbad else ' hidden', BOARD_ICON['up'], nbad, 'needs' if nbad == 1 else 'need',
                                                                  ' hidden' if nbad else '', BOARD_ICON['ok'], len(mine)))
-        cards.append('<section class="area a%d%s" data-tab="%d" aria-labelledby="h-a%d"><header><h2 id="h-a%d">%s <span class="n">%d</span></h2>%s</header>'
-                     '<div class="rows">%s</div></section>' % (tab[a], ' span2' if a in wide else '', tab[a], tab[a], tab[a], e(a), len(mine), head,
+        slug = area_slug(a)
+        id_attr = ''
+        if slug and slug not in seen_slugs:
+            seen_slugs.add(slug)
+            id_attr = ' id="area-%s"' % e(slug)
+        data_attr = (' data-area="%s"' % e(slug)) if slug else ''
+        cards.append('<section class="area a%d%s"%s%s data-tab="%d" aria-labelledby="h-a%d"><header><h2 id="h-a%d">%s <span class="n">%d</span></h2>%s</header>'
+                     '<div class="rows">%s</div></section>' % (tab[a], ' span2' if a in wide else '', id_attr, data_attr, tab[a], tab[a], tab[a], e(a), len(mine), head,
                                                                ''.join(x[2] for x in mine)))
     # the tabs: All, then the areas; a dot on an area with a report that needs a look (the script adds one for a late report)
     inputs, labels, rules = [], [], []

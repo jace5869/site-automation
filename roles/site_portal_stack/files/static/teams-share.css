@@ -31,3 +31,9 @@
 #sa-teams-modal::backdrop{background:rgba(10,16,28,.65)}
 #sa-teams-modal .ancc-modal{box-sizing:border-box;overflow-wrap:anywhere;background:var(--card-solid,var(--card,Canvas))}
 td .share-teams{box-sizing:border-box;max-width:100%;white-space:normal;text-align:left}
+
+section.area, .sa-area-target { scroll-margin-top: 96px; }
+.sa-area-target { outline: 2px solid var(--accent, #0b7352); outline-offset: 0; background: var(--accent-soft, rgba(11, 115, 82, .08)); box-shadow: inset 0 0 0 1px var(--accent, #0b7352); }
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.motion-off) .sa-area-target { transition: outline-color .25s ease, background-color .35s ease; }
+}

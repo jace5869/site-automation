@@ -2808,6 +2808,108 @@ function escapeHtml(s) {
   return String(s || "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 }
 
+function reportAreaSlug(s) {
+  return String(s || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+function requestedReportArea() {
+  const hash = String(location.hash || "").replace(/^#/, "");
+  if (hash) {
+    const parts = hash.split("&");
+    for (const part of parts) {
+      const m = /^area=(.+)$/i.exec(part);
+      if (m) {
+        try { return reportAreaSlug(decodeURIComponent(m[1])); } catch { return reportAreaSlug(m[1]); }
+      }
+    }
+  }
+  try {
+    const q = new URLSearchParams(location.search || "").get("area");
+    if (q) return reportAreaSlug(q);
+  } catch {}
+  return "";
+}
+
+function reportDirectText(node) {
+  if (!node) return "";
+  let out = "";
+  for (const child of node.childNodes) {
+    if (child.nodeType === 3) out += child.textContent;
+  }
+  return out.trim();
+}
+
+function findReportArea(slug) {
+  if (!slug) return null;
+  const byId = $("area-" + slug);
+  if (byId && (byId.classList.contains("area") || byId.hasAttribute("data-area"))) {
+    const tab = byId.getAttribute("data-tab");
+    return {target: byId, radioId: tab ? "t" + tab : ""};
+  }
+  if (typeof CSS !== "undefined" && CSS.escape) {
+    const byAttr = document.querySelector('section.area[data-area="' + CSS.escape(slug) + '"]');
+    if (byAttr) {
+      const tab = byAttr.getAttribute("data-tab");
+      return {target: byAttr, radioId: tab ? "t" + tab : ""};
+    }
+  }
+  for (const sec of document.querySelectorAll("section.area")) {
+    const heading = sec.querySelector("header h2, h2");
+    if (heading && reportAreaSlug(reportDirectText(heading)) === slug) {
+      const tab = sec.getAttribute("data-tab");
+      return {target: sec, radioId: tab ? "t" + tab : ""};
+    }
+  }
+  for (const lbl of document.querySelectorAll('.tabs label[for^="t"], .bar label[for^="t"]')) {
+    const forId = lbl.getAttribute("for") || "";
+    if (!forId || forId === "t0") continue;
+    if (reportAreaSlug(reportDirectText(lbl)) === slug) {
+      const num = forId.slice(1);
+      const sec = document.querySelector('section.area.a' + num + ', section.area[data-tab="' + num + '"]');
+      const row = sec || document.querySelector('.list .r.a' + num) || document.querySelector('.list');
+      return row ? {target: row, radioId: forId} : null;
+    }
+  }
+  return null;
+}
+
+let reportAreaMark = null;
+let reportAreaTimer = 0;
+
+function focusReportArea() {
+  const slug = requestedReportArea();
+  if (!slug) return;
+  const hit = findReportArea(slug);
+  if (!hit || !hit.target) return;
+  if (hit.radioId) {
+    const radio = $(hit.radioId);
+    if (radio && radio.tagName === "INPUT" && radio.type === "radio") {
+      radio.checked = true;
+      radio.dispatchEvent(new Event("change", {bubbles: true}));
+    }
+  }
+  if (hit.target.tagName === "DETAILS") hit.target.open = true;
+  let anc = hit.target.parentElement;
+  while (anc) {
+    if (anc.tagName === "DETAILS") anc.open = true;
+    anc = anc.parentElement;
+  }
+  const reduced = document.documentElement.classList.contains("motion-off") ||
+    (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  if (typeof hit.target.scrollIntoView === "function") {
+    hit.target.scrollIntoView({block: "start", behavior: reduced ? "auto" : "smooth"});
+  }
+  if (reportAreaMark && reportAreaMark !== hit.target) reportAreaMark.classList.remove("sa-area-target");
+  if (reportAreaTimer) clearTimeout(reportAreaTimer);
+  reportAreaMark = hit.target;
+  hit.target.classList.add("sa-area-target");
+  reportAreaTimer = setTimeout(() => {
+    if (reportAreaMark) reportAreaMark.classList.remove("sa-area-target");
+    reportAreaMark = null;
+    reportAreaTimer = 0;
+  }, 3500);
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   if ($("portal-report-index")) {
     for (const summary of document.querySelectorAll("details.rr > summary, details.r > summary")) {
@@ -2819,6 +2921,8 @@ document.addEventListener("DOMContentLoaded", () => {
       link.after(window.SAPortalCopy.summaryButton("Reports", cut(link.textContent),
         description ? [cut(description.textContent)] : [], link.href));
     }
+    focusReportArea();
+    window.addEventListener("hashchange", focusReportArea);
     return;
   }
   const p = document.body.dataset.page;

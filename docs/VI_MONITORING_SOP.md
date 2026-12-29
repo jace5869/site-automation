@@ -24,6 +24,7 @@
 | Hidden and ignored | Excluded counts | Opens list, rules, history |
 | Hide | Item or group status | Opens **Hide or ignore** |
 | TV view | Wall, up to eight pins | **Exit TV view** returns |
+| Reports | VMware and NetApp reports | Opens Reports at that area |
 
 | Gauge | Green means | Look when |
 |---|---|---|

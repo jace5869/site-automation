@@ -62,6 +62,8 @@ body[data-page="netapp"] main {
 .gl-head-l h1 { margin: 0; font: 750 clamp(22px, 2vw, 26px)/1.15 var(--display); letter-spacing: -.02em; color: var(--ink); }
 .gl-head-l .gl-scope { margin: 0; color: var(--muted); font-size: 13px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; max-width: 100%; min-width: 0; }
 .gl-head-r { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex: 0 1 auto; }
+.gl-report-links { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; max-width: 100%; }
+.gl-report-link .gl-ext { font-style: normal; opacity: .78; font-size: 11.5px; line-height: 1; }
 @media (min-width: 1120px) { .gl-head-r { flex-wrap: nowrap; } }
 @media (max-width: 900px) {
   .gl-head-r .gl-btn { padding: 6px 9px; font-size: 12.5px; }
@@ -94,6 +96,7 @@ body[data-page="netapp"] main {
 .gl-btn:hover:not(:disabled) { border-color: var(--accent); box-shadow: var(--shadow); transform: translateY(-1px); }
 .gl-btn:disabled { opacity: .55; cursor: not-allowed; }
 .gl-btn.sm { padding: 5px 10px; font-size: 12.5px; }
+.gl-btn.xs { padding: 2px 8px; font-size: 12px; gap: 4px; border-radius: 7px; }
 .gl-btn.ghost { border-color: transparent; background: transparent; color: var(--accent); }
 .gl-btn.primary { background: var(--btn, var(--accent)); color: var(--btn-ink, var(--accent-ink)); border-color: var(--btn, var(--accent)); }
 .gl-btn.danger { background: var(--critical-bg); color: var(--critical); border-color: var(--critical-bd); }
@@ -566,6 +569,8 @@ a.gl-chain-node:hover { transform: translateY(-1px); box-shadow: var(--shadow); 
 /* ----- gauges ----- */
 .gl-gauges { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .gl-gauge-grp { min-width: 0; background: var(--card); border: 1px solid var(--edge); border-radius: var(--gl-r); box-shadow: var(--shadow); padding: 6px 8px 8px; }
+.gl-gauge-head { display: flex; align-items: center; justify-content: space-between; gap: 6px 8px; flex-wrap: wrap; margin: 0 6px 4px; }
+.gl-gauge-head .gl-gauge-h { margin: 0; }
 .gl-gauge-h { margin: 0 6px 2px; font: 700 13px/1.3 var(--display); color: var(--label); }
 .gl-gauge-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
 .gl-root .gl-gauge, .gl-root .gl-gauge.s-ok { display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 0; padding: 4px 4px 5px; border: 1px solid transparent; border-radius: 9px; text-align: center; text-decoration: none; color: var(--ink); background: none; }
@@ -609,6 +614,7 @@ a.gl-chain-node:hover { transform: translateY(-1px); box-shadow: var(--shadow); 
 /* ----- wall (1920x1080 TV view): big text, no chrome, clear stale/error alert ----- */
 html.gl-wall .appbar,
 html.gl-wall .gl-head-r,
+html.gl-wall .gl-report-links,
 html.gl-wall .gl-tabs-row,
 html.gl-wall .toasts,
 html.gl-wall .ask-fab,
