@@ -122,38 +122,51 @@ class Copies(Base):
             self.assertFalse(m.same_place(os.path.join(self.d, "none", "act"), self.target))
         self.assertTrue(m.same_place(os.path.join(link, "act"), self.target))
 
+    def mounted(self, src, dst, body, params):
+        """Runs body (it sees m, p and NOW) with src also mounted at dst; returns what it puts in out."""
+        code = ("import json, subprocess, sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import site_act_old_copies as m\n"
+                "p, NOW, out = json.loads(sys.argv[2]), sys.argv[5], []\n"
+                "if subprocess.run(['mount', '--bind', sys.argv[3], sys.argv[4]]).returncode:\n"
+                "    sys.exit(77)\n" + body + "print(json.dumps(out))\n")
+        try:
+            done = subprocess.run(["unshare", "-rm", sys.executable, "-c", code, os.path.dirname(m.__file__),
+                                   json.dumps(params), src, dst, NOW],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+        except OSError:
+            self.skipTest("no unshare here")
+        if done.returncode == 77 or (done.returncode and done.stderr.startswith("unshare:")):
+            self.skipTest("no own mounts here")
+        self.assertEqual(done.returncode, 0, done.stderr[-400:])
+        return json.loads(done.stdout)
+
     def test_installed_path_through_a_second_mount(self):
         # The install folder mounted a second time: the path under it is the installed ACT, not an old copy.
         mnt = os.path.join(self.d, "mnt", "act")
         os.makedirs(mnt)
-        code = ("import json, subprocess, sys\n"
-                "sys.path.insert(0, sys.argv[1])\n"
-                "import site_act_old_copies as m\n"
-                "p = json.loads(sys.argv[2])\n"
-                "subprocess.run(['mount', '--bind', sys.argv[3], sys.argv[4]], check=True)\n"
-                "out = []\n"
-                "for check in (True, False):\n"
-                "    out.append(m.run(p, check, now=sys.argv[5], python_check=lambda: (True, '')))\n"
-                "print(json.dumps(out))\n")
         listed = os.path.join(mnt, "act")
+        body = ("for check in (True, False):\n"
+                "    out.append(m.run(p, check, now=NOW, python_check=lambda: (True, '')))\n")
         for kw in ({}, {"action": "delete"}):
             with self.subTest(**kw):
-                try:
-                    done = subprocess.run(["unshare", "-rm", sys.executable, "-c", code, os.path.dirname(m.__file__),
-                                           json.dumps(self.params(paths=[listed], **kw)), self.opt, mnt, NOW],
-                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
-                except OSError:
-                    self.skipTest("no unshare here")
-                if done.returncode != 0 and ("unshare" in done.stderr or "mount" in done.stderr):
-                    self.skipTest("no own mounts here")
-                self.assertEqual(done.returncode, 0, done.stderr[-400:])
                 line = "%s is the installed ACT: left as it is - take it out of site_act_old_bins." % listed
-                for r in json.loads(done.stdout):
+                for r in self.mounted(self.opt, mnt, body, self.params(paths=[listed], **kw)):
                     self.assertFalse(r["changed"])
                     self.assertEqual(r["lines"], [line])
                 self.assertTrue(stat.S_ISREG(os.lstat(self.target).st_mode))
                 self.assertEqual(text(self.target), NEW)
                 self.assertFalse(os.path.lexists(self.params()["backup_dir"]))
+
+    def test_second_mount_on_a_path_folder_is_not_another_act(self):
+        # ... and it is not named as "another act" when that mount sits on a folder of the PATH.
+        folder = os.path.join(self.d, "usr", "local", "bin")
+        other = os.path.join(self.d, "usr", "bin", "act")
+        self.write(other, OLD, 0o755)
+        body = ("m.ACT_DIRS = (%r, %r)\n"
+                "out.extend(m.other_copies(p, []))\n" % (folder, os.path.dirname(other)))
+        found = self.mounted(self.opt, folder, body, self.params(paths=[]))
+        self.assertEqual([x["path"] for x in found], [other])
 
     def test_hard_link_to_the_installed_act_is_an_old_copy(self):
         # Another name for the same file is not the install path: it becomes our link, the installed ACT stays a file.

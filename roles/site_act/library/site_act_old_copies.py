@@ -445,7 +445,7 @@ def other_copies(params, home_dirs):
         folders.extend([os.path.join(home, "bin"), os.path.join(home, ".local", "bin")])
     for folder in folders:
         path = os.path.abspath(os.path.join(folder, "act"))
-        if path in managed:
+        if path in managed or same_place(path, params["target"]):      # the installed ACT, also through a second mount
             continue
         managed.add(path)
         try:
