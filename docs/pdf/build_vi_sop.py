@@ -140,7 +140,7 @@ def build():
     story = [H1(title[2:])]
     blocks = re.split(r"(?m)(?=^## 2\. How to check the page each day$|^## 5\. How to read a problem and decide$|^## 8\. How to add, test or remove a source$|^## 11\. Reference tables$|^## 12\. Change record$)", body)
     for i, block in enumerate(blocks):
-        if i in (1, 2, 3, 4):
+        if i in (1, 2, 4):  # chapters 8-10 follow chapter 7 on its page
             while story and isinstance(story[-1], Spacer):
                 story.pop()
             story.append(PageBreak())

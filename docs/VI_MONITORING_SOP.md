@@ -226,7 +226,7 @@ Needs the right: **Sources**. Without it, **Sources** is read-only.
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
-| 1.204.0 | 2026-12-30 | Needs attention: Acknowledge, Hide, groups, Always shown | 1, 7 |
+| 1.204.0 | 2026-12-30 | Needs attention: Acknowledge, Hide, groups | 1, 7 |
 | 1.203.0 | 2026-12-29 | Ask ACT about a problem answers at once; SOP rewritten as a how-to guide | 1–12 |
 | 1.201.0 | 2026-12-29 | Feedback button in the page head | 2 |
 | 1.200.0 | 2026-12-29 | Links to VMware and NetApp reports | 1, 9 |
