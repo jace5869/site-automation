@@ -44,9 +44,11 @@ def _answer_cut(raw):
     """True when the answer stops inside its JSON. Every object before the end is whole, or broken in its
     middle; the last one is a valid beginning that runs to the end of the text. In doubt: not cut, so the
     model gets its second try instead of a pointer to the output limit."""
-    text = raw.rstrip()
+    text = raw.replace("\r\n", "\n").rstrip()
     first, closing = text.find("{"), list(re.finditer(r"(?m)^[ \t]*`{3}[ \t]*$", text))
-    if closing and "`" * 3 in text[:first] and first < closing[-1].start() and "{" not in text[closing[-1].end():]:
+    # An odd count of fences means one of them sits inside the answer: the block is still open.
+    fenced = closing and text.count("`" * 3) % 2 == 0 and "`" * 3 in text[:first]
+    if fenced and first < closing[-1].start() and "{" not in text[closing[-1].end():]:
         return False  # the JSON sits in a code block that was closed on a line of its own: the model finished
     # Raw line breaks and tabs in a string are read as review_schema reads them; a number of any length
     # stays text.
@@ -66,10 +68,10 @@ def _answer_cut(raw):
         except json.JSONDecodeError as exc:
             if _cut_json(exc):
                 if exc.msg.startswith("Unterminated string"):
-                    # The text (before a closing fence) or one of the string's lines ends on a bracket:
-                    # more likely a lost quote.
-                    last = re.sub(r"\s*`{3}$", "", text)[-1:]
-                    return last not in "}]" and not re.search(r"[}\]][ \t]*\n", text[exc.pos:])
+                    # The text (before a closing fence) or one of the string's lines ends on a brace, or on a
+                    # bracket not opened on that line: more likely a lost quote. A "[removed]" mark is no such end.
+                    last = (text[:-3] if text.endswith("`" * 3) else text).rstrip()[-1:]
+                    return last not in "}]" and not re.search(r"(?m)(?:}|^[^[\n]*\])[ \t]*\n", text[exc.pos:])
                 return not (whole and text[pos:] == "{")  # a stray brace after a whole answer
             pos = text.find("{", pos + 1)
         except (RecursionError, ValueError):

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import unittest
@@ -782,6 +783,26 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
         huge = '{"fields":[],"gaps":[],"risks":[],"summary":"x","n":' + "9" * 4301 + "}"
         self.review_attempt([huge, huge], "ACT-R05")
         self.review_attempt(['{"summary":"line one\nline two","gaps":["cut here'], "ACT-R04")
+
+    def test_answer_cut_fourth_review(self):
+        cut, fence = sp.live_review._answer_cut, "`" * 3
+        done = '{"fields":[],"gaps":[],"risks":[],"summary":"Done}'
+        for raw in (fence + "json\r\n" + done + "\r\n" + fence + "\r\nEnd of review.",
+                    fence + 'json\r\n{"fields":[],"summary":"Done\r\n' + fence + "\r\nEnd of review.",
+                    done + "\r\nEnd of review.", '{"gaps":["When?]\n}\nEnd of review.', done + "\n" + fence):
+            with self.subTest(raw=raw[:60]):
+                self.assertFalse(cut(raw))
+        for raw in ('{"summary": "Review.\nContact: [removed]\nTarget servers will',
+                    '{"summary": "Review.\n[table withheld: 3 rows]\nThe plan',
+                    fence + 'json\n{"summary": "Review", "risks": [{"title": "Script", "detail": "It runs:\n'
+                    + fence + "bash\nsystemctl restart httpd\n" + fence + "\nwithout rollback",
+                    fence + 'json\n{"fields":[],"summary":"Run:\n' + fence + "\ncmd\n" + fence + "\nthen",
+                    fence + 'json\r\n{"fields":[],"summary":"It is'):
+            with self.subTest(raw=raw[:60]):
+                self.assertTrue(cut(raw))
+        started = time.monotonic()
+        self.assertTrue(cut('{"summary":"a' + " " * 40000 + "b"))
+        self.assertLess(time.monotonic() - started, 2)  # was 4 seconds: the check ran a slow pattern over the spaces
 
     def test_review_reads_raw_tab_and_line_break(self):
         raw = json.dumps(ANSWER).replace('"When?"', '"When?\tWho?\nWhere?"')
