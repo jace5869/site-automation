@@ -89,6 +89,16 @@ class CauseListFromRealPageData(unittest.TestCase):
                 self.assertEqual(info["records"]["cause"], [])
         self.assertTrue(ask_vmware.netapp_records_from_ops({"causes": []})["available"]["cause"])
 
+    def test_a_list_of_broken_rows_is_not_read(self):
+        for bad in ([None], ["bad"], [None, 7]):
+            with self.subTest(bad=bad):
+                info = ask_vmware.netapp_records_from_ops({"causes": bad})
+                self.assertFalse(info["available"]["cause"])
+                self.assertEqual(info["records"]["cause"], [])
+        info = ask_vmware.netapp_records_from_ops({"causes": [None, self.doc["causes"][0]]})
+        self.assertTrue(info["available"]["cause"])
+        self.assertEqual(len(info["records"]["cause"]), 1)
+
     def test_wrapped_shape_still_read(self):
         info = ask_vmware.netapp_records_from_ops({"glance": {"causes": self.doc["causes"][:2]}})
         self.assertTrue(info["available"]["cause"])

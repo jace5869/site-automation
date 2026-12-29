@@ -403,12 +403,33 @@ class ViReportLinksUnitTests(unittest.TestCase):
         links_leg = sp.vi_report_links(cfg_leg, VIEWER_CN)
         self.assertEqual([x["area"] for x in links_leg], ["vmware", "netapp"])
 
-    def test_old_labels_prefer_network_and_storage(self):
+    def test_old_index_links_the_tab_that_holds_the_report(self):
         cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
-        page = _write_reports(self.reports, _sample_reports(), tabs=(), theme="portal")
+        page = _write_reports(self.reports, _sample_reports(), theme="portal")
         self.assertNotIn('<section class="area', page)
-        Path(self.reports, "index.html").write_text(page + '<label for="t4">Network and storage</label>')
         self.assertEqual([x["area"] for x in sp.vi_report_links(cfg, VIEWER_CN)], ["vmware", "network-and-storage"])
+        page = _write_reports(self.reports, _sample_reports(), tabs=(), theme="portal")
+        self.assertEqual([x["area"] for x in sp.vi_report_links(cfg, VIEWER_CN)], ["vmware", "netapp"])
+
+    def test_old_index_tab_without_a_matching_report_is_not_linked(self):
+        cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
+        ucs = dict(_sample_reports(include_vmware=False, include_netapp=False)[0], key="cisco-ucs-health", name="Cisco UCS - health",
+                   page="cisco-ucs-health/2026-12-28.html", latest="cisco-ucs-health/latest.html")
+        ucs["runs"] = [dict(ucs["runs"][0], page=ucs["page"])]
+        page = _write_reports(self.reports, [ucs], theme="portal")
+        self.assertNotIn('<section class="area', page)
+        self.assertIn(">Network and storage <span", page)
+        self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), [])
+        # a label alone (no row under it) is no link either
+        Path(self.reports, "index.html").write_text(page + '<label for="t9">VMware</label><label for="t8">NetApp</label>')
+        self.assertEqual(sp.vi_report_links(cfg, VIEWER_CN), [])
+
+    def test_old_index_row_without_a_page_still_counts(self):
+        cfg = _make_cfg(self.tmp, self.reports, viewers=[VIEWER_CN])
+        rep = dict(_sample_reports(include_vmware=False, include_linux=False)[0], latest="", page="", runs=[])
+        page = _write_reports(self.reports, [rep], theme="portal")
+        self.assertNotIn('<section class="area', page)
+        self.assertEqual([x["area"] for x in sp.vi_report_links(cfg, VIEWER_CN)], ["network-and-storage"])
 
 
 @unittest.skipUnless(BROWSER, "no google-chrome or chromium")

@@ -1334,7 +1334,8 @@ def netapp_records_from_ops(ops_doc=None, snapmirror_doc=None, snapshot_doc=None
         # build_glance() into the doc); the wrapped "glance" shape is still read.
         glance = ops_doc.get("glance") if isinstance(ops_doc.get("glance"), dict) else ops_doc
         causes = glance.get("causes") if isinstance(glance.get("causes"), list) else ()
-        if isinstance(glance.get("causes"), list):
+        # read = an empty list (nothing wrong) or at least one real row; a list of broken rows is "not read"
+        if isinstance(glance.get("causes"), list) and (not causes or any(isinstance(c, dict) for c in causes)):
             avail["cause"] = True
         for c in causes:
             if not isinstance(c, dict):

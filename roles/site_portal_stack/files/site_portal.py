@@ -8895,7 +8895,16 @@ _REPORT_AREA_RE = re.compile(r'<section\s+class="area(?:\s[^"]*)?"([^>]*)>', re.
 _REPORT_AREA_ATTR_RE = re.compile(r'data-area="([a-z0-9-]+)"', re.I)
 _REPORT_AREA_H2_RE = re.compile(r'<h2\s+id="h-a\d+">([^<]+?)<span\s+class="n">', re.I)
 _REPORT_NAME_RE = re.compile(r'<(?:a|span)\s+class="rn"[^>]*>([^<]+)<', re.I)
-_REPORT_AREA_LBL_RE = re.compile(r'<label\s+for="t[1-9]\d*">(?:<span[^>]*>[^<]*</span>\s*)?([^<]+)<', re.I)
+_REPORT_AREA_LBL_RE = re.compile(r'<label\s+for="t([1-9]\d*)">(?:<span[^>]*>[^<]*</span>\s*)?([^<]+)<', re.I)
+# A row of the older index: its tab number and the report name (a link, or plain text when no page is listed).
+_REPORT_OLD_ROW_RE = re.compile(r'<details\s+class="r a(\d+)"[^>]*>.*?min-width:0;">(?:<a\s[^>]*>)?([^<]*)<', re.I | re.S)
+
+
+def _report_product(name):
+    report = html.unescape(name).strip().lower()
+    if report.startswith(("vm ", "vms ", "vmware", "esxi", "vcenter")):
+        return "vmware"
+    return "netapp" if report.startswith(("netapp", "ontap")) else ""
 
 
 def _report_area_slug(name):
@@ -8906,14 +8915,16 @@ def _parse_index_html_areas(text):
     """Match report names within their published area, including sites with custom tabs."""
     areas = {}
     blocks = _REPORT_AREA_RE.split(text)
-    if len(blocks) == 1:  # Older indexes only have tab labels.
-        labels = {_report_area_slug(html.unescape(label)) for label in _REPORT_AREA_LBL_RE.findall(text)}
-        if "vmware" in labels:
-            areas["vmware"] = ("vmware", "VMware")
-        if "network-and-storage" in labels:
-            areas["netapp"] = ("network-and-storage", "Network and storage")
-        elif "netapp" in labels:
-            areas["netapp"] = ("netapp", "NetApp")
+    if len(blocks) == 1:  # Older indexes have tab labels and rows; a tab is linked only when it holds a matching report.
+        labels, rows = {}, set()
+        for num, label in _REPORT_AREA_LBL_RE.findall(text):
+            labels.setdefault(_report_area_slug(html.unescape(label)), num)
+        for num, report in _REPORT_OLD_ROW_RE.findall(text):
+            rows.add((num, _report_product(report)))
+        for key, slug, name in (("vmware", "vmware", "VMware"), ("netapp", "network-and-storage", "Network and storage"),
+                                ("netapp", "netapp", "NetApp")):
+            if key not in areas and (labels.get(slug), key) in rows:
+                areas[key] = (slug, name)
         return areas
     # A report can sit on another tab than its product's (the default tabs put "VMware - certificate report" on
     # Certificates), so the first tab with a match is not the answer: the tab named for the product wins, else the
@@ -8930,11 +8941,9 @@ def _parse_index_html_areas(text):
         seen.add(slug)
         count = {"vmware": 0, "netapp": 0}
         for match in _REPORT_NAME_RE.finditer(block):
-            report = html.unescape(match[1]).strip().lower()
-            if report.startswith(("vm ", "vms ", "vmware", "esxi", "vcenter")):
-                count["vmware"] += 1
-            elif report.startswith(("netapp", "ontap")):
-                count["netapp"] += 1
+            product = _report_product(match[1])
+            if product:
+                count[product] += 1
         found.append((slug, name or slug, count))
     for key, own in (("vmware", ("vmware",)), ("netapp", ("network-and-storage", "netapp"))):
         hits = [f for f in found if f[2][key]]
