@@ -44,6 +44,14 @@
 ## ---- 1.167.0: ServiceNow table read by ServiceNow - demand sync (GET only)
 # servicenow_demand_table: dmn_demand
 
+## 1.202.0: first nonempty person for Requested by, skipping dates. A requested_by date fills an
+## empty due_date
+# demands_sn_requested_by_fields: [submitter, requested_by, opened_by]
+
+## 1.202.0: ServiceNow person column (e.g. assigned_to) for demands without a portal EA lead ("" =
+## off)
+# demands_sn_ea_lead_field: ""
+
 ## 1.167.0: additional dmn_demand columns synced into the snapshot JSON ({field: column, label:
 ## text}); sites add custom u_ columns the same way
 # demands_sn_extra_fields:

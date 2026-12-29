@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.202.0 — 2026-12-29
+
+- **Demands: Requested by is found in more places.** The sync takes the first filled person column of
+  `demands_sn_requested_by_fields` (default `[submitter, requested_by, opened_by]`) and skips columns that are
+  missing or hold a date. To try a site column first, put it at the front of the list.
+- **A requested date fills an empty due date.** Where `requested_by` holds a date and the demand has no due date,
+  that date is used. A due date from ServiceNow always wins.
+- **Optional: EA lead from ServiceNow.** Set `demands_sn_ea_lead_field` to the person column that holds the EA at
+  your site (`submitter`, `assigned_to`, `demand_manager` ...). Demands without a portal EA lead then show that
+  name with **from ServiceNow** in the register, on the board and on the demand sheet; the EA lead filter, the sort
+  and **Mine** use it. A lead set in the portal always wins and survives the sync. Empty (the default) = off.
+
+**To set up** — Sync the project. Run **Site portal - deploy**, then **ServiceNow - demand sync**. For the EA
+lead, set `demands_sn_ea_lead_field` on the sync job or in `group_vars/all.yml` first. Details: "Requested by, due
+date and EA lead" in `docs/PORTAL_DEMANDS.md`.
+
 ## 1.201.0 — 2026-12-29
 
 - **ACT - find and replace old copies can install ACT.** Pick **Yes - install and link it** in the survey
