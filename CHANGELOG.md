@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.201.0 — 2026-12-29
+
+- **ACT - find and replace old copies can install ACT.** Pick **Yes - install and link it** in the survey
+  (`site_act_install: true`) and the job puts the project's ACT at `/opt/act/act` where it is missing and links
+  `/usr/local/bin/act` where the link is missing or points nowhere. The default stays **No - only replace what
+  is there**. A Check run says per server what would be installed or linked.
+- **The job checks the project first and says what happened per server.** The three project files must agree
+  before any server is touched; the headline names the version, and each server gets one line.
+- **Safe on odd paths.** The job never replaces a file or link the run did not make, never treats the installed
+  ACT as an old copy, and leaves a listed path alone that is not written in full (**SA-ACT-02**). All causes are in
+  the troubleshooting section of `docs/ADDING_ACT.md`.
+- **Feedback button on every Operations page.** VI & NetApp, SnapMirror, NetApp snapshots, Containers, Ticket
+  insights, Active Directory and Site map carry **Feedback** in the page head (**Useful / Wrong / Noisy** and a
+  note). The feedback list has a **Page** filter and the CSV carries the page. Shown where page feedback is on
+  (`portal_wall_feedback`) and only for pages the person may open.
+- **ACT for Linux 0.7.7 in the project.** `:runbook` always reaches the runbook reader.
+- **Test only:** the vendor check accepts different versions of ACT for Linux and Windows.
+
+**To set up** — Sync the project. Run **AAP - set up job templates** (the survey of *ACT - find and replace old
+copies* is new), then **Site portal - deploy**. To put ACT on every server: run *ACT - find and replace old copies*
+in Check with **Yes - install and link it**, read the lines, then run it without Check.
+
 ## 1.200.1 — 2026-12-29
 
 - **Fixed: Demands ACT review ended with "ACT-R03".** A failed review said only "Could not read the evidence or
