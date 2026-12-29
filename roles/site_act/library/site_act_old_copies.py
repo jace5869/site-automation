@@ -339,6 +339,23 @@ def link(path, target):
     os.rename(tmp, path)
 
 
+def in_full(path):
+    """True for a path written the way it is on the server: from /, no ".", "..", doubled or trailing slash."""
+    return os.path.abspath(path) == path and not path.startswith("//")
+
+
+def same_place(path, target):
+    """True when path is the very name the target has in its folder, also through a second mount of that folder."""
+    if os.path.realpath(path) == os.path.realpath(target):
+        return True
+    if os.path.basename(path) != os.path.basename(target):
+        return False
+    try:
+        return os.path.samefile(os.path.dirname(path), os.path.dirname(target))
+    except OSError:
+        return False
+
+
 def dangling(name, dir_fd=None):
     """Only ENOENT is a missing destination. A loop or an unreadable target is not."""
     try:
@@ -421,7 +438,7 @@ def other_act(folder, install):
 
 
 def other_copies(params, home_dirs):
-    managed = {os.path.abspath(p) for p in params["paths"] + [params["target"]]}
+    managed = {os.path.abspath(p) for p in [p for p in params["paths"] if in_full(p)] + [params["target"]]}
     install = os.path.dirname(os.path.abspath(params["target"]))
     folders = list(ACT_DIRS)
     for home in itertools.islice(home_dirs, MAX_ACT_HOMES):
@@ -761,9 +778,9 @@ def run_host(params, check_mode, now, python_check):
     new = act_version(target) if not refused and not linked and os.path.isfile(target) else ""
     py = None
     for path in params["paths"]:
-        if os.path.abspath(path) != path:
-            # "..", "." or a doubled slash can name another file than the path reads as: never worked on.
-            why = "SA-ACT-02: %s left alone - write the path in full, without '.' or '..'." % path
+        if not in_full(path):
+            # "..", "." or an extra slash can name another file than the path reads as: never worked on.
+            why = "SA-ACT-02: %s left alone - write the full path, without '.', '..' or extra slashes." % path
             copies.append(dict(path=path, kind="other", action="report", why=why, would=not apply))
             lines.append(why)
             continue
@@ -776,7 +793,7 @@ def run_host(params, check_mode, now, python_check):
                 previous = None
         found = inspect(path, target)
         # The place ACT is installed in is never an "old copy": linking it would leave ACT as a link to itself.
-        if found["kind"] in ("file", "missing") and os.path.realpath(path) == os.path.realpath(target):
+        if found["kind"] in ("file", "missing") and same_place(path, target):
             if found["kind"] == "file" or (will_install and not apply):     # Check says what the run will say
                 why = "%s is the installed ACT: left as it is - take it out of site_act_old_bins." % path
                 copies.append(dict(found, action="report", why=why, would=not apply))

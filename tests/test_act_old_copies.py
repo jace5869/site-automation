@@ -97,16 +97,63 @@ class Copies(Base):
         self.write(os.path.join(self.d, "act"), OLD, 0o755)
         os.symlink(other, os.path.join(self.opt, "sub"))
         for path in (os.path.join(self.opt, "sub", "..", "act"), os.path.join(self.opt, ".", "act"),
-                     self.opt + os.sep + os.sep + "act", self.target + os.sep):
+                     self.opt + os.sep + os.sep + "act", self.target + os.sep, os.sep + self.target,
+                     os.path.relpath(self.target)):
             for kw in ({}, {"action": "delete"}, {"install": True}, {"check": True}, {"install": True, "check": True}):
                 with self.subTest(path=path, **kw):
                     r = self.run_it(paths=[path], **kw)
                     self.assertFalse(r["changed"])
                     self.assertEqual(r["lines"], [
-                        "SA-ACT-02: %s left alone - write the path in full, without '.' or '..'." % path])
+                        "SA-ACT-02: %s left alone - write the full path, without '.', '..' or extra slashes." % path])
                     self.assertEqual((text(self.target), text(os.path.join(self.d, "act"))), (NEW, OLD))
                     self.assertTrue(stat.S_ISREG(os.lstat(self.target).st_mode))
                     self.assertFalse(os.path.lexists(self.params()["backup_dir"]))
+
+    def test_same_place(self):
+        link = os.path.join(self.d, "mnt")
+        os.symlink(self.opt, link)
+        os.link(self.target, self.act)
+        os.link(self.target, os.path.join(self.opt, "act2"))
+        # Without link resolving, the folder reached another way is still seen as the same folder.
+        with patch.object(m.os.path, "realpath", os.path.abspath):
+            self.assertTrue(m.same_place(os.path.join(link, "act"), self.target))
+            self.assertFalse(m.same_place(os.path.join(link, "act2"), self.target))      # another name: a hard link
+            self.assertFalse(m.same_place(self.act, self.target))                        # another folder: a hard link
+            self.assertFalse(m.same_place(os.path.join(self.d, "none", "act"), self.target))
+        self.assertTrue(m.same_place(os.path.join(link, "act"), self.target))
+
+    def test_installed_path_through_a_second_mount(self):
+        # The install folder mounted a second time: the path under it is the installed ACT, not an old copy.
+        mnt = os.path.join(self.d, "mnt", "act")
+        os.makedirs(mnt)
+        code = ("import json, subprocess, sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import site_act_old_copies as m\n"
+                "p = json.loads(sys.argv[2])\n"
+                "subprocess.run(['mount', '--bind', sys.argv[3], sys.argv[4]], check=True)\n"
+                "out = []\n"
+                "for check in (True, False):\n"
+                "    out.append(m.run(p, check, now=sys.argv[5], python_check=lambda: (True, '')))\n"
+                "print(json.dumps(out))\n")
+        listed = os.path.join(mnt, "act")
+        for kw in ({}, {"action": "delete"}):
+            with self.subTest(**kw):
+                try:
+                    done = subprocess.run(["unshare", "-rm", sys.executable, "-c", code, os.path.dirname(m.__file__),
+                                           json.dumps(self.params(paths=[listed], **kw)), self.opt, mnt, NOW],
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+                except OSError:
+                    self.skipTest("no unshare here")
+                if done.returncode != 0 and ("unshare" in done.stderr or "mount" in done.stderr):
+                    self.skipTest("no own mounts here")
+                self.assertEqual(done.returncode, 0, done.stderr[-400:])
+                line = "%s is the installed ACT: left as it is - take it out of site_act_old_bins." % listed
+                for r in json.loads(done.stdout):
+                    self.assertFalse(r["changed"])
+                    self.assertEqual(r["lines"], [line])
+                self.assertTrue(stat.S_ISREG(os.lstat(self.target).st_mode))
+                self.assertEqual(text(self.target), NEW)
+                self.assertFalse(os.path.lexists(self.params()["backup_dir"]))
 
     def test_hard_link_to_the_installed_act_is_an_old_copy(self):
         # Another name for the same file is not the install path: it becomes our link, the installed ACT stays a file.
@@ -825,6 +872,13 @@ class ServerState(Base):
         self.assertEqual(r["state"], "failed")
         self.assertIn(bad, r["reason"])
         self.assertEqual(m.act_version(self.target), "0.4.2")
+
+    def test_path_not_written_in_full_does_not_hide_another_act(self):
+        self.write(self.other, OLD, 0o755)
+        listed = os.path.join(os.path.dirname(self.other), "..", "bin", "act")
+        r = self.report(paths=[listed])
+        self.assertEqual([x["path"] for x in r["others"]], [self.other])
+        self.assertEqual(m.act_version(self.other), "0.4.2")
 
     def test_another_act_on_path_or_in_home_is_only_reported(self):
         paths = [self.other, os.path.join(self.home, "app01", "bin", "act"),
