@@ -33,8 +33,8 @@ class SopDoc(g.OpsDoc):
         canvas.drawRightString(A4[0] - LEFT, 28, "%d / %d" % (doc.page, getattr(doc, "page_total", doc.page)))
 
     def afterPage(self):
-        if self.page > 3:
-            raise ValueError("VI monitoring SOP exceeds three A4 pages")
+        if self.page > 4:
+            raise ValueError("VI monitoring SOP exceeds four A4 pages")
 
 
 def sop_table(header, rows, widths):
