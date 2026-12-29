@@ -1087,8 +1087,10 @@ class ViGlanceChromeTests(unittest.TestCase):
             self.skipTest("no headless Chrome found")
         doc = self._full_doc()
         down = [c for c in doc["causes"] if c["pri"] == "P1"][:1]
-        doc["causes"] = down + [dict(down[0], id="p3-%d" % n, pri="P3", sev="info", kind="capacity", obj_kind="aggr", title="aggr%d: watch" % n)
+        doc["causes"] = down + [dict(down[0], id="p3-%d" % n, key="p3-%d" % n, pri="P3", sev="info", kind="capacity", obj_kind="aggr", title="aggr%d: watch" % n)
                                 for n in range(4)]
+        import ops_glance
+        doc["tv"] = ops_glance.tv_rows(doc["causes"])
         state = {"doc": doc, "fail_ops": False, "got_304": False, "actions": [], "cn": ADMIN_CN}
         base_url, _tmp = self._start_server(state)
         cdp = rf.CdpClient(browser, width=1920, height=900)

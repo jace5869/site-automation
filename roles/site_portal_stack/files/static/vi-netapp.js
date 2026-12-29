@@ -3930,6 +3930,7 @@
   /* ---------- overview: volume warnings as one row, critical volumes fold after five ---------- */
   function isVolCause(c) { return c.kind === "capacity" && c.obj_kind === "vol"; }
   function isRolledVolWarn(c) {
+    if (c.ack || (c.hide_target && c.hide_target.kind === "snap")) return false;
     if (c.pri !== "P2" || !isVolCause(c)) return false;
     var v = findVolId(c.obj_id);
     return !!(v && objState(v) === "warn" && vpOverLimit(v));
@@ -4352,13 +4353,14 @@
     var grid = el("div", "a-grid pc-grid", null, {"data-vn-key": "ov:grid"});
     var left = el("section", "a-attn", null, {"aria-label": "Needs attention"});
     var all = (d.causes || []).filter(function (c) { return inSite(c.site); });
-    var p1 = all.filter(function (c) { return c.pri === "P1"; });
-    var p2 = all.filter(function (c) { return c.pri === "P2" && !isRolledVolWarn(c); });
-    var p3 = all.filter(function (c) { return c.pri === "P3"; });
     var roll = volWarnRow();
-    left.appendChild(el("div", "a-sec-head", [
+    var roNote = (hasHide() && d.me && d.me.can_hide === false)
+      ? el("span", "attn-ro", "Ask " + hideContact() + " for the Hide right")
+      : null;
+    left.appendChild(el("div", "a-sec-head attn-head", [
       el("h2", "gl-h2", "Needs attention"),
-      (all.length || roll) ? el("span", "gl-muted", ["worst first \u00B7 one row per cause \u00B7 ", term("P1"), " / P2 / P3 = service priority \u00B7 a row opens what it hits, the steps and where it sits"]) : null
+      (all.length || roll) ? el("span", "gl-muted", ["worst first \u00B7 ", term("P1"), " / P2 / P3 = service priority \u00B7 a row opens what it hits, the steps and where it sits"]) : null,
+      roNote
     ]));
     var v = effectiveVerdict(d);
     if (!all.length && !roll) {
@@ -4377,39 +4379,27 @@
         ], {"data-vn-key": "ov:empty-nr"}));
       }
     }
-    if (p1.length) {
-      var l1 = el("div", "gl-causes", null, {"data-vn-key": "ov:p1"});
-      var vc = p1.filter(isVolCause).sort(function (a, b) { return volPct(b) - volPct(a); });
-      var extra = vc.length > 5 ? vc.slice(5) : [];
-      p1.filter(function (c) { return !isVolCause(c); }).concat(vc.slice(0, 5)).forEach(function (c) {
-        l1.appendChild(causeRow(c, {tab: "overview", compact: true}));
-      });
-      left.appendChild(l1);
-      if (extra.length) {
-        var lx = el("div", "gl-causes a-fold", null, {"data-vn-key": "ov:volcrit"});
-        extra.forEach(function (c) { lx.appendChild(causeRow(c, {compact: true, tab: "overview"})); });
-        var bx = foldBtn("ov:volcrit", extra.length + " more critical volume" + (extra.length === 1 ? "" : "s") + " - show them", lx);
-        bx.classList.add("a-foldbtn", "s-crit");
-        left.appendChild(bx);
-        left.appendChild(lx);
-      }
+    var attnPlan = attnBuildOverview(d, all);
+    var p1Items = attnPlan.p1, p2Items = attnPlan.p2, p3Items = attnPlan.p3;
+    if (p1Items.length) {
+      left.appendChild(attnRenderList("ov:p1", p1Items));
     }
+    var bwSec = attnBeingWorkedSection(attnPlan.acked, attnPlan.ix);
+    if (bwSec) left.appendChild(bwSec);
     if (roll) left.appendChild(el("div", "gl-causes", [roll], {"data-vn-key": "ov:roll"}));
-    if (p2.length) {
-      var l2 = el("div", "gl-causes a-fold", null, {"data-vn-key": "ov:p2"});
-      p2.forEach(function (c) { l2.appendChild(causeRow(c, {compact: true, tab: "overview"})); });
-      var b2 = foldBtn("ov:p2", p2.length + " other warning" + (p2.length === 1 ? "" : "s") + " to plan this week", l2, {
-        open: ST.showP2 || !p1.length,
+    if (p2Items.length) {
+      var l2 = attnRenderList("ov:p2", p2Items, "a-fold");
+      var b2 = foldBtn("ov:p2", attnPlan.p2Count + " other warning" + (attnPlan.p2Count === 1 ? "" : "s") + " to plan this week", l2, {
+        open: ST.showP2 || !p1Items.length,
         onToggle: function (o) { ST.showP2 = o; }
       });
       b2.classList.add("a-foldbtn", "s-warn");
       left.appendChild(b2);
       left.appendChild(l2);
     }
-    if (p3.length) {
-      var l3 = el("div", "gl-causes a-fold", null, {"data-vn-key": "ov:p3"});
-      p3.forEach(function (c) { l3.appendChild(causeRow(c, {compact: true, tab: "overview"})); });
-      var b3 = foldBtn("ov:p3", plural(p3.length, "housekeeping item"), l3, {
+    if (p3Items.length) {
+      var l3 = attnRenderList("ov:p3", p3Items, "a-fold");
+      var b3 = foldBtn("ov:p3", plural(attnPlan.p3Count, "housekeeping item"), l3, {
         open: ST.showP3,
         onToggle: function (o) { ST.showP3 = o; }
       });
@@ -4417,6 +4407,7 @@
       left.appendChild(b3);
       left.appendChild(l3);
     }
+    attnFocusAckInput();
     grid.appendChild(left);
     grid.appendChild(pinnedSection());
     out.appendChild(grid);
@@ -4810,9 +4801,24 @@
     if (topSev === "ok" && !ST.err && hasGlanceKeys(d)) {
       list.appendChild(calmFacts(d));
     } else if (hasGlanceKeys(d)) {
-      var important = (d.causes || []).filter(function (c) {
-        return c.pri === "P1" || ["host_down", "ds_inaccessible", "snapmirror", "disk", "node_ha"].indexOf(c.kind) >= 0 || (c.kind === "capacity" && c.obj_kind === "aggr");
-      }).slice(0, 5);
+      var important, moreP1, moreP2, moreP3;
+      if (d.tv && Array.isArray(d.tv.keys) && d.tv.more) {
+        var byKey = Object.create(null);
+        (d.causes || []).forEach(function (c) { if (c.key) byKey[c.key] = c; });
+        important = d.tv.keys.map(function (k) { return byKey[k]; }).filter(Boolean);
+        moreP1 = Number(d.tv.more.p1) || 0;
+        moreP2 = Number(d.tv.more.p2) || 0;
+        moreP3 = Number(d.tv.more.p3) || 0;
+      } else {
+        important = (d.causes || []).filter(function (c) {
+          if (c.ack) return false;
+          return c.pri === "P1" || ["host_down", "ds_inaccessible", "snapmirror", "disk", "node_ha"].indexOf(c.kind) >= 0 || (c.kind === "capacity" && c.obj_kind === "aggr");
+        }).slice(0, 5);
+        var restOf = function (pri) { return (d.causes || []).filter(function (c) { return !c.ack && c.pri === pri && important.indexOf(c) < 0; }).length; };
+        moreP1 = restOf("P1");
+        moreP2 = restOf("P2");
+        moreP3 = restOf("P3");
+      }
       important.forEach(function (c) {
         list.appendChild(el("div", "a-wall-row s-" + sevOf(c.sev).cls, [
           sevChip(c.sev, sevOf(c.sev).word),
@@ -4823,8 +4829,7 @@
           el("span", "a-wall-age num", null, {text: ageOf(c)})
         ], {"data-pri": c.pri}));
       });
-      var restOf = function (pri) { return (d.causes || []).filter(function (c) { return c.pri === pri && important.indexOf(c) < 0; }).length; };
-      list.appendChild(el("p", "a-wall-more", null, {"data-p1": String(restOf("P1")), "data-p2": String(restOf("P2")), "data-p3": String(restOf("P3"))}));
+      list.appendChild(el("p", "a-wall-more", null, {"data-p1": String(moreP1), "data-p2": String(moreP2), "data-p3": String(moreP3)}));
     }
     body.appendChild(list);
 
@@ -5362,10 +5367,22 @@
     ["svm", "All volumes on one SVM"],
     ["aggr", "An aggregate and its volumes"],
     ["prefix:vol", "Volumes whose name starts with\u2026"],
-    ["prefix:ds", "Datastores whose name starts with\u2026"]
+    ["prefix:ds", "Datastores whose name starts with\u2026"],
+    ["ls", "Load-sharing copies of one SVM root"],
+    ["route", "Copies from one center to another"],
+    ["snapsvm", "Snapshot findings on one SVM"],
+    ["hostcl", "Hosts in one cluster (load and certificate findings)"],
+    ["prefix:vm", "VMs whose name starts with\u2026"]
   ];
-  var HX_KIND_WORD = {aggr: "Aggregate", vol: "Volume", lun: "LUN", ds: "Datastore"};
-  var HX_KIND_PLURAL = {aggr: "Aggregates", vol: "Volumes", lun: "LUNs", ds: "Datastores"};
+  var HX_SCOPE_WHAT = {svm: "vol", aggr: "vol", ls: "copy", route: "copy", snapsvm: "snap", hostcl: "host"};
+  var HX_KIND_WORD = {aggr: "Aggregate", vol: "Volume", lun: "LUN", ds: "Datastore", copy: "Copy", snap: "Snapshot finding", host: "Host", vm: "VM"};
+  var HX_KIND_PLURAL = {aggr: "Aggregates", vol: "Volumes", lun: "LUNs", ds: "Datastores", copy: "Copies (SnapMirror)", snap: "Snapshot findings", host: "Hosts", vm: "VMs"};
+  var HX_STAYS = {
+    snap: "Only the snapshot finding: the volume stays on the page and in the counts.",
+    copy: "Only this copy\u2019s problems: the volumes on both sides stay.",
+    host: "Only its load, certificate and SolarWinds findings. \u201CHost down\u201D is never hidden.",
+    vm: "Only its old-snapshot finding: the VM stays everywhere else."
+  };
   var HX_MAX_BATCH = 100;
   var HX_HIST_PAGE = 30;
   var HX_FOLD_STEP = 50;
@@ -5389,6 +5406,7 @@
     gShown: Object.create(null),
     histLimit: HX_HIST_PAGE,
     ruleDraft: null,
+    ruleDraftNeedsChoices: false,
     rulePreview: {key: "", loading: false, error: "", data: null, seq: 0},
     ruleCoverOpen: Object.create(null),
     flashRule: "",
@@ -5518,10 +5536,15 @@
   }
   function hxRuleText(r) {
     if (!r) return "";
-    if (r.scope === "svm") return "All volumes on SVM " + (r.label || r.value || "");
-    if (r.scope === "aggr") return "Aggregate and its volumes: " + (r.label || r.value || "");
-    if (r.scope === "prefix") return (r.what === "ds" ? "Datastores" : "Volumes") + " starting with " + (r.label || r.value || "");
-    return String(r.label || r.value || "");
+    var lbl = r.label || r.value || "";
+    if (r.scope === "svm") return "All volumes on SVM " + lbl;
+    if (r.scope === "aggr") return "Aggregate and its volumes: " + lbl;
+    if (r.scope === "ls") return "Load-sharing copies of " + lbl;
+    if (r.scope === "route") return "Copies " + String(lbl).replace(">", " to ");
+    if (r.scope === "snapsvm") return "Snapshot findings on SVM " + lbl;
+    if (r.scope === "hostcl") return "Hosts in cluster " + lbl;
+    if (r.scope === "prefix") return (r.what === "ds" ? "Datastores" : r.what === "vm" ? "VMs" : "Volumes") + " starting with " + lbl;
+    return String(lbl);
   }
   function hxSrcEntry(state) {
     if (!state || !state.src) return null;
@@ -5561,11 +5584,43 @@
     if (!o) return "";
     if (kind === "lun") return [o.cluster, o.svm, o.vol || o.vol_name].filter(Boolean).join(" \u00B7 ");
     if (kind === "ds") return [o.site, String(o.vc || "").split(".")[0]].filter(Boolean).join(" \u00B7 ");
+    if (kind === "copy") return [o.src_site && o.dst_site ? o.src_site + " to " + o.dst_site : o.site, o.kind || ""].filter(Boolean).join(" \u00B7 ");
+    if (kind === "snap") return [o.site, o.cluster, o.svm].filter(Boolean).join(" \u00B7 ");
+    if (kind === "host") return [o.site, o.cluster ? "cluster " + o.cluster : ""].filter(Boolean).join(" \u00B7 ");
+    if (kind === "vm") return o.where || o.site || "";
     return [o.site, o.cluster, o.svm].filter(Boolean).join(" \u00B7 ");
   }
   function hxHashFor(kind, id, o) {
     if (kind === "lun") return "#netapp/lun/" + encodeURIComponent(id);
     if (kind === "ds") return "#vmware/ds/" + encodeURIComponent(id);
+    if (kind === "snap") return "#netapp/vol/" + encodeURIComponent(id);
+    if (kind === "copy") return "#netapp/sm/" + encodeURIComponent(id);
+    if (kind === "host") return "#vmware/host/" + encodeURIComponent(id);
+    if (kind === "vm") {
+      var cs = (ST.data && ST.data.causes) || [];
+      for (var i = 0; i < cs.length; i++) {
+        if (cs[i].hide_target && cs[i].hide_target.kind === "vm" && cs[i].hide_target.id === id) {
+          return "#overview/cause/" + encodeURIComponent(cs[i].id);
+        }
+      }
+      var vcs = (ST.data && ST.data.vcenters) || [];
+      for (var vi = 0; vi < vcs.length; vi++) {
+        var vc = vcs[vi], cls = vc.clusters || [];
+        for (var ci = 0; ci < cls.length; ci++) {
+          var hs = cls[ci].hosts || [];
+          for (var hi = 0; hi < hs.length; hi++) {
+            var vms = hs[hi].vms || [];
+            for (var mi = 0; mi < vms.length; mi++) {
+              var ref = vc.id && vms[mi].id ? vc.id + ":" + encodeURIComponent(vms[mi].id) : "";
+              if (ref === id || vms[mi].id === id) {
+                return "#vmware/host/" + encodeURIComponent(hs[hi].id || hs[hi].short || hs[hi].name);
+              }
+            }
+          }
+        }
+      }
+      return "#vmware";
+    }
     return "#netapp/" + kind + "/" + encodeURIComponent(id);
   }
   function hxIsPinned(kind, id) {
@@ -5644,6 +5699,23 @@
     } else if (kind === "ds") {
       list = (d && d.datastores) || [];
       for (i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    } else if (kind === "copy") {
+      list = na.snapmirror || [];
+      for (i = 0; i < list.length; i++) {
+        if (list[i].id === id) {
+          return Object.assign({}, list[i], {name: list[i].name || ((list[i].src || "") + " \u2192 " + (list[i].dst || "")), site: list[i].dst_site || list[i].src_site || ""});
+        }
+      }
+    } else if (kind === "snap") {
+      list = na.volumes || [];
+      for (i = 0; i < list.length; i++) {
+        if (list[i].id === id) {
+          return {id: list[i].id, name: list[i].name, site: list[i].site, cluster: list[i].cluster, svm: list[i].svm, sev: list[i].snap_sev || list[i].sev, hx: list[i].snap_hx};
+        }
+      }
+    } else if (kind === "host") {
+      var hf = findHost(id);
+      if (hf && hf.host) return hf.host;
     } else if (kind === "lun") {
       list = na.volumes || [];
       for (i = 0; i < list.length; i++) {
@@ -5702,6 +5774,7 @@
         hxRebuildIndex();
         renderHeaderState();
         if (ST.data && !WALL) {
+          renderPane("overview");
           /* both panes: a tab switch only unhides a pane, it does not draw it again */
           renderPane("netapp");
           renderPane("vmware");
@@ -5848,6 +5921,7 @@
         var errMsg = res.doc.error || ("Could not save (HTTP " + res.status + ").");
         if (typeof res.doc.revision === "number") {
           HX.rev = res.doc.revision;
+          ST.etag = "";
           hxFetchSheet(true);
           fetchData(false);
         }
@@ -6192,15 +6266,23 @@
       placeholder: "Short note (1\u201360 characters)",
       "aria-label": "Short note"
     });
-    var us = el("select", "hx-sel", HX_UNTIL.map(function (u) {
+    var untilOpts = opts.needEnd
+      ? [["", "Pick an end date"]].concat(HX_UNTIL.filter(function (u) {
+          return u[0] && u[0] !== "date" && Number(u[0]) <= (opts.maxDays || 30);
+        })).concat([["date", "Pick a date"]])
+      : HX_UNTIL;
+    var maxDays = opts.maxDays || 30;
+    var us = el("select", "hx-sel", untilOpts.map(function (u) {
       return el("option", null, null, {value: u[0], text: u[1], selected: val0.until === u[0]});
     }), {"aria-label": "Until"});
     us.value = val0.until || "";
-    var minDate = hxAddDays(hxToday(), 1);
-    var dt = el("input", "hx-date", null, {
-      type: "date", min: minDate, value: val0.date || hxAddDays(hxToday(), 14),
+    var todayIso = hxToday();
+    var dateAttrs = {
+      type: "date", min: todayIso, value: val0.date || hxAddDays(todayIso, opts.needEnd ? Math.min(14, maxDays) : 14),
       "aria-label": "End date"
-    });
+    };
+    if (opts.needEnd) dateAttrs.max = hxAddDays(todayIso, maxDays);
+    var dt = el("input", "hx-date", null, dateAttrs);
     var fDate = el("label", "hx-f hx-f-date", [el("span", "hx-lbl", "End date"), dt]);
     var fNote = el("label", "hx-f hx-f-note", [el("span", "hx-lbl", "Note (for Other)"), note]);
     wrap.appendChild(el("div", "hx-fields", [
@@ -6210,11 +6292,12 @@
       fNote
     ]));
     var critCb = el("input", null, null, {type: "checkbox", checked: val0.crit !== "stay"});
+    var critLbl = opts.worse ? "Bring it back if it gets worse" : "Bring it back if it turns critical";
     wrap.appendChild(el("label", "hx-switch", [
       critCb,
       el("span", "hx-sw", null, {"aria-hidden": "true"}),
-      el("span", null, "Bring it back if it turns critical")
-    ], {title: "On by default: critical objects come back to the page and counts"}));
+      el("span", null, critLbl)
+    ], {title: opts.worse ? "On by default: comes back if the problem gets worse" : "On by default: critical objects come back to the page and counts"}));
 
     var said = el("p", "hx-means");
     wrap.appendChild(said);
@@ -6242,14 +6325,17 @@
       fDate.hidden = x.until !== "date";
       fNote.hidden = x.reason !== "other";
       var parts = [x.mode === "hide" ? "Hide: off the page and out of the counts." : "Ignore: stays grey on the page and out of the counts."];
-      parts.push(x.untilIso ? "End date: " + hxReturnDateText(x.untilIso) + "." : "No end date.");
-      if (opts.critNow) {
+      if (x.untilIso) parts.push("End date: " + hxReturnDateText(x.untilIso) + ".");
+      else parts.push(opts.needEnd ? ("Required: choose an end date within " + maxDays + " days.") : "No end date.");
+      if (opts.worse) {
+        parts.push(x.crit === "back" ? "Back by itself if it gets worse." : "Stays out of sight even if it gets worse.");
+      } else if (opts.critNow) {
         parts.push(x.crit === "back"
           ? "It is critical now: with this switch on, it stays on the page and counted. Turn it off to quiet it now."
           : "It is critical now: with this switch off, it stays out of sight and out of the counts.");
       }
       said.textContent = parts.join(" ");
-      said.classList.toggle("warn", !!(opts.critNow && x.crit === "back"));
+      said.classList.toggle("warn", !!(!opts.worse && opts.critNow && x.crit === "back"));
       if (opts.onChange) opts.onChange(x);
     }
     wrap.addEventListener("change", sync);
@@ -6264,7 +6350,12 @@
         if (x.reason === "other" && (x.note.length < 1 || x.note.length > 60)) {
           return {ok: false, msg: "Enter a short note (1\u201360 characters) for Other.", focus: note};
         }
-        if (x.until === "date" && (!/^\d{4}-\d{2}-\d{2}$/.test(x.date) || x.date < hxToday())) {
+        if (opts.needEnd) {
+          var maxIso = hxAddDays(hxToday(), maxDays);
+          if (!x.untilIso || !/^\d{4}-\d{2}-\d{2}$/.test(x.untilIso) || x.untilIso < hxToday() || x.untilIso > maxIso) {
+            return {ok: false, msg: opts.endWhy || ("Choose an end date within " + maxDays + " days."), focus: x.until === "date" ? dt : us};
+          }
+        } else if (x.until === "date" && (!/^\d{4}-\d{2}-\d{2}$/.test(x.date) || x.date < hxToday())) {
           return {ok: false, msg: "Pick a valid end date (today or later).", focus: dt};
         }
         return {ok: true};
@@ -6287,26 +6378,36 @@
     var w = Math.min(430, vw - 24);
     popEl.style.width = w + "px";
     var left = 12, top = 12;
-    if (anchor && anchor.getBoundingClientRect) {
+    var ph = popEl.offsetHeight || 320;
+    if (anchor && anchor.isConnected && anchor.getBoundingClientRect) {
       var r = anchor.getBoundingClientRect();
       left = Math.min(Math.max(12, r.right - w), vw - w - 12);
-      var ph = popEl.offsetHeight || 320;
       top = r.bottom + 6;
       if (top + ph > vh - 8) top = Math.max(8, r.top - ph - 6);
     }
+    top = Math.max(8, Math.min(top, Math.max(8, vh - ph - 8)));
     popEl.style.left = left + "px";
     popEl.style.top = top + "px";
   }
-  function hxOpenPop(anchor, targets, key) {
+  function hxIsBrokenCopyObj(o) {
+    if (!o) return false;
+    var st = String(o.state || "").toLowerCase().replace("_", "-");
+    var hl = String(o.health_label || "").toLowerCase();
+    return st === "broken-off" || hl === "broken off";
+  }
+  function hxOpenPop(anchor, targets, key, popOpts) {
+    popOpts = popOpts || {};
     if (HX.pop && key && HX.pop.key === key) { hxClosePop(true); return; }
     hxClosePop(false);
     var one = targets.length === 1 ? targets[0] : null;
     var o = one && one.obj;
     var st = o && o.hx;
     var pinnedOnes = targets.filter(function (t) { return hxIsPinned(t.kind, t.id); });
+    var allSameKind = targets.length > 0 && targets.every(function (t) { return t.kind === targets[0].kind; });
+    var staysText = (!one || !st) && allSameKind && HX_STAYS[targets[0].kind] ? HX_STAYS[targets[0].kind] : "";
     var popEl = el("div", "hx-pop", null, {role: "dialog", "aria-label": "Hide or ignore"});
     var state = {
-      el: popEl, anchor: anchor, targets: targets, key: key || "",
+      el: popEl, anchor: anchor, targets: targets, key: key || "", popOpts: popOpts,
       form: null, confirmUnpin: false, busy: false, error: "", stepMsg: "",
       lastFocus: (document.activeElement && document.activeElement !== document.body) ? document.activeElement : anchor
     };
@@ -6333,7 +6434,18 @@
     }
     function buildBody() {
       clear(popEl);
-      var titleTxt = targets.length > 1 ? ("Hide or ignore (" + targets.length + ")") : "Hide or ignore";
+      var titleTxt;
+      if (targets.length > 1) {
+        if (allSameKind) {
+          titleTxt = "Hide or ignore " + targets.length + " " + String(HX_KIND_PLURAL[targets[0].kind] || "objects").replace(/ \(.*\)$/, "").toLowerCase();
+        } else {
+          titleTxt = "Hide or ignore (" + targets.length + ")";
+        }
+      } else if (one && !st && HX_STAYS[one.kind]) {
+        titleTxt = (HX_KIND_WORD[one.kind] || one.kind) + ": hide or ignore";
+      } else {
+        titleTxt = "Hide or ignore";
+      }
       var xBtn = el("button", "hx-x", "\u00D7", {type: "button", "aria-label": "Close", title: "Close (Esc)"});
       xBtn.addEventListener("click", function () { hxClosePop(true); });
       popEl.appendChild(el("div", "hx-pop-h", [el("b", null, titleTxt), xBtn]));
@@ -6349,6 +6461,9 @@
         var more = targets.length > 3 ? " +" + (targets.length - 3) + " more" : "";
         popEl.appendChild(el("div", "hx-pop-n", null, {text: targets.length + " objects: " + firstNames + more, title: firstNames + more}));
       }
+      if (staysText) popEl.appendChild(el("p", "hx-note hx-stays", staysText));
+      if (popOpts.note) popEl.appendChild(el("p", "hx-note", popOpts.note));
+      if (popOpts.needEnd && popOpts.endWhy) popEl.appendChild(el("p", "hx-note hx-dated-why", popOpts.endWhy));
 
       if (targets.length > HX_MAX_BATCH) {
         popEl.appendChild(el("p", "hx-note back", "Too many objects at once (at most " + HX_MAX_BATCH + " per save). Use a rule to cover a whole group instead."));
@@ -6452,9 +6567,14 @@
         } else {
           var eObj = hxSrcEntry(st) || {};
           var isPinEdit = hxIsPinned(one.kind, one.id);
+          var copyBrokenEdit = one.kind === "copy" && hxIsBrokenCopyObj(o);
           var fEdit = hxForm({
             compact: true,
             critNow: hxObjSev(one.kind, o) === "crit",
+            worse: !!eObj.baseline,
+            needEnd: copyBrokenEdit || !!popOpts.needEnd,
+            maxDays: copyBrokenEdit ? 30 : (popOpts.maxDays || 30),
+            endWhy: copyBrokenEdit ? "A broken copy needs an end date within 30 days." : (popOpts.endWhy || ""),
             noHide: isPinEdit ? "Pinned: unpin first" : "",
             value: {
               mode: eObj.mode || st.mode || "ignore",
@@ -6514,7 +6634,11 @@
         var anyCrit = targets.some(function (t) { return hxObjSev(t.kind, t.obj) === "crit"; });
         var fNew = hxForm({
           compact: targets.length > 1,
-          critNow: anyCrit,
+          critNow: anyCrit && !popOpts.worse,
+          worse: !!popOpts.worse,
+          needEnd: !!popOpts.needEnd,
+          maxDays: popOpts.maxDays || 30,
+          endWhy: popOpts.endWhy || "",
           value: {mode: pinnedOnes.length ? "ignore" : "hide", crit: "back"},
           noHide: pinnedOnes.length ? "Pinned: unpin first" : ""
         });
@@ -6534,14 +6658,17 @@
               if (!chk.ok) { showPopErr(chk.msg); if (chk.focus) chk.focus.focus(); return; }
               var v = fNew.value();
               if (v.mode === "hide" && pinnedOnes.length) { showPopErr("Pinned objects cannot be hidden: unpin first or pick Ignore."); return; }
-              hxPost({
+              var payload = {
                 op: "set",
-                items: targets.map(function (t) { return {kind: t.kind, id: t.id}; }),
                 mode: v.mode, reason: v.reason, note: v.note, until: v.untilIso, crit: v.crit
-              }, {
+              };
+              if (popOpts.keys && popOpts.keys.length) payload.keys = popOpts.keys;
+              else payload.items = targets.map(function (t) { return {kind: t.kind, id: t.id}; });
+              hxPost(payload, {
                 undoMsg: (v.mode === "hide" ? "Hidden" : "Ignored") + " for the team: " + (one ? o.name : targets.length + " objects"),
                 onOk: function () {
                   if (targets.length > 1) TICK = {};
+                  if (popOpts.clearGrpKey && ATTN.ticks[popOpts.clearGrpKey]) delete ATTN.ticks[popOpts.clearGrpKey];
                   hxClosePop(true);
                 },
                 onErr: function (c, msg) { showPopErr(hxErrLine(c, msg)); }
@@ -6579,20 +6706,23 @@
       pinPost({op: "remove", items: pinItems}, function () {
         state.stepMsg = "Step 1 done (unpinned). Step 2 of 2: Hiding\u2026";
         setStepStatus(state.stepMsg);
-        hxPost({
+        var step2 = {
           op: "set",
-          items: targets.map(function (t) { return {kind: t.kind, id: t.id}; }),
           mode: "hide",
           reason: vSave.reason,
           note: vSave.note,
           until: vSave.untilIso,
           crit: vSave.crit
-        }, {
+        };
+        if (popOpts.keys && popOpts.keys.length) step2.keys = popOpts.keys;
+        else step2.items = targets.map(function (t) { return {kind: t.kind, id: t.id}; });
+        hxPost(step2, {
           quietErr: true,
           undoMsg: "Unpinned and hidden: " + (one ? o.name : targets.length + " objects"),
           onOk: function () {
             state.busy = false;
             if (targets.length > 1) TICK = {};
+            if (popOpts.clearGrpKey && ATTN.ticks[popOpts.clearGrpKey]) delete ATTN.ticks[popOpts.clearGrpKey];
             hxClosePop(true);
           },
           onErr: function (code, msg) {
@@ -6635,7 +6765,8 @@
   }
   function hxOpenRulePrefill(scope, what, value, tab) {
     HX.tab = "rules";
-    HX.ruleDraft = {scope: scope, what: what || (scope === "prefix" ? "vol" : "vol"), value: value, mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back", editId: ""};
+    HX.ruleDraft = {scope: scope, what: what || HX_SCOPE_WHAT[scope] || "vol", value: value, mode: "ignore", reason: "", note: "", until: "", date: "", crit: "back", editId: ""};
+    HX.ruleDraftNeedsChoices = !HX.loaded;
     HX.rulePreview = {key: "", loading: false, error: "", data: null, seq: HX.rulePreview.seq + 1};
     HX.scrollRuleForm = true;
     nav("#" + (tab || ST.tab || "netapp") + "/hidden/rules");
@@ -6799,7 +6930,7 @@
       ], {role: "status", "data-vn-key": "hx:otick:" + sel.length}));
     }
 
-    var groups = ["aggr", "vol", "lun", "ds"];
+    var groups = ["aggr", "vol", "lun", "ds", "copy", "snap", "host", "vm"];
     groups.forEach(function (gk) {
       var gr = filtered.filter(function (r) { return r.kind === gk; });
       if (!gr.length) return;
@@ -6816,9 +6947,10 @@
         if (canHide()) {
           if (st.via !== "rule" && st.via !== "aggr" && st.via !== "vol" && st.src && !st.exception) {
             var nextCrit = (e.crit || "back") === "back" ? "stay" : "back";
+            var critBtnLbl = nextCrit === "stay" ? (e.baseline ? "Back if worse" : "Back if critical") : "Stays if critical";
             acts.push(el("button", "hx-critbtn" + (nextCrit === "stay" ? " on" : ""), [
               el("span", "hx-sw", null, {"aria-hidden": "true"}),
-              el("span", null, nextCrit === "stay" ? "Back if critical" : "Stays if critical")
+              el("span", null, critBtnLbl)
             ], {
               type: "button", "aria-pressed": nextCrit === "stay" ? "true" : "false",
               on: {click: function () {
@@ -6988,10 +7120,11 @@
       return out;
     }
 
-    if (preserveDraft && document.getElementById("hx-rule-form-wrap")) {
+    if (preserveDraft && !HX.ruleDraftNeedsChoices && document.getElementById("hx-rule-form-wrap")) {
       out.push(el("div", "hx-ruleform", null, {id: "hx-rule-form-wrap", "data-vn-key": "hx:rf:" + ((HX.ruleDraft && HX.ruleDraft.editId) || "new"), "data-hx-preserve": "1"}));
       return out;
     }
+    if (HX.loaded) HX.ruleDraftNeedsChoices = false;
 
     var dr = HX.ruleDraft;
     var rfWrap = el("div", "hx-ruleform", null, {id: "hx-rule-form-wrap", "data-vn-key": "hx:rf:" + (dr.editId || "new")});
@@ -7005,7 +7138,7 @@
       scopeSel.addEventListener("change", function () {
         var v = scopeSel.value;
         if (v.indexOf("prefix:") === 0) { dr.scope = "prefix"; dr.what = v.slice(7); }
-        else { dr.scope = v; dr.what = "vol"; }
+        else { dr.scope = v; dr.what = HX_SCOPE_WHAT[v] || "vol"; }
         dr.value = "";
         HX.rulePreview = {key: "", loading: false, error: "", data: null, seq: HX.rulePreview.seq + 1};
         hxSheetRoute(ST.sheetRoute || {tab: ST.tab, kind: "hidden", id: "rules"}, ST.tab, false);
@@ -7017,7 +7150,13 @@
           return c.scope === dr.scope && (dr.scope !== "prefix" || c.what === dr.what);
         });
         var valSel = el("select", "hx-sel", [el("option", null, null, {value: "", text: "2. Pick which one (" + opts.length + ")"})].concat(opts.map(function (c) {
-          var countTxt = c.scope === "aggr" ? plural(c.n, "object") : (c.n + " " + (c.what === "ds" ? "datastores" : "volumes"));
+          var countTxt = c.scope === "aggr" ? plural(c.n, "object")
+            : c.what === "ds" ? plural(c.n, "datastore")
+            : c.what === "copy" ? plural(c.n, "copy", "copies")
+            : c.what === "snap" ? plural(c.n, "snapshot finding")
+            : c.what === "host" ? plural(c.n, "host")
+            : c.what === "vm" ? plural(c.n, "VM")
+            : plural(c.n, "volume");
           var txt = c.label + " \u00B7 " + countTxt + (c.where ? " \u00B7 " + c.where : "");
           return el("option", null, null, {value: c.value, text: txt, selected: dr.value === c.value});
         })), {"aria-label": "Which group"});
@@ -7077,6 +7216,14 @@
   }
   function hxHistoryLine(h) {
     var op = String(h.op || "");
+    if (h.mode === "ack") {
+      if (op === "ack") return "Acknowledged" + (h.note ? " \u00B7 " + h.note : "");
+      if (op === "unack") return "Acknowledgement removed" + (h.note ? " \u00B7 " + h.note : "");
+      if (op === "gone") return "Acknowledgement ended: problem gone";
+      if (op === "worse") return "Acknowledgement ended: got worse";
+      if (op === "restore") return "Undone";
+      return op || "Changed";
+    }
     var base = "";
     if (op === "expire") base = "End date passed" + (h.until ? " (" + hxDayText(h.until) + ")" : "");
     else if (op === "add_rule") base = "Rule added (" + hxModeWord(h.mode) + ")";
@@ -7110,7 +7257,7 @@
     }
     var slice = hist.slice(0, HX.histLimit);
     out.push(el("div", "hx-list", slice.map(function (r, idx) {
-      var kindLbl = r.kind ? (HX_KIND_WORD[r.kind] || r.kind) : "Rule";
+      var kindLbl = r.mode === "ack" ? "Ack" : (r.kind ? (HX_KIND_WORD[r.kind] || r.kind) : "Rule");
       var line = hxHistoryLine(r) + " \u00B7 " + (r.by || "automatic") + " \u00B7 " + hxStampText(r.at);
       return el("div", "hx-row hist", [
         el("span", "hx-tick"),
@@ -7170,10 +7317,624 @@
     if (HX.flashRule) setTimeout(function () { HX.flashRule = ""; }, 1600);
   }
 
+  /* ---------- 1.204.0: Needs attention actions, groups, member table, Being worked ---------- */
+  var ATTN = {
+    openGrps: Object.create(null),
+    ticks: Object.create(null),
+    ackForm: null,
+    ackFocus: false,
+    bwAll: false,
+    menu: null,
+    menuKey: "",
+    menuAnchor: null
+  };
+
+  function attnCheckIcon() {
+    return svgEl("svg", {"class": "attn-ic", viewBox: "0 0 16 16", width: 13, height: 13, "aria-hidden": "true"}, [
+      svgEl("path", {d: "M3.2 8.4l3 3 6.6-6.8"})
+    ]);
+  }
+  function attnIndex(allCauses) {
+    var byKey = Object.create(null);
+    var groupMeta = Object.create(null);
+    var memberByKey = Object.create(null);
+    (allCauses || []).forEach(function (c) {
+      if (c && c.key) byKey[c.key] = c;
+      if (c && c.group && c.group.key) {
+        if (!groupMeta[c.group.key] || Array.isArray(c.group.members)) {
+          groupMeta[c.group.key] = c.group;
+        }
+        if (Array.isArray(c.group.members)) {
+          c.group.members.forEach(function (m) {
+            if (m && m.key) memberByKey[m.key] = m;
+          });
+        }
+      }
+    });
+    return {byKey: byKey, groupMeta: groupMeta, memberByKey: memberByKey};
+  }
+  function attnGroupItems(list, ix) {
+    var buckets = Object.create(null);
+    var order = [];
+    (list || []).forEach(function (c) {
+      var gk = c && c.group && c.group.key;
+      var k = gk ? "g:" + gk : "s:" + (c.key || c.id);
+      if (!buckets[k]) {
+        buckets[k] = {gk: gk || "", members: []};
+        order.push(k);
+      }
+      buckets[k].members.push(c);
+    });
+    var out = [];
+    order.forEach(function (k) {
+      var b = buckets[k];
+      if (!b.gk || b.members.length < 2) {
+        b.members.forEach(function (c) { out.push({group: false, c: c, pri: c.pri}); });
+        return;
+      }
+      var meta = ix.groupMeta[b.gk] || {};
+      var fullCount = Array.isArray(meta.members) ? meta.members.length : b.members.length;
+      var title = meta.title || (b.members.length + " related problems");
+      if (b.members.length !== fullCount) {
+        title = title.replace(/^\d+/, String(b.members.length));
+      }
+      var worst = b.members[0];
+      var m0 = ix.memberByKey[worst.key] || {};
+      var worstDetail = m0.detail && m0.detail !== worst.title && m0.detail !== title ? m0.detail : "";
+      out.push({
+        group: true,
+        key: b.gk,
+        title: title,
+        meta: meta,
+        members: b.members,
+        worst: worst,
+        pri: worst.pri,
+        worstDetail: worstDetail
+      });
+    });
+    return out;
+  }
+  function attnBuildOverview(d, all) {
+    var ix = attnIndex((d && d.causes) || []);
+    var openCauses = all.filter(function (c) { return !c.ack && !isRolledVolWarn(c); });
+    var acked = all.filter(function (c) { return !!c.ack; });
+    var items = attnGroupItems(openCauses, ix);
+    var p1 = [], p2 = [], p3 = [];
+    var p2Count = 0, p3Count = 0;
+    items.forEach(function (it) {
+      var n = it.group ? it.members.length : 1;
+      if (it.pri === "P1") p1.push(it);
+      else if (it.pri === "P2") { p2.push(it); p2Count += n; }
+      else { p3.push(it); p3Count += n; }
+    });
+    return {ix: ix, p1: p1, p2: p2, p3: p3, p2Count: p2Count, p3Count: p3Count, acked: acked};
+  }
+  function attnSinceText(epochSec) {
+    if (!isNum(epochSec)) return "\u2014";
+    var dt = new Date(epochSec * 1000);
+    if (isNaN(dt.getTime())) return "\u2014";
+    var z = (ST.data && ST.data.zone) || "Europe/Berlin";
+    try {
+      return new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: z}).format(dt);
+    } catch (e) {
+      return dt.toISOString().slice(5, 16).replace("T", " ");
+    }
+  }
+  function attnMemberName(c, ix) {
+    var m = ix && c && ix.memberByKey[c.key];
+    return (m && m.name) || (c && (c.obj_name || c.title)) || "";
+  }
+  function attnLikeThis(causes) {
+    for (var i = 0; i < (causes || []).length; i++) {
+      if (causes[i] && causes[i].like_this) return causes[i].like_this;
+    }
+    return null;
+  }
+  function attnHidePayload(causes, anchorKey, clearGrpKey) {
+    var targets = [], keys = [], seenT = Object.create(null), skipped = 0;
+    var worse = false, needEnd = false, maxDays = 0, endWhy = "";
+    (causes || []).forEach(function (c) {
+      if (!c || !c.hide_policy || c.hide_policy.hide === "never" || !c.hide_target) {
+        skipped += 1;
+        return;
+      }
+      var t = c.hide_target;
+      if (keys.indexOf(c.key) < 0) keys.push(c.key);
+      var tk = t.kind + "|" + t.id;
+      if (!seenT[tk]) {
+        seenT[tk] = 1;
+        var obj = hxFindObj(t.kind, t.id) || {
+          id: t.id, name: c.obj_name || c.title, site: c.site || "", where: c.where || "", sev: c.sev || "warn"
+        };
+        targets.push({kind: t.kind, id: t.id, obj: obj});
+      }
+      if (c.pri === "P1" || c.sev === "crit") worse = true;
+      if (c.hide_policy.hide === "dated") {
+        needEnd = true;
+        var md = Number(c.hide_policy.max_days) || 30;
+        if (!maxDays || md < maxDays) maxDays = md;
+        if (!endWhy && c.hide_policy.why) endWhy = c.hide_policy.why;
+      }
+    });
+    var opts = {
+      keys: keys,
+      worse: worse,
+      needEnd: needEnd,
+      maxDays: maxDays || 30,
+      endWhy: endWhy,
+      clearGrpKey: clearGrpKey || ""
+    };
+    if (skipped && targets.length) {
+      opts.note = skipped + " cannot be hidden and will stay open.";
+    }
+    return {targets: targets, keys: keys, opts: opts, skipped: skipped, anchorKey: anchorKey || ""};
+  }
+  function attnCausesByKeys(keys) {
+    var ix = attnIndex((ST.data && ST.data.causes) || []);
+    return (keys || []).map(function (k) { return ix.byKey[k]; }).filter(Boolean);
+  }
+  function attnCloseMenu() {
+    if (ATTN.menu) {
+      if (ATTN.menu.parentNode) ATTN.menu.parentNode.removeChild(ATTN.menu);
+      ATTN.menu = null;
+      ATTN.menuKey = "";
+      ATTN.menuAnchor = null;
+    }
+  }
+  function attnPlaceMenu(menu, anchor) {
+    var r = anchor.getBoundingClientRect();
+    var vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    var w = Math.min(260, vw - 16);
+    menu.style.minWidth = Math.min(210, w) + "px";
+    menu.style.maxWidth = w + "px";
+    var left = Math.min(Math.max(8, r.right - menu.offsetWidth), vw - menu.offsetWidth - 8);
+    menu.style.left = left + "px";
+    var top = r.bottom + 4;
+    if (top + menu.offsetHeight > vh - 8) top = Math.max(8, r.top - menu.offsetHeight - 4);
+    menu.style.top = top + "px";
+  }
+  function attnOpenHideMenu(anchor, causes, anchorKey) {
+    if (ATTN.menu && ATTN.menuKey === anchorKey) { attnCloseMenu(); return; }
+    attnCloseMenu();
+    var pay = attnHidePayload(causes, anchorKey, "");
+    if (!pay.targets.length) return;
+    var like = attnLikeThis(causes);
+    var keysStr = causes.map(function (c) { return c.key; }).join(",");
+    var menu = el("div", "attn-menu", [
+      el("button", "attn-mi", [
+        hxIcon("hide"),
+        el("span", null, causes.length > 1 ? "Hide or ignore these " + pay.targets.length : "Hide or ignore this one")
+      ], {type: "button", role: "menuitem", "data-hxa-keep": "1", "data-attn-pop": keysStr, "data-attn-pop-key": anchorKey}),
+      like ? el("button", "attn-mi", [
+        hxIcon("rule"),
+        el("span", null, "Hide all " + like.count + " like this")
+      ], {
+        type: "button", role: "menuitem", "data-hxa-keep": "1",
+        "data-attn-rule": JSON.stringify([like.scope, like.what, like.value]),
+        title: like.label || ""
+      }) : null
+    ], {role: "menu", "aria-label": "Hide options", "data-hxa-keep": "1"});
+    document.body.appendChild(menu);
+    ATTN.menu = menu;
+    ATTN.menuKey = anchorKey;
+    ATTN.menuAnchor = anchor;
+    attnPlaceMenu(menu, anchor);
+    var firstBtn = menu.querySelector("button");
+    if (firstBtn) firstBtn.focus({preventScroll: true});
+  }
+  function attnActionStrip(causes, formKey, label, anchorKey) {
+    if (!canHide() || !causes || !causes.some(function (c) { return !!c.hide_policy; })) return null;
+    var keysStr = causes.map(function (c) { return c.key; }).join(",");
+    var pay = attnHidePayload(causes, anchorKey, "");
+    var like = attnLikeThis(causes);
+    var hideCtl;
+    if (!pay.targets.length) {
+      var why = (causes.length === 1 && causes[0].hide_policy && causes[0].hide_policy.why)
+        ? causes[0].hide_policy.why
+        : "Always shown \u2014 acknowledge instead.";
+      hideCtl = el("span", "attn-always", "Always shown", {title: why, "aria-label": "Always shown: " + why});
+    } else if (like) {
+      hideCtl = el("button", "gl-btn sm attn-btn attn-hide", [
+        hxIcon("hide"),
+        el("span", null, "Hide"),
+        el("span", "hx-car", "\u25BE", {"aria-hidden": "true"})
+      ], {
+        type: "button", "data-hxa-keep": "1", "data-hxa-open": anchorKey,
+        "data-attn-hidemenu": keysStr, "data-attn-menu-key": anchorKey,
+        "aria-haspopup": "menu", title: "Hide or ignore, or hide all " + like.count + " like this"
+      });
+    } else {
+      hideCtl = el("button", "gl-btn sm attn-btn attn-hide", [
+        hxIcon("hide"),
+        el("span", null, "Hide")
+      ], {
+        type: "button", "data-hxa-keep": "1", "data-hxa-open": anchorKey,
+        "data-attn-pop": keysStr, "data-attn-pop-key": anchorKey,
+        title: "Hide or ignore for the team"
+      });
+    }
+    var ackOpen = !!(ATTN.ackForm && ATTN.ackForm.formKey === formKey);
+    return el("div", "attn-strip", [
+      el("button", "gl-btn sm attn-btn attn-ack" + (ackOpen ? " on" : ""), [
+        attnCheckIcon(),
+        el("span", null, "Acknowledge")
+      ], {
+        type: "button", "data-attn-ackopen": formKey, "data-attn-keys": keysStr, "data-attn-lbl": label,
+        "aria-expanded": ackOpen ? "true" : "false",
+        title: causes.length > 1 ? "Mark all " + causes.length + " as being worked" : "Mark as seen, being worked"
+      }),
+      hideCtl
+    ]);
+  }
+  function attnAckFormNode(formKey) {
+    if (!ATTN.ackForm || ATTN.ackForm.formKey !== formKey) return null;
+    var af = ATTN.ackForm;
+    var inp = el("input", "attn-ack-inp", null, {
+      type: "text", maxLength: 60, value: af.note || "",
+      placeholder: "Optional note (e.g. ticket CHG-0000456)",
+      "aria-label": "Acknowledgement note",
+      "data-attn-ack-inp": "1"
+    });
+    inp.addEventListener("input", function () { if (ATTN.ackForm) ATTN.ackForm.note = inp.value; });
+    return el("div", "attn-ackform", [
+      el("div", "attn-ackform-row", [
+        el("span", "attn-ack-lbl", af.keys.length > 1 ? "Note for " + af.keys.length : "Note"),
+        inp,
+        el("button", "gl-btn sm hx-go attn-ack-save", af.busy ? "Saving\u2026" : "Save", {type: "button", disabled: !!af.busy, "data-attn-ack-save": "1"}),
+        el("button", "gl-btn sm ghost attn-ack-cancel", "Cancel", {type: "button", disabled: !!af.busy, "data-attn-ack-cancel": "1"})
+      ]),
+      af.err ? el("div", "attn-ack-err", af.err, {role: "alert"}) : null
+    ], {"data-vn-key": "attn:af:" + formKey + ":" + (af.busy ? "b" : "i") + (af.err ? ":e" : "")});
+  }
+  function attnCommitAck() {
+    var af = ATTN.ackForm;
+    if (!af || !af.keys.length || af.busy) return;
+    var inp = document.querySelector("[data-attn-ack-inp]");
+    var note = inp ? inp.value.trim() : String(af.note || "").trim();
+    af.note = note;
+    af.busy = true;
+    af.err = "";
+    renderPane("overview");
+    var keys = af.keys.slice();
+    var lbl = af.label || plural(keys.length, "problem");
+    var clearGrp = af.clearGrpKey || "";
+    hxPost({op: "ack", keys: keys, note: note}, {
+      undoMsg: "Acknowledged: " + lbl,
+      onOk: function () {
+        if (clearGrp && ATTN.ticks[clearGrp]) delete ATTN.ticks[clearGrp];
+        ATTN.ackForm = null;
+        ATTN.ackFocus = false;
+        renderPane("overview");
+      },
+      onErr: function (code, msg) {
+        if (ATTN.ackForm) {
+          ATTN.ackForm.busy = false;
+          ATTN.ackForm.err = hxErrLine(code, msg);
+          renderPane("overview");
+        }
+      }
+    });
+  }
+  function attnFocusAckInput() {
+    if (!ATTN.ackFocus) return;
+    ATTN.ackFocus = false;
+    setTimeout(function () {
+      var inp = document.querySelector("[data-attn-ack-inp]");
+      if (inp) inp.focus({preventScroll: true});
+    }, 0);
+  }
+  function attnRowCard(c) {
+    var formKey = "row:" + c.key;
+    var anchorKey = "cause|" + c.key;
+    var strip = attnActionStrip([c], formKey, c.title, anchorKey);
+    var sevCls = sevOf(c.sev).cls;
+    var row = causeRow(c, {tab: "overview", compact: true});
+    if (!strip && !c.ack_ended) return row;
+    var vkey = "attn:r:" + c.id + ":" + c.sev + ":" + (c.ack_ended ? "e" : "") + ":" + (ATTN.ackForm && ATTN.ackForm.formKey === formKey ? "f" : "") + ":" + (canHide() ? "1" : "0");
+    return el("div", "attn-row s-" + sevCls + (strip ? " has-strip" : ""), [
+      el("div", "attn-row-main", [row, strip]),
+      c.ack_ended ? el("div", "attn-ended", null, {role: "status", text: c.ack_ended}) : null,
+      attnAckFormNode(formKey)
+    ], {"data-vn-key": vkey});
+  }
+  function attnGroupCard(g, ix) {
+    var open = !!ATTN.openGrps[g.key];
+    var formKey = "grp:" + g.key;
+    var tickFormKey = "tick:" + g.key;
+    var anchorKey = "grp|" + g.key;
+    var sevCls = sevOf(g.worst.sev).cls;
+    var names = g.members.map(function (c) { return attnMemberName(c, ix); });
+    var chipKids = [];
+    names.slice(0, 3).forEach(function (nm, i) {
+      if (i) chipKids.push(el("span", "attn-dot", "\u00B7", {"aria-hidden": "true"}));
+      chipKids.push(el("span", "attn-mchip", null, {text: nm, title: nm}));
+    });
+    if (names.length > 3) {
+      chipKids.push(el("span", "attn-dot", "\u00B7", {"aria-hidden": "true"}));
+      chipKids.push(el("span", "attn-mchip more num", "+" + (names.length - 3) + " more"));
+    }
+    var toggle = el("button", "gl-btn sm ghost attn-gtoggle", [
+      el("span", null, open ? "Close" : "Show " + g.members.length),
+      el("span", "hx-car", open ? "\u25B4" : "\u25BE", {"aria-hidden": "true"})
+    ], {
+      type: "button", "data-attn-grp": g.key, "aria-expanded": open ? "true" : "false",
+      title: open ? "Collapse group" : "Show all " + g.members.length + " problems in a table"
+    });
+    var endedList = !open ? g.members.filter(function (c) { return !!c.ack_ended; }) : [];
+    var kids = [
+      el("div", "attn-grp-head", [
+        el("div", "attn-grp-info", [
+          el("div", "gl-cause-sev", [sevChip(g.worst.sev, sevOf(g.worst.sev).word)]),
+          el("div", "attn-grp-body", [
+            el("div", "attn-grp-title-row", [
+              el("span", "attn-grp-title", null, {text: g.title, title: g.title}),
+              el("span", "attn-cnt num", String(g.members.length)),
+              g.worstDetail ? el("span", "attn-worst num", null, {text: g.worstDetail, title: "Worst: " + g.worstDetail}) : null
+            ]),
+            el("div", "attn-grp-sub", [
+              siteMark(g.worst.site),
+              el("span", "attn-grp-chips", chipKids),
+              toggle
+            ])
+          ])
+        ]),
+        attnActionStrip(g.members, formKey, g.title, anchorKey)
+      ]),
+      endedList.length ? el("div", "attn-ended", null, {role: "status", text: endedList[0].ack_ended + (endedList.length > 1 ? " (+" + (endedList.length - 1) + " more)" : "")}) : null,
+      attnAckFormNode(formKey)
+    ];
+    if (open) {
+      var gTicks = ATTN.ticks[g.key] || Object.create(null);
+      var ticked = g.members.filter(function (c) { return !!gTicks[c.key]; });
+      var hidePay = attnHidePayload(ticked, "tick|" + g.key, g.key);
+      var like = attnLikeThis(g.members);
+      var ce = canHide();
+      var tbody = el("tbody", null, g.members.map(function (c) {
+        var m = ix.memberByKey[c.key] || {};
+        var nm = attnMemberName(c, ix);
+        var isNever = !!(c.hide_policy && c.hide_policy.hide === "never");
+        var detailTxt = m.detail || c.title;
+        return el("tr", c.ack_ended ? "attn-tr-ended" : "", [
+          ce ? el("td", "attn-c-tick", [
+            el("input", "attn-tick", null, {
+              type: "checkbox", checked: !!gTicks[c.key],
+              "data-attn-tick": JSON.stringify([g.key, c.key]),
+              "aria-label": "Tick " + nm
+            })
+          ]) : null,
+          el("td", "attn-c-name", [
+            el("a", "attn-mlink", [el("span", null, null, {text: nm, title: c.title}), el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})], {
+              href: "#overview/cause/" + encodeURIComponent(c.id), title: "Details: " + c.title
+            }),
+            isNever ? el("span", "attn-always sm", "Always shown", {title: c.hide_policy.why || ""}) : null,
+            c.ack_ended ? el("div", "attn-ended-sm", null, {text: c.ack_ended}) : null
+          ]),
+          el("td", "attn-c-det num", null, {text: detailTxt, title: detailTxt}),
+          el("td", "attn-c-since num", null, {text: attnSinceText(m.since), title: isNum(m.since) ? attnSinceText(m.since) : "Start time unknown"})
+        ]);
+      }));
+      var tbl = el("table", "attn-tbl", [
+        el("colgroup", null, [
+          ce ? el("col", "attn-c-tick") : null,
+          el("col", "attn-c-name"),
+          el("col", "attn-c-det"),
+          el("col", "attn-c-since")
+        ]),
+        el("thead", null, [el("tr", null, [
+          ce ? el("th", "attn-c-tick", [el("span", "sr-only", "Tick")]) : null,
+          el("th", "attn-c-name", "Name"),
+          el("th", "attn-c-det", "Detail"),
+          el("th", "attn-c-since", "Since")
+        ])]),
+        tbody
+      ]);
+      var openKids = [tbl];
+      if (ce) {
+        var tickKeysStr = ticked.map(function (c) { return c.key; }).join(",");
+        var barKids = [
+          el("span", "attn-bar-st num", ticked.length ? ticked.length + " ticked" : "Tick members to act"),
+          el("button", "gl-btn sm attn-btn", "Acknowledge ticked", {
+            type: "button", disabled: !ticked.length,
+            "data-attn-tick-ack": g.key, "data-attn-keys": tickKeysStr,
+            "data-attn-lbl": plural(ticked.length, "problem")
+          }),
+          el("button", "gl-btn sm attn-btn", "Hide ticked", {
+            type: "button", disabled: !hidePay.targets.length,
+            "data-hxa-keep": "1", "data-hxa-open": "tick|" + g.key,
+            "data-attn-tick-hide": g.key, "data-attn-keys": tickKeysStr,
+            title: ticked.length && !hidePay.targets.length ? "Ticked items are always shown" : "Hide or ignore ticked members"
+          })
+        ];
+        if (like) {
+          barKids.push(el("button", "gl-btn sm ghost attn-btn", "Hide all " + like.count + " like this", {
+            type: "button", "data-attn-rule": JSON.stringify([like.scope, like.what, like.value]),
+            title: like.label || ""
+          }));
+        }
+        openKids.push(el("div", "attn-grp-bar", barKids));
+        var tickAf = attnAckFormNode(tickFormKey);
+        if (tickAf) openKids.push(tickAf);
+      }
+      kids.push(el("div", "attn-grp-open", openKids));
+    }
+    var memSig = g.members.map(function (c) {
+      var tk = open && ATTN.ticks[g.key] && ATTN.ticks[g.key][c.key] ? "1" : "0";
+      return c.id + c.sev + tk + (c.ack_ended ? "e" : "");
+    }).join(",");
+    var afSig = ATTN.ackForm && (ATTN.ackForm.formKey === formKey || ATTN.ackForm.formKey === tickFormKey) ? ATTN.ackForm.formKey : "";
+    return el("div", "attn-grp s-" + sevCls + (open ? " open" : ""), kids, {
+      "data-vn-key": "attn:g:" + g.key + ":" + (open ? "1" : "0") + ":" + afSig + ":" + memSig + ":" + (canHide() ? "1" : "0")
+    });
+  }
+  function attnRenderList(vnKey, items, extraCls) {
+    var ix = attnIndex((ST.data && ST.data.causes) || []);
+    return el("div", "gl-causes attn-list" + (extraCls ? " " + extraCls : ""), items.map(function (it) {
+      return it.group ? attnGroupCard(it, ix) : attnRowCard(it.c);
+    }), {"data-vn-key": vnKey});
+  }
+  function attnBeingWorkedSection(ackedCauses, ix) {
+    if (!ackedCauses || !ackedCauses.length) return null;
+    var items = attnGroupItems(ackedCauses, ix);
+    var shown = ATTN.bwAll ? items : items.slice(0, 3);
+    var rows = shown.map(function (it) {
+      var ms = it.group ? it.members : [it.c];
+      var c0 = ms[0];
+      var a = c0.ack || {};
+      var title = it.group ? it.title : c0.title;
+      var whoParts = [];
+      if (a.who) whoParts.push(a.who);
+      if (a.when) whoParts.push(hxStampText(a.when));
+      if (a.note) whoParts.push(a.note);
+      var who = whoParts.join(" \u00B7 ");
+      var keysStr = ms.map(function (c) { return c.key; }).join(",");
+      return el("div", "attn-bw-row", [
+        el("span", "attn-bw-tag", "Being worked"),
+        it.group ? el("span", "attn-cnt num", String(ms.length)) : null,
+        el("a", "attn-bw-name", null, {href: "#overview/cause/" + encodeURIComponent(c0.id), text: title, title: title + " \u2014 details"}),
+        el("span", "attn-bw-who", null, {text: who, title: who}),
+        canHide() ? el("button", "gl-btn sm ghost attn-undo", "Undo", {
+          type: "button", "data-attn-unack": keysStr, "data-attn-lbl": title,
+          title: "Put back in active problems"
+        }) : null
+      ], {"data-vn-key": "attn:bw:" + keysStr + ":" + (a.note || "") + ":" + (canHide() ? "1" : "0")});
+    });
+    if (items.length > 3) {
+      rows.push(el("button", "gl-fold attn-bw-more", [
+        el("span", "gl-chev", ATTN.bwAll ? "\u25BE" : "\u25B8", {"aria-hidden": "true"}),
+        el("span", null, ATTN.bwAll ? "Show fewer" : (items.length - 3) + " more being worked \u2014 show them")
+      ], {type: "button", "data-attn-bwmore": "1", "aria-expanded": ATTN.bwAll ? "true" : "false"}));
+    }
+    return el("div", "attn-bw", [
+      el("div", "attn-bw-head", [
+        el("span", "attn-bw-title num", "Being worked (" + ackedCauses.length + ")")
+      ]),
+      el("div", "attn-bw-list", rows)
+    ], {"data-vn-key": "attn:bwsec:" + ackedCauses.length + ":" + (ATTN.bwAll ? "1" : "0") + ":" + ackedCauses.map(function (c) { return c.key; }).join(",")});
+  }
+
+  /* ---------- delegated listeners for Needs attention ---------- */
+  document.addEventListener("click", function (ev) {
+    var t = ev.target && ev.target.closest ? ev.target.closest(
+      "[data-attn-ackopen],[data-attn-ack-save],[data-attn-ack-cancel],[data-attn-unack]," +
+      "[data-attn-grp],[data-attn-hidemenu],[data-attn-pop],[data-attn-rule]," +
+      "[data-attn-tick-ack],[data-attn-tick-hide],[data-attn-bwmore]"
+    ) : null;
+    if (ATTN.menu && (!ev.target || !ev.target.closest || (!ev.target.closest(".attn-menu") && !ev.target.closest("[data-attn-hidemenu]")))) {
+      attnCloseMenu();
+    }
+    if (!t) return;
+    function at(n) { return t.getAttribute("data-attn-" + n); }
+    if (t.hasAttribute("data-attn-ackopen")) {
+      attnCloseMenu();
+      var fk = at("ackopen");
+      if (ATTN.ackForm && ATTN.ackForm.formKey === fk) ATTN.ackForm = null;
+      else {
+        ATTN.ackForm = {formKey: fk, keys: (at("keys") || "").split(",").filter(Boolean), label: at("lbl") || "", note: "", busy: false, err: "", clearGrpKey: ""};
+        ATTN.ackFocus = true;
+      }
+      renderPane("overview");
+    } else if (t.hasAttribute("data-attn-tick-ack")) {
+      attnCloseMenu();
+      var gkAck = at("tick-ack");
+      var tKeys = (at("keys") || "").split(",").filter(Boolean);
+      if (!tKeys.length) return;
+      ATTN.ackForm = {formKey: "tick:" + gkAck, keys: tKeys, label: at("lbl") || plural(tKeys.length, "problem"), note: "", busy: false, err: "", clearGrpKey: gkAck};
+      ATTN.ackFocus = true;
+      renderPane("overview");
+    } else if (t.hasAttribute("data-attn-ack-save")) {
+      attnCommitAck();
+    } else if (t.hasAttribute("data-attn-ack-cancel")) {
+      ATTN.ackForm = null;
+      ATTN.ackFocus = false;
+      renderPane("overview");
+    } else if (t.hasAttribute("data-attn-unack")) {
+      var uKeys = (at("unack") || "").split(",").filter(Boolean);
+      var uLbl = at("lbl") || plural(uKeys.length, "problem");
+      if (uKeys.length) hxPost({op: "unack", keys: uKeys}, {undoMsg: "Back in active problems: " + uLbl});
+    } else if (t.hasAttribute("data-attn-grp")) {
+      var gk = at("grp");
+      ATTN.openGrps[gk] = !ATTN.openGrps[gk];
+      if (!ATTN.openGrps[gk] && ATTN.ackForm && ATTN.ackForm.formKey === "tick:" + gk) ATTN.ackForm = null;
+      renderPane("overview");
+    } else if (t.hasAttribute("data-attn-bwmore")) {
+      ATTN.bwAll = !ATTN.bwAll;
+      renderPane("overview");
+    } else if (t.hasAttribute("data-attn-hidemenu")) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var mCs = attnCausesByKeys((at("hidemenu") || "").split(",").filter(Boolean));
+      attnOpenHideMenu(t, mCs, at("menu-key") || "");
+    } else if (t.hasAttribute("data-attn-pop")) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var pKey = at("pop-key") || "";
+      var anchor = (ATTN.menu && ATTN.menuAnchor && ATTN.menuAnchor.isConnected) ? ATTN.menuAnchor : t;
+      attnCloseMenu();
+      var pCs = attnCausesByKeys((at("pop") || "").split(",").filter(Boolean));
+      var pay = attnHidePayload(pCs, pKey, "");
+      if (pay.targets.length) hxOpenPop(anchor, pay.targets, pKey, pay.opts);
+    } else if (t.hasAttribute("data-attn-tick-hide")) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var gkHide = at("tick-hide");
+      var hCs = attnCausesByKeys((at("keys") || "").split(",").filter(Boolean));
+      var hPay = attnHidePayload(hCs, "tick|" + gkHide, gkHide);
+      if (hPay.targets.length) hxOpenPop(t, hPay.targets, "tick|" + gkHide, hPay.opts);
+    } else if (t.hasAttribute("data-attn-rule")) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      attnCloseMenu();
+      try {
+        var rParts = JSON.parse(at("rule") || "[]");
+        if (rParts.length === 3) hxOpenRulePrefill(rParts[0], rParts[1], rParts[2], "overview");
+      } catch (e) {}
+    }
+  });
+  document.addEventListener("change", function (ev) {
+    var t = ev.target;
+    if (!t || !t.hasAttribute || !t.hasAttribute("data-attn-tick")) return;
+    var pair;
+    try { pair = JSON.parse(t.getAttribute("data-attn-tick") || "[]"); } catch (e) { return; }
+    if (!Array.isArray(pair) || pair.length !== 2) return;
+    var gk = pair[0], ck = pair[1];
+    if (!ATTN.ticks[gk]) ATTN.ticks[gk] = Object.create(null);
+    if (t.checked) ATTN.ticks[gk][ck] = true;
+    else delete ATTN.ticks[gk][ck];
+    renderPane("overview");
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") {
+      if (ATTN.menu) {
+        attnCloseMenu();
+        ev.stopPropagation();
+        return;
+      }
+      if (ATTN.ackForm) {
+        ATTN.ackForm = null;
+        ATTN.ackFocus = false;
+        renderPane("overview");
+        ev.stopPropagation();
+      }
+    } else if (ev.key === "Enter" && ev.target && ev.target.hasAttribute && ev.target.hasAttribute("data-attn-ack-inp")) {
+      ev.preventDefault();
+      attnCommitAck();
+    }
+  }, true);
+  window.addEventListener("resize", attnCloseMenu);
+  window.addEventListener("hashchange", attnCloseMenu);
+  window.addEventListener("scroll", function (ev) {
+    if (!ATTN.menu || (ev.target && ev.target.closest && ev.target.closest(".attn-menu"))) return;
+    if (ATTN.menuAnchor && ATTN.menuAnchor.isConnected && ATTN.menuAnchor.getClientRects().length) {
+      attnPlaceMenu(ATTN.menu, ATTN.menuAnchor);
+    } else {
+      attnCloseMenu();
+    }
+  }, true);
+
   /* ---------- delegated listeners for Hide / Ignore ---------- */
   document.addEventListener("click", function (ev) {
     var t = ev.target && ev.target.closest ? ev.target.closest("[data-hx-open],[data-hx-sheet],[data-hx-tab],[data-hx-filter],[data-hx-ticked],[data-hx-lunfold]") : null;
-    if (HX.pop && ev.target && ev.target.isConnected && !ev.target.closest(".hx-pop") && !(t && (t.hasAttribute("data-hx-open") || t.hasAttribute("data-hx-ticked")))) {
+    if (HX.pop && ev.target && ev.target.isConnected && !ev.target.closest(".hx-pop") && !ev.target.closest("[data-hxa-keep]") && !(t && (t.hasAttribute("data-hx-open") || t.hasAttribute("data-hx-ticked")))) {
       hxClosePop(false);
     }
     if (!t) return;
@@ -7223,10 +7984,10 @@
     if (!HX.pop || (ev.target && ev.target.closest && ev.target.closest(".hx-pop"))) return;
     var a = HX.pop.anchor;
     if ((!a || !a.isConnected) && HX.pop.key) {
-      a = document.querySelector('[data-hx-open="' + CSS.escape(HX.pop.key) + '"]');
+      a = document.querySelector('[data-hxa-open="' + CSS.escape(HX.pop.key) + '"], [data-hx-open="' + CSS.escape(HX.pop.key) + '"]');
       if (a) HX.pop.anchor = a;
     }
-    if (a && a.isConnected) hxPlacePop(HX.pop.el, a);
+    hxPlacePop(HX.pop.el, a && a.isConnected ? a : null);
   }, true);
 
   /* ---------- boot ---------- */
