@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.203.0 — 2026-12-29
+
+- **Ask ACT: a new asset or topic no longer needs Start over.** Ask about a datastore, then about a volume, then
+  about a host: each question gets its own answer. The portal decides in code when a question is new (a stored
+  suggestion, another kind of object, another named asset); where it is not sure, the model is told when to keep
+  the earlier filters and when to drop them. After a new question the follow-up bar says **New question - earlier
+  filters not used**. Earlier answers stay in the thread; **Start over** stays as a button.
+- **Ask ACT about this on a VI & NetApp problem answers at once.** The answer is that problem's row, what it hits
+  and the next step, read from the page's own list: no model call, and it works without a model key. The same
+  button in a detail panel (host, cluster, vCenter, datastore, volume, aggregate, copy, node) lists the problems
+  of that object. Typing "What should I check first for ...?" searches Object and Problem.
+- **Names stay whole on a follow-up.** A name the privacy scrub would cut (a long run of digits, an address in a
+  name, or text typed into the question) goes to the model as a stand-in and is put back afterwards. The model
+  never sees the value itself.
+- **Small fixes in Ask ACT.** A model answer that misses the new "context" key or keeps a problem key on another
+  object no longer ends in an error; a suggestion sent with a different question goes through the normal checks;
+  the question lands in the question box when an access form is open in the thread.
+- **VI & NetApp SOP rewritten as a how-to-use guide.** One chapter per job with numbered steps and five pictures:
+  the daily check, finding one host, VM, datastore or volume, the filters, reading a problem, pins, hide and
+  ignore, sources, wall screen, Teams, reports, and what to do when data looks old. No who-to-call, no setup.
+
+**To set up** — Sync the project and run **Site portal - deploy**. Nothing else.
+
 ## 1.202.0 — 2026-12-29
 
 - **Demands: Requested by is found in more places.** The sync takes the first filled person column of
