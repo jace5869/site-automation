@@ -192,6 +192,29 @@ class Import(unittest.TestCase):
             self.assertEqual(report["sample"][0]["vm"], "[redacted]")
             self.assertEqual(self.launch(IMPORT, code=6)["cause"], "Unsafe inventory metadata")
 
+    def test_t2_swapped_case_special_letters(self):
+        password = "S\u0131teA-\u1e9e42"
+        for form in (password.swapcase(), password.title(), password.lower().swapcase(), password.casefold().upper()):
+            with self.subTest(form=form):
+                self.assertEqual(api.redact("vm " + form + " x", [password]), "[redacted]")
+        self.assertEqual(api.redact("SiteA-42", [password]), "SiteA-42")
+
+    def test_t2_case_key_covers_every_letter(self):
+        # Every code point: each letter-case form of it, and of that form, has the same key.
+        forms = (str.upper, str.lower, str.casefold, str.swapcase, str.title)
+        for point in range(sys.maxunicode + 1):
+            if 0xD800 <= point <= 0xDFFF:
+                continue
+            char = chr(point)
+            key = api.case_key(char)
+            for first in forms:
+                one = first(char)
+                if one == char:
+                    continue
+                self.assertEqual(api.case_key(one), key, hex(point))
+                for second in forms:
+                    self.assertEqual(api.case_key(second(one)), key, hex(point))
+
     def test_t3_raw_location_before_host(self):
         password = self.env["ARIA_PASSWORD"] = "SiteA-Secret#42"
         with patch("aria_fake.PASSWORD", password):

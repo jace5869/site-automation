@@ -72,10 +72,16 @@ def scalar(value):
     return None
 
 
+def case_key(value):
+    """One key for every letter-case form of a text (upper, lower, swapped, title, folded)."""
+    return value.upper().casefold()
+
+
 def contains_secret(value, secrets):
     """Upper and lower case can match even when casefold does not."""
-    folded, upper, lower = value.casefold(), value.upper(), value.lower()
-    return any(s.casefold() in folded or s.upper() in upper or s.lower() in lower for s in secrets)
+    folded, upper, lower, key = value.casefold(), value.upper(), value.lower(), case_key(value)
+    return any(s.casefold() in folded or s.upper() in upper or s.lower() in lower or case_key(s) in key
+               for s in secrets)
 
 
 def redact(value, secrets):
