@@ -6,9 +6,10 @@
   refresh of the whole page ("Refresh failed ... showing data from earlier"). The panel now draws for such a host and
   the page refreshes as before.
 - **Demands: no more raw database error.** While **ServiceNow - demand sync** is saving, the Demands page could wait
-  30 seconds and then show the driver's own text (MySQL 2013). The page now waits a short time and says so in one
-  line: `SA-DEM-03` (the database did not answer in time, wait for the sync) or `SA-DEM-04` (the database refused the
-  request, with the MySQL number). The full error text goes to the portal container log only.
+  30 seconds and then show the driver's own text (MySQL 2013). The page now waits about 25 seconds for a locked row
+  and then says so in one line: `SA-DEM-03` (the database did not answer in time, wait for the sync) or `SA-DEM-04`
+  (the database refused the request, with the MySQL number). The full error text goes to the portal container log
+  only.
 - **Demands review: one wrong entry no longer drops the whole answer.** When the ACT answer had one entry in the
   wrong form, the review ended with `ACT-R05` and nothing was shown. The wrong entry is now left out, the source list
   says how many were left out per group, and the rest of the review shows. `ACT-R05` remains for an answer that is
