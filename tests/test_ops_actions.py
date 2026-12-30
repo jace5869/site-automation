@@ -294,7 +294,7 @@ class Survey(unittest.TestCase):
     def test_playbook_contract_without_credentials(self):
         # Exercise role discovery, module packaging, Check mode and artifact ordering on each core.
         for pb, prefix, title, action, code in (
-                ("solarwinds_node_manage", "sw_node", "SolarWinds - unmanage / re-manage hosts", "unmanage 1h", "SA-SWNODE-02"),
+                ("solarwinds_node_manage", "sw_node", "SolarWinds - unmanage / re-manage hosts", "unmanage 1h", "SA-SWNODE-08"),
                 ("vmware_host_maintenance", "vmware_host_maint", "VMware - host maintenance mode", "enter", "SA-HOSTMM-08")):
             extra = {prefix + "_hosts": "a, B, A", prefix + "_reason": "planned", "awx_user_name": "operator1", "awx_job_id": 41}
             run = self.playbook(pb, extra)

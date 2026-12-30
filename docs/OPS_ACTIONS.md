@@ -80,6 +80,12 @@ After each write the node is read again:
 
 The only writes are the Orion.Nodes verbs Unmanage and Remanage. The reports' read-only credential is never used.
 
+### No SolarWinds login reached the job
+
+If the job stops with `SA-SWNODE-08`, check the attached credential's **Credential type** (not just its name).
+That type's **Injector configuration** must match `aap/credential_types/solarwinds_manage.yml` (`SOLARWINDS_MANAGE_URL`, `SOLARWINDS_MANAGE_USERNAME`, `SOLARWINDS_MANAGE_PASSWORD`).
+If the type matches, check that the address, user name and password fields on the credential are not empty.
+
 ## VMware - host maintenance mode
 
 Attach **VMware vCenter**. The job reads the credential's vCenter and `vmware_vcenters` with the same account.
@@ -136,12 +142,13 @@ The artifact is written before a failed host fails the job. A refused request st
 | Code | What happened | Fix |
 | --- | --- | --- |
 | SA-SWNODE-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. |
-| SA-SWNODE-02 | Missing manage credential, failed query, unreachable SolarWinds or expired budget. | Check the manage credential, connection and time budget. |
+| SA-SWNODE-02 | Failed query, unreachable SolarWinds or expired budget. | Check the SolarWinds connection and time budget. |
 | SA-SWNODE-03 | No unique name match. | Supply a unique node Caption or DNS name. |
 | SA-SWNODE-04 | Node identity changed before the write. | Verify the node identity and run the job again. |
 | SA-SWNODE-05 | SWIS refused the write. | Check the account's node management rights and the node state. |
 | SA-SWNODE-06 | The state after the write differs. | Inspect the node window in SolarWinds before retrying. |
 | SA-SWNODE-07 | The cluster could not be read. | Check the cluster name and VMware vCenter credential. |
+| SA-SWNODE-08 | SolarWinds login (address, user name or password) did not reach the job. | Use a credential whose type has the Injector configuration in aap/credential_types/solarwinds_manage.yml, with those fields filled. |
 | SA-HOSTMM-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. |
 | SA-HOSTMM-02 | Host or cluster missing or ambiguous, or cluster membership changed. | Check the inventory name and use a unique host or cluster. |
 | SA-HOSTMM-03 | Host disconnected. | Reconnect the host in vCenter. |

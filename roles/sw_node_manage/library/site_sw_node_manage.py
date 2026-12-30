@@ -24,13 +24,20 @@ def main():
         tz = ZoneInfo(p["zone"]) if p["zone"] else None
     except (ZoneInfoNotFoundError, ValueError):
         tz = None
+    missing = [label for label, value in (
+        ("address", url.strip()),
+        ("user name", user),
+        ("password", password),
+    ) if not value]
     try:
-        if not (url.strip() and user and password):
-            raise ValueError("missing SolarWinds (manage nodes) credential")
-        client = nodes.Manager(url, user, password, verify=verify.strip().lower() not in ("0", "false", "no", "off"),
-                               ca_path=ca, timeout=p["timeout"], retries=0)
-        rows = nodes.run(client, p["hosts"], p["action"], p["duration"], p["check"] or module.check_mode,
-                         p["forever_days"], p["budget"], tz=tz, picked=p["picked"])
+        if missing:
+            detail = "SolarWinds login did not reach the job (missing: %s)" % ", ".join(missing)
+            rows = [nodes.failed(host, 8, detail) for host in p["hosts"]]
+        else:
+            client = nodes.Manager(url, user, password, verify=verify.strip().lower() not in ("0", "false", "no", "off"),
+                                   ca_path=ca, timeout=p["timeout"], retries=0)
+            rows = nodes.run(client, p["hosts"], p["action"], p["duration"], p["check"] or module.check_mode,
+                             p["forever_days"], p["budget"], tz=tz, picked=p["picked"])
     except OverflowError:
         module.fail_json(msg=nodes.failed("", 1, "window or time budget exceeds the supported date range")["why"])
     except (ValueError, OSError, site_swis.SwisError) as exc:

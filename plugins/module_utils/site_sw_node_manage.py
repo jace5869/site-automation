@@ -24,6 +24,8 @@ ERROR_CODES = {
     "SA-SWNODE-05": "Check the account's node management rights and the node state.",
     "SA-SWNODE-06": "Inspect the node window in SolarWinds before retrying.",
     "SA-SWNODE-07": "Check the cluster name and VMware vCenter credential.",
+    "SA-SWNODE-08": ("Use a credential whose type has the Injector configuration in "
+                     "aap/credential_types/solarwinds_manage.yml, with those fields filled."),
 }
 
 
