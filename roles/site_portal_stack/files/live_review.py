@@ -86,14 +86,10 @@ def _format_error(exc, limit, attempt, raw=None):
                 "(now %s) and run Site portal - deploy." % (limit or "ACT's own limit"))
     if not attempt:
         return ""  # One more chance to satisfy the review format.
-    if isinstance(exc, json.JSONDecodeError):
-        rule = exc.msg
-    elif str(exc) == "No JSON object in answer":
+    rule = schema.rule(exc)
+    if rule == "No JSON object in answer":
         return "ACT-R06: the model answered in text, not in the review format. Run the review again."
-    else:
-        # review_schema raises fixed rules only. Never include a codec exception's input.
-        rule = "Invalid text encoding" if isinstance(exc, UnicodeError) else str(exc)
-    return "ACT-R05: the answer was not in the review format (%s). Run the review again." % rule[:80]
+    return "ACT-R05: %s. Run the review again." % rule[:48]
 
 
 def _failure(error, exc, length=0, limited=False):
@@ -374,15 +370,19 @@ class Reviews:
                     timed_out = all(a.get("reason") == "timeout" for a in answers.values())
                     raise ask.AskError("timeout" if timed_out else "error")
             fields = schema.field_names(self.cfg.demands_act_fields)
+            task = schema.prompt(fields)
             for attempt in range(2):
-                raw, model = call(text, schema.prompt(fields), "Writing the combined review" if parts else "Writing the review", True)
+                raw, model = call(text, task, "Writing the combined review" if parts else "Writing the review", True)
                 try:
-                    answer = schema.parse(raw, fields)
+                    omitted = {}
+                    answer = schema.parse(raw, fields, omitted=omitted)
+                    coverage.update(schema.coverage(omitted))
                     break
-                except ValueError as exc:
+                except (ValueError, TypeError, OverflowError, RecursionError) as exc:
                     error = _format_error(exc, opts.env.get("ACT_MAX_TOKENS"), attempt, raw)
                     if error:
                         raise
+                    task = schema.prompt(fields, exc)
 
             def restore(value):
                 return masker.unmask(ask.scrub(value)) if opts.pseudonymize else ask.scrub(value)

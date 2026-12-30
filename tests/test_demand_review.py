@@ -230,7 +230,7 @@ class Review(unittest.TestCase):
             act.step(self.store, dict(self.params, op="answer", rid=rid, ran=True, raw=raw, retry=retry, model="", unread=[]))
         failed = self.store.get_demand(NUM)["act_review"]
         self.assertEqual(failed["status"], "failed")
-        self.assertIn("Expected summary", failed["error"])
+        self.assertIn("summary: missing", failed["error"])
         self.params["number"] = "DMNDN0000002"
         self.store.create_demand(dict(number=self.params["number"], title="Next"), WRITER)
         self.ready()
@@ -395,8 +395,99 @@ class Review(unittest.TestCase):
         for _ in range(6):
             self.ready()
         self.assertEqual(self.store._run(lambda c, cur, sq: cur.execute("SELECT COUNT(*) FROM demand_act_reviews").fetchone()[0]), 5)
-        with self.assertRaises(ValueError):
-            act.parse(dict(ANSWER, risks=[dict(ANSWER["risks"][0], severity="other")]), ["Scope", "Dependencies"])
+        wrong = dict(ANSWER, risks=[dict(ANSWER["risks"][0], severity="other")])
+        self.assertEqual(act.parse(wrong, ["Scope", "Dependencies"]), dict(ANSWER, risks=[]))
+
+    def test_review_field_repairs(self):
+        first, second = ANSWER["fields"]
+        for extra, expected in ((dict(quote2="Second pilot", ref2="Discussion 2"), first),
+                                (dict(quote="Pilot", source="TAP"), first),
+                                (dict(suggest=12), dict(first, suggest="12")),
+                                (dict(suggest=1.5), dict(first, suggest="1.5"))):
+            with self.subTest(extra=extra):
+                raw = dict(ANSWER, fields=[dict(first, **extra), second])
+                self.assertEqual(act.parse(json.dumps(raw), ["Scope", "Dependencies"]),
+                                 dict(ANSWER, fields=[expected, second]))
+
+    def test_review_omissions(self):
+        first, second = ANSWER["fields"]
+        bad = [("object", "Scope"), ("missing", dict(field="Scope", suggest="Pilot", evidence_ref="TAP 1")),
+               ("unknown", dict(first, field="private-answer")), ("duplicate", dict(second, suggest="Power"))]
+        for value in ("", "  ", None, True, False, [], {"text": "Pilot"}, "\ud800"):
+            bad.append(("empty" if value in ("", "  ", None) else "invalid", dict(first, evidence_quote=value)))
+        for reason, row in bad:
+            with self.subTest(row=row):
+                raw = dict(ANSWER, fields=[second, row])
+                omitted = {}
+                self.assertEqual(act.parse(raw, ["Scope", "Dependencies"], omitted=omitted),
+                                 dict(ANSWER, fields=[second]))
+                self.assertEqual(omitted, {"fields": {reason: 1}})
+
+    def test_review_finding_repairs(self):
+        for group in ("gaps", "risks"):
+            base = ANSWER[group][0]
+            quote = dict(quote="Pilot")
+            full = dict(quote, quote2="All sites", ref2="Discussion 2")
+            for extra, keep in ((dict(note="Check scope"), {}), (dict(full, quote=" "), {}),
+                                (dict(full, quote=None), {}), (dict(full, quote2=[]), quote),
+                                (dict(full, ref2=False), quote), (dict(full, ref2=""), quote),
+                                (dict(quote, ref2="Discussion 2"), quote), (dict(quote, quote2="All sites"), quote),
+                                (dict(quote2="All sites", ref2="Discussion 2"), {}),
+                                (dict(full, ref2=2), dict(full, ref2="2"))):
+                with self.subTest(group=group, extra=extra):
+                    raw = dict(ANSWER, **{group: [dict(base, **extra)]})
+                    self.assertEqual(act.parse(raw, ["Scope", "Dependencies"])[group], [dict(base, **keep)])
+
+    def test_review_severity(self):
+        risk = ANSWER["risks"][0]
+        for value in ("High", " MEDIUM ", "Low", "urgent"):
+            with self.subTest(value=value):
+                raw = dict(ANSWER, risks=[dict(risk, severity=value)])
+                expected = [] if value == "urgent" else [dict(risk, severity=value.strip().lower())]
+                self.assertEqual(act.parse(raw, ["Scope", "Dependencies"])["risks"], expected)
+
+    def test_review_groups(self):
+        names = ["Scope", "Dependencies"]
+        with self.subTest(extra="confidence"):
+            self.assertEqual(act.parse(dict(ANSWER, confidence=0.9), names), ANSWER)
+        for group in ("risks", "fields", "gaps"):
+            for missing in (True, False):
+                with self.subTest(group=group, missing=missing):
+                    raw = dict(ANSWER, **{group: None})
+                    if missing:
+                        del raw[group]
+                    self.assertEqual(act.parse(raw, names), dict(ANSWER, **{group: []}))
+        summary = "Pilot planned for {SITEA}"
+        self.assertEqual(act.parse(dict(summary=summary, message="Draft"), names),
+                         dict(summary=summary, fields=[], gaps=[], risks=[]))
+
+    def test_review_preserves_order_and_quotes(self):
+        risk = dict(ref2="Discussion 2", quote2="All sites", quote=" Pilot\nphase 1 ", **ANSWER["risks"][0])
+        raw = json.dumps(dict(risks=[risk], **{k: ANSWER[k] for k in ("gaps", "summary", "fields")}))
+        omitted = {}
+        parsed = act.parse(dict(summary=raw), ["Scope", "Dependencies"], omitted=omitted)
+        self.assertEqual(json.dumps(parsed), raw)
+        self.assertEqual(omitted, {})
+
+    def test_review_prompt(self):
+        task = act.prompt(["Scope"])
+        self.assertIn("Every value is a text string", task)
+        self.assertIn("quote2 and ref2 only in gaps and risks", task)
+        self.assertIn('Leave fields without a verbatim quote out of "fields"', task)
+
+    def test_action_retry_and_omissions(self):
+        prep = act.step(self.store, dict(self.params, op="prepare"))
+        first = ANSWER["fields"][0]
+        raw = dict(summary="Pilot planned", fields=[dict(first, field="private-answer")], gaps=[], risks=[])
+        args = dict(self.params, op="answer", rid=prep["rid"], ran=True, raw=raw, retry=False, model="ACT", unread=[])
+        again = act.step(self.store, args)
+        self.assertTrue(again["again"])
+        self.assertEqual(again["task"], prep["task"] + " Fix the previous format error (fields entry 1: unknown field).")
+        raw = dict(ANSWER, fields=[dict(first, suggest=12), dict(first, suggest="private-answer")])
+        self.assertTrue(act.step(self.store, dict(args, retry=True, raw=raw))["ready"])
+        row = self.store.ready_review(NUM)
+        self.assertEqual(row["fields"], [dict(first, suggest="12")])
+        self.assertEqual(row["sources"]["left_out"], "1 entry the model wrote in a wrong form was left out: fields 1")
 
     def test_shared_request(self):
         def blocked():
@@ -611,12 +702,13 @@ class Review(unittest.TestCase):
             self.assertIn("Plan.docx was already uploaded", out["error"])
             self.assertEqual(self.store.publish_launch(dict(again, resend=True), WRITER, lambda pid: (201, {"job": 55}))[0], 201)
 
-    def fake_portal(self, delay=0, invalid=False):
+    def fake_portal(self, delay=0, invalid=False, answer=None):
         cfg, portal, request = self.portal_requests()
         cfg.ask_act.has_key = True
         cfg.ask_act.act = str(self.root / "fake_act.py")
-        answer = json.loads(json.dumps(ANSWER))
-        answer["gaps"][0]["quote"] = "Pilot"
+        if answer is None:
+            answer = json.loads(json.dumps(ANSWER))
+            answer["gaps"][0]["quote"] = "Pilot"
         Path(cfg.ask_act.act).write_text(f"""import json, os, sys, time
 from pathlib import Path
 text = sys.stdin.read()
@@ -629,7 +721,7 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
 """)
         return cfg, portal, request
 
-    def review_attempt(self, replies, expected="", limit=32768):
+    def review_attempt(self, replies, expected="", limit=32768, tasks=None):
         cfg, portal, request = self.portal_requests()
         cfg.ask_act.has_key = True
         cfg.demands_act_max_tokens = limit
@@ -637,6 +729,8 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
 
         def reply(opts, *args):
             calls.append(dict(opts.env))
+            if tasks is not None:
+                tasks.append(args[3])
             result = replies[len(calls) - 1]
             if isinstance(result, Exception):
                 raise result
@@ -814,11 +908,62 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
     def test_review_format_retry(self):
         wrong = '{"fields":"private-answer"}'
         _, row = self.review_attempt([wrong, wrong], "ACT-R05")
-        self.assertIn("(Expected summary, fields, gaps and risks)", row["error"])
+        self.assertIn("summary: missing", row["error"])
         _, row = self.review_attempt(["private-answer"] * 2, "ACT-R06")
         self.assertIn("answered in text", row["error"])
         self.review_attempt([wrong, ANSWER])
         self.review_attempt(['{"fields":wrong}'] * 2, "ACT-R05")
+
+    def test_review_rule_retry(self):
+        field = dict(ANSWER["fields"][0], suggest="private-answer", evidence_quote="")
+        risk = dict(ANSWER["risks"][0], severity="private-answer")
+        for raw, rule in ((dict(ANSWER, summary=" "), "summary: empty"),
+                          (dict(ANSWER, summary=None), "summary: expected text"),
+                          (dict(ANSWER, gaps="private-answer"), "gaps: expected a list"),
+                          (dict(ANSWER, fields={}), "fields: expected a list"),
+                          (dict(ANSWER, risks=False), "risks: expected a list"),
+                          (dict(ANSWER, fields=[field], gaps=[False], risks=[risk]), "fields entry 1: empty evidence_quote"),
+                          (dict(ANSWER, fields=[], gaps=[], risks=[risk]), "risks entry 1: invalid severity"),
+                          (dict(ANSWER, fields=[], gaps=[{"private-answer": 1}], risks=[]), "gaps entry 1: missing title")):
+            with self.subTest(rule=rule):
+                tasks = []
+                _, row = self.review_attempt([raw, raw], "ACT-R05", tasks=tasks)
+                self.assertEqual(tasks[1], tasks[0] + " Fix the previous format error (" + rule + ").")
+                self.assertEqual(row["error"], "ACT-R05: " + rule + ". Run the review again.")
+                self.assertLessEqual(len(row["error"]), 80)
+        for exc in (ValueError("private-answer"), json.JSONDecodeError("private-answer", "", 0)):
+            self.assertNotIn("private-answer", sp.live_review._format_error(exc, 0, 1, "{}"))
+
+    def test_review_coverage(self):
+        first, second = ANSWER["fields"]
+        raw = dict(ANSWER, fields=[dict(first, suggest=12, quote2="Pilot"), dict(second, evidence_quote=""), first],
+                   risks=[dict(ANSWER["risks"][0], severity="High"), None])
+        _, row = self.review_attempt([raw])
+        self.assertEqual(row["fields"], [dict(first, suggest="12")])
+        self.assertEqual(row["risks"][0]["severity"], "high")
+        line = "3 entries the model wrote in a wrong form were left out: fields 2, risks 1"
+        self.assertEqual(row["sources"]["left_out"], line)
+        js = (Path(FILES) / "static/demands.js").read_text()
+        script = js[js.index("  function reviewSources("):].split("\n  }", 1)[0] + "\n  }"
+        subprocess.run(["node", "-e", script + """
+const assert = require("node:assert/strict"), esc = String;
+const doc = {act_review: JSON.parse(process.argv[1])};
+assert.equal(reviewSources(doc).split(process.argv[2]).length, 2);
+doc.act_review.sources = {read: ["TAP"], left_out: process.argv[2]};
+assert.ok(reviewSources(doc).includes(process.argv[2]));
+delete doc.act_review.sources.left_out;
+assert.equal(reviewSources(doc), "TAP");
+""", json.dumps(row), line], check=True)
+        unusable = dict(ANSWER, fields=[dict(first, evidence_quote="")], gaps=[], risks=[])
+        _, clean = self.review_attempt([unusable, dict(ANSWER, fields=[dict(first, quote2="Pilot")])])
+        self.assertNotIn("left_out", clean["sources"])
+
+    def test_structured_review_missing_fields(self):
+        _, _, request = self.fake_portal(answer=dict(summary="Pilot planned", risks=ANSWER["risks"]))
+        self.assertIn(b"event: result", request(WRITER, "/act-review", {})[1])
+        row = self.store.ready_review(NUM)
+        self.assertEqual(row["risks"], ANSWER["risks"])
+        self.assertEqual(row["fields"], [])
 
     def test_review_limit_fallback(self):
         error = sp.ask_act.AskError("error")

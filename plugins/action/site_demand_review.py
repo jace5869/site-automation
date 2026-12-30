@@ -301,17 +301,19 @@ def step(store, a):
         return dict(rid=rid, evidence="" if parts else text, parts=parts, task=prompt(fields),
                     names=sorted(n for n in names if n), changed=True)
     answer, error = {}, a.get("reason") or ""
+    omitted = {}
     if a["ran"]:
         try:
-            answer = parse(a["raw"], fields)
+            answer = parse(a["raw"], fields, omitted=omitted)
             error = ""
         except (ValueError, TypeError, OverflowError, RecursionError) as exc:
             if not a["retry"]:
-                return dict(again=True)
-            error = "Unreadable ACT JSON after two attempts: " + str(exc)
+                return dict(again=True, task=prompt(fields, exc))
+            error = "Unreadable ACT JSON after two attempts: " + schema.rule(exc)
     else:
         error = error or "No evidence or ACT answer"
-    store.finish_review(num, a["rid"], a["model"], answer, error, a["unread"])
+    store.finish_review(num, a["rid"], a["model"], answer, error, a["unread"],
+                        coverage=schema.coverage(omitted) if not error else None)
     return dict(again=False, ready=not error, changed=True)
 
 

@@ -121,7 +121,7 @@ Each review request has up to 600 seconds. Set `demands_act_max_tokens` to an in
 |---|---|---|
 | ACT-R03 | Unexpected failure, or an older review without a specific code | Look up the demand number in the portal journal. Older runs may have no details. |
 | ACT-R04 | The answer ended inside the review JSON | Raise `demands_act_max_tokens` within the model's limit and run **Site portal - deploy**. |
-| ACT-R05 | The answer still broke a review rule after a retry | Check the rule shown and run the review again. |
+| ACT-R05 | After a retry, the answer still had invalid JSON, a bad summary or list, or no usable entries among those sent | Check the rule and location shown, then run the review again. |
 | ACT-R06 | The model replied in prose twice | Run the review again. |
 | ACT-R07 | The ACT result file is missing or unreadable | Check portal temporary storage and retry. |
 | ACT-R08 | Inputs changed before ACT could read them | Reload the demand and retry. |

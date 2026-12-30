@@ -1928,7 +1928,8 @@
         " files, ServiceNow fields and Discussion (" + (doc.messages || []).length + " messages).";
     }
     if (!r.sources) return "Source list unavailable for this review.";
-    if (!r.sources.not_read) return esc((r.sources.read || []).concat(r.sources.unread || []).join(" · "));
+    var omitted = r.sources.left_out ? "<div>" + esc(r.sources.left_out) + "</div>" : "";
+    if (!r.sources.not_read) return esc((r.sources.read || []).concat(r.sources.unread || []).join(" · ")) + omitted;
     var read = r.sources.read, skipped = r.sources.not_read;
     var count = read.filter(function (s) { return s.kind === "file"; }).length, listed = false;
     var names = read.map(function (s) {
@@ -1949,7 +1950,7 @@
         return '<div><span class="ar-file" title="' + esc(s.name) + '">' + esc(s.name) +
           '</span><span class="ar-pill">' + esc(reasons[s.reason]) + "</span><span>" +
           esc(s.detail.replace(/^.*? - /, "")) + "</span></div>";
-      }).join("") + "</details>" : "");
+      }).join("") + "</details>" : "") + omitted;
   }
 
   function citation(cite) {
