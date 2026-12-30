@@ -1,4 +1,10 @@
 ---
+- name: Check the reason setting
+  ansible.builtin.assert:
+    that: solarwinds_manage_reason_to in ['off', 'note']
+    fail_msg: 'SA-SWNODE-10: set solarwinds_manage_reason_to to "off" or "note".'
+    quiet: true
+
 - name: Collect picked SolarWinds nodes
   ansible.builtin.set_fact:
     _sw_picked_list: >-

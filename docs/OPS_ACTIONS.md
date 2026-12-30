@@ -46,14 +46,20 @@ Dry run and outcome:
 
 ### Adding the reason to the node's notes
 
-With `solarwinds_manage_reason_to: "note"`, the job finishes all hosts first. It then adds one note to
-each node whose unmanage window this run set. The note includes the window end, the AAP job ID when
-available and the trimmed reason. Control characters are removed. The whole note fits in 500 characters.
-Dry runs and Check mode preview the note. Re-manage never adds one.
+With `solarwinds_manage_reason_to: "note"`, the unmanage job finishes all hosts first. It then tries to
+add one note per window it set, only if the read-back showed the node unmanaged with the requested end.
+If the read-back failed, showed another end or still showed the node managed, the row stays `done` and
+the summary counts it as `not confirmed`. The job sends no note for that row.
 
-The job stops adding notes when fewer than three seconds remain. It never retries a note. The summary
-counts notes written, not written, unknown and skipped. A missing note leaves the host and job results
-unchanged. If the state is unknown, check the node's notes in SolarWinds before adding a note yourself.
+The note includes the window end, the AAP job ID when available and the trimmed reason. Control characters
+are removed. The whole note fits in 500 characters. Dry runs and Check mode show “would write the reason
+as a node note” without writing one. Only unmanage runs with `"note"` show the summary. Re-manage never adds a note.
+
+The job counts a note as `written` only when SolarWinds returns HTTP 200 or 201 with a node note ID in
+the returned JSON string. A refusal counts as `not written`. If the reply is missing or unclear, the state
+is `unknown`. Check the node's notes in SolarWinds before adding a note yourself. The job skips remaining
+confirmed windows when fewer than three seconds remain and counts them as `skipped`. It never retries a note.
+A missing note leaves the host and job results unchanged.
 
 **This has not yet been tested against a real SolarWinds server.** Run it once on one host and look at the node.
 No AAP set-up job is needed. To keep the reason in AAP only, set `solarwinds_manage_reason_to: "off"`.
@@ -156,7 +162,7 @@ The artifact is written before a failed host fails the job. A refused request st
 
 | Code | What happened | Fix |
 | --- | --- | --- |
-| SA-SWNODE-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. Use only `"off"` or `"note"` for `solarwinds_manage_reason_to`. |
+| SA-SWNODE-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. |
 | SA-SWNODE-02 | SolarWinds refused the login (HTTP 401/403), the query failed, SolarWinds was unreachable or the time budget expired. | For a refused login, check the account and its permissions. Otherwise check the SolarWinds connection and time budget. |
 | SA-SWNODE-03 | No unique name match. | Supply a unique node Caption or DNS name. |
 | SA-SWNODE-04 | Node identity changed before the write. | Verify the node identity and run the job again. |
@@ -164,7 +170,8 @@ The artifact is written before a failed host fails the job. A refused request st
 | SA-SWNODE-06 | The state after the write differs. | Inspect the node window in SolarWinds before retrying. |
 | SA-SWNODE-07 | The cluster could not be read. | Check the cluster name and VMware vCenter credential. |
 | SA-SWNODE-08 | SolarWinds login (address, user name or password) did not reach the job. | Use a credential whose type has the Injector configuration in aap/credential_types/solarwinds_manage.yml, with those fields filled. |
-| SA-SWNODE-09 | A note was refused or its state is unknown. The account may lack rights to manage nodes, this SolarWinds may not support creating notes, or the reply may have been lost. | Check the node's notes and the account's rights. Set `solarwinds_manage_reason_to: "off"` to keep the reason in the AAP job only. |
+| SA-SWNODE-09 | A note was refused or its state is unknown. The account may lack rights to manage nodes, this SolarWinds may not support creating notes, or the reply may be missing or unclear. | Check the node's notes and the account's rights. Set `solarwinds_manage_reason_to: "off"` to keep the reason in the AAP job only. |
+| SA-SWNODE-10 | Invalid reason setting. The job stopped before contacting SolarWinds. | Set `solarwinds_manage_reason_to` to `"off"` or `"note"` and run the job again. |
 | SA-HOSTMM-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. |
 | SA-HOSTMM-02 | Host or cluster missing or ambiguous, or cluster membership changed. | Check the inventory name and use a unique host or cluster. |
 | SA-HOSTMM-03 | Host disconnected. | Reconnect the host in vCenter. |

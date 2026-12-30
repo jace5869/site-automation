@@ -67,9 +67,14 @@ def trace_run(case, **options):
         def invoke(self, verb, args):
             events.append(("invoke", verb, args))
             super().invoke(verb, args)
+            if case == "still_managed":
+                self.nodes[0]["UnManaged"] = False
+            if case == "other_end":
+                self.nodes[0]["UnManageUntil"] = "2026-01-01T10:30:00Z"
 
     client = Recorder()
     client.deny = case == "error"
+    client.read_error = case == "read_failed"
     if case == "missing":
         client.nodes.clear()
     if case in ("already", "remanage"):
@@ -110,6 +115,10 @@ OFF = {
               "SA-SWNODE-05: HTTP 403. Fix: Check the account's node management rights and the node state."),
     "remanage": (BEFORE_WRITE + [("invoke", "Remanage", ["N:1"]), READ], "done", "", "remanaged node"),
 }
+for case, detail in (("read_failed", " (the read-back failed (read failed))"),
+                     ("other_end", " (SolarWinds shows the end 2026-01-01T10:30:00Z)"),
+                     ("still_managed", "")):
+    OFF[case] = (BEFORE_WRITE + [WRITE, READ], "done", "", OFF["managed"][3] + detail)
 
 
 class SolarWinds(unittest.TestCase):
@@ -124,9 +133,11 @@ class SolarWinds(unittest.TestCase):
     def test_note_starts_with_all_released_calls(self):
         for case, (events, result, code, why) in OFF.items():
             with self.subTest(case=case):
-                actual, row = trace_run(case, reason_to="note", reason="planned")
+                summary = {}
+                actual, row = trace_run(case, reason_to="note", reason="planned", summary=summary)
                 self.assertEqual(actual[:len(events)], events)
                 self.assertEqual((row["result"], row["code"]), (result, code))
+                self.assertEqual("reason_notice" in summary, case != "remanage")
                 if case == "managed":
                     self.assertEqual(actual[len(events):], ["clock", ("create", "Orion.NodeNotes", dict(
                         NodeID=1, AccountID="operator1", TimeStamp=WRITE[2][1],
@@ -138,6 +149,11 @@ class SolarWinds(unittest.TestCase):
                     self.assertEqual(actual, events)
                     if case == "check":
                         why += " ; would write the reason as a node note"
+                        self.assertEqual(summary["reason_notice"], sw.note_summary({}))
+                    if case in ("read_failed", "other_end", "still_managed"):
+                        why += " ; node note not written - SolarWinds did not confirm this window"
+                        self.assertEqual(summary["reason_notice"],
+                                         "Node notes: written 0, not written 0, unknown 0, skipped 0, not confirmed 1")
                     self.assertEqual(row["why"], why)
 
     def setUp(self):
@@ -239,6 +255,7 @@ class SolarWinds(unittest.TestCase):
 class NodeNoteTests(unittest.TestCase):
     picks = [PICK] + ["esx%02d | 192.0.2.%d | N:%d" % (i, i, i) for i in range(2, 6)]
     base = "https://sw.example.mil:17774/SolarWinds/InformationService/v3/Json/"
+    uri = b'"swis://sw.example.mil/Orion/Orion.NodeNotes/NodeNoteID=42"'
 
     def setUp(self):
         self.now = sw.rs.parse("2026-01-01T10:00:00Z")
@@ -249,6 +266,7 @@ class NodeNoteTests(unittest.TestCase):
         self.summary = {}
         self.delay = self.note_time = 0
         self.responses = {}
+        self.body = self.uri
         self.error = None
         self.apply = True
         self.client = sw.Manager("https://sw.example.mil", "CORP\\operator1", "test", timeout=30, retries=2,
@@ -281,17 +299,53 @@ class NodeNoteTests(unittest.TestCase):
             raise status
         if status >= 300:
             raise sw.rs.HTTPError(request.full_url, status, "private response", {}, None)
-        return NS(status=status, close=lambda: None)
+        self.reply = NS(status=status, length=len(self.body), read=Mock(side_effect=lambda size: self.body[:size]),
+                        close=Mock())
+        return self.reply
 
     def act(self, hosts=(PICK,), reason="planned", reason_to="note", **kwargs):
         return sw.run(self.client, hosts, "unmanage", "1h", False, clock=self.clock, reason_to=reason_to,
                       picked=[h for h in hosts if " | " in h], reason=reason, job_id=42, summary=self.summary, **kwargs)
 
     def test_invalid_switch_before_any_call(self):
+        self.assertIn("solarwinds_manage_reason_to", sw.ERROR_CODES["SA-SWNODE-10"])
+        self.assertEqual(sw.ERROR_CODES["SA-SWNODE-01"], "Supply a reason, valid options and hosts within the limit.")
         for value in (True, False, None, "", "NOTE", " note", "on", [], 1):
-            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'SA-SWNODE-01: .*"off" or "note"'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'SA-SWNODE-10: .*"off" or "note"'):
                 self.act(["esx01"], reason_to=value)
         self.assertEqual(self.events, [])
+
+    def test_create_requires_a_bounded_node_note_uri(self):
+        for status, body, written in (
+                (200, self.uri, True), (201, self.uri.ljust(4096), True),
+                (200, b"<html>login</html>", False), (202, self.uri, False), (204, b"", False),
+                (200, b"", False), (200, b"null", False), (201, b"[" + self.uri + b"]", False),
+                (200, b'"Orion.NodeNotes"', False), (200, b'"NodeNoteID=42"', False),
+                (200, b'\xff', False), (200, self.uri.ljust(5000), False)):
+            with self.subTest(status=status, size=len(body), written=written):
+                self.setUp()
+                self.responses[1] = status
+                self.body = body
+                row = self.act()[0]
+                self.assertEqual(len(self.notes), 1)
+                self.reply.close.assert_called_once_with()
+                if status in (200, 201):
+                    self.reply.read.assert_called_once_with(4096)
+                outcome = ("reason written as a node note" if written else
+                           "node note state unknown - look at the node in SolarWinds (SA-SWNODE-09)")
+                self.assertEqual(row["why"], OFF["managed"][3] + " ; " + outcome)
+                counts = {"written": 1} if written else {"unknown": 1}
+                self.assertEqual(self.summary["reason_notice"], sw.note_summary(counts))
+
+    def test_check_previews_only_would_unmanage_with_no_writes(self):
+        self.nodes[2].update(UnManaged=True, UnManageUntil=WRITE[2][2])
+        rows = sw.run(self.client, self.picks[:2], "unmanage", "1h", True, clock=self.clock,
+                      picked=self.picks[:2], reason_to="note", reason="planned", summary=self.summary)
+        self.assertEqual(rows[0]["why"], OFF["check"][3] + " ; would write the reason as a node note")
+        self.assertEqual(rows[1]["why"], OFF["already"][3])
+        self.assertEqual(self.summary["reason_notice"], sw.note_summary({}))
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.notes, [])
 
     def test_two_hosts_slow_first_and_exact_post(self):
         self.delay = 28
@@ -320,10 +374,11 @@ class NodeNoteTests(unittest.TestCase):
         rows = self.act(self.picks[:3] + ["esx01", "esx04"])
         self.assertEqual([r["result"] for r in rows], ["done", "unchanged", "failed", "unchanged", "done"])
         self.assertEqual([d["NodeID"] for _, d, _ in self.notes], [1, 4])
-        self.assertEqual(self.summary["reason_notice"], "Node notes: written 2, not written 0, unknown 0, skipped 0")
+        self.assertEqual(self.summary["reason_notice"],
+                         "Node notes: written 2, not written 0, unknown 0, skipped 0, not confirmed 0")
 
     def test_one_create_even_on_lost_reply(self):
-        self.responses = {1: 403, 2: 500, 3: TimeoutError(), 4: sw.rs.URLError("private response"), 5: 204}
+        self.responses = {1: 403, 2: 500, 3: TimeoutError(), 4: sw.rs.URLError("private response"), 5: 201}
         rows = self.act(self.picks)
         self.assertEqual([d["NodeID"] for _, d, _ in self.notes], [1, 2, 3, 4, 5])
         self.assertEqual(self.client.calls, 20)
@@ -332,7 +387,8 @@ class NodeNoteTests(unittest.TestCase):
         for row, outcome in zip(rows, expected):
             self.assertEqual((row["result"], row["code"]), ("done", ""))
             self.assertEqual(row["why"], OFF["managed"][3] + " ; " + outcome)
-        self.assertEqual(self.summary["reason_notice"], "Node notes: written 1, not written 1, unknown 3, skipped 0")
+        self.assertEqual(self.summary["reason_notice"],
+                         "Node notes: written 1, not written 1, unknown 3, skipped 0, not confirmed 0")
 
     def test_stop_with_less_than_three_seconds_left(self):
         self.note_time = 1.5
@@ -346,7 +402,8 @@ class NodeNoteTests(unittest.TestCase):
         self.assertEqual(len(self.writes), 5)
         for row in rows[2:]:
             self.assertEqual(row["why"], OFF["managed"][3] + " ; node note skipped, no time left in this run")
-        self.assertEqual(self.summary["reason_notice"], "Node notes: written 1, not written 0, unknown 1, skipped 3")
+        self.assertEqual(self.summary["reason_notice"],
+                         "Node notes: written 1, not written 0, unknown 1, skipped 3, not confirmed 0")
 
     def test_whole_note_limit_after_cleaning(self):
         self.act(reason=" \tA\x00B\x7fC\x85D\r\n" + "é" * 600 + " ")
@@ -525,11 +582,16 @@ class Survey(unittest.TestCase):
         extra = dict(sw_node_hosts="esx01", sw_node_reason="planned")
         run = self.playbook("solarwinds_node_manage", dict(extra, solarwinds_manage_reason_to="yes"))
         self.assertNotEqual(run.returncode, 0)
-        self.assertIn("SA-SWNODE-01: set solarwinds_manage_reason_to", run.stdout, run.stdout)
+        self.assertIn("SA-SWNODE-10: set solarwinds_manage_reason_to", run.stdout, run.stdout)
         self.assertNotIn("SA-SWNODE-08", run.stdout)
         run = self.playbook("solarwinds_node_manage", dict(extra, solarwinds_manage_reason_to="note"))
         self.assertIn("SA-SWNODE-08", run.stdout, run.stdout)
-        self.assertEqual(run.stdout.count("Node notes: written 0, not written 0, unknown 0, skipped 0"), 1, run.stdout)
+        self.assertEqual(run.stdout.count("Node notes: written 0, not written 0, unknown 0, skipped 0, not confirmed 0"),
+                         1, run.stdout)
+        run = self.playbook("solarwinds_node_manage",
+                            dict(extra, sw_node_action="remanage", solarwinds_manage_reason_to="note"))
+        self.assertIn("SA-SWNODE-08", run.stdout, run.stdout)
+        self.assertNotIn("Node notes:", run.stdout)
 
     def test_playbook_contract_without_credentials(self):
         # Exercise role discovery, module packaging, Check mode and artifact ordering on each core.

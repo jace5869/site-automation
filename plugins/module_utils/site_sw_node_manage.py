@@ -14,7 +14,6 @@ except ImportError:
 DURATIONS = ("30m", "1h", "2h", "4h", "8h", "12h", "24h", "72h", "until_remanage")
 PICK_EMPTY = "(no SolarWinds nodes available; run SolarWinds - refresh node pick list)"
 PICK_RE = re.compile(r"^N:(\d+)$")
-REASON_ERROR = 'SA-SWNODE-01: set solarwinds_manage_reason_to to "off" or "note".'
 DRY_RUN_BANNER = "DRY RUN - nothing was changed. Set 'Dry run?' to false to do it."
 
 
@@ -29,7 +28,26 @@ ERROR_CODES = {
     "SA-SWNODE-08": ("Use a credential whose type has the Injector configuration in "
                      "aap/credential_types/solarwinds_manage.yml, with those fields filled."),
     "SA-SWNODE-09": 'Check the node notes in SolarWinds or set solarwinds_manage_reason_to: "off".',
+    "SA-SWNODE-10": 'set solarwinds_manage_reason_to to "off" or "note".',
 }
+REASON_ERROR = "SA-SWNODE-10: " + ERROR_CODES["SA-SWNODE-10"]
+
+
+def _note_created(response):
+    if response.status not in (200, 201):
+        return False
+    # HTTPResponse.length is the remaining Content-Length before the read.
+    length = getattr(response, "length", None)
+    body = response.read(4096)
+    if isinstance(length, int) and len(body) != length:
+        return False
+    if len(body) >= 4096 and length != 4096:
+        return False  # Cannot prove the body ended without reading another byte.
+    try:
+        uri = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(uri, str) and "Orion.NodeNotes" in uri and "NodeNoteID=" in uri
 
 
 class Manager(rs.Manager):
@@ -50,6 +68,11 @@ class Manager(rs.Manager):
         self.calls += 1
         try:
             response = self.opener.open(req, timeout=self.timeout)
+            try:
+                if _note_created(response):
+                    return True
+            finally:
+                response.close()
         except rs.HTTPError as exc:
             exc.close()
             if 400 <= exc.code < 500:
@@ -57,8 +80,7 @@ class Manager(rs.Manager):
             raise rs.sw.SwisError("node note state unknown", "http")
         except (rs.URLError, OSError) as exc:
             raise rs.sw.SwisError("node note state unknown", rs.sw.kind_of(exc))
-        response.close()
-        return True
+        raise rs.sw.SwisError("node note state unknown", "http")
 
 
 def failed(host, number, detail, name=""):
@@ -174,8 +196,6 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz, wi
         if n["unmanaged"] and (end is None or end >= rs.parse(until)):
             return dict(row, why="already unmanaged until %s - left as it is" % (n["until"] or "?"))
         args.extend([rs.stamp(now), until, False])
-        if windows is not None:
-            windows[host] = (nid, until)
         window_text = rs.shown({"from": args[1], "until": until}, tz)
         detail = "until %s (%s)" % (until, window_text)
         if existing:
@@ -205,6 +225,8 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz, wi
         else:
             # Only the end is compared: the same start on both sides
             if rs.same({"from": args[1], "until": back["until"]}, {"from": args[1], "until": until}, tz):
+                if windows is not None and back["unmanaged"]:
+                    windows[host] = (nid, until)
                 return dict(row, result="done", why=why)
             if back["unmanaged"]:
                 return dict(row, result="done", why="%s (SolarWinds shows the end %s)" % (why, back["until"] or "?"))
@@ -232,6 +254,7 @@ NOTE_MESSAGES = {
     "not_written": "node note not written (SA-SWNODE-09)",
     "unknown": "node note state unknown - look at the node in SolarWinds (SA-SWNODE-09)",
     "skipped": "node note skipped, no time left in this run",
+    "not_confirmed": "node note not written - SolarWinds did not confirm this window",
 }
 
 
@@ -254,15 +277,20 @@ def _notes(client, rows, windows, reason, job_id, deadline, clock):
     for row in rows:
         if row["result"] == "would":
             row["why"] += " ; would write the reason as a node note"
-        if row["result"] != "done" or row["host"] not in windows:
+        if row["result"] != "done":
             continue
-        nid, until = windows.pop(row["host"])
-        outcome = "skipped"
-        if not stopped:
+        window = windows.pop(row["host"], None)
+        if window is None:
+            outcome = "not_confirmed"
+        elif stopped:
+            outcome = "skipped"
+        else:
+            nid, until = window
             now = clock()
             remaining = (deadline - now).total_seconds()
             if remaining < 3:
                 stopped = True
+                outcome = "skipped"
             else:
                 outcome = _write_note(client, nid, until, job, reason, now, remaining)
         row["why"] += " ; " + NOTE_MESSAGES[outcome]
@@ -280,8 +308,8 @@ def run(client, hosts, action, duration, check, forever_days=3650, budget=300, c
     span = duration_delta(duration, forever_days)
     windows = {} if reason_to == "note" and action == "unmanage" else None
     rows = _run_hosts(client, hosts, action, span, check, deadline, clock, tz, picked, windows)
-    if reason_to == "note":
-        counts = _notes(client, rows, windows, reason, job_id, deadline, clock) if windows else {}
+    if windows is not None:
+        counts = _notes(client, rows, windows, reason, job_id, deadline, clock)
         if summary is not None:
             summary["reason_notice"] = note_summary(counts)
     return rows

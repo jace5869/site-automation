@@ -21,7 +21,8 @@ def main():
     p = module.params
     if p["reason_to"] not in ("off", "note"):
         module.fail_json(msg=nodes.REASON_ERROR)
-    summary = {"reason_notice": nodes.note_summary({})} if p["reason_to"] == "note" else {}
+    add_notes = p["reason_to"] == "note" and p["action"] == "unmanage"
+    summary = {"reason_notice": nodes.note_summary({})} if add_notes else {}
     url, user, password, verify, ca = [
         os.environ.get("SOLARWINDS_MANAGE_" + key, "") for key in ("URL", "USERNAME", "PASSWORD", "VERIFY", "CA_PATH")]
     try:
@@ -41,7 +42,7 @@ def main():
             client = nodes.Manager(url, user, password, verify=verify.strip().lower() not in ("0", "false", "no", "off"),
                                    ca_path=ca, timeout=p["timeout"], retries=0)
             options = {}
-            if p["reason_to"] == "note":
+            if add_notes:
                 # Even if pasted into the survey, keep our own login details out of the node note.
                 reason = nodes.clean_reason(p["reason"])
                 for private in (client.url, url.strip(), client._auth.split()[-1], password):

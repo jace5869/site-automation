@@ -4,8 +4,11 @@
 
 - **SolarWinds - unmanage / re-manage hosts** can now add the reason to the node's notes in SolarWinds.
   The default keeps it in AAP. After all hosts finish, the job uses any time left to add one note per
-  window it set (500 characters including the end time and job ID). A missing note leaves the host result
-  unchanged. Untested against real SolarWinds. Run it once on one host and look at the node.
+  confirmed unmanage window (500 characters including the end time and job ID). The summary counts
+  unconfirmed windows separately. Only a reply with the node note ID counts as written. A missing note
+  leaves the host result unchanged. Check mode previews the write. Re-manage has no notes or note summary.
+  An invalid setting stops the job before it contacts SolarWinds (`SA-SWNODE-10`).
+  Untested against real SolarWinds. Run it once on one host and look at the node.
 
 **To set up** — set `solarwinds_manage_reason_to: "note"` to enable notes. No AAP set-up job is needed.
 

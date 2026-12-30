@@ -229,8 +229,8 @@ class W1MissingCredMessage(unittest.TestCase):
         client = nodes.Manager(SENTINEL_URL, SENTINEL_USER, SENTINEL_PASS, opener=Mock())
         token = client._auth.split()[-1]
         node = dict(NodeID=17, Caption="app01", UnManaged=False)
-        client.query = Mock(side_effect=[[node], site_swis.SwisError("read-back failed")])
-        client.invoke = Mock()
+        client.query = Mock(return_value=[node])
+        client.invoke = Mock(side_effect=lambda verb, args: node.update(UnManaged=True, UnManageUntil=args[2]))
         client.create = Mock(side_effect=site_swis.SwisError("private response", "note_refused"))
         pick = "app01 | 192.0.2.17 | N:17"
         with patch.object(nodes, "Manager", return_value=client):
