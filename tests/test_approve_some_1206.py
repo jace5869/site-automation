@@ -280,19 +280,6 @@ send.onclick().then(() => {
             self.assertEqual(self.posts, [(DENY, {})])
             self.posts.clear()
 
-    def test_unavailable_before_deny(self):
-        unavailable = 502, {"error": "SA-DISK-09: Could not confirm the approval in AAP - refresh Approvals."}
-        template = "workflow_job_templates/49/"
-        for code in (-1, 503):
-            for path in ("workflow_jobs/91/", "jobs/92/", template):
-                with patch.dict(self.replies, {path: (code, {})}):
-                    self.assertEqual(self.post(), unavailable, path)
-                    self.assertEqual(self.posts, [])
-            # Fail only the final template read, after inventory and launch access were checked.
-            with patch.dict(self.replies), patch.object(self.p, "launch_guard", side_effect=lambda *a: self.replies.update({template: (code, {})})):
-                self.assertEqual(self.post(), unavailable)
-                self.assertEqual(self.posts, [])
-
     def test_launch_failure(self):
         for reply in ((500, {}), (201, None), (200, {}), (201, {"workflow_job": True}), (201, {"id": "123"}),
                       (201, {"id": 100, "job": 91}), (201, {"workflow_job": 1, "id": True}), (201, {"id": 100, "job": 100.0}),

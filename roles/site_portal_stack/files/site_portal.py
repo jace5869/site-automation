@@ -4220,7 +4220,7 @@ class Portal(object):
                 mine.remove(t)
 
     # -- an action
-    def _action_inventory(self, name, a, raise_on_unavailable=False):
+    def _action_inventory(self, name, a):
         """Bind a built-in action to the AAP template and inventory for this request."""
         if a.get("discovered") or "limit_inv" in a or not any(v["kind"] in ("hosts", "inventory_host") for v in a["vars"].values()):
             return a, ""
@@ -4229,8 +4229,6 @@ class Portal(object):
             return a, off or "template not found in AAP"
         kind = "workflow_job_templates" if a["aap"]["type"] == "workflow" else "job_templates"
         code, row = self.aap.call("GET", "%s/%d/" % (kind, tid))
-        if raise_on_unavailable and (code < 0 or code >= 500):
-            raise ConnectionError("AAP template unavailable")
         iid = row.get("inventory") if code == 200 and isinstance(row, dict) else None
         raw = iid                                  # field 1.164.1: what AAP itself says, for the live re-read at launch
         if kind == "workflow_job_templates" and code == 200 and isinstance(row, dict) and iid is None:
@@ -6121,13 +6119,13 @@ class Portal(object):
                         or pending[0]["summary_fields"]["source_workflow_job"]["id"] != wid):
                     return invalid
                 jid = self.wf_info[wid]["disk_job"]
-                action, why = self._action_inventory(name, action, raise_on_unavailable=True)
+                action, why = self._action_inventory(name, action)
                 if why or ap["template_key"] != "wf_%d" % action["tid"]:
                     return invalid
                 code, run = self.aap.call("GET", "workflow_jobs/%d/" % wid)
                 if (code != 200 or type(run["id"]) is not int or run["id"] != wid or run["name"] != DISK_WORKFLOW
                         or run["status"] != "running" or run["workflow_job_template"] != action["tid"]):
-                    return unavailable if code < 0 or code >= 500 else invalid
+                    return invalid
                 extra = run["extra_vars"]
                 if isinstance(extra, str):
                     extra = site_aap.vars_of(extra)
@@ -6137,7 +6135,7 @@ class Portal(object):
                 # Re-read the actual check job before denying. A cached display is not authority for the selection.
                 code, job = self.aap.call("GET", "jobs/%d/" % jid)
                 if code != 200 or type(job["id"]) is not int or job["id"] != jid or job["status"] != "successful":
-                    return unavailable if code < 0 or code >= 500 else invalid
+                    return invalid
                 art = job["artifacts"]
                 if str(art["disk_cleanup_plan_workflow"]) != str(wid) or disk_choices(art) != choices:
                     return invalid
@@ -6155,7 +6153,7 @@ class Portal(object):
                 code, template = self.aap.call("GET", "workflow_job_templates/%d/" % action["tid"])
                 if (code != 200 or template["id"] != action["tid"] or template["name"] != DISK_WORKFLOW
                         or template["ask_variables_on_launch"] is not True or template["ask_limit_on_launch"] is not True):
-                    return unavailable if code < 0 or code >= 500 else invalid
+                    return invalid
                 code, result = self._post_decision(cn, ip, aid, "deny", ap)
                 if code != 200 or result.get("ok") is not True or result.get("decision") != "deny":
                     return unavailable
