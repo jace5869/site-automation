@@ -46,11 +46,11 @@ class Stop(Exception):
     def __init__(self, number, cause, text=None):
         self.number = number
         self.cause = cause
-        self.text = text or STOPS[number]
+        self.text = STOPS[number] if text is None else text
         super().__init__(self.message(()))
 
     def message(self, secrets):
-        return "SA-ARIA-%02d: %s. See docs/VMWARE.md#aria-troubleshooting" % (self.number, redact(self.text, secrets))
+        return "SA-ARIA-%02d: %s. See docs/VMWARE.md#aria-troubleshooting" % (self.number, display(self.text, secrets))
 
 
 class _Stale(Exception):
@@ -63,22 +63,46 @@ def redactions(values):
     return sorted(forms, key=len, reverse=True)
 
 
+def scalar(value):
+    """Keep invalid values out of both display text and matching keys."""
+    if isinstance(value, str):
+        return value
+    if type(value) is int:
+        return str(value)
+    return None
+
+
+def contains_secret(value, secrets):
+    """Upper and lower case can match even when casefold does not."""
+    folded, upper, lower = value.casefold(), value.upper(), value.lower()
+    return any(s.casefold() in folded or s.upper() in upper or s.lower() in lower for s in secrets)
+
+
 def redact(value, secrets):
-    """Hide the whole string if it contains any secret form, even when case folding changes length."""
-    folded = value.casefold()
-    return "[redacted]" if any(secret.casefold() in folded for secret in secrets) else value
+    return "[redacted]" if contains_secret(value, secrets) else value
+
+
+def display(value, secrets, limit=None, strip=False, pattern=None):
+    """Check the original scalar before any stripping, shortening or formatting."""
+    text = scalar(value)
+    if text is None or (pattern and not pattern.fullmatch(text)):
+        return "[not shown]"
+    text = redact(text, secrets)
+    return (text.strip() if strip else text)[:limit]
 
 
 def redirect(location, own, secrets):
     """Say the redirect target's host only: never its path or query."""
-    try:
-        host = urlsplit(location).hostname if "//" in location else own
-    except ValueError:
-        host = ""
-    if not host or not HOST.match(host):
-        host = "another address"
-    else:
-        host = redact(host, redactions(secrets))
+    forms = redactions(secrets)
+    host = "another address"
+    if isinstance(location, str) and not contains_secret(location, forms):
+        try:
+            target = urlsplit(location).hostname if "//" in location else own
+        except ValueError:
+            target = None
+        target = display(target, forms)
+        if HOST.fullmatch(target):
+            host = target
     return "the address answered with a redirect to %s - enter the Aria server's own name" % host
 
 
@@ -135,7 +159,7 @@ class Client:
                     events.put(Stop(9, "Answer shorter than Content-Length"))
                     return
                 keep = not response.will_close
-                events.put((response.status, data, response.getheader("Location") or "", conn if keep else None))
+                events.put((response.status, data, response.getheader("Location"), conn if keep else None))
             except ssl.SSLError as exc:
                 events.put(Stop(3, type(exc).__name__))
             except STALE as exc:
@@ -187,11 +211,12 @@ class Client:
             status, data, location = self._exchange("GET" if body is None else "POST", path, body, headers, deadline)
             if status == 401 and self.token and scheme != schemes[-1]:
                 continue
-            if 300 <= status < 400:       # never followed: it could carry the token elsewhere
-                raise Stop(5, "%s HTTP %d" % (operation, status), text=redirect(location, self.host, self.secrets))
-            if not 200 <= status < 300:
+            if type(status) is not int or not 200 <= status < 300:
+                cause = "%s HTTP %s" % (operation, display(status, redactions(self.secrets)))
+                if type(status) is int and 300 <= status < 400:    # never forward the token
+                    raise Stop(5, cause, text=redirect(location, self.host, self.secrets))
                 login = operation == "acquire" and status in (400, 401, 403)
-                raise Stop(4 if login else 5, "%s HTTP %d" % (operation, status))
+                raise Stop(4 if login else 5, cause)
             if self.token:
                 self.scheme, self.known = scheme, True
             if operation == "release":

@@ -29,6 +29,7 @@ from contextlib import contextmanager
 import datetime as dt
 import math
 import os
+import re
 import signal
 import time
 
@@ -36,7 +37,7 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils import site_report_db as db
 from ansible.module_utils import site_vcenters as vc
 from ansible.module_utils import site_vm_metrics_db as store
-from ansible.module_utils.site_aria import API, RESOURCE_ID, Client, Stop, redact, redactions
+from ansible.module_utils.site_aria import API, RESOURCE_ID, Client, Stop, contains_secret, display, redactions, scalar
 
 SLOT = 300
 SLOTS = 86400 // SLOT
@@ -60,6 +61,7 @@ NO_MATCH = "not imported: no instance UUID match"
 RESERVE = 120       # seconds kept at the end for the last commit, pruning and the token release
 LISTED = 200        # rows per list in the job output; the counts beside them are complete
 SAMPLE_VMS = 3
+VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z .()_-]{0,63}")
 
 
 class Deadline(BaseException):
@@ -74,41 +76,36 @@ def midnight(day):
     return int(dt.datetime.combine(day, dt.time(), dt.timezone.utc).timestamp())
 
 
-def vcenter_cause(failed):
+def vcenter_cause(failed, secrets):
     """Short, with the vCenter names, without the driver's text."""
-    names = ", ".join(s["name"] for s in failed) or "none read"
-    text = " ".join(s["error"] for s in failed).lower()
+    names = ", ".join(display(s["name"], secrets) for s in failed) or "none read"
+    errors = [s["error"].lower() for s in failed if isinstance(s["error"], str)]
     for words, cause in (("refused the login", "vCenter login refused"), ("no permission", "vCenter account has no permission"),
                          ("certificate", "vCenter TLS failed"), ("ssl", "vCenter TLS failed")):
-        if words in text:
+        if any(words in error for error in errors):
             return "%s: %s" % (cause, names)
     return "vCenter not read: %s" % names
 
 
 def inventory(module):
     def read(si, content, name):
-        center = vc.instance_uuid(content)
+        # Keep the original type. vc.instance_uuid stringifies the property.
+        center = scalar(getattr(getattr(content, "about", None), "instanceUuid", ""))
         props = ["name", "config.instanceUuid", "config.template"]
         # Templates stay in: a UUID they share with a VM makes that VM ambiguous.
-        return [dict(vcenter=center, vm_uuid=str(pr.get("config.instanceUuid") or ""), name=str(pr.get("name") or ""),
+        return [dict(vcenter=center, vm_uuid=scalar(pr.get("config.instanceUuid", "")), name=display(pr.get("name", ""), ()),
                      template=bool(pr.get("config.template"))) for vm, pr in vc.vm_properties(content, props)]
 
     p = module.params
     done, statuses = vc.each_vcenter(module, read, p["vcenters"], p["validate_certs"], fail_empty=False)
     failed = [s for s in statuses if not s["ok"]]
     if failed or not done:
-        raise Stop(10, vcenter_cause(failed))
+        raise Stop(10, vcenter_cause(failed, redactions(module.no_log_values)))
     return [vm for _, vms in done for vm in vms]
 
 
 def identity(center, uid):
-    return center.strip().lower(), uid.strip().lower()
-
-
-def display(value, secrets, limit=64, strip=False):
-    """Redact the whole field before cutting it for the report. Never cut a matching key."""
-    text = redact(str(value), secrets)
-    return (text.strip() if strip else text)[:limit]
+    return (scalar(center) or "").strip().lower(), (scalar(uid) or "").strip().lower()
 
 
 def match(resources, vms, report, secrets):
@@ -124,16 +121,16 @@ def match(resources, vms, report, secrets):
             kind = kind.get("name") if isinstance(kind, dict) else None
             if isinstance(kind, str):
                 if len(names) < LISTED:
-                    names.add(display(kind, secrets))
+                    names.add(display(kind, secrets, 64))
                 if kind in API["identifiers"].values():
-                    values[kind].append(str(field.get("value") or ""))
+                    values[kind].append(field.get("value"))
         ids = {k: values[v][0] if len(values[v]) == 1 else "" for k, v in API["identifiers"].items()}
         k = identity(ids["vc"], ids["uid"])
         rid = r.get("identifier")
         valid = isinstance(rid, str) and RESOURCE_ID.match(rid)
-        name = display(ids["name"], secrets, 255, strip=True) or display(key.get("name") or "", secrets, 255)
+        name = display(ids["name"], secrets, 255, strip=True) or display(key.get("name", ""), secrets, 255)
         rows.append((rid if valid else None, k if k[0] and k in held else None,
-                     display(rid, secrets), name, display(ids["vc"], secrets, strip=True)))
+                     display(rid, secrets, 64), name, display(ids["vc"], secrets, 64, strip=True)))
     aria = Counter(k for _, k, *_ in rows if k)
     rids = Counter(rid.lower() for rid, *_ in rows if rid)
     repeated = {k for rid, k, *_ in rows if rid and k and rids[rid.lower()] > 1}
@@ -163,8 +160,8 @@ def match(resources, vms, report, secrets):
             count += 1
             if len(left) >= LISTED:
                 continue
-            entry = dict(name=display(vm["name"], secrets, 255), vcenter=display(vm["vcenter"], secrets),
-                         vm_uuid=display(vm["vm_uuid"], secrets))
+            entry = dict(name=display(vm["name"], secrets, 255), vcenter=display(vm["vcenter"], secrets, 64),
+                         vm_uuid=display(vm["vm_uuid"], secrets, 64))
             if k in repeated:
                 entry["reason"] = "listed twice"
             left.append(entry)
@@ -274,7 +271,7 @@ def describe(column, slots):
     return "%d samples, %s to %s %s, mean %s" % (len(v), number(min(v)), number(max(v)), unit, number(sum(v) / len(v)))
 
 
-def sample(client, matched, day, report):
+def sample(client, matched, day, report, secrets):
     """Check only: up to three matched VMs, the newest whole day, as Import would store it. Nothing is written."""
     pick = sorted(matched, key=lambda r: (matched[r]["name"], r))[:SAMPLE_VMS]
     start = midnight(day)
@@ -282,7 +279,7 @@ def sample(client, matched, day, report):
     report["sample"] = []
     for r in pick:
         vm = matched[r]
-        entry = dict(vm=vm["name"], day=str(day))
+        entry = dict(vm=display(vm["name"], secrets), day=str(day))
         row = rows.get((vm["vcenter"], vm["vm_uuid"], day, SLOT))
         if row:
             config, incoming = row
@@ -302,7 +299,7 @@ def db_operation():
     except Stop:
         raise
     except Exception as exc:
-        number = exc.args[0] if exc.args and isinstance(exc.args[0], int) else ""
+        number = exc.args[0] if exc.args and type(exc.args[0]) is int else ""
         raise Stop(8, ("%s %s" % (type(exc).__name__, number)).strip())
 
 
@@ -416,18 +413,18 @@ def run(module, env, report, now, held):
     client.login(env)
     version = client.request("version")
     secrets = redactions(module.no_log_values)
-    report["version"] = display(version.get("version") or version.get("releaseName") or "unknown", secrets)
+    report["version"] = display(version.get("version", version.get("releaseName", "unknown")), secrets, pattern=VERSION)
     del version
     matched = match(client.resources(), inventory(module), report, secrets)
     if not matched:
         raise Stop(6, "No VM matched by instance UUID")
     if not importing:
-        sample(client, matched, days[0], report)
+        sample(client, matched, days[0], report, secrets)
         report.update(result="Check only: %d VMs matched, nothing written" % len(matched), complete=True)
         return
     # A credential reflected into inventory metadata must never enter a stored name or key.
     for vm in matched.values():
-        if any(secret.casefold() in vm[k].casefold() for secret in secrets for k in ("name", "vcenter", "vm_uuid")):
+        if any(contains_secret(vm[k], secrets) for k in ("name", "vcenter", "vm_uuid")):
             raise Stop(6, "Unsafe inventory metadata")
     report.update(days_imported=0, days_without_data=0, days_already=0, vm_days_stored=0)
     with database(env, p, report) as conn:
@@ -456,7 +453,7 @@ def public(value, secrets):
     if isinstance(value, list):
         return [public(item, secrets) for item in value]
     if isinstance(value, str):
-        return redact(value, secrets)
+        return display(value, secrets)
     return value
 
 
@@ -493,12 +490,13 @@ def main():
         if held:
             held[0].release()               # its own short limit
     except Exception as exc:
-        report["release"] = "token not released (%s) - it expires on its own" % getattr(exc, "cause", type(exc).__name__)
+        cause = display(getattr(exc, "cause", type(exc).__name__), redactions(module.no_log_values))
+        report["release"] = cause if cause == "[redacted]" else "token not released (%s) - it expires on its own" % cause
     changed = any(report.get(k) for k in ("created", "written", "deleted", "points_pruned"))
     secrets = redactions(module.no_log_values)
     report = public(report, secrets)
     if error:
-        module.fail_json(changed=changed, msg=error.message(secrets), cause=public(error.cause, secrets),
+        module.fail_json(changed=changed, msg=error.message(secrets), cause=display(error.cause, secrets),
                          full_log=public("AAP > Jobs > this job > Output", secrets), history=report)
         return
     module.exit_json(changed=changed, msg=public(report.get("result", ""), secrets), history=report)
