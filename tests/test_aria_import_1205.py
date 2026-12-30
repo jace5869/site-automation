@@ -177,9 +177,25 @@ class Import(unittest.TestCase):
         self.assertIn("[redacted]", out["history"]["release"])
 
     def test_f1_token_with_password_prefix(self):
-        self.env["REPORT_DB_PASSWORD"] = "test-only"
+        self.env["REPORT_DB_PASSWORD"] = TOKEN[:9]
+        self.env["VMWARE_PASSWORD"] = TOKEN[:14]
+        self.env["ARIA_PASSWORD"] = TOKEN[:18]
         self.api.version = TOKEN
-        self.assertEqual(self.launch()["history"]["version"], "[redacted]")
+        with patch("aria_fake.PASSWORD", self.env["ARIA_PASSWORD"]), patch.object(aria, "public", wraps=aria.public) as redact:
+            self.assertEqual(self.launch()["history"]["version"], "[redacted]")
+        for call in redact.call_args_list:
+            self.assertEqual(call.args[1], [TOKEN, TOKEN[:18], TOKEN[:14], TOKEN[:9]])
+
+    def test_a1_reflected_password_with_spaces(self):
+        password = self.env["ARIA_PASSWORD"] = "  fake-secret-pass  "
+        self.env["VMWARE_PASSWORD"] = "  abc  "
+        self.api.rows += [resource(rid(1), None, name=password), resource(rid(2), None, name="  abc  ")]
+        self.api.version = "  " + "x" * 53 + password.strip()
+        with patch("aria_fake.PASSWORD", password), patch.object(api.Client, "release", side_effect=api.Stop(5, password.strip())):
+            out = self.launch()
+        self.assertNotIn(password.strip(), json.dumps(out))
+        self.assertEqual([r["name"] for r in out["history"]["not_imported_resources"]], ["[redacted]"] * 2)
+        self.assertEqual(out["history"]["version"], ("  " + "x" * 53 + "[redacted]")[:64])
 
     def test_f2_redact_before_cut(self):
         short, long = "x" * 55, "y" * 246
@@ -254,6 +270,26 @@ class Import(unittest.TestCase):
         self.assertEqual(api.API.get("max_resources"), 200000)
         self.assertEqual(api.API["max_body"], 32 * 1024 * 1024)
 
+    def test_a4_full_resource_pages(self):
+        client = api.Client(self.env, time.monotonic() + 30, set())
+        for total, totals in ((100000, False), (100000, True), (200000, True), (200001, False)):
+            with self.subTest(total=total, totals=totals):
+                def pages():
+                    for start in range(0, total + 1, 200):
+                        reply = dict(resourceList=[dict(identifier=rid(i)) for i in range(start, min(start + 200, total))])
+                        if totals:
+                            reply["pageInfo"] = dict(totalCount=total)
+                        yield reply
+
+                client.request = Mock(side_effect=pages())
+                if total > 200000:
+                    with self.assertRaisesRegex(api.Stop, "SA-ARIA-09") as stop:
+                        sum(1 for _ in client.resources())
+                    self.assertIn("200000 resources", stop.exception.cause)
+                else:
+                    self.assertEqual(sum(1 for _ in client.resources()), total)
+                self.assertEqual(client.request.call_count, total // 200 + 1)
+
     def test_f5_no_percentage_after_midday_resize(self):
         del self.api.values["cpu|usagemhz_average"]
         self.api.values.update({"cpu|usage_average": 95, "cpu|corecount_provisioned": 8})
@@ -268,7 +304,34 @@ class Import(unittest.TestCase):
         self.api.slot_ranges = {"cpu|corecount_provisioned": slice(144), "cpu|usagemhz_average": slice(72, 216)}
         self.launch(IMPORT)
         for _, _, cpu in self.conn.column("cpu"):
-            self.assertEqual(cpu, [1234] * 216 + [db.MISSING] * 72)
+            self.assertEqual(cpu, [1234] * 144 + [db.MISSING] * 144)
+
+    def test_a2_mhz_cannot_validate_percentages(self):
+        for cores, mhz_start, current in ((8, 144, 8), (8, 0, 16), (4.5, 0, 8)):
+            with self.subTest(cores=cores, mhz_start=mhz_start, current=current):
+                self.conn = Database()
+                self.addCleanup(self.conn.conn.close)
+                self.api.values.update({"cpu|usage_average": 95, "cpu|corecount_provisioned": cores,
+                                        "cpu|usagemhz_average": 2000})
+                self.api.slot_ranges = {"cpu|usagemhz_average": slice(mhz_start, None)}
+                if cores == 8:
+                    self.api.slot_ranges.update({"cpu|corecount_provisioned": slice(144), "cpu|usage_average": slice(144, None)})
+                self.launch(IMPORT, days=7)
+                self.assertEqual([cpu for _, _, cpu in self.conn.column("cpu")], [None] * 7)
+                for _, _, mhz in self.conn.column("mhz"):
+                    self.assertEqual(mhz, [db.MISSING] * mhz_start + [2000] * (288 - mhz_start))
+                self.assertNotIn("cpu", self.launch()["history"]["sample"][0]["values"])
+                done = inventory()
+                done[0][1]["vms"][0].update(host_mhz=None, cpus=current)
+                p = dict(READ, min_days=1, db_days=7, history_tables=db.history_tables(self.conn))
+                self.assertEqual(rs.read_history(self.conn, done, p, NOW - 86400), 0)
+
+    def test_a5_refused_vm_day_does_not_count_short_cpu(self):
+        del self.api.values["cpu|usagemhz_average"]
+        self.api.values["mem|usage_average"] = 140
+        report = self.launch(IMPORT)["history"]
+        self.assertEqual(report["left_out"], {"value out of range: mem|usage_average": 2})
+        self.assertEqual(report["too_few"], {})
 
     def test_f6_missing_values_rolls_back_first_batch_and_retries(self):
         self.content = center(51)
@@ -285,17 +348,57 @@ class Import(unittest.TestCase):
         self.assertEqual(len(self.conn.dump()), 102)
 
     def test_f7_empty_days_are_asked_again(self):
-        self.api.missing = {rid()}
-        r = self.launch(IMPORT)["history"]
-        self.assertEqual(r["result"], "0 of 2 days imported, 2 without data")
-        self.assertEqual(r["days_imported"], 0)
-        self.assertFalse(r["complete"])
-        self.assertFalse(db.aria_days(self.conn, BEFORE, YESTERDAY))
-        self.api.missing, self.api.queries = set(), []
+        for reply in (dict(missing={rid()}), dict(values={}), dict(samples={rid(): 143})):
+            with self.subTest(reply=reply):
+                self.api = Suite()
+                vars(self.api).update(reply)
+                r = self.launch(IMPORT)["history"]
+                self.assertEqual(r["result"], "0 of 2 days imported, 2 without data")
+                self.assertEqual((r["days_imported"], r["written"]), (0, 0))
+                self.assertFalse(r["complete"])
+                self.assertFalse(db.aria_days(self.conn, BEFORE, YESTERDAY))
+                self.assertEqual(self.stats_days(), [ms(YESTERDAY), ms(BEFORE)])
+        self.api = Suite()
         self.launch(IMPORT)
         self.assertEqual(self.stats_days(), [ms(YESTERDAY), ms(BEFORE)])
 
+    def test_a3_accepted_but_unwritten_days(self):
+        with patch.object(db, "write", return_value=0):
+            report = self.launch(IMPORT)["history"]
+        self.assertEqual(report["result"], "0 of 2 days imported, 2 without data")
+        self.assertFalse(report["complete"])
+
     def test_f8_plan_skips_survey_and_schedule_without_credential(self):
+        for check in (False, True):
+            with self.subTest(check=check):
+                j = setup.Templates(Mock(), dict(catalog=[ENTRY], only=[], overwrite=False, label_portal="none"), check)
+                j.resolve, j.org_id, j.project, j.creds = Mock(), 1, 5, dict(vmware=[], report_db=[])
+                j.all = Mock(return_value=[])
+                j.write = Mock()
+                steps = j.plan()
+                self.assertEqual(steps, [])
+                self.assertIn("aria_operations", j.results[0]["why"])
+                j.surveys(steps)
+                self.assertFalse(j.problems)
+                self.assertFalse(j.survey_adds)
+                j.api.call.assert_not_called()
+                j.write.assert_not_called()
+
+    def test_a8_existing_template_reconciles_without_credential(self):
+        entry, = [e for e in CATALOG if e["name"] == "Health check"]
+        questions = [setup.survey_question(q) for q in entry["survey"]]
+        j = setup.Templates(Mock(), dict(catalog=[entry], only=[], overwrite=False, label_portal="none"), False)
+        j.resolve, j.org_id, j.project, j.creds = Mock(), 1, 5, {}
+        j.all = Mock(return_value=[dict(id=7, name=entry["name"], organization=1, project=5, playbook=entry["playbook"])])
+        j.api.call.side_effect = [(200, dict(spec=questions[:-1])), (200, dict(survey_enabled=True))]
+        j.write = Mock()
+        steps = j.plan()
+        self.assertIn("machine", j.results[0]["why"])
+        j.surveys(steps)
+        self.assertFalse(j.problems)
+        j.write.assert_called_once_with("POST", "job_templates/7/survey_spec/", dict(name="", description="", spec=questions))
+
+    def test_a8_existing_aria_reconciles_without_credential(self):
         for spec in ([], [setup.survey_question(q) for q in ENTRY["survey"]]):
             with self.subTest(enabled=bool(spec)):
                 j = setup.Templates(Mock(), dict(catalog=[ENTRY], only=[], overwrite=False, label_portal="none"), False)
@@ -303,12 +406,10 @@ class Import(unittest.TestCase):
                 j.all = Mock(return_value=[dict(id=7, name=ENTRY["name"], organization=1, project=5, playbook=ENTRY["playbook"])])
                 j.api.call.side_effect = [(200, dict(spec=spec)), (200, dict(survey_enabled=bool(spec))), (200, dict(results=[]))]
                 j.write = Mock()
-                steps = j.plan()
-                self.assertEqual(steps, [])
-                self.assertIn("aria_operations", j.results[0]["why"])
-                j.surveys(steps)
+                j.surveys(j.plan())
                 self.assertFalse(j.problems)
-                j.write.assert_not_called()
+                self.assertEqual([c.args[1] for c in j.write.call_args_list],
+                                 ([] if spec else ["job_templates/7/survey_spec/", "job_templates/7/"]) + ["job_templates/7/schedules/"])
 
     def test_f9_valid_json_shorter_than_content_length(self):
         self.api.short_version = True
@@ -640,6 +741,39 @@ class Import(unittest.TestCase):
                     data = {MODE["variable"]: mode, DAYS["variable"]: days, "ansible_check_mode": check}
                     self.assertEqual(render(args["mode"], data), CHECK if check else mode)
                     self.assertEqual(int(render(args["days"], data)), int(days))
+
+    def test_a7_collector_ignores_active(self):
+        config = dict(name="app0000", cpus=8, memory_mb=16384)
+        db.write(self.conn, {("vc", "vm-0", DAY - dt.timedelta(days=i), 300):
+                             (config, dict(cpu=samples(1000), mem=samples(2000))) for i in range(7)})
+        self.conn.conn.execute("UPDATE vm_metric_day SET active=X'00'")
+        done = inventory()
+        self.assertEqual(rs.read_history(self.conn, done, READ, NOW), 1)
+        st = done[0][1]["vms"][0]["stats"]
+        self.assertEqual((st["cpu_p95"], st["mem_p95"]), (10, 20))
+
+    def test_a7_discarded_memory_days_contribute_nothing(self):
+        conn = Database(aria_table=True, aria_version=True)
+        self.addCleanup(conn.conn.close)
+        config = dict(name="app0000", cpus=8, memory_mb=16384)
+        db.write(conn, {("vc", "vm-0", DAY - dt.timedelta(days=i), 300):
+                        (config, dict(cpu=samples(1000), mhz=samples(2000), consumed=samples(15 * 1024 * 1024)))
+                        for i in range(7)})
+        done = inventory()
+        vm = done[0][1]["vms"][0]
+        vm["host_mhz"] = None
+        p = dict(READ, history_tables=db.history_tables(conn))
+        self.assertEqual(rs.read_history(conn, done, p, NOW), 1)
+        baseline = vm["stats"]
+        db.write(conn, {("vc", "vm-0", DAY - dt.timedelta(days=i), 300):
+                        (dict(config, cpus=None), dict(mem=samples(1000), mhz=samples(9000), consumed=samples(1024 * 1024)))
+                        for i in range(7, 10)}, table=db.ARIA_TABLE)
+        self.assertEqual(rs.read_history(conn, done, p, NOW), 1)
+        st = vm["stats"]
+        self.assertEqual(st["history_sources"], ["vCenter collector"])
+        self.assertFalse(st["aria"])
+        for key in ("cpu_mhz_max", "consumed_mb_p95", "consumed_mb_avg"):
+            self.assertEqual(st[key], baseline[key], key)
 
     def test_f10_left_out_days_cannot_change_memory_cut_or_peak_mhz(self):
         conn = Database(aria_table=True, aria_version=True)

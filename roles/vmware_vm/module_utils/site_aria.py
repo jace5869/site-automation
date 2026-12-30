@@ -18,7 +18,7 @@ API = dict(
     identifiers=dict(uid="VMEntityInstanceUUID", moid="VMEntityObjectID", vc="VMEntityVCID", name="VMEntityName"),
     query=dict(intervalType="MINUTES", intervalQuantifier=5, rollUpType="AVG"),
     # 1.205.0 (review): one kept-alive connection, 50 VMs per statistics request, no per-VM key discovery
-    page_size=200, page_cap=500, max_resources=200000, batch=50, connect=5, read=30, release_limit=5, limit=1800,
+    page_size=200, max_resources=200000, batch=50, connect=5, read=30, release_limit=5, limit=1800,
     max_body=32 * 1024 * 1024,
 )
 # Aria resource ids are UUIDs. Anything else is skipped and counted, never put into a request.
@@ -207,7 +207,8 @@ class Client:
     def resources(self):
         """Only a short or empty page ends the list. Totals are neither needed nor trusted."""
         seen, total = set(), 0
-        for page in range(API["page_cap"]):
+        page_cap = API["max_resources"] // API["page_size"] + 1
+        for page in range(page_cap):
             reply = self.request("resources", suffix="?" + urlencode(dict(API["resource_filter"], page=page,
                                                                           pageSize=API["page_size"])))
             rows = reply.get("resourceList")
@@ -227,7 +228,7 @@ class Client:
             if len(rows) < API["page_size"]:
                 return
             del reply, rows
-        raise Stop(9, "More than %d resource pages" % API["page_cap"])
+        raise Stop(9, "More than %d resource pages" % page_cap)
 
     def stats(self, ids, keys, start):
         """One whole UTC day [start, start + 24 h) in seconds. Aria takes milliseconds, its end inclusive."""

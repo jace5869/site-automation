@@ -105,9 +105,16 @@ def identity(center, uid):
     return center.strip().lower(), uid.strip().lower()
 
 
-def display(value, secrets, limit=64):
+def redactions(values):
+    """Redact a token before any shorter prefix, including secrets reflected without their padding."""
+    stripped = {s.strip() for s in values if len(s.strip()) >= 4}
+    return sorted(values | stripped, key=len, reverse=True)
+
+
+def display(value, secrets, limit=64, strip=False):
     """Redact the whole field before cutting it for the report. Never cut a matching key."""
-    return public(str(value), secrets)[:limit]
+    text = public(str(value), secrets)
+    return (text.strip() if strip else text)[:limit]
 
 
 def match(resources, vms, report, secrets):
@@ -125,14 +132,14 @@ def match(resources, vms, report, secrets):
                 if len(names) < LISTED:
                     names.add(display(kind, secrets))
                 if kind in API["identifiers"].values():
-                    values[kind].append(str(field.get("value") or "").strip())
+                    values[kind].append(str(field.get("value") or ""))
         ids = {k: values[v][0] if len(values[v]) == 1 else "" for k, v in API["identifiers"].items()}
         k = identity(ids["vc"], ids["uid"])
         rid = r.get("identifier")
         valid = isinstance(rid, str) and RESOURCE_ID.match(rid)
-        rows.append((rid if valid else None, k if ids["vc"] and k in held else None,
-                     display(rid, secrets), display(ids["name"] or key.get("name") or "", secrets, 255),
-                     display(ids["vc"], secrets)))
+        name = display(ids["name"], secrets, 255, strip=True) or display(key.get("name") or "", secrets, 255)
+        rows.append((rid if valid else None, k if k[0] and k in held else None,
+                     display(rid, secrets), name, display(ids["vc"], secrets, strip=True)))
     aria = Counter(k for _, k, *_ in rows if k)
     rids = Counter(rid.lower() for rid, *_ in rows if rid)
     repeated = {k for rid, k, *_ in rows if rid and k and rids[rid.lower()] > 1}
@@ -244,8 +251,7 @@ def unpack_day(reply, group, day, start, report):
                 report["too_few"][key] += 1
                 continue
             incoming[column] = {s: int(round(sum(vs) / len(vs) * factor)) for s, vs in slots.items()}
-        if "cpu" in incoming:
-            cpu_size.update(incoming.get("mhz", {}))
+        if not why and "cpu" in incoming:
             incoming["cpu"] = {s: v for s, v in incoming["cpu"].items() if s in cpu_size}
             if len(incoming["cpu"]) < MIN_SLOTS:
                 del incoming["cpu"]
@@ -351,7 +357,9 @@ class Sink:
             self.conn.commit()
         self.report["written"] += self.pending
         self.report["vm_days_stored"] += self.pending
+        stored = self.pending
         self.pending = 0
+        return stored
 
     def rollback(self):
         self.pending = 0
@@ -369,7 +377,6 @@ def scan(client, matched, days, done, sink, report, stop_at):
             report["days_already"] += 1
             continue
         start = midnight(day)
-        has_values = False
         try:
             for i in range(0, len(todo), API["batch"]):
                 if clock() >= stop_at:
@@ -379,13 +386,12 @@ def scan(client, matched, days, done, sink, report, stop_at):
                 part = todo[i:i + API["batch"]]
                 reply = client.stats(part, KEYS, start)
                 sink.add(unpack_day(reply, {r: matched[r] for r in part}, day, start, report))
-                has_values |= bool(reply["values"])
                 del reply
-            sink.commit()
+            stored = sink.commit()
         except BaseException:
             sink.rollback()
             raise
-        report["days_imported" if has_values else "days_without_data"] += 1
+        report["days_imported" if stored else "days_without_data"] += 1
 
 
 def run(module, env, report, now, held):
@@ -412,7 +418,7 @@ def run(module, env, report, now, held):
     held.append(client)
     client.login(env)
     version = client.request("version")
-    secrets = sorted(module.no_log_values, key=len, reverse=True)   # redact a token before any shorter prefix
+    secrets = redactions(module.no_log_values)
     report["version"] = display(version.get("version") or version.get("releaseName") or "unknown", secrets)
     del version
     matched = match(client.resources(), inventory(module), report, secrets)
@@ -494,7 +500,7 @@ def main():
     except Exception as exc:
         report["release"] = "token not released (%s) - it expires on its own" % getattr(exc, "cause", type(exc).__name__)
     changed = any(report.get(k) for k in ("created", "written", "deleted", "points_pruned"))
-    secrets = sorted(module.no_log_values, key=len, reverse=True)
+    secrets = redactions(module.no_log_values)
     report = public(report, secrets)
     if error:
         module.fail_json(changed=changed, msg=public(str(error), secrets), cause=public(error.cause, secrets),

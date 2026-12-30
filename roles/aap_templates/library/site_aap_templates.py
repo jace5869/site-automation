@@ -527,7 +527,8 @@ class Templates(object):
                 continue
             missing = [k for k in e.get("credentials") or [] if k not in self.creds]
             if missing:
-                self.missing_credentials.add(name)
+                if not ours:
+                    self.missing_credentials.add(name)
                 self.note(name, "skipped", why="credential kind %s not mapped (aap_templates_credentials)" % ", ".join(missing))
                 continue
             req = list(e.get("credentials") or [])

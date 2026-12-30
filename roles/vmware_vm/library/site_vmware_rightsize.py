@@ -282,6 +282,7 @@ def stored_stats(rows, vm, p, now, tz, calendar):
     samples = {k: [] for k in COUNTERS.values()}
     times = []
     used, left_out = {}, 0
+    aria_mem_only = []
     for day, table, old_cpus, old_mb, *blobs in rows:
         if day not in calendar:
             midnight = datetime.datetime.combine(day, datetime.time(), datetime.timezone.utc)
@@ -290,7 +291,7 @@ def stored_stats(rows, vm, p, now, tz, calendar):
             calendar[day] = (first, stop, [midnight + datetime.timedelta(seconds=i * 300) for i in range(first, stop)])
         first, stop, stamps = calendar[day]
         aria = table == store.ARIA_TABLE
-        data = {k: store.unpack(blob, 300)[first:stop] for k, blob in zip(READ, blobs)}
+        data = {k: store.unpack(blob, 300)[first:stop] for k, blob in zip(READ if aria else samples, blobs)}
         got = {}
         for k in samples:
             if k == "cpu" and aria and not old_cpus:
@@ -312,6 +313,8 @@ def stored_stats(rows, vm, p, now, tz, calendar):
             if any(x != store.MISSING for v in data.values() for x in v):
                 left_out += 1
             continue
+        if aria and not cpu:
+            aria_mem_only.append((len(times), len(times) + len(stamps)))
         times.extend(stamps)
         for k in samples:
             samples[k].extend(got[k])
@@ -330,6 +333,9 @@ def stored_stats(rows, vm, p, now, tz, calendar):
     # Do not recommend a memory change on a handful of active memory readings.
     if sum(x is not None for x in samples["mem"]) < p["min_days"] * 288:
         samples["mem"] = []
+        for start, end in aria_mem_only:
+            for k in ("consumed", "mhz"):
+                samples[k][start:end] = [None] * (end - start)
         used = {k: v for k, v in used.items() if k[1] == "cpu"}
     samples["cpu"] = usage
     st = summarize(samples, 300, cpus, times, tz=tz)
