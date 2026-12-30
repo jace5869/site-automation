@@ -326,7 +326,12 @@ class NodeNoteTests(unittest.TestCase):
                 (200, b'\xff', False), (200, self.uri.ljust(5000), False),
                 (200, self.uri[:-3] + b'"', False), (200, self.uri[:-1] + b' x"', False),
                 (200, self.uri[:-1] + b'\\n"', False), (200, b'"http://sw.example.mil/Orion.NodeNotes/NodeNoteID=42"', False),
-                (200, b'"swis://sw.example.mil/Orion/Orion.Nodes/NodeID=1?Orion.NodeNotes/NodeNoteID=42"', False)):
+                (200, b'"swis://sw.example.mil/Orion/Orion.Nodes/NodeID=1?Orion.NodeNotes/NodeNoteID=42"', False),
+                (200, b'"swis://?x/Orion/Orion.NodeNotes/NodeNoteID=42"', False),
+                (200, b'"swis:///Orion/Orion.NodeNotes/NodeNoteID=42"', False),
+                (200, b'"swis://sw.example.mil#x/Orion/Orion.NodeNotes/NodeNoteID=42"', False),
+                (200, b'"swis://sw.example.mil/Orion/Orion.NodeNotes/NodeNoteID=0"', False),
+                (200, b'"swis://SW_01.example.mil:17774/Orion/Orion.NodeNotes/NodeNoteID=7"', True)):
             with self.subTest(status=status, size=len(body), written=written):
                 self.setUp()
                 self.responses[1] = status
@@ -347,7 +352,14 @@ class NodeNoteTests(unittest.TestCase):
         for name, change in (("text_true", dict(UnManaged="true")), ("text_false", dict(UnManaged="false")),
                              ("number", dict(UnManaged=1)), ("other_node", dict(NodeID=2)),
                              ("a_minute_early", dict(UnManageUntil="2026-01-01T10:59:00Z")),
-                             ("a_second_late", dict(UnManageUntil="2026-01-01T11:00:01Z"))):
+                             ("a_second_late", dict(UnManageUntil="2026-01-01T11:00:01Z")),
+                             # gate5: the row as sent, nothing coerced
+                             ("node_fraction", dict(NodeID=1.9)), ("node_true", dict(NodeID=True)),
+                             ("node_text", dict(NodeID="1")), ("half_second", dict(UnManageUntil="2026-01-01T11:00:00.500Z")),
+                             ("bad_offset", dict(UnManageUntil="2026-01-01T12:00:00+00:60")),
+                             ("offset", dict(UnManageUntil="2026-01-01T12:00:00+01:00")),
+                             ("padded", dict(UnManageUntil=" 2026-01-01T11:00:00Z")),
+                             ("no_seconds", dict(UnManageUntil="2026-01-01T11:00Z"))):
             with self.subTest(name=name):
                 self.setUp()
                 self.after_write = change
@@ -357,9 +369,27 @@ class NodeNoteTests(unittest.TestCase):
                 self.assertEqual(row["why"], OFF["managed"][3]
                                  + " ; node note not written - SolarWinds did not confirm this window")
                 self.assertEqual(self.summary["reason_notice"], sw.note_summary({"not_confirmed": 1}))
-        self.setUp()
-        self.after_write = dict(UnManageUntil="2026-01-01T11:00:00.000Z")
-        self.assertEqual(self.act()[0]["why"], OFF["managed"][3] + " ; reason written as a node note")
+        for text in ("2026-01-01T11:00:00.000Z", "2026-01-01T11:00:00.0000000Z", "2026-01-01T11:00:00"):
+            with self.subTest(text=text):
+                self.setUp()
+                self.after_write = dict(UnManageUntil=text)
+                self.assertEqual(self.act()[0]["why"], OFF["managed"][3] + " ; reason written as a node note")
+
+    def test_note_for_a_local_end_only_when_it_names_one_moment(self):
+        import zoneinfo
+        tz = zoneinfo.ZoneInfo("Europe/Berlin")
+        for now, text, written in (("2026-01-01T10:00:00Z", "2026-01-01T12:00:00", True),
+                                   ("2026-10-25T00:30:00Z", "2026-10-25T02:30:00", False),      # 02:30 exists twice
+                                   ("2026-03-29T00:30:00Z", "2026-03-29T02:30:00", False),      # 02:30 never exists
+                                   ("2026-03-29T00:30:00Z", "2026-03-29T03:30:00", True)):
+            with self.subTest(text=text):
+                self.setUp()
+                self.now = sw.rs.parse(now)
+                self.after_write = dict(UnManageUntil=text)
+                row = self.act(tz=tz)[0]
+                self.assertEqual(row["result"], "done")
+                self.assertEqual(len(self.notes), int(written))
+                self.assertIn("reason written as a node note" if written else "did not confirm this window", row["why"])
 
     def test_check_previews_only_would_unmanage_with_no_writes(self):
         self.nodes[2].update(UnManaged=True, UnManageUntil=WRITE[2][2])

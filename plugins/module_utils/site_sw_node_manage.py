@@ -34,7 +34,9 @@ REASON_ERROR = "SA-SWNODE-10: " + ERROR_CODES["SA-SWNODE-10"]
 
 
 # The URI SolarWinds returns for a created note; anything else is not proof
-NOTE_URI = re.compile(r"swis://[^/\s]+/Orion/Orion\.NodeNotes/NodeNoteID=[0-9]+\Z")
+NOTE_URI = re.compile(r"swis://[A-Za-z0-9_.-]+(?::[0-9]{1,5})?/Orion/Orion\.NodeNotes/NodeNoteID=[1-9][0-9]*\Z")
+# The only end times a note may rest on: whole seconds, Z or no zone, never an offset
+PLAIN_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.0+)?Z?\Z")
 
 
 def _note_created(response):
@@ -61,12 +63,24 @@ def _read_back(client, nid):
     return None, None
 
 
-def _window_proven(raw, back, nid, until, how, tz):
-    """A note needs SolarWinds' own word: this node, UnManaged a real true, and exactly the end that was asked for."""
-    if raw.get("UnManaged") is not True or back["node_id"] != nid:
+def _window_proven(raw, nid, until, how, tz):
+    """A note needs SolarWinds' own word, taken from the row as sent (nothing coerced): this node's number, UnManaged a
+    real true, and an end that is to the second the one asked for. Anything else: no note."""
+    node, text = raw.get("NodeID"), raw.get("UnManageUntil")
+    if raw.get("UnManaged") is not True or type(node) is not int or node != nid:
         return False
-    end = rs.parse(back["until"], tz if how == "local" else None)
-    return end is not None and end == rs.parse(until)
+    if not isinstance(text, str) or not PLAIN_TIME.match(text):
+        return False
+    end = rs.parse(text, tz if how == "local" else None)
+    if end is None or end != rs.parse(until):
+        return False
+    if how == "local":
+        # A local time that exists twice (clocks set back) or never (set forward) names no single moment
+        wall = datetime.datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S")
+        local = wall.replace(tzinfo=tz)
+        if local.utcoffset() != local.replace(fold=1).utcoffset() or end.astimezone(tz).replace(tzinfo=None) != wall:
+            return False
+    return True
 
 
 class Manager(rs.Manager):
@@ -245,7 +259,7 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz, wi
             # Only the end is compared: the same start on both sides
             how = rs.same({"from": args[1], "until": back["until"]}, {"from": args[1], "until": until}, tz)
             if how:
-                if windows is not None and _window_proven(raw, back, nid, until, how, tz):
+                if windows is not None and _window_proven(raw, nid, until, how, tz):
                     windows[host] = (nid, until)
                 return dict(row, result="done", why=why)
             if back["unmanaged"]:
