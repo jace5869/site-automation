@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.204.1 — 2026-12-30
+
+- **Ask ACT window: move it and resize it.** On screens wider than 950 px, drag the title bar to move the window and
+  drag the bottom-right corner to resize it, so the page you ask about stays in view. On screens wider than 1100 px
+  the divider between the question list and the answers can be dragged too. With focus on a grip, the arrow keys do
+  the same in 16 px steps (Shift: 64 px). Each grip shows on hover and on focus.
+- **It remembers.** The browser keeps the place, the size and the list width for the next page and the next visit.
+  **Reset window** in the title bar, or a double-click on the title bar, puts everything back.
+- **Earlier questions are no longer cut off.** The list of earlier questions showed half of a third line. Each entry
+  now shows two whole lines; the full question is in the hover text.
+- Narrow screens (950 px and below) keep the full-width Ask ACT as before.
+
+**To set up** — Sync the project and run **Site portal - deploy**. Nothing else.
+
 ## 1.204.0 — 2026-12-30
 
 - **VI & NetApp: act on Needs attention rows to cut the clutter.** Every problem row now carries **Acknowledge**; a
