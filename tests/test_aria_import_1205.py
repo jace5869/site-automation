@@ -10,6 +10,7 @@ import re
 import ssl
 import sys
 import time
+import unicodedata
 import unittest
 import weakref
 from types import SimpleNamespace as NS
@@ -154,10 +155,63 @@ class Import(unittest.TestCase):
             self.assertNotIn(secret, json.dumps(output))
             self.assertNotIn(secret, repr(self.conn.dump()))
         self.module = module
+        self.console = console.getvalue()
         return output
 
     def stats_days(self):
         return sorted({q["begin"] for q in self.api.queries}, reverse=True)
+
+    def test_server_text_stays_out_of_job_output(self):
+        marker, uid = "ZZ-MARK-ZZ", rid(20).upper()
+        name = "app-Zz-Ma\u0301rk-Zz"
+        props = [(None, {"name": name, "config.instanceUuid": uid}),
+                 (None, {"name": marker, "config.instanceUuid": rid(21)})]
+        self.content.about.instanceUuid = marker.lower()
+        self.api.version = "8.18 " + marker
+        self.api.rows = [resource(uid=uid.lower(), vc=marker), resource(rid(2), rid(22), vc=marker, name=marker.lower())]
+        key = self.api.rows[1]["resourceKey"]
+        key.update(resourceKindKey=marker, adapterKindKey=marker.title())
+        key["resourceIdentifiers"].append(dict(identifierType=dict(name=marker.swapcase()), value=marker))
+        reply = self.api.reply
+
+        def respond(method, path, *args):
+            if path.endswith("/auth/token/release") or (fail and path.endswith("/resources/stats/query")):
+                return 503, dict(message="Zz-mArK-zZ"), None
+            return reply(method, path, *args)
+
+        def run(mode, code=None):
+            out = self.launch(mode, code=code)
+            text = json.dumps([out, self.module.warn.call_args_list, self.console], ensure_ascii=False)
+            letters = unicodedata.normalize("NFKD", text.casefold())
+            self.assertNotIn(marker.casefold(), "".join(c for c in letters if not unicodedata.category(c).startswith("M")))
+            self.assertIn("token not released", out["history"]["release"])
+            return out
+
+        with patch.object(vc, "vm_properties", return_value=props), patch.object(self.api, "reply", respond):
+            for mode in (CHECK, IMPORT):
+                fail = True
+                self.assertEqual(run(mode, 5)["cause"], "stats HTTP 503")
+                fail = False
+                report = run(mode)["history"]
+                self.assertEqual(report["version"], "[not shown]")
+                self.assertEqual(report["identifier_names"], ["[name not shown]"])
+                self.assertEqual(report["not_imported_resources"][0]["vm_uuid"], rid(22))
+                self.assertEqual(report["inventory_not_matched_vms"][0]["vm_uuid"], rid(21))
+                if mode == CHECK:
+                    self.assertEqual(report["sample"][0]["vm_uuid"], uid)
+                    self.api.missing.add(rid())
+                    skipped, = run(mode)["history"]["sample"]
+                    self.assertEqual(skipped["vm_uuid"], uid)
+                    self.assertIn("nothing would be stored", skipped["values"])
+                    self.api.missing.clear()
+                else:
+                    self.assertEqual([v for _, _, v in self.conn.column("name")], [name, name])
+                self.api.redirect = "https://bad_" + marker + ".corp.example.mil/"
+                self.assertIn("redirect to [not shown]", run(mode, 5)["msg"])
+                with patch.dict(self.env, VMWARE_PASSWORD=marker):
+                    self.api.redirect = "https://Zz-mArK-zZ.corp.example.mil/"
+                    self.assertIn("redirect to [not shown]", run(mode, 5)["msg"])
+                    self.api.redirect = None
 
     def test_t1_version_types(self):
         password = self.env["ARIA_PASSWORD"] = r"SiteA\Secret42"
@@ -188,8 +242,8 @@ class Import(unittest.TestCase):
         with patch("aria_fake.PASSWORD", password), patch.object(aria, "inventory", return_value=[vm]):
             report = self.launch()["history"]
             self.assertTrue(report["complete"])
-            self.assertEqual(report["version"], "[redacted]")
-            self.assertEqual(report["sample"][0]["vm"], "[redacted]")
+            self.assertEqual(report["version"], "[not shown]")
+            self.assertEqual(report["sample"][0]["vm"], "[name not shown]")
             self.assertEqual(self.launch(IMPORT, code=6)["cause"], "Unsafe inventory metadata")
 
     def test_t2_swapped_case_special_letters(self):
@@ -245,7 +299,7 @@ class Import(unittest.TestCase):
                              "https://other.corp.example.mil/?key=" + TOKEN.upper(), "/go/" + password):
                 with self.subTest(location=location):
                     self.api.redirect = location
-                    self.assertIn("redirect to another address - enter", self.launch(code=5)["msg"])
+                    self.assertIn("redirect to [not shown] - enter", self.launch(code=5)["msg"])
 
     def test_t3_non_string_location(self):
         reply = self.api.reply
@@ -256,16 +310,17 @@ class Import(unittest.TestCase):
             return reply(method, path, *args)
 
         with patch.object(self.api, "reply", redirect):
-            self.assertIn("redirect to another address - enter", self.launch(code=5)["msg"])
-        for value in ([], 123, b"//other"):
-            self.assertIn("redirect to another address - enter", api.redirect(value, "aria.corp.example.mil", []))
+            self.assertIn("redirect to [not shown] - enter", self.launch(code=5)["msg"])
+        for value in ([], 123, b"//other", "https://[::1]/", "https://bad_host/", "//" + "a" * 254):
+            self.assertIn("redirect to [not shown] - enter", api.redirect(value, "aria.corp.example.mil", []))
 
     def test_t4_version_full_match(self):
-        for value in ("8" * 65, "8.18\n", " 8", "-8", "8/18", "８", "", PASSWORD + "/"):
+        for value in ("8" * 65, "8.18\n", " 8", "-8", "8/18", "８", "", PASSWORD + "/", "Aria 8.18 (build_1-2)",
+                      self.env["ARIA_USERNAME"], "8 build 1 build 2", "8.18 build abc", "8.18 build "):
             with self.subTest(value=value):
                 self.api.version = value
                 self.assertEqual(self.launch()["history"]["version"], "[not shown]")
-        for value in (0, 818, "8" * 64, "Aria 8.18 (build_1-2)", self.env["ARIA_USERNAME"]):
+        for value in (0, 818, "8" * 64, "8.18.2", "8.18 build 123"):
             self.api.version = value
             self.assertEqual(self.launch()["history"]["version"], str(value))
 
@@ -278,7 +333,8 @@ class Import(unittest.TestCase):
             return reply(method, path, *args)
 
         with patch.object(self.api, "reply", version):
-            for body, expected in (({}, "unknown"), (dict(releaseName="Aria 8"), "Aria 8"),
+            for body, expected in (({}, "[not shown]"), (dict(releaseName="Aria 8"), "[not shown]"),
+                                   (dict(releaseName="8.18"), "8.18"),
                                    (dict(releaseName=["8"]), "[not shown]"),
                                    (dict(version=False, releaseName="8"), "[not shown]")):
                 with self.subTest(body=body):
@@ -290,7 +346,8 @@ class Import(unittest.TestCase):
         fallback["resourceKey"]["name"] = False
         self.api.rows += [resource(bad, None, vc=bad, name=bad), fallback]
         row, other = self.launch()["history"]["not_imported_resources"]
-        self.assertEqual([row[k] for k in ("resource_id", "name", "vcenter")] + [other["name"]], ["[not shown]"] * 4)
+        self.assertEqual([row[k] for k in ("resource_id", "vm_uuid", "vcenter")], ["[not shown]"] * 3)
+        self.assertEqual([row["name"], other["name"]], ["[name not shown]"] * 2)
 
     def test_t5_inventory_sample_and_unmatched(self):
         bad = [r"SiteA\Secret42"]
@@ -299,7 +356,16 @@ class Import(unittest.TestCase):
         with patch.object(vc, "vm_properties", return_value=props):
             report = self.launch()["history"]
         vm, = report["inventory_not_matched_vms"]
-        self.assertEqual([report["sample"][0]["vm"], vm["name"], vm["vm_uuid"]], ["[not shown]"] * 3)
+        self.assertEqual([report["sample"][0]["vm"], vm["name"]], ["[name not shown]"] * 2)
+        self.assertEqual(vm["vm_uuid"], "[not shown]")
+
+        # Matching still trims whitespace. Display must validate the entire original value.
+        props[0][1]["config.instanceUuid"] = rid(8) + "\n"
+        self.api.rows = [resource(uid=rid(8)), resource(rid(2), " " + rid(9))]
+        with patch.object(vc, "vm_properties", return_value=props):
+            report = self.launch()["history"]
+        self.assertEqual(report["sample"][0]["vm_uuid"], "[not shown]")
+        self.assertEqual(report["not_imported_resources"][0]["vm_uuid"], "[not shown]")
 
     def test_t5_failure_and_release_fields(self):
         bad = [r"SiteA\Secret42"]
@@ -307,12 +373,13 @@ class Import(unittest.TestCase):
                 patch.object(api.Client, "release", side_effect=api.Stop(5, bad)):
             out = self.launch(code=5)
         self.assertEqual(out["cause"], "[not shown]")
-        self.assertIn("[not shown]", out["history"]["release"])
+        self.assertEqual(out["history"]["release"], "token not released - it expires on its own")
         self.assertIn("SA-ARIA-05: [not shown]. See", api.Stop(5, bad, text=bad).message([]))
 
     def test_t5_http_status_before_format(self):
-        with patch.object(self.api, "reply", return_value=(503.5, None, None)):
-            self.assertEqual(self.launch(code=5)["cause"], "acquire HTTP [not shown]")
+        for status in (503.5, "503", "invalid", True):
+            with patch.object(self.api, "reply", return_value=(status, None, None)):
+                self.assertEqual(self.launch(code=5)["cause"], "acquire HTTP [not shown]")
 
     def test_t5_vcenter_cause_before_join(self):
         failed = [dict(name=[r"SiteA\Secret42"], ok=False, error="certificate")]
@@ -333,7 +400,7 @@ class Import(unittest.TestCase):
             report = self.launch()["history"]
             self.assertTrue(report["complete"])
             self.assertEqual(report["matched"], 1)
-            self.assertEqual(report["sample"][0]["vm"], "[redacted]")
+            self.assertEqual(report["sample"][0]["vm"], "[name not shown]")
             self.assertEqual(self.launch(IMPORT, code=6)["cause"], "Unsafe inventory metadata")
         self.assertFalse(self.conn.dump())
 
@@ -346,11 +413,11 @@ class Import(unittest.TestCase):
 
     def test_round6_mixed_case_redirect_host(self):
         self.api.redirect = "https://app-TeSt-OnLy-ArIa-PaSsWoRd.corp.example.mil/"
-        self.assertIn("redirect to another address - enter", self.launch(code=5)["msg"])
+        self.assertIn("redirect to [not shown] - enter", self.launch(code=5)["msg"])
 
     def test_round6_secret_inside_longer_value(self):
         self.api.version = "release " + PASSWORD + " build 123"
-        self.assertEqual(self.launch()["history"]["version"], "[redacted]")
+        self.assertEqual(self.launch()["history"]["version"], "[not shown]")
 
     # ---- second review
 
@@ -359,7 +426,7 @@ class Import(unittest.TestCase):
             with self.subTest(secret=secret):
                 self.api.redirect = "https://%s.corp.example.mil/" % secret
                 out = self.launch(code=5)
-                self.assertIn("redirect to another address", out["msg"])
+                self.assertIn("redirect to [not shown]", out["msg"])
                 self.assertEqual(self.api.released, b"")
 
     def test_f1_final_message_and_release_warning(self):
@@ -367,7 +434,7 @@ class Import(unittest.TestCase):
                 patch.object(api.Client, "release", side_effect=api.Stop(5, TOKEN)):
             out = self.launch(code=5)
         self.assertIn("[redacted]", out["msg"])
-        self.assertIn("[redacted]", out["history"]["release"])
+        self.assertEqual(out["history"]["release"], "token not released - it expires on its own")
 
     def test_f1_token_with_password_prefix(self):
         self.env["REPORT_DB_PASSWORD"] = TOKEN[:9]
@@ -375,7 +442,7 @@ class Import(unittest.TestCase):
         self.env["ARIA_PASSWORD"] = TOKEN[:18]
         self.api.version = TOKEN
         with patch("aria_fake.PASSWORD", self.env["ARIA_PASSWORD"]), patch.object(aria, "public", wraps=aria.public) as redact:
-            self.assertEqual(self.launch()["history"]["version"], "[redacted]")
+            self.assertEqual(self.launch()["history"]["version"], "[not shown]")
         for call in redact.call_args_list:
             self.assertEqual(call.args[1], [TOKEN, TOKEN[:18], TOKEN[:14], TOKEN[:9]])
 
@@ -387,7 +454,7 @@ class Import(unittest.TestCase):
         with patch("aria_fake.PASSWORD", password), patch.object(api.Client, "release", side_effect=api.Stop(5, password.strip())):
             out = self.launch()
         self.assertNotIn(password.strip(), json.dumps(out))
-        self.assertEqual([r["name"] for r in out["history"]["not_imported_resources"]], ["[redacted]"] * 2)
+        self.assertEqual([r["name"] for r in out["history"]["not_imported_resources"]], ["[name not shown]"] * 2)
         self.assertEqual(out["history"]["version"], "[not shown]")
 
     def test_r1_padded_credentials_in_redirect_and_errors(self):
@@ -398,7 +465,7 @@ class Import(unittest.TestCase):
                 for secret in (password, token):
                     with self.subTest(case=case, secret=secret):
                         self.api.redirect = "https://%s.corp.example.mil/" % case(secret.strip())
-                        self.assertIn("redirect to another address", self.launch(code=5)["msg"])
+                        self.assertIn("redirect to [not shown]", self.launch(code=5)["msg"])
                 self.api.redirect = None
                 url = case("https://fake-pass.corp.example.mil/fake-token")
                 reply = self.api.reply
@@ -416,8 +483,8 @@ class Import(unittest.TestCase):
                     out = self.launch(code=5)
                     self.assertIn("SA-ARIA-05: [redacted]. See", out["msg"])
                     self.assertEqual(out["history"]["version"], "[not shown]")
-                    for field in (out["cause"], out["history"]["release"]):
-                        self.assertEqual(field, "[redacted]")
+                    self.assertEqual(out["cause"], "[redacted]")
+                    self.assertEqual(out["history"]["release"], "token not released - it expires on its own")
                     self.assertNotIn("fake-", json.dumps(out).lower())
 
     def test_r1_short_padded_secret_in_inventory(self):
@@ -438,9 +505,9 @@ class Import(unittest.TestCase):
         row, = report["not_imported_resources"]
         vm, = report["inventory_not_matched_vms"]
         self.assertEqual(report["version"], "[not shown]")
-        for value in (row["resource_id"], row["vcenter"], vm["vcenter"], vm["vm_uuid"],
-                      row["name"], vm["name"]):
-            self.assertEqual(value, "[redacted]")
+        for value in (row["resource_id"], row["vcenter"], vm["vcenter"], vm["vm_uuid"]):
+            self.assertEqual(value, "[not shown]")
+        self.assertEqual([row["name"], vm["name"]], ["[name not shown]"] * 2)
 
     def test_f3_full_page_without_progress_stops(self):
         self.api.rows = [resource(), resource(uid="vm-1"), resource(rid(2))]
@@ -878,10 +945,11 @@ class Import(unittest.TestCase):
         self.assertEqual(self.api.queries[0]["begin"], ms(YESTERDAY))
         self.assertEqual(len(r["sample"]), 3)
         first = r["sample"][0]
-        self.assertEqual((first["vm"], first["day"], first["size"]), ("app0000", str(YESTERDAY), "4 vCPUs, 8192 MB"))
+        self.assertEqual((first["vm"], first["vm_uuid"]), ("[name not shown]", "[not shown]"))
+        self.assertEqual((first["day"], first["size"]), (str(YESTERDAY), "4 vCPUs, 8192 MB"))
         self.assertEqual(first["values"]["mhz"], "288 samples, 2400 to 2400 MHz, mean 2400")
         self.assertEqual(first["values"]["active"], "288 samples, 2048 to 2048 MB, mean 2048")
-        self.assertEqual(r["version"], "[redacted]")
+        self.assertEqual(r["version"], "[not shown]")
         self.assertEqual(self.api.calls[-1], "/auth/token/release")
 
     def test_vcenter_failures_have_their_own_code(self):

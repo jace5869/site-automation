@@ -443,8 +443,9 @@ The job output counts all of it: `matched`, `not_imported` (by reason), `invento
 
 #### The Check only sample
 
-Check only reads the newest whole UTC day for up to three matched VMs (by name) and prints, per VM,
-the size that day and each value as Import would store it, for example
+Check only reads the newest whole UTC day for up to three matched VMs in name order. The job hides
+names and shows the VM instance UUID (`vm_uuid`) when valid. Each sample gives the size that day
+and each value as Import would store it, for example
 `mhz: 288 samples, 410 to 2400 MHz, mean 900`. Compare these with the VM's performance chart in vCenter
 for the same day before the first Import. Active and consumed memory print in MB.
 
@@ -461,8 +462,8 @@ Check only can be repeated after correcting the cause.
 | SA-ARIA-02 | The address is unreachable or not a plain HTTPS host (no path, no port 0). Check the host, DNS and route from the execution environment. |
 | SA-ARIA-03 | TLS failed. Check the certificate name, expiry and chain. Supply the trusted PEM CA in the execution environment. |
 | SA-ARIA-04 | Login refused. Verify the account, password and authentication source before trying again. The job does not retry the login. |
-| SA-ARIA-05 | The API refused a request or returned an unsupported response. A redirect says its host: enter the Aria server's own name. Check the HTTP status, read permissions and suite-api version. |
-| SA-ARIA-06 | No VM matched by instance UUID. Compare `identifier_names` and `not_imported` with vCenter. |
+| SA-ARIA-05 | The API refused a request or returned an unsupported response. A redirect may show its host. Enter the Aria server's own name. Check the HTTP status, read permissions and suite-api version. |
+| SA-ARIA-06 | No VM matched by instance UUID. Check `not_imported` and compare the `vm_uuid` values in `not_imported_resources` with vCenter. |
 | SA-ARIA-07 | The statistics answer has an unexpected shape. Check the suite-api version. |
 | SA-ARIA-08 | Database operation failed. Check writer grants, schema version and the import lock. Wait for another import to finish. |
 | SA-ARIA-09 | Time limit before the first day was stored, or a request timed out. Run again: finished days are kept. |

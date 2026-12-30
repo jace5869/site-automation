@@ -24,7 +24,7 @@ API = dict(
 )
 # Aria resource ids are UUIDs. Anything else is skipped and counted, never put into a request.
 RESOURCE_ID = re.compile(r"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
-HOST = re.compile(r"\A[A-Za-z0-9.:-]{1,253}\Z")
+HOST = re.compile(r"[A-Za-z0-9.-]{1,253}")
 
 STOPS = {
     1: "Missing credential - attach Aria Operations, VMware vCenter and Report database",
@@ -96,26 +96,24 @@ def redact(value, secrets):
     return "[redacted]" if contains_secret(value, secrets) else value
 
 
-def display(value, secrets, limit=None, strip=False, pattern=None):
-    """Check the original scalar before any stripping, shortening or formatting."""
+def display(value, secrets, pattern=None):
+    """Check the original scalar before formatting."""
     text = scalar(value)
     if text is None or (pattern and not pattern.fullmatch(text)):
         return "[not shown]"
-    text = redact(text, secrets)
-    return (text.strip() if strip else text)[:limit]
+    return redact(text, secrets)
 
 
 def redirect(location, own, secrets):
     """Say the redirect target's host only: never its path or query."""
     forms = redactions(secrets)
-    host = "another address"
-    if isinstance(location, str) and not contains_secret(location, forms):
+    host = "[not shown]"
+    if isinstance(location, str) and location and not re.search(r"[\r\n\t]", location) and not contains_secret(location, forms):
         try:
             target = urlsplit(location).hostname if "//" in location else own
         except ValueError:
             target = None
-        target = display(target, forms)
-        if HOST.fullmatch(target):
+        if target and HOST.fullmatch(target) and not contains_secret(target, forms):
             host = target
     return "the address answered with a redirect to %s - enter the Aria server's own name" % host
 
@@ -174,12 +172,12 @@ class Client:
                     return
                 keep = not response.will_close
                 events.put((response.status, data, response.getheader("Location"), conn if keep else None))
-            except ssl.SSLError as exc:
-                events.put(Stop(3, type(exc).__name__))
-            except STALE as exc:
-                events.put(_Stale() if reused else Stop(9 if connected else 2, type(exc).__name__))
-            except Exception as exc:
-                events.put(Stop(9 if connected else 2, type(exc).__name__))
+            except ssl.SSLError:
+                events.put(Stop(3, "TLS failed"))
+            except STALE:
+                events.put(_Stale() if reused else Stop(9 if connected else 2, "Connection closed"))
+            except Exception:
+                events.put(Stop(9 if connected else 2, "Request failed" if connected else "Connection failed"))
             finally:
                 if conn and (not keep or gone.is_set()):
                     conn.close()
@@ -223,11 +221,13 @@ class Client:
             if self.token:
                 headers[API["auth"]] = scheme + " " + self.token
             status, data, location = self._exchange("GET" if body is None else "POST", path, body, headers, deadline)
+            if type(status) is not int:
+                raise Stop(5, "%s HTTP [not shown]" % operation)
             if status == 401 and self.token and scheme != schemes[-1]:
                 continue
-            if type(status) is not int or not 200 <= status < 300:
+            if not 200 <= status < 300:
                 cause = "%s HTTP %s" % (operation, display(status, redactions(self.secrets)))
-                if type(status) is int and 300 <= status < 400:    # never forward the token
+                if 300 <= status < 400:    # never forward the token
                     raise Stop(5, cause, text=redirect(location, self.host, self.secrets))
                 login = operation == "acquire" and status in (400, 401, 403)
                 raise Stop(4 if login else 5, cause)

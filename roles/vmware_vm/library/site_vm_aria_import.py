@@ -62,6 +62,8 @@ RESERVE = 120       # seconds kept at the end for the last commit, pruning and t
 LISTED = 200        # rows per list in the job output; the counts beside them are complete
 SAMPLE_VMS = 3
 VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z .()_-]{0,63}")
+NUMERIC_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*(?: build [0-9]+)?")
+HIDDEN_NAME = "[name not shown]"
 
 
 class Deadline(BaseException):
@@ -76,15 +78,14 @@ def midnight(day):
     return int(dt.datetime.combine(day, dt.time(), dt.timezone.utc).timestamp())
 
 
-def vcenter_cause(failed, secrets):
-    """Short, with the vCenter names, without the driver's text."""
-    names = ", ".join(display(s["name"], secrets) for s in failed) or "none read"
+def vcenter_cause(failed):
+    """Classify the failure without quoting the driver or the vCenter."""
     errors = [s["error"].lower() for s in failed if isinstance(s["error"], str)]
     for words, cause in (("refused the login", "vCenter login refused"), ("no permission", "vCenter account has no permission"),
                          ("certificate", "vCenter TLS failed"), ("ssl", "vCenter TLS failed")):
         if any(words in error for error in errors):
-            return "%s: %s" % (cause, names)
-    return "vCenter not read: %s" % names
+            return cause + ": [not shown]"
+    return "vCenter not read: [not shown]"
 
 
 def inventory(module):
@@ -93,14 +94,14 @@ def inventory(module):
         center = scalar(getattr(getattr(content, "about", None), "instanceUuid", ""))
         props = ["name", "config.instanceUuid", "config.template"]
         # Templates stay in: a UUID they share with a VM makes that VM ambiguous.
-        return [dict(vcenter=center, vm_uuid=scalar(pr.get("config.instanceUuid", "")), name=display(pr.get("name", ""), ()),
+        return [dict(vcenter=center, vm_uuid=scalar(pr.get("config.instanceUuid", "")), name=scalar(pr.get("name")) or "",
                      template=bool(pr.get("config.template"))) for vm, pr in vc.vm_properties(content, props)]
 
     p = module.params
     done, statuses = vc.each_vcenter(module, read, p["vcenters"], p["validate_certs"], fail_empty=False)
     failed = [s for s in statuses if not s["ok"]]
     if failed or not done:
-        raise Stop(10, vcenter_cause(failed, redactions(module.no_log_values)))
+        raise Stop(10, vcenter_cause(failed))
     return [vm for _, vms in done for vm in vms]
 
 
@@ -108,11 +109,16 @@ def identity(center, uid):
     return (scalar(center) or "").strip().lower(), (scalar(uid) or "").strip().lower()
 
 
+def shown_uuid(value, secrets):
+    # Validate the original field, never the normalized matching key.
+    return display(value, secrets, pattern=RESOURCE_ID)
+
+
 def match(resources, vms, report, secrets):
     """vCenter and VM instance UUID only. A UUID seen twice on either side, templates included, imports neither."""
     held = Counter(identity(vm["vcenter"], vm["vm_uuid"]) for vm in vms if vm["vm_uuid"])
     live = {identity(vm["vcenter"], vm["vm_uuid"]): vm for vm in vms if vm["vm_uuid"] and not vm["template"]}
-    names, rows = set(), []
+    names, rows = [], []
     for r in resources:
         key = r.get("resourceKey") if isinstance(r.get("resourceKey"), dict) else {}
         values = defaultdict(list)
@@ -120,22 +126,21 @@ def match(resources, vms, report, secrets):
             kind = field.get("identifierType") if isinstance(field, dict) else None
             kind = kind.get("name") if isinstance(kind, dict) else None
             if isinstance(kind, str):
-                if len(names) < LISTED:
-                    names.add(display(kind, secrets, 64))
+                if not names:
+                    names.append(HIDDEN_NAME)
                 if kind in API["identifiers"].values():
                     values[kind].append(field.get("value"))
         ids = {k: values[v][0] if len(values[v]) == 1 else "" for k, v in API["identifiers"].items()}
         k = identity(ids["vc"], ids["uid"])
         rid = r.get("identifier")
         valid = isinstance(rid, str) and RESOURCE_ID.match(rid)
-        name = display(ids["name"], secrets, 255, strip=True) or display(key.get("name", ""), secrets, 255)
         rows.append((rid if valid else None, k if k[0] and k in held else None,
-                     display(rid, secrets, 64), name, display(ids["vc"], secrets, 64, strip=True)))
+                     shown_uuid(ids["uid"], secrets), shown_uuid(ids["vc"], secrets)))
     aria = Counter(k for _, k, *_ in rows if k)
     rids = Counter(rid.lower() for rid, *_ in rows if rid)
     repeated = {k for rid, k, *_ in rows if rid and k and rids[rid.lower()] > 1}
     matched, reasons, listed = {}, Counter(), []
-    for rid, k, label, name, center in rows:
+    for rid, k, uid, center in rows:
         if not rid:
             reason = "resource id is not a UUID"
         elif rids[rid.lower()] > 1 or k in repeated:
@@ -151,7 +156,8 @@ def match(resources, vms, report, secrets):
             continue
         reasons[reason] += 1
         if len(listed) < LISTED:
-            listed.append(dict(resource_id=label, name=name, vcenter=center, reason=reason))
+            listed.append(dict(resource_id=shown_uuid(rid, secrets), name=HIDDEN_NAME, vm_uuid=uid,
+                               vcenter=center, reason=reason))
     found = set(identity(vm["vcenter"], vm["vm_uuid"]) for vm in matched.values())
     left, count = [], 0
     for vm in vms:
@@ -160,12 +166,12 @@ def match(resources, vms, report, secrets):
             count += 1
             if len(left) >= LISTED:
                 continue
-            entry = dict(name=display(vm["name"], secrets, 255), vcenter=display(vm["vcenter"], secrets, 64),
-                         vm_uuid=display(vm["vm_uuid"], secrets, 64))
+            entry = dict(name=HIDDEN_NAME, vcenter=shown_uuid(vm["vcenter"], secrets),
+                         vm_uuid=shown_uuid(vm["vm_uuid"], secrets))
             if k in repeated:
                 entry["reason"] = "listed twice"
             left.append(entry)
-    report.update(resources=len(rows), inventory=sum(not vm["template"] for vm in vms), identifier_names=sorted(names),
+    report.update(resources=len(rows), inventory=sum(not vm["template"] for vm in vms), identifier_names=names,
                   matched=len(matched), not_imported=dict(reasons), not_imported_resources=listed,
                   inventory_not_matched=count, inventory_not_matched_vms=left)
     return matched
@@ -279,7 +285,7 @@ def sample(client, matched, day, report, secrets):
     report["sample"] = []
     for r in pick:
         vm = matched[r]
-        entry = dict(vm=display(vm["name"], secrets), day=str(day))
+        entry = dict(vm=HIDDEN_NAME, vm_uuid=shown_uuid(vm["vm_uuid"], secrets), day=str(day))
         row = rows.get((vm["vcenter"], vm["vm_uuid"], day, SLOT))
         if row:
             config, incoming = row
@@ -298,9 +304,8 @@ def db_operation():
         yield
     except Stop:
         raise
-    except Exception as exc:
-        number = exc.args[0] if exc.args and type(exc.args[0]) is int else ""
-        raise Stop(8, ("%s %s" % (type(exc).__name__, number)).strip())
+    except Exception:
+        raise Stop(8, "Database operation failed")
 
 
 @contextmanager
@@ -413,8 +418,10 @@ def run(module, env, report, now, held):
     client.login(env)
     version = client.request("version")
     secrets = redactions(module.no_log_values)
-    report["version"] = display(version.get("version", version.get("releaseName", "unknown")), secrets, pattern=VERSION)
-    del version
+    value = scalar(version.get("version", version.get("releaseName")))
+    report["version"] = (display(value, secrets, pattern=NUMERIC_VERSION)
+                         if value and VERSION.fullmatch(value) else "[not shown]")
+    del version, value
     matched = match(client.resources(), inventory(module), report, secrets)
     if not matched:
         raise Stop(6, "No VM matched by instance UUID")
@@ -481,17 +488,16 @@ def main():
         error = Stop(9, "Job deadline reached")
     except Stop as exc:
         error = exc
-    except Exception as exc:
-        error = Stop(5, type(exc).__name__)
+    except Exception:
+        error = Stop(5, "Unexpected API failure")
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)     # the release below is never cut by the alarm
         signal.signal(signal.SIGALRM, previous)
     try:
         if held:
             held[0].release()               # its own short limit
-    except Exception as exc:
-        cause = display(getattr(exc, "cause", type(exc).__name__), redactions(module.no_log_values))
-        report["release"] = cause if cause == "[redacted]" else "token not released (%s) - it expires on its own" % cause
+    except Exception:
+        report["release"] = "token not released - it expires on its own"
     changed = any(report.get(k) for k in ("created", "written", "deleted", "points_pruned"))
     secrets = redactions(module.no_log_values)
     report = public(report, secrets)
