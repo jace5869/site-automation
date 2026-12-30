@@ -438,9 +438,13 @@ class AskWindowChrome12041(unittest.TestCase):
                 pOver: p.scrollWidth > p.clientWidth + 1,
                 tOver: th ? th.scrollWidth > th.clientWidth + 1 : false,
                 compInside: cr ? (cr.bottom <= pr.bottom + 1 && cr.top >= pr.top) : false,
+                thread: th ? th.clientHeight : -1,
             };
         })()""")
-        self.assertEqual((round(mini["w"]), round(mini["h"])), (560, 360))
+        # 1.204.1 gate: the window grows past 360 px when needed so the answers keep at least 120 px
+        self.assertEqual(round(mini["w"]), 560, mini)
+        self.assertGreaterEqual(round(mini["h"]), 360, mini)
+        self.assertGreaterEqual(mini["thread"], 120, mini)
         self.assertFalse(mini["docOver"], mini)
         self.assertFalse(mini["pOver"], mini)
         self.assertFalse(mini["tOver"], mini)
@@ -484,6 +488,263 @@ class AskWindowChrome12041(unittest.TestCase):
             self.assertNotEqual(bp["headCursor"], "move", (vw, bp))
             self.assertFalse(bp["docOver"], (vw, bp))
             self.assertFalse(bp["pOver"], (vw, bp))
+
+    # ---- 1.204.1 gate round: one test per finding ----
+    GEOM = """(() => {
+        const p = document.getElementById('ask-panel'), pr = p.getBoundingClientRect();
+        const vis = s => Array.from(p.querySelectorAll(s)).find(n => n.getClientRects().length);
+        const th = vis('.ask-thread'), ctx = vis('.ask-context'), comp = vis('.ask-compose');
+        const close = p.querySelector('button[title="Close Ask ACT"]').getBoundingClientRect();
+        return {left: pr.left, top: pr.top, right: pr.right, bottom: pr.bottom, w: pr.width, h: pr.height,
+                thread: th ? th.clientHeight : -1, ctx: ctx ? ctx.getBoundingClientRect().height : -1,
+                compBottom: comp ? comp.getBoundingClientRect().bottom : 1e9,
+                closeTop: close.top, closeBottom: close.bottom, headH: p.querySelector('.ask-head').offsetHeight,
+                dragging: p.classList.contains('ask-dragging'),
+                vw: document.documentElement.clientWidth, vh: document.documentElement.clientHeight};
+    })()"""
+
+    def _vp(self, chrome, width, height=900):
+        chrome.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=False)
+        time.sleep(0.1)
+
+    def _open_with(self, chrome, path, state, scope_vm=False):
+        chrome.go("http://127.0.0.1:%d/access" % self.t.port)
+        if state is None:
+            chrome.js("localStorage.removeItem('sa_ask_win_v1')")
+        else:
+            chrome.js("localStorage.setItem('sa_ask_win_v1', %s)" % json.dumps(json.dumps(state)))
+        chrome.go("http://127.0.0.1:%d%s" % (self.t.port, path))
+        self.assertTrue(self._wait_for(chrome, "!!document.getElementById('ask-global-trigger')"))
+        chrome.js("document.getElementById('ask-global-trigger').click()")
+        self.assertTrue(self._wait_for(chrome, "document.getElementById('ask-panel') && !document.getElementById('ask-panel').hidden"))
+        self.assertTrue(self._wait_for(chrome, "getComputedStyle(document.getElementById('ask-panel')).transform === 'none'"))
+        if scope_vm:
+            chrome.js("Array.from(document.querySelectorAll('#ask-panel .ask-scope-btn')).find(b => /VI/.test(b.textContent)).click()")
+            self.assertTrue(self._wait_for(chrome, "!!Array.from(document.querySelectorAll('#ask-panel .ask-prompts button')).find(b => b.getClientRects().length)"))
+        time.sleep(0.15)
+
+    def _center(self, chrome, selector):
+        return chrome.js("""(() => { const r = document.querySelector(%s).getBoundingClientRect();
+            return [r.left + r.width / 2, r.top + r.height / 2]; })()""" % json.dumps(selector))
+
+    def _click_at(self, chrome, x, y, count=1):
+        for n in range(1, count + 1):
+            chrome.call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=n)
+            chrome.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=n)
+
+    def _ask_volumes(self, chrome):
+        chrome.js("Array.from(document.querySelectorAll('#ask-panel .ask-prompts button')).find(b => b.getClientRects().length && /Volumes over 85/.test(b.textContent)).click()")
+        self.assertTrue(self._wait_for(chrome, "document.querySelector('#ask-panel').innerText.includes('vol_ds03')"))
+        time.sleep(0.3)
+
+    def test_p1a_min_size_keeps_a_usable_thread(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        for path, vm in (("/access", False), ("/jobs/129", True)):
+            self._open_with(chrome, path, {"x": 80, "y": 80, "w": 560, "h": 360}, scope_vm=vm)
+            self._ask_volumes(chrome)
+            g = chrome.js(self.GEOM)
+            self.assertEqual(round(g["w"]), 560, (path, g))
+            self.assertGreater(g["ctx"], 0, (path, g))
+            self.assertGreaterEqual(g["thread"], 120, (path, g))
+            self.assertLessEqual(g["compBottom"], g["bottom"] + 1, (path, g))
+            # keyboard and pointer resize cannot go below the usable minimum either
+            self._press_arrow(chrome, "#ask-panel .ask-resize-grip", "ArrowUp", True)
+            self._drag(chrome, "#ask-panel .ask-resize-grip", 0, -400)
+            time.sleep(0.15)
+            g = chrome.js(self.GEOM)
+            self.assertGreaterEqual(g["thread"], 120, (path, "after resize", g))
+            self.assertLessEqual(g["compBottom"], g["bottom"] + 1, (path, "after resize", g))
+
+    def test_p1b_head_and_close_stay_reachable(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        # (a) stored y near the bottom with a small window: the head grows at 560 px and Reset window shows
+        self._open_with(chrome, "/jobs/129", None)
+        chrome.js("document.querySelector('#ask-panel button[title=\"Close Ask ACT\"]').click()")
+        self.assertTrue(self._wait_for(chrome, "document.getElementById('ask-panel').hidden"))
+        chrome.js("localStorage.setItem('sa_ask_win_v1', %s)" % json.dumps(json.dumps({"x": 100, "y": 845, "w": 560, "h": 360})))
+        chrome.js("document.getElementById('ask-global-trigger').click()")
+        time.sleep(0.2)
+        self.assertTrue(self._wait_for(chrome, "(() => { const r = document.querySelector('#ask-panel button[title=\"Close Ask ACT\"]').getBoundingClientRect(); return r.bottom <= document.documentElement.clientHeight && r.top >= 0; })()"),
+                        chrome.js(self.GEOM))
+        # (b) dragged to the bottom, then the head grows ("Start over" shows in the VI & NetApp scope)
+        self._open_with(chrome, "/jobs/129", {"x": 100, "y": 100, "w": 560, "h": 360})
+        self._drag(chrome, "#ask-panel .ask-head .ask-fill", 0, 2000)
+        chrome.js("Array.from(document.querySelectorAll('#ask-panel .ask-scope-btn')).find(b => /VI/.test(b.textContent)).click()")
+        self.assertTrue(self._wait_for(chrome, "(() => { const r = document.querySelector('#ask-panel button[title=\"Close Ask ACT\"]').getBoundingClientRect(); return r.bottom <= document.documentElement.clientHeight; })()"),
+                        chrome.js(self.GEOM))
+        # keyboard resize stores a clamped position
+        self._press_arrow(chrome, "#ask-panel .ask-resize-grip", "ArrowLeft", False)
+        g = chrome.js(self.GEOM)
+        stored = json.loads(chrome.js("localStorage.getItem('sa_ask_win_v1')"))
+        self.assertLessEqual(stored["y"] + g["headH"], 900, (stored, g))
+        # a narrower viewport clamps the window; widening again gives the old place back
+        self._open_with(chrome, "/jobs/129", {"x": 600, "y": 100, "w": 600, "h": 400})
+        self.assertEqual(round(chrome.js(self.GEOM)["left"]), 600)
+        self._vp(chrome, 1000)
+        self.assertEqual(round(chrome.js(self.GEOM)["left"]), 400)
+        self._vp(chrome, 1280)
+        self.assertEqual(round(chrome.js(self.GEOM)["left"]), 600)
+
+    def test_p1c_drag_ends_on_blur_lost_capture_and_small_viewport(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        self._open_with(chrome, "/jobs/129", {"x": 100, "y": 100, "w": 700, "h": 500})
+        chrome.js("window.addEventListener('pointerdown', e => { window.__pid = e.pointerId; }, true)")
+        for how in ("blur", "lost", "viewport", "released outside"):
+            x0, y0 = self._center(chrome, "#ask-panel .ask-head .ask-fill")
+            chrome.call("Input.dispatchMouseEvent", type="mousePressed", x=x0, y=y0, button="left", clickCount=1)
+            for i in (1, 2, 3):
+                chrome.call("Input.dispatchMouseEvent", type="mouseMoved", x=x0 + 10 * i, y=y0 + 5 * i, button="left", buttons=1)
+            self.assertTrue(chrome.js("document.getElementById('ask-panel').classList.contains('ask-dragging')"), how)
+            if how == "blur":
+                chrome.js("window.dispatchEvent(new Event('blur'))")
+            elif how == "lost":
+                chrome.js("document.querySelector('#ask-panel .ask-head').releasePointerCapture(window.__pid)")
+            elif how == "released outside":
+                chrome.call("Input.dispatchMouseEvent", type="mouseMoved", x=x0 + 40, y=y0 + 20, button="none", buttons=0)
+            else:
+                chrome.call("Emulation.setDeviceMetricsOverride", width=950, height=900, deviceScaleFactor=1, mobile=False)
+                time.sleep(0.15)
+                chrome.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+            time.sleep(0.15)
+            g0 = chrome.js(self.GEOM)
+            self.assertFalse(g0["dragging"], (how, g0))
+            chrome.call("Input.dispatchMouseEvent", type="mouseMoved", x=x0 + 200, y=y0 + 150, button="left", buttons=1)
+            time.sleep(0.05)
+            g1 = chrome.js(self.GEOM)
+            chrome.call("Input.dispatchMouseEvent", type="mouseReleased", x=x0 + 200, y=y0 + 150, button="left", clickCount=1)
+            self.assertFalse(g1["dragging"], (how, g1))
+            self.assertLessEqual(abs(g1["left"] - g0["left"]) + abs(g1["top"] - g0["top"]), 1, (how, g0, g1))
+
+    def test_p1d_grips_keep_their_look_inside_containers(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        self._open_with(chrome, "/jobs/129", {"x": 100, "y": 100, "w": 800, "h": 600})
+        # the grip hover cue still works on a normal page
+        x, y = self._center(chrome, "#ask-panel .ask-rail-grip")
+        chrome.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+        time.sleep(0.1)
+        hover_bg = chrome.js("getComputedStyle(document.querySelector('#ask-panel .ask-rail-grip')).backgroundColor")
+        chrome.call("Input.dispatchMouseEvent", type="mouseMoved", x=5, y=5)
+        self.assertNotIn(hover_bg, ("rgba(0, 0, 0, 0)", "transparent"))
+        # the containers page mounts the panel inside #containers (its dialog) and styles "#containers button"
+        chrome.js("""(() => {
+            const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/static/containers.css'; l.id = 'pc-css';
+            document.head.append(l);
+            const box = document.createElement('div'); box.id = 'containers';
+            document.body.append(box);
+            const p = document.getElementById('ask-panel'); box.append(p.previousElementSibling, p);
+        })()""")
+        self.assertTrue(self._wait_for(chrome, "!!document.getElementById('pc-css').sheet"))
+        time.sleep(0.1)
+        look = chrome.js("""(() => {
+            const cs = s => getComputedStyle(document.querySelector('#containers #ask-panel ' + s));
+            const box = s => document.querySelector('#containers #ask-panel ' + s).getBoundingClientRect();
+            const rg = cs('.ask-rail-grip'), rs = cs('.ask-resize-grip'), mg = cs('.ask-move-grip'), wr = cs('.ask-win-reset');
+            return {railW: box('.ask-rail-grip').width, railBorder: rg.borderLeftWidth, railPad: rg.paddingLeft,
+                    resizeW: box('.ask-resize-grip').width, resizeH: box('.ask-resize-grip').height, resizePad: rs.paddingTop, resizeBorder: rs.borderTopWidth,
+                    moveBg: mg.backgroundColor, moveBorder: mg.borderTopColor, movePad: mg.paddingLeft,
+                    resetPad: wr.paddingLeft, resetRadius: wr.borderTopLeftRadius,
+                    railTouch: rg.touchAction, resizeTouch: rs.touchAction, moveTouch: mg.touchAction};
+        })()""")
+        self.assertEqual(round(look["railW"]), 6, look)
+        self.assertEqual((look["railBorder"], look["railPad"]), ("0px", "0px"), look)
+        self.assertEqual((round(look["resizeW"]), round(look["resizeH"])), (20, 20), look)
+        self.assertEqual((look["resizePad"], look["resizeBorder"]), ("0px", "0px"), look)
+        self.assertEqual(look["moveBg"], "rgba(0, 0, 0, 0)", look)
+        self.assertEqual(look["moveBorder"], "rgba(0, 0, 0, 0)", look)
+        self.assertEqual(look["movePad"], "3px", look)
+        self.assertEqual((look["resetPad"], look["resetRadius"]), ("8px", "7px"), look)
+        # P2: touch and pen drags are not taken over by panning
+        self.assertEqual((look["railTouch"], look["resizeTouch"], look["moveTouch"]), ("none", "none", "none"), look)
+
+    def test_p2_pointer_id_scrollbar_rail_max_and_reduced_motion(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        self._open_with(chrome, "/jobs/129", {"x": 100, "y": 100, "w": 700, "h": 500})
+        # a second pointer neither moves the window nor ends the drag
+        x0, y0 = self._center(chrome, "#ask-panel .ask-head .ask-fill")
+        chrome.call("Input.dispatchMouseEvent", type="mousePressed", x=x0, y=y0, button="left", clickCount=1)
+        chrome.call("Input.dispatchMouseEvent", type="mouseMoved", x=x0 + 20, y=y0 + 10, button="left", buttons=1)
+        g0 = chrome.js(self.GEOM)
+        chrome.js("""(() => { const o = {pointerId: 77, pointerType: 'touch', isPrimary: false, clientX: 900, clientY: 700, bubbles: true};
+            window.dispatchEvent(new PointerEvent('pointermove', o)); window.dispatchEvent(new PointerEvent('pointerup', o)); })()""")
+        g1 = chrome.js(self.GEOM)
+        chrome.call("Input.dispatchMouseEvent", type="mouseReleased", x=x0 + 20, y=y0 + 10, button="left", clickCount=1)
+        self.assertEqual((round(g1["left"]), round(g1["top"])), (round(g0["left"]), round(g0["top"])), (g0, g1))
+        self.assertTrue(g1["dragging"], g1)
+        # bounds leave out a classic 17 px scrollbar (headless runs with --hide-scrollbars, so the page width is simulated)
+        chrome.js("Object.defineProperty(document.documentElement, 'clientWidth', {configurable: true, get: () => innerWidth - 17})")
+        self._drag(chrome, "#ask-panel .ask-head .ask-fill", 3000, 0)
+        g = chrome.js(self.GEOM)
+        chrome.js("delete document.documentElement.clientWidth")
+        self.assertEqual(g["vw"], 1263, g)
+        self.assertLessEqual(g["right"], 1263 + 1, g)
+        # rail maximum leaves the answer column at its minimum width
+        self._open_with(chrome, "/jobs/129", {"x": 0, "y": 0, "w": 560, "h": 360, "rail": 240})
+        self.assertGreaterEqual(chrome.js("document.querySelector('#ask-panel .ask-main').getBoundingClientRect().width"), 320 - 0.5)
+        self._drag(chrome, "#ask-panel .ask-rail-grip", 300, 0)
+        self.assertGreaterEqual(chrome.js("document.querySelector('#ask-panel .ask-main').getBoundingClientRect().width"), 320 - 0.5)
+        # reduced motion really drops the divider transition
+        chrome.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+        time.sleep(0.1)
+        dur = chrome.js("getComputedStyle(document.querySelector('#ask-panel .ask-rail-grip'), '::before').transitionDuration")
+        chrome.call("Emulation.setEmulatedMedia", features=[])
+        self.assertEqual(dur, "0s")
+
+    def test_p2_reset_button_double_click_rail_only_and_widening(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        # a double click on Reset window does not switch the scope under the pointer
+        self._open_with(chrome, "/jobs/129", {"rail": 300})
+        pressed = "Array.from(document.querySelectorAll('#ask-panel .ask-scope-btn')).map(b => b.getAttribute('aria-pressed')).join()"
+        before = chrome.js(pressed)
+        x, y = self._center(chrome, "#ask-panel .ask-win-reset")
+        self._click_at(chrome, x, y, count=2)
+        time.sleep(0.15)
+        self.assertEqual(chrome.js(pressed), before)
+        self.assertTrue(chrome.js("document.querySelector('#ask-panel .ask-win-reset').hidden"), "reset button still shown")
+        # a normal click on a head button still works
+        self._open_with(chrome, "/jobs/129", None)
+        x, y = self._center(chrome, "#ask-panel button[title='Conversation history']")
+        self._click_at(chrome, x, y)
+        self.assertTrue(self._wait_for(chrome, "!!Array.from(document.querySelectorAll('#ask-panel .ask-history')).find(n => n.getClientRects().length)"), "history did not open")
+        # a stored rail only, while the rail is hidden (951-1100 px): nothing visible differs, no Reset window
+        chrome.call("Emulation.setDeviceMetricsOverride", width=1020, height=900, deviceScaleFactor=1, mobile=False)
+        self._open_with(chrome, "/jobs/129", {"rail": 320})
+        self.assertTrue(chrome.js("document.querySelector('#ask-panel .ask-win-reset').hidden"), "reset shown for a hidden rail")
+        # opened at 950 px, widened while open: the stored window applies
+        chrome.call("Emulation.setDeviceMetricsOverride", width=950, height=900, deviceScaleFactor=1, mobile=False)
+        self._open_with(chrome, "/jobs/129", {"x": 100, "y": 100, "w": 600, "h": 400})
+        chrome.call("Emulation.setDeviceMetricsOverride", width=1280, height=900, deviceScaleFactor=1, mobile=False)
+        time.sleep(0.2)
+        g = chrome.js(self.GEOM)
+        self.assertEqual((round(g["left"]), round(g["top"]), round(g["w"])), (100, 100, 600), g)
+        self.assertFalse(chrome.js("document.querySelector('#ask-panel .ask-win-reset').hidden"))
+
+    def test_p2_esc_closes_on_ops_and_breakpoints_951_1100_1101(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        chrome.go("http://127.0.0.1:%d/ops" % self.t.port)
+        self.assertTrue(self._wait_for(chrome, "!!document.getElementById('ask-global-trigger')"))
+        chrome.js("document.getElementById('ask-global-trigger').click()")
+        self.assertTrue(self._wait_for(chrome, "document.getElementById('ask-panel') && !document.getElementById('ask-panel').hidden"))
+        for kind in ("keyDown", "keyUp"):
+            chrome.call("Input.dispatchKeyEvent", type=kind, key="Escape", code="Escape", windowsVirtualKeyCode=27, nativeVirtualKeyCode=27)
+        self.assertTrue(self._wait_for(chrome, "document.getElementById('ask-panel').hidden"))
+        self._open_with(chrome, "/jobs/129", None)
+        seen = {}
+        for vw in (951, 1100, 1101):
+            chrome.call("Emulation.setDeviceMetricsOverride", width=vw, height=900, deviceScaleFactor=1, mobile=False)
+            time.sleep(0.15)
+            seen[vw] = chrome.js("""(() => { const p = document.getElementById('ask-panel'), n = s => p.querySelector(s).getClientRects().length;
+                return [n('.ask-rail'), n('.ask-rail-grip'), n('.ask-move-grip'), n('.ask-resize-grip'),
+                        document.documentElement.scrollWidth > document.documentElement.clientWidth + 1]; })()""")
+        self.assertEqual(seen[951], [0, 0, 1, 1, False], seen)
+        self.assertEqual(seen[1100], [0, 0, 1, 1, False], seen)
+        self.assertEqual(seen[1101], [1, 1, 1, 1, False], seen)
 
 
 if __name__ == "__main__":

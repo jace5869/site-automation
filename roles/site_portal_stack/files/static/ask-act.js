@@ -219,7 +219,12 @@
   try { localStorage.removeItem(WIDE_STORE); } catch {}
   const WIN_STORE = "sa_ask_win_v1";
   const WIN_MIN_W = 560, WIN_MIN_H = 360, WIN_MARGIN_X = 64, WIN_MARGIN_Y = 32;
-  const RAIL_MIN = 160, RAIL_MAX = 420, RAIL_DEFAULT = 228, MAIN_MIN_W = 320;
+  const RAIL_MIN = 160, RAIL_MAX = 420, RAIL_DEFAULT = 228, MAIN_MIN_W = 320, RAIL_TRACK = 8, THREAD_MIN_H = 120;
+  // the widest rail that leaves the answer column MAIN_MIN_W (6 px divider + 2 px window border)
+  const railMax = panelW => Math.max(RAIL_MIN, Math.min(RAIL_MAX, Math.floor(panelW - MAIN_MIN_W - RAIL_TRACK)));
+  // the viewport without a classic scrollbar (a fixed window under the scrollbar cannot be reached)
+  const viewW = () => document.documentElement.clientWidth || window.innerWidth;
+  const viewH = () => document.documentElement.clientHeight || window.innerHeight;
   function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
   function winBounds(vw, vh) {
     const maxW = Math.min(vw, Math.max(WIN_MIN_W, vw - WIN_MARGIN_X));
@@ -314,7 +319,11 @@
     const moveGrip = button("Move Ask ACT window", () => {}, "ask-move-grip", "grip", true);
     moveGrip.title = "Drag to move";
     head?.prepend(moveGrip);
-    const winReset = button("Reset window", () => resetWin(true), "ask-win-reset");
+    let resetAt = 0;
+    const winReset = button("Reset window", () => { resetAt = Date.now(); resetWin(true); }, "ask-win-reset");
+    head?.addEventListener("click", e => {
+      if (e.detail > 1 && Date.now() - resetAt < 600) { e.preventDefault(); e.stopPropagation(); }
+    }, true);
     winReset.hidden = true;
     const beforeBtn = head?.querySelector(".ask-reset-btn") || head?.querySelector("button[title='Conversation history']");
     if (beforeBtn) head.insertBefore(winReset, beforeBtn);
@@ -330,20 +339,28 @@
     let stopDrag = null;
     const isDesktop = () => window.innerWidth > 950;
     const headHeight = () => Math.max(head?.offsetHeight || 48, 32);
+    // the window height that leaves the answer thread THREAD_MIN_H with the head, context and composer shown
+    function minPanelH() {
+      const th = Array.from(panel.querySelectorAll(".ask-thread, .ask-history")).find(n => n.getClientRects().length);
+      if (!th) return 0;
+      return headHeight() + (th.parentElement.scrollHeight - th.offsetHeight) + THREAD_MIN_H + 2;
+    }
     function applyWin() {
-      if (!isDesktop()) { winReset.hidden = true; return; }
-      const vw = window.innerWidth, vh = window.innerHeight, b = winBounds(vw, vh);
+      if (!isDesktop()) { if (stopDrag) stopDrag(); winReset.hidden = true; return; }
+      const vw = viewW(), vh = viewH(), b = winBounds(vw, vh);
+      winReset.hidden = !(winState.x != null || winState.w != null ||
+        (winState.rail != null && winState.rail !== RAIL_DEFAULT && window.innerWidth > 1100));
       if (winState.w != null && winState.h != null) {
-        const dw = clamp(winState.w, b.minW, b.maxW), dh = clamp(winState.h, b.minH, b.maxH);
         panel.classList.add("ask-sized");
-        panel.style.setProperty("--ask-w", dw + "px");
-        panel.style.setProperty("--ask-h", dh + "px");
+        panel.style.setProperty("--ask-w", clamp(winState.w, b.minW, b.maxW) + "px");
+        panel.style.setProperty("--ask-h", clamp(Math.max(winState.h, minPanelH()), b.minH, b.maxH) + "px");
       } else {
         panel.classList.remove("ask-sized");
         panel.style.removeProperty("--ask-w");
         panel.style.removeProperty("--ask-h");
       }
-      const effW = winState.w != null ? clamp(winState.w, b.minW, b.maxW) : Math.min(1240, Math.max(b.minW, vw - WIN_MARGIN_X));
+      // measured after the size and the Reset window button are applied: the head height is final here
+      const effW = winState.x != null || winState.rail != null ? panel.offsetWidth : 0;
       if (winState.x != null && winState.y != null) {
         const dx = clamp(winState.x, 0, Math.max(0, vw - effW));
         const dy = clamp(winState.y, 0, Math.max(0, vh - headHeight()));
@@ -355,15 +372,20 @@
         panel.style.removeProperty("--ask-x");
         panel.style.removeProperty("--ask-y");
       }
-      const maxRail = Math.max(RAIL_MIN, Math.min(RAIL_MAX, Math.floor(effW - MAIN_MIN_W)));
-      if (winState.rail != null) panel.style.setProperty("--ask-rail-w", clamp(winState.rail, RAIL_MIN, maxRail) + "px");
+      if (winState.rail != null) panel.style.setProperty("--ask-rail-w", clamp(winState.rail, RAIL_MIN, railMax(effW)) + "px");
       else panel.style.removeProperty("--ask-rail-w");
-      winReset.hidden = !(winState.x != null || winState.w != null || (winState.rail != null && winState.rail !== RAIL_DEFAULT));
     }
+    // saves store what is shown (the clamped position); winState keeps the wish, so a shrunk viewport gives it back on grow
+    const shownState = () => panel.classList.contains("ask-moved") ? {...winState,
+      x: parseFloat(panel.style.getPropertyValue("--ask-x")), y: parseFloat(panel.style.getPropertyValue("--ask-y"))} : winState;
     function syncWin(reload) {
-      if (reload && isDesktop()) winState = readWinState(window.innerWidth, window.innerHeight, headHeight);
+      if (reload && isDesktop()) winState = readWinState(viewW(), viewH(), headHeight);
       applyWin();
     }
+    // the head, context and composer change height after open (Start over, read time, follow-up bar): clamp again
+    const watch = typeof ResizeObserver === "function" ? new ResizeObserver(() => { if (!panel.hidden && isDesktop()) applyWin(); }) : null;
+    panel._askWatch = node => { if (watch) for (const n of node.querySelectorAll(".ask-head, .ask-context, .ask-compose")) watch.observe(n); };
+    panel._askWatch(panel);
     function resetWin(restoreFocus) {
       if (!isDesktop()) return;
       winState = {x: null, y: null, w: null, h: null, rail: null};
@@ -382,6 +404,8 @@
       const startX = e.clientX, startY = e.clientY;
       let moved = false;
       function onPointerMove(ev) {
+        if (ev.pointerId !== e.pointerId) return;
+        if (ev.pointerType === "mouse" && ev.buttons === 0) { finish(true); return; }   // released outside the window
         const dx = ev.clientX - startX, dy = ev.clientY - startY;
         if (!moved) {
           if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
@@ -394,16 +418,21 @@
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("blur", onLost);
+        captureEl.removeEventListener("lostpointercapture", onLost);
         panel.classList.remove("ask-dragging");
         try { captureEl.releasePointerCapture(e.pointerId); } catch {}
         stopDrag = null;
         if (save && moved) onDone();
       }
-      function onUp() { finish(true); }
-      function onCancel() { finish(false); }
+      function onUp(ev) { if (ev.pointerId === e.pointerId) finish(true); }
+      function onCancel(ev) { if (ev.pointerId === e.pointerId) finish(false); }
+      function onLost() { finish(true); }   // window blur or pointer capture lost: end the drag where it is
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("blur", onLost);
+      captureEl.addEventListener("lostpointercapture", onLost);
       stopDrag = () => finish(false);
     }
 
@@ -412,11 +441,11 @@
       if (!isDesktop() || isHeadControl(e.target)) return;
       const r = panel.getBoundingClientRect();
       startDrag(e, moveGrip.contains(e.target) ? moveGrip : head, (dx, dy) => {
-        const vw = window.innerWidth, vh = window.innerHeight;
+        const vw = viewW(), vh = viewH();
         winState.x = clamp(Math.round(r.left + dx), 0, Math.max(0, vw - Math.round(r.width)));
         winState.y = clamp(Math.round(r.top + dy), 0, Math.max(0, vh - headHeight()));
         applyWin();
-      }, () => saveWinState(winState));
+      }, () => saveWinState(shownState()));
     });
     head?.addEventListener("dblclick", e => {
       if (!isDesktop() || isHeadControl(e.target)) return;
@@ -426,7 +455,7 @@
       if (!isDesktop()) return;
       const r = panel.getBoundingClientRect();
       startDrag(e, resizeGrip, (dx, dy) => {
-        const vw = window.innerWidth, vh = window.innerHeight, b = winBounds(vw, vh);
+        const vw = viewW(), vh = viewH(), b = winBounds(vw, vh);
         const maxRightW = Math.min(b.maxW, Math.max(b.minW, vw - Math.round(r.left)));
         const w = clamp(Math.round(r.width + dx), b.minW, maxRightW);
         const h = clamp(Math.round(r.height + dy), b.minH, b.maxH);
@@ -435,18 +464,17 @@
         winState.x = clamp(Math.round(r.left), 0, Math.max(0, vw - w));
         winState.y = clamp(Math.round(r.top), 0, Math.max(0, vh - headHeight()));
         applyWin();
-      }, () => saveWinState(winState));
+      }, () => saveWinState(shownState()));
     });
     railGrip.addEventListener("pointerdown", e => {
       if (window.innerWidth <= 1100 || !rail) return;
       const startRail = rail.getBoundingClientRect().width || RAIL_DEFAULT;
       const panelW = panel.getBoundingClientRect().width;
       startDrag(e, railGrip, dx => {
-        const maxRail = Math.max(RAIL_MIN, Math.min(RAIL_MAX, Math.floor(panelW - MAIN_MIN_W)));
-        const next = clamp(Math.round(startRail + dx), RAIL_MIN, maxRail);
+        const next = clamp(Math.round(startRail + dx), RAIL_MIN, railMax(panelW));
         winState.rail = next === RAIL_DEFAULT ? null : next;
         applyWin();
-      }, () => saveWinState(winState));
+      }, () => saveWinState(shownState()));
     });
 
     moveGrip.addEventListener("keydown", e => {
@@ -454,23 +482,23 @@
       const d = arrowDelta(e.key, e.shiftKey ? 64 : 16);
       if (!d) return;
       e.preventDefault();
-      const vw = window.innerWidth, vh = window.innerHeight, r = panel.getBoundingClientRect();
+      const vw = viewW(), vh = viewH(), r = panel.getBoundingClientRect();
       winState.x = clamp(Math.round(r.left) + d[0], 0, Math.max(0, vw - Math.round(r.width)));
       winState.y = clamp(Math.round(r.top) + d[1], 0, Math.max(0, vh - headHeight()));
       applyWin();
-      saveWinState(winState);
+      saveWinState(shownState());
     });
     resizeGrip.addEventListener("keydown", e => {
       if (!isDesktop()) return;
       const d = arrowDelta(e.key, e.shiftKey ? 64 : 16);
       if (!d) return;
       e.preventDefault();
-      const vw = window.innerWidth, vh = window.innerHeight, b = winBounds(vw, vh), r = panel.getBoundingClientRect();
+      const vw = viewW(), vh = viewH(), b = winBounds(vw, vh), r = panel.getBoundingClientRect();
       winState.w = clamp(Math.round(r.width) + d[0], b.minW, b.maxW);
       winState.h = clamp(Math.round(r.height) + d[1], b.minH, b.maxH);
       if (winState.x != null) winState.x = clamp(winState.x, 0, Math.max(0, vw - winState.w));
       applyWin();
-      saveWinState(winState);
+      saveWinState(shownState());
     });
     railGrip.addEventListener("keydown", e => {
       if (window.innerWidth <= 1100 || !rail) return;
@@ -478,16 +506,18 @@
       const d = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
       if (!d) return;
       e.preventDefault();
-      const maxRail = Math.max(RAIL_MIN, Math.min(RAIL_MAX, Math.floor(panel.getBoundingClientRect().width - MAIN_MIN_W)));
-      const next = clamp(Math.round(rail.getBoundingClientRect().width || RAIL_DEFAULT) + d, RAIL_MIN, maxRail);
+      const next = clamp(Math.round(rail.getBoundingClientRect().width || RAIL_DEFAULT) + d, RAIL_MIN, railMax(panel.getBoundingClientRect().width));
       winState.rail = next === RAIL_DEFAULT ? null : next;
       applyWin();
-      saveWinState(winState);
+      saveWinState(shownState());
     });
 
+    let wasDesktop = isDesktop();
     function onWinResize() {
       if (!panel.isConnected) { window.removeEventListener("resize", onWinResize); return; }
-      if (!panel.hidden) applyWin();
+      const widened = !wasDesktop && isDesktop();   // opened full screen, now wide: the stored window applies
+      wasDesktop = isDesktop();
+      if (!panel.hidden) syncWin(widened);
     }
     window.addEventListener("resize", onWinResize);
     syncWin(true);
@@ -2103,6 +2133,7 @@
         if (!vmCtrl) {
           vmCtrl = createVmController({panel, aboutEl, opener: trigger, close: closeFn});
           (panel.querySelector(".ask-main") || panel).append(vmCtrl.wrap);
+          panel._askWatch?.(vmCtrl.wrap);
           vmCtrl.loadMeta();
         }
         vmCtrl.wrap.hidden = false;
