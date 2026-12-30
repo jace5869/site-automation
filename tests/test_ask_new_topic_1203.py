@@ -312,9 +312,12 @@ class AskPortal(unittest.TestCase):
                     self.assertIn(c["title"], [row[1] for row in answer["rows"]])
                     self.assertEqual(answer["reading"]["where"][0]["any"][0]["value"], name)
         self.assertEqual(self.ask("What should I check first for host esx99?")["total"], 0)
-        # A copy names its source volume only in the problem text: the volume's panel still shows it.
+        # A copy names its source volume only in the problem text: the volume's panel still shows it,
+        # beside the volume's own problems (1.204.0 lists a snapshot problem per volume) and nothing else.
         copy = next(c for c in self.doc["causes"] if c["title"].startswith("Copy of vol_prod_sql01 "))
-        self.assertEqual(self.ask("What should I check first for volume vol_prod_sql01?")["mark_keys"], [copy["ask_key"]])
+        own = [c["ask_key"] for c in self.doc["causes"] if c["obj_kind"] == "vol" and c["obj_name"] == "vol_prod_sql01"]
+        self.assertEqual(sorted(self.ask("What should I check first for volume vol_prod_sql01?")["mark_keys"]),
+                         sorted(own + [copy["ask_key"]]))
         # An alarm that belongs to no known object is named "<full name> · <parent>": the host's panel finds it too.
         host = next(c for c in self.doc["causes"] if c["obj_kind"] == "host")
         loose = dict(host, obj_kind="", obj_id="alarm-1", id="0" * 24, key="other:" + "0" * 24, ask_key="ca-" + "0" * 16,
