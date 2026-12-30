@@ -4,10 +4,11 @@ inputs:
     - id: address
       type: string
       label: Aria Operations HTTPS address
-      help_text: "For example aria.corp.example.mil"
+      help_text: "Host name only, for example aria.corp.example.mil - https:// is added"
     - id: username
       type: string
       label: Aria user name
+      help_text: "A read-only account"
     - id: password
       type: string
       label: Aria password
@@ -15,6 +16,7 @@ inputs:
     - id: auth_source
       type: string
       label: Authentication source
+      help_text: "local for an account made in Aria itself; else the name of the authentication source as Aria shows it"
     - id: verify
       type: boolean
       label: Check the Aria certificate
@@ -22,6 +24,7 @@ inputs:
     - id: ca_path
       type: string
       label: Optional PEM CA file in the execution environment
+      help_text: "A path where the job runs; empty = the execution environment's own trust"
   required: [address, username, password, auth_source]
 injectors:
   env:
