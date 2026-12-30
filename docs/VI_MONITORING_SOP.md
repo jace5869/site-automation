@@ -52,7 +52,7 @@ Open **Operations** > **VI & NetApp**.
 
 ## 2. How to check the page each day
 
-1. Open **Overview**. Click **×** beside **Filter** to clear any center selection. Check feed ages (chapter 12).
+1. Open **Overview**. Click **×** (**Show all centers**) beside **Filter**. Check feed ages (chapter 12).
 2. Read the verdict line. **Action needed** means critical problems. **Watch** means warnings. **Not fully read** means missing readings. Scan the gauge strip, center cards, **Pinned** and the hidden critical count.
 3. Start with the first critical row in **Needs attention**. Check its impact and review **Being worked** before acknowledging it.
 4. Expand **N other warnings to plan this week** and **N housekeeping items** if folded. Recheck after refresh.
@@ -79,7 +79,7 @@ Open **Operations** > **VI & NetApp**.
 
 ### Check SnapMirror
 
-1. Under **NetApp** > **Replication**, read **lag vs limit**. **Lagging** means lag reached a threshold or exceeds twice the schedule interval. **Broken off** means updates stopped. Expand the on-time count (“show it” or “show them”) for healthy copies.
+1. Under **NetApp** > **Replication**, read **lag vs limit**. **Lagging** means lag reached a threshold or exceeds twice the schedule interval. **Broken off** means updates stopped. Click **N copies on time - show them** or **1 copy on time - show it**.
 2. Click the destination under **Copy (route)**. Check **From**, **To** and **State**. In problem details, look under **The copy** for **Why** when shown.
 3. **SnapMirror page** opens the separate copy monitoring page.
 
@@ -89,8 +89,8 @@ Open **Operations** > **VI & NetApp**.
 
 1. Type at least two characters in **Find host, VM, datastore, volume…**. Combine words for name, type, center or service. Click a match or use the up and down arrows and press Enter. Opening a match clears the box. Esc hides matches but keeps the text. Delete the text to clear it. Search checks the center after picking up to 12 matches. Type more of the name if needed.
 2. Under **More** > **Center**, choose a center or **No center (unmatched names)**. This narrows search, gauges, inventory, **Needs attention** and **Right-sizing**. The verdict, **Fleet checks**, **EMS alerts, last N h** and **Latency** still cover the fleet. So do the counts on the first three tabs. **Replication** includes copies to or from the center.
-3. Use **Show N** and **Close** to expand and fold problems. Click the volume warning group's title for those warnings on **NetApp**.
-4. Click **×** beside **Filter** or choose **More** > **All centers**. This keeps list filters except **Cluster** on **Right-sizing**, which resets to **All clusters**.
+3. Click **Show N** on a problem group or **N volumes** on an aggregate problem. Click **Close** to fold either list. The volume warning group's title opens those warnings on **NetApp**.
+4. Click **×** (**Show all centers**) beside **Filter** or choose **More** > **All centers**. This keeps list filters except **Cluster** on **Right-sizing**, which resets to **All clusters**.
 
 ### Filter the NetApp list
 
@@ -106,18 +106,18 @@ Open **Operations** > **VI & NetApp**.
 1. Open **More** > **Group by …**. Choose **Cluster**, **Name** (ignores trailing numbers), **Word rules** or **Words + own** (shared groups first).
 2. Set **Order** to **Worst first** or **Settings order**. To go back to the normal sections, choose **Center (default)** or click **Hide bar**. This browser remembers your grouping and order.
 3. Click **Fold** or **Open** on a group to close or open it. Under **Edit groups…**, use **Try a name** to test which word rule a name falls under.
-4. To make a shared group, portal admins choose a grouping, click **Select to group**, tick hosts or datastores, enter a **New group name** and click **New group…**.
-5. Under **Edit groups…**, admins can **Rename** a shared group, or **Delete** it after they confirm. Its members then go back to the word rules.
+4. Under **Edit groups…**, portal admins can **Rename** a shared group or click **Delete** and confirm. After deletion, members return to the word rules.
+5. **Select to group** offers no rows to tick. You cannot create a shared group here. Click **Done** to exit.
 
 ### Filter Right-sizing
 
-1. Narrow the list with **Cluster**, **History** or **Confidence**, or type a **VM or service**. In **Lanes**, click a cluster bar to filter by that cluster, and click it again to release it. Switching lanes resets those three menus but keeps your search text.
-2. In **Map** and **Table**, **Verdict** defaults to **To change** (too big, too small or limited). **All verdicts** keeps other filters and excludes ignored VMs. Drag around dots to select VMs and switch to **All verdicts**. Click **×** on **Picked on map: N VMs** to restore the previous cluster and verdict.
-3. **Clear** restores defaults including **To change**. In **Lanes** or **Map**, reset **Order** to **Most freed first** separately.
+1. Filter by **Cluster**, **History** or **Confidence**, or type a VM or service in **Find**. In **Lanes**, click a cluster bar to filter by cluster. Click again to clear it. Switching lanes resets those menus but keeps your search.
+2. In **Map** and **Table**, **Verdict** defaults to **To change** (too big, too small or limited). **All verdicts** keeps other filters and excludes ignored VMs. Drag around dots to select VMs and switch to **All verdicts**. Click **Picked on map: N VMs ×** to restore the previous cluster and verdict.
+3. **Clear** resets filters and restores **To change**. **Order** appears in **Map** but sorts only **Lanes**. Reset it separately to **Most freed first**.
 
 ### Check the other lists
 
-1. In **Hidden and ignored** > **Objects**, choose **Hidden N**, **Ignored N**, **Critical N**, **Ends soon N** (today through seven days ahead) or **All N**. Click **Rule** when offered to see the matching rule. Click a name for details. A VM opens its problem or host. If neither matches, only **VMware** opens. Use the top search to find the VM by name.
+1. In **Hidden and ignored** > **Objects**, choose **Hidden N**, **Ignored N**, **Critical N**, **Ends soon N** (today through seven days ahead) or **All N**. With **Hide** access, click **Rule** to see a matching rule. Click a name for details. A VM opens its problem or host. If neither matches, only **VMware** opens. Use the top search to find the VM by name.
 2. In **Sources**, pick **vCenters N**, **NetApp N**, **Needs you N** (problems) or **All N**.
 
 ## 4. How to follow the storage chain both ways
@@ -132,7 +132,7 @@ Open **Operations** > **VI & NetApp**.
 
 ### From a datastore to the aggregate
 
-1. Under **VMware** > **Datastores**, expand folded rows with “show them” or “show it”. Read **Volume / aggregate** if visible. Click a datastore name here or under **Datastores by group**.
+1. Under **VMware** > **Datastores**, click **N datastores under N % - show them** or **N datastores OK - show them**. For one datastore the button ends in **- show it**. Read **Volume / aggregate** if visible. Click a datastore name here or under **Datastores by group**.
 2. **Backed by** names the volume, pool and cluster. In **Where it sits**, open the volume for its **SVM** and **snap reserve**, then the aggregate for its free space and **Expand limit** when shown.
 3. If you see **no volume match**, **Not verified**, **no volume read** or **not read**, check **Sources** and **Hidden and ignored**. A hidden or ignored volume or pool can break these links.
 
@@ -147,8 +147,9 @@ Open **Operations** > **VI & NetApp**.
 <!-- figure:vi_sop_problem -->
 
 1. If **Guide off** appears, click it first. Click a problem row or expand a group with **Show N** and click a member's name. Read **Next step** and **What it hits**. For a full datastore, volume or aggregate, check the VM count and affected domain controllers. Look for up to six host names, then **+N more**.
-2. Up to eight service chips show priority from **P1** (essential) through **P2** (important) to **P3** (lower). A VM can serve several services. When shown, **Where it sits** links up to three datastores. Use chapter 4 for the remaining names. Check related warnings. Expand **N raw alerts behind this row** for evidence and age.
-3. Read **What this means**, **Check first** and **Then** when shown. Use **Back** or Esc to return to the previous view.
+2. Up to eight service chips show priority from **P1** (essential) through **P2** (important) to **P3** (lower). A VM can serve several services. Check related warnings. Expand **N raw alerts behind this row** for evidence and age.
+3. For storage problems, **Where it sits** links up to three datastores. Open each and check **VMs on it**. Use chapter 4 for the rest. For a host outage, look for **VMs that were on [host]**.
+4. Read **What this means**, **Check first** and **Then** when shown. Use **Back** or Esc to return to the previous view.
 
 ### Before taking a host down
 
@@ -174,10 +175,10 @@ Open **Operations** > **VI & NetApp**.
 
 ### Work with an answer
 
-1. Click a heading to sort. After ten rows, click **Show more (N more)** for the rest. Click **×** on a filter to rerun the question without it.
+1. Click a heading to sort. After ten rows, click **Show more (N more)** for the rest. Click **×** (**Remove filter: [label]**) to rerun without that filter.
 2. **Copy** copies the answer text and rows. **Download CSV** saves the results as a file. **Show these on VI & NetApp** marks the matching rows on the page, and **Clear** removes the marks.
 3. Rate the answer with **Helpful** or **Not helpful**.
-4. On a job card, use **Last report** or **Fill in the Run form** when they are offered. ACT never starts a job itself. If you are missing access, click **Ask for access**, then **Send request**.
+4. On a job card, use **Last report** (with the report time when known) or **Fill in the Run form** when offered. ACT never starts jobs. If needed, click **Ask for access**, then **Send request**.
 
 ### Move or resize Ask ACT
 
@@ -188,9 +189,9 @@ Open **Operations** > **VI & NetApp**.
 
 1. Choose **Feedback** in the header for the page or in problem details for that problem. Pick **Useful**, **Wrong** or **Noisy**.
 2. Add an optional note (500 characters maximum). Click **Send** (page) or **Send feedback** (problem). **Operations feedback** records your account name and comment.
-3. Admins use **Open the feedback log** or **More** > **Feedback log**. Set **Rating** and **Item**, click **Filter**, then **Download CSV**.
+3. Only portal admins can read the log. Click **Open the feedback log** or **More** > **Feedback log**. Set **Rating** and **Item**, click **Filter**, then **Download CSV**.
 
-Admins grant **Pin**, **Hide** and **Sources** for **VI & NetApp**, **Run** for jobs and **Admin** for the feedback log under **Admin** > **Access**.
+Under **Admin** > **Access**, admins can grant **Pin**, **Hide** and **Sources** for **VI & NetApp** and **Run** for jobs. They cannot grant portal admin access there.
 
 ## 6. Acknowledge, Hide, Ignore
 
@@ -282,7 +283,7 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 ## 8. Right-sizing
 
 1. The saved **VM - right-sizing report** compares CPU and memory allocations with use. The lists and sizing totals exclude hidden and ignored VMs. Nothing here resizes a VM.
-2. Open a row to see its limits, source and number of days. Aria Operations fills in days the vCenter collector missed. **History** tells **Collector + Aria**, **vCenter averages** and **No history** apart.
+2. In any view, open a VM row for limits, source and days. Click **Check host [name]** when offered to open the host on **VMware**. Aria Operations fills in days the vCenter collector missed. **History** tells **Collector + Aria**, **vCenter averages** and **No history** apart.
 3. Click **Lanes**. Expand **How it decides** to see how VMs enter each lane.
 
 | Lane | Meaning | Next step |
@@ -297,7 +298,7 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 ### Compare and refresh
 
 1. Hover over a **Map** dot for CPU and active memory p95. Click to clear list filters and open the VM. Enter or Space opens a focused dot or row. **Show N more of N** in **Lanes** and **Show N more** in **Map** reveal up to 30 more rows.
-2. In **Table**, click an arrow heading to sort or a cluster name to fold its rows. After 12 rows, click **Show N more in [cluster]**. **Check host [name]** opens the host on **VMware** when offered.
+2. In **Table**, click an arrow heading to sort or a cluster name to fold its rows. After 12 rows, click **Show N more in [cluster]**.
 3. Use **Copy ticket text** for one VM. For several VMs, tick their rows (ticks stay when you change filters) and click **Copy as ticket text**. **Untick all** clears the ticks. If copying fails, use **Copy ticket text manually**.
 4. **Stale** means the results are more than 36 hours old. To update them, run the full **VM - right-sizing report** with a **Report database** credential. A limited run, or VMs without an identifier, keep the earlier results. **Refresh** or **Check again** reads the database again.
 
@@ -305,7 +306,7 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 
 1. With **Pin** access, click **Pin** on a datastore, aggregate or volume. The team can share 40 pins. Click **Pinned** to remove one.
 2. On **NetApp**, tick rows or the column checkbox. **Pin N to overview** adds new picks. **Unpin N** appears if all are pinned. **Clear ticks** clears picks.
-3. On **Overview**, find **Pinned**. After eight pins, expand **N more pins**. Choose **Arrange**, drag pins or click ▲ or ▼, then click **Done**.
+3. On **Overview**, find **Pinned**. After eight pins, expand **N more pins**. Choose **Arrange**. Drag a pin or click ▲ (**Move up**) or ▼ (**Move down**). Click **Done**.
 4. Open a pin marked **Not found**. The source was read but the item was missing. Check when it was last seen, if shown. It may have moved or changed name. If gone, click **Unpin**. Click **Undo** within six seconds to restore it.
 
 ## 10. Sources
@@ -315,7 +316,7 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 1. In **Sources**, click **Details** for **Last read** and **Origin**. **Settings (locked)** entries are fixed. **Not in e-mail reports** means live only. **Open on the VMware tab** and **Open on the NetApp tab** open only the tab. Find the vCenter's **Certificate** line under **Fleet checks**. For NetApp, clear any center filter and search by cluster name under **Aggregates and volumes**.
 2. Changes need **Sources** access. For portal entries, **Test again** recopies and tests the AAP login. Click **Remove…**, then **Remove [short host name]** to stop reads and keep the login.
 3. Click **+ Add a vCenter or NetApp**. Pick **vCenter** or **NetApp cluster**, enter the **Host name** and choose a **Login**. **Read again** reloads the list of logins.
-4. Click **Test**. If you chose **New login**, this saves it in AAP. After the test passes, click **Add [short host name]** to retest, save and start reads.
+4. Click **Test**. AAP keeps a **New login** on success. On failure, the job tries to remove it. After a successful test, click **Add [short host name]** to retest, save and start reads.
 
 ## 11. Wall screen, sharing, reports and Help
 
