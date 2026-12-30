@@ -269,6 +269,7 @@ class NodeNoteTests(unittest.TestCase):
         self.body = self.uri
         self.error = None
         self.apply = True
+        self.after_write = {}
         self.client = sw.Manager("https://sw.example.mil", "CORP\\operator1", "test", timeout=30, retries=2,
                                  opener=NS(open=self.open))
 
@@ -283,6 +284,7 @@ class NodeNoteTests(unittest.TestCase):
             self.writes.append(data)
             if self.apply:
                 self.nodes[int(data[0][2:])].update(UnManaged=True, UnManageFrom=data[1], UnManageUntil=data[2])
+                self.nodes[int(data[0][2:])].update(self.after_write)
             if self.error:
                 raise sw.rs.HTTPError(request.full_url, self.error, "error", {}, None)
             return NS(read=lambda size: b"")
@@ -321,7 +323,10 @@ class NodeNoteTests(unittest.TestCase):
                 (200, b"<html>login</html>", False), (202, self.uri, False), (204, b"", False),
                 (200, b"", False), (200, b"null", False), (201, b"[" + self.uri + b"]", False),
                 (200, b'"Orion.NodeNotes"', False), (200, b'"NodeNoteID=42"', False),
-                (200, b'\xff', False), (200, self.uri.ljust(5000), False)):
+                (200, b'\xff', False), (200, self.uri.ljust(5000), False),
+                (200, self.uri[:-3] + b'"', False), (200, self.uri[:-1] + b' x"', False),
+                (200, self.uri[:-1] + b'\\n"', False), (200, b'"http://sw.example.mil/Orion.NodeNotes/NodeNoteID=42"', False),
+                (200, b'"swis://sw.example.mil/Orion/Orion.Nodes/NodeID=1?Orion.NodeNotes/NodeNoteID=42"', False)):
             with self.subTest(status=status, size=len(body), written=written):
                 self.setUp()
                 self.responses[1] = status
@@ -336,6 +341,25 @@ class NodeNoteTests(unittest.TestCase):
                 self.assertEqual(row["why"], OFF["managed"][3] + " ; " + outcome)
                 counts = {"written": 1} if written else {"unknown": 1}
                 self.assertEqual(self.summary["reason_notice"], sw.note_summary(counts))
+
+    def test_note_only_for_a_window_solarwinds_itself_proves(self):
+        # gate4: the row stays "done" as released, the note needs this node, a real true and the exact end
+        for name, change in (("text_true", dict(UnManaged="true")), ("text_false", dict(UnManaged="false")),
+                             ("number", dict(UnManaged=1)), ("other_node", dict(NodeID=2)),
+                             ("a_minute_early", dict(UnManageUntil="2026-01-01T10:59:00Z")),
+                             ("a_second_late", dict(UnManageUntil="2026-01-01T11:00:01Z"))):
+            with self.subTest(name=name):
+                self.setUp()
+                self.after_write = change
+                row = self.act()[0]
+                self.assertEqual(self.notes, [])
+                self.assertEqual(row["result"], "done")
+                self.assertEqual(row["why"], OFF["managed"][3]
+                                 + " ; node note not written - SolarWinds did not confirm this window")
+                self.assertEqual(self.summary["reason_notice"], sw.note_summary({"not_confirmed": 1}))
+        self.setUp()
+        self.after_write = dict(UnManageUntil="2026-01-01T11:00:00.000Z")
+        self.assertEqual(self.act()[0]["why"], OFF["managed"][3] + " ; reason written as a node note")
 
     def test_check_previews_only_would_unmanage_with_no_writes(self):
         self.nodes[2].update(UnManaged=True, UnManageUntil=WRITE[2][2])

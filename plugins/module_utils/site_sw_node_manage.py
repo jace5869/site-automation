@@ -33,6 +33,10 @@ ERROR_CODES = {
 REASON_ERROR = "SA-SWNODE-10: " + ERROR_CODES["SA-SWNODE-10"]
 
 
+# The URI SolarWinds returns for a created note; anything else is not proof
+NOTE_URI = re.compile(r"swis://[^/\s]+/Orion/Orion\.NodeNotes/NodeNoteID=[0-9]+\Z")
+
+
 def _note_created(response):
     if response.status not in (200, 201):
         return False
@@ -47,7 +51,22 @@ def _note_created(response):
         uri = json.loads(body.decode("utf-8"))
     except (ValueError, RecursionError):
         return False
-    return isinstance(uri, str) and "Orion.NodeNotes" in uri and "NodeNoteID=" in uri
+    return isinstance(uri, str) and bool(NOTE_URI.match(uri))
+
+
+def _read_back(client, nid):
+    """The released read-back (the query of rs.by_id) -> (node, the row as SolarWinds sent it)."""
+    for row in client.query("SELECT %s FROM Orion.Nodes WHERE NodeID = @id" % rs.FIELDS, {"id": int(nid)}):
+        return rs._node(row), row
+    return None, None
+
+
+def _window_proven(raw, back, nid, until, how, tz):
+    """A note needs SolarWinds' own word: this node, UnManaged a real true, and exactly the end that was asked for."""
+    if raw.get("UnManaged") is not True or back["node_id"] != nid:
+        return False
+    end = rs.parse(back["until"], tz if how == "local" else None)
+    return end is not None and end == rs.parse(until)
 
 
 class Manager(rs.Manager):
@@ -214,7 +233,7 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz, wi
     if action == "unmanage":
         why += " - to undo: run with action remanage"
     try:
-        back = rs.by_id(client, nid)
+        back, raw = _read_back(client, nid)
     except rs.sw.SwisError as exc:
         return dict(row, result="done", why="%s (the read-back failed (%s))" % (why, exc))
     if back:
@@ -224,8 +243,9 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz, wi
                 return dict(row, result="done", why=why)
         else:
             # Only the end is compared: the same start on both sides
-            if rs.same({"from": args[1], "until": back["until"]}, {"from": args[1], "until": until}, tz):
-                if windows is not None and back["unmanaged"]:
+            how = rs.same({"from": args[1], "until": back["until"]}, {"from": args[1], "until": until}, tz)
+            if how:
+                if windows is not None and _window_proven(raw, back, nid, until, how, tz):
                     windows[host] = (nid, until)
                 return dict(row, result="done", why=why)
             if back["unmanaged"]:
