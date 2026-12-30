@@ -24,7 +24,6 @@ API = dict(
 )
 # Aria resource ids are UUIDs. Anything else is skipped and counted, never put into a request.
 RESOURCE_ID = re.compile(r"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
-HOST = re.compile(r"[A-Za-z0-9.-]{1,253}")
 
 STOPS = {
     1: "Missing credential - attach Aria Operations, VMware vCenter and Report database",
@@ -105,17 +104,8 @@ def display(value, secrets, pattern=None):
 
 
 def redirect(location, own, secrets):
-    """Say the redirect target's host only: never its path or query."""
-    forms = redactions(secrets)
-    host = "[not shown]"
-    if isinstance(location, str) and location and not re.search(r"[\r\n\t]", location) and not contains_secret(location, forms):
-        try:
-            target = urlsplit(location).hostname if "//" in location else own
-        except ValueError:
-            target = None
-        if target and HOST.fullmatch(target) and not contains_secret(target, forms):
-            host = target
-    return "the address answered with a redirect to %s - enter the Aria server's own name" % host
+    """Fixed words only: the target is server text and is never shown."""
+    return "the address answered with a redirect to another server - enter the Aria server's own name"
 
 
 class Client:

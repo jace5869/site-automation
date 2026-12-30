@@ -207,10 +207,10 @@ class Import(unittest.TestCase):
                 else:
                     self.assertEqual([v for _, _, v in self.conn.column("name")], [name, name])
                 self.api.redirect = "https://bad_" + marker + ".corp.example.mil/"
-                self.assertIn("redirect to [not shown]", run(mode, 5)["msg"])
+                self.assertIn("redirect to another server", run(mode, 5)["msg"])
                 with patch.dict(self.env, VMWARE_PASSWORD=marker):
                     self.api.redirect = "https://Zz-mArK-zZ.corp.example.mil/"
-                    self.assertIn("redirect to [not shown]", run(mode, 5)["msg"])
+                    self.assertIn("redirect to another server", run(mode, 5)["msg"])
                     self.api.redirect = None
 
     def test_t1_version_types(self):
@@ -299,7 +299,7 @@ class Import(unittest.TestCase):
                              "https://other.corp.example.mil/?key=" + TOKEN.upper(), "/go/" + password):
                 with self.subTest(location=location):
                     self.api.redirect = location
-                    self.assertIn("redirect to [not shown] - enter", self.launch(code=5)["msg"])
+                    self.assertIn("redirect to another server - enter", self.launch(code=5)["msg"])
 
     def test_t3_non_string_location(self):
         reply = self.api.reply
@@ -310,9 +310,9 @@ class Import(unittest.TestCase):
             return reply(method, path, *args)
 
         with patch.object(self.api, "reply", redirect):
-            self.assertIn("redirect to [not shown] - enter", self.launch(code=5)["msg"])
+            self.assertIn("redirect to another server - enter", self.launch(code=5)["msg"])
         for value in ([], 123, b"//other", "https://[::1]/", "https://bad_host/", "//" + "a" * 254):
-            self.assertIn("redirect to [not shown] - enter", api.redirect(value, "aria.corp.example.mil", []))
+            self.assertIn("redirect to another server - enter", api.redirect(value, "aria.corp.example.mil", []))
 
     def test_t4_version_full_match(self):
         for value in ("8" * 65, "8.18\n", " 8", "-8", "8/18", "８", "", PASSWORD + "/", "Aria 8.18 (build_1-2)",
@@ -413,7 +413,7 @@ class Import(unittest.TestCase):
 
     def test_round6_mixed_case_redirect_host(self):
         self.api.redirect = "https://app-TeSt-OnLy-ArIa-PaSsWoRd.corp.example.mil/"
-        self.assertIn("redirect to [not shown] - enter", self.launch(code=5)["msg"])
+        self.assertIn("redirect to another server - enter", self.launch(code=5)["msg"])
 
     def test_round6_secret_inside_longer_value(self):
         self.api.version = "release " + PASSWORD + " build 123"
@@ -421,12 +421,22 @@ class Import(unittest.TestCase):
 
     # ---- second review
 
+    def test_redirect_target_never_shown(self):
+        # gate 10: a host name made of plain letters can still be a letter form of the password (Irish rules)
+        for location in ("https://tUISCE42.corp.example.mil/", "https://vcenter.corp.example.mil/ui", "/login", "x"):
+            with self.subTest(location=location):
+                self.api.redirect = location
+                msg = self.launch(code=5)["msg"]
+                self.assertIn("redirect to another server - enter the Aria server's own name", msg)
+                for part in ("uisce", "UISCE", "vcenter", "corp.example", "/login", "/ui"):
+                    self.assertNotIn(part, msg)
+
     def test_f1_redirect_hides_secret_host(self):
         for secret in (TOKEN, PASSWORD.upper()):
             with self.subTest(secret=secret):
                 self.api.redirect = "https://%s.corp.example.mil/" % secret
                 out = self.launch(code=5)
-                self.assertIn("redirect to [not shown]", out["msg"])
+                self.assertIn("redirect to another server", out["msg"])
                 self.assertEqual(self.api.released, b"")
 
     def test_f1_final_message_and_release_warning(self):
@@ -465,7 +475,7 @@ class Import(unittest.TestCase):
                 for secret in (password, token):
                     with self.subTest(case=case, secret=secret):
                         self.api.redirect = "https://%s.corp.example.mil/" % case(secret.strip())
-                        self.assertIn("redirect to [not shown]", self.launch(code=5)["msg"])
+                        self.assertIn("redirect to another server", self.launch(code=5)["msg"])
                 self.api.redirect = None
                 url = case("https://fake-pass.corp.example.mil/fake-token")
                 reply = self.api.reply
@@ -860,7 +870,8 @@ class Import(unittest.TestCase):
         with patch.dict(api.API, limit=1.2, connect=0.1, release_limit=1):
             out = self.launch(code=5, real_signal=True)
         self.assertEqual(self.api.released, b"")
-        self.assertIn("redirect to other.corp.example.mil - enter the Aria server's own name", out["msg"])
+        self.assertIn("redirect to another server - enter the Aria server's own name", out["msg"])
+        self.assertNotIn("other.corp", out["msg"])
         self.assertNotIn("/x", out["msg"])
         self.assertNotIn("token=1", out["msg"])
 

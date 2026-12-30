@@ -462,7 +462,7 @@ Check only can be repeated after correcting the cause.
 | SA-ARIA-02 | The address is unreachable or not a plain HTTPS host (no path, no port 0). Check the host, DNS and route from the execution environment. |
 | SA-ARIA-03 | TLS failed. Check the certificate name, expiry and chain. Supply the trusted PEM CA in the execution environment. |
 | SA-ARIA-04 | Login refused. Verify the account, password and authentication source before trying again. The job does not retry the login. |
-| SA-ARIA-05 | The API refused a request or returned an unsupported response. A redirect may show its host. Enter the Aria server's own name. Check the HTTP status, read permissions and suite-api version. |
+| SA-ARIA-05 | The API refused a request or returned an unsupported response. On a redirect (for example to the vCenter login page) enter the Aria server's own name; the job does not show where it was sent. Check the HTTP status, read permissions and suite-api version. |
 | SA-ARIA-06 | No VM matched by instance UUID. Check `not_imported` and compare the `vm_uuid` values in `not_imported_resources` with vCenter. |
 | SA-ARIA-07 | The statistics answer has an unexpected shape. Check the suite-api version. |
 | SA-ARIA-08 | Database operation failed. Check writer grants, schema version and the import lock. Wait for another import to finish. |
