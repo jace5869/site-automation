@@ -235,6 +235,7 @@ Needs the right: **Sources**. Without it, **Sources** is read-only.
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
+| 1.205.1 | 2026-12-30 | Right-sizing tab | 1, 2 |
 | 1.205.0 | 2026-12-30 | None | None |
 | 1.204.2 | 2026-12-30 | VMware tab refresh, maintenance host | None |
 | 1.204.1 | 2026-12-30 | Ask ACT window: move, resize | None |

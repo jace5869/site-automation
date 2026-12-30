@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.205.1 — 2026-12-30
+
+- **New tab: Right-sizing on Operations > VI & NetApp.** It shows the last full run of **VM - right-sizing report**,
+  read live from the report database. The **View** switch offers **Lanes** (Give back, Add, Check first, Held by
+  Aria, Waiting for history, No action), **Map** (CPU p95 against memory p95, one dot per VM) and **Table**. The
+  choice is kept in the browser. Each VM names its history source and day counts.
+- **Copy as ticket text.** Tick the VMs (none start ticked) and copy the suggestions for a ticket. Nothing on the tab
+  resizes a VM.
+- **Results older than 36 hours are marked Stale.** Only a full run with an instance UUID for every VM updates the
+  tab; a restricted run leaves the last full results in place and says so in one job line. A failed write is
+  `SA-RIGHT-02` and never fails the report.
+- **VM - right-sizing report** saves its per-VM results when a **Report database** credential is attached
+  (`vm_rightsize_db_write`, `vm_rightsize_db_create`, both on). The set-up job adds a daily 06:30 schedule to the
+  template, switched off: turn it on in AAP when the report should fill the tab every day.
+  `aap_templates_schedules: false` makes no schedules.
+- **Limits.** Shown with made-up data in the tests only; not yet seen with a site's own report data.
+
+**To set up** — sync the project in AAP. Run **AAP - set up job templates** with
+`aap_templates_only: ["VM - right-sizing report"]`. Attach the **Report database** credential to **VM - right-sizing
+report** if it is not there, run the report once in full, then run **Site portal - deploy**. A writer login without
+the CREATE grant: see "VM right-sizing results" in the report database guide.
+
 ## 1.205.0 — 2026-12-30
 
 - **New job: VM - import Aria history.** Aria Operations becomes a second source of VM history for the right-sizing
