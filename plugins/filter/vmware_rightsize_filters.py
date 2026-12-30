@@ -135,6 +135,11 @@ def _history(st, cpus):
     lines = ["%s, %s day%s" % (source, days, "" if days == 1 else "s")]
     if st.get("history_sources"):
         lines.append("History since %s - from %s" % (st["history_since"], " / ".join(st["history_sources"])))
+    if st.get("aria_left_out"):
+        # 1.205.0 (review): an Aria percentage without the VM's size that day is never read as today's size
+        n = st["aria_left_out"]
+        lines.append("Aria days left out: %d (only percentages, VM size that day unknown)" % n if n != 1 else
+                     "Aria day left out: 1 (only percentages, VM size that day unknown)")
     if st.get("recurring"):
         # 1.195.0: the label counts the busy days; the level beside it is the one at least three of them reached
         # counted as the row prints them: 99.8% and 99.9% of 8 vCPUs are both "8 of 8"
@@ -305,7 +310,7 @@ def rightsize(vm, opts=None):
     cpu_doubts = []
     failed = st.get("failed_windows") or []
     if st.get("aria"):
-        out["notes"].append("No cuts suggested. Aria history lacks past VM sizes and memory pressure counters.")
+        out["notes"].append("No cuts suggested. Aria history has no ballooning, swap or ready counters.")
     if failed:
         out["notes"].append("Statistics read failed. No %s cut suggested." % ("CPU or memory" if "year" in failed else "CPU"))
     if limited:

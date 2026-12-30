@@ -401,7 +401,7 @@ For each vCenter, VM and UTC day, the report uses the collector if it has five-m
 Otherwise it uses Aria points for that day or leaves a gap. Even one collector point keeps that
 day's Aria points out. The report shows only the sources it used, for example
 **History since 2026-10-01 - from vCenter collector / Aria Operations**. Its coverage, freshness
-and live vCenter fallback rules still apply. Aria cannot confirm past VM sizes or memory pressure,
+and live vCenter fallback rules still apply. Aria history has no ballooning, swap or ready counters,
 so the report withholds CPU and memory cuts whenever it uses Aria for that VM.
 
 #### Set up in four steps
@@ -412,48 +412,61 @@ so the report withholds CPU and memory cuts whenever it uses Aria for that VM.
 2. In **AAP - set up job templates**, map `aria_operations`, `vmware` and `report_db` under
    `aap_templates_credentials` to Aria Operations, VMware vCenter and the Report database writer.
    Run the setup job. It creates one template with concurrent runs off and a disabled daily schedule.
-3. Launch **VM - import Aria history** with **Check only** and **30** days (the defaults). Check the
-   version, identifiers, matches, unmatched lists, found and missing keys, alternatives, units, 300-second
-   spacing and first and last dates. Resolve incomplete scans before importing. Ansible Check always
-   forces Check only. Neither check opens the database.
+   If the schedule could not be added, the next setup run adds it. An existing schedule is left alone.
+3. Launch **VM - import Aria history** with **Check only**. It needs no Report database credential and
+   writes nothing. Compare its **sample** with vCenter (below). Ansible Check always forces Check only.
 4. Launch **Import** for **2**, **7**, **30**, **60** or **90** days. After validation, enable the
-   template's **06:00 Europe/Berlin** schedule (Import, 2 days). Setup leaves existing schedules alone.
+   template's **06:00 Europe/Berlin** schedule (Import, 2 days).
    Run **VM - right-sizing report** with database access to see coverage.
 
+#### What is imported and what is left out
+
+- **Matching:** vCenter instance UUID and VM instance UUID only. A VM Aria knows only by MoRef or name
+  is listed as `not imported: no instance UUID match`. Templates count when duplicates are checked: a
+  UUID seen twice in vCenter or in Aria imports neither. A resource id that is not a UUID is skipped.
+- **Keys** (fixed in the module, no discovery): `cpu|usagemhz_average` (MHz), `mem|active_average`
+  and `mem|consumed_average` (KB), `cpu|usage_average` and `mem|usage_average` (percent), and the size
+  that day from `cpu|corecount_provisioned` and `mem|guest_provisioned`. MHz and KB are stored as they
+  are. A percentage is used for right-sizing only when the size that day is known (the same whole value
+  all day). Otherwise the day is stored as "size unknown", and the report says how many days it left out.
+- **Days:** whole UTC days before today, newest first, one request per day and 50 VMs. A day is stored
+  in one transaction only when all its requests answered. A rerun asks only for the days still missing.
+- **Samples:** a stamp counts for its nearest five-minute mark. Two in one slot give their mean. A key
+  needs at least **144 of 288** slots (12 hours) that day, else it is left out. A VM-day with no key left,
+  a value outside its range (CPU 0-150 %, memory 0-100 %, MHz 0-4,000,000) or an unexpected answer is
+  skipped. A VM or key missing from an answer is "no data". Nothing stops the job for one VM.
+- **Time limit:** about 28 minutes. The job stops cleanly before it, keeps the finished days and ends
+  green with **n of m days imported - run again to continue**.
+
+The job output counts all of it: `matched`, `not_imported` (by reason), `inventory_not_matched`,
+`left_out` (VM-days by reason), `no_data` and `too_few` (per key), `size_unknown` and `result`.
+
+#### The Check only sample
+
+Check only reads the newest whole UTC day for up to three matched VMs (by name) and prints, per VM,
+the size that day and each value as Import would store it, for example
+`mhz: 288 samples, 410 to 2400 MHz, mean 900`. Compare these with the VM's performance chart in vCenter
+for the same day before the first Import. Active and consumed memory print in MB.
+
 The suite-api paths, token headers, identifiers and stat keys are **unverified until the first Check only at a site**.
-The job matches the vCenter instance UUID and VM instance UUID. If the VM UUID is absent, the vCenter
-UUID and MoRef must resolve to one current VM with a unique instance UUID. A conflicting identifier,
-duplicate or missing match is listed and skipped. Names are descriptive only. Inventory VMs without a
-match appear separately.
-
-The provisional `vm_aria_stat_keys` defaults are `cpu|usage_average` (cpu, percent),
-`cpu|usagemhz_average` (mhz, MHz) and `mem|usage_average` (mem, percent). Override individual keys
-in inventory, for example `vm_aria_stat_keys: {cpu: "cpu|usage_average"}`. Use the actual keys and
-units from Check only. A key can appear in both found and missing when VMs differ. Missing counters
-stay empty. The job never guesses a replacement or imports coarser averages.
-
-Reads use 200 resources per page, up to 25 VMs and one day per statistics request, two workers,
-a five-second connection limit and a 30-second response limit. The job stops within 30 minutes.
-Completed batches stay saved. Check `complete`, `batches_done` and `unfinished` in the job output.
-Rerunning fills holes without replacing points. The collector's retention settings apply independently
-to the Aria table.
 
 #### Aria troubleshooting
 
-Open **AAP > Jobs > the failed job > Output** for the cause, scan details and unfinished range.
+Open **AAP > Jobs > the failed job > Output** for the cause and the counts.
 Check only can be repeated after correcting the cause.
 
 | Code | What to check and how to fix it |
 |---|---|
-| SA-ARIA-01 | A required field is empty. Check the three credential mappings and attach all three credentials through setup. |
-| SA-ARIA-02 | The address is unreachable. Check the HTTPS host, DNS and route from the execution environment to the Aria port. |
+| SA-ARIA-01 | A required field is empty. Check the credential mappings and attach the credentials through setup. Import also needs the Report database. |
+| SA-ARIA-02 | The address is unreachable or not a plain HTTPS host (no path, no port 0). Check the host, DNS and route from the execution environment. |
 | SA-ARIA-03 | TLS failed. Check the certificate name, expiry and chain. Supply the trusted PEM CA in the execution environment. |
 | SA-ARIA-04 | Login refused. Verify the account, password and authentication source before trying again. The job does not retry the login. |
-| SA-ARIA-05 | The API refused a request or returned an unsupported response. Check the operation, HTTP status, read permissions and suite-api version. |
-| SA-ARIA-06 | No safe matches. Compare identifier names and both UUIDs with current inventory. Resolve duplicates or conflicting MoRefs. |
-| SA-ARIA-07 | Statistics could not be verified. Compare configured keys, units and spacing with discovery. Choose confirmed percentage and MHz keys and a window with five-minute samples. |
+| SA-ARIA-05 | The API refused a request or returned an unsupported response. A redirect says its host: enter the Aria server's own name. Check the HTTP status, read permissions and suite-api version. |
+| SA-ARIA-06 | No VM matched by instance UUID. Compare `identifier_names` and `not_imported` with vCenter. |
+| SA-ARIA-07 | The statistics answer has an unexpected shape. Check the suite-api version. |
 | SA-ARIA-08 | Database operation failed. Check writer grants, schema version and the import lock. Wait for another import to finish. |
-| SA-ARIA-09 | Time limit or partial read. Check vCenter inventory access and the unfinished range. Retry a shorter window. |
+| SA-ARIA-09 | Time limit before the first day was stored, or a request timed out. Run again: finished days are kept. |
+| SA-ARIA-10 | vCenter not read: login refused, no permission, TLS, or no vCenter address. Check the VMware vCenter credential. |
 
 ### The VM right-sizing report
 

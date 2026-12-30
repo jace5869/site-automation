@@ -42,6 +42,3 @@
 
 ## 2, 7, 30, 60 or 90 days
 # vm_aria_days: 30
-
-## Override cpu, mhz or mem after Check only (see docs/VMWARE.md).
-# vm_aria_stat_keys: {}

@@ -1,16 +1,17 @@
 #!/usr/bin/python
 # -*- coding: utf-8 -*-
-"""Discover or import Aria VM history. Credentials stay in the execution environment."""
+"""Check or import Aria VM history. Credentials stay in the execution environment."""
 
 DOCUMENTATION = r'''
 module: site_vm_aria_import
 short_description: Check or import Aria Operations VM history
 description:
   - Reads Aria Operations and current vCenter inventory. Import writes only the Aria history component.
+  - Matches by vCenter and VM instance UUID only. Asks for one fixed list of statistics keys, 50 VMs and one
+    whole UTC day per request. Whatever is not as expected is skipped and counted, never guessed.
 options:
   mode: {type: str, choices: [Check only, Import], default: Check only, description: Operation.}
-  days: {type: int, choices: [2, 7, 30, 60, 90], default: 30, description: History window.}
-  stat_keys: {type: dict, default: {}, description: Site counter names.}
+  days: {type: int, choices: [2, 7, 30, 60, 90], default: 30, description: Whole UTC days before today.}
   vcenters: {type: list, elements: str, default: [], description: Additional vCenters.}
   validate_certs: {type: bool, default: true, description: Check vCenter certificates.}
   connect_timeout: {type: int, default: 10, description: Database connect timeout.}
@@ -20,11 +21,10 @@ options:
 author: site automation
 '''
 RETURN = r'''
-history: {type: dict, description: Discovery and coverage without samples or credentials.}
+history: {type: dict, description: Matches, counts of what was left out and why, and the result line. No credentials.}
 '''
 
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import datetime as dt
 import math
@@ -36,174 +36,229 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils import site_report_db as db
 from ansible.module_utils import site_vcenters as vc
 from ansible.module_utils import site_vm_metrics_db as store
-from ansible.module_utils.site_aria import API, Client, Stop
+from ansible.module_utils.site_aria import API, RESOURCE_ID, Client, Stop
+
+SLOT = 300
+SLOTS = 86400 // SLOT
+# A key's VM-day is kept with at least 144 of its 288 five-minute slots (12 hours). Fewer: left out and counted.
+MIN_SLOTS = 144
+# 1.205.0 (review): one fixed table, no per-VM discovery.
+# Aria key -> store column, unit, lowest and highest value (in that unit), factor to the store's unit.
+# Absolute measures first (MHz, KB): a later resize cannot change what they mean.
+WANTED = {
+    "cpu|usagemhz_average": ("mhz", "MHz", 0, 4000000, 1),
+    "mem|active_average": ("active", "KB", 0, store.MISSING - 1, 1),
+    "mem|consumed_average": ("consumed", "KB", 0, store.MISSING - 1, 1),
+    "cpu|usage_average": ("cpu", "%", 0, 150, 100),
+    "mem|usage_average": ("mem", "%", 0, 100, 100),
+}
+# The VM's size that day: known only when every sample of the day has the same whole value.
+SIZE = {"cpu|corecount_provisioned": ("cpus", "vCPUs", 1, 768, 1),
+        "mem|guest_provisioned": ("memory_mb", "KB", 1024, 24 * 1024 ** 3, 1024)}
+KEYS = sorted(WANTED) + sorted(SIZE)
+NO_MATCH = "not imported: no instance UUID match"
+RESERVE = 120       # seconds kept at the end for the last commit, pruning and the token release
+LISTED = 200        # rows per list in the job output; the counts beside them are complete
+SAMPLE_VMS = 3
 
 
 class Deadline(BaseException):
     """Interrupt even a third-party inventory or database call that catches Exception."""
 
 
-def utc(sec):
-    return dt.datetime.fromtimestamp(sec, dt.timezone.utc)
+def clock():
+    return time.monotonic()
+
+
+def midnight(day):
+    return int(dt.datetime.combine(day, dt.time(), dt.timezone.utc).timestamp())
+
+
+def vcenter_cause(failed):
+    """Short, with the vCenter names, without the driver's text."""
+    names = ", ".join(s["name"] for s in failed) or "none read"
+    text = " ".join(s["error"] for s in failed).lower()
+    for words, cause in (("refused the login", "vCenter login refused"), ("no permission", "vCenter account has no permission"),
+                         ("certificate", "vCenter TLS failed"), ("ssl", "vCenter TLS failed")):
+        if words in text:
+            return "%s: %s" % (cause, names)
+    return "vCenter not read: %s" % names
 
 
 def inventory(module):
     def read(si, content, name):
         center = vc.instance_uuid(content)
         props = ["name", "config.instanceUuid", "config.template"]
-        return [dict(vcenter=center, vm_uuid=str(pr.get("config.instanceUuid") or ""),
-                     moid=str(vm._moId), name=pr.get("name") or "")
-                for vm, pr in vc.vm_properties(content, props) if not pr.get("config.template")]
+        # Templates stay in: a UUID they share with a VM makes that VM ambiguous.
+        return [dict(vcenter=center, vm_uuid=str(pr.get("config.instanceUuid") or ""), name=str(pr.get("name") or ""),
+                     template=bool(pr.get("config.template"))) for vm, pr in vc.vm_properties(content, props)]
 
     p = module.params
     done, statuses = vc.each_vcenter(module, read, p["vcenters"], p["validate_certs"], fail_empty=False)
-    if not done or any(not s["ok"] for s in statuses):
-        raise Stop(9, "Incomplete vCenter inventory")
+    failed = [s for s in statuses if not s["ok"]]
+    if failed or not done:
+        raise Stop(10, vcenter_cause(failed))
     return [vm for _, vms in done for vm in vms]
 
 
+def identity(center, uid):
+    return center.strip().lower(), uid.strip().lower()
+
+
 def match(resources, vms, report):
-    """Both supplied identifiers must resolve to the same unique inventory row."""
-    indexes = {key: defaultdict(list) for key in ("vm_uuid", "moid")}
-    for vm in vms:
-        for key in indexes:
-            indexes[key][vm["vcenter"].lower(), vm[key].lower()].append(vm)
-    identifiers = API["identifiers"]
-    names, candidates = set(), []
-    counts = Counter(r.get("identifier") for r in resources)
-    report.update(resources=len(resources), inventory=len(vms), unmatched=[])
-    for resource in resources:
-        rid = resource.get("identifier") or ""
-        key = resource.get("resourceKey") or {}
+    """vCenter and VM instance UUID only. A UUID seen twice on either side, templates included, imports neither."""
+    names, rows = set(), []
+    for r in resources:
+        key = r.get("resourceKey") if isinstance(r.get("resourceKey"), dict) else {}
         values = defaultdict(list)
         for field in key.get("resourceIdentifiers") or []:
-            kind = field.get("identifierType", {}).get("name")
-            if kind:
+            kind = field.get("identifierType") if isinstance(field, dict) else None
+            kind = kind.get("name") if isinstance(kind, dict) else None
+            if isinstance(kind, str):
                 names.add(kind)
                 values[kind].append(str(field.get("value") or "").strip())
-        ids = {k: values[v][0] if values[v] else "" for k, v in identifiers.items()}
-        center = ids["vc"].lower()
-        row = dict(resource_id=rid, name=ids["name"] or key.get("name", ""), vcenter=ids["vc"])
-        uid, moid = ids["uid"].lower(), ids["moid"].lower()
-        by_uid = indexes["vm_uuid"].get((center, uid), [])
-        by_ref = indexes["moid"].get((center, moid), [])
-        found = by_uid if uid else by_ref
-        if not rid or not center or not (uid or moid):
-            reason = "Missing resource, vCenter or VM identifier"
-        elif counts[rid] > 1 or any(len(values[identifiers[k]]) > 1 for k in ("vc", "uid", "moid")):
-            reason = "Duplicate resource ID or identifiers"
-        elif not found:
-            reason = "Identifier absent from current inventory"
-        elif len(found) != 1 or not found[0]["vm_uuid"] or len(indexes["vm_uuid"][center, found[0]["vm_uuid"].lower()]) != 1:
-            reason = "Missing or ambiguous inventory UUID"
-        elif moid and by_ref != found:
-            reason = "Conflicting VM UUID and MoRef"
+        ids = {k: values[v][0] if len(values[v]) == 1 else "" for k, v in API["identifiers"].items()}
+        rows.append((r.get("identifier"), ids, (ids["name"] or str(key.get("name") or ""))[:255]))
+    aria = Counter(identity(i["vc"], i["uid"]) for _, i, _ in rows if i["vc"] and i["uid"])
+    held = Counter(identity(vm["vcenter"], vm["vm_uuid"]) for vm in vms if vm["vm_uuid"])
+    live = {identity(vm["vcenter"], vm["vm_uuid"]): vm for vm in vms if vm["vm_uuid"] and not vm["template"]}
+    rids = Counter(rid for rid, _, _ in rows)
+    matched, reasons, listed = {}, Counter(), []
+    for rid, ids, name in rows:
+        k = identity(ids["vc"], ids["uid"])
+        if not isinstance(rid, str) or not RESOURCE_ID.match(rid):
+            reason = "resource id is not a UUID"
+        elif rids[rid] > 1:
+            reason = "resource id seen twice"
+        elif not ids["vc"] or not ids["uid"] or k not in held:
+            reason = NO_MATCH               # known only by MoRef or name, or not in current inventory
+        elif aria[k] > 1 or held[k] > 1:
+            reason = "instance UUID seen twice"
+        elif k not in live:
+            reason = "a template in vCenter"
         else:
-            candidates.append((row, found[0]))
+            matched[rid] = live[k]
             continue
-        report["unmatched"].append(dict(row, reason=reason))
-
-    def identity(vm):
-        return vm["vcenter"].lower(), vm["vm_uuid"].lower()
-
-    duplicates = Counter(identity(vm) for _, vm in candidates)
-    matched = {}
-    for row, vm in candidates:
-        if duplicates[identity(vm)] > 1:
-            report["unmatched"].append(dict(row, reason="Multiple resources for one VM"))
-        else:
-            matched[row["resource_id"]] = vm
-    report.update(identifier_names=sorted(names), matched=len(matched), unmatched_count=len(report["unmatched"]),
-                  unmatched_inventory=[vm for vm in vms if duplicates[identity(vm)] != 1])
-    report["unmatched_inventory_count"] = len(report["unmatched_inventory"])
+        reasons[reason] += 1
+        if len(listed) < LISTED:
+            listed.append(dict(resource_id=str(rid)[:64], name=name, vcenter=ids["vc"][:64], reason=reason))
+    found = set(identity(vm["vcenter"], vm["vm_uuid"]) for vm in matched.values())
+    left = [dict(name=vm["name"], vcenter=vm["vcenter"], vm_uuid=vm["vm_uuid"]) for vm in vms
+            if not vm["template"] and identity(vm["vcenter"], vm["vm_uuid"]) not in found]
+    report.update(resources=len(rows), inventory=sum(not vm["template"] for vm in vms), identifier_names=sorted(names),
+                  matched=len(matched), not_imported=dict(reasons), not_imported_resources=listed,
+                  inventory_not_matched=len(left), inventory_not_matched_vms=left[:LISTED])
     return matched
 
 
-def discover(client, rid, keys, report):
-    data = client.request("keys", rid=rid)
-    entries = data.get("stat-key", data.get("resource-stat-key"))
-    if not isinstance(entries, list):
-        raise Stop(5, "Unexpected stat key list")
-    units = {}
-    for item in entries:
-        key = item.get("key")
-        if not isinstance(key, str):
+def series(stat, start, low, high):
+    """One key of one UTC day -> {slot: [values]}, or why not. A stamp counts for its nearest five-minute mark."""
+    stamps, data = stat.get("timestamps"), stat.get("data")
+    if not isinstance(stamps, list) or not isinstance(data, list) or len(stamps) != len(data):
+        return "answer shape"
+    slots = defaultdict(list)
+    for stamp, value in zip(stamps, data):
+        if value is None:
             continue
-        unit = str(item.get("unit") or item.get("unitId") or "")
-        if key in keys:
-            units[key] = unit
-            report["found"].add(key)
-            report["units"][key].add(unit or "unknown")
-        elif key.lower().startswith(API["alternative_prefixes"]):
-            report["alternatives"].add(key)
-    report["missing"].update(set(keys) - set(units))
-    return units
+        if type(stamp) is not int or type(value) not in (int, float) or not math.isfinite(value):
+            return "answer shape"
+        if not start * 1000 <= stamp < (start + 86400) * 1000:
+            continue
+        slot = int(round((stamp / 1000.0 - start) / SLOT))
+        if slot >= SLOTS:
+            continue                        # nearer to the next day's first mark
+        if not low <= value <= high:
+            return "value out of range"
+        slots[slot].append(value)
+    return slots
 
 
-def unpack_stats(reply, group, units, keys, start, end, report):
-    """Verify cadence and units before converting values. Never infer a different counter."""
-    batch, seen = {}, set()
-    days = {sec // 86400: utc(sec).date() for sec in (start, end)}
-    if not isinstance(reply.get("values"), list):
-        raise Stop(7, "Unexpected statistics response")
-    for item in reply["values"]:
-        rid = item.get("resourceId")
-        if rid not in group or rid in seen:
-            raise Stop(9, "Unexpected or repeated statistics resource")
-        seen.add(rid)
-        vm = group[rid]
-        stats = item.get("stat-list", {}).get("stat")
-        if not isinstance(stats, list):
-            raise Stop(7, "No statistics list")
-        counters = set()
-        for stat in stats:
-            key = stat.get("statKey", {}).get("key")
-            if key not in units[rid]:
+def unpack_day(reply, group, day, start, report):
+    """One batch of one UTC day -> store rows. Anything unexpected skips that key or that VM-day and is counted."""
+    values = reply.get("values", [])
+    if not isinstance(values, list):
+        raise Stop(7, "No values list in the statistics answer")
+    items = defaultdict(list)
+    for item in values:
+        if isinstance(item, dict) and item.get("resourceId") in group:
+            items[item["resourceId"]].append(item)
+    rows = {}
+    for rid, vm in group.items():
+        got = items.get(rid, [])
+        stats = got[0].get("stat-list") if len(got) == 1 else None
+        stats = stats.get("stat") if isinstance(stats, dict) else [] if not got else None
+        why, by_key = None, defaultdict(list)
+        if len(got) > 1:
+            why = "VM twice in one answer"
+        elif not isinstance(stats, list):
+            why = "answer shape"
+        for stat in stats or []:
+            key = stat.get("statKey") if isinstance(stat, dict) else None
+            key = key.get("key") if isinstance(key, dict) else None
+            if key in WANTED or key in SIZE:
+                by_key[key].append(stat)
+        config, incoming = dict(name=vm["name"]), {}
+        for key in KEYS:
+            if why:
+                break
+            column, _, low, high, factor = WANTED.get(key) or SIZE[key]
+            if not by_key[key]:
+                report["no_data"][key] += 1
                 continue
-            if key in counters:
-                raise Stop(7, "Repeated statistics key")
-            counters.add(key)
-            counter = keys[key]
-            unit = str(stat.get("unit") or stat.get("unitId") or units[rid][key])
-            report["units"][key].add(unit or "unknown")
-            accepted = ("mhz",) if counter == "mhz" else ("%", "percent", "percentage")
-            stamps, data = stat.get("timestamps", []), stat.get("data", [])
-            if not isinstance(stamps, list) or not isinstance(data, list):
-                raise Stop(7, "Expected timestamps and values")
-            if len(stamps) != len(data):
-                raise Stop(9, "Unequal sample and timestamp counts")
-            if not stamps:
+            slots = series(by_key[key][0], start, low, high) if len(by_key[key]) == 1 else "key twice in one answer"
+            if isinstance(slots, str):
+                if key in WANTED:
+                    why = slots if slots == "answer shape" else "%s: %s" % (slots, key)
                 continue
-            if any(type(t) is not int for t in stamps):
-                raise Stop(7, "Expected millisecond timestamps")
-            spacing = {b - a for a, b in zip(stamps, stamps[1:])}
-            report["spacing_seconds"].update(n / 1000 for n in spacing)
-            if (unit.lower() not in accepted or (units[rid][key] and units[rid][key].lower() not in accepted)
-                    or 300000 not in spacing or any(n <= 0 or n % 300000 for n in spacing)):
-                raise Stop(7, "Unverified units or spacing for " + key)
-            for stamp, value in zip(stamps, data):
-                if not start * 1000 < stamp <= end * 1000 or value is None:
-                    continue
-                if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-                    continue
-                if counter != "mhz" and value > 100:
-                    raise Stop(7, "Percentage outside 0-100 for " + key)
-                raw = round(value if counter == "mhz" else value * 100)
-                if raw >= store.MISSING:
-                    raise Stop(7, "Counter out of range")
-                sec = stamp // 1000
-                day = days[sec // 86400]
-                row = (vm["vcenter"], vm["vm_uuid"], day, 300)
-                # The inventory gives today's name, not the historical hardware configuration.
-                _, incoming = batch.setdefault(row, (dict(name=vm["name"]), {}))
-                incoming.setdefault(counter, {})[sec % 86400 // 300] = raw
-    for _, _, day, _ in batch:
-        date = str(day)
-        report["first"] = min(report["first"] or date, date)
-        report["last"] = max(report["last"], date)
-    if seen != set(group):
-        raise Stop(9, "Missing statistics resource")
-    return batch
+            if key in SIZE:                 # a whole value, the same all day
+                seen = set(v for vs in slots.values() for v in vs)
+                size = seen.pop() if len(seen) == 1 and len(slots) >= MIN_SLOTS else None
+                if size is not None and float(size).is_integer() and int(size) % factor == 0:
+                    config[column] = int(size) // factor
+                continue
+            if len(slots) < MIN_SLOTS:
+                report["too_few"][key] += 1
+                continue
+            incoming[column] = {s: int(round(sum(vs) / len(vs) * factor)) for s, vs in slots.items()}
+        if not why and not incoming:
+            why = "too few samples" if any(by_key[k] for k in WANTED) else "no data"
+        if why:
+            report["left_out"][why] += 1
+            continue
+        if not config.get("cpus") or not config.get("memory_mb"):
+            report["size_unknown"] += 1     # stored, but right-sizing uses no percentage of it
+        rows[vm["vcenter"], vm["vm_uuid"], day, SLOT] = config, incoming
+    return rows
+
+
+def number(x):
+    return ("%.2f" % x).rstrip("0").rstrip(".")
+
+
+def describe(column, slots):
+    unit, scale = {"mhz": ("MHz", 1), "active": ("MB", 1024), "consumed": ("MB", 1024)}.get(column, ("%", 100))
+    v = [x / float(scale) for x in slots.values()]
+    return "%d samples, %s to %s %s, mean %s" % (len(v), number(min(v)), number(max(v)), unit, number(sum(v) / len(v)))
+
+
+def sample(client, matched, day, report):
+    """Check only: up to three matched VMs, the newest whole day, as Import would store it. Nothing is written."""
+    pick = sorted(matched, key=lambda r: (matched[r]["name"], r))[:SAMPLE_VMS]
+    start = midnight(day)
+    rows = unpack_day(client.stats(pick, KEYS, start), {r: matched[r] for r in pick}, day, start, report)
+    report["sample"] = []
+    for r in pick:
+        vm = matched[r]
+        entry = dict(vm=vm["name"], day=str(day))
+        row = rows.get((vm["vcenter"], vm["vm_uuid"], day, SLOT))
+        if row:
+            config, incoming = row
+            entry.update(size="%s, %s" % ("%d vCPUs" % config["cpus"] if config.get("cpus") else "vCPUs unknown",
+                                          "%d MB" % config["memory_mb"] if config.get("memory_mb") else "memory unknown"),
+                         values={c: describe(c, incoming[c]) for c in sorted(incoming)})
+        else:
+            entry["values"] = "nothing would be stored - see left_out, no_data and too_few"
+        report["sample"].append(entry)
 
 
 @contextmanager
@@ -223,12 +278,12 @@ def database(env, p, report):
     conn = None
     try:
         with db_operation():
-            conn, _ = db.connect(dict(host=env["REPORT_DB_HOST"], port=int(env.get("REPORT_DB_PORT") or 3309),
-                                      database=env.get("REPORT_DB_NAME") or "site_reports",
-                                      user=env["REPORT_DB_USER"], password=env["REPORT_DB_PASSWORD"],
+            conn, _ = db.connect(dict(host=env["REPORT_DB_HOST"].strip(), port=int(env.get("REPORT_DB_PORT") or 3309),
+                                      database=(env.get("REPORT_DB_NAME") or "site_reports").strip(),
+                                      user=env["REPORT_DB_USER"].strip(), password=env["REPORT_DB_PASSWORD"],
                                       tls=env.get("REPORT_DB_TLS", "").strip().lower() in ("true", "1", "yes", "on"),
-                                      ca_file=env.get("REPORT_DB_CA_FILE", ""), connect_timeout=max(1, p["connect_timeout"]),
-                                      read_timeout=API["read"]))
+                                      ca_file=env.get("REPORT_DB_CA_FILE", "").strip(),
+                                      connect_timeout=max(1, p["connect_timeout"]), read_timeout=API["read"]))
             cur = conn.cursor()
             cur.execute("SELECT GET_LOCK(SHA2(CONCAT(DATABASE(), '.vm_metrics_aria'), 256), 2)")
             if cur.fetchone()[0] != 1:
@@ -237,100 +292,119 @@ def database(env, p, report):
             if not there:
                 raise Stop(8, "Aria table missing")
         yield conn
+    except BaseException:
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        raise
     finally:
         if conn:
-            with db_operation():
-                conn.close()  # releases the session lock
+            try:
+                conn.close()                # releases the session lock; never replaces the real cause
+            except Exception:
+                pass
 
 
-def scan(client, matched, keys, report, now, days, save):
-    units, groups = {}, defaultdict(list)
-    for rid in matched:
-        units[rid] = discover(client, rid, keys, report)
-        if units[rid]:
-            groups[tuple(sorted(units[rid]))].append(rid)
-    if not groups:
-        raise Stop(7, "No configured keys found")
-    jobs = [(names, ids[i:i + API["batch"]]) for names, ids in groups.items()
-            for i in range(0, len(ids), API["batch"])]
-    report.update(batches_total=len(jobs) * days, batches_done=0)
-    # Oldest first. Keep only two replies live and commit each verified batch separately.
-    with ThreadPoolExecutor(max_workers=API["workers"]) as pool:
-        for offset in reversed(range(days)):
-            end = now - offset * 86400
-            start = end - 86400
-            for i in range(0, len(jobs), API["workers"]):
-                block = jobs[i:i + API["workers"]]
-                futures = [pool.submit(client.stats, ids, names, start, end) for names, ids in block]
-                for (_, ids), future in zip(block, futures):
-                    report["unfinished"] = dict(from_exclusive=utc(start).isoformat(), through=utc(now).isoformat(),
-                                                next_resources=ids)
-                    batch = unpack_stats(future.result(), {r: matched[r] for r in ids}, units, keys, start, end, report)
-                    if batch:
-                        save(batch)
-                    report["batches_done"] += 1
-    if not report["first"]:
-        raise Stop(7, "No verified samples in the selected window")
-    report.pop("unfinished", None)
+class Sink:
+    """The rows of one UTC day, written batch by batch in one transaction."""
+    def __init__(self, conn, report):
+        self.conn, self.report, self.pending = conn, report, 0
+
+    def add(self, rows):
+        with db_operation():
+            self.pending += store.write(self.conn, rows, table=store.ARIA_TABLE, commit=False)
+
+    def commit(self):
+        with db_operation():
+            self.conn.commit()
+        self.report["written"] += self.pending
+        self.report["vm_days_stored"] += self.pending
+        self.pending = 0
+
+    def rollback(self):
+        self.pending = 0
+        try:
+            self.conn.rollback()
+        except Exception:
+            pass
 
 
-def run(module, env, report, now):
+def scan(client, matched, days, done, sink, report, stop_at):
+    """Newest whole UTC day first. A day is committed only when every batch of it answered."""
+    for day in days:
+        todo = sorted(r for r, vm in matched.items() if (vm["vcenter"].lower(), day) not in done)
+        if not todo:
+            report["days_already"] += 1
+            continue
+        start = midnight(day)
+        try:
+            for i in range(0, len(todo), API["batch"]):
+                if clock() >= stop_at:
+                    report["stopped"] = "time limit"
+                    sink.rollback()
+                    return
+                part = todo[i:i + API["batch"]]
+                sink.add(unpack_day(client.stats(part, KEYS, start), {r: matched[r] for r in part}, day, start, report))
+            sink.commit()
+        except BaseException:
+            sink.rollback()
+            raise
+        report["days_imported"] += 1
+
+
+def run(module, env, report, now, held):
     p = module.params
     importing = p["mode"] == "Import" and not module.check_mode
-    if any(not env.get(k, "").strip() for k in (
-            "ARIA_ADDRESS", "ARIA_USERNAME", "ARIA_PASSWORD", "ARIA_AUTH_SOURCE",
-            "VMWARE_HOST", "VMWARE_USER", "VMWARE_PASSWORD", "REPORT_DB_HOST", "REPORT_DB_USER", "REPORT_DB_PASSWORD")):
+    fields = ("ARIA_ADDRESS", "ARIA_USERNAME", "ARIA_PASSWORD", "ARIA_AUTH_SOURCE", "VMWARE_HOST", "VMWARE_USER",
+              "VMWARE_PASSWORD") + (("REPORT_DB_HOST", "REPORT_DB_USER", "REPORT_DB_PASSWORD") if importing else ())
+    if any(not env.get(k, "").strip() for k in fields):
         raise Stop(1, "Required credential fields absent")
     if min(p["point_days"], p["summary_days"]) < 0:
         raise Stop(8, "Use non-negative retention days")
-    defaults = API["keys_default"]
-    configured = dict(defaults, **p["stat_keys"])
-    keys = {key: name for name, key in configured.items() if isinstance(key, str) and key}
-    if set(configured) != set(defaults) or len(keys) != len(defaults):
-        raise Stop(7, "Use distinct cpu, mhz and mem keys")
-    report.update(mode="Import" if importing else "Check only", days=p["days"], found=set(), missing=set(),
-                  alternatives=set(), units=defaultdict(set), spacing_seconds=set(), first="", last="",
-                  complete=False, written=0, deleted=0, points_pruned=0, created=False)
-    report["unfinished"] = dict(from_exclusive=utc(now - p["days"] * 86400).isoformat(), through=utc(now).isoformat())
-    client = Client(env, time.monotonic() + API["limit"])
+    if not getattr(vc, "HAS_PYVMOMI", False):
+        raise Stop(10, "pyVmomi missing in the execution environment")
+    if not vc.vcenter_list(p["vcenters"], env):
+        raise Stop(10, "No vCenter address")
+    if importing and not db.HAS_PYMYSQL:
+        raise Stop(8, "PyMySQL missing in the execution environment")
+    today = dt.datetime.fromtimestamp(now, dt.timezone.utc).date()
+    days = [today - dt.timedelta(days=i) for i in range(1, p["days"] + 1)]     # whole UTC days, never today
+    report.update(mode="Import" if importing else "Check only", days=p["days"], first=str(days[-1]), last=str(days[0]),
+                  complete=False, written=0, deleted=0, points_pruned=0, created=False, left_out=Counter(),
+                  no_data=Counter(), too_few=Counter(), size_unknown=0, min_samples_per_key_day=MIN_SLOTS)
+    client = Client(env, time.monotonic() + API["limit"], module.no_log_values)
+    held.append(client)
     client.login(env)
-    try:
-        module.no_log_values.add(client.token)
-        version = client.request("version")
-        report["version"] = version.get("version") or version.get("releaseName") or "unknown"
-        resources = list(client.resources())
-        matched = match(resources, inventory(module), report)
-        # A credential reflected into inventory metadata must never enter a stored name or key.
-        for vm in matched.values():
-            if any(secret in value for secret in module.no_log_values if secret for value in vm.values()):
-                raise Stop(6, "Unsafe inventory metadata")
-        if not matched:
-            raise Stop(6, "No unique inventory identity")
-        if importing:
-            with database(env, p, report) as conn:
-                centers = set()
-
-                def save(batch):
-                    with db_operation():
-                        report["written"] += store.write(conn, batch, table=store.ARIA_TABLE)
-                    centers.update(row[0] for row in batch)
-
-                scan(client, matched, keys, report, now, p["days"], save)
-                for center in centers:
-                    with db_operation():
-                        removed, pruned = store.prune(conn, center, utc(now).date(), p["point_days"], p["summary_days"],
-                                                      table=store.ARIA_TABLE)
-                    report["deleted"] += removed
-                    report["points_pruned"] += pruned
-        else:
-            scan(client, matched, keys, report, now, p["days"], lambda batch: None)
-        report["complete"] = True
-    finally:
-        try:
-            client.request("release", {})
-        except Stop:
-            if report["complete"]:
-                raise
+    version = client.request("version")
+    report["version"] = str(version.get("version") or version.get("releaseName") or "unknown")[:64]
+    matched = match(list(client.resources()), inventory(module), report)
+    # A credential reflected into inventory metadata must never enter a stored name or key.
+    for vm in matched.values():
+        if any(secret and secret in vm[k] for secret in module.no_log_values for k in ("name", "vcenter", "vm_uuid")):
+            raise Stop(6, "Unsafe inventory metadata")
+    if not matched:
+        raise Stop(6, "No VM matched by instance UUID")
+    if not importing:
+        sample(client, matched, days[0], report)
+        report.update(result="Check only: %d VMs matched, nothing written" % len(matched), complete=True)
+        return
+    report.update(days_imported=0, days_already=0, vm_days_stored=0)
+    with database(env, p, report) as conn:
+        with db_operation():
+            done = set((c.lower(), d) for c, d in store.aria_days(conn, days[-1], days[0]))
+        scan(client, matched, days, done, Sink(conn, report), report, client.deadline - RESERVE)
+        for center in sorted(set(vm["vcenter"] for vm in matched.values())):
+            with db_operation():
+                removed, pruned = store.prune(conn, center, today, p["point_days"], p["summary_days"], table=store.ARIA_TABLE)
+            report["deleted"] += removed
+            report["points_pruned"] += pruned
+    n = report["days_imported"] + report["days_already"]
+    if report.get("stopped") and not report["days_imported"]:
+        raise Stop(9, "Time limit before the first day was stored")
+    report.update(result="%d of %d days imported%s" % (n, len(days), " - run again to continue" if n < len(days) else ""),
+                  complete=not report.get("stopped"))
 
 
 def public(value, secrets):
@@ -352,14 +426,14 @@ def main():
     module = AnsibleModule(
         argument_spec=dict(mode=dict(default="Check only", choices=["Check only", "Import"]),
                            days=dict(type="int", default=30, choices=[2, 7, 30, 60, 90]),
-                           stat_keys=dict(type="dict", default={}), vcenters=dict(type="list", elements="str", default=[]),
+                           vcenters=dict(type="list", elements="str", default=[]),
                            validate_certs=dict(type="bool", default=True), create=dict(type="bool", default=True),
                            connect_timeout=dict(type="int", default=10), point_days=dict(type="int", default=100),
                            summary_days=dict(type="int", default=400)), supports_check_mode=True)
     module.no_log_values.update(os.environ[k] for k in ("ARIA_PASSWORD", "VMWARE_PASSWORD", "REPORT_DB_PASSWORD")
                                 if os.environ.get(k))
     report = dict(complete=False)
-    error = None
+    error, held = None, []
 
     def expired(signum, frame):
         raise Deadline()
@@ -367,7 +441,7 @@ def main():
     previous = signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, API["limit"] - API["connect"])
     try:
-        run(module, os.environ, report, int(time.time()))
+        run(module, os.environ, report, int(time.time()), held)
     except Deadline:
         error = Stop(9, "Job deadline reached")
     except Stop as exc:
@@ -375,15 +449,20 @@ def main():
     except Exception as exc:
         error = Stop(5, type(exc).__name__)
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.setitimer(signal.ITIMER_REAL, 0)     # the release below is never cut by the alarm
         signal.signal(signal.SIGALRM, previous)
+    try:
+        if held:
+            held[0].release()               # its own short limit
+    except Exception as exc:
+        report["release"] = "token not released (%s) - it expires on its own" % getattr(exc, "cause", type(exc).__name__)
     changed = any(report.get(k) for k in ("created", "written", "deleted", "points_pruned"))
     report = public(report, module.no_log_values)
     if error:
         module.fail_json(changed=changed, msg=str(error), cause=public(error.cause, module.no_log_values),
                          full_log="AAP > Jobs > this job > Output", history=report)
         return
-    module.exit_json(changed=changed, history=report)
+    module.exit_json(changed=changed, msg=report.get("result", ""), history=report)
 
 
 if __name__ == "__main__":

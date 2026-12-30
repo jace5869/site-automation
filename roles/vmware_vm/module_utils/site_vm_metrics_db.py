@@ -61,11 +61,17 @@ def schema(conn, create, require_version=False, table=TABLE):
     elif require_version and table in tables:
         raise SchemaMismatch("missing %s schema version" % component)
     if create:
+        # 1.205.0 (review): the Aria table's version row first. CREATE TABLE commits on its own, so the other order could
+        # leave that table without its version after an interrupted first Import. The collector keeps its order.
+        insert = ("INSERT IGNORE INTO schema_version (component,version,applied_at) VALUES (%s,%s,UTC_TIMESTAMP())",
+                  (component, SCHEMA_VERSION))
+        if not version and table == ARIA_TABLE:
+            cur.execute(*insert)
+            conn.commit()
         if table not in tables:
             cur.execute(CREATE.replace(TABLE, table))
-        if not version:
-            cur.execute("INSERT IGNORE INTO schema_version (component,version,applied_at) VALUES (%s,%s,UTC_TIMESTAMP())",
-                        (component, SCHEMA_VERSION))
+        if not version and table != ARIA_TABLE:
+            cur.execute(*insert)
         conn.commit()
     return table in tables or create, create and (table not in tables or not version)
 
@@ -80,17 +86,34 @@ def check_version(cur, component, required):
     return version
 
 
-def history_tables(conn):
+def history_tables(conn, notes=None):
+    """The collector's table must be right. The Aria table is optional: a doubtful one is left out with one note."""
     cur = conn.cursor()
     cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() "
                 "AND table_name IN (%s,%s,%s)", (TABLE, ARIA_TABLE, "schema_version"))
     present = {row[0] for row in cur.fetchall()}
-    tables = [t for t in COMPONENTS if t in present]
-    if tables and "schema_version" not in present:
-        raise SchemaMismatch("missing schema version")
-    for table in tables:
-        check_version(cur, COMPONENTS[table], True)
+    tables = []
+    for table in [t for t in COMPONENTS if t in present]:
+        try:
+            if "schema_version" not in present:
+                raise SchemaMismatch("missing schema version")
+            check_version(cur, COMPONENTS[table], True)
+        except SchemaMismatch as exc:
+            if table == TABLE:
+                raise
+            if notes is not None:
+                notes.append("Aria history not used: %s - run VM - import Aria history again" % exc)
+            continue
+        tables.append(table)
     return tables
+
+
+def aria_days(conn, first, last):
+    """(vCenter, UTC day) pairs the Aria import committed. A day is committed whole, so one row marks it done."""
+    cur = conn.cursor()
+    cur.execute("SELECT DISTINCT vc_uuid, utc_day FROM vm_metric_aria_day WHERE utc_day BETWEEN %s AND %s", (first, last))
+    return {(center, day if isinstance(day, dt.date) else dt.date.fromisoformat(str(day)[:10]))
+            for center, day in cur.fetchall()}
 
 
 def history(conn, tables, vc, ids, start, end, counters):
@@ -185,8 +208,9 @@ def merge(day, step, incoming, prior, fill_speed=False):
         return (int(midnight.timestamp()) + last * step, longest) + tuple(packed)
 
 
-def write(conn, batch, table=TABLE):
-    """Lock and merge exactly the rows in this batch. The first observed configuration stays with its day."""
+def write(conn, batch, table=TABLE, commit=True):
+    """Lock and merge exactly the rows in this batch. The first observed configuration stays with its day.
+    commit=False leaves the transaction open for the caller (the Aria import commits one whole day)."""
     if table not in COMPONENTS:
         raise ValueError("unknown metrics table")
     if not batch:
@@ -215,7 +239,8 @@ def write(conn, batch, table=TABLE):
                 rows.append(key + tuple(config.get(k) for k in CONFIG[:-1]) + (boot,) + data)
         if rows:
             cur.executemany(INSERT.replace(TABLE, table), rows)
-        conn.commit()
+        if commit:
+            conn.commit()
         return len(rows)
     except Exception:
         conn.rollback()

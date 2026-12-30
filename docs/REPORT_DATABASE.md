@@ -1640,9 +1640,12 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON site_reports.vm_metric_day TO 'report_wr
 [VM - import Aria history](VMWARE.md#vm-history-from-aria-operations) creates `vm_metric_aria_day`
 on Import. Component `vm_metrics_aria` has its own version 1 and writer lock. The columns, primary key,
 packing and summaries are the same as [VM performance history](#vm-performance-history).
-The interval is always 300 seconds. Percentages use hundredths and CPU frequency uses MHz.
-The name comes from current inventory. Historical configuration and unavailable counters stay NULL.
-No credential or token is stored. Each batch fills empty slots and commits independently.
+The interval is always 300 seconds. Percentages use hundredths, CPU uses MHz, active and consumed memory KB.
+The name comes from current inventory. `cpus` and `memory_mb` hold the size that day when Aria gave one
+whole value all day, else NULL ("size unknown": right-sizing then uses no percentage of that day).
+Unavailable counters stay NULL. No credential or token is stored. One UTC day commits as one transaction.
+The version row is written before the table, so an interrupted first Import never leaves a table without
+it. A doubtful Aria table is left out of right-sizing with one info line; the collector's history stays in use.
 The same 100-day point and 400-day summary defaults apply separately to this table.
 
 Right-sizing selects one source per vCenter UUID, VM instance UUID and UTC day. Five-minute collector

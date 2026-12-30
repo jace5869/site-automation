@@ -16,7 +16,7 @@ inputs:
     - id: auth_source
       type: string
       label: Authentication source
-      help_text: "local for an account made in Aria itself; else the name of the authentication source as Aria shows it"
+      help_text: "the authentication source name as Aria shows it on its login page (an account made in Aria itself: often local or Local Users - not verified)"
     - id: verify
       type: boolean
       label: Check the Aria certificate

@@ -3,23 +3,26 @@
 import http.client
 import json
 import queue
+import re
 import ssl
 import threading
 import time
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 
 API = dict(
     root="/suite-api/api", acquire="/auth/token/acquire", release="/auth/token/release",
-    version="/versions/current", resources="/resources", keys="/resources/{}/statkeys",
-    stats="/resources/stats/query", headers={"Accept": "application/json", "Content-Type": "application/json"},
+    version="/versions/current", resources="/resources", stats="/resources/stats/query",
+    headers={"Accept": "application/json", "Content-Type": "application/json"},
     auth="Authorization", schemes=("OpsToken", "vRealizeOpsToken"),
     resource_filter=dict(adapterKind="VMWARE", resourceKind="VirtualMachine"),
     identifiers=dict(uid="VMEntityInstanceUUID", moid="VMEntityObjectID", vc="VMEntityVCID", name="VMEntityName"),
-    keys_default=dict(cpu="cpu|usage_average", mhz="cpu|usagemhz_average", mem="mem|usage_average"),
-    alternative_prefixes=("cpu", "mem"),
     query=dict(intervalType="MINUTES", intervalQuantifier=5, rollUpType="AVG"),
-    page_size=200, batch=25, workers=2, connect=5, read=30, limit=1800,
+    # 1.205.0 (review): one kept-alive connection, 50 VMs per statistics request, no per-VM key discovery
+    page_size=200, page_cap=500, batch=50, connect=5, read=30, release_limit=5, limit=1800, max_body=32 * 1024 * 1024,
 )
+# Aria resource ids are UUIDs. Anything else is skipped and counted, never put into a request.
+RESOURCE_ID = re.compile(r"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
+HOST = re.compile(r"\A[A-Za-z0-9.:-]{1,253}\Z")
 
 STOPS = {
     1: "Missing credential - attach Aria Operations, VMware vCenter and Report database",
@@ -27,25 +30,44 @@ STOPS = {
     3: "TLS failed - check the certificate and PEM CA",
     4: "Login refused - check the account and authentication source",
     5: "API denied or unsupported - check permissions and version",
-    6: "No safe matches - inspect vCenter and VM identifiers",
-    7: "Incompatible statistics - check keys, units and five-minute interval",
+    6: "No safe matches - compare vCenter and VM instance UUIDs",
+    7: "Unexpected statistics answer - check the suite-api version",
     8: "Database failed - check grants, schema and import lock",
-    9: "Time limit or partial read - retry a smaller range",
+    9: "Time limit or partial read - run again to continue",
+    10: "vCenter not read - check the VMware vCenter credential, its permission and certificate",
 }
+# A reused connection the server closed while it was idle. Reconnected once.
+STALE = (http.client.RemoteDisconnected, http.client.CannotSendRequest, BrokenPipeError, ConnectionResetError,
+         ConnectionAbortedError)
 
 
 class Stop(Exception):
-    def __init__(self, number, cause):
-        super().__init__("SA-ARIA-%02d: %s. See docs/VMWARE.md#aria-troubleshooting" % (number, STOPS[number]))
+    def __init__(self, number, cause, text=None):
+        super().__init__("SA-ARIA-%02d: %s. See docs/VMWARE.md#aria-troubleshooting" % (number, text or STOPS[number]))
+        self.number = number
         self.cause = cause
 
 
+class _Stale(Exception):
+    pass
+
+
+def redirect(location, own):
+    """Say the redirect target's host only: never its path or query."""
+    try:
+        host = urlsplit(location).hostname if "//" in location else own
+    except ValueError:
+        host = ""
+    host = host if host and HOST.match(host) else "another address"
+    return "the address answered with a redirect to %s - enter the Aria server's own name" % host
+
+
 class Client:
-    def __init__(self, env, deadline):
+    def __init__(self, env, deadline, secrets):
         address = env["ARIA_ADDRESS"].strip()
         try:
             url = urlsplit(address if "://" in address else "https://" + address)
-            if (url.scheme != "https" or not url.hostname or url.username is not None
+            if (url.scheme != "https" or not url.hostname or url.username is not None or url.port == 0
                     or url.path.strip("/") or url.query or url.fragment):
                 raise ValueError()
             self.host, self.port = url.hostname, url.port or 443
@@ -59,71 +81,98 @@ class Client:
         except (OSError, ValueError):
             raise Stop(3, "Could not load CA file")
         self.deadline = deadline
+        self.secrets = secrets            # the module's no_log set: the token joins it before any use
         self.token = ""
-        self.scheme = API["schemes"][0]
+        self.scheme, self.known = API["schemes"][0], False
+        self.conn = None
 
-    def _exchange(self, path, body, headers, deadline):
+    def _once(self, method, path, body, headers, deadline):
         # Socket timeouts alone cannot bound DNS, multiple addresses or a trickling response.
         # A late connect must never send credentials after the job has given up.
-        events = queue.Queue()
+        events, gone = queue.Queue(), threading.Event()
+        conn, self.conn = self.conn, None
         connect_by = min(deadline, time.monotonic() + API["connect"])
 
-        def send():
-            conn = None
-            connected = False
+        def send(conn):
+            reused = connected = conn is not None
+            keep = False
             try:
-                conn = http.client.HTTPSConnection(self.host, self.port, context=self.context, timeout=API["connect"])
-                conn.connect()
-                if time.monotonic() >= connect_by:
-                    return
-                connected = True
+                if conn is None:
+                    conn = http.client.HTTPSConnection(self.host, self.port, context=self.context, timeout=API["connect"])
+                    conn.connect()
+                    if time.monotonic() >= connect_by:
+                        return
+                    connected = True
                 events.put(None)
                 conn.sock.settimeout(API["read"])
-                conn.request("GET" if body is None else "POST", path, body, headers)
+                conn.request(method, path, body, headers)
                 response = conn.getresponse()
-                events.put((response.status, response.read() if 200 <= response.status < 300 else b""))
+                data = response.read(API["max_body"] + 1)
+                if len(data) > API["max_body"]:
+                    events.put(Stop(5, "Answer larger than %d MB" % (API["max_body"] >> 20)))
+                    return
+                keep = not response.will_close
+                events.put((response.status, data, response.getheader("Location") or "", conn if keep else None))
             except ssl.SSLError as exc:
                 events.put(Stop(3, type(exc).__name__))
+            except STALE as exc:
+                events.put(_Stale() if reused else Stop(9 if connected else 2, type(exc).__name__))
             except Exception as exc:
                 events.put(Stop(9 if connected else 2, type(exc).__name__))
             finally:
-                if conn:
+                if conn and (not keep or gone.is_set()):
                     conn.close()
 
         def wait(until, code):
             try:
                 event = events.get(timeout=max(0, until - time.monotonic()))
             except queue.Empty:
+                gone.set()
                 raise Stop(code, "Connection timed out" if code == 2 else "Request timed out")
-            if isinstance(event, Stop):
+            if isinstance(event, Exception):
                 raise event
             return event
 
-        threading.Thread(target=send, daemon=True).start()
+        threading.Thread(target=send, args=(conn,), daemon=True).start()
         wait(connect_by, 2 if connect_by < deadline else 9)
-        return wait(min(deadline, time.monotonic() + API["read"]), 9)
+        status, data, location, self.conn = wait(min(deadline, time.monotonic() + API["read"]), 9)
+        return status, data, location
 
-    def request(self, operation, payload=None, suffix="", rid=""):
-        path = API["root"] + API[operation].format(quote(rid, safe="")) + suffix
-        body = json.dumps(payload).encode() if payload is not None else None
-        headers = API["headers"].copy()
+    def _exchange(self, method, path, body, headers, deadline):
         for attempt in range(2):
-            # Reserve the last seconds for logout even after an incomplete scan.
-            deadline = self.deadline if operation == "release" else self.deadline - API["connect"]
-            if time.monotonic() >= deadline:
-                raise Stop(9, "Job deadline reached")
-            scheme = self.scheme
+            try:
+                return self._once(method, path, body, headers, deadline)
+            except _Stale:
+                pass
+        raise Stop(9, "Connection closed twice")
+
+    def request(self, operation, payload=None, suffix=""):
+        path = API["root"] + API[operation] + suffix
+        # 1.205.0 (review): an empty body on release; the scheme that worked is kept for every later call
+        body = b"" if operation == "release" else json.dumps(payload).encode() if payload is not None else None
+        schemes = [self.scheme] if self.known or not self.token else list(API["schemes"])
+        for scheme in schemes:
+            if operation == "release":    # its own short limit, also after the job's own has passed
+                deadline = time.monotonic() + API["release_limit"]
+            else:
+                deadline = self.deadline - API["connect"]
+                if time.monotonic() >= deadline:
+                    raise Stop(9, "Job deadline reached")
+            headers = API["headers"].copy()
             if self.token:
                 headers[API["auth"]] = scheme + " " + self.token
-            status, data = self._exchange(path, body, headers, deadline)
-            if status == 401 and self.token and not attempt and scheme == API["schemes"][0]:
-                self.scheme = API["schemes"][1]
+            status, data, location = self._exchange("GET" if body is None else "POST", path, body, headers, deadline)
+            if status == 401 and self.token and scheme != schemes[-1]:
                 continue
+            if 300 <= status < 400:       # never followed: it could carry the token elsewhere
+                raise Stop(5, "%s HTTP %d" % (operation, status), text=redirect(location, self.host))
             if not 200 <= status < 300:
                 login = operation == "acquire" and status in (400, 401, 403)
                 raise Stop(4 if login else 5, "%s HTTP %d" % (operation, status))
+            if self.token:
+                self.scheme, self.known = scheme, True
             if operation == "release":
-                return
+                return None
             try:
                 result = json.loads(data)
             except ValueError:
@@ -138,30 +187,36 @@ class Client:
         token = result.get("token")
         if not isinstance(token, str) or not token or "\r" in token or "\n" in token:
             raise Stop(4, "No usable token")
+        self.secrets.add(token)
         self.token = token
 
+    def release(self):
+        try:
+            if self.token:
+                self.request("release")
+        finally:
+            if self.conn:
+                self.conn.close()
+                self.conn = None
+
     def resources(self):
-        page, count = 0, 0
-        previous = None
-        while True:
-            query = dict(API["resource_filter"], page=page, pageSize=API["page_size"])
-            reply = self.request("resources", suffix="?" + urlencode(query))
+        """Until an empty page or a page without a new id. Totals are neither needed nor trusted."""
+        seen = set()
+        for page in range(API["page_cap"]):
+            reply = self.request("resources", suffix="?" + urlencode(dict(API["resource_filter"], page=page,
+                                                                          pageSize=API["page_size"])))
             rows = reply.get("resourceList")
             if not isinstance(rows, list):
                 raise Stop(5, "No resource list")
-            info = reply.get("pageInfo") or {}
-            total = info.get("totalCount")
-            if info.get("page", page) != page or (rows and rows == previous):
-                raise Stop(9, "Resource page repeated or skipped")
-            yield from rows
-            count += len(rows)
-            if count == total or (total is None and len(rows) < info.get("pageSize", API["page_size"])):
+            rows = [r for r in rows if isinstance(r, dict)]
+            ids = set(str(r.get("identifier")) for r in rows)
+            if not ids - seen:
                 return
-            if not rows or (total is not None and count > total):
-                raise Stop(9, "Incomplete resource list")
-            page += 1
-            previous = rows
+            seen |= ids
+            yield from rows
+        raise Stop(9, "More than %d resource pages" % API["page_cap"])
 
-    def stats(self, ids, keys, start, end):
-        return self.request("stats", dict(API["query"], resourceId=ids, statKey=keys,
-                                          begin=start * 1000, end=end * 1000))
+    def stats(self, ids, keys, start):
+        """One whole UTC day [start, start + 24 h) in seconds. Aria takes milliseconds, its end inclusive."""
+        return self.request("stats", dict(API["query"], resourceId=list(ids), statKey=list(keys),
+                                          begin=start * 1000, end=(start + 86400) * 1000 - 1))

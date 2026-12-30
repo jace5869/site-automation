@@ -164,7 +164,6 @@ vm_metrics_summary_days: 400             # remove older rows including any point
 # ---- Optional VM history from Aria Operations (playbooks/vm_aria_import.yml) ----
 vm_aria_mode: Check only                 # Check only or Import. Ansible Check always reads only.
 vm_aria_days: 30                         # 2, 7, 30, 60 or 90 days
-vm_aria_stat_keys: {}                    # Override cpu, mhz or mem after Check only (see docs/VMWARE.md).
 
 # ---- VM right-sizing report (playbooks/vm_rightsizing_report.yml) ----
 # vCenter's own statistics only (statistics level 1, vCenter's default, is enough). Suggestions only: nothing is changed.
