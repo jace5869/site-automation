@@ -135,6 +135,8 @@ class ApproveSome(unittest.TestCase):
             if isinstance(reply, Exception):
                 raise reply
             return reply
+        if method == "GET" and path == "workflow_approvals/93/":
+            return 200, dict(fake_aap.STATE["approvals"][93], timed_out=False)
         return REQUEST(fake_aap.H, fake_aap.BASE + path, {"Authorization": "Bearer " + fake_aap.TOKEN}, body)
 
     def post(self, body=BODY, dn=APPR, url=URL, **headers):
@@ -156,6 +158,17 @@ class ApproveSome(unittest.TestCase):
                                                       {"kind": "audit", "label": "Rotated audit logs", "size": "200 B"}])
         for change in (dict(workflow=WORKFLOW + " copy"), dict(action="other"), dict(may_decide=False)):
             self.assertNotIn("Approve only some...", sp.decide_box_html(self.p.cfg, dict(a, **change)))
+
+    def test_no_choices_for_one_kind_or_bad_count(self):
+        for kinds, changes in ((["rotated"], 1), (["rotated"], True), (["rotated", "audit"], 2.0), (["rotated", "audit"], 1)):
+            self.p.wf_info.clear()
+            self.p.pend = None
+            self.art["disk_cleanup_plan"][HOST]["kinds"] = kinds
+            self.art["site_approval_summary"]["counts"]["changes"] = changes
+            a = self.p.approval_of(91, CN)
+            self.assertEqual(a["plan"]["disk_choices"], [])
+            self.assertNotIn("Approve only some...", sp.decide_box_html(self.p.cfg, a))
+            self.assertEqual(self.refused(), 400)
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_dialog_selection_and_post(self):
@@ -253,8 +266,36 @@ send.onclick().then(() => {
             self.assertEqual(self.posts, [(DENY, {})])
             self.posts.clear()
 
+    def test_failed_node_alone_does_not_confirm_denial(self):
+        self.jobs[93]["force"] = "failed"
+        self.replies[DENY] = (200, {})
+        failed = dict(id=93, status="failed", timed_out=False)
+        for reply in ((200, dict(failed, timed_out=True)), (200, dict(failed, status="pending")),
+                      (200, dict(failed, status="successful")), (200, dict(failed, id=94)), (200, dict(failed, id=93.0)),
+                      (200, dict(id=93, status="failed")), (200, "<html>"), (503, failed), TimeoutError()):
+            self.replies["workflow_approvals/93/"] = reply
+            code, out = self.post()
+            self.assertEqual(code, 502, reply)
+            self.assertIn("SA-DISK-09", out["error"])
+            self.assertEqual(self.posts, [(DENY, {})])
+            self.posts.clear()
+
+    def test_unavailable_before_deny(self):
+        unavailable = 502, {"error": "SA-DISK-09: Could not confirm the approval in AAP - refresh Approvals."}
+        template = "workflow_job_templates/49/"
+        for code in (-1, 503):
+            for path in ("workflow_jobs/91/", "jobs/92/", template):
+                with patch.dict(self.replies, {path: (code, {})}):
+                    self.assertEqual(self.post(), unavailable, path)
+                    self.assertEqual(self.posts, [])
+            # Fail only the final template read, after inventory and launch access were checked.
+            with patch.dict(self.replies), patch.object(self.p, "launch_guard", side_effect=lambda *a: self.replies.update({template: (code, {})})):
+                self.assertEqual(self.post(), unavailable)
+                self.assertEqual(self.posts, [])
+
     def test_launch_failure(self):
         for reply in ((500, {}), (201, None), (200, {}), (201, {"workflow_job": True}), (201, {"id": "123"}),
+                      (201, {"id": 100, "job": 91}), (201, {"workflow_job": 1, "id": True}), (201, {"id": 100, "job": 100.0}),
                       (201, {"id": 100, "ignored_fields": {"extra_vars": {}}}), TimeoutError()):
             self.seed()
             self.replies[LAUNCH] = reply
