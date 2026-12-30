@@ -84,7 +84,11 @@ The only writes are the Orion.Nodes verbs Unmanage and Remanage. The reports' re
 
 If the job stops with `SA-SWNODE-08`, check the attached credential's **Credential type** (not just its name).
 That type's **Injector configuration** must match `aap/credential_types/solarwinds_manage.yml` (`SOLARWINDS_MANAGE_URL`, `SOLARWINDS_MANAGE_USERNAME`, `SOLARWINDS_MANAGE_PASSWORD`).
-If the type matches, check that the address, user name and password fields on the credential are not empty.
+If the type matches, check that the credential or its external secret store supplies all three values.
+
+**AAP - set up job templates** checks these injector names only for the SolarWinds manage login.
+If it can read the type's environment mapping and a name is missing, it warns in both Check mode and a normal run.
+The warning does not change which credential the job attaches.
 
 ## VMware - host maintenance mode
 

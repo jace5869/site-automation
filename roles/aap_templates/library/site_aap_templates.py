@@ -81,36 +81,10 @@ SHOW = {"playbook": "playbook", "project": "project", "execution_environment": "
         "ask_inventory_on_launch": "prompt for Inventory", "ask_job_type_on_launch": "prompt for Job Type", "inventory": "inventory",
         "ask_diff_mode_on_launch": "prompt for Show changes", "job_type": "Job type", "diff_mode": "Show changes",
         "extra_vars": "Variables", "allow_simultaneous": "Concurrent jobs"}
-# Required env injector names for credential kinds with aap/credential_types/<kind>.yml (rebuilt and verified by
-# tests/test_sw_cred_12042.py). No kind here falls back to a built-in AAP credential type's env names.
+# Only the SolarWinds manage login requires these three env names. Other catalog kinds
+# may get values from job variables or use optional fields, so skip their type lookup.
 CRED_REQUIRED_ENV = {
-    "act_genai_beta_key": ("GENAI_BETA_KEY",),
-    "cert_inventory_sql": ("CERT_INVENTORY_SQL_PASSWORD", "CERT_INVENTORY_SQL_USER"),
-    "cisco_ucs_manager": ("UCSM_PASSWORD", "UCSM_USERNAME"),
-    "horizon_api": ("HORIZON_DOMAIN", "HORIZON_PASSWORD", "HORIZON_URL", "HORIZON_USERNAME"),
-    "idm_inventory": ("IDM_PASSWORD", "IDM_SERVER", "IDM_USER"),
-    "keystore_password": ("KEYSTORE_PASSWORD",),
-    "ldap_bind_account": ("MICROSOFT_AD_LDAP_PASSWORD", "MICROSOFT_AD_LDAP_USERNAME"),
-    "mariadb_monitor": ("MARIADB_MONITOR_PASSWORD", "MARIADB_MONITOR_USER"),
-    "netapp_ontap": ("ONTAP_PASSWORD", "ONTAP_USERNAME"),
-    "registry_login": ("REGISTRY_HOST", "REGISTRY_PASSWORD", "REGISTRY_USERNAME"),
-    "report_database": ("REPORT_DB_HOST", "REPORT_DB_NAME", "REPORT_DB_PASSWORD", "REPORT_DB_USER"),
-    "servicenow_api": ("SN_HOST", "SN_PASSWORD", "SN_USERNAME"),
-    "servicenow_clone_dev_admin_db": ("SNCLONE_ADMIN_DEV_PASSWORD", "SNCLONE_ADMIN_DEV_USER"),
-    "servicenow_clone_dev_db": ("SNCLONE_DEV_PASSWORD", "SNCLONE_DEV_USER"),
-    "servicenow_clone_prod_admin_db": ("SNCLONE_ADMIN_PROD_PASSWORD", "SNCLONE_ADMIN_PROD_USER"),
-    "servicenow_clone_prod_db": ("SNCLONE_PROD_PASSWORD", "SNCLONE_PROD_USER"),
-    "servicenow_node_stats_login": ("SN_STATS_PASSWORD", "SN_STATS_USERNAME"),
-    "smtp_relay": ("SMTP_PASSWORD", "SMTP_USERNAME"),
-    "solarwinds": ("SOLARWINDS_PASSWORD", "SOLARWINDS_USERNAME"),
     "solarwinds_manage": ("SOLARWINDS_MANAGE_PASSWORD", "SOLARWINDS_MANAGE_URL", "SOLARWINDS_MANAGE_USERNAME"),
-    "stigman_api": ("STIGMAN_CLIENT_ID", "STIGMAN_CLIENT_SECRET", "STIGMAN_TOKEN_URL"),
-    "stigman_database": ("STIGMAN_DB_PASSWORD", "STIGMAN_MYSQL_ROOT_PASSWORD"),
-    "teams_webhook": ("TEAMS_WEBHOOK_URL",),
-    "tenable_sc_api": ("TENABLE_SC_URL",),
-    "tls_certificate": ("TLS_CERT_FILE", "TLS_KEY_FILE"),
-    "vcenter_sso_test": ("VMWARE_SSO_TEST_PASSWORD", "VMWARE_SSO_TEST_USER"),
-    "windows_share": ("SMB_SHARE_PASSWORD", "SMB_SHARE_USERNAME"),
 }
 # 1.79.19: aap_templates_match's words -> the fields (credentials and labels apart); playbook and project never: they are
 # what a template is found by
@@ -384,11 +358,13 @@ class Templates(object):
             got, fetched_name = cache[type_id]
         else:
             code, data = self.api.call("GET", "credential_types/%s/" % _q(type_id))
-            if code != 200 or not isinstance(data, dict):
+            injectors = data.get("injectors") if code == 200 and isinstance(data, dict) else None
+            # a well-formed type without an "env" part injects no env names at all: that is a finding, not "unreadable"
+            env = injectors.get("env", {}) if isinstance(injectors, dict) else None
+            if not isinstance(env, dict):
                 cache[type_id] = (None, "")
                 return
-            env = (data.get("injectors") or {}).get("env")
-            got = set(env.keys()) if isinstance(env, dict) else set()
+            got = set(env)
             fetched_name = str(data.get("name") or "")
             cache[type_id] = (got, fetched_name)
         if got is None:

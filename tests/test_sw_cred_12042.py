@@ -4,13 +4,11 @@
 Runs without network or a real AAP / SWIS server.
     python3 tests/test_sw_cred_12042.py
 """
-import glob
 import importlib.util  # noqa: E402
 import io
 import json
 import os
 from pathlib import Path
-import re
 import sys
 import unittest
 from unittest.mock import patch
@@ -83,32 +81,6 @@ def run_sw_module(env_vars, hosts=("app01.corp.example.mil", "app02.corp.example
         except SystemExit as exc:
             rc = exc.code if isinstance(exc.code, int) else 1
     return rc, exited
-
-
-def rebuild_required_cred_env():
-    """Rebuild kind -> sorted tuple of env names filled from required input fields."""
-    table = {}
-    for path in sorted(glob.glob(str(ROOT / "aap" / "credential_types" / "*.yml"))):
-        kind = os.path.splitext(os.path.basename(path))[0]
-        with open(path, encoding="utf-8") as fh:
-            doc = yaml.safe_load(fh) or {}
-        required = set((doc.get("inputs") or {}).get("required") or [])
-        injectors = doc.get("injectors") or {}
-        req_files = set()
-        for fk, fv in (injectors.get("file") or {}).items():
-            if fk.startswith("template."):
-                refs = re.findall(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}", str(fv))
-                if any(r in required for r in refs):
-                    req_files.add("tower.filename." + fk[len("template."):])
-        env_map = injectors.get("env") or {}
-        needed = []
-        for env_name, tmpl in env_map.items():
-            refs = re.findall(r"\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}", str(tmpl))
-            if any(r in required or r in req_files for r in refs):
-                needed.append(env_name)
-        if needed:
-            table[kind] = tuple(sorted(needed))
-    return table
 
 
 class W1MissingCredMessage(unittest.TestCase):
@@ -228,7 +200,9 @@ class W1MissingCredMessage(unittest.TestCase):
 class FakeAap:
     base = "/api/controller/v2/"
 
-    def __init__(self, cred_type_responses):
+    def __init__(self, cred_type_responses, inputs=None):
+        self.inputs = inputs
+        self.type_calls = []
         self.cred_type_responses = cred_type_responses
         self.templates = []
         self.attached = {}
@@ -238,6 +212,7 @@ class FakeAap:
         clean = path.split("?")[0].strip("/")
         if clean.startswith("credential_types/"):
             tid = int(clean.split("/")[1])
+            self.type_calls.append(tid)
             return self.cred_type_responses[tid]
         if method != "GET":
             self.writes.append((method, clean, body))
@@ -264,6 +239,7 @@ class FakeAap:
                 "name": "SolarWinds (manage nodes)",
                 "organization": 1,
                 "credential_type": 77,
+                "inputs": self.inputs,
                 "summary_fields": {"credential_type": {"id": 77, "name": self._type_name()}},
             }]}
         if clean == "job_templates":
@@ -281,19 +257,19 @@ class FakeAap:
 
 
 class W2SetupCredentialTypeWarning(unittest.TestCase):
-    def _run_setup(self, cred_type_resp, check):
-        api = FakeAap({77: cred_type_resp})
+    def _run_setup(self, cred_type_resp, check, kind="solarwinds_manage", inputs=None):
+        api = FakeAap({77: cred_type_resp}, inputs=inputs)
         params = dict(
             catalog=[{
                 "name": "SolarWinds - unmanage / re-manage hosts",
                 "playbook": "playbooks/solarwinds_node_manage.yml",
-                "credentials": ["solarwinds_manage"],
+                "credentials": [kind],
             }],
             organization="SITEA",
             project="site-automation",
             inventory="SITEA hosts",
             ee={},
-            credentials={"solarwinds_manage": "SolarWinds (manage nodes)"},
+            credentials={kind: "SolarWinds (manage nodes)"},
             only=[],
             overwrite=False,
             create_alias=False,
@@ -408,8 +384,72 @@ class W2SetupCredentialTypeWarning(unittest.TestCase):
             self.assertEqual(len(warned), 1)
             self.assertIn("SOLARWINDS_MANAGE_URL", warned[0])
 
-    def test_required_cred_env_table_matches_repo_files(self):
-        self.assertEqual(T.CRED_REQUIRED_ENV, rebuild_required_cred_env())
+    def test_only_manage_login_from_catalog_is_checked(self):
+        catalog = yaml.safe_load((ROOT / "aap" / "job_templates.yml").read_text(encoding="utf-8"))
+        template = next(t for t in catalog["job_templates"] if t["name"] == "SolarWinds - unmanage / re-manage hosts")
+        self.assertEqual(template["credentials"], ["solarwinds_manage"])
+        self.assertEqual(list(T.CRED_REQUIRED_ENV), template["credentials"])
+        self.assertCountEqual(T.CRED_REQUIRED_ENV["solarwinds_manage"], (
+            "SOLARWINDS_MANAGE_URL", "SOLARWINDS_MANAGE_USERNAME", "SOLARWINDS_MANAGE_PASSWORD",
+        ))
+
+    def test_other_kind_wrong_type_skips_lookup_and_warning(self):
+        resp = (200, {"name": "Unrelated type", "injectors": {"env": {"OTHER": "{{ other }}"}}})
+        api, t = self._run_setup(resp, check=False, kind="windows_share")
+        self.assertEqual(api.type_calls, [])
+        self.assertEqual(t.warnings, [])
+        self.assertEqual(t.problems, [])
+        self.assertEqual(api.attached[100], [50])
+
+    def test_external_secret_store_empty_inputs_no_warning(self):
+        manage = yaml.safe_load((ROOT / "aap" / "credential_types" / "solarwinds_manage.yml").read_text(encoding="utf-8"))
+        api, t = self._run_setup((200, {"id": 77, "injectors": manage["injectors"]}), check=False, inputs={})
+        self.assertEqual(api.type_calls, [77])
+        self.assertEqual(t.warnings, [])
+        self.assertEqual(t.problems, [])
+        self.assertEqual(api.attached[100], [50])
+
+    def _assert_unreadable_type(self, body):
+        api, t = self._run_setup((200, body), check=False)
+        self.assertEqual(api.type_calls, [77])
+        self.assertEqual(t.warnings, [])
+        self.assertEqual(t.problems, [])
+        self.assertEqual(api.attached[100], [50])
+
+    def test_non_dict_body(self):
+        self._assert_unreadable_type(["unavailable"])
+
+    def test_string_injectors(self):
+        self._assert_unreadable_type({"injectors": "unavailable"})
+
+    def test_list_injectors(self):
+        self._assert_unreadable_type({"injectors": ["unavailable"]})
+
+    def test_null_injectors(self):
+        self._assert_unreadable_type({"injectors": None})
+
+    def test_missing_injectors(self):
+        self._assert_unreadable_type({})
+
+    def test_string_env(self):
+        self._assert_unreadable_type({"injectors": {"env": "unavailable"}})
+
+    def test_list_env(self):
+        self._assert_unreadable_type({"injectors": {"env": ["unavailable"]}})
+
+    def test_null_env(self):
+        self._assert_unreadable_type({"injectors": {"env": None}})
+
+    def test_no_env_part_warns(self):
+        # a type that injects only extra vars or files gives the job none of the three names
+        for injectors in ({}, {"extra_vars": {"solarwinds_user": "{{ username }}"}}):
+            _, t = self._run_setup((200, {"injectors": injectors}), check=True)
+            self.assertEqual(len(t.warnings), 1, injectors)
+            self.assertIn("SOLARWINDS_MANAGE_URL", t.warnings[0])
+
+    def test_empty_env_dict_warns(self):
+        _, t = self._run_setup((200, {"injectors": {"env": {}}}), check=True)
+        self.assertEqual(len(t.warnings), 1)
 
 
 if __name__ == "__main__":
