@@ -29,7 +29,6 @@ from contextlib import contextmanager
 import datetime as dt
 import math
 import os
-import re
 import signal
 import time
 
@@ -37,7 +36,7 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils import site_report_db as db
 from ansible.module_utils import site_vcenters as vc
 from ansible.module_utils import site_vm_metrics_db as store
-from ansible.module_utils.site_aria import API, RESOURCE_ID, Client, Stop, redactions
+from ansible.module_utils.site_aria import API, RESOURCE_ID, Client, Stop, redact, redactions
 
 SLOT = 300
 SLOTS = 86400 // SLOT
@@ -108,7 +107,7 @@ def identity(center, uid):
 
 def display(value, secrets, limit=64, strip=False):
     """Redact the whole field before cutting it for the report. Never cut a matching key."""
-    text = public(str(value), secrets)
+    text = redact(str(value), secrets)
     return (text.strip() if strip else text)[:limit]
 
 
@@ -420,16 +419,16 @@ def run(module, env, report, now, held):
     report["version"] = display(version.get("version") or version.get("releaseName") or "unknown", secrets)
     del version
     matched = match(client.resources(), inventory(module), report, secrets)
-    # A credential reflected into inventory metadata must never enter a stored name or key.
-    for vm in matched.values():
-        if any(secret.casefold() in vm[k].casefold() for secret in secrets for k in ("name", "vcenter", "vm_uuid")):
-            raise Stop(6, "Unsafe inventory metadata")
     if not matched:
         raise Stop(6, "No VM matched by instance UUID")
     if not importing:
         sample(client, matched, days[0], report)
         report.update(result="Check only: %d VMs matched, nothing written" % len(matched), complete=True)
         return
+    # A credential reflected into inventory metadata must never enter a stored name or key.
+    for vm in matched.values():
+        if any(secret.casefold() in vm[k].casefold() for secret in secrets for k in ("name", "vcenter", "vm_uuid")):
+            raise Stop(6, "Unsafe inventory metadata")
     report.update(days_imported=0, days_without_data=0, days_already=0, vm_days_stored=0)
     with database(env, p, report) as conn:
         with db_operation():
@@ -449,16 +448,15 @@ def run(module, env, report, now, held):
 
 
 def public(value, secrets):
-    """JSON-safe diagnostics, including keys and text reflected by a misconfigured API."""
+    """All report keys come from the job, including reason labels and metric names."""
     if isinstance(value, dict):
-        return {public(k, secrets): public(v, secrets) for k, v in value.items()}
+        return {k: public(v, secrets) for k, v in value.items()}
     if isinstance(value, set):
         value = sorted(value)
     if isinstance(value, list):
         return [public(item, secrets) for item in value]
     if isinstance(value, str):
-        for secret in secrets:
-            value = re.sub(re.escape(secret), "[redacted]", value, flags=re.IGNORECASE)
+        return redact(value, secrets)
     return value
 
 
@@ -500,7 +498,7 @@ def main():
     secrets = redactions(module.no_log_values)
     report = public(report, secrets)
     if error:
-        module.fail_json(changed=changed, msg=public(str(error), secrets), cause=public(error.cause, secrets),
+        module.fail_json(changed=changed, msg=error.message(secrets), cause=public(error.cause, secrets),
                          full_log=public("AAP > Jobs > this job > Output", secrets), history=report)
         return
     module.exit_json(changed=changed, msg=public(report.get("result", ""), secrets), history=report)

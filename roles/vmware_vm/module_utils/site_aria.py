@@ -44,9 +44,13 @@ STALE = (http.client.RemoteDisconnected, http.client.CannotSendRequest, BrokenPi
 
 class Stop(Exception):
     def __init__(self, number, cause, text=None):
-        super().__init__("SA-ARIA-%02d: %s. See docs/VMWARE.md#aria-troubleshooting" % (number, text or STOPS[number]))
         self.number = number
         self.cause = cause
+        self.text = text or STOPS[number]
+        super().__init__(self.message(()))
+
+    def message(self, secrets):
+        return "SA-ARIA-%02d: %s. See docs/VMWARE.md#aria-troubleshooting" % (self.number, redact(self.text, secrets))
 
 
 class _Stale(Exception):
@@ -54,9 +58,15 @@ class _Stale(Exception):
 
 
 def redactions(values):
-    """Redact a token before any shorter prefix, including secrets reflected without their padding."""
+    """Include secrets reflected without their padding."""
     forms = {s for value in values for s in (value, value.strip()) if s}
     return sorted(forms, key=len, reverse=True)
+
+
+def redact(value, secrets):
+    """Hide the whole string if it contains any secret form, even when case folding changes length."""
+    folded = value.casefold()
+    return "[redacted]" if any(secret.casefold() in folded for secret in secrets) else value
 
 
 def redirect(location, own, secrets):
@@ -65,8 +75,10 @@ def redirect(location, own, secrets):
         host = urlsplit(location).hostname if "//" in location else own
     except ValueError:
         host = ""
-    if not host or not HOST.match(host) or any(s.casefold() in host.casefold() for s in redactions(secrets)):
+    if not host or not HOST.match(host):
         host = "another address"
+    else:
+        host = redact(host, redactions(secrets))
     return "the address answered with a redirect to %s - enter the Aria server's own name" % host
 
 
