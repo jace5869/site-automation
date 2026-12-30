@@ -585,6 +585,8 @@ class ViAttnBrowserTests(unittest.TestCase):
         self.assertEqual(st_ack, 200)
         na_ag = state["view"]["sources"]["ontap:na-sitea-01"]["snap"]["aggrs"][0]
         na_ag["used"] = int(na_ag["size"] * 0.995)
+        # 1.205.1: the Right-sizing read sees the fuller aggregate first and must leave the line for the page
+        self.assertEqual(api_req("/portal/api/ops/rightsize", OPERATOR1)[0], 200)
         cdp.js("window.__viOps.refresh()")
         self.assertTrue(cdp.wait_js("document.body.innerText.includes('Acknowledgement by OPERATOR1 ended: it got fuller')", timeout=10))
         na_ag["used"] = int(na_ag["size"] * 0.97)

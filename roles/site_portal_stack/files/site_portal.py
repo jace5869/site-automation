@@ -9824,7 +9824,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 return cfg.path + "actions/" + act["name"]
         return cfg.path
 
-    def _build_ops_doc(who_cn, netapp_scope=False, with_inventory=False, for_write=False):
+    def _build_ops_doc(who_cn, netapp_scope=False, with_inventory=False, for_write=False, observe=True):
         ops_on_local = getattr(cfg, "operations", True)
         now = time.time()
         view = None
@@ -9907,7 +9907,9 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 refreshed = ops_pin_store.read()
                 if refreshed["revision"] == pdoc["revision"]:
                     pdoc = refreshed
-        if not netapp_scope and not for_write and (hide.transitions or hide.ended):
+        # observe=False: a second reader of the same data (Right-sizing) must not use up the one-time
+        # "Acknowledgement ... ended" line before the page's own read shows it.
+        if observe and not netapp_scope and not for_write and (hide.transitions or hide.ended):
             hide_store.observe(hide)
             doc["hx"] = hide.header()
         doc.update(pins=[p for p in pdoc["pins"] if not netapp_scope or p["kind"] != "ds"],
@@ -11103,7 +11105,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 live_doc = None
                 try:
                     if wall is not None or nal is not None:
-                        live_doc = _build_ops_doc(cn)
+                        live_doc = _build_ops_doc(cn, observe=False)
                 except Exception:
                     live_doc = None
                 exclude_vms = ((getattr(cfg, "wall_opts", None) or {}).get("exclude") or {}).get("vms") or ()
