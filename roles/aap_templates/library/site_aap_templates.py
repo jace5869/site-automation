@@ -201,6 +201,7 @@ class Templates(object):
     def __init__(self, api, p, check):
         self.api, self.p, self.check = api, p, check
         self.act_without_key = set()
+        self.missing_credentials = set()
         if not p.get("site_act_enabled", True):
             # Ignore even a stale mapping before resolve() looks up credentials in AAP.
             catalog = []
@@ -526,6 +527,7 @@ class Templates(object):
                 continue
             missing = [k for k in e.get("credentials") or [] if k not in self.creds]
             if missing:
+                self.missing_credentials.add(name)
                 self.note(name, "skipped", why="credential kind %s not mapped (aap_templates_credentials)" % ", ".join(missing))
                 continue
             req = list(e.get("credentials") or [])
@@ -883,7 +885,7 @@ class Templates(object):
         self.survey_adds = {}
         team_choices = list(dict.fromkeys(team.strip() for team in self.p.get("cert_request_teams", []) if team.strip()))
         for e in self.p["catalog"]:
-            if not e.get("survey") or not self.wanted(e):
+            if not e.get("survey") or not self.wanted(e) or e["name"] in self.missing_credentials:
                 continue
             name = e["name"]
             qs = [survey_question(dict(q, choices=team_choices) if q["variable"] == "cert_request_team" else q)

@@ -11,6 +11,7 @@ import ssl
 import sys
 import time
 import unittest
+import weakref
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
@@ -158,6 +159,164 @@ class Import(unittest.TestCase):
     def stats_days(self):
         return sorted({q["begin"] for q in self.api.queries}, reverse=True)
 
+    # ---- second review
+
+    def test_f1_redirect_hides_secret_host(self):
+        for secret in (TOKEN, PASSWORD.upper()):
+            with self.subTest(secret=secret):
+                self.api.redirect = "https://%s.corp.example.mil/" % secret
+                out = self.launch(code=5)
+                self.assertIn("redirect to another address", out["msg"])
+                self.assertEqual(self.api.released, b"")
+
+    def test_f1_final_message_and_release_warning(self):
+        with patch.object(api.Client, "resources", side_effect=api.Stop(5, PASSWORD, text=TOKEN)), \
+                patch.object(api.Client, "release", side_effect=api.Stop(5, TOKEN)):
+            out = self.launch(code=5)
+        self.assertIn("[redacted]", out["msg"])
+        self.assertIn("[redacted]", out["history"]["release"])
+
+    def test_f1_token_with_password_prefix(self):
+        self.env["REPORT_DB_PASSWORD"] = "test-only"
+        self.api.version = TOKEN
+        self.assertEqual(self.launch()["history"]["version"], "[redacted]")
+
+    def test_f2_redact_before_cut(self):
+        short, long = "x" * 55, "y" * 246
+        self.api.version = short + PASSWORD
+        self.api.rows += [resource(short + TOKEN, vc=short + ENV["VMWARE_PASSWORD"], name=long + PASSWORD)]
+        left = dict(name=long + TOKEN, vcenter=short + PASSWORD, vm_uuid=short + TOKEN, template=False)
+        with patch.object(aria, "inventory", return_value=[dict(name="app0000", vcenter="vc", vm_uuid="vm-0",
+                                                               template=False), left]):
+            report = self.launch()["history"]
+        row, = report["not_imported_resources"]
+        vm, = report["inventory_not_matched_vms"]
+        for value in (report["version"], row["resource_id"], row["vcenter"], vm["vcenter"], vm["vm_uuid"]):
+            self.assertEqual(value, (short + "[redacted]")[:64])
+        for value in (row["name"], vm["name"]):
+            self.assertEqual(value, (long + "[redacted]")[:255])
+
+    def test_f3_full_page_without_progress_stops(self):
+        self.api.rows = [resource(), resource(uid="vm-1"), resource(rid(2))]
+        with patch.dict(api.API, page_size=1):
+            out = self.launch(IMPORT, code=9)
+        self.assertFalse(out["changed"])
+        self.assertEqual(self.api.pages, [0, 1])
+        self.assertFalse(self.api.queries)
+        self.assertEqual(self.conn.dump(), [])
+        self.assertEqual(self.api.released, b"")
+
+    def test_f3_conflict_excludes_both_vms_and_other_ids(self):
+        self.api.rows = [resource(), resource(rid(1), "vm-1"), resource(uid="vm-1"), resource(rid(2))]
+        with patch.dict(api.API, page_size=2):
+            r = self.launch(IMPORT, code=6)["history"]
+        self.assertEqual(r["not_imported"], {"listed twice": 4})
+        self.assertEqual(r["inventory_not_matched"], 2)
+        self.assertEqual({vm["reason"] for vm in r["inventory_not_matched_vms"]}, {"listed twice"})
+        self.assertEqual(self.conn.dump(), [])
+        self.assertEqual(self.api.pages, [0, 1, 2])
+
+    def test_f3_short_page_still_checks_repeated_id(self):
+        self.api.rows = [resource(), resource(rid(1), None), resource(uid="vm-1")]
+        with patch.dict(api.API, page_size=2):
+            r = self.launch(IMPORT, code=6)["history"]
+        self.assertEqual(r["not_imported"]["listed twice"], 2)
+        self.assertEqual(self.api.pages, [0, 1])
+
+    def test_f4_discard_unused_resource_fields(self):
+        retained = []
+
+        class Extra:
+            pass
+
+        def resources(client):
+            extra = Extra()
+            ref = weakref.ref(extra)
+            yield dict(resource(), unused=extra)
+            del extra
+            yield resource(rid(1), "vm-1")
+            retained.append(ref() is not None)
+
+        with patch.object(api.Client, "resources", resources):
+            self.launch()
+        self.assertEqual(retained, [False])
+
+    def test_f4_limits_release_token(self):
+        for limits, code in ((dict(max_body=128), 5), (dict(page_size=2, max_resources=2), 9)):
+            with self.subTest(limits=limits), patch.dict(api.API, limits):
+                self.api = Suite()
+                self.api.rows = [resource(rid(i), "vm-%d" % i) for i in range(3)]
+                out = self.launch(IMPORT, code=code)
+                self.assertFalse(out["changed"])
+                self.assertEqual(self.api.released, b"")
+                self.assertFalse(self.api.queries)
+                self.assertEqual(self.conn.dump(), [])
+        self.assertEqual(api.API.get("max_resources"), 200000)
+        self.assertEqual(api.API["max_body"], 32 * 1024 * 1024)
+
+    def test_f5_no_percentage_after_midday_resize(self):
+        del self.api.values["cpu|usagemhz_average"]
+        self.api.values.update({"cpu|usage_average": 95, "cpu|corecount_provisioned": 8})
+        self.api.slot_ranges = {"cpu|corecount_provisioned": slice(144), "cpu|usage_average": slice(144, None)}
+        self.launch(IMPORT, days=7)
+        p = dict(READ, min_days=1, db_days=7, history_tables=db.history_tables(self.conn))
+        self.assertEqual(rs.read_history(self.conn, inventory(), p, NOW - 86400), 0)
+        self.assertEqual(len(self.conn.dump()), 7)    # memory still usable
+        self.assertTrue(all(cpu is None for _, _, cpu in self.conn.column("cpu")))
+
+    def test_f5_only_covered_slots_survive(self):
+        self.api.slot_ranges = {"cpu|corecount_provisioned": slice(144), "cpu|usagemhz_average": slice(72, 216)}
+        self.launch(IMPORT)
+        for _, _, cpu in self.conn.column("cpu"):
+            self.assertEqual(cpu, [1234] * 216 + [db.MISSING] * 72)
+
+    def test_f6_missing_values_rolls_back_first_batch_and_retries(self):
+        self.content = center(51)
+        self.api.rows = [resource(rid(i), "vm-%d" % i) for i in range(51)]
+        self.api.bad_batch = 2
+        r = self.launch(IMPORT, code=7)["history"]
+        self.assertEqual([len(q["resourceId"]) for q in self.api.queries], [50, 1])
+        self.assertEqual((r["written"], r["days_imported"]), (0, 0))
+        self.assertEqual(self.conn.dump(), [])
+        self.assertFalse(db.aria_days(self.conn, BEFORE, YESTERDAY))
+        self.api.bad_batch, self.api.queries = None, []
+        self.launch(IMPORT)
+        self.assertEqual([q["begin"] for q in self.api.queries[:2]], [ms(YESTERDAY)] * 2)
+        self.assertEqual(len(self.conn.dump()), 102)
+
+    def test_f7_empty_days_are_asked_again(self):
+        self.api.missing = {rid()}
+        r = self.launch(IMPORT)["history"]
+        self.assertEqual(r["result"], "0 of 2 days imported, 2 without data")
+        self.assertEqual(r["days_imported"], 0)
+        self.assertFalse(r["complete"])
+        self.assertFalse(db.aria_days(self.conn, BEFORE, YESTERDAY))
+        self.api.missing, self.api.queries = set(), []
+        self.launch(IMPORT)
+        self.assertEqual(self.stats_days(), [ms(YESTERDAY), ms(BEFORE)])
+
+    def test_f8_plan_skips_survey_and_schedule_without_credential(self):
+        for spec in ([], [setup.survey_question(q) for q in ENTRY["survey"]]):
+            with self.subTest(enabled=bool(spec)):
+                j = setup.Templates(Mock(), dict(catalog=[ENTRY], only=[], overwrite=False, label_portal="none"), False)
+                j.resolve, j.org_id, j.project, j.creds = Mock(), 1, 5, dict(vmware=[], report_db=[])
+                j.all = Mock(return_value=[dict(id=7, name=ENTRY["name"], organization=1, project=5, playbook=ENTRY["playbook"])])
+                j.api.call.side_effect = [(200, dict(spec=spec)), (200, dict(survey_enabled=bool(spec))), (200, dict(results=[]))]
+                j.write = Mock()
+                steps = j.plan()
+                self.assertEqual(steps, [])
+                self.assertIn("aria_operations", j.results[0]["why"])
+                j.surveys(steps)
+                self.assertFalse(j.problems)
+                j.write.assert_not_called()
+
+    def test_f9_valid_json_shorter_than_content_length(self):
+        self.api.short_version = True
+        out = self.launch(IMPORT, code=9)
+        self.assertFalse(out["changed"])
+        self.assertEqual(self.conn.dump(), [])
+        self.assertEqual(self.api.released, b"")
+
     # ---- the review's P1s, one test each (named after the gate files' findings)
 
     def test_p1_moref_only_is_not_imported(self):
@@ -257,7 +416,7 @@ class Import(unittest.TestCase):
         self.assertEqual([q["begin"] for q in self.api.queries], want)
         self.assertEqual([q["end"] - q["begin"] for q in self.api.queries], [86400000 - 1] * 2)
         self.assertEqual([row[2] for row in self.conn.dump()], [today - dt.timedelta(days=2), today - dt.timedelta(days=1)])
-        self.assertEqual(r["result"], "2 of 2 days imported")
+        self.assertEqual(r["result"], "2 of 2 days imported, 0 without data")
 
     def test_p1_no_unit_field_and_turbo_cpu(self):
         """Neon P1-3a/c: answers without units import; 100.5% CPU is a real value."""
@@ -324,7 +483,7 @@ class Import(unittest.TestCase):
         self.api.fail_day, self.api.queries = None, []
         r = self.launch(IMPORT)["history"]
         self.assertEqual(self.stats_days(), [ms(BEFORE)])
-        self.assertEqual((r["days_already"], r["result"]), (1, "2 of 2 days imported"))
+        self.assertEqual((r["days_already"], r["result"]), (1, "2 of 2 days imported, 0 without data"))
         self.api = Suite()
         self.conn = Database()
         self.api.expire_after = 1
@@ -336,7 +495,7 @@ class Import(unittest.TestCase):
         """Decision 5: out of time after the first day -> success with the rerun line; no day at all -> SA-ARIA-09."""
         self.clock = iter([0] + [10 ** 12] * 50)
         r = self.launch(IMPORT)["history"]
-        self.assertEqual(r["result"], "1 of 2 days imported - run again to continue")
+        self.assertEqual(r["result"], "1 of 2 days imported, 0 without data - run again to continue")
         self.assertEqual([row[2] for row in self.conn.dump()], [YESTERDAY])
         self.clock = iter([10 ** 12] * 50)
         self.conn = Database()
@@ -369,8 +528,9 @@ class Import(unittest.TestCase):
         self.api.page_rows = 100
         self.api.version += TOKEN + PASSWORD
         self.env.pop("REPORT_DB_HOST")
-        r = self.launch()["history"]
-        self.assertEqual(self.api.pages, [0, 1, 2, 3])
+        with patch.dict(api.API, page_size=100):
+            r = self.launch()["history"]
+        self.assertEqual(self.api.pages, [0, 1, 2])
         self.assertEqual((r["mode"], r["matched"]), (CHECK, 5))
         self.assertEqual(r["not_imported"], {"resource id is not a UUID": 1, NO_MATCH: 244})
         self.assertEqual(len(self.api.queries), 1)
@@ -382,12 +542,6 @@ class Import(unittest.TestCase):
         self.assertEqual(first["values"]["active"], "288 samples, 2048 to 2048 MB, mean 2048")
         self.assertIn("8.18", r["version"])
         self.assertEqual(self.api.calls[-1], "/auth/token/release")
-        # The API ignores the page number: the second page brings nothing new.
-        self.api = Suite()
-        self.api.page_rows, self.api.rows = 1, [resource()]
-        self.api.rows = self.api.rows * 3
-        self.assertEqual(self.launch()["history"]["matched"], 1)
-        self.assertEqual(self.api.pages, [0, 1])
 
     def test_vcenter_failures_have_their_own_code(self):
         """Decision 10: login, permission, TLS and an empty address say vCenter, not a time limit."""
@@ -487,6 +641,41 @@ class Import(unittest.TestCase):
                     self.assertEqual(render(args["mode"], data), CHECK if check else mode)
                     self.assertEqual(int(render(args["days"], data)), int(days))
 
+    def test_f10_left_out_days_cannot_change_memory_cut_or_peak_mhz(self):
+        conn = Database(aria_table=True, aria_version=True)
+        self.addCleanup(conn.conn.close)
+        config = dict(name="app0000", cpus=8, memory_mb=16384)
+        db.write(conn, {("vc", "vm-0", DAY - dt.timedelta(days=i), 300):
+                        (config, dict(cpu=samples(1000), mhz=samples(2000), mem=samples(1000),
+                                      consumed=samples((2 if i else 15) * 1024 * 1024))) for i in range(7)})
+        p = dict(READ, history_tables=db.history_tables(conn))
+        done = inventory()
+        vm = done[0][1]["vms"][0]
+        vm["stats"] = {}  # A failed year read would independently block the cut.
+        self.assertEqual(rs.read_history(conn, done, p, NOW), 1)
+        baseline = vm["stats"]
+        self.assertEqual(baseline["consumed_mb_p95"], 15360)
+        self.assertEqual(sizing.rightsize(vm)["mem"]["change"], "")
+
+        older = [DAY - dt.timedelta(days=i) for i in range(7, 37)]
+        data = dict(cpu=samples(1000), mem=samples(1000), consumed=samples(1024 * 1024))
+        db.write(conn, {("vc", "vm-0", d, 300): (dict(name="app0000"), data) for d in older}, table=db.ARIA_TABLE)
+        with self.subTest(counter="consumed"):
+            self.assertEqual(rs.read_history(conn, done, p, NOW), 1)
+            st = vm["stats"]
+            self.assertEqual(st["aria_left_out"], 30)
+            self.assertEqual(st["history_sources"], ["vCenter collector"])
+            mem = sizing.rightsize(vm)["mem"]
+            self.assertEqual((mem["change"], mem["suggested"], st["consumed_mb_p95"]), ("", 16, 15360))
+
+        with self.subTest(counter="mhz"):
+            vm["host_mhz"] = None
+            db.write(conn, {("vc", "vm-0", d, 300): (dict(name="app0000"), dict(mhz=samples(9000)))
+                            for d in older}, table=db.ARIA_TABLE)
+            self.assertEqual(rs.read_history(conn, done, p, NOW), 1)
+            self.assertEqual(vm["stats"]["aria_left_out"], 30)
+            self.assertEqual(vm["stats"]["cpu_mhz_max"], baseline["cpu_mhz_max"])
+
     def test_source_only_for_days_that_count(self):
         self.launch(IMPORT)
 
@@ -547,7 +736,7 @@ class Import(unittest.TestCase):
     def test_no_name_or_ambiguous_match(self):
         for rows, reason in (([resource(uid=None, moid=None)], NO_MATCH),
                              ([resource(), resource(rid(1))], "instance UUID seen twice"),
-                             ([resource(), resource(rid(), "vm-1", "1")], "resource id seen twice"),
+                             ([resource(), resource(rid(), "vm-1", "1")], "listed twice"),
                              ([resource(vc="other")], NO_MATCH)):
             self.api.rows = rows
             r = self.launch(IMPORT, code=6)["history"]

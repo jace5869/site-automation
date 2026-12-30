@@ -4,6 +4,7 @@ The answer shapes are this project's reading of the suite-api documentation, not
 Variants: no unit fields (always), a VM missing from the answer, short series, capped paging without totals,
 401 mid-run, a redirect, a connection the server closed while idle."""
 import http.client
+import io
 import json
 import os
 import ssl
@@ -55,6 +56,9 @@ class Suite:
         self.redirect = None         # Location of a 302 on the version call
         self.drop_next = False       # the next request on a reused connection finds it closed
         self.fail_day = None         # begin (ms) of a day whose statistics answer 503
+        self.bad_batch = None        # statistics request number returning an empty object
+        self.slot_ranges = {}        # key -> slice of the day's samples
+        self.short_version = False
         self.statkeys = 0
         # Units only for running these tests against the first build, whose discovery required them.
         self.units = bool(os.environ.get("ARIA_FAKE_UNITS"))
@@ -87,7 +91,13 @@ class Suite:
             def getresponse(self):
                 status, obj, location = api.reply(*self.args)
                 data = json.dumps(obj).encode() if obj is not None else b""
-                return SimpleNamespace(status=status, will_close=False, getheader=lambda n, d=None: location if n == "Location" else d,
+                if api.short_version and self.args[1].endswith("/versions/current"):
+                    raw = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % (len(data) + 1) + data
+                    response = http.client.HTTPResponse(SimpleNamespace(makefile=lambda mode: io.BytesIO(raw)))
+                    response.begin()
+                    return response
+                return SimpleNamespace(status=status, will_close=False, length=0,
+                                       getheader=lambda n, d=None: location if n == "Location" else d,
                                        read=lambda amt=None: data[:amt] if amt else data)
 
             def close(self):
@@ -134,6 +144,8 @@ class Suite:
                 return 401, dict(message=TOKEN), None
             if self.fail_day in (body["begin"], "all"):
                 return 503, dict(message=TOKEN + PASSWORD), None
+            if len(self.queries) == self.bad_batch:
+                return 200, {}, None
             out = []
             for r in body["resourceId"]:
                 if r in self.missing:
@@ -146,7 +158,8 @@ class Suite:
                 for k in body["statKey"]:
                     if k not in values:
                         continue
-                    t, d = list(stamps), [values[k]] * len(stamps)
+                    t = stamps[self.slot_ranges.get(k, slice(None))]
+                    d = [values[k]] * len(t)
                     if self.twice:
                         t = sorted(t + [x + 60000 for x in stamps])
                         d = [values[k] + (10 if i % 2 else 0) for i in range(len(t))]

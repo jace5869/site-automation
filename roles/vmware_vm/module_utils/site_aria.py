@@ -18,7 +18,8 @@ API = dict(
     identifiers=dict(uid="VMEntityInstanceUUID", moid="VMEntityObjectID", vc="VMEntityVCID", name="VMEntityName"),
     query=dict(intervalType="MINUTES", intervalQuantifier=5, rollUpType="AVG"),
     # 1.205.0 (review): one kept-alive connection, 50 VMs per statistics request, no per-VM key discovery
-    page_size=200, page_cap=500, batch=50, connect=5, read=30, release_limit=5, limit=1800, max_body=32 * 1024 * 1024,
+    page_size=200, page_cap=500, max_resources=200000, batch=50, connect=5, read=30, release_limit=5, limit=1800,
+    max_body=32 * 1024 * 1024,
 )
 # Aria resource ids are UUIDs. Anything else is skipped and counted, never put into a request.
 RESOURCE_ID = re.compile(r"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
@@ -52,13 +53,14 @@ class _Stale(Exception):
     pass
 
 
-def redirect(location, own):
+def redirect(location, own, secrets):
     """Say the redirect target's host only: never its path or query."""
     try:
         host = urlsplit(location).hostname if "//" in location else own
     except ValueError:
         host = ""
-    host = host if host and HOST.match(host) else "another address"
+    if not host or not HOST.match(host) or any(s and s.lower() in host.lower() for s in secrets):
+        host = "another address"
     return "the address answered with a redirect to %s - enter the Aria server's own name" % host
 
 
@@ -110,6 +112,9 @@ class Client:
                 data = response.read(API["max_body"] + 1)
                 if len(data) > API["max_body"]:
                     events.put(Stop(5, "Answer larger than %d MB" % (API["max_body"] >> 20)))
+                    return
+                if response.length:
+                    events.put(Stop(9, "Answer shorter than Content-Length"))
                     return
                 keep = not response.will_close
                 events.put((response.status, data, response.getheader("Location") or "", conn if keep else None))
@@ -165,7 +170,7 @@ class Client:
             if status == 401 and self.token and scheme != schemes[-1]:
                 continue
             if 300 <= status < 400:       # never followed: it could carry the token elsewhere
-                raise Stop(5, "%s HTTP %d" % (operation, status), text=redirect(location, self.host))
+                raise Stop(5, "%s HTTP %d" % (operation, status), text=redirect(location, self.host, self.secrets))
             if not 200 <= status < 300:
                 login = operation == "acquire" and status in (400, 401, 403)
                 raise Stop(4 if login else 5, "%s HTTP %d" % (operation, status))
@@ -200,20 +205,28 @@ class Client:
                 self.conn = None
 
     def resources(self):
-        """Until an empty page or a page without a new id. Totals are neither needed nor trusted."""
-        seen = set()
+        """Only a short or empty page ends the list. Totals are neither needed nor trusted."""
+        seen, total = set(), 0
         for page in range(API["page_cap"]):
             reply = self.request("resources", suffix="?" + urlencode(dict(API["resource_filter"], page=page,
                                                                           pageSize=API["page_size"])))
             rows = reply.get("resourceList")
             if not isinstance(rows, list):
                 raise Stop(5, "No resource list")
-            rows = [r for r in rows if isinstance(r, dict)]
-            ids = set(str(r.get("identifier")) for r in rows)
-            if not ids - seen:
-                return
+            total += len(rows)
+            if total > API["max_resources"]:
+                raise Stop(9, "More than %d resources" % API["max_resources"])
+            if any(not isinstance(r, dict) for r in rows):
+                raise Stop(9, "Incomplete resource list")
+            ids = {r["identifier"].lower() for r in rows
+                   if isinstance(r.get("identifier"), str) and RESOURCE_ID.match(r["identifier"])}
+            if len(rows) >= API["page_size"] and not ids - seen:
+                raise Stop(9, "Incomplete resource list: no new identifier")
             seen |= ids
             yield from rows
+            if len(rows) < API["page_size"]:
+                return
+            del reply, rows
         raise Stop(9, "More than %d resource pages" % API["page_cap"])
 
     def stats(self, ids, keys, start):

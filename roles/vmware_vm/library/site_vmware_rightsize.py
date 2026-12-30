@@ -289,7 +289,6 @@ def stored_stats(rows, vm, p, now, tz, calendar):
             stop = min(288, int((now - midnight.timestamp()) // 300) + 1)
             calendar[day] = (first, stop, [midnight + datetime.timedelta(seconds=i * 300) for i in range(first, stop)])
         first, stop, stamps = calendar[day]
-        times.extend(stamps)
         aria = table == store.ARIA_TABLE
         data = {k: store.unpack(blob, 300)[first:stop] for k, blob in zip(READ, blobs)}
         got = {}
@@ -307,16 +306,19 @@ def stored_stats(rows, vm, p, now, tz, calendar):
             got[k] = [None if x == store.MISSING or scale is None else x * scale for x in data[k]]
         if aria and memory:
             got["mem"] = [x * 10000.0 / (memory * 1024) if x != store.MISSING else m for x, m in zip(data["active"], got["mem"])]
-        for k in samples:
-            samples[k].extend(got[k])
         cpu = [i for i, (a, b) in enumerate(zip(got["cpu"], got["mhz"])) if a is not None or (b is not None and cpus and vm.get("host_mhz"))]
         mem = [i for i, x in enumerate(got["mem"]) if x is not None]
+        if aria and not cpu and not mem:
+            if any(x != store.MISSING for v in data.values() for x in v):
+                left_out += 1
+            continue
+        times.extend(stamps)
+        for k in samples:
+            samples[k].extend(got[k])
         if cpu:
             used.setdefault((table, "cpu"), stamps[cpu[0]])
         if mem:
             used.setdefault((table, "mem"), stamps[mem[0]])
-        if aria and not cpu and not mem and any(x != store.MISSING for v in data.values() for x in v):
-            left_out += 1
     usage = _cpu(samples, cpus, vm.get("host_mhz"))
     count = sum(x is not None for x in usage)
     if not count or count < p["min_days"] * 288:

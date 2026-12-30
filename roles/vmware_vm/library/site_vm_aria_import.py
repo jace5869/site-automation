@@ -105,8 +105,15 @@ def identity(center, uid):
     return center.strip().lower(), uid.strip().lower()
 
 
-def match(resources, vms, report):
+def display(value, secrets, limit=64):
+    """Redact the whole field before cutting it for the report. Never cut a matching key."""
+    return public(str(value), secrets)[:limit]
+
+
+def match(resources, vms, report, secrets):
     """vCenter and VM instance UUID only. A UUID seen twice on either side, templates included, imports neither."""
+    held = Counter(identity(vm["vcenter"], vm["vm_uuid"]) for vm in vms if vm["vm_uuid"])
+    live = {identity(vm["vcenter"], vm["vm_uuid"]): vm for vm in vms if vm["vm_uuid"] and not vm["template"]}
     names, rows = set(), []
     for r in resources:
         key = r.get("resourceKey") if isinstance(r.get("resourceKey"), dict) else {}
@@ -115,22 +122,27 @@ def match(resources, vms, report):
             kind = field.get("identifierType") if isinstance(field, dict) else None
             kind = kind.get("name") if isinstance(kind, dict) else None
             if isinstance(kind, str):
-                names.add(kind)
-                values[kind].append(str(field.get("value") or "").strip())
+                if len(names) < LISTED:
+                    names.add(display(kind, secrets))
+                if kind in API["identifiers"].values():
+                    values[kind].append(str(field.get("value") or "").strip())
         ids = {k: values[v][0] if len(values[v]) == 1 else "" for k, v in API["identifiers"].items()}
-        rows.append((r.get("identifier"), ids, (ids["name"] or str(key.get("name") or ""))[:255]))
-    aria = Counter(identity(i["vc"], i["uid"]) for _, i, _ in rows if i["vc"] and i["uid"])
-    held = Counter(identity(vm["vcenter"], vm["vm_uuid"]) for vm in vms if vm["vm_uuid"])
-    live = {identity(vm["vcenter"], vm["vm_uuid"]): vm for vm in vms if vm["vm_uuid"] and not vm["template"]}
-    rids = Counter(rid for rid, _, _ in rows)
-    matched, reasons, listed = {}, Counter(), []
-    for rid, ids, name in rows:
         k = identity(ids["vc"], ids["uid"])
-        if not isinstance(rid, str) or not RESOURCE_ID.match(rid):
+        rid = r.get("identifier")
+        valid = isinstance(rid, str) and RESOURCE_ID.match(rid)
+        rows.append((rid if valid else None, k if ids["vc"] and k in held else None,
+                     display(rid, secrets), display(ids["name"] or key.get("name") or "", secrets, 255),
+                     display(ids["vc"], secrets)))
+    aria = Counter(k for _, k, *_ in rows if k)
+    rids = Counter(rid.lower() for rid, *_ in rows if rid)
+    repeated = {k for rid, k, *_ in rows if rid and k and rids[rid.lower()] > 1}
+    matched, reasons, listed = {}, Counter(), []
+    for rid, k, label, name, center in rows:
+        if not rid:
             reason = "resource id is not a UUID"
-        elif rids[rid] > 1:
-            reason = "resource id seen twice"
-        elif not ids["vc"] or not ids["uid"] or k not in held:
+        elif rids[rid.lower()] > 1 or k in repeated:
+            reason = "listed twice"
+        elif not k:
             reason = NO_MATCH               # known only by MoRef or name, or not in current inventory
         elif aria[k] > 1 or held[k] > 1:
             reason = "instance UUID seen twice"
@@ -141,13 +153,23 @@ def match(resources, vms, report):
             continue
         reasons[reason] += 1
         if len(listed) < LISTED:
-            listed.append(dict(resource_id=str(rid)[:64], name=name, vcenter=ids["vc"][:64], reason=reason))
+            listed.append(dict(resource_id=label, name=name, vcenter=center, reason=reason))
     found = set(identity(vm["vcenter"], vm["vm_uuid"]) for vm in matched.values())
-    left = [dict(name=vm["name"], vcenter=vm["vcenter"], vm_uuid=vm["vm_uuid"]) for vm in vms
-            if not vm["template"] and identity(vm["vcenter"], vm["vm_uuid"]) not in found]
+    left, count = [], 0
+    for vm in vms:
+        k = identity(vm["vcenter"], vm["vm_uuid"])
+        if not vm["template"] and k not in found:
+            count += 1
+            if len(left) >= LISTED:
+                continue
+            entry = dict(name=display(vm["name"], secrets, 255), vcenter=display(vm["vcenter"], secrets),
+                         vm_uuid=display(vm["vm_uuid"], secrets))
+            if k in repeated:
+                entry["reason"] = "listed twice"
+            left.append(entry)
     report.update(resources=len(rows), inventory=sum(not vm["template"] for vm in vms), identifier_names=sorted(names),
                   matched=len(matched), not_imported=dict(reasons), not_imported_resources=listed,
-                  inventory_not_matched=len(left), inventory_not_matched_vms=left[:LISTED])
+                  inventory_not_matched=count, inventory_not_matched_vms=left)
     return matched
 
 
@@ -175,7 +197,7 @@ def series(stat, start, low, high):
 
 def unpack_day(reply, group, day, start, report):
     """One batch of one UTC day -> store rows. Anything unexpected skips that key or that VM-day and is counted."""
-    values = reply.get("values", [])
+    values = reply.get("values")
     if not isinstance(values, list):
         raise Stop(7, "No values list in the statistics answer")
     items = defaultdict(list)
@@ -197,7 +219,7 @@ def unpack_day(reply, group, day, start, report):
             key = key.get("key") if isinstance(key, dict) else None
             if key in WANTED or key in SIZE:
                 by_key[key].append(stat)
-        config, incoming = dict(name=vm["name"]), {}
+        config, incoming, cpu_size = dict(name=vm["name"]), {}, set()
         for key in KEYS:
             if why:
                 break
@@ -215,11 +237,19 @@ def unpack_day(reply, group, day, start, report):
                 size = seen.pop() if len(seen) == 1 and len(slots) >= MIN_SLOTS else None
                 if size is not None and float(size).is_integer() and int(size) % factor == 0:
                     config[column] = int(size) // factor
+                    if column == "cpus":
+                        cpu_size.update(slots)
                 continue
             if len(slots) < MIN_SLOTS:
                 report["too_few"][key] += 1
                 continue
             incoming[column] = {s: int(round(sum(vs) / len(vs) * factor)) for s, vs in slots.items()}
+        if "cpu" in incoming:
+            cpu_size.update(incoming.get("mhz", {}))
+            incoming["cpu"] = {s: v for s, v in incoming["cpu"].items() if s in cpu_size}
+            if len(incoming["cpu"]) < MIN_SLOTS:
+                del incoming["cpu"]
+                report["too_few"]["cpu|usage_average"] += 1
         if not why and not incoming:
             why = "too few samples" if any(by_key[k] for k in WANTED) else "no data"
         if why:
@@ -339,6 +369,7 @@ def scan(client, matched, days, done, sink, report, stop_at):
             report["days_already"] += 1
             continue
         start = midnight(day)
+        has_values = False
         try:
             for i in range(0, len(todo), API["batch"]):
                 if clock() >= stop_at:
@@ -346,12 +377,15 @@ def scan(client, matched, days, done, sink, report, stop_at):
                     sink.rollback()
                     return
                 part = todo[i:i + API["batch"]]
-                sink.add(unpack_day(client.stats(part, KEYS, start), {r: matched[r] for r in part}, day, start, report))
+                reply = client.stats(part, KEYS, start)
+                sink.add(unpack_day(reply, {r: matched[r] for r in part}, day, start, report))
+                has_values |= bool(reply["values"])
+                del reply
             sink.commit()
         except BaseException:
             sink.rollback()
             raise
-        report["days_imported"] += 1
+        report["days_imported" if has_values else "days_without_data"] += 1
 
 
 def run(module, env, report, now, held):
@@ -378,8 +412,10 @@ def run(module, env, report, now, held):
     held.append(client)
     client.login(env)
     version = client.request("version")
-    report["version"] = str(version.get("version") or version.get("releaseName") or "unknown")[:64]
-    matched = match(list(client.resources()), inventory(module), report)
+    secrets = sorted(module.no_log_values, key=len, reverse=True)   # redact a token before any shorter prefix
+    report["version"] = display(version.get("version") or version.get("releaseName") or "unknown", secrets)
+    del version
+    matched = match(client.resources(), inventory(module), report, secrets)
     # A credential reflected into inventory metadata must never enter a stored name or key.
     for vm in matched.values():
         if any(secret and secret in vm[k] for secret in module.no_log_values for k in ("name", "vcenter", "vm_uuid")):
@@ -390,7 +426,7 @@ def run(module, env, report, now, held):
         sample(client, matched, days[0], report)
         report.update(result="Check only: %d VMs matched, nothing written" % len(matched), complete=True)
         return
-    report.update(days_imported=0, days_already=0, vm_days_stored=0)
+    report.update(days_imported=0, days_without_data=0, days_already=0, vm_days_stored=0)
     with database(env, p, report) as conn:
         with db_operation():
             done = set((c.lower(), d) for c, d in store.aria_days(conn, days[-1], days[0]))
@@ -403,8 +439,9 @@ def run(module, env, report, now, held):
     n = report["days_imported"] + report["days_already"]
     if report.get("stopped") and not report["days_imported"]:
         raise Stop(9, "Time limit before the first day was stored")
-    report.update(result="%d of %d days imported%s" % (n, len(days), " - run again to continue" if n < len(days) else ""),
-                  complete=not report.get("stopped"))
+    report.update(result="%d of %d days imported, %d without data%s" % (
+                  n, len(days), report["days_without_data"], " - run again to continue" if report.get("stopped") else ""),
+                  complete=n == len(days))
 
 
 def public(value, secrets):
@@ -457,12 +494,13 @@ def main():
     except Exception as exc:
         report["release"] = "token not released (%s) - it expires on its own" % getattr(exc, "cause", type(exc).__name__)
     changed = any(report.get(k) for k in ("created", "written", "deleted", "points_pruned"))
-    report = public(report, module.no_log_values)
+    secrets = sorted(module.no_log_values, key=len, reverse=True)
+    report = public(report, secrets)
     if error:
-        module.fail_json(changed=changed, msg=str(error), cause=public(error.cause, module.no_log_values),
-                         full_log="AAP > Jobs > this job > Output", history=report)
+        module.fail_json(changed=changed, msg=public(str(error), secrets), cause=public(error.cause, secrets),
+                         full_log=public("AAP > Jobs > this job > Output", secrets), history=report)
         return
-    module.exit_json(changed=changed, msg=report.get("result", ""), history=report)
+    module.exit_json(changed=changed, msg=public(report.get("result", ""), secrets), history=report)
 
 
 if __name__ == "__main__":
