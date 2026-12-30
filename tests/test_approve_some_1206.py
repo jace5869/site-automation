@@ -61,6 +61,13 @@ class DiskRole(unittest.TestCase):
         self.assertFalse(assertions(tasks[1], disk_cleanup_only=["audit"], **args))
         self.assertEqual(kinds(_dc_phase="apply", disk_cleanup_only=["audit", "rotated"], _approved=plan), only)
 
+    def test_scan_command_stays_on_one_line(self):
+        # A deeper line in a folded block keeps its line break and cuts the shell command there.
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        for task in tasks:
+            if "ansible.builtin.raw" in task:
+                self.assertNotIn("\n", task["ansible.builtin.raw"])
+
     def test_limited_scan_does_not_walk_whole_mount(self):
         with tempfile.TemporaryDirectory(prefix="disk-test.") as tmp:
             root = Path(tmp)

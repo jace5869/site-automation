@@ -42,7 +42,7 @@
   ansible.builtin.raw: >-
     /bin/bash -c {{ _script | quote }} disk-clean
     {{ 'clean' if _dc_phase == 'apply' and not ansible_check_mode else
-       'scan-only' if _dc_phase == 'plan' and disk_cleanup_only else 'scan' }}
+    'scan-only' if _dc_phase == 'plan' and disk_cleanup_only else 'scan' }}
     {{ finding.data.mount | quote }} {{ _kinds | join(',') | quote }}
     {{ _dc_rules.policy | quote }} {{ _dc_rules.journal | int }} {{ _dc_rules.rotated | int }}
     {{ _dc_rules.crash | int }} {{ _dc_rules.audit | int }}
