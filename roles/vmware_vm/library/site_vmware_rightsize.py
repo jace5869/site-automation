@@ -282,7 +282,9 @@ def stored_stats(rows, vm, p, now, tz, calendar):
     samples = {k: [] for k in COUNTERS.values()}
     times = []
     used, left_out = {}, 0
+    used_days = {store.TABLE: set(), store.ARIA_TABLE: set()}
     aria_mem_only = []
+    aria_mem_days = []
     for day, table, old_cpus, old_mb, *blobs in rows:
         if day not in calendar:
             midnight = datetime.datetime.combine(day, datetime.time(), datetime.timezone.utc)
@@ -315,9 +317,12 @@ def stored_stats(rows, vm, p, now, tz, calendar):
             continue
         if aria and not cpu:
             aria_mem_only.append((len(times), len(times) + len(stamps)))
+            aria_mem_days.append(day)
         times.extend(stamps)
         for k in samples:
             samples[k].extend(got[k])
+        if cpu or mem:
+            used_days[table].add(day)
         if cpu:
             used.setdefault((table, "cpu"), stamps[cpu[0]])
         if mem:
@@ -337,6 +342,8 @@ def stored_stats(rows, vm, p, now, tz, calendar):
             del times[start:end]
             for values in samples.values():
                 del values[start:end]
+        for d in aria_mem_days:
+            used_days[store.ARIA_TABLE].discard(d)
         samples["mem"] = []
         used = {k: v for k, v in used.items() if k[1] == "cpu"}
     st = summarize(samples, 300, cpus, times, tz=tz)
@@ -345,6 +352,7 @@ def stored_stats(rows, vm, p, now, tz, calendar):
     tables = set(t for t, _ in used)
     st.update(samples=count, days=_r(count / 288), window_days=p["db_days"], aria=store.ARIA_TABLE in tables,
               history_since=_date(min(used.values()), tz) if used else "", aria_left_out=left_out,
+              collector_days=len(used_days[store.TABLE]), aria_days=len(used_days[store.ARIA_TABLE]),
               history_sources=[label for table, label in store.SOURCES.items() if table in tables])
     return st
 
@@ -535,15 +543,20 @@ def main():
             skipped[k] += part["skipped"][k]
         notes += [("%s: %s" % (name, n)) if len(done) > 1 else n for n in part["notes"]]
         info += [("%s: %s" % (name, n)) if len(done) > 1 else n for n in part["info"]]
-    vms = [x for _, part in done for x in part["vms"]]
+    vms = []
+    vc_uuids = {}
+    for name, part in done:
+        vc_uuids[name] = part["vc_uuid"]
+        for x in part["vms"]:
+            x["vc_uuid"] = part["vc_uuid"]
+            vms.append(x)
     reason = use_history(done, p, now, os.environ, info) if p["db"] else ""
     if reason:
         info.append("SA-RIGHT-01: %s - using vCenter history. See docs/VMWARE.md#sa-right-01" % reason)
     for vm in vms:
-        vm.pop("vm_uuid", None)
         if p["db"] and not reason:
             vm["stats"]["db_checked"] = True
-    module.exit_json(changed=False, vms=vms, not_checked=skipped, notes=notes, info=info,
+    module.exit_json(changed=False, vms=vms, not_checked=skipped, notes=notes, info=info, vc_uuids=vc_uuids,
                      days=min([part["days"] for _, part in done] or [p["days"]]),
                      interval=max([part["interval"] or 0 for _, part in done] or [0]), vcenters=statuses,
                      read_at=datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))

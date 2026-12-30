@@ -154,6 +154,9 @@ LAUNCH_DOCS = {
                                  "schedule_answers": {"vm_aria_mode": "Import", "vm_aria_days": "2"}},
     "VM - collect performance": {"ask_job_type": True, "allow_simultaneous": False,
                                  "schedule": "DTSTART;TZID=Europe/Berlin:20260101T040000 RRULE:FREQ=HOURLY;INTERVAL=12"},
+    "VM - right-sizing report": {"ask_job_type": True, "allow_simultaneous": False,
+                                 "schedule": "DTSTART;TZID=Europe/Berlin:20260101T063000 RRULE:FREQ=DAILY;INTERVAL=1",
+                                 "schedule_enabled": False},
     "VMware - host maintenance mode": {"ask_job_type": True, "allow_simultaneous": False},
     "VMware - certificate request": {"ask_job_type": True},
     # ServiceNow PROD -> DEV clone-down access & stages: serialized, Check = dry run, hosts resolved from group_vars

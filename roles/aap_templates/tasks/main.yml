@@ -127,6 +127,7 @@
     match: "{{ aap_templates_match }}"
     match_skip_areas: "{{ aap_templates_rename_skip_areas }}"
     create_missing: "{{ aap_templates_create_missing | bool }}"
+    schedules: "{{ aap_templates_schedules | bool }}"
     renamed: "{{ (_atr.renamed | default({'job': {}})).job if ansible_check_mode else {} }}"
     # 1.83.0: the steps of the catalog's workflows - one another job makes (the gate, STIG Manager - update) is made here
     # when AAP has none, so the workflows below have every step after one run

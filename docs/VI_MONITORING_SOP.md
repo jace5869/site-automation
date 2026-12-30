@@ -11,6 +11,7 @@ Open **Operations > VI & NetApp**. New here? Read **VI for beginners**.
 | Overview | Headline, gauges, problems, pins, centers | Opens main view |
 | VMware | Cluster, host, datastore, fleet counts | Lists clusters, hosts, datastores, **Fleet checks** |
 | NetApp | Aggregate, volume, node, copy, alert counts | Lists storage, nodes, copies, alerts |
+| Right-sizing | Sizing lanes, fleet map, history source | Switches **Lanes**, **Map**, **Table** |
 | Right now | Headline verdict, callout 6 | Read only |
 | Gauges | Eight dials vs limits | Opens worst item or tab |
 | Needs attention | Grouped causes, worst first, callout 7 | **Details**, **Acknowledge**, **Hide** |
@@ -33,57 +34,65 @@ Open **Operations > VI & NetApp**. New here? Read **VI for beginners**.
 ## 2. How to check the page each day
 
 1. Open **Operations > VI & NetApp** on **Overview**, callout 4, and read **Right now**. You see **All good**, **Watch**, **Action needed**, or **Not fully read**.
-2. Check the feed line beside the tabs. If feeds are unread or old, see chapter 10 before trusting green items.
-3. Look below the title for a **Filter** pill. Click **×** to check every center.
-4. Scan **Gauges** and **Pinned**. Click anything not green to open it.
-5. Work **Needs attention** top down. Open **Details** on every critical row first, then expand **other warnings to plan this week** and **housekeeping** items.
-6. Check **Volume warnings**. Click **Show all** or **Show it** to open those volumes on **NetApp**.
-7. Check **Centers** or **How the parts hang together, live** by site. Confirm planned work, then confirm recovery before closing tickets.
-8. If something on the page is wrong or noisy, click **Feedback** in the page head, pick **Useful**, **Wrong** or **Noisy**, add a note and click **Send**.
+2. Check the feed line. If feeds are unread or old, see chapter 10 before trusting green items.
+3. Clear any **Filter** pill (**×**) to check every center.
+4. Scan **Gauges** and **Pinned**. Click anything not green.
+5. Work **Needs attention** top down. Open **Details** on critical rows, then expand **other warnings to plan this week** and **housekeeping**.
+6. Check **Volume warnings** (**Show all** / **Show it**).
+7. Check **Centers** or **How the parts hang together, live**. Confirm recovery before closing tickets.
+8. For wrong or noisy items, click **Feedback**, pick **Useful**, **Wrong** or **Noisy**, note why, and click **Send**.
+
+### Review VM right-sizing
+
+1. Open **Right-sizing** (`#rightsize`). If empty, run **VM - right-sizing report** with a **Report database** credential. Results older than 36 hours show a **Stale** time cue.
+2. Check the **View** switch (**Lanes**, **Map**, **Table**); your choice is saved in this browser.
+3. Work the lanes: **Give back**, **Add**, **Check first**, **Held by Aria**, **Waiting for history**, and **No action**. Each row names its history source and day counts.
+4. Tick rows (none start ticked) and click **Copy as ticket text**. Nothing here resizes a VM.
+5. Use the **Fleet map** (CPU p95 vs memory p95) to spot outliers; hover or focus any dot to inspect, or open `#rightsize/vm/<id>`.
 
 ### Once a week
 
-1. On **VMware**, read **Fleet checks** for build drift, certs with 30 days or less left, orphaned VMs, host alarms, and unmanaged hosts.
-2. On **NetApp**, review **ONTAP versions**, **EMS alerts**, **Latency**, and items showing 30 days or less in **Days to full**.
-3. Check old VM snapshots and open **Hidden and ignored** to review **Ends soon**.
+1. On **VMware**, read **Fleet checks** for build drift, certs due in 30 days, orphaned VMs, host alarms, and unmanaged hosts.
+2. On **NetApp**, check **ONTAP versions**, **EMS alerts**, **Latency**, and **Days to full** (30 days or less).
+3. Review old snapshots and **Hidden and ignored > Ends soon**.
 
 ## 3. How to find one host, VM, datastore or volume
 
 ### Use the top Find box
 
-1. Click **Find host, VM, datastore, volume…** in the top bar.
-2. Type two or more characters of a name, type, center, or service. Add words to narrow matches.
-3. Read the match list. It covers vCenters, clusters, hosts, VMs, datastores, aggregates, volumes, SnapMirror copies, nodes, and problems inside your center filter.
-4. Use arrows and **Enter**, or click a match. A VM opens its host and highlights that VM; other items open their own panel. Press **Esc** to close.
+1. Click **Find host, VM, datastore, volume…** at top.
+2. Type two+ characters of a name, type, center, or service; add words to narrow.
+3. Matches cover vCenters, clusters, hosts, VMs, datastores, aggregates, volumes, SnapMirror copies, nodes, and problems in your center filter.
+4. Use arrows and **Enter**, or click. VMs open their host; others open their panel. Press **Esc** to close.
 
 ### Filter the NetApp storage list
 
 <!-- figure:vi_sop_filter -->
 
-1. Open **NetApp** and go to **Aggregates and volumes**. **At or over a limit**, callout 4, shows ten fullest volumes; click **Show more volumes** or **Show only the first 10 volumes**.
-2. Click an aggregate's volume count under **All aggregates** to show or hide its volumes.
-3. Click a state chip, callout 2: **Critical**, **Warning**, **Not read**, **Pinned**, or **Ignored**. Click again to clear, or click **Hidden** to open **Hidden and ignored**.
-4. Type in **Search volume, SVM, aggregate, datastore**, callout 3, or pick from **All centers**, **All aggregates**, **All SVMs**, and **Any state**. **Any state** adds **At or over a limit**, **OK**, and **Ignored (grey)**.
-5. Click **Clear filters** to reset. Filters stay in the address bar for bookmarks or sharing.
-6. From **Overview**, click **Show all** or **Show it** on **Volume warnings** to open **NetApp** pre-filtered.
+1. Open **NetApp > Aggregates and volumes**. **At or over a limit**, callout 4, shows ten fullest volumes; toggle **Show more volumes** / **Show only the first 10 volumes**.
+2. Click an aggregate's volume count under **All aggregates** to fold or open its volumes.
+3. Click a state chip, callout 2: **Critical**, **Warning**, **Not read**, **Pinned**, **Ignored** (click again to clear), or **Hidden** for **Hidden and ignored**.
+4. Type in **Search volume, SVM, aggregate, datastore**, callout 3, or pick **All centers**, **All aggregates**, **All SVMs**, **Any state** (**At or over a limit**, **OK**, **Ignored (grey)**).
+5. Click **Clear filters** to reset. Filters stay in the URL for sharing.
+6. From **Overview**, **Show all** or **Show it** on **Volume warnings** opens **NetApp** pre-filtered.
 
 ## 4. How to filter to one center or group the VMware list
 
 ### Show only one center
 
 1. Click **More** at top right.
-2. Under **Center**, click a center name, or **No center (unmatched names)**. A notice confirms the change.
-3. Check the **Filter** pill under the page title, callout 1 of the filter picture.
-4. Every part narrows to that center: **Gauges**, **Needs attention**, **Volume warnings**, **Pinned**, **Centers**, **How the parts hang together, live**, **Find**, **VMware**, and **NetApp**.
-5. Click **×** on the **Filter** pill, or **More > All centers**, to reset. If a center vanishes on refresh, a banner resets the view; click **Dismiss**.
+2. Under **Center**, pick a center or **No center (unmatched names)**.
+3. Check the **Filter** pill under the title, callout 1 of the filter picture.
+4. Every part narrows: **Gauges**, **Needs attention**, **Volume warnings**, **Pinned**, **Centers**, **How the parts hang together, live**, **Find**, **VMware**, **NetApp**.
+5. Click **×** on **Filter**, or **More > All centers**, to reset. If a center vanishes, click **Dismiss** on the reset banner.
 
 ### Group and order the VMware list
 
-1. Click **More > Group by …**. **VMware** opens with the grouping toolbar.
-2. Under **Group by**, pick **Center (default)**, **Cluster**, **Name**, **Word rules**, or **Words + own**. Items regroup into bands with worst-state counts.
-3. Under **Order**, pick **Worst first** or **Settings order**. Tables always sort unreachable, down, or fullest rows first.
-4. Click **Fold** or **Open** on any band. Click **Edit groups…** to view rules, test names in **Try a name**, and click **Close**.
-5. Portal admins can click **Select to group**, tick rows, enter **New group name**, and click **New group…**. Use **Rename** or **Delete** in **Edit groups…**. Click **Hide bar** to close.
+1. Click **More > Group by …** to open **VMware** with the toolbar.
+2. **Group by**: **Center (default)**, **Cluster**, **Name**, **Word rules**, **Words + own**.
+3. **Order**: **Worst first** or **Settings order**. Tables keep unreachable, down, or fullest rows first.
+4. **Fold** / **Open** any band. **Edit groups…** shows rules and **Try a name**; click **Close** to exit.
+5. Admins: **Select to group**, tick rows, set **New group name**, click **New group…** (**Rename** / **Delete** in **Edit groups…**). **Hide bar** closes it.
 
 ## 5. How to read a problem and decide
 
@@ -213,14 +222,14 @@ Needs the right: **Sources**. Without it, **Sources** is read-only.
 
 | What you see | Check first |
 |---|---|
-| Host down | Check power, LEDs, ping, and VM restarts. |
-| Datastore lost or volume/LUN offline | Check volume and LUN state and host access. |
-| Storage nearly full | Check which level grew and old snapshots. |
-| Copy late or broken | Check planned breaks and active transfers. |
-| Disk failed or takeover off | Check spares, rebuilds, and planned work. |
-| Overload, no spare host, or HA off | Find the busiest VM and down or maint hosts. |
-| Cert, snapshot, host, or ONTAP drift | Check expiry, age, unmanaged, and baseline. |
-| vCenter or NetApp unreadable | Check its own web page and **Sources**. |
+| Host down | Check power, LEDs, ping, VM restarts. |
+| Datastore lost or volume/LUN offline | Check volume/LUN state and host access. |
+| Storage nearly full | Check growth level and old snapshots. |
+| Copy late or broken | Check planned breaks and transfers. |
+| Disk failed or takeover off | Check spares, rebuilds, planned work. |
+| Overload, no spare host, or HA off | Find busiest VM and down/maint hosts. |
+| Cert, snapshot, host, or ONTAP drift | Check expiry, age, unmanaged, baseline. |
+| vCenter or NetApp unreadable | Check its web page and **Sources**. |
 
 ## 12. Change record
 

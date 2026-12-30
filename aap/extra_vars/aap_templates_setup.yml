@@ -111,6 +111,9 @@ aap_templates_credentials:
 ## counted (true: made, as before 1.79.19)
 # aap_templates_create_missing: true
 
+## true = add each catalog template's initial schedule on creation (false = make no schedules)
+# aap_templates_schedules: true
+
 ## the areas left out of the renames and the match (the catalog's area; Network = also every
 ## template of the Network EE)
 # aap_templates_rename_skip_areas: [Network]

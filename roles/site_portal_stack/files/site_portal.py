@@ -88,6 +88,10 @@ try:
 except ImportError:
     site_report_db = None
 import ops_hide  # noqa: E402  1.199.0: shared VI & NetApp Hide and Ignore
+try:
+    import ops_rightsize  # noqa: E402  VI & NetApp Right-sizing tab reader
+except ImportError:
+    ops_rightsize = None
 import wall_model  # noqa: E402  1.130.0: the ops-center wall's rules and model (standard library, no I/O)
 try:
     import wall_live  # noqa: E402  1.130.0: the wall's live collector (vCenter and ONTAP, read-only by construction)
@@ -9052,10 +9056,10 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     body = (
         '<div id="vi-netapp" class="gl-root vn-root ok-vars" data-src="%s" '
         'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
-        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s%s%s%s%s>'
+        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s%s%s%s%s%s>'
         '<p class="note" id="ops-wait">%s</p></div>'
         '<noscript><p class="note warn">VI &amp; NetApp Operations draws with a script: turn scripts on for this site.</p></noscript>'
-        '<script src="%sstatic/ops-kit.js?v=%s" defer></script>'
+        '<script src="%sstatic/ops-kit.js?v=%s" defer></script>%s'
         '<script src="%sstatic/vi-netapp.js?v=%s" defer></script>%s'
         % (
             api_src,
@@ -9068,10 +9072,12 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
             "" if netapp_only else ' data-hide-src="%sapi/ops/hide"' % cfg.path,
             "" if netapp_only else ' data-pins-src="%sapi/ops/pins"' % cfg.path,       # 1.194.0: shared pins
             "" if netapp_only else ' data-sources-src="%sapi/ops/sources"' % cfg.path, # 1.198.0: sources panel
+            "" if netapp_only else ' data-rightsize-src="%sapi/ops/rightsize"' % cfg.path,
             rlinks_attr,
             "" if netapp_only else ops_feedback_attrs(cfg, cn, "ops"),
             wait_txt,
             cfg.path, v("ops-kit.js"),
+            "" if netapp_only else '<script src="%sstatic/vi-rightsize.js?v=%s" defer></script>' % (cfg.path, v("vi-rightsize.js")),
             cfg.path, v("vi-netapp.js"),
             "" if netapp_only else '<script src="%sstatic/vi-sources.js?v=%s" defer></script>' % (cfg.path, v("vi-sources.js")),
         )
@@ -9079,8 +9085,9 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     return shell(
         cfg, "NetApp" if netapp_only else "VI & NetApp", body, cn, token=token,
         page="netapp" if netapp_only else "ops",
-        head='<link rel="stylesheet" href="%sstatic/ops-kit.css?v=%s"><link rel="stylesheet" href="%sstatic/vi-netapp.css?v=%s">%s' % (
+        head='<link rel="stylesheet" href="%sstatic/ops-kit.css?v=%s"><link rel="stylesheet" href="%sstatic/vi-netapp.css?v=%s">%s%s' % (
             cfg.path, v("ops-kit.css"), cfg.path, v("vi-netapp.css"),
+            "" if netapp_only else '<link rel="stylesheet" href="%sstatic/vi-rightsize.css?v=%s">' % (cfg.path, v("vi-rightsize.css")),
             "" if netapp_only else '<link rel="stylesheet" href="%sstatic/vi-sources.css?v=%s">' % (cfg.path, v("vi-sources.css"))),
     )
 
@@ -9249,7 +9256,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token="", tab="o
 
 # ---- Shared live collector assets (ANCC wall views retired in 1.153.0; collectors stay for VI & NetApp, Site map, AD) -----
 WALL_STATIC = ("wall-land.js", "wall-share.js", "wall-cards.js")
-OPS_STATIC = ("containers.css", "containers.js", "ops-common.css", "vi-netapp.js", "vi-netapp.css", "vi-sources.js", "vi-sources.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css", "snapshots.js", "snapshots.css")   # 1.157.0: + ops-kit + SnapMirror page; 1.198.0: + vi-sources
+OPS_STATIC = ("containers.css", "containers.js", "ops-common.css", "vi-netapp.js", "vi-netapp.css", "vi-rightsize.js", "vi-rightsize.css", "vi-sources.js", "vi-sources.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css", "snapshots.js", "snapshots.css")   # 1.157.0: + ops-kit + SnapMirror page; 1.198.0: + vi-sources
 FLEET_STATIC = ()
 HEALTH_STATIC = ()
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
@@ -9698,7 +9705,7 @@ def demands_page(cfg, cn, statics, token, schema_error=""):
                  head='<link rel="stylesheet" href="%sstatic/demands.css?v=%s">' % (cfg.path, v("demands.css")))
 
 
-def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, demands_db=None):
+def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, demands_db=None, rightsize_db=None):
     insights = None
     if getattr(cfg, "insights", False):
         import insights_page
@@ -9742,6 +9749,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
     if hasattr(portal, "fix_scope"):
         portal.ops_pins, portal.ops_hide = ops_pin_store, hide_store
     ops_sources_mgr = ops_sources.SourcesManager(cfg.data) if ops_sources is not None else None                                # 1.198.0: sources manager
+    rs_reader = None
+    if ops_rightsize is not None:
+        rs_conn = rightsize_db if rightsize_db is not None else (AdDb(cfg).connect if getattr(cfg, "report_db", None) else None)
+        rs_reader = ops_rightsize.RightsizeReader(
+            connect=rs_conn,
+            zone=getattr(cfg, "tz_name", "") or "Europe/Berlin",
+            log=getattr(portal, "log", None),
+        )
     zta = zta_store
     if zta is None and getattr(cfg, "zero_trust", False) and zta_tracker is not None and getattr(cfg, "report_db", None):
         zta = zta_tracker.ZtaStore(AdDb(cfg).connect)
@@ -11079,6 +11094,24 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 run_id = (urllib.parse.parse_qs(u.query).get("run") or [""])[-1]
                 code, out = portal.poll_ops_source(cn, run_id, wall=wall, mgr=ops_sources_mgr)
                 return self._send(code, out, "application/json", cache="no-store")
+            if path == "/api/ops/rightsize":
+                if not getattr(cfg, "operations", True):
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                if rs_reader is None:
+                    return self._send(200, {"state": "unconfigured", "message": "Right-sizing reader unavailable.", "report_job": "VM - right-sizing report", "vms": [], "clusters": [], "counts": {}}, "application/json", cache="no-store")
+                live_doc = None
+                try:
+                    if wall is not None or nal is not None:
+                        live_doc = _build_ops_doc(cn)
+                except Exception:
+                    live_doc = None
+                exclude_vms = ((getattr(cfg, "wall_opts", None) or {}).get("exclude") or {}).get("vms") or ()
+                doc = rs_reader.read(
+                    hide_choices=hide_store.read() if hide_store is not None else None,
+                    live_doc=live_doc,
+                    exclude_vms=exclude_vms,
+                )
+                return self._send(200, doc, "application/json", cache="no-store")
             if path == "/api/ops/groups":                 # 1.159.0: the dashboard groups - word rules + the shared page groups
                 if not getattr(cfg, "operations", True) or ops_group_store is None:
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})

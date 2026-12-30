@@ -62,5 +62,6 @@ aap_templates_match: []
 # false = a catalog template (1.107.0: or workflow) your AAP does not have is not made, only counted (true: made, as
 # before 1.79.19)
 aap_templates_create_missing: true
+aap_templates_schedules: true                  # true = add each catalog template's initial schedule on creation (false = make no schedules)
 # the areas left out of the renames and the match (the catalog's area; Network = also every template of the Network EE)
 aap_templates_rename_skip_areas: [Network]

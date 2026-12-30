@@ -46,6 +46,7 @@ options:
     Network EE's).", type: list, elements: str, default: []}
   create_missing: {description: "1.79.19: false = a catalog template not in AAP is not made, only counted (renames and match
     only).", type: bool, default: true}
+  schedules: {description: "Add each catalog template's initial schedule on creation (false = make no schedules).", type: bool, default: true}
   renamed: {description: "1.79.19: {old: new} - the renames a Check run of aap_templates_rename would make: the templates are read as
     renamed.", type: dict, default: {}}
   ca_path: {description: A CA file for AAP's HTTPS certificate., type: str, default: ''}
@@ -947,7 +948,7 @@ class Templates(object):
                     if left_off:
                         self.row_of(name)["survey"] = ("its survey is off: left off - the workflows that give its steps answers are "
                                                        "skipped until it is on (aap_templates_overwrite: true turns it on)")
-                    elif e.get("schedule_answers") and not self.check:
+                    elif e.get("schedule_answers") and self.p.get("schedules", True) and not self.check:
                         self.ensure_schedule(tid, e)
                     continue
                 r = self.row_of(name)
@@ -968,7 +969,7 @@ class Templates(object):
                                                                "spec": spec + add})
                 if turn_on:
                     self.write("PATCH", path, {"survey_enabled": True})
-                if e.get("schedule_answers") and not left_off:
+                if e.get("schedule_answers") and self.p.get("schedules", True) and not left_off:
                     self.ensure_schedule(tid, e)
                 self.wrote = True
                 self.survey_adds[name] = [q["variable"] for q in add] if not left_off else []
@@ -1043,10 +1044,11 @@ class Templates(object):
             self.problems.append("%r: its schedule was not added: %s" % (entry["name"], str(ex)[:300]))
 
     def create_schedule(self, tid, entry):
-        # AAP validates extra_data against the enabled survey. Leave imports off until site validation.
+        # AAP validates extra_data against the enabled survey. Leave imports or explicitly disabled schedules off until validated.
         answers = entry.get("schedule_answers", {})
+        enabled = bool(entry["schedule_enabled"]) if "schedule_enabled" in entry else (not answers)
         self.write("POST", "job_templates/%d/schedules/" % tid,
-                   {"name": entry["name"], "rrule": entry["schedule"], "enabled": not answers, "extra_data": answers})
+                   {"name": entry["name"], "rrule": entry["schedule"], "enabled": enabled, "extra_data": answers})
 
     def steps(self, steps):
         for st in steps:
@@ -1060,7 +1062,7 @@ class Templates(object):
                     d = dict((SHOW[k], [None, self.show(k, v)]) for k, v in st[2].items() if not k.startswith("ask_"))
                     d["credentials"] = [None, ", ".join(c[1] for c in st[3]) or "none"]
                     d["prompts"] = [None, ", ".join(SHOW[k][len("prompt for "):] for k, v in st[2].items() if k.startswith("ask_") and v) or "none"]
-                    if e.get("schedule"):
+                    if e.get("schedule") and self.p.get("schedules", True):
                         d["schedule"] = [None, e["schedule"]]
                     self.note(name, "create", d, "would make it")
                 else:
@@ -1078,7 +1080,7 @@ class Templates(object):
                     for c in st[3]:
                         self.write("POST", "job_templates/%d/credentials/" % tid, {"id": c[0]})
                         done.append("attached %s" % c[1])
-                    if e.get("schedule") and not e.get("schedule_answers"):
+                    if e.get("schedule") and self.p.get("schedules", True) and not e.get("schedule_answers"):
                         self.create_schedule(tid, e)
                     self.note(name, "create", why="made")
                 else:
@@ -1116,6 +1118,7 @@ def main():
                            variables_dir=dict(type="str", default=""),
                            match=dict(type="list", elements="str", default=[]), match_skip_areas=dict(type="list", elements="str", default=[]),
                            renamed=dict(type="dict", default={}), create_missing=dict(type="bool", default=True),
+                           schedules=dict(type="bool", default=True),
                            needed=dict(type="list", elements="str", default=[]), step_names=dict(type="dict", default={}),
                            portal_needed=dict(type="list", elements="str", default=None),
                            ca_path=dict(type="str", default=""), timeout=dict(type="int", default=30)),

@@ -2470,14 +2470,19 @@ job_templates:
     ee: all
     variables_file: aap/extra_vars/vm_rightsizing_report.yml
     area: VMware
+    ask_job_type: true
+    allow_simultaneous: false
+    schedule: DTSTART;TZID=Europe/Berlin:20260101T063000 RRULE:FREQ=DAILY;INTERVAL=1
+    schedule_enabled: false
     description:
       does: Compares each powered-on VM's vCPUs and memory with vCenter's usage statistics and suggests a size; suggestions
         only, nothing is resized.
       targets: 'vCenter via its API (VMware vCenter credential); with vm_rightsize_act: true also the ACT model (ACT model
         key credential).'
-      produces: A right-sizing report with every VM in an Excel workbook (vm_rightsize_xlsx), emailed and on the report website.
-      supports: Run constraint=Reads only (no hosts); writes the report email (report_email_to) and the report website (report_web_dest)
-        when set
+      produces: Right-sizing report (email, Excel workbook, website) and vm_rightsize_result rows in the report DB for the
+        VI & NetApp tab.
+      supports: Run constraint=Reads only (no hosts); writes email, website, and vm_rightsize_result when Report database
+        is attached.
   - name: VM - snapshot report
     playbook: playbooks/vm_snapshot_report.yml
     credentials: [vmware]

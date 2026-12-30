@@ -194,7 +194,8 @@ def rightsize(vm, opts=None):
     win = bool(vm.get("windows"))
     out = {"name": vm.get("name", ""), "verdict": RIGHT, "why": [], "notes": [], "watch": [], "doubts": [], "confidence": "",
            "cpu": {"now": cpus, "suggested": cpus, "change": ""}, "mem": {"now": _num(mem_gb), "suggested": _num(mem_gb), "change": ""},
-           "taken": False, "disk": None, "freed_vcpus": 0, "freed_gb": 0}
+           "taken": False, "check_guest": False, "held_cpu": None, "held_gb": None,
+           "disk": None, "freed_vcpus": 0, "freed_gb": 0}
 
     stored = st.get("interval") == 300
     if stored or st.get("db_checked"):
@@ -345,6 +346,8 @@ def rightsize(vm, opts=None):
             cpu_doubts.append("CPU close to the target")
         if ready is not None and ready >= o["ready_warn_pct"]:
             out["notes"].append("It waits for a physical CPU (CPU ready %s): fewer vCPUs usually wait less." % _pct(ready))
+    elif need < cpus and not unchecked and not failed and st.get("aria"):
+        out["held_cpu"] = need
     elif ready is not None and ready >= o["ready_warn_pct"]:
         out["notes"].append("It waits for a physical CPU (CPU ready %s): the ESXi host is busy." % _pct(ready))
     if not limited and "peak_age" in st and st["peak"] > high:
@@ -369,6 +372,7 @@ def rightsize(vm, opts=None):
         mfloor = o["min_mem_gb_windows"] if win else o["min_mem_gb"]
         mbusy = _busy_days(st.get("mem_days"), o["mem_high_pct"])
         if mp95 <= 25 and consumed >= 0.85 * mem_gb:
+            out["check_guest"] = True
             out["why"].append("Check in the guest. Only %s active, but %s consumed at p95." % (_pct(mp95), _pct(100 * consumed / mem_gb)))
         elif mp95 >= o["mem_high_pct"] and mbusy[0] is not None and mbusy[0] >= o["grow_days"]:
             out["mem"].update(suggested=_num(min(mem_size(max(mfloor, mem_gb * 1.25)), 2 * mem_gb)), change="up")
@@ -402,6 +406,13 @@ def rightsize(vm, opts=None):
                 if mem_gb >= o["conf_mem_large_gb"] and mp95 <= o["conf_mem_low_pct"]:
                     mem_doubts.append("large VM, little active memory")
                     out["notes"].append("Check the application's own memory setting (database, Java) first: active memory understates those.")
+        elif not reclaimed and "year" not in failed and st.get("aria"):
+            muse = max(mp95, float(myb["value"] or 0))
+            cut = mem_gb * (1 - o["mem_max_cut_pct"] / 100.0)
+            hmfloor = max(mfloor, reserved_mem, 0.9 * consumed)
+            hsug = mem_size(max(mem_gb * muse / 100.0 * (1 + o["mem_headroom_pct"] / 100.0), hmfloor, cut))
+            if hsug <= mem_gb * (1 - o["min_change_pct"] / 100.0) and mem_gb - hsug >= 2:
+                out["held_gb"] = _num(hsug)
         if myb["suspect"]:                              # a doubt whenever the VM changes, even when it changed nothing
             out["why"].append(_suspect("memory", myb, len(out["why"]) > mwhy_at))
             mem_doubts.insert(0, "a suspect memory day left out")

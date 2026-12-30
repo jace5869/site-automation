@@ -16,6 +16,7 @@
   var GROUPS_SRC = ROOT.getAttribute("data-groups-src") || "";
   var PINS_SRC = ROOT.getAttribute("data-pins-src") || "";
   var HIDE_SRC = ROOT.getAttribute("data-hide-src") || "";
+  var RS_SRC = ROOT.getAttribute("data-rightsize-src") || "";
   var BASE = ROOT.getAttribute("data-base") || "/portal/";
   var ENCLAVE = ROOT.getAttribute("data-enclave") || "";
   var ONLY_TAB = (ROOT.getAttribute("data-only-tab") || "").trim().toLowerCase();
@@ -38,7 +39,7 @@
     if (document.body) document.body.classList.add("a-wall-page");
   }
 
-  var TABS = ONLY_TAB ? [ONLY_TAB] : ["overview", "vmware", "netapp"];
+  var TABS = ONLY_TAB ? [ONLY_TAB] : ["overview", "vmware", "netapp", "rightsize"];
   var LS_TAB = "sa.vinetapp.tab";
   var LS_GUIDE = "sa.viglance.guide";
   var LS_GRP = "sa.vinetapp.grp";
@@ -814,6 +815,7 @@
     ST.site = String(s || "ALL").toUpperCase();
     ST.siteResetNote = "";
     attnResetWork(true);
+    if (window.SARightsize && typeof window.SARightsize.setSite === "function") window.SARightsize.setSite(ST.site);
     renderAll(false);
   }
   function allHosts(doc) {
@@ -5026,7 +5028,11 @@
         toast(ST.paused ? "Paused - the page keeps what it shows" : "Auto-refresh on (every " + REFRESH_SEC + " s)");
       }
     });
-    items.push({label: "Refresh now", on: function () { ST.countdown = REFRESH_SEC; fetchData(true); }});
+    items.push({label: "Refresh now", on: function () {
+      ST.countdown = REFRESH_SEC;
+      fetchData(true);
+      if (window.SARightsize && typeof window.SARightsize.refresh === "function") window.SARightsize.refresh(true);
+    }});
     if (!ONLY_TAB) {
       items.push({sep: true}, {head: "List"});
       if (GRP.on) {
@@ -5118,7 +5124,7 @@
     UI.tabsNav = el("nav", "gl-tabs", null, {"aria-label": "Views", role: "tablist"});
     UI.tabBtns = {};
     TABS.forEach(function (t) {
-      var lbl = {overview: "Overview", vmware: "VMware", netapp: "NetApp"}[t];
+      var lbl = {overview: "Overview", vmware: "VMware", netapp: "NetApp", rightsize: "Right-sizing"}[t];
       var a = el("a", "gl-tab" + (ST.tab === t ? " active" : ""), [el("span", null, null, {text: lbl})], {
         href: "#" + t, role: "tab", "data-tab": t, "aria-selected": ST.tab === t ? "true" : "false", title: "Open " + lbl
       });
@@ -5211,7 +5217,11 @@
         ].filter(Boolean)
       },
       vmware: {label: "VMware", cnt: d ? [["", plural(s.hosts_total || 0, "host") + " \u00B7 " + plural(s.datastores || 0, "datastore")]] : []},
-      netapp: {label: "NetApp", cnt: d ? [["", plural(s.aggregates || 0, "aggregate") + " \u00B7 " + plural(s.volumes || 0, "volume")]] : []}
+      netapp: {label: "NetApp", cnt: d ? [["", plural(s.aggregates || 0, "aggregate") + " \u00B7 " + plural(s.volumes || 0, "volume")]] : []},
+      rightsize: {label: "Right-sizing", cnt: (function () {
+        var rc = window.SARightsize && typeof window.SARightsize.tabCount === "function" ? window.SARightsize.tabCount() : null;
+        return rc ? [["", rc.full, rc.short]] : [];
+      })()}
     };
     TABS.forEach(function (t) {
       var btn = UI.tabBtns[t];
@@ -5220,7 +5230,11 @@
       btn.classList.toggle("active", ST.tab === t);
       btn.setAttribute("aria-selected", ST.tab === t ? "true" : "false");
       var nextBtn = el("a", "", [el("span", null, null, {text: def.label})].concat(def.cnt.map(function (x, i) {
-        return el("span", "gl-cnt" + (x[0] ? " s-" + x[0] : "") + (i ? " second" : ""), null, {text: x[1], "data-vn-key": "tcnt:" + t + ":" + i});
+        var kids = x.length >= 3 ? [
+          el("span", "gl-cnt-full", null, {text: x[1]}),
+          el("span", "gl-cnt-short", null, {text: x[2]})
+        ] : [x[1]];
+        return el("span", "gl-cnt" + (x[0] ? " s-" + x[0] : "") + (i ? " second" : ""), kids, {"data-vn-key": "tcnt:" + t + ":" + i});
       })));
       keyParts(nextBtn);
       patchChildrenByKey(btn, nextBtn, false);
@@ -5252,6 +5266,12 @@
   }
   function renderPane(t) {
     if (WALL || !UI.panes || !UI.panes[t]) return;
+    if (t === "rightsize") {
+      if (window.SARightsize && typeof window.SARightsize.render === "function") {
+        window.SARightsize.render(UI.panes.rightsize);
+      }
+      return;
+    }
     if (!ST.data) {
       var msg = ST.err ? ST.err : "Reading live VMware vCenter, NetApp ONTAP, and SolarWinds feeds\u2026";
       var wait = el("div", "a-pane", [el("section", "gl-csec", [el("h2", "gl-h2", ST.err ? "Telemetry unavailable" : "Loading"), el("p", "gl-muted", msg)])]);
@@ -5276,6 +5296,7 @@
       if (codes.length && codes.indexOf(ST.site) < 0) {
         ST.siteResetNote = "Selected center " + ST.site + " is no longer present \u2014 showing all centers.";
         ST.site = "ALL";
+        if (window.SARightsize && typeof window.SARightsize.setSite === "function") window.SARightsize.setSite("ALL");
       }
     }
     renderHeaderState();
@@ -5303,6 +5324,16 @@
     if (WALL) return;
     var changed = r.tab !== ST.tab;
     setTab(r.tab);
+    if (r.tab === "rightsize") {
+      closeSheet(false);
+      if (window.SARightsize && typeof window.SARightsize.render === "function") {
+        window.SARightsize.render(UI.panes.rightsize);
+      }
+      if (r.kind === "vm" && r.id && window.SARightsize && typeof window.SARightsize.route === "function") {
+        window.SARightsize.route("vm", r.id);
+      }
+      return;
+    }
     if (r.tab === "netapp" && (!r.kind || r.kind === "list")) {
       vfRead(r.kind === "list" ? r.id : "");
       if (ST.data) renderPane("netapp");
@@ -8815,6 +8846,10 @@
       document.fonts.ready.then(fitWall);
       document.fonts.addEventListener("loadingdone", fitWall);
     }
+  }
+  if (!ONLY_TAB && RS_SRC && window.SARightsize && typeof window.SARightsize.init === "function") {
+    document.addEventListener("vi-rightsize-updated", function () { if (!WALL) renderHeaderState(); });
+    window.SARightsize.init(RS_SRC, {site: ST.site, toast: toast, nav: nav});
   }
   fetchData(false);
 

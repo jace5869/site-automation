@@ -26,7 +26,7 @@ def _page(label, routes, editable=False, nav_label=None, reports=(), levels=None
 
 
 PAGES = {
-    "ops": _page("VI & NetApp", "/ops /ancc /ancc-ops /vi-netapp /esxi /netapp /api/netapp /api/ops /api/operations/esxi /api/ops/groups /api/ops/pins /api/ops/hide /api/ops/sources /api/ops/sources/run /api/ops/action /ops/feedback /ops/feedback.csv /api/ops/feedback",
+    "ops": _page("VI & NetApp", "/ops /ancc /ancc-ops /vi-netapp /esxi /netapp /api/netapp /api/ops /api/operations/esxi /api/ops/groups /api/ops/pins /api/ops/hide /api/ops/rightsize /api/ops/sources /api/ops/sources/run /api/ops/action /ops/feedback /ops/feedback.csv /api/ops/feedback",
                  reports=("netapp-refresh-volume-list", "netapp-volume-list", "netapp-expand-a-volume", "netapp-expand",
                           "netapp-ontap-health-report", "netapp-ontap-hardware-inventory", "netapp-hardware",
                           "netapp-ontap-capacity-trends", "esxi-network-check", "esxi-security-settings"),

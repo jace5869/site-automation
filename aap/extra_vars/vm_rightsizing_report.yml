@@ -50,6 +50,14 @@
 ## rolling window, capped at vm_metrics_point_days unless retention is unlimited
 # vm_rightsize_db_days: 60
 
+## save per-VM right-sizing results in the report database (vm_rightsize_result) for the VI & NetApp
+## tab when a Report database credential is attached
+# vm_rightsize_db_write: true
+
+## first run creates vm_rightsize_result and registers vm_rightsize in schema_version (false = DBA
+## creates the table by hand)
+# vm_rightsize_db_create: true
+
 ## days of history (at most 30: what vCenter keeps of 2-hour averages)
 # vm_rightsize_days: 30
 

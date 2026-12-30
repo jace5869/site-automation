@@ -76,15 +76,23 @@ body[data-page="netapp"] main {
 .gl-ro-chip { flex: none; }
 
 .gl-tabs-row { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; border-bottom: 1px solid var(--edge); }
-.gl-tabs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; min-width: 0; }
-.gl-tab { position: relative; display: inline-flex; align-items: center; gap: 7px; padding: 9px 13px; border: 0; border-bottom: 2.5px solid transparent; margin-bottom: -1px; background: transparent; color: var(--muted); font: 600 13.5px/1.2 var(--sans); cursor: pointer; border-radius: 8px 8px 0 0; text-decoration: none; white-space: nowrap; }
+.gl-tabs { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap; min-width: 0; max-width: 100%; overflow-x: hidden; }
+.gl-tab { position: relative; display: inline-flex; align-items: center; gap: 7px; padding: 9px 13px; border: 0; border-bottom: 2.5px solid transparent; margin-bottom: -1px; background: transparent; color: var(--muted); font: 600 13.5px/1.2 var(--sans); cursor: pointer; border-radius: 8px 8px 0 0; text-decoration: none; white-space: nowrap; flex: none; }
 .gl-tab:hover { color: var(--ink); background: var(--card-strong); }
 .gl-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
 .gl-tab .gl-cnt { font: 600 10.5px/1.1 var(--mono); padding: 2px 6px; border-radius: 999px; background: var(--card-strong); border: 1px solid var(--edge); color: var(--muted); white-space: nowrap; }
+.gl-tab .gl-cnt-short { display: none; }
 .gl-tab.active .gl-cnt { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-@media (max-width: 900px) {
+@media (max-width: 1050px) {
   .gl-tab .gl-cnt.second { display: none; }
-  .gl-tab { padding: 8px 10px; font-size: 13px; }
+  .gl-tab .gl-cnt-full { display: none; }
+  .gl-tab .gl-cnt-short { display: inline; }
+  .gl-tab { padding: 8px 9px; font-size: 12.5px; gap: 5px; }
+}
+@media (max-width: 860px) {
+  .gl-tab[data-tab="vmware"] .gl-cnt,
+  .gl-tab[data-tab="netapp"] .gl-cnt { display: none; }
+  .gl-tab { padding: 8px 8px; font-size: 12.5px; }
 }
 .gl-tab .gl-cnt.s-crit { color: var(--critical); border-color: var(--critical-bd); background: var(--critical-bg); }
 .gl-tab .gl-cnt.s-warn { color: var(--warning); border-color: var(--warning-bd); background: var(--warning-bg); }

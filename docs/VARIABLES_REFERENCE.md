@@ -364,6 +364,7 @@ File: `roles/aap_templates/defaults/main.yml`
 | `aap_templates_rename_map` | `{}` | {"Your name": "New name"}: first, for any template or workflow (one the catalog does not know too) |
 | `aap_templates_match` | `[]` | the fields brought to the catalog's on your templates, without aap_templates_overwrite: any of inventory, credentials (only the missing kinds added - none taken off), prompts, ee, labels (the portal's) |
 | `aap_templates_create_missing` | `true` | false = a catalog template (1.107.0: or workflow) your AAP does not have is not made, only counted (true: made, as before 1.79.19) |
+| `aap_templates_schedules` | `true` | true = add each catalog template's initial schedule on creation (false = make no schedules) |
 | `aap_templates_rename_skip_areas` | `[Network]` | the areas left out of the renames and the match (the catalog's area; Network = also every template of the Network EE) |
 
 ## aap_workflow_gates
@@ -3147,6 +3148,8 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_aria_days` | `30` | 2, 7, 30, 60 or 90 days |
 | `vm_rightsize_db` | `true` | ---- VM right-sizing report (playbooks/vm_rightsizing_report.yml) ---- vCenter's own statistics only (statistics level 1, vCenter's default, is enough). Suggestions only: nothing is changed. read stored 5-minute values with an optional Report database credential (SELECT only) |
 | `vm_rightsize_db_days` | `60` | rolling window, capped at vm_metrics_point_days unless retention is unlimited |
+| `vm_rightsize_db_write` | `true` | save per-VM right-sizing results in the report database (vm_rightsize_result) for the VI & NetApp tab when a Report database credential is attached |
+| `vm_rightsize_db_create` | `true` | first run creates vm_rightsize_result and registers vm_rightsize in schema_version (false = DBA creates the table by hand) |
 | `vm_rightsize_days` | `30` | days of history (at most 30: what vCenter keeps of 2-hour averages) |
 | `vm_rightsize_year` | `true` | also each VM's busiest days of the last year (daily averages): month-end and yearly peaks - they only hold a cut back |
 | `vm_rightsize_year_near_pts` | `10` | the reason counts the days of the year within this many points of the busiest one: a pattern, or a single day |

@@ -56,6 +56,19 @@
   ansible.builtin.set_fact:
     _vm_rs: "{{ _vm_rs_read.vms | vm_rightsize(_vm_rs_opts) }}"
 
+- name: VMware | save right-sizing results to the report database
+  site_vm_rightsize_db:
+    vms: "{{ _vm_rs }}"
+    vcenters: "{{ _vm_rs_read.vcenters }}"
+    vc_uuids: "{{ _vm_rs_read.vc_uuids | default({}) }}"
+    read_at: "{{ _vm_rs_read.read_at | default('') }}"
+    opts: "{{ _vm_rs_opts | combine({'db_days': vm_rightsize_db_days | int}) }}"
+    create: "{{ vm_rightsize_db_create | bool }}"
+    replace_vcenters: "{{ (vm_rightsize_clusters | length == 0) and (vm_rightsize_vms | length == 0) }}"
+    timeout: "{{ vm_metrics_db_timeout | int }}"
+  register: _vm_rs_db
+  when: vm_rightsize_db_write | bool
+
 - name: VMware | GenAI reviews the suggestions (vm_rightsize_act)
   when: vm_rightsize_act | bool
   block:
@@ -108,6 +121,7 @@
          + (_vm_rs_doc.summary | map(attribute='label') | zip(_vm_rs_doc.summary | map(attribute='value'))
             | map('join', ': ') | list) + _vm_rs_read.notes
          + (_vm_rs_read.info | select('match', '^SA-RIGHT-01:') | list)
+         + ([_vm_rs_db.warning] if (_vm_rs_db is defined and (_vm_rs_db.warning | default('')) | length > 0) else [])
          + (_vm_rs | vm_rightsize_lines)
          + (_vm_rs_act_sections | default([]) | selectattr('lines', 'defined') | map(attribute='lines') | flatten
             | map('regex_replace', '^', 'ACT: ') | list) }}

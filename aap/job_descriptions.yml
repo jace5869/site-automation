@@ -578,8 +578,8 @@ templates:
   "VM - right-sizing report":
     does: "Compares each powered-on VM's vCPUs and memory with vCenter's usage statistics and suggests a size; suggestions only, nothing is resized."
     targets: "vCenter via its API (VMware vCenter credential); with vm_rightsize_act: true also the ACT model (ACT model key credential)."
-    produces: "A right-sizing report with every VM in an Excel workbook (vm_rightsize_xlsx), emailed and on the report website."
-    supports: "Run constraint=Reads only (no hosts); writes the report email (report_email_to) and the report website (report_web_dest) when set"
+    produces: "Right-sizing report (email, Excel workbook, website) and vm_rightsize_result rows in the report DB for the VI & NetApp tab."
+    supports: "Run constraint=Reads only (no hosts); writes email, website, and vm_rightsize_result when Report database is attached."
   "VM - snapshot report":
     does: "Lists every VM snapshot (name, age, size, folder), oldest first, those vm_snapshot_max_age_days (5) or older apart; step 1 of workflow 19."
     targets: "vCenter via its API (VMware vCenter credential, plus vmware_vcenters); runs on the AAP side, no Limit."

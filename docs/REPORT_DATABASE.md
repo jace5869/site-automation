@@ -378,6 +378,7 @@ draws the lines into each page.
 | `vm_heat_point` | 1.65.0: one row per run and cluster - its CPU and memory used; the hosts not OK (*The heat grid's points*) |
 | `vm_metric_aria_day` | [Aria VM history](#aria-vm-history) by vCenter, VM and UTC day at five-minute intervals |
 | `vm_metric_day` | [VM performance history](#vm-performance-history) by vCenter, VM, UTC day and interval |
+| `vm_rightsize_result` | [VM right-sizing results](#vm-right-sizing-results) for the VI & NetApp Right-sizing tab |
 | `vm_watch_email_state` | 1.118.8: one row per outage watch template - its last email (*The outage watch's last email*) |
 | `insights_v_service`, `_volume`, `_process`, `_lifecycle`, `_quality` | A row per run and node, a column per figure of that set |
 | `insights_v_labelled` | The figures with an item: outcomes, categories, backlog age, hot CIs |
@@ -1661,6 +1662,82 @@ CREATE TABLE IF NOT EXISTS vm_metric_aria_day LIKE vm_metric_day;
 INSERT IGNORE INTO schema_version (component, version, applied_at) VALUES ('vm_metrics_aria', 1, UTC_TIMESTAMP());
 GRANT SELECT, INSERT, UPDATE, DELETE ON site_reports.vm_metric_aria_day TO 'report_writer'@'%';
 GRANT SELECT ON site_reports.vm_metric_aria_day TO 'report_reader'@'%';
+```
+
+### VM right-sizing results
+
+[VM - right-sizing report](VMWARE.md#the-vm-right-sizing-report) saves its per-VM answer into
+`vm_rightsize_result` when `vm_rightsize_db_write` is `true` and a **Report database** credential is
+attached. Component `vm_rightsize` uses `schema_version` version 1. The **Right-sizing** tab on
+**Operations > VI & NetApp** reads this table live (`GET /api/ops/rightsize`) and marks results older
+than 36 hours as stale.
+
+Each run replaces saved rows for every vCenter it read completely (or only matching VMs on a filtered
+cluster/VM run) inside one transaction using `DELETE` + `INSERT` (MySQL 8.4 safe, no deprecated
+`VALUES()` upsert syntax). If the credential is missing or the write fails, the email/workbook report
+still succeeds and logs **SA-RIGHT-02** with a redacted reason.
+
+Settings: `vm_rightsize_db_write` (default `true`) turns saving on or off; `vm_rightsize_db_create`
+(default `true`) creates the table and version row on the first run.
+
+```sql
+CREATE TABLE IF NOT EXISTS vm_rightsize_result (
+  vc_uuid VARCHAR(64) NOT NULL,
+  vm_key VARCHAR(128) NOT NULL,
+  vm_uuid VARCHAR(64) NOT NULL DEFAULT '',
+  vm_moref VARCHAR(64) NOT NULL DEFAULT '',
+  vcenter VARCHAR(255) NOT NULL,
+  datacenter VARCHAR(255) NOT NULL DEFAULT '',
+  cluster VARCHAR(255) NOT NULL DEFAULT '',
+  esxi_host VARCHAR(255) NOT NULL DEFAULT '',
+  name VARCHAR(255) NOT NULL,
+  guest_os VARCHAR(255) NOT NULL DEFAULT '',
+  windows TINYINT NOT NULL DEFAULT 0,
+  verdict VARCHAR(32) NOT NULL,
+  next_step VARCHAR(32) NOT NULL,
+  confidence VARCHAR(16) NOT NULL DEFAULT '',
+  cpus_now INT NOT NULL,
+  cpus_suggested INT NOT NULL,
+  cpus_held INT,
+  mem_gb_now DOUBLE NOT NULL,
+  mem_gb_suggested DOUBLE NOT NULL,
+  mem_gb_held DOUBLE,
+  freed_vcpus INT NOT NULL DEFAULT 0,
+  freed_gb DOUBLE NOT NULL DEFAULT 0,
+  cpu_p95 DOUBLE,
+  cpu_peak DOUBLE,
+  ready_p95 DOUBLE,
+  mem_p95 DOUBLE,
+  consumed_gb_p95 DOUBLE,
+  balloon_mb_max DOUBLE,
+  swapped_mb_max DOUBLE,
+  cpu_busy_days INT,
+  mem_busy_days INT,
+  taken_back TINYINT NOT NULL DEFAULT 0,
+  check_guest TINYINT NOT NULL DEFAULT 0,
+  limited TINYINT NOT NULL DEFAULT 0,
+  watch_flags VARCHAR(32) NOT NULL DEFAULT '',
+  cpu_limit_mhz BIGINT,
+  cpu_hot_add TINYINT NOT NULL DEFAULT 0,
+  mem_hot_add TINYINT NOT NULL DEFAULT 0,
+  history_source VARCHAR(32) NOT NULL DEFAULT 'none',
+  days_used DOUBLE NOT NULL DEFAULT 0,
+  collector_days INT NOT NULL DEFAULT 0,
+  aria_days INT NOT NULL DEFAULT 0,
+  aria_left_out INT NOT NULL DEFAULT 0,
+  window_days INT NOT NULL DEFAULT 60,
+  history_since VARCHAR(16) NOT NULL DEFAULT '',
+  reason TEXT NOT NULL,
+  detail_json MEDIUMTEXT,
+  run_id CHAR(36) NOT NULL,
+  run_at DATETIME NOT NULL,
+  PRIMARY KEY (vc_uuid, vm_key),
+  KEY vm_rs_run (run_at),
+  KEY vm_rs_step (next_step, cluster)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+INSERT IGNORE INTO schema_version (component, version, applied_at) VALUES ('vm_rightsize', 1, UTC_TIMESTAMP());
+GRANT SELECT, INSERT, UPDATE, DELETE ON site_reports.vm_rightsize_result TO 'report_writer'@'%';
+GRANT SELECT ON site_reports.vm_rightsize_result TO 'report_reader'@'%';
 ```
 
 ## The outage watch's last email (1.118.8)

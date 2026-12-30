@@ -819,10 +819,14 @@
       - {src: ops_glance.py, dest: ops_glance.py}
       - {src: ops_groups.py, dest: ops_groups.py}                          # 1.159.0: dashboard groups (shared, ops-groups.json)
       - {src: ops_hide.py, dest: ops_hide.py}                              # 1.199.0: shared Hide and Ignore
+      - {src: "{{ role_path }}/../vmware_vm/module_utils/site_vm_rightsize_db.py", dest: site_vm_rightsize_db.py}
+      - {src: ops_rightsize.py, dest: ops_rightsize.py}
       - {src: ops_pins.py, dest: ops_pins.py}                              # 1.194.0: team-shared VI & NetApp pins (ops-pins.json)
       - {src: static/ops-common.css, dest: static/ops-common.css}
       - {src: static/vi-netapp.js, dest: static/vi-netapp.js}
       - {src: static/vi-netapp.css, dest: static/vi-netapp.css}
+      - {src: static/vi-rightsize.js, dest: static/vi-rightsize.js}
+      - {src: static/vi-rightsize.css, dest: static/vi-rightsize.css}
       # 1.157.0: Operations > SnapMirror page on the ops-kit (tiles, table, live pill, flow map)
       - {src: "{{ role_path }}/../../plugins/filter/servicenow_insights_backlog.py", dest: servicenow_insights_backlog.py}
       - {src: insights_page.py, dest: insights_page.py}
