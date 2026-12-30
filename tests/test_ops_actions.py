@@ -339,6 +339,21 @@ class NodeNoteOpener(unittest.TestCase):
 
 
 class NodeNoteTests(NodeNoteOpener):
+    def test_overlong_job_number_is_left_out_of_the_note(self):
+        sw.run(self.client, [PICK], "unmanage", "1h", False, clock=self.clock, reason_to="note", picked=[PICK],
+               reason="planned", job_id="1" * 450, summary=self.summary)
+        note = self.notes[0][1]["Note"]
+        self.assertRegex(note, sw.NOTE_MATCH)
+        self.assertIn(" by AAP job: planned", note)
+
+    def test_note_uri_refuses_dot_hosts(self):
+        for host in (".", ".."):
+            for port in ("", ":17778"):
+                uri = "swis://%s%s/Orion/Orion.NodeNotes/NodeNoteID=42" % (host, port)
+                self.assertIsNone(sw.NOTE_URI.fullmatch(uri))
+                self.assertRaises(ValueError, self.client.delete, uri)
+        self.assertTrue(sw.NOTE_URI.fullmatch("swis://sw01.corp.example.mil/Orion/Orion.NodeNotes/NodeNoteID=42"))
+
     def test_invalid_switch_before_any_call(self):
         self.assertIn("solarwinds_manage_reason_to", sw.ERROR_CODES["SA-SWNODE-10"])
         self.assertEqual(sw.ERROR_CODES["SA-SWNODE-01"], "Supply a reason, valid options and hosts within the limit.")

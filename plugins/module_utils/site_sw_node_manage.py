@@ -35,11 +35,11 @@ REASON_ERROR = "SA-SWNODE-10: " + ERROR_CODES["SA-SWNODE-10"]
 
 
 # The URI SolarWinds returns for a created note; anything else is not proof
-NOTE_URI = re.compile(r"swis://[A-Za-z0-9_.-]+(?::[0-9]{1,5})?/Orion/Orion\.NodeNotes/NodeNoteID=[1-9][0-9]*\Z")
+NOTE_URI = re.compile(r"swis://(?![.]{1,2}[:/])[A-Za-z0-9_.-]+(?::[0-9]{1,5})?/Orion/Orion\.NodeNotes/NodeNoteID=[1-9][0-9]*\Z")
 # The only end times a note may rest on: whole seconds, Z or no zone, never an offset
 PLAIN_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.0+)?Z?\Z")   # ASCII digits only
 NOTE_PREFIX = "Unmanaged until %s by AAP job%s: "
-NOTE_MATCH = re.compile(NOTE_PREFIX % (r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)", r"(?: [0-9]+)?"))
+NOTE_MATCH = re.compile(NOTE_PREFIX % (r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)", r"(?: [0-9]{1,18})?"))
 NOTE_QUERY = "SELECT NodeNoteID, NodeID, Note, Uri FROM Orion.NodeNotes WHERE NodeID = @id"
 
 
@@ -346,7 +346,7 @@ def _notes(client, rows, windows, reason, job_id, deadline, clock):
     reason = clean_reason(reason)
     if not reason:
         return counts
-    job = " " + str(job_id) if re.fullmatch(r"[0-9]+", str(job_id)) else ""
+    job = " " + str(job_id) if re.fullmatch(r"[0-9]{1,18}", str(job_id)) else ""  # longer would cut the note text
     stopped = False
     for row in rows:
         if row["result"] == "would":
