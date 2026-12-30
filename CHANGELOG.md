@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.208.0 — 2026-12-31
+
+- **Resize VMs with an approval.** On **VI & NetApp > Right-sizing**, tick up to 10 VMs and click **Request resize ›**.
+  Adjust the suggested sizes with pick lists, leave VMs off, give a reason and click **Check and request approval**.
+  The new workflow 55, **VM - resize (approved)**, checks every VM in vCenter, waits up to 24 hours for one approval
+  and then changes the VMs one at a time.
+- **Changes start right after the approval.** There is no scheduled start yet, so approve in the maintenance window.
+  Each VM shows what will happen: **Live** (growth with hot-add), **Needs a shutdown** (the guest is shut down through
+  VMware Tools and started again) or **Off now** (it stays off).
+- **Only in the recommended direction.** A cut is at most half, growth at most double, never below the guest minimums
+  of the right-sizing report, and only with a report result younger than 36 hours.
+- **Safe stops.** A VM that changed since the check is skipped. If a VM does not start at the new size, the job tries
+  to put the old size back once and start it again. The run stops after a failed VM; the rest stay untouched. Protected
+  VMs, fault-tolerant VMs, templates and VMs with a CPU reservation or limit are refused; snapshots are a warning.
+- **Put the old size back.** The finished job offers a new request with the old sizes, with its own approval.
+- **Errors.** `SA-RESIZE-01` to `39` come from the jobs and `40` to `59` from the portal, each with one line on what to
+  do. Details: [docs/VM_RESIZE.md](docs/VM_RESIZE.md).
+- **Limits.** Tested with a simulated vCenter and a stand-in AAP, not with real ones. Make the first real run with one
+  unimportant VM.
+
+**To set up**
+1. Sync the project in AAP.
+2. In `aap_templates_credentials`, map `vmware`, `aap` and `report_db_reader`. Without the report database reader the
+   check job and the workflow are not built.
+3. Give the VMware account the rights **Change CPU count**, **Change Memory**, **Power off** and **Power on**.
+4. List the vCenter and AAP VMs in `vmware_protected_vms`. Optional: `vm_resize_partner_groups` for VMs that must not
+   be resized in the same request.
+5. Run **AAP - set up job templates** with
+   `aap_templates_only: ["VM - resize - check", "VM - resize - apply", "VM - resize (approved)"]`.
+6. Run **VM - right-sizing report** in full with **Report database**, then **Site portal - deploy**.
+
+
 ## 1.207.0 — 2026-12-31
 
 - **VM history on VI & NetApp.** The **VMware** tab has a new line, **From history (7 d)**: how many VMs were busy on
