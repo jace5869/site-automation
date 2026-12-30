@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.206.0 — 2026-12-31
+
+- **Approve only some of a disk clean-up plan.** A waiting approval of **Disk - clean up (approved)** that plans two
+  or more kinds has a third button, **Approve only some...**. Tick the kinds to clean and choose **Deny and plan
+  again**: the portal denies the waiting plan and requests a new plan with only the ticked kinds. The new plan comes
+  back to **Approvals** for a normal approval.
+- **Nothing is cleaned without a whole approval.** The limited plan starts only after AAP shows the old plan as
+  denied. You need the right to decide the approval and the right to run **Clean up**. The new plan is requested in
+  your name. Where a site forbids deciding one's own request, the person who started the clean-up cannot use the
+  button, and the new plan needs a different approver than the one who asked for it.
+- **New launch variable `disk_cleanup_only`** (default `[]`: every kind, as before). A limited plan skips the scan for
+  big files. A wrong value stops the job with `SA-DISK-07`; the page answers with `SA-DISK-08` to `SA-DISK-10`.
+- **Limits.** Disk clean-up only: every other approval stays whole (Approve or Deny). Tested against a stand-in AAP,
+  not a real one. If AAP is down while you choose, nothing is denied and nothing is started.
+
+**To set up** — sync the project in AAP, then run **Site portal - deploy**. No AAP set-up job is needed.
+
+
+
 ## 1.205.3 — 2026-12-31
 
 - **SolarWinds - unmanage / re-manage hosts can put the reason on the node.** New setting
