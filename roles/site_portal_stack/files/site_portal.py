@@ -8172,8 +8172,9 @@ class AdDb(object):
     page: the newest run, each DC now and since when with its last runs, the links that need a look, the last 7 days.
     connect: a function giving a DB-API session (site_report_db.connect; the tests give SQLite)."""
 
-    def __init__(self, cfg, connect=None, mark="%s"):
+    def __init__(self, cfg, connect=None, mark="%s", read_timeout=AD_DB_READ_TIMEOUT):
         self.cfg, self.mark = cfg, mark
+        self.read_timeout = read_timeout
         self.connect = connect or self._connect
 
     def _connect(self):
@@ -8201,7 +8202,7 @@ class AdDb(object):
         conn, _tls = site_report_db.connect({"host": p.get("host"), "port": int(p.get("port") or 3309), "user": p.get("user"),
                                              "password": p.get("password"), "database": p.get("database") or "site_reports",
                                              "tls": bool(p.get("tls")), "ca_file": ca, "connect_timeout": 10,
-                                             "read_timeout": AD_DB_READ_TIMEOUT})
+                                             "read_timeout": self.read_timeout})
         return conn
 
     def _q(self, cur, sql, args=()):
@@ -9751,7 +9752,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
     ops_sources_mgr = ops_sources.SourcesManager(cfg.data) if ops_sources is not None else None                                # 1.198.0: sources manager
     rs_reader = None
     if ops_rightsize is not None:
-        rs_conn = rightsize_db if rightsize_db is not None else (AdDb(cfg).connect if getattr(cfg, "report_db", None) else None)
+        rs_conn = rightsize_db if rightsize_db is not None else (AdDb(cfg, read_timeout=5).connect if getattr(cfg, "report_db", None) else None)
         rs_reader = ops_rightsize.RightsizeReader(
             connect=rs_conn,
             zone=getattr(cfg, "tz_name", "") or "Europe/Berlin",

@@ -811,11 +811,20 @@
     if (ST.site === "NONE") return !x;
     return x === ST.site;
   }
+  function rightsize(method, a, b) {
+    if (WALL || ONLY_TAB || !RS_SRC) return null;
+    try {
+      return window.SARightsize[method](a, b);
+    } catch (e) {
+      if (UI.panes && UI.panes.rightsize) UI.panes.rightsize.textContent = "Could not display Right-sizing.";
+      return null;
+    }
+  }
   function setSite(s) {
     ST.site = String(s || "ALL").toUpperCase();
     ST.siteResetNote = "";
     attnResetWork(true);
-    if (window.SARightsize && typeof window.SARightsize.setSite === "function") window.SARightsize.setSite(ST.site);
+    rightsize("setSite", ST.site);
     renderAll(false);
   }
   function allHosts(doc) {
@@ -5031,7 +5040,6 @@
     items.push({label: "Refresh now", on: function () {
       ST.countdown = REFRESH_SEC;
       fetchData(true);
-      if (window.SARightsize && typeof window.SARightsize.refresh === "function") window.SARightsize.refresh(true);
     }});
     if (!ONLY_TAB) {
       items.push({sep: true}, {head: "List"});
@@ -5219,7 +5227,7 @@
       vmware: {label: "VMware", cnt: d ? [["", plural(s.hosts_total || 0, "host") + " \u00B7 " + plural(s.datastores || 0, "datastore")]] : []},
       netapp: {label: "NetApp", cnt: d ? [["", plural(s.aggregates || 0, "aggregate") + " \u00B7 " + plural(s.volumes || 0, "volume")]] : []},
       rightsize: {label: "Right-sizing", cnt: (function () {
-        var rc = window.SARightsize && typeof window.SARightsize.tabCount === "function" ? window.SARightsize.tabCount() : null;
+        var rc = rightsize("tabCount");
         return rc ? [["", rc.full, rc.short]] : [];
       })()}
     };
@@ -5267,9 +5275,7 @@
   function renderPane(t) {
     if (WALL || !UI.panes || !UI.panes[t]) return;
     if (t === "rightsize") {
-      if (window.SARightsize && typeof window.SARightsize.render === "function") {
-        window.SARightsize.render(UI.panes.rightsize);
-      }
+      rightsize("render", UI.panes.rightsize);
       return;
     }
     if (!ST.data) {
@@ -5296,11 +5302,11 @@
       if (codes.length && codes.indexOf(ST.site) < 0) {
         ST.siteResetNote = "Selected center " + ST.site + " is no longer present \u2014 showing all centers.";
         ST.site = "ALL";
-        if (window.SARightsize && typeof window.SARightsize.setSite === "function") window.SARightsize.setSite("ALL");
+        rightsize("setSite", "ALL");
       }
     }
     renderHeaderState();
-    TABS.forEach(function (t) { renderPane(t); });
+    TABS.forEach(function (t) { if (!isLiveRefresh || t !== "rightsize") renderPane(t); });
     if (sheetState.open && ST.sheetRoute && ST.data) {
       detail(ST.sheetRoute, true);
     }
@@ -5326,12 +5332,8 @@
     setTab(r.tab);
     if (r.tab === "rightsize") {
       closeSheet(false);
-      if (window.SARightsize && typeof window.SARightsize.render === "function") {
-        window.SARightsize.render(UI.panes.rightsize);
-      }
-      if (r.kind === "vm" && r.id && window.SARightsize && typeof window.SARightsize.route === "function") {
-        window.SARightsize.route("vm", r.id);
-      }
+      rightsize("render", UI.panes.rightsize);
+      if (r.kind === "vm" && r.id) rightsize("route", "vm", r.id);
       return;
     }
     if (r.tab === "netapp" && (!r.kind || r.kind === "list")) {
@@ -5436,6 +5438,8 @@
       if (!WALL && ST.data) renderPane("overview");
     }
     var seq = ++ST.reqSeq;
+    // The report DB refresh is independent of the ops ETag, including after a Hide save.
+    if (seq > 1) rightsize("refresh", true);
     if (!fromTimer) {
       ATTN.settleN += 1;
       ATTN.settleUntil = Date.now() + ATTN_SETTLE_MS;
@@ -8831,6 +8835,10 @@
     getData: function () { return ST.data; }
   };
   mountShell();
+  if (!WALL && !ONLY_TAB && RS_SRC) {
+    document.addEventListener("vi-rightsize-updated", renderHeaderState);
+    rightsize("init", RS_SRC, {site: ST.site, toast: toast, setSite: setSite});
+  }
   if (!WALL) {
     if (!window.location.hash || window.location.hash === "#") {
       history.replaceState({gl: 1, depth: 0}, "", "#" + ST.tab);
@@ -8846,10 +8854,6 @@
       document.fonts.ready.then(fitWall);
       document.fonts.addEventListener("loadingdone", fitWall);
     }
-  }
-  if (!ONLY_TAB && RS_SRC && window.SARightsize && typeof window.SARightsize.init === "function") {
-    document.addEventListener("vi-rightsize-updated", function () { if (!WALL) renderHeaderState(); });
-    window.SARightsize.init(RS_SRC, {site: ST.site, toast: toast, nav: nav});
   }
   fetchData(false);
 

@@ -346,10 +346,10 @@ def rightsize(vm, opts=None):
             cpu_doubts.append("CPU close to the target")
         if ready is not None and ready >= o["ready_warn_pct"]:
             out["notes"].append("It waits for a physical CPU (CPU ready %s): fewer vCPUs usually wait less." % _pct(ready))
-    elif need < cpus and not unchecked and not failed and st.get("aria"):
-        out["held_cpu"] = need
     elif ready is not None and ready >= o["ready_warn_pct"]:
         out["notes"].append("It waits for a physical CPU (CPU ready %s): the ESXi host is busy." % _pct(ready))
+    if not limited and not hot and need < cpus and not unchecked and not failed and st.get("aria"):
+        out["held_cpu"] = need
     if not limited and "peak_age" in st and st["peak"] > high:
         out["notes"].append("Busiest 15 min averaged %s CPU %d days ago. This one-off counts at %s weight." %
                             (_pct(st["peak"]), st["peak_age"], _pct(st["peak_weight"])))

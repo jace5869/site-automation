@@ -22,6 +22,7 @@ COMPONENT = "vm_rightsize"
 SCHEMA_VERSION = 1
 TABLE = "vm_rightsize_result"
 STALE_HOURS = 36
+ROW_LIMIT = 1000
 LANES = ("back", "add", "check", "held", "wait", "none")
 SOURCES = ("collector", "aria", "both", "vcenter", "none")
 
@@ -99,6 +100,10 @@ INSERT_SQL = (
     "INSERT INTO " + TABLE + " (" + ",".join(COLUMNS) + ") VALUES (" + ",".join(["%s"] * len(COLUMNS)) + ")"
 )
 
+UPSERT_SQL = INSERT_SQL + " AS incoming ON DUPLICATE KEY UPDATE " + ",".join(
+    "%s=incoming.%s" % (c, c) for c in COLUMNS[2:]
+)
+
 
 class SchemaMismatch(RuntimeError):
     """Readers and writers must agree on vm_rightsize_result schema version."""
@@ -107,7 +112,7 @@ class SchemaMismatch(RuntimeError):
 def _check_version(cur, required):
     cur.execute("SELECT version FROM schema_version WHERE component=%s", (COMPONENT,))
     version = cur.fetchone()
-    if version and int(version[0]) != SCHEMA_VERSION:
+    if version and str(version[0]) != str(SCHEMA_VERSION):
         raise SchemaMismatch("unsupported %s schema version %s" % (COMPONENT, version[0]))
     if required and not version:
         raise SchemaMismatch("missing %s schema version" % COMPONENT)
@@ -123,13 +128,13 @@ def schema(conn, create, require_version=False):
         (TABLE, "schema_version"),
     )
     tables = {r[0] for r in cur.fetchall()}
+    if TABLE in tables and "schema_version" not in tables:
+        raise SchemaMismatch("missing %s schema version" % COMPONENT)
     if "schema_version" not in tables and create:
         cur.execute(db.SCHEMA_VERSION_TABLE)
     version = None
     if "schema_version" in tables or create:
-        version = _check_version(cur, require_version and TABLE in tables)
-    elif require_version and TABLE in tables:
-        raise SchemaMismatch("missing %s schema version" % COMPONENT)
+        version = _check_version(cur, TABLE in tables)
     if create:
         if not version:
             cur.execute(
@@ -220,7 +225,7 @@ def source_words(source, collector_days=0, aria_days=0, days_used=0, aria_left_o
     aria = int(aria_days or 0)
     left = int(aria_left_out or 0)
     days = _fnum(days_used) or 0.0
-    md = int(min_days or 7)
+    md = int(min_days) if min_days is not None else 7
     if source == "collector":
         detail = "vCenter collector (%d d)" % coll if coll > 0 else "vCenter collector (%s d)" % _fmt_days(days)
         short = "vCenter collector"
@@ -242,7 +247,7 @@ def source_words(source, collector_days=0, aria_days=0, days_used=0, aria_left_o
 
 
 def classify_next_step(vm, size, opts=None):
-    """Assign exactly one lane matching the Variant B mockup rules."""
+    """Return one lane and the reason used to group its rows."""
     o = opts or {}
     ready_warn = float(o.get("ready_warn_pct", 5.0))
     st = (vm or {}).get("stats") or {}
@@ -257,20 +262,26 @@ def classify_next_step(vm, size, opts=None):
     ready_p95 = _fnum(st.get("ready_p95"))
     ready_high = ready_p95 is not None and ready_p95 >= ready_warn
     limited = verdict == "Limited"
-    is_check = limited or taken or (ready_high and cpu_chg == "up") or (check_guest and not cpu_chg and not mem_chg)
+
     held_cpu = _inum(s.get("held_cpu"))
     held_gb = _fnum(s.get("held_gb"))
     if verdict == "Not enough history":
-        return "wait"
-    if is_check:
-        return "check"
+        return "wait", "Not enough history"
+    if limited:
+        return "check", "CPU limit"
+    if taken:
+        return "check", "Taken back"
+    if ready_high and cpu_chg == "up":
+        return "check", "Waits for CPU"
+    if check_guest and not cpu_chg and not mem_chg:
+        return "check", "Check guest"
     if verdict == "Too big":
-        return "back"
+        return "back", "Too big"
     if verdict == "Too small":
-        return "add"
+        return "add", "Too small"
     if verdict == "About right" and (held_cpu is not None or held_gb is not None):
-        return "held"
-    return "none"
+        return "held", "Held by Aria"
+    return "none", verdict
 
 
 def _vm_key(vm):
@@ -315,7 +326,7 @@ def row_from_vm(vm, run_id, run_at, opts=None, vc_uuids=None):
     cpu = s.get("cpu") or {}
     mem = s.get("mem") or {}
     verdict = str(s.get("verdict") or "About right")
-    next_step = classify_next_step(vm, s, o)
+    next_step, lane_reason = classify_next_step(vm, s, o)
     source = classify_source(st, verdict)
     check_guest = bool(s.get("check_guest")) or any("Check in the guest" in str(w) for w in (s.get("why") or ()))
     cpu_high = float(o.get("cpu_high_pct", 85.0))
@@ -336,6 +347,11 @@ def row_from_vm(vm, run_id, run_at, opts=None, vc_uuids=None):
         cpu_limit = None
     watch = ",".join(str(w) for w in (s.get("watch") or ()))[:32]
     detail = {
+        "lane_reason": lane_reason,
+        "rules": {"cpu_target": float(o.get("cpu_target_pct", 70)), "cpu_high": cpu_high,
+                  "mem_high": mem_high, "ready_warn": float(o.get("ready_warn_pct", 5)),
+                  "min_days": int(o.get("min_days", 7)), "grow_days": int(o.get("grow_days", 3)),
+                  "mem_low": 25},
         "why": [str(x) for x in (s.get("why") or ())],
         "notes": [str(x) for x in (s.get("notes") or ())],
         "doubts": [str(x) for x in (s.get("doubts") or ())],
@@ -403,70 +419,82 @@ def row_from_vm(vm, run_id, run_at, opts=None, vc_uuids=None):
     )
 
 
-def write_results(conn, vms, vcenters, run_at, opts=None, replace_vcenters=True, vc_uuids=None, run_id=None):
-    """Replace saved results for the successfully read vCenters in one transaction.
-    Uses DELETE + INSERT (no MySQL 8.4 deprecated ON DUPLICATE KEY UPDATE VALUES())."""
+def write_results(conn, vms, vcenters, run_at, opts=None, replace_vcenters=True, vc_uuids=None, run_id=None, create=False):
+    """Serialize schema checks and all vCenters in one run, including restricted upserts."""
     ts = _parse_utc(run_at)
     rid = str(run_id or uuid.uuid4())[:36]
     ok_names = {str(v.get("name") or "") for v in (vcenters or ()) if v.get("ok")}
     if not ok_names:
         return 0
     vc_map = dict(vc_uuids or {})
-    selected = [vm for vm in (vms or ()) if str(vm.get("vcenter") or "") in ok_names]
-    rows = [row_from_vm(vm, rid, ts, opts, vc_uuids=vc_map) for vm in selected]
-    # Deduplicate by primary key within one batch (last wins) so INSERT never collides.
-    dedup = {}
-    for row in rows:
-        dedup[(row[0], row[1])] = row
-    rows = list(dedup.values())
-
-    ok_vc_keys = sorted({str(vc_map.get(name) or ("vc:" + name))[:64] for name in ok_names})
+    selected = [vm for vm in (vms or ()) if vm.get("vcenter") in ok_names]
+    for vm in selected:
+        if vm.get("vc_uuid"):
+            vc_map[vm["vcenter"]] = vm["vc_uuid"]
+    keys = {_vc_key({"vcenter": name}, vc_map) for name in ok_names}
     cur = conn.cursor()
+    lock = "SHA2(CONCAT(DATABASE(), '.vm_rightsize'), 256)"
+    cur.execute("SELECT GET_LOCK(" + lock + ", 2)")
+    if cur.fetchone()[0] != 1:
+        raise RuntimeError("right-sizing database busy")
     try:
-        if replace_vcenters:
-            for vc_key in ok_vc_keys:
-                cur.execute("DELETE FROM " + TABLE + " WHERE vc_uuid=%s", (vc_key,))
-        else:
-            for i in range(0, len(rows), 200):
-                part = rows[i:i + 200]
-                cur.execute(
-                    "DELETE FROM " + TABLE + " WHERE (vc_uuid,vm_key) IN (" +
-                    ",".join(["(%s,%s)"] * len(part)) + ")",
-                    tuple(x for r in part for x in (r[0], r[1])),
-                )
+        if not schema(conn, create=create)[0]:
+            raise SchemaMismatch("missing right-sizing table")
+        current = set()
+        for key in sorted(keys):
+            cur.execute("SELECT MAX(run_at) FROM " + TABLE + " WHERE vc_uuid=%s", (key,))
+            latest = cur.fetchone()[0]
+            if latest is not None and _parse_utc(latest) > ts:
+                continue
+            current.add(key)
+            if replace_vcenters:
+                cur.execute("DELETE FROM " + TABLE + " WHERE vc_uuid=%s", (key,))
+        dedup = {}
+        for vm in selected:
+            if _vc_key(vm, vc_map) in current:
+                row = row_from_vm(vm, rid, ts, opts, vc_uuids=vc_map)
+                dedup[row[:2]] = row
+        rows = list(dedup.values())
         for i in range(0, len(rows), 500):
-            cur.executemany(INSERT_SQL, rows[i:i + 500])
+            cur.executemany(INSERT_SQL if replace_vcenters else UPSERT_SQL, rows[i:i + 500])
         conn.commit()
         return len(rows)
     except Exception:
         conn.rollback()
         raise
+    finally:
+        try:
+            cur.execute("SELECT RELEASE_LOCK(" + lock + ")")
+        except Exception:  # A lost connection has already released it.
+            pass
 
 
 def read_results(conn):
-    """Read all rows from vm_rightsize_result (ONLY_FULL_GROUP_BY safe)."""
-    present, _ = schema(conn, create=False, require_version=True)
-    if not present:
-        return {"present": False, "rows": [], "run_at": None}
+    """Count before limiting so an omitted namesake still blocks a name-only Hide."""
     cur = conn.cursor()
-    cur.execute("SELECT " + ",".join(COLUMNS) + " FROM " + TABLE + " ORDER BY vc_uuid, name")
+    cur.execute("SET SESSION MAX_EXECUTION_TIME=3000")
+    present, _ = schema(conn, create=False)
+    if not present:
+        return {"present": False, "rows": [], "run_at": None, "total": 0}
+    columns = [c for c in COLUMNS if c != "detail_json"]
+    # Only the fields used by the row and its inline expansion cross the wire.
+    fields = ("rules", "lane_reason", "why", "notes", "doubts")
+    projection = ["r." + c for c in columns] + ["JSON_EXTRACT(r.detail_json,'$.%s')" % f for f in fields]
+    cur.execute(
+        "SELECT " + ",".join(projection) + ",p.namesakes,p.total FROM ("
+        "SELECT vc_uuid,vm_key,COUNT(*) OVER (PARTITION BY vc_uuid,LOWER(name)) AS namesakes,"
+        "COUNT(*) OVER () AS total FROM " + TABLE + " ORDER BY vc_uuid,name,vm_key LIMIT %s"
+        ") p JOIN " + TABLE + " r USING (vc_uuid,vm_key) ORDER BY r.vc_uuid,r.name,r.vm_key", (ROW_LIMIT,))
     out = []
     newest = None
+    total = 0
     for raw in cur.fetchall():
-        rec = dict(zip(COLUMNS, raw))
-        detail = {}
-        if rec.get("detail_json"):
-            try:
-                parsed = json.loads(rec["detail_json"])
-                if isinstance(parsed, dict):
-                    detail = parsed
-            except (TypeError, ValueError):
-                detail = {}
-        rec["detail"] = detail
-        rec.pop("detail_json", None)
-        ra = _parse_utc(rec["run_at"]) if rec.get("run_at") is not None else None
+        rec = dict(zip(columns, raw))
+        rec["namesakes"], total = raw[-2:]
+        rec["detail"] = {k: json.loads(v) for k, v in zip(fields, raw[len(columns):-2]) if v is not None}
+        ra = _parse_utc(rec["run_at"])
         rec["run_at"] = ra
-        if ra is not None and (newest is None or ra > newest):
+        if newest is None or ra > newest:
             newest = ra
         out.append(rec)
-    return {"present": True, "rows": out, "run_at": newest}
+    return {"present": True, "rows": out, "run_at": newest, "total": total}

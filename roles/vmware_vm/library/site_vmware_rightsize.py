@@ -517,6 +517,14 @@ def _read(content, p, now, vcenter):
     return {"vc_uuid": instance_uuid(content), "vms": out, "skipped": skipped, "notes": notes, "info": info, "interval": interval, "days": days}
 
 
+def normalize_scope(p):
+    """Use exactly the same scope to select VMs and authorize a full replacement."""
+    p["datacenter"] = (p.get("datacenter") or "").strip()
+    for key in ("clusters", "vms"):
+        p[key] = [value.strip() for value in p.get(key, []) if value.strip()]
+    return not (p["datacenter"] or p["clusters"] or p["vms"])
+
+
 def main():
     module = AnsibleModule(
         argument_spec=dict(datacenter=dict(type="str"), vcenters=dict(type="list", elements="str", default=[]),
@@ -532,6 +540,7 @@ def main():
     if not HAS_PYVMOMI:
         module.fail_json(msg="pyVmomi is not installed in the execution environment (the vmware.vmware collection needs it too)")
     p = module.params
+    unrestricted = normalize_scope(p)
     now = p["now"] or time.time()
     inventory = p if os.environ.get("REPORT_DB_HOST") else dict(p, db=False)
     done, statuses = each_vcenter(module, lambda si, content, name: _read(content, inventory, now, name), p["vcenters"],
@@ -556,7 +565,7 @@ def main():
     for vm in vms:
         if p["db"] and not reason:
             vm["stats"]["db_checked"] = True
-    module.exit_json(changed=False, vms=vms, not_checked=skipped, notes=notes, info=info, vc_uuids=vc_uuids,
+    module.exit_json(changed=False, vms=vms, not_checked=skipped, notes=notes, info=info, vc_uuids=vc_uuids, unrestricted=unrestricted,
                      days=min([part["days"] for _, part in done] or [p["days"]]),
                      interval=max([part["interval"] or 0 for _, part in done] or [0]), vcenters=statuses,
                      read_at=datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))

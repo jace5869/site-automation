@@ -6,6 +6,7 @@
   "use strict";
 
   var KIT = window.OpsKit || null;
+  var DOT_LIMIT = 300;
   var NS = "http://www.w3.org/2000/svg";
   var LS_VIEW = "sa.virs.view";
   var VIEWS = [
@@ -17,17 +18,17 @@
     {k: "back", label: "Give back", sev: "info", mark: "\u25BC",
      doing: "Too big and nothing in the way: tick rows to copy ticket text, most freed first."},
     {k: "add", label: "Add", sev: "warn", mark: "\u25B2",
-     doing: "Too small: busy on 3+ days. Check the cluster has room against its 80 % line."},
+     doing: "Too small. Check that the cluster has room."},
     {k: "check", label: "Check first", sev: "warn", mark: "!",
      doing: "Something is in the way: a CPU limit, memory taken back, vCPUs to add while waiting for CPU, or check in guest."},
     {k: "held", label: "Held by Aria", sev: "maint", mark: "\u25CC",
      doing: "Looks too big, but history includes Aria Operations days (no ready, ballooning or swap there), so no cuts yet."},
     {k: "wait", label: "Waiting for history", sev: "notread", mark: "\u25CB",
-     doing: "Fewer than 7 days of values. Each VM is sized once it has enough days."},
+     doing: "Each VM is sized once it has enough days of history."},
     {k: "none", label: "No action", sev: "ok", mark: "\u2713",
      doing: "About right."}
   ];
-  var LBY = {};
+  var LBY = Object.create(null);
   LANES.forEach(function (l) { LBY[l.k] = l; });
   var VERDICT_META = {
     "Too small": {sev: "warn", mark: "\u25B2", cls: "small"},
@@ -36,11 +37,12 @@
     "About right": {sev: "ok", mark: "\u2713", cls: "right"},
     "Not enough history": {sev: "notread", mark: "\u25CB", cls: "short"}
   };
-  var REASON_ORDER = ["CPU limit", "Taken back", "Waits for CPU", "Check guest"];
+  var REASON_ORDER = ["CPU limit", "Taken back", "Waits for CPU", "Check guest", "Check first"];
   var REASON_HEAD = {
     "CPU limit": "Held back by a CPU limit - check the limit first",
     "Taken back": "Memory taken back by the host - check the host",
-    "Waits for CPU": "Waits for a physical CPU (ready 5 % or more) - check the host",
+    "Waits for CPU": "Waits for a physical CPU - check the host",
+    "Check first": "Check first",
     "Check guest": "Check in the guest - little active, most consumed"
   };
 
@@ -104,6 +106,7 @@
     pane: null,
     data: null,
     loading: false,
+    refreshPending: false,
     loaded: false,
     err: "",
     view: readView(),
@@ -118,10 +121,10 @@
     tblDir: 1,
     site: "ALL",
     shown: 30,
-    moreCluster: {},
-    foldCluster: {},
-    openRows: {},
-    ticks: {},
+    moreCluster: Object.create(null),
+    foldCluster: Object.create(null),
+    openRows: Object.create(null),
+    ticks: Object.create(null),
     pickedIds: null,
     pickedBefore: null,
     pendingVm: "",
@@ -189,11 +192,16 @@
     return t;
   }
   function reasonOf(o) {
-    if (o.limited || o.verdict === "Limited") return "CPU limit";
-    if (o.taken_back) return "Taken back";
-    if (isNum(o.ready_p95) && o.ready_p95 >= ((ST.data && ST.data.rules && ST.data.rules.ready_warn) || 5) && o.cpu.change === "up") return "Waits for CPU";
-    if (o.check_guest) return "Check guest";
-    return "";
+    return REASON_ORDER.indexOf(o.lane_reason) >= 0 ? o.lane_reason : "Check first";
+  }
+  function clusterKey(o) {
+    return JSON.stringify([o.vcenter || o.vc, o.vcenter ? o.cluster || "(no cluster)" : o.name]);
+  }
+  function clusterLabel(o) {
+    return (o.vcenter ? o.cluster || "(no cluster)" : o.name) + " · " + (o.vcenter || o.vc);
+  }
+  function staleCue(o) {
+    return o.stale ? E("span", "rs-stale", "Stale · from " + o.run_text) : null;
   }
   function gainOf(o) {
     var dCpu = Math.abs(o.cpu.now - o.cpu.sug) * 4;
@@ -213,7 +221,7 @@
   function laneRows(laneKey) {
     var list = activeVms().filter(function (o) {
       if (o.lane !== laneKey) return false;
-      if (ST.cluster !== "all" && o.cluster !== ST.cluster) return false;
+      if (ST.cluster !== "all" && clusterKey(o) !== ST.cluster) return false;
       if (ST.source !== "all" && o.source !== ST.source) return false;
       if (ST.conf !== "all" && o.confidence !== ST.conf) return false;
       if (!matchQuery(o, ST.q)) return false;
@@ -222,12 +230,15 @@
     list.sort(ST.sort === "name" ? function (a, b) { return a.name.localeCompare(b.name); }
       : ST.sort === "sure" ? function (a, b) { return confRank(a.confidence) - confRank(b.confidence) || gainOf(b) - gainOf(a); }
         : function (a, b) { return gainOf(b) - gainOf(a) || a.name.localeCompare(b.name); });
+    if (laneKey === "check") list.sort(function (a, b) {
+      return REASON_ORDER.indexOf(reasonOf(a)) - REASON_ORDER.indexOf(reasonOf(b));
+    });
     return list;
   }
   function filteredVms() {
     var list = activeVms().filter(function (o) {
       if (ST.pickedIds && !ST.pickedIds[o.id]) return false;
-      if (ST.cluster !== "all" && o.cluster !== ST.cluster) return false;
+      if (ST.cluster !== "all" && clusterKey(o) !== ST.cluster) return false;
       if (ST.source !== "all" && o.source !== ST.source) return false;
       if (ST.conf !== "all" && o.confidence !== ST.conf) return false;
       if (ST.verdict === "change") {
@@ -308,7 +319,7 @@
     if (o.watch && o.watch.length) out.push(E("span", "gl-chip xs s-none rs-flag", "Watch: " + o.watch.join(" + ")));
     if (o.taken_back) out.push(E("span", "gl-chip xs s-warn rs-flag", "Memory taken back"));
     if (o.check_guest) out.push(E("span", "gl-chip xs s-none rs-flag", "Check in the guest"));
-    if (isNum(o.ready_p95) && o.ready_p95 >= ((ST.data && ST.data.rules && ST.data.rules.ready_warn) || 5)) {
+    if (isNum(o.ready_p95) && o.rules && o.ready_p95 >= o.rules.ready_warn) {
       out.push(E("span", "gl-chip xs s-warn rs-flag", "CPU ready " + fmtPct(o.ready_p95)));
     }
     return out;
@@ -325,12 +336,12 @@
     var p95 = "CPU p95 " + fmtPct(o.cpu_p95) + ", Mem p95 " + fmtPct(o.mem_p95);
     var src = o.source_detail || o.source_label || "No history";
     var reason = o.reason || (o.why && o.why[0]) || "";
+    if (o.lane === "check") reason = [reasonOf(o), reason].filter(Boolean).join(" - ");
     var conf = o.confidence ? (" [" + o.confidence + "]") : "";
-    return "- " + o.name + " (" + (o.cluster || "no cluster") + "): " + o.verdict + conf + " | " + cpuStr + ", " + memStr + " | " + p95 + " | " + src + (reason ? " | " + reason : "");
+    return "- " + o.name + " (" + clusterLabel(o) + "): " + o.verdict + conf + " | " + cpuStr + ", " + memStr + " | " + p95 + " | " + src + (reason ? " | " + reason : "") + (o.stale ? " | Stale · from " : " | from ") + o.run_text;
   }
   function buildTicketText(list) {
-    var runInfo = ST.data && ST.data.run_text ? ("Report from " + ST.data.run_text) : "VM right-sizing report";
-    var header = "VM right-sizing (" + list.length + " VM" + (list.length === 1 ? "" : "s") + ") - " + runInfo;
+    var header = "VM right-sizing (" + list.length + " VM" + (list.length === 1 ? "" : "s") + ")";
     return [header, ""].concat(list.map(ticketLine)).join("\n");
   }
   function copyText(text, label) {
@@ -393,12 +404,12 @@
 
   /* ---------- in-place row detail ---------- */
   function detailBox(o) {
-    var rules = (ST.data && ST.data.rules) || {cpu_target: 70, cpu_high: 85, mem_high: 90, ready_warn: 5, min_days: 7};
+    var rules = o.rules || {};
     var answer;
     if (o.verdict === "Not enough history") {
-      answer = o.reason || ("Only " + o.days_used + " of " + rules.min_days + " days of history.");
-    } else if (o.limited || o.verdict === "Limited") {
-      answer = "Held back by a CPU limit - check the limit on " + (o.host_short || "its host") + " before adding vCPUs.";
+      answer = o.reason || "Not enough history.";
+    } else if (o.lane === "check") {
+      answer = REASON_HEAD[reasonOf(o)] + ".";
     } else if (o.verdict === "Too big" || o.verdict === "Too small") {
       var add = [], back = [];
       if (o.cpu.change === "up") add.push((o.cpu.sug - o.cpu.now) + " vCPU");
@@ -448,6 +459,10 @@
 
     var whyLines = [].concat(o.why || [], o.notes || []);
     if (!whyLines.length && o.reason) whyLines.push(o.reason);
+    if (isNum(rules.ready_warn)) {
+      whyLines.unshift("CPU ready warning at " + rules.ready_warn + " %. Growth needs " + rules.grow_days +
+        " busy days. Minimum history is " + rules.min_days + " days.");
+    }
 
     return E("div", "rs-detail", [
       E("div", "rs-d-head", [E("p", "rs-d-answer", answer), acts]),
@@ -489,7 +504,10 @@
   }
   function buildFleetMap(fleet, highlightedSet, opts) {
     opts = opts || {};
-    var rules = (ST.data && ST.data.rules) || {cpu_target: 70, cpu_high: 85, mem_high: 90};
+    var rules = fleet.length && fleet[0].rules;
+    var common = rules && isNum(rules.cpu_high) && fleet.every(function (o) {
+      return o.rules && ["cpu_target", "cpu_high", "mem_high", "mem_low"].every(function (k) { return o.rules[k] === rules[k]; });
+    });
     var grid = S("g"), muted = S("g", {class: "rsc-dim"}), active = S("g");
     var brushRect = S("rect", {class: "rsc-brush", visibility: "hidden"});
     var focusRing = S("circle", {class: "rsc-focus", r: 8, visibility: "hidden"});
@@ -516,6 +534,8 @@
     var panel = E("section", "rsc-panel rsc-chart", [
       E("div", "rsc-head", [
         E("h3", null, "Fleet map"),
+        fleet.length > DOT_LIMIT ? E("span", "rs-muted", "showing " + DOT_LIMIT + " of " + fleet.length + " dots") : null,
+        fleet.length && !common ? E("span", "rs-muted", "See each VM for its report limits.") : null,
         pickBtn,
         E("span", "rs-muted", "CPU p95 vs memory p95 \u00B7 hover or focus a dot \u00B7 click to open")
       ]),
@@ -524,7 +544,7 @@
     ]);
 
     var order = ["right", "held", "big", "small", "short", "limited"];
-    var dots = fleet.map(function (o) {
+    var dots = fleet.slice(0, DOT_LIMIT).map(function (o) {
       var valid = isNum(o.cpu_p95) && isNum(o.mem_p95);
       var mk = markerKey(o);
       var node = S("g", {
@@ -548,6 +568,7 @@
       clear(tip);
       var o = d.o;
       tip.appendChild(E("b", "rsc-ellipsis", o.name));
+      if (o.stale) tip.appendChild(staleCue(o));
       tip.appendChild(E("span", null, o.verdict + (o.lane === "held" ? " \u00B7 Held by Aria" : "")));
       tip.appendChild(E("span", null, o.cpu.now + " \u2192 " + o.cpu.sug + " vCPU \u00B7 " + o.mem.now + " \u2192 " + o.mem.sug + " GB"));
       tip.appendChild(E("span", null, d.valid ? ("CPU " + fmtPct(o.cpu_p95) + " \u00B7 Mem " + fmtPct(o.mem_p95)) : "Awaiting p95"));
@@ -588,14 +609,16 @@
       tx(x(50), h - 5, "CPU p95 (% of current vCPU)", "middle", "rsc-axis");
       tx(0, 0, "Active memory p95 (%)", "middle", "rsc-axis").setAttribute("transform", "translate(13 " + y(50) + ") rotate(-90)");
 
-      ln(x(rules.cpu_target), 19, x(rules.cpu_target), y(0), "rsc-limit rsc-target");
-      tx(x(rules.cpu_target) - 3, 13, "CPU target " + rules.cpu_target + " %", "end", "rsc-label rsc-target");
-      ln(x(rules.cpu_high), 19, x(rules.cpu_high), y(0), "rsc-limit rsc-grow");
-      tx(x(rules.cpu_high), 13, rules.cpu_high + " % grow", "middle", "rsc-label rsc-grow");
-      ln(x(0), y(rules.mem_high), x(100), y(rules.mem_high), "rsc-limit rsc-grow");
-      tx(x(0) + 6, y(rules.mem_high) - 5, rules.mem_high + " % mem grow", "start", "rsc-label rsc-grow");
-      ln(x(0), y(25), x(100), y(25), "rsc-limit rsc-floor");
-      tx(x(100) - 6, y(25) + 14, "25 % low active", "end", "rsc-label rsc-floor");
+      if (common) {
+        ln(x(rules.cpu_target), 19, x(rules.cpu_target), y(0), "rsc-limit rsc-target");
+        tx(x(rules.cpu_target) - 3, 13, "CPU target " + rules.cpu_target + " %", "end", "rsc-label rsc-target");
+        ln(x(rules.cpu_high), 19, x(rules.cpu_high), y(0), "rsc-limit rsc-grow");
+        tx(x(rules.cpu_high), 13, rules.cpu_high + " % grow", "middle", "rsc-label rsc-grow");
+        ln(x(0), y(rules.mem_high), x(100), y(rules.mem_high), "rsc-limit rsc-grow");
+        tx(x(0) + 6, y(rules.mem_high) - 5, rules.mem_high + " % mem grow", "start", "rsc-label rsc-grow");
+        ln(x(0), y(rules.mem_low), x(100), y(rules.mem_low), "rsc-limit rsc-floor");
+        tx(x(100) - 6, y(rules.mem_low) + 14, rules.mem_low + " % low active", "end", "rsc-label rsc-floor");
+      }
 
       var missing = 0;
       dots.forEach(function (d) {
@@ -656,7 +679,7 @@
       cancelDrag();
       if (d) { openDot(d.o); return; }
       if (isBrush) {
-        var picked = {};
+        var picked = Object.create(null);
         dots.forEach(function (item) {
           if (item.x >= r.x && item.x <= r.x + r.width && item.y >= r.y && item.y <= r.y + r.height) picked[item.o.id] = true;
         });
@@ -672,6 +695,7 @@
 
     return {
       panel: panel,
+      dragging: function () { return !!drag; },
       mount: function () {
         layout();
         if (window.ResizeObserver) {
@@ -714,8 +738,9 @@
     return E("div", "rsb-scope", [
       E("div", "rsb-scope-l", [
         E("b", "num", fmtN(t.checked) + " VMs checked"),
+        d.total > d.shown ? E("span", "rs-muted", "showing " + d.shown + " of " + d.total + " saved rows") : null,
         ignoredNote ? E("span", "rs-muted", ignoredNote) : null,
-        freshTxt ? E("span", freshCls, freshTxt, {"data-rs-fresh": d.stale ? "stale" : "ok", title: "When VM - right-sizing report last saved results (stale after 36 h)"}) : null
+        freshTxt ? E("span", freshCls, freshTxt, {"data-rs-fresh": d.stale ? "stale" : "ok", title: "Latest VM right-sizing report"}) : null
       ]),
       E("div", "rsb-scope-r", [
         viewSwitch(),
@@ -741,7 +766,7 @@
     if (t.vcpuAdd || t.gbAdd) bits.push("add " + t.vcpuAdd + " vCPU \u00B7 " + fmtN(t.gbAdd) + " GB");
     bulkEl.appendChild(E("span", "rsb-bulk-t num", [E("b", null, ids.length + " ticked"), bits.length ? (" \u00B7 " + bits.join(" \u00B7 ")) : ""]));
     bulkEl.appendChild(E("span", "rsb-bulk-b", [
-      E("button", "gl-btn sm ghost", "Untick all", {type: "button", on: {click: function () { ST.ticks = {}; redraw(); }}}),
+      E("button", "gl-btn sm ghost", "Untick all", {type: "button", on: {click: function () { ST.ticks = Object.create(null); redraw(); }}}),
       E("button", "gl-btn sm primary", "Copy as ticket text", {
         type: "button", "data-rs-copy": "1",
         title: "Copy plain ticket text for " + ids.length + " ticked VM(s)",
@@ -753,7 +778,7 @@
   /* ---------- shared filter controls ---------- */
   function clusterOptions() {
     var list = ((ST.data && ST.data.clusters) || []).filter(inSite);
-    return [["all", "All clusters"]].concat(list.map(function (c) { return [c.name, c.name]; }));
+    return [["all", "All clusters"]].concat(list.map(function (c) { return [clusterKey(c), clusterLabel(c)]; }));
   }
   function sourceOptions() {
     return [
@@ -819,8 +844,8 @@
     } else {
       line.appendChild(E("span", "rsb-tickl"));
     }
-    var subTxt = (o.cluster || "no cluster") + (o.svc ? (" \u00B7 " + o.svc) : "") + (narrow() ? (" \u00B7 " + o.source_detail) : "");
-    line.appendChild(E("span", "rsb-vm", [E("b", null, o.name, {title: o.name}), E("small", null, subTxt, {title: subTxt})]));
+    var subTxt = clusterLabel(o) + (o.svc ? (" \u00B7 " + o.svc) : "") + (narrow() ? (" \u00B7 " + o.source_detail) : "");
+    line.appendChild(E("span", "rsb-vm", [E("b", null, o.name, {title: o.name}), E("small", null, subTxt, {title: subTxt}), staleCue(o)]));
     line.appendChild(E("span", "rsb-sizes", showHeld ? heldArrow(o) : [sizeArrow(o.cpu, " vCPU"), sizeArrow(o.mem, " GB")]));
     var tag = o.lane === "check" ? E("span", "gl-chip xs s-warn", reasonOf(o) || "Check first")
       : o.lane === "none" ? verdictChip(o)
@@ -845,7 +870,7 @@
     var cls = ((ST.data && ST.data.clusters) || []).filter(inSite);
     if (!cls.length) return null;
     var items = cls.map(function (c) {
-      var l = list.filter(function (o) { return o.cluster === c.name; });
+      var l = list.filter(function (o) { return clusterKey(o) === clusterKey(c); });
       var t = calcTotals(l);
       var v = laneKey === "back" ? t.vcpuBack : laneKey === "add" ? t.vcpuAdd : laneKey === "held" ? t.vcpuHeld : l.length;
       var g = laneKey === "back" ? t.gbBack : laneKey === "add" ? t.gbAdd : laneKey === "held" ? t.gbHeld : 0;
@@ -856,16 +881,16 @@
     var box = E("div", "rsb-lands", [
       E("div", "rsb-lands-h", [
         E("h3", null, laneKey === "add" ? "Missing per cluster, and its room" : laneKey === "held" ? "Held per cluster" : laneKey === "back" ? "Back per cluster" : "VMs per cluster"),
-        E("span", "rs-muted", "Click a cluster to filter" + (laneKey === "add" ? " \u00B7 tick = 80 % CPU line" : ""))
+        E("span", "rs-muted", "Click a cluster to filter" + (laneKey === "add" ? " \u00B7 tick = CPU warning line" : ""))
       ])
     ]);
     items.forEach(function (x) {
-      var on = ST.cluster === x.c.name;
+      var on = ST.cluster === clusterKey(x.c);
       var barFill = E("i", "rsb-" + (laneKey === "add" ? "miss" : laneKey === "held" ? "bheld" : laneKey === "back" ? "back" : "cnt"));
       barFill.style.width = (x.v / max * 100) + "%";
       var room = null;
-      if (laneKey === "add" && isNum(x.c.cpu_avg)) {
-        var lim = x.c.cpu_limit || 80, tight = x.c.cpu_avg >= lim;
+      if (laneKey === "add" && isNum(x.c.cpu_avg) && isNum(x.c.cpu_limit)) {
+        var lim = x.c.cpu_limit, tight = x.c.cpu_avg >= lim;
         var rf = E("i"); rf.style.width = Math.min(100, x.c.cpu_avg) + "%";
         var rt = E("b", null, null, {title: lim + " % CPU line"}); rt.style.left = lim + "%";
         room = E("span", "rsb-room" + (tight ? " tight" : ""), [
@@ -874,12 +899,12 @@
         ]);
       }
       var btn = E("button", "rsb-land" + (on ? " on" : "") + (x.n ? "" : " zero"), [
-        E("span", "rsb-land-n", x.c.name, {title: x.c.name}),
+        E("span", "rsb-land-n", clusterLabel(x.c), {title: clusterLabel(x.c)}),
         E("span", "rsb-land-bar", barFill),
         E("span", "rsb-land-v num", unit ? (fmtN(x.v) + " vCPU \u00B7 " + fmtN(x.g) + " GB") : fmtPlural(x.n, "VM")),
         room
       ], {type: "button", "aria-pressed": on ? "true" : "false", on: {click: function () {
-        ST.cluster = on ? "all" : x.c.name; ST.shown = 30; redraw();
+        ST.cluster = on ? "all" : clusterKey(x.c); ST.shown = 30; redraw();
       }}});
       box.appendChild(btn);
     });
@@ -896,7 +921,7 @@
         : l.k === "add" ? (lt.vcpuAdd + " vCPU \u00B7 " + fmtN(lt.gbAdd) + " GB")
           : l.k === "held" ? (lt.vcpuHeld + " vCPU \u00B7 " + fmtN(lt.gbHeld) + " GB later")
             : l.k === "check" ? (list.filter(function (o) { return o.verdict === "Too big" || o.verdict === "Too small" || o.verdict === "Limited"; }).length + " with change")
-              : l.k === "wait" ? "< 7 days" : "about right";
+              : l.k === "wait" ? "short history" : "about right";
       var on = ST.lane === l.k;
       nav.appendChild(E("button", "rsb-lane s-" + l.sev + (on ? " on" : ""), [
         E("span", "rsb-lane-l", [E("i", "rsb-lane-m", l.mark, {"aria-hidden": "true"}), E("span", "rsb-lane-t", l.label)]),
@@ -950,7 +975,7 @@
     container.appendChild(body);
 
     // Variant C fleet map directly under the lanes.
-    var hi = {};
+    var hi = Object.create(null);
     rows.forEach(function (o) { hi[o.id] = true; });
     mapHandle = buildFleetMap(allVms, hi, {onBrush: function () { ST.view = "map"; lsSet(LS_VIEW, "map"); redraw(); }});
     container.appendChild(mapHandle.panel);
@@ -959,7 +984,7 @@
   /* ---------- render Map view ---------- */
   function renderMapView(container, allVms) {
     var rows = filteredVms();
-    var hi = {};
+    var hi = Object.create(null);
     rows.forEach(function (o) { hi[o.id] = true; });
     mapHandle = buildFleetMap(allVms, hi);
     var overview = E("div", "rsc-overview-one", [mapHandle.panel]);
@@ -1025,9 +1050,9 @@
       tbl.appendChild(E("thead", null, hr));
       var tb = E("tbody");
 
-      var clMap = {}, clOrder = [];
+      var clMap = Object.create(null), clOrder = [];
       rows.forEach(function (o) {
-        var key = o.cluster || "(no cluster)";
+        var key = clusterKey(o);
         if (!clMap[key]) { clMap[key] = []; clOrder.push(key); }
         clMap[key].push(o);
       });
@@ -1044,7 +1069,7 @@
         if (gt.held) chips.push(E("span", "rsa-gc s-maint", gt.held + " held"));
         var gbtn = E("button", "rsa-grp-b", [
           E("span", "rsa-chev", folded ? "\u203A" : "\u25BE", {"aria-hidden": "true"}),
-          E("b", "rsa-grp-n", ckey),
+          E("b", "rsa-grp-n", clusterLabel(grp[0])),
           E("span", "rsa-grp-meta num", fmtPlural(grp.length, "VM")),
           E("span", "rsa-grp-chips", chips),
           gt.vcpuBack || gt.gbBack ? E("span", "rsa-grp-cap num", "back " + gt.vcpuBack + " vCPU \u00B7 " + fmtN(gt.gbBack) + " GB") : null
@@ -1061,7 +1086,7 @@
           tr.appendChild(E("td", "c-tick", cb));
           tr.appendChild(E("td", "c-chev", E("span", "rsa-chev", open ? "\u25BE" : "\u203A", {"aria-hidden": "true"})));
           var sub = (o.svc || o.os || "") + (narrow() ? (" \u00B7 " + o.source_detail) : "");
-          tr.appendChild(E("td", "c-vm", [E("span", "rsa-vm", o.name, {title: o.name}), sub ? E("span", "rsa-svc", sub, {title: sub}) : null]));
+          tr.appendChild(E("td", "c-vm", [E("span", "rsa-vm", o.name, {title: o.name}), sub ? E("span", "rsa-svc", sub, {title: sub}) : null, staleCue(o)]));
           tr.appendChild(E("td", "c-v", [verdictChip(o)].concat(flagChips(o).slice(0, narrow() ? 0 : 1))));
           tr.appendChild(E("td", "c-sz", sizeArrow(o.cpu)));
           tr.appendChild(E("td", "c-sz", sizeArrow(o.mem)));
@@ -1078,7 +1103,7 @@
           if (open) tb.appendChild(E("tr", "rsa-drow", E("td", null, detailBox(o), {colspan: String(visCols.length)})));
         });
         if (grp.length > lim) {
-          tb.appendChild(E("tr", "rsa-more", E("td", null, E("button", "gl-btn sm ghost", "Show " + (grp.length - lim) + " more in " + ckey, {
+          tb.appendChild(E("tr", "rsa-more", E("td", null, E("button", "gl-btn sm ghost", "Show " + (grp.length - lim) + " more in " + clusterLabel(grp[0]), {
             type: "button", on: {click: function () { ST.moreCluster[ckey] = true; redraw(); }}
           }), {colspan: String(visCols.length)})));
         }
@@ -1111,9 +1136,9 @@
     return E("details", "rsb-how", [
       E("summary", null, ["How it decides", E("span", "rs-muted", " \u00B7 read-only suggestions")]),
       E("ul", null, [
-        "Give back: CPU p95 stays under 70 % of fewer vCPUs (at least 2, even from 4, at most half); memory keeps active + 100 % and 90 % of consumed.",
-        "Add: 85 % CPU or 90 % active memory on 3+ days; at most double.",
-        "Check first: CPU limit, CPU ready 5 % or more when growing, memory taken back, or little active with high consumed memory.",
+        "Give back uses the report's CPU target and memory headroom.",
+        "Add requires repeated busy days. Open the VM to see its report limits.",
+        "Check first covers CPU limits, waiting for CPU when growing, memory taken back, or low active memory with high consumption.",
         "History rule: per VM and UTC day, vCenter collector wins; Aria Operations is used only where the collector has no day.",
         "Any Aria day in the window holds cuts back because Aria has no ready, ballooning or swap counters.",
         "Hidden VMs are omitted; never-hide exceptions stay visible; ignored VMs stay out of counts."
@@ -1130,7 +1155,7 @@
     var qSel = focusQ ? document.activeElement.selectionStart : null;
     var root = E("div", "rs-root rsb");
 
-    if (ST.loading && !ST.loaded) {
+    if (!ST.loaded && !ST.err) {
       root.appendChild(E("p", "rs-state", "Reading right-sizing results from the report database\u2026"));
     } else if (ST.err || (ST.data && ST.data.state === "error")) {
       root.appendChild(E("div", "gl-err-banner", [
@@ -1168,6 +1193,10 @@
   function revealVm(id) {
     var o = byId(id);
     if (!o) return false;
+    if (!inSite(o)) {
+      ST.site = "ALL";
+      if (ST.api && ST.api.setSite) ST.api.setSite("ALL");
+    }
     ST.lane = o.lane;
     ST.cluster = "all";
     ST.source = "all";
@@ -1175,11 +1204,12 @@
     ST.q = "";
     ST.verdict = "all";
     ST.pickedIds = null;
-    ST.foldCluster[o.cluster || "(no cluster)"] = false;
-    ST.moreCluster[o.cluster || "(no cluster)"] = true;
-    var lr = laneRows(o.lane);
-    var idx = lr.indexOf(o);
-    if (idx >= ST.shown) ST.shown = idx + 10;
+    ST.foldCluster[clusterKey(o)] = false;
+    ST.moreCluster[clusterKey(o)] = true;
+    if (ST.view !== "table") {
+      var idx = (ST.view === "map" ? filteredVms() : laneRows(o.lane)).indexOf(o);
+      if (idx >= ST.shown) ST.shown = idx + 1;
+    }
     ST.openRows[o.id] = true;
     redraw();
     var node = document.getElementById("rs-vm-" + o.id);
@@ -1187,11 +1217,30 @@
     return true;
   }
 
+  function busy() {
+    return ST.pane && !ST.pane.hidden && (ST.pane.querySelector(".rsb-q:focus, .rs-detail, details[open], textarea:focus") ||
+      (mapHandle && mapHandle.dragging()));
+  }
+  function isolated(fn) {
+    return function () {
+      try { return fn.apply(null, arguments); }
+      catch (e) {
+        var pane = ST.pane || document.querySelector('[data-pane="rightsize"]');
+        if (pane) pane.textContent = "Could not display Right-sizing.";
+        return null;
+      }
+    };
+  }
   function fetchData(force) {
-    if (!ST.src || ST.loading) return;
+    if (!ST.src) return;
+    if (ST.loading) {
+      if (force) ST.refreshPending = true;
+      return;
+    }
     if (ST.loaded && !force) return;
     ST.loading = true;
     ST.err = "";
+    if (!ST.loaded) redraw();
     fetch(ST.src, {credentials: "same-origin", cache: "no-store"})
       .then(function (r) {
         return readJson(r).then(function (d) {
@@ -1199,28 +1248,32 @@
           return d;
         });
       })
-      .then(function (d) {
+      .then(isolated(function (d) {
         ST.data = d;
         ST.loaded = true;
         ST.loading = false;
         // Prune ticks for VMs no longer present.
-        var valid = {};
+        var valid = Object.create(null);
         (d.vms || []).forEach(function (v) { valid[v.id] = true; });
         Object.keys(ST.ticks).forEach(function (k) { if (!valid[k]) delete ST.ticks[k]; });
         notifyTab();
-        redraw();
+        if (!busy()) redraw();
         if (ST.pendingVm) {
           var pid = ST.pendingVm;
           ST.pendingVm = "";
           revealVm(pid);
         }
-      })
-      .catch(function (err) {
+      }), isolated(function () {
         ST.loading = false;
-        ST.err = (err && err.message) || "Could not read right-sizing results.";
+        ST.err = "Could not read right-sizing results.";
         notifyTab();
-        redraw();
-      });
+        if (!busy()) redraw();
+      })).then(isolated(function () {
+        if (ST.refreshPending) {
+          ST.refreshPending = false;
+          fetchData(true);
+        }
+      }));
   }
 
   window.addEventListener("resize", function () {
@@ -1234,7 +1287,7 @@
     }, 150);
   });
 
-  window.SARightsize = {
+  var hooks = {
     init: function (src, api) {
       ST.src = src || "";
       ST.api = api || null;
@@ -1243,8 +1296,8 @@
     },
     render: function (pane) {
       ST.pane = pane;
-      if (ST.src && !ST.loaded && !ST.loading) fetchData(false);
-      redraw();
+      if (ST.src && !ST.loaded && !ST.loading && !ST.err) fetchData(false);
+      if (!busy()) redraw();
     },
     setSite: function (site) {
       ST.site = site || "ALL";
@@ -1252,8 +1305,8 @@
       notifyTab();
       redraw();
     },
-    refresh: function (force) {
-      fetchData(!!force);
+    refresh: function () {
+      fetchData(true);
     },
     route: function (kind, id) {
       if (kind !== "vm" || !id) return;
@@ -1270,4 +1323,6 @@
       return {n: t.toAct, full: t.toAct + " to act on", short: String(t.toAct)};
     }
   };
+  window.SARightsize = {};
+  Object.keys(hooks).forEach(function (key) { window.SARightsize[key] = isolated(hooks[key]); });
 })();

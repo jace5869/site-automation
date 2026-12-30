@@ -27,7 +27,7 @@ options:
   opts: {description: Right-sizing options used for classification., type: dict, default: {}}
   create: {description: Create vm_rightsize_result and its schema_version row when missing., type: bool, default: true}
   replace_vcenters: {description: Replace all saved rows for each successfully read vCenter., type: bool, default: true}
-  timeout: {description: Report database connect/read timeout in seconds., type: int, default: 10}
+  timeout: {description: Report database connect/read timeout in seconds., type: raw, default: 10}
 author: site automation
 '''
 
@@ -50,11 +50,14 @@ def _db_params(env, timeout):
     if not (host and user and password):
         return None
     t = max(1, int(timeout or 10))
+    port = int(env.get("REPORT_DB_PORT") or 3309)
+    if not 1 <= port <= 65535:
+        raise ValueError("invalid report database port")
     return dict(
         host=host,
         user=user,
         password=password,
-        port=int(env.get("REPORT_DB_PORT") or 3309),
+        port=port,
         database=(env.get("REPORT_DB_NAME") or "site_reports").strip(),
         tls=env.get("REPORT_DB_TLS", "").strip().lower() in ("1", "true", "yes", "on"),
         ca_file=env.get("REPORT_DB_CA_FILE", "").strip(),
@@ -64,31 +67,24 @@ def _db_params(env, timeout):
 
 
 def _warn(reason):
-    return (
-        "SA-RIGHT-02: could not save right-sizing results to the report database (%s) - "
-        "grant SELECT, INSERT, UPDATE, DELETE on vm_rightsize_result or set vm_rightsize_db_write: false. "
-        "See docs/REPORT_DATABASE.md#vm-right-sizing-results" % reason
-    )
+    return "SA-RIGHT-02: DB save failed (%s) - check report DB." % reason
 
 
 def save_results(p, env, check_mode=False):
-    params = _db_params(env, p.get("timeout"))
-    if params is None:
-        return dict(changed=False, skipped=True, written=0, warning="")
-    if not any(v.get("ok") for v in (p.get("vcenters") or ())):
-        return dict(changed=False, skipped=True, written=0, warning="")
-    if check_mode:
-        ok_names = {str(v.get("name") or "") for v in (p.get("vcenters") or ()) if v.get("ok")}
-        count = sum(1 for vm in (p.get("vms") or ()) if str(vm.get("vcenter") or "") in ok_names)
-        return dict(changed=False, skipped=False, written=count, warning="")
-    if not db.HAS_PYMYSQL:
-        return dict(changed=False, skipped=False, written=0, warning=_warn("PyMySQL unavailable"))
     conn = None
     try:
+        params = _db_params(env, p.get("timeout"))
+        if params is None:
+            return dict(changed=False, skipped=True, written=0, warning="")
+        if not any(v.get("ok") for v in (p.get("vcenters") or ())):
+            return dict(changed=False, skipped=True, written=0, warning="")
+        if check_mode:
+            ok_names = {str(v.get("name") or "") for v in (p.get("vcenters") or ()) if v.get("ok")}
+            count = sum(1 for vm in (p.get("vms") or ()) if str(vm.get("vcenter") or "") in ok_names)
+            return dict(changed=False, skipped=False, written=count, warning="")
+        if not db.HAS_PYMYSQL:
+            return dict(changed=False, skipped=False, written=0, warning=_warn("PyMySQL unavailable"))
         conn, _ = db.connect(params)
-        present, _ = store.schema(conn, create=bool(p.get("create", True)), require_version=not bool(p.get("create", True)))
-        if not present:
-            return dict(changed=False, skipped=False, written=0, warning=_warn("vm_rightsize_result missing"))
         written = store.write_results(
             conn,
             p.get("vms") or [],
@@ -97,18 +93,17 @@ def save_results(p, env, check_mode=False):
             opts=p.get("opts") or {},
             replace_vcenters=bool(p.get("replace_vcenters", True)),
             vc_uuids=p.get("vc_uuids") or {},
+            create=bool(p.get("create", True)),
         )
-        return dict(changed=True, skipped=False, written=written, warning="")
+        return dict(changed=bool(written), skipped=False, written=written, warning="")
     except store.SchemaMismatch:
-        return dict(changed=False, skipped=False, written=0, warning=_warn("missing or unsupported vm_rightsize schema version"))
+        return dict(changed=False, skipped=False, written=0, warning=_warn("schema mismatch"))
     except Exception as exc:  # noqa: BLE001 - never fail the report or leak credentials
-        reason = db.explain(exc, params) if conn is not None else "report database unavailable"
-        if params.get("password"):
-            reason = reason.replace(params["password"], "[redacted]")
-        if any(tok in reason.lower() for tok in ("denied", "command", "privilege", "access")):
-            reason = "write permission denied"
-        elif conn is not None:
-            reason = reason[:180]
+        reason = "unavailable" if conn is None else "write error"
+        if isinstance(exc, (ValueError, TypeError)) and conn is None:
+            reason = "invalid settings"
+        elif "denied" in str(exc).lower():
+            reason = "permission denied"
         return dict(changed=False, skipped=False, written=0, warning=_warn(reason))
     finally:
         if conn is not None:
@@ -128,7 +123,7 @@ def main():
             opts=dict(type="dict", default={}),
             create=dict(type="bool", default=True),
             replace_vcenters=dict(type="bool", default=True),
-            timeout=dict(type="int", default=10),
+            timeout=dict(type="raw", default=10),
         ),
         supports_check_mode=True,
     )

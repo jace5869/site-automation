@@ -127,6 +127,97 @@ class ViRightsizeBrowserTests(unittest.TestCase):
         self.assertEqual(len(tops), 4, tops)
         self.assertLessEqual(max(tops) - min(tops), 2, "tab row wrapped: %r" % (tops,))
 
+    def _browser(self, raw_db, script):
+        browser = rf.find_browser()
+        if not browser:
+            self.skipTest("no headless Chrome found")
+        url = self._start_server({"ops_doc": load_base_sample()}, raw_db)
+        cdp = rf.CdpClient(browser, width=1280, height=900)
+        self.addCleanup(cdp.close)
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", source="""
+          window.errors = [];
+          window.addEventListener("error", e => errors.push(e.message));
+          window.addEventListener("unhandledrejection", e => errors.push(String(e.reason)));
+        """ + script)
+        return cdp, url + "/portal/ops?freeze=1"
+
+    def test_throwing_hooks_leave_other_tabs_working(self):
+        raw = sqlite3.connect(":memory:", check_same_thread=False)
+        self.addCleanup(raw.close)
+        cdp, url = self._browser(raw, """
+          window.calls = [];
+          Object.defineProperty(window, 'SARightsize', {
+            set() {},
+            get() { return new Proxy({}, {get: (_, k) => () => { calls.push(k); throw Error('tab fault'); }}); }
+          });
+        """)
+        cdp.go(url + "#rightsize/vm/a")
+        self.assertTrue(cdp.wait_js("!!window.__viOps && !!__viOps.getData()"))
+        cdp.js("""[...document.querySelectorAll('.gl-head-r button')].find(b => /More/.test(b.textContent)).click();
+                  document.querySelector('.gl-menu:not([hidden]) button').click();
+                  __viOps.refresh()""")
+        self.assertTrue(cdp.wait_js("calls.includes('refresh')"))
+        self.assertEqual(set(cdp.js("calls")), {"init", "tabCount", "render", "setSite", "route", "refresh"})
+        self.assertEqual(cdp.js("document.querySelector('[data-pane=rightsize]').innerText"), "Could not display Right-sizing.")
+        for tab in ("overview", "vmware", "netapp"):
+            self.assertTrue(cdp.js("""(() => {
+              document.querySelector('[data-tab=%s]').click();
+              const pane = document.querySelector('[data-pane=%s]');
+              return !pane.hidden && pane.innerText.length > 30 && !pane.innerText.includes('Could not display Right-sizing');
+            })()""" % (tab, tab)))
+        self.assertEqual(cdp.js("errors"), [])
+
+    def test_loading_limits_map_route_and_refresh(self):
+        raw = sqlite3.connect(":memory:", check_same_thread=False)
+        self.addCleanup(raw.close)
+        busy = [_make_vm("add%04d" % i, cluster="__proto__" if i % 2 else "constructor",
+                         cpu_p95=91, busy_days=4) for i in range(rs_db.ROW_LIMIT)]
+        self._seed_db(raw, [_make_vm("a-target", cluster="")] + busy, "2026-12-27T06:00:00Z")
+        cdp, url = self._browser(raw, """
+          localStorage.setItem('sa.virs.view', 'map');
+          window.reads = 0;
+          window.updates = 0;
+          document.addEventListener('vi-rightsize-updated', () => updates++);
+          const orig = window.fetch;
+          window.fetch = (...args) => {
+            if (String(args[0]).includes('/api/ops/rightsize') && ++reads === 1) {
+              return new Promise(resolve => window.resumeRead = () => resolve(orig(...args)));
+            }
+            return orig(...args);
+          };
+        """)
+        cdp.go(url + "#rightsize")
+        self.assertTrue(cdp.wait_js("!!window.resumeRead && !!__viOps.getData()"))
+        self.assertIn("Reading right-sizing", cdp.js("document.querySelector('[data-pane=rightsize]').innerText"))
+        self.assertFalse(cdp.js("!!document.querySelector('[data-rs-empty]')"))
+        cdp.js("resumeRead()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('.rsc-map')"))
+        txt = cdp.js("document.querySelector('[data-pane=rightsize]').innerText")
+        self.assertIn("showing 1000 of 1001", txt)
+        self.assertIn("showing 300 of 1000 dots", txt)
+        self.assertEqual(cdp.js("document.querySelectorAll('.rsc-dot').length"), 300)
+        cdp.js("""[...document.querySelectorAll('.gl-head-r button')].find(b => /More/.test(b.textContent)).click();
+                  document.querySelectorAll('.gl-menu:not([hidden]) button')[1].click()""")
+        self.assertFalse(cdp.js("document.querySelector('.gl-site-pill').hidden"))
+        cdp.js("location.hash = 'rightsize/vm/vc-a%3Auuid-a-target'")
+        self.assertTrue(cdp.wait_js("!!document.getElementById('rs-vm-vc-a:uuid-a-target')?.querySelector('.rs-detail')"))
+        self.assertTrue(cdp.js("document.querySelector('.gl-site-pill').hidden"))
+        cdp.js("window.kept = document.querySelector('.rs-detail'); window.prev = updates; __viOps.refresh()")
+        self.assertTrue(cdp.wait_js("updates > prev && reads === 2"))
+        self.assertTrue(cdp.js("kept.isConnected"))
+        cdp.js("""document.querySelector('[data-rs-view=table]').click()""")
+        self.assertEqual(cdp.js("document.querySelectorAll('.rsa-grp').length"), 3)
+        cdp.js("""(() => {
+          const s = document.querySelector('[data-pane=rightsize] select[aria-label=Cluster]');
+          s.value = [...s.options].find(o => o.textContent.includes('(no cluster)')).value;
+          s.dispatchEvent(new Event('change'));
+        })()""")
+        self.assertEqual(cdp.js("document.querySelectorAll('.rsa-row').length"), 1)
+        self.assertEqual(cdp.js("errors"), [])
+        cdp.go(url + "&wall=1")
+        self.assertTrue(cdp.wait_js("!!window.__viOps && !!__viOps.getData()"))
+        self.assertEqual(cdp.js("reads"), 0)
+
     def test_rightsize_tab_views_ticks_copy_map_stale_empty_and_overflow(self):
         browser = rf.find_browser()
         if not browser:
@@ -211,6 +302,18 @@ class ViRightsizeBrowserTests(unittest.TestCase):
         copied = cdp.js("window.__copied")
         self.assertIn("VM right-sizing (2 VMs)", copied)
         self.assertIn("vCenter collector", copied)
+        self.assertEqual(copied.count("Stale · from "), 2)
+        self.assertIn("Stale · from ", cdp.js("document.querySelector('.rsb-row').innerText"))
+
+        # A newer vCenter must not remove the stale cue from these tickets.
+        fresh = _make_vm("zz-fresh", vcenter="vc2.corp.example.mil", vc_uuid="vc-b")
+        rs_db.write_results(SqliteRightsizeConn(raw_db), rs_filters.vm_rightsize([fresh]),
+                            [dict(name=fresh["vcenter"], ok=True)], dt.datetime.now(dt.timezone.utc))
+        cdp.js("window.__copied = ''; __viOps.refresh()")
+        self.assertTrue(cdp.wait_js("!!document.querySelector('[data-rs-fresh=ok]')"))
+        cdp.js("document.querySelector('[data-rs-copy]').click()")
+        self.assertTrue(cdp.wait_js("window.__copied.length > 0"))
+        self.assertEqual(cdp.js("window.__copied").count("Stale · from "), 2)
 
         # No side scroll on Lanes at 1280 + 800 light & dark, tab row single line at 800
         for theme in ("light", "dark"):

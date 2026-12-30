@@ -8,11 +8,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-import threading
 import unittest
-import urllib.error
-import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -77,6 +73,15 @@ class SqliteRightsizeConn:
     def __init__(self, shared_conn=None):
         self.raw = shared_conn if shared_conn is not None else sqlite3.connect(":memory:", check_same_thread=False)
         self.closed = False
+        self.locked = False
+        self.timeout_ms = None
+        self.raw.create_function("JSON_EXTRACT", 2, self.extract)
+
+    @staticmethod
+    def extract(blob, path):
+        # MySQL returns JSON even for scalar strings.
+        doc = json.loads(blob or "{}")
+        return json.dumps(doc[path[2:]]) if path[2:] in doc else None
 
     def cursor(self):
         conn = self
@@ -87,6 +92,16 @@ class SqliteRightsizeConn:
 
             def execute(self, sql, args=()):
                 q = sql
+                if q.startswith("SELECT GET_LOCK"):
+                    self._rows = [(int(not conn.locked),)]
+                    conn.locked = True
+                    return 1
+                if q.startswith("SELECT RELEASE_LOCK"):
+                    conn.locked = False
+                    return 1
+                if q.startswith("SET SESSION MAX_EXECUTION_TIME="):
+                    conn.timeout_ms = int(q.split("=")[1])
+                    return 0
                 if q.lstrip().upper().startswith("CREATE TABLE"):
                     q = _sqlite_ddl(q)
                 elif "information_schema.tables" in q:
@@ -106,6 +121,8 @@ class SqliteRightsizeConn:
 
             def executemany(self, sql, rows):
                 q = sql.replace("%s", "?")
+                q = q.replace(" AS incoming ON DUPLICATE KEY UPDATE ", " ON CONFLICT(vc_uuid,vm_key) DO UPDATE SET ")
+                q = q.replace("=incoming.", "=excluded.")
                 norm_rows = [
                     tuple(a.strftime("%Y-%m-%d %H:%M:%S") if isinstance(a, dt.datetime) else a for a in r)
                     for r in rows
@@ -203,12 +220,151 @@ class RightsizeDbAndWriterTests(unittest.TestCase):
         self.db = SqliteRightsizeConn()
         self.addCleanup(self.db.raw.close)
 
-    def test_sql_is_mysql84_and_only_full_group_by_safe(self):
-        # No deprecated VALUES() inside ON DUPLICATE KEY UPDATE.
-        self.assertNotIn("ON DUPLICATE KEY UPDATE", rs_db.INSERT_SQL)
-        self.assertIn("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin", rs_db.CREATE)
-        self.assertEqual(rs_db.COMPONENT, "vm_rightsize")
-        self.assertEqual(rs_db.SCHEMA_VERSION, 1)
+    @unittest.skipUnless(os.environ.get("RSTAB_MYSQL_SOCKET"), "needs a local MySQL 8.4 test socket")
+    def test_mysql84_strict_concurrent_replacement(self):
+        """Use a disposable schema on a local test server with CREATE DATABASE permission."""
+        import concurrent.futures
+        import threading
+        import uuid
+        import pymysql
+
+        def connect(database=None):
+            conn = pymysql.connect(unix_socket=os.environ["RSTAB_MYSQL_SOCKET"], database=database,
+                                   user=os.environ.get("MYSQL_USER", "root"), password=os.environ.get("MYSQL_PASSWORD", ""),
+                                   charset="utf8mb4", sql_mode="STRICT_ALL_TABLES,ONLY_FULL_GROUP_BY", read_timeout=10)
+            self.addCleanup(conn.close)
+            return conn
+
+        admin = connect().cursor()
+        admin.execute("SELECT VERSION()")
+        self.assertTrue(admin.fetchone()[0].startswith("8.4."))
+        name = "test_rightsize_" + uuid.uuid4().hex
+        admin.execute("CREATE DATABASE " + name)
+        self.addCleanup(admin.execute, "DROP DATABASE " + name)
+        writer, other, reader = connect(name), connect(name), connect(name)
+        old = [_make_vm("old"), _make_vm("previous")]
+        new = [_make_vm("new"), _make_vm("a'文" * 100, ready_p95=None)]
+        vc = [dict(name=old[0]["vcenter"], ok=True)]
+        rs_db.write_results(writer, old, vc, "2026-12-27", create=True)
+        ready, release = threading.Event(), threading.Event()
+        commit = writer.commit
+
+        def pause():
+            ready.set()
+            if not release.wait(5):
+                raise RuntimeError("test commit timeout")
+            commit()
+
+        with patch.object(writer, "commit", pause), concurrent.futures.ThreadPoolExecutor(2) as pool:
+            first = pool.submit(rs_db.write_results, writer, new, vc, "2026-12-30")
+            try:
+                self.assertTrue(ready.wait(5))
+                second = pool.submit(rs_db.write_results, other, old, vc, "2026-12-29")
+                self.assertEqual([r["name"] for r in rs_db.read_results(reader)["rows"]], ["old", "previous"])
+                reader.commit()
+                with self.assertRaises(concurrent.futures.TimeoutError):
+                    second.result(timeout=0.1)
+            finally:
+                release.set()
+            self.assertEqual((first.result(), second.result()), (2, 0))
+        changed = dict(new[0], name="updated")
+        rs_db.write_results(other, [changed], vc, "2026-12-31", replace_vcenters=False)
+        self.assertEqual([r["name"] for r in rs_db.read_results(reader)["rows"]], [new[1]["name"][:255], "updated"])
+
+    def test_batch_rollback_and_bounded_read(self):
+        old = rs_filters.vm_rightsize([_make_vm("previous"), _make_vm("also-previous")])
+        vc = [dict(name=old[0]["vcenter"], ok=True)]
+        rs_db.write_results(self.db, old, vc, "2026-12-28", create=True)
+        before = rs_db.read_results(self.db)
+        # Fail after the DELETE and a successful 500-row batch.
+        self.db.raw.execute("""CREATE TRIGGER stop_batch BEFORE INSERT ON vm_rightsize_result
+            WHEN NEW.name='vm-0500' BEGIN SELECT RAISE(ABORT,'later batch'); END""")
+        vms = [_make_vm("vm-%04d" % i, ready_p95=None) for i in range(rs_db.ROW_LIMIT + 1)]
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "later batch"):
+            rs_db.write_results(self.db, vms, vc, "2026-12-29")
+        self.assertFalse(self.db.locked)
+        self.assertEqual(rs_db.read_results(self.db), before)
+        self.db.raw.execute("DROP TRIGGER stop_batch")
+        name = "a'Ä" + "文" * 297
+        vms[0]["name"] = name
+        rs_db.write_results(self.db, vms, vc, "2026-12-30")
+        result = rs_db.read_results(self.db)
+        self.assertEqual((len(result["rows"]), result["total"]), (rs_db.ROW_LIMIT, len(vms)))
+        self.assertEqual(result["rows"][0]["name"], name[:255])
+        self.assertIsNone(result["rows"][0]["ready_p95"])
+        self.assertLessEqual(self.db.timeout_ms, 5000)
+
+    def test_mixed_high_ready_matches_released_report(self):
+        from test_report_fit import EmailTiles, render
+        vm = _make_vm("mix", collector_days=21, aria_days=39, ready_p95=8)
+        # Sized row from the release base, before the tab added its private fields.
+        released = [dict(vm, size=dict(
+            name="mix", verdict="About right", why=[], watch=[], doubts=[], confidence="", taken=False,
+            disk=None, freed_vcpus=0, freed_gb=0, cpu=dict(now=8, suggested=8, change=""),
+            mem=dict(now=32, suggested=32, change=""),
+            notes=["No cuts suggested. Aria history has no ballooning, swap or ready counters.",
+                   "It waits for a physical CPU (CPU ready 8%): the ESXi host is busy."],
+            history=["5-minute values, 60 days", "History since 2026-10-31 - from vCenter collector / Aria Operations"]))]
+        email = EmailTiles()
+        env = email._env()
+        xlsx = _load_mod("rs_xlsx", ROOT / "roles/site_email/library/site_xlsx.py")
+
+        def outputs(rows):
+            doc = rs_filters.vm_rightsize_doc({}, rows)
+            pages = [render(look, rs_filters.vm_rightsize_web(doc)) for look in ("ops", "atlas", "brief")]
+            sheets = rs_filters.vm_rightsize_xlsx(rows)
+            xml = [xlsx.sheet_xml(sheet["columns"], sheet["rows"]) for sheet in sheets]
+            return pages, email._render(env, doc), xml, rs_filters.vm_rightsize_lines(rows)
+
+        current = rs_filters.vm_rightsize([vm])
+        self.assertEqual(current[0]["size"]["held_cpu"], 4)
+        self.assertEqual(outputs(current), outputs(released))
+
+    def test_save_failures_warn_once_after_publication(self):
+        tasks = yaml.safe_load((ROOT / "roles/vmware_vm/tasks/rightsize.yml").read_text())
+        report = next(t for t in tasks if t.get("ansible.builtin.include_tasks") == "report.yml")
+        save = next(t for t in tasks if "site_vm_rightsize_db" in t)
+        self.assertLess(tasks.index(report), tasks.index(save))
+        self.assertIs(save["failed_when"], False)
+        self.assertNotIn("_vm_rs_db", str(report))
+        vm = _make_vm("app01")
+        params = dict(vms=[vm], vcenters=[dict(name=vm["vcenter"], ok=True)], read_at="2026-12-30")
+        env = dict(REPORT_DB_HOST="192.0.2.1", REPORT_DB_USER="writer", REPORT_DB_PASSWORD="test-only")
+        rs_db.schema(self.db, True)
+        for failure in ("port", "timeout", "down", "login", "old", "unversioned"):
+            with self.subTest(failure=failure), patch.object(report_db, "HAS_PYMYSQL", True), \
+                    patch.object(report_db, "connect", return_value=(self.db, "")) as connect, \
+                    patch.object(rs_mod, "AnsibleModule") as module:
+                config = dict(env)
+                module.return_value.params = dict(params, timeout="bad" if failure == "timeout" else 10)
+                module.return_value.check_mode = False
+                if failure == "port":
+                    config["REPORT_DB_PORT"] = "bad"
+                elif failure in ("down", "login"):
+                    connect.side_effect = OSError("down" if failure == "down" else "Access denied\ntest-only")
+                elif failure == "old":
+                    self.db.raw.execute("UPDATE schema_version SET version=99")
+                elif failure == "unversioned":
+                    self.db.raw.execute("DELETE FROM schema_version")
+                self.db.commit()
+                with patch.dict(os.environ, config, clear=True):
+                    rs_mod.main()
+                module.return_value.exit_json.assert_called_once()
+                warn = module.return_value.warn
+                warn.assert_called_once()
+                line = warn.call_args.args[0]
+                self.assertTrue(line.startswith("SA-RIGHT-02:"))
+                self.assertNotIn("test-only", line)
+                self.assertEqual(len(line.splitlines()), 1)
+                if failure in ("port", "timeout"):
+                    connect.assert_not_called()
+                if failure in ("old", "unversioned"):
+                    with self.assertRaises(rs_db.SchemaMismatch):
+                        rs_db.schema(self.db, create=True)
+        self.assertEqual(self.db.raw.execute("SELECT * FROM schema_version").fetchall(), [])
+        self.db.raw.execute("DROP TABLE schema_version")
+        with self.assertRaises(rs_db.SchemaMismatch):
+            rs_db.schema(self.db, create=True)
 
     def test_schema_creation_and_mismatch(self):
         present, created = rs_db.schema(self.db, create=True)
@@ -286,19 +442,33 @@ class RightsizeDbAndWriterTests(unittest.TestCase):
                          ("vCenter collector + Aria Operations", "vCenter collector (16 d) + Aria Operations (44 d), 2 Aria days left out"))
         self.assertEqual(rs_db.source_words("none", 0, 0, 2, 0, 7), ("No history", "No history (2 of 7 d)"))
 
-    def test_replace_full_vs_filtered_and_rollback(self):
+    def test_replace_full_vs_filtered_and_older(self):
         rs_db.schema(self.db, create=True)
         v1 = rs_filters.vm_rightsize([_make_vm("vm-1"), _make_vm("vm-2")])
         vc = [{"name": "sitea-vc01.corp.example.mil", "ok": True}]
         rs_db.write_results(self.db, v1, vc, "2026-12-30T05:30:00Z", replace_vcenters=True, vc_uuids={"sitea-vc01.corp.example.mil": "vc-a"})
-        # Filtered run updates vm-1 only and keeps vm-2
+        self.db.raw.execute("UPDATE vm_rightsize_result SET datacenter='DC2' WHERE name='vm-2'")
+        self.db.commit()
+        for key in ("datacenter", "clusters", "vms"):
+            scope = dict(datacenter=" ", clusters=[" "], vms=[" "])
+            self.assertTrue(rs_collect.normalize_scope(scope))
+            scope[key] = " DC1 " if key == "datacenter" else [" app01 "]
+            self.assertFalse(rs_collect.normalize_scope(scope))
+        # Restricted run updates vm-1 without even deleting it temporarily.
+        self.db.raw.execute("""CREATE TRIGGER prevent_delete BEFORE DELETE ON vm_rightsize_result
+            BEGIN SELECT RAISE(ABORT,'unexpected DELETE'); END""")
         v2 = rs_filters.vm_rightsize([_make_vm("vm-1", cpu_p95=92, busy_days=4, peak=95)])
-        rs_db.write_results(self.db, v2, vc, "2026-12-30T06:00:00Z", replace_vcenters=False, vc_uuids={"sitea-vc01.corp.example.mil": "vc-a"})
+        rs_db.write_results(self.db, v2, vc, "2026-12-30T06:00:00Z", replace_vcenters=rs_collect.normalize_scope(dict(datacenter=" DC1 ")))
         rows = {r["name"]: r for r in rs_db.read_results(self.db)["rows"]}
         self.assertEqual(set(rows), {"vm-1", "vm-2"})
         self.assertEqual(rows["vm-1"]["next_step"], "add")
-        # Full run removes vm-2
-        rs_db.write_results(self.db, v2, vc, "2026-12-30T07:00:00Z", replace_vcenters=True, vc_uuids={"sitea-vc01.corp.example.mil": "vc-a"})
+        self.assertEqual(rows["vm-2"]["datacenter"], "DC2")
+        for full in (True, False):
+            self.assertEqual(rs_db.write_results(self.db, v1, vc, "2026-12-30T05:55:00Z", replace_vcenters=full), 0)
+        self.assertEqual({r["name"]: r for r in rs_db.read_results(self.db)["rows"]}, rows)
+        self.db.raw.execute("DROP TRIGGER prevent_delete")
+        # Full run removes vm-2 even without an explicit UUID map.
+        rs_db.write_results(self.db, v2, vc, "2026-12-30T07:00:00Z", replace_vcenters=True)
         rows2 = {r["name"]: r for r in rs_db.read_results(self.db)["rows"]}
         self.assertEqual(set(rows2), {"vm-1"})
 
@@ -385,6 +555,49 @@ class RightsizeReaderTests(unittest.TestCase):
         self.assertTrue(stale["stale"])
         self.assertGreater(stale["age_s"], 36 * 3600)
 
+    def test_namesakes_stable_refs_and_exact_vcenter_without_live_data(self):
+        vc1, vc10 = "vc1.corp.example.mil", "vc10.corp.example.mil"
+        vms = [_make_vm("same", vcenter=vc1, moid="vm/1", vm_uuid="a"),
+               _make_vm("same", vcenter=vc1, moid="vm-2", vm_uuid="b"),
+               _make_vm("same", vcenter=vc10, vc_uuid="vc-b", moid="vm-3", vm_uuid="c"),
+               _make_vm("unique", vcenter=vc1, moid="vm-4", vm_uuid="d")]
+        rs_db.write_results(self.conn_fn(), vms, [dict(name=v, ok=True) for v in (vc1, vc10)], "2026-12-30", create=True)
+        reader = ops_rightsize.RightsizeReader(self.conn_fn)
+        entries = [dict(kind="vm", mode="hide", name="same", where=vc1),
+                   dict(kind="vm", mode="hide", name="unique", where=vc10 + " · PROD"),
+                   dict(kind="vm", mode="hide", name="unique", where=vc1, ref=vc1 + ":vm-99")]
+        doc = reader.read(hide_choices=dict(entries=entries))
+        self.assertEqual(len(doc["vms"]), 4)
+        with patch.object(ops_rightsize.rs_db, "ROW_LIMIT", 1):
+            first = reader.read(hide_choices=dict(entries=entries))
+            self.assertEqual((first["shown"], first["total"], len(first["vms"])), (1, 4, 1))
+        entries.extend([dict(kind="vm", mode="hide", name="same", ref=vc1 + ":vm%2F1"),
+                        dict(kind="vm", mode="show", name="same", ref=vc1 + ":vm-2"),
+                        dict(kind="vm", mode="hide", name="unique", where=vc1 + " · PROD")])
+        rules = [dict(scope="prefix", what="vm", value="sa", mode="hide")]
+        doc = reader.read(hide_choices=dict(entries=entries, rules=rules))
+        self.assertEqual([v["vm_uuid"] for v in doc["vms"]], ["b"])
+
+    def test_same_cluster_different_reports_and_limits(self):
+        vc1, vc2 = "vc1.corp.example.mil", "vc2.corp.example.mil"
+        live = dict(vmware=dict(clusters=[dict(name="PROD", vc=vc1, site="SITEA", cpu_avg=42),
+                                          dict(name="PROD", vc=vc2, site="SITEB", cpu_avg=73)]))
+        for vc, stamp, threshold in ((vc1, "2026-12-27", 3), (vc2, "2026-12-30", 6)):
+            vm = _make_vm("app", vcenter=vc, vc_uuid=vc[:3], cluster="PROD", cpu_p95=91, busy_days=4, ready_p95=4)
+            opts = dict(ready_warn_pct=threshold, min_days=10, cpu_target_pct=65)
+            rs_db.write_results(self.conn_fn(), rs_filters.vm_rightsize([vm], opts), [dict(name=vc, ok=True)],
+                                stamp, opts=opts, create=True)
+        doc = ops_rightsize.RightsizeReader(self.conn_fn).read(now=self.now, live_doc=live)
+        self.assertEqual([(c["site"], c["cpu_avg"]) for c in doc["clusters"]], [("SITEA", 42), ("SITEB", 73)])
+        older, newer = doc["vms"]
+        self.assertEqual((older["site"], older["lane"], older["lane_reason"]), ("SITEA", "check", "Waits for CPU"))
+        self.assertEqual((newer["site"], newer["lane"]), ("SITEB", "add"))
+        self.assertTrue(older["stale"])
+        self.assertFalse(newer["stale"])
+        self.assertIn("27 Dec", older["run_text"])
+        self.assertEqual((older["rules"]["ready_warn"], newer["rules"]["ready_warn"]), (3, 6))
+        self.assertEqual((older["rules"]["min_days"], older["rules"]["cpu_target"]), (10, 65))
+
     def test_hide_never_hide_ignore_expired_and_exclude(self):
         self._seed([
             _make_vm("app-keep"),
@@ -448,6 +661,43 @@ class CatalogScheduleAndPortalRouteTests(unittest.TestCase):
             {"name": entry["name"], "rrule": entry["schedule"], "enabled": False, "extra_data": {}},
         )
 
+    def test_existing_template_schedule_twice(self):
+        entries = yaml.safe_load((ROOT / "aap/job_templates.yml").read_text())["job_templates"]
+        entry = next(e for e in entries if e["playbook"] == "playbooks/vm_rightsizing_report.yml")
+        schedules = [dict(name="local", enabled=True)]
+        api = Mock()
+
+        def call(method, path, body=None):
+            if method == "GET":
+                self.assertEqual(path, "job_templates/7/schedules/?page_size=200")
+                return 200, dict(results=schedules)
+            self.assertEqual((method, path), ("POST", "job_templates/7/schedules/"))
+            schedules.append(body)
+            return 201, body
+
+        api.call.side_effect = call
+        job = setup.Templates(api, dict(catalog=[entry], only=[], schedules=False, overwrite=False, label_portal="none"), False)
+        job.resolve = Mock()
+        job.org_id, job.project, job.ees, job.creds = 1, 3, {}, dict(vmware=[])
+        existing = dict(id=7, name=entry["name"], organization=1, project=3, playbook=entry["playbook"],
+                        ask_variables_on_launch=False, ask_job_type_on_launch=True, ask_inventory_on_launch=False,
+                        allow_simultaneous=False)
+        job.all = lambda path: [existing] if path == "job_templates/" else []
+        job.run_all()
+        api.call.assert_not_called()
+        job.p["schedules"] = True
+        job.run_all()
+        self.assertTrue(job.wrote)
+        self.assertEqual(schedules, [dict(name="local", enabled=True),
+                                    dict(name=entry["name"], rrule=entry["schedule"], enabled=False, extra_data={})])
+        schedules[1].update(enabled=True, rrule="locally edited")
+        job.run_all()
+        self.assertFalse(job.wrote)
+        self.assertEqual(len(schedules), 2)
+        self.assertTrue(schedules[1]["enabled"])
+        self.assertEqual(schedules[1]["rrule"], "locally edited")
+        self.assertFalse(job.problems)
+
     def test_api_ops_rightsize_route(self):
         tmp = tempfile.mkdtemp(prefix="rs-route-", dir=os.environ.get("TMPDIR"))
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -472,32 +722,25 @@ class CatalogScheduleAndPortalRouteTests(unittest.TestCase):
                             [{"name": "sitea-vc01.corp.example.mil", "ok": True}],
                             "2026-12-30T05:30:00Z", vc_uuids={"sitea-vc01.corp.example.mil": "vc-a"})
         static_dir = str(ROOT / "roles" / "site_portal_stack" / "files" / "static")
-        handler = sp.make_handler(cfg, portal, static_dir, rightsize_db=lambda: SqliteRightsizeConn(raw))
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.addCleanup(srv.shutdown)
-        self.addCleanup(srv.server_close)
-        url = "http://127.0.0.1:%d/api/ops/rightsize" % srv.server_address[1]
-        req = urllib.request.Request(url, headers={
-            "X-SSL-Client-Verify": "SUCCESS",
-            "X-SSL-Client-S-DN": "CN=VIEWER.CAROL.C.9999000003",
-            "X-Portal-Proxy-Secret": "test-secret",
-        })
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            self.assertEqual(resp.status, 200)
-            body = json.loads(resp.read().decode("utf-8"))
+        from page_access_fixture import grant_pages
+        from test_portal_admin import Admin
+        self.handler = sp.make_handler(cfg, portal, static_dir, rightsize_db=lambda: SqliteRightsizeConn(raw))
+        viewer = "VIEWER.CAROL.C.9999000003"
+
+        def get(cn):
+            return Admin.http(self, "/api/ops/rightsize", cn, extra={"X-Portal-Proxy-Secret": "test-secret"})
+
+        status, content, _ = get(viewer)
+        self.assertEqual(status, 200)
+        body = json.loads(content)
         self.assertEqual(body["state"], "ok")
         self.assertEqual(body["vms"][0]["name"], "app-big")
-
-        # Outsider is refused (403)
-        req_bad = urllib.request.Request(url, headers={
-            "X-SSL-Client-Verify": "SUCCESS",
-            "X-SSL-Client-S-DN": "CN=OUTSIDER.DAN.D.9999000004",
-            "X-Portal-Proxy-Secret": "test-secret",
-        })
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            urllib.request.urlopen(req_bad, timeout=10)
-        self.assertEqual(ctx.exception.code, 403)
+        self.assertEqual(get("OUTSIDER.DAN.D.9999000004")[0], 403)
+        blocked = {"ops": {"blocked": [{"edipi": "9999000003"}]}}
+        with patch.object(cfg, "_page_policy", return_value=(blocked, blocked)):
+            self.assertEqual(get(viewer)[0], 403)
+        grant_pages(cfg, ["ops"], ["ADMIN.ALICE.A.9999000001"])
+        self.assertEqual(get(viewer)[0], 403)
 
 
 if __name__ == "__main__":

@@ -3,9 +3,8 @@
 """AAP - set up job templates (playbooks/aap_templates_setup.yml): the job templates of aap/job_templates.yml (the catalog,
 one per template of docs/JOB_TEMPLATES.md), made in AAP through its own API, or checked against it. A missing one is made;
 one that differs is listed field by field and brought right only with overwrite. Adds catalog survey questions and
-refreshes certificate team choices from inventory. Adds a catalog schedule on creation only (1.205.0: one that needs the
-survey's answers is added after the survey, and again on a later run while it is missing). Never changes existing schedules. A
-template running the same playbook under another name is listed, not made twice. Everything is read and checked first;
+refreshes certificate team choices from inventory. Also adds missing disabled schedules to existing catalog jobs.
+Never changes existing schedules. A template running the same playbook under another name is listed, not made twice. Everything is read and checked first;
 in check mode nothing is written. Only a credential's id, name and type are read out. 1.79.19: match brings named
 fields right without overwrite (credentials only added); renamed reads a Check run's renames (site_aap_rename) as done;
 create_missing: false makes no template. Standard library only."""
@@ -46,7 +45,7 @@ options:
     Network EE's).", type: list, elements: str, default: []}
   create_missing: {description: "1.79.19: false = a catalog template not in AAP is not made, only counted (renames and match
     only).", type: bool, default: true}
-  schedules: {description: "Add each catalog template's initial schedule on creation (false = make no schedules).", type: bool, default: true}
+  schedules: {description: "Add initial schedules and missing disabled schedules (false = make no schedules).", type: bool, default: true}
   renamed: {description: "1.79.19: {old: new} - the renames a Check run of aap_templates_rename would make: the templates are read as
     renamed.", type: dict, default: {}}
   ca_path: {description: A CA file for AAP's HTTPS certificate., type: str, default: ''}
@@ -887,11 +886,14 @@ class Templates(object):
         self.survey_adds = {}
         team_choices = list(dict.fromkeys(team.strip() for team in self.p.get("cert_request_teams", []) if team.strip()))
         for e in self.p["catalog"]:
-            if not e.get("survey") or not self.wanted(e) or e["name"] in self.missing_credentials:
+            # Backfill disabled schedules only. Never enable a recurring job on upgrade.
+            backfill = (e.get("schedule") and e.get("schedule_enabled") is False and not e.get("schedule_answers")
+                        and self.p.get("schedules", True) and not self.check and e["name"] not in made)
+            if not (e.get("survey") or backfill) or not self.wanted(e) or e["name"] in self.missing_credentials:
                 continue
             name = e["name"]
             qs = [survey_question(dict(q, choices=team_choices) if q["variable"] == "cert_request_team" else q)
-                  for q in e["survey"] if q["variable"] != "cert_request_team" or team_choices]
+                  for q in e.get("survey", []) if q["variable"] != "cert_request_team" or team_choices]
             tid = self.tid.get(name)
             if tid is None:
                 if self.check and name in made:          # made in this run: it gets them all
@@ -911,6 +913,10 @@ class Templates(object):
                 self.row_of(name)["survey"] = ("no survey questions written: it runs %s%s, not %s from this project" % (
                     eff.get("playbook") or "another playbook",
                     "" if eff.get("project") == self.project else " from another project", e["playbook"]))
+                continue
+            if backfill:
+                self.ensure_schedule(tid, e)
+            if not e.get("survey"):
                 continue
             try:
                 path = "job_templates/%d/" % tid
@@ -1030,13 +1036,14 @@ class Templates(object):
             self.problems.append("the portal labels: %s (the labels added before it are listed)" % ex)
 
     def ensure_schedule(self, tid, entry):
-        """1.205.0 (review): a schedule that needs the survey's answers, made once the survey is on - also on a later run when
-        an earlier one failed. A schedule of that name there is left as it is. Its failure is said apart from the survey's."""
+        """Keep every existing schedule, including an edited copy of the catalog schedule."""
         try:
-            code, have = self.api.call("GET", "job_templates/%d/schedules/?page_size=200" % tid)
+            path = "job_templates/%d/schedules/" % tid
+            code, have = self.api.call("GET", path + "?page_size=200")
             if code != 200:
                 raise RuntimeError("its schedules could not be read (HTTP %d): %s" % (code, _why(code, have)))
-            if not any(s.get("name") == entry["name"] for s in (have or {}).get("results") or []):
+            schedules = self.all(path) if have.get("next") else have.get("results") or []
+            if not any(s.get("name") == entry["name"] for s in schedules):
                 self.create_schedule(tid, entry)
                 self.row_of(entry["name"])["schedule"] = "schedule added (off until you turn it on)"
         except RuntimeError as ex:

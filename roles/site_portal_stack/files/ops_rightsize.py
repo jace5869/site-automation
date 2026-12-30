@@ -9,7 +9,6 @@ from __future__ import absolute_import, division, print_function
 
 import datetime as dt
 import os
-import sys
 import time
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -72,11 +71,10 @@ def _fmt_run_time(ts_utc, zone_name):
 def _live_index(live_doc):
     """Build lightweight lookups for center, cluster load, service, priority, host_id, and vm_ref."""
     clusters = {}
-    clusters_by_name = {}
-    vms = {}
+    names = {}
     vms_by_moref = {}
     if not isinstance(live_doc, dict):
-        return clusters, clusters_by_name, vms, vms_by_moref
+        return clusters, names, vms_by_moref
 
     vm_meta = live_doc.get("vmware") or {}
     for cl in (vm_meta.get("clusters") or ()):
@@ -93,7 +91,6 @@ def _live_index(live_doc):
         }
         if cname:
             clusters[(vc.lower(), cname.lower())] = info
-            clusters_by_name.setdefault(cname.lower(), info)
 
     for vc_obj in (live_doc.get("vcenters") or ()):
         if not isinstance(vc_obj, dict):
@@ -107,11 +104,10 @@ def _live_index(live_doc):
                 continue
             cl_name = str(cl.get("name") or "")
             cl_key = (vc_name.lower(), cl_name.lower())
-            cl_info = clusters.get(cl_key) or clusters_by_name.get(cl_name.lower())
+            cl_info = clusters.get(cl_key)
             if cl_info is None and cl_name:
                 cl_info = {"site": vc_site, "cpu_avg": None, "mem_avg": None, "vc": vc_name, "name": cl_name}
                 clusters[cl_key] = cl_info
-                clusters_by_name.setdefault(cl_name.lower(), cl_info)
             for h in (cl.get("hosts") or ()):
                 if not isinstance(h, dict):
                     continue
@@ -138,13 +134,12 @@ def _live_index(live_doc):
                     if vc_name and vid:
                         vms_by_moref[(vc_name.lower(), vid)] = meta
                     if vc_name and vname:
-                        vms[(vc_name.lower(), vname.lower())] = meta
-                    if vc_short and vname:
-                        vms.setdefault((vc_short.lower(), vname.lower()), meta)
-    return clusters, clusters_by_name, vms, vms_by_moref
+                        key = (vc_name.lower(), vname.lower())
+                        names[key] = names.get(key, 0) + 1
+    return clusters, names, vms_by_moref
 
 
-def _resolve_hide(rec, vm_ref, hide_choices, today):
+def _resolve_hide(rec, vm_ref, hide_choices, today, unique):
     """Return ('', ''), ('hide', reason), ('ignore', reason), or ('show', reason) respecting exceptions."""
     if not isinstance(hide_choices, dict):
         return "", ""
@@ -165,24 +160,30 @@ def _resolve_hide(rec, vm_ref, hide_choices, today):
     vm_uuid = str(rec.get("vm_uuid") or "")
     vm_moref = str(rec.get("vm_moref") or "")
 
-    refs = set()
-    for r in (vm_ref, "%s:%s" % (vc_uuid, vm_key) if vc_uuid and vm_key else "",
-              "%s:%s" % (vc_uuid, vm_uuid) if vc_uuid and vm_uuid else "",
-              "%s:%s" % (vc_uuid, vm_moref) if vc_uuid and vm_moref else "",
-              vm_key, vm_uuid):
-        if r:
-            refs.add(r)
+    refs = {vm_ref} if vm_ref else set()
+    if vcenter and vm_moref:
+        refs.add(quote(vcenter.casefold(), safe="") + ":" + quote(vm_moref, safe=""))
+    if vc_uuid:
+        for key in (vm_uuid, vm_moref, vm_key):
+            if key and not key.startswith("name:"):
+                refs.add(vc_uuid + ":" + key)
 
     # 1. Direct entry wins (including mode="show" never-hide exception over a rule).
+    fallback = None
     for e in entries:
         if not isinstance(e, dict) or e.get("kind") != "vm" or not active(e):
             continue
         eref = str(e.get("ref") or "")
-        ename = str(e.get("name") or "")
-        ewhere = str(e.get("where") or "").lower()
-        vc_match = (not ewhere or vcenter.lower() in ewhere or vc_short.lower() in ewhere)
-        if (eref and eref in refs) or (ename and ename.lower() == name.lower() and vc_match):
-            return str(e.get("mode") or ""), str(e.get("reason") or "")
+        if eref:
+            if eref in refs:
+                return str(e.get("mode") or ""), str(e.get("reason") or "")
+            continue
+        where = str(e.get("where") or "").split(" · ", 1)[0].strip().casefold()
+        if (unique and where and where in (vcenter.casefold(), vc_short.casefold())
+                and name and str(e.get("name") or "").casefold() == name.casefold()):
+            fallback = str(e.get("mode") or ""), str(e.get("reason") or "")
+    if fallback:
+        return fallback
 
     # 2. Prefix rules matching VM names.
     for r in rules:
@@ -211,16 +212,14 @@ def _safe_id(rec):
     return raw.strip(":")
 
 
-def _format_row(rec, live_clusters, live_clusters_by_name, live_vms, live_vms_moref, ignored=False, min_days=7):
+def _format_row(rec, cl_info, vm_info, ignored=False):
     detail = rec.get("detail") or {}
+    rules = detail.get("rules") or {}
     vc = str(rec.get("vcenter") or "")
     vc_short = vc.split(".")[0]
     cl_name = str(rec.get("cluster") or "")
     vname = str(rec.get("name") or "")
     moref = str(rec.get("vm_moref") or "")
-
-    cl_info = live_clusters.get((vc.lower(), cl_name.lower())) or live_clusters_by_name.get(cl_name.lower()) or {}
-    vm_info = (live_vms_moref.get((vc.lower(), moref)) if moref else None) or live_vms.get((vc.lower(), vname.lower())) or live_vms.get((vc_short.lower(), vname.lower())) or {}
 
     site = str(vm_info.get("site") or cl_info.get("site") or "")
     src_key = str(rec.get("history_source") or "none")
@@ -228,7 +227,7 @@ def _format_row(rec, live_clusters, live_clusters_by_name, live_vms, live_vms_mo
     aria_d = int(rec.get("aria_days") or 0)
     days_used = float(rec.get("days_used") or 0.0)
     aria_left = int(rec.get("aria_left_out") or 0)
-    src_short, src_detail = rs_db.source_words(src_key, coll_d, aria_d, days_used, aria_left, min_days=min_days)
+    src_short, src_detail = rs_db.source_words(src_key, coll_d, aria_d, days_used, aria_left, min_days=rules.get("min_days"))
 
     cpu_now = int(rec.get("cpus_now") or 0)
     cpu_sug = int(rec.get("cpus_suggested") or cpu_now)
@@ -262,6 +261,8 @@ def _format_row(rec, live_clusters, live_clusters_by_name, live_vms, live_vms_mo
         "windows": bool(rec.get("windows")),
         "verdict": str(rec.get("verdict") or "About right"),
         "lane": str(rec.get("next_step") or "none"),
+        "lane_reason": detail.get("lane_reason") or "",
+        "rules": rules,
         "confidence": str(rec.get("confidence") or ""),
         "cpu": {"now": cpu_now, "sug": cpu_sug, "change": cpu_chg, "held": rec.get("cpus_held")},
         "mem": {"now": mem_now, "sug": mem_sug, "change": mem_chg, "held": rec.get("mem_gb_held")},
@@ -296,7 +297,6 @@ def _format_row(rec, live_clusters, live_clusters_by_name, live_vms, live_vms_mo
         "why": list(detail.get("why") or ()),
         "notes": list(detail.get("notes") or ()),
         "doubts": list(detail.get("doubts") or ()),
-        "history": list(detail.get("history") or ()),
         "ignored": bool(ignored),
         "run_at": rec["run_at"].strftime("%Y-%m-%dT%H:%M:%SZ") if rec.get("run_at") else "",
     }
@@ -361,7 +361,7 @@ class RightsizeReader:
             "hidden_count": 0,
             "ignored_count": 0,
             "excluded_count": 0,
-            "rules": {"cpu_target": 70, "cpu_high": 85, "mem_high": 90, "ready_warn": 5, "min_days": 7},
+            "total": 0, "shown": 0,
             "counts": _totals([]),
             "clusters": [],
             "vms": [],
@@ -394,7 +394,9 @@ class RightsizeReader:
             return self._base("empty", EMPTY_MESSAGE, now=now_ts)
 
         today = dt.datetime.fromtimestamp(now_ts, _tz(self.zone)).date().isoformat()
-        live_cl, live_cl_name, live_vm, live_vm_moref = _live_index(live_doc)
+        live_cl, live_names, live_vm_moref = _live_index(live_doc)
+        limits = ((live_doc or {}).get("vmware") or {}).get("limits") or {}
+        cpu_limit = (limits.get("cpu") or [None])[0]
         rows = res["rows"]
         vms_out = []
         hidden_count = ignored_count = excluded_count = 0
@@ -407,26 +409,31 @@ class RightsizeReader:
                 continue
             vc = str(rec.get("vcenter") or "")
             moref = str(rec.get("vm_moref") or "")
-            vm_info = (live_vm_moref.get((vc.lower(), moref)) if moref else None) or live_vm.get((vc.lower(), name.lower())) or {}
-            mode, _reason = _resolve_hide(rec, vm_info.get("vm_ref") or "", hide_choices, today)
+            vm_info = live_vm_moref.get((vc.lower(), moref), {})
+            unique = rec["namesakes"] == 1 and live_names.get((vc.lower(), name.lower()), 0) <= 1
+            mode, _reason = _resolve_hide(rec, vm_info.get("vm_ref"), hide_choices, today, unique)
             if mode == "hide":
                 hidden_count += 1
                 continue
             is_ignored = mode == "ignore"
             if is_ignored:
                 ignored_count += 1
-            item = _format_row(rec, live_cl, live_cl_name, live_vm, live_vm_moref, ignored=is_ignored)
+            cluster = rec.get("cluster") or ""
+            info = live_cl.get((vc.lower(), cluster.lower()), {})
+            item = _format_row(rec, info, vm_info, ignored=is_ignored)
+            stamp = rec["run_at"]
+            item["stale"] = now_ts - stamp.replace(tzinfo=dt.timezone.utc).timestamp() > self.stale_hours * 3600
+            item["run_text"] = _fmt_run_time(stamp, self.zone)
             vms_out.append(item)
-            ckey = item["cluster"] or "(no cluster)"
+            ckey = (vc, cluster)
             if ckey not in cl_map:
-                info = live_cl.get((vc.lower(), ckey.lower())) or live_cl_name.get(ckey.lower()) or {}
                 cl_map[ckey] = {
-                    "name": ckey,
+                    "name": cluster or "(no cluster)",
                     "site": item["site"] or str(info.get("site") or ""),
                     "vc": vc,
                     "cpu_avg": info.get("cpu_avg"),
                     "mem_avg": info.get("mem_avg"),
-                    "cpu_limit": 80,
+                    "cpu_limit": cpu_limit,
                 }
 
         run_at = res.get("run_at")
@@ -445,6 +452,7 @@ class RightsizeReader:
 
         out = self._base("ok", "", now=now_ts)
         out.update(
+            total=res["total"], shown=len(rows),
             stale=stale,
             run_at=run_iso,
             run_text=run_text,
