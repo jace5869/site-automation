@@ -359,7 +359,10 @@ class NodeNoteTests(unittest.TestCase):
                              ("bad_offset", dict(UnManageUntil="2026-01-01T12:00:00+00:60")),
                              ("offset", dict(UnManageUntil="2026-01-01T12:00:00+01:00")),
                              ("padded", dict(UnManageUntil=" 2026-01-01T11:00:00Z")),
-                             ("no_seconds", dict(UnManageUntil="2026-01-01T11:00Z"))):
+                             ("no_seconds", dict(UnManageUntil="2026-01-01T11:00Z")),
+                             # gate6: digits that are not 0-9
+                             ("wide_digits", dict(UnManageUntil="2026-\uff10\uff11-01T11:00:00Z")),
+                             ("arabic_digits", dict(UnManageUntil="\u0662\u0660\u0662\u0666-01-01T11:00:00Z"))):
             with self.subTest(name=name):
                 self.setUp()
                 self.after_write = change
@@ -381,7 +384,8 @@ class NodeNoteTests(unittest.TestCase):
         for now, text, written in (("2026-01-01T10:00:00Z", "2026-01-01T12:00:00", True),
                                    ("2026-10-25T00:30:00Z", "2026-10-25T02:30:00", False),      # 02:30 exists twice
                                    ("2026-03-29T00:30:00Z", "2026-03-29T02:30:00", False),      # 02:30 never exists
-                                   ("2026-03-29T00:30:00Z", "2026-03-29T03:30:00", True)):
+                                   ("2026-03-29T00:30:00Z", "2026-03-29T03:30:00", True),
+                                   ("2026-01-01T10:00:00Z", "2026-\uff10\uff11-01T12:00:00", False)):
             with self.subTest(text=text):
                 self.setUp()
                 self.now = sw.rs.parse(now)
