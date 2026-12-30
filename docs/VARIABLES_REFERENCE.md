@@ -3143,6 +3143,8 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_metrics_db_timeout` | `10` | seconds to connect |
 | `vm_metrics_point_days` | `100` | clear older blobs (0 = never) |
 | `vm_metrics_summary_days` | `400` | remove older rows including any points (0 = never) |
+| `vm_aria_mode` | `Check only` | ---- Optional VM history from Aria Operations (playbooks/vm_aria_import.yml) ---- Check only or Import. Ansible Check always reads only. |
+| `vm_aria_days` | `30` | 2, 7, 30, 60 or 90 days |
 | `vm_rightsize_db` | `true` | ---- VM right-sizing report (playbooks/vm_rightsizing_report.yml) ---- vCenter's own statistics only (statistics level 1, vCenter's default, is enough). Suggestions only: nothing is changed. read stored 5-minute values with an optional Report database credential (SELECT only) |
 | `vm_rightsize_db_days` | `60` | rolling window, capped at vm_metrics_point_days unless retention is unlimited |
 | `vm_rightsize_days` | `30` | days of history (at most 30: what vCenter keeps of 2-hour averages) |

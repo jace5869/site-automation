@@ -133,6 +133,13 @@ def _history(st, cpus):
     source = {300: "5-minute values", 1800: "vCenter 30-minute averages"}.get(st.get("interval"), "vCenter 2-hour averages")
     days = _num(st.get("days") or 0)
     lines = ["%s, %s day%s" % (source, days, "" if days == 1 else "s")]
+    if st.get("history_sources"):
+        lines.append("History since %s - from %s" % (st["history_since"], " / ".join(st["history_sources"])))
+    if st.get("aria_left_out"):
+        # 1.205.0 (review): an Aria percentage without the VM's size that day is never read as today's size
+        n = st["aria_left_out"]
+        lines.append("Aria days left out: %d (only percentages, VM size that day unknown)" % n if n != 1 else
+                     "Aria day left out: 1 (only percentages, VM size that day unknown)")
     if st.get("recurring"):
         # 1.195.0: the label counts the busy days; the level beside it is the one at least three of them reached
         # counted as the row prints them: 99.8% and 99.9% of 8 vCPUs are both "8 of 8"
@@ -302,6 +309,8 @@ def rightsize(vm, opts=None):
     ready = st.get("ready_p95")
     cpu_doubts = []
     failed = st.get("failed_windows") or []
+    if st.get("aria"):
+        out["notes"].append("No cuts suggested. Aria history has no ballooning, swap or ready counters.")
     if failed:
         out["notes"].append("Statistics read failed. No %s cut suggested." % ("CPU or memory" if "year" in failed else "CPU"))
     if limited:
@@ -324,7 +333,7 @@ def rightsize(vm, opts=None):
         out["watch"].append("CPU")
         out["why"].append("CPU: busy on %d day(s): watch, not enough to grow" % busy[0] if busy[0] is not None else
                           "CPU: busy, its busy days not read: watch")
-    elif need < cpus and not unchecked and not failed:
+    elif need < cpus and not unchecked and not failed and not st.get("aria"):
         out["cpu"].update(suggested=need, change="down")
         out["why"].append("CPU: about %s of %d vCPUs used%s" % (_num(round(used_vcpus, 1)), cpus,
                                                                "; at most %d%% fewer at once" % o["cpu_max_cut_pct"]
@@ -370,7 +379,7 @@ def rightsize(vm, opts=None):
             out["watch"].append("memory")
             out["why"].append("memory: busy on %d day(s): watch, not enough to grow" % mbusy[0] if mbusy[0] is not None else
                               "memory: busy, its busy days not read: watch")
-        elif not reclaimed and "year" not in failed:
+        elif not reclaimed and "year" not in failed and not st.get("aria"):
             muse = max(mp95, float(myb["value"] or 0))
             active = mem_gb * muse / 100.0
             cut = mem_gb * (1 - o["mem_max_cut_pct"] / 100.0)

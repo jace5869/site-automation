@@ -1,0 +1,10 @@
+---
+- name: VM history from Aria Operations
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: VM history from Aria Operations
+      ansible.builtin.include_role:
+        name: vmware_vm
+        tasks_from: aria_import.yml

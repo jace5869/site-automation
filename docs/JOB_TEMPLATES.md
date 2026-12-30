@@ -156,6 +156,7 @@ VMware collection ([VMWARE.md](VMWARE.md#before-you-start)).
 | VM - datastore report | `playbooks/vm_datastore_report.yml` | Report | [VMWARE.md](VMWARE.md#the-templates) |
 | VM - inventory report | `playbooks/vm_inventory_report.yml` | Report | [VMWARE.md](VMWARE.md#the-vm-inventory-report) |
 | VM - VMware Tools inventory | `playbooks/vm_tools_report.yml` | Report | [VMWARE.md](VMWARE.md#the-vmware-tools-inventory) |
+| VM - import Aria history | `playbooks/vm_aria_import.yml` | Check only or Import (06:00 Europe/Berlin after validation) | [VMWARE.md](VMWARE.md#vm-history-from-aria-operations) |
 | VM - collect performance | `playbooks/vm_metrics_collect.yml` | Watch (04:00 and 16:00 Europe/Berlin) | [VMWARE.md](VMWARE.md#vm-performance-history) |
 | VM - right-sizing report | `playbooks/vm_rightsizing_report.yml` | Report | [VMWARE.md](VMWARE.md#the-vm-right-sizing-report) |
 | VM - snapshot report | `playbooks/vm_snapshot_report.yml` | Workflow step | [VMWARE.md](VMWARE.md#set-it-up-once), workflow 19: [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#19-snapshot-cleanup-with-approval) |

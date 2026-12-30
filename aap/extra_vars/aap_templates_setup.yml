@@ -29,6 +29,7 @@ aap_templates_credentials:
   aap: AAP reader
   stigman_api: STIG Manager API
   # servicenow_api_writer: ServiceNow API - writer  # ServiceNow - demand publish
+  # aria_operations: Aria Operations           # VM - import Aria history (read-only inventory and statistics)
   # report_db: Report database                  # the report jobs' (writes their tables)
   # ldap_bind: LDAP Bind Account                # Site portal - refresh LDAP login
   # act_model_key: ACT model key                # Site portal - refresh ACT key

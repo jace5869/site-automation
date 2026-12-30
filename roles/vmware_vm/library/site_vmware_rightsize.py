@@ -95,6 +95,7 @@ COUNTERS = {"cpu.usage.average": "cpu", "cpu.usagemhz.average": "mhz", "cpu.read
 CPU = ("cpu.usage.average", "cpu.usagemhz.average")
 YEAR = CPU + ("mem.usage.average",)
 RECENT_DAYS = 3
+READ = tuple(COUNTERS.values()) + ("active",)      # stored history: Aria's active memory (KB) as well
 
 
 def percentile(values, p):
@@ -274,21 +275,28 @@ def cpu_peaks(values, times, high, now, tz):
 
 
 def stored_stats(rows, vm, p, now, tz, calendar):
-    """One VM at a time. Normalize ready and active memory before taking percentiles."""
+    """One VM at a time. Normalize ready and active memory before taking percentiles.
+    1.205.0 (review): an Aria percentage counts only with the VM's size that day (else the day is left out and counted);
+    Aria's active memory (KB) and MHz are measured against today's size."""
     cpus, memory = vm["cpus"], vm["memory_mb"]
     samples = {k: [] for k in COUNTERS.values()}
     times = []
-    for day, old_cpus, old_mb, *blobs in rows:
+    used, left_out = {}, 0
+    aria_mem_only = []
+    for day, table, old_cpus, old_mb, *blobs in rows:
         if day not in calendar:
             midnight = datetime.datetime.combine(day, datetime.time(), datetime.timezone.utc)
             first = max(0, int((now - midnight.timestamp()) // 300) + 1 - p["db_days"] * 288)
             stop = min(288, int((now - midnight.timestamp()) // 300) + 1)
             calendar[day] = (first, stop, [midnight + datetime.timedelta(seconds=i * 300) for i in range(first, stop)])
         first, stop, stamps = calendar[day]
-        times.extend(stamps)
-        for k, blob in zip(samples, blobs):
-            points = store.unpack(blob, 300)[first:stop]
-            if k == "cpu" and old_cpus and cpus and old_cpus != cpus:
+        aria = table == store.ARIA_TABLE
+        data = {k: store.unpack(blob, 300)[first:stop] for k, blob in zip(READ if aria else samples, blobs)}
+        got = {}
+        for k in samples:
+            if k == "cpu" and aria and not old_cpus:
+                scale = None
+            elif k == "cpu" and old_cpus and cpus and old_cpus != cpus:
                 scale = old_cpus / cpus
             elif k == "ready":
                 scale = cpus / old_cpus if old_cpus and cpus else None
@@ -296,7 +304,24 @@ def stored_stats(rows, vm, p, now, tz, calendar):
                 scale = old_mb / memory if old_mb and memory else None
             else:
                 scale = 1
-            samples[k].extend(None if x == store.MISSING or scale is None else x * scale for x in points)
+            got[k] = [None if x == store.MISSING or scale is None else x * scale for x in data[k]]
+        if aria and memory:
+            got["mem"] = [x * 10000.0 / (memory * 1024) if x != store.MISSING else m for x, m in zip(data["active"], got["mem"])]
+        cpu = [i for i, (a, b) in enumerate(zip(got["cpu"], got["mhz"])) if a is not None or (b is not None and cpus and vm.get("host_mhz"))]
+        mem = [i for i, x in enumerate(got["mem"]) if x is not None]
+        if aria and not cpu and not mem:
+            if any(x != store.MISSING for v in data.values() for x in v):
+                left_out += 1
+            continue
+        if aria and not cpu:
+            aria_mem_only.append((len(times), len(times) + len(stamps)))
+        times.extend(stamps)
+        for k in samples:
+            samples[k].extend(got[k])
+        if cpu:
+            used.setdefault((table, "cpu"), stamps[cpu[0]])
+        if mem:
+            used.setdefault((table, "mem"), stamps[mem[0]])
     usage = _cpu(samples, cpus, vm.get("host_mhz"))
     count = sum(x is not None for x in usage)
     if not count or count < p["min_days"] * 288:
@@ -305,14 +330,22 @@ def stored_stats(rows, vm, p, now, tz, calendar):
     cutoff = datetime.datetime.fromtimestamp(now - recent * 86400, datetime.timezone.utc)
     if sum(x is not None for x in usage[bisect_right(times, cutoff):]) < recent * 288 / 2:
         return None
+    samples["cpu"] = usage
     # Do not recommend a memory change on a handful of active memory readings.
     if sum(x is not None for x in samples["mem"]) < p["min_days"] * 288:
+        for start, end in reversed(aria_mem_only):
+            del times[start:end]
+            for values in samples.values():
+                del values[start:end]
         samples["mem"] = []
-    samples["cpu"] = usage
+        used = {k: v for k, v in used.items() if k[1] == "cpu"}
     st = summarize(samples, 300, cpus, times, tz=tz)
     st["cpu_mhz_max"] = max((x for x in samples["mhz"] if x is not None), default=None)
     st.update(cpu_peaks(usage, times, p["cpu_high_pct"], now, tz))
-    st.update(samples=count, days=_r(count / 288), window_days=p["db_days"])
+    tables = set(t for t, _ in used)
+    st.update(samples=count, days=_r(count / 288), window_days=p["db_days"], aria=store.ARIA_TABLE in tables,
+              history_since=_date(min(used.values()), tz) if used else "", aria_left_out=left_out,
+              history_sources=[label for table, label in store.SOURCES.items() if table in tables])
     return st
 
 
@@ -320,15 +353,7 @@ def stored_batch(conn, vc, batch, p, now, tz, calendar):
     """Only SQL constants and parameter markers go into the statement."""
     start, end = [datetime.datetime.fromtimestamp(sec, datetime.timezone.utc).date()
                   for sec in (now - p["db_days"] * 86400, now)]
-    ids = tuple(batch)
-    cur = conn.cursor()
-    cur.execute("SELECT vm_uuid,utc_day,cpus,memory_mb," + ",".join(COUNTERS.values()) +
-                " FROM vm_metric_day WHERE vc_uuid=%s AND vm_uuid IN (" + ",".join(["%s"] * len(ids)) +
-                ") AND utc_day BETWEEN %s AND %s AND step_seconds=300 AND has_points=1 ORDER BY vm_uuid,utc_day",
-                (vc,) + ids + (start, end))
-    rows = {}
-    for uid, *row in cur.fetchall():
-        rows.setdefault(uid, []).append(row)
+    rows = store.history(conn, p.get("history_tables", [store.TABLE]), vc, batch, start, end, READ)
     result = []
     for uid, data in rows.items():
         vm = batch[uid]
@@ -362,8 +387,8 @@ def read_history(conn, done, p, now):
     return len(updates)
 
 
-def use_history(done, p, now, env):
-    """Return one safe reason for falling back, even for several vCenters."""
+def use_history(done, p, now, env, info=None):
+    """Return one safe reason for falling back, even for several vCenters. A left-out Aria table adds one info line."""
     host, user = (env.get("REPORT_DB_" + k, "").strip() for k in ("HOST", "USER"))
     password = env.get("REPORT_DB_PASSWORD")
     if not (host and user and password):
@@ -377,9 +402,10 @@ def use_history(done, p, now, env):
                                   database=(env.get("REPORT_DB_NAME") or "site_reports").strip(),
                                   tls=env.get("REPORT_DB_TLS", "").strip().lower() in ("1", "true", "yes", "on"),
                                   ca_file=env.get("REPORT_DB_CA_FILE", "").strip(), connect_timeout=timeout, read_timeout=timeout))
-        if not store.schema(conn, False, require_version=True)[0]:
+        tables = store.history_tables(conn, info)
+        if not tables:
             return "vm_metric_day missing"
-        read_history(conn, done, p, now)
+        read_history(conn, done, dict(p, history_tables=tables), now)
     except store.SchemaMismatch:
         return "missing or unsupported vm_metrics schema version"
     except Exception:  # Never expose credentials or fail a report on a DB or decoding error.
@@ -510,7 +536,7 @@ def main():
         notes += [("%s: %s" % (name, n)) if len(done) > 1 else n for n in part["notes"]]
         info += [("%s: %s" % (name, n)) if len(done) > 1 else n for n in part["info"]]
     vms = [x for _, part in done for x in part["vms"]]
-    reason = use_history(done, p, now, os.environ) if p["db"] else ""
+    reason = use_history(done, p, now, os.environ, info) if p["db"] else ""
     if reason:
         info.append("SA-RIGHT-01: %s - using vCenter history. See docs/VMWARE.md#sa-right-01" % reason)
     for vm in vms:

@@ -565,6 +565,11 @@ templates:
     targets: "vCenter via its API (VMware vCenter credential, read-only is enough); runs on the AAP side, no Limit."
     produces: "A Tools inventory report with every VM in an Excel workbook (vm_tools_xlsx), emailed and on the report website."
     supports: "Run constraint=Reads only (no hosts); writes the report email (report_email_to) and the report website (report_web_dest) when set"
+  "VM - import Aria history":
+    does: "Checks identifiers and five-minute statistics or fills gaps in VM history from Aria Operations."
+    targets: "VMs in Aria Operations and the credential's vCenter plus vmware_vcenters. Runs on the AAP side, no Limit."
+    produces: "Match and coverage details, unmatched lists and, on Import, VM history in vm_metric_aria_day."
+    supports: "Run constraint=Check only by default. Import writes and expires Aria rows in the report database. Check always reads only."
   "VM - collect performance":
     does: "Merges 24 hours of five-minute CPU and memory samples at 04:00 and 16:00 Europe/Berlin."
     targets: "Powered-on VMs in the credential's vCenter and vmware_vcenters. Requires VMware vCenter and Report database."

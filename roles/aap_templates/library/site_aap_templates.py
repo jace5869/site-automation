@@ -3,7 +3,8 @@
 """AAP - set up job templates (playbooks/aap_templates_setup.yml): the job templates of aap/job_templates.yml (the catalog,
 one per template of docs/JOB_TEMPLATES.md), made in AAP through its own API, or checked against it. A missing one is made;
 one that differs is listed field by field and brought right only with overwrite. Adds catalog survey questions and
-refreshes certificate team choices from inventory. Adds a catalog schedule on creation only. Never changes existing schedules. A
+refreshes certificate team choices from inventory. Adds a catalog schedule on creation only (1.205.0: one that needs the
+survey's answers is added after the survey, and again on a later run while it is missing). Never changes existing schedules. A
 template running the same playbook under another name is listed, not made twice. Everything is read and checked first;
 in check mode nothing is written. Only a credential's id, name and type are read out. 1.79.19: match brings named
 fields right without overwrite (credentials only added); renamed reads a Check run's renames (site_aap_rename) as done;
@@ -200,6 +201,7 @@ class Templates(object):
     def __init__(self, api, p, check):
         self.api, self.p, self.check = api, p, check
         self.act_without_key = set()
+        self.missing_credentials = set()
         if not p.get("site_act_enabled", True):
             # Ignore even a stale mapping before resolve() looks up credentials in AAP.
             catalog = []
@@ -525,6 +527,8 @@ class Templates(object):
                 continue
             missing = [k for k in e.get("credentials") or [] if k not in self.creds]
             if missing:
+                if not ours:
+                    self.missing_credentials.add(name)
                 self.note(name, "skipped", why="credential kind %s not mapped (aap_templates_credentials)" % ", ".join(missing))
                 continue
             req = list(e.get("credentials") or [])
@@ -882,7 +886,7 @@ class Templates(object):
         self.survey_adds = {}
         team_choices = list(dict.fromkeys(team.strip() for team in self.p.get("cert_request_teams", []) if team.strip()))
         for e in self.p["catalog"]:
-            if not e.get("survey") or not self.wanted(e):
+            if not e.get("survey") or not self.wanted(e) or e["name"] in self.missing_credentials:
                 continue
             name = e["name"]
             qs = [survey_question(dict(q, choices=team_choices) if q["variable"] == "cert_request_team" else q)
@@ -943,6 +947,8 @@ class Templates(object):
                     if left_off:
                         self.row_of(name)["survey"] = ("its survey is off: left off - the workflows that give its steps answers are "
                                                        "skipped until it is on (aap_templates_overwrite: true turns it on)")
+                    elif e.get("schedule_answers") and not self.check:
+                        self.ensure_schedule(tid, e)
                     continue
                 r = self.row_of(name)
                 words = ", ".join(q["variable"] for q in add)
@@ -962,6 +968,8 @@ class Templates(object):
                                                                "spec": spec + add})
                 if turn_on:
                     self.write("PATCH", path, {"survey_enabled": True})
+                if e.get("schedule_answers") and not left_off:
+                    self.ensure_schedule(tid, e)
                 self.wrote = True
                 self.survey_adds[name] = [q["variable"] for q in add] if not left_off else []
                 r["survey"] = ("survey question(s) added: %s" % words if add else "") + tail
@@ -1020,6 +1028,26 @@ class Templates(object):
         except RuntimeError as ex:
             self.problems.append("the portal labels: %s (the labels added before it are listed)" % ex)
 
+    def ensure_schedule(self, tid, entry):
+        """1.205.0 (review): a schedule that needs the survey's answers, made once the survey is on - also on a later run when
+        an earlier one failed. A schedule of that name there is left as it is. Its failure is said apart from the survey's."""
+        try:
+            code, have = self.api.call("GET", "job_templates/%d/schedules/?page_size=200" % tid)
+            if code != 200:
+                raise RuntimeError("its schedules could not be read (HTTP %d): %s" % (code, _why(code, have)))
+            if not any(s.get("name") == entry["name"] for s in (have or {}).get("results") or []):
+                self.create_schedule(tid, entry)
+                self.row_of(entry["name"])["schedule"] = "schedule added (off until you turn it on)"
+        except RuntimeError as ex:
+            self.row_of(entry["name"])["schedule"] = "FAILED - its schedule: %s" % str(ex)[:300]
+            self.problems.append("%r: its schedule was not added: %s" % (entry["name"], str(ex)[:300]))
+
+    def create_schedule(self, tid, entry):
+        # AAP validates extra_data against the enabled survey. Leave imports off until site validation.
+        answers = entry.get("schedule_answers", {})
+        self.write("POST", "job_templates/%d/schedules/" % tid,
+                   {"name": entry["name"], "rrule": entry["schedule"], "enabled": not answers, "extra_data": answers})
+
     def steps(self, steps):
         for st in steps:
             kind, e = st[0], st[1]
@@ -1050,9 +1078,8 @@ class Templates(object):
                     for c in st[3]:
                         self.write("POST", "job_templates/%d/credentials/" % tid, {"id": c[0]})
                         done.append("attached %s" % c[1])
-                    if e.get("schedule"):
-                        self.write("POST", "job_templates/%d/schedules/" % tid,
-                                   {"name": name, "rrule": e["schedule"], "enabled": True, "extra_data": {}})
+                    if e.get("schedule") and not e.get("schedule_answers"):
+                        self.create_schedule(tid, e)
                     self.note(name, "create", why="made")
                 else:
                     tid = st[4]

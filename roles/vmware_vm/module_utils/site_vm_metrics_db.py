@@ -9,6 +9,9 @@ from ansible.module_utils import site_report_db as db
 COMPONENT = "vm_metrics"
 SCHEMA_VERSION = 1
 TABLE = "vm_metric_day"
+ARIA_TABLE = "vm_metric_aria_day"
+COMPONENTS = {TABLE: COMPONENT, ARIA_TABLE: "vm_metrics_aria"}
+SOURCES = {TABLE: "vCenter collector", ARIA_TABLE: "Aria Operations"}
 MISSING = 0xffffffff
 BASE = {"cpu.usage.average": "cpu", "cpu.usagemhz.average": "mhz", "cpu.ready.summation": "ready",
         "mem.usage.average": "mem", "mem.consumed.average": "consumed", "mem.vmmemctl.average": "balloon",
@@ -44,29 +47,92 @@ class SchemaMismatch(RuntimeError):
     """Readers must know how the samples are packed."""
 
 
-def schema(conn, create, require_version=False):
+def schema(conn, create, require_version=False, table=TABLE):
+    component = COMPONENTS[table]
     cur = conn.cursor()
     cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name IN (%s,%s)",
-                (TABLE, "schema_version"))
+                (table, "schema_version"))
     tables = {r[0] for r in cur.fetchall()}
     if "schema_version" not in tables and create:
         cur.execute(db.SCHEMA_VERSION_TABLE)
     version = None
     if "schema_version" in tables or create:
-        cur.execute("SELECT version FROM schema_version WHERE component=%s", (COMPONENT,))
-        version = cur.fetchone()
-        if version and version[0] != SCHEMA_VERSION:
-            raise SchemaMismatch("unsupported vm_metrics schema version %s" % version[0])
-    if require_version and TABLE in tables and not version:
-        raise SchemaMismatch("missing vm_metrics schema version")
+        version = check_version(cur, component, require_version and table in tables)
+    elif require_version and table in tables:
+        raise SchemaMismatch("missing %s schema version" % component)
     if create:
-        if TABLE not in tables:
-            cur.execute(CREATE)
-        if not version:
-            cur.execute("INSERT IGNORE INTO schema_version (component,version,applied_at) VALUES (%s,%s,UTC_TIMESTAMP())",
-                        (COMPONENT, SCHEMA_VERSION))
+        # 1.205.0 (review): the Aria table's version row first. CREATE TABLE commits on its own, so the other order could
+        # leave that table without its version after an interrupted first Import. The collector keeps its order.
+        insert = ("INSERT IGNORE INTO schema_version (component,version,applied_at) VALUES (%s,%s,UTC_TIMESTAMP())",
+                  (component, SCHEMA_VERSION))
+        if not version and table == ARIA_TABLE:
+            cur.execute(*insert)
+            conn.commit()
+        if table not in tables:
+            cur.execute(CREATE.replace(TABLE, table))
+        if not version and table != ARIA_TABLE:
+            cur.execute(*insert)
         conn.commit()
-    return TABLE in tables or create, create and (TABLE not in tables or not version)
+    return table in tables or create, create and (table not in tables or not version)
+
+
+def check_version(cur, component, required):
+    cur.execute("SELECT version FROM schema_version WHERE component=%s", (component,))
+    version = cur.fetchone()
+    if version and version[0] != SCHEMA_VERSION:
+        raise SchemaMismatch("unsupported %s schema version %s" % (component, version[0]))
+    if required and not version:
+        raise SchemaMismatch("missing %s schema version" % component)
+    return version
+
+
+def history_tables(conn, notes=None):
+    """The collector's table must be right. The Aria table is optional: a doubtful one is left out with one note."""
+    cur = conn.cursor()
+    cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE() "
+                "AND table_name IN (%s,%s,%s)", (TABLE, ARIA_TABLE, "schema_version"))
+    present = {row[0] for row in cur.fetchall()}
+    tables = []
+    for table in [t for t in COMPONENTS if t in present]:
+        try:
+            if "schema_version" not in present:
+                raise SchemaMismatch("missing schema version")
+            check_version(cur, COMPONENTS[table], True)
+        except SchemaMismatch as exc:
+            if table == TABLE:
+                raise
+            if notes is not None:
+                notes.append("Aria history not used: %s - run VM - import Aria history again" % exc)
+            continue
+        tables.append(table)
+    return tables
+
+
+def aria_days(conn, first, last):
+    """(vCenter, UTC day) pairs the Aria import committed. A day is committed whole, so one row marks it done."""
+    cur = conn.cursor()
+    cur.execute("SELECT DISTINCT vc_uuid, utc_day FROM vm_metric_aria_day WHERE utc_day BETWEEN %s AND %s", (first, last))
+    return {(center, day if isinstance(day, dt.date) else dt.date.fromisoformat(str(day)[:10]))
+            for center, day in cur.fetchall()}
+
+
+def history(conn, tables, vc, ids, start, end, counters):
+    """Select whole UTC days in priority order. A retained summary or empty row cannot claim a day."""
+    if not set(counters) <= set(NAMES):
+        raise ValueError("unknown counter")
+    rows = {}
+    cur = conn.cursor()
+    for table in (TABLE, ARIA_TABLE):
+        if table not in tables:
+            continue
+        cur.execute("SELECT vm_uuid,utc_day,cpus,memory_mb," + ",".join(counters) +
+                    " FROM " + table + " WHERE vc_uuid=%s AND vm_uuid IN (" + ",".join(["%s"] * len(ids)) +
+                    ") AND utc_day BETWEEN %s AND %s AND step_seconds=300 AND has_points=1 AND (" +
+                    " OR ".join(k + "_n>0 AND " + k + " IS NOT NULL" for k in NAMES) + ")",
+                    (vc,) + tuple(ids) + (start, end))
+        for uid, day, *data in cur.fetchall():
+            rows.setdefault(uid, {}).setdefault(day, (day, table, *data))
+    return {uid: [days[d] for d in sorted(days)] for uid, days in rows.items()}
 
 
 def latest(conn, vc):
@@ -142,8 +208,11 @@ def merge(day, step, incoming, prior, fill_speed=False):
         return (int(midnight.timestamp()) + last * step, longest) + tuple(packed)
 
 
-def write(conn, batch):
-    """Lock and merge exactly the rows in this batch. The first observed configuration stays with its day."""
+def write(conn, batch, table=TABLE, commit=True):
+    """Lock and merge exactly the rows in this batch. The first observed configuration stays with its day.
+    commit=False leaves the transaction open for the caller (the Aria import commits one whole day)."""
+    if table not in COMPONENTS:
+        raise ValueError("unknown metrics table")
     if not batch:
         return 0
     cur = conn.cursor()
@@ -153,7 +222,7 @@ def write(conn, batch):
         existing = {}
         for i in range(0, len(keys), 200):
             part = keys[i:i + 200]
-            cur.execute("SELECT " + ",".join(cols) + " FROM vm_metric_day WHERE (" + ",".join(KEY) + ") IN (" +
+            cur.execute("SELECT " + ",".join(cols) + " FROM " + table + " WHERE (" + ",".join(KEY) + ") IN (" +
                         ",".join(["(%s,%s,%s,%s)"] * len(part)) + ") FOR UPDATE", tuple(v for key in part for v in key))
             existing.update({row[:4]: dict(zip(cols, row)) for row in cur.fetchall()})
         rows = []
@@ -169,15 +238,18 @@ def write(conn, batch):
                 boot = dt.datetime.strptime(boot, "%Y-%m-%dT%H:%M:%SZ") if boot else None
                 rows.append(key + tuple(config.get(k) for k in CONFIG[:-1]) + (boot,) + data)
         if rows:
-            cur.executemany(INSERT, rows)
-        conn.commit()
+            cur.executemany(INSERT.replace(TABLE, table), rows)
+        if commit:
+            conn.commit()
         return len(rows)
     except Exception:
         conn.rollback()
         raise
 
 
-def prune(conn, vc, today, points, summaries, limit=500):
+def prune(conn, vc, today, points, summaries, limit=500, table=TABLE):
+    if table not in COMPONENTS:
+        raise ValueError("unknown metrics table")
     removed = [0, 0]
     for i, (age, sql) in enumerate((
             (summaries, "DELETE FROM vm_metric_day WHERE utc_day < %s"),
@@ -185,7 +257,8 @@ def prune(conn, vc, today, points, summaries, limit=500):
              " WHERE has_points=1 AND utc_day < %s"))):
         if age > 0:
             while True:
-                n = conn.cursor().execute(sql + " AND vc_uuid=%s ORDER BY utc_day LIMIT %s", (today - dt.timedelta(days=age), vc, limit))
+                n = conn.cursor().execute(sql.replace(TABLE, table) + " AND vc_uuid=%s ORDER BY utc_day LIMIT %s",
+                                          (today - dt.timedelta(days=age), vc, limit))
                 conn.commit()
                 removed[i] += n
                 if n < limit:

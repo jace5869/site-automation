@@ -2402,6 +2402,46 @@ job_templates:
       produces: A Tools inventory report with every VM in an Excel workbook (vm_tools_xlsx), emailed and on the report website.
       supports: Run constraint=Reads only (no hosts); writes the report email (report_email_to) and the report website (report_web_dest)
         when set
+  - name: VM - import Aria history
+    playbook: playbooks/vm_aria_import.yml
+    credentials: [aria_operations, vmware, report_db]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/vm_aria_import.yml
+    area: VMware
+    ask_job_type: true
+    allow_simultaneous: false
+    schedule: DTSTART;TZID=Europe/Berlin:20260101T060000 RRULE:FREQ=DAILY;INTERVAL=1
+    schedule_answers: {vm_aria_mode: Import, vm_aria_days: '2'}
+    survey:
+      - question_name: What should this job do?
+        variable: vm_aria_mode
+        type: multiplechoice
+        choices:
+          - Check only
+          - Import
+        default: Check only
+        required: true
+      - question_name: How many days of history?
+        variable: vm_aria_days
+        type: multiplechoice
+        choices:
+          - '2'
+          - '7'
+          - '30'
+          - '60'
+          - '90'
+        default: '30'
+        required: true
+    description:
+      does: Checks identifiers and five-minute statistics or fills gaps in VM history from Aria Operations.
+      targets: VMs in Aria Operations and the credential's vCenter plus vmware_vcenters. Runs on the AAP side, no Limit.
+      produces: Match and coverage details, unmatched lists and, on Import, VM history in vm_metric_aria_day.
+      supports: Run constraint=Check only by default. Import writes and expires Aria rows in the report database. Check always
+        reads only.
   - name: VM - collect performance
     playbook: playbooks/vm_metrics_collect.yml
     credentials: [vmware, report_db]

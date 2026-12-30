@@ -64,6 +64,7 @@ def launch_contract(e, row):
                 e[key] = [k for k in e[key] if k != drop]
 # a credential, as the Variables files name it -> its kind (longest names first: "Machine (Windows)" before "Machine")
 KINDS = [("Machine (Windows)", "machine_windows"), ("Red Hat Ansible Automation Platform", "aap"), ("STIG Manager API", "stigman_api"),
+         ("Aria Operations", "aria_operations"),
          ("LDAP Bind Account", "ldap_bind"),
          ("ServiceNow API (writer)", "servicenow_api_writer"),
          ("STIG Manager database", "stigman_db"), ("ServiceNow API", "servicenow"), ("VMware vCenter", "vmware"),
@@ -148,6 +149,9 @@ LAUNCH_DOCS = {
     "Windows STIG drift report": {"portal": True},
     "SolarWinds - unmanage / re-manage hosts": {"ask_job_type": True, "allow_simultaneous": False},
     "SolarWinds - refresh node pick list": {"ask_limit": False, "ask_job_type": True, "allow_simultaneous": False},
+    "VM - import Aria history": {"ask_job_type": True, "allow_simultaneous": False,
+                                 "schedule": "DTSTART;TZID=Europe/Berlin:20260101T060000 RRULE:FREQ=DAILY;INTERVAL=1",
+                                 "schedule_answers": {"vm_aria_mode": "Import", "vm_aria_days": "2"}},
     "VM - collect performance": {"ask_job_type": True, "allow_simultaneous": False,
                                  "schedule": "DTSTART;TZID=Europe/Berlin:20260101T040000 RRULE:FREQ=HOURLY;INTERVAL=12"},
     "VMware - host maintenance mode": {"ask_job_type": True, "allow_simultaneous": False},
@@ -220,6 +224,11 @@ MAIL_RELAY_PLAN_SURVEY = [
      "variable": "mail_relay_green_no_change", "type": "multiplechoice", "choices": ["true", "false"], "required": False},
 ]
 SURVEYS = {
+    "VM - import Aria history": [
+        {"question_name": "What should this job do?", "variable": "vm_aria_mode", "type": "multiplechoice",
+         "choices": ["Check only", "Import"], "default": "Check only", "required": True},
+        {"question_name": "How many days of history?", "variable": "vm_aria_days", "type": "multiplechoice",
+         "choices": ["2", "7", "30", "60", "90"], "default": "30", "required": True}],
     "ACT - find and replace old copies": [
         {"question_name": "Install ACT where it is missing?",
          "variable": "site_act_install",

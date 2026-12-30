@@ -376,6 +376,7 @@ draws the lines into each page.
 | `ad_repl_point` | 1.63.0: one row per run and AD site - its worst replication age (*The replication trend's points*) |
 | `ad_run`, `ad_dc`, `ad_link` | 1.101.2: each AD run, its DCs and its replication links, for the portal's live AD page (*The AD runs for the portal*) |
 | `vm_heat_point` | 1.65.0: one row per run and cluster - its CPU and memory used; the hosts not OK (*The heat grid's points*) |
+| `vm_metric_aria_day` | [Aria VM history](#aria-vm-history) by vCenter, VM and UTC day at five-minute intervals |
 | `vm_metric_day` | [VM performance history](#vm-performance-history) by vCenter, VM, UTC day and interval |
 | `vm_watch_email_state` | 1.118.8: one row per outage watch template - its last email (*The outage watch's last email*) |
 | `insights_v_service`, `_volume`, `_process`, `_lifecycle`, `_quality` | A row per run and node, a column per figure of that set |
@@ -1632,6 +1633,34 @@ CREATE TABLE IF NOT EXISTS vm_metric_day (
 INSERT IGNORE INTO schema_version (component, version, applied_at) VALUES ('vm_metrics', 1, UTC_TIMESTAMP());
 GRANT SELECT ON site_reports.schema_version TO 'report_writer'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON site_reports.vm_metric_day TO 'report_writer'@'%';
+```
+
+### Aria VM history
+
+[VM - import Aria history](VMWARE.md#vm-history-from-aria-operations) creates `vm_metric_aria_day`
+on Import. Component `vm_metrics_aria` has its own version 1 and writer lock. The columns, primary key,
+packing and summaries are the same as [VM performance history](#vm-performance-history).
+The interval is always 300 seconds. Percentages use hundredths, CPU uses MHz, active and consumed memory KB.
+The name comes from current inventory. `cpus` and `memory_mb` hold the size that day when Aria gave one
+whole value all day, else NULL ("size unknown": right-sizing then uses no percentage of that day).
+Unavailable counters stay NULL. No credential or token is stored. One UTC day commits as one transaction.
+The version row is written before the table, so an interrupted first Import never leaves a table without
+it. A doubtful Aria table is left out of right-sizing with one info line; the collector's history stays in use.
+The same 100-day point and 400-day summary defaults apply separately to this table.
+
+Right-sizing selects one source per vCenter UUID, VM instance UUID and UTC day. Five-minute collector
+points win, then Aria points, then a gap. A summary alone cannot claim a day. Coarser collector data
+stays separate. Sites without Aria need no change.
+
+For a restricted writer with the collector schema above, a database administrator can run the following
+once and set `vm_metrics_db_create: false`. Use the site's existing account names and host parts.
+The report reader also needs SELECT on `schema_version`.
+
+```sql
+CREATE TABLE IF NOT EXISTS vm_metric_aria_day LIKE vm_metric_day;
+INSERT IGNORE INTO schema_version (component, version, applied_at) VALUES ('vm_metrics_aria', 1, UTC_TIMESTAMP());
+GRANT SELECT, INSERT, UPDATE, DELETE ON site_reports.vm_metric_aria_day TO 'report_writer'@'%';
+GRANT SELECT ON site_reports.vm_metric_aria_day TO 'report_reader'@'%';
 ```
 
 ## The outage watch's last email (1.118.8)

@@ -1,0 +1,16 @@
+---
+- name: Aria | check VM identities and five-minute statistics or import history
+  site_vm_aria_import:
+    mode: "{{ 'Check only' if ansible_check_mode else vm_aria_mode }}"
+    days: "{{ vm_aria_days | int }}"
+    vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+    validate_certs: "{{ vmware_validate_certs | bool }}"
+    connect_timeout: "{{ vm_metrics_db_timeout | int }}"
+    create: "{{ vm_metrics_db_create | bool }}"
+    point_days: "{{ vm_metrics_point_days | int }}"
+    summary_days: "{{ vm_metrics_summary_days | int }}"
+  register: _vm_aria
+
+- name: Aria | discovery, matches, unmatched VMs and coverage
+  ansible.builtin.debug:
+    msg: "{{ _vm_aria.history }}"
