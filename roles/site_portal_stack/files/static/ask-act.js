@@ -16,7 +16,9 @@
     send: "M12 20V4m-7 7 7-7 7 7", lock: "M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3M12 14v3",
     copy: "M8 8h12v13H8z M15 5V3H4v13h1", save: "M6 3h12v18l-6-4-6 4z",
     up: "M6 10v11H2V10z M6 10l5-7q4-1 2 7h7q2 0 1 4l-2 7H6",
-    down: "M6 14V3H2v11z M6 14l5 7q4 1 2-7h7q2 0 1-4l-2-7H6"
+    down: "M6 14V3H2v11z M6 14l5 7q4 1 2-7h7q2 0 1-4l-2-7H6",
+    grip: "M9 6h.01M9 12h.01M9 18h.01M15 6h.01M15 12h.01M15 18h.01",
+    resize: "M14 20L20 14 M8 20L20 8"
   };
   function icon(name) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -215,11 +217,70 @@
   const ESXI_CERT_CMD = "Get-VIMachineCertificate -VMHost <host> | Select-Object Subject,NotAfter";
   const WIDE_STORE = "sa_act_wide_v1";       // 1.191.0 kept a "Wider" choice here; the window form has one size, the key is dropped
   try { localStorage.removeItem(WIDE_STORE); } catch {}
+  const WIN_STORE = "sa_ask_win_v1";
+  const WIN_MIN_W = 560, WIN_MIN_H = 360, WIN_MARGIN_X = 64, WIN_MARGIN_Y = 32;
+  const RAIL_MIN = 160, RAIL_MAX = 420, RAIL_DEFAULT = 228, MAIN_MIN_W = 320;
+  function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
+  function winBounds(vw, vh) {
+    const maxW = Math.min(vw, Math.max(WIN_MIN_W, vw - WIN_MARGIN_X));
+    const maxH = Math.min(vh, Math.max(WIN_MIN_H, vh - WIN_MARGIN_Y));
+    return {minW: Math.min(WIN_MIN_W, maxW), maxW, minH: Math.min(WIN_MIN_H, maxH), maxH};
+  }
+  function arrowDelta(key, step) {
+    if (key === "ArrowLeft") return [-step, 0];
+    if (key === "ArrowRight") return [step, 0];
+    if (key === "ArrowUp") return [0, -step];
+    if (key === "ArrowDown") return [0, step];
+    return null;
+  }
+  function readWinState(vw, vh, getHeadH) {
+    const out = {x: null, y: null, w: null, h: null, rail: null};
+    let raw = null;
+    try { raw = localStorage.getItem(WIN_STORE); } catch { return out; }
+    if (!raw) return out;
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { return out; }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
+    const b = winBounds(vw, vh);
+    if (typeof parsed.w === "number" && Number.isFinite(parsed.w) &&
+        typeof parsed.h === "number" && Number.isFinite(parsed.h) &&
+        parsed.w >= b.minW && parsed.w <= b.maxW &&
+        parsed.h >= b.minH && parsed.h <= b.maxH) {
+      out.w = Math.round(parsed.w);
+      out.h = Math.round(parsed.h);
+    }
+    const effW = out.w != null ? out.w : Math.min(1240, Math.max(b.minW, vw - WIN_MARGIN_X));
+    if (typeof parsed.x === "number" && Number.isFinite(parsed.x) &&
+        typeof parsed.y === "number" && Number.isFinite(parsed.y) &&
+        parsed.x >= 0 && parsed.y >= 0 &&
+        parsed.x + effW <= vw && parsed.y + getHeadH() <= vh) {
+      out.x = Math.round(parsed.x);
+      out.y = Math.round(parsed.y);
+    }
+    if (typeof parsed.rail === "number" && Number.isFinite(parsed.rail) &&
+        parsed.rail >= RAIL_MIN && parsed.rail <= RAIL_MAX) {
+      const r = Math.round(parsed.rail);
+      out.rail = r === RAIL_DEFAULT ? null : r;
+    }
+    return out;
+  }
+  function saveWinState(st) {
+    const payload = {};
+    if (st.x != null && st.y != null) { payload.x = Math.round(st.x); payload.y = Math.round(st.y); }
+    if (st.w != null && st.h != null) { payload.w = Math.round(st.w); payload.h = Math.round(st.h); }
+    if (st.rail != null && st.rail !== RAIL_DEFAULT) payload.rail = Math.round(st.rail);
+    try {
+      if (Object.keys(payload).length) localStorage.setItem(WIN_STORE, JSON.stringify(payload));
+      else localStorage.removeItem(WIN_STORE);
+    } catch {}
+  }
   // 1.191.1: one form on every width - a centred workspace window over the page. The page under it is not moved or
   // narrowed; the backdrop and Esc close it; Tab stays inside while it is open.
   function setOpen(panel, on) {
     document.documentElement.classList.toggle("ask-panel-open", !!on);
     if (panel._askBackdrop) panel._askBackdrop.hidden = !on;
+    if (on) panel._askSyncWin?.(true);
+    else panel._askCancelDrag?.();
   }
   const FOCUSABLE = 'button,[href],input,textarea,select,summary,[tabindex]:not([tabindex="-1"])';
   function focusable(panel, rule) {
@@ -248,6 +309,188 @@
       focusIn(panel);
     });
     mountRail(panel);
+
+    const head = panel.querySelector(".ask-head"), rail = panel.querySelector(".ask-rail");
+    const moveGrip = button("Move Ask ACT window", () => {}, "ask-move-grip", "grip", true);
+    moveGrip.title = "Drag to move";
+    head?.prepend(moveGrip);
+    const winReset = button("Reset window", () => resetWin(true), "ask-win-reset");
+    winReset.hidden = true;
+    const beforeBtn = head?.querySelector(".ask-reset-btn") || head?.querySelector("button[title='Conversation history']");
+    if (beforeBtn) head.insertBefore(winReset, beforeBtn);
+    else head?.append(winReset);
+    const railGrip = button("Resize question list", () => {}, "ask-rail-grip", "", true);
+    railGrip.title = "Drag to resize question list";
+    rail?.after(railGrip);
+    const resizeGrip = button("Resize Ask ACT window", () => {}, "ask-resize-grip", "resize", true);
+    resizeGrip.title = "Drag to resize";
+    panel.append(resizeGrip);
+
+    let winState = {x: null, y: null, w: null, h: null, rail: null};
+    let stopDrag = null;
+    const isDesktop = () => window.innerWidth > 950;
+    const headHeight = () => Math.max(head?.offsetHeight || 48, 32);
+    function applyWin() {
+      if (!isDesktop()) { winReset.hidden = true; return; }
+      const vw = window.innerWidth, vh = window.innerHeight, b = winBounds(vw, vh);
+      if (winState.w != null && winState.h != null) {
+        const dw = clamp(winState.w, b.minW, b.maxW), dh = clamp(winState.h, b.minH, b.maxH);
+        panel.classList.add("ask-sized");
+        panel.style.setProperty("--ask-w", dw + "px");
+        panel.style.setProperty("--ask-h", dh + "px");
+      } else {
+        panel.classList.remove("ask-sized");
+        panel.style.removeProperty("--ask-w");
+        panel.style.removeProperty("--ask-h");
+      }
+      const effW = winState.w != null ? clamp(winState.w, b.minW, b.maxW) : Math.min(1240, Math.max(b.minW, vw - WIN_MARGIN_X));
+      if (winState.x != null && winState.y != null) {
+        const dx = clamp(winState.x, 0, Math.max(0, vw - effW));
+        const dy = clamp(winState.y, 0, Math.max(0, vh - headHeight()));
+        panel.classList.add("ask-moved");
+        panel.style.setProperty("--ask-x", dx + "px");
+        panel.style.setProperty("--ask-y", dy + "px");
+      } else {
+        panel.classList.remove("ask-moved");
+        panel.style.removeProperty("--ask-x");
+        panel.style.removeProperty("--ask-y");
+      }
+      const maxRail = Math.max(RAIL_MIN, Math.min(RAIL_MAX, Math.floor(effW - MAIN_MIN_W)));
+      if (winState.rail != null) panel.style.setProperty("--ask-rail-w", clamp(winState.rail, RAIL_MIN, maxRail) + "px");
+      else panel.style.removeProperty("--ask-rail-w");
+      winReset.hidden = !(winState.x != null || winState.w != null || (winState.rail != null && winState.rail !== RAIL_DEFAULT));
+    }
+    function syncWin(reload) {
+      if (reload && isDesktop()) winState = readWinState(window.innerWidth, window.innerHeight, headHeight);
+      applyWin();
+    }
+    function resetWin(restoreFocus) {
+      if (!isDesktop()) return;
+      winState = {x: null, y: null, w: null, h: null, rail: null};
+      saveWinState(winState);
+      applyWin();
+      if (restoreFocus) (moveGrip.getClientRects().length ? moveGrip : focusable(panel)[0])?.focus?.();
+    }
+    panel._askSyncWin = syncWin;
+    panel._askCancelDrag = () => { if (stopDrag) stopDrag(); };
+
+    function startDrag(e, captureEl, onMove, onDone) {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (stopDrag) stopDrag();
+      e.preventDefault();
+      try { captureEl.setPointerCapture(e.pointerId); } catch {}
+      const startX = e.clientX, startY = e.clientY;
+      let moved = false;
+      function onPointerMove(ev) {
+        const dx = ev.clientX - startX, dy = ev.clientY - startY;
+        if (!moved) {
+          if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+          moved = true;
+          panel.classList.add("ask-dragging");
+        }
+        onMove(dx, dy, ev);
+      }
+      function finish(save) {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        panel.classList.remove("ask-dragging");
+        try { captureEl.releasePointerCapture(e.pointerId); } catch {}
+        stopDrag = null;
+        if (save && moved) onDone();
+      }
+      function onUp() { finish(true); }
+      function onCancel() { finish(false); }
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      stopDrag = () => finish(false);
+    }
+
+    const isHeadControl = t => !!t?.closest?.("button:not(.ask-move-grip), a, input, select, textarea, [contenteditable]");
+    head?.addEventListener("pointerdown", e => {
+      if (!isDesktop() || isHeadControl(e.target)) return;
+      const r = panel.getBoundingClientRect();
+      startDrag(e, moveGrip.contains(e.target) ? moveGrip : head, (dx, dy) => {
+        const vw = window.innerWidth, vh = window.innerHeight;
+        winState.x = clamp(Math.round(r.left + dx), 0, Math.max(0, vw - Math.round(r.width)));
+        winState.y = clamp(Math.round(r.top + dy), 0, Math.max(0, vh - headHeight()));
+        applyWin();
+      }, () => saveWinState(winState));
+    });
+    head?.addEventListener("dblclick", e => {
+      if (!isDesktop() || isHeadControl(e.target)) return;
+      resetWin(false);
+    });
+    resizeGrip.addEventListener("pointerdown", e => {
+      if (!isDesktop()) return;
+      const r = panel.getBoundingClientRect();
+      startDrag(e, resizeGrip, (dx, dy) => {
+        const vw = window.innerWidth, vh = window.innerHeight, b = winBounds(vw, vh);
+        const maxRightW = Math.min(b.maxW, Math.max(b.minW, vw - Math.round(r.left)));
+        const w = clamp(Math.round(r.width + dx), b.minW, maxRightW);
+        const h = clamp(Math.round(r.height + dy), b.minH, b.maxH);
+        winState.w = w;
+        winState.h = h;
+        winState.x = clamp(Math.round(r.left), 0, Math.max(0, vw - w));
+        winState.y = clamp(Math.round(r.top), 0, Math.max(0, vh - headHeight()));
+        applyWin();
+      }, () => saveWinState(winState));
+    });
+    railGrip.addEventListener("pointerdown", e => {
+      if (window.innerWidth <= 1100 || !rail) return;
+      const startRail = rail.getBoundingClientRect().width || RAIL_DEFAULT;
+      const panelW = panel.getBoundingClientRect().width;
+      startDrag(e, railGrip, dx => {
+        const maxRail = Math.max(RAIL_MIN, Math.min(RAIL_MAX, Math.floor(panelW - MAIN_MIN_W)));
+        const next = clamp(Math.round(startRail + dx), RAIL_MIN, maxRail);
+        winState.rail = next === RAIL_DEFAULT ? null : next;
+        applyWin();
+      }, () => saveWinState(winState));
+    });
+
+    moveGrip.addEventListener("keydown", e => {
+      if (!isDesktop()) return;
+      const d = arrowDelta(e.key, e.shiftKey ? 64 : 16);
+      if (!d) return;
+      e.preventDefault();
+      const vw = window.innerWidth, vh = window.innerHeight, r = panel.getBoundingClientRect();
+      winState.x = clamp(Math.round(r.left) + d[0], 0, Math.max(0, vw - Math.round(r.width)));
+      winState.y = clamp(Math.round(r.top) + d[1], 0, Math.max(0, vh - headHeight()));
+      applyWin();
+      saveWinState(winState);
+    });
+    resizeGrip.addEventListener("keydown", e => {
+      if (!isDesktop()) return;
+      const d = arrowDelta(e.key, e.shiftKey ? 64 : 16);
+      if (!d) return;
+      e.preventDefault();
+      const vw = window.innerWidth, vh = window.innerHeight, b = winBounds(vw, vh), r = panel.getBoundingClientRect();
+      winState.w = clamp(Math.round(r.width) + d[0], b.minW, b.maxW);
+      winState.h = clamp(Math.round(r.height) + d[1], b.minH, b.maxH);
+      if (winState.x != null) winState.x = clamp(winState.x, 0, Math.max(0, vw - winState.w));
+      applyWin();
+      saveWinState(winState);
+    });
+    railGrip.addEventListener("keydown", e => {
+      if (window.innerWidth <= 1100 || !rail) return;
+      const step = e.shiftKey ? 64 : 16;
+      const d = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+      if (!d) return;
+      e.preventDefault();
+      const maxRail = Math.max(RAIL_MIN, Math.min(RAIL_MAX, Math.floor(panel.getBoundingClientRect().width - MAIN_MIN_W)));
+      const next = clamp(Math.round(rail.getBoundingClientRect().width || RAIL_DEFAULT) + d, RAIL_MIN, maxRail);
+      winState.rail = next === RAIL_DEFAULT ? null : next;
+      applyWin();
+      saveWinState(winState);
+    });
+
+    function onWinResize() {
+      if (!panel.isConnected) { window.removeEventListener("resize", onWinResize); return; }
+      if (!panel.hidden) applyWin();
+    }
+    window.addEventListener("resize", onWinResize);
+    syncWin(true);
   }
   // The rail lists the questions of this conversation (the thread that is showing); a click scrolls to the answer.
   function mountRail(panel) {
@@ -261,7 +504,8 @@
       if (!turns.length) { list.append(el("p", "ask-rail-empty", "The questions you ask here appear in this list.")); return; }
       for (const t of turns) {
         const q = t.querySelector(":scope > .ask-query").textContent.trim();
-        const b = button(q, () => t.scrollIntoView({block: "start"}), "ask-rail-q");
+        const b = button("", () => t.scrollIntoView({block: "start"}), "ask-rail-q");
+        b.append(el("span", "ask-rail-qt", q));
         b.title = q;
         list.append(b);
       }
@@ -753,7 +997,6 @@
       if (h1) h1.after(saved);
     }
     (container?.dialog || document.body).append(panel);
-    dressWindow(panel, close);
     get(".ask-icon").append(icon("ai"));
     get(".ask-about").textContent = "About " + title;
     get(".ask-head").append(button("Conversation history", toggleHistory, "", "clock", true),
@@ -761,6 +1004,7 @@
     if (config.vmware === "1" && typeof window.askActMountSwitch === "function") {
       window.askActMountSwitch(panel, get(".ask-scope-bar"), trigger, close, title, chat);
     }
+    dressWindow(panel, close);
     get("summary").prepend(icon("lock"));
     for (const prompt of prompts(title, pageKind)) {
       get(".ask-prompts").append(button(prompt, () => send(prompt)));
@@ -1908,10 +2152,10 @@
     dressWindow(panel, closeGlobal);
 
     function openGlobal() {
+      vmCtrl.loadMeta();
       panel.hidden = false;
       setOpen(panel, true);
       globalBtn.setAttribute("aria-expanded", "true");
-      vmCtrl.loadMeta();
       vmCtrl.focusInput();
     }
     function closeGlobal() {

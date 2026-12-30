@@ -7,6 +7,8 @@ One web place for the reports and what people may start from them. People open i
   to jump straight to an area, such as `/portal/reports/#area=vmware` or `/portal/reports/#area=network-and-storage`;
   unknown areas are ignored.
 - [**Ask ACT**](PORTAL_ASK_ACT.md) lets readers ask about a report or a container with **Alt+A** (Demands use ACT review). Review the masked evidence and follow citations to the source.
+
+  On screens wider than 950 px you can move the Ask ACT window by dragging its title bar, resize it from the bottom-right corner, and drag the divider between the question list and the answers (on screens wider than 1100 px). With focus on any grip, arrow keys move or resize in 16 px steps (Shift for 64 px). The browser remembers the place, size and list width; choose **Reset window** in the title bar or double-click the title bar to put everything back.
 - **Actions**: a report's button opens a confirm page with the values filled in. The person presses **Run**, and AAP
   runs the workflow or job template behind it. Only the actions you list exist.
 - **The Jobs page**, at `/portal/jobs`: a list of what they started on the left, the job on the right. A job that runs is
