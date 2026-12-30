@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Bind the running apply job to the successful check and approval in AAP."""
 import json
+import os
 
 from ansible.module_utils.site_aap import Api, connection
 from ansible.module_utils.site_vm_resize import (
@@ -28,9 +29,24 @@ def equal(left, right):
     return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
 
 
+def current_job(job):
+    require("JOB_ID" not in os.environ or os.environ["JOB_ID"] == str(job), 17, GATE)
+
+
+def variables(job):
+    values = job.get("extra_vars")
+    if isinstance(values, str):
+        values = strict_json(values)
+    require(isinstance(values, dict) and not any(k.startswith(("_resize", "_vm_prot")) for k in values),
+            20, "Remove reserved resize variables and start a new workflow.")
+    return values
+
+
 def verify(api, workflow_id, apply_id, workflow_name, cap, supplied=None, historical=False):
     require(valid_id(workflow_id) and valid_id(apply_id) and isinstance(workflow_name, str)
             and workflow_name.strip(), 17, GATE)
+    if not historical:
+        current_job(apply_id)
     wf, job = int(workflow_id), int(apply_id)
     root = "workflow_jobs/%d/" % wf
     run = read(api, root)
@@ -62,7 +78,10 @@ def verify(api, workflow_id, apply_id, workflow_name, cap, supplied=None, histor
                 and detail["launch_type"] == "workflow" and detail["job_type"] == "run"
                 and detail["playbook"] == "playbooks/vm_resize_%s.yml" % name, 17, GATE)
         jobs[name] = detail
-    require(jobs["check"]["status"] == "successful" and jobs["check"]["project"] == jobs["apply"]["project"]
+    variables(jobs["apply"])
+    require(run.get("organization") is not None
+            and run["organization"] == jobs["check"].get("organization") == jobs["apply"].get("organization")
+            and jobs["check"]["status"] == "successful" and jobs["check"]["project"] == jobs["apply"]["project"]
             and jobs["apply"]["status"] in (("successful", "failed", "canceled", "error") if historical else ("running",)),
             17, GATE)
     artifacts = jobs["check"]["artifacts"]
@@ -73,10 +92,8 @@ def verify(api, workflow_id, apply_id, workflow_name, cap, supplied=None, histor
             and plan["when"] == "now_after_approval" and plan["vms"]
             and (historical or equal(plan, supplied))
             and equal(artifacts["site_approval_summary"], summary(plan)), 20, bad)
-    inputs = run["extra_vars"]
-    if isinstance(inputs, str):
-        inputs = strict_json(inputs)
-    require(isinstance(inputs, dict) and set(inputs) <= {"vm_resize_request", "portal_requested_by"}, 20, bad)
+    inputs = variables(run)
+    require(set(inputs) <= {"vm_resize_request", "portal_requested_by"}, 20, bad)
     req = request(inputs["vm_resize_request"], 10 if historical else cap)
     require(req["reason"] == plan["reason"] and equal(req["restore_job"], plan["restore_job"])
             and (not inputs.get("portal_requested_by") or inputs["portal_requested_by"] == plan["requested_by"]), 20, bad)
@@ -92,11 +109,13 @@ def history(api, req, p):
     job = req["restore_job"]
     if job is None:
         return {}
-    result = read(api, "jobs/%d/" % int(job))["artifacts"]["vm_resize_result"]
+    result = (read(api, "jobs/%d/" % int(job)).get("artifacts") or {}).get("vm_resize_result")
+    require(result, 3, "This job has no saved resize result. Choose a completed resize apply job.")
     require(result["version"] == 1 and str(result["apply_job"]) == str(job), 3,
             "The apply result does not match. Check the original job ID.")
     _, artifacts, original = verify(api, result["workflow_job"], job, p["workflow_name"], 10, historical=True)
-    require(equal(artifacts["vm_resize_result"], result), 3, "The result changed. Check the saved job.")
+    require(original["restore_job"] is None, 3, "A restore cannot be restored. Choose the original resize job.")
+    require(equal((artifacts or {}).get("vm_resize_result"), result), 3, "The result changed. Check the saved job.")
     saved = {key(r): r for r in original["vms"]}
     out = {}
     for r in result["results"]:
@@ -106,15 +125,20 @@ def history(api, req, p):
                     ("old_cpu", "old_memory_mb", "new_cpu", "new_memory_mb"))
                     and (r["final_cpu"], r["final_memory_mb"]) == (r["new_cpu"], r["new_memory_mb"]),
                     3, "The previous change could not be verified. Check the saved job.")
-            out[key(r)] = r
+            out[key(r)] = dict(r, moid=approved["moid"])
     return out
 
 
-def evidence(p, req=None):
+def evidence(p, req=None, text=None):
     try:
         api = controller(p)
         if req is None:
             req, _, _ = verify(api, p["workflow_id"], p["job_id"], p["workflow_name"], p["cap"], p["plan"])
+        elif p["workflow_id"]:
+            variables(read(api, "jobs/%s/" % p["job_id"]))
+            inputs = variables(read(api, "workflow_jobs/%s/" % p["workflow_id"]))
+            require(inputs.get("vm_resize_request") == text and inputs.get("portal_requested_by", "") == p["actor"],
+                    20, "The survey changed during templating. Submit plain text in a new workflow.")
         return req, history(api, req, p)
     except Refused:
         raise

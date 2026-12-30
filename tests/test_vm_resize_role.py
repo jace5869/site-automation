@@ -24,14 +24,14 @@ WORKFLOW = "VM - resize (approved)"
 def records(artifacts, req):
     nodes = [dict(id=i, identifier=k, workflow_job=8100, job=8100 + i, unified_job_template=i + 10,
                   success_nodes=[i + 1] if i < 3 else []) for i, k in enumerate(("check", "approve", "apply"), 1)]
-    api = {"workflow_jobs/8100/": dict(id=8100, workflow_job_template=55, status="running",
+    api = {"workflow_jobs/8100/": dict(id=8100, organization=1, workflow_job_template=55, status="running",
                                       summary_fields=dict(workflow_job_template=dict(id=55, name=WORKFLOW)),
                                       extra_vars=json.dumps(dict(vm_resize_request=json.dumps(req), portal_requested_by="operator"))),
            "workflow_jobs/8100/workflow_nodes/?page_size=200": dict(results=nodes, next=None),
            "workflow_approvals/8102/": dict(id=8102, type="workflow_approval", status="successful", timed_out=False)}
     for i, step in [(1, "check"), (3, "apply")]:
         api["jobs/%s/" % (8100 + i)] = dict(id=8100 + i, job_template=i + 10, job_type="run",
-            project=9, launch_type="workflow", status="successful" if i == 1 else "running",
+            project=9, organization=1, extra_vars="{}", launch_type="workflow", status="successful" if i == 1 else "running",
             playbook="playbooks/vm_resize_%s.yml" % step, artifacts=artifacts if i == 1 else {})
     return api
 
@@ -87,9 +87,9 @@ class Gate(unittest.TestCase):
         db.side_effect = AssertionError
         opts["job_id"] = "8103"
         batch = call("preflight", plan=self.plan)["batch"]
-        self.assertTrue(call("apply", plan=self.plan, batch=deepcopy(batch), _ansible_check_mode=True)["changed"])
+        self.assertTrue(call("apply", expected_key=VC + ":" + VM, plan=self.plan, batch=deepcopy(batch), _ansible_check_mode=True)["changed"])
         self.assertEqual(vm.calls, [])
-        self.assertEqual(call("apply", plan=self.plan, batch=batch)["result"]["outcome"], "changed")
+        self.assertEqual(call("apply", expected_key=VC + ":" + VM, plan=self.plan, batch=batch)["result"]["outcome"], "changed")
         self.assertEqual(vm.calls, ["shutdown", "change", "start"])
 
     def test_exact_gate(self):
@@ -126,6 +126,44 @@ class Gate(unittest.TestCase):
             with patch.dict(node, success_nodes=[]), self.assertRaises(policy.Refused):
                 self.verify()
 
+    def test_organization_and_execution_id(self):
+        for path in ("workflow_jobs/8100/", "jobs/8101/", "jobs/8103/"):
+            for value in (None, 2):
+                with patch.dict(self.data[path], organization=value), self.assertRaisesRegex(policy.Refused, "RESIZE-17"):
+                    self.verify()
+        with patch.dict(os.environ, JOB_ID="8101"), self.assertRaisesRegex(policy.Refused, "RESIZE-17"):
+            self.verify()
+        with patch.dict(os.environ, JOB_ID="8103"):
+            self.verify()
+
+    def test_reserved_job_vars(self):
+        for name in ("_resize_step", "_resize", "_vm_prot", "_vm_prot_refuse"):
+            with patch.dict(self.data["jobs/8103/"], extra_vars=json.dumps({name: {}})), self.assertRaisesRegex(
+                    policy.Refused, "RESIZE-20"):
+                self.verify()
+
+    def test_check_compares_raw_survey(self):
+        p = dict(workflow_id="8100", job_id="8101", actor="operator", cap=10,
+                 request_b64=base64.b64encode(json.dumps(REQ).encode()).decode())
+        for field in ("portal_requested_by", "vm_resize_request"):
+            raw = dict(portal_requested_by="operator", vm_resize_request=json.dumps(REQ))
+            raw[field] = "{{ survey }}"
+            with patch.dict(self.data["workflow_jobs/8100/"], extra_vars=raw), patch.object(
+                    gate, "controller", return_value=self.api), self.assertRaisesRegex(policy.Refused, "RESIZE-20"):
+                module.check(p, False)
+
+    def test_no_result_or_nested_restore(self):
+        req = dict(REQ, restore_job=8103)
+        with self.assertRaisesRegex(policy.Refused, "RESIZE-03.*no saved"):
+            gate.history(self.api, req, dict(workflow_name=WORKFLOW))
+        result = dict(version=1, workflow_job="8100", apply_job="8103", results=[])
+        job = self.data["jobs/8103/"]
+        job.update(status="successful", artifacts=dict(vm_resize_result=result))
+        self.data["jobs/8101/"]["artifacts"]["vm_resize_plan"]["restore_job"] = 7003
+        self.data["workflow_jobs/8100/"]["extra_vars"] = dict(vm_resize_request=json.dumps(dict(REQ, restore_job=7003)))
+        with self.assertRaisesRegex(policy.Refused, "RESIZE-03"):
+            gate.history(self.api, req, dict(workflow_name=WORKFLOW))
+
     def test_wrong_job_or_replay(self):
         for path, diff in [("jobs/8101/", dict(status="failed")), ("jobs/8101/", dict(id=8301)),
                            ("jobs/8103/", dict(status="successful")), ("jobs/8103/", dict(launch_type="manual")),
@@ -149,6 +187,14 @@ class Gate(unittest.TestCase):
             version=1, workflow_job="8100", apply_job="8103", results=[row])))
         req = dict(REQ, restore_job=8103)
         self.assertEqual(gate.history(self.api, req, dict(workflow_name=WORKFLOW))[(VC, VM)]["old_cpu"], 8)
+        del row["moid"]
+        saved = gate.history(self.api, req, dict(workflow_name=WORKFLOW))
+        self.assertEqual(saved[(VC, VM)]["moid"], "vm-42")
+        vm = Machine()
+        vm._moId = "vm-43"
+        vm.config.hardware.numCPU, vm.config.hardware.memoryMB = 4, 8192
+        with self.assertRaisesRegex(policy.Refused, "RESIZE-03.*inventory"):
+            live.inspect(vm.sessions, OPTIONS, req, dict(ROW, new_cpu=8, new_memory_mb=16384), saved)
         row["old_cpu"] = 10
         with self.assertRaises(policy.Refused):
             gate.history(self.api, req, dict(workflow_name=WORKFLOW))
@@ -178,11 +224,9 @@ class CallbackModule(CallbackBase):
     CALLBACK_VERSION = 2.0
     CALLBACK_TYPE = "aggregate"
     CALLBACK_NAME = "resize_stats"
-    def v2_runner_on_ok(self, result):
-        stats = result._result.get("ansible_stats")
-        if stats:
-            with open(os.environ["RESIZE_STATS"], "a") as out:
-                out.write(json.dumps(stats) + "\\n")
+    def v2_playbook_on_stats(self, stats):
+        with open(os.environ["RESIZE_STATS"], "w") as out:
+            json.dump(stats.custom.get("_run", {}), out)
 '''
 
 
@@ -197,8 +241,7 @@ def install():
         row = fixture["req"]["vms"][0]
         live.report_row = lambda r, t: dict(report(), vc_uuid=row["vc_uuid"], vm_uuid=row["vm_uuid"],
                                              vm_moref=fixture["vcsim"])
-        live.admission = lambda content, vm, cfg, runtime, r, timeout: policy.mode(
-            cfg, runtime.powerState, r["new_cpu"], r["new_memory_mb"], None)
+        live.admission = lambda *args: None
         return
     machines = {}
     for i, row in enumerate(fixture["req"]["vms"]):
@@ -226,7 +269,7 @@ class Role(unittest.TestCase):
         (self.tmp / "callbacks/resize_stats.py").write_text(CALLBACK)
         (self.tmp / "inventory.yml").write_text("all:\n  hosts:\n    localhost: {}\n  children:\n    aap:\n      hosts:\n        aap01: {}\n")
         self.req = dict(REQ, vms=[ROW, dict(ROW, vm_uuid=VC)])
-        self.data = dict(req=self.req, api={}, fail=False)
+        self.data = dict(req=self.req, api=records({}, self.req), fail=False)
         self.vars = dict(awx_workflow_job_id=8100,
                          portal_requested_by="operator", ansible_python_interpreter=sys.executable)
 
@@ -247,10 +290,8 @@ class Role(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         self.assertEqual(result.returncode == 0, ok, result.stdout[-3000:])
         self.output = result.stdout
-        records = [json.loads(s) for s in stats.read_text().splitlines()]
-        for record in records:
-            self.assertFalse(record["aggregate"] or record["per_host"])
-        return [r["data"] for r in records]
+        saved = json.loads(stats.read_text() or "{}")
+        return [saved] if saved else []
 
     def prepare(self):
         artifacts, = self.play("check")
@@ -260,12 +301,29 @@ class Role(unittest.TestCase):
         self.data["api"] = records(artifacts, self.req)
         return artifacts
 
-    def test_artifacts_after_each_vm(self):
+    def progress(self):
+        prefix = "SA-RESIZE-RESULT "
+        lines = [line[len(prefix):] for line in self.output.splitlines() if line.startswith(prefix)]
+        rows = [json.loads(line) for line in lines]
+        self.assertEqual(lines, [json.dumps(row, separators=(",", ":"), ensure_ascii=False) for row in rows])
+        return rows
+
+    def test_progress_and_one_final_batch(self):
         artifacts = self.prepare()
         self.assertEqual(artifacts["site_approval_summary"]["counts"]["changes"], 2)
-        first, second = self.play("apply")
-        self.assertEqual(len(first["vm_resize_result"]["results"]), 1)
-        self.assertEqual([r["outcome"] for r in second["vm_resize_result"]["results"]], ["changed", "changed"])
+        stats, = self.play("apply")
+        rows = stats["vm_resize_result"]["results"]
+        self.assertEqual(self.progress(), rows, self.output[-2000:])
+        self.assertEqual([r["outcome"] for r in rows], ["changed", "changed"])
+
+    def test_reserved_progress_is_rejected_before_first_step(self):
+        self.prepare()
+        self.vars["_resize_step"] = dict(batch=dict(stopped=False, results=[]))
+        self.data["api"]["jobs/8103/"]["extra_vars"] = dict(_resize_step=self.vars["_resize_step"])
+        self.play("apply", ok=False)
+        self.assertIn("SA-RESIZE-20", self.output)
+        self.assertNotIn("Guest shutdown planned", self.output)
+        self.assertFalse(self.progress())
 
     def test_partial_and_zero(self):
         self.vars["vmware_protected_vms"] = ["app02"]
@@ -294,6 +352,7 @@ class Role(unittest.TestCase):
         self.prepare()
         self.data["fail"] = True
         stats, = self.play("apply", ok=False)
+        self.assertEqual(self.progress(), stats["vm_resize_result"]["results"])
         self.assertEqual([r["outcome"] for r in stats["vm_resize_result"]["results"]], ["failed", "not_attempted"])
 
 

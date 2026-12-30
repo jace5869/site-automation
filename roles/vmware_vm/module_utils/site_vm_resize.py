@@ -100,7 +100,8 @@ def targets(req, row, report, history, size, policy, windows):
     require(cpu == report["cpus_now"] and mem == report["mem_gb_now"] * 1024, 6,
             "The size differs from the report. Run Right-sizing again.")
     suffix = "_windows" if windows or report["windows"] else ""
-    require(new[0] >= policy["min_vcpus" + suffix] and new[1] >= 1024 * policy["min_mem_gb" + suffix]
+    require((new[0] == cpu or new[0] >= policy["min_vcpus" + suffix])
+            and (new[1] == mem or new[1] >= 1024 * policy["min_mem_gb" + suffix])
             and (new[1] == mem or new[1] % 1024 == 0), 7,
             "Check the guest minimums and use whole GB for memory changes.")
     for old, wanted, suggested, held in (
@@ -113,9 +114,9 @@ def targets(req, row, report, history, size, policy, windows):
 
 
 def identities(cfg, guest):
-    ids = {cfg.name, cfg.instanceUuid, guest.hostName, guest.ipAddress}
-    for nic in guest.net or []:
-        ids.update(nic.ipAddress or [])
+    ids = {cfg.name, cfg.instanceUuid, getattr(guest, "hostName", None), getattr(guest, "ipAddress", None)}
+    for nic in getattr(guest, "net", None) or []:
+        ids.update(getattr(nic, "ipAddress", None) or [])
     names = {s.strip().lower().rstrip(".") for s in ids if s}
     return names | {s.split(".")[0] for s in names if not re.fullmatch(r"[0-9.]+", s)}
 
@@ -132,8 +133,8 @@ def protected(cfg, guest, policy):
     require(not re.search(r"\b(?:VMware vCenter Server Appliance|vSphere Cluster Service)\b", notes, re.I)
             and guard.get("aap_known") and not blocked and not ids.intersection(guard["ids"])
             and not cfg.managedBy and not re.search(r"vcls-|vcenter|vcsa|vpxd|vmware.*appliance|eam-agent", appliance)
-            and not any(o.key.lower() == "guestinfo.vmware.components" and "vpxd" in str(o.value).lower() for o in cfg.extraConfig)
-            and not any(str(o.key).lower().startswith(("guestinfo.cis.", "guestinfo.vcls.")) for o in cfg.extraConfig),
+            and not any((o.key or "").lower() == "guestinfo.vmware.components" and "vpxd" in str(o.value).lower() for o in cfg.extraConfig or [])
+            and not any(str(o.key).lower().startswith(("guestinfo.cis.", "guestinfo.vcls.")) for o in cfg.extraConfig or []),
             9, "Leave out protected VMs and management appliances.")
     return [i + 1 for i, group in enumerate(policy["groups"]) if ids.intersection(x.strip().lower() for x in group)]
 
@@ -142,7 +143,11 @@ def partners(rows, groups):
     require(isinstance(groups, list) and all(isinstance(g, list) and len(g) >= 2
             and all(isinstance(n, str) and n.strip() for n in g) for g in groups), 10,
             "The partner groups are invalid. List partner names or UUIDs together.")
-    found = [i for r in rows for i in r["partner_groups"]]
+    found = []
+    for row in rows:
+        name = row["name"].lower().rstrip(".")
+        ids = {name, name.split(".")[0], key(row)[1]}
+        found.extend(i for i, group in enumerate(groups) if ids.intersection(n.strip().lower() for n in group))
     require(len(set(found)) == len(found), 10, "Select only one partner per group.")
 
 
@@ -169,12 +174,11 @@ def check_config(cfg, runtime, row):
             and mem_alloc.limit is not None and (mem_alloc.limit == -1 or mem_alloc.limit >= mem)
             and not cfg.memoryReservationLockedToMax, 15, "The memory reservation or limit conflicts with this change. Check it by hand.")
     numa = getattr(cfg, "numaInfo", None)
-    require(not (numa and (numa.autoCoresPerNumaNode is False or
-                           (numa.coresPerNumaNode and not numa.autoCoresPerNumaNode)))
+    require(not (numa and (numa.coresPerNumaNode or 0) > 0 and numa.autoCoresPerNumaNode is False)
             and not getattr(getattr(cfg, "memoryAffinity", None), "affinitySet", None)
-            and not any(o.key.lower().startswith(("numa.", "sched.nodeaffinity", "sched.mem.affinity"))
-                        and not o.key.lower().startswith("numa.autosize.")
-                        for o in cfg.extraConfig),
+            and not any((o.key or "").lower().startswith(("numa.", "sched.nodeaffinity", "sched.mem.affinity"))
+                        and not (o.key or "").lower().startswith("numa.autosize.")
+                        for o in cfg.extraConfig or []),
             16, "The VM has manual NUMA settings. Check them by hand.")
 
 

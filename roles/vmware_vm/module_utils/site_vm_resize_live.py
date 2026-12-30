@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """Read the selected report rows and the matching live vCenter objects."""
 import os
+import socket
 import time
 from contextlib import ExitStack, contextmanager
 
 from ansible.module_utils import site_report_db, site_vcenters as vc, site_vm_rightsize_db
 from ansible.module_utils.site_vm_resize import (
-    UNKNOWN_PARTNERS, Refused, check_config, key, mode, partners, protected, require, size_of, targets,
+    UNKNOWN_PARTNERS, Refused, check_config, key, mode, partners, plain, protected, require, size_of, targets,
 )
 
 
@@ -14,9 +15,14 @@ from ansible.module_utils.site_vm_resize import (
 def centers(p):
     # All configured logins must succeed. Never treat a failed read as an empty inventory.
     with ExitStack() as stack:
+        # SmartConnect discovery and older SDKs use the process socket default.
+        # Keep it through reconnect and logout in this single-use module process.
+        stack.callback(socket.setdefaulttimeout, socket.getdefaulttimeout())
+        socket.setdefaulttimeout(60)
         sessions = {}
         for name in vc.vcenter_list(p["vcenters"]):
-            si = vc.connect(name, p["validate_certs"], timeout=30)
+            require(plain(name) and "@" not in name, 21, "Use a plain vCenter host name without credentials.")
+            si = vc.connect(name, p["validate_certs"], timeout=30, request_timeout=60)
             stack.callback(vc.disconnect, si)
             content = si.RetrieveContent()
             uid = content.about.instanceUuid
@@ -57,12 +63,11 @@ def locate(sessions, row):
     return name, content, matches[0]
 
 
-def wait_for(predicate, seconds, strict=False):
+def wait_for(predicate, seconds):
     end = time.monotonic() + seconds
     while True:
         if predicate():
-            # A late observation must never authorize the resize.
-            return not strict or time.monotonic() <= end
+            return True
         left = end - time.monotonic()
         if left <= 0:
             return False
@@ -87,14 +92,19 @@ def admission(content, vm, cfg, runtime, row, timeout):
     require(host and host.runtime.connectionState == "connected" and not host.runtime.inMaintenanceMode,
             24, "The host is unavailable. Check maintenance and placement.")
     options = host.parent.environmentBrowser.QueryConfigOption(cfg.version, host)
-    guest = next((g for g in options.guestOSDescriptor if g.id == cfg.guestId), None)
+    descriptors = getattr(options, "guestOSDescriptor", None) or []
+    guest = next((g for g in descriptors if g and g.id and g.id == cfg.guestId), None)
     cpu, mem = row["new_cpu"], row["new_memory_mb"]
     cores = cfg.hardware.numCoresPerSocket
-    require(guest and cpu <= guest.supportedMaxCPUs and guest.supportedMinMemMB <= mem <= guest.supportedMaxMemMB
-            and (getattr(cfg.hardware, "autoCoresPerSocket", False) or
-                 (cpu // cores <= guest.numSupportedPhysicalSockets and cores <= guest.numSupportedCoresPerSocket)),
+
+    def fits(value, cap):
+        return not cap or value <= cap
+
+    require(guest and fits(cpu, guest.supportedMaxCPUs) and (guest.supportedMinMemMB or 0) <= mem
+            and fits(mem, guest.supportedMaxMemMB) and (getattr(cfg.hardware, "autoCoresPerSocket", False) or
+                 (fits(cpu // cores, guest.numSupportedPhysicalSockets) and fits(cores, guest.numSupportedCoresPerSocket))),
             24, "The guest or host cannot take this size. Check CPU, sockets and memory.")
-    method, reason = mode(cfg, runtime.powerState, cpu, mem, guest)
+    method, _ = mode(cfg, runtime.powerState, cpu, mem, guest)
     rights = []
     if cpu != cfg.hardware.numCPU:
         rights.append("VirtualMachine.Config.CPUCount")
@@ -111,7 +121,7 @@ def admission(content, vm, cfg, runtime, row, timeout):
     require(info.state == "success" and info.result, 21, "The placement check returned no result. Check vCenter tasks.")
     require(not any(r.error for r in info.result), 24,
             "vCenter refused the configuration. Check capacity and placement.")
-    return method, reason
+    return guest
 
 
 def inspect(sessions, p, req, row, history, applying=False):
@@ -123,15 +133,26 @@ def inspect(sessions, p, req, row, history, applying=False):
     require(cfg and (cfg.instanceUuid or "").lower() == key(row)[1]
             and (not report or not report["vm_moref"] or report["vm_moref"] == vm._moId),
             23, "The VM identity changed. Refresh Right-sizing.")
+    if req["restore_job"] is not None:
+        require(history.get(key(row), {}).get("moid") == vm._moId, 3,
+                "The VM inventory ID differs from the original change. Verify the saved VM.")
     groups = protected(cfg, guest, p)
     check_config(cfg, runtime, row)
     require(not any(t.info.state in ("queued", "running") for t in vm.recentTask), 11,
             "The VM has an active task. Wait until it finishes.")
     if not applying:
-        windows = cfg.guestId.lower().startswith("win") or "windows" in cfg.guestFullName.lower()
+        windows = (cfg.guestId or "").lower().startswith("win") or "windows" in (cfg.guestFullName or "").lower()
         lane, run_at = targets(req, row, report, history, size_of(cfg), p, windows)
         row = dict(row, lane=lane, run_at=run_at)
-    method, reason = admission(content, vm, cfg, runtime, row, p["task_timeout"])
+    descriptor = admission(content, vm, cfg, runtime, row, p["task_timeout"])
+    if applying:
+        # Placement can take time. Compare and write from this same final snapshot.
+        runtime, cfg = vm.runtime, vm.config
+        require(cfg and (cfg.instanceUuid or "").lower() == key(row)[1], 23, "Verify the VM identity.")
+        protected(cfg, guest, p)
+        check_config(cfg, runtime, row)
+    require(cfg.changeVersion, 11, "vCenter did not return a configuration version. Check the VM.")
+    method, reason = mode(cfg, runtime.powerState, row["new_cpu"], row["new_memory_mb"], descriptor)
     cpu, mem = size_of(cfg)
     facts = dict(row, moid=vm._moId, power=runtime.powerState, old_cpu=cpu, old_memory_mb=mem,
                  cores_per_socket=cfg.hardware.numCoresPerSocket, auto_cores_per_socket=bool(
@@ -141,7 +162,7 @@ def inspect(sessions, p, req, row, history, applying=False):
                  memory_reservation=cfg.memoryAllocation.reservation, memory_limit=cfg.memoryAllocation.limit,
                  partner_groups=groups)
     if applying:
-        return vm, facts
+        return (vm, cfg), facts
     warnings = [] if p["groups"] else [UNKNOWN_PARTNERS]
     if vm.snapshot:
         warnings.append("The VM has a snapshot.")
@@ -161,8 +182,16 @@ def plan_rows(sessions, p, req, history, applying=False):
         except Refused as exc:
             if exc.code in ("SA-RESIZE-21", "SA-RESIZE-22"):
                 raise
-            name = "" if exc.code == "SA-RESIZE-23" else locate(sessions, row)[2].name
+            name = ""
+            if exc.code != "SA-RESIZE-23":
+                try:
+                    value = locate(sessions, row)[2].name
+                    if plain(value):
+                        name = value
+                except Exception:
+                    pass
             refused.append(dict(vc_uuid=row["vc_uuid"], vm_uuid=row["vm_uuid"], name=name,
                                 code=exc.code, why=exc.why))
-    partners(rows, p["groups"])
+    if not applying:
+        partners(rows, p["groups"])
     return rows, refused

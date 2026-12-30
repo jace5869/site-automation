@@ -10,22 +10,26 @@
     - name: VM resize | verify again, resize and recover this VM
       site_vmware_resize:
         phase: apply
-        options: "{{ _resize_options }}"
+        options:
+          workflow_id: "{{ awx_workflow_job_id | default('') | string }}"
+          job_id: "{{ awx_job_id | default('') | string }}"
+          workflow_name: "{{ vm_resize_workflow_name }}"
+          ca_path: "{{ vm_resize_aap_ca_path }}"
+          cap: "{{ vm_resize_max | int }}"
+          groups: "{{ vm_resize_partner_groups }}"
+          protected: "{{ _vm_prot }}"
+          exclude: "{{ vm_rightsize_exclude | name_list }}"
+          vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+          validate_certs: "{{ vmware_validate_certs | bool }}"
+          shutdown_timeout: "{{ vm_resize_shutdown_timeout | int }}"
+          late_timeout: "{{ vm_resize_late_timeout | int }}"
+          task_timeout: "{{ vm_resize_task_timeout | int }}"
+          task_late_timeout: "{{ vm_resize_task_late_timeout | int }}"
+          tools_timeout: "{{ vm_resize_tools_timeout | int }}"
         plan: "{{ vm_resize_plan }}"
+        expected_key: "{{ _resize_vm.vc_uuid }}:{{ _resize_vm.vm_uuid }}"
         batch: "{{ _resize_step.batch }}"
       register: _resize_next
-
-    - name: VM resize | save progress
-      ansible.builtin.set_stats:
-        per_host: false
-        aggregate: false
-        data:
-          vm_resize_result: "{{ _resize_next.batch }}"
-      when: not ansible_check_mode
-
-    - name: VM resize | outcome
-      ansible.builtin.debug:
-        msg: "{{ _resize_vm.name }} {{ _resize_next.result.outcome }} {{ _resize_next.result.code }} {{ _resize_next.result.why }}"
 
     - name: VM resize | carry results to the next step
       ansible.builtin.set_fact:

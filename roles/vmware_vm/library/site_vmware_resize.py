@@ -12,19 +12,22 @@ from ansible.module_utils.site_vm_resize import (
     key, now, partners, plain, request, require, stamp, summary, valid_id,
 )
 from ansible.module_utils.site_vm_resize_change import Change, error, outcome
-from ansible.module_utils.site_vm_resize_gate import equal, evidence
+from ansible.module_utils.site_vm_resize_gate import current_job, equal, evidence
 from ansible.module_utils.site_vm_resize_live import centers, inspect, locate, plan_rows
 
 
 def check(p, preview):
-    req = request(base64.b64decode(p["request_b64"]).decode("utf-8"), p["cap"])
-    require(plain(p["actor"] or "AAP"), 1, "The requester is invalid. Check the workflow survey.")
+    current_job(p["job_id"])
+    text = base64.b64decode(p["request_b64"]).decode("utf-8")
+    req = request(text, p["cap"])
+    actor = p["actor"] or p.get("aap_user") or "AAP"
+    require(plain(actor), 1, "The requester is invalid. Check the workflow survey.")
     require(preview or (valid_id(p["workflow_id"]) and valid_id(p["job_id"])), 17,
             "Launch VM - resize (approved) to create a plan.")
-    history = evidence(p, req)[1] if req["restore_job"] is not None else {}
+    history = evidence(p, req, text)[1] if p["workflow_id"] or req["restore_job"] is not None else {}
     with centers(p) as sessions:
         rows, refused = plan_rows(sessions, p, req, history)
-    plan = dict(version=1, workflow_job=p["workflow_id"], check_job=p["job_id"], requested_by=p["actor"] or "AAP",
+    plan = dict(version=1, workflow_job=p["workflow_id"], check_job=p["job_id"], requested_by=actor,
                 reason=req["reason"], when="now_after_approval", created_at=stamp(now()),
                 restore_job=req["restore_job"], vms=rows, refused=refused)
     return dict(changed=preview and bool(rows), plan=plan, summary=summary(plan))
@@ -33,14 +36,13 @@ def check(p, preview):
 def fresh(sessions, p, approved):
     req, history = evidence(p)
     row = next(r for r in req["vms"] if key(r) == key(approved))
-    vm, live = inspect(sessions, p, req, row, history, applying=True)
+    snapshot, live = inspect(sessions, p, req, row, history, applying=True)
     fields = ("moid", "old_cpu", "old_memory_mb", "cores_per_socket", "auto_cores_per_socket",
               "cpu_hot_add", "memory_hot_add", "mode", "power", "cpu_reservation", "cpu_limit",
               "memory_reservation", "memory_limit")
     require(key(live) == key(approved) and all(equal(live[k], approved[k]) for k in fields), 26,
             "The VM settings or mode changed. Request a new plan.")
-    partners([live if key(r) == key(live) else r for r in p["plan"]["vms"]], p["groups"])
-    return vm
+    return snapshot
 
 
 def apply(p, preview, cancelled):
@@ -59,7 +61,8 @@ def apply(p, preview, cancelled):
                                               stopped=False, stop_reason="", results=[]))
     batch = p["batch"]
     index = len(batch["results"])
-    require(not batch["stopped"] and index < len(rows), 20, "The step is out of sequence. Request a new plan.")
+    require(not batch["stopped"] and index < len(rows) and p.get("expected_key", "").lower() == ":".join(key(rows[index])),
+            20, "The step is out of sequence. Request a new plan.")
     approved = rows[index]
     try:
         # Even a direct module invocation must pass the gate before reaching a write.
@@ -67,7 +70,7 @@ def apply(p, preview, cancelled):
         with centers(p) as sessions, ExitStack() as recovery:
             def reconnect():
                 name = approved["vcenter"]
-                si = vc.connect(name, p["validate_certs"], timeout=30)
+                si = vc.connect(name, p["validate_certs"], timeout=30, request_timeout=60)
                 recovery.callback(vc.disconnect, si)
                 content = si.RetrieveContent()
                 return locate({content.about.instanceUuid.lower(): (name, content)}, approved)[2]
@@ -78,8 +81,11 @@ def apply(p, preview, cancelled):
         fault = error(exc)
         result = outcome(approved, "failed", fault.code, fault.why)
     batch["results"].append(result)
-    if result["outcome"] in ("failed", "put_back"):
-        batch.update(stopped=True, stop_reason=result["code"] + ": " + result["why"])
+    interrupted = cancelled()
+    if interrupted or result["outcome"] in ("failed", "put_back") or result["code"] == "SA-RESIZE-37":
+        reason = "SA-RESIZE-28: The job was interrupted. Verify the VM before retrying." if interrupted else (
+            result["code"] + ": " + result["why"])
+        batch.update(stopped=True, stop_reason=reason)
         batch["results"].extend(outcome(r, code="SA-RESIZE-38", why="The run stopped. Check the preceding VM.")
                                 for r in rows[index + 1:])
     return dict(changed=result["outcome"] in ("changed", "put_back") or (preview and result["outcome"] == "unchanged"),
@@ -90,7 +96,8 @@ def main():
     module = AnsibleModule(argument_spec=dict(
         phase=dict(type="str", choices=["check", "preflight", "apply"], required=True),
         options=dict(type="dict", required=True), request_b64=dict(type="str", default=""),
-        actor=dict(type="str", default=""), plan=dict(type="dict", default={}), batch=dict(type="dict", default={}),
+        expected_key=dict(type="str", default=""), actor=dict(type="str", default=""),
+        aap_user=dict(type="str", default=""), plan=dict(type="dict", default={}), batch=dict(type="dict", default={}),
     ), supports_check_mode=True)
     p = dict(module.params["options"], **module.params)
     # Let an in-flight SOAP operation finish and discharge a restart obligation

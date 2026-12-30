@@ -11,6 +11,7 @@ its error, and the report lists it."""
 from __future__ import absolute_import, division, print_function
 __metaclass__ = type
 
+import inspect
 import os
 
 try:
@@ -133,11 +134,13 @@ def no_rights(name, e=None):
             "deploy reads every vCenter of vmware_vcenters, to check the new VM's name is free" % (name, pid))
 
 
-def connect(name, validate_certs=True, timeout=None):
+def connect(name, validate_certs=True, timeout=None, request_timeout=None):
     """A session with one vCenter (name or name:port), the credential's account. Raises
     RuntimeError with the message the jobs show."""
     host, port = host_port(name)
     kw = {"connectionPoolTimeout": timeout} if timeout else {}
+    if request_timeout and "httpConnectionTimeout" in inspect.signature(SmartConnect).parameters:
+        kw["httpConnectionTimeout"] = request_timeout
     try:
         return SmartConnect(host=host, user=os.environ.get("VMWARE_USER", ""), pwd=os.environ.get("VMWARE_PASSWORD", ""),
                             port=port, disableSslCertValidation=not validate_certs, **kw)

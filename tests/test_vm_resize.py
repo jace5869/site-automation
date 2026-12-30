@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Offline resize tests. Use the SDK's real ConfigSpec and deterministic VM/task doubles."""
+from copy import deepcopy
 import datetime as dt
 import json
 from pathlib import Path
+import socket
 import sys
+import time
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
@@ -25,7 +28,7 @@ REQ = dict(version=1, reason="Reduce unused capacity", restore_job=None, vms=[RO
 AT = dt.datetime(2026, 12, 30, 8)
 OPTIONS = dict(groups=[], protected=dict(aap_known=True, ids=["aap01"], names=["dc*"]), exclude=["excluded"],
                min_vcpus=2, min_mem_gb=2, min_vcpus_windows=2, min_mem_gb_windows=4, cap=10, db_timeout=1,
-               shutdown_timeout=1, task_timeout=0, task_late_timeout=0, late_timeout=0, tools_timeout=0)
+               shutdown_timeout=15, task_timeout=20, task_late_timeout=20, late_timeout=80, tools_timeout=2)
 
 
 def report():
@@ -100,8 +103,19 @@ class Machine:
         return task(state)
 
 
-class Policy(unittest.TestCase):
+class Clock(unittest.TestCase):
     def setUp(self):
+        self.seconds = 0
+        self.enterContext(patch("time.monotonic", lambda: self.seconds))
+        self.enterContext(patch("time.sleep", self.advance))
+
+    def advance(self, seconds):
+        self.seconds += seconds
+
+
+class Policy(Clock):
+    def setUp(self):
+        super().setUp()
         self.vm = Machine()
         self.cfg = self.vm.config
         self.row = report()
@@ -110,6 +124,68 @@ class Policy(unittest.TestCase):
 
     def inspect(self, row=ROW, options=OPTIONS):
         return live.inspect(self.vm.sessions, options, REQ, row, {})[1]
+
+    def test_request_timeout_covers_discovery_and_legacy_sockets(self):
+        default = socket.getdefaulttimeout()
+        observed = []
+
+        def legacy(host, user, pwd, port, disableSslCertValidation, connectionPoolTimeout):
+            observed.append(socket.getdefaulttimeout())
+            return NS(RetrieveContent=lambda: self.vm.content)
+
+        def modern(httpConnectionTimeout=None, **kw):
+            observed.append(httpConnectionTimeout)
+            return legacy(**kw)
+
+        for connector in (modern, legacy):
+            with patch.object(live.vc, "SmartConnect", connector), patch.object(live.vc, "disconnect"), \
+                    patch.object(live.vc, "vcenter_list", return_value=["vc01"]):
+                with live.centers(dict(vcenters=[], validate_certs=True)):
+                    self.assertEqual(socket.getdefaulttimeout(), 60)
+                self.assertEqual(socket.getdefaulttimeout(), default)
+                live.vc.connect("vc01", timeout=30)
+        self.assertEqual(observed, [60, 60, None, default, 60, default])
+
+    def test_minimums_for_changed_resource_only(self):
+        self.row.update(cpus_now=1, cpus_suggested=1)
+        self.cfg.hardware.numCPU = self.cfg.hardware.numCoresPerSocket = 1
+        self.inspect(dict(ROW, new_cpu=1))
+        self.row.update(cpus_now=8, cpus_suggested=4, windows=1, mem_gb_now=2, mem_gb_suggested=2)
+        self.cfg.hardware.numCPU, self.cfg.hardware.memoryMB = 8, 2048
+        self.inspect(dict(ROW, new_memory_mb=2048))
+
+    def test_nullable_guest_options_and_numa(self):
+        self.vm.guest = None
+        self.cfg.extraConfig = [NS(key=None)]
+        self.cfg.guestFullName = None
+        self.cfg.numaInfo = None
+        self.vm.os.numSupportedPhysicalSockets = self.vm.os.supportedMaxCPUs = 0
+        self.vm.os.numSupportedCoresPerSocket = self.vm.os.supportedMaxMemMB = None
+        self.inspect()
+        self.vm.guest = NS(hostName=None, ipAddress=None, net=None, toolsRunningStatus=None)
+        for cores in (None, 0, 2):
+            self.cfg.numaInfo = NS(autoCoresPerNumaNode=False, coresPerNumaNode=cores)
+            if cores:
+                with self.assertRaisesRegex(policy.Refused, "RESIZE-16"):
+                    self.inspect()
+            else:
+                self.inspect()
+        self.cfg.numaInfo = None
+        browser = self.vm.runtime.host.parent.environmentBrowser
+        for options in (None, NS(guestOSDescriptor=None)):
+            with patch.object(browser, "QueryConfigOption", return_value=options):
+                self.assertEqual(live.plan_rows(self.vm.sessions, OPTIONS, REQ, {})[1][0]["code"], "SA-RESIZE-24")
+        self.cfg.guestId = None
+        self.assertEqual(live.plan_rows(self.vm.sessions, OPTIONS, REQ, {})[1][0]["code"], "SA-RESIZE-24")
+
+    def test_refused_name_is_plain_or_uuid(self):
+        self.vm.name = self.cfg.name = "{{ unsafe }}"
+        for second in ([self.vm], ConnectionError):
+            with patch.object(self.vm.content.searchIndex, "FindAllByUuid", side_effect=[[self.vm], second]):
+                rows, refused = live.plan_rows(self.vm.sessions, OPTIONS, REQ, {})
+                self.assertEqual(refused[0]["name"], "")
+                summary = policy.summary(dict(reason="Capacity", vms=rows, refused=refused))
+                self.assertEqual(summary["items"][0]["host"], VM)
 
     def test_strict_request(self):
         self.assertEqual(policy.request(json.dumps(REQ), 1), REQ)
@@ -187,7 +263,7 @@ class Policy(unittest.TestCase):
         a = self.inspect(options=dict(OPTIONS, groups=groups))
         self.assertEqual(a["partner_groups"], [1, 2])
         with self.assertRaisesRegex(policy.Refused, "RESIZE-10"):
-            policy.partners([a, dict(partner_groups=[2])], groups)
+            policy.partners([a, dict(a, name="app03", vm_uuid=VC, partner_groups=[])], groups)
 
     def test_hot_add_and_offline(self):
         def mode(cpu, mem):
@@ -256,12 +332,12 @@ class Policy(unittest.TestCase):
 
     def apply(self, approved, **options):
         p = dict(OPTIONS, plan=dict(vms=[approved]), batch=dict(results=[], stopped=False), phase="apply",
-                 job_id="8103", workflow_id="8100")
+                 job_id="8103", workflow_id="8100", expected_key=VC + ":" + VM)
         p.update(options)
 
         def evidence(_):
             self.assertNotIn("shutdown", self.vm.calls)
-            return REQ, {}
+            return dict(REQ, vms=[{k: approved[k] for k in policy.REQUEST_KEYS}]), {}
 
         with patch.object(module, "evidence", side_effect=evidence), patch.object(module, "centers") as centers:
             centers.return_value.__enter__.return_value = self.vm.sessions
@@ -302,6 +378,58 @@ class Policy(unittest.TestCase):
                 self.assertEqual(self.apply(plan)["result"]["outcome"], "skipped", attr)
         self.assertFalse(self.vm.calls)
 
+    def test_last_config_after_placement(self):
+        for power, cpu in ((policy.ON, 4), (policy.OFF, 4), (policy.ON, 10)):
+            self.vm.runtime.powerState = power
+            self.row.update(cpus_suggested=cpu)
+            row = self.inspect(dict(ROW, new_cpu=cpu, new_memory_mb=16384))
+
+            def change(*args):
+                self.vm.config = deepcopy(self.cfg)
+                self.vm.config.memoryAllocation = NS(limit=32768, reservation=1024)
+                self.vm.config.changeVersion = "177"
+                return task()
+
+            with patch.object(self.vm.content.vmCompatibilityChecker, "CheckVmConfig", change):
+                self.assertEqual(self.apply(row)["result"]["outcome"], "skipped")
+            self.vm.config = self.cfg
+        self.row = report()
+        row = self.inspect()
+        self.cfg.changeVersion = ""
+        self.assertEqual(self.apply(row)["result"]["code"], "SA-RESIZE-11")
+        self.assertFalse(self.vm.calls)
+
+    def test_expected_key_and_current_partners(self):
+        row = self.inspect()
+        with self.assertRaisesRegex(policy.Refused, "RESIZE-20"):
+            self.apply(row, expected_key=VC + ":" + RUN)
+        second = dict(row, vm_uuid=RUN, name="app02")
+        for phase in ("preflight", "apply"):
+            with self.assertRaisesRegex(policy.Refused, "RESIZE-10"):
+                self.apply(row, phase=phase, plan=dict(vms=[row, second]), groups=[["app01", "app02"]])
+        policy.partners([dict(row, partner_groups=[1]), dict(second, partner_groups=[1])], [])
+        self.assertFalse(self.vm.calls)
+
+    def test_cancel_after_verified_result_stops_only_batch(self):
+        for expected in ("changed", "put_back"):
+            row = self.inspect()
+            self.vm.starts = ["error"] if expected == "put_back" else []
+            p = dict(OPTIONS, plan=dict(vms=[row, dict(row, vm_uuid=RUN)]), batch=dict(results=[], stopped=False),
+                     phase="apply", expected_key=VC + ":" + VM)
+            with patch.object(module, "evidence", return_value=(REQ, {})), patch.object(module, "centers") as centers:
+                centers.return_value.__enter__.return_value = self.vm.sessions
+                batch = module.apply(p, False, lambda: "start" in self.vm.calls and self.vm.runtime.powerState == policy.ON)["batch"]
+            self.assertTrue(batch["stop_reason"].startswith("SA-RESIZE-28"))
+            self.assertEqual([r["outcome"] for r in batch["results"]], [expected, "not_attempted"])
+            self.vm = Machine()
+
+    def test_silent_tools_keep_the_change_and_stop_batch(self):
+        row = self.inspect()
+        with patch.object(Change, "tools", side_effect=[True] + [False] * 9):
+            batch = self.apply(row, plan=dict(vms=[row, dict(row, vm_uuid=VC)]))["batch"]
+        self.assertTrue(batch["stop_reason"].startswith("SA-RESIZE-37"))
+        self.assertEqual([r["outcome"] for r in batch["results"]], ["changed", "not_attempted"])
+
     def test_shutdown_failure_stops_batch(self):
         row = self.inspect()
         with patch.object(self.vm, "ShutdownGuest", side_effect=ConnectionError):
@@ -310,8 +438,9 @@ class Policy(unittest.TestCase):
         self.assertEqual([r["outcome"] for r in batch["results"]], ["failed", "not_attempted"])
 
 
-class Changes(unittest.TestCase):
+class Changes(Clock):
     def setUp(self):
+        super().setUp()
         self.vm = Machine()
         self.row = dict(ROW, name=self.vm.name, vcenter="vc01", moid=self.vm._moId, power=policy.ON, old_cpu=8,
                         old_memory_mb=16384, partner_groups=[], mode="shutdown", change_version="100",
@@ -319,7 +448,135 @@ class Changes(unittest.TestCase):
         self.stopped = False
 
     def execute(self, preview=False):
-        return Change(self.row, OPTIONS, lambda: self.vm, lambda: self.stopped).run(preview)
+        return Change(self.row, OPTIONS, lambda: (self.vm, self.vm.config), lambda: self.stopped).run(preview)
+
+    def test_lost_reply_while_task_runs(self):
+        for operation, rollback in (("change", False), ("start", False), ("change", True)):
+            vm = self.vm = Machine()
+            if rollback:
+                vm.starts = ["error"]
+            index = 2 if rollback else 1
+            idle = []
+            method = "ReconfigVM_Task" if operation == "change" else "PowerOnVM_Task"
+            submit = getattr(vm, method)
+            starts = []
+
+            class Recent:
+                @property
+                def info(inner):
+                    elapsed = time.monotonic() - sent[0]
+                    if elapsed < 14:
+                        return task("queued" if elapsed < 12 else "running").info
+                    if not idle:
+                        submit(*sent[1])
+                    idle.append(time.monotonic())
+                    return task().info
+
+            sent = []
+
+            def lose(*args):
+                if vm.calls.count(operation) + 1 != index:
+                    return submit(*args)
+                sent.extend([time.monotonic(), args])
+                vm.recentTask = [Recent()]
+                raise ConnectionError
+
+            def start():
+                starts.append(time.monotonic())
+                return Machine.PowerOnVM_Task(vm)
+
+            with patch.object(vm, "PowerOnVM_Task", start), patch.object(vm, method, lose):
+                result = self.execute()
+            self.assertEqual(result["outcome"], "put_back" if rollback else "changed")
+            self.assertGreaterEqual(idle[1] - idle[0], 5)
+            if operation == "change":
+                self.assertGreaterEqual(starts[-1], idle[1])
+            self.assertEqual(vm.calls.count("start"), 2 if rollback else 1)
+
+    def test_lost_live_reply_reads_size_without_retry(self):
+        self.row.update(mode="live", new_cpu=10, new_memory_mb=16384)
+        for actual, expected in ((8, "unchanged"), (10, "changed"), (12, "failed")):
+            vm = self.vm = Machine()
+
+            def lose(spec):
+                vm.config.hardware.numCPU = actual
+                raise ConnectionError
+
+            with patch.object(vm, "ReconfigVM_Task", side_effect=lose) as submit:
+                result = self.execute()
+            self.assertEqual((result["outcome"], result["final_cpu"]), (expected, actual))
+            submit.assert_called_once()
+            self.assertFalse(vm.calls)
+
+    def test_transport_failure_after_put_back(self):
+        self.vm.starts = ["error"]
+        start = self.vm.PowerOnVM_Task
+        attempts = []
+
+        def lost():
+            attempts.append(time.monotonic())
+            if len(attempts) == 2:
+                raise ConnectionError
+            return start()
+
+        with patch.object(self.vm, "PowerOnVM_Task", lost):
+            result = self.execute()
+        self.assertEqual((result["outcome"], result["final_cpu"]), ("put_back", 8))
+        self.assertEqual(len(self.vm.specs), 2)
+        self.assertGreaterEqual(attempts[2] - attempts[1], 15)
+
+    def test_ambiguous_size_never_repeated(self):
+        for cpu in (6, 8):
+            self.vm = Machine()
+
+            def lose(spec):
+                self.vm.calls.append("change")
+                self.vm.config.hardware.numCPU = cpu
+                raise ConnectionError
+
+            with patch.object(self.vm, "ReconfigVM_Task", lose):
+                result = self.execute()
+            self.assertEqual((result["outcome"], result["final_cpu"]), ("failed", cpu))
+            self.assertEqual(self.vm.calls, ["shutdown", "change", "start"])
+
+    def test_restart_retries_lost_session_missing_vm_and_config(self):
+        for failed in (False, True):
+            vm = self.vm = Machine()
+            if failed:
+                vm.configs = ["error"]
+            missing = Machine()
+            missing.config = None
+            lookup = Mock(side_effect=[ConnectionError, policy.Refused(23, "temporarily absent"), missing, vm])
+            start = Mock(side_effect=[ConnectionError, task()])
+
+            def power_on():
+                result = start()
+                vm.runtime.powerState = policy.ON
+                return result
+
+            with patch.object(vm, "PowerOnVM_Task", power_on):
+                run = Change(self.row, OPTIONS, lambda: (vm, vm.config), lambda: False, lookup)
+                result = run.run()
+            self.assertEqual(result["outcome"], "failed" if failed else "changed")
+            self.assertEqual((lookup.call_count, start.call_count, len(vm.specs)), (4, 2, 1))
+            self.assertEqual(vm.runtime.powerState, policy.ON)
+
+    def test_confirmed_replacement_and_exhausted_restart(self):
+        replacement = Machine()
+        replacement._moId = "vm-43"
+        for value in (replacement, ConnectionError):
+            vm = self.vm = Machine()
+            lookup = Mock(side_effect=[value] * 10)
+            run = Change(self.row, OPTIONS, lambda: (vm, vm.config), lambda: False, lookup)
+            with patch.object(vm, "PowerOnVM_Task", side_effect=ConnectionError):
+                result = run.run()
+            self.assertEqual(result["outcome"], "failed")
+            if value is replacement:
+                self.assertEqual(result["code"], "SA-RESIZE-23")
+                self.assertEqual(lookup.call_count, 1)
+                self.assertFalse(replacement.calls)
+            else:
+                self.assertIn("may be off and must be started by hand", result["why"])
 
     def test_preview_and_drift(self):
         self.assertEqual(self.execute(True)["outcome"], "unchanged")
@@ -372,7 +629,11 @@ class Changes(unittest.TestCase):
 
     def test_late_shutdown(self):
         # The first poll reports off, but that SOAP read returned after the deadline.
-        with patch.dict(OPTIONS, shutdown_timeout=0):
+        def late():
+            Machine.ShutdownGuest(self.vm)
+            self.advance(20)
+
+        with patch.object(self.vm, "ShutdownGuest", late):
             result = self.execute()
         self.assertEqual(result["outcome"], "failed")
         self.assertIn("late", result["why"])
@@ -414,7 +675,7 @@ class Changes(unittest.TestCase):
 
         lost = Lost()
         self.vm.runtime.powerState = policy.OFF
-        run = Change(self.row, OPTIONS, lambda: lost, lambda: False, lambda: self.vm)
+        run = Change(self.row, OPTIONS, lambda: (lost, lost.config), lambda: False, lambda: self.vm)
         self.assertEqual(run.run()["outcome"], "changed")
         self.assertEqual(self.vm.calls, ["change", "start"])
 
@@ -439,13 +700,13 @@ class Changes(unittest.TestCase):
             run.vm = Lost()
 
         reconnect = Mock(side_effect=[ConnectionError, Lost(), ConnectionError, self.vm])
-        run = Change(self.row, dict(OPTIONS, shutdown_timeout=5, late_timeout=50), lambda: self.vm, lambda: False, reconnect)
+        run = Change(self.row, dict(OPTIONS, shutdown_timeout=5, late_timeout=50), lambda: (self.vm, self.vm.config), lambda: False, reconnect)
         with patch.object(self.vm, "ShutdownGuest", disconnect), patch("time.monotonic", lambda: clock[0]), \
                 patch("time.sleep", sleep):
             result = run.run()
         self.assertEqual(result["outcome"], "failed")
         self.assertEqual(reconnect.call_count, 4)
-        self.assertEqual(clock[0], 30)
+        self.assertEqual(clock[0], 40)
         self.assertEqual(self.vm.calls, ["shutdown", "start"])
 
     def test_follow_power_on_task_across_logins(self):
@@ -467,10 +728,10 @@ class Changes(unittest.TestCase):
         resumed.config.hardware.numCPU, resumed.config.hardware.memoryMB = 4, 8192
         resumed._stub = "new session"
         reconnect = Mock(side_effect=[ConnectionError, resumed])
-        run = Change(self.row, dict(OPTIONS, task_late_timeout=120), lambda: self.vm, lambda: False, reconnect)
-        with patch.object(self.vm, "PowerOnVM_Task", start), patch("time.sleep") as sleep:
+        run = Change(self.row, dict(OPTIONS, task_late_timeout=120), lambda: (self.vm, self.vm.config), lambda: False, reconnect)
+        with patch.object(self.vm, "PowerOnVM_Task", start):
             self.assertEqual(run.run()["outcome"], "changed")
-        sleep.assert_called_once_with(10)
+        self.assertEqual(self.seconds, 20)
         self.assertEqual(self.vm.calls + resumed.calls, ["shutdown", "change", "start"])
 
     def test_recheck_tasks_before_second_start(self):
@@ -525,11 +786,15 @@ class Changes(unittest.TestCase):
     def test_restart_fails_twice(self):
         self.vm.starts = ["error", "error"]
         self.assertEqual(self.execute()["outcome"], "failed")
-        self.assertEqual(self.vm.calls.count("start"), 2)
+        self.assertEqual(self.vm.calls.count("start"), 3)
+        self.assertEqual(len(self.vm.specs), 2)
+        self.assertEqual(self.vm.runtime.powerState, policy.ON)
 
     def test_tools_never_return(self):
-        with patch.object(Change, "tools", side_effect=[True, False]):
-            self.assertEqual(self.execute()["code"], "SA-RESIZE-37")
+        with patch.object(Change, "tools", side_effect=[True] + [False] * 9):
+            result = self.execute()
+        self.assertEqual((result["outcome"], result["code"]), ("changed", "SA-RESIZE-37"))
+        self.assertIn("Tools did not answer", result["why"])
         self.assertEqual(self.vm.calls, ["shutdown", "change", "start"])
         self.assertEqual(self.vm.runtime.powerState, policy.ON)
 
@@ -537,12 +802,11 @@ class Changes(unittest.TestCase):
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
         self.assertEqual([defaults["vm_resize_" + k + "_timeout"] for k in ("shutdown", "late", "task_late")],
                          [900, 1800, 120])
-        change = Change(self.row, dict(OPTIONS, task_late_timeout=120, late_timeout=1800), None, None)
-        self.enterContext(patch("time.monotonic", return_value=0))
-        with patch("ansible.module_utils.site_vm_resize_change.wait_for", return_value=False) as wait, \
-                self.assertRaisesRegex(policy.Refused, "RESIZE-29"):
-            change.task(task("running"))
-        self.assertEqual(wait.call_args.args[1], 120)
+        self.vm.configs = ["running"]
+        self.row.update(mode="live", new_cpu=10, new_memory_mb=16384)
+        with patch.dict(OPTIONS, task_late_timeout=120, late_timeout=1800):
+            self.assertEqual(self.execute()["code"], "SA-RESIZE-29")
+        self.assertEqual(self.seconds, OPTIONS["task_timeout"] + 120)
 
     def test_unresolved_task(self):
         self.vm.configs = ["running"]
@@ -553,7 +817,7 @@ class Changes(unittest.TestCase):
 
     def test_lost_session_and_remaining_vms(self):
         p = dict(OPTIONS, plan=dict(vms=[self.row, dict(self.row, vm_uuid=RUN)]),
-                 batch=dict(results=[], stopped=False), phase="apply")
+                 batch=dict(results=[], stopped=False), phase="apply", expected_key=VC + ":" + VM)
         with patch.object(module, "evidence", return_value=(REQ, {})), patch.object(module, "centers") as c:
             c.return_value.__enter__.side_effect = ConnectionError
             result = module.apply(p, False, lambda: False)["batch"]

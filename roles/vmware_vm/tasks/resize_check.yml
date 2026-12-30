@@ -5,9 +5,30 @@
 - name: VM resize | read the recommendation and the live VM
   site_vmware_resize:
     phase: check
-    options: "{{ _resize_options }}"
+    options:
+      workflow_id: "{{ awx_workflow_job_id | default('') | string }}"
+      job_id: "{{ awx_job_id | default('') | string }}"
+      workflow_name: "{{ vm_resize_workflow_name }}"
+      ca_path: "{{ vm_resize_aap_ca_path }}"
+      cap: "{{ vm_resize_max | int }}"
+      groups: "{{ vm_resize_partner_groups }}"
+      protected: "{{ _vm_prot }}"
+      exclude: "{{ vm_rightsize_exclude | name_list }}"
+      vcenters: "{{ (vmware_vcenters | replace(',', ' ')).split() if vmware_vcenters is string else vmware_vcenters }}"
+      validate_certs: "{{ vmware_validate_certs | bool }}"
+      db_timeout: "{{ vm_metrics_db_timeout | int }}"
+      shutdown_timeout: "{{ vm_resize_shutdown_timeout | int }}"
+      late_timeout: "{{ vm_resize_late_timeout | int }}"
+      task_timeout: "{{ vm_resize_task_timeout | int }}"
+      task_late_timeout: "{{ vm_resize_task_late_timeout | int }}"
+      tools_timeout: "{{ vm_resize_tools_timeout | int }}"
+      min_vcpus: "{{ vm_rightsize_min_vcpus | int }}"
+      min_vcpus_windows: "{{ vm_rightsize_min_vcpus_windows | int }}"
+      min_mem_gb: "{{ vm_rightsize_min_mem_gb | float }}"
+      min_mem_gb_windows: "{{ vm_rightsize_min_mem_gb_windows | float }}"
     request_b64: "{{ vm_resize_request | default('') | b64encode }}"
-    actor: "{{ portal_requested_by | default(awx_user_name | default('AAP'), true) }}"
+    aap_user: "{{ awx_user_name | default('AAP') }}"
+    actor: "{{ portal_requested_by | default('') }}"
   register: _resize_check
 
 - name: VM resize | now after approval
@@ -19,7 +40,7 @@
     per_host: false
     aggregate: false
     data:
-      vm_resize_plan_workflow: "{{ _resize_options.workflow_id | string }}"
+      vm_resize_plan_workflow: "{{ _resize_check.plan.workflow_job | string }}"
       vm_resize_plan: "{{ _resize_check.plan }}"
       site_approval_summary: "{{ _resize_check.summary }}"
   when: not ansible_check_mode
