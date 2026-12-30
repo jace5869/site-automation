@@ -91,7 +91,9 @@ Open **ACT review** on a demand and choose **Run ACT review**. The portal stream
 
 Check **Gaps** and **Risks** against their source quotes. Filter by **All**, **Gaps**, **Risks** or **High** severity. **Ask in Discussion** inserts a draft question with the evidence for you to edit and post. Expand **Suggested fields** to check current values and evidence. **Accept** and **Accept selected** copy suggestions into portal fields only, with your name and date. **Dismiss** leaves values alone. Readers can inspect results and copy the summary. Only Demands writers can start or stop reviews, decide fields and post questions.
 
-**Stop** and failures keep the last finished draft. Choose **Retry** after a failure. The portal asks again once for prose or a format error. A cut answer stops the review immediately. **Outdated** means the reviewed input changed. Run again before accepting further suggestions. Check the source list for withheld tables, unavailable text and files awaiting extraction. The report DB retains five attempts per demand, protecting the last finished draft and its decisions. Accepted portal fields survive rotation. Activity and the portal journal record review events.
+The portal leaves out invalid entries and all suggestions for a repeated field name. The source list shows how many entries it left out in each group. The summary stays available even if it leaves out every entry.
+
+**Stop** and failures keep the last finished draft. Choose **Retry** after a failure. The portal asks again once for prose, invalid JSON or a problem with the review structure or summary. A cut answer stops the review immediately. **Outdated** means the reviewed input changed. Run again before accepting further suggestions. Check the source list for withheld tables, unavailable text and files awaiting extraction. The report DB retains five attempts per demand, protecting the last finished draft and its decisions. Accepted portal fields survive rotation. Activity and the portal journal record review events.
 
 ### Set up
 
@@ -121,7 +123,7 @@ Each review request has up to 600 seconds. Set `demands_act_max_tokens` to an in
 |---|---|---|
 | ACT-R03 | Unexpected failure, or an older review without a specific code | Look up the demand number in the portal journal. Older runs may have no details. |
 | ACT-R04 | The answer ended inside the review JSON | Raise `demands_act_max_tokens` within the model's limit and run **Site portal - deploy**. |
-| ACT-R05 | After a retry, the answer still had invalid JSON, a bad summary or list, or no usable entries among those sent | Check the rule and location shown, then run the review again. |
+| ACT-R05 | After a retry, the answer still had invalid JSON, a bad summary or the wrong review structure | Check the rule shown and run the review again. |
 | ACT-R06 | The model replied in prose twice | Run the review again. |
 | ACT-R07 | The ACT result file is missing or unreadable | Check portal temporary storage and retry. |
 | ACT-R08 | Inputs changed before ACT could read them | Reload the demand and retry. |

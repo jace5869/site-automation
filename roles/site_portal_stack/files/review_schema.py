@@ -1,6 +1,7 @@
 """EA review contract shared by the controller action and the live portal."""
 import json
 import re
+from collections import Counter
 
 
 SCHEMA = {"fields": ("field", "suggest", "evidence_quote", "evidence_ref"), "gaps": ("title", "detail", "ref"),
@@ -21,44 +22,7 @@ def rule(exc):
     return "invalid JSON value"
 
 
-def _row(group, item, fields, seen):
-    if not isinstance(item, dict):
-        return None, "object required"
-    required = SCHEMA[group]
-    allowed = required if group == "fields" else required + ("quote", "quote2", "ref2")
-    row = {}
-    for key, value in item.items():
-        if key not in allowed:
-            continue
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            value = str(value)
-        if isinstance(value, str) and value.strip() and not re.search(r"[\ud800-\udfff]", value):
-            row[key] = value
-    for key in required:
-        if key not in item:
-            return None, "missing " + key
-        if key not in row:
-            empty = item[key] is None or isinstance(item[key], str) and not item[key].strip()
-            return None, ("empty " if empty else "invalid ") + key
-    if group == "fields":
-        if row["field"] not in fields:
-            return None, "unknown field"
-        if row["field"] in seen:
-            return None, "duplicate field"
-        seen.add(row["field"])
-    else:
-        if not {"quote", "quote2", "ref2"} <= row.keys():
-            row.pop("quote2", None)
-            row.pop("ref2", None)
-        if group == "risks":
-            row["severity"] = row["severity"].strip().lower()
-            if row["severity"] not in ("high", "medium", "low"):
-                return None, "invalid severity"
-    return row, ""
-
-
-def parse(raw, fields, depth=0, omitted=None):
-    """Keep usable rows. Optionally count omissions by group and fixed reason word."""
+def _read(raw, depth):
     if isinstance(raw, dict):
         obj = raw
     else:
@@ -75,42 +39,71 @@ def parse(raw, fields, depth=0, omitted=None):
             # Remove trailing commas outside strings only. Evidence quotes must stay verbatim.
             cleaned = re.sub(r'("(?:[^"\\]|\\.)*")|,\s*(?=[}\]])', lambda m: m[1] or "", candidate)
             obj, _ = decoder.raw_decode(cleaned)
-    if isinstance(obj, dict) and SCHEMA.keys().isdisjoint(obj) and depth < 3:
+    if isinstance(obj, dict) and "fields" not in obj and depth < 3:
         for key in ("message", "answer", "content", "summary"):
-            value = obj.get(key)
-            # A plain summary with no groups is itself a review, even with braces in the prose.
-            if "summary" in obj and isinstance(value, str) and not re.search(r'\{\s*"', value):
-                continue
-            if isinstance(value, (dict, str)):
-                return parse(value, fields, depth + 1, omitted)
+            if isinstance(obj.get(key), (dict, str)):
+                return _read(obj[key], depth + 1)
     if not isinstance(obj, dict) or "summary" not in obj:
         raise ReviewError("summary: missing")
+    if set(obj) != set(SCHEMA) | {"summary"}:
+        raise ReviewError("expected summary, fields, gaps and risks")
     if not isinstance(obj["summary"], str):
         raise ReviewError("summary: expected text")
     if not obj["summary"].strip():
         raise ReviewError("summary: empty")
     obj["summary"].encode()
-    # Preserve the input key order and verbatim text of already valid answers.
-    result = {k: v for k, v in obj.items() if k == "summary" or k in SCHEMA}
-    names, seen, first = set(fields), set(), ""
     for group in SCHEMA:
-        items = obj.get(group)
-        if items is not None and not isinstance(items, list):
+        if not isinstance(obj[group], list):
             raise ReviewError(group + ": expected a list")
+    return obj
+
+
+def _row_problem(group, row, allowed, fields, counts):
+    if not isinstance(row, dict):
+        return "object"
+    if set(row) not in allowed:
+        return "missing" if not allowed[0] <= row.keys() else "keys"
+    for value in row.values():
+        if not isinstance(value, str) or not value.strip():
+            return "empty" if value is None or isinstance(value, str) else "invalid"
+    if group == "fields":
+        if row["field"] not in fields:
+            return "unknown"
+        if counts[row["field"]] > 1:
+            return "duplicate"
+    if group == "risks" and row["severity"] not in ("high", "medium", "low"):
+        return "invalid"
+    try:
+        json.dumps(row, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        return "invalid"
+    return ""
+
+
+def parse(raw, fields, depth=0, omitted=None):
+    """Keep the summary and valid rows. Count each omitted row once."""
+    try:
+        obj = _read(raw, depth)
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+        raise ReviewError(rule(exc)) from None
+
+    # Count before filtering so even a malformed second suggestion rules out the first.
+    counts = Counter(row["field"] for row in obj["fields"]
+                     if isinstance(row, dict) and isinstance(row.get("field"), str))
+    names = set(fields)
+    result = dict(obj)
+    for group, keys in SCHEMA.items():
+        allowed = [set(keys)]
+        if group != "fields":
+            allowed.extend([set(keys) | {"quote"}, set(keys) | {"quote", "quote2", "ref2"}])
         result[group] = []
-        for index, item in enumerate(items or (), 1):
-            row, problem = _row(group, item, names, seen)
-            if row is not None:
-                result[group].append(row)
-                continue
-            if not first:
-                first = "%s entry %d: %s" % (group, index, problem)
-            if omitted is not None:
+        for row in obj[group]:
+            reason = _row_problem(group, row, allowed, names, counts)
+            if not reason:
+                result[group].append(dict(row))
+            elif omitted is not None:
                 reasons = omitted.setdefault(group, {})
-                reason = problem.split()[0]
                 reasons[reason] = reasons.get(reason, 0) + 1
-    if first and not any(result[group] for group in SCHEMA):
-        raise ReviewError(first)
     return result
 
 
