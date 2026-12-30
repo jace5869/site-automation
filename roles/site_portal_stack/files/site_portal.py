@@ -11342,7 +11342,8 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         return self._send(404, {"state": "not_found", "vm": None}, "application/json", cache="no-store")
                     return self._send(200, {"state": "ok", "vm": item}, "application/json", cache="no-store")
                 doc = rs_reader.read(
-                    allowed_vcs=tuple(vc["vc_uuid"] for vc in allowed_vcs.values()),
+                    # No live collector (portal_wall off): nothing to compare with, the list stays as released.
+                    allowed_vcs=tuple(vc["vc_uuid"] for vc in allowed_vcs.values()) if collector is not None else None,
                     hide_choices=hide_choices,
                     live_doc=live_doc,
                     exclude_vms=exclude_vms,

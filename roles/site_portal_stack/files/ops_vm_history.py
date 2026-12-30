@@ -690,6 +690,9 @@ def _stored_refs(cur, mark, pairs, hide_choices, rs_reader):
 
 
 def _visible(rec, name, hide_choices, exclude_vms, today):
+    # A live record names its vCenter "vc" and its VM id "id"; the shared matcher reads vcenter / vm_moref.
+    moref = rec.get("vm_moref") or (rec.get("id") if rec.get("id") != rec.get("key") else "")
+    rec = dict(rec, vcenter=rec.get("vcenter") or rec.get("vc") or "", vm_moref=moref or "")
     for candidate in {name, rec.get("name") or name}:
         if ops_rightsize._matches_exclude(candidate, exclude_vms):
             return False

@@ -7,6 +7,7 @@ Placeholders only: SITEA, SITEB, SITEC, corp.example.mil, 192.0.2.x.
 import datetime as dt
 from http.server import ThreadingHTTPServer
 import inspect
+import itertools
 import json
 import os
 import re
@@ -904,8 +905,8 @@ class VmHistoryDailyTests(unittest.TestCase):
         _, before = vmh.list_history(*args, now=NOW)
         row = next(r for r in before["vms"] if r["name"] == "app-ignored01")
         self.assertEqual(row["over"]["cpu"], 7)
-        for mode in ("hide", "ignore"):
-            choices = {"entries": [{"kind": "vm", "ref": VC_A_NAME + "%3A443:vm-107", "mode": mode}]}
+        for mode, ref in itertools.product(("hide", "ignore"), (VC_A_NAME + "%3A443:vm-107", VC_A_UUID + ":vm-107")):
+            choices = {"entries": [{"kind": "vm", "ref": ref, "mode": mode}]}
             _, after = vmh.list_history(*args, now=NOW, hide_choices=choices)
             self.assertNotIn(row["id"], [r["id"] for r in after["vms"]])
             self.assertEqual(after["counts"]["cpu"], before["counts"]["cpu"] - 1)
