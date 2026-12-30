@@ -156,6 +156,7 @@ def _resolve_hide(rec, vm_ref, hide_choices, today):
 
     refs = {vm_ref} if vm_ref else set()
     if vcenter and vm_moref:
+        refs.add(vcenter.casefold() + ":" + quote(vm_moref, safe=""))
         refs.add(quote(vcenter.casefold(), safe="") + ":" + quote(vm_moref, safe=""))
     if vc_uuid:
         for key in (vm_uuid, vm_moref, vm_key):

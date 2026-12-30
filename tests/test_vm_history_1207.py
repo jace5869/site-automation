@@ -650,7 +650,9 @@ class VmHistoryDailyTests(unittest.TestCase):
         with open(os.path.join(STATIC, "vi-vm-history.js"), encoding="utf-8") as fh:
             js = fh.read().replace("vmwareTop: vmwareTop,", """
                 state, buildConfigLane, buildListTable, renderDailyTable, renderOvertimeTab,
-                buildStripButton, rightsizeCard,""")
+                renderOverviewTab, ensureFmt, buildStripButton, rightsizeCard,""")
+        with open(os.path.join(STATIC, "ops-kit.js"), encoding="utf-8") as fh:
+            kit = fh.read()
         subprocess.run(["node"], input="""
             const assert = require("node:assert/strict");
             const document = {querySelector: () => null};
@@ -658,15 +660,17 @@ class VmHistoryDailyTests(unittest.TestCase):
               return {tag, cls, attrs, kids: [].concat(kids || []), appendChild(c) {this.kids.push(c)}};
             }
             const svg = (tag, a, kids, text) => el(tag, a && a.class, kids || text, a);
-            const window = {OpsKit: {chart: {svg, fmt: () => ({dayShort: String, time: String}),
-                niceMax: Math.ceil, lineRuns: (pts, draw) => draw(pts), polyPts: () => "0,0"}}};
+            const window = {addEventListener() {}};
+        """ + kit + """
+            window.OpsKit.chart.svg = svg;
             function find(n, cls) {
               if (!n || !n.tag) return [];
               return ((" " + n.cls + " ").includes(" " + cls + " ") ? [n] : [])
                   .concat(n.kids.flatMap(c => find(c, cls)));
             }
         """ + js + """
-            const h = window.VMHistory({src: "/history", el, sevChip: el, foldBtn: el});
+            const h = window.VMHistory({src: "/history", el, sevChip: el,
+                foldBtn: (key, label) => el("button", null, label)});
             const geom = {W: 540, L: 40, R: 80};
             const doc = """ + json.dumps(doc) + ";\n" + check, text=True, check=True)
 
@@ -845,6 +849,103 @@ class VmHistoryDailyTests(unittest.TestCase):
             const text = find(card,"vmh-sadv")[0].kids[0];
             assert.ok(text.includes("8 → 4 vCPU") && text.includes("32 → 16 GB"));
         """)
+
+    def test_n1_off_now_five_busy_days_on_list_and_sheet(self):
+        self.view["sources"]["vcenter:" + VC_A_NAME]["snap"]["vms"][3]["name"] = "app-off-hist"
+        self.db.raw.execute("UPDATE vm_metric_day SET vm_uuid='vm-off', name='app-off-hist' "
+                            "WHERE vm_uuid='vm-long' AND utc_day>=?", (DAY - dt.timedelta(days=4),))
+        _, listing = vmh.list_history(self.db.connect, "?", self.view, self.cfg, VIEWER, now=NOW)
+        row = next(r for r in listing["vms"] if r["name"] == "app-off-hist")
+        _, doc = vmh.vm_detail(self.db.connect, "?", self.view, self.cfg, VIEWER, row["id"], "7d", now=NOW)
+        self.assertTrue(doc["vm"]["powered_off"])
+        self._render("""
+            const row = find(h.buildListTable({vms:[doc.row]}),"vmh-vm-row")[0];
+            assert.deepEqual(find(row,"vmh-c-num").map(c => c.kids[0]), ["5 d","5 d","0 d"]);
+            assert.equal(find(row,"vmh-c-tkn")[0].kids[0],"5 d");
+            assert.equal(find(row,"vmh-c-days")[0].kids[0],"5 of 7");
+            const overview = h.renderOverviewTab(doc,doc.vm);
+            assert.match(find(overview,"vmh-jump-card")[0].kids[0].kids[0],/^Stored history/);
+            assert.equal(find(overview,"vmh-dt-day").length,5);
+            assert.equal(find(h.renderOvertimeTab(doc,doc.vm),"vmh-focus-card").length,1);
+        """, dict(doc, row=row))
+
+    def test_n2_port_in_vcenter_filters_list_and_single_vm(self):
+        vc, name = VC_A_NAME + ":443", "app-ignored01"
+        source = self.view["sources"]["vcenter:" + VC_A_NAME]
+        source["name"] = vc
+        source["snap"]["vms"][1].update(id="vm-107", name=name)
+        self.db.raw.execute("UPDATE vm_metric_day SET name=? WHERE vm_uuid='vm-long'", (name,))
+        vm = rs_test._make_vm(name, vc, VC_A_UUID, "vm-long", "vm-107")
+        raw, connect = _make_rs_conn([vm], [{"name": vc, "ok": True}])
+        self.addCleanup(raw.close)
+        reader = sp.ops_rightsize.RightsizeReader(connect=connect)
+        args = self.db.connect, "?", self.view, self.cfg, VIEWER
+        ref = vc + ":vm-107"
+        _, before = vmh.list_history(*args, now=NOW)
+        row = next(r for r in before["vms"] if r["id"] == ref)
+        self.assertEqual((row["over"]["cpu"], row["over"]["mem"]), (7, 7))
+        self.assertTrue(vmh.vm_detail(*args, ref, now=NOW, rs_reader=reader)[1]["sizing"]["present"])
+        for mode in ("ignore", "hide", "exclude"):
+            choices = {"entries": [{"kind": "vm", "ref": ref, "mode": mode}]}
+            opts = {"exclude_vms": [name]} if mode == "exclude" else {"hide_choices": choices}
+            _, after = vmh.list_history(*args, now=NOW, **opts)
+            self.assertNotIn(ref, [r["id"] for r in after["vms"]])
+            self.assertEqual(after["counts"]["cpu"], before["counts"]["cpu"] - 1)
+            self.assertEqual(vmh.vm_detail(*args, ref, now=NOW, rs_reader=reader, **opts),
+                             (404, vmh.NOT_FOUND_BODY))
+            self.assertFalse(vmh._format_stored_sizing(reader, VC_A_UUID, "vm-long", NOW, **opts)["present"])
+
+    def test_n3_retired_vm_uses_four_stored_sizes(self):
+        self.db.raw.execute("UPDATE vm_metric_day SET vm_uuid='vm-ret16', cpus=16, memory_mb=65536 "
+                            "WHERE vm_uuid='vm-resized' AND utc_day>=?", (DAY - dt.timedelta(days=3),))
+        _, doc = vmh.vm_detail(self.db.connect, "?", self.view, self.cfg, VIEWER,
+                               VC_A_UUID + ":vm-ret16", "7d", now=NOW)
+        self.assertFalse(doc["vm"]["in_inventory"])
+        self.assertEqual(len(doc["daily"]), 4)
+        self._render("""
+            const lane = h.buildConfigLane(doc,geom);
+            assert.deepEqual(find(lane,"vmh-strip-ax").map(t => t.kids[0]).slice(2),["16 vCPU","64 GB"]);
+        """, doc)
+
+    def _gap_sheet(self):
+        today = dt.date(2026, 12, 30)
+        db, view = make_fixture_db_and_view(today)
+        self.addCleanup(db.close)
+        db.raw.execute("DELETE FROM vm_metric_day WHERE utc_day='2026-12-27'")
+        db.raw.execute("UPDATE vm_metric_day SET name='app-gap1', cpu_limit_mhz=4000, "
+                       "boot_time='2026-12-28 07:15:00' WHERE vm_uuid='vm-resized' AND utc_day>='2026-12-28'")
+        now = dt.datetime(2026, 12, 30, 12, tzinfo=dt.timezone.utc).timestamp()
+        return vmh.vm_detail(db.connect, "?", view, self.cfg, VIEWER, "vm-101", "7d", now=now)[1]
+
+    def test_n4_berlin_gap_and_axis_use_utc_days(self):
+        self._render("""
+            h.ensureFmt(doc.meta);
+            const chart = h.renderOvertimeTab(doc,doc.vm);
+            assert.equal(find(chart,"vmh-issue")[0].kids[0],"△ 27 Dec · No readings (UTC day)");
+            const ticks = find(chart,"vmh-axis").slice(-5);
+            assert.equal(ticks[0].kids[0],"24 Dec");
+            assert.equal(ticks[4].kids[0],"30 Dec");
+            doc.gaps[0].from -= 86400000;
+            doc.gaps[0].why = "No readings (2 UTC days)";
+            const range = find(h.renderOvertimeTab(doc,doc.vm),"vmh-issue")[0];
+            assert.equal(range.kids[0],"△ 26 Dec – 27 Dec · No readings (2 UTC days)");
+        """, self._gap_sheet())
+
+    def test_n5_berlin_only_restart_has_time_once(self):
+        self._render(r"""
+            h.ensureFmt(doc.meta);
+            const chart = h.renderOvertimeTab(doc,doc.vm);
+            const rows = find(chart,"vmh-evrow").map(r => r.kids.map(k => k.kids[0]).join(" "));
+            const titles = find(chart,"vmh-flag").map(f => f.kids[0].kids[0]);
+            for (const labels of [rows,titles]) {
+              assert.equal(labels.length,4);
+              assert.equal(labels.filter(label => label.includes("Restarted")).length,1);
+              for (const label of labels) {
+                assert.ok(label.includes("28 Dec"));
+                assert.deepEqual(label.match(/\d\d:\d\d/g) || [], label.includes("Restarted") ? ["08:15"] : []);
+              }
+            }
+        """, self._gap_sheet())
 
     # ---------- Constant SQL statement count ----------
     def test_list_statement_count_constant_10_vs_2000_vms_production_wiring(self):

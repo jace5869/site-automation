@@ -302,13 +302,6 @@ def _fmt_hm(epoch_s, tz):
     return d.strftime("%H:%M")
 
 
-def _fmt_time(epoch_s, tz):
-    if not epoch_s:
-        return ""
-    d = dt.datetime.fromtimestamp(float(epoch_s), tz)
-    return "%s %d %s %s" % (d.strftime("%a"), d.day, d.strftime("%b").replace("Sept", "Sep"), d.strftime("%H:%M"))
-
-
 def _coverage(days_present, win_from, win_to):
     """Single source of truth for 'N of M days' derived from the exact displayed range."""
     expected = max(1, (win_to - win_from).days + 1) if (win_from and win_to and win_to >= win_from) else 1
@@ -670,6 +663,16 @@ def _empty_list(configured, reason, cfg, days=7, site="ALL", extra=None):
     return 200, out
 
 
+def _visible(rec, name, hide_choices, exclude_vms, today):
+    for candidate in {name, rec.get("name") or name}:
+        if ops_rightsize._matches_exclude(candidate, exclude_vms):
+            return False
+        mode, _ = ops_rightsize._resolve_hide(dict(rec, name=candidate), rec.get("key"), hide_choices, today)
+        if mode in ("hide", "ignore"):
+            return False
+    return True
+
+
 def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None,
                  hide_choices=None, exclude_vms=None):
     """GET /api/ops/vm-history — daily table only, FIXED statement count regardless of VM count."""
@@ -706,13 +709,7 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None,
     today = dt.datetime.fromtimestamp(now_s, tz).date().isoformat()
 
     def visible(rec, name):
-        for candidate in {name, rec.get("name") or name}:
-            if ops_rightsize._matches_exclude(candidate, exclude_vms):
-                return False
-            mode, _ = ops_rightsize._resolve_hide(dict(rec, name=candidate), rec.get("key"), hide_choices, today)
-            if mode in ("hide", "ignore"):
-                return False
-        return True
+        return _visible(rec, name, hide_choices, exclude_vms, today)
 
     if not allowed_vcs:
         selected_vc_ids = {vc["id"] for vc in selected_vcs}
@@ -1060,7 +1057,7 @@ def _build_events(daily_rows, tz):
                     "t": b_sec * 1000,
                     "day": boot.astimezone(tz).date().isoformat(),
                     "kind": "reboot",
-                    "text": "Restarted (%s)" % _fmt_time(b_sec, tz),
+                    "text": "Restarted",
                 })
         if prev is not None:
             oc, nc = prev.get("cpus") or 0, r.get("cpus") or 0
@@ -1227,6 +1224,11 @@ def vm_detail(connect, mark, view, cfg, cn, vm_id, range_key="30d", now=None,
                     raise
 
         all_daily = _pick_daily_rows(raw_sum) if has_table else []
+        name = (all_daily and all_daily[-1].get("name")) or base_vm["name"]
+        today = dt.datetime.fromtimestamp(now_s, tz).date().isoformat()
+        if not _visible(live or {"vc_uuid": vc_uuid, "vm_uuid": vm_uuid}, name, hide_choices, exclude_vms, today):
+            return 404, dict(NOT_FOUND_BODY)
+        base_vm["name"] = str(name)
         cov = _coverage(len(all_daily), win_from, win_to)
         newest_day = _as_date(all_daily[-1]["utc_day"]) if all_daily else None
         pub_source = None
@@ -1276,10 +1278,6 @@ def vm_detail(connect, mark, view, cfg, cn, vm_id, range_key="30d", now=None,
                 "meta": _meta_of(cfg, None, []),
                 "limits": limits,
             }
-
-        latest_row = all_daily[-1]
-        if latest_row.get("name"):
-            base_vm["name"] = str(latest_row["name"])
 
         first_vm_day = _as_date(all_daily[0]["utc_day"])
         events = _build_events(all_daily, tz)

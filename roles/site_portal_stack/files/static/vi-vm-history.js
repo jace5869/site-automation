@@ -96,7 +96,8 @@
     var resizeTimer = null;
     var bound = false;
     var fmtTz = "";
-    var F = CH.fmt("UTC");
+    var utc = CH.fmt("UTC");
+    var F = utc;
 
     function ensureFmt(meta) {
       var tz = (meta && meta.tz) || fmtTz || "UTC";
@@ -172,10 +173,8 @@
       state.sortCol = m === "taken" ? "balloon" : m;
       state.sortDir = "desc";
     }
-    function dayKeyTz(ms) {
-      if (F && typeof F.dayKey === "function") return F.dayKey(ms);
-      var d = new Date(ms);
-      return isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
+    function eventWhen(e) {
+      return e.kind === "reboot" ? F.time(e.t) : utc.day(e.day);
     }
     function measureSheetWidth() {
       var host = document.querySelector(".vmh-sheet-body") || document.querySelector(".gl-sheet-body") || document.querySelector(".gl-sheet");
@@ -701,7 +700,7 @@
         var tx = xOf(t);
         kids.push(svgNode("line", {x1: tx.toFixed(1), y1: B, x2: tx.toFixed(1), y2: B + 4, "class": "vmh-grid"}));
         var anchor = idx === ticks.length - 1 ? "end" : idx === 0 ? "start" : "middle";
-        kids.push(svgNode("text", {x: tx.toFixed(1), y: tickY, "text-anchor": anchor, "class": "vmh-axis"}, null, F.dayShort(t)));
+        kids.push(svgNode("text", {x: tx.toFixed(1), y: tickY, "text-anchor": anchor, "class": "vmh-axis"}, null, utc.dayShort(t)));
       });
 
       events.forEach(function (e) {
@@ -709,7 +708,7 @@
         var ex = xOf(e.t);
         kids.push(svgNode("line", {x1: ex.toFixed(1), y1: T, x2: ex.toFixed(1), y2: B + 6, "class": "vmh-evline"}));
         kids.push(svgNode("g", {"class": "vmh-flag"}, [
-          svgNode("title", null, null, F.time(e.t) + " \u00b7 " + e.text),
+          svgNode("title", null, null, eventWhen(e) + " \u00b7 " + e.text),
           svgNode("circle", {cx: ex.toFixed(1), cy: B + 10, r: "9", "class": "vmh-evcircle"}),
           svgNode("text", {x: ex.toFixed(1), y: B + 14, "text-anchor": "middle", "class": "vmh-evicon"}, null, EV_ICON[e.kind] || "\u2022")
         ]));
@@ -726,7 +725,7 @@
         "data-vmh-l": String(L), "data-vmh-pw": String(PW), "data-vmh-endx": String(endX),
         "data-vmh-t": String(T), "data-vmh-ph": String(PH), "data-vmh-ymax": String(max),
         role: "img",
-        "aria-label": labelOfMetric(metric) + ", " + legendTxt + ", " + (fmtTz || "UTC")
+        "aria-label": labelOfMetric(metric) + ", " + legendTxt
       }, kids);
       return el("div", "vmh-focus-card", [head, svg]);
     }
@@ -864,7 +863,7 @@
         if (e.t < s.from || e.t > s.to || e.kind === "resize") return;
         var ex = xOf(e.t);
         kids.push(svgNode("line", {x1: ex.toFixed(1), y1: T_CPU - 2, x2: ex.toFixed(1), y2: T_MEM + H_MEM + 2, "class": e.kind === "reboot" ? "vmh-s-ready vmh-line-thin" : "vmh-evline"}));
-        kids.push(svgNode("text", {x: clamp(ex, L + 28, endX - 28).toFixed(1), y: T_MEM + H_MEM + 12, "text-anchor": "middle", "class": "vmh-strip-ax"}, null, (EV_WORD[e.kind] || "Event") + " " + F.dayShort(e.t)));
+        kids.push(svgNode("text", {x: clamp(ex, L + 28, endX - 28).toFixed(1), y: T_MEM + H_MEM + 12, "text-anchor": "middle", "class": "vmh-strip-ax"}, null, (EV_WORD[e.kind] || "Event") + " " + utc.dayShort(e.day)));
       });
       kids.push(svgNode("line", {"class": "vmh-xhair", x1: L, x2: L, y1: T_CPU, y2: T_MEM + H_MEM, visibility: "hidden"}));
       kids.push(svgNode("rect", {x: L, y: T_CPU, width: PW, height: (T_MEM + H_MEM) - T_CPU, fill: "transparent", "data-vmh-hit": "cfg"}));
@@ -910,16 +909,15 @@
 
       var notes = [];
       (doc.gaps || []).forEach(function (g) {
-        var fDay = dayKeyTz(g.from);
-        var tDay = dayKeyTz(g.to);
-        var rangeTxt = fDay === tDay ? F.dayShort(g.from) : (F.dayShort(g.from) + " \u2013 " + F.dayShort(g.to));
+        var rangeTxt = utc.dayShort(g.from);
+        if (utc.dayKey(g.from) !== utc.dayKey(g.to)) rangeTxt += " \u2013 " + utc.dayShort(g.to);
         notes.push(rangeTxt + " \u00b7 " + g.why);
       });
       if (notes.length) {
         out.appendChild(el("div", "vmh-issues", notes.map(function (t) { return el("div", "vmh-issue", "\u25b3 " + t); })));
       }
 
-      var defRo = "Hover for stored daily values \u00b7 " + (fmtTz || "UTC");
+      var defRo = "Hover for stored daily values \u00b7 UTC";
       out.appendChild(el("div", "vmh-readout num", defRo, {"data-vmh-readout": "1", "data-vmh-default": defRo, "aria-live": "polite"}));
       out.appendChild(buildFocusChart(doc, focusMetric, geom));
 
@@ -934,7 +932,7 @@
       if (events.length) {
         out.appendChild(el("div", "vmh-evlist", events.map(function (e) {
           return el("div", "vmh-evrow", [
-            el("b", "num", (EV_ICON[e.kind] || "\u2022") + " " + F.time(e.t)),
+            el("b", "num", (EV_ICON[e.kind] || "\u2022") + " " + eventWhen(e)),
             el("span", null, e.text)
           ]);
         })));
@@ -1313,7 +1311,7 @@
         var pSwp = nearestPt(activePlot.pts.swapped, t);
         var balMax = pBal ? pBal[2] : null;
         var swpMax = pSwp ? pSwp[2] : null;
-        var lblT = F.day(pCpu ? pCpu[0] : t);
+        var lblT = utc.day(pCpu ? pCpu[0] : t);
         ro.textContent = lblT +
           " \u00b7 CPU p95 " + valText("cpu", pCpu && pCpu[1]) +
           " \u00b7 Mem p95 " + valText("mem", pMem && pMem[1]) +
