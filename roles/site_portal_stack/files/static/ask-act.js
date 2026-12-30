@@ -297,7 +297,11 @@
     panel.setAttribute("aria-modal", "true");
     const backdrop = el("div", "ask-backdrop");
     backdrop.hidden = true;
-    backdrop.addEventListener("click", closeFn);
+    let resetAt = 0;   // when Reset window was pressed: the second click of a double click lands on the backdrop
+    backdrop.addEventListener("click", e => {
+      if (e.detail > 1 && Date.now() - resetAt < 600) return;
+      closeFn(e);
+    });
     panel.before(backdrop);
     panel._askBackdrop = backdrop;
     panel.addEventListener("keydown", e => {
@@ -319,7 +323,6 @@
     const moveGrip = button("Move Ask ACT window", () => {}, "ask-move-grip", "grip", true);
     moveGrip.title = "Drag to move";
     head?.prepend(moveGrip);
-    let resetAt = 0;
     const winReset = button("Reset window", () => { resetAt = Date.now(); resetWin(true); }, "ask-win-reset");
     head?.addEventListener("click", e => {
       if (e.detail > 1 && Date.now() - resetAt < 600) { e.preventDefault(); e.stopPropagation(); }
@@ -336,7 +339,7 @@
     panel.append(resizeGrip);
 
     let winState = {x: null, y: null, w: null, h: null, rail: null};
-    let stopDrag = null;
+    let stopDrag = null, dragPointer = null, dragEl = null;
     const isDesktop = () => window.innerWidth > 950;
     const headHeight = () => Math.max(head?.offsetHeight || 48, 32);
     // the window height that leaves the answer thread THREAD_MIN_H with the head, context and composer shown
@@ -347,6 +350,7 @@
     }
     function applyWin() {
       if (!isDesktop()) { if (stopDrag) stopDrag(); winReset.hidden = true; return; }
+      if (stopDrag && dragEl === railGrip && window.innerWidth <= 1100) stopDrag();   // the divider is hidden: end, save nothing
       const vw = viewW(), vh = viewH(), b = winBounds(vw, vh);
       winReset.hidden = !(winState.x != null || winState.w != null ||
         (winState.rail != null && winState.rail !== RAIL_DEFAULT && window.innerWidth > 1100));
@@ -378,13 +382,22 @@
     // saves store what is shown (the clamped position); winState keeps the wish, so a shrunk viewport gives it back on grow
     const shownState = () => panel.classList.contains("ask-moved") ? {...winState,
       x: parseFloat(panel.style.getPropertyValue("--ask-x")), y: parseFloat(panel.style.getPropertyValue("--ask-y"))} : winState;
+    // winLoaded: the stored window was read for this opening. A narrow-then-wide resize must not read it again
+    // (a read at a smaller width would drop the position the wider window gets back).
+    let winLoaded = false;
     function syncWin(reload) {
-      if (reload && isDesktop()) winState = readWinState(viewW(), viewH(), headHeight);
+      if (reload) {
+        winLoaded = isDesktop();
+        if (winLoaded) winState = readWinState(viewW(), viewH(), headHeight);
+      }
       applyWin();
     }
     // the head, context and composer change height after open (Start over, read time, follow-up bar): clamp again
-    const watch = typeof ResizeObserver === "function" ? new ResizeObserver(() => { if (!panel.hidden && isDesktop()) applyWin(); }) : null;
-    panel._askWatch = node => { if (watch) for (const n of node.querySelectorAll(".ask-head, .ask-context, .ask-compose")) watch.observe(n); };
+    const watch = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+      if (!panel.isConnected) { watch.disconnect(); return; }
+      if (!panel.hidden && isDesktop()) applyWin();
+    }) : null;
+    panel._askWatch = node => { if (watch) for (const n of node.querySelectorAll(".ask-head, .ask-context, .ask-compose, .ask-message")) watch.observe(n); };
     panel._askWatch(panel);
     function resetWin(restoreFocus) {
       if (!isDesktop()) return;
@@ -398,7 +411,10 @@
 
     function startDrag(e, captureEl, onMove, onDone) {
       if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (stopDrag && dragPointer !== e.pointerId) { e.preventDefault(); return; }   // a second finger never takes over a drag
       if (stopDrag) stopDrag();
+      dragPointer = e.pointerId;
+      dragEl = captureEl;
       e.preventDefault();
       try { captureEl.setPointerCapture(e.pointerId); } catch {}
       const startX = e.clientX, startY = e.clientY;
@@ -427,7 +443,10 @@
       }
       function onUp(ev) { if (ev.pointerId === e.pointerId) finish(true); }
       function onCancel(ev) { if (ev.pointerId === e.pointerId) finish(false); }
-      function onLost() { finish(true); }   // window blur or pointer capture lost: end the drag where it is
+      function onLost(ev) {   // window blur or this pointer's capture lost: end the drag where it is
+        if (ev && ev.type === "lostpointercapture" && ev.pointerId !== e.pointerId) return;
+        finish(true);
+      }
       window.addEventListener("pointermove", onPointerMove);
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onCancel);
@@ -517,7 +536,7 @@
       if (!panel.isConnected) { window.removeEventListener("resize", onWinResize); return; }
       const widened = !wasDesktop && isDesktop();   // opened full screen, now wide: the stored window applies
       wasDesktop = isDesktop();
-      if (!panel.hidden) syncWin(widened);
+      if (!panel.hidden) syncWin(widened && !winLoaded);
     }
     window.addEventListener("resize", onWinResize);
     syncWin(true);

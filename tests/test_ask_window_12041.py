@@ -670,6 +670,7 @@ class AskWindowChrome12041(unittest.TestCase):
         chrome.call("Input.dispatchMouseEvent", type="mouseMoved", x=x0 + 20, y=y0 + 10, button="left", buttons=1)
         g0 = chrome.js(self.GEOM)
         chrome.js("""(() => { const o = {pointerId: 77, pointerType: 'touch', isPrimary: false, clientX: 900, clientY: 700, bubbles: true};
+            document.querySelector('#ask-panel .ask-move-grip').dispatchEvent(new PointerEvent('pointerdown', o));
             window.dispatchEvent(new PointerEvent('pointermove', o)); window.dispatchEvent(new PointerEvent('pointerup', o)); })()""")
         g1 = chrome.js(self.GEOM)
         chrome.call("Input.dispatchMouseEvent", type="mouseReleased", x=x0 + 20, y=y0 + 10, button="left", clickCount=1)
@@ -701,10 +702,12 @@ class AskWindowChrome12041(unittest.TestCase):
         self._open_with(chrome, "/jobs/129", {"rail": 300})
         pressed = "Array.from(document.querySelectorAll('#ask-panel .ask-scope-btn')).map(b => b.getAttribute('aria-pressed')).join()"
         before = chrome.js(pressed)
+        chrome.js(self.COUNT_REMOVALS)
         x, y = self._center(chrome, "#ask-panel .ask-win-reset")
         self._click_at(chrome, x, y, count=2)
         time.sleep(0.15)
         self.assertEqual(chrome.js(pressed), before)
+        self.assertEqual(chrome.js("window.__rm"), 1, "Reset window ran more than once (or not at all)")
         self.assertTrue(chrome.js("document.querySelector('#ask-panel .ask-win-reset').hidden"), "reset button still shown")
         # a normal click on a head button still works
         self._open_with(chrome, "/jobs/129", None)
@@ -724,7 +727,8 @@ class AskWindowChrome12041(unittest.TestCase):
         self.assertEqual((round(g["left"]), round(g["top"]), round(g["w"])), (100, 100, 600), g)
         self.assertFalse(chrome.js("document.querySelector('#ask-panel .ask-win-reset').hidden"))
 
-    def test_p2_esc_closes_on_ops_and_breakpoints_951_1100_1101(self):
+    def test_unchanged_esc_on_ops_and_breakpoints_951_1100_1101(self):
+        """Coverage of behaviour this round does not change (not a fix test): Esc closes, the rail shows above 1100 px."""
         chrome = self._new_chrome(1280, 900)
         self._vp(chrome, 1280)
         chrome.go("http://127.0.0.1:%d/ops" % self.t.port)
@@ -734,17 +738,121 @@ class AskWindowChrome12041(unittest.TestCase):
         for kind in ("keyDown", "keyUp"):
             chrome.call("Input.dispatchKeyEvent", type=kind, key="Escape", code="Escape", windowsVirtualKeyCode=27, nativeVirtualKeyCode=27)
         self.assertTrue(self._wait_for(chrome, "document.getElementById('ask-panel').hidden"))
-        self._open_with(chrome, "/jobs/129", None)
+        self._vp(chrome, 951)
+        self._open_with(chrome, "/jobs/129", {"x": 100, "y": 100, "w": 800, "h": 600, "rail": 300})
         seen = {}
         for vw in (951, 1100, 1101):
             chrome.call("Emulation.setDeviceMetricsOverride", width=vw, height=900, deviceScaleFactor=1, mobile=False)
             time.sleep(0.15)
             seen[vw] = chrome.js("""(() => { const p = document.getElementById('ask-panel'), n = s => p.querySelector(s).getClientRects().length;
                 return [n('.ask-rail'), n('.ask-rail-grip'), n('.ask-move-grip'), n('.ask-resize-grip'),
-                        document.documentElement.scrollWidth > document.documentElement.clientWidth + 1]; })()""")
-        self.assertEqual(seen[951], [0, 0, 1, 1, False], seen)
-        self.assertEqual(seen[1100], [0, 0, 1, 1, False], seen)
-        self.assertEqual(seen[1101], [1, 1, 1, 1, False], seen)
+                        document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+                        Math.round(p.getBoundingClientRect().left), Math.round(p.getBoundingClientRect().width),
+                        Math.round(p.querySelector('.ask-rail').getBoundingClientRect().width)]; })()""")
+        self.assertEqual(seen[951], [0, 0, 1, 1, False, 100, 800, 0], seen)
+        self.assertEqual(seen[1100], [0, 0, 1, 1, False, 100, 800, 0], seen)
+        self.assertEqual(seen[1101], [1, 1, 1, 1, False, 100, 800, 300], seen)
+
+    # ---- 1.204.1 gate 2 round: one test per finding (a-f) ----
+    COUNT_REMOVALS = """(() => { window.__rm = 0; const o = Storage.prototype.removeItem;
+        Storage.prototype.removeItem = function (k) { if (k === 'sa_ask_win_v1') window.__rm++; return o.call(this, k); }; })()"""
+    ERR_108 = "SA-ASK-01: The answer could not be loaded. Check the portal service log on the portal host and try again."
+
+    def test_g2a_error_banner_keeps_a_usable_thread(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        seen = {}
+        for path, vm in (("/access", False), ("/jobs/129", True)):
+            self._open_with(chrome, path, {"x": 80, "y": 80, "w": 560, "h": 360}, scope_vm=vm)
+            self._ask_volumes(chrome)
+            # an async error (refresh, CSV download) writes into the shown message line after the answer
+            chrome.js("""Array.from(document.querySelectorAll('#ask-panel .ask-message')).find(n => n.getClientRects().length).textContent = %s"""
+                      % json.dumps(self.ERR_108))
+            time.sleep(0.3)
+            seen[path] = chrome.js(self.GEOM)
+        for path, g in seen.items():   # both scopes are measured before any assert, so a failure shows both
+            self.assertGreaterEqual(g["thread"], 120, (path, seen))
+            self.assertLessEqual(g["compBottom"], g["bottom"] + 1, (path, seen))
+
+    def test_g2b_stored_place_comes_back_after_narrow_then_wide(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        self._open_with(chrome, "/jobs/129", {"x": 600, "y": 100, "w": 600, "h": 400})
+        self.assertEqual(round(chrome.js(self.GEOM)["left"]), 600)
+        self._vp(chrome, 950)
+        self._vp(chrome, 1000)
+        self.assertEqual(round(chrome.js(self.GEOM)["left"]), 400)
+        self._vp(chrome, 1280)
+        time.sleep(0.1)
+        g = chrome.js(self.GEOM)
+        self.assertEqual((round(g["left"]), round(g["top"]), round(g["w"])), (600, 100, 600), g)
+
+    def test_g2c_second_pointer_and_its_lost_capture_leave_the_drag_alone(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        self._open_with(chrome, "/jobs/129", {"x": 100, "y": 100, "w": 700, "h": 500})
+        x0, y0 = self._center(chrome, "#ask-panel .ask-resize-grip")
+        chrome.call("Input.dispatchMouseEvent", type="mousePressed", x=x0, y=y0, button="left", clickCount=1)
+        chrome.call("Input.dispatchMouseEvent", type="mouseMoved", x=x0 + 10, y=y0 + 10, button="left", buttons=1)
+        g0 = chrome.js(self.GEOM)
+        self.assertTrue(g0["dragging"], g0)
+        other = "{pointerId: 77, pointerType: 'touch', isPrimary: false, clientX: %d, clientY: %d, bubbles: true}" % (x0, y0)
+        steps = (("pointerdown", 60, 40), ("lostpointercapture", 110, 80))
+        for kind, dx, dy in steps:
+            chrome.js("document.querySelector('#ask-panel .ask-resize-grip').dispatchEvent(new PointerEvent(%s, %s))" % (json.dumps(kind), other))
+            chrome.call("Input.dispatchMouseEvent", type="mouseMoved", x=x0 + dx, y=y0 + dy, button="left", buttons=1)
+            time.sleep(0.05)
+            g = chrome.js(self.GEOM)
+            self.assertTrue(g["dragging"], (kind, g))
+            self.assertEqual((round(g["w"] - g0["w"]), round(g["h"] - g0["h"])), (dx - 10, dy - 10), (kind, g0, g))
+        chrome.call("Input.dispatchMouseEvent", type="mouseReleased", x=x0 + 110, y=y0 + 80, button="left", clickCount=1)
+        stored = json.loads(chrome.js("localStorage.getItem('sa_ask_win_v1')"))
+        self.assertEqual((stored["w"], stored["h"]), (round(g0["w"]) + 100, round(g0["h"]) + 70), stored)
+
+    def test_g2d_observer_stops_when_the_panel_leaves_the_page(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        self._open_with(chrome, "/jobs/129", {"x": 100, "y": 100, "w": 700, "h": 500})
+        # the containers page swaps dialogs: attach() drops an open panel without hiding it
+        chrome.js("""(() => { window.__disc = 0; const o = ResizeObserver.prototype.disconnect;
+            ResizeObserver.prototype.disconnect = function () { window.__disc++; return o.call(this); };
+            const p = document.getElementById('ask-panel'); p.previousElementSibling.remove(); p.remove(); window.__gone = p; })()""")
+        self.assertTrue(self._wait_for(chrome, "window.__disc >= 1", timeout=2.0), "ResizeObserver still watches a removed panel")
+        self.assertFalse(chrome.js("window.__gone.hidden"))
+
+    def test_g2e_double_click_on_reset_window_does_not_close(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        self._open_with(chrome, "/jobs/129", {"x": 0, "y": 0, "w": 600, "h": 400})
+        chrome.js(self.COUNT_REMOVALS)
+        x, y = self._center(chrome, "#ask-panel .ask-win-reset")
+        self._click_at(chrome, x, y, count=2)
+        time.sleep(0.2)
+        self.assertFalse(chrome.js("document.getElementById('ask-panel').hidden"), "double click on Reset window closed Ask ACT")
+        g = chrome.js(self.GEOM)
+        self.assertGreater(g["top"], y, ("the second click must land outside the window (on the backdrop)", x, y, g))
+        self.assertEqual(chrome.js("window.__rm"), 1)
+        # a single click on the backdrop still closes
+        self._click_at(chrome, x, y)
+        self.assertTrue(self._wait_for(chrome, "document.getElementById('ask-panel').hidden", timeout=2.0), "backdrop click no longer closes")
+
+    def test_g2f_rail_drag_ends_unsaved_when_the_rail_hides(self):
+        chrome = self._new_chrome(1280, 900)
+        self._vp(chrome, 1280)
+        self._open_with(chrome, "/jobs/129", {"x": 100, "y": 100, "w": 800, "h": 600})
+        x0, y0 = self._center(chrome, "#ask-panel .ask-rail-grip")
+        chrome.call("Input.dispatchMouseEvent", type="mousePressed", x=x0, y=y0, button="left", clickCount=1)
+        chrome.call("Input.dispatchMouseEvent", type="mouseMoved", x=x0 + 20, y=y0, button="left", buttons=1)
+        self.assertTrue(chrome.js("document.getElementById('ask-panel').classList.contains('ask-dragging')"))
+        self._vp(chrome, 1050)
+        time.sleep(0.1)
+        dragging = chrome.js("document.getElementById('ask-panel').classList.contains('ask-dragging')")
+        chrome.call("Input.dispatchMouseEvent", type="mouseMoved", x=x0 + 180, y=y0, button="left", buttons=1)
+        chrome.call("Input.dispatchMouseEvent", type="mouseReleased", x=x0 + 180, y=y0, button="left", clickCount=1)
+        stored = json.loads(chrome.js("localStorage.getItem('sa_ask_win_v1')"))
+        self.assertFalse(dragging, "rail drag still running while the rail is hidden")
+        self.assertNotIn("rail", stored, stored)
+        self.assertEqual((stored["x"], stored["w"]), (100, 800), stored)
 
 
 if __name__ == "__main__":
