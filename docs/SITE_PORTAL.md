@@ -2589,7 +2589,7 @@ The **Ops board** view (`?view=opsboard`, default ANCC view replacing Lights in 
 
 ### Operations — the VI & NetApp page (1.189.0)
 
-One page to watch VMware and NetApp, made so that someone new to VI can work with it. **Overview** is the main page; **VMware** and **NetApp** are tabs. New staff start with [VI for beginners](VI_FOR_BEGINNERS.md); the daily check is in the [VI & NetApp monitoring SOP](VI_MONITORING_SOP.md). The page only reads.
+One page to watch VMware and NetApp, made so that someone new to VI can work with it. **Overview** is the main page; **VMware** and **NetApp** are tabs. New staff start with [VI for beginners](VI_FOR_BEGINNERS.md); the daily check is in the [VI & NetApp monitoring SOP](VI_MONITORING_SOP.md). The page only reads vCenter and NetApp; **Acknowledge** and **Hide** change only what the team sees on the page.
 
 **Overview, from the top**
 
@@ -2679,7 +2679,7 @@ The legacy **ANCC** top-bar dropdown and wall views (Ops board / service lights,
 The alert list on **Operations → VI & NetApp** (`#overview`) has no alert state of its own. **Acknowledge** and **Hide** work through the shared hide list (see *Needs attention actions*, 1.204.0); there is no snooze. An old `/data/ops-alert-state.json` is never read.
 
 - **One alert identity:** Every alert has a collision-free key (`source|sha256(full_id)|condition`; VM keys include the VM moref; LUN keys the full LUN path `volume/qtree/lun`, also for report-DB LUN readings; datastore keys the datacenter, and the expanded host row looks its datastores up by `(vCenter, datacenter, name)`).
-- **One list:** every critical or warning NetApp row (aggregate, volume including its LUN readings from the live feed or the report DB, node) is one `P1`/`P2` alert; Overview counts confirmed chains from that list.
+- **One list:** every critical or warning NetApp row (aggregate, volume including its LUN readings from the live feed or the report DB, node) is one `P1`/`P2` alert, and a volume's snapshot finding is its own alert beside it (`vol_snapshot`, 1.204.0); Overview counts confirmed chains from that list.
 - **Browser refresh:** a response is applied only if every alert validates and the page renders without error. Anything else (HTTP error, empty `200`, invalid or partial data, a render error) keeps the old board **and the selected site**, shows **`Refresh failed HH:MM - showing data from HH:MM`** (never `All good`).
 - **Failed ONTAP poll:** during a NetApp read outage the board shows the last live values, marked stale with their read time and age (the last 99% reading and the unreachable alert appear under **Not read**); the report database fills in only objects the live read never saw.
 - **Expected alarms:** vCenter and host alarms whose name (as read from vCenter; a name that could not be read never matches) matches `portal_ops_alarm_info` (same patterns as `vm_health_alarm_info`, default `When ESXi Certificate Mode is set to custom*`) show as info **`expected`**: never `P1`/`P2`, never a host hardware light, never a tile colour.

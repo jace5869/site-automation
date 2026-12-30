@@ -1314,9 +1314,15 @@ class Gate2CutTests(unittest.TestCase):
             if row["sev"] in ("crit", "warn"):
                 want = "P1" if row["sev"] == "crit" else "P2"
                 pool = list(by_cond.get(cond, ()))
-                if cond == "vol_health":
+                if cond == "vol_health" and row.get("snap_sev") in ("crit", "warn"):
                     # 1.204.0: a volume's snapshot finding is its own alert (vol_snapshot); the row shows the worse of the two
-                    pool += by_cond.get("vol_snapshot", ())
+                    snap = [a for a in by_cond.get("vol_snapshot", ()) if row["name"] in a["title"]
+                            and a["pri"] == ("P1" if row["snap_sev"] == "crit" else "P2")]
+                    self.assertTrue(snap, ("vol_snapshot", row["name"], row["snap_sev"]))
+                    pool += snap
+                    # anything else wrong with the volume still has the volume's own alert
+                    if [r for r in row["reason"].split(" \u00b7 ") if not r.startswith(("Snapshot ", "LUN "))]:
+                        self.assertTrue([a for a in by_cond.get(cond, ()) if row["name"] in a["title"]], (cond, row["name"], row["reason"]))
                 hits = [a for a in pool if (row.get("name") or row.get("node")) in a["title"] and a["pri"] == want]
                 if cond == "vol_health" and row.get("alert_sev") not in ("crit", "warn"):
                     # red only because of an offline LUN: that LUN's own P1 is the alert, never a second one for the volume

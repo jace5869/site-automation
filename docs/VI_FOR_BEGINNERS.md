@@ -4,7 +4,8 @@ This guide is for someone new to the virtual infrastructure (VI): VMware on top,
 It explains the words, how to read **Operations → VI & NetApp** in the portal, a five-minute morning check, and
 what to do for each kind of problem. You do not need to know vCenter or ONTAP to start.
 
-Looking is always safe: the page only reads. A button that changes something opens **Actions**, where the change
+Looking is always safe: the page only reads vCenter and NetApp. **Acknowledge** and **Hide** change only what the
+team sees on the page. A button that changes something opens **Actions**, where the change
 is described first and approved if your site asks for that.
 
 ## 1. The picture in one minute
