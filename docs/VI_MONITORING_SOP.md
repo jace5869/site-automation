@@ -52,7 +52,7 @@ Open **Operations** > **VI & NetApp**.
 
 ## 2. How to check the page each day
 
-1. Open **Overview**. If **Filter** shows a center, click **×** (**Show all centers**). Check feed ages (chapter 12).
+1. Open **Overview**. If **Filter** is shown, click **×** (**Show all centers**). Check feed ages (chapter 12).
 2. Read the verdict line. **Action needed** means critical problems. **Watch** means warnings. **Not fully read** means missing readings. Scan the gauge strip, center cards, **Pinned** and the hidden critical count.
 3. Start with the first critical row in **Needs attention**. Check its impact and review **Being worked** before acknowledging it.
 4. Expand **N other warnings to plan this week** and **N housekeeping items** if folded. Recheck after refresh.
@@ -223,7 +223,7 @@ E-mail reports still list these objects. Gauges can stay red after acknowledgeme
 2. Use **Hide** on storage rows or **Hide or ignore** in details. On **NetApp**, tick up to 100 rows and click **Hide or ignore N**. More ticks disable the button. In volume details, click **N hidden LUNs — show** under **LUNs on it**.
 3. **Hide** on an aggregate normally hides its volumes too. **Ignore** on an aggregate leaves its volumes counted. LUNs follow their volume's choice unless a choice is set on the LUN itself.
 4. Pick a reason under **Why**. **Other (short note)** requires 1–60 characters. For **Until**, choose a period, **No end date**, or **Pick a date** and set **End date**. Broken-off copies need an end date within 30 days.
-5. Leave **Bring it back if it turns critical** on. Opened from **Needs attention**, a critical problem's switch reads **Bring it back if it gets worse**. From a storage row, an item that is critical now stays on the page and counted while the switch is on: turn it off to quiet it now. For unpinned items, choose **Hide** or **Ignore**, then **Save for the team**. To keep a pin, choose **Ignore**, then **Save for the team**. To hide a pinned item, skip the save button. Click **Unpin and hide**, then **Confirm: unpin then hide**. This also requires **Pin**.
+5. Leave **Bring it back if it turns critical** on. Opened from **Needs attention**, a critical problem's switch reads **Bring it back if it gets worse**. Outside **Needs attention**, an item that is critical now stays on the page and counted while the switch is on: turn it off to quiet it now. For unpinned items, choose **Hide** or **Ignore**, then **Save for the team**. To keep a pin, choose **Ignore**, then **Save for the team**. To hide a pinned item, skip the save button. Click **Unpin and hide**, then **Confirm: unpin then hide**. This also requires **Pin**.
 
 ### Cover future matches
 
