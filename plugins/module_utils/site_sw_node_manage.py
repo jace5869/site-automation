@@ -29,6 +29,7 @@ ERROR_CODES = {
                      "aap/credential_types/solarwinds_manage.yml, with those fields filled."),
     "SA-SWNODE-09": 'Check the node notes in SolarWinds or set solarwinds_manage_reason_to: "off".',
     "SA-SWNODE-10": 'set solarwinds_manage_reason_to to "off" or "note".',
+    "SA-SWNODE-11": "Check the node's notes and the account's rights to read and delete them.",
 }
 REASON_ERROR = "SA-SWNODE-10: " + ERROR_CODES["SA-SWNODE-10"]
 
@@ -37,6 +38,9 @@ REASON_ERROR = "SA-SWNODE-10: " + ERROR_CODES["SA-SWNODE-10"]
 NOTE_URI = re.compile(r"swis://[A-Za-z0-9_.-]+(?::[0-9]{1,5})?/Orion/Orion\.NodeNotes/NodeNoteID=[1-9][0-9]*\Z")
 # The only end times a note may rest on: whole seconds, Z or no zone, never an offset
 PLAIN_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.0+)?Z?\Z")   # ASCII digits only
+NOTE_PREFIX = "Unmanaged until %s by AAP job%s: "
+NOTE_MATCH = re.compile(NOTE_PREFIX % (r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)", r"(?: [0-9]+)?"))
+NOTE_QUERY = "SELECT NodeNoteID, NodeID, Note, Uri FROM Orion.NodeNotes WHERE NodeID = @id"
 
 
 def _note_created(response):
@@ -118,6 +122,22 @@ class Manager(rs.Manager):
             raise rs.sw.SwisError("node note state unknown", rs.sw.kind_of(exc))
         raise rs.sw.SwisError("node note state unknown", "http")
 
+    def delete(self, uri):
+        if not isinstance(uri, str) or not NOTE_URI.fullmatch(uri):
+            raise ValueError("only a node note URI may be deleted")
+        req = rs.Request(self.url + "/SolarWinds/InformationService/v3/Json/" + uri, method="DELETE",
+                         headers={"Authorization": self._auth, "Accept": "application/json"})
+        self.calls += 1
+        try:
+            response = self.opener.open(req, timeout=self.timeout)
+        except rs.HTTPError as exc:
+            exc.close()
+            return False
+        try:
+            return response.status in (200, 204)
+        finally:
+            response.close()
+
 
 def failed(host, number, detail, name=""):
     code = "SA-SWNODE-%02d" % number
@@ -187,7 +207,15 @@ def filter_and_cap_picks(rows, where_names=None, max_choices=1000):
             "filtered_out": filtered_out, "skipped_blank": skipped_blank}
 
 
-def manage_one(client, host, match, action, span, check, deadline, clock, tz, windows=None):
+def _managed_row(row, raw, nid, managed):
+    # Keep one proven row per node for cleanup after all host actions.
+    if (managed is not None and raw.get("UnManaged") is False
+            and type(raw.get("NodeID")) is int and raw["NodeID"] == nid):
+        managed.setdefault(nid, row)
+    return row
+
+
+def manage_one(client, host, match, action, span, check, deadline, clock, tz, windows=None, managed=None):
     if match.get("picked"):
         if match.get("parse_error"):
             return failed(host, 4, match["parse_error"])
@@ -196,7 +224,7 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz, wi
         if clock() > deadline:
             return failed(host, 2, "took too long - not changed", picked_caption)
         try:
-            n = rs.by_id(client, nid)
+            n, raw = _read_back(client, nid) if managed is not None else (rs.by_id(client, nid), None)
         except rs.sw.SwisError as exc:
             return failed(host, 2, exc, picked_caption)
         if not n:
@@ -214,7 +242,7 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz, wi
         nid = n["node_id"]
         name = n["name"] or n["dns"]
         try:
-            n = rs.by_id(client, nid)
+            n, raw = _read_back(client, nid) if managed is not None else (rs.by_id(client, nid), None)
         except rs.sw.SwisError as exc:
             return failed(host, 2, exc, name)
         why = rs.same_node(n, match["name"], match["fqdn"]) if n else "the matched node disappeared"
@@ -238,7 +266,7 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz, wi
             detail += " (was %s)" % rs.shown_raw(n)
     else:
         if not existing:
-            return dict(row, why="not unmanaged")
+            return _managed_row(dict(row, why="not unmanaged"), raw, nid, managed)
         detail = "node"
     if check:
         return dict(row, result="would", why="would %s %s" % (action, detail))
@@ -257,7 +285,7 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz, wi
         if action == "remanage":
             # UnManaged decides: Orion may keep the old UnManageFrom / Until after a Remanage
             if not back["unmanaged"]:
-                return dict(row, result="done", why=why)
+                return _managed_row(dict(row, result="done", why=why), raw, nid, managed)
         else:
             # Only the end is compared: the same start on both sides
             how = rs.same({"from": args[1], "until": back["until"]}, {"from": args[1], "until": until}, tz)
@@ -271,7 +299,7 @@ def manage_one(client, host, match, action, span, check, deadline, clock, tz, wi
 
 
 def _write_note(client, nid, until, job, reason, now, remaining):
-    text = "Unmanaged until %s by AAP job%s: %s" % (until, job, reason)
+    text = (NOTE_PREFIX + "%s") % (until, job, reason)
     timeout = client.timeout
     try:
         client.timeout = min(timeout, remaining)
@@ -295,9 +323,18 @@ NOTE_MESSAGES = {
 }
 
 
-def note_summary(counts):
+REMOVAL_MESSAGES = {
+    "none": "no reason note of this job on the node",
+    "skipped": "reason note removal skipped, no time left in this run",
+    "not_removed": "reason notes could not be removed (SA-SWNODE-11)",
+    "more_remain": "more remain",
+}
+
+
+def note_summary(counts, action="unmanage"):
+    keys = ("removed", *REMOVAL_MESSAGES) if action == "remanage" else NOTE_MESSAGES
     return "Node notes: " + ", ".join("%s %d" % (key.replace("_", " "), counts.get(key, 0))
-                                      for key in NOTE_MESSAGES)
+                                      for key in keys)
 
 
 def clean_reason(reason):
@@ -335,6 +372,65 @@ def _notes(client, rows, windows, reason, job_id, deadline, clock):
     return counts
 
 
+def _our_note(row, nid):
+    if not isinstance(row, dict):
+        return False
+    note_id, node = row.get("NodeNoteID"), row.get("NodeID")
+    if type(note_id) is not int or note_id < 1 or type(node) is not int or node != nid:
+        return False
+    text, uri = row.get("Note"), row.get("Uri")
+    match = isinstance(text, str) and NOTE_MATCH.match(text)
+    return bool(match and rs.parse(match.group(1)) and isinstance(uri, str) and NOTE_URI.fullmatch(uri)
+                and uri.endswith("=" + str(note_id)))
+
+
+def _remove_for_node(client, nid, deadline, clock):
+    def time_left():
+        remaining = (deadline - clock()).total_seconds()
+        if remaining < 3:
+            return False
+        client.timeout = min(timeout, remaining)
+        return True
+
+    removed = set()
+    timeout, retries = getattr(client, "timeout", 30), getattr(client, "retries", 0)
+    try:
+        if not time_left():
+            return 0, "skipped"
+        client.retries = 0  # One query even if the client normally retries timeouts.
+        notes = client.query(NOTE_QUERY, {"id": nid})
+        if not isinstance(notes, list):
+            return 0, "not_removed"
+        for note in notes:
+            if not _our_note(note, nid) or note["NodeNoteID"] in removed:
+                continue
+            if len(removed) == 20:
+                return 20, "more_remain"
+            if not time_left():
+                return len(removed), "skipped"
+            if client.delete(note["Uri"]) is not True:
+                return len(removed), "not_removed"
+            removed.add(note["NodeNoteID"])
+        return len(removed), None if removed else "none"
+    except Exception:  # Never expose a note or change the host result on a broken reply.
+        return len(removed), "not_removed"
+    finally:
+        client.timeout, client.retries = timeout, retries
+
+
+def _remove_notes(client, managed, deadline, clock):
+    counts = {"removed": 0}
+    for nid, row in managed.items():
+        removed, outcome = _remove_for_node(client, nid, deadline, clock)
+        if removed:
+            counts["removed"] += removed
+            row["why"] += " ; removed %d reason note%s" % (removed, "" if removed == 1 else "s")
+        if outcome:
+            counts[outcome] = counts.get(outcome, 0) + 1
+            row["why"] += " ; " + REMOVAL_MESSAGES[outcome]
+    return counts
+
+
 def run(client, hosts, action, duration, check, forever_days=3650, budget=300, clock=None, tz=None, picked=None,
         reason_to="off", reason="", job_id="", summary=None):
     if reason_to not in ("off", "note"):
@@ -344,15 +440,25 @@ def run(client, hosts, action, duration, check, forever_days=3650, budget=300, c
     deadline = start + datetime.timedelta(seconds=budget)
     span = duration_delta(duration, forever_days)
     windows = {} if reason_to == "note" and action == "unmanage" else None
-    rows = _run_hosts(client, hosts, action, span, check, deadline, clock, tz, picked, windows)
+    remove = reason_to == "note" and action == "remanage"
+    managed = {} if remove and not check else None
+    rows = _run_hosts(client, hosts, action, span, check, deadline, clock, tz, picked, windows, managed)
     if windows is not None:
         counts = _notes(client, rows, windows, reason, job_id, deadline, clock)
         if summary is not None:
             summary["reason_notice"] = note_summary(counts)
+    elif remove:
+        if check:
+            for row in rows:
+                if row["result"] == "would":
+                    row["why"] += " ; would remove this job's reason notes"
+        counts = {} if check else _remove_notes(client, managed, deadline, clock)
+        if summary is not None:
+            summary["reason_notice"] = note_summary(counts, action)
     return rows
 
 
-def _run_hosts(client, hosts, action, span, check, deadline, clock, tz, picked, windows):
+def _run_hosts(client, hosts, action, span, check, deadline, clock, tz, picked, windows, managed):
     picked_set = set(str(p).strip() for p in (picked or []) if str(p).strip() and str(p).strip() != PICK_EMPTY)
     typed_hosts = [h for h in hosts if str(h).strip() not in picked_set]
     matches = {}
@@ -378,7 +484,7 @@ def _run_hosts(client, hosts, action, span, check, deadline, clock, tz, picked, 
                                       why="already handled as node N:%d" % nid)
                 else:
                     row = manage_one(client, h, {"picked": True, "node_id": nid, "caption": p["caption"]},
-                                     action, span, check, deadline, clock, tz, windows)
+                                     action, span, check, deadline, clock, tz, windows, managed)
                     if row.get("result") in ("done", "would", "unchanged"):
                         handled_nids.add(nid)
                     results[h] = row
@@ -397,7 +503,7 @@ def _run_hosts(client, hosts, action, span, check, deadline, clock, tz, picked, 
             out.append(dict(host=h, node=m["node"]["name"] or m["node"]["dns"], code="", result="unchanged",
                             why="already handled by picked node N:%d" % nid))
             continue
-        out.append(manage_one(client, h, m, action, span, check, deadline, clock, tz, windows))
+        out.append(manage_one(client, h, m, action, span, check, deadline, clock, tz, windows, managed))
     return out
 
 

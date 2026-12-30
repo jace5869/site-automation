@@ -94,6 +94,7 @@ def trace_run(case, **options):
 # Recorded on b50539fa before changing the module. Include clock reads and the full SWQL and verb bodies.
 READ = ("query", "SELECT NodeID, Caption, DNS, IPAddress, UnManaged, UnManageFrom, UnManageUntil "
         "FROM Orion.Nodes WHERE NodeID = @id", {"id": 1})
+READ_NOTES = ("query", "SELECT NodeNoteID, NodeID, Note, Uri FROM Orion.NodeNotes WHERE NodeID = @id", {"id": 1})
 LOOKUP = ["clock", "clock", READ]
 BEFORE_WRITE = LOOKUP + ["clock"]
 WRITE = ("invoke", "Unmanage", ["N:1", "2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z", False])
@@ -128,7 +129,8 @@ class SolarWinds(unittest.TestCase):
                 expected = events, dict(host=PICK, node="esx01", result=result, code=code, why=why)
                 self.assertEqual(trace_run(case), expected)
                 self.assertEqual(trace_run(case, reason_to="off", reason="planned"), expected)
-                self.assertEqual(trace_run(case, reason_to="note", reason=" \x00\t"), expected)
+                if case != "remanage":
+                    self.assertEqual(trace_run(case, reason_to="note", reason=" \x00\t"), expected)
 
     def test_note_starts_with_all_released_calls(self):
         for case, (events, result, code, why) in OFF.items():
@@ -137,7 +139,7 @@ class SolarWinds(unittest.TestCase):
                 actual, row = trace_run(case, reason_to="note", reason="planned", summary=summary)
                 self.assertEqual(actual[:len(events)], events)
                 self.assertEqual((row["result"], row["code"]), (result, code))
-                self.assertEqual("reason_notice" in summary, case != "remanage")
+                self.assertIn("reason_notice", summary)
                 if case == "managed":
                     self.assertEqual(actual[len(events):], ["clock", ("create", "Orion.NodeNotes", dict(
                         NodeID=1, AccountID="operator1", TimeStamp=WRITE[2][1],
@@ -145,6 +147,9 @@ class SolarWinds(unittest.TestCase):
                 elif case == "near":
                     self.assertEqual(actual[len(events):], ["clock"])
                     self.assertEqual(row["why"], why + " ; node note skipped, no time left in this run")
+                elif case == "remanage":
+                    self.assertEqual(actual[len(events):], ["clock", READ_NOTES])
+                    self.assertEqual(row["why"], why + " ; no reason note of this job on the node")
                 else:
                     self.assertEqual(actual, events)
                     if case == "check":
@@ -252,7 +257,7 @@ class SolarWinds(unittest.TestCase):
         self.assertEqual([r["code"] for r in rows], ["SA-SWNODE-02"] * 2)
 
 
-class NodeNoteTests(unittest.TestCase):
+class NodeNoteOpener(unittest.TestCase):
     picks = [PICK] + ["esx%02d | 192.0.2.%d | N:%d" % (i, i, i) for i in range(2, 6)]
     base = "https://sw.example.mil:17774/SolarWinds/InformationService/v3/Json/"
     uri = b'"swis://sw.example.mil/Orion/Orion.NodeNotes/NodeNoteID=42"'
@@ -263,6 +268,10 @@ class NodeNoteTests(unittest.TestCase):
         self.events = []
         self.writes = []
         self.notes = []
+        self.note_rows = []
+        self.note_reply = None
+        self.deletes = []
+        self.delete_status = 204
         self.summary = {}
         self.delay = self.note_time = 0
         self.responses = {}
@@ -278,17 +287,36 @@ class NodeNoteTests(unittest.TestCase):
         return self.now
 
     def open(self, request, timeout):
-        data = json.loads(request.data)
+        data = json.loads(request.data) if request.data is not None else None
         self.events.append((request.get_method(), request.full_url, data, timeout))
+        if request.get_method() == "DELETE":
+            reply = NS(status=self.delete_status, read=Mock(), close=Mock())
+            self.deletes.append((request, reply))
+            self.now += datetime.timedelta(seconds=self.note_time)
+            if isinstance(self.delete_status, Exception):
+                raise self.delete_status
+            if self.delete_status >= 300:
+                raise sw.rs.HTTPError(request.full_url, self.delete_status, "private response", {}, None)
+            return reply
         if isinstance(data, list):
             self.writes.append(data)
             if self.apply:
-                self.nodes[int(data[0][2:])].update(UnManaged=True, UnManageFrom=data[1], UnManageUntil=data[2])
-                self.nodes[int(data[0][2:])].update(self.after_write)
+                node = self.nodes[int(data[0][2:])]
+                if len(data) == 1:
+                    node.update(UnManaged=False)
+                else:
+                    node.update(UnManaged=True, UnManageFrom=data[1], UnManageUntil=data[2])
+                node.update(self.after_write)
             if self.error:
                 raise sw.rs.HTTPError(request.full_url, self.error, "error", {}, None)
             return NS(read=lambda size: b"")
         if "query" in data:
+            if "Orion.NodeNotes" in data["query"]:
+                if isinstance(self.note_reply, Exception):
+                    raise self.note_reply
+                if self.note_reply is not None:
+                    return NS(read=lambda size: self.note_reply)
+                return NS(read=lambda size: json.dumps({"results": self.note_rows}).encode())
             nid = data["parameters"].get("id")
             if nid == 1 and not self.writes:
                 self.now += datetime.timedelta(seconds=self.delay)
@@ -309,6 +337,8 @@ class NodeNoteTests(unittest.TestCase):
         return sw.run(self.client, hosts, "unmanage", "1h", False, clock=self.clock, reason_to=reason_to,
                       picked=[h for h in hosts if " | " in h], reason=reason, job_id=42, summary=self.summary, **kwargs)
 
+
+class NodeNoteTests(NodeNoteOpener):
     def test_invalid_switch_before_any_call(self):
         self.assertIn("solarwinds_manage_reason_to", sw.ERROR_CODES["SA-SWNODE-10"])
         self.assertEqual(sw.ERROR_CODES["SA-SWNODE-01"], "Supply a reason, valid options and hosts within the limit.")
@@ -488,6 +518,166 @@ class NodeNoteTests(unittest.TestCase):
         self.assertEqual(self.notes, [])
 
 
+class NodeNoteRemovalTests(NodeNoteOpener):
+    read = ("POST", NodeNoteOpener.base + "Query", dict(query=READ[1], parameters={"id": 1}), 30)
+    invoke = ("POST", NodeNoteOpener.base + "Invoke/Orion.Nodes/Remanage", ["N:1"], 30)
+    lookup = ("POST", NodeNoteOpener.base + "Query", dict(query=READ_NOTES[1], parameters={"id": 1}), 30)
+
+    def setUp(self):
+        super().setUp()
+        self.nodes[1].update(UnManaged=True, UnManageUntil=WRITE[2][2])
+        self.note = dict(NodeNoteID=42, NodeID=1, Uri=json.loads(self.uri),
+                         Note="Unmanaged until 2026-01-01T11:00:00Z by AAP job 42: planned")
+        self.note_rows = [self.note]
+
+    def remanage(self, check=False, reason_to="note", **kwargs):
+        return sw.run(self.client, [PICK], "remanage", "1h", check, picked=[PICK], reason_to=reason_to,
+                      clock=self.clock, summary=self.summary, **kwargs)[0]
+
+    def requests(self):
+        return [event for event in self.events if event != "clock"]
+
+    def test_proven_managed_with_old_end_and_exact_delete(self):
+        for status in (200, 204):
+            with self.subTest(status=status):
+                self.setUp()
+                self.delete_status = status
+                self.note["AccountID"] = "previous"
+                row = self.remanage()
+                self.assertEqual(self.requests(), [self.read, self.invoke, self.read, self.lookup,
+                                                   ("DELETE", self.base + self.note["Uri"], None, 30)])
+                self.assertEqual(self.client.calls, 5)
+                request, reply = self.deletes[0]
+                self.assertEqual(request.get_header("Authorization"), self.client._auth)
+                reply.close.assert_called_once_with()
+                reply.read.assert_not_called()
+                self.assertEqual((row["result"], row["code"], row["why"]),
+                                 ("done", "", "remanaged node ; removed 1 reason note"))
+                self.assertEqual(self.summary["reason_notice"],
+                                 "Node notes: removed 1, none 0, skipped 0, not removed 0, more remain 0")
+
+    def test_already_managed_typed_host_and_writer_prefix(self):
+        for job in ("", "123"):
+            with self.subTest(job=job):
+                self.setUp()
+                self.nodes[1].update(UnManaged=False, UnManageUntil="2026-01-01T09:00:00Z")
+                sw._write_note(self.client, 1, WRITE[2][2], " " + job if job else "", "planned", self.now, 30)
+                self.note["Note"] = self.notes[0][1]["Note"]
+                self.assertRegex(self.note["Note"], sw.NOTE_MATCH)
+                row = sw.run(self.client, ["esx01"], "remanage", "1h", False, reason_to="note", clock=self.clock)[0]
+                self.assertEqual(row["result"], "unchanged")
+                self.assertEqual(row["why"], "not unmanaged ; removed 1 reason note")
+                self.assertEqual(self.writes, [])
+                self.assertEqual(len(self.deletes), 1)
+
+    def test_off_and_check_send_only_released_requests(self):
+        self.assertEqual(self.remanage(reason_to="off")["why"], "remanaged node")
+        self.assertEqual(self.requests(), [self.read, self.invoke, self.read])
+        self.assertEqual(self.summary, {})
+        self.setUp()
+        self.assertEqual(self.remanage(check=True)["why"], "would remanage node ; would remove this job's reason notes")
+        self.assertEqual(self.requests(), [self.read])
+        self.nodes[1].update(UnManaged=False, UnManageUntil="")
+        self.assertEqual(self.remanage(check=True)["why"], "not unmanaged")
+        self.assertEqual(self.requests(), [self.read, self.read])
+
+    def test_unproven_raw_state_never_looks_up_notes(self):
+        for change in ([dict(UnManaged=v) for v in ("false", 0, None, True)] +
+                       [dict(NodeID=v) for v in (2, 1.9, True, "1")]):
+            with self.subTest(change=change):
+                self.setUp()
+                self.after_write = change
+                row = self.remanage()
+                self.assertEqual(self.requests(), [self.read, self.invoke, self.read])
+                self.assertEqual(row["result"], "failed" if change.get("UnManaged") else "done")
+                if not change.get("UnManaged"):
+                    self.setUp()
+                    self.nodes[1].update(UnManaged=False, UnManageUntil="")
+                    self.nodes[1].update(change)
+                    self.assertEqual(self.remanage()["result"], "unchanged")
+                    self.assertEqual(self.requests(), [self.read])
+
+    def test_unrelated_or_malformed_rows_are_ignored(self):
+        note = self.note
+        text = note["Note"]
+        rows = [None, [], "note", {}, dict(note, Uri=note["Uri"] + "?x"), dict(note, Uri=note["Uri"] + "1"),
+                dict(note, Uri=None), dict(note, Note=None), dict(note, Note="other"), dict(note, Note=" " + text)]
+        rows += [{k: v for k, v in note.items() if k != key} for key in note]
+        rows += [dict(note, NodeNoteID=v) for v in (0, "5", "42", True, 42.0)]
+        rows += [dict(note, NodeID=v) for v in (2, True, 1.0, "1")]
+        rows += [dict(note, Note=text.replace("42", job)) for job in ("４２", "٤٢", "1٢", "a", "", " 2")]
+        rows += [dict(note, Note=text.replace(WRITE[2][2], end)) for end in (
+            "later", "2026-01-01T11:00:00", "2026-01-01T11:00:00.0Z", "2026-02-30T11:00:00Z", "２０２６-01-01T11:00:00Z")]
+        self.note_rows = rows
+        self.assertEqual(self.remanage()["why"], "remanaged node ; no reason note of this job on the node")
+        self.assertEqual(self.requests(), [self.read, self.invoke, self.read, self.lookup])
+        self.assertIn("none 1", self.summary["reason_notice"])
+
+    def test_limit_per_node(self):
+        self.note_rows = [dict(self.note, NodeNoteID=i, Uri=self.note["Uri"][:-2] + str(i)) for i in range(1, 26)]
+        self.note_rows.insert(0, self.note_rows[0])
+        self.assertEqual(self.remanage()["why"], "remanaged node ; removed 20 reason notes ; more remain")
+        self.assertEqual(len(set(r.full_url for r, _ in self.deletes)), 20)
+        self.assertEqual(self.client.calls, 24)
+        self.assertIn("removed 20", self.summary["reason_notice"])
+        self.assertIn("more remain 1", self.summary["reason_notice"])
+
+    def test_deadline_before_query_and_between_deletes(self):
+        self.assertIn("skipped", self.remanage(budget=2.9)["why"])
+        self.assertEqual(self.requests(), [self.read, self.invoke, self.read])
+        self.setUp()
+        self.note_rows.append(dict(self.note, NodeNoteID=421, Uri=self.note["Uri"] + "1"))
+        self.note_time = 1
+        row = self.remanage(budget=3)
+        self.assertIn("removed 1 reason note ; reason note removal skipped", row["why"])
+        self.assertEqual([r[-1] for r in self.requests()], [30, 30, 30, 3, 3])
+        self.assertEqual(self.client.timeout, 30)
+        self.assertIn("skipped 1", self.summary["reason_notice"])
+
+    def test_bad_replies_leave_host_done(self):
+        for reply, status in ((None, 500), (None, TimeoutError()), (None, 202), (None, 201),
+                              (b"private response", 204), (b'{"results":{}}', 204), (TimeoutError(), 204),
+                              (sw.rs.HTTPError(self.base, 500, "private response", {}, None), 204)):
+            with self.subTest(reply=reply, status=status):
+                self.setUp()
+                self.note_reply, self.delete_status = reply, status
+                row = self.remanage()
+                self.assertEqual((row["result"], row["code"]), ("done", ""))
+                self.assertEqual(row["why"], "remanaged node ; reason notes could not be removed (SA-SWNODE-11)")
+                self.assertIn("not removed 1", self.summary["reason_notice"])
+                self.assertEqual(self.client.calls, 4 if reply else 5)
+                self.assertEqual(self.client.retries, 2)
+
+    def test_finish_hosts_first_and_continue_after_bad_lookup(self):
+        self.nodes[2].update(UnManaged=True)
+        self.note_rows.append(dict(self.note, NodeID=2, NodeNoteID=421, Uri=self.note["Uri"] + "1"))
+        query = self.client.query
+        before_lookup = []
+
+        def non_list_first(text, params):
+            if text == READ_NOTES[1] and params == {"id": 1}:
+                before_lookup.extend(self.writes)
+                return {}
+            return query(text, params)
+
+        self.client.query = non_list_first
+        rows = sw.run(self.client, self.picks[:2], "remanage", "1h", False, picked=self.picks[:2],
+                      clock=self.clock, reason_to="note", summary=self.summary)
+        self.assertEqual(before_lookup, [["N:1"], ["N:2"]])
+        self.assertEqual([r["result"] for r in rows], ["done", "done"])
+        self.assertIn("SA-SWNODE-11", rows[0]["why"])
+        self.assertIn("removed 1 reason note", rows[1]["why"])
+        self.assertEqual([req.full_url for req, _ in self.deletes], [self.base + self.note_rows[1]["Uri"]])
+        self.assertEqual(self.summary["reason_notice"],
+                         "Node notes: removed 1, none 0, skipped 0, not removed 1, more remain 0")
+
+    def test_delete_refuses_foreign_uri_before_sending(self):
+        for uri in (None, "swis://corp.example.mil/Orion/Orion.Nodes/NodeID=1", self.note["Uri"] + "?x"):
+            with self.assertRaises(ValueError):
+                self.client.delete(uri)
+        self.assertEqual((self.client.calls, self.events), (0, []))
+
+
 class VMware(unittest.TestCase):
     def setUp(self):
         self.cluster = NS(name="cluster1")
@@ -649,7 +839,7 @@ class Survey(unittest.TestCase):
         run = self.playbook("solarwinds_node_manage",
                             dict(extra, sw_node_action="remanage", solarwinds_manage_reason_to="note"))
         self.assertIn("SA-SWNODE-08", run.stdout, run.stdout)
-        self.assertNotIn("Node notes:", run.stdout)
+        self.assertIn("Node notes: removed 0, none 0, skipped 0, not removed 0, more remain 0", run.stdout)
 
     def test_playbook_contract_without_credentials(self):
         # Exercise role discovery, module packaging, Check mode and artifact ordering on each core.
