@@ -2,12 +2,12 @@
 
 ## 1.205.3 — 2026-12-31
 
-- **SolarWinds - unmanage / re-manage hosts** can check once before an unmanage run whether the API accepts
-  the survey reason (up to 200 characters). The check is off by default. This release lacks verified argument
-  names, so the reason stays in AAP even with the check on. The job reports this once and makes at most one
-  unmanage attempt per node with the check on. Untested against a real SolarWinds server.
+- **SolarWinds - unmanage / re-manage hosts** can now add the reason to the node's notes in SolarWinds.
+  The default keeps it in AAP. After all hosts finish, the job uses any time left to add one note per
+  window it set (500 characters including the end time and job ID). A missing note leaves the host result
+  unchanged. Untested against real SolarWinds. Run it once on one host and look at the node.
 
-**To set up** — set `solarwinds_manage_send_reason: true` to enable the check. No template field changed, so **AAP - set up job templates** is unnecessary.
+**To set up** — set `solarwinds_manage_reason_to: "note"` to enable notes. No AAP set-up job is needed.
 
 ## 1.205.2 — 2026-12-31
 

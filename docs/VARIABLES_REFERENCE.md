@@ -2932,7 +2932,7 @@ File: `roles/sw_node_manage/defaults/main.yml`
 | `sw_node_cluster` | (empty) | Also include every host of this exact vCenter cluster. |
 | `sw_node_action` | `unmanage` | unmanage or remanage. |
 | `sw_node_reason` | (empty) | Required reason for the audit record. |
-| `solarwinds_manage_send_reason` | `false` | Check whether Unmanage can take the reason (up to 200 characters). This build lacks verified argument names and keeps the reason in AAP. |
+| `solarwinds_manage_reason_to` | `"off"` | "off" keeps the reason in AAP. "note" also adds it to the node's notes in SolarWinds after unmanage (500 characters including the window and job ID). Untested on real SolarWinds. Run it once on one host and look at the node. |
 | `sw_node_dry_run` | `true` | Read and report what would change. |
 | `sw_node_max_hosts` | `50` | Refuse requests larger than this. |
 | `sw_node_timeout` | `30` | Seconds for one SWIS call. |

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 for folder in ("plugins/module_utils",):
@@ -46,7 +46,7 @@ def _stdin_json(payload):
     return io.TextIOWrapper(io.BytesIO(payload.encode("utf-8")))
 
 
-def run_sw_module(env_vars, hosts=("app01.corp.example.mil", "app02.corp.example.mil")):
+def run_sw_module(env_vars, hosts=("app01.corp.example.mil", "app02.corp.example.mil"), **options):
     """Execute the real site_sw_node_manage.py main() with controlled environment and stdin args."""
     payload = json.dumps({
         "ANSIBLE_MODULE_ARGS": {
@@ -54,6 +54,7 @@ def run_sw_module(env_vars, hosts=("app01.corp.example.mil", "app02.corp.example
             "action": "unmanage",
             "duration": "1h",
             "check": True,
+            **options,
         }
     })
     exited = {}
@@ -221,6 +222,31 @@ class W1MissingCredMessage(unittest.TestCase):
         self.assertEqual(seen["password"], SENTINEL_PASS)
         self.assertFalse(exited["changed"])
         self.assertEqual(exited["rows"][0]["result"], "would")
+
+    def test_node_note_uses_login_and_job_id_without_login_secrets(self):
+        env = dict(SOLARWINDS_MANAGE_URL=SENTINEL_URL, SOLARWINDS_MANAGE_USERNAME=SENTINEL_USER,
+                   SOLARWINDS_MANAGE_PASSWORD=SENTINEL_PASS)
+        client = nodes.Manager(SENTINEL_URL, SENTINEL_USER, SENTINEL_PASS, opener=Mock())
+        token = client._auth.split()[-1]
+        node = dict(NodeID=17, Caption="app01", UnManaged=False)
+        client.query = Mock(side_effect=[[node], site_swis.SwisError("read-back failed")])
+        client.invoke = Mock()
+        client.create = Mock(side_effect=site_swis.SwisError("private response", "note_refused"))
+        pick = "app01 | 192.0.2.17 | N:17"
+        with patch.object(nodes, "Manager", return_value=client):
+            rc, data = run_sw_module(env, hosts=[pick], picked=[pick], check=False, job_id=42, reason_to="note",
+                                     reason="planned %s %s %s" % (SENTINEL_URL, SENTINEL_PASS, token))
+        self.assertEqual(rc, 0)
+        self.assertTrue(data["changed"])
+        self.assertEqual(data["rows"][0]["result"], "done")
+        self.assertIn("not written 1", data["reason_notice"])
+        client.create.assert_called_once()
+        body = client.create.call_args.args[1]
+        self.assertEqual(body["AccountID"], SENTINEL_USER)
+        self.assertIn("by AAP job 42: planned", body["Note"])
+        for secret in (SENTINEL_URL, SENTINEL_PASS, token, "private response"):
+            self.assertNotIn(secret, body["Note"])
+            self.assertNotIn(secret, json.dumps(data))
 
     def test_error_code_and_docs(self):
         self.assertIn("SA-SWNODE-08", nodes.ERROR_CODES)

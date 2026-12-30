@@ -13,13 +13,15 @@ def main():
         hosts=dict(type="list", elements="str", required=True),
         picked=dict(type="list", elements="str", default=[]),
         action=dict(choices=["unmanage", "remanage"], required=True),
-        send_reason=dict(type="bool", default=False), reason=dict(type="str", default=""),
+        reason_to=dict(type="raw", default="off"), reason=dict(type="str", default=""), job_id=dict(default=""),
         duration=dict(choices=list(nodes.DURATIONS), default="1h"),
         check=dict(type="bool", default=True), timeout=dict(type="int", default=30),
         zone=dict(default=""), budget=dict(type="int", default=300), forever_days=dict(type="int", default=3650),
     ), supports_check_mode=True)
     p = module.params
-    summary = {}
+    if p["reason_to"] not in ("off", "note"):
+        module.fail_json(msg=nodes.REASON_ERROR)
+    summary = {"reason_notice": nodes.note_summary({})} if p["reason_to"] == "note" else {}
     url, user, password, verify, ca = [
         os.environ.get("SOLARWINDS_MANAGE_" + key, "") for key in ("URL", "USERNAME", "PASSWORD", "VERIFY", "CA_PATH")]
     try:
@@ -38,7 +40,13 @@ def main():
         else:
             client = nodes.Manager(url, user, password, verify=verify.strip().lower() not in ("0", "false", "no", "off"),
                                    ca_path=ca, timeout=p["timeout"], retries=0)
-            options = dict(send_reason=True, reason=p["reason"], summary=summary) if p["send_reason"] else {}
+            options = {}
+            if p["reason_to"] == "note":
+                # Even if pasted into the survey, keep our own login details out of the node note.
+                reason = nodes.clean_reason(p["reason"])
+                for private in (client.url, url.strip(), client._auth.split()[-1], password):
+                    reason = reason.replace(private, "[redacted]")
+                options = dict(reason_to="note", reason=reason, job_id=p["job_id"], summary=summary)
             rows = nodes.run(client, p["hosts"], p["action"], p["duration"], p["check"] or module.check_mode,
                              p["forever_days"], p["budget"], tz=tz, picked=p["picked"], **options)
     except OverflowError:

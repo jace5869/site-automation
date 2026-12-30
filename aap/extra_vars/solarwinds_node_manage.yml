@@ -28,9 +28,10 @@
 ## unmanage or remanage.
 # sw_node_action: unmanage
 
-## Check whether Unmanage can take the reason (up to 200 characters). This build lacks verified
-## argument names and keeps the reason in AAP.
-# solarwinds_manage_send_reason: false
+## "off" keeps the reason in AAP. "note" also adds it to the node's notes in SolarWinds after
+## unmanage (500 characters including the window and job ID). Untested on real SolarWinds. Run it
+## once on one host and look at the node.
+# solarwinds_manage_reason_to: "off"
 
 ## Read and report what would change.
 # sw_node_dry_run: true

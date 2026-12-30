@@ -31,7 +31,7 @@ How a host finds its node:
 | `sw_node_action` | `unmanage` | Set a window or select `remanage` to end it. |
 | `sw_node_duration` | `1h` | Choose `30m`, `1h`, `2h`, `4h`, `8h`, `12h`, `24h`, `72h` or `until_remanage`. Applies to unmanage. |
 | `sw_node_reason` | empty | Required. The survey accepts 200 characters. |
-| `solarwinds_manage_send_reason` | `false` | Check whether the Unmanage call can include the reason. This release keeps it in AAP. |
+| `solarwinds_manage_reason_to` | `"off"` | Keep the reason in AAP. Set `"note"` to also add it to the node's notes in SolarWinds. |
 | `sw_node_dry_run` | `true` | Preview the changes. |
 | `sw_node_max_hosts` | `50` | Maximum combined host count. |
 | `sw_node_forever_days` | `3650` | Days to use for `until_remanage`. SWIS requires an end time. |
@@ -44,21 +44,19 @@ Dry run and outcome:
 - When an unmanage finishes, the result shows the node, the `from-until` window in `report_time_zone`, and how to undo
   (`to undo: run with action remanage`).
 
-### Sending the reason
+### Adding the reason to the node's notes
 
-By default the reason stays in the AAP job. With `solarwinds_manage_send_reason: true`, a live unmanage with a
-reason checks the SolarWinds argument list once before the host time budget and windows start. The check waits
-up to 10 seconds or `sw_node_timeout`, whichever is shorter. Dry runs, Check mode and re-manage skip it.
+With `solarwinds_manage_reason_to: "note"`, the job finishes all hosts first. It then adds one note to
+each node whose unmanage window this run set. The note includes the window end, the AAP job ID when
+available and the trimmed reason. Control characters are removed. The whole note fits in 500 characters.
+Dry runs and Check mode preview the note. Re-manage never adds one.
 
-**This release cannot verify all four argument names.** It uses the usual four arguments even with the switch on.
-The job prints one line when it cannot confirm support, including when the check fails or times out.
-This feature has not been tested against a real SolarWinds server.
+The job stops adding notes when fewer than three seconds remain. It never retries a note. The summary
+counts notes written, not written, unknown and skipped. A missing note leaves the host and job results
+unchanged. If the state is unknown, check the node's notes in SolarWinds before adding a note yourself.
 
-Sending requires five consecutive positions with distinct names, the four verified names in the expected order
-and a fifth name containing “reason”. The fifth argument would contain at most 200 characters after removing
-control characters and trimming the text. “Reason sent” means the call succeeded. It does not confirm retention.
-The job never retries an unmanage with the switch on. If a call with a reason returns an error, the job checks
-the requested window while time remains. A matching window leaves the reason uncertain. Otherwise see `SA-SWNODE-09`.
+**This has not yet been tested against a real SolarWinds server.** Run it once on one host and look at the node.
+No AAP set-up job is needed. To keep the reason in AAP only, set `solarwinds_manage_reason_to: "off"`.
 
 ### Pick list
 
@@ -95,7 +93,7 @@ After a successful call the node is read again:
 - Remanage: UnManaged must be false. Orion may keep the old window's dates, so they do not decide.
 - Another state fails the host (SA-SWNODE-06). A failed read: done, with "the read-back failed".
 
-The only writes are the Orion.Nodes verbs Unmanage and Remanage. The reports' read-only credential is never used.
+The job uses Orion.Nodes Unmanage and Remanage for windows and optionally creates Orion.NodeNotes. The reports' read-only credential is never used.
 
 ### No SolarWinds login reached the job
 
@@ -158,7 +156,7 @@ The artifact is written before a failed host fails the job. A refused request st
 
 | Code | What happened | Fix |
 | --- | --- | --- |
-| SA-SWNODE-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. |
+| SA-SWNODE-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. Use only `"off"` or `"note"` for `solarwinds_manage_reason_to`. |
 | SA-SWNODE-02 | SolarWinds refused the login (HTTP 401/403), the query failed, SolarWinds was unreachable or the time budget expired. | For a refused login, check the account and its permissions. Otherwise check the SolarWinds connection and time budget. |
 | SA-SWNODE-03 | No unique name match. | Supply a unique node Caption or DNS name. |
 | SA-SWNODE-04 | Node identity changed before the write. | Verify the node identity and run the job again. |
@@ -166,7 +164,7 @@ The artifact is written before a failed host fails the job. A refused request st
 | SA-SWNODE-06 | The state after the write differs. | Inspect the node window in SolarWinds before retrying. |
 | SA-SWNODE-07 | The cluster could not be read. | Check the cluster name and VMware vCenter credential. |
 | SA-SWNODE-08 | SolarWinds login (address, user name or password) did not reach the job. | Use a credential whose type has the Injector configuration in aap/credential_types/solarwinds_manage.yml, with those fields filled. |
-| SA-SWNODE-09 | Unmanage with a reason returned an error and the requested window could not be confirmed. | Inspect the window. Set `solarwinds_manage_send_reason: false` and run again. |
+| SA-SWNODE-09 | A note was refused or its state is unknown. The account may lack rights to manage nodes, this SolarWinds may not support creating notes, or the reply may have been lost. | Check the node's notes and the account's rights. Set `solarwinds_manage_reason_to: "off"` to keep the reason in the AAP job only. |
 | SA-HOSTMM-01 | Invalid request or Limit excludes localhost. | Clear Limit. Supply a reason, valid options and hosts within the limit. |
 | SA-HOSTMM-02 | Host or cluster missing or ambiguous, or cluster membership changed. | Check the inventory name and use a unique host or cluster. |
 | SA-HOSTMM-03 | Host disconnected. | Reconnect the host in vCenter. |
