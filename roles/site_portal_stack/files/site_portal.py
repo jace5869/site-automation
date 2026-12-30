@@ -10151,6 +10151,10 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             return self.headers.get("X-Real-IP") or self.client_address[0]
 
         def _demands_error(self, exc, fallback=None, non_db_status=500, where=""):
+            if getattr(self, "_stream_open", False):
+                # The live answer already started: a second answer would be written into it. Log and end the stream.
+                logging.getLogger(__name__).warning("demands %s error after the stream started: %r", where, exc)
+                return None
             kind, msg = demands_store.classify_db_error(exc)
             if kind is not None:
                 logging.getLogger(__name__).warning("demands %s %s error: %r", where, kind, exc)
@@ -12029,6 +12033,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
             self.send_header("Connection", "close")
             self.close_connection = True
             self.end_headers()
+            self._stream_open = True
 
             def emit(event, data):
                 self.wfile.write(("event: %s\ndata: %s\n\n" % (event, json.dumps(data))).encode())

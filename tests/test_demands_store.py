@@ -1085,6 +1085,25 @@ class TestDemandsHttpAndAccess(unittest.TestCase):
         t.start()
         return srv, portal, store, tmp_dir
 
+    def test_error_after_the_live_answer_started_is_not_answered_twice(self):
+        import io
+        handler, portal, store, tmp = self._make_handler({})
+        self.addCleanup(shutil.rmtree, tmp)
+        for started in (False, True):
+            with self.subTest(started=started):
+                req = object.__new__(handler)
+                req.client_address = ("127.0.0.1", 0)
+                req.request_version, req.requestline, req.command, req.path = "HTTP/1.1", "POST / HTTP/1.1", "POST", "/"
+                req.headers, req.wfile = {}, io.BytesIO()
+                if started:
+                    req._event_stream()("status", dict(text="reading"))
+                with self.assertLogs(level="WARNING"):
+                    req._demands_error(RuntimeError("private-detail"), where="POST")
+                out = req.wfile.getvalue().decode()
+                self.assertEqual(out.count("HTTP/1."), 1, out[:300])
+                self.assertEqual(out.startswith("HTTP/1.0 200") or out.startswith("HTTP/1.1 200"), started)
+                self.assertNotIn("private-detail", out)
+
     def test_lock_page_and_api_errors(self):
         import html
         handler, portal, store, tmp = self._make_handler({"PORTAL_DEMANDS_SN_PUBLISH": "1"})
