@@ -1074,6 +1074,24 @@ portal_public_url: https://stigman.example.mil/portal/
 ## [vc01.yoursite.mil, vc02.yoursite.mil]
 # vmware_vcenters: []
 
+## clear older blobs (0 = never)
+# vm_metrics_point_days: 100
+
+## remove older rows including any points (0 = never)
+# vm_metrics_summary_days: 400
+
+## high CPU threshold for p95 and sustained runs of 3 or more 5-minute values
+# vm_rightsize_cpu_high_pct: 85
+
+## CPU ready (waiting for a physical CPU, per vCPU) at this or more is said
+# vm_rightsize_ready_warn_pct: 5
+
+## active memory at this % or more of what the VM has = too small
+# vm_rightsize_mem_high_pct: 90
+
+## memory ballooned or swapped by the host at this many MB or more (its busiest average) is said
+# vm_rightsize_taken_mb: 100
+
 ## 1.156.1: vCenter alarms the site expects, shown as info "expected" (not critical / warning) and
 ## not turning the host or cluster red in the report - name patterns, * and ?, any case. Certificate
 ## mode custom is set on purpose for DoD PKI and the site's certificate jobs; vCenter's built-in
