@@ -226,6 +226,7 @@ Needs the right: **Sources**. Without it, **Sources** is read-only.
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
+| 1.204.2 | 2026-12-30 | VMware tab: a maintenance host's open panel no longer stops the refresh | None |
 | 1.204.1 | 2026-12-30 | Ask ACT window: move, resize | None |
 | 1.204.0 | 2026-12-30 | Needs attention: Acknowledge, Hide, groups | 1, 7 |
 | 1.203.0 | 2026-12-29 | Ask ACT answers at once; SOP rewritten as how-to | 1–12 |
