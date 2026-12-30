@@ -81,11 +81,6 @@ SHOW = {"playbook": "playbook", "project": "project", "execution_environment": "
         "ask_inventory_on_launch": "prompt for Inventory", "ask_job_type_on_launch": "prompt for Job Type", "inventory": "inventory",
         "ask_diff_mode_on_launch": "prompt for Show changes", "job_type": "Job type", "diff_mode": "Show changes",
         "extra_vars": "Variables", "allow_simultaneous": "Concurrent jobs"}
-# Only the SolarWinds manage login requires these three env names. Other catalog kinds
-# may get values from job variables or use optional fields, so skip their type lookup.
-CRED_REQUIRED_ENV = {
-    "solarwinds_manage": ("SOLARWINDS_MANAGE_PASSWORD", "SOLARWINDS_MANAGE_URL", "SOLARWINDS_MANAGE_USERNAME"),
-}
 # 1.79.19: aap_templates_match's words -> the fields (credentials and labels apart); playbook and project never: they are
 # what a template is found by
 MATCH = {"inventory": ("inventory",), "prompts": ("ask_limit_on_launch", "ask_variables_on_launch", "ask_inventory_on_launch",
@@ -345,39 +340,6 @@ class Templates(object):
             return None
         return int(rows[0]["id"])
 
-    def check_cred_type_env(self, kind, cred_name, type_id, type_name):
-        """Warn (never fail, never alter attachment) when a credential's type lacks required env injectors."""
-        need = CRED_REQUIRED_ENV.get(kind)
-        if not need or type_id is None:
-            return
-        cache = getattr(self, "_cred_type_env", None)
-        if cache is None:
-            cache = {}
-            self._cred_type_env = cache
-        if type_id in cache:
-            got, fetched_name = cache[type_id]
-        else:
-            code, data = self.api.call("GET", "credential_types/%s/" % _q(type_id))
-            injectors = data.get("injectors") if code == 200 and isinstance(data, dict) else None
-            # a well-formed type without an "env" part injects no env names at all: that is a finding, not "unreadable"
-            env = injectors.get("env", {}) if isinstance(injectors, dict) else None
-            if not isinstance(env, dict):
-                cache[type_id] = (None, "")
-                return
-            got = set(env)
-            fetched_name = str(data.get("name") or "")
-            cache[type_id] = (got, fetched_name)
-        if got is None:
-            return
-        missing = [name for name in need if name not in got]
-        if missing:
-            shown_type = type_name if type_name and type_name != str(type_id) else (fetched_name or str(type_id))
-            self.warnings.append(
-                "credential %r (kind %s, type %r): missing env injector(s) %s - "
-                "jobs that need it will stop; use a credential of the type in aap/credential_types/%s.yml"
-                % (cred_name, kind, shown_type, ", ".join(missing), kind)
-            )
-
     def resolve(self):
         p = self.p
         self.org_id = None
@@ -406,7 +368,6 @@ class Templates(object):
                 c = self.cred(str(n), "credential %s (aap_templates_credentials)" % kind)
                 if c:
                     tn = str(((c.get("summary_fields") or {}).get("credential_type") or {}).get("name") or c.get("credential_type"))
-                    self.check_cred_type_env(kind, str(n), c.get("credential_type"), tn)
                     got.append((int(c["id"]), str(n), c.get("credential_type"), tn))
             if got:
                 self.creds[kind] = got
