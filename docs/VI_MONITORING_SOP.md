@@ -226,15 +226,15 @@ Needs the right: **Sources**. Without it, **Sources** is read-only.
 
 | Version | Date | What changed on the page | SOP chapters changed |
 |---|---|---|---|
-| 1.204.2 | 2026-12-30 | VMware tab: a maintenance host's open panel no longer stops the refresh | None |
+| 1.204.2 | 2026-12-30 | VMware tab refresh with a maintenance host | None |
 | 1.204.1 | 2026-12-30 | Ask ACT window: move, resize | None |
 | 1.204.0 | 2026-12-30 | Needs attention: Acknowledge, Hide, groups | 1, 7 |
-| 1.203.0 | 2026-12-29 | Ask ACT answers at once; SOP rewritten as how-to | 1–12 |
+| 1.203.0 | 2026-12-29 | Faster Ask ACT; how-to SOP | 1–12 |
 | 1.201.0 | 2026-12-29 | Feedback button in the page head | 2 |
 | 1.200.0 | 2026-12-29 | Links to VMware and NetApp reports | 1, 9 |
-| 1.199.0 | 2026-12-29 | Hide or ignore, rules, LUN list, history | 1–3 |
-| 1.198.0 | 2026-12-28 | Sources panel for live vCenters/NetApp | 1–3 |
-| 1.197.0 | 2026-12-28 | Short SOP, new Help link text | 1–3 |
+| 1.199.0 | 2026-12-29 | Hide, rules, LUN list, history | 1–3 |
+| 1.198.0 | 2026-12-28 | Sources panel | 1–3 |
+| 1.197.0 | 2026-12-28 | Short SOP, Help link | 1–3 |
 | 1.194.0 | 2026-12-28 | Shared pins, volume list, events | 2 |
 | 1.191.1 | 2026-12-28 | Own finder/list, Ask ACT on problems | None |
 | 1.191.0 | 2026-12-27 | Ask ACT storage and likely causes | None |
