@@ -330,14 +330,15 @@ def stored_stats(rows, vm, p, now, tz, calendar):
     cutoff = datetime.datetime.fromtimestamp(now - recent * 86400, datetime.timezone.utc)
     if sum(x is not None for x in usage[bisect_right(times, cutoff):]) < recent * 288 / 2:
         return None
+    samples["cpu"] = usage
     # Do not recommend a memory change on a handful of active memory readings.
     if sum(x is not None for x in samples["mem"]) < p["min_days"] * 288:
+        for start, end in reversed(aria_mem_only):
+            del times[start:end]
+            for values in samples.values():
+                del values[start:end]
         samples["mem"] = []
-        for start, end in aria_mem_only:
-            for k in ("consumed", "mhz"):
-                samples[k][start:end] = [None] * (end - start)
         used = {k: v for k, v in used.items() if k[1] == "cpu"}
-    samples["cpu"] = usage
     st = summarize(samples, 300, cpus, times, tz=tz)
     st["cpu_mhz_max"] = max((x for x in samples["mhz"] if x is not None), default=None)
     st.update(cpu_peaks(usage, times, p["cpu_high_pct"], now, tz))

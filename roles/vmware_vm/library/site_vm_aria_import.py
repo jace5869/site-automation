@@ -29,6 +29,7 @@ from contextlib import contextmanager
 import datetime as dt
 import math
 import os
+import re
 import signal
 import time
 
@@ -36,7 +37,7 @@ from ansible.module_utils.basic import AnsibleModule
 from ansible.module_utils import site_report_db as db
 from ansible.module_utils import site_vcenters as vc
 from ansible.module_utils import site_vm_metrics_db as store
-from ansible.module_utils.site_aria import API, RESOURCE_ID, Client, Stop
+from ansible.module_utils.site_aria import API, RESOURCE_ID, Client, Stop, redactions
 
 SLOT = 300
 SLOTS = 86400 // SLOT
@@ -103,12 +104,6 @@ def inventory(module):
 
 def identity(center, uid):
     return center.strip().lower(), uid.strip().lower()
-
-
-def redactions(values):
-    """Redact a token before any shorter prefix, including secrets reflected without their padding."""
-    stripped = {s.strip() for s in values if len(s.strip()) >= 4}
-    return sorted(values | stripped, key=len, reverse=True)
 
 
 def display(value, secrets, limit=64, strip=False):
@@ -227,6 +222,7 @@ def unpack_day(reply, group, day, start, report):
             if key in WANTED or key in SIZE:
                 by_key[key].append(stat)
         config, incoming, cpu_size = dict(name=vm["name"]), {}, set()
+        short = []
         for key in KEYS:
             if why:
                 break
@@ -248,14 +244,16 @@ def unpack_day(reply, group, day, start, report):
                         cpu_size.update(slots)
                 continue
             if len(slots) < MIN_SLOTS:
-                report["too_few"][key] += 1
+                short.append(key)
                 continue
             incoming[column] = {s: int(round(sum(vs) / len(vs) * factor)) for s, vs in slots.items()}
         if not why and "cpu" in incoming:
             incoming["cpu"] = {s: v for s, v in incoming["cpu"].items() if s in cpu_size}
             if len(incoming["cpu"]) < MIN_SLOTS:
                 del incoming["cpu"]
-                report["too_few"]["cpu|usage_average"] += 1
+                short.append("cpu|usage_average")
+        if not why:
+            report["too_few"].update(short)
         if not why and not incoming:
             why = "too few samples" if any(by_key[k] for k in WANTED) else "no data"
         if why:
@@ -424,7 +422,7 @@ def run(module, env, report, now, held):
     matched = match(client.resources(), inventory(module), report, secrets)
     # A credential reflected into inventory metadata must never enter a stored name or key.
     for vm in matched.values():
-        if any(secret and secret in vm[k] for secret in module.no_log_values for k in ("name", "vcenter", "vm_uuid")):
+        if any(secret.casefold() in vm[k].casefold() for secret in secrets for k in ("name", "vcenter", "vm_uuid")):
             raise Stop(6, "Unsafe inventory metadata")
     if not matched:
         raise Stop(6, "No VM matched by instance UUID")
@@ -460,8 +458,7 @@ def public(value, secrets):
         return [public(item, secrets) for item in value]
     if isinstance(value, str):
         for secret in secrets:
-            if secret:
-                value = value.replace(secret, "[redacted]")
+            value = re.sub(re.escape(secret), "[redacted]", value, flags=re.IGNORECASE)
     return value
 
 

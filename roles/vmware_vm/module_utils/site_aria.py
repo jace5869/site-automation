@@ -53,13 +53,19 @@ class _Stale(Exception):
     pass
 
 
+def redactions(values):
+    """Redact a token before any shorter prefix, including secrets reflected without their padding."""
+    forms = {s for value in values for s in (value, value.strip()) if s}
+    return sorted(forms, key=len, reverse=True)
+
+
 def redirect(location, own, secrets):
     """Say the redirect target's host only: never its path or query."""
     try:
         host = urlsplit(location).hostname if "//" in location else own
     except ValueError:
         host = ""
-    if not host or not HOST.match(host) or any(s and s.lower() in host.lower() for s in secrets):
+    if not host or not HOST.match(host) or any(s.casefold() in host.casefold() for s in redactions(secrets)):
         host = "another address"
     return "the address answered with a redirect to %s - enter the Aria server's own name" % host
 

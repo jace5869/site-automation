@@ -197,6 +197,42 @@ class Import(unittest.TestCase):
         self.assertEqual([r["name"] for r in out["history"]["not_imported_resources"]], ["[redacted]"] * 2)
         self.assertEqual(out["history"]["version"], ("  " + "x" * 53 + "[redacted]")[:64])
 
+    def test_r1_padded_credentials_in_redirect_and_errors(self):
+        password = self.env["ARIA_PASSWORD"] = "  Fake-Pass  "
+        token = "  Fake-Token  "
+        with patch("aria_fake.PASSWORD", password), patch("aria_fake.TOKEN", token):
+            for case in (str.lower, str.upper):
+                for secret in (password, token):
+                    with self.subTest(case=case, secret=secret):
+                        self.api.redirect = "https://%s.corp.example.mil/" % case(secret.strip())
+                        self.assertIn("redirect to another address", self.launch(code=5)["msg"])
+                self.api.redirect = None
+                url = case("https://fake-pass.corp.example.mil/fake-token")
+                reply = self.api.reply
+
+                def error(method, path, *args):
+                    if path.endswith("/versions/current"):
+                        return 503, dict(message=url), None
+                    return reply(method, path, *args)
+
+                with patch.object(self.api, "reply", error):
+                    self.assertNotIn("fake-", json.dumps(self.launch(code=5)).lower())
+                with self.subTest(case=case), patch.object(api.Client, "resources", side_effect=api.Stop(5, url, text=url)), \
+                        patch.object(api.Client, "release", side_effect=api.Stop(5, url)):
+                    self.api.version = "x" * 60 + case(token.strip())
+                    out = self.launch(code=5)
+                    for field in (out["msg"], out["cause"], out["history"]["release"]):
+                        self.assertEqual(field.count("[redacted]"), 2)
+                    self.assertEqual(out["history"]["version"], "x" * 60 + "[red")
+                    self.assertNotIn("fake-", json.dumps(out).lower())
+
+    def test_r1_short_padded_secret_in_inventory(self):
+        self.env["VMWARE_PASSWORD"] = "  XyZ  "
+        vm = dict(name="app-xyz", vcenter="vc", vm_uuid="vm-0", template=False)
+        with patch.object(aria, "inventory", return_value=[vm]):
+            self.assertEqual(self.launch(IMPORT, code=6)["cause"], "Unsafe inventory metadata")
+        self.assertFalse(self.conn.dump())
+
     def test_f2_redact_before_cut(self):
         short, long = "x" * 55, "y" * 246
         self.api.version = short + PASSWORD
@@ -332,6 +368,16 @@ class Import(unittest.TestCase):
         report = self.launch(IMPORT)["history"]
         self.assertEqual(report["left_out"], {"value out of range: mem|usage_average": 2})
         self.assertEqual(report["too_few"], {})
+
+    def test_r2_short_counters_before_invalid_memory(self):
+        keys = ("cpu|usage_average", "cpu|usagemhz_average", "mem|active_average", "mem|consumed_average")
+        self.api.slot_ranges = dict.fromkeys(keys, slice(143))
+        self.api.values["mem|usage_average"] = 140
+        report = self.launch(IMPORT)["history"]
+        self.assertEqual(report["left_out"], {"value out of range: mem|usage_average": 2})
+        self.assertEqual(report["too_few"], {})
+        self.api.values["mem|usage_average"] = 20
+        self.assertEqual(self.launch(IMPORT)["history"]["too_few"], dict.fromkeys(keys, 2))
 
     def test_f6_missing_values_rolls_back_first_batch_and_retries(self):
         self.content = center(51)
@@ -763,12 +809,19 @@ class Import(unittest.TestCase):
         vm = done[0][1]["vms"][0]
         vm["host_mhz"] = None
         p = dict(READ, history_tables=db.history_tables(conn))
-        self.assertEqual(rs.read_history(conn, done, p, NOW), 1)
+        with patch.object(rs, "summarize", wraps=rs.summarize) as summarize:
+            self.assertEqual(rs.read_history(conn, done, p, NOW), 1)
+        collector = summarize.call_args.args
         baseline = vm["stats"]
         db.write(conn, {("vc", "vm-0", DAY - dt.timedelta(days=i), 300):
                         (dict(config, cpus=None), dict(mem=samples(1000), mhz=samples(9000), consumed=samples(1024 * 1024)))
                         for i in range(7, 10)}, table=db.ARIA_TABLE)
-        self.assertEqual(rs.read_history(conn, done, p, NOW), 1)
+        with patch.object(rs, "summarize", wraps=rs.summarize) as summarize:
+            self.assertEqual(rs.read_history(conn, done, p, NOW), 1)
+        counters, _, _, times = summarize.call_args.args
+        self.assertEqual(len(times), 2016)
+        self.assertEqual(times, collector[3])
+        self.assertEqual(counters, collector[0])
         st = vm["stats"]
         self.assertEqual(st["history_sources"], ["vCenter collector"])
         self.assertFalse(st["aria"])
