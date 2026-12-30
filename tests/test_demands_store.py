@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -27,10 +28,12 @@ for _p in (FILES, os.path.join(ROOT, "plugins", "filter"), os.path.join(ROOT, "p
 
 import demands_store as ds  # noqa: E402
 import site_portal as sp  # noqa: E402
+import pymysql  # noqa: E402
 
 DB_WAITS = (2013, 2006, 1205, 1213)
 DB_WAIT_MESSAGE = ('SA-DEM-03: the report database did not answer in time - often while '
                    '"ServiceNow - demand sync" is saving. Reload in a minute.')
+LEAK_MARKERS = ("portal_rw", "192.0.2.10", "db.corp.example.mil", "SELECT", "Access denied")
 
 
 def make_docx(paragraphs=None, tables=None, raw_xml=None):
@@ -337,15 +340,238 @@ class TestDemandsStoreSQLite(unittest.TestCase):
                 def fail():
                     if number in DB_WAITS:
                         clock.return_value += 10  # time spent waiting for the lock
-                    raise RuntimeError(number, "driver")
+                    raise pymysql.err.OperationalError(number, "Access denied for user 'portal_rw'@'192.0.2.10'")
 
                 with patch.object(store, "_connect", side_effect=fail):
                     ok, msg = store.ensure_schema()
                 self.assertFalse(ok)
+                expected = DB_WAIT_MESSAGE if number in DB_WAITS else ds.DB_PERM_ERROR
+                self.assertEqual(msg, expected)
+                for marker in ("portal_rw", "192.0.2.10", "db.corp.example.mil", "Access denied", "SELECT * FROM"):
+                    self.assertNotIn(marker, msg)
                 clock.return_value += 9 if number in DB_WAITS else 59
                 self.assertEqual(store.schema_error, msg)
                 clock.return_value += 1
                 self.assertEqual(store.schema_error, "")
+
+    def test_f1_classify_db_error_table(self):
+        for code in DB_WAITS:
+            with self.subTest(wait_mysql=code):
+                exc = pymysql.err.OperationalError(code, "db.corp.example.mil")
+                self.assertEqual(ds.classify_db_error(exc), ("wait", DB_WAIT_MESSAGE))
+                self.assertTrue(ds.is_db_wait_error(exc))
+                self.assertEqual(ds.request_error(exc), DB_WAIT_MESSAGE)
+            with self.subTest(wait_sqlite=code):
+                exc = sqlite3.OperationalError(code, "locked")
+                self.assertEqual(ds.classify_db_error(exc), ("wait", DB_WAIT_MESSAGE))
+        for exc in (pymysql.err.InterfaceError(0, ""), sqlite3.InterfaceError(0, "")):
+            with self.subTest(lost=repr(exc)):
+                self.assertEqual(ds.classify_db_error(exc), ("wait", DB_WAIT_MESSAGE))
+                self.assertTrue(ds.is_db_wait_error(exc))
+        for exc in (KeyError(2013), ValueError(2013), RuntimeError(2013, "driver")):
+            with self.subTest(non_db=repr(exc)):
+                self.assertEqual(ds.classify_db_error(exc), (None, ""))
+                self.assertFalse(ds.is_db_wait_error(exc))
+                self.assertNotEqual(ds.request_error(exc), DB_WAIT_MESSAGE)
+        for bad_arg in (2013.0, True, False, "2013"):
+            with self.subTest(bad_arg=repr(bad_arg)):
+                exc = pymysql.err.OperationalError(bad_arg, "portal_rw@192.0.2.10")
+                self.assertEqual(ds.classify_db_error(exc), ("database", ds.db_error_message()))
+                self.assertFalse(ds.is_db_wait_error(exc))
+        e1045 = pymysql.err.OperationalError(1045, "Access denied for user 'portal_rw'@'192.0.2.10'")
+        self.assertEqual(ds.classify_db_error(e1045), ("database", ds.db_error_message(1045)))
+        self.assertEqual(ds.request_error(e1045), ds.db_error_message(1045))
+        e1064 = pymysql.err.ProgrammingError(1064, "You have an error in your SQL syntax near 'SELECT * FROM demands'")
+        self.assertEqual(ds.classify_db_error(e1064), ("database", ds.db_error_message(1064)))
+        for msg in (ds.request_error(e1045), ds.request_error(e1064)):
+            for marker in LEAK_MARKERS:
+                self.assertNotIn(marker, msg)
+
+    def test_f3_explain_db_err_no_raw_text(self):
+        cases = [
+            (pymysql.err.OperationalError(1045, "Access denied for user 'portal_rw'@'192.0.2.10'"), ds.db_error_message(1045)),
+            (pymysql.err.OperationalError(2003, "Can't connect to MySQL server on 'db.corp.example.mil'"), ds.db_error_message(2003)),
+            (pymysql.err.ProgrammingError(1064, "You have an error in your SQL syntax near 'SELECT * FROM demands'"), ds.db_error_message(1064)),
+            (pymysql.err.OperationalError(1142, "CREATE command denied to user 'portal_rw'@'192.0.2.10' for table 'demands'"), ds.DB_PERM_ERROR),
+            (pymysql.err.OperationalError(2013, "Lost connection to db.corp.example.mil"), DB_WAIT_MESSAGE),
+            (pymysql.err.InterfaceError(0, ""), DB_WAIT_MESSAGE),
+            (RuntimeError("Access denied for user 'portal_rw'@'192.0.2.10' SELECT"), ds.db_error_message()),
+            (PermissionError("Access denied for user 'portal_rw'@'192.0.2.10'"), ds.db_error_message()),
+        ]
+        for exc, expected in cases:
+            with self.subTest(exc=repr(exc)):
+                got = ds._explain_db_err(exc)
+                self.assertEqual(got, expected)
+                for marker in ("portal_rw", "192.0.2.10", "db.corp.example.mil", "Access denied", "SELECT * FROM"):
+                    self.assertNotIn(marker, got)
+                store = ds.DemandsStore(Mock(side_effect=exc))
+                ok, err = store.ensure_schema()
+                self.assertFalse(ok)
+                self.assertEqual(err, expected)
+                self.assertEqual(store._schema_error, expected)
+
+    def test_f4_ensure_publish_loss_not_swallowed_and_retry_keeps_wait(self):
+        executed = []
+
+        class _DeadConn(object):
+            def __init__(self):
+                self.open = True
+                self.lost = False
+
+            def cursor(self):
+                return self
+
+            def execute(self, sql, *args):
+                executed.append(sql)
+                if self.lost:
+                    raise pymysql.err.InterfaceError(0, "")
+                if "CREATE TABLE IF NOT EXISTS demand_publish (" in sql:
+                    self.lost = True
+                    self.open = False
+                    raise pymysql.err.OperationalError(2013, "Lost connection to db.corp.example.mil")
+
+            def fetchall(self):
+                return []
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                pass
+
+        with patch.object(ds, "_is_sqlite_conn", return_value=False):
+            store = ds.DemandsStore(_DeadConn)
+            ok, err = store.ensure_schema()
+        self.assertFalse(ok)
+        self.assertEqual(err, DB_WAIT_MESSAGE)
+        self.assertEqual(store._schema_error, DB_WAIT_MESSAGE)
+        self.assertEqual(store._schema_retry_delay(), 10)
+        pub_idx = next(i for i, sql in enumerate(executed) if "CREATE TABLE IF NOT EXISTS demand_publish (" in sql)
+        self.assertEqual(executed[pub_idx + 1:], [], "No statement may run on a dead connection: %r" % executed[pub_idx + 1:])
+
+        # Retry through publish_history preserves SA-DEM-03 instead of PUBLISH_RETRY.
+        store2 = ds.DemandsStore(_DeadConn)
+        store2._publish_retry = ds.demand_tables(False)[0]
+        for exc in (pymysql.err.OperationalError(1205, "lock wait"), pymysql.err.InterfaceError(0, "")):
+            with self.subTest(retry_exc=repr(exc)):
+                class _RetryCur(object):
+                    def execute(self, sql, *args):
+                        raise exc
+
+                class _RetryConn(object):
+                    open = True
+                    def cursor(self):
+                        return _RetryCur()
+                    def rollback(self):
+                        pass
+                    def close(self):
+                        pass
+
+                with patch.object(ds, "_is_sqlite_conn", return_value=False), \
+                        patch.object(store2, "_session_lock_wait"), \
+                        patch.object(store2, "_connect", return_value=_RetryConn()):
+                    with self.assertRaises(RuntimeError) as caught:
+                        store2.publish_history("DMNDN0000001")
+                self.assertEqual(str(caught.exception), DB_WAIT_MESSAGE)
+                self.assertEqual(ds.classify_db_error(caught.exception.__cause__), ("wait", DB_WAIT_MESSAGE))
+                self.assertFalse(store2.publish_error)
+
+    def test_f5_session_lock_wait_refused_continues_and_loss_raises(self):
+        for refused in (
+            pymysql.err.OperationalError(1193, "Unknown system variable"),
+            pymysql.err.OperationalError(1227, "Access denied"),
+            pymysql.err.OperationalError(1238, "Variable is read only"),
+            pymysql.err.OperationalError(1045, "refused on open conn"),
+        ):
+            with self.subTest(refused=repr(refused)):
+                seen = []
+
+                class _Cur(object):
+                    def execute(self, sql, *args):
+                        seen.append(sql)
+                        if sql.startswith("SET SESSION"):
+                            raise refused
+                    def close(self):
+                        pass
+
+                class _Conn(object):
+                    open = True
+                    def cursor(self):
+                        return _Cur()
+                    def rollback(self):
+                        pass
+                    def close(self):
+                        pass
+
+                store = ds.DemandsStore(_Conn)
+                with patch.object(ds, "_is_sqlite_conn", return_value=False), \
+                        self.assertLogs(ds._log, level="WARNING") as cm:
+                    out = store._run(lambda conn, cur, sq: (cur.execute("SELECT 1"), "ok")[1])
+                self.assertEqual(out, "ok")
+                self.assertEqual(seen, ["SET SESSION innodb_lock_wait_timeout = 10", "SELECT 1"])
+                self.assertEqual(len(cm.output), 1)
+
+        for lost in (
+            pymysql.err.OperationalError(2013, "Lost connection"),
+            pymysql.err.OperationalError(2006, "gone away"),
+            pymysql.err.InterfaceError(0, ""),
+        ):
+            with self.subTest(lost=repr(lost)):
+                seen = []
+
+                class _CurLost(object):
+                    def execute(self, sql, *args):
+                        seen.append(sql)
+                        raise lost
+                    def close(self):
+                        pass
+
+                class _ConnLost(object):
+                    open = False
+                    def cursor(self):
+                        return _CurLost()
+                    def rollback(self):
+                        pass
+                    def close(self):
+                        pass
+
+                store = ds.DemandsStore(_ConnLost)
+                with patch.object(ds, "_is_sqlite_conn", return_value=False):
+                    with self.assertRaises(type(lost)):
+                        store._run(lambda conn, cur, sq: cur.execute("SELECT 1"))
+                self.assertEqual(seen, ["SET SESSION innodb_lock_wait_timeout = 10"])
+
+    def test_f6_schema_retry_rechecked_under_lock_two_threads(self):
+        both_passed_check = threading.Barrier(2, timeout=2)
+        orig_ensure = ds.DemandsStore.ensure_schema
+        calls = []
+
+        def slow_fail():
+            calls.append(1)
+            raise pymysql.err.OperationalError(1205, "Lock wait timeout exceeded")
+
+        store = ds.DemandsStore(slow_fail)
+        store._schema_error = DB_WAIT_MESSAGE
+        store._schema_tried = time.time() - 20
+        results = []
+
+        def racing_ensure(self_store, *args, **kwargs):
+            # Both threads have already seen the retry as due before taking _lock.
+            both_passed_check.wait()
+            return orig_ensure(self_store, *args, **kwargs)
+
+        def reader():
+            results.append(store.schema_error)
+
+        with patch.object(ds.DemandsStore, "ensure_schema", racing_ensure):
+            t1 = threading.Thread(target=reader)
+            t2 = threading.Thread(target=reader)
+            t1.start()
+            t2.start()
+            t1.join(timeout=2)
+            t2.join(timeout=2)
+        self.assertEqual(results, [DB_WAIT_MESSAGE, DB_WAIT_MESSAGE])
+        self.assertEqual(len(calls), 1, "Queued request must recheck retry delay under the lock")
 
     def test_attachment_text_contract(self):
         num = "DMNDN0000001"
@@ -892,43 +1118,116 @@ class TestDemandsHttpAndAccess(unittest.TestCase):
             ("decisions", "add_decision"), ("attachments", "add_attachment"),
             ("attachments/1/label", "update_attachment_label"), ("attachments/1/use-as-tap", "promote_attachment_to_tap"),
             ("act-decide", "decide_review"), ("publish", "get_demand"))]
-        for number in DB_WAITS:
+        for number in DB_WAITS + (1045, 1142):
+            exc_msg = "Access denied for user 'portal_rw'@'192.0.2.10' on db.corp.example.mil SELECT"
+            expected = DB_WAIT_MESSAGE if number in DB_WAITS else ds.db_error_message(number)
             for method, routes in (("GET", gets), ("POST", posts)):
                 for suffix, name in routes:
                     with self.subTest(number=number, method=method, route=suffix), \
-                            patch.object(store, name, side_effect=RuntimeError(number, "driver")):
+                            patch.object(store, name, side_effect=pymysql.err.OperationalError(number, exc_msg)):
                         status, data = request(method, "/api/demands" + suffix)
-                        self.assertNotIn("(%d," % number, str(data))
-                        self.assertEqual((status, data), (503, {"error": DB_WAIT_MESSAGE}))
+                        self.assertEqual((status, data), (503, {"error": expected}))
+                        for marker in LEAK_MARKERS:
+                            self.assertNotIn(marker, str(data))
             for suffix in ("", "/publish", "/publish/preview"):
-                name = "_publish_history" if suffix == "/publish/preview" else "publish_history"
                 with self.subTest(number=number, history=suffix), \
-                        patch.object(store, name, side_effect=RuntimeError(number, "driver")):
+                        patch.object(store, "publish_history", side_effect=pymysql.err.OperationalError(number, exc_msg)):
                     status, data = request("GET", "/api/demands" + detail + suffix)
-                    if suffix:
-                        self.assertEqual((status, data), (503, {"error": DB_WAIT_MESSAGE}))
-                    else:
-                        self.assertEqual((status, data["publish"]["error"]), (200, DB_WAIT_MESSAGE))
+                    self.assertEqual((status, data), (503, {"error": expected}))
+                    for marker in LEAK_MARKERS:
+                        self.assertNotIn(marker, str(data))
+            if number in DB_WAITS:
+                for suffix in ("", "/publish", "/publish/preview"):
+                    with self.subTest(number=number, inner_history=suffix), \
+                            patch.object(store, "_publish_history", side_effect=pymysql.err.OperationalError(number, exc_msg)):
+                        status, data = request("GET", "/api/demands" + detail + suffix)
+                        if suffix:
+                            self.assertEqual((status, data), (503, {"error": DB_WAIT_MESSAGE}))
+                        else:
+                            self.assertEqual((status, data["publish"]["error"]), (200, DB_WAIT_MESSAGE))
             for suffix, name in (("act-review", "start"), ("act-review/stop", "stop")):
                 with self.subTest(number=number, review=suffix), \
-                        patch.object(portal.reviews, name, side_effect=RuntimeError(number, "driver")):
-                    self.assertEqual(request("POST", "/api/demands" + detail + "/" + suffix),
-                                     (503, {"error": DB_WAIT_MESSAGE}))
-            store._schema_ok = False
-            with patch.object(store, "_connect", side_effect=RuntimeError(number, "driver")):
-                store.ensure_schema()
-            for method, path in (("GET", "/demands"), ("GET", "/api/demands"), ("POST", "/api/demands")):
-                with self.subTest(number=number, method=method, schema=path):
-                    status, data = request(method, path)
-                    self.assertFalse("(%d," % number in str(data))
-                    if path == "/demands":
-                        self.assertEqual(status, 200)
-                        self.assertIn(DB_WAIT_MESSAGE, html.unescape(data))
+                        patch.object(portal.reviews, name, side_effect=pymysql.err.OperationalError(number, exc_msg)):
+                    status, data = request("POST", "/api/demands" + detail + "/" + suffix)
+                    self.assertEqual((status, data), (503, {"error": expected}))
+                    for marker in LEAK_MARKERS:
+                        self.assertNotIn(marker, str(data))
+            if number in DB_WAITS:
+                store._schema_ok = False
+                with patch.object(store, "_connect", side_effect=pymysql.err.OperationalError(number, exc_msg)):
+                    store.ensure_schema()
+                for method, path in (("GET", "/demands"), ("GET", "/api/demands"), ("POST", "/api/demands")):
+                    with self.subTest(number=number, method=method, schema=path):
+                        status, data = request(method, path)
+                        self.assertNotIn("(%d," % number, str(data))
+                        for marker in LEAK_MARKERS:
+                            self.assertNotIn(marker, str(data))
+                        if path == "/demands":
+                            self.assertEqual(status, 200)
+                            self.assertIn(DB_WAIT_MESSAGE, html.unescape(data))
+                        else:
+                            self.assertEqual((status, data), (503, {"error": DB_WAIT_MESSAGE}))
+                self.assertEqual(store.ensure_schema(), (True, ""))
+        # Audit log must never contain raw DB driver text from any failed request above.
+        if portal.log.path and os.path.exists(portal.log.path):
+            audit_text = open(portal.log.path, encoding="utf-8").read()
+            for marker in LEAK_MARKERS:
+                self.assertNotIn(marker, audit_text)
+        # Non-DB KeyError(2013) on POST returns clean HTTP 500 without SA-DEM-03 or dropped socket.
+        with patch.object(store, "create_demand", side_effect=KeyError(2013)):
+            status, data = request("POST", "/api/demands")
+            self.assertEqual(status, 500)
+            self.assertNotIn("SA-DEM-03", str(data))
+            self.assertNotIn("2013", str(data))
+        # Review detail path (ready_review / review_outdated) runs inside the protected block.
+        fake_doc = {
+            "demand": {"number": num, "stage": "Intake", "ea_step": "", "sn_state": "Draft"},
+            "attachments": [],
+            "revisions": [],
+            "tap": {},
+            "act_review": {"id": 1, "status": "failed", "error": "boom", "created_at": "2026-12-01T00:00:00Z",
+                           "sources": {"code": "ACT-R03"}},
+        }
+        portal.cfg.act_enabled = True
+        try:
+            for number in (2013, 1045, 1142):
+                expected = DB_WAIT_MESSAGE if number == 2013 else ds.db_error_message(number)
+                exc = pymysql.err.OperationalError(number, "Access denied for user 'portal_rw'@'192.0.2.10' SELECT")
+                for method_name in ("ready_review", "review_outdated"):
+                    if method_name == "review_outdated":
+                        ready_patch = patch.object(
+                            store, "ready_review",
+                            return_value={"id": 1, "status": "ready", "input_hash": "h", "sources": {}, "result": {}},
+                        )
                     else:
-                        self.assertEqual((status, data), (503, {"error": DB_WAIT_MESSAGE}))
-            self.assertEqual(store.ensure_schema(), (True, ""))
-        with patch.object(store, "list_demands", side_effect=RuntimeError(1142, "permission 2013")):
-            self.assertEqual(request("GET", "/api/demands"), (503, {"error": "(1142, 'permission 2013')"}))
+                        ready_patch = patch.object(store, "ready_review", side_effect=exc)
+                    outdated_patch = patch.object(store, "review_outdated", side_effect=exc) if method_name == "review_outdated" else patch.object(store, "review_outdated", return_value=False)
+                    with self.subTest(review_detail=method_name, number=number), \
+                            patch.object(store, "get_demand", return_value=dict(fake_doc)), \
+                            patch.object(store, "publish_history", return_value=[]), \
+                            ready_patch, outdated_patch:
+                        status, data = request("GET", "/api/demands" + detail)
+                        self.assertEqual((status, data), (503, {"error": expected}))
+                        for marker in LEAK_MARKERS:
+                            self.assertNotIn(marker, str(data))
+        finally:
+            portal.cfg.act_enabled = False
+        # Verify schema_error with 1045/2003 never leaks user/host/SQL on /demands or /api/demands.
+        for number, raw in (
+            (1045, "Access denied for user 'portal_rw'@'192.0.2.10'"),
+            (2003, "Can't connect to MySQL server on 'db.corp.example.mil'"),
+        ):
+            store._schema_ok = False
+            with patch.object(store, "_connect", side_effect=pymysql.err.OperationalError(number, raw)):
+                store.ensure_schema()
+            status, page_html = request("GET", "/demands")
+            self.assertEqual(status, 200)
+            self.assertIn(ds.db_error_message(number), html.unescape(page_html))
+            status, data = request("GET", "/api/demands")
+            self.assertEqual((status, data), (503, {"error": ds.db_error_message(number)}))
+            for blob in (html.unescape(page_html), str(data)):
+                for marker in LEAK_MARKERS:
+                    self.assertNotIn(marker, blob)
 
     def _req(self, port, method, path, user, body=None, token=None):
         url = "http://127.0.0.1:%d%s" % (port, path)

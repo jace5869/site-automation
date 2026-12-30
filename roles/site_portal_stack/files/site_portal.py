@@ -10150,6 +10150,14 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
         def _ip(self):
             return self.headers.get("X-Real-IP") or self.client_address[0]
 
+        def _demands_error(self, exc, fallback=None, non_db_status=500, where=""):
+            kind, msg = demands_store.classify_db_error(exc)
+            if kind is not None:
+                logging.getLogger(__name__).warning("demands %s %s error: %r", where, kind, exc)
+                return self._send(503, {"error": msg})
+            logging.getLogger(__name__).warning("demands %s error: %r", where, exc)
+            return self._send(non_db_status, {"error": fallback or "Demands request failed. Check the portal container log."})
+
         def _can_open_ops_page(self, cn, key):
             if not _ops_page_enabled(cfg, key):
                 return False
@@ -10847,13 +10855,13 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     except ValueError as exc:
                         return self._send(400, {"error": demands_store.request_error(exc)[:300]})
                     except Exception as exc:  # pylint: disable=broad-except
-                        return self._send(503, {"error": demands_store.request_error(exc)[:300]})
+                        return self._demands_error(exc, where="GET list")
                 m_dm_rev = re.match(r"^/api/demands/(DMNDN[0-9]{7})/revisions/([0-9]{1,6})/download$", path, re.IGNORECASE | re.ASCII)
                 if m_dm_rev:
                     try:
                         res = demands.get_tap_revision_bytes(m_dm_rev.group(1), m_dm_rev.group(2))
                     except Exception as exc:  # pylint: disable=broad-except
-                        return self._send(503, {"error": demands_store.request_error(exc)[:300]})
+                        return self._demands_error(exc, where="GET revision")
                     if not res:
                         return self._send(404, {"error": "TAP revision not found."})
                     fname, raw_out = res
@@ -10870,7 +10878,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     try:
                         res = demands.get_attachment_bytes(m_dm_att.group(1), m_dm_att.group(2))
                     except Exception as exc:  # pylint: disable=broad-except
-                        return self._send(503, {"error": demands_store.request_error(exc)[:300]})
+                        return self._demands_error(exc, where="GET attachment")
                     if not res:
                         return self._send(404, {"error": "Attachment not found."})
                     fname, _ctype, raw_out = res
@@ -10893,7 +10901,16 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                 pub_history = demands.publish_history(doc["demand"]["number"])
                                 problem = demands.publish_error
                             except RuntimeError as exc:
-                                pub_history, problem = [], demands_store.request_error(exc)
+                                cause = exc.__cause__
+                                ckind, cmsg = demands_store.classify_db_error(cause) if cause is not None else (None, "")
+                                if ckind is not None:
+                                    logging.getLogger(__name__).warning("demands GET publish_history %s error: %r", ckind, cause)
+                                    pub_history, problem = [], cmsg
+                                elif str(exc) in (demands_store.DB_WAIT_ERROR, demands_store.PUBLISH_RETRY):
+                                    pub_history, problem = [], str(exc)
+                                else:
+                                    logging.getLogger(__name__).warning("demands GET publish_history error: %r", exc)
+                                    pub_history, problem = [], demands_store.PUBLISH_RETRY
                                 if path.lower().endswith(("/publish", "/publish/preview")):
                                     return self._send(503, {"error": problem})
                             if cfg.demands_sn_publish and not preview["sn_sys_id"] and not problem:
@@ -10902,18 +10919,19 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                 return self._send(503 if demands.publish_error else 409, {"error": problem})
                             doc["publish"] = dict(preview, enabled=cfg.demands_sn_publish and not problem,
                                                   error=problem, history=pub_history)
+                        if doc is not None:
+                            doc["page_title"] = getattr(cfg, "demands_title", "Demands")
+                            doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
+                            doc["stage_colors"] = getattr(cfg, "demands_stage_colors", "portal")
+                            if cfg.act_enabled:
+                                portal.reviews.detail(doc)
+                                doc["act_fields"] = getattr(cfg, "demands_act_fields", [])
+                            doc["sn_states"] = list(getattr(cfg, "demands_sn_states", demands_store.DEFAULT_SN_STATES))
+                            doc["sn_ea_states"] = list(getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES))
                     except Exception as exc:  # pylint: disable=broad-except
-                        return self._send(503, {"error": demands_store.request_error(exc)[:300]})
+                        return self._demands_error(exc, where="GET detail")
                     if doc is None:
                         return self._send(404, {"error": "Demand not found."})
-                    doc["page_title"] = getattr(cfg, "demands_title", "Demands")
-                    doc["stage_view"] = getattr(cfg, "demands_stage_view", "servicenow_with_ea_steps")
-                    doc["stage_colors"] = getattr(cfg, "demands_stage_colors", "portal")
-                    if cfg.act_enabled:
-                        portal.reviews.detail(doc)
-                        doc["act_fields"] = getattr(cfg, "demands_act_fields", [])
-                    doc["sn_states"] = list(getattr(cfg, "demands_sn_states", demands_store.DEFAULT_SN_STATES))
-                    doc["sn_ea_states"] = list(getattr(cfg, "demands_sn_ea_states", demands_store.DEFAULT_SN_EA_STATES))
                     return self._send(200, doc, "application/json", cache="no-store")
                 return self._send(404, {"error": "not found"})
             if path == "/operations":
@@ -12550,7 +12568,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         try:
                             doc = demands.get_demand(num, user_cn=cn, can_write=True, act_enabled=False)
                         except Exception as exc:
-                            return self._send(503, {"error": demands_store.request_error(exc, demands_store.PUBLISH_RETRY)})
+                            return self._demands_error(exc, fallback=demands_store.PUBLISH_RETRY, non_db_status=503, where="POST publish")
                         if not doc:
                             return self._send(404, {"error": "Demand not found."})
                         try:
@@ -12570,7 +12588,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                         try:
                             code, run = portal.reviews.start(num.upper(), cn)
                         except Exception as exc:
-                            return self._send(503, {"error": demands_store.request_error(exc, "Could not start the review.")})
+                            return self._demands_error(exc, fallback="Could not start the review.", non_db_status=503, where="POST act-review")
                         if code != 200:
                             return self._send(code, run)
                         return run.stream(self._event_stream())
@@ -12633,9 +12651,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                 try:
                     return _demands_post()
                 except Exception as exc:
-                    if not demands_store.is_db_wait_error(exc):
-                        raise
-                    return self._send(503, {"error": demands_store.DB_WAIT_ERROR})
+                    return self._demands_error(exc, where="POST " + path[:60])
             if m_fb:
                 if not wall or not wall_may_feedback(cfg, cn):
                     portal.log.add({"event": "refused", "user": cn, "ip": self._ip(), "path": path, "why": "may not give wall feedback"})

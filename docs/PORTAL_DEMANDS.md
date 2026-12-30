@@ -263,6 +263,7 @@ demands_sn_publish_state_map:
 | Code | What to check |
 | --- | --- |
 | SA-DEM-03 | The report database did not answer in time.<br>**ServiceNow - demand sync** can lock demand and attachment rows while saving.<br>Wait for the sync job to finish, then reload Demands. Run **Site portal - deploy** when no demand sync is running. |
+| SA-DEM-04 | The Demands database refused or failed the request (MySQL error `<N>` when the driver supplied one).<br>Common numbers: login refused (`1045`), right missing (`1142`/`1044`), server not reachable (`2003`), or another MySQL error number.<br>The full database error text is written only to the portal container log (never shown in the browser or audit line). |
 | SA-SNPUB-01 | Verify the publish playbook, Run mode, survey, Variables prompt and portal Execute grant. |
 | SA-SNPUB-02 | Use a queued request from Demands. A claimed ID cannot run again. |
 | SA-SNPUB-03 | Check database credentials and grants. For an interrupted job inspect ServiceNow before submitting anything else. |

@@ -9,15 +9,24 @@ import datetime
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 import zipfile
+
+try:
+    import sqlite3
+except ImportError:
+    sqlite3 = None
+
+_log = logging.getLogger(__name__)
 
 VERSION = "1.168.0"
 
@@ -1133,33 +1142,100 @@ def _is_sqlite_conn(conn):
     return False
 
 
+DB_WAIT_CODES = (2013, 2006, 1205, 1213)
 DB_WAIT_ERROR = ('SA-DEM-03: the report database did not answer in time - often while '
                  '"ServiceNow - demand sync" is saving. Reload in a minute.')
+DB_PERM_ERROR = (
+    "SA-DEM-01: the report database refused permission for Demands. "
+    "Demands needs SELECT, INSERT, UPDATE, CREATE, ALTER on site_reports.demands and demand_* tables, "
+    "and SELECT, INSERT, CREATE on demand_activity and DELETE on demand_act_reviews and demand_act_decisions "
+    "for retention (docs/PORTAL_DEMANDS.md)."
+)
 
 
-def is_db_wait_error(exc):
-    """Match the MySQL error number only, never digits in a message."""
-    return bool(exc.args) and exc.args[0] in (2013, 2006, 1205, 1213)
+class _AlterGrantError(PermissionError):
+    """Internal sentinel carrying the safe SA-DEM-01 alter_grant_error message."""
+
+
+def _db_error_code(exc):
+    args = getattr(exc, "args", ())
+    if args and type(args[0]) is int:
+        return args[0]
+    return None
+
+
+def _is_db_driver_error(exc):
+    if not isinstance(exc, BaseException):
+        return False
+    if sqlite3 is not None and isinstance(exc, sqlite3.Error):
+        return True
+    err_mod = sys.modules.get("pymysql.err")
+    mysql_err = getattr(err_mod, "MySQLError", None) if err_mod is not None else None
+    return isinstance(mysql_err, type) and isinstance(exc, mysql_err)
+
+
+def _is_connection_lost_error(exc, conn=None, conn_lost=False):
+    if conn_lost or (conn is not None and getattr(conn, "open", True) is False):
+        return True
+    code = _db_error_code(exc)
+    err_mod = sys.modules.get("pymysql.err")
+    if code == 0:
+        iface = getattr(err_mod, "InterfaceError", None) if err_mod is not None else None
+        if isinstance(iface, type) and isinstance(exc, iface):
+            return True
+        if sqlite3 is not None and isinstance(exc, sqlite3.InterfaceError):
+            return True
+    base_err = getattr(err_mod, "Error", None) if err_mod is not None else None
+    if isinstance(base_err, type) and type(exc) is base_err and exc.args == ("Already closed",):
+        return True
+    return False
+
+
+def db_error_message(code=None):
+    if type(code) is int:
+        return (
+            "SA-DEM-04: the Demands database refused or failed the request (MySQL error %d). "
+            "Fix: see Troubleshooting, SA-DEM-04." % code
+        )
+    return (
+        "SA-DEM-04: the Demands database refused or failed the request. "
+        "Fix: see Troubleshooting, SA-DEM-04."
+    )
+
+
+def classify_db_error(exc, conn=None, conn_lost=False):
+    """Classify a Demands DB driver exception as ('wait', msg), ('database', msg), or (None, '')."""
+    if not _is_db_driver_error(exc):
+        return None, ""
+    code = _db_error_code(exc)
+    if code in DB_WAIT_CODES or _is_connection_lost_error(exc, conn=conn, conn_lost=conn_lost):
+        return "wait", DB_WAIT_ERROR
+    return "database", db_error_message(code)
+
+
+def is_db_wait_error(exc, conn=None, conn_lost=False):
+    """Match database driver wait/connection-lost errors only, never unrelated exceptions."""
+    return classify_db_error(exc, conn=conn, conn_lost=conn_lost)[0] == "wait"
 
 
 def request_error(exc, fallback=None):
-    if is_db_wait_error(exc):
-        return DB_WAIT_ERROR
+    kind, msg = classify_db_error(exc)
+    if kind is not None:
+        return msg
     return str(exc) if fallback is None else fallback
 
 
-def _explain_db_err(exc):
-    if is_db_wait_error(exc):
+def _explain_db_err(exc, conn=None, conn_lost=False):
+    kind, coded = classify_db_error(exc, conn=conn, conn_lost=conn_lost)
+    if kind == "wait":
         return DB_WAIT_ERROR
-    msg = str(exc or "").strip() or exc.__class__.__name__
-    low = msg.lower()
-    if "1142" in low or "command denied" in low or "permission" in low:
-        return (
-            "Report database permission error (%s). Demands needs SELECT, INSERT, UPDATE, CREATE on "
-            "site_reports.demands and demand_* tables, and SELECT, INSERT, CREATE on demand_activity "
-            "and DELETE on demand_act_reviews and demand_act_decisions for retention (docs/PORTAL_DEMANDS.md)." % msg[:220]
-        )
-    return msg[:300]
+    code = _db_error_code(exc)
+    low = str(exc or "").lower()
+    if code == 1142 or "command denied" in low or "permission" in low:
+        return DB_PERM_ERROR
+    if kind == "database":
+        return coded
+    return db_error_message()
 
 
 def _parse_json(raw, default):
@@ -1435,18 +1511,33 @@ class DemandsStore(object):
         self.publish_error = ""
         self._publish_retry = None
 
+    def _schema_retry_delay(self):
+        return 10 if self._schema_error == DB_WAIT_ERROR else 60
+
+    def _schema_retry_due(self):
+        return bool(self._schema_error) and (time.time() - self._schema_tried >= self._schema_retry_delay())
+
     @property
     def schema_error(self):
         # Retry transient waits sooner. Grant errors still retry at most once a minute.
-        delay = 10 if self._schema_error == DB_WAIT_ERROR else 60
-        if self._schema_error and time.time() - self._schema_tried >= delay:
-            self.ensure_schema()
+        if self._schema_retry_due():
+            self.ensure_schema(_if_due=True)
         return self._schema_error
 
     @staticmethod
-    def _session_lock_wait(cur):
+    def _session_lock_wait(cur, conn=None):
         # Let MySQL report 1205 before the portal's 30 s socket timeout.
-        cur.execute("SET SESSION innodb_lock_wait_timeout = 10")
+        try:
+            cur.execute("SET SESSION innodb_lock_wait_timeout = 10")
+        except Exception as exc:
+            kind, _msg = classify_db_error(exc, conn=conn)
+            if kind == "database" and getattr(conn, "open", True) is not False:
+                _log.warning(
+                    "Demands SET SESSION innodb_lock_wait_timeout refused (MySQL error %s); using server default",
+                    _db_error_code(exc),
+                )
+                return
+            raise
 
     def _run(self, fn):
         conn = self._connect()
@@ -1455,7 +1546,7 @@ class DemandsStore(object):
             cur = conn.cursor()
             try:
                 if not is_sq:
-                    self._session_lock_wait(cur)
+                    self._session_lock_wait(cur, conn)
                 res = fn(conn, cur, is_sq)
             except Exception:
                 try:
@@ -1515,7 +1606,7 @@ class DemandsStore(object):
             or "database is locked" in msg
         )
 
-    def _ensure_publish(self, cur, stmt):
+    def _ensure_publish(self, cur, stmt, conn=None):
         # A missing grant on this optional table must not disable Demands.
         probe = "SELECT sn_sys_id FROM demand_publish LIMIT 1"
         try:
@@ -1523,7 +1614,9 @@ class DemandsStore(object):
             try:
                 cur.execute(probe)
             except Exception as exc:
-                if not (exc.args[:1] == (1054,) or "no such column" in str(exc).lower()
+                if classify_db_error(exc, conn=conn)[0] == "wait":
+                    raise
+                if not (_db_error_code(exc) == 1054 or "no such column" in str(exc).lower()
                         or "unknown column" in str(exc).lower()):
                     raise
                 cur.execute("ALTER TABLE demand_publish ADD COLUMN sn_sys_id VARCHAR(64) NOT NULL DEFAULT ''")
@@ -1531,39 +1624,64 @@ class DemandsStore(object):
             cur.fetchall()
             self.publish_error = ""
             self._publish_retry = None
+            return None
         except Exception as exc:
-            self._publish_problem(exc)
+            kind, _msg = classify_db_error(exc, conn=conn)
+            if kind == "wait":
+                self.publish_error = ""
+                self._publish_retry = stmt
+                return exc
+            self._publish_problem(exc, conn=conn)
             self._publish_retry = None if self.publish_error else stmt
+            return exc
 
-    def _publish_problem(self, exc):
-        if is_db_wait_error(exc):
+    def _publish_problem(self, exc, conn=None):
+        kind, msg = classify_db_error(exc, conn=conn)
+        if kind == "wait":
             return DB_WAIT_ERROR
-        msg = str(exc).lower()
-        if (exc.args[:1] in ((1142,), (1044,), (1045,)) or "denied" in msg
-                or "no such table: demand_publish" in msg):
+        low = str(exc).lower()
+        code = _db_error_code(exc)
+        if (code in (1142, 1044, 1045) or "denied" in low
+                or "no such table: demand_publish" in low):
             self.publish_error = PUBLISH_GRANT
+            return self.publish_error
+        if kind == "database":
+            return msg
         return self.publish_error or PUBLISH_RETRY
 
     def _retry_publish_schema(self):
         if self._publish_retry:
             with self._lock:
                 if self._publish_retry:
-                    self._run(lambda conn, cur, sq: self._ensure_publish(cur, self._publish_retry))
+                    def _do(conn, cur, sq):
+                        err = self._ensure_publish(cur, self._publish_retry, conn=conn)
+                        if err is not None and classify_db_error(err, conn=conn)[0] == "wait":
+                            raise err
+                    self._run(_do)
                     if self._publish_retry:
                         raise RuntimeError(PUBLISH_RETRY)
 
-    def ensure_schema(self):
+    def ensure_schema(self, _if_due=False):
         with self._lock:
             if self._schema_ok and not self._schema_error:
                 return True, ""                       # gate5: another request already recovered it while this one waited
+            if _if_due and not self._schema_retry_due():
+                return False, self._schema_error
             self._schema_tried = time.time()
+            conn_lost = [False]
             try:
                 def _do(conn, cur, is_sq):
-                    for stmt in (SQLITE_DDL if is_sq else MYSQL_DDL):
-                        if "CREATE TABLE IF NOT EXISTS demand_publish (" in stmt:
-                            self._ensure_publish(cur, stmt)
-                        else:
-                            cur.execute(stmt)
+                    try:
+                        for stmt in (SQLITE_DDL if is_sq else MYSQL_DDL):
+                            if "CREATE TABLE IF NOT EXISTS demand_publish (" in stmt:
+                                err = self._ensure_publish(cur, stmt, conn=conn)
+                                if err is not None and classify_db_error(err, conn=conn)[0] == "wait":
+                                    raise err
+                            else:
+                                cur.execute(stmt)
+                    except Exception:
+                        conn_lost[0] = getattr(conn, "open", True) is False
+                        raise
                     # Safe migrations for pre-existing tables lacking newer columns
                     migrations = (
                         (
@@ -1663,12 +1781,14 @@ class DemandsStore(object):
                             cur.execute(probe_sql)
                             cur.fetchall()
                         except Exception as exc:
-                            if is_db_wait_error(exc):
+                            if classify_db_error(exc, conn=conn)[0] == "wait":
                                 raise
                             alter_sql = sq_alter if is_sq else my_alter
                             try:
                                 cur.execute(alter_sql)
                             except Exception as alt_exc:
+                                if classify_db_error(alt_exc, conn=conn)[0] == "wait":
+                                    raise
                                 if _is_alter_denied(alt_exc):
                                     user, host = self._db_user or _extract_db_user(conn, alt_exc), "%"
                                     try:
@@ -1682,7 +1802,7 @@ class DemandsStore(object):
                                     tbl_name = m_tbl.group(1) if m_tbl else "demands"
                                     self._schema_error = alter_grant_error(user, self._db_name, host, table=tbl_name)
                                     self._schema_ok = False
-                                    raise PermissionError(self._schema_error)
+                                    raise _AlterGrantError(self._schema_error)
                                 raise
                     # Migrate legacy 7-stage rows that have not yet populated ea_step / ea_step_history_json (CAS)
                     cur.execute(
@@ -1721,13 +1841,14 @@ class DemandsStore(object):
                 self._schema_ok = True
                 self._schema_error = ""
                 return True, ""
-            except PermissionError as exc:
+            except _AlterGrantError as exc:
                 msg = str(exc)
                 self._schema_error = msg
                 self._schema_ok = False
                 return False, msg
             except Exception as exc:
-                self._schema_error = _explain_db_err(exc)
+                _log.warning("Demands schema setup failed: %r", exc)
+                self._schema_error = _explain_db_err(exc, conn_lost=conn_lost[0])
                 self._schema_ok = False
                 if self._schema_error == DB_WAIT_ERROR:
                     self._schema_tried = time.time()  # the wait itself may have taken 10 s
@@ -3527,6 +3648,7 @@ class DemandsStore(object):
             self._retry_publish_schema()
             return [] if self.publish_error else self._publish_history(num)
         except Exception as exc:
+            _log.warning("Demands publish_history failed: %r", exc)
             problem = self._publish_problem(exc)
             if self.publish_error:
                 return []
