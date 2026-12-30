@@ -278,7 +278,8 @@ def stored_stats(rows, vm, p, now, tz, calendar):
     cpus, memory = vm["cpus"], vm["memory_mb"]
     samples = {k: [] for k in COUNTERS.values()}
     times = []
-    for day, old_cpus, old_mb, *blobs in rows:
+    sources = {}
+    for day, table, old_cpus, old_mb, *blobs in rows:
         if day not in calendar:
             midnight = datetime.datetime.combine(day, datetime.time(), datetime.timezone.utc)
             first = max(0, int((now - midnight.timestamp()) // 300) + 1 - p["db_days"] * 288)
@@ -288,11 +289,13 @@ def stored_stats(rows, vm, p, now, tz, calendar):
         times.extend(stamps)
         for k, blob in zip(samples, blobs):
             points = store.unpack(blob, 300)[first:stop]
+            if any(x != store.MISSING for x in points):
+                sources.setdefault(table, day)
             if k == "cpu" and old_cpus and cpus and old_cpus != cpus:
                 scale = old_cpus / cpus
             elif k == "ready":
                 scale = cpus / old_cpus if old_cpus and cpus else None
-            elif k == "mem":
+            elif k == "mem" and table != store.ARIA_TABLE:
                 scale = old_mb / memory if old_mb and memory else None
             else:
                 scale = 1
@@ -312,7 +315,9 @@ def stored_stats(rows, vm, p, now, tz, calendar):
     st = summarize(samples, 300, cpus, times, tz=tz)
     st["cpu_mhz_max"] = max((x for x in samples["mhz"] if x is not None), default=None)
     st.update(cpu_peaks(usage, times, p["cpu_high_pct"], now, tz))
-    st.update(samples=count, days=_r(count / 288), window_days=p["db_days"])
+    st.update(samples=count, days=_r(count / 288), window_days=p["db_days"],
+              history_since=str(min(sources.values())), aria=store.ARIA_TABLE in sources,
+              history_sources=[label for table, label in store.SOURCES.items() if table in sources])
     return st
 
 
@@ -320,15 +325,7 @@ def stored_batch(conn, vc, batch, p, now, tz, calendar):
     """Only SQL constants and parameter markers go into the statement."""
     start, end = [datetime.datetime.fromtimestamp(sec, datetime.timezone.utc).date()
                   for sec in (now - p["db_days"] * 86400, now)]
-    ids = tuple(batch)
-    cur = conn.cursor()
-    cur.execute("SELECT vm_uuid,utc_day,cpus,memory_mb," + ",".join(COUNTERS.values()) +
-                " FROM vm_metric_day WHERE vc_uuid=%s AND vm_uuid IN (" + ",".join(["%s"] * len(ids)) +
-                ") AND utc_day BETWEEN %s AND %s AND step_seconds=300 AND has_points=1 ORDER BY vm_uuid,utc_day",
-                (vc,) + ids + (start, end))
-    rows = {}
-    for uid, *row in cur.fetchall():
-        rows.setdefault(uid, []).append(row)
+    rows = store.history(conn, p.get("history_tables", [store.TABLE]), vc, batch, start, end, COUNTERS.values())
     result = []
     for uid, data in rows.items():
         vm = batch[uid]
@@ -377,9 +374,10 @@ def use_history(done, p, now, env):
                                   database=(env.get("REPORT_DB_NAME") or "site_reports").strip(),
                                   tls=env.get("REPORT_DB_TLS", "").strip().lower() in ("1", "true", "yes", "on"),
                                   ca_file=env.get("REPORT_DB_CA_FILE", "").strip(), connect_timeout=timeout, read_timeout=timeout))
-        if not store.schema(conn, False, require_version=True)[0]:
+        tables = store.history_tables(conn)
+        if not tables:
             return "vm_metric_day missing"
-        read_history(conn, done, p, now)
+        read_history(conn, done, dict(p, history_tables=tables), now)
     except store.SchemaMismatch:
         return "missing or unsupported vm_metrics schema version"
     except Exception:  # Never expose credentials or fail a report on a DB or decoding error.

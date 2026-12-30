@@ -173,6 +173,7 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | VM - deploy placement change | `playbooks/vm_deploy_placement.yml` | [vm_deploy_placement.yml](vm_deploy_placement.yml) |
 | VM - deploy settings finder | `playbooks/vm_deploy_inventory.yml` | [vm_deploy_inventory.yml](vm_deploy_inventory.yml) |
 | VM - health report | `playbooks/vm_health_report.yml` | [vm_health_report.yml](vm_health_report.yml) |
+| VM - import Aria history | `playbooks/vm_aria_import.yml` | [vm_aria_import.yml](vm_aria_import.yml) |
 | VM - inventory report | `playbooks/vm_inventory_report.yml` | [vm_inventory_report.yml](vm_inventory_report.yml) |
 | VM - notes | `playbooks/vm_notes.yml` | [vm_notes.yml](vm_notes.yml) |
 | VM - outage watch | `playbooks/vm_outage_watch.yml` | [vm_outage_watch.yml](vm_outage_watch.yml) |

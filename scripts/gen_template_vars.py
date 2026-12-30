@@ -169,6 +169,7 @@ aap_templates_credentials:
   aap: AAP reader
   stigman_api: STIG Manager API
   # servicenow_api_writer: ServiceNow API - writer  # ServiceNow - demand publish
+  # aria_operations: Aria Operations           # VM - import Aria history (read-only inventory and statistics)
   # report_db: Report database                  # the report jobs' (writes their tables)
   # ldap_bind: LDAP Bind Account                # Site portal - refresh LDAP login
   # act_model_key: ACT model key                # Site portal - refresh ACT key
@@ -1043,6 +1044,7 @@ servicenow_assignment_group: YOUR GROUP NAME   # who gets the incidents (exactly
     "vm_datastore_report.yml": ("VM - datastore report", "VMware vCenter", "", ""),
     "vm_inventory_report.yml": ("VM - inventory report", "VMware vCenter", "", ""),
     "vm_tools_report.yml": ("VM - VMware Tools inventory", "VMware vCenter (read-only is enough)", "", ""),
+    "vm_aria_import.yml": ("VM - import Aria history", "Aria Operations, VMware vCenter, Report database", "", ""),
     "vm_metrics_collect.yml": ("VM - collect performance", "VMware vCenter, Report database", "", ""),
     "vm_rightsizing_report.yml": ("VM - right-sizing report", "VMware vCenter (optional Report database, ACT model key with vm_rightsize_act)", "", ""),
     "vmware_hardware_report.yml": ("VMware - hardware inventory", "VMware vCenter (read-only is enough)", "", ""),

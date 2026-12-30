@@ -962,6 +962,8 @@ class Templates(object):
                                                                "spec": spec + add})
                 if turn_on:
                     self.write("PATCH", path, {"survey_enabled": True})
+                if name in made and e.get("schedule_answers"):
+                    self.create_schedule(tid, e)
                 self.wrote = True
                 self.survey_adds[name] = [q["variable"] for q in add] if not left_off else []
                 r["survey"] = ("survey question(s) added: %s" % words if add else "") + tail
@@ -1020,6 +1022,12 @@ class Templates(object):
         except RuntimeError as ex:
             self.problems.append("the portal labels: %s (the labels added before it are listed)" % ex)
 
+    def create_schedule(self, tid, entry):
+        # AAP validates extra_data against the enabled survey. Leave imports off until site validation.
+        answers = entry.get("schedule_answers", {})
+        self.write("POST", "job_templates/%d/schedules/" % tid,
+                   {"name": entry["name"], "rrule": entry["schedule"], "enabled": not answers, "extra_data": answers})
+
     def steps(self, steps):
         for st in steps:
             kind, e = st[0], st[1]
@@ -1050,9 +1058,8 @@ class Templates(object):
                     for c in st[3]:
                         self.write("POST", "job_templates/%d/credentials/" % tid, {"id": c[0]})
                         done.append("attached %s" % c[1])
-                    if e.get("schedule"):
-                        self.write("POST", "job_templates/%d/schedules/" % tid,
-                                   {"name": name, "rrule": e["schedule"], "enabled": True, "extra_data": {}})
+                    if e.get("schedule") and not e.get("schedule_answers"):
+                        self.create_schedule(tid, e)
                     self.note(name, "create", why="made")
                 else:
                     tid = st[4]

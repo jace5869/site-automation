@@ -88,4 +88,31 @@ assert st["interval"] == 300 and st["samples"] == 432 and st["cpu_p95"] > 0, st
 assert st["year_cpu_day"] == 91 and st["mem_p95"] > 0, st
 conn.close()
 print("PASS - right-sizing read of collector rows as report_reader")
+
+conn = connect("report_writer", pw)
+assert db.schema(conn, False, table=db.ARIA_TABLE) == (False, False)
+assert db.schema(conn, True, table=db.ARIA_TABLE) == (True, True)
+assert db.schema(conn, True, table=db.ARIA_TABLE) == (True, False)
+cur = conn.cursor()
+cur.execute("SELECT * FROM vm_metric_day WHERE vm_uuid='vm-0' ORDER BY utc_day,step_seconds")
+original = cur.fetchall()
+# Two collector days (including a half-day) win whole. The older day has only coarse collector rows.
+aria = {("vc", "vm-0", DAY - dt.timedelta(days=i), 300):
+        (dict(name="app0000"), dict(cpu=samples(7500), mem=samples(4000))) for i in range(3)}
+assert db.write(conn, aria, table=db.ARIA_TABLE) == 3
+assert db.write(conn, aria, table=db.ARIA_TABLE) == 0
+reader = connect("report_reader", pw)
+tables = db.history_tables(reader)
+assert tables == [db.TABLE, db.ARIA_TABLE]
+done = inventory()
+assert rs.read_history(reader, done, dict(PARAMS, min_days=1, history_tables=tables), NOW) == 1
+st = done[0][1]["vms"][0]["stats"]
+assert st["samples"] == 432 + 288 and st["history_sources"] == ["vCenter collector", "Aria Operations"], st
+reader.close()
+assert db.prune(conn, "vc", DAY + dt.timedelta(days=101), 100, 400, table=db.ARIA_TABLE) == [0, 3]
+assert db.prune(conn, "vc", DAY + dt.timedelta(days=401), 100, 400, table=db.ARIA_TABLE) == [3, 0]
+cur.execute("SELECT * FROM vm_metric_day WHERE vm_uuid='vm-0' ORDER BY utc_day,step_seconds")
+assert cur.fetchall() == original
+conn.close()
+print("PASS - separate Aria schema, repeat import, whole-day selection and independent pruning")
 PY

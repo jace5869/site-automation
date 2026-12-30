@@ -1,0 +1,33 @@
+# Credential type: "Aria Operations" (read-only inventory and statistics)
+inputs:
+  fields:
+    - id: address
+      type: string
+      label: Aria Operations HTTPS address
+      help_text: "For example aria.corp.example.mil"
+    - id: username
+      type: string
+      label: Aria user name
+    - id: password
+      type: string
+      label: Aria password
+      secret: true
+    - id: auth_source
+      type: string
+      label: Authentication source
+    - id: verify
+      type: boolean
+      label: Check the Aria certificate
+      default: true
+    - id: ca_path
+      type: string
+      label: Optional PEM CA file in the execution environment
+  required: [address, username, password, auth_source]
+injectors:
+  env:
+    ARIA_ADDRESS: "{{ address }}"
+    ARIA_USERNAME: "{{ username }}"
+    ARIA_PASSWORD: "{{ password }}"
+    ARIA_AUTH_SOURCE: "{{ auth_source }}"
+    ARIA_VERIFY: "{{ verify }}"
+    ARIA_CA_PATH: "{{ ca_path }}"
