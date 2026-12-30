@@ -4,7 +4,10 @@ import datetime as dt
 import struct
 import zlib
 
-from ansible.module_utils import site_report_db as db
+try:
+    from ansible.module_utils import site_report_db as db
+except ImportError:
+    import site_report_db as db
 
 COMPONENT = "vm_metrics"
 SCHEMA_VERSION = 1

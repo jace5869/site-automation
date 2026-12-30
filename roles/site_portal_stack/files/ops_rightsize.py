@@ -450,3 +450,40 @@ class RightsizeReader:
             vms=vms_out,
         )
         return out
+
+    def read_vm(self, vc_uuid, vm_uuid, now=None, hide_choices=None, live_doc=None, exclude_vms=None):
+        """Read and format the stored right-sizing row for one VM through the shared DB reader."""
+        if self.connect is None or not vc_uuid or not vm_uuid:
+            return None
+        now_ts = time.time() if now is None else float(now)
+        conn = None
+        try:
+            conn = self.connect()
+            res = rs_db.read_vm(conn, vc_uuid, vm_uuid)
+        except Exception as exc:  # noqa: BLE001 - safe message only, never expose DB creds
+            if self.log is not None:
+                try:
+                    self.log.add({"event": "ops_rightsize_vm", "ok": False, "why": str(exc)[:240]})
+                except Exception:
+                    pass
+            return None
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        rec = res.get("row") if res and res.get("present") else None
+        if not rec:
+            return None
+        if _matches_exclude(str(rec.get("name") or ""), exclude_vms):
+            return None
+        today = dt.datetime.fromtimestamp(now_ts, _tz(self.zone)).date().isoformat()
+        mode, _reason = _resolve_hide(rec, "", hide_choices, today)
+        if mode == "hide":
+            return None
+        item = _format_row(rec, {}, {}, ignored=(mode == "ignore"))
+        stamp = rec["run_at"]
+        item["stale"] = now_ts - stamp.replace(tzinfo=dt.timezone.utc).timestamp() > self.stale_hours * 3600
+        item["run_text"] = _fmt_run_time(stamp, self.zone)
+        return item

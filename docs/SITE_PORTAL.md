@@ -2756,6 +2756,19 @@ Turn it on with **More → Group by**. Hosts and datastores on the VMware tab fo
 **Cause:** Invalid value in `portal_wall_service_priority` (each tier must be `1`, `2`, or `3`).  
 **Fix:** Set every `portal_wall_service_priority` value to `1`, `2`, or `3` in `playbooks/group_vars/all.yml` and re-run **Site portal - deploy**. See `docs/SITE_PORTAL.md#sa-ancc-04`.
 
+### Operations — VM performance history on VI & NetApp (1.207.0)
+
+The **VMware** tab reads stored VM performance history live from the report database (`vm_metric_day`) using the same **View** right as **VI & NetApp** (no new right).
+
+- **No cache and no auto-refresh:** Each request reads `vm_metric_day` directly with no process cache, no single-flight lock, and no ETag/304 polling. The page loads history when the view opens, when the window or center changes, and when you click **Refresh**. A visible line states `History updates once a night` with the newest day shown.
+- **Summary line and list:** On **Hosts and datastores**, one line reads `From history (7 d): n busy CPU · n waiting for CPU · n memory high · n taken back · n at CPU limit · n gaps`. Clicking any count opens the **VMs from history** list filtered to that lens, with a search box, window chips (`7 d` / `30 d` / `100 d`), **Refresh**, sortable day-count columns, site groups with `show all n`, and a link to the **Right-sizing** tab. Every list request reads ONLY the daily table (`vm_metric_day`) with a fixed number of SQL statements per vCenter regardless of VM count (zero per-VM loops, zero blob reads, zero sustained-run calculations from 5-minute samples).
+- **VM sheet tabs:** Clicking a VM opens its sheet with three keyboard-accessible tabs (`ArrowLeft`/`ArrowRight`/`Home`/`End`):
+  - **Overview:** coverage (`N of M days` derived from the displayed range), quick-jump buttons to **Over time**, the stored result from the **Right-sizing** tab (read through the same `RightsizeReader` and `vm_rightsize_result` table, with a link to `#rightsize/vm/<id>`, or the plain line `No right-sizing result yet`), and a folded **Daily numbers** table showing stored daily `p50`, `p95`, `p99`, and busiest values. The portal never computes a sizing verdict or window p95 summary.
+  - **Over time:** stored daily `p50–p95` series and busiest dots (or 5-minute points for `24 h` and single-day drill-down) with gap hatching, never bridging missing points. Dashed limit lines place their labels outside the plot area in the right margin, never over the data line. Stored values appear in the hover readout and the **Daily numbers** table.
+  - **Same host (n):** up to 16 VMs on the same ESXi host (**This VM** first) on one shared Y-scale with limit line and synchronized hover readout showing stored values at the same timestamp.
+- **Day drill-down:** Clicking a day reads only that local calendar day `[00:00, next 00:00)` in `report_time_zone` (Europe/Berlin by setting; the database stores UTC), with no metadata queries, no retained-history count, and no computed p95. When 5-minute detail is no longer kept for that day, one plain line says so.
+- **API and strict input checks:** `GET /api/ops/vm-history` (daily table only, fixed queries per vCenter), `GET /api/ops/vm-history/vm` (daily summaries for `7d`/`30d`/`100d`, 5-minute points only for `24h` or one `day=`), and `GET /api/ops/vm-history/host` (up to 16 VMs, daily summaries for `7d`/`30d`/`100d`, 5-minute points only for `24h` or one `day=`). One strict parser validates query length, parameter names, 1–4 digit bounds before `int()`, and allowed values; anything else returns HTTP `400` (`SA-OPS-08`). Empty states cover missing database config, unreachable database (`SA-OPS-07`), and VMs with no history yet.
+
 ### SA-OPS-01
 **Cause:** No `VMware vCenter` credential is configured or the vCenter live collector feed is missing/stale.  
 **Fix:** Attach the **VMware vCenter** credential to **Site portal - deploy**, check vCenter connectivity and TLS trust, and wait for the next poll.
@@ -2775,6 +2788,14 @@ Turn it on with **More → Group by**. Hosts and datastores on the VMware tab fo
 ### SA-OPS-06
 **Cause:** `/data/ops-pins.json` on the portal data volume is damaged, unreadable, too large, not a regular file, or has an unsupported format. The portal keeps the page open, shows this code in the **Pinned** column, refuses all pin changes, and never overwrites the file.  
 **Fix:** Inspect and fix or restore `/data/ops-pins.json` from backup (or remove it to start with an empty list), then reload **VI & NetApp**.
+
+### SA-OPS-07
+**Cause:** The portal could not read VM performance history from the report database (`vm_metric_day` or `schema_version`), the database login was refused, the schema version is unsupported, or the helper module is missing.  
+**Fix:** Verify the **Report database** credential (`report_reader` SELECT on `vm_metric_day` and `schema_version`), confirm the database container is reachable from the portal host, run **VM - collect performance** if the table is missing, and redeploy **Site portal - deploy** if modules are missing.
+
+### SA-OPS-08
+**Cause:** A VM performance history request used a query string that was too long, had too many or unexpected parameters, non-ASCII or oversized (>4-digit) integers, control characters, or an out-of-range value (`days`, `site`/`center`, `id`, `range`, `measure`, `day`, or `limit`).  
+**Fix:** Use only supported values: `days` (`7`, `30`, or `100`), `site`/`center` (1–32 alphanumeric/`-`/`_` characters), `id` (1–256 printable characters), `range` (`24h`, `7d`, `30d`, or `100d`), `measure` (`cpu`, `mem`, `ready`, `balloon`, or `swapped`), `day` (`YYYY-MM-DD`, `1970-01-02` to `9999-12-30`), and `limit` (`1` to `16`).
 
 ### SA-HIDE-01
 **Cause:** The account lacks effective Hide access. A block or expired grant can remove it.\

@@ -822,11 +822,15 @@
       - {src: "{{ role_path }}/../vmware_vm/module_utils/site_vm_rightsize_db.py", dest: site_vm_rightsize_db.py}
       - {src: ops_rightsize.py, dest: ops_rightsize.py}
       - {src: ops_pins.py, dest: ops_pins.py}                              # 1.194.0: team-shared VI & NetApp pins (ops-pins.json)
+      - {src: ops_vm_history.py, dest: ops_vm_history.py}                  # 1.207.0: live VM performance history (n6)
+      - {src: "{{ role_path }}/../../roles/vmware_vm/module_utils/site_vm_metrics_db.py", dest: site_vm_metrics_db.py}
       - {src: static/ops-common.css, dest: static/ops-common.css}
       - {src: static/vi-netapp.js, dest: static/vi-netapp.js}
       - {src: static/vi-netapp.css, dest: static/vi-netapp.css}
       - {src: static/vi-rightsize.js, dest: static/vi-rightsize.js}
       - {src: static/vi-rightsize.css, dest: static/vi-rightsize.css}
+      - {src: static/vi-vm-history.js, dest: static/vi-vm-history.js}
+      - {src: static/vi-vm-history.css, dest: static/vi-vm-history.css}
       # 1.157.0: Operations > SnapMirror page on the ops-kit (tiles, table, live pill, flow map)
       - {src: "{{ role_path }}/../../plugins/filter/servicenow_insights_backlog.py", dest: servicenow_insights_backlog.py}
       - {src: insights_page.py, dest: insights_page.py}
@@ -1589,6 +1593,12 @@
       PORTAL_OPS_UNMANAGE_FLAG_HOURS: "{{ portal_ops_unmanage_flag_hours | default(8) | int | string }}"                                              # 1.150.0
       PORTAL_OPS_GROUPS: "{{ portal_ops_groups | default({}, true) | to_json }}"                                                                       # 1.159.0
       PORTAL_OPS_GROUP_DEFAULT: "{{ portal_ops_group_default | default('cluster', true) | string | trim | lower }}"                                     # 1.177.0
+      PORTAL_VM_METRICS_POINT_DAYS: "{{ vm_metrics_point_days | default(100) | int | string }}"                                                         # 1.207.0
+      PORTAL_VM_METRICS_SUMMARY_DAYS: "{{ vm_metrics_summary_days | default(400) | int | string }}"                                                     # 1.207.0
+      PORTAL_VM_RIGHTSIZE_CPU_HIGH_PCT: "{{ vm_rightsize_cpu_high_pct | default(85) | float | string }}"                                                # 1.207.0
+      PORTAL_VM_RIGHTSIZE_MEM_HIGH_PCT: "{{ vm_rightsize_mem_high_pct | default(90) | float | string }}"                                                # 1.207.0
+      PORTAL_VM_RIGHTSIZE_READY_WARN_PCT: "{{ vm_rightsize_ready_warn_pct | default(5) | float | string }}"                                             # 1.207.0
+      PORTAL_VM_RIGHTSIZE_TAKEN_MB: "{{ vm_rightsize_taken_mb | default(100) | float | string }}"                                                       # 1.207.0
       PORTAL_WALL_ENCLAVE: "{{ portal_wall_enclave | default('', true) | string | trim }}"
       PORTAL_WALL_AUTH_RETRY_SECONDS: "{{ (portal_wall_auth_retry_minutes | int * 60) | string }}"
       PORTAL_WALL_FEEDBACK: "{{ '1' if portal_wall_feedback | bool else '0' }}"

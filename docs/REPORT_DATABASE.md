@@ -1634,7 +1634,13 @@ CREATE TABLE IF NOT EXISTS vm_metric_day (
 INSERT IGNORE INTO schema_version (component, version, applied_at) VALUES ('vm_metrics', 1, UTC_TIMESTAMP());
 GRANT SELECT ON site_reports.schema_version TO 'report_writer'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON site_reports.vm_metric_day TO 'report_writer'@'%';
+GRANT SELECT ON site_reports.schema_version TO 'report_reader'@'%';
+GRANT SELECT ON site_reports.vm_metric_day TO 'report_reader'@'%';
 ```
+
+**Operations > VI & NetApp** reads `vm_metric_day` live (no process cache, no auto-refresh) with a fixed number of
+bounded SQL statements per vCenter for the list view, stored daily series for 7/30/100-day charts, and single-day
+5-minute points for day drill-down.
 
 ### Aria VM history
 
@@ -1670,7 +1676,8 @@ GRANT SELECT ON site_reports.vm_metric_aria_day TO 'report_reader'@'%';
 `vm_rightsize_result` when `vm_rightsize_db_write` is `true` and a **Report database** credential is
 attached. Component `vm_rightsize` uses `schema_version` version 1. The **Right-sizing** tab on
 **Operations > VI & NetApp** reads this table live (`GET /api/ops/rightsize`) and marks results older
-than 36 hours as stale.
+than 36 hours as stale. The VM sheet on the **VMware** tab reads the stored result for that single VM
+through the same reader and links to `#rightsize/vm/<id>`.
 
 Only a full run with an instance UUID for every VM updates the tab. A restricted run or a missing
 UUID leaves the last full results in place and prints one job line. The report still runs as usual.

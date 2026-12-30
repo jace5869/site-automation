@@ -506,3 +506,30 @@ def read_results(conn):
             newest = ra
         out.append(rec)
     return {"present": True, "rows": out, "run_at": newest, "total": total}
+
+
+def read_vm(conn, vc_uuid, vm_uuid):
+    """Read the stored right-sizing result for one VM by (vc_uuid, vm_key/vm_uuid)."""
+    if not vc_uuid or not vm_uuid:
+        return {"present": False, "row": None}
+    cur = conn.cursor()
+    cur.execute("SET SESSION MAX_EXECUTION_TIME=3000")
+    present, _ = schema(conn, create=False)
+    if not present:
+        return {"present": False, "row": None}
+    columns = [c for c in COLUMNS if c != "detail_json"]
+    fields = ("rules", "lane_reason", "why", "notes", "doubts")
+    projection = ["r." + c for c in columns] + ["JSON_EXTRACT(r.detail_json,'$.%s')" % f for f in fields]
+    cur.execute(
+        "SELECT " + ",".join(projection) + " FROM " + TABLE + " r "
+        "WHERE r.vc_uuid=%s AND (r.vm_key=%s OR r.vm_uuid=%s) "
+        "ORDER BY r.run_at DESC LIMIT 1",
+        (str(vc_uuid), str(vm_uuid), str(vm_uuid)),
+    )
+    raw = cur.fetchone()
+    if raw is None:
+        return {"present": True, "row": None}
+    rec = dict(zip(columns, raw))
+    rec["detail"] = {k: json.loads(v) for k, v in zip(fields, raw[len(columns):]) if v is not None}
+    rec["run_at"] = _parse_utc(rec["run_at"])
+    return {"present": True, "row": rec}

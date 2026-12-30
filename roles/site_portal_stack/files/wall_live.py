@@ -59,7 +59,10 @@ VM_PATHS = ("name", "runtime.host", "runtime.powerState", "runtime.connectionSta
             "runtime.dasVmProtection.dasProtected", "runtime.vmFailoverInProgress",
             "summary.config.numCpu", "summary.quickStats.overallCpuUsage", "summary.runtime.maxCpuUsage",
             "summary.quickStats.guestMemoryUsage", "summary.config.memorySizeMB", "guestHeartbeatStatus",
-            "guest.toolsRunningStatus", "guest.toolsVersionStatus2", "config.template", "config.managedBy.extensionKey", "config.managedBy.type")
+            "guest.toolsRunningStatus", "guest.toolsVersionStatus2", "config.template", "config.managedBy.extensionKey", "config.managedBy.type",
+            "config.instanceUuid", "config.cpuAllocation.limit", "config.memoryAllocation.limit",
+            "config.cpuAllocation.reservation", "config.memoryAllocation.reservation",
+            "config.cpuHotAddEnabled", "config.memoryHotAddEnabled", "config.guestId")
 DC_PATHS = ("name", "datastore")     # 1.157.0: the datacenter of each datastore (same-named datastores in two datacenters stay two)
 SPECS = (("HostSystem", HOST_PATHS), ("ClusterComputeResource", CLUSTER_PATHS), ("Datastore", DS_PATHS), ("Datacenter", DC_PATHS),
          ("VirtualMachine", VM_PATHS))
@@ -255,6 +258,7 @@ class VcenterSource(object):
         self.gate = Gate()
         self.cookie, self.sc, self.view, self.session_key = "", None, "", ""
         self.instance_uuid = ""
+        self.vc_uuid = ""
         self.logins = 0                                        # how many times this source logged in (a test counts them)
         self.login_sent = self.login_ok = False                # this poll: a login was sent / vCenter said it worked
         self.secret = (self.user, self._pw)                    # the logins' fingerprint (a changed credential starts the logins again)
@@ -330,7 +334,8 @@ class VcenterSource(object):
             rc = self._send("RetrieveServiceContent", _mor("_this", "ServiceInstance", "ServiceInstance"))
             rv = rc.find("v:returnval", NS)
             self.about = {k: rv.findtext("v:about/v:" + k, "", NS) for k in ("version", "build", "apiType")}
-            self.instance_uuid = rv.findtext("v:about/v:instanceUuid", "", NS).strip().casefold()
+            self.vc_uuid = rv.findtext("v:about/v:instanceUuid", "", NS).strip()
+            self.instance_uuid = self.vc_uuid.casefold()
             self.sc = dict((k, rv.findtext("v:" + k, "", NS).strip()) for k in ("propertyCollector", "viewManager", "sessionManager", "rootFolder"))
         with self.gate.lock:                                       # one login at a time for this account, none while it is bad
             self.gate.check()
@@ -683,7 +688,15 @@ def shape(objs, fleet=False):
                         "mem_mb": _int(v.get("summary.config.memorySizeMB"), None),
                         "cpu_pct": _pct(v.get("summary.quickStats.overallCpuUsage"), v.get("summary.runtime.maxCpuUsage")) if on else None,
                         "mem_pct": _pct(v.get("summary.quickStats.guestMemoryUsage"), v.get("summary.config.memorySizeMB")) if on else None,
-                        "heartbeat": v.get("guestHeartbeatStatus") or None})     # not read: unknown
+                        "heartbeat": v.get("guestHeartbeatStatus") or None,     # not read: unknown
+                        "vm_uuid": str(v.get("config.instanceUuid") or "").strip(),
+                        "cpu_limit_mhz": _int(v.get("config.cpuAllocation.limit"), -1),
+                        "mem_limit_mb": _int(v.get("config.memoryAllocation.limit"), -1),
+                        "cpu_reservation_mhz": _int(v.get("config.cpuAllocation.reservation"), 0),
+                        "mem_reservation_mb": _int(v.get("config.memoryAllocation.reservation"), 0),
+                        "cpu_hot_add": _bool(v.get("config.cpuHotAddEnabled")),
+                        "mem_hot_add": _bool(v.get("config.memoryHotAddEnabled")),
+                        "guest_id": str(v.get("config.guestId") or "")})
             if isinstance(usage, dict):
                 vms[-1]["committed_by_ds"] = usage
             if fleet:
@@ -1627,6 +1640,8 @@ class Collector(object):
             if s.kind == "vcenter":
                 # The first VM page can be a whole poll older than its completion time.
                 st["fleet_read_at"] = now
+                if getattr(s, "vc_uuid", "") or uuid:
+                    st["vc_uuid"] = getattr(s, "vc_uuid", "") or uuid
                 if getattr(s, "vcenter_omitted", False):
                     st["vcenter_omitted"] = True
                 self._keep(s.key, snap, done)

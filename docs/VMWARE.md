@@ -365,6 +365,7 @@ VMware tab.
 *VM - collect performance* reads powered-on VMs and skips templates. If VMs in one vCenter share an
 instance UUID, the job names them and skips them all.
 The [right-sizing report](#the-vm-right-sizing-report) can read these samples with the same credential or a reader.
+The **Operations > VI & NetApp** portal page reads this same history live (`docs/SITE_PORTAL.md#operations--vm-performance-history-on-vi--netapp-12070`).
 
 1. Map `vmware` to **VMware vCenter** (read-only) and `report_db` to **Report database** (`report_writer`)
    in `aap_templates_credentials`. The all-in-one EE includes pyVmomi and PyMySQL.

@@ -17,6 +17,7 @@
   var PINS_SRC = ROOT.getAttribute("data-pins-src") || "";
   var HIDE_SRC = ROOT.getAttribute("data-hide-src") || "";
   var RS_SRC = ROOT.getAttribute("data-rightsize-src") || "";
+  var VM_HIST_SRC = ROOT.getAttribute("data-vm-history-src") || "";
   var BASE = ROOT.getAttribute("data-base") || "/portal/";
   var ENCLAVE = ROOT.getAttribute("data-enclave") || "";
   var ONLY_TAB = (ROOT.getAttribute("data-only-tab") || "").trim().toLowerCase();
@@ -216,6 +217,10 @@
     if (cur.tagName === "DIV" && cur.classList.contains("gl-bar-fill") && next.style.width) {
       cur.style.width = next.style.width;
     } else if (cur.tagName === "I" && cur.classList.contains("gl-bar-tick") && next.style.left) {
+      cur.style.left = next.style.left;
+    } else if (cur.tagName === "I" && cur.classList.contains("vmh-fill") && next.style.width) {
+      cur.style.width = next.style.width;
+    } else if (cur.tagName === "I" && cur.classList.contains("vmh-tick") && next.style.left) {
       cur.style.left = next.style.left;
     }
     syncAttributes(cur, next);
@@ -1517,7 +1522,7 @@
       var ul = el("ul", "gl-vms");
       g.vms.forEach(function (vm) {
         var li = el("li", opts.hit && opts.hit === vm.name ? "hit" : null, [
-          el("span", "gl-vmname", null, {text: vm.name, title: vm.name}),
+          vmNameNode(vm),
           vm.power && vm.power !== "Powered On" && vm.power !== "poweredOn" ? el("span", "gl-chip s-notread xs", vm.power === "Powered Off" || vm.power === "poweredOff" ? "off" : String(vm.power).toLowerCase()) : null,
           vm.ad_dc ? el("span", "gl-chip s-info xs", "AD DC", {title: "Active Directory domain controller"}) : null,
           opts.host && vm.host ? el("small", "gl-muted", null, {text: vm.host}) : null
@@ -3245,6 +3250,7 @@
       var c = findCause(id);
       return c ? detailCause(c, tab, isRefresh) : openSheet({title: "Problem gone", crumbs: crumbsFor(tab, id), body: el("p", null, "This problem is no longer in the feed."), isRefresh: isRefresh});
     }
+    if (k === "vm" && VMH) return detailVm(id, tab, isRefresh);
     if (k === "host") return detailHost(id, tab, isRefresh);
     if (k === "cluster") return detailCluster(id, tab, isRefresh);
     if (k === "vcenter") return detailVcenter(id, tab, isRefresh);
@@ -4521,6 +4527,8 @@
     if (gb) out.appendChild(gb);
     var sb = grpSelBar();
     if (sb) out.appendChild(sb);
+    var vmhTop = VMH ? VMH.vmwareTop({site: ST.site}) : null;
+    if (vmhTop) out.appendChild(vmhTop);
     var allCh = centerHealthList(d);
     var known = Object.create(null);
     allCh.forEach(function (c) { known[c.code] = 1; });
@@ -5315,6 +5323,7 @@
     ST.tab = t;
     if (!ONLY_TAB) writeLs(LS_TAB, t);
     if (!WALL && UI.panes) {
+      if (VMH && VMH.setVmViewClass) VMH.setVmViewClass(t === "vmware");
       TABS.forEach(function (k) {
         UI.panes[k].hidden = k !== t;
         if (UI.tabBtns[k]) {
@@ -5422,6 +5431,7 @@
     done();
     if (GRP.on) grpFetch();
     if (hasHide()) hxFetchSheet(!!HX.owed);
+    if (manual && VMH && VMH.onRefresh && ST.hasRendered) VMH.onRefresh(true);
     if (manual) toast("Refreshed VI & NetApp telemetry");
   }
   function fetchData(manual, opts) {
@@ -8824,6 +8834,87 @@
     }
     hxPlacePop(HX.pop.el, a && a.isConnected ? a : null);
   }, true);
+
+  /* ---------- 1.207.0: VM history (n6) ---------- */
+  var VMH = null;
+  function vmFind(idOrName) {
+    var list = allHosts(ST.data);
+    for (var i = 0; i < list.length; i++) {
+      var vms = list[i].host.vms || [];
+      for (var k = 0; k < vms.length; k++) {
+        var v = vms[k];
+        if (v.key === idOrName || v.id === idOrName || v.name === idOrName) {
+          return {vm: v, host: list[i].host, cluster: list[i].cluster, vc: list[i].vc};
+        }
+      }
+    }
+    return null;
+  }
+  function vmNameNode(vm) {
+    if (!VMH) return el("span", "gl-vmname", null, {text: vm.name, title: vm.name});
+    return el("a", "gl-vmname vmh-link", [
+      el("span", null, null, {text: vm.name}),
+      el("span", "gl-chev", "\u203A", {"aria-hidden": "true"})
+    ], {href: "#vmware/vm/" + encodeURIComponent(vm.key || vm.id || vm.name), title: "Open VM " + vm.name + " (history)"});
+  }
+  function vmFactsBlock(f, fallback) {
+    var vm = (f && f.vm) || fallback || {};
+    var h = (f && f.host) || {};
+    var cl = (f && f.cluster) || {};
+    var hostName = h.short || h.name || vm.host_short || vm.host || "";
+    var hostId = h.id || vm.host_id || hostName;
+    var hostNode = hostName ? el("a", null, null, {href: "#vmware/host/" + encodeURIComponent(hostId), text: hostName}) : "\u2014";
+    var whereBits = [(h.site || vm.site || "no center")];
+    if (cl.name || vm.cluster) whereBits.push("cluster " + (cl.name || vm.cluster));
+    return kvList([
+      kv("Where", [whereBits.join(" \u00B7 ") + " \u00B7 host ", hostNode]),
+      kv("Service", (vm.svc || "Other") + (vm.pri ? " (" + vm.pri + ")" : "")),
+      kv("Power", vm.power || "\u2014"),
+      kv("Size now", vm.sizing || "\u2014", {num: true}),
+      kv("HA", vm.ha || "\u2014")
+    ]);
+  }
+  function detailVm(id, tab, isRefresh) {
+    var f = vmFind(id);
+    var extra = VMH ? VMH.vmHistory(id, {tab: tab, isRefresh: !!isRefresh}) : null;
+    var fb = VMH ? VMH.vmFacts(id) : null;
+    if (!f && !fb && !extra) {
+      return openSheet({title: id, sub: "Not in the last read", crumbs: crumbsFor(tab, id), body: el("p", null, "This VM is in no vCenter the portal read."), isRefresh: isRefresh});
+    }
+    var vmObj = (f && f.vm) || fb || {name: id};
+    var hObj = (f && f.host) || {site: vmObj.site || "", short: vmObj.host_short || "", name: vmObj.host || "", id: vmObj.host_id || ""};
+    var hostLbl = hObj.short || hObj.name || "";
+    var body = [vmFactsBlock(f, fb)];
+    if (extra) body.push(extra);
+    var off = /off/i.test(String(vmObj.power || ""));
+    var crumbs = [{label: "VI & NetApp", hash: "#overview"}, {label: "VMware", hash: "#vmware"}];
+    if (hostLbl) crumbs.push({label: hostLbl, hash: "#vmware/host/" + encodeURIComponent(hObj.id || hostLbl)});
+    crumbs.push({label: vmObj.name || id});
+    openSheet({
+      eyebrow: "VM \u00B7 " + (hObj.site || "no center"),
+      title: vmObj.name || id,
+      sev: off ? "notread" : null,
+      sevText: off ? "Powered off" : null,
+      sub: (vmObj.svc || "") + (hostLbl ? " \u00B7 on " + hostLbl : ""),
+      crumbs: crumbs,
+      body: body,
+      isRefresh: isRefresh
+    });
+  }
+  if (!WALL && !ONLY_TAB && VM_HIST_SRC && typeof window.VMHistory === "function") {
+    VMH = window.VMHistory({
+      src: VM_HIST_SRC,
+      el: el,
+      sevChip: sevChip,
+      foldBtn: foldBtn,
+      siteMark: siteMark,
+      nav: nav,
+      ST: ST,
+      sheetOpen: sheetOpen,
+      refreshOpenSheet: refreshOpenSheet,
+      renderPane: renderPane
+    });
+  }
 
   /* ---------- boot ---------- */
   window.__viOps = {

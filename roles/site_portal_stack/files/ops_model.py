@@ -1095,6 +1095,7 @@ def build_ops_model(
         excluded_vm_ids = {v["id"] for v in all_snap_vms if v.get("id") and (v.get("template") or v.get("vcls"))}
         excluded_vm_names = {str(v["name"]) for v in all_snap_vms if v.get("template") or v.get("vcls")}
         raw_vms = [v for v in all_snap_vms if not v.get("template") and not v.get("vcls")]
+        vm_uuid_counts = collections.Counter(str(v.get("vm_uuid") or "").strip().casefold() for v in all_snap_vms if str(v.get("vm_uuid") or "").strip())
         vm_by_name = {str(v["name"]): v for v in raw_vms}
         vm_by_id = {v["id"]: v for v in raw_vms if v.get("id")}
         name_counts = collections.Counter(v["name"] for v in raw_vms)
@@ -1182,8 +1183,20 @@ def build_ops_model(
                 locked, pow_lbl = _vm_locked_info(v, host_down=down)
                 if is_dc:
                     host_ad_dcs.append(vname)
+                ref = vc_id + ":" + quote(str(v.get("id") or ""), safe="") if v.get("id") else ""
+                v_vcpu = v.get("vcpu")
+                v_mem_mb = v.get("mem_mb")
+                v_sizing = ""
+                if isinstance(v_vcpu, int) and v_vcpu > 0 and isinstance(v_mem_mb, int) and v_mem_mb > 0:
+                    mem_gb = v_mem_mb / 1024.0
+                    v_sizing = "%d vCPU · %s GB" % (v_vcpu, ("%d" % mem_gb) if mem_gb == int(mem_gb) else ("%.1f" % mem_gb))
+                v_uuid = str(v.get("vm_uuid") or "").strip()
+                if v_uuid and vm_uuid_counts.get(v_uuid.casefold(), 0) != 1:
+                    v_uuid = ""
                 vm_rec = {
                     "id": str(v.get("id") or ""),
+                    "key": ref,
+                    "vm_uuid": v_uuid,
                     "name": vname,
                     "short": vshort,
                     "svc": svc_lbl,
@@ -1192,10 +1205,13 @@ def build_ops_model(
                     "locked": locked,
                     "ad_dc": is_dc,
                     "host": hshort,
+                    "vcpu": v_vcpu if isinstance(v_vcpu, int) else None,
+                    "mem_mb": v_mem_mb if isinstance(v_mem_mb, int) else None,
+                    "sizing": v_sizing,
+                    "ha": "Protected" if v.get("das_protected") is True else "",
                 }
                 host_vms_out.append(vm_rec)
                 # A VM reference is only unique within its vCenter.
-                ref = vc_id + ":" + quote(vm_rec["id"], safe="") if vm_rec["id"] else ""
                 if ref and hide is not None:
                     extra["vm", ref] = dict(id=ref, name=vname, site=site_lbl, vc=vc_name, cluster=cl_name,
                                             sev="crit" if locked else "ok", stale=fresh == "stale")
@@ -1340,6 +1356,7 @@ def build_ops_model(
                 "cpu": cpu_val,
                 "mem": mem_val,
                 "lat": lat_val,
+                "cpu_mhz": h.get("cpu_mhz"),
                 "net_gbps": round(float(net_gbps), 1) if isinstance(net_gbps, (int, float)) else None,
                 "limits": {"cpu": [cpu_warn, cpu_crit], "mem": [mem_warn, mem_crit], "lat": [lat_warn, lat_crit]},
                 "cpu_24h": cpu_24h,
@@ -1614,6 +1631,7 @@ def build_ops_model(
 
         vcenters_out.append({
             "id": vc_id,
+            "vc_uuid": str(src.get("vc_uuid") or snap.get("vc_uuid") or ""),
             "name": vc_name,
             "short": _short(vc_name),
             "site": site_lbl,

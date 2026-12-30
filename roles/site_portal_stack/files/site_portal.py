@@ -126,6 +126,10 @@ try:
 except ImportError:
     ops_sources = None
 try:
+    import ops_vm_history  # noqa: E402  1.207.0: live VM performance history (n6)
+except ImportError:
+    ops_vm_history = None
+try:
     import ops_model  # noqa: E402  1.150.0: ANCC Operations (VI & NetApp) model & per-tile/alert feedback store
 except ImportError:
     ops_model = None
@@ -868,6 +872,24 @@ class Config(object):
         except ValueError:
             rdb = {}
         self.report_db = rdb if isinstance(rdb, dict) and rdb.get("host") and rdb.get("user") else {}
+        def _vmh_int(val, default, lo, hi):
+            try:
+                return max(lo, min(hi, int(str(val).strip())))
+            except (TypeError, ValueError):
+                return default
+        def _vmh_float(val, default, lo, hi):
+            try:
+                return max(lo, min(hi, float(str(val).strip())))
+            except (TypeError, ValueError):
+                return default
+        self.vm_metrics_point_days = _vmh_int(g("PORTAL_VM_METRICS_POINT_DAYS", "100"), 100, 0, 3650)
+        self.vm_metrics_summary_days = _vmh_int(g("PORTAL_VM_METRICS_SUMMARY_DAYS", "400"), 400, 0, 3650)
+        self.vm_rightsize_limits = {
+            "cpu": _vmh_float(g("PORTAL_VM_RIGHTSIZE_CPU_HIGH_PCT", "85"), 85.0, 1.0, 100.0),
+            "mem": _vmh_float(g("PORTAL_VM_RIGHTSIZE_MEM_HIGH_PCT", "90"), 90.0, 1.0, 100.0),
+            "ready": _vmh_float(g("PORTAL_VM_RIGHTSIZE_READY_WARN_PCT", "5"), 5.0, 0.1, 100.0),
+            "taken_mb": _vmh_float(g("PORTAL_VM_RIGHTSIZE_TAKEN_MB", "100"), 100.0, 1.0, 1000000.0),
+        }
         self.insights = bool(self.report_db) and flag(g("PORTAL_INSIGHTS", "1"))
         self.insights_hours = int(g("PORTAL_INSIGHTS_STALE_HOURS", "26"))
         self.insights_queue_hours = int(g("PORTAL_INSIGHTS_QUEUE_STALE_HOURS", "2"))
@@ -9194,10 +9216,10 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     body = (
         '<div id="vi-netapp" class="gl-root vn-root ok-vars" data-src="%s" '
         'data-feedback-src="%sapi/ops/feedback" data-feedback-list="%sops/feedback" '
-        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s%s%s%s%s%s>'
+        'data-base="%s" data-title="%s" data-enclave="%s"%s%s%s%s%s%s%s%s%s%s>'
         '<p class="note" id="ops-wait">%s</p></div>'
         '<noscript><p class="note warn">VI &amp; NetApp Operations draws with a script: turn scripts on for this site.</p></noscript>'
-        '<script src="%sstatic/ops-kit.js?v=%s" defer></script>%s'
+        '<script src="%sstatic/ops-kit.js?v=%s" defer></script>%s%s'
         '<script src="%sstatic/vi-netapp.js?v=%s" defer></script>%s'
         % (
             api_src,
@@ -9211,11 +9233,13 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
             "" if netapp_only else ' data-pins-src="%sapi/ops/pins"' % cfg.path,       # 1.194.0: shared pins
             "" if netapp_only else ' data-sources-src="%sapi/ops/sources"' % cfg.path, # 1.198.0: sources panel
             "" if netapp_only else ' data-rightsize-src="%sapi/ops/rightsize"' % cfg.path,
+            "" if netapp_only else ' data-vm-history-src="%sapi/ops/vm-history"' % cfg.path,
             rlinks_attr,
             "" if netapp_only else ops_feedback_attrs(cfg, cn, "ops"),
             wait_txt,
             cfg.path, v("ops-kit.js"),
             "" if netapp_only else '<script src="%sstatic/vi-rightsize.js?v=%s" defer></script>' % (cfg.path, v("vi-rightsize.js")),
+            "" if netapp_only else '<script src="%sstatic/vi-vm-history.js?v=%s" defer></script>' % (cfg.path, v("vi-vm-history.js")),
             cfg.path, v("vi-netapp.js"),
             "" if netapp_only else '<script src="%sstatic/vi-sources.js?v=%s" defer></script>' % (cfg.path, v("vi-sources.js")),
         )
@@ -9223,9 +9247,11 @@ def vi_netapp_page(cfg, cn, statics, token="", netapp_only=False):
     return shell(
         cfg, "NetApp" if netapp_only else "VI & NetApp", body, cn, token=token,
         page="netapp" if netapp_only else "ops",
-        head='<link rel="stylesheet" href="%sstatic/ops-kit.css?v=%s"><link rel="stylesheet" href="%sstatic/vi-netapp.css?v=%s">%s%s' % (
-            cfg.path, v("ops-kit.css"), cfg.path, v("vi-netapp.css"),
+        head='<link rel="stylesheet" href="%sstatic/ops-kit.css?v=%s"><link rel="stylesheet" href="%sstatic/vi-netapp.css?v=%s">%s%s%s' % (
+            cfg.path, v("ops-kit.css"),
+            cfg.path, v("vi-netapp.css"),
             "" if netapp_only else '<link rel="stylesheet" href="%sstatic/vi-rightsize.css?v=%s">' % (cfg.path, v("vi-rightsize.css")),
+            "" if netapp_only else '<link rel="stylesheet" href="%sstatic/vi-vm-history.css?v=%s">' % (cfg.path, v("vi-vm-history.css")),
             "" if netapp_only else '<link rel="stylesheet" href="%sstatic/vi-sources.css?v=%s">' % (cfg.path, v("vi-sources.css"))),
     )
 
@@ -9394,7 +9420,7 @@ def ops_feedback_page(cfg, cn, ops_fb, rating="", item_type="", token="", tab="o
 
 # ---- Shared live collector assets (ANCC wall views retired in 1.153.0; collectors stay for VI & NetApp, Site map, AD) -----
 WALL_STATIC = ("wall-land.js", "wall-share.js", "wall-cards.js")
-OPS_STATIC = ("containers.css", "containers.js", "ops-common.css", "vi-netapp.js", "vi-netapp.css", "vi-rightsize.js", "vi-rightsize.css", "vi-sources.js", "vi-sources.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css", "snapshots.js", "snapshots.css")   # 1.157.0: + ops-kit + SnapMirror page; 1.198.0: + vi-sources
+OPS_STATIC = ("containers.css", "containers.js", "ops-common.css", "vi-netapp.js", "vi-netapp.css", "vi-rightsize.js", "vi-rightsize.css", "vi-sources.js", "vi-sources.css", "vi-vm-history.js", "vi-vm-history.css", "ops-kit.js", "ops-kit.css", "snapmirror.js", "snapmirror.css", "snapshots.js", "snapshots.css")   # 1.157.0: + ops-kit + SnapMirror page; 1.198.0: + vi-sources; 1.207.0: + vi-vm-history
 FLEET_STATIC = ()
 HEALTH_STATIC = ()
 SITEMAP_STATIC = ("site-map.js", "site-map.css")                # 1.138.0: Site map (SolarWinds lat/lon, offline wall-land.js)
@@ -9843,7 +9869,7 @@ def demands_page(cfg, cn, statics, token, schema_error=""):
                  head='<link rel="stylesheet" href="%sstatic/demands.css?v=%s">' % (cfg.path, v("demands.css")))
 
 
-def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, demands_db=None, rightsize_db=None):
+def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, demands_db=None, rightsize_db=None, vm_history_db=None):
     insights = None
     if getattr(cfg, "insights", False):
         import insights_page
@@ -11220,6 +11246,46 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                                         "can_pin": bool(cfg.page_allowed(cn, "ops", "Pin")),
                                         "error": pdoc["error"]},
                                   "application/json", cache="no-store")
+            if path in ("/api/ops/vm-history", "/api/ops/vm-history/vm", "/api/ops/vm-history/host"):
+                if not getattr(cfg, "operations", True):
+                    return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})
+                if not cfg.page_allowed(cn, "ops"):
+                    return self._send(403, {"error": portal_access.denied_message(cfg, "ops")})
+                if ops_vm_history is None:
+                    return self._send(503, {"ok": False, "configured": True, "code": "SA-OPS-07",
+                                            "error": "SA-OPS-07: VM performance history module unavailable. Cause: ops_vm_history.py missing. See docs/SITE_PORTAL.md#sa-ops-07"})
+                ep = "list" if path == "/api/ops/vm-history" else ("vm" if path == "/api/ops/vm-history/vm" else "host")
+                params, err_resp = ops_vm_history.parse_query(ep, u.query)
+                if err_resp is not None:
+                    return self._send(*err_resp)
+                view = wall.collector.view() if (wall and getattr(wall, "collector", None)) else None
+                if vm_history_db is not None:
+                    v_connect, v_mark = vm_history_db.connect, getattr(vm_history_db, "mark", "%s")
+                elif cfg.report_db:
+                    _vdb = AdDb(cfg)
+                    v_connect, v_mark = _vdb.connect, "%s"
+                else:
+                    v_connect, v_mark = None, "%s"
+                if ep == "list":
+                    code, out = ops_vm_history.list_history(
+                        v_connect, v_mark, view, cfg, cn,
+                        days=params["days"], site=params["site"],
+                    )
+                elif ep == "vm":
+                    exclude_vms = ((getattr(cfg, "wall_opts", None) or {}).get("exclude") or {}).get("vms") or ()
+                    hide_choices = hide_store.read() if hide_store is not None else None
+                    code, out = ops_vm_history.vm_detail(
+                        v_connect, v_mark, view, cfg, cn, vm_id=params["id"],
+                        range_key=params["range"], day_str=params["day"],
+                        rs_reader=rs_reader, hide_choices=hide_choices, exclude_vms=exclude_vms,
+                    )
+                else:
+                    code, out = ops_vm_history.host_tiles(
+                        v_connect, v_mark, view, cfg, cn, vm_id=params["id"],
+                        range_key=params["range"], measure=params["measure"],
+                        day_str=params["day"], limit=params["limit"],
+                    )
+                return self._send(code, out, "application/json", cache="no-store")
             if path == "/api/ops/sources":                # 1.198.0: VI & NetApp sources list
                 if not getattr(cfg, "operations", True) or ops_sources_mgr is None:
                     return self._send(404, {"error": "Operations page is off here (portal_operations: false)."})

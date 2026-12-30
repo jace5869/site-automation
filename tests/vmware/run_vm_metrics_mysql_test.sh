@@ -131,4 +131,58 @@ cur.execute("SELECT * FROM vm_metric_day WHERE vm_uuid='vm-0' ORDER BY utc_day,s
 assert cur.fetchall() == original
 conn.close()
 print("PASS - separate Aria schema, repeat import, whole-day selection and independent pruning")
+
+# 1.207.0: verify all narrowed ops_vm_history SQL queries under MySQL 8.4 ONLY_FULL_GROUP_BY as report_reader
+import types
+sys.path.insert(0, "roles/site_portal_stack/files")
+import ops_vm_history as vmh
+cfg = types.SimpleNamespace(
+    report_db={"host": "sock"},
+    tz=dt.timezone.utc,
+    tz_name="Europe/Berlin",
+    vm_metrics_point_days=100,
+    vm_metrics_summary_days=400,
+    vm_rightsize_limits={},
+    wall_opts={},
+)
+view = {
+    "sources": {
+        "vcenter:vc01.sitea.corp.example.mil": {
+            "state": "ok",
+            "vc_uuid": "vc",
+            "snap": {
+                "vc_uuid": "vc",
+                "hosts": [{"name": "esx01.sitea.corp.example.mil", "cluster": "PROD", "cpu_mhz": 2500}],
+                "vms": [
+                    {"id": "vm-0", "name": "app0000", "vm_uuid": "vm-0", "host": "esx01.sitea.corp.example.mil",
+                     "power": "poweredOn", "vcpu": 8, "mem_mb": 16384},
+                ],
+            },
+        }
+    }
+}
+def r_connect():
+    return connect("report_reader", pw)
+for days in (7, 30, 100):
+    code, doc = vmh.list_history(r_connect, "%s", view, cfg, "USER1", days=days, now=NOW)
+    assert code == 200 and doc["ok"] and len(doc["vms"]) >= 1, (days, code, doc)
+    assert "p95" not in doc
+for rk in ("24h", "7d", "30d", "100d"):
+    code, doc = vmh.vm_detail(r_connect, "%s", view, cfg, "USER1", "vm-0", range_key=rk, now=NOW)
+    assert code == 200 and doc["ok"] and doc["vm"]["name"] == "app0000", (rk, code, doc)
+    assert "p95" not in doc
+code, doc = vmh.vm_detail(r_connect, "%s", view, cfg, "USER1", "vm-0", day_str=DAY.isoformat(), now=NOW)
+assert code == 200 and doc["ok"] and "p95" not in doc, (code, doc)
+for rk in ("24h", "7d", "30d", "100d"):
+    code, doc = vmh.host_tiles(r_connect, "%s", view, cfg, "USER1", "vm-0", range_key=rk, measure="cpu", now=NOW)
+    assert code == 200 and doc["ok"] and len(doc["tiles"]) == 1, (rk, code, doc)
+# Float division parity check (ready_p95=1438559, 4 vCPU, 7200s -> 4.99, not 5.00)
+conn_w = connect("report_writer", pw)
+cur_w = conn_w.cursor()
+cur_w.execute(
+    "SELECT ROUND((1438559 * 1e0) / (7200 * 10e0 * 4), 2)"
+)
+assert float(cur_w.fetchone()[0]) == 4.99
+conn_w.close()
+print("PASS - ops_vm_history MySQL 8.4 ONLY_FULL_GROUP_BY + float division smoke as report_reader")
 PY

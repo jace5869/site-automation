@@ -595,5 +595,100 @@
     return R;
   };
 
+  // ---------- 1.207.0: shared SVG time-series chart helpers (strict CSP, zero libraries) ----------
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  K.chart = {
+    svg: function (tag, attrs, kids, text) {
+      var n = document.createElementNS(SVG_NS, tag);
+      Object.keys(attrs || {}).forEach(function (k) {
+        if (attrs[k] !== null && attrs[k] !== undefined && attrs[k] !== false) {
+          n.setAttribute(k, String(attrs[k]));
+        }
+      });
+      (kids || []).forEach(function (c) { if (c) n.appendChild(c); });
+      if (text !== undefined && text !== null) n.textContent = String(text);
+      return n;
+    },
+    lineRuns: function (pts, draw) {
+      // Split on null/undefined so missing data is always drawn as a gap, never bridged.
+      var run = [];
+      for (var i = 0; i < (pts || []).length; i++) {
+        var p = pts[i];
+        if (p && p[1] !== null && p[1] !== undefined && !isNaN(p[1])) {
+          run.push(p);
+        } else if (run.length) {
+          draw(run);
+          run = [];
+        }
+      }
+      if (run.length) draw(run);
+    },
+    polyPts: function (pts, xOf, yOf, idx) {
+      var k = idx === undefined ? 1 : idx;
+      return pts.map(function (p) { return xOf(p[0]).toFixed(1) + "," + yOf(p[k]).toFixed(1); }).join(" L");
+    },
+    nearest: function (pts, t) {
+      if (!pts || !pts.length) return null;
+      var lo = 0, hi = pts.length - 1;
+      while (lo < hi) {
+        var mid = (lo + hi) >> 1;
+        if (pts[mid][0] < t) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > 0 && Math.abs(pts[lo - 1][0] - t) < Math.abs(pts[lo][0] - t)) lo--;
+      return pts[lo];
+    },
+    niceMax: function (hi, minVal) {
+      var v = Math.max(Number(hi) || 0, Number(minVal) || 0);
+      if (v <= 0) return 100;
+      var step = v <= 20 ? 5 : v <= 200 ? 50 : v <= 1000 ? 100 : 500;
+      return Math.ceil(v / step) * step;
+    },
+    fmt: function (zone) {
+      var tz = zone || "UTC";
+      function mk(opts) {
+        try { return new Intl.DateTimeFormat("en-GB", Object.assign({timeZone: tz}, opts)); }
+        catch (e) { return new Intl.DateTimeFormat("en-GB", Object.assign({timeZone: "UTC"}, opts)); }
+      }
+      var fT = mk({weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false});
+      var fD = mk({weekday: "short", day: "numeric", month: "short"});
+      var fDs = mk({day: "numeric", month: "short"});
+      var fKey = mk({year: "numeric", month: "2-digit", day: "2-digit"});
+      var fHM = mk({hour: "2-digit", minute: "2-digit", hour12: false});
+      function clean(s) { return s.replace(",", "").replace("Sept", "Sep"); }
+      function toMs(k) { return typeof k === "string" ? Date.parse(k.length === 10 ? k + "T12:00:00Z" : k) : k; }
+      function keyOf(ms) {
+        if (!ms) return "";
+        var d = new Date(ms);
+        if (isNaN(d.getTime())) return "";
+        if (fKey.formatToParts) {
+          var parts = fKey.formatToParts(d), y = "", m = "", day = "";
+          for (var i = 0; i < parts.length; i++) {
+            if (parts[i].type === "year") y = parts[i].value;
+            else if (parts[i].type === "month") m = parts[i].value;
+            else if (parts[i].type === "day") day = parts[i].value;
+          }
+          if (y && m && day) return y + "-" + m + "-" + day;
+        }
+        return d.toISOString().slice(0, 10);
+      }
+      return {
+        time: function (ms) { return ms ? clean(fT.format(new Date(ms))) : ""; },
+        day: function (k) { return k ? clean(fD.format(new Date(toMs(k)))) : ""; },
+        dayShort: function (k) { return k ? clean(fDs.format(new Date(toMs(k)))) : ""; },
+        dayKey: keyOf,
+        hm: function (ms) { return ms ? fHM.format(new Date(ms)) : ""; },
+        num: function (v, unit) {
+          if (v === null || v === undefined || isNaN(v)) return "\u2014";
+          if (unit === "%") return (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) + " %";
+          if (unit === "GB") return (Math.round(v * 10) / 10) + " GB";
+          if (unit === "MB") return v >= 1024 ? (Math.round(v / 102.4) / 10) + " GB" : Math.round(v) + " MB";
+          if (unit === "MHz") return v >= 1000 ? (Math.round(v / 100) / 10) + " GHz" : Math.round(v) + " MHz";
+          return String(Math.round(v * 10) / 10) + (unit ? " " + unit : "");
+        }
+      };
+    }
+  };
+
   window.OpsKit = K;
 })();
