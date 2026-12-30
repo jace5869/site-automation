@@ -7,8 +7,8 @@ configured for (wall.collector.view()) and to what the viewer may see.
 
 Design invariants:
 - No process cache, no single-flight, no fingerprint query, no ETag/304 scheduler.
-- List reads ONLY the daily table (vm_metric_day) with a FIXED number of SQL statements
-  per request regardless of VM count (zero per-VM loops, zero blob reads).
+- List reads daily metrics plus at most one batch of stored Right-sizing references
+  for visibility checks (zero per-VM queries, zero blob reads).
 - Daily values only: list windows 7/30 days; VM sheet ranges 7d/30d/100d.
   No 24h range, no 5-minute blob reads, no day drill-down, no Same host view.
 - One source of truth for a day's numbers: stored values as stored (percent of that day's
@@ -663,6 +663,32 @@ def _empty_list(configured, reason, cfg, days=7, site="ALL", extra=None):
     return 200, out
 
 
+def _stored_refs(cur, mark, pairs, hide_choices, rs_reader):
+    """Resolve inventory references only for historical VMs on this page."""
+    if not pairs or not (hide_choices or {}).get("entries"):
+        return {}
+    conn = rs_reader.connect() if rs_reader and rs_reader.connect else None
+    try:
+        if conn is not None:
+            cur, mark = conn.cursor(), "%s"
+        rows = []
+        for at in range(0, len(pairs), 500):            # a few statements for the page, never one per VM
+            part = pairs[at:at + 500]
+            rows += _q(cur, mark,
+                       "SELECT vc_uuid, vm_uuid, vcenter, vm_moref FROM vm_rightsize_result "
+                       "WHERE (vc_uuid, vm_uuid) IN (" + ",".join(["(%s,%s)"] * len(part)) + ")",
+                       [value for pair in part for value in pair])
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return {}  # Right-sizing has not run yet.
+        raise
+    finally:
+        if conn is not None:
+            conn.close()
+    return {(vc.casefold(), vm.casefold()): dict(vcenter=name, vm_moref=moref)
+            for vc, vm, name, moref in rows}
+
+
 def _visible(rec, name, hide_choices, exclude_vms, today):
     for candidate in {name, rec.get("name") or name}:
         if ops_rightsize._matches_exclude(candidate, exclude_vms):
@@ -674,8 +700,8 @@ def _visible(rec, name, hide_choices, exclude_vms, today):
 
 
 def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None,
-                 hide_choices=None, exclude_vms=None):
-    """GET /api/ops/vm-history — daily table only, FIXED statement count regardless of VM count."""
+                 hide_choices=None, exclude_vms=None, rs_reader=None):
+    """GET /api/ops/vm-history — daily metrics and one optional reference lookup."""
     if not _access_allowed(cfg, cn):
         return 403, {"error": "Access denied."}
     days_n, err = _parse_bounded_int(days, "days", allowed=LIST_DAYS)
@@ -758,17 +784,13 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None,
         all_items = []
         all_gaps = []
 
+        aggregates = {}
         for vc_uuid in allowed_vcs:
-            vc_info = inv["vcs_by_uuid"].get(vc_uuid.casefold()) or {}
-            vc_site = vc_info.get("site") or _site_of(vc_info.get("name") or "", cfg)
-            live_vms = inv["vms_by_vc"].get(vc_uuid.casefold()) or []
-            live_by_uid = {lv["vm_uuid"].casefold(): lv for lv in live_vms if lv.get("vm_uuid")}
-
             # Query 1 (fixed, zero blobs, float division for MySQL 8.4/SQLite parity, ONLY_FULL_GROUP_BY clean).
             # Days over = DISTINCT qualifying days via a single SQL CASE over per-day flags (rn = 1).
             # Completed-day aggregates are computed for BOTH < today_utc AND < yesterday so excusing
             # an unfinished yesterday never hides an earlier gap or partial day.
-            agg_rows = _q(
+            aggregates[vc_uuid] = _q(
                 cur, mark,
                 "WITH picked AS ("
                 "  SELECT vm_uuid, utc_day, step_seconds, name, cpus, memory_mb, host_mhz, "
@@ -829,6 +851,13 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None,
                 ),
             )
 
+        retired = [(vc, row[0]) for vc, rows in aggregates.items() for row in rows
+                   if (vc.casefold(), row[0].casefold()) not in inv["vm_by_uuid"]]
+        refs = _stored_refs(cur, mark, retired, hide_choices, rs_reader)
+        for vc_uuid, agg_rows in aggregates.items():
+            vc_info = inv["vcs_by_uuid"].get(vc_uuid.casefold()) or {}
+            vc_site = vc_info.get("site") or _site_of(vc_info.get("name") or "", cfg)
+            live_vms = inv["vms_by_vc"].get(vc_uuid.casefold()) or []
             vc_newest = None
             vc_last_s = 0
             vc_opt_cnt = 0
@@ -839,9 +868,10 @@ def list_history(connect, mark, view, cfg, cn, days=7, site="ALL", now=None,
                 vm_u = str(r[0] or "").strip()
                 lk = vm_u.casefold()
                 seen_uids.add(lk)
-                live = live_by_uid.get(lk)
+                pair = (vc_uuid.casefold(), lk)
+                live = inv["vm_by_uuid"].get(pair)
                 name = str(r[18] or (live["name"] if live else vm_u))
-                if not visible(live or {"vc_uuid": vc_uuid, "vm_uuid": vm_u}, name):
+                if not visible(live or dict(refs.get(pair, {}), vc_uuid=vc_uuid, vm_uuid=vm_u), name):
                     excluded.append(vm_u)
                     continue
                 visible_rows.append((r, vm_u, live, name))
@@ -1060,16 +1090,20 @@ def _build_events(daily_rows, tz):
                     "text": "Restarted",
                 })
         if prev is not None:
-            oc, nc = prev.get("cpus") or 0, r.get("cpus") or 0
-            om, nm = prev.get("memory_mb") or 0, r.get("memory_mb") or 0
-            if oc and nc and (oc != nc or (om and nm and om != nm)):
-                og = int(round(om / 1024.0)) if om else 0
-                ng = int(round(nm / 1024.0)) if nm else 0
+            oc, nc = prev.get("cpus"), r.get("cpus")
+            om, nm = prev.get("memory_mb"), r.get("memory_mb")
+            changes = []
+            if oc and nc and oc != nc:
+                changes.append("%d \u2192 %d vCPU" % (oc, nc))
+            og, ng = ("%g" % round(m / 1024.0, 1) if m else "" for m in (om, nm))
+            if og and ng and og != ng:                  # 512 MB reads 0.5 GB, never 0
+                changes.append("%s \u2192 %s GB" % (og, ng))
+            if changes:
                 events.append({
                     "t": day_ms,
                     "day": day_key,
                     "kind": "resize",
-                    "text": "Size changed: %d \u2192 %d vCPU, %d \u2192 %d GB" % (oc, nc, og, ng),
+                    "text": "Size changed: " + ", ".join(changes),
                 })
             on, nn = str(prev.get("name") or ""), str(r.get("name") or "")
             if on and nn and on != nn:
@@ -1226,7 +1260,11 @@ def vm_detail(connect, mark, view, cfg, cn, vm_id, range_key="30d", now=None,
         all_daily = _pick_daily_rows(raw_sum) if has_table else []
         name = (all_daily and all_daily[-1].get("name")) or base_vm["name"]
         today = dt.datetime.fromtimestamp(now_s, tz).date().isoformat()
-        if not _visible(live or {"vc_uuid": vc_uuid, "vm_uuid": vm_uuid}, name, hide_choices, exclude_vms, today):
+        rec = live
+        if not rec:
+            refs = _stored_refs(cur, mark, [(vc_uuid, vm_uuid)], hide_choices, rs_reader)
+            rec = dict(refs.get((vc_uuid.casefold(), vm_uuid.casefold()), {}), vc_uuid=vc_uuid, vm_uuid=vm_uuid)
+        if not _visible(rec, name, hide_choices, exclude_vms, today):
             return 404, dict(NOT_FOUND_BODY)
         base_vm["name"] = str(name)
         cov = _coverage(len(all_daily), win_from, win_to)

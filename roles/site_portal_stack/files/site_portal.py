@@ -11271,7 +11271,7 @@ def make_handler(cfg, portal, static_dir, wall=None, zta_store=None, nal=None, d
                     code, out = ops_vm_history.list_history(
                         v_connect, v_mark, view, cfg, cn,
                         days=params["days"], site=params["site"],
-                        hide_choices=hide_choices, exclude_vms=exclude_vms,
+                        rs_reader=rs_reader, hide_choices=hide_choices, exclude_vms=exclude_vms,
                     )
                 else:
                     code, out = ops_vm_history.vm_detail(

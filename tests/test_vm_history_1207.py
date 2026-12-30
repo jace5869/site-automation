@@ -895,6 +895,61 @@ class VmHistoryDailyTests(unittest.TestCase):
                              (404, vmh.NOT_FOUND_BODY))
             self.assertFalse(vmh._format_stored_sizing(reader, VC_A_UUID, "vm-long", NOW, **opts)["present"])
 
+    def test_k1_vi_encoded_port_ref_hides_seven_busy_days(self):
+        source = self.view["sources"]["vcenter:" + VC_A_NAME]
+        source["name"] = VC_A_NAME + ":443"
+        source["snap"]["vms"][1].update(id="vm-107", name="app-ignored01")
+        self.db.raw.execute("UPDATE vm_metric_day SET name='app-ignored01' WHERE vm_uuid='vm-long'")
+        args = self.db.connect, "?", self.view, self.cfg, VIEWER
+        _, before = vmh.list_history(*args, now=NOW)
+        row = next(r for r in before["vms"] if r["name"] == "app-ignored01")
+        self.assertEqual(row["over"]["cpu"], 7)
+        for mode in ("hide", "ignore"):
+            choices = {"entries": [{"kind": "vm", "ref": VC_A_NAME + "%3A443:vm-107", "mode": mode}]}
+            _, after = vmh.list_history(*args, now=NOW, hide_choices=choices)
+            self.assertNotIn(row["id"], [r["id"] for r in after["vms"]])
+            self.assertEqual(after["counts"]["cpu"], before["counts"]["cpu"] - 1)
+            self.assertEqual(vmh.vm_detail(*args, row["id"], now=NOW, hide_choices=choices),
+                             (404, vmh.NOT_FOUND_BODY))
+
+    def test_k2_retired_vm_hidden_by_stored_ref_in_one_batch(self):
+        vm = rs_test._make_vm("app-resized", VC_A_NAME, VC_A_UUID, "vm-resized", "vm-101")
+        raw, connect = _make_rs_conn([vm], [{"name": VC_A_NAME, "ok": True}])
+        self.addCleanup(raw.close)
+        reader = sp.ops_rightsize.RightsizeReader(connect=connect)
+        args = self.db.connect, "?", self.view, self.cfg, VIEWER
+        _, before = vmh.list_history(*args, now=NOW)
+        row = next(r for r in before["vms"] if r["name"] == "app-resized")
+        self.assertEqual(row["over"]["cpu"], 4)
+        for source in self.view["sources"].values():
+            source["snap"]["vms"].clear()
+        statements = []
+        raw.set_trace_callback(statements.append)
+        for mode in ("hide", "ignore"):
+            choices = {"entries": [{"kind": "vm", "ref": VC_A_NAME + ":vm-101", "mode": mode}]}   # the page's own ref form
+            statements.clear()
+            _, after = vmh.list_history(*args, now=NOW, rs_reader=reader, hide_choices=choices)
+            self.assertNotIn("app-resized", [r["name"] for r in after["vms"]])
+            self.assertEqual(after["counts"]["all"], 2)
+            self.assertEqual(after["counts"]["cpu"], before["counts"]["cpu"] - 1)
+            self.assertEqual(len(statements), 1)
+            self.assertIn("vm_rightsize_result", statements[0])
+            self.assertEqual(vmh.vm_detail(*args, VC_A_UUID + ":vm-resized", now=NOW,
+                                           rs_reader=reader, hide_choices=choices), (404, vmh.NOT_FOUND_BODY))
+
+    def test_k3_resize_requires_both_values_per_measure(self):
+        for old, new, expected in (
+            ((2, None), (4, 8192), ["Size changed: 2 → 4 vCPU"]),
+            ((2, 8192), (4, None), ["Size changed: 2 → 4 vCPU"]),
+            ((None, 4096), (4, 8192), ["Size changed: 4 → 8 GB"]),
+            ((2, None), (None, 8192), []),
+            ((2, 512), (2, 1024), ["Size changed: 0.5 → 1 GB"]),
+            ((2, 8192), (2, 8200), []),
+        ):
+            rows = [dict(utc_day=DAY - dt.timedelta(days=1), cpus=old[0], memory_mb=old[1]),
+                    dict(utc_day=DAY, cpus=new[0], memory_mb=new[1])]
+            self.assertEqual([e["text"] for e in vmh._build_events(rows, ZoneInfo("Europe/Berlin"))], expected)
+
     def test_n3_retired_vm_uses_four_stored_sizes(self):
         self.db.raw.execute("UPDATE vm_metric_day SET vm_uuid='vm-ret16', cpus=16, memory_mb=65536 "
                             "WHERE vm_uuid='vm-resized' AND utc_day>=?", (DAY - dt.timedelta(days=3),))

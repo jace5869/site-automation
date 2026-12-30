@@ -10,7 +10,7 @@ from __future__ import absolute_import, division, print_function
 import datetime as dt
 import os
 import time
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo
 
 try:
@@ -134,6 +134,12 @@ def _live_index(live_doc):
     return clusters, vms_by_moref
 
 
+def _canonical_vm_ref(ref):
+    # Only the last colon separates the VM id from a vCenter that may include a port.
+    vc, sep, vm = ref.rpartition(":")
+    return unquote(vc).casefold() + sep + vm
+
+
 def _resolve_hide(rec, vm_ref, hide_choices, today):
     """Return ('', ''), ('hide', reason), ('ignore', reason), or ('show', reason) respecting exceptions."""
     if not isinstance(hide_choices, dict):
@@ -154,21 +160,20 @@ def _resolve_hide(rec, vm_ref, hide_choices, today):
     vm_uuid = str(rec.get("vm_uuid") or "")
     vm_moref = str(rec.get("vm_moref") or "")
 
-    refs = {vm_ref} if vm_ref else set()
+    refs = {_canonical_vm_ref(vm_ref)} if vm_ref else set()
     if vcenter and vm_moref:
-        refs.add(vcenter.casefold() + ":" + quote(vm_moref, safe=""))
-        refs.add(quote(vcenter.casefold(), safe="") + ":" + quote(vm_moref, safe=""))
+        refs.add(_canonical_vm_ref(vcenter + ":" + quote(vm_moref, safe="")))
     if vc_uuid:
         for key in (vm_uuid, vm_moref, vm_key):
             if key and not key.startswith("name:"):
-                refs.add(vc_uuid + ":" + key)
+                refs.add(_canonical_vm_ref(vc_uuid + ":" + key))
 
     # 1. Direct entry wins (including mode="show" never-hide exception over a rule).
     for e in entries:
         if not isinstance(e, dict) or e.get("kind") != "vm" or not active(e):
             continue
         eref = str(e.get("ref") or "")
-        if eref and eref in refs:
+        if eref and _canonical_vm_ref(eref) in refs:
             return str(e.get("mode") or ""), str(e.get("reason") or "")
 
     # 2. Prefix rules matching VM names.
