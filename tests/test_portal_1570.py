@@ -1792,7 +1792,7 @@ class Gate2CutTests(unittest.TestCase):
           var orig = window.fetch, calls = 0, hold = null;
           window.__releaseSlow = function(){ if (hold) hold(); };
           window.fetch = function(url, opts){
-            if (String(url).indexOf('/api/ops') >= 0 && (!opts || !opts.method || opts.method === 'GET')) {
+            if (String(url).indexOf('/api/ops') >= 0 && String(url).indexOf('/api/ops/') < 0 && (!opts || !opts.method || opts.method === 'GET')) {
               calls++;
               if (calls === 1) return new Promise(function(res){ hold = function(){ res(new Response(JSON.stringify(%s), {status: 200, headers: {'Content-Type': 'application/json'}})); }; });
               return Promise.resolve(new Response(JSON.stringify({error: 'boom'}), {status: 500, headers: {'Content-Type': 'application/json'}}));

@@ -29,6 +29,7 @@ import ops_model  # noqa: E402
 import ops_sources  # noqa: E402
 import render_field_148 as rf  # noqa: E402
 import site_portal as sp  # noqa: E402
+import ops_rightsize  # noqa: E402
 
 ADMIN = "CN=ALEX.RIVERA.1000000001"
 VIEWER = "CN=SAM.OKAFOR.1000000002"
@@ -193,6 +194,8 @@ class SourcesBrowserTests(unittest.TestCase):
                     return self._send(200, {"rules": [], "groups": [], "revision": 0, "shared": True, "default_mode": "cluster", "can_edit": False, "warnings": []})
                 if path == "/portal/api/ops/pins":
                     return self._send(200, {"pins": [], "revision": 0, "can_pin": False, "error": ""})
+                if path == "/portal/api/ops/rightsize":      # 1.205.1: the page reads the Right-sizing tab on load
+                    return self._send(200, ops_rightsize.RightsizeReader().read())
                 return self._send(404, {"error": "not found"})
 
             def do_POST(self):
