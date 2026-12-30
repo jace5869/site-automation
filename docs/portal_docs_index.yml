@@ -62,14 +62,6 @@
     "pdf": "Service-Watch-Demo-AAP-ACT.pdf"
   },
   {
-    "slug": "vi-for-beginners",
-    "file": "VI_FOR_BEGINNERS.md",
-    "title": "VI for beginners",
-    "lead": "VMware and NetApp in plain words, and a five-minute morning check.",
-    "area": "Getting started",
-    "pdf": "Site-Automation-VI-for-Beginners.pdf"
-  },
-  {
     "slug": "vi-monitoring-sop",
     "file": "VI_MONITORING_SOP.md",
     "title": "SOP: monitoring VMware and NetApp",

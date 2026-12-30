@@ -1149,7 +1149,8 @@ class ViGlanceChromeTests(unittest.TestCase):
             docs = yaml.safe_load(f)
         docs = docs if isinstance(docs, list) else next(v for v in docs.values() if isinstance(v, list))
         known = {"/portal/docs/" + d["slug"] for d in docs} | {"/portal/docs/pdf/" + d["pdf"] for d in docs if d.get("pdf")}
-        self.assertEqual(len(links), 4)
+        self.assertEqual(links, ["/portal/docs/vi-monitoring-sop",
+                                 "/portal/docs/pdf/Site-Automation-VI-Monitoring-SOP.pdf"])
         self.assertLessEqual(set(links), known)
         self.assertEqual(check_no_overflow(cdp, 1280), [])
         if os.environ.get("GLANCE_SHOTS"):

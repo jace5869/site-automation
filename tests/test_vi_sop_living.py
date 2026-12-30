@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the VI monitoring SOP against the page, release notes and PDF renderer, offline."""
 import ast
+import json
 import re
 import sys
 from pathlib import Path
@@ -10,16 +11,18 @@ GUIDE = "docs/VI_MONITORING_SOP.md"
 CHAPTERS = [
     "1. The page at a glance",
     "2. How to check the page each day",
-    "3. How to find one host, VM, datastore or volume",
-    "4. How to filter to one center or group the VMware list",
+    "3. How to find and filter",
+    "4. How to follow the storage chain both ways",
     "5. How to read a problem and decide",
-    "6. How to pin and unpin items",
-    "7. How to hide or ignore something and bring it back",
-    "8. How to add, test or remove a source",
-    "9. How to put the page on a wall screen, share, or open reports",
-    "10. When data looks old or shows Not read",
-    "11. Reference tables",
-    "12. Change record",
+    "6. Acknowledge, Hide, Ignore",
+    "7. Where to expand a volume and clean up snapshots",
+    "8. Right-sizing",
+    "9. Pins",
+    "10. Sources",
+    "11. Wall screen, sharing, reports and Help",
+    "12. When data looks old or shows Not read",
+    "13. Reference tables",
+    "14. Change record",
 ]
 
 
@@ -49,10 +52,11 @@ def shape(sop):
     # Count words and numbers, including table cells, but not rules, HTML comments, or Markdown punctuation.
     clean = re.sub(r"<!--.*?-->", " ", sop, flags=re.S)
     count = sum(bool(re.search(r"\w", word)) for word in clean.replace("|", " ").split())
-    if count > 2600:
-        yield "SOP has %d words (maximum 2600)" % count
-    # (b) Require dedicated "filter" and "Find" chapters with numbered steps.
-    for word in ("find", "filter"):
+    if count > 3400:
+        yield "SOP has %d words (maximum 3400)" % count
+    if not re.search(r"^### When things come back into view$", chapter(sop, 6), re.M):
+        yield "missing return conditions in chapter 6"
+    for word in ("find", "filter", "follow", "acknowledge", "hide", "ignore", "expand", "snapshot", "right-sizing"):
         found = [t for t in CHAPTERS if word in t.lower()]
         if not found:
             yield "SOP must have a chapter whose title includes %r" % word
@@ -250,7 +254,7 @@ def page_parts(js, src_js, portal_py, sop):
 
     # Require the actual table entries, so an old mention in the change record cannot pass.
     glance = chapter(sop, 1)
-    ref = chapter(sop, 11)
+    ref = chapter(sop, 13)
     parts = table_names(glance, "| Part | What it shows | What a click does |")
     gauge_rows = table_names(ref, "| Gauge | Green means | Look when |")
     meanings = table_names(ref, "| State | Means | Do |")
@@ -273,7 +277,7 @@ def page_parts(js, src_js, portal_py, sop):
     sop_body = body_without_change_record(sop)
     if not any("up to %s pins" % w in sop_body.lower() for w in said):
         yield "SOP does not state the TV view limit of %d pins" % limit
-    pins = chapter(sop, 6)
+    pins = chapter(sop, 9)
     for name in (pin, pinned):
         if "**" + name + "**" not in pins:
             yield "missing control in SOP Pins chapter: " + name
@@ -293,7 +297,7 @@ def page_parts(js, src_js, portal_py, sop):
     for label in ("Unpin and hide", "Bring back"):
         if '"' + label + '"' not in hx_pop:
             yield "expected hide control %s not found in hxOpenPop" % label
-    hide_sec = chapter(sop, 7)
+    hide_sec = chapter(sop, 6)
     for term_txt in ("**Hide**", "**Ignore**", "**Bring it back if it turns critical**", "**Unpin and hide**", "**Bring back**"):
         if term_txt not in hide_sec:
             yield "missing hide control in SOP Hide chapter: " + term_txt
@@ -307,6 +311,26 @@ def page_parts(js, src_js, portal_py, sop):
             yield "missing page control in SOP: " + label
 
 
+def guide_links(js):
+    # Check all portal page sources as well as the index, even without a browser.
+    files = ROOT / "roles/site_portal_stack/files"
+    paths = [ROOT / "docs/portal_docs_index.yml", ROOT / "docs/SITE_PORTAL.md"]
+    for pattern in ("*.py", "static/*.js", "static/*.html"):
+        paths.extend(files.glob(pattern))
+    for path in paths:
+        if re.search(r"vi[ _-]for[ _-]begin\w*", path.read_text(encoding="utf-8"), re.I):
+            yield "retired VI guide named in " + str(path.relative_to(ROOT))
+    entries = json.loads(read("docs/portal_docs_index.yml"))
+    sop = [e for e in entries if e.get("file") == "VI_MONITORING_SOP.md"]
+    if len(sop) != 1 or sop[0].get("slug") != "vi-monitoring-sop" or not sop[0].get("pdf"):
+        yield "Docs must index the VI monitoring SOP and its PDF"
+        return
+    help_body = match(r"^  function detailHelp\(.*?\) \{(.*?)^  \}", js, "Help")
+    if re.findall(r'href: BASE \+ "([^"]+)"', help_body) != [
+            "docs/" + sop[0]["slug"], "docs/pdf/" + sop[0]["pdf"]]:
+        yield "Help must link to the SOP and its PDF"
+
+
 def version(v):
     return tuple(map(int, v.split(".")))
 
@@ -315,7 +339,7 @@ def change_record(changelog, sop):
     releases = re.findall(r"^## (\d+\.\d+\.\d+)\b(.*?)(?=^## |\Z)", changelog, re.M | re.S)
     known = {v for v, _ in releases}
     required = {v for v, section in releases if version(v) >= (1, 189, 0) and "VI & NetApp" in section}
-    record = chapter(sop, 12).replace("**", "").replace("`", "")
+    record = chapter(sop, 14).replace("**", "").replace("`", "")
     rows = re.findall(r"^\|\s*(\d+\.\d+\.\d+)\s*\|", record, re.M)
     if not required or not rows:
         yield "no VI & NetApp releases or change record rows found"
@@ -376,6 +400,7 @@ def main():
     failures = []
     for check, args in (
         (shape, (sop,)),
+        (guide_links, (js,)),
         (page_parts, (js, src_js, portal_py, sop)),
         (change_record, (read("CHANGELOG.md"), sop)),
         (pdf_headings, (sop,)),

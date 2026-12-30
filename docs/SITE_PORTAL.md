@@ -2591,7 +2591,7 @@ The **Ops board** view (`?view=opsboard`, default ANCC view replacing Lights in 
 
 ### Operations — the VI & NetApp page (1.189.0)
 
-One page to watch VMware and NetApp, made so that someone new to VI can work with it. **Overview** is the main page; **VMware** and **NetApp** are tabs. New staff start with [VI for beginners](VI_FOR_BEGINNERS.md); the daily check is in the [VI & NetApp monitoring SOP](VI_MONITORING_SOP.md). The page only reads vCenter and NetApp; **Acknowledge** and **Hide** change only what the team sees on the page.
+Open **Overview** for current problems, **VMware** or **NetApp** for inventory, and **Right-sizing** for VM recommendations. The [VI & NetApp monitoring SOP](VI_MONITORING_SOP.md) explains the terms, daily checks, storage links and team controls.
 
 **Overview, from the top**
 

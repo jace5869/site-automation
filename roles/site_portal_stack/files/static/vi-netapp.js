@@ -3191,7 +3191,7 @@
     body.push(actionRow({links: [], what: "node " + n.node, pinId: "node:" + n.node}));
     openSheet({eyebrow: "NetApp node \u00B7 " + (n.site || "no center"), title: n.node, sev: n.sev, sub: n.cluster, crumbs: crumbsFor(tab, n.node), body: body, isRefresh: isRefresh});
   }
-  /* 1.189.0: Help = the page in one screen; the long versions are docs/VI_FOR_BEGINNERS.md and docs/VI_MONITORING_SOP.md */
+  /* Help links to the monitoring SOP in Docs and as a PDF. */
   function detailHelp(tab, isRefresh) {
     var inner = el("div", "gl-guide-inner gl-help");
     function part(title, kids) { inner.appendChild(el("h4", null, title)); add(inner, kids); }
@@ -3227,8 +3227,6 @@
     ])]);
     part("Is it safe?", [el("p", null, [b("Check first"), " steps only look. ", b("Then"), " steps are changes and say who must agree. " + (canRunOps() ? "Looking never changes anything: only Maintenance mode and Unmanage on a host start a job, after a form." : "This page only reads.")])]);
     var links = el("p", "gl-help-links", [
-      el("a", "gl-btn", "VI for beginners: the full guide", {href: BASE + "docs/vi-for-beginners", title: "Opens the Docs page: the words, a five-minute morning check, what to do for each problem"}),
-      el("a", "gl-btn", "As a PDF", {href: BASE + "docs/pdf/Site-Automation-VI-for-Beginners.pdf", title: "The same guide to print"}),
       el("a", "gl-btn", "SOP: how to use this page", {href: BASE + "docs/vi-monitoring-sop", title: "Opens the Docs page: what things are and how to operate"}),
       el("a", "gl-btn", "SOP as a PDF", {href: BASE + "docs/pdf/Site-Automation-VI-Monitoring-SOP.pdf", title: "Opens the SOP as a PDF to print"})
     ]);

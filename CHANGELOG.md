@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.205.2 — 2026-12-30
+
+- **One SOP for Operations > VI & NetApp.** Help opens the SOP in Docs or as a PDF. It covers filters, storage links in both directions, volume expansion, snapshot cleanup and VM right-sizing.
+- **Know when problems return.** Compare Acknowledge, Hide and Ignore, see what the team sees and check History.
+
+**To set up** — sync the project in AAP, then run **Site portal - deploy**.
+If you copy a zip over your tree, also delete `docs/VI_FOR_BEGINNERS.md`, `docs/pdf/build_vi_beginners.py` and `guides/Site-Automation-VI-for-Beginners.pdf`.
+
 ## 1.205.1 — 2026-12-30
 
 - **New tab: Right-sizing on Operations > VI & NetApp.** It shows the last full run of **VM - right-sizing report**,
