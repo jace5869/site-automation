@@ -309,6 +309,40 @@ def size():
     WaitForTask(vm(sys.argv[2]).ReconfigVM_Task(spec))
 
 
+def resize():
+    """Workflow 55 runs on the guest the preceding shutdown test left off."""
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from test_vm_resize_role import Role, REQ, ROW
+
+    v = vm("DC0_C0_RP0_VM1")
+    assert v.runtime.powerState == "poweredOff"
+    original = v.config.hardware
+    case = Role()
+    case.setUp()
+    try:
+        WaitForTask(v.ReconfigVM_Task(vim.vm.ConfigSpec(
+            numCPUs=8, numCoresPerSocket=2, memoryMB=16384,
+            cpuAllocation=vim.ResourceAllocationInfo(limit=-1, reservation=0),
+            memoryAllocation=vim.ResourceAllocationInfo(limit=-1, reservation=0))))
+        row = dict(ROW, vc_uuid=content.about.instanceUuid, vm_uuid=v.config.instanceUuid)
+        case.req = dict(REQ, vms=[row])
+        case.data.update(req=case.req, vcsim=v._moId)
+        case.vars.update(vmware_validate_certs=False, vm_resize_task_timeout=30)
+        case.prepare()
+        case.play("apply", preview=True)
+        assert v.config.hardware.numCPU == 8 and v.config.hardware.memoryMB == 16384
+        stats, = case.play("apply")
+        result, = stats["vm_resize_result"]["results"]
+        assert (result["mode"], result["outcome"]) == ("offline", "changed"), result
+        assert v.config.hardware.numCPU == 4 and v.config.hardware.memoryMB == 8192
+        assert v.runtime.powerState == "poweredOff"
+    finally:
+        case.doCleanups()
+        WaitForTask(v.ReconfigVM_Task(vim.vm.ConfigSpec(numCPUs=original.numCPU,
+            numCoresPerSocket=original.numCoresPerSocket, memoryMB=original.memoryMB)))
+
+
 def folder():
     v = vm(sys.argv[2])
     dc = v.parent
@@ -323,5 +357,5 @@ def snap():
     WaitForTask(vm(sys.argv[2]).CreateSnapshot_Task(name=sys.argv[3], description="", memory=False, quiesce=False))
 
 
-{"setup": setup, "state": state, "events": events, "health": health, "guest": guest, "snap": snap, "watch": watch, "size": size,
+{"setup": setup, "state": state, "events": events, "health": health, "guest": guest, "snap": snap, "watch": watch, "size": size, "resize": resize,
  "ask": ask, "folder": folder, "outage": outage, "usage": usage}[sys.argv[1]]()

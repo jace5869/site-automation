@@ -166,6 +166,10 @@ vmware_vcenters: [vc01.yoursite.mil, vc02.yoursite.mil]
   and the cleanup deletes only that one.
 - The ESXi security settings set the hosts of every vCenter listed.
 
+[Resize VMs](VM_RESIZE.md) uses these same vCenters and the protected list below.
+Workflow 55 requires permission to change CPU or memory and, for guest shutdowns, to
+shut down and start the VM. The right-sizing report alone remains read-only in vCenter.
+
 ### 4. Name the AAP VM (and vCenter's)
 
 In your `playbooks/group_vars/all.yml`:

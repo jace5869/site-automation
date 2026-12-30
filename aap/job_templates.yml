@@ -2563,6 +2563,38 @@ job_templates:
         the approval.
       supports: Run constraint=Changes target hosts (deletes picked VM snapshots, at most vm_pick_max); writes vCenter, the
         report email and website
+  - name: VM - resize - check
+    playbook: playbooks/vm_resize_check.yml
+    credentials: [vmware, report_db_reader, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/vm_resize_check.yml
+    area: VMware
+    allow_simultaneous: false
+    description:
+      does: Checks the selected sizes against Right-sizing and live vCenter settings for workflow 55.
+      targets: Selected VM instance UUIDs in the configured vCenters.
+      produces: Approval plan with sizes, shutdowns, warnings and refusals.
+      supports: Run constraint=Reads only. The workflow supplies the selection.
+  - name: VM - resize - apply
+    playbook: playbooks/vm_resize_apply.yml
+    credentials: [vmware, aap]
+    optional_credentials: []
+    ask_limit: false
+    ask_variables: false
+    ask_inventory: false
+    ee: all
+    variables_file: aap/extra_vars/vm_resize_apply.yml
+    area: VMware
+    allow_simultaneous: false
+    description:
+      does: Verifies approval in AAP and checks live settings in vCenter. Changes CPU or memory one VM at a time.
+      targets: Only the VMs approved in workflow 55.
+      produces: Per-VM results with old, requested and final sizes and any recovery.
+      supports: Run constraint=Changes VM sizes and may shut down and restart guests after approval.
   - name: VM - restart picked VMs
     playbook: playbooks/vm_reboot_picked.yml
     credentials: [vmware]
@@ -6543,6 +6575,37 @@ workflows:
         template: Linux - grow volume
         success: [recheck]
       - {id: recheck, template: Linux - volume layout check}
+  - name: VM - resize (approved)
+    playbooks:
+      - playbooks/vm_resize_check.yml
+      - playbooks/vm_resize_apply.yml
+    area: VMware
+    description:
+      does: Checks VM sizes, waits up to 24 hours for approval and applies the plan immediately after approval.
+      targets: Up to ten VMs selected in Right-sizing.
+      produces: Approval plan and per-VM results in the job artifacts.
+      supports: Run constraint=Changes VM sizes and may restart guests only after approval.
+    survey:
+      - question_name: VM selection from Right-sizing
+        variable: vm_resize_request
+        type: text
+        required: true
+        max: 20000
+      - question_name: Requested through the portal by
+        variable: portal_requested_by
+        type: text
+        required: false
+    nodes:
+      - id: check
+        template: VM - resize - check
+        success: [approve]
+      - id: approve
+        approval:
+          name: Resize exactly these VMs now?
+          timeout: 86400
+          description: Review the old and new sizes, downtime, warnings and refused VMs in the check job.
+        success: [apply]
+      - {id: apply, template: VM - resize - apply}
   - name: ServiceNow - clone PROD to DEV
     playbooks:
       - playbooks/servicenow_clone_check_access.yml

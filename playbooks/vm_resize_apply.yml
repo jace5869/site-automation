@@ -1,0 +1,10 @@
+---
+- name: VM - resize - apply
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: VM resize | apply
+      ansible.builtin.include_role:
+        name: vmware_vm
+        tasks_from: resize_apply.yml

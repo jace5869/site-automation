@@ -575,6 +575,16 @@ templates:
     targets: "Powered-on VMs in the credential's vCenter and vmware_vcenters. Requires VMware vCenter and Report database."
     produces: "VM history in vm_metric_day and a vm_metrics job artifact with coverage, size and timing."
     supports: "Run constraint=Reads vCenter only. Writes and expires rows in the report database. Check reads only."
+  "VM - resize - check":
+    does: "Checks the selected sizes against Right-sizing and live vCenter settings for workflow 55."
+    targets: "Selected VM instance UUIDs in the configured vCenters."
+    produces: "Approval plan with sizes, shutdowns, warnings and refusals."
+    supports: "Run constraint=Reads only. The workflow supplies the selection."
+  "VM - resize - apply":
+    does: "Verifies approval in AAP and checks live settings in vCenter. Changes CPU or memory one VM at a time."
+    targets: "Only the VMs approved in workflow 55."
+    produces: "Per-VM results with old, requested and final sizes and any recovery."
+    supports: "Run constraint=Changes VM sizes and may shut down and restart guests after approval."
   "VM - right-sizing report":
     does: "Compares each powered-on VM's vCPUs and memory with vCenter's usage statistics and suggests a size; suggestions only, nothing is resized."
     targets: "vCenter via its API (VMware vCenter credential); with vm_rightsize_act: true also the ACT model (ACT model key credential)."
@@ -1965,6 +1975,25 @@ workflows:
     targets: "One Linux host (target and Limit) and one xfs or ext4 mount selected in the portal."
     produces: "The plan, approval decision, df output and updated layout on the Jobs page."
     supports: "Run constraint=Changes the host only after approval. Stops when the checked space changes."
+  - name: "VM - resize (approved)"
+    source: "docs/WORKFLOWS_AND_SCHEDULES.md 55 and docs/VM_RESIZE.md"
+    playbooks: [playbooks/vm_resize_check.yml, playbooks/vm_resize_apply.yml]
+    survey:
+      - {question_name: "VM selection from Right-sizing", variable: vm_resize_request, type: text, required: true, max: 20000}
+      - {question_name: "Requested through the portal by", variable: portal_requested_by, type: text, required: false}
+    nodes:
+      - {id: check, template: "VM - resize - check", success: [approve]}
+      - id: approve
+        approval:
+          name: "Resize exactly these VMs now?"
+          timeout: 86400
+          description: "Review the old and new sizes, downtime, warnings and refused VMs in the check job."
+        success: [apply]
+      - {id: apply, template: "VM - resize - apply"}
+    does: "Checks VM sizes, waits up to 24 hours for approval and applies the plan immediately after approval."
+    targets: "Up to ten VMs selected in Right-sizing."
+    produces: "Approval plan and per-VM results in the job artifacts."
+    supports: "Run constraint=Changes VM sizes and may restart guests only after approval."
   - name: "ServiceNow - clone PROD to DEV"
     source: "docs/SERVICENOW_CLONE.md"
     playbooks:

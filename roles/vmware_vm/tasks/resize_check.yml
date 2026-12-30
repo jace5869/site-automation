@@ -1,0 +1,31 @@
+---
+- name: VM resize | policy
+  ansible.builtin.include_tasks: resize_options.yml
+
+- name: VM resize | read the recommendation and the live VM
+  site_vmware_resize:
+    phase: check
+    options: "{{ _resize_options }}"
+    request_b64: "{{ vm_resize_request | default('') | b64encode }}"
+    actor: "{{ portal_requested_by | default(awx_user_name | default('AAP'), true) }}"
+  register: _resize_check
+
+- name: VM resize | now after approval
+  ansible.builtin.debug:
+    msg: "{{ _resize_check.summary }}"
+
+- name: VM resize | plan and approval summary
+  ansible.builtin.set_stats:
+    per_host: false
+    aggregate: false
+    data:
+      vm_resize_plan_workflow: "{{ _resize_options.workflow_id | string }}"
+      vm_resize_plan: "{{ _resize_check.plan }}"
+      site_approval_summary: "{{ _resize_check.summary }}"
+  when: not ansible_check_mode
+
+- name: VM resize | at least one eligible VM
+  ansible.builtin.assert:
+    that: _resize_check.plan.vms | length > 0
+    fail_msg: "SA-RESIZE-39: No VM is eligible. Review the refused rows and request again."
+    quiet: true

@@ -3148,6 +3148,15 @@ File: `roles/vmware_vm/defaults/main.yml`
 | `vm_metrics_summary_days` | `400` | remove older rows including any points (0 = never) |
 | `vm_aria_mode` | `Check only` | ---- Optional VM history from Aria Operations (playbooks/vm_aria_import.yml) ---- Check only or Import. Ansible Check always reads only. |
 | `vm_aria_days` | `30` | 2, 7, 30, 60 or 90 days |
+| `vm_resize_workflow_name` | `"VM - resize (approved)"` | Workflow 55. The job checks the workflow name in AAP. |
+| `vm_resize_aap_ca_path` | (empty) | AAP API trust file in the execution environment |
+| `vm_resize_max` | `10` | maximum selected per request, up to 10 |
+| `vm_resize_partner_groups` | `[]` | e.g. [[app01, app02]] or pairs of VM instance UUIDs |
+| `vm_resize_shutdown_timeout` | `900` | seconds for guest shutdown |
+| `vm_resize_late_timeout` | `1800` | seconds to recover a late guest shutdown |
+| `vm_resize_task_timeout` | `300` | seconds per vCenter task |
+| `vm_resize_task_late_timeout` | `120` | extra seconds to resolve a pending task |
+| `vm_resize_tools_timeout` | `300` | seconds for Tools after startup |
 | `vm_rightsize_db` | `true` | ---- VM right-sizing report (playbooks/vm_rightsizing_report.yml) ---- vCenter's own statistics only (statistics level 1, vCenter's default, is enough). Suggestions only: nothing is changed. read stored 5-minute values with an optional Report database credential (SELECT only) |
 | `vm_rightsize_db_days` | `60` | rolling window, capped at vm_metrics_point_days unless retention is unlimited |
 | `vm_rightsize_db_write` | `true` | save per-VM right-sizing results in the report database (vm_rightsize_result) for the VI & NetApp tab when a Report database credential is attached |

@@ -1,0 +1,31 @@
+---
+- name: VM resize | require this workflow's plan
+  ansible.builtin.include_role:
+    name: site_findings
+    tasks_from: approved_plan.yml
+  vars:
+    _ap_var: vm_resize_plan
+    _ap_workflow: "{{ vm_resize_workflow_name }}"
+    _ap_code: SA-RESIZE-17
+
+- name: VM resize | policy
+  ansible.builtin.include_tasks: resize_options.yml
+
+- name: VM resize | verify AAP check, approval, plan and all reads before any write
+  site_vmware_resize:
+    phase: preflight
+    options: "{{ _resize_options }}"
+    plan: "{{ vm_resize_plan }}"
+  register: _resize_step
+
+- name: VM resize | one VM at a time
+  ansible.builtin.include_tasks: resize_one.yml
+  loop: "{{ vm_resize_plan.vms }}"
+  loop_control:
+    loop_var: _resize_vm
+    label: "{{ _resize_vm.name }}"
+
+- name: VM resize | stop on failure or recovery
+  ansible.builtin.fail:
+    msg: "{{ _resize_step.batch.stop_reason }}"
+  when: _resize_step.batch.stopped

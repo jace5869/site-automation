@@ -1,0 +1,113 @@
+# Resize VMs with approval
+
+In **VI & NetApp → Right-sizing**, select up to ten VMs, adjust the suggested sizes
+and give a reason. Workflow 55 shows each VM's old and new sizes, warnings and
+downtime. Read the refused rows too. Approval expires after 24 hours. Changes
+start immediately after approval, one VM at a time.
+
+| Mode | What happens |
+|---|---|
+| Live | Supported growth uses hot-add. A failure never triggers shutdown. |
+| Shutdown | A decrease or growth without hot-add uses VMware Tools to shut down the guest. The job starts it again and checks Tools. |
+| Offline | A VM already off stays off. |
+
+The check job verifies the recommendation, age, direction and minimum sizes,
+including the Windows settings. A newer report can replace the row during approval.
+The apply job uses the approved sizes without reading the report database.
+
+Before each change, the job verifies the approval, protected list, partner groups,
+permissions and placement. It compares both instance UUIDs, the VM inventory ID,
+size, socket layout, hot-add switches, mode, power, reservations and limits with
+the plan. If these facts differ, the job skips the untouched VM.
+
+After guest shutdown, the job checks only identity, power, old size and socket
+layout. The plan's `change_version` is informational. Each write uses the current
+vCenter configuration version. If startup fails, the job checks that the same VM
+is off at the requested size with the expected layout and no active task.
+It then tries to restore the old size and start the VM once more.
+A running VM stays on even if Tools never answers.
+**Put the old size back** uses the earlier apply job's saved result and needs a new approval.
+
+## Set up
+
+1. Map `vmware` and `aap` for both jobs in `aap_templates_credentials`.
+   Only the check job needs `report_db_reader` with SELECT on `vm_rightsize_result`.
+   The AAP account needs read access to workflow jobs, their templates, nodes,
+   approvals, both child jobs and artifacts. Use the existing all-in-one EE.
+2. Give the VMware account inventory read access, including VM configuration, guests,
+   tasks, hosts, resource pools and compatibility checks. Grant **Virtual machine →
+   Configuration → Change CPU count** and **Change Memory** for the selected resources.
+   Guest shutdown and restart also need **Interaction → Power off** and **Power on**.
+   Shutdown uses the guest API only.
+3. Run **AAP - set up job templates**. The job reads the workflow name from AAP.
+   The default for `vm_resize_workflow_name` is **VM - resize (approved)**.
+   Grant launch rights on the workflow only. Keep Variables prompts off and concurrent
+   apply jobs disabled. The two survey fields are `vm_resize_request` and `portal_requested_by`.
+4. List AAP, vCenter and other management VMs in `vmware_protected_vms`.
+   Set `vm_resize_partner_groups` to lists of partner names or VM instance UUIDs,
+   for example `[[app01, app02]]`. Check unknown partners before approving.
+   Run **VM - right-sizing report** with database saving enabled and full scope.
+
+## Shutdown and recovery
+
+The job waits 900 seconds for guest shutdown (`vm_resize_shutdown_timeout`).
+After that, it watches for another 1800 seconds (`vm_resize_late_timeout`).
+If the guest stops late, the job starts it without resizing it.
+**If the guest is still on, it may switch off later. You must then start it by hand.**
+Once the job requests shutdown, any outcome other than a successful resize stops
+the run. Check the failed VM or the VM marked `put_back` before continuing.
+
+During recovery the job retries failed reads and logins at 10-second intervals.
+Each vCenter task has its own 300-second timeout (`vm_resize_task_timeout`) and
+120 seconds more to confirm the result (`vm_resize_task_late_timeout`).
+If a task remains unresolved, check it in vCenter before starting the VM.
+
+## Troubleshooting
+
+Open the check summary or the apply job's `vm_resize_result`. Skips alone stay green.
+After a canceled job, lost connection or unresolved task, check the last named VM in
+vCenter before retrying. Wait for active tasks to finish, verify the size and start
+the guest if this job shut it down. Check its console and Tools. A destroyed execution
+environment cannot run recovery. Keep job history for restores. No real vCenter test yet.
+
+| Code | Cause and fix |
+|---|---|
+| SA-RESIZE-01 | Invalid request, reason or wait limit. Use a fresh selection, a plain 5–200 character reason and positive timeouts. |
+| SA-RESIZE-02 | Empty or oversized batch. Select 1–10 VMs within `vm_resize_max`. |
+| SA-RESIZE-03 | Restore evidence or size mismatch. Check the original apply job and current size. |
+| SA-RESIZE-04 | Missing, replaced, future or older than 36 hours. Check clocks and rerun the full report. |
+| SA-RESIZE-05 | Ineligible lane or held result. Review history, guest and limits. |
+| SA-RESIZE-06 | Current size differs from the report. Refresh Right-sizing. |
+| SA-RESIZE-07 | The size is invalid, unchanged or too small. Check guest minimums and use whole GB for memory changes. |
+| SA-RESIZE-08 | Held, reversed or excessive change. Follow the suggestion direction within half to double the current size. |
+| SA-RESIZE-09 | Protected VM or appliance. Leave it out. |
+| SA-RESIZE-10 | Partner conflict or invalid groups. Correct membership and submit one partner at a time. |
+| SA-RESIZE-11 | Template, unavailable VM, active task or question. Resolve it in vCenter. |
+| SA-RESIZE-12 | Fault tolerance configured. Review manually. |
+| SA-RESIZE-13 | Fixed socket layout incompatible. Choose a multiple of cores per socket. |
+| SA-RESIZE-14 | CPU reservation or finite MHz limit. Check by hand. |
+| SA-RESIZE-15 | Memory reservation, lock or limit conflicts. Check resource settings. |
+| SA-RESIZE-16 | Review manual NUMA settings. The job ignores automatic `numa.autosize.*` keys. |
+| SA-RESIZE-17 | Check the workflow name and launch workflow 55. |
+| SA-RESIZE-18 | Missing AAP evidence. Check API access, CA trust and job retention. |
+| SA-RESIZE-19 | Approval denied, absent or expired. Resolve the concern and request again. |
+| SA-RESIZE-20 | Altered plan, request or sequence. Start a fresh workflow. |
+| SA-RESIZE-21 | Missing vCenter, UUID or placement answer. Check the credential, endpoints and tasks. |
+| SA-RESIZE-22 | Report read failed. Verify the table and reader grants. |
+| SA-RESIZE-23 | Missing, changed or duplicate identity. Verify both UUIDs and the VM inventory ID. |
+| SA-RESIZE-24 | Placement, guest limits or compatibility failed. Check host capacity, maintenance and tasks. |
+| SA-RESIZE-25 | Missing VMware privileges. Check the role on this VM. |
+| SA-RESIZE-26 | Live settings, power or mode drifted. Review the VM and request a new plan. |
+| SA-RESIZE-27 | API or session error. Check vCenter login, tasks, size and power. |
+| SA-RESIZE-28 | Interrupted job. Verify recovery before retrying. |
+| SA-RESIZE-29 | Task unresolved. Wait for completion before any further action. |
+| SA-RESIZE-30 | Task failed. Inspect its ID and fault in vCenter. |
+| SA-RESIZE-31 | Tools unavailable. Start Tools before retrying. |
+| SA-RESIZE-32 | Guest rejected shutdown. Check Tools and guest logs. |
+| SA-RESIZE-33 | Shutdown timed out. Check power. If the guest switches off later, start it by hand. |
+| SA-RESIZE-34 | Unexpected power or size. Compare the console and job result. |
+| SA-RESIZE-35 | Startup timed out. Check admission and power. |
+| SA-RESIZE-36 | Old size recovery attempted. Verify final size, power and capacity. |
+| SA-RESIZE-37 | Restart or Tools unverified. Check the console and Tools service. |
+| SA-RESIZE-38 | Earlier VM stopped this batch. Resolve it and resubmit untouched VMs. |
+| SA-RESIZE-39 | All refused. Correct the listed causes before requesting again. |

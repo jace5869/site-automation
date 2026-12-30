@@ -185,6 +185,11 @@ check "  ...and it is off" DC0_C0_RP0_VM1 "v['power']" poweredOff
 run "shut down again: already off" ok vm_shutdown.yml -e vm_names=DC0_C0_RP0_VM1 -- "none. Already off: DC0_C0_RP0_VM1"
 run "restart of a VM that is off: refused" fail vm_reboot.yml -e vm_names=DC0_C0_RP0_VM1 -- "is poweredOff: there is nothing to restart"
 
+# Workflow 55 uses real vcsim VM reads and reconfiguration, with fixture AAP and report responses.
+VMWARE_PORT=$port VMWARE_USER=user VMWARE_PASSWORD="$vc_pw" ANSIBLE_PLAYBOOK="$ap" "$py" "$here/vcsim.py" resize \
+    && echo "ok   - approved offline VM resize, check mode and final power" \
+    || { echo "FAIL - approved VM resize"; fails=$((fails + 1)); }
+
 # ---- snapshots -----------------------------------------------------------------------------------
 run "dry run snapshot" ok vm_snapshot.yml --check -e vm_names=DC0_H0_VM1 -e vm_snapshot_name=dry -- 'Would take snapshot \"dry\"'
 check "  ...nothing taken" DC0_H0_VM1 "','.join(s['name'] for s in v['snapshots'])" "baseline,multi"

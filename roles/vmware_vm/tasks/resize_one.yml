@@ -1,0 +1,32 @@
+---
+- name: VM resize | process the next VM
+  when: not _resize_step.batch.stopped
+  block:
+    - name: VM resize | identify the guest before shutdown
+      ansible.builtin.debug:
+        msg: "Guest shutdown planned for {{ _resize_vm.name }} on {{ _resize_vm.vcenter }} ({{ _resize_vm.vm_uuid }})."
+      when: _resize_vm.mode == 'shutdown'
+
+    - name: VM resize | verify again, resize and recover this VM
+      site_vmware_resize:
+        phase: apply
+        options: "{{ _resize_options }}"
+        plan: "{{ vm_resize_plan }}"
+        batch: "{{ _resize_step.batch }}"
+      register: _resize_next
+
+    - name: VM resize | save progress
+      ansible.builtin.set_stats:
+        per_host: false
+        aggregate: false
+        data:
+          vm_resize_result: "{{ _resize_next.batch }}"
+      when: not ansible_check_mode
+
+    - name: VM resize | outcome
+      ansible.builtin.debug:
+        msg: "{{ _resize_vm.name }} {{ _resize_next.result.outcome }} {{ _resize_next.result.code }} {{ _resize_next.result.why }}"
+
+    - name: VM resize | carry results to the next step
+      ansible.builtin.set_fact:
+        _resize_step: "{{ _resize_next }}"

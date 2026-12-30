@@ -179,6 +179,8 @@ the checks' common settings) apply to every job: set them once in `all.yml`.
 | VM - outage watch | `playbooks/vm_outage_watch.yml` | [vm_outage_watch.yml](vm_outage_watch.yml) |
 | VM - pick up deploy tickets | `playbooks/vm_deploy_poll.yml` | [vm_deploy_poll.yml](vm_deploy_poll.yml) |
 | VM - refresh the pick lists | `playbooks/vm_pick_refresh.yml` | [vm_pick_refresh.yml](vm_pick_refresh.yml) |
+| VM - resize - apply | `playbooks/vm_resize_apply.yml` | [vm_resize_apply.yml](vm_resize_apply.yml) |
+| VM - resize - check | `playbooks/vm_resize_check.yml` | [vm_resize_check.yml](vm_resize_check.yml) |
 | VM - restart | `playbooks/vm_reboot.yml` | [vm_reboot.yml](vm_reboot.yml) |
 | VM - restart picked VMs | `playbooks/vm_reboot_picked.yml` | [vm_reboot_picked.yml](vm_reboot_picked.yml) |
 | VM - right-sizing report | `playbooks/vm_rightsizing_report.yml` | [vm_rightsizing_report.yml](vm_rightsizing_report.yml) |

@@ -1445,6 +1445,14 @@ The approval's description: Review the check job's host, mount, shared space and
 The portal fills the survey from one host and its selected volume. The grow step verifies
 the workflow's `lvm_binding` before making changes. See [Grow a Linux volume](LVM_GROW.md).
 
+### 55. VM - resize (approved)
+
+**VM - resize - check** → **Resize exactly these VMs now?** (approval, 24 hours)
+→ **VM - resize - apply**. Each link runs on success.
+Review the old and new sizes, downtime, warnings and refused VMs in the check job.
+The survey carries the Right-sizing selection and requester. The change starts immediately
+after approval. See [Resize VMs](VM_RESIZE.md) for permissions and recovery.
+
 ### 21. NetApp ONTAP health (daily)
 
 No workflow needed: a schedule on the `NetApp ONTAP health report` template, e.g. every day at

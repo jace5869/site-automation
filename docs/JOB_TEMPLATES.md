@@ -163,6 +163,8 @@ VMware collection ([VMWARE.md](VMWARE.md#before-you-start)).
 | VM - snapshot cleanup | `playbooks/vm_snapshot_cleanup.yml` | After an approval | [VMWARE.md](VMWARE.md#snapshots-the-report-the-cleanup-and-the-approval-workflow) |
 | VM - refresh the pick lists | `playbooks/vm_pick_refresh.yml` | Watch | [VMWARE.md](VMWARE.md#set-it-up-once-1) |
 | VM - delete picked snapshots | `playbooks/vm_snapshot_delete_picked.yml` | Workflow step | [VMWARE.md](VMWARE.md#pick-lists-choose-what-to-restart-which-snapshots-to-delete), workflow 26: [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#26-delete-picked-snapshots-with-approval-on-demand) |
+| VM - resize - check | `playbooks/vm_resize_check.yml` | Workflow step | [VM_RESIZE.md](VM_RESIZE.md), workflow 55 |
+| VM - resize - apply | `playbooks/vm_resize_apply.yml` | Workflow step | [VM_RESIZE.md](VM_RESIZE.md), workflow 55 only after approval |
 | VM - restart picked VMs | `playbooks/vm_reboot_picked.yml` | Workflow step | [VMWARE.md](VMWARE.md#pick-lists-choose-what-to-restart-which-snapshots-to-delete), workflow 27: [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#27-restart-picked-or-hung-vms-with-approval-on-demand) |
 | VM - health report | `playbooks/vm_health_report.yml` | Report | [VMWARE.md](VMWARE.md#set-up-the-report), workflow 18: [WORKFLOWS_AND_SCHEDULES.md](WORKFLOWS_AND_SCHEDULES.md#18-vmware-daily-checks-health-alarms-then-acts-analysis-daily) |
 | VM - alarms report | `playbooks/vm_alarm_report.yml` | Report | [VMWARE.md](VMWARE.md#set-up-the-report-1) |

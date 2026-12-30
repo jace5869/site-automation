@@ -154,6 +154,8 @@ LAUNCH_DOCS = {
                                  "schedule_answers": {"vm_aria_mode": "Import", "vm_aria_days": "2"}},
     "VM - collect performance": {"ask_job_type": True, "allow_simultaneous": False,
                                  "schedule": "DTSTART;TZID=Europe/Berlin:20260101T040000 RRULE:FREQ=HOURLY;INTERVAL=12"},
+    "VM - resize - check": {"ask_limit": False, "ask_variables": False, "allow_simultaneous": False},
+    "VM - resize - apply": {"ask_limit": False, "ask_variables": False, "allow_simultaneous": False},
     "VM - right-sizing report": {"ask_job_type": True, "allow_simultaneous": False,
                                  "schedule": "DTSTART;TZID=Europe/Berlin:20260101T063000 RRULE:FREQ=DAILY;INTERVAL=1",
                                  "schedule_enabled": False},
@@ -409,6 +411,8 @@ SURVEYS["NetApp - delete snapshots"].append({
 # 1.83.0: the credential kind a template needs whatever its Variables file says - STIG Manager - update writes, so its
 # client is the writer (the same kind as portal_setup_credentials')
 CREDS = {"Podman - container inventory": ["machine", "report_db"], "Podman - container action": ["machine"],
+         "VM - resize - check": ["vmware", "report_db_reader", "aap"],
+         "VM - resize - apply": ["vmware", "aap"],
          "ServiceNow - demand publish": ["servicenow_api_writer", "report_db"],
          "ServiceNow - demand sync": ["servicenow", "report_db"],
          "STIG Manager - update": ["stigman_api_writer"],

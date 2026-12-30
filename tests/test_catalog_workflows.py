@@ -89,8 +89,8 @@ class Catalog(unittest.TestCase):
             else:
                 self.assertIn(w["name"], REPLACED, "%s: no nodes, not the portal's, not replaced - say why" % w["name"])
                 left.append(w["name"])
-        self.assertEqual(len(WFS), 56)
-        self.assertEqual(len(built), 44)
+        self.assertEqual(len(WFS), 57)
+        self.assertEqual(len(built), 45)
         self.assertNotIn("AAP - backup and bundle", built)
         self.assertEqual(deferred, ["VM - deploy from ServiceNow ticket (workflow)"])
         self.assertEqual(sorted(REPLACED & set(left)), ["STIG Manager updated, with an approval",
@@ -98,6 +98,22 @@ class Catalog(unittest.TestCase):
         with open(os.path.join(REPO, "roles", "site_portal_stack", "files", "workflows.yml")) as f:
             portal = set(x["name"] for x in yaml.safe_load(f)["workflows"])
         self.assertEqual(set(w["name"] for w in WFS if w.get("made_by")), portal)
+
+    def test_resize_55(self):
+        w = next(w for w in WFS if w["name"] == "VM - resize (approved)")
+        self.assertEqual([(q["variable"], q["type"]) for q in w["survey"]],
+                         [("vm_resize_request", "text"), ("portal_requested_by", "text")])
+        self.assertEqual(w["survey"][0]["max"], 20000)
+        check, approval, apply = w["nodes"]
+        self.assertEqual(check["success"], ["approve"])
+        self.assertEqual(approval["success"], ["apply"])
+        self.assertEqual(approval["approval"]["timeout"], 86400)
+        self.assertIn(TPL[apply["template"]]["playbook"], SW.NEVER_ALONE)
+        self.assertEqual(TPL[check["template"]]["credentials"], ["vmware", "report_db_reader", "aap"])
+        self.assertEqual(TPL[apply["template"]]["credentials"], ["vmware", "aap"])
+        for node in (check, apply):
+            t = TPL[node["template"]]
+            self.assertFalse(any(t.get(k) for k in ("ask_variables", "ask_limit", "portal", "allow_simultaneous")))
 
     def test_the_spec_checker_takes_them(self):
         """The portal setup's own checker (ids, links to a node of it, either a template or an approval, a named approval)."""

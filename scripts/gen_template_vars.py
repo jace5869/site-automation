@@ -1123,6 +1123,8 @@ vm_pick_reboot_templates: ["VM - restart picked VMs (workflow)"]          # whos
 # vm_pick_cert_install_templates: ["VMware - certificate install - check", "vCenter and ESXi certificate install, with an approval"]
 """),
     "vm_reboot.yml": ("VM - restart", "VMware vCenter", "", ""),
+    "vm_resize_check.yml": ("VM - resize - check", "VMware vCenter, Report database (reader), Red Hat Ansible Automation Platform", "", "## Workflow 55 only. See docs/VM_RESIZE.md."),
+    "vm_resize_apply.yml": ("VM - resize - apply", "VMware vCenter, Red Hat Ansible Automation Platform", "", "## Workflow 55 only. See docs/VM_RESIZE.md."),
     "vm_reboot_picked.yml": ("VM - restart picked VMs", "VMware vCenter", "", ""),
     "vm_secure_boot_report.yml": ("VM - secure boot report", "VMware vCenter", "", ""),
     "vm_shutdown.yml": ("VM - shut down", "VMware vCenter", "", ""),
