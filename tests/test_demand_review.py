@@ -456,9 +456,9 @@ class Review(unittest.TestCase):
             with self.subTest(case=index):
                 omitted = {}
                 if isinstance(expected, str):
-                    with self.assertRaises(act.schema.ReviewError) as caught:
+                    with self.assertRaises(ValueError) as caught:
                         act.parse(raw, ["Scope", "Dependencies"], omitted=omitted)
-                    self.assertEqual(str(caught.exception), expected)
+                    self.assertEqual(act.schema.rule(caught.exception), expected)
                 else:
                     parsed = act.parse(raw, ["Scope", "Dependencies"], omitted=omitted)
                     self.assertEqual(json.dumps(parsed), json.dumps(expected))
@@ -830,7 +830,7 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
                 self.assertEqual(row["error"], "ACT-R04: the model cut the answer at its output limit. "
                                  "Raise demands_act_max_tokens (now 32768) and run Site portal - deploy.")
                 self.assertTrue(row["sources"]["limit_passed"])
-                self.assertEqual(row["sources"]["exception"], "ReviewError")
+                self.assertEqual(row["sources"]["exception"], "JSONDecodeError")
                 self.assertEqual(row["sources"]["answer_length"], len(raw))
         calls, row = self.review_attempt(['{"summary":'], "ACT-R04", 0)
         self.assertNotIn("ACT_MAX_TOKENS", calls[0])
@@ -841,10 +841,7 @@ with open(sys.argv[sys.argv.index('--result-file') + 1], 'w') as result:
         for raw in (json.dumps(ANSWER), r'{"x":"}\"[\\\u0041", "items":[true,false,null,-12.3e+45]}'):
             for end in range(1, len(raw)):
                 with self.assertRaises(json.JSONDecodeError) as caught:
-                    json.JSONDecoder(strict=False).raw_decode(raw[:end])
-                with self.assertRaises(sp.live_review.schema.ReviewError) as failure:
                     sp.live_review.schema.parse(raw[:end], [])
-                self.assertEqual(str(failure.exception), sp.live_review.schema.rule(caught.exception))
                 self.assertTrue(sp.live_review._format_error(caught.exception, 0, 0).startswith("ACT-R04:"), raw[:end])
 
     def test_complete_format_errors_retry(self):

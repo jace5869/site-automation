@@ -2096,8 +2096,7 @@ def _run(cfg, job, text, status, task=_TASK, structured=False):
                         break
             if not isinstance(value, dict):
                 break
-            if structured and (value.keys() & {"fields", "gaps", "risks", "summary"} or
-                               not any(value.get(k) for k in ("message", "answer", "text", "content", "response"))):
+            if structured and ("fields" in value or not any(value.get(k) for k in ("message", "summary", "answer", "text", "content", "response"))):
                 return value, str(obj.get("model") or cfg.model)
             answer = next((value[k] for k in ("message", "summary", "answer", "text", "content", "response")
                            if value.get(k)), None)

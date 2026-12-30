@@ -82,10 +82,8 @@ def _row_problem(group, row, allowed, fields, counts):
 
 def parse(raw, fields, depth=0, omitted=None):
     """Keep the summary and valid rows. Count each omitted row once."""
-    try:
-        obj = _read(raw, depth)
-    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
-        raise ReviewError(rule(exc)) from None
+    # Reading errors leave as they are: the callers tell a cut answer from a wrong form by the error itself.
+    obj = _read(raw, depth)
 
     # Count before filtering so even a malformed second suggestion rules out the first.
     counts = Counter(row["field"] for row in obj["fields"]
