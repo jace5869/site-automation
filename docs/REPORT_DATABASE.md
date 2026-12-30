@@ -1738,6 +1738,11 @@ CREATE TABLE IF NOT EXISTS vm_rightsize_result (
   KEY vm_rs_run (run_at),
   KEY vm_rs_step (next_step, cluster)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+```
+
+The run table, the version row and the grants:
+
+```sql
 CREATE TABLE IF NOT EXISTS vm_rightsize_run (
   vc_uuid VARCHAR(64) NOT NULL,
   run_at DATETIME(6) NOT NULL,
