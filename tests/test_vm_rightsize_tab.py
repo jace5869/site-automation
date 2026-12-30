@@ -528,6 +528,14 @@ class RightsizeDbAndWriterTests(unittest.TestCase):
         r0 = rs_mod.save_results(params, {})
         self.assertTrue(r0["skipped"])
         self.assertEqual(r0["warning"], "")
+        # No Report database login, or no vCenter read: nothing could be stored, so no "last full run" line
+        no_uuid = dict(params, vms=[dict(vms[0], vm_uuid="")])
+        self.assertNotIn("notice", rs_mod.save_results(no_uuid, {}))
+        self.assertNotIn("notice", rs_mod.save_results(dict(params, unrestricted=False), {}))
+        env0 = dict(REPORT_DB_HOST="192.0.2.1", REPORT_DB_USER="report_writer", REPORT_DB_PASSWORD="secret-value-99")
+        down = [{"name": "sitea-vc01.corp.example.mil", "ok": False}]
+        self.assertNotIn("notice", rs_mod.save_results(dict(no_uuid, vcenters=down), env0))
+        self.assertIn("notice", rs_mod.save_results(no_uuid, env0))
         # Check mode -> no writes
         env = dict(REPORT_DB_HOST="192.0.2.1", REPORT_DB_USER="report_writer", REPORT_DB_PASSWORD="secret-value-99")
         r1 = rs_mod.save_results(params, env, check_mode=True)

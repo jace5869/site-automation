@@ -74,14 +74,14 @@ def _warn(reason):
 def save_results(p, env, check_mode=False):
     conn = None
     try:
-        if not p.get("unrestricted") or not store.has_vm_uuids(p.get("vms")):
-            return dict(changed=False, skipped=True, written=0, warning="",
-                        notice="The Right-sizing tab keeps the results of the last full run.")
         params = _db_params(env, p.get("timeout"))
         if params is None:
             return dict(changed=False, skipped=True, written=0, warning="")
         if not any(v.get("ok") for v in (p.get("vcenters") or ())):
             return dict(changed=False, skipped=True, written=0, warning="")
+        if not p.get("unrestricted") or not store.has_vm_uuids(p.get("vms")):
+            return dict(changed=False, skipped=True, written=0, warning="",
+                        notice="The Right-sizing tab keeps the results of the last full run.")
         if check_mode:
             ok_names = {str(v.get("name") or "") for v in (p.get("vcenters") or ()) if v.get("ok")}
             count = sum(1 for vm in (p.get("vms") or ()) if str(vm.get("vcenter") or "") in ok_names)
